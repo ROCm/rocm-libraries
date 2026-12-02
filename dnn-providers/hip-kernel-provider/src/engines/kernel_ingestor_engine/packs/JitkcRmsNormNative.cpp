@@ -260,8 +260,8 @@ int64_t boundInt(const BoundTokens& bound, std::string_view token)
 JitkcArgs problemArgs(const BoundTokens& bound)
 {
     auto args = makeJitkcArgs();
-    jitkc_args_set_int(args.get(), "rows", boundInt(bound, ROWS_TOKEN));
-    jitkc_args_set_int(args.get(), "cols", boundInt(bound, COLUMNS_TOKEN));
+    jitkcArgsSetInt(args.get(), "rows", boundInt(bound, ROWS_TOKEN));
+    jitkcArgsSetInt(args.get(), "cols", boundInt(bound, COLUMNS_TOKEN));
     return args;
 }
 
@@ -278,7 +278,7 @@ bool kernelMatches(const MatchContext& context,
         return false;
     }
     const auto args = problemArgs(bound);
-    return jitkcCheck(context, kernel, *args).empty();
+    return checkJitkcMatch(context, kernel, *args).empty();
 }
 
 /// Widest vector, then about four strides of the row per thread.
@@ -368,22 +368,22 @@ public:
                 "epsilon; got "
                     + std::to_string(epsilon));
         }
-        auto args = makeJitkcArgs();
-        jitkc_args_set_ptr(
+        const auto args = makeJitkcArgs();
+        jitkcArgsSetPtr(
             args.get(),
             "x",
             hipdnn_plugin_sdk::findDeviceBuffer(p.xUid, deviceBuffers, numDeviceBuffers).ptr);
-        jitkc_args_set_ptr(
+        jitkcArgsSetPtr(
             args.get(),
             "gamma",
             hipdnn_plugin_sdk::findDeviceBuffer(p.scaleUid, deviceBuffers, numDeviceBuffers).ptr);
-        jitkc_args_set_ptr(
+        jitkcArgsSetPtr(
             args.get(),
             "y",
             hipdnn_plugin_sdk::findDeviceBuffer(p.yUid, deviceBuffers, numDeviceBuffers).ptr);
-        jitkc_args_set_int(args.get(), "rows", p.rowCount);
-        jitkc_args_set_int(args.get(), "cols", p.columnCount);
-        jitkc_args_set_float(args.get(), "eps", epsilon);
+        jitkcArgsSetInt(args.get(), "rows", p.rowCount);
+        jitkcArgsSetInt(args.get(), "cols", p.columnCount);
+        jitkcArgsSetFloat(args.get(), "eps", epsilon);
         launchJitkc(p.jit.code, *p.jit.artifact, *args, handle.getStream());
     }
 };

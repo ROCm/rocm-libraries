@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Checks that JITKC_TARGETS (cmake/Jitkc.cmake) lists exactly the targets of the kTargets table in
+"""Checks that JITKC_TARGETS (cmake/Jitkc.cmake) lists exactly the targets of the TARGETS table in
 src/desc/descriptor.cpp, in the same order.
 
   check_targets_sync.py <descriptor.cpp> <comma-separated JITKC_TARGETS>
@@ -12,9 +12,9 @@ import sys
 
 def table_targets(path):
     text = open(path, encoding="utf-8").read()
-    start = text.index("const TargetInfo kTargets[] = {")
-    end = text.index("};", start)
-    return re.findall(r'^\s*\{"([^"]+)"\s*,', text[start:end], re.MULTILINE)
+    start = text.index("constexpr auto TARGETS = std::to_array<TargetInfo>({")
+    end = text.index("});", start)
+    return re.findall(r'^\s*\{\.name="([^"]+)"\s*,', text[start:end], re.MULTILINE)
 
 
 def main():
@@ -24,10 +24,10 @@ def main():
     table = table_targets(sys.argv[1])
     listed = [t for t in sys.argv[2].split(",") if t]
     if not table:
-        print("FAIL: no targets found in the kTargets table of " + sys.argv[1])
+        print("FAIL: no targets found in the TARGETS table of " + sys.argv[1])
         return 1
     if table != listed:
-        print("FAIL: JITKC_TARGETS differs from the kTargets table")
+        print("FAIL: JITKC_TARGETS differs from the TARGETS table")
         print(
             "  only in the table:   " + ", ".join(t for t in table if t not in listed)
         )

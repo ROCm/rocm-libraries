@@ -8,6 +8,7 @@
 #include "desc/expr.h"
 #include "ir/ir.h"
 
+#include <array>
 #include <map>
 #include <memory>
 #include <optional>
@@ -21,18 +22,18 @@ struct Knob
 {
     enum class Kind
     {
-        Int,
-        Enum,
-        Bool
+        INT,
+        ENUM,
+        BOOL
     } kind
-        = Kind::Int;
+        = Kind::INT;
     enum class Role
     {
-        Tuning,
-        Semantic,
-        Bucket
+        TUNING,
+        SEMANTIC,
+        BUCKET
     } role
-        = Role::Tuning;
+        = Role::TUNING;
     std::string name;
     std::vector<Val> values; // explicit domain (enum values, or listed ints)
     std::optional<int64_t> lo, hi; // int range domain (inclusive)
@@ -103,7 +104,7 @@ struct ParamDecl
         return !fields.empty();
     }
     // A launch value that is not a kernel argument (e.g. FlyDSL's batch_size, used only by the
-    // grid): usable in launch/applicability/facts expressions and set through jitkc_args like a
+    // grid): usable in launch/applicability/facts expressions and set through jitkcArgs_t like a
     // param, but absent from the kernel signature and invisible to the kernel code.
     bool hostOnly = false;
     // Pointer params only: how the param addresses its tensor ("tensor").
@@ -112,8 +113,8 @@ struct ParamDecl
 
 struct Launch
 {
-    Expr workgroup[3]; // knob-only expressions; baked into the kernel
-    Expr grid[3]; // in workgroups; may use params and knobs
+    std::array<Expr, 3> workgroup; // knob-only expressions; baked into the kernel
+    std::array<Expr, 3> grid; // in workgroups; may use params and knobs
     std::optional<Expr> dynamicLds;
 };
 
@@ -152,12 +153,12 @@ struct Descriptor
 
 // base, extended with lets given as (name, expression text) pairs, as artifact metadata carries
 // them. A let that fails to evaluate (a name it reads is missing) is reported as unknown.
-Expr::Env
-    withLetTexts(Expr::Env base,
-                 std::shared_ptr<const std::vector<std::pair<std::string, std::string>>> lets);
+Expr::Env withLetTexts(
+    Expr::Env base,
+    const std::shared_ptr<const std::vector<std::pair<std::string, std::string>>>& lets);
 
 // Parses descriptor JSON. Returns empty string on success.
-std::string parseDescriptor(const std::string& json, Descriptor& out);
+std::string parseDescriptor(const std::string& text, Descriptor& d);
 
 // Knob assignment: every knob gets a value (defaults filled in).
 using KnobValues = std::map<std::string, Val>;

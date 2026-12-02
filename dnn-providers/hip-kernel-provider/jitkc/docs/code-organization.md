@@ -50,7 +50,7 @@ kernel file (.jitkc) ──────────────┘    ▲
 | `front/` | The Lua front end. It runs a kernel file's `code:` section in a sandboxed Lua state that sees the descriptor's parameters, the knob values, the target facts and the `jitkc` builder, and builds BIR. Lua control flow runs at compile time; device control flow is built with `jitkc.if_` and `jitkc.for_` | `lua_front.cpp` |
 | `core/` | The compile pipeline: resolving knobs, the fusion request and imported modules; the content key; generation (front end to verified BIR); the fusion emitter that fills every hook; the per-target table of allowed intrinsics | `compiler.{h,cpp}`, `generate.cpp`, `fusion.{h,cpp}`, `modules.{h,cpp}`, `intrinsics.{h,cpp}` |
 | `codegen/` | BIR to LLVM IR through the LLVM C API, optimization and object emission; the final link through comgr, with comgr's environment pinned; the toolchain identity in the content key; reading the code object's metadata note without LLVM | `llvm_emit.cpp`, `backend.{h,cpp}`, `toolchain.{h,cpp}`, `amdgpu_metadata.{h,cpp}` |
-| `runtime/` | The HIP runtime, loaded on the first launch (`dlopen` / `LoadLibrary`), never linked: the entry points `jitkc_launch` and `jitkc_artifact_prepare` call | `hip_runtime.{h,cpp}` |
+| `runtime/` | The HIP runtime, loaded on the first launch (`dlopen` / `LoadLibrary`), never linked: the entry points `jitkcLaunch` and `jitkcArtifactPrepare` call | `hip_runtime.{h,cpp}` |
 | `worker/` | The compile worker: the host-side pool that starts and supervises `jitkc-worker` processes, the per-process negative cache and log sink, the platform process code, and the length-prefixed wire protocol | `client.{h,cpp}`, `process.{h,cpp}`, `protocol.{h,cpp}` |
 
 `src/api.cpp` implements the C API on top of these. `src/api_internal.h` holds entry points that only programs
@@ -62,7 +62,7 @@ The sources build into two static libraries, and the split is what keeps LLVM ou
 
 | Library | Contents | Links LLVM? | Linked into |
 |---|---|---|---|
-| `jitkc_client` | The C API, the worker client and pool, descriptor parsing and expressions, BIR types, fusion requests, module resolution, the content key, launch helpers and `jitkc_launch` (HIP loaded at run time), the in-process caches | **No** (no LLVM, comgr, Lua or HIP) | `libjitkc` (the shared library), and any host that embeds the C API, such as hipDNN's kernel provider |
+| `jitkc_client` | The C API, the worker client and pool, descriptor parsing and expressions, BIR types, fusion requests, module resolution, the content key, launch helpers and `jitkcLaunch` (HIP loaded at run time), the in-process caches | **No** (no LLVM, comgr, Lua or HIP) | `libjitkc` (the shared library), and any host that embeds the C API, such as hipDNN's kernel provider |
 | `jitkc_compiler` | The Lua front end, generation, the intrinsic table and all of `codegen/` | **Yes** (the LLVM C API and comgr, both shared libraries; Lua) | `jitkc-worker`, `jitkc`, and test and parity tools |
 
 `libjitkc` is `jitkc_client` as a shared library. A test (`jitkc_client_no_llvm`) checks that it needs
@@ -108,7 +108,7 @@ describes the layering and its rules.
 
 Each module begins with a header giving its usage, semantics, targets and when not to use it. The module index
 in `kb/language/modules.md` is generated from those headers. The build compiles `std/` into the client library,
-so `std.*` names resolve without reading any file; a context's `std_dir` (or `jitkc --std-dir`) replaces it. The
+so `std.*` names resolve without reading any file; a context's `stdDir` (or `jitkc --std-dir`) replaces it. The
 compiler gives `std/` no other special treatment.
 
 ## `kb/`
@@ -212,7 +212,7 @@ with the reason). Labels select what runs:
 | `std/` | Standard-library self-tests at both wave sizes, the CPU gate (`check_std.py`), and the BIR dump used for byte-identity checks |
 | `mm/` | Memory-model constructs (atomics, fences, ordered loads and stores): the IR and ISA they must produce |
 | `lang/` | Language features (device functions, schedule regions, LDS names, alias scopes across inlining, the build id, the op cap, how `jitkc` finds `jitkc-worker`) |
-| `launch/`, `test_launch.cpp` | `jitkc_launch` and `jitkc_artifact_prepare`: no HIP runtime loaded by compiles, a missing runtime diagnosed (CPU); concurrent first launches, the null stream and HIP graph capture (GPU) |
+| `launch/`, `test_launch.cpp` | `jitkcLaunch` and `jitkcArtifactPrepare`: no HIP runtime loaded by compiles, a missing runtime diagnosed (CPU); concurrent first launches, the null stream and HIP graph capture (GPU) |
 | `cmake_aot/` | The `jitkc_add_aot_catalog` helper: rebuilds only what changed, and gives identical bytes on a clean rebuild |
 | `run/` | `jitkc-tools run`, without and with a GPU, on the test kernels |
 
@@ -234,8 +234,8 @@ with HIP, and saves and reloads an artifact. The [C API guide](c-api.md) walks t
 | `Jitkc.cmake` | `jitkc_add_aot_catalog`, which builds a prebuilt catalog at build time (see the [command line guide](cli.md#prebuilt-catalogs-in-cmake)) |
 | `JitkcTesting.cmake` | `jitkc_add_kernel_tests` (glob registration of a directory's `test_*.cpp`), `jitkc_gpu_test` and `jitkc_linux_only_test` |
 | `JitkcTests.cmake` | jitkc's own CTest registration and labels |
-| `jitkc.map` | The version script that exports only `jitkc_*` from `libjitkc` |
-| `build_id.cmake` | Writes the compiler build id (`jitkc_build_id()`) at build time |
+| `jitkc.map` | The version script that exports only the C API (`jitkc[A-Z]*`) from `libjitkc` |
+| `build_id.cmake` | Writes the compiler build id (`jitkcBuildId()`) at build time |
 | `embed_std.cmake` | Generates the table that compiles `std/` into the client library |
 
 The jitkc build defines the same targets (as aliases), variables and functions, so a kernel tree added with
@@ -256,7 +256,7 @@ A build produces:
 | `jitkc-worker` | The compile worker; must sit beside `libjitkc` (or be named by `JITKC_WORKER_PATH`). Finds the SDK's `libLLVM` and comgr through its `RUNPATH` | `lib/`, beside the library (Windows: `bin\`, beside `jitkc.dll`) |
 | `jitkc` | The command line | `bin/` |
 | `jitkc/jitkc.h` | The header | `include/` |
-| the standard library sources | `std/*.lua` (the library already contains std; these are for reading and for `std_dir`) | `share/jitkc/std/` |
+| the standard library sources | `std/*.lua` (the library already contains std; these are for reading and for `stdDir`) | `share/jitkc/std/` |
 | the CMake package | `jitkcConfig.cmake`, `Jitkc.cmake`, `JitkcTesting.cmake` | `lib/cmake/jitkc/` |
 | kernel-test helpers | `tests/common` headers (`jitkc::test_support`) | `include/jitkc/testing/` |
 | developer tools | the Python tools in `tools/`, with `kb/tools` and `kb/policy` | `share/jitkc/tools/`, `share/jitkc/kb/` |

@@ -43,7 +43,7 @@ with them but are not part of them:
 | Entry point | Use it to | It does not |
 |---|---|---|
 | `jitkc` (command line) | Compile kernels to files at build time, inspect intermediate forms, enumerate variants, and write hipDNN descriptor files | Launch kernels |
-| `libjitkc` (C API) | Compile kernels on demand from your own library and launch them on your stream (`jitkc_launch`, HIP graph capture included), or pack their arguments and compute their launch geometry for your own HIP calls | Choose, rank, tune, persistently cache or chain kernels |
+| `libjitkc` (C API) | Compile kernels on demand from your own library and launch them on your stream (`jitkcLaunch`, HIP graph capture included), or pack their arguments and compute their launch geometry for your own HIP calls | Choose, rank, tune, persistently cache or chain kernels |
 | hipDNN | Use jitkc kernels inside hipDNN's graph API, with its engine selection, plans, caching and heuristics | |
 
 Every compile, on demand through the C API or ahead of time through `jitkc`, runs in a separate worker process

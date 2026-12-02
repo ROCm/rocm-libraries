@@ -7,26 +7,26 @@
 #include <vector>
 int main()
 {
-    jitkc_context* ctx;
-    jitkc_context_create(nullptr, &ctx);
-    jitkc_kernel* k;
-    jitkc_diag* d = nullptr;
-    jitkc_kernel_load_file(ctx, "stream_probe.jitkcd.json", &k, &d);
-    jitkc_knobs* kn;
-    jitkc_knobs_create(k, &kn);
-    jitkc_artifact* art;
-    if(jitkc_compile(ctx, k, kn, "gfx1151", nullptr, &art, &d))
+    jitkcContext_t* ctx;
+    jitkcContextCreate(nullptr, &ctx);
+    jitkcKernel_t* k;
+    jitkcDiag_t* d = nullptr;
+    jitkcKernelLoadFile(ctx, "stream_probe.jitkcd.json", &k, &d);
+    jitkcKnobs_t* kn;
+    jitkcKnobsCreate(k, &kn);
+    jitkcArtifact_t* art;
+    if(jitkcCompile(ctx, k, kn, "gfx1151", nullptr, &art, &d))
     {
-        printf("%s\n", jitkc_diag_message(d));
+        printf("%s\n", jitkcDiagMessage(d));
         return 1;
     }
     const void* co;
     size_t sz;
-    jitkc_artifact_code_object(art, &co, &sz);
+    jitkcArtifactCodeObject(art, &co, &sz);
     hipModule_t mod;
     hipFunction_t fn;
     hipModuleLoadData(&mod, co);
-    hipModuleGetFunction(&fn, mod, jitkc_artifact_symbol(art));
+    hipModuleGetFunction(&fn, mod, jitkcArtifactSymbol(art));
     for(size_t mb : {16, 512})
     {
         size_t bytes = mb << 20;
@@ -34,17 +34,17 @@ int main()
         hipMalloc(&x, bytes);
         hipMalloc(&y, bytes);
         hipMemset(x, 1, bytes);
-        jitkc_args* a;
-        jitkc_args_create(&a);
-        jitkc_args_set_ptr(a, "x", x);
-        jitkc_args_set_ptr(a, "y", y);
-        jitkc_args_set_int(a, "n4", bytes / 16);
+        jitkcArgs_t* a;
+        jitkcArgsCreate(&a);
+        jitkcArgsSetPtr(a, "x", x);
+        jitkcArgsSetPtr(a, "y", y);
+        jitkcArgsSetInt(a, "n4", bytes / 16);
         size_t ks;
-        jitkc_artifact_pack_kernargs(art, a, nullptr, 0, &ks, nullptr);
+        jitkcArtifactPackKernargs(art, a, nullptr, 0, &ks, nullptr);
         std::vector<uint8_t> kb(ks);
-        jitkc_artifact_pack_kernargs(art, a, kb.data(), ks, &ks, nullptr);
+        jitkcArtifactPackKernargs(art, a, kb.data(), ks, &ks, nullptr);
         uint32_t g[3], b[3], l;
-        jitkc_artifact_launch_dims(art, a, g, b, &l, nullptr);
+        jitkcArtifactLaunchDims(art, a, g, b, &l, nullptr);
         void* cfg[] = {HIP_LAUNCH_PARAM_BUFFER_POINTER,
                        kb.data(),
                        HIP_LAUNCH_PARAM_BUFFER_SIZE,

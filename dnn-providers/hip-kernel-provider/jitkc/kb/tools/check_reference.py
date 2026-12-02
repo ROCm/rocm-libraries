@@ -20,8 +20,12 @@ def registered(src):
     """Returns (functions, methods, target_facts) registered by registerAll / luaGenerator."""
 
     def table(var):
-        m = re.search(r"const luaL_Reg %s\[\] = \{(.*?)\};" % var, src, re.S)
-        return re.findall(r'\{"(\w+)",\s*\w+\}', m.group(1)) if m else []
+        m = re.search(
+            r"const auto %s = std::to_array<luaL_Reg>\(\s*\{(.*?)\}\);" % var, src, re.S
+        )
+        return (
+            re.findall(r'\{\.name = "(\w+)",\s*\.func = \w+\}', m.group(1)) if m else []
+        )
 
     funcs = table("fns")
     methods = table("methods") + table("vm")

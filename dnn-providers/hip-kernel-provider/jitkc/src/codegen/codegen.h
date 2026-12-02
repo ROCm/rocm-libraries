@@ -5,6 +5,7 @@
 
 #include "ir/ir.h"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -34,7 +35,7 @@ struct Output
 };
 
 // Version of the LLVM codegen links: {major, minor, patch}.
-void llvmVersion(int out[3]);
+std::array<int, 3> llvmVersion();
 // "llvm 23.0.0 (build-id <hex>) comgr 3.0 (build-id <hex>) pipeline <shape>": the code generator, the
 // linker and the pipeline shape jitkc runs, part of every content key (A5), since the same
 // inputs compiled by another LLVM, comgr or pipeline can give other bytes.

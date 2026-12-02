@@ -39,7 +39,7 @@ out = []
 for path, target in json.loads(sys.argv[3]):
     st, k, m = api.kernel_file(ctx, path)
     st, kn, m = api.knobs(k)
-    api.lib.jitkc_artifact_cache_clear()
+    api.lib.jitkcArtifactCacheClear()
     st, a, m = api.compile(ctx, k, kn, target)
     out.append([st, m, hashlib.sha256(api.code_object(a)).hexdigest() if st == 0 else None])
 print("RESULT " + json.dumps(out))

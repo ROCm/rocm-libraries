@@ -85,7 +85,7 @@ kernels beside each suite), so they pass with no kernel tree present.
 | Diagnostics | CPU | Each error names the right source line and failure class |
 | Robustness | CPU | Fuzzing, compile-time budgets, malformed inputs, worker crashes, hangs and memory exhaustion |
 | Determinism | CPU | Identical inputs give identical bytes across processes, threads and builds |
-| C API | CPU and GPU | Every public function, including argument packing and launch geometry (CPU) and `jitkc_launch` on caller streams and graph capture (GPU) |
+| C API | CPU and GPU | Every public function, including argument packing and launch geometry (CPU) and `jitkcLaunch` on caller streams and graph capture (GPU) |
 
 ### 2. Standard library
 

@@ -168,7 +168,9 @@ def unit():
     inc = open(os.path.join(B, "tests", "common", "tolerances.inc")).read()
     check(
         all(
-            '"%s", "%s", "%s", %r' % (r["class"], r["dtype"], r["acc"], r["tol"]) in inc
+            '{.cls="%s", .dtype="%s", .acc="%s", .tol=%r,'
+            % (r["class"], r["dtype"], r["acc"], r["tol"])
+            in inc
             for r in oracle.policy()["rows"]
         ),
         "tolerances.inc carries every policy row",

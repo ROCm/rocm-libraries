@@ -8,13 +8,13 @@
 #include <vector>
 int main()
 {
-    jitkc_context* ctx;
-    jitkc_context_create(nullptr, &ctx);
-    jitkc_kernel* k;
-    jitkc_diag* d = nullptr;
-    if(jitkc_kernel_load_file(ctx, "lds_probe.jitkcd.json", &k, &d))
+    jitkcContext_t* ctx;
+    jitkcContextCreate(nullptr, &ctx);
+    jitkcKernel_t* k;
+    jitkcDiag_t* d = nullptr;
+    if(jitkcKernelLoadFile(ctx, "lds_probe.jitkcd.json", &k, &d))
     {
-        printf("%s\n", jitkc_diag_message(d));
+        printf("%s\n", jitkcDiagMessage(d));
         return 1;
     }
     void* out;
@@ -40,31 +40,31 @@ int main()
     for(auto& c : cases)
     {
         int w = c[0], s = c[1];
-        jitkc_knobs* kn;
-        jitkc_knobs_create(k, &kn);
-        jitkc_knobs_set_int(kn, "width", w, nullptr);
-        jitkc_knobs_set_int(kn, "stride", s, nullptr);
-        jitkc_artifact* art;
-        if(jitkc_compile(ctx, k, kn, "gfx1151", nullptr, &art, &d))
+        jitkcKnobs_t* kn;
+        jitkcKnobsCreate(k, &kn);
+        jitkcKnobsSetInt(kn, "width", w, nullptr);
+        jitkcKnobsSetInt(kn, "stride", s, nullptr);
+        jitkcArtifact_t* art;
+        if(jitkcCompile(ctx, k, kn, "gfx1151", nullptr, &art, &d))
         {
-            printf("%s\n", jitkc_diag_message(d));
+            printf("%s\n", jitkcDiagMessage(d));
             return 1;
         }
         const void* co;
         size_t sz;
-        jitkc_artifact_code_object(art, &co, &sz);
+        jitkcArtifactCodeObject(art, &co, &sz);
         hipModule_t mod;
         hipFunction_t fn;
         hipModuleLoadData(&mod, co);
-        hipModuleGetFunction(&fn, mod, jitkc_artifact_symbol(art));
-        jitkc_args* a;
-        jitkc_args_create(&a);
-        jitkc_args_set_ptr(a, "out", out);
-        jitkc_args_set_int(a, "z", 0);
+        hipModuleGetFunction(&fn, mod, jitkcArtifactSymbol(art));
+        jitkcArgs_t* a;
+        jitkcArgsCreate(&a);
+        jitkcArgsSetPtr(a, "out", out);
+        jitkcArgsSetInt(a, "z", 0);
         size_t ks;
-        jitkc_artifact_pack_kernargs(art, a, nullptr, 0, &ks, nullptr);
+        jitkcArtifactPackKernargs(art, a, nullptr, 0, &ks, nullptr);
         std::vector<uint8_t> kb(ks);
-        jitkc_artifact_pack_kernargs(art, a, kb.data(), ks, &ks, nullptr);
+        jitkcArtifactPackKernargs(art, a, kb.data(), ks, &ks, nullptr);
         void* cfg[] = {HIP_LAUNCH_PARAM_BUFFER_POINTER,
                        kb.data(),
                        HIP_LAUNCH_PARAM_BUFFER_SIZE,
@@ -84,8 +84,8 @@ int main()
         hipEventElapsedTime(&ms, e0, e1);
         printf("width %d dwords  stride %2d dwords  %8.1f us/launch\n", w, s, ms * 1000 / 20);
         hipModuleUnload(mod);
-        jitkc_artifact_destroy(art);
-        jitkc_knobs_destroy(kn);
-        jitkc_args_destroy(a);
+        jitkcArtifactDestroy(art);
+        jitkcKnobsDestroy(kn);
+        jitkcArgsDestroy(a);
     }
 }

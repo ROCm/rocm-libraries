@@ -6,6 +6,7 @@
 
 #include <cctype>
 #include <cstdint>
+#include <utility>
 
 namespace jitkc::desc
 {
@@ -13,9 +14,13 @@ namespace jitkc::desc
 std::string valStr(const Val& v)
 {
     if(auto* i = std::get_if<int64_t>(&v))
+    {
         return std::to_string(*i);
+    }
     if(auto* b = std::get_if<bool>(&v))
+    {
         return *b ? "true" : "false";
+    }
     return "\"" + std::get<std::string>(v) + "\"";
 }
 
@@ -23,12 +28,12 @@ struct Node
 {
     enum class K
     {
-        Lit,
-        Name,
-        Unary,
-        Binary,
-        Ternary,
-        Call
+        LIT,
+        NAME,
+        UNARY,
+        BINARY,
+        TERNARY,
+        CALL
     } k;
     Val lit;
     std::string name; // identifier, operator or function name
@@ -42,33 +47,37 @@ class Parser
 {
 public:
     explicit Parser(const std::string& s)
-        : s_(s)
+        : _s(s)
     {
     }
 
     std::shared_ptr<Node> parseAll(std::string& err)
     {
-        auto n = ternary();
+        const auto n = ternary();
         skip();
-        if(err_.empty() && pos_ != s_.size())
-            err_ = "unexpected '" + s_.substr(pos_, 1) + "' at offset " + std::to_string(pos_);
-        err = err_;
-        return err_.empty() ? n : nullptr;
+        if(_err.empty() && _pos != _s.size())
+        {
+            _err = "unexpected '" + _s.substr(_pos, 1) + "' at offset " + std::to_string(_pos);
+        }
+        err = _err;
+        return _err.empty() ? n : nullptr;
     }
 
 private:
     void skip()
     {
-        while(pos_ < s_.size() && std::isspace(static_cast<unsigned char>(s_[pos_])))
-            ++pos_;
+        while(_pos < _s.size() && (std::isspace(static_cast<unsigned char>(_s[_pos])) != 0))
+        {
+            ++_pos;
+        }
     }
     bool eat(const char* tok)
     {
         skip();
-        size_t n = std::char_traits<char>::length(tok);
-        if(s_.compare(pos_, n, tok) == 0)
+        const size_t n = std::char_traits<char>::length(tok);
+        if(_s.compare(_pos, n, tok) == 0)
         {
-            pos_ += n;
+            _pos += n;
             return true;
         }
         return false;
@@ -77,8 +86,10 @@ private:
     {
         // Size limit: a left-deep chain ("1 + 1 + ... + 1") is as deep as it is long, and the
         // evaluator and destructor recurse over it.
-        if(++nodes_ == kMaxNodes)
-            fail("expression longer than " + std::to_string(kMaxNodes) + " terms");
+        if(++_nodes == MAX_NODES)
+        {
+            fail("expression longer than " + std::to_string(MAX_NODES) + " terms");
+        }
         auto n = std::make_shared<Node>();
         n->k = k;
         n->name = std::move(name);
@@ -87,146 +98,164 @@ private:
     }
     // Nesting limit: the parser and evaluator recurse, so "((((...1...))))" or "!!!!...true" from
     // a damaged descriptor must stop with a diagnostic, not overflow the host's stack.
-    static constexpr int kMaxDepth = 200;
-    static constexpr int kMaxNodes = 1000;
+    static constexpr int MAX_DEPTH = 200;
+    static constexpr int MAX_NODES = 1000;
     struct Depth
     {
         Parser& p;
         explicit Depth(Parser& pp)
             : p(pp)
         {
-            if(++p.depth_ > kMaxDepth)
-                p.fail("expression nested deeper than " + std::to_string(kMaxDepth) + " levels");
+            if(++p._depth > MAX_DEPTH)
+            {
+                p.fail("expression nested deeper than " + std::to_string(MAX_DEPTH) + " levels");
+            }
         }
         ~Depth()
         {
-            --p.depth_;
+            --p._depth;
         }
     };
     bool tooDeep() const
     {
-        return depth_ > kMaxDepth;
+        return _depth > MAX_DEPTH;
     }
 
     std::shared_ptr<Node> ternary()
     {
-        Depth d(*this);
+        const Depth d(*this);
         if(tooDeep())
         {
-            pos_ = s_.size();
-            return mk(Node::K::Lit, "", {});
+            _pos = _s.size();
+            return mk(Node::K::LIT, "", {});
         }
         auto c = binary(0);
         if(eat("?"))
         {
-            auto a = ternary();
+            const auto a = ternary();
             if(!eat(":"))
             {
                 fail("expected ':' in ?: expression");
                 return c;
             }
-            auto b = ternary();
-            return mk(Node::K::Ternary, "?:", {c, a, b});
+            const auto b = ternary();
+            return mk(Node::K::TERNARY, "?:", {c, a, b});
         }
         return c;
     }
     // Precedence climbing over the binary operator table.
     std::shared_ptr<Node> binary(int level)
     {
-        static const std::vector<std::vector<const char*>> levels
+        static const std::vector<std::vector<const char*>> s_levels
             = {{"||"}, {"&&"}, {"==", "!="}, {"<=", ">=", "<", ">"}, {"+", "-"}, {"*", "/", "%"}};
-        if(level == static_cast<int>(levels.size()))
+        if(std::cmp_equal(level, s_levels.size()))
+        {
             return unary();
+        }
         auto lhs = binary(level + 1);
-        while(err_.empty())
+        while(_err.empty())
         {
             const char* hit = nullptr;
-            for(const char* op : levels[level])
+            for(const char* op : s_levels[level])
+            {
                 if(eat(op))
                 {
                     hit = op;
                     break;
                 }
-            if(!hit)
+            }
+            if(hit == nullptr)
+            {
                 return lhs;
-            auto rhs = binary(level + 1);
-            lhs = mk(Node::K::Binary, hit, {lhs, rhs});
+            }
+            const auto rhs = binary(level + 1);
+            lhs = mk(Node::K::BINARY, hit, {lhs, rhs});
         }
         return lhs;
     }
     std::shared_ptr<Node> unary()
     {
-        Depth d(*this);
+        const Depth d(*this);
         if(tooDeep())
         {
-            pos_ = s_.size();
-            return mk(Node::K::Lit, "", {});
+            _pos = _s.size();
+            return mk(Node::K::LIT, "", {});
         }
         if(eat("!"))
-            return mk(Node::K::Unary, "!", {unary()});
+        {
+            return mk(Node::K::UNARY, "!", {unary()});
+        }
         if(eat("-"))
-            return mk(Node::K::Unary, "-", {unary()});
+        {
+            return mk(Node::K::UNARY, "-", {unary()});
+        }
         return primary();
     }
     std::shared_ptr<Node> primary()
     {
         skip();
-        if(pos_ >= s_.size())
+        if(_pos >= _s.size())
         {
             fail("unexpected end of expression");
-            return mk(Node::K::Lit, "", {});
+            return mk(Node::K::LIT, "", {});
         }
-        char c = s_[pos_];
+        const char c = _s[_pos];
         if(c == '(')
         {
-            ++pos_;
+            ++_pos;
             auto n = ternary();
             if(!eat(")"))
+            {
                 fail("expected ')'");
+            }
             return n;
         }
         if(c == '"')
         {
-            size_t end = s_.find('"', pos_ + 1);
+            const size_t end = _s.find('"', _pos + 1);
             if(end == std::string::npos)
             {
                 fail("unterminated string");
-                return mk(Node::K::Lit, "", {});
+                return mk(Node::K::LIT, "", {});
             }
-            auto n = mk(Node::K::Lit, "", {});
-            n->lit = s_.substr(pos_ + 1, end - pos_ - 1);
-            pos_ = end + 1;
+            auto n = mk(Node::K::LIT, "", {});
+            n->lit = _s.substr(_pos + 1, end - _pos - 1);
+            _pos = end + 1;
             return n;
         }
-        if(std::isdigit(static_cast<unsigned char>(c)))
+        if(std::isdigit(static_cast<unsigned char>(c)) != 0)
         {
-            size_t end = pos_;
-            while(end < s_.size() && std::isalnum(static_cast<unsigned char>(s_[end])))
+            size_t end = _pos;
+            while(end < _s.size() && (std::isalnum(static_cast<unsigned char>(_s[end])) != 0))
+            {
                 ++end;
-            auto n = mk(Node::K::Lit, "", {});
+            }
+            auto n = mk(Node::K::LIT, "", {});
             try
             {
-                n->lit = static_cast<int64_t>(std::stoll(s_.substr(pos_, end - pos_), nullptr, 0));
+                n->lit = static_cast<int64_t>(std::stoll(_s.substr(_pos, end - _pos), nullptr, 0));
             }
             catch(...)
             {
-                fail("bad integer literal '" + s_.substr(pos_, end - pos_) + "'");
+                fail("bad integer literal '" + _s.substr(_pos, end - _pos) + "'");
             }
-            pos_ = end;
+            _pos = end;
             return n;
         }
-        if(std::isalpha(static_cast<unsigned char>(c)) || c == '_')
+        if((std::isalpha(static_cast<unsigned char>(c)) != 0) || c == '_')
         {
-            size_t end = pos_;
-            while(end < s_.size()
-                  && (std::isalnum(static_cast<unsigned char>(s_[end])) || s_[end] == '_'
-                      || s_[end] == '.'))
+            size_t end = _pos;
+            while(end < _s.size()
+                  && ((std::isalnum(static_cast<unsigned char>(_s[end])) != 0) || _s[end] == '_'
+                      || _s[end] == '.'))
+            {
                 ++end;
-            std::string id = s_.substr(pos_, end - pos_);
-            pos_ = end;
+            }
+            const std::string id = _s.substr(_pos, end - _pos);
+            _pos = end;
             if(id == "true" || id == "false")
             {
-                auto n = mk(Node::K::Lit, "", {});
+                auto n = mk(Node::K::LIT, "", {});
                 n->lit = (id == "true");
                 return n;
             }
@@ -236,30 +265,35 @@ private:
                 if(!eat(")"))
                 {
                     do
+                    {
                         args.push_back(ternary());
-                    while(err_.empty() && eat(","));
+                    } while(_err.empty() && eat(","));
                     if(!eat(")"))
+                    {
                         fail("expected ')' after arguments to " + id);
+                    }
                 }
-                return mk(Node::K::Call, id, args);
+                return mk(Node::K::CALL, id, args);
             }
-            return mk(Node::K::Name, id, {});
+            return mk(Node::K::NAME, id, {});
         }
         fail(std::string("unexpected '") + c + "'");
-        ++pos_;
-        return mk(Node::K::Lit, "", {});
+        ++_pos;
+        return mk(Node::K::LIT, "", {});
     }
     void fail(const std::string& m)
     {
-        if(err_.empty())
-            err_ = m;
+        if(_err.empty())
+        {
+            _err = m;
+        }
     }
 
-    const std::string& s_;
-    size_t pos_ = 0;
-    int depth_ = 0;
-    int nodes_ = 0;
-    std::string err_;
+    const std::string& _s;
+    size_t _pos = 0;
+    int _depth = 0;
+    int _nodes = 0;
+    std::string _err;
 };
 
 struct Evaluator
@@ -270,16 +304,22 @@ struct Evaluator
     std::optional<Val> fail(const std::string& m)
     {
         if(err.empty())
+        {
             err = m;
+        }
         return std::nullopt;
     }
     std::optional<int64_t> asInt(const Node& n)
     {
         auto v = eval(n);
         if(!v)
+        {
             return std::nullopt;
+        }
         if(auto* i = std::get_if<int64_t>(&*v))
+        {
             return *i;
+        }
         fail("expected an integer, got " + valStr(*v));
         return std::nullopt;
     }
@@ -287,9 +327,13 @@ struct Evaluator
     {
         auto v = eval(n);
         if(!v)
+        {
             return std::nullopt;
+        }
         if(auto* b = std::get_if<bool>(&*v))
+        {
             return *b;
+        }
         fail("expected a boolean, got " + valStr(*v));
         return std::nullopt;
     }
@@ -299,47 +343,58 @@ struct Evaluator
         // Ternary chains ("1 ? 1 ? ... : 1 : 1") nest without parentheses; the parser bounds their depth too.
         switch(n.k)
         {
-        case Node::K::Lit:
+        case Node::K::LIT:
             return n.lit;
-        case Node::K::Name:
+        case Node::K::NAME:
         {
             auto v = env(n.name);
             if(!v)
+            {
                 return fail("unknown name '" + n.name + "'");
+            }
             return v;
         }
-        case Node::K::Unary:
+        case Node::K::UNARY:
+        {
             if(n.name == "!")
             {
                 auto b = asBool(*n.kids[0]);
                 return b ? std::optional<Val>(!*b) : std::nullopt;
             }
-            else
+            auto i = asInt(*n.kids[0]);
+            if(i && *i == INT64_MIN)
             {
-                auto i = asInt(*n.kids[0]);
-                if(i && *i == INT64_MIN)
-                    return fail("integer overflow in '-'");
-                return i ? std::optional<Val>(-*i) : std::nullopt;
+                return fail("integer overflow in '-'");
             }
-        case Node::K::Ternary:
+            return i ? std::optional<Val>(-*i) : std::nullopt;
+        }
+        case Node::K::TERNARY:
         {
             auto c = asBool(*n.kids[0]);
             if(!c)
+            {
                 return std::nullopt;
+            }
             return eval(*n.kids[*c ? 1 : 2]);
         }
-        case Node::K::Binary:
+        case Node::K::BINARY:
         {
             const std::string& op = n.name;
             if(op == "&&" || op == "||")
             {
                 auto a = asBool(*n.kids[0]);
                 if(!a)
+                {
                     return std::nullopt;
+                }
                 if(op == "&&" && !*a)
+                {
                     return Val(false);
+                }
                 if(op == "||" && *a)
+                {
                     return Val(true);
+                }
                 auto b = asBool(*n.kids[1]);
                 return b ? std::optional<Val>(*b) : std::nullopt;
             }
@@ -348,104 +403,164 @@ struct Evaluator
                 auto a = eval(*n.kids[0]);
                 auto b = eval(*n.kids[1]);
                 if(!a || !b)
+                {
                     return std::nullopt;
+                }
                 if(a->index() != b->index())
+                {
                     return fail("cannot compare " + valStr(*a) + " with " + valStr(*b));
+                }
                 return Val((*a == *b) == (op == "=="));
             }
             auto a = asInt(*n.kids[0]);
             auto b = asInt(*n.kids[1]);
             if(!a || !b)
+            {
                 return std::nullopt;
+            }
             if(op == "<")
+            {
                 return Val(*a < *b);
+            }
             if(op == "<=")
+            {
                 return Val(*a <= *b);
+            }
             if(op == ">")
+            {
                 return Val(*a > *b);
+            }
             if(op == ">=")
+            {
                 return Val(*a >= *b);
+            }
             // 64-bit arithmetic is checked: overflow is a diagnostic, never UB or SIGFPE.
             int64_t r = 0;
             if(op == "+" || op == "-" || op == "*")
             {
-                bool ovf = op == "+"   ? jitkc::addOverflow(*a, *b, &r)
-                           : op == "-" ? jitkc::subOverflow(*a, *b, &r)
-                                       : jitkc::mulOverflow(*a, *b, &r);
+                bool ovf = false;
+                if(op == "+")
+                {
+                    ovf = jitkc::addOverflow(*a, *b, &r);
+                }
+                else if(op == "-")
+                {
+                    ovf = jitkc::subOverflow(*a, *b, &r);
+                }
+                else
+                {
+                    ovf = jitkc::mulOverflow(*a, *b, &r);
+                }
                 if(ovf)
+                {
                     return fail("integer overflow in '" + op + "'");
+                }
                 return Val(r);
             }
             if(*b == 0)
+            {
                 return fail("division by zero in '" + op + "'");
+            }
             if(*a == INT64_MIN && *b == -1)
+            {
                 return fail("integer overflow in '" + op + "'");
+            }
             if(op == "/")
+            {
                 return Val(*a / *b);
+            }
             return Val(*a % *b);
         }
-        case Node::K::Call:
+        case Node::K::CALL:
         {
             std::vector<int64_t> args;
             for(auto& k : n.kids)
             {
                 auto i = asInt(*k);
                 if(!i)
+                {
                     return std::nullopt;
+                }
                 args.push_back(*i);
             }
-            auto need = [&](size_t c) {
+            const auto need = [&](size_t c) {
                 if(args.size() != c)
+                {
                     fail(n.name + " takes " + std::to_string(c) + " arguments");
+                }
                 return args.size() == c;
             };
             if(n.name == "ceil_div")
             {
                 if(!need(2))
+                {
                     return std::nullopt;
+                }
                 if(args[1] <= 0)
+                {
                     return fail("ceil_div by a non-positive divisor");
+                }
                 int64_t t;
                 if(jitkc::addOverflow(args[0], args[1] - 1, &t))
+                {
                     return fail("integer overflow in ceil_div");
+                }
                 return Val(t / args[1]);
             }
             if(n.name == "align_up")
             {
                 if(!need(2))
+                {
                     return std::nullopt;
+                }
                 if(args[1] <= 0)
+                {
                     return fail("align_up to a non-positive alignment");
+                }
                 int64_t t;
                 if(jitkc::addOverflow(args[0], args[1] - 1, &t)
                    || jitkc::mulOverflow(t / args[1], args[1], &t))
+                {
                     return fail("integer overflow in align_up");
+                }
                 return Val(t);
             }
             if(n.name == "min" || n.name == "max")
             {
                 if(args.empty())
+                {
                     return fail(n.name + " needs arguments");
+                }
                 int64_t r = args[0];
-                for(int64_t x : args)
+                for(const int64_t x : args)
+                {
                     r = n.name == "min" ? std::min(r, x) : std::max(r, x);
+                }
                 return Val(r);
             }
             if(n.name == "is_pow2")
             {
                 if(!need(1))
+                {
                     return std::nullopt;
+                }
                 return Val(args[0] > 0 && (args[0] & (args[0] - 1)) == 0);
             }
             if(n.name == "log2")
             {
                 if(!need(1))
+                {
                     return std::nullopt;
+                }
                 if(args[0] <= 0)
+                {
                     return fail("log2 of non-positive value");
+                }
                 int64_t r = 0;
-                for(uint64_t x = static_cast<uint64_t>(args[0]); x > 1; x >>= 1)
+                for(auto x = static_cast<uint64_t>(args[0]); x > 1; x >>= 1)
+                {
                     ++r;
+                }
                 return Val(r);
             }
             return fail("unknown function '" + n.name + "'");
@@ -457,10 +572,14 @@ struct Evaluator
 
 void collect(const Node& n, std::vector<std::string>& out)
 {
-    if(n.k == Node::K::Name)
+    if(n.k == Node::K::NAME)
+    {
         out.push_back(n.name);
+    }
     for(auto& k : n.kids)
+    {
         collect(*k, out);
+    }
 }
 
 } // namespace
@@ -468,25 +587,27 @@ void collect(const Node& n, std::vector<std::string>& out)
 std::optional<Expr> Expr::parse(const std::string& text, std::string& err)
 {
     Parser p(text);
-    auto root = p.parseAll(err);
+    const auto root = p.parseAll(err);
     if(!root)
+    {
         return std::nullopt;
+    }
     Expr e;
-    e.text_ = text;
-    e.root_ = root;
+    e._text = text;
+    e._root = root;
     return e;
 }
 
 std::optional<Val> Expr::eval(const Env& env, std::string& err) const
 {
-    Evaluator ev{env, err};
-    return ev.eval(*root_);
+    Evaluator ev{.env = env, .err = err};
+    return ev.eval(*_root);
 }
 
 std::vector<std::string> Expr::names() const
 {
     std::vector<std::string> out;
-    collect(*root_, out);
+    collect(*_root, out);
     return out;
 }
 

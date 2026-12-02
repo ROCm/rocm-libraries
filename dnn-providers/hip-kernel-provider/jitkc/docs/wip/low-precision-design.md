@@ -190,10 +190,10 @@ instruction per one or two elements. The encode sequence is PyTorch's own algori
 - **Tensor dtype is then part of the descriptor**, where the hipDNN generator can read it and map it to
   hipDNN's data type (table in [§3.2](#32-proposal-the-types)) instead of relying on knob strings.
 - **C API argument packing:** pointers are unchanged. A by-value 8-bit storage param is one byte at its
-  kernarg offset. A new `jitkc_args_set_bits(a, name, uint64_t bits)` sets it exactly. `jitkc_args_set_float`
+  kernarg offset. A new `jitkcArgsSetBits(a, name, uint64_t bits)` sets it exactly. `jitkcArgsSetFloat`
   refuses storage-type params with a diagnostic, because a conversion from a double would need a rounding
   and saturation choice that the caller did not make.
-- **Artifact metadata** prints the new type names in param types. `jitkc_target_facts_json` gains
+- **Artifact metadata** prints the new type names in param types. `jitkcTargetFactsJson` gains
   `"fp8_format": "fnuz" | "ocp" | ""`, and kernel code sees `target.fp8_format`.
 
 ## 4. Operations and conversions
@@ -412,10 +412,10 @@ compiler learns no library module.
 | C4 | Verifier rules of [§4.1](#41-what-is-allowed-on-storage-types), each with its own diagnostic; `jitkc.intrinsic` refuses storage-typed operands and results. | `src/ir/ir.cpp`, `src/front/lua_front.cpp` |
 | C5 | `Cast` carries `round`, `sat`, `nan` and an optional `rng` operand. A BIR legalization step after the front end lowers storage casts for the target: an intrinsic call where the table admits one for the exact format, otherwise the integer sequence. Doing it at BIR level keeps the lowered form visible in `jitkc bir`, counted against the operation cap, and testable without a GPU. | new `src/ir/legalize_lowprec.cpp`; `src/codegen/llvm_emit.cpp:611` |
 | C6 | `jitkc.const` exactness check; `jitkc.const_bits`. | `src/front/lua_front.cpp` |
-| C7 | `fp8_format` in the target table, from the measurements in [§2](#2-hardware-facts-measured), exposed as `target.fp8_format` and in `jitkc_target_facts_json`. | `src/desc/descriptor.cpp:373`, `src/desc/descriptor.h:111` |
+| C7 | `fp8_format` in the target table, from the measurements in [§2](#2-hardware-facts-measured), exposed as `target.fp8_format` and in `jitkcTargetFactsJson`. | `src/desc/descriptor.cpp:373`, `src/desc/descriptor.h:111` |
 | C8 | Intrinsic rows: the 106 conversion, 49 sparse and remaining gfx1250 matrix rows, plus `dot4.f32.fp8*` and `sdot`/`udot`/`sudot`. These come from the planned [generated intrinsic table](work-areas.md#a-generated-intrinsic-table-m), which also checks immediate operands (matrix format codes 0–4, `op_sel`, `scale_sel`). | `src/core/intrinsics.cpp` |
 | C9 | Descriptor param types; hipDNN data-type mapping in the generator. | `src/desc/descriptor.cpp`, `jitkc hipdnn` |
-| C10 | `jitkc_args_set_bits`; one-byte packing of 8-bit by-value params; `jitkc_args_set_float` refuses storage params. | `include/jitkc/jitkc.h:229`, `src/api.cpp:904` |
+| C10 | `jitkcArgsSetBits`; one-byte packing of 8-bit by-value params; `jitkcArgsSetFloat` refuses storage params. | `include/jitkc/jitkc.h:229`, `src/api.cpp:904` |
 | C11 | Prerequisite fixes in the same code: f16 ↔ bf16 `cast` (today an invalid `fpext`, `src/codegen/llvm_emit.cpp:631`) and float → `i1` (today `fptosi`: 1.0 becomes poison, and bf16 → `i1` aborts LLVM). | `src/codegen/llvm_emit.cpp` |
 
 Diagnostics name the failing rule and the source line, as every compiler diagnostic does. For example:

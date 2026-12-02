@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "worker/protocol.h"
 
+#include <array>
 #include <cstring>
 #include <set>
 
@@ -55,7 +56,9 @@ enum Tag : uint16_t
 void put32(std::vector<uint8_t>& o, uint32_t v)
 {
     for(int i = 0; i < 4; ++i)
+    {
         o.push_back(static_cast<uint8_t>(v >> (8 * i)));
+    }
 }
 void put16(std::vector<uint8_t>& o, uint16_t v)
 {
@@ -92,10 +95,12 @@ public:
     }
     void u64(uint16_t tag, uint64_t v)
     {
-        uint8_t b[8];
-        for(int i = 0; i < 8; ++i)
+        std::array<uint8_t, 8> b{};
+        for(size_t i = 0; i < b.size(); ++i)
+        {
             b[i] = static_cast<uint8_t>(v >> (8 * i));
-        bytes(tag, b, 8);
+        }
+        bytes(tag, b.data(), b.size());
     }
     std::vector<uint8_t> out;
 };
@@ -103,7 +108,7 @@ public:
 std::vector<uint8_t> frame(FrameType type, const std::vector<uint8_t>& payload)
 {
     std::vector<uint8_t> f;
-    f.reserve(kHeaderBytes + payload.size());
+    f.reserve(HEADER_BYTES + payload.size());
     putHeader(
         f, type, static_cast<uint32_t>(payload.size()), fnv1a32(payload.data(), payload.size()));
     f.insert(f.end(), payload.begin(), payload.end());
@@ -124,16 +129,23 @@ std::string fields(const uint8_t* p, size_t n, std::vector<Field>& out)
     while(at < n)
     {
         if(n - at < 8)
+        {
             return "protocol: truncated field header at byte " + std::to_string(at);
-        uint16_t tag = get16(p + at), reserved = get16(p + at + 2);
-        uint32_t len = get32(p + at + 4);
+        }
+        const uint16_t tag = get16(p + at);
+        const uint16_t reserved = get16(p + at + 2);
+        const uint32_t len = get32(p + at + 4);
         if(reserved != 0)
+        {
             return "protocol: field " + std::to_string(tag) + " has nonzero reserved bits";
+        }
         at += 8;
         if(len > n - at)
+        {
             return "protocol: field " + std::to_string(tag) + " length " + std::to_string(len)
                    + " exceeds the " + std::to_string(n - at) + " bytes left";
-        out.push_back({tag, p + at, len});
+        }
+        out.push_back({.tag = tag, .p = p + at, .n = len});
         at += len;
     }
     return {};
@@ -142,18 +154,24 @@ std::string fields(const uint8_t* p, size_t n, std::vector<Field>& out)
 std::string asU64(const Field& f, uint64_t& v)
 {
     if(f.n != 8)
+    {
         return "protocol: integer field " + std::to_string(f.tag) + " has " + std::to_string(f.n)
                + " bytes, not 8";
+    }
     v = 0;
     for(int i = 0; i < 8; ++i)
+    {
         v |= uint64_t(f.p[i]) << (8 * i);
+    }
     return {};
 }
 
 std::string asStr(const Field& f, std::string& s)
 {
-    if(std::memchr(f.p, 0, f.n))
+    if(std::memchr(f.p, 0, f.n) != nullptr)
+    {
         return "protocol: text field " + std::to_string(f.tag) + " contains a NUL byte";
+    }
     s.assign(reinterpret_cast<const char*>(f.p), f.n);
     return {};
 }
@@ -170,9 +188,9 @@ struct Spec
     enum Kind
     {
         U64,
-        Str,
-        Blob,
-        Skip // handled by the caller (repeated / nested)
+        STR,
+        BLOB,
+        SKIP // handled by the caller (repeated / nested)
     } kind;
     void* dst;
     bool required;
@@ -186,28 +204,50 @@ std::string
     {
         const Spec* s = nullptr;
         for(const Spec& c : spec)
+        {
             if(c.tag == f.tag)
+            {
                 s = &c;
-        if(!s)
+            }
+        }
+        if(s == nullptr)
+        {
             return std::string("protocol: unknown field ") + std::to_string(f.tag) + " in " + what;
-        if(s->kind == Spec::Skip)
+        }
+        if(s->kind == Spec::SKIP)
+        {
             continue;
+        }
         if(!seen.insert(f.tag).second)
+        {
             return std::string("protocol: duplicate field ") + std::to_string(f.tag) + " in "
                    + what;
+        }
         std::string e;
         if(s->kind == Spec::U64)
+        {
             e = asU64(f, *static_cast<uint64_t*>(s->dst));
-        else if(s->kind == Spec::Str)
+        }
+        else if(s->kind == Spec::STR)
+        {
             e = asStr(f, *static_cast<std::string*>(s->dst));
+        }
         else
+        {
             asBlob(f, *static_cast<std::vector<uint8_t>*>(s->dst));
+        }
         if(!e.empty())
+        {
             return e;
+        }
     }
     for(const Spec& c : spec)
-        if(c.required && c.kind != Spec::Skip && !seen.count(c.tag))
+    {
+        if(c.required && c.kind != Spec::SKIP && (!seen.contains(c.tag)))
+        {
             return std::string("protocol: ") + what + " lacks field " + std::to_string(c.tag);
+        }
+    }
     return {};
 }
 
@@ -217,61 +257,63 @@ const char* failureName(Failure f)
 {
     switch(f)
     {
-    case Failure::None:
+    case Failure::NONE:
         return "none";
-    case Failure::Crash:
+    case Failure::CRASH:
         return "crash";
-    case Failure::Abort:
+    case Failure::ABORT:
         return "abort";
-    case Failure::Timeout:
+    case Failure::TIMEOUT:
         return "timeout";
-    case Failure::Memory:
+    case Failure::MEMORY:
         return "memory";
-    case Failure::Lld:
+    case Failure::LLD:
         return "lld";
-    case Failure::LlvmFatal:
+    case Failure::LLVM_FATAL:
         return "llvm-fatal";
-    case Failure::Protocol:
+    case Failure::PROTOCOL:
         return "protocol";
-    case Failure::Spawn:
+    case Failure::SPAWN:
         return "spawn";
     }
     return "unknown";
 }
 
-static const char* const kFaultNames[] = {"none",
-                                          "segv",
-                                          "segv-unrecovered",
-                                          "abort",
-                                          "abort-unrecovered",
-                                          "hang",
-                                          "memory",
-                                          "llvm-fatal",
-                                          "lld-fatal",
-                                          "exit",
-                                          "stdout-junk",
-                                          "bad-magic",
-                                          "oversize",
-                                          "truncated",
-                                          "bad-field",
-                                          "bad-checksum",
-                                          "wrong-key",
-                                          "deep-json"};
+static const auto FAULT_NAMES = std::to_array<const char*>({"none",
+                                                            "segv",
+                                                            "segv-unrecovered",
+                                                            "abort",
+                                                            "abort-unrecovered",
+                                                            "hang",
+                                                            "memory",
+                                                            "llvm-fatal",
+                                                            "lld-fatal",
+                                                            "exit",
+                                                            "stdout-junk",
+                                                            "bad-magic",
+                                                            "oversize",
+                                                            "truncated",
+                                                            "bad-field",
+                                                            "bad-checksum",
+                                                            "wrong-key",
+                                                            "deep-json"});
 
 const char* testFaultName(TestFault f)
 {
-    auto i = static_cast<size_t>(f);
-    return i < sizeof(kFaultNames) / sizeof(kFaultNames[0]) ? kFaultNames[i] : "unknown";
+    const auto i = static_cast<size_t>(f);
+    return i < FAULT_NAMES.size() ? FAULT_NAMES[i] : "unknown";
 }
 
 bool parseTestFault(const std::string& name, TestFault& out)
 {
-    for(size_t i = 0; i < sizeof(kFaultNames) / sizeof(kFaultNames[0]); ++i)
-        if(name == kFaultNames[i])
+    for(size_t i = 0; i < FAULT_NAMES.size(); ++i)
+    {
+        if(name == FAULT_NAMES[i])
         {
             out = static_cast<TestFault>(i);
             return true;
         }
+    }
     return false;
 }
 
@@ -303,20 +345,28 @@ void putHeader(std::vector<uint8_t>& out,
 std::string decodeHeader(
     const uint8_t* h, size_t maxPayload, FrameType& type, uint32_t& length, uint32_t& checksum)
 {
-    if(get32(h) != kMagic)
+    if(get32(h) != FRAME_MAGIC)
+    {
         return "protocol: bad frame magic";
-    uint16_t version = get16(h + 4);
-    if(version != kProtocolVersion)
+    }
+    const uint16_t version = get16(h + 4);
+    if(version != PROTOCOL_VERSION)
+    {
         return "protocol: frame version " + std::to_string(version) + ", expected "
-               + std::to_string(kProtocolVersion);
-    uint16_t t = get16(h + 6);
+               + std::to_string(PROTOCOL_VERSION);
+    }
+    const uint16_t t = get16(h + 6);
     if(t < 1 || t > 3)
+    {
         return "protocol: unknown frame type " + std::to_string(t);
+    }
     type = static_cast<FrameType>(t);
     length = get32(h + 8);
     if(length > maxPayload)
+    {
         return "protocol: frame length " + std::to_string(length) + " exceeds the bound "
                + std::to_string(maxPayload);
+    }
     checksum = get32(h + 12);
     return {};
 }
@@ -329,7 +379,7 @@ std::vector<uint8_t> encodeHello(const Hello& h)
     w.str(T_TOOLCHAIN, h.toolchain);
     w.u64(T_PID, h.pid);
     w.u64(T_TEST_FAULTS, h.testFaults);
-    return frame(FrameType::Hello, w.out);
+    return frame(FrameType::HELLO, w.out);
 }
 
 std::vector<uint8_t> encodeCompile(const CompileMsg& m)
@@ -359,9 +409,11 @@ std::vector<uint8_t> encodeCompile(const CompileMsg& m)
     w.str(T_FUSION, m.fusionJson);
     w.u64(T_EMIT, m.emit);
     w.str(T_STD_VERSION, m.stdVersion);
-    if(m.testFault)
+    if(m.testFault != 0u)
+    {
         w.u64(T_TEST_FAULT, m.testFault);
-    return frame(FrameType::Compile, w.out);
+    }
+    return frame(FrameType::COMPILE, w.out);
 }
 
 std::vector<uint8_t> encodeResult(const ResultMsg& m)
@@ -380,74 +432,95 @@ std::vector<uint8_t> encodeResult(const ResultMsg& m)
     w.u64(T_WORKER_US, m.workerMicros);
     w.u64(T_MAX_RSS, m.maxRssKb);
     w.u64(T_EXITING, m.exiting);
-    return frame(FrameType::Result, w.out);
+    return frame(FrameType::RESULT, w.out);
 }
 
 std::string decodeHello(const std::vector<uint8_t>& payload, Hello& out)
 {
     std::vector<Field> fs;
     if(auto e = fields(payload.data(), payload.size(), fs); !e.empty())
+    {
         return e;
-    return decodeFlat(fs,
-                      {{T_PROTOCOL, Spec::U64, &out.protocol, true},
-                       {T_BUILD_ID, Spec::Str, &out.buildId, true},
-                       {T_TOOLCHAIN, Spec::Str, &out.toolchain, true},
-                       {T_PID, Spec::U64, &out.pid, true},
-                       {T_TEST_FAULTS, Spec::U64, &out.testFaults, true}},
-                      "hello");
+    }
+    return decodeFlat(
+        fs,
+        {{.tag = T_PROTOCOL, .kind = Spec::U64, .dst = &out.protocol, .required = true},
+         {.tag = T_BUILD_ID, .kind = Spec::STR, .dst = &out.buildId, .required = true},
+         {.tag = T_TOOLCHAIN, .kind = Spec::STR, .dst = &out.toolchain, .required = true},
+         {.tag = T_PID, .kind = Spec::U64, .dst = &out.pid, .required = true},
+         {.tag = T_TEST_FAULTS, .kind = Spec::U64, .dst = &out.testFaults, .required = true}},
+        "hello");
 }
 
 std::string decodeCompile(const std::vector<uint8_t>& payload, CompileMsg& out)
 {
     std::vector<Field> fs;
     if(auto e = fields(payload.data(), payload.size(), fs); !e.empty())
+    {
         return e;
-    if(auto e = decodeFlat(fs,
-                           {{T_ID, Spec::U64, &out.id, true},
-                            {T_DESCRIPTOR, Spec::Str, &out.descriptorJson, true},
-                            {T_KERNEL, Spec::Str, &out.kernelText, true},
-                            {T_MODULE, Spec::Skip, nullptr, false},
-                            {T_MISSING, Spec::Skip, nullptr, false},
-                            {T_KNOBS, Spec::Str, &out.knobsJson, true},
-                            {T_TARGET, Spec::Str, &out.target, true},
-                            {T_FUSION, Spec::Str, &out.fusionJson, true},
-                            {T_EMIT, Spec::U64, &out.emit, true},
-                            {T_STD_VERSION, Spec::Str, &out.stdVersion, true},
-                            {T_TEST_FAULT, Spec::U64, &out.testFault, false}},
-                           "compile request");
+    }
+    if(auto e = decodeFlat(
+           fs,
+           {{.tag = T_ID, .kind = Spec::U64, .dst = &out.id, .required = true},
+            {.tag = T_DESCRIPTOR, .kind = Spec::STR, .dst = &out.descriptorJson, .required = true},
+            {.tag = T_KERNEL, .kind = Spec::STR, .dst = &out.kernelText, .required = true},
+            {.tag = T_MODULE, .kind = Spec::SKIP, .dst = nullptr, .required = false},
+            {.tag = T_MISSING, .kind = Spec::SKIP, .dst = nullptr, .required = false},
+            {.tag = T_KNOBS, .kind = Spec::STR, .dst = &out.knobsJson, .required = true},
+            {.tag = T_TARGET, .kind = Spec::STR, .dst = &out.target, .required = true},
+            {.tag = T_FUSION, .kind = Spec::STR, .dst = &out.fusionJson, .required = true},
+            {.tag = T_EMIT, .kind = Spec::U64, .dst = &out.emit, .required = true},
+            {.tag = T_STD_VERSION, .kind = Spec::STR, .dst = &out.stdVersion, .required = true},
+            {.tag = T_TEST_FAULT, .kind = Spec::U64, .dst = &out.testFault, .required = false}},
+           "compile request");
        !e.empty())
+    {
         return e;
+    }
     for(const Field& f : fs)
     {
         if(f.tag != T_MODULE && f.tag != T_MISSING)
+        {
             continue;
-        if(out.modules.size() + out.missingModules.size() >= kMaxModules)
-            return "protocol: more than " + std::to_string(kMaxModules) + " modules";
+        }
+        if(out.modules.size() + out.missingModules.size() >= MAX_MODULES)
+        {
+            return "protocol: more than " + std::to_string(MAX_MODULES) + " modules";
+        }
         std::vector<Field> sub;
         if(auto e = fields(f.p, f.n, sub); !e.empty())
+        {
             return e;
+        }
         if(f.tag == T_MODULE)
         {
             Module m;
-            if(auto e = decodeFlat(sub,
-                                   {{T_MOD_NAME, Spec::Str, &m.name, true},
-                                    {T_MOD_PATH, Spec::Str, &m.path, true},
-                                    {T_MOD_CHUNK, Spec::Str, &m.chunk, true},
-                                    {T_MOD_TEXT, Spec::Str, &m.text, true}},
-                                   "module");
+            if(auto e = decodeFlat(
+                   sub,
+                   {{.tag = T_MOD_NAME, .kind = Spec::STR, .dst = &m.name, .required = true},
+                    {.tag = T_MOD_PATH, .kind = Spec::STR, .dst = &m.path, .required = true},
+                    {.tag = T_MOD_CHUNK, .kind = Spec::STR, .dst = &m.chunk, .required = true},
+                    {.tag = T_MOD_TEXT, .kind = Spec::STR, .dst = &m.text, .required = true}},
+                   "module");
                !e.empty())
+            {
                 return e;
+            }
             out.modules.push_back(std::move(m));
         }
         else
         {
-            std::string name, searched;
-            if(auto e = decodeFlat(sub,
-                                   {{T_MOD_NAME, Spec::Str, &name, true},
-                                    {T_MOD_SEARCHED, Spec::Str, &searched, true}},
-                                   "missing module");
+            std::string name;
+            std::string searched;
+            if(auto e = decodeFlat(
+                   sub,
+                   {{.tag = T_MOD_NAME, .kind = Spec::STR, .dst = &name, .required = true},
+                    {.tag = T_MOD_SEARCHED, .kind = Spec::STR, .dst = &searched, .required = true}},
+                   "missing module");
                !e.empty())
+            {
                 return e;
+            }
             out.missingModules.emplace_back(std::move(name), std::move(searched));
         }
     }
@@ -458,30 +531,41 @@ std::string decodeResult(const std::vector<uint8_t>& payload, ResultMsg& out)
 {
     std::vector<Field> fs;
     if(auto e = fields(payload.data(), payload.size(), fs); !e.empty())
+    {
         return e;
-    if(auto e = decodeFlat(fs,
-                           {{T_ID, Spec::U64, &out.id, true},
-                            {T_STAGE, Spec::U64, &out.stage, true},
-                            {T_FAILURE, Spec::U64, &out.failure, true},
-                            {T_DIAG, Spec::Str, &out.diag, true},
-                            {T_KEY, Spec::Str, &out.key, true},
-                            {T_METADATA, Spec::Str, &out.metadataJson, true},
-                            {T_CODE_OBJECT, Spec::Blob, &out.codeObject, true},
-                            {T_BIR, Spec::Str, &out.bir, true},
-                            {T_LLVM, Spec::Str, &out.llvm, true},
-                            {T_ISA, Spec::Str, &out.isa, true},
-                            {T_WORKER_US, Spec::U64, &out.workerMicros, true},
-                            {T_MAX_RSS, Spec::U64, &out.maxRssKb, true},
-                            {T_EXITING, Spec::U64, &out.exiting, true}},
-                           "result");
+    }
+    if(auto e = decodeFlat(
+           fs,
+           {{.tag = T_ID, .kind = Spec::U64, .dst = &out.id, .required = true},
+            {.tag = T_STAGE, .kind = Spec::U64, .dst = &out.stage, .required = true},
+            {.tag = T_FAILURE, .kind = Spec::U64, .dst = &out.failure, .required = true},
+            {.tag = T_DIAG, .kind = Spec::STR, .dst = &out.diag, .required = true},
+            {.tag = T_KEY, .kind = Spec::STR, .dst = &out.key, .required = true},
+            {.tag = T_METADATA, .kind = Spec::STR, .dst = &out.metadataJson, .required = true},
+            {.tag = T_CODE_OBJECT, .kind = Spec::BLOB, .dst = &out.codeObject, .required = true},
+            {.tag = T_BIR, .kind = Spec::STR, .dst = &out.bir, .required = true},
+            {.tag = T_LLVM, .kind = Spec::STR, .dst = &out.llvm, .required = true},
+            {.tag = T_ISA, .kind = Spec::STR, .dst = &out.isa, .required = true},
+            {.tag = T_WORKER_US, .kind = Spec::U64, .dst = &out.workerMicros, .required = true},
+            {.tag = T_MAX_RSS, .kind = Spec::U64, .dst = &out.maxRssKb, .required = true},
+            {.tag = T_EXITING, .kind = Spec::U64, .dst = &out.exiting, .required = true}},
+           "result");
        !e.empty())
+    {
         return e;
-    if(out.stage > static_cast<uint64_t>(Stage::Internal))
+    }
+    if(out.stage > static_cast<uint64_t>(Stage::INTERNAL))
+    {
         return "protocol: result stage " + std::to_string(out.stage) + " out of range";
-    if(out.failure > static_cast<uint64_t>(Failure::Spawn))
+    }
+    if(out.failure > static_cast<uint64_t>(Failure::SPAWN))
+    {
         return "protocol: result failure class " + std::to_string(out.failure) + " out of range";
+    }
     if(out.exiting > 1)
+    {
         return "protocol: result exiting flag out of range";
+    }
     return {};
 }
 

@@ -94,8 +94,8 @@ private:
 JitkcArgs rmsnormProblem()
 {
     auto args = makeJitkcArgs();
-    jitkc_args_set_int(args.get(), "rows", 8);
-    jitkc_args_set_int(args.get(), "cols", 4096);
+    jitkcArgsSetInt(args.get(), "rows", 8);
+    jitkcArgsSetInt(args.get(), "cols", 4096);
     return args;
 }
 
@@ -193,18 +193,18 @@ TEST(TestJitkcPrebuilt, KpackEntryResolvesItsDescriptorThroughJitkcDescriptor)
     const Context context("gfx942");
     const auto problem = rmsnormProblem();
 
-    EXPECT_EQ(jitkcCheck(context.get(),
-                         aotDefinition(directory, 0x01, "gfx942", defaultKnobs()),
-                         *problem),
+    EXPECT_EQ(checkJitkcMatch(context.get(),
+                              aotDefinition(directory, 0x01, "gfx942", defaultKnobs()),
+                              *problem),
               "");
 
     // The descriptor's constraints apply to the artifact's knobs: block 96 is not a
     // multiple of gfx942's wave size.
     auto badKnobs = defaultKnobs();
     badKnobs["block"] = 96;
-    EXPECT_NE(
-        jitkcCheck(context.get(), aotDefinition(directory, 0x02, "gfx942", badKnobs), *problem),
-        "");
+    EXPECT_NE(checkJitkcMatch(
+                  context.get(), aotDefinition(directory, 0x02, "gfx942", badKnobs), *problem),
+              "");
 }
 
 TEST(TestJitkcPrebuilt, KpackEntryWithoutJitkcDescriptorIsRefused)
@@ -214,7 +214,7 @@ TEST(TestJitkcPrebuilt, KpackEntryWithoutJitkcDescriptorIsRefused)
     const Context context("gfx942");
     auto kernel = aotDefinition(directory, 0x03, "gfx942", defaultKnobs());
     kernel.metadata["jitkc_descriptor"] = std::string();
-    EXPECT_EQ(statusOf([&] { jitkcCheck(context.get(), kernel, *rmsnormProblem()); }),
+    EXPECT_EQ(statusOf([&] { checkJitkcMatch(context.get(), kernel, *rmsnormProblem()); }),
               HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
 }
 
@@ -226,13 +226,13 @@ TEST(TestJitkcPrebuilt, DescriptorOutsideTheTreeIsRefused)
     auto kernel = aotDefinition(directory, 0x04, "gfx942", defaultKnobs());
     kernel.treeRoot = directory;
     kernel.metadata["jitkc_descriptor"] = std::string("../rmsnorm/../../outside.jitkcd.json");
-    EXPECT_EQ(statusOf([&] { jitkcCheck(context.get(), kernel, *rmsnormProblem()); }),
+    EXPECT_EQ(statusOf([&] { checkJitkcMatch(context.get(), kernel, *rmsnormProblem()); }),
               HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
 
     auto jit = jitDefinition(directory, 0x05);
     jit.treeRoot = directory;
     jit.source.sourceFile = "../outside.jitkcd.json";
-    EXPECT_EQ(statusOf([&] { jitkcCheck(context.get(), jit, *rmsnormProblem()); }),
+    EXPECT_EQ(statusOf([&] { checkJitkcMatch(context.get(), jit, *rmsnormProblem()); }),
               HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
 }
 
@@ -255,7 +255,7 @@ TEST(TestJitkcPrebuilt, MalformedArtifactIsRefused)
         SCOPED_TRACE(text);
         auto kernel = aotDefinition(directory, 0x06, "gfx942", defaultKnobs());
         kernel.metadata["jitkc_artifact"] = text;
-        EXPECT_EQ(statusOf([&] { jitkcCheck(context.get(), kernel, *rmsnormProblem()); }),
+        EXPECT_EQ(statusOf([&] { checkJitkcMatch(context.get(), kernel, *rmsnormProblem()); }),
                   HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
     }
 }
@@ -300,7 +300,7 @@ TEST(TestJitkcPrebuilt, DescriptorReachedThroughALinkIsRefused)
         kernel.originDirectory = tree;
         kernel.treeRoot = tree;
         kernel.metadata["jitkc_descriptor"] = std::string(through) + "/rmsnorm.jitkcd.json";
-        EXPECT_EQ(statusOf([&] { jitkcCheck(context.get(), kernel, *rmsnormProblem()); }),
+        EXPECT_EQ(statusOf([&] { checkJitkcMatch(context.get(), kernel, *rmsnormProblem()); }),
                   HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
     }
 }
@@ -318,7 +318,7 @@ TEST(TestJitkcPrebuilt, DotDotPrefixedDirectoryIsInsideTheTree)
     kernel.originDirectory = tree;
     kernel.treeRoot = tree;
     kernel.metadata["jitkc_descriptor"] = std::string("..bundle/rmsnorm.jitkcd.json");
-    EXPECT_EQ(jitkcCheck(context.get(), kernel, *rmsnormProblem()), "");
+    EXPECT_EQ(checkJitkcMatch(context.get(), kernel, *rmsnormProblem()), "");
 }
 
 TEST(TestJitkcPrebuilt, JitkcFieldsAreAbsentFromEveryKey)
@@ -331,12 +331,13 @@ TEST(TestJitkcPrebuilt, JitkcFieldsAreAbsentFromEveryKey)
     {
         for(const auto* kernel : {&aot, &jit})
         {
-            const std::string key = jitkcCompileKey(*kernel, "gfx942", fusion);
+            const std::string key = computeJitkcCompileKey(*kernel, "gfx942", fusion);
             EXPECT_EQ(key.find("jitkc_"), std::string::npos) << key;
             EXPECT_EQ(key.find("schema\":\"jitkc.artifact"), std::string::npos) << key;
         }
         // The same descriptor, knob vector, target and fusion: one key, whichever shape.
-        EXPECT_EQ(jitkcCompileKey(aot, "gfx942", fusion), jitkcCompileKey(jit, "gfx942", fusion));
+        EXPECT_EQ(computeJitkcCompileKey(aot, "gfx942", fusion),
+                  computeJitkcCompileKey(jit, "gfx942", fusion));
     }
 }
 
@@ -345,9 +346,9 @@ TEST(TestJitkcPrebuilt, KeysSeparateFusionAndTarget)
     const auto directory = rmsnormSourceDirectory();
     SKIP_WITHOUT_RMSNORM_SOURCE(directory);
     const auto aot = aotDefinition(directory, 0x09, "gfx942", defaultKnobs());
-    const std::string unfused = jitkcCompileKey(aot, "gfx942", nullptr);
-    EXPECT_NE(unfused, jitkcCompileKey(aot, "gfx942", RELU_FUSION));
-    EXPECT_NE(unfused, jitkcCompileKey(aot, "gfx950", nullptr));
+    const std::string unfused = computeJitkcCompileKey(aot, "gfx942", nullptr);
+    EXPECT_NE(unfused, computeJitkcCompileKey(aot, "gfx942", RELU_FUSION));
+    EXPECT_NE(unfused, computeJitkcCompileKey(aot, "gfx950", nullptr));
     EXPECT_EQ(unfused.substr(unfused.size() - 5), "|none");
 }
 
@@ -360,7 +361,7 @@ TEST(TestJitkcPrebuilt, ArtifactKnobsAreTheKnobVector)
     auto knobs = defaultKnobs();
     knobs["block"] = 512;
     const auto aot = aotDefinition(directory, 0x0A, "gfx942", knobs);
-    const std::string key = jitkcCompileKey(aot, "gfx942", nullptr);
+    const std::string key = computeJitkcCompileKey(aot, "gfx942", nullptr);
     EXPECT_NE(key.find("\"block\":512"), std::string::npos) << key;
     EXPECT_EQ(key.find("\"block\":256"), std::string::npos) << key;
 }
@@ -382,9 +383,9 @@ TEST(TestJitkcPrebuilt, FusedFailureLeavesTheUnfusedMatch)
     EXPECT_EQ(statusOf([&] { loadJitkcKernel(context.get(), aot, FAILING_FUSION); }),
               HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
 
-    EXPECT_EQ(jitkcCheck(context.get(), aot, *problem), "");
+    EXPECT_EQ(checkJitkcMatch(context.get(), aot, *problem), "");
     // The JIT twin shares the unfused key, which the fused failure did not touch.
-    EXPECT_EQ(jitkcCheck(context.get(), jitDefinition(directory, 0x0C), *problem), "");
+    EXPECT_EQ(checkJitkcMatch(context.get(), jitDefinition(directory, 0x0C), *problem), "");
 }
 
 #endif // HKP_JITKC_KERNELS_DIR
@@ -463,11 +464,11 @@ hipdnnPluginStatus_t tryLoad(const MatchContext& context,
 TEST_F(TestJitkcPrebuiltOnDevice, UnfusedPlanRunsTheShippedObject)
 {
     const auto kernel = variant(0x01);
-    EXPECT_EQ(jitkcCheck(context(), kernel, *rmsnormProblem()), "");
+    EXPECT_EQ(checkJitkcMatch(context(), kernel, *rmsnormProblem()), "");
     std::optional<JitkcLoadedKernel> loaded;
     ASSERT_EQ(tryLoad(context(), kernel, nullptr, loaded), HIPDNN_PLUGIN_STATUS_SUCCESS);
     EXPECT_TRUE(loaded->prebuilt);
-    EXPECT_EQ(std::string(jitkc_artifact_symbol(loaded->artifact.get())), kernel.source.symbol);
+    EXPECT_EQ(std::string(jitkcArtifactSymbol(loaded->artifact.get())), kernel.source.symbol);
 
     // Memoized per (UKD id, target): a second load answers from the memo.
     std::optional<JitkcLoadedKernel> again;
@@ -482,7 +483,7 @@ TEST_F(TestJitkcPrebuiltOnDevice, UnfusedPlanRunsTheShippedObject)
     ASSERT_EQ(tryLoad(context(), kernel, nullptr, reloaded), HIPDNN_PLUGIN_STATUS_SUCCESS);
     EXPECT_TRUE(reloaded->prebuilt);
     EXPECT_NE(reloaded->artifact, loaded->artifact);
-    EXPECT_EQ(std::string(jitkc_artifact_symbol(loaded->artifact.get())), kernel.source.symbol);
+    EXPECT_EQ(std::string(jitkcArtifactSymbol(loaded->artifact.get())), kernel.source.symbol);
 }
 
 TEST_F(TestJitkcPrebuiltOnDevice, FusedPlanJitCompilesTheArtifactKnobs)
@@ -495,8 +496,7 @@ TEST_F(TestJitkcPrebuiltOnDevice, FusedPlanJitCompilesTheArtifactKnobs)
     }
     ASSERT_EQ(status, HIPDNN_PLUGIN_STATUS_SUCCESS);
     EXPECT_FALSE(loaded->prebuilt);
-    const auto metadata
-        = nlohmann::json::parse(jitkc_artifact_metadata_json(loaded->artifact.get()));
+    const auto metadata = nlohmann::json::parse(jitkcArtifactMetadataJson(loaded->artifact.get()));
     EXPECT_EQ(metadata.at("knobs"), artifactKnobs());
 }
 
@@ -551,7 +551,7 @@ TEST_F(TestJitkcPrebuiltOnDevice, FusedFailureThenUnfusedStillRunsPrebuilt)
     std::optional<JitkcLoadedKernel> loaded;
     EXPECT_EQ(tryLoad(context(), kernel, FAILING_FUSION, loaded),
               HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
-    EXPECT_EQ(jitkcCheck(context(), kernel, *rmsnormProblem()), "");
+    EXPECT_EQ(checkJitkcMatch(context(), kernel, *rmsnormProblem()), "");
     ASSERT_EQ(tryLoad(context(), kernel, nullptr, loaded), HIPDNN_PLUGIN_STATUS_SUCCESS);
     EXPECT_TRUE(loaded->prebuilt);
 }

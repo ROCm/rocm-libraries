@@ -34,11 +34,13 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -68,7 +70,8 @@ int gFailures = 0;
 #define CHECK(cond, ...)                                                  \
     do                                                                    \
     {                                                                     \
-        if(!(cond))                                                       \
+        const bool checkPassed = static_cast<bool>(cond);                 \
+        if(!checkPassed)                                                  \
         {                                                                 \
             ++gFailures;                                                  \
             std::printf("  FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
@@ -84,14 +87,14 @@ fs::path gBuildDir;
 
 std::mutex gLogMutex;
 std::vector<std::string> gLog;
-void logSink(int level, const char* msg, void*)
+void logSink(int level, const char* msg, void* /*user*/)
 {
-    std::lock_guard<std::mutex> l(gLogMutex);
+    const std::lock_guard<std::mutex> l(gLogMutex);
     gLog.push_back(std::to_string(level) + " " + msg);
 }
 std::vector<std::string> takeLog()
 {
-    std::lock_guard<std::mutex> l(gLogMutex);
+    const std::lock_guard<std::mutex> l(gLogMutex);
     std::vector<std::string> v;
     v.swap(gLog);
     return v;
@@ -102,7 +105,7 @@ std::vector<std::string> takeLog()
 std::string readText(const fs::path& p)
 {
     std::ifstream f(p, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
 }
 
 struct CtxOpts
@@ -113,43 +116,43 @@ struct CtxOpts
     uint64_t memoryCap = 0;
 };
 
-jitkc_context* makeCtx(const CtxOpts& o)
+jitkcContext_t* makeCtx(const CtxOpts& o)
 {
-    jitkc_context_options co{};
-    co.struct_size = sizeof(co);
-    co.worker_pool_size = o.pool;
-    co.worker_deadline_ms = o.deadlineMs;
-    co.worker_memory_cap_bytes = o.memoryCap;
-    co.worker_path = o.workerPath.empty() ? nullptr : o.workerPath.c_str();
-    jitkc_context* c = nullptr;
+    jitkcContextOptions_t co{};
+    co.structSize = sizeof(co);
+    co.workerPoolSize = o.pool;
+    co.workerDeadlineMs = o.deadlineMs;
+    co.workerMemoryCapBytes = o.memoryCap;
+    co.workerPath = o.workerPath.empty() ? nullptr : o.workerPath.c_str();
+    jitkcContext_t* c = nullptr;
     if((o.local ? jitkc::api::contextCreate(&co, jitkc::localCompiler(), &c)
-                : jitkc_context_create(&co, &c))
-       != JITKC_OK)
+                : jitkcContextCreate(&co, &c))
+       != JITKC_STATUS_SUCCESS)
     {
-        std::printf("jitkc_context_create failed\n");
+        std::printf("jitkcContextCreate failed\n");
         std::exit(2);
     }
     return c;
 }
 
-json stats(jitkc_context* c)
+json stats(jitkcContext_t* c)
 {
-    return json::parse(jitkc_context_worker_stats_json(c));
+    return json::parse(jitkcContextWorkerStatsJson(c));
 }
 
 struct Res
 {
-    jitkc_status st = JITKC_OK;
+    jitkcStatus_t st = JITKC_STATUS_SUCCESS;
     std::vector<uint8_t> co;
     std::string key, md, diag, texts; // texts: emitted BIR + LLVM + ISA
-    jitkc_failure failure = JITKC_FAILURE_NONE;
+    jitkcFailure_t failure = JITKC_FAILURE_NONE;
     bool cached = false;
     double ms = 0;
 };
 
 // Compiles a descriptor file (or, with `extra`, its text plus a trailing Lua comment: same kernel,
 // another content key).
-Res compileDesc(jitkc_context* ctx,
+Res compileDesc(jitkcContext_t* ctx,
                 const std::string& desc,
                 const std::string& target,
                 const std::string& extra = "",
@@ -157,55 +160,65 @@ Res compileDesc(jitkc_context* ctx,
                 uint32_t emit = 0)
 {
     Res r;
-    jitkc_kernel* k = nullptr;
-    jitkc_diag* d = nullptr;
+    jitkcKernel_t* k = nullptr;
+    jitkcDiag_t* d = nullptr;
     if(extra.empty())
-        r.st = jitkc_kernel_load_file(ctx, desc.c_str(), &k, &d);
+    {
+        r.st = jitkcKernelLoadFile(ctx, desc.c_str(), &k, &d);
+    }
     else
     {
-        std::string dj = readText(desc);
+        const std::string dj = readText(desc);
         json dd = json::parse(dj);
-        std::string kt = readText(fs::path(desc).parent_path() / dd["kernel"].get<std::string>())
-                         + "\n-- " + extra + "\n";
-        r.st = jitkc_kernel_load(ctx, dj.c_str(), kt.c_str(), &k, &d);
+        const std::string kt
+            = readText(fs::path(desc).parent_path() / dd["kernel"].get<std::string>()) + "\n-- "
+              + extra + "\n";
+        r.st = jitkcKernelLoad(ctx, dj.c_str(), kt.c_str(), &k, &d);
     }
-    if(r.st != JITKC_OK)
+    if(r.st != JITKC_STATUS_SUCCESS)
     {
-        r.diag = d ? jitkc_diag_message(d) : "";
-        jitkc_diag_destroy(d);
+        r.diag = (d != nullptr) ? jitkcDiagMessage(d) : "";
+        jitkcDiagDestroy(d);
         return r;
     }
-    jitkc_knobs* kn = nullptr;
-    jitkc_knobs_create(k, &kn);
+    jitkcKnobs_t* kn = nullptr;
+    jitkcKnobsCreate(k, &kn);
     if(!knobsJson.empty())
-        jitkc_knobs_set_json(kn, knobsJson.c_str(), nullptr);
-    jitkc_compile_options opts{sizeof(opts), emit, nullptr};
-    jitkc_artifact* a = nullptr;
+    {
+        jitkcKnobsSetJson(kn, knobsJson.c_str(), nullptr);
+    }
+    const jitkcCompileOptions_t opts{
+        .structSize = sizeof(opts), .emit = emit, .fusionJson = nullptr};
+    jitkcArtifact_t* a = nullptr;
     const auto t0 = Clock::now();
-    r.st = jitkc_compile(ctx, k, kn, target.c_str(), &opts, &a, &d);
+    r.st = jitkcCompile(ctx, k, kn, target.c_str(), &opts, &a, &d);
     r.ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-    if(r.st == JITKC_OK)
+    if(r.st == JITKC_STATUS_SUCCESS)
     {
         const void* p = nullptr;
         size_t n = 0;
-        jitkc_artifact_code_object(a, &p, &n);
+        jitkcArtifactCodeObject(a, &p, &n);
         r.co.assign(static_cast<const uint8_t*>(p), static_cast<const uint8_t*>(p) + n);
-        r.key = jitkc_artifact_key(a);
-        r.md = jitkc_artifact_metadata_json(a);
+        r.key = jitkcArtifactKey(a);
+        r.md = jitkcArtifactMetadataJson(a);
         for(const char* w : {"bir", "llvm", "isa"})
-            if(const char* t = jitkc_artifact_text(a, w))
+        {
+            if(const char* t = jitkcArtifactText(a, w))
+            {
                 r.texts += std::string(w) + ":" + t + "\n";
-        jitkc_artifact_destroy(a);
+            }
+        }
+        jitkcArtifactDestroy(a);
     }
     else
     {
-        r.diag = d ? jitkc_diag_message(d) : "";
-        r.failure = jitkc_diag_failure(d);
-        r.cached = jitkc_diag_cached(d) != 0;
-        jitkc_diag_destroy(d);
+        r.diag = (d != nullptr) ? jitkcDiagMessage(d) : "";
+        r.failure = jitkcDiagFailure(d);
+        r.cached = jitkcDiagCached(d) != 0;
+        jitkcDiagDestroy(d);
     }
-    jitkc_knobs_destroy(kn);
-    jitkc_kernel_destroy(k);
+    jitkcKnobsDestroy(kn);
+    jitkcKernelDestroy(k);
     return r;
 }
 
@@ -213,10 +226,14 @@ std::vector<std::string> descriptors(const std::string& dir)
 {
     std::vector<std::string> out;
     for(const auto& e : fs::recursive_directory_iterator(dir))
+    {
         if(e.is_regular_file() && e.path().string().size() > 10
            && e.path().string().ends_with(".jitkcd.json"))
+        {
             out.push_back(e.path().string());
-    std::sort(out.begin(), out.end());
+        }
+    }
+    std::ranges::sort(out);
     return out;
 }
 
@@ -230,8 +247,8 @@ std::string desc(const char* rel)
 struct FaultCase
 {
     const char* name;
-    jitkc_status status;
-    jitkc_failure failure;
+    jitkcStatus_t status;
+    jitkcFailure_t failure;
     const char* diagHas;
 };
 
@@ -239,18 +256,19 @@ int testFaults()
 {
     std::printf("== faults\n");
     tp::setEnv("JITKC_WORKER_TEST_FAULTS", "1");
-    jitkc_set_log_callback(logSink, nullptr);
+    jitkcSetLogCallback(logSink, nullptr);
     CtxOpts o;
     o.workerPath = (gBuildDir / tp::exeName("jitkc-worker-testfaults")).string();
     o.pool = 1;
     o.deadlineMs = 4000;
     o.memoryCap = 1ull << 30;
-    jitkc_context* ctx = makeCtx(o);
-    const std::string va = desc("vadd/vadd.jitkcd.json"), rms = desc("rownorm/rownorm.jitkcd.json");
+    jitkcContext_t* ctx = makeCtx(o);
+    const std::string va = desc("vadd/vadd.jitkcd.json");
+    const std::string rms = desc("rownorm/rownorm.jitkcd.json");
 
     // Warm: one worker up and healthy.
-    Res warm = compileDesc(ctx, va, "gfx1151");
-    CHECK(warm.st == JITKC_OK, "warm-up compile: %s", warm.diag.c_str());
+    const Res warm = compileDesc(ctx, va, "gfx1151");
+    CHECK(warm.st == JITKC_STATUS_SUCCESS, "warm-up compile: %s", warm.diag.c_str());
 
 #if defined(_WIN32)
     // How the host words a crash (src/worker/process.cpp): an NTSTATUS exception code; abort() exits with 3.
@@ -260,30 +278,72 @@ int testFaults()
     const char* const kSegv = "signal 11";
     const char* const kAbort = "signal 6";
 #endif
-    const FaultCase cases[] = {
-        {"segv", JITKC_ERROR_WORKER, JITKC_FAILURE_CRASH, kSegv},
-        {"segv-unrecovered", JITKC_ERROR_WORKER, JITKC_FAILURE_CRASH, kSegv},
-        {"abort", JITKC_ERROR_WORKER, JITKC_FAILURE_ABORT, kAbort},
-        {"abort-unrecovered", JITKC_ERROR_WORKER, JITKC_FAILURE_ABORT, kAbort},
-        {"hang", JITKC_ERROR_WORKER, JITKC_FAILURE_TIMEOUT, "no result within 4000 ms"},
-        {"memory", JITKC_ERROR_WORKER, JITKC_FAILURE_MEMORY, "out of memory"},
-        {"llvm-fatal",
-         JITKC_ERROR_COMPILE,
-         JITKC_FAILURE_LLVM_FATAL,
-         "LLVM rejected the kernel with a fatal error: Cannot select"},
-        {"lld-fatal",
-         JITKC_ERROR_COMPILE,
-         JITKC_FAILURE_LLD,
-         "section header table goes past the end of the file"},
-        {"exit", JITKC_ERROR_WORKER, JITKC_FAILURE_CRASH, "exit code 1"},
-        {"bad-magic", JITKC_ERROR_WORKER, JITKC_FAILURE_PROTOCOL, "bad frame magic"},
-        {"oversize", JITKC_ERROR_WORKER, JITKC_FAILURE_PROTOCOL, "exceeds the bound"},
-        {"truncated", JITKC_ERROR_WORKER, JITKC_FAILURE_PROTOCOL, "truncated"},
-        {"bad-field", JITKC_ERROR_WORKER, JITKC_FAILURE_PROTOCOL, "exceeds the 1 bytes left"},
-        {"bad-checksum", JITKC_ERROR_WORKER, JITKC_FAILURE_PROTOCOL, "checksum mismatch"},
-        {"wrong-key", JITKC_ERROR_WORKER, JITKC_FAILURE_PROTOCOL, "is not the request's key"},
-        {"deep-json", JITKC_ERROR_WORKER, JITKC_FAILURE_PROTOCOL, "nests deeper than 64 levels"},
-    };
+    const auto cases = std::to_array<FaultCase>({
+        {.name = "segv",
+         .status = JITKC_STATUS_WORKER_ERROR,
+         .failure = JITKC_FAILURE_CRASH,
+         .diagHas = kSegv},
+        {.name = "segv-unrecovered",
+         .status = JITKC_STATUS_WORKER_ERROR,
+         .failure = JITKC_FAILURE_CRASH,
+         .diagHas = kSegv},
+        {.name = "abort",
+         .status = JITKC_STATUS_WORKER_ERROR,
+         .failure = JITKC_FAILURE_ABORT,
+         .diagHas = kAbort},
+        {.name = "abort-unrecovered",
+         .status = JITKC_STATUS_WORKER_ERROR,
+         .failure = JITKC_FAILURE_ABORT,
+         .diagHas = kAbort},
+        {.name = "hang",
+         .status = JITKC_STATUS_WORKER_ERROR,
+         .failure = JITKC_FAILURE_TIMEOUT,
+         .diagHas = "no result within 4000 ms"},
+        {.name = "memory",
+         .status = JITKC_STATUS_WORKER_ERROR,
+         .failure = JITKC_FAILURE_MEMORY,
+         .diagHas = "out of memory"},
+        {.name = "llvm-fatal",
+         .status = JITKC_STATUS_COMPILE_ERROR,
+         .failure = JITKC_FAILURE_LLVM_FATAL,
+         .diagHas = "LLVM rejected the kernel with a fatal error: Cannot select"},
+        {.name = "lld-fatal",
+         .status = JITKC_STATUS_COMPILE_ERROR,
+         .failure = JITKC_FAILURE_LLD,
+         .diagHas = "section header table goes past the end of the file"},
+        {.name = "exit",
+         .status = JITKC_STATUS_WORKER_ERROR,
+         .failure = JITKC_FAILURE_CRASH,
+         .diagHas = "exit code 1"},
+        {.name = "bad-magic",
+         .status = JITKC_STATUS_WORKER_ERROR,
+         .failure = JITKC_FAILURE_PROTOCOL,
+         .diagHas = "bad frame magic"},
+        {.name = "oversize",
+         .status = JITKC_STATUS_WORKER_ERROR,
+         .failure = JITKC_FAILURE_PROTOCOL,
+         .diagHas = "exceeds the bound"},
+        {.name = "truncated",
+         .status = JITKC_STATUS_WORKER_ERROR,
+         .failure = JITKC_FAILURE_PROTOCOL,
+         .diagHas = "truncated"},
+        {.name = "bad-field",
+         .status = JITKC_STATUS_WORKER_ERROR,
+         .failure = JITKC_FAILURE_PROTOCOL,
+         .diagHas = "exceeds the 1 bytes left"},
+        {.name = "bad-checksum",
+         .status = JITKC_STATUS_WORKER_ERROR,
+         .failure = JITKC_FAILURE_PROTOCOL,
+         .diagHas = "checksum mismatch"},
+        {.name = "wrong-key",
+         .status = JITKC_STATUS_WORKER_ERROR,
+         .failure = JITKC_FAILURE_PROTOCOL,
+         .diagHas = "is not the request's key"},
+        {.name = "deep-json",
+         .status = JITKC_STATUS_WORKER_ERROR,
+         .failure = JITKC_FAILURE_PROTOCOL,
+         .diagHas = "nests deeper than 64 levels"},
+    });
     std::printf("  %-18s %-8s %-11s %-6s %-7s %-9s %s\n",
                 "fault",
                 "ms",
@@ -305,19 +365,19 @@ int testFaults()
         std::vector<uint64_t> pidsBefore = before["pids"].get<std::vector<uint64_t>>();
 
         jitkc::worker::setThreadTestFault(f);
-        Res r = compileDesc(ctx, va, "gfx1151", std::string("fault ") + c.name);
-        jitkc::worker::setThreadTestFault(jitkc::worker::TestFault::None);
+        const Res r = compileDesc(ctx, va, "gfx1151", std::string("fault ") + c.name);
+        jitkc::worker::setThreadTestFault(jitkc::worker::TestFault::NONE);
         CHECK(r.st == c.status,
               "%s: status %d (%s), want %d",
               c.name,
               r.st,
-              jitkc_status_string(r.st),
+              jitkcStatusString(r.st),
               c.status);
         CHECK(r.failure == c.failure,
               "%s: class %s, want %s",
               c.name,
-              jitkc_failure_string(r.failure),
-              jitkc_failure_string(c.failure));
+              jitkcFailureString(r.failure),
+              jitkcFailureString(c.failure));
         CHECK(r.diag.find(c.diagHas) != std::string::npos,
               "%s: diagnostic lacks '%s': %s",
               c.name,
@@ -326,12 +386,16 @@ int testFaults()
         CHECK(!r.cached, "%s: first failure claims to be cached", c.name);
 
         // Logged, once, with the class.
-        std::vector<std::string> lines = takeLog();
+        const std::vector<std::string> lines = takeLog();
         int classLines = 0;
         for(const std::string& l : lines)
-            if(l.find(std::string(" ") + jitkc_failure_string(c.failure) + ":") != std::string::npos
+        {
+            if(l.find(std::string(" ") + jitkcFailureString(c.failure) + ":") != std::string::npos
                && l[0] == '1')
+            {
                 ++classLines;
+            }
+        }
         CHECK(classLines == 1,
               "%s: %d warning lines naming the class (log has %zu lines)",
               c.name,
@@ -340,49 +404,51 @@ int testFaults()
 
         // Negative cache: the same key fails again at once, without a request to a worker.
         json mid = stats(ctx);
-        Res again = compileDesc(ctx, va, "gfx1151", std::string("fault ") + c.name);
+        const Res again = compileDesc(ctx, va, "gfx1151", std::string("fault ") + c.name);
         json after = stats(ctx);
         CHECK(again.st == c.status && again.failure == c.failure && again.cached
                   && again.diag == r.diag,
               "%s: negative cache: status %d class %s cached %d",
               c.name,
               again.st,
-              jitkc_failure_string(again.failure),
+              jitkcFailureString(again.failure),
               again.cached);
         CHECK(
             after["requests"] == mid["requests"], "%s: negative-cache hit sent a request", c.name);
 
         // The next compile succeeds, on a new worker.
-        Res next = compileDesc(ctx, rms, "gfx1151", std::string("after ") + c.name);
+        const Res next = compileDesc(ctx, rms, "gfx1151", std::string("after ") + c.name);
         json end = stats(ctx);
         std::vector<uint64_t> pidsAfter = end["pids"].get<std::vector<uint64_t>>();
-        bool restarted = end["spawns"].get<uint64_t>() == before["spawns"].get<uint64_t>() + 1
-                         && pidsAfter.size() == 1
-                         && (pidsBefore.empty() || pidsAfter[0] != pidsBefore[0]);
-        CHECK(next.st == JITKC_OK, "%s: next compile: %s", c.name, next.diag.c_str());
+        const bool restarted = end["spawns"].get<uint64_t>() == before["spawns"].get<uint64_t>() + 1
+                               && pidsAfter.size() == 1
+                               && (pidsBefore.empty() || pidsAfter[0] != pidsBefore[0]);
+        CHECK(next.st == JITKC_STATUS_SUCCESS, "%s: next compile: %s", c.name, next.diag.c_str());
         CHECK(restarted,
               "%s: worker not replaced (spawns %s -> %s)",
               c.name,
               before["spawns"].dump().c_str(),
               end["spawns"].dump().c_str());
-        for(uint64_t p : pidsBefore)
+        for(const uint64_t p : pidsBefore)
+        {
             CHECK(tp::processGone(p),
                   "%s: old worker %llu still alive",
                   c.name,
                   static_cast<unsigned long long>(p));
-        std::string d1 = r.diag.substr(0, r.diag.find('\n'));
+        }
+        const std::string d1 = r.diag.substr(0, r.diag.find('\n'));
         std::printf("  %-18s %-8.0f %-11s %-6s %-7s %-9s %.110s\n",
                     c.name,
                     r.ms,
-                    jitkc_failure_string(r.failure),
+                    jitkcFailureString(r.failure),
                     classLines == 1 ? "yes" : "NO",
                     again.cached ? "yes" : "NO",
-                    next.st == JITKC_OK && restarted ? "yes" : "NO",
+                    next.st == JITKC_STATUS_SUCCESS && restarted ? "yes" : "NO",
                     d1.c_str());
     }
-    jitkc_context_destroy(ctx);
+    jitkcContextDestroy(ctx);
     CHECK(tp::childProcesses().empty(), "worker processes left after the context was destroyed");
-    jitkc_set_log_callback(nullptr, nullptr);
+    jitkcSetLogCallback(nullptr, nullptr);
     tp::unsetEnv("JITKC_WORKER_TEST_FAULTS");
     return 0;
 }
@@ -391,7 +457,7 @@ int testFaults()
 int testGating()
 {
     std::printf("== gating\n");
-    jitkc_set_log_callback(logSink, nullptr);
+    jitkcSetLogCallback(logSink, nullptr);
     const std::string va = desc("vadd/vadd.jitkcd.json");
     for(int i = 0; i < 2; ++i)
     {
@@ -400,27 +466,27 @@ int testGating()
             = (gBuildDir / tp::exeName(i == 0 ? "jitkc-worker" : "jitkc-worker-testfaults"))
                   .string();
         tp::unsetEnv("JITKC_WORKER_TEST_FAULTS");
-        jitkc_context* ctx = makeCtx(o);
-        jitkc::worker::setThreadTestFault(jitkc::worker::TestFault::Segv);
-        Res r = compileDesc(ctx, va, "gfx1151", "gating " + std::to_string(i));
-        jitkc::worker::setThreadTestFault(jitkc::worker::TestFault::None);
-        CHECK(r.st == JITKC_ERROR_WORKER && r.failure == JITKC_FAILURE_PROTOCOL
+        jitkcContext_t* ctx = makeCtx(o);
+        jitkc::worker::setThreadTestFault(jitkc::worker::TestFault::SEGV);
+        const Res r = compileDesc(ctx, va, "gfx1151", "gating " + std::to_string(i));
+        jitkc::worker::setThreadTestFault(jitkc::worker::TestFault::NONE);
+        CHECK(r.st == JITKC_STATUS_WORKER_ERROR && r.failure == JITKC_FAILURE_PROTOCOL
                   && r.diag.find("does not take fault-injection requests") != std::string::npos,
               "%s: %d %s %s",
               o.workerPath.c_str(),
               r.st,
-              jitkc_failure_string(r.failure),
+              jitkcFailureString(r.failure),
               r.diag.c_str());
         std::printf("  %-22s fault request -> %s: %s\n",
                     fs::path(o.workerPath).filename().string().c_str(),
-                    jitkc_failure_string(r.failure),
+                    jitkcFailureString(r.failure),
                     r.diag.c_str());
-        Res ok = compileDesc(ctx, va, "gfx1151");
-        CHECK(ok.st == JITKC_OK, "after refusal: %s", ok.diag.c_str());
-        jitkc_context_destroy(ctx);
+        const Res ok = compileDesc(ctx, va, "gfx1151");
+        CHECK(ok.st == JITKC_STATUS_SUCCESS, "after refusal: %s", ok.diag.c_str());
+        jitkcContextDestroy(ctx);
     }
     takeLog();
-    jitkc_set_log_callback(nullptr, nullptr);
+    jitkcSetLogCallback(nullptr, nullptr);
     return 0;
 }
 
@@ -446,12 +512,12 @@ json resJson(const Res& r)
 Res resFrom(const json& j, const fs::path& co)
 {
     Res r;
-    r.st = static_cast<jitkc_status>(j["st"].get<int>());
+    r.st = static_cast<jitkcStatus_t>(j["st"].get<int>());
     r.key = j["key"].get<std::string>();
     r.md = j["md"].get<std::string>();
     r.diag = j["diag"].get<std::string>();
     r.texts = j["texts"].get<std::string>();
-    r.failure = static_cast<jitkc_failure>(j["failure"].get<int>());
+    r.failure = static_cast<jitkcFailure_t>(j["failure"].get<int>());
     r.cached = j["cached"].get<bool>();
     std::string bytes = readText(co);
     r.co.assign(bytes.begin(), bytes.end());
@@ -463,11 +529,12 @@ Res resFrom(const json& j, const fs::path& co)
 // exits after one: the parent starts a new process for the remaining jobs.
 int inProcessChild(const std::string& jobsPath, const fs::path& outDir)
 {
-    json jobs = json::parse(readText(jobsPath)), results = json::array();
-    jitkc_context* ip = makeCtx({true});
+    const json jobs = json::parse(readText(jobsPath));
+    json results = json::array();
+    jitkcContext_t* ip = makeCtx({.local = true});
     for(const json& j : jobs)
     {
-        jitkc_negative_cache_clear();
+        jitkcNegativeCacheClear();
         Res r = compileDesc(ip,
                             j["desc"].get<std::string>(),
                             j["target"].get<std::string>(),
@@ -479,9 +546,11 @@ int inProcessChild(const std::string& jobsPath, const fs::path& outDir)
                    static_cast<std::streamsize>(r.co.size()));
         results.push_back(resJson(r));
         if(!jitkc::codegen::backend::optionsRefusal().empty())
+        {
             break;
+        }
     }
-    jitkc_context_destroy(ip);
+    jitkcContextDestroy(ip);
     std::ofstream(outDir / "results.json") << results.dump();
     return 0;
 }
@@ -497,13 +566,13 @@ std::vector<Res> inProcessResults(const std::vector<Job>& jobs)
     std::vector<Res> out;
     if(jitkc::codegen::toolchain::comgrSharesLlvm())
     {
-        jitkc_context* ip = makeCtx({true});
+        jitkcContext_t* ip = makeCtx({.local = true});
         for(const Job& j : jobs)
         {
-            jitkc_negative_cache_clear();
+            jitkcNegativeCacheClear();
             out.push_back(compileDesc(ip, j.desc, j.target, j.extra, "", j.emit));
         }
-        jitkc_context_destroy(ip);
+        jitkcContextDestroy(ip);
         return out;
     }
     const fs::path dir
@@ -516,26 +585,35 @@ std::vector<Res> inProcessResults(const std::vector<Job>& jobs)
         fs::create_directories(dir);
         json js = json::array();
         for(size_t i = out.size(); i < jobs.size(); ++i)
+        {
             js.push_back({{"desc", jobs[i].desc},
                           {"target", jobs[i].target},
                           {"extra", jobs[i].extra},
                           {"emit", jobs[i].emit}});
+        }
         std::ofstream(dir / "jobs.json") << js.dump();
-        std::string cmd = "\"" + tp::selfExe().string() + "\" inprocess \"" + gKernels + "\" \""
-                          + (dir / "jobs.json").string() + "\" \"" + dir.string() + "\"";
+        const std::string run = "\"" + tp::selfExe().string() + "\" inprocess \"" + gKernels
+                                + "\" \"" + (dir / "jobs.json").string() + "\" \"" + dir.string()
+                                + "\"";
 #if defined(_WIN32)
-        cmd = "\"" + cmd + "\""; // cmd.exe strips one pair of outer quotes
+        const std::string cmd = "\"" + run + "\""; // cmd.exe strips one pair of outer quotes
+#else
+        const std::string& cmd = run;
 #endif
         ++children;
-        int rc = std::system(cmd.c_str());
+        const int rc = std::system(cmd.c_str());
         json rs = fs::exists(dir / "results.json") ? json::parse(readText(dir / "results.json"))
                                                    : json::array();
         CHECK(
             rc == 0 && !rs.empty(), "in-process child failed (rc %d, %zu results)", rc, rs.size());
         if(rc != 0 || rs.empty())
+        {
             break;
+        }
         for(size_t i = 0; i < rs.size(); ++i)
+        {
             out.push_back(resFrom(rs[i], dir / (std::to_string(i) + ".co")));
+        }
     }
     fs::remove_all(dir);
     std::printf(
@@ -553,28 +631,42 @@ int testEquivalence(const std::vector<std::string>& targets)
     // The in-process side first (every object, then the emitted texts on the first target).
     std::vector<Job> jobs;
     for(const std::string& d : descriptors(gKernels))
+    {
         for(const std::string& t : targets)
-            jobs.push_back({d, t, "", 0});
+        {
+            jobs.push_back({.desc = d, .target = t, .extra = "", .emit = 0});
+        }
+    }
     const size_t nObjects = jobs.size();
     for(const std::string& d : descriptors(gKernels))
-        jobs.push_back({d, targets[0], "", JITKC_EMIT_BIR | JITKC_EMIT_LLVM | JITKC_EMIT_ISA});
+    {
+        jobs.push_back({.desc = d,
+                        .target = targets[0],
+                        .extra = "",
+                        .emit = JITKC_EMIT_BIR | JITKC_EMIT_LLVM | JITKC_EMIT_ISA});
+    }
     const std::vector<Res> local = inProcessResults(jobs);
     if(local.size() != jobs.size())
+    {
         return 0;
+    }
     CtxOpts wo;
     wo.pool = 1;
-    jitkc_context* wk = makeCtx(wo);
-    int objects = 0, declines = 0, bad = 0;
+    jitkcContext_t* wk = makeCtx(wo);
+    int objects = 0;
+    int declines = 0;
+    int bad = 0;
     std::map<std::string, int> perTarget;
     size_t next = 0;
     for(const std::string& d : descriptors(gKernels))
+    {
         for(const std::string& t : targets)
         {
             const Res& a = local[next++];
-            jitkc_negative_cache_clear();
-            Res b = compileDesc(wk, d, t);
-            bool same = a.st == b.st && a.co == b.co && a.key == b.key && a.md == b.md
-                        && a.diag == b.diag;
+            jitkcNegativeCacheClear();
+            const Res b = compileDesc(wk, d, t);
+            const bool same = a.st == b.st && a.co == b.co && a.key == b.key && a.md == b.md
+                              && a.diag == b.diag;
             if(!same)
             {
                 ++bad;
@@ -591,22 +683,26 @@ int testEquivalence(const std::vector<std::string>& targets)
                             a.diag.c_str(),
                             b.diag.c_str());
             }
-            else if(a.st == JITKC_OK)
+            else if(a.st == JITKC_STATUS_SUCCESS)
             {
                 ++objects;
                 ++perTarget[t];
             }
             else
+            {
                 ++declines;
+            }
         }
+    }
     // Emitted text too (BIR, optimized LLVM IR, ISA), on the first target.
-    int texts = 0, textDiffs = 0;
+    int texts = 0;
+    int textDiffs = 0;
     next = nObjects;
     for(const std::string& d : descriptors(gKernels))
     {
         const Res& a = local[next++];
-        jitkc_negative_cache_clear();
-        Res b = compileDesc(
+        jitkcNegativeCacheClear();
+        const Res b = compileDesc(
             wk, d, targets[0], "", "", JITKC_EMIT_BIR | JITKC_EMIT_LLVM | JITKC_EMIT_ISA);
         if(a.st != b.st || a.texts != b.texts || a.co != b.co)
         {
@@ -614,8 +710,10 @@ int testEquivalence(const std::vector<std::string>& targets)
             std::printf(
                 "  TEXT DIFF %s %s\n", fs::path(d).filename().string().c_str(), targets[0].c_str());
         }
-        else if(a.st == JITKC_OK)
+        else if(a.st == JITKC_STATUS_SUCCESS)
+        {
             ++texts;
+        }
     }
     std::printf("  emitted BIR + LLVM + ISA on %s: %d identical, %d differences\n",
                 targets[0].c_str(),
@@ -623,10 +721,12 @@ int testEquivalence(const std::vector<std::string>& targets)
                 textDiffs);
     CHECK(textDiffs == 0, "%d emitted-text differences", textDiffs);
     json s = stats(wk);
-    jitkc_context_destroy(wk);
+    jitkcContextDestroy(wk);
     std::printf("  %d code objects byte-identical (", objects);
     for(const auto& [t, n] : perTarget)
+    {
         std::printf("%s %d; ", t.c_str(), n);
+    }
     std::printf("), %d declines identical (status + diagnostic), %d differences; worker requests "
                 "%s, spawns %s (retired after LLVM options %s)\n",
                 declines,
@@ -653,29 +753,34 @@ int testConcurrency(int threads, int rounds)
     for(const std::string& d : descriptors(gKernels))
     {
         // The long-compile kernel dominates the run time; one target keeps it short.
-        jobs.push_back({d, "gfx1151", "", 0});
+        jobs.push_back({.desc = d, .target = "gfx1151", .extra = "", .emit = 0});
         if(d.find("unrolled") == std::string::npos)
-            jobs.push_back({d, "gfx942", "", 0});
+        {
+            jobs.push_back({.desc = d, .target = "gfx942", .extra = "", .emit = 0});
+        }
     }
-    jobs.push_back({desc("vadd/vadd.jitkcd.json"),
-                    "gfx1151",
-                    "x\nerror('boom')",
-                    0}); // fails in Lua: Generate
+    jobs.push_back({.desc = desc("vadd/vadd.jitkcd.json"),
+                    .target = "gfx1151",
+                    .extra = "x\nerror('boom')",
+                    .emit = 0}); // fails in Lua: Generate
     const std::vector<Res> want = inProcessResults(jobs);
     if(want.size() != jobs.size())
+    {
         return 0;
-    jitkc_negative_cache_clear();
+    }
+    jitkcNegativeCacheClear();
 
     CtxOpts wo;
     wo.pool = 2;
-    jitkc_context* wk = makeCtx(wo);
-    std::atomic<int> mismatches{0}, done{0};
+    jitkcContext_t* wk = makeCtx(wo);
+    std::atomic<int> mismatches{0};
+    std::atomic<int> done{0};
     std::atomic<size_t> maxPids{0};
     std::atomic<bool> stop{false};
     std::thread monitor([&] {
         while(!stop)
         {
-            size_t n = tp::childProcesses().size();
+            const size_t n = tp::childProcesses().size();
             size_t cur = maxPids.load();
             while(n > cur && !maxPids.compare_exchange_weak(cur, n))
             {
@@ -685,16 +790,21 @@ int testConcurrency(int threads, int rounds)
     });
     const auto t0 = Clock::now();
     std::vector<std::thread> pool;
+    pool.reserve(static_cast<size_t>(std::max(threads, 0)));
     for(int t = 0; t < threads; ++t)
+    {
         pool.emplace_back([&, t] {
             for(int r = 0; r < rounds; ++r)
+            {
                 for(size_t j = 0; j < jobs.size(); ++j)
                 {
-                    size_t i = (j + static_cast<size_t>(t) * 7 + static_cast<size_t>(r) * 3)
-                               % jobs.size();
+                    const size_t i = (j + static_cast<size_t>(t) * 7 + static_cast<size_t>(r) * 3)
+                                     % jobs.size();
                     if((j + static_cast<size_t>(t)) % 2 == 0)
-                        jitkc_artifact_cache_clear(); // mostly worker compiles; the rest race the cache
-                    Res got = compileDesc(wk, jobs[i].desc, jobs[i].target, jobs[i].extra);
+                    {
+                        jitkcArtifactCacheClear(); // mostly worker compiles; the rest race the cache
+                    }
+                    const Res got = compileDesc(wk, jobs[i].desc, jobs[i].target, jobs[i].extra);
                     const Res& w = want[i];
                     if(got.st != w.st || got.co != w.co || got.key != w.key || got.md != w.md
                        || got.diag != w.diag)
@@ -709,16 +819,20 @@ int testConcurrency(int threads, int rounds)
                     }
                     ++done;
                 }
+            }
         });
+    }
     for(auto& th : pool)
+    {
         th.join();
+    }
     const double sec = std::chrono::duration<double>(Clock::now() - t0).count();
     json s = stats(wk);
-    jitkc_context_destroy(wk);
+    jitkcContextDestroy(wk);
     stop = true;
     monitor.join();
-    // Children are reaped by jitkc_context_destroy; nothing may be left, zombies included.
-    std::vector<uint64_t> left = tp::childProcesses();
+    // Children are reaped by jitkcContextDestroy; nothing may be left, zombies included.
+    const std::vector<uint64_t> left = tp::childProcesses();
     std::printf("  %d compiles in %.1f s, %d mismatches; spawns %s, requests %s, negative hits %s, "
                 "max live children %zu, "
                 "children after destroy %zu\n",
@@ -746,29 +860,38 @@ int testConcurrency(int threads, int rounds)
 int testShared()
 {
     std::printf("== shared pool\n");
-    std::vector<jitkc_context*> ctxs;
+    std::vector<jitkcContext_t*> ctxs;
+    ctxs.reserve(4);
     for(int i = 0; i < 4; ++i)
+    {
         ctxs.push_back(makeCtx({}));
+    }
     std::atomic<size_t> maxChildren{0};
     std::atomic<int> bad{0};
     std::vector<std::thread> ts;
+    ts.reserve(4);
     for(int i = 0; i < 4; ++i)
+    {
         ts.emplace_back([&, i] {
             for(const char* d : {"rownorm/rownorm.jitkcd.json",
                                  "vadd/vadd.jitkcd.json",
                                  "rowsoftmax/rowsoftmax.jitkcd.json"})
             {
                 // Emitted BIR: past the in-process artifact cache, so every call is a worker request.
-                Res r = compileDesc(ctxs[i], desc(d), "gfx1151", "", "", JITKC_EMIT_BIR);
-                bad += r.st != JITKC_OK;
-                size_t n = tp::childProcesses().size(), cur = maxChildren.load();
+                const Res r = compileDesc(ctxs[i], desc(d), "gfx1151", "", "", JITKC_EMIT_BIR);
+                bad += r.st != JITKC_STATUS_SUCCESS;
+                const size_t n = tp::childProcesses().size();
+                size_t cur = maxChildren.load();
                 while(n > cur && !maxChildren.compare_exchange_weak(cur, n))
                 {
                 }
             }
         });
+    }
     for(auto& t : ts)
+    {
         t.join();
+    }
     json s = stats(ctxs[0]);
     std::printf("  4 contexts x 3 compiles: %d failures, spawns %s, requests %s (one pool), max "
                 "live workers %zu\n",
@@ -778,8 +901,10 @@ int testShared()
                 maxChildren.load());
     CHECK(bad == 0 && s["requests"] == 12 && s["spawns"].get<int>() <= 2 && maxChildren.load() <= 2,
           "shared pool");
-    for(jitkc_context* c : ctxs)
-        jitkc_context_destroy(c);
+    for(jitkcContext_t* c : ctxs)
+    {
+        jitkcContextDestroy(c);
+    }
     CHECK(tp::childProcesses().empty(), "workers left after the last context");
     return 0;
 }
@@ -789,42 +914,47 @@ int testShared()
 int testUnavailable()
 {
     std::printf("== unavailable\n");
-    jitkc_set_log_callback(logSink, nullptr);
+    jitkcSetLogCallback(logSink, nullptr);
     takeLog();
     tp::setEnv("JITKC_WORKER_PATH", "/nonexistent");
-    const std::string va = desc("vadd/vadd.jitkcd.json"), rms = desc("rownorm/rownorm.jitkcd.json");
-    jitkc_context* w = makeCtx({});
+    const std::string va = desc("vadd/vadd.jitkcd.json");
+    const std::string rms = desc("rownorm/rownorm.jitkcd.json");
+    jitkcContext_t* w = makeCtx({});
     Res r1 = compileDesc(w, va, "gfx1151");
     Res r2 = compileDesc(w, rms, "gfx1151");
     for(const Res* r : {&r1, &r2})
-        CHECK(r->st == JITKC_ERROR_WORKER && r->failure == JITKC_FAILURE_SPAWN
+    {
+        CHECK(r->st == JITKC_STATUS_WORKER_ERROR && r->failure == JITKC_FAILURE_SPAWN
                   && r->diag.find("JIT unavailable") != std::string::npos,
               "no worker: %d %s: %s",
               r->st,
-              jitkc_failure_string(r->failure),
+              jitkcFailureString(r->failure),
               r->diag.c_str());
+    }
     std::printf("  no worker: %s / %s: %s\n",
-                jitkc_status_string(r1.st),
-                jitkc_failure_string(r1.failure),
+                jitkcStatusString(r1.st),
+                jitkcFailureString(r1.failure),
                 r1.diag.c_str());
     json s = stats(w);
     CHECK(s["requests"] == 0 && s["spawn_failures"] == 2, "stats: %s", s.dump().c_str());
-    std::vector<std::string> lines = takeLog();
+    const std::vector<std::string> lines = takeLog();
     CHECK(lines.size() == 1, "%zu log lines, want 1 (once per pool)", lines.size());
     for(const std::string& l : lines)
+    {
         std::printf("  log: %s\n", l.c_str());
-    jitkc_context_destroy(w);
+    }
+    jitkcContextDestroy(w);
     // Pre-codegen errors need no worker and keep their own diagnostics.
-    jitkc_context* w2 = makeCtx({});
-    Res r3 = compileDesc(w2, va, "gfx9999");
-    CHECK(r3.st == JITKC_ERROR_UNSUPPORTED,
+    jitkcContext_t* w2 = makeCtx({});
+    const Res r3 = compileDesc(w2, va, "gfx9999");
+    CHECK(r3.st == JITKC_STATUS_UNSUPPORTED,
           "unknown target without a worker: %d %s",
           r3.st,
           r3.diag.c_str());
-    jitkc_context_destroy(w2);
+    jitkcContextDestroy(w2);
     takeLog();
     tp::unsetEnv("JITKC_WORKER_PATH");
-    jitkc_set_log_callback(nullptr, nullptr);
+    jitkcSetLogCallback(nullptr, nullptr);
     return 0;
 }
 
@@ -833,19 +963,19 @@ int testUnavailable()
 int testCache()
 {
     std::printf("== cache\n");
-    jitkc_artifact_cache_clear();
-    jitkc_negative_cache_clear();
+    jitkcArtifactCacheClear();
+    jitkcNegativeCacheClear();
     const std::string rms = desc("rownorm/rownorm.jitkcd.json");
-    jitkc_context* a = makeCtx({});
+    jitkcContext_t* a = makeCtx({});
     Res r1 = compileDesc(a, rms, "gfx1151");
     Res r2 = compileDesc(a, rms, "gfx1151");
     json s1 = stats(a);
-    jitkc_context* b = makeCtx({}); // another context, same process: the cache is process-wide
+    jitkcContext_t* b = makeCtx({}); // another context, same process: the cache is process-wide
     Res r3 = compileDesc(b, rms, "gfx1151");
     Res r4 = compileDesc(
         b, rms, "gfx1151", "", "", JITKC_EMIT_ISA); // emitted text: compiled, not cached
     json s2 = stats(b);
-    jitkc_artifact_cache_clear();
+    jitkcArtifactCacheClear();
     Res r5 = compileDesc(b, rms, "gfx1151");
     json s3 = stats(b);
     std::printf("  context a: %s requests, %s cache hits (%.2f ms miss, %.2f ms hit); context b: "
@@ -858,15 +988,17 @@ int testCache()
                 s2["cache_hits"].dump().c_str(),
                 s3["requests"].dump().c_str());
     for(const Res* r : {&r1, &r2, &r3, &r4, &r5})
-        CHECK(r->st == JITKC_OK && r->co == r1.co && r->key == r1.key,
+    {
+        CHECK(r->st == JITKC_STATUS_SUCCESS && r->co == r1.co && r->key == r1.key,
               "compile: %s",
               r->diag.c_str());
+    }
     CHECK(r2.md == r1.md && r3.md == r1.md && r5.md == r1.md, "cached metadata differs");
     CHECK(s1["requests"] == 1 && s1["cache_hits"] == 1, "context a: %s", s1.dump().c_str());
     CHECK(s2["cache_hits"] == 2 && s2["requests"] == 2, "context b: %s", s2.dump().c_str());
     CHECK(s3["requests"] == 3, "after clear: %s", s3.dump().c_str());
-    jitkc_context_destroy(a);
-    jitkc_context_destroy(b);
+    jitkcContextDestroy(a);
+    jitkcContextDestroy(b);
     return 0;
 }
 
@@ -879,7 +1011,7 @@ int hostDeathChild(const std::string& mode)
     CtxOpts o;
     o.workerPath = (gBuildDir / tp::exeName("jitkc-worker-testfaults")).string();
     o.pool = 1;
-    jitkc_context* ctx = makeCtx(o);
+    jitkcContext_t* ctx = makeCtx(o);
     std::thread reporter([ctx] {
         for(;;)
         {
@@ -896,17 +1028,21 @@ int hostDeathChild(const std::string& mode)
     });
     if(mode == "hang")
     {
-        jitkc::worker::setThreadTestFault(jitkc::worker::TestFault::Hang);
+        jitkc::worker::setThreadTestFault(jitkc::worker::TestFault::HANG);
         compileDesc(ctx, desc("vadd/vadd.jitkcd.json"), "gfx1151", "hostdeath");
     }
     else
-        for(int i = 0; i < 1000; ++i) // real compiles, distinct keys, until killed
+    {
+        for(int i = 0; i < 1000; ++i)
+        { // real compiles, distinct keys, until killed
             // A long compile that sets no LLVM options, so the worker stays (a compile that sets options retires its worker).
             compileDesc(ctx,
                         desc("unrolled/unrolled.jitkcd.json"),
                         "gfx11-generic",
                         "hostdeath " + std::to_string(i),
                         R"({"steps":4096})");
+        }
+    }
     reporter.join();
     return 0;
 }
@@ -921,8 +1057,10 @@ int testHostDeath()
         const bool started = host.start({"hostdeath-child", gKernels, mode}, err);
         CHECK(started, "spawn host child: %s", err.c_str());
         if(!started)
+        {
             return 1;
-        std::string line = host.readLine();
+        }
+        const std::string line = host.readLine();
         unsigned long long worker = 0;
         CHECK(std::sscanf(line.c_str(), "WORKER %llu", &worker) == 1,
               "child said '%s'",
@@ -957,7 +1095,9 @@ int testHostDeath()
                     ms);
         CHECK(gone, "%s: worker %llu outlived its host", mode, worker);
         if(!gone)
+        {
             tp::killProcess(worker);
+        }
     }
     return 0;
 }
@@ -969,44 +1109,47 @@ int testFds()
 #if defined(_WIN32)
     std::printf("== fds\n");
     tp::LeakProbe probe; // opened before the worker starts
-    jitkc_context* ctx = makeCtx({});
-    Res r = compileDesc(ctx, desc("vadd/vadd.jitkcd.json"), "gfx1151");
-    CHECK(r.st == JITKC_OK, "compile: %s", r.diag.c_str());
+    jitkcContext_t* ctx = makeCtx({});
+    const Res r = compileDesc(ctx, desc("vadd/vadd.jitkcd.json"), "gfx1151");
+    CHECK(r.st == JITKC_STATUS_SUCCESS, "compile: %s", r.diag.c_str());
     json s = stats(ctx);
     std::string list;
     bool clean = false;
     CHECK(!s["pids"].empty(), "no worker running");
     if(!s["pids"].empty())
+    {
         clean = probe.workerClean(s["pids"][0].get<uint64_t>(), list);
+    }
     std::printf("  host leaked %s; worker: %s\n", probe.describe().c_str(), list.c_str());
     CHECK(clean, "worker holds descriptors / handles beyond stdio + lifeline: %s", list.c_str());
-    jitkc_context_destroy(ctx);
+    jitkcContextDestroy(ctx);
     return 0;
 #else
     std::printf("== fds\n");
-    int leak = ::open("/dev/null", O_RDONLY); // deliberately without O_CLOEXEC
-    int leak2 = ::dup(2);
-    int leakSock[2] = {-1, -1};
-    CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, leakSock) == 0,
+    const int leak = ::open("/dev/null", O_RDONLY); // deliberately without O_CLOEXEC
+    const int leak2 = ::dup(2);
+    std::array<int, 2> leakSock = {-1, -1};
+    CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, leakSock.data()) == 0,
           "socketpair"); // inheritable sockets too
-    jitkc_context* ctx = makeCtx({});
-    Res r = compileDesc(ctx, desc("vadd/vadd.jitkcd.json"), "gfx1151");
-    CHECK(r.st == JITKC_OK, "compile: %s", r.diag.c_str());
+    jitkcContext_t* ctx = makeCtx({});
+    const Res r = compileDesc(ctx, desc("vadd/vadd.jitkcd.json"), "gfx1151");
+    CHECK(r.st == JITKC_STATUS_SUCCESS, "compile: %s", r.diag.c_str());
     json s = stats(ctx);
     std::map<int, std::string> fds;
-    std::string list, cmdline;
+    std::string list;
+    std::string cmdline;
     if(!s["pids"].empty())
     {
         const std::string proc = "/proc/" + std::to_string(s["pids"][0].get<uint64_t>());
         for(const auto& e : fs::directory_iterator(proc + "/fd"))
         {
-            int fd = std::atoi(e.path().filename().c_str());
+            const int fd = std::atoi(e.path().filename().c_str());
             std::error_code ec;
             fds[fd] = fs::read_symlink(e.path(), ec).string();
             list += std::to_string(fd) + "->" + fds[fd] + " ";
         }
         cmdline = readText(proc + "/cmdline");
-        std::replace(cmdline.begin(), cmdline.end(), '\0', ' ');
+        std::ranges::replace(cmdline, '\0', ' ');
     }
     std::error_code ec;
     const std::string hostErr = fs::read_symlink("/proc/self/fd/2", ec).string();
@@ -1025,7 +1168,7 @@ int testFds()
     for(const auto& [fd, target] : fds)
     {
         numbers.insert(fd);
-        sockets += target.rfind("socket:", 0) == 0;
+        sockets += static_cast<int>(target.starts_with("socket:"));
     }
     CHECK((numbers == std::set<int>{0, 1, 2, 3}),
           "worker holds fds beyond stdio + channel: %s",
@@ -1043,7 +1186,7 @@ int testFds()
     CHECK(cmdline.find("--channel=3") != std::string::npos,
           "the channel is not named on the command line: %s",
           cmdline.c_str());
-    jitkc_context_destroy(ctx);
+    jitkcContextDestroy(ctx);
     ::close(leak);
     ::close(leak2);
     ::close(leakSock[0]);
@@ -1066,21 +1209,21 @@ int testJunk()
     o.workerPath = (gBuildDir / tp::exeName("jitkc-worker-testfaults")).string();
     o.pool = 1;
     o.deadlineMs = 60000;
-    jitkc_context* ctx = makeCtx(o);
-    const char* kernels[] = {"vadd/vadd.jitkcd.json",
-                             "rownorm/rownorm.jitkcd.json",
-                             "gemm_blocks/gemm_blocks.jitkcd.json"};
+    jitkcContext_t* ctx = makeCtx(o);
+    const auto kernels = std::to_array<const char*>({"vadd/vadd.jitkcd.json",
+                                                     "rownorm/rownorm.jitkcd.json",
+                                                     "gemm_blocks/gemm_blocks.jitkcd.json"});
     int ok = 0;
     for(const char* k : kernels)
     {
         // The reference: the same request without the fault (a compile through the same worker).
-        Res want = compileDesc(ctx, desc(k), "gfx1151", "junk");
-        jitkc::worker::setThreadTestFault(jitkc::worker::TestFault::StdoutJunk);
-        Res got = compileDesc(
+        const Res want = compileDesc(ctx, desc(k), "gfx1151", "junk");
+        jitkc::worker::setThreadTestFault(jitkc::worker::TestFault::STDOUT_JUNK);
+        const Res got = compileDesc(
             ctx, desc(k), "gfx1151", "junk"); // a fault request bypasses the artifact cache
-        jitkc::worker::setThreadTestFault(jitkc::worker::TestFault::None);
-        const bool same = want.st == JITKC_OK && got.st == JITKC_OK && got.co == want.co
-                          && got.key == want.key && got.md == want.md;
+        jitkc::worker::setThreadTestFault(jitkc::worker::TestFault::NONE);
+        const bool same = want.st == JITKC_STATUS_SUCCESS && got.st == JITKC_STATUS_SUCCESS
+                          && got.co == want.co && got.key == want.key && got.md == want.md;
         CHECK(same,
               "%s: junk on stdout changed the result: status %d/%d, %zu/%zu bytes: %s",
               k,
@@ -1089,20 +1232,20 @@ int testJunk()
               want.co.size(),
               got.co.size(),
               got.diag.c_str());
-        ok += same;
+        ok += static_cast<int>(same);
     }
     json s = stats(ctx);
     std::printf("  %d of %zu compiles identical with junk on the worker's stdout; spawns %s, "
                 "requests %s, failures %s\n",
                 ok,
-                sizeof(kernels) / sizeof(kernels[0]),
+                kernels.size(),
                 s["spawns"].dump().c_str(),
                 s["requests"].dump().c_str(),
                 s["failures"].dump().c_str());
     CHECK(s["spawns"] == 1 && s["failures"] == 0 && s["requests"] == 6,
           "worker replaced or failed: %s",
           s.dump().c_str());
-    jitkc_context_destroy(ctx);
+    jitkcContextDestroy(ctx);
     tp::unsetEnv("JITKC_WORKER_TEST_STDOUT_JUNK");
     tp::unsetEnv("JITKC_WORKER_TEST_FAULTS");
     return 0;
@@ -1111,24 +1254,30 @@ int testJunk()
 // ---- environment -------------------------------------------------------------------------------
 
 #if !defined(_WIN32)
-std::map<std::string, std::string> workerEnv(jitkc_context* ctx)
+std::map<std::string, std::string> workerEnv(jitkcContext_t* ctx)
 {
     std::map<std::string, std::string> env;
     json s = stats(ctx);
     if(s["pids"].empty())
+    {
         return env;
-    std::string raw
+    }
+    const std::string raw
         = readText("/proc/" + std::to_string(s["pids"][0].get<uint64_t>()) + "/environ");
     size_t start = 0;
     while(start < raw.size())
     {
         size_t end = raw.find('\0', start);
         if(end == std::string::npos)
+        {
             end = raw.size();
-        std::string e = raw.substr(start, end - start);
-        size_t eq = e.find('=');
+        }
+        const std::string e = raw.substr(start, end - start);
+        const size_t eq = e.find('=');
         if(eq != std::string::npos)
+        {
             env[e.substr(0, eq)] = e.substr(eq + 1);
+        }
         start = end + 1;
     }
     return env;
@@ -1148,24 +1297,29 @@ int testEnv()
     for(int pass = 0; pass < 2; ++pass)
     {
         if(pass == 1)
+        {
             ::setenv("JITKC_WORKER_ENV_PASS", "SOME_HOST_SETTING", 1);
-        jitkc_context* ctx = makeCtx({});
-        Res r = compileDesc(ctx, va, "gfx1151", "env " + std::to_string(pass), "", JITKC_EMIT_BIR);
-        CHECK(r.st == JITKC_OK, "compile: %s", r.diag.c_str());
+        }
+        jitkcContext_t* ctx = makeCtx({});
+        const Res r
+            = compileDesc(ctx, va, "gfx1151", "env " + std::to_string(pass), "", JITKC_EMIT_BIR);
+        CHECK(r.st == JITKC_STATUS_SUCCESS, "compile: %s", r.diag.c_str());
         std::map<std::string, std::string> env = workerEnv(ctx);
         std::string names;
         for(const auto& [n, v] : env)
+        {
             names += n + " ";
+        }
         std::printf("  %s: worker environment: %s\n",
-                    pass ? "JITKC_WORKER_ENV_PASS=SOME_HOST_SETTING" : "default",
+                    (pass != 0) ? "JITKC_WORKER_ENV_PASS=SOME_HOST_SETTING" : "default",
                     names.c_str());
         CHECK(!env.empty(), "no worker environment read");
         CHECK(env["JITKC_TEST_ENV_MARK"] == "kept", "JITKC_* not passed");
         // No PATH on POSIX: the worker starts no programs, and comgr's link would search it on every link.
-        CHECK(!env.count("PATH"), "PATH reached the worker");
+        CHECK(!env.contains("PATH"), "PATH reached the worker");
         CHECK(env["AMD_COMGR_CACHE"] == "0", "AMD_COMGR_CACHE is not 0 in the worker");
-        CHECK(!env.count("LD_LIBRARY_PATH"), "LD_LIBRARY_PATH reached the worker");
-        CHECK(!env.count("AMD_COMGR_SAVE_TEMPS"), "AMD_COMGR_* reached the worker");
+        CHECK(!env.contains("LD_LIBRARY_PATH"), "LD_LIBRARY_PATH reached the worker");
+        CHECK(!env.contains("AMD_COMGR_SAVE_TEMPS"), "AMD_COMGR_* reached the worker");
         CHECK(env.count("SOME_HOST_SETTING") == (pass == 1 ? 1u : 0u),
               "SOME_HOST_SETTING %s the worker",
               pass ? "did not reach" : "reached");
@@ -1174,12 +1328,12 @@ int testEnv()
             const bool essential
                 = n == "PATH" || n == "HOME" || n == "TMPDIR" || n == "TMP" || n == "TEMP"
                   || n == "LANG" || n == "LANGUAGE" || n == "TZ" || n == "USER" || n == "LOGNAME"
-                  || n == "ROCM_PATH" || n == "HIP_PATH" || n.rfind("LC_", 0) == 0
-                  || n.rfind("JITKC_", 0) == 0 || (pass == 1 && n == "SOME_HOST_SETTING")
+                  || n == "ROCM_PATH" || n == "HIP_PATH" || n.starts_with("LC_")
+                  || n.starts_with("JITKC_") || (pass == 1 && n == "SOME_HOST_SETTING")
                   || n == "AMD_COMGR_CACHE";
             CHECK(essential, "unexpected variable in the worker environment: %s", n.c_str());
         }
-        jitkc_context_destroy(ctx);
+        jitkcContextDestroy(ctx);
     }
     for(const char* v : {"JITKC_TEST_ENV_MARK",
                          "JITKC_TEST_SECRET_OTHER",
@@ -1187,7 +1341,9 @@ int testEnv()
                          "LD_LIBRARY_PATH",
                          "AMD_COMGR_SAVE_TEMPS",
                          "JITKC_WORKER_ENV_PASS"})
+    {
         ::unsetenv(v);
+    }
     return 0;
 }
 #else
@@ -1202,7 +1358,7 @@ int testEnv()
 
 double median(std::vector<double> v)
 {
-    std::sort(v.begin(), v.end());
+    std::ranges::sort(v);
     return v.empty() ? 0 : v[v.size() / 2];
 }
 
@@ -1211,20 +1367,21 @@ int testOverhead()
     std::printf("== overhead (medians)\n");
     const std::string va = desc("vadd/vadd.jitkcd.json");
     // Worker start: spawn -> hello, a fresh pool each time.
-    std::vector<double> starts, firstCompile;
+    std::vector<double> starts;
+    std::vector<double> firstCompile;
     for(int i = 0; i < 9; ++i)
     {
-        jitkc_context* c = makeCtx({});
-        Res r = compileDesc(c, va, "gfx1151");
+        jitkcContext_t* c = makeCtx({});
+        const Res r = compileDesc(c, va, "gfx1151");
         starts.push_back(stats(c)["last_startup_us"].get<double>() / 1000.0);
         firstCompile.push_back(r.ms);
-        jitkc_context_destroy(c);
+        jitkcContextDestroy(c);
     }
     std::printf("  worker start (spawn -> hello): %.1f ms (min %.1f, max %.1f); first vadd through "
                 "a fresh pool: %.1f ms\n",
                 median(starts),
-                *std::min_element(starts.begin(), starts.end()),
-                *std::max_element(starts.begin(), starts.end()),
+                *std::ranges::min_element(starts),
+                *std::ranges::max_element(starts),
                 median(firstCompile));
 
     struct K
@@ -1233,29 +1390,35 @@ int testOverhead()
         std::string desc, target, knobs;
         int reps;
     };
-    const K ks[] = {{"rownorm gfx1151", desc("rownorm/rownorm.jitkcd.json"), "gfx1151", "", 9},
-                    {"unrolled steps=4096 gfx11-generic",
-                     desc("unrolled/unrolled.jitkcd.json"),
-                     "gfx11-generic",
-                     R"({"steps":4096})",
-                     5}};
-    jitkc_context* ip = makeCtx({true});
+    const auto ks = std::to_array<K>({{.label = "rownorm gfx1151",
+                                       .desc = desc("rownorm/rownorm.jitkcd.json"),
+                                       .target = "gfx1151",
+                                       .knobs = "",
+                                       .reps = 9},
+                                      {.label = "unrolled steps=4096 gfx11-generic",
+                                       .desc = desc("unrolled/unrolled.jitkcd.json"),
+                                       .target = "gfx11-generic",
+                                       .knobs = R"({"steps":4096})",
+                                       .reps = 5}});
+    jitkcContext_t* ip = makeCtx({.local = true});
     CtxOpts wo;
     wo.pool = 1;
-    jitkc_context* wk = makeCtx(wo);
+    jitkcContext_t* wk = makeCtx(wo);
     compileDesc(wk, va, "gfx1151"); // worker up
     for(const K& k : ks)
     {
         // Alternate the modes so load changes hit both; the artifact cache is cleared, so every call compiles.
-        std::vector<double> tip, twk, tin;
+        std::vector<double> tip;
+        std::vector<double> twk;
+        std::vector<double> tin;
         for(int i = 0; i < k.reps; ++i)
         {
-            Res a = compileDesc(ip, k.desc, k.target, "", k.knobs);
+            const Res a = compileDesc(ip, k.desc, k.target, "", k.knobs);
             json s0 = stats(wk);
-            jitkc_artifact_cache_clear();
-            Res b = compileDesc(wk, k.desc, k.target, "", k.knobs);
+            jitkcArtifactCacheClear();
+            const Res b = compileDesc(wk, k.desc, k.target, "", k.knobs);
             json s1 = stats(wk);
-            CHECK(a.st == JITKC_OK && b.st == JITKC_OK && a.co == b.co,
+            CHECK(a.st == JITKC_STATUS_SUCCESS && b.st == JITKC_STATUS_SUCCESS && a.co == b.co,
                   "%s: %s / %s",
                   k.label,
                   a.diag.c_str(),
@@ -1275,14 +1438,12 @@ int testOverhead()
                     100.0 * (median(twk) - median(tip)) / median(tip),
                     median(twk) - median(tin));
     }
-    jitkc_context_destroy(wk);
-    jitkc_context_destroy(ip);
+    jitkcContextDestroy(wk);
+    jitkcContextDestroy(ip);
     return 0;
 }
 
-} // namespace
-
-int main(int argc, char** argv)
+int run(int argc, char** argv)
 {
     if(argc < 3)
     {
@@ -1301,44 +1462,95 @@ int main(int argc, char** argv)
                          "JITKC_WORKER_POOL",
                          "JITKC_WORKER_DEADLINE_MS",
                          "JITKC_WORKER_MEMORY_MB"})
+    {
         tp::unsetEnv(v);
+    }
     if(cmd == "inprocess" && argc == 5)
+    {
         return inProcessChild(argv[3], argv[4]);
+    }
     if(cmd == "hostdeath-child")
+    {
         return hostDeathChild(argc > 3 ? argv[3] : "hang");
+    }
     const bool all = cmd == "all";
     if(all || cmd == "faults")
+    {
         testFaults();
+    }
     if(all || cmd == "gating")
+    {
         testGating();
+    }
     if(all || cmd == "unavailable")
+    {
         testUnavailable();
+    }
     if(all || cmd == "fds")
+    {
         testFds();
+    }
     if(all || cmd == "junk")
+    {
         testJunk();
+    }
     if(all || cmd == "env")
+    {
         testEnv();
+    }
     if(all || cmd == "cache")
+    {
         testCache();
+    }
     if(all || cmd == "shared")
+    {
         testShared();
+    }
     if(all || cmd == "hostdeath")
+    {
         testHostDeath();
+    }
     if(all || cmd == "equivalence")
     {
         std::vector<std::string> targets;
         for(int i = 3; i < argc; ++i)
-            targets.push_back(argv[i]);
+        {
+            targets.emplace_back(argv[i]);
+        }
         if(targets.empty())
+        {
             targets = {"gfx1151", "gfx11-generic", "gfx942", "gfx950"};
+        }
         testEquivalence(targets);
     }
     if(all || cmd == "concurrency")
+    {
         testConcurrency(argc > 3 && !all ? std::atoi(argv[3]) : 8,
                         argc > 4 && !all ? std::atoi(argv[4]) : 2);
+    }
     if(all || cmd == "overhead")
+    {
         testOverhead();
+    }
     std::printf("%s: %d failure(s)\n", cmd.c_str(), gFailures);
     return gFailures == 0 ? 0 : 1;
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    try
+    {
+        return run(argc, argv);
+    }
+    catch(const std::exception& e)
+    {
+        std::fprintf(stderr, "jitkc_test_worker: %s\n", e.what());
+    }
+    catch(...)
+    {
+        std::fprintf(stderr, "jitkc_test_worker: unknown exception\n");
+    }
+    return 1;
 }

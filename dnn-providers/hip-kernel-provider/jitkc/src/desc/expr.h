@@ -36,14 +36,14 @@ public:
 
     const std::string& text() const
     {
-        return text_;
+        return _text;
     }
     // Identifiers referenced anywhere in the expression.
     std::vector<std::string> names() const;
 
 private:
-    std::string text_;
-    std::shared_ptr<Node> root_;
+    std::string _text;
+    std::shared_ptr<Node> _root;
 };
 
 } // namespace jitkc::desc

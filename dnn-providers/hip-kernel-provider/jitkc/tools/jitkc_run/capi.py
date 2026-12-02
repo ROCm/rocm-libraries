@@ -11,7 +11,7 @@ import ctypes
 import json
 import os
 
-JITKC_OK = 0
+JITKC_STATUS_SUCCESS = 0
 STATUS = {
     0: "ok",
     1: "invalid_argument",
@@ -43,49 +43,49 @@ class JitkcError(RuntimeError):
 
 class _CtxOptions(ctypes.Structure):
     _fields_ = [
-        ("struct_size", ctypes.c_size_t),
-        ("std_dir", cp),
-        ("module_paths", ctypes.POINTER(cp)),
-        ("module_path_count", ctypes.c_size_t),
-        ("worker_pool_size", ctypes.c_uint32),
-        ("worker_deadline_ms", ctypes.c_uint32),
-        ("worker_memory_cap_bytes", ctypes.c_uint64),
-        ("worker_path", cp),
+        ("structSize", ctypes.c_size_t),
+        ("stdDir", cp),
+        ("modulePaths", ctypes.POINTER(cp)),
+        ("modulePathCount", ctypes.c_size_t),
+        ("workerPoolSize", ctypes.c_uint32),
+        ("workerDeadlineMs", ctypes.c_uint32),
+        ("workerMemoryCapBytes", ctypes.c_uint64),
+        ("workerPath", cp),
     ]
 
 
 class _CompileOptions(ctypes.Structure):
     _fields_ = [
-        ("struct_size", ctypes.c_size_t),
+        ("structSize", ctypes.c_size_t),
         ("emit", ctypes.c_uint32),
-        ("fusion_json", cp),
+        ("fusionJson", cp),
     ]
 
 
 _SIGS = [
-    ("jitkc_build_id", [], cp),
-    ("jitkc_target_facts_json", [cp], cp),
-    ("jitkc_diag_message", [vp], cp),
-    ("jitkc_diag_destroy", [vp], None),
+    ("jitkcBuildId", [], cp),
+    ("jitkcTargetFactsJson", [cp], cp),
+    ("jitkcDiagMessage", [vp], cp),
+    ("jitkcDiagDestroy", [vp], None),
     (
-        "jitkc_context_create",
+        "jitkcContextCreate",
         [ctypes.POINTER(_CtxOptions), ctypes.POINTER(vp)],
         ctypes.c_int,
     ),
-    ("jitkc_context_destroy", [vp], None),
+    ("jitkcContextDestroy", [vp], None),
     (
-        "jitkc_kernel_load_file",
+        "jitkcKernelLoadFile",
         [vp, cp, ctypes.POINTER(vp), ctypes.POINTER(vp)],
         ctypes.c_int,
     ),
-    ("jitkc_kernel_destroy", [vp], None),
-    ("jitkc_kernel_schema_json", [vp], cp),
-    ("jitkc_knobs_create", [vp, ctypes.POINTER(vp)], ctypes.c_int),
-    ("jitkc_knobs_destroy", [vp], None),
-    ("jitkc_knobs_set_json", [vp, cp, ctypes.POINTER(vp)], ctypes.c_int),
-    ("jitkc_check", [vp, vp, cp, ctypes.POINTER(vp)], ctypes.c_int),
+    ("jitkcKernelDestroy", [vp], None),
+    ("jitkcKernelSchemaJson", [vp], cp),
+    ("jitkcKnobsCreate", [vp, ctypes.POINTER(vp)], ctypes.c_int),
+    ("jitkcKnobsDestroy", [vp], None),
+    ("jitkcKnobsSetJson", [vp, cp, ctypes.POINTER(vp)], ctypes.c_int),
+    ("jitkcCheck", [vp, vp, cp, ctypes.POINTER(vp)], ctypes.c_int),
     (
-        "jitkc_compile",
+        "jitkcCompile",
         [
             vp,
             vp,
@@ -97,45 +97,45 @@ _SIGS = [
         ],
         ctypes.c_int,
     ),
-    ("jitkc_artifact_destroy", [vp], None),
+    ("jitkcArtifactDestroy", [vp], None),
     (
-        "jitkc_artifact_load",
+        "jitkcArtifactLoad",
         [vp, ctypes.c_size_t, cp, ctypes.POINTER(vp), ctypes.POINTER(vp)],
         ctypes.c_int,
     ),
     (
-        "jitkc_artifact_code_object",
+        "jitkcArtifactCodeObject",
         [vp, ctypes.POINTER(vp), ctypes.POINTER(ctypes.c_size_t)],
         ctypes.c_int,
     ),
-    ("jitkc_artifact_symbol", [vp], cp),
-    ("jitkc_artifact_metadata_json", [vp], cp),
-    ("jitkc_artifact_key", [vp], cp),
-    ("jitkc_artifact_text", [vp, cp], cp),
-    ("jitkc_args_create", [ctypes.POINTER(vp)], ctypes.c_int),
-    ("jitkc_args_destroy", [vp], None),
-    ("jitkc_args_set_ptr", [vp, cp, vp], ctypes.c_int),
-    ("jitkc_args_set_int", [vp, cp, ctypes.c_int64], ctypes.c_int),
-    ("jitkc_args_set_float", [vp, cp, ctypes.c_double], ctypes.c_int),
-    ("jitkc_kernel_check_args", [vp, vp, cp, vp, ctypes.POINTER(vp)], ctypes.c_int),
+    ("jitkcArtifactSymbol", [vp], cp),
+    ("jitkcArtifactMetadataJson", [vp], cp),
+    ("jitkcArtifactKey", [vp], cp),
+    ("jitkcArtifactText", [vp, cp], cp),
+    ("jitkcArgsCreate", [ctypes.POINTER(vp)], ctypes.c_int),
+    ("jitkcArgsDestroy", [vp], None),
+    ("jitkcArgsSetPtr", [vp, cp, vp], ctypes.c_int),
+    ("jitkcArgsSetInt", [vp, cp, ctypes.c_int64], ctypes.c_int),
+    ("jitkcArgsSetFloat", [vp, cp, ctypes.c_double], ctypes.c_int),
+    ("jitkcKernelCheckArgs", [vp, vp, cp, vp, ctypes.POINTER(vp)], ctypes.c_int),
     (
-        "jitkc_kernel_load",
+        "jitkcKernelLoad",
         [vp, cp, cp, ctypes.POINTER(vp), ctypes.POINTER(vp)],
         ctypes.c_int,
     ),
     (
-        "jitkc_kernel_resolve_json",
+        "jitkcKernelResolveJson",
         [vp, vp, cp, vp, ctypes.POINTER(cp), ctypes.POINTER(vp)],
         ctypes.c_int,
     ),
     (
-        "jitkc_kernel_bind_json",
+        "jitkcKernelBindJson",
         [vp, vp, cp, cp, ctypes.POINTER(cp), ctypes.POINTER(vp)],
         ctypes.c_int,
     ),
-    ("jitkc_artifact_check_args", [vp, vp, ctypes.POINTER(vp)], ctypes.c_int),
+    ("jitkcArtifactCheckArgs", [vp, vp, ctypes.POINTER(vp)], ctypes.c_int),
     (
-        "jitkc_artifact_pack_kernargs",
+        "jitkcArtifactPackKernargs",
         [
             vp,
             vp,
@@ -147,7 +147,7 @@ _SIGS = [
         ctypes.c_int,
     ),
     (
-        "jitkc_artifact_launch_dims",
+        "jitkcArtifactLaunchDims",
         [
             vp,
             vp,
@@ -198,10 +198,10 @@ class Api:
             fn = getattr(L, name)
             fn.argtypes, fn.restype = args, res
         o = _CtxOptions()
-        o.struct_size = ctypes.sizeof(_CtxOptions)
+        o.structSize = ctypes.sizeof(_CtxOptions)
         self.ctx = vp()
         self._ok(
-            L.jitkc_context_create(ctypes.byref(o), ctypes.byref(self.ctx)),
+            L.jitkcContextCreate(ctypes.byref(o), ctypes.byref(self.ctx)),
             None,
             "context",
         )
@@ -211,28 +211,28 @@ class Api:
 
     def close(self):
         if getattr(self, "ctx", None) is not None and self.ctx.value:
-            self.lib.jitkc_context_destroy(self.ctx)
+            self.lib.jitkcContextDestroy(self.ctx)
             self.ctx = vp()
 
     def _ok(self, st, diag, stage):
-        if st != JITKC_OK:
+        if st != JITKC_STATUS_SUCCESS:
             msg = ""
             if diag is not None and diag.value:
-                msg = (self.lib.jitkc_diag_message(diag) or b"").decode()
-                self.lib.jitkc_diag_destroy(diag)
+                msg = (self.lib.jitkcDiagMessage(diag) or b"").decode()
+                self.lib.jitkcDiagDestroy(diag)
             raise JitkcError(stage, st, msg)
 
     def build_id(self):
-        return self.lib.jitkc_build_id().decode()
+        return self.lib.jitkcBuildId().decode()
 
     def target_facts(self, target):
-        s = self.lib.jitkc_target_facts_json(target.encode())
+        s = self.lib.jitkcTargetFactsJson(target.encode())
         return json.loads(s) if s else None
 
     def load(self, descriptor_path):
         k, d = vp(), vp()
         self._ok(
-            self.lib.jitkc_kernel_load_file(
+            self.lib.jitkcKernelLoadFile(
                 self.ctx, descriptor_path.encode(), ctypes.byref(k), ctypes.byref(d)
             ),
             d,
@@ -241,10 +241,10 @@ class Api:
         return Kernel(self, k)
 
     def load_text(self, descriptor_json, kernel_text):
-        """A kernel from memory (jitkc_kernel_load); module_paths cannot be resolved."""
+        """A kernel from memory (jitkcKernelLoad); module_paths cannot be resolved."""
         k, d = vp(), vp()
         self._ok(
-            self.lib.jitkc_kernel_load(
+            self.lib.jitkcKernelLoad(
                 self.ctx,
                 descriptor_json.encode(),
                 kernel_text.encode(),
@@ -260,17 +260,15 @@ class Api:
 class Kernel:
     def __init__(self, api, handle):
         self.api, self.h = api, handle
-        self.schema = json.loads(api.lib.jitkc_kernel_schema_json(handle))
+        self.schema = json.loads(api.lib.jitkcKernelSchemaJson(handle))
 
     def knobs(self, values):
-        """jitkc_knobs from a dict: unknown names and out-of-domain values fail here (stage 'knobs')."""
+        """jitkcKnobs_t from a dict: unknown names and out-of-domain values fail here (stage 'knobs')."""
         L, kn, d = self.api.lib, vp(), vp()
-        self.api._ok(L.jitkc_knobs_create(self.h, ctypes.byref(kn)), None, "knobs")
-        st = L.jitkc_knobs_set_json(
-            kn, json.dumps(values or {}).encode(), ctypes.byref(d)
-        )
-        if st != JITKC_OK:
-            L.jitkc_knobs_destroy(kn)
+        self.api._ok(L.jitkcKnobsCreate(self.h, ctypes.byref(kn)), None, "knobs")
+        st = L.jitkcKnobsSetJson(kn, json.dumps(values or {}).encode(), ctypes.byref(d))
+        if st != JITKC_STATUS_SUCCESS:
+            L.jitkcKnobsDestroy(kn)
             self.api._ok(st, d, "knobs")
         return Knobs(self.api, kn)
 
@@ -278,7 +276,7 @@ class Kernel:
         """Knob domains and constraints for the target (stage 'constraints')."""
         d = vp()
         self.api._ok(
-            self.api.lib.jitkc_check(self.h, knobs.h, target.encode(), ctypes.byref(d)),
+            self.api.lib.jitkcCheck(self.h, knobs.h, target.encode(), ctypes.byref(d)),
             d,
             "constraints",
         )
@@ -293,7 +291,7 @@ class Kernel:
         try:
             d = vp()
             self.api._ok(
-                self.api.lib.jitkc_kernel_check_args(
+                self.api.lib.jitkcKernelCheckArgs(
                     self.h, knobs.h, target.encode(), a.h, ctypes.byref(d)
                 ),
                 d,
@@ -303,7 +301,7 @@ class Kernel:
             a.close()
 
     def resolve(self, knobs, target, scalars):
-        """The descriptor's lets and pointer params' tensors for these runtime values (jitkc_kernel_resolve_json):
+        """The descriptor's lets and pointer params' tensors for these runtime values (jitkcKernelResolveJson):
         {"let": {name: value}, "tensors": {param: {"dims": [...], "strides": [...]}}}; null where a name is missing.
         """
         a = Args(
@@ -314,7 +312,7 @@ class Kernel:
         try:
             out, d = cp(), vp()
             self.api._ok(
-                self.api.lib.jitkc_kernel_resolve_json(
+                self.api.lib.jitkcKernelResolveJson(
                     self.h,
                     knobs.h if knobs else None,
                     target.encode(),
@@ -330,12 +328,12 @@ class Kernel:
             a.close()
 
     def bind_op(self, problem, knobs, target):
-        """The kernel's runtime names for an operation problem (jitkc_kernel_bind_json): {kernel name: value}.
+        """The kernel's runtime names for an operation problem (jitkcKernelBindJson): {kernel name: value}.
         knobs None: knob-dependent entries are null (a first pass that finds the knobs the problem sets).
         """
         out, d = cp(), vp()
         self.api._ok(
-            self.api.lib.jitkc_kernel_bind_json(
+            self.api.lib.jitkcKernelBindJson(
                 self.h,
                 knobs.h if knobs else None,
                 target.encode(),
@@ -356,7 +354,7 @@ class Kernel:
             fusion_json.encode() if fusion_json else None,
         )
         self.api._ok(
-            L.jitkc_compile(
+            L.jitkcCompile(
                 self.api.ctx,
                 self.h,
                 knobs.h,
@@ -377,31 +375,31 @@ class Knobs:
 
     def close(self):
         if self.h:
-            self.api.lib.jitkc_knobs_destroy(self.h)
+            self.api.lib.jitkcKnobsDestroy(self.h)
             self.h = None
 
 
 class Args:
-    """jitkc_args by descriptor param name. scalars: name -> int|float (by the param's declared type)."""
+    """jitkcArgs_t by descriptor param name. scalars: name -> int|float (by the param's declared type)."""
 
     def __init__(self, api, ptrs=None, scalars=None, types=None):
         self.api, self.h = api, vp()
         L = api.lib
-        L.jitkc_args_create(ctypes.byref(self.h))
+        L.jitkcArgsCreate(ctypes.byref(self.h))
         for n, p in (ptrs or {}).items():
-            L.jitkc_args_set_ptr(self.h, n.encode(), vp(p))
+            L.jitkcArgsSetPtr(self.h, n.encode(), vp(p))
         for n, v in (scalars or {}).items():
             t = (types or {}).get(n)
             if t in ("f32", "f64", "f16", "bf16") or (
                 t is None and isinstance(v, float)
             ):
-                L.jitkc_args_set_float(self.h, n.encode(), float(v))
+                L.jitkcArgsSetFloat(self.h, n.encode(), float(v))
             else:
-                L.jitkc_args_set_int(self.h, n.encode(), int(v))
+                L.jitkcArgsSetInt(self.h, n.encode(), int(v))
 
     def close(self):
         if self.h:
-            self.api.lib.jitkc_args_destroy(self.h)
+            self.api.lib.jitkcArgsDestroy(self.h)
             self.h = None
 
 
@@ -409,9 +407,9 @@ class Artifact:
     def __init__(self, api, h):
         self.api, self.h = api, h
         L = api.lib
-        self.meta = json.loads(L.jitkc_artifact_metadata_json(h))
-        self.symbol = L.jitkc_artifact_symbol(h).decode()
-        self.key = L.jitkc_artifact_key(h).decode()
+        self.meta = json.loads(L.jitkcArtifactMetadataJson(h))
+        self.symbol = L.jitkcArtifactSymbol(h).decode()
+        self.key = L.jitkcArtifactKey(h).decode()
 
     @staticmethod
     def from_files(api, prefix):
@@ -421,7 +419,7 @@ class Artifact:
         h, d = vp(), vp()
         buf = ctypes.create_string_buffer(co, len(co))
         api._ok(
-            api.lib.jitkc_artifact_load(
+            api.lib.jitkcArtifactLoad(
                 buf, len(co), meta.encode(), ctypes.byref(h), ctypes.byref(d)
             ),
             d,
@@ -431,13 +429,11 @@ class Artifact:
 
     def code_object(self):
         p, n = vp(), ctypes.c_size_t()
-        self.api.lib.jitkc_artifact_code_object(
-            self.h, ctypes.byref(p), ctypes.byref(n)
-        )
+        self.api.lib.jitkcArtifactCodeObject(self.h, ctypes.byref(p), ctypes.byref(n))
         return ctypes.string_at(p, n.value)
 
     def text(self, what):
-        s = self.api.lib.jitkc_artifact_text(self.h, what.encode())
+        s = self.api.lib.jitkcArtifactText(self.h, what.encode())
         return s.decode() if s else None
 
     def bind(self, ptrs, scalars):
@@ -448,14 +444,14 @@ class Artifact:
         try:
             d = vp()
             self.api._ok(
-                L.jitkc_artifact_check_args(self.h, a.h, ctypes.byref(d)),
+                L.jitkcArtifactCheckArgs(self.h, a.h, ctypes.byref(d)),
                 d,
                 "applicability",
             )
             size = ctypes.c_size_t()
             d = vp()
             self.api._ok(
-                L.jitkc_artifact_pack_kernargs(
+                L.jitkcArtifactPackKernargs(
                     self.h, a.h, None, 0, ctypes.byref(size), ctypes.byref(d)
                 ),
                 d,
@@ -464,7 +460,7 @@ class Artifact:
             buf = (ctypes.c_uint8 * max(1, size.value))()
             d = vp()
             self.api._ok(
-                L.jitkc_artifact_pack_kernargs(
+                L.jitkcArtifactPackKernargs(
                     self.h, a.h, buf, size, ctypes.byref(size), ctypes.byref(d)
                 ),
                 d,
@@ -477,7 +473,7 @@ class Artifact:
             )
             d = vp()
             self.api._ok(
-                L.jitkc_artifact_launch_dims(
+                L.jitkcArtifactLaunchDims(
                     self.h, a.h, grid, block, ctypes.byref(lds), ctypes.byref(d)
                 ),
                 d,

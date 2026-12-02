@@ -49,7 +49,7 @@ struct ModuleSearch
 };
 
 // Directory name of a module bundle beside a descriptor (see ModuleSearch::bundleDir).
-inline constexpr const char* kModuleBundleDir = "jitkc_modules";
+inline constexpr const char* MODULE_BUNDLE_DIR = "jitkc_modules";
 
 struct ModuleSet
 {
@@ -83,7 +83,7 @@ std::string luaTokenText(const std::string& code);
 std::string moduleDigest(const std::string& text);
 
 // File in a module bundle that lists the digests (`jitkc hipdnn` writes it).
-inline constexpr const char* kBundleDigests = "digests.json";
+inline constexpr const char* BUNDLE_DIGESTS = "digests.json";
 
 // Module names imported with a string literal in `code` (jitkc.import("x") / jitkc.import "x").
 std::vector<std::string> scanImports(const std::string& code);

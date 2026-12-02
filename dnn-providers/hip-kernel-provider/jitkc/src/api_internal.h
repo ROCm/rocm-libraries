@@ -13,22 +13,22 @@
 namespace jitkc::api
 {
 
-// jitkc_context_create, with a LocalCompiler: every compile through the context runs in this process.
-jitkc_status contextCreate(const jitkc_context_options* opts,
-                           std::shared_ptr<const worker::LocalCompiler> local,
-                           jitkc_context** out);
+// jitkcContextCreate, with a LocalCompiler: every compile through the context runs in this process.
+jitkcStatus_t contextCreate(const jitkcContextOptions_t* opts,
+                            std::shared_ptr<const worker::LocalCompiler> local,
+                            jitkcContext_t** out);
 
-// The artifact behind a handle, and a handle for an artifact (destroy with jitkc_artifact_destroy).
-const Artifact& artifactOf(const jitkc_artifact* a);
-jitkc_artifact* wrapArtifact(Artifact a);
+// The artifact behind a handle, and a handle for an artifact (destroy with jitkcArtifactDestroy).
+const Artifact& artifactOf(const jitkcArtifact_t* a);
+jitkcArtifact_t* wrapArtifact(Artifact a);
 
 // The front end only (jitkc bir): descriptor + knobs + target -> BIR text, no code generation.
-// Needs a context created with a LocalCompiler. Declines and errors come back as from jitkc_compile.
-jitkc_status frontEnd(jitkc_context* ctx,
-                      const jitkc_kernel* k,
-                      const jitkc_knobs* kn,
-                      const char* target,
-                      std::string& bir,
-                      jitkc_diag** diag);
+// Needs a context created with a LocalCompiler. Declines and errors come back as from jitkcCompile.
+jitkcStatus_t frontEnd(jitkcContext_t* ctx,
+                       const jitkcKernel_t* k,
+                       const jitkcKnobs_t* kn,
+                       const char* target,
+                       std::string& bir,
+                       jitkcDiag_t** diag);
 
 } // namespace jitkc::api

@@ -32,7 +32,7 @@ def inc_text(p):
     ]
     for r in p["rows"]:
         lines.append(
-            '{"%s", "%s", "%s", %r, %d},'
+            '{.cls="%s", .dtype="%s", .acc="%s", .tol=%r, .nRef=%d},'
             % (r["class"], r["dtype"], r["acc"], r["tol"], r.get("n_ref", 0))
         )
     return "\n".join(lines) + "\n"

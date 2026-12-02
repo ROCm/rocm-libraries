@@ -19,7 +19,7 @@
 #define HIP_OK(x)                                                        \
     do                                                                   \
     {                                                                    \
-        hipError_t e_ = (x);                                             \
+        const hipError_t e_ = (x);                                       \
         if(e_ != hipSuccess)                                             \
         {                                                                \
             std::fprintf(stderr, "%s: %s\n", #x, hipGetErrorString(e_)); \
@@ -32,27 +32,35 @@ namespace jitkc_test
 
 // The exit code a gpu test returns when it does not apply to the target: ctest reports it as skipped
 // (SKIP_RETURN_CODE, cmake/JitkcTesting.cmake).
-constexpr int kSkipExit = 77;
+constexpr int SKIP_EXIT = 77;
 
-// For a test whose kernels are written for RDNA WMMA only: exits with kSkipExit unless `target` has WMMA with
+// For a test whose kernels are written for RDNA WMMA only: exits with SKIP_EXIT unless `target` has WMMA with
 // one of `layouts` (target.wmma_layout: "gfx11", "gfx12"), the same facts the kernels' constraints read.
 inline void requireWmmaLayout(const std::string& target, std::initializer_list<const char*> layouts)
 {
-    const char* facts = jitkc_target_facts_json(target.c_str());
-    const std::string f = facts ? facts : "";
+    const char* facts = jitkcTargetFactsJson(target.c_str());
+    const std::string f = (facts != nullptr) ? facts : "";
     if(f.find("\"has_wmma\":true") != std::string::npos)
+    {
         for(const char* l : layouts)
-            if(f.find(std::string("\"wmma_layout\":\"") + l + "\"") != std::string::npos)
+        {
+            if(f.find(std::string(R"("wmma_layout":")") + l + "\"") != std::string::npos)
+            {
                 return;
+            }
+        }
+    }
     std::string want;
     for(const char* l : layouts)
+    {
         want += (want.empty() ? "" : " or ") + std::string(l);
+    }
     std::printf(
         "skipped: RDNA WMMA test (wmma_layout %s); target %s\n", want.c_str(), target.c_str());
-    std::exit(kSkipExit);
+    std::exit(SKIP_EXIT);
 }
 
-uint16_t toBits(float f, const std::string& dt)
+inline uint16_t toBits(float f, const std::string& dt)
 {
     if(dt == "f16")
     {
@@ -62,7 +70,7 @@ uint16_t toBits(float f, const std::string& dt)
     std::memcpy(&u, &f, 4);
     return static_cast<uint16_t>((u + 0x7fff + ((u >> 16) & 1)) >> 16);
 }
-float fromBits(uint16_t b, const std::string& dt)
+inline float fromBits(uint16_t b, const std::string& dt)
 {
     if(dt == "f16")
     {
@@ -98,7 +106,9 @@ struct Buf
     void set(size_t i, float v)
     {
         if(dt == "f32")
+        {
             std::memcpy(&host[i * 4], &v, 4);
+        }
         else
         {
             uint16_t b = toBits(v, dt);

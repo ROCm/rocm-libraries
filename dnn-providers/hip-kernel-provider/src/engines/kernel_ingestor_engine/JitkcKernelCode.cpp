@@ -50,30 +50,30 @@ constexpr const char* UNFUSED = "none";
 
 struct KernelDeleter
 {
-    void operator()(jitkc_kernel* k) const
+    void operator()(jitkcKernel_t* k) const
     {
-        jitkc_kernel_destroy(k);
+        jitkcKernelDestroy(k);
     }
 };
 struct KnobsDeleter
 {
-    void operator()(jitkc_knobs* k) const
+    void operator()(jitkcKnobs_t* k) const
     {
-        jitkc_knobs_destroy(k);
+        jitkcKnobsDestroy(k);
     }
 };
 struct ArtifactDeleter
 {
-    void operator()(const jitkc_artifact* a) const
+    void operator()(const jitkcArtifact_t* a) const
     {
-        jitkc_artifact_destroy(const_cast<jitkc_artifact*>(a));
+        jitkcArtifactDestroy(const_cast<jitkcArtifact_t*>(a));
     }
 };
 
-std::string takeDiag(jitkc_diag* d)
+std::string takeDiag(jitkcDiag_t* d)
 {
-    std::string s = d != nullptr ? jitkc_diag_message(d) : "";
-    jitkc_diag_destroy(d);
+    std::string s = d != nullptr ? jitkcDiagMessage(d) : "";
+    jitkcDiagDestroy(d);
     return s;
 }
 
@@ -112,11 +112,11 @@ struct ArtifactFacts
 struct Jit
 {
     std::mutex mutex;
-    jitkc_context* context = nullptr;
-    std::map<std::string, std::shared_ptr<jitkc_kernel>> kernels;
-    std::map<std::string, std::shared_ptr<const jitkc_artifact>> artifacts;
+    jitkcContext_t* context = nullptr;
+    std::map<std::string, std::shared_ptr<jitkcKernel_t>> kernels;
+    std::map<std::string, std::shared_ptr<const jitkcArtifact_t>> artifacts;
     std::map<std::string, std::string> failed; // compile key -> diagnostic
-    std::map<std::string, std::shared_ptr<const jitkc_artifact>> prebuilt;
+    std::map<std::string, std::shared_ptr<const jitkcArtifact_t>> prebuilt;
     std::unordered_map<std::string, std::shared_ptr<const ArtifactFacts>> facts;
 
     Jit()
@@ -124,10 +124,10 @@ struct Jit
         // No disk cache: hipDNN owns code-object caching (RFC 0023 I4). Compiles always run in a
         // supervised jitkc-worker process found beside this plugin (or JITKC_WORKER_PATH); without
         // one, a compile fails ("JIT unavailable") and the engine declines (FOUNDATION 4.2).
-        jitkc_set_log_callback(jitkcLog, nullptr);
-        jitkc_context_options options{};
-        options.struct_size = sizeof(jitkc_context_options);
-        jitkc_context_create(&options, &context);
+        jitkcSetLogCallback(jitkcLog, nullptr);
+        jitkcContextOptions_t options{};
+        options.structSize = sizeof(jitkcContextOptions_t);
+        jitkcContextCreate(&options, &context);
     }
 };
 
@@ -177,7 +177,7 @@ const std::string* nonEmptyString(const KernelDefinition& kernel, const char* na
 struct JitkcEntry
 {
     const KernelSource* source = nullptr;
-    std::shared_ptr<jitkc_kernel> descriptor;
+    std::shared_ptr<jitkcKernel_t> descriptor;
     std::string descriptorPath;
     /// The UKD's `jitkc_artifact` text and what it says; null when it carries none.
     const std::string* artifactJson = nullptr;
@@ -187,27 +187,27 @@ struct JitkcEntry
 
 /// The jitkc descriptor at @p relative, resolved inside the descriptor tree the UKD was
 /// loaded from by the rule the kpack adapter applies to its archive (no escape, no link).
-std::pair<std::shared_ptr<jitkc_kernel>, std::string> loadDescriptor(const KernelDefinition& kernel,
-                                                                     const std::string& relative)
+std::pair<std::shared_ptr<jitkcKernel_t>, std::string>
+    loadDescriptor(const KernelDefinition& kernel, const std::string& relative)
 {
     const auto path = resolveInsideDescriptorTree(
         kernel, relative, label(kernel) + ": jitkc descriptor '" + relative + "'", "descriptor");
     std::string key = path.string();
     auto& j = jit();
     const std::lock_guard<std::mutex> lock(j.mutex);
-    auto it = j.kernels.find(key);
+    const auto it = j.kernels.find(key);
     if(it != j.kernels.end())
     {
         return {it->second, std::move(key)};
     }
-    jitkc_kernel* raw = nullptr;
-    jitkc_diag* diag = nullptr;
-    if(jitkc_kernel_load_file(j.context, key.c_str(), &raw, &diag) != JITKC_OK)
+    jitkcKernel_t* raw = nullptr;
+    jitkcDiag_t* diag = nullptr;
+    if(jitkcKernelLoadFile(j.context, key.c_str(), &raw, &diag) != JITKC_STATUS_SUCCESS)
     {
         throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
                                     "jitkc: cannot load '" + key + "': " + takeDiag(diag));
     }
-    std::shared_ptr<jitkc_kernel> loaded(raw, KernelDeleter{});
+    std::shared_ptr<jitkcKernel_t> loaded(raw, KernelDeleter{});
     j.kernels.emplace(key, loaded);
     return {std::move(loaded), std::move(key)};
 }
@@ -330,10 +330,10 @@ std::string compileKey(const JitkcEntry& entry, const std::string& target, const
 template <typename SetFn>
 void setKnob(const KernelDefinition& kernel, SetFn&& set)
 {
-    jitkc_diag* diag = nullptr;
-    const jitkc_status s = std::forward<SetFn>(set)(&diag);
+    jitkcDiag_t* diag = nullptr;
+    const jitkcStatus_t s = std::forward<SetFn>(set)(&diag);
     const std::string message = takeDiag(diag);
-    if(s == JITKC_ERROR_UNSUPPORTED)
+    if(s == JITKC_STATUS_UNSUPPORTED)
     {
         throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
                                     label(kernel) + ": " + message);
@@ -342,12 +342,12 @@ void setKnob(const KernelDefinition& kernel, SetFn&& set)
 
 /// The knob vector: the artifact's `knobs` when the UKD carries one, else the UKD's metadata
 /// without the `jitkc_*` fields.
-std::unique_ptr<jitkc_knobs, KnobsDeleter> knobsFor(const JitkcEntry& entry,
-                                                    const KernelDefinition& kernel)
+std::unique_ptr<jitkcKnobs_t, KnobsDeleter> knobsFor(const JitkcEntry& entry,
+                                                     const KernelDefinition& kernel)
 {
-    jitkc_knobs* raw = nullptr;
-    jitkc_knobs_create(entry.descriptor.get(), &raw);
-    std::unique_ptr<jitkc_knobs, KnobsDeleter> knobs(raw);
+    jitkcKnobs_t* raw = nullptr;
+    jitkcKnobsCreate(entry.descriptor.get(), &raw);
+    std::unique_ptr<jitkcKnobs_t, KnobsDeleter> knobs(raw);
     if(entry.artifact != nullptr)
     {
         for(const auto& item : entry.artifact->knobs.items())
@@ -358,20 +358,20 @@ std::unique_ptr<jitkc_knobs, KnobsDeleter> knobsFor(const JitkcEntry& entry,
             if(value.is_string())
             {
                 const auto& text = value.get_ref<const std::string&>();
-                setKnob(kernel, [&](jitkc_diag** d) {
-                    return jitkc_knobs_set_enum(raw, name.c_str(), text.c_str(), d);
+                setKnob(kernel, [&](jitkcDiag_t** d) {
+                    return jitkcKnobsSetEnum(raw, name.c_str(), text.c_str(), d);
                 });
             }
             else if(value.is_boolean())
             {
-                setKnob(kernel, [&](jitkc_diag** d) {
-                    return jitkc_knobs_set_bool(raw, name.c_str(), value.get<bool>() ? 1 : 0, d);
+                setKnob(kernel, [&](jitkcDiag_t** d) {
+                    return jitkcKnobsSetBool(raw, name.c_str(), value.get<bool>() ? 1 : 0, d);
                 });
             }
             else if(value.is_number_integer())
             {
-                setKnob(kernel, [&](jitkc_diag** d) {
-                    return jitkc_knobs_set_int(raw, name.c_str(), value.get<int64_t>(), d);
+                setKnob(kernel, [&](jitkcDiag_t** d) {
+                    return jitkcKnobsSetInt(raw, name.c_str(), value.get<int64_t>(), d);
                 });
             }
         }
@@ -387,19 +387,19 @@ std::unique_ptr<jitkc_knobs, KnobsDeleter> knobsFor(const JitkcEntry& entry,
         }
         if(const auto* str = std::get_if<std::string>(&value))
         {
-            setKnob(kernel, [&](jitkc_diag** d) {
-                return jitkc_knobs_set_enum(raw, name.c_str(), str->c_str(), d);
+            setKnob(kernel, [&](jitkcDiag_t** d) {
+                return jitkcKnobsSetEnum(raw, name.c_str(), str->c_str(), d);
             });
         }
         else if(const auto* i = std::get_if<int64_t>(&value))
         {
             setKnob(kernel,
-                    [&](jitkc_diag** d) { return jitkc_knobs_set_int(raw, name.c_str(), *i, d); });
+                    [&](jitkcDiag_t** d) { return jitkcKnobsSetInt(raw, name.c_str(), *i, d); });
         }
         else if(const auto* b = std::get_if<bool>(&value))
         {
-            setKnob(kernel, [&](jitkc_diag** d) {
-                return jitkc_knobs_set_bool(raw, name.c_str(), *b ? 1 : 0, d);
+            setKnob(kernel, [&](jitkcDiag_t** d) {
+                return jitkcKnobsSetBool(raw, name.c_str(), *b ? 1 : 0, d);
             });
         }
     }
@@ -415,11 +415,11 @@ JitkcLoadedKernel compileEntry(const MatchContext& context,
 {
     const std::string name = label(kernel);
     const std::string key = compileKey(entry, target, fusionJson);
-    std::shared_ptr<const jitkc_artifact> artifact;
+    std::shared_ptr<const jitkcArtifact_t> artifact;
     {
         auto& j = jit();
         const std::lock_guard<std::mutex> lock(j.mutex);
-        auto it = j.artifacts.find(key);
+        const auto it = j.artifacts.find(key);
         if(it != j.artifacts.end())
         {
             artifact = it->second;
@@ -428,11 +428,11 @@ JitkcLoadedKernel compileEntry(const MatchContext& context,
     if(!artifact)
     {
         // A compile failure declines this kernel for this key only: logged once, remembered
-        // (jitkcCheck skips an unfused key from then on), and thrown with a status the plan
+        // (checkJitkcMatch skips an unfused key from then on), and thrown with a status the plan
         // builder treats as "this candidate does not build" (it moves to the next one)
         // rather than a malformed descriptor. A fused failure leaves the unfused key, and
         // the prebuilt path, untouched.
-        auto decline = [&](const std::string& why) {
+        const auto decline = [&](const std::string& why) {
             {
                 auto& j = jit();
                 const std::lock_guard<std::mutex> lock(j.mutex);
@@ -446,7 +446,7 @@ JitkcLoadedKernel compileEntry(const MatchContext& context,
         {
             auto& j = jit();
             const std::lock_guard<std::mutex> lock(j.mutex);
-            auto it = j.failed.find(key);
+            const auto it = j.failed.find(key);
             if(it != j.failed.end())
             {
                 throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
@@ -454,7 +454,7 @@ JitkcLoadedKernel compileEntry(const MatchContext& context,
                                                 + " failed earlier: " + it->second);
             }
         }
-        std::unique_ptr<jitkc_knobs, KnobsDeleter> knobs;
+        std::unique_ptr<jitkcKnobs_t, KnobsDeleter> knobs;
         try
         {
             knobs = knobsFor(entry, kernel);
@@ -464,36 +464,36 @@ JitkcLoadedKernel compileEntry(const MatchContext& context,
             throw decline(
                 e.what()); // a knob outside its domain (UNSUPPORTED): skip, not a broken plan
         }
-        const jitkc_compile_options options{sizeof(jitkc_compile_options), 0, fusionJson};
-        jitkc_artifact* raw = nullptr;
-        jitkc_diag* diag = nullptr;
+        const jitkcCompileOptions_t options{sizeof(jitkcCompileOptions_t), 0, fusionJson};
+        jitkcArtifact_t* raw = nullptr;
+        jitkcDiag_t* diag = nullptr;
         const auto start = std::chrono::steady_clock::now();
-        if(const jitkc_status s = jitkc_compile(jit().context,
+        if(const jitkcStatus_t s = jitkcCompile(jit().context,
                                                 entry.descriptor.get(),
                                                 knobs.get(),
                                                 target.c_str(),
                                                 &options,
                                                 &raw,
                                                 &diag);
-           s != JITKC_OK)
+           s != JITKC_STATUS_SUCCESS)
         {
-            const jitkc_failure failure = jitkc_diag_failure(diag);
-            const bool cached = jitkc_diag_cached(diag) != 0;
+            const jitkcFailure_t failure = jitkcDiagFailure(diag);
+            const bool cached = jitkcDiagCached(diag) != 0;
             const std::string message = takeDiag(diag);
-            if(s == JITKC_ERROR_PARSE || s == JITKC_ERROR_INVALID_ARGUMENT)
+            if(s == JITKC_STATUS_PARSE_ERROR || s == JITKC_STATUS_INVALID_ARGUMENT)
             {
                 // The descriptor or kernel file is malformed: the author's mistake stops the build.
                 throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
                                             "jitkc JIT for " + name + " on " + target + ": "
                                                 + message);
             }
-            throw decline(std::string(jitkc_status_string(s))
+            throw decline(std::string(jitkcStatusString(s))
                           + (failure != JITKC_FAILURE_NONE
-                                 ? std::string(" (") + jitkc_failure_string(failure) + ")"
+                                 ? std::string(" (") + jitkcFailureString(failure) + ")"
                                  : std::string())
                           + (cached ? " [remembered failure]" : "") + ": " + message);
         }
-        artifact = std::shared_ptr<const jitkc_artifact>(raw, ArtifactDeleter{});
+        artifact = std::shared_ptr<const jitkcArtifact_t>(raw, ArtifactDeleter{});
         using Ms = std::chrono::duration<double, std::milli>;
         const double ms = Ms(std::chrono::steady_clock::now() - start).count();
         const std::string what = fusionJson != nullptr ? std::string(", fusion ") + fusionJson
@@ -506,11 +506,11 @@ JitkcLoadedKernel compileEntry(const MatchContext& context,
     }
     const void* bytes = nullptr;
     size_t size = 0;
-    jitkc_artifact_code_object(artifact.get(), &bytes, &size);
+    jitkcArtifactCodeObject(artifact.get(), &bytes, &size);
     const std::vector<uint8_t> codeObject(static_cast<const uint8_t*>(bytes),
                                           static_cast<const uint8_t*>(bytes) + size);
     auto loaded = compilation::loadCodeObjectOnDevice(
-        codeObject, jitkc_artifact_symbol(artifact.get()), context.deviceId, name);
+        codeObject, jitkcArtifactSymbol(artifact.get()), context.deviceId, name);
     return JitkcLoadedKernel{
         artifact, IngestorKernelCode{std::move(loaded.program), std::move(loaded.kernel)}, false};
 }
@@ -529,7 +529,7 @@ JitkcLoadedKernel loadPrebuilt(const MatchContext& context,
     const auto& loader = prebuiltLoader();
     const std::string& deviceArch = context.deviceProperties.gcnArchName;
 
-    std::shared_ptr<const jitkc_artifact> artifact;
+    std::shared_ptr<const jitkcArtifact_t> artifact;
     {
         auto& j = jit();
         const std::lock_guard<std::mutex> lock(j.mutex);
@@ -564,19 +564,19 @@ JitkcLoadedKernel loadPrebuilt(const MatchContext& context,
             return HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
                                          "prebuilt jitkc kernel " + name + ": " + why);
         };
-        jitkc_artifact* raw = nullptr;
-        jitkc_diag* diag = nullptr;
-        if(jitkc_artifact_load(loaded.codeObject.data(),
-                               loaded.codeObject.size(),
-                               entry.artifactJson->c_str(),
-                               &raw,
-                               &diag)
-           != JITKC_OK)
+        jitkcArtifact_t* raw = nullptr;
+        jitkcDiag_t* diag = nullptr;
+        if(jitkcArtifactLoad(loaded.codeObject.data(),
+                             loaded.codeObject.size(),
+                             entry.artifactJson->c_str(),
+                             &raw,
+                             &diag)
+           != JITKC_STATUS_SUCCESS)
         {
             throw refuse("its jitkc_artifact does not load: " + takeDiag(diag));
         }
-        std::shared_ptr<const jitkc_artifact> candidate(raw, ArtifactDeleter{});
-        const std::string symbol = jitkc_artifact_symbol(candidate.get());
+        std::shared_ptr<const jitkcArtifact_t> candidate(raw, ArtifactDeleter{});
+        const std::string symbol = jitkcArtifactSymbol(candidate.get());
         if(symbol != source.symbol)
         {
             throw refuse("its jitkc_artifact names symbol '" + symbol + "', but the UKD's is '"
@@ -621,12 +621,12 @@ JitkcLoadedKernel loadPrebuilt(const MatchContext& context,
 
 JitkcArgs makeJitkcArgs()
 {
-    jitkc_args* raw = nullptr;
-    jitkc_args_create(&raw);
+    jitkcArgs_t* raw = nullptr;
+    jitkcArgsCreate(&raw);
     return JitkcArgs(raw);
 }
 
-std::string jitkcTarget(const MatchContext& context)
+std::string deviceJitkcTarget(const MatchContext& context)
 {
     return std::string(hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName));
 }
@@ -639,19 +639,19 @@ void resetJitkcPrebuiltCaches()
     j.prebuilt.clear();
 }
 
-std::string jitkcCompileKey(const KernelDefinition& kernel,
-                            const std::string& target,
-                            const char* fusionJson)
+std::string computeJitkcCompileKey(const KernelDefinition& kernel,
+                                   const std::string& target,
+                                   const char* fusionJson)
 {
     return compileKey(resolveEntry(kernel), target, fusionJson);
 }
 
-std::string jitkcCheck(const MatchContext& context,
-                       const KernelDefinition& kernel,
-                       const jitkc_args& problem)
+std::string checkJitkcMatch(const MatchContext& context,
+                            const KernelDefinition& kernel,
+                            const jitkcArgs_t& problem)
 {
     const JitkcEntry entry = resolveEntry(kernel);
-    const std::string target = jitkcTarget(context);
+    const std::string target = deviceJitkcTarget(context);
     if(!isPrebuiltEligible(entry, target))
     {
         // A knob vector whose unfused JIT compile failed in this process is skipped: the
@@ -659,14 +659,14 @@ std::string jitkcCheck(const MatchContext& context,
         // prebuilt entry needs no compile for an unfused plan, so no failure declines it.
         auto& j = jit();
         const std::lock_guard<std::mutex> lock(j.mutex);
-        auto it = j.failed.find(compileKey(entry, target, nullptr));
+        const auto it = j.failed.find(compileKey(entry, target, nullptr));
         if(it != j.failed.end())
         {
             return "jitkc: an earlier JIT compile of this kernel failed in this process: "
                    + it->second;
         }
     }
-    std::unique_ptr<jitkc_knobs, KnobsDeleter> knobs;
+    std::unique_ptr<jitkcKnobs_t, KnobsDeleter> knobs;
     try
     {
         knobs = knobsFor(entry, kernel);
@@ -675,9 +675,9 @@ std::string jitkcCheck(const MatchContext& context,
     {
         return e.what();
     }
-    jitkc_diag* diag = nullptr;
-    if(jitkc_kernel_check_args(entry.descriptor.get(), knobs.get(), target.c_str(), &problem, &diag)
-       != JITKC_OK)
+    jitkcDiag_t* diag = nullptr;
+    if(jitkcKernelCheckArgs(entry.descriptor.get(), knobs.get(), target.c_str(), &problem, &diag)
+       != JITKC_STATUS_SUCCESS)
     {
         return takeDiag(diag);
     }
@@ -689,7 +689,7 @@ JitkcLoadedKernel loadJitkcKernel(const MatchContext& context,
                                   const char* fusionJson)
 {
     const JitkcEntry entry = resolveEntry(kernel);
-    const std::string target = jitkcTarget(context);
+    const std::string target = deviceJitkcTarget(context);
     if(fusionJson == nullptr && isPrebuiltEligible(entry, target))
     {
         return loadPrebuilt(context, kernel, entry, target);
@@ -697,13 +697,13 @@ JitkcLoadedKernel loadJitkcKernel(const MatchContext& context,
     return compileEntry(context, kernel, entry, target, fusionJson);
 }
 
-bool hasArgumentLayout(const jitkc_artifact& artifact,
+bool hasArgumentLayout(const jitkcArtifact_t& artifact,
                        const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>& signature)
 {
     size_t count = 0;
-    jitkc_artifact_arg_offsets(&artifact, nullptr, 0, &count);
+    jitkcArtifactArgOffsets(&artifact, nullptr, 0, &count);
     std::vector<uint32_t> offsets(count);
-    jitkc_artifact_arg_offsets(&artifact, offsets.data(), offsets.size(), &count);
+    jitkcArtifactArgOffsets(&artifact, offsets.data(), offsets.size(), &count);
     if(count != signature.size())
     {
         return false;
@@ -746,15 +746,15 @@ std::optional<IngestorKernelCode> compileJitkcForSignature(
 }
 
 void applyJitkcLaunchDims(IngestorKernelCode& code,
-                          const jitkc_artifact& artifact,
-                          const jitkc_args& args)
+                          const jitkcArtifact_t& artifact,
+                          const jitkcArgs_t& args)
 {
     std::array<uint32_t, 3> grid = {1, 1, 1};
     std::array<uint32_t, 3> block = {1, 1, 1};
     uint32_t lds = 0;
-    jitkc_diag* diag = nullptr;
-    if(jitkc_artifact_launch_dims(&artifact, &args, grid.data(), block.data(), &lds, &diag)
-       != JITKC_OK)
+    jitkcDiag_t* diag = nullptr;
+    if(jitkcArtifactLaunchDims(&artifact, &args, grid.data(), block.data(), &lds, &diag)
+       != JITKC_STATUS_SUCCESS)
     {
         throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
                                     "jitkc launch geometry: " + takeDiag(diag));
@@ -765,24 +765,24 @@ void applyJitkcLaunchDims(IngestorKernelCode& code,
 }
 
 void launchJitkc(const IngestorKernelCode& code,
-                 const jitkc_artifact& artifact,
-                 const jitkc_args& args,
+                 const jitkcArtifact_t& artifact,
+                 const jitkcArgs_t& args,
                  hipStream_t stream)
 {
     size_t size = 0;
-    jitkc_artifact_pack_kernargs(&artifact, &args, nullptr, 0, &size, nullptr);
+    jitkcArtifactPackKernargs(&artifact, &args, nullptr, 0, &size, nullptr);
     std::vector<uint8_t> buffer(size);
-    jitkc_diag* diag = nullptr;
-    if(jitkc_artifact_pack_kernargs(&artifact, &args, buffer.data(), buffer.size(), &size, &diag)
-       != JITKC_OK)
+    jitkcDiag_t* diag = nullptr;
+    if(jitkcArtifactPackKernargs(&artifact, &args, buffer.data(), buffer.size(), &size, &diag)
+       != JITKC_STATUS_SUCCESS)
     {
         throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
                                     "jitkc kernel arguments: " + takeDiag(diag));
     }
     size_t count = 0;
-    jitkc_artifact_arg_offsets(&artifact, nullptr, 0, &count);
+    jitkcArtifactArgOffsets(&artifact, nullptr, 0, &count);
     std::vector<uint32_t> offsets(count);
-    jitkc_artifact_arg_offsets(&artifact, offsets.data(), offsets.size(), &count);
+    jitkcArtifactArgOffsets(&artifact, offsets.data(), offsets.size(), &count);
     // hipModuleLaunchKernel's kernelParams: one pointer per argument, into the packed block.
     std::vector<void*> params(count);
     for(size_t i = 0; i < count; ++i)

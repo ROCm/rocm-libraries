@@ -44,10 +44,10 @@ public:
     virtual uint64_t pid() const = 0;
     enum class Io
     {
-        Ok,
-        Timeout,
-        Closed, // the worker closed its end (usually: it exited)
-        Error
+        OK,
+        TIMEOUT,
+        CLOSED, // the worker closed its end (usually: it exited)
+        IO_ERROR // not ERROR: wingdi.h (windows.h) defines ERROR as a macro
     };
     virtual Io write(const uint8_t* p, size_t n, Clock::time_point deadline) = 0;
     virtual Io read(uint8_t* p, size_t n, Clock::time_point deadline) = 0;

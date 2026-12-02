@@ -8,6 +8,7 @@
 #include <hip/hip_runtime_api.h>
 
 #include "core/portable_math.h" // f16 <-> f32 without _Float16 (MSVC has none); src/core, part of jitkc::test_support
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -22,7 +23,7 @@ namespace rw
 #define RW_HIP(x)                                                                              \
     do                                                                                         \
     {                                                                                          \
-        hipError_t e_ = (x);                                                                   \
+        const hipError_t e_ = (x);                                                             \
         if(e_ != hipSuccess)                                                                   \
         {                                                                                      \
             std::fprintf(                                                                      \
@@ -40,15 +41,21 @@ inline size_t elemSize(const std::string& dt)
 inline float roundTo(const std::string& dt, float v)
 {
     if(dt == "f16")
+    {
         return jitkc::halfBitsToFloat(jitkc::floatToHalfBits(v));
+    }
     if(dt == "bf16")
     {
         uint32_t u;
         std::memcpy(&u, &v, 4);
         if((u & 0x7fffffffu) > 0x7f800000u)
+        {
             u = 0x7fc00000u; // NaN
+        }
         else
+        {
             u += 0x7fffu + ((u >> 16) & 1u); // round to nearest even
+        }
         u &= 0xffff0000u;
         float r;
         std::memcpy(&r, &u, 4);
@@ -64,7 +71,9 @@ inline std::vector<uint8_t> pack(const std::string& dt, const std::vector<float>
     for(size_t i = 0; i < v.size(); ++i)
     {
         if(dt == "f32")
+        {
             std::memcpy(&out[i * 4], &v[i], 4);
+        }
         else if(dt == "f16")
         {
             uint16_t h = jitkc::floatToHalfBits(v[i]);
@@ -75,7 +84,7 @@ inline std::vector<uint8_t> pack(const std::string& dt, const std::vector<float>
             uint32_t u;
             float f = roundTo("bf16", v[i]);
             std::memcpy(&u, &f, 4);
-            uint16_t h = (uint16_t)(u >> 16);
+            auto h = (uint16_t)(u >> 16);
             std::memcpy(&out[i * 2], &h, 2);
         }
     }
@@ -84,12 +93,14 @@ inline std::vector<uint8_t> pack(const std::string& dt, const std::vector<float>
 
 inline std::vector<float> unpack(const std::string& dt, const std::vector<uint8_t>& b)
 {
-    size_t n = b.size() / elemSize(dt);
+    const size_t n = b.size() / elemSize(dt);
     std::vector<float> out(n);
     for(size_t i = 0; i < n; ++i)
     {
         if(dt == "f32")
+        {
             std::memcpy(&out[i], &b[i * 4], 4);
+        }
         else if(dt == "f16")
         {
             uint16_t h;
@@ -118,7 +129,7 @@ struct Rng
     float next(float lo, float hi)
     {
         s = s * 6364136223846793005ull + 1442695040888963407ull;
-        return lo + (hi - lo) * (float)((s >> 40) * (1.0 / 16777216.0));
+        return lo + (hi - lo) * (float)(static_cast<double>(s >> 40) * (1.0 / 16777216.0));
     }
 };
 
@@ -128,92 +139,103 @@ inline std::vector<float>
     Rng r(seed);
     std::vector<float> v(n);
     for(auto& x : v)
+    {
         x = roundTo(dt, r.next(lo, hi));
+    }
     return v;
 }
 
 // One compiled kernel variant: owns the artifact and the HIP module.
 struct Compiled
 {
-    jitkc_artifact* art = nullptr;
+    jitkcArtifact_t* art = nullptr;
     hipModule_t mod = nullptr;
     hipFunction_t fn = nullptr;
     std::string err;
 
-    bool build(jitkc_context* ctx,
-               jitkc_kernel* k,
+    bool build(jitkcContext_t* ctx,
+               jitkcKernel_t* k,
                const std::string& knobsJson,
                const char* target,
                const char* fusionJson = nullptr)
     {
-        jitkc_knobs* kn = nullptr;
-        jitkc_diag* d = nullptr;
-        jitkc_knobs_create(k, &kn);
-        if(jitkc_knobs_set_json(kn, knobsJson.c_str(), &d) != JITKC_OK)
+        jitkcKnobs_t* kn = nullptr;
+        jitkcDiag_t* d = nullptr;
+        jitkcKnobsCreate(k, &kn);
+        if(jitkcKnobsSetJson(kn, knobsJson.c_str(), &d) != JITKC_STATUS_SUCCESS)
         {
-            err = jitkc_diag_message(d);
-            jitkc_knobs_destroy(kn);
+            err = jitkcDiagMessage(d);
+            jitkcKnobsDestroy(kn);
             return false;
         }
-        jitkc_compile_options opt{};
-        opt.struct_size = sizeof(opt);
-        opt.fusion_json = fusionJson;
-        jitkc_status s = jitkc_compile(ctx, k, kn, target, &opt, &art, &d);
-        jitkc_knobs_destroy(kn);
-        if(s != JITKC_OK)
+        jitkcCompileOptions_t opt{};
+        opt.structSize = sizeof(opt);
+        opt.fusionJson = fusionJson;
+        const jitkcStatus_t s = jitkcCompile(ctx, k, kn, target, &opt, &art, &d);
+        jitkcKnobsDestroy(kn);
+        if(s != JITKC_STATUS_SUCCESS)
         {
-            err = d ? jitkc_diag_message(d) : jitkc_status_string(s);
+            err = (d != nullptr) ? jitkcDiagMessage(d) : jitkcStatusString(s);
             return false;
         }
         const void* co;
         size_t sz;
-        jitkc_artifact_code_object(art, &co, &sz);
+        jitkcArtifactCodeObject(art, &co, &sz);
         RW_HIP(hipModuleLoadData(&mod, co));
-        RW_HIP(hipModuleGetFunction(&fn, mod, jitkc_artifact_symbol(art)));
+        RW_HIP(hipModuleGetFunction(&fn, mod, jitkcArtifactSymbol(art)));
         return true;
     }
 
     // Checks facts and applicability; returns the diagnostic or "" when the args are accepted.
-    std::string check(const jitkc_args* a) const
+    std::string check(const jitkcArgs_t* a) const
     {
-        jitkc_diag* d = nullptr;
-        if(jitkc_artifact_check_args(art, a, &d) == JITKC_OK)
+        jitkcDiag_t* d = nullptr;
+        if(jitkcArtifactCheckArgs(art, a, &d) == JITKC_STATUS_SUCCESS)
+        {
             return "";
-        std::string m = d ? jitkc_diag_message(d) : "rejected";
+        }
+        const std::string m = (d != nullptr) ? jitkcDiagMessage(d) : "rejected";
         return m.empty() ? "rejected" : m;
     }
 
     // Launches `iters` times on the null stream; returns false on a pack/launch-dims error.
-    bool launch(const jitkc_args* a, int iters = 1)
+    bool launch(const jitkcArgs_t* a, int iters = 1)
     {
         size_t ks = 0;
-        jitkc_diag* d = nullptr;
-        if(jitkc_artifact_pack_kernargs(art, a, nullptr, 0, &ks, &d) != JITKC_OK)
-            return false;
-        std::vector<uint8_t> kb(ks);
-        jitkc_artifact_pack_kernargs(art, a, kb.data(), ks, &ks, nullptr);
-        uint32_t g[3], b[3], lds;
-        if(jitkc_artifact_launch_dims(art, a, g, b, &lds, &d) != JITKC_OK)
+        jitkcDiag_t* d = nullptr;
+        if(jitkcArtifactPackKernargs(art, a, nullptr, 0, &ks, &d) != JITKC_STATUS_SUCCESS)
         {
-            err = d ? jitkc_diag_message(d) : "launch dims";
             return false;
         }
-        void* cfg[] = {HIP_LAUNCH_PARAM_BUFFER_POINTER,
-                       kb.data(),
-                       HIP_LAUNCH_PARAM_BUFFER_SIZE,
-                       &ks,
-                       HIP_LAUNCH_PARAM_END};
+        std::vector<uint8_t> kb(ks);
+        jitkcArtifactPackKernargs(art, a, kb.data(), ks, &ks, nullptr);
+        std::array<uint32_t, 3> g{};
+        std::array<uint32_t, 3> b{};
+        uint32_t lds;
+        if(jitkcArtifactLaunchDims(art, a, g.data(), b.data(), &lds, &d) != JITKC_STATUS_SUCCESS)
+        {
+            err = (d != nullptr) ? jitkcDiagMessage(d) : "launch dims";
+            return false;
+        }
+        std::array<void*, 5> cfg = {HIP_LAUNCH_PARAM_BUFFER_POINTER,
+                                    kb.data(),
+                                    HIP_LAUNCH_PARAM_BUFFER_SIZE,
+                                    &ks,
+                                    HIP_LAUNCH_PARAM_END};
         for(int i = 0; i < iters; ++i)
+        {
             RW_HIP(hipModuleLaunchKernel(
-                fn, g[0], g[1], g[2], b[0], b[1], b[2], lds, nullptr, nullptr, cfg));
+                fn, g[0], g[1], g[2], b[0], b[1], b[2], lds, nullptr, nullptr, cfg.data()));
+        }
         return true;
     }
 
     // Mean ms per launch over `iters` back-to-back launches after `warmup` launches (hipEvent).
-    float time(const jitkc_args* a, int warmup, int iters)
+    float time(const jitkcArgs_t* a, int warmup, int iters)
     {
         launch(a, warmup);
-        hipEvent_t e0, e1;
+        hipEvent_t e0;
+        hipEvent_t e1;
         RW_HIP(hipEventCreate(&e0));
         RW_HIP(hipEventCreate(&e1));
         RW_HIP(hipEventRecord(e0, nullptr));
@@ -224,15 +246,19 @@ struct Compiled
         RW_HIP(hipEventElapsedTime(&ms, e0, e1));
         hipEventDestroy(e0);
         hipEventDestroy(e1);
-        return ms / iters;
+        return ms / static_cast<float>(iters);
     }
 
     ~Compiled()
     {
-        if(mod)
+        if(mod != nullptr)
+        {
             hipModuleUnload(mod);
-        if(art)
-            jitkc_artifact_destroy(art);
+        }
+        if(art != nullptr)
+        {
+            jitkcArtifactDestroy(art);
+        }
     }
 };
 
@@ -245,7 +271,7 @@ struct DevBuf
     {
         RW_HIP(hipMalloc(&p, b ? b : 16));
     }
-    void upload(const std::vector<uint8_t>& h)
+    void upload(const std::vector<uint8_t>& h) const
     {
         RW_HIP(hipMemcpy(p, h.data(), h.size(), hipMemcpyHostToDevice));
     }
@@ -255,7 +281,7 @@ struct DevBuf
         RW_HIP(hipMemcpy(h.data(), p, bytes, hipMemcpyDeviceToHost));
         return h;
     }
-    void fill(uint8_t v)
+    void fill(uint8_t v) const
     {
         RW_HIP(hipMemset(p, v, bytes));
     }
@@ -271,9 +297,11 @@ inline double maxRelErr(const std::vector<float>& got, const std::vector<double>
     double m = 0;
     for(size_t i = 0; i < ref.size(); ++i)
     {
-        double e = std::fabs((double)got[i] - ref[i]) / std::fmax(1.0, std::fabs(ref[i]));
+        const double e = std::fabs((double)got[i] - ref[i]) / std::fmax(1.0, std::fabs(ref[i]));
         if(!(e == e))
+        {
             return INFINITY;
+        }
         m = std::fmax(m, e);
     }
     return m;

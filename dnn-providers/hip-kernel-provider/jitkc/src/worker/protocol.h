@@ -29,36 +29,36 @@
 namespace jitkc::worker
 {
 
-inline constexpr uint32_t kMagic = 0x46574B42u; // "BKWF" on the wire: 'B','K','W','F'
-inline constexpr uint16_t kProtocolVersion
+inline constexpr uint32_t FRAME_MAGIC = 0x46574B42u; // "BKWF" on the wire: 'B','K','W','F'
+inline constexpr uint16_t PROTOCOL_VERSION
     = 4; // 4: a dedicated channel descriptor instead of stdin/stdout
-inline constexpr size_t kHeaderBytes = 16;
+inline constexpr size_t HEADER_BYTES = 16;
 // Bounds. Requests carry a descriptor and kernel (16 MiB each at most, the loader's cap) plus module
 // text; replies carry a code object and optional IR/ISA text.
-inline constexpr uint32_t kMaxRequestBytes = 128u << 20;
-inline constexpr uint32_t kMaxReplyBytes = 256u << 20;
-inline constexpr uint32_t kMaxHelloBytes = 64u << 10;
-inline constexpr size_t kMaxModules = 4096;
+inline constexpr uint32_t MAX_REQUEST_BYTES = 128u << 20;
+inline constexpr uint32_t MAX_REPLY_BYTES = 256u << 20;
+inline constexpr uint32_t MAX_HELLO_BYTES = 64u << 10;
+inline constexpr size_t MAX_MODULES = 4096;
 
 enum class FrameType : uint16_t
 {
-    Hello = 1, // worker -> host, once, first
-    Compile = 2, // host -> worker
-    Result = 3, // worker -> host, one per Compile
+    HELLO = 1, // worker -> host, once, first
+    COMPILE = 2, // host -> worker
+    RESULT = 3, // worker -> host, one per Compile
 };
 
-// Why an isolated compile failed (the jitkc_failure values of the C API).
+// Why an isolated compile failed (the jitkcFailure_t values of the C API).
 enum class Failure : uint32_t
 {
-    None = 0,
-    Crash = 1, // signal (SIGSEGV, SIGBUS, ...) or unexpected exit
-    Abort = 2, // abort() / SIGABRT
-    Timeout = 3, // the request deadline passed; the host killed the worker
-    Memory = 4, // the worker's memory cap was exceeded
-    Lld = 5, // lld failed (its diagnostic), or reported itself unusable
-    LlvmFatal = 6, // LLVM report_fatal_error, contained by the worker
-    Protocol = 7, // malformed frame, version or build mismatch, inconsistent result
-    Spawn = 8, // no worker could be started
+    NONE = 0,
+    CRASH = 1, // signal (SIGSEGV, SIGBUS, ...) or unexpected exit
+    ABORT = 2, // abort() / SIGABRT
+    TIMEOUT = 3, // the request deadline passed; the host killed the worker
+    MEMORY = 4, // the worker's memory cap was exceeded
+    LLD = 5, // lld failed (its diagnostic), or reported itself unusable
+    LLVM_FATAL = 6, // LLVM report_fatal_error, contained by the worker
+    PROTOCOL = 7, // malformed frame, version or build mismatch, inconsistent result
+    SPAWN = 8, // no worker could be started
 };
 const char* failureName(Failure f);
 
@@ -67,31 +67,31 @@ const char* failureName(Failure f);
 // one with a protocol error.
 enum class TestFault : uint32_t
 {
-    None = 0,
-    Segv, // SIGSEGV inside the recovered compile
-    SegvUnrecovered, // SIGSEGV with the default handler: the worker dies without replying
-    Abort, // abort() inside the recovered compile
-    AbortUnrecovered, // abort() with the default handler
-    Hang, // never replies
-    Memory, // allocates past the memory cap
-    LlvmFatal, // llvm::report_fatal_error
-    LldFatal, // a corrupt object handed to lld (lld fatal error -> canRunAgain = false)
-    Exit, // exit(1) mid-compile without replying (LLVM's default fatal path)
-    StdoutJunk, // writes junk to stdout (stdio and the raw descriptor), then compiles normally
-    BadMagic, // reply with a wrong magic
-    Oversize, // reply header announcing a length over the bound
-    Truncated, // half a reply, then exit
-    BadField, // a well-formed header around a malformed field
-    BadChecksum, // a reply whose checksum does not match
-    WrongKey, // a well-formed OK reply whose key is not the request's
-    DeepJson, // a well-formed OK reply whose metadata JSON nests 200,000 levels deep
+    NONE = 0,
+    SEGV, // SIGSEGV inside the recovered compile
+    SEGV_UNRECOVERED, // SIGSEGV with the default handler: the worker dies without replying
+    ABORT, // abort() inside the recovered compile
+    ABORT_UNRECOVERED, // abort() with the default handler
+    HANG, // never replies
+    MEMORY, // allocates past the memory cap
+    LLVM_FATAL, // llvm::report_fatal_error
+    LLD_FATAL, // a corrupt object handed to lld (lld fatal error -> canRunAgain = false)
+    EXIT, // exit(1) mid-compile without replying (LLVM's default fatal path)
+    STDOUT_JUNK, // writes junk to stdout (stdio and the raw descriptor), then compiles normally
+    BAD_MAGIC, // reply with a wrong magic
+    OVERSIZE, // reply header announcing a length over the bound
+    TRUNCATED, // half a reply, then exit
+    BAD_FIELD, // a well-formed header around a malformed field
+    BAD_CHECKSUM, // a reply whose checksum does not match
+    WRONG_KEY, // a well-formed OK reply whose key is not the request's
+    DEEP_JSON, // a well-formed OK reply whose metadata JSON nests 200,000 levels deep
 };
 const char* testFaultName(TestFault f);
 bool parseTestFault(const std::string& name, TestFault& out);
 
 struct Hello
 {
-    uint64_t protocol = kProtocolVersion;
+    uint64_t protocol = PROTOCOL_VERSION;
     std::string buildId; // jitkc::buildId() of the worker
     std::string toolchain; // codegen::toolchainVersion() of the worker
     uint64_t pid = 0;
@@ -148,7 +148,7 @@ void putHeader(std::vector<uint8_t>& out,
                FrameType type,
                uint32_t length,
                uint32_t checksum,
-               uint32_t magic = kMagic,
-               uint16_t version = kProtocolVersion);
+               uint32_t magic = FRAME_MAGIC,
+               uint16_t version = PROTOCOL_VERSION);
 
 } // namespace jitkc::worker

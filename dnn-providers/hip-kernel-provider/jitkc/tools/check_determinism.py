@@ -6,7 +6,7 @@
   check_determinism.py <build-or-prefix> <root>... [--targets gfx1151,gfx942] [--variants 3]
 
 1. Builds a job list: every descriptor under the roots (recursively) with default knobs plus up to
-   --variants single-knob variants that pass jitkc_check, on each target where it compiles.
+   --variants single-knob variants that pass jitkcCheck, on each target where it compiles.
 2. Compiles the list in four separate processes: two identical ones, one with another working
    directory, environment (HOME, TMPDIR, TZ, LANG/LC_ALL, PATH) and job order, and one more. Every job
    must give the same status, code-object bytes, key and metadata in all four.
@@ -48,7 +48,7 @@ def job_list(api, ctx, paths, targets, nvar, first=None):
     for path in paths:
         st, k, msg = api.kernel_file(ctx, path)
         assert st == 0, msg
-        schema = json.loads(api.lib.jitkc_kernel_schema_json(k).decode())
+        schema = json.loads(api.lib.jitkcKernelSchemaJson(k).decode())
         # Several descriptors of one kernel (one per parameter list) are labelled by file as well.
         kname = schema["name"]
         if names.count(kname) > 1:
@@ -62,9 +62,9 @@ def job_list(api, ctx, paths, targets, nvar, first=None):
             for v in variants:
                 _, knobs, _ = api.knobs(k, json.dumps(v))
                 d = ctypes.c_void_p()
-                ok = api.lib.jitkc_check(k, knobs, t.encode(), ctypes.byref(d)) == 0
+                ok = api.lib.jitkcCheck(k, knobs, t.encode(), ctypes.byref(d)) == 0
                 api.take_diag(d)
-                api.lib.jitkc_knobs_destroy(knobs)
+                api.lib.jitkcKnobsDestroy(knobs)
                 if ok:
                     label = "%s@%s%s" % (
                         kname,
@@ -72,7 +72,7 @@ def job_list(api, ctx, paths, targets, nvar, first=None):
                         "" if not v else ":" + ",".join("%s=%s" % i for i in v.items()),
                     )
                     jobs.append((label, path, json.dumps(v), t))
-        api.lib.jitkc_kernel_destroy(k)
+        api.lib.jitkcKernelDestroy(k)
     jobs.sort(
         key=lambda j: (
             not (first and j[0].startswith(first + "@")) or ":" in j[0],
@@ -101,7 +101,7 @@ def child(build, jobs_file, out_file, reverse):
                 assert st == 0, msg
                 loaded[path] = k
             _, kn, _ = api.knobs(loaded[path], knobs)
-            api.lib.jitkc_artifact_cache_clear()  # both passes compile (in the worker); the cache is checked apart
+            api.lib.jitkcArtifactCacheClear()  # both passes compile (in the worker); the cache is checked apart
             t = time.perf_counter()
             st, a, msg = api.compile(ctx, loaded[path], kn, target)
             dt = time.perf_counter() - t
@@ -113,10 +113,10 @@ def child(build, jobs_file, out_file, reverse):
                     "key": api.key(a),
                     "md": hashlib.sha256(api.metadata(a).encode()).hexdigest(),
                 }
-                api.lib.jitkc_artifact_destroy(a)
+                api.lib.jitkcArtifactDestroy(a)
             else:
                 r = {"status": st, "diag": msg}
-            api.lib.jitkc_knobs_destroy(kn)
+            api.lib.jitkcKnobsDestroy(kn)
             if pass_ == "cold":
                 res[label] = r
             elif res[label] != r:
@@ -163,7 +163,7 @@ def run(build, paths, targets, nvar, first=None, tag="jitkc-det-"):
 
     api = B.Api(build)
     ctx = api.context()
-    print("build id: %s" % api.lib.jitkc_build_id().decode())
+    print("build id: %s" % api.lib.jitkcBuildId().decode())
     jobs = job_list(api, ctx, paths, targets, nvar, first)
     tmp = tempfile.mkdtemp(prefix=tag)
     jf = os.path.join(tmp, "jobs.json")

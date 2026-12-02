@@ -30,7 +30,7 @@
 //                   --verify checks the output after writing it; --verify-only checks without compiling.
 //                   See docs/cli.md.
 //   --cache DIR (compile, hipdnn --aot): a disk cache of code object + metadata by content key
-//                (jitkc_compile_key), a jitkc convenience; the C API has no disk cache.
+//                (jitkcCompileKey), a jitkc convenience; the C API has no disk cache.
 #include "jitkc/jitkc.h"
 
 #include "api_internal.h"
@@ -40,6 +40,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -49,6 +50,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -106,34 +108,52 @@ int usage()
     return 2;
 }
 
+// The concatenation of `parts`, built in one allocation.
+std::string cat(std::initializer_list<std::string_view> parts)
+{
+    size_t size = 0;
+    for(const std::string_view p : parts)
+    {
+        size += p.size();
+    }
+    std::string s;
+    s.reserve(size);
+    for(const std::string_view p : parts)
+    {
+        s += p;
+    }
+    return s;
+}
+
 // Deterministic UUID-shaped id from a name (FNV-1a 128 over two seeds); stable across runs.
 std::string idFor(const std::string& name)
 {
-    auto run = [&](uint64_t h) {
-        for(unsigned char c : name)
+    const auto run = [&](uint64_t h) {
+        for(const unsigned char c : name)
         {
             h ^= c;
             h *= 1099511628211ull;
         }
         return h;
     };
-    char b[40];
-    unsigned long long a = run(14695981039346656037ull), c = run(0x9e3779b97f4a7c15ull);
-    std::snprintf(b,
-                  sizeof(b),
+    std::array<char, 40> b{};
+    const unsigned long long a = run(14695981039346656037ull);
+    const unsigned long long c = run(0x9e3779b97f4a7c15ull);
+    std::snprintf(b.data(),
+                  b.size(),
                   "%08llx-%04llx-5%03llx-%04llx-%012llx",
                   a >> 32,
                   (a >> 16) & 0xffff,
                   a & 0xfff,
                   0x8000 | ((c >> 48) & 0x3fff),
                   c & 0xffffffffffffull);
-    return b;
+    return b.data();
 }
 
 std::string readText(const std::string& path)
 {
     std::ifstream f(path, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
 }
 
 int report(bool ok, json j)
@@ -143,29 +163,36 @@ int report(bool ok, json j)
     return ok ? 0 : 1;
 }
 
-int failDiag(const char* stage, jitkc_status s, jitkc_diag* d)
+int failDiag(const char* stage, jitkcStatus_t s, jitkcDiag_t* d)
 {
-    json j{{"stage", stage},
-           {"status", jitkc_status_string(s)},
-           {"diagnostic", d ? jitkc_diag_message(d) : ""}};
-    jitkc_diag_destroy(d);
+    const json j{{"stage", stage},
+                 {"status", jitkcStatusString(s)},
+                 {"diagnostic", (d != nullptr) ? jitkcDiagMessage(d) : ""}};
+    jitkcDiagDestroy(d);
     return report(false, j);
 }
 
 // Parses k=v: integers, true/false, else enum strings.
-jitkc_status setKnob(jitkc_knobs* kn, const std::string& kv, jitkc_diag** d)
+jitkcStatus_t setKnob(jitkcKnobs_t* kn, const std::string& kv, jitkcDiag_t** d)
 {
-    size_t eq = kv.find('=');
+    const size_t eq = kv.find('=');
     if(eq == std::string::npos)
-        return JITKC_ERROR_INVALID_ARGUMENT;
-    std::string k = kv.substr(0, eq), v = kv.substr(eq + 1);
+    {
+        return JITKC_STATUS_INVALID_ARGUMENT;
+    }
+    const std::string k = kv.substr(0, eq);
+    const std::string v = kv.substr(eq + 1);
     if(v == "true" || v == "false")
-        return jitkc_knobs_set_bool(kn, k.c_str(), v == "true", d);
+    {
+        return jitkcKnobsSetBool(kn, k.c_str(), static_cast<int>(v == "true"), d);
+    }
     char* end = nullptr;
-    long long i = std::strtoll(v.c_str(), &end, 0);
-    if(!v.empty() && end && *end == '\0')
-        return jitkc_knobs_set_int(kn, k.c_str(), i, d);
-    return jitkc_knobs_set_enum(kn, k.c_str(), v.c_str(), d);
+    const long long i = std::strtoll(v.c_str(), &end, 0);
+    if(!v.empty() && (end != nullptr) && *end == '\0')
+    {
+        return jitkcKnobsSetInt(kn, k.c_str(), i, d);
+    }
+    return jitkcKnobsSetEnum(kn, k.c_str(), v.c_str(), d);
 }
 
 bool writeFile(const std::string& path, const void* data, size_t n)
@@ -185,7 +212,9 @@ bool fsNow(const std::filesystem::path& dir, std::filesystem::file_time_type& t)
     const fs::path p
         = dir / (".jitkc-now.tmp" + std::to_string(static_cast<long long>(::getpid())));
     if(!writeFile(p.string(), "", 0))
+    {
         return false;
+    }
     t = fs::last_write_time(p, ec);
     const bool ok = !ec;
     fs::remove(p, ec);
@@ -201,12 +230,12 @@ std::string workerPath()
     std::error_code ec;
 #if defined(_WIN32)
     const char* exeName = "jitkc-worker.exe";
-    wchar_t buf[32768];
-    DWORD n = GetModuleFileNameW(nullptr, buf, 32768);
-    fs::path self = n ? fs::path(std::wstring(buf, n)) : fs::path();
+    std::array<wchar_t, 32768> buf{};
+    const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    const fs::path self = n != 0 ? fs::path(std::wstring(buf.data(), n)) : fs::path();
 #else
     const char* exeName = "jitkc-worker";
-    fs::path self = fs::canonical("/proc/self/exe", ec);
+    const fs::path self = fs::canonical("/proc/self/exe", ec);
 #endif
     std::vector<fs::path> candidates;
     if(!self.empty())
@@ -217,117 +246,143 @@ std::string workerPath()
 #endif
     }
 #ifdef JITKC_WORKER_BUILD_PATH
-    candidates.push_back(fs::path(JITKC_WORKER_BUILD_PATH));
+    candidates.emplace_back(JITKC_WORKER_BUILD_PATH);
 #endif
     for(const fs::path& p : candidates)
+    {
         if(fs::is_regular_file(p, ec))
+        {
             return p.string();
+        }
+    }
     return {};
 }
 
-// --cache DIR: jitkc's disk cache, <key>.co + <key>.json, keyed by jitkc_compile_key. Only requests without
+// --cache DIR: jitkc's disk cache, <key>.co + <key>.json, keyed by jitkcCompileKey. Only requests without
 // emitted text use it. An entry whose metadata does not name the key, or whose bytes do not match the
 // digest the metadata records, is recompiled and rewritten, never returned.
-jitkc_artifact* cacheLookup(const std::string& dir, const std::string& key)
+jitkcArtifact_t* cacheLookup(const std::string& dir, const std::string& key)
 {
     namespace fs = std::filesystem;
-    const fs::path co = fs::path(dir) / (key + ".co"), md = fs::path(dir) / (key + ".json");
+    const fs::path co = fs::path(dir) / (key + ".co");
+    const fs::path md = fs::path(dir) / (key + ".json");
     std::error_code ec;
     if(!fs::is_regular_file(co, ec) || !fs::is_regular_file(md, ec))
+    {
         return nullptr;
-    const std::string bytes = readText(co.string()), meta = readText(md.string());
-    jitkc_artifact* art = nullptr;
-    if(jitkc_artifact_load(bytes.data(), bytes.size(), meta.c_str(), &art, nullptr) != JITKC_OK)
+    }
+    const std::string bytes = readText(co.string());
+    const std::string meta = readText(md.string());
+    jitkcArtifact_t* art = nullptr;
+    if(jitkcArtifactLoad(bytes.data(), bytes.size(), meta.c_str(), &art, nullptr)
+       != JITKC_STATUS_SUCCESS)
+    {
         return nullptr;
+    }
     const std::vector<uint8_t> v(bytes.begin(), bytes.end());
-    if(key != jitkc_artifact_key(art)
+    if(key != jitkcArtifactKey(art)
        || jitkc::codeObjectDigest(v) != jitkc::api::artifactOf(art).codeObjectDigest)
     {
-        jitkc_artifact_destroy(art);
+        jitkcArtifactDestroy(art);
         return nullptr;
     }
     return art;
 }
 
-void cacheStore(const std::string& dir, const std::string& key, const jitkc_artifact* art)
+void cacheStore(const std::string& dir, const std::string& key, const jitkcArtifact_t* art)
 {
     namespace fs = std::filesystem;
     std::error_code ec;
     fs::create_directories(dir, ec);
     // Temp names unique per process and per write, then rename: concurrent writers (several jitkc in
     // one build) never share a temp file, and each entry appears whole.
-    static std::atomic<uint64_t> seq{0};
-    const std::string tag
-        = ".tmp" + std::to_string(static_cast<long long>(::getpid())) + "." + std::to_string(seq++);
-    const fs::path co = fs::path(dir) / (key + ".co"), md = fs::path(dir) / (key + ".json");
+    static std::atomic<uint64_t> s_seq{0};
+    const std::string tag = ".tmp" + std::to_string(static_cast<long long>(::getpid())) + "."
+                            + std::to_string(s_seq++);
+    const fs::path co = fs::path(dir) / (key + ".co");
+    const fs::path md = fs::path(dir) / (key + ".json");
     const void* bytes;
     size_t n;
-    jitkc_artifact_code_object(art, &bytes, &n);
-    const char* meta = jitkc_artifact_metadata_json(art);
+    jitkcArtifactCodeObject(art, &bytes, &n);
+    const char* meta = jitkcArtifactMetadataJson(art);
     if(!writeFile(co.string() + tag, bytes, n)
        || !writeFile(md.string() + tag, meta, std::strlen(meta)))
+    {
         return;
+    }
     fs::rename(co.string() + tag, co, ec);
     fs::rename(md.string() + tag, md, ec);
 }
 
-// jitkc_compile, through the --cache directory when one is given.
-jitkc_status compileCached(jitkc_context* ctx,
-                           const jitkc_kernel* k,
-                           const jitkc_knobs* kn,
-                           const char* target,
-                           const jitkc_compile_options* opts,
-                           const std::string& cacheDir,
-                           jitkc_artifact** out,
-                           jitkc_diag** d)
+// jitkcCompile, through the --cache directory when one is given.
+jitkcStatus_t compileCached(jitkcContext_t* ctx,
+                            const jitkcKernel_t* k,
+                            const jitkcKnobs_t* kn,
+                            const char* target,
+                            const jitkcCompileOptions_t* opts,
+                            const std::string& cacheDir,
+                            jitkcArtifact_t** out,
+                            jitkcDiag_t** d)
 {
-    char key[JITKC_KEY_BYTES];
+    std::array<char, JITKC_KEY_BYTES> key{};
     const bool cacheable
         = !cacheDir.empty() && opts->emit == 0
-          && jitkc_compile_key(ctx, k, kn, target, opts, key, sizeof key, nullptr) == JITKC_OK;
+          && jitkcCompileKey(ctx, k, kn, target, opts, key.data(), key.size(), nullptr)
+                 == JITKC_STATUS_SUCCESS;
     if(cacheable)
-        if((*out = cacheLookup(cacheDir, key)))
-            return JITKC_OK;
-    jitkc_status s = jitkc_compile(ctx, k, kn, target, opts, out, d);
-    if(s == JITKC_OK && cacheable)
-        cacheStore(cacheDir, key, *out);
+    {
+        *out = cacheLookup(cacheDir, key.data());
+        if(*out != nullptr)
+        {
+            return JITKC_STATUS_SUCCESS;
+        }
+    }
+    const jitkcStatus_t s = jitkcCompile(ctx, k, kn, target, opts, out, d);
+    if(s == JITKC_STATUS_SUCCESS && cacheable)
+    {
+        cacheStore(cacheDir, key.data(), *out);
+    }
     return s;
 }
 
 struct KernelDeleter
 {
-    void operator()(jitkc_kernel* p) const
+    void operator()(jitkcKernel_t* p) const
     {
-        jitkc_kernel_destroy(p);
+        jitkcKernelDestroy(p);
     }
 };
 struct KnobsDeleter
 {
-    void operator()(jitkc_knobs* p) const
+    void operator()(jitkcKnobs_t* p) const
     {
-        jitkc_knobs_destroy(p);
+        jitkcKnobsDestroy(p);
     }
 };
 struct ArtifactDeleter
 {
-    void operator()(jitkc_artifact* p) const
+    void operator()(jitkcArtifact_t* p) const
     {
-        jitkc_artifact_destroy(p);
+        jitkcArtifactDestroy(p);
     }
 };
-using KernelPtr = std::unique_ptr<jitkc_kernel, KernelDeleter>;
-using KnobsPtr = std::unique_ptr<jitkc_knobs, KnobsDeleter>;
-using ArtifactPtr = std::unique_ptr<jitkc_artifact, ArtifactDeleter>;
+using KernelPtr = std::unique_ptr<jitkcKernel_t, KernelDeleter>;
+using KnobsPtr = std::unique_ptr<jitkcKnobs_t, KnobsDeleter>;
+using ArtifactPtr = std::unique_ptr<jitkcArtifact_t, ArtifactDeleter>;
 
 // The knob set of `values` for kernel k; null when a value does not fit the knob domain.
-KnobsPtr knobsOf(const jitkc_kernel* k, const json& values)
+KnobsPtr knobsOf(const jitkcKernel_t* k, const json& values)
 {
-    jitkc_knobs* kn = nullptr;
-    if(jitkc_knobs_create(k, &kn) != JITKC_OK)
+    jitkcKnobs_t* kn = nullptr;
+    if(jitkcKnobsCreate(k, &kn) != JITKC_STATUS_SUCCESS)
+    {
         return nullptr;
+    }
     KnobsPtr p(kn);
-    if(jitkc_knobs_set_json(kn, values.dump().c_str(), nullptr) != JITKC_OK)
+    if(jitkcKnobsSetJson(kn, values.dump().c_str(), nullptr) != JITKC_STATUS_SUCCESS)
+    {
         return nullptr;
+    }
     return p;
 }
 
@@ -337,14 +392,16 @@ bool writeIfChanged(const std::filesystem::path& p, std::string_view text)
     std::error_code ec;
     if(std::filesystem::is_regular_file(p, ec) && std::filesystem::file_size(p, ec) == text.size()
        && readText(p.string()) == text)
+    {
         return true;
+    }
     return writeFile(p.string(), text.data(), text.size());
 }
 
 // SHA-256 (FIPS 180-4) of `data`, lowercase hex: the digest the packer writes into each kpack UKD.
 std::string sha256Hex(std::string_view data)
 {
-    static constexpr uint32_t kRound[64]
+    static constexpr std::array<uint32_t, 64> ROUND_CONSTANTS
         = {0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
            0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
            0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
@@ -355,86 +412,100 @@ std::string sha256Hex(std::string_view data)
            0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
            0xc67178f2};
-    uint32_t h[8] = {0x6a09e667,
-                     0xbb67ae85,
-                     0x3c6ef372,
-                     0xa54ff53a,
-                     0x510e527f,
-                     0x9b05688c,
-                     0x1f83d9ab,
-                     0x5be0cd19};
+    std::array<uint32_t, 8> h = {0x6a09e667,
+                                 0xbb67ae85,
+                                 0x3c6ef372,
+                                 0xa54ff53a,
+                                 0x510e527f,
+                                 0x9b05688c,
+                                 0x1f83d9ab,
+                                 0x5be0cd19};
     auto rotr = [](uint32_t x, int n) { return (x >> n) | (x << (32 - n)); };
-    auto block = [&](const unsigned char* p) {
-        uint32_t w[64];
-        for(int i = 0; i < 16; ++i)
+    const auto block = [&](const unsigned char* p) {
+        std::array<uint32_t, 64> w{};
+        for(size_t i = 0; i < 16; ++i)
+        {
             w[i] = uint32_t(p[4 * i]) << 24 | uint32_t(p[4 * i + 1]) << 16
                    | uint32_t(p[4 * i + 2]) << 8 | uint32_t(p[4 * i + 3]);
-        for(int i = 16; i < 64; ++i)
+        }
+        for(size_t i = 16; i < 64; ++i)
         {
             const uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
             const uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
             w[i] = w[i - 16] + s0 + w[i - 7] + s1;
         }
-        uint32_t v[8];
-        std::memcpy(v, h, sizeof v);
+        std::array<uint32_t, 8> v = h;
         for(int i = 0; i < 64; ++i)
         {
             const uint32_t s1 = rotr(v[4], 6) ^ rotr(v[4], 11) ^ rotr(v[4], 25);
             const uint32_t ch = (v[4] & v[5]) ^ (~v[4] & v[6]);
-            const uint32_t t1 = v[7] + s1 + ch + kRound[i] + w[i];
+            const uint32_t t1 = v[7] + s1 + ch + ROUND_CONSTANTS[i] + w[i];
             const uint32_t s0 = rotr(v[0], 2) ^ rotr(v[0], 13) ^ rotr(v[0], 22);
             const uint32_t maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
-            std::memmove(v + 1, v, 7 * sizeof(uint32_t));
+            std::memmove(v.data() + 1, v.data(), 7 * sizeof(uint32_t));
             v[4] += t1;
             v[0] = t1 + s0 + maj;
         }
         for(int i = 0; i < 8; ++i)
+        {
             h[i] += v[i];
+        }
     };
     const auto* p = reinterpret_cast<const unsigned char*>(data.data());
     const size_t full = data.size() / 64 * 64;
     for(size_t i = 0; i < full; i += 64)
+    {
         block(p + i);
-    unsigned char tail[128] = {};
+    }
+    std::array<unsigned char, 128> tail{};
     const size_t rem = data.size() - full;
-    if(rem)
-        std::memcpy(tail, p + full, rem);
+    if(rem != 0u)
+    {
+        std::memcpy(tail.data(), p + full, rem);
+    }
     tail[rem] = 0x80;
     const size_t tailLen = rem + 1 + 8 <= 64 ? 64 : 128;
     const uint64_t bits = uint64_t(data.size()) * 8;
     for(int i = 0; i < 8; ++i)
+    {
         tail[tailLen - 1 - i] = static_cast<unsigned char>(bits >> (8 * i));
-    block(tail);
+    }
+    block(tail.data());
     if(tailLen == 128)
-        block(tail + 64);
-    char hex[65];
-    for(int i = 0; i < 8; ++i)
-        std::snprintf(hex + 8 * i, 9, "%08x", h[i]);
-    return std::string(hex, 64);
+    {
+        block(tail.data() + 64);
+    }
+    std::array<char, 65> hex{};
+    for(size_t i = 0; i < 8; ++i)
+    {
+        std::snprintf(hex.data() + 8 * i, 9, "%08x", h[i]);
+    }
+    return {hex.data(), 64};
 }
 
 bool isGenericTarget(const std::string& arch)
 {
-    constexpr std::string_view suffix = "-generic";
-    return arch.size() > suffix.size()
-           && arch.compare(arch.size() - suffix.size(), suffix.size(), suffix) == 0;
+    constexpr std::string_view SUFFIX = "-generic";
+    return arch.size() > SUFFIX.size() && arch.ends_with(SUFFIX);
 }
 
 // The content key in an AOT object's file name "<kernel>-<32 hex>.co"; empty for any other name.
 std::string objectKey(const std::string& kernel, const std::string& file)
 {
-    constexpr size_t keyLen = JITKC_KEY_BYTES - 1;
-    if(file.size() != kernel.size() + 1 + keyLen + 3 || file.compare(0, kernel.size(), kernel) != 0
-       || file[kernel.size()] != '-' || file.compare(file.size() - 3, 3, ".co") != 0)
+    constexpr size_t KEY_LEN = JITKC_KEY_BYTES - 1;
+    if(file.size() != kernel.size() + 1 + KEY_LEN + 3 || !file.starts_with(kernel)
+       || file[kernel.size()] != '-' || !file.ends_with(".co"))
+    {
         return {};
-    std::string key = file.substr(kernel.size() + 1, keyLen);
+    }
+    const std::string key = file.substr(kernel.size() + 1, KEY_LEN);
     return key.find_first_not_of("0123456789abcdef") == std::string::npos ? key : std::string();
 }
 
 // The bundle path of module "a.b": "a/b.lua".
 std::string moduleBundleFile(std::string module)
 {
-    std::replace(module.begin(), module.end(), '.', '/');
+    std::ranges::replace(module, '.', '/');
     return module + ".lua";
 }
 
@@ -443,10 +514,16 @@ std::string moduleBundleFile(std::string module)
 std::string shippedArtifactJson(const char* metadata)
 {
     json m = json::parse(metadata);
-    if(auto it = m.find("modules"); it != m.end() && it->is_array())
+    if(const auto it = m.find("modules"); it != m.end() && it->is_array())
+    {
         for(json& mod : *it)
+        {
             if(mod.is_object())
+            {
                 mod.erase("path");
+            }
+        }
+    }
     return m.dump();
 }
 
@@ -470,16 +547,26 @@ std::vector<std::string>
         {
             const std::string n = f.value("name", "");
             if(n == "jitkc_artifact" || n == "jitkc_descriptor")
+            {
                 continue;
+            }
             tuple[n] = meta.contains(n) ? meta.at(n) : f.value("default_value", json());
         }
         const std::string ukdName = ukd.value("name", std::string("<unnamed>"));
         const auto [it, fresh] = first.emplace(tuple.dump(), ukdName);
         if(!fresh)
-            bad.push_back(kdpFile + " " + ukdName + ": duplicates the metadata tuple of "
-                          + it->second + " over the KMD fields " + tuple.dump()
-                          + "; hipDNN's loader drops the engine. The knobs that tell them apart "
-                            "must be KMD fields (hipdnn.metadata_knobs)");
+        {
+            bad.push_back(cat({kdpFile,
+                               " ",
+                               ukdName,
+                               ": duplicates the metadata tuple of ",
+                               it->second,
+                               " over the KMD fields ",
+                               tuple.dump(),
+                               "; hipDNN's loader drops the engine.",
+                               " The knobs that tell them apart must be KMD fields",
+                               " (hipdnn.metadata_knobs)"}));
+        }
     }
     return bad;
 }
@@ -503,22 +590,22 @@ struct AotLayout
 //   (a) each AOT UKD's content key, from the shipped descriptor copy (else the source descriptor), its full
 //       knob vector, its arch and no fusion, equals the key in its object's file name;
 //   (b) each object's sha256 equals its `objects` entry;
-//   (c) jitkc_artifact, when present, names the file key, the UKD symbol and the KDP arch, and the UKD's
+//   (c) jitkcArtifact_t, when present, names the file key, the UKD symbol and the KDP arch, and the UKD's
 //       knob metadata is a subset of artifact.knobs;
 //   (d) every <kernel>-<key>.co in the directory and in the manifest is named by a UKD, every named object
 //       exists, and exactly the archs with AOT variants have a KDP;
 //   (e) when a UKD references the bundle: the descriptor, the kernel file and every imported module are
 //       bundled, and every module digests.json lists is present;
 //   (f) no two UKDs of one KDP carry the same metadata tuple (duplicateTuples), over `<kernel>.kmd.json`.
-std::vector<std::string> verifyAot(jitkc_context* ctx,
-                                   const jitkc_kernel* source,
+std::vector<std::string> verifyAot(jitkcContext_t* ctx,
+                                   const jitkcKernel_t* source,
                                    const AotLayout& l,
                                    const json* objectDigests)
 {
     namespace fs = std::filesystem;
     std::vector<std::string> bad;
     std::error_code ec;
-    auto readJson = [&](const fs::path& p, json& out) {
+    const auto readJson = [&](const fs::path& p, json& out) {
         if(!fs::is_regular_file(p, ec))
         {
             bad.push_back(p.string() + ": not found");
@@ -536,54 +623,67 @@ std::vector<std::string> verifyAot(jitkc_context* ctx,
         }
     };
     json manifestObjects = json::object();
-    if(!objectDigests)
+    if(objectDigests == nullptr)
     {
         json manifest = json::object();
         readJson(l.manifest, manifest);
         if(manifest.is_object())
+        {
             manifestObjects = manifest.value("objects", json::object());
+        }
     }
-    const json& objects = objectDigests ? *objectDigests : manifestObjects;
+    const json& objects = (objectDigests != nullptr) ? *objectDigests : manifestObjects;
     json kmd = json::object();
     readJson(l.out / (l.name + ".kmd.json"), kmd);
     const json kmdFields = kmd.is_object() ? kmd.value("fields", json::array()) : json::array();
-    auto checkTuples = [&](const std::string& kdpFile, const json& kdp) {
+    const auto checkTuples = [&](const std::string& kdpFile, const json& kdp) {
         for(std::string& line :
             duplicateTuples(kmdFields, kdpFile, kdp.value("kernelDescriptors", json::array())))
+        {
             bad.push_back(std::move(line));
+        }
     };
 
     KernelPtr bundled;
-    const jitkc_kernel* keyKernel = source;
+    const jitkcKernel_t* keyKernel = source;
     if(const fs::path copy = l.out / l.descFile; fs::is_regular_file(copy, ec))
     {
-        jitkc_kernel* kk = nullptr;
-        jitkc_diag* d = nullptr;
-        if(jitkc_kernel_load_file(ctx, copy.string().c_str(), &kk, &d) == JITKC_OK)
+        jitkcKernel_t* kk = nullptr;
+        jitkcDiag_t* d = nullptr;
+        if(jitkcKernelLoadFile(ctx, copy.string().c_str(), &kk, &d) == JITKC_STATUS_SUCCESS)
         {
             bundled.reset(kk);
             keyKernel = kk;
         }
         else
-            bad.push_back(l.descFile + ": " + (d ? jitkc_diag_message(d) : "cannot load"));
-        jitkc_diag_destroy(d);
+        {
+            bad.push_back(l.descFile + ": "
+                          + ((d != nullptr) ? jitkcDiagMessage(d) : "cannot load"));
+        }
+        jitkcDiagDestroy(d);
     }
 
-    const jitkc_compile_options opts{sizeof(jitkc_compile_options), 0, nullptr};
+    const jitkcCompileOptions_t opts{
+        .structSize = sizeof(jitkcCompileOptions_t), .emit = 0, .fusionJson = nullptr};
     std::set<std::string> named;
     bool referencesBundle = false;
     for(const std::string& arch : l.archs)
     {
         const std::string kdpFile = l.name + "." + arch + ".kdp.json";
-        if(!l.kdpArchs.count(arch))
+        if(!l.kdpArchs.contains(arch))
         {
             if(fs::exists(l.out / kdpFile, ec))
-                bad.push_back(kdpFile + ": " + arch + " has no AOT variant, but the KDP exists");
+            {
+                bad.push_back(
+                    cat({kdpFile, ": ", arch, " has no AOT variant, but the KDP exists"}));
+            }
             continue;
         }
         json kdp;
         if(!readJson(l.out / kdpFile, kdp))
+        {
             continue;
+        }
         checkTuples(kdpFile, kdp); // (f)
         for(const json& ukd : kdp.value("kernelDescriptors", json::array()))
         {
@@ -596,41 +696,66 @@ std::vector<std::string> verifyAot(jitkc_context* ctx,
                     bad.push_back(where + ": kernel_source kind is not hsaco");
                     continue;
                 }
-                const std::string file = ks.value("file", ""), symbol = ks.value("symbol", "");
+                const std::string file = ks.value("file", "");
+                const std::string symbol = ks.value("symbol", "");
                 named.insert(file);
                 const std::string fileKey = objectKey(l.name, file);
                 if(fileKey.empty())
                 {
-                    bad.push_back(where + ": object '" + file + "' is not named " + l.name
-                                  + "-<32 hex key>.co");
+                    bad.push_back(cat({where,
+                                       ": object '",
+                                       file,
+                                       "' is not named ",
+                                       l.name,
+                                       "-<32 hex key>.co"}));
                     continue;
                 }
                 // (b), (d)
                 const fs::path obj = l.out / file;
                 if(!fs::is_regular_file(obj, ec))
-                    bad.push_back(where + ": object " + file + " is missing");
+                {
+                    bad.push_back(cat({where, ": object ", file, " is missing"}));
+                }
                 else if(!objects.contains(file))
-                    bad.push_back(where + ": the manifest has no sha256 for " + file);
+                {
+                    bad.push_back(cat({where, ": the manifest has no sha256 for ", file}));
+                }
                 else if(objects.at(file) != json(sha256Hex(readText(obj.string()))))
+                {
                     bad.push_back(
-                        where + ": the sha256 of " + file
-                        + " differs from the manifest's (the object changed after the build)");
+                        cat({where,
+                             ": the sha256 of ",
+                             file,
+                             " differs from the manifest's (the object changed after the build)"}));
+                }
 
                 const json meta = ukd.value("metadata", json::object());
                 json knobMeta = json::object();
                 for(auto it = meta.begin(); it != meta.end(); ++it)
-                    if(it.key().rfind("jitkc_", 0) != 0)
+                {
+                    if(!it.key().starts_with("jitkc_"))
+                    {
                         knobMeta[it.key()] = it.value();
+                    }
+                }
                 const std::string artText = meta.value("jitkc_artifact", "");
                 const std::string descRef = meta.value("jitkc_descriptor", "");
                 if(l.artifactFields && (artText.empty() || descRef.empty()))
+                {
                     bad.push_back(where + ": jitkc_artifact and jitkc_descriptor must both be set");
+                }
                 if(!descRef.empty())
                 {
                     referencesBundle = true;
                     if(descRef != l.descFile)
-                        bad.push_back(where + ": jitkc_descriptor '" + descRef + "' is not '"
-                                      + l.descFile + "'");
+                    {
+                        bad.push_back(cat({where,
+                                           ": jitkc_descriptor '",
+                                           descRef,
+                                           "' is not '",
+                                           l.descFile,
+                                           "'"}));
+                    }
                 }
                 // The full knob vector the object was compiled from.
                 json knobs = knobMeta;
@@ -640,38 +765,83 @@ std::vector<std::string> verifyAot(jitkc_context* ctx,
                     const json art = json::parse(artText);
                     knobs = art.value("knobs", json::object());
                     if(art.value("key", "") != fileKey)
-                        bad.push_back(where + ": jitkc_artifact key '" + art.value("key", "")
-                                      + "' differs from the file key " + fileKey);
+                    {
+                        bad.push_back(cat({where,
+                                           ": jitkc_artifact key '",
+                                           art.value("key", ""),
+                                           "' differs from the file key ",
+                                           fileKey}));
+                    }
                     if(art.value("symbol", "") != symbol)
-                        bad.push_back(where + ": jitkc_artifact symbol '" + art.value("symbol", "")
-                                      + "' differs from kernel_source.symbol '" + symbol + "'");
+                    {
+                        bad.push_back(cat({where,
+                                           ": jitkc_artifact symbol '",
+                                           art.value("symbol", ""),
+                                           "' differs from kernel_source.symbol '",
+                                           symbol,
+                                           "'"}));
+                    }
                     if(art.value("target", "") != arch)
-                        bad.push_back(where + ": jitkc_artifact target '" + art.value("target", "")
-                                      + "' differs from the KDP arch " + arch);
+                    {
+                        bad.push_back(cat({where,
+                                           ": jitkc_artifact target '",
+                                           art.value("target", ""),
+                                           "' differs from the KDP arch ",
+                                           arch}));
+                    }
                     for(auto it = knobMeta.begin(); it != knobMeta.end(); ++it)
+                    {
                         if(!knobs.contains(it.key()) || knobs.at(it.key()) != it.value())
-                            bad.push_back(where + ": metadata " + it.key() + "=" + it.value().dump()
-                                          + " is not in jitkc_artifact knobs " + knobs.dump());
+                        {
+                            bad.push_back(cat({where,
+                                               ": metadata ",
+                                               it.key(),
+                                               "=",
+                                               it.value().dump(),
+                                               " is not in jitkc_artifact knobs ",
+                                               knobs.dump()}));
+                        }
+                    }
                 }
-                else if(l.vectors)
+                else if(l.vectors != nullptr)
                 {
                     // Without the artifact, the full vector is the shipped variant's (metadata_knobs may
                     // leave knobs out of the metadata).
-                    if(auto it = l.vectors->find(arch + "/" + ukd.value("name", ""));
+                    if(const auto it = l.vectors->find(arch + "/" + ukd.value("name", ""));
                        it != l.vectors->end())
+                    {
                         knobs = *it->second;
+                    }
                 }
                 // (a)
-                char key[JITKC_KEY_BYTES];
-                if(KnobsPtr kn = knobsOf(keyKernel, knobs); !kn)
-                    bad.push_back(where + ": knobs " + knobs.dump() + " do not fit the descriptor");
-                else if(jitkc_compile_key(
-                            ctx, keyKernel, kn.get(), arch.c_str(), &opts, key, sizeof key, nullptr)
-                        != JITKC_OK)
-                    bad.push_back(where + ": no content key for " + knobs.dump() + " on " + arch);
-                else if(fileKey != key)
-                    bad.push_back(where + ": the descriptor gives key " + key + ", the object name "
-                                  + fileKey + " (an input changed since the build)");
+                std::array<char, JITKC_KEY_BYTES> key{};
+                if(const KnobsPtr kn = knobsOf(keyKernel, knobs); !kn)
+                {
+                    bad.push_back(
+                        cat({where, ": knobs ", knobs.dump(), " do not fit the descriptor"}));
+                }
+                else if(jitkcCompileKey(ctx,
+                                        keyKernel,
+                                        kn.get(),
+                                        arch.c_str(),
+                                        &opts,
+                                        key.data(),
+                                        key.size(),
+                                        nullptr)
+                        != JITKC_STATUS_SUCCESS)
+                {
+                    bad.push_back(
+                        cat({where, ": no content key for ", knobs.dump(), " on ", arch}));
+                }
+                else if(fileKey != key.data())
+                {
+                    bad.push_back(cat({where,
+                                       ": the descriptor gives key ",
+                                       key.data(),
+                                       ", the object name ",
+                                       fileKey,
+                                       " (an input changed since the build)"}));
+                }
             }
             catch(const std::exception& e)
             {
@@ -690,10 +860,11 @@ std::vector<std::string> verifyAot(jitkc_context* ctx,
             {
                 const json ks = ukd.value("kernel_source", json::object());
                 if(ks.value("kind", "") != "jitkc" || ks.value("descriptor", "") != l.descFile)
-                    bad.push_back(
-                        l.name + ".kdp.json " + ukd.value("name", std::string())
-                        + ": kernel_source is not {\"kind\": \"jitkc\", \"descriptor\": \""
-                        + l.descFile + "\"}");
+                {
+                    bad.push_back(l.name + ".kdp.json " + ukd.value("name", std::string())
+                                  + R"(: kernel_source is not {"kind": "jitkc", "descriptor": ")"
+                                  + l.descFile + "\"}");
+                }
                 referencesBundle = true;
             }
         }
@@ -703,48 +874,71 @@ std::vector<std::string> verifyAot(jitkc_context* ctx,
     for(const auto& e : fs::directory_iterator(l.out, ec))
     {
         const std::string f = e.path().filename().string();
-        if(e.is_regular_file(ec) && !objectKey(l.name, f).empty() && !named.count(f))
+        if(e.is_regular_file(ec) && !objectKey(l.name, f).empty() && (!named.contains(f)))
+        {
             bad.push_back(f + ": stray object, named by no UKD");
+        }
     }
     for(auto it = objects.begin(); it != objects.end(); ++it)
-        if(!named.count(it.key()))
+    {
+        if(!named.contains(it.key()))
+        {
             bad.push_back("manifest object " + it.key() + " is named by no UKD");
+        }
+    }
 
     // (e)
     if(referencesBundle)
     {
         for(const std::string& f : {l.descFile, l.kernelFile})
+        {
             if(!fs::is_regular_file(l.out / f, ec))
+            {
                 bad.push_back(f + ": referenced by a UKD but not bundled");
+            }
+        }
         const char* mj = nullptr;
-        jitkc_diag* d = nullptr;
-        if(jitkc_kernel_modules_json(ctx, source, &mj, &d) == JITKC_OK)
+        jitkcDiag_t* d = nullptr;
+        if(jitkcKernelModulesJson(ctx, source, &mj, &d) == JITKC_STATUS_SUCCESS)
         {
             const json imported = json::parse(mj).value("modules", json::array());
-            const fs::path digestsFile = l.out / "jitkc_modules" / jitkc::kBundleDigests;
+            const fs::path digestsFile = l.out / "jitkc_modules" / jitkc::BUNDLE_DIGESTS;
             json digests = json::object();
             if(!imported.empty() && readJson(digestsFile, digests))
+            {
                 for(const json& m : imported)
+                {
                     if(!digests.value("modules", json::object()).contains(m.value("name", "")))
-                        bad.push_back("jitkc_modules/" + std::string(jitkc::kBundleDigests)
+                    {
+                        bad.push_back("jitkc_modules/" + std::string(jitkc::BUNDLE_DIGESTS)
                                       + ": module " + m.value("name", "") + " is not listed");
+                    }
+                }
+            }
         }
         else
-            bad.push_back(std::string("modules: ")
-                          + (d ? jitkc_diag_message(d) : "cannot resolve the kernel's imports"));
-        jitkc_diag_destroy(d);
+        {
+            bad.push_back(
+                std::string("modules: ")
+                + ((d != nullptr) ? jitkcDiagMessage(d) : "cannot resolve the kernel's imports"));
+        }
+        jitkcDiagDestroy(d);
     }
     if(const fs::path mods = l.out / "jitkc_modules"; fs::is_directory(mods, ec))
     {
         json digests;
-        if(readJson(mods / jitkc::kBundleDigests, digests))
+        if(readJson(mods / jitkc::BUNDLE_DIGESTS, digests))
         {
             const json listed = digests.value("modules", json::object());
             for(auto it = listed.begin(); it != listed.end(); ++it)
+            {
                 if(!fs::is_regular_file(mods / moduleBundleFile(it.key()), ec))
+                {
                     bad.push_back("jitkc_modules/" + moduleBundleFile(it.key()) + ": module "
-                                  + it.key() + " is listed in " + jitkc::kBundleDigests
+                                  + it.key() + " is listed in " + jitkc::BUNDLE_DIGESTS
                                   + " but not bundled");
+                }
+            }
         }
     }
     return bad;
@@ -754,34 +948,46 @@ std::vector<std::string> verifyAot(jitkc_context* ctx,
 json targetMembers(const std::string& arch)
 {
     if(arch == "gfx11-generic")
+    {
         return {
             "gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153"};
+    }
     if(arch == "gfx12-generic")
+    {
         return {"gfx1200", "gfx1201"};
+    }
     if(arch == "gfx9-4-generic")
+    {
         return {"gfx942", "gfx950"};
+    }
     return {arch};
 }
 
 // jitkc hipdnn: the hipDNN descriptor set of a jitkc descriptor (docs/cli.md, docs/hipdnn-integration.md).
 int runHipdnn(const Args& a,
-              jitkc_context* ctx,
-              jitkc_kernel* k,
+              jitkcContext_t* ctx,
+              jitkcKernel_t* k,
               bool haveInputsReadAt,
               std::filesystem::file_time_type inputsReadAt)
 {
     namespace fs = std::filesystem;
-    auto fail = [](const std::string& msg) {
+    const auto fail = [](const std::string& msg) {
         return report(false, {{"stage", "hipdnn"}, {"diagnostic", msg}});
     };
     if(a.out.empty())
+    {
         return usage();
+    }
     const bool aot = a.aot || a.verifyOnly;
     if(!aot && (a.aotSelectGiven || a.artifactFieldsGiven || a.verify))
+    {
         return fail("--aot-select, --artifact-fields, --no-artifact-fields and --verify need --aot "
                     "(or --verify-only)");
+    }
     if(a.aotSelect != "all" && a.aotSelect != "defaults")
+    {
         return fail("--aot-select must be 'all' or 'defaults', not '" + a.aotSelect + "'");
+    }
     const bool artifactFields = aot && a.artifactFields;
     const bool selectDefaults = a.aotSelect == "defaults";
 
@@ -791,10 +997,14 @@ int runHipdnn(const Args& a,
     const std::string engine = hd.value("engine", "jitkc:" + name);
     json sym = hd.value("symbols", json::object());
     for(const char* s : {"graph_match", "kernel_match", "score", "dispatch"})
+    {
         if(!sym.contains(s))
+        {
             return report(
                 false,
                 {{"diagnostic", std::string("descriptor hipdnn.symbols needs '") + s + "'"}});
+        }
+    }
     // --arch a,b,c: the archs a UKD must be valid on (at least one). Each must be a target jitkc knows; an
     // unknown one is an error rather than a silently empty catalog.
     std::vector<std::string> archs;
@@ -802,82 +1012,117 @@ int runHipdnn(const Args& a,
         size_t pos = 0;
         while(pos <= a.arch.size())
         {
-            size_t c = a.arch.find(',', pos);
+            const size_t c = a.arch.find(',', pos);
             archs.push_back(
                 a.arch.substr(pos, c == std::string::npos ? std::string::npos : c - pos));
             if(c == std::string::npos)
+            {
                 break;
+            }
             pos = c + 1;
         }
         for(const std::string& arch : archs)
         {
-            if(!jitkc_target_facts_json(arch.c_str()))
+            if(jitkcTargetFactsJson(arch.c_str()) == nullptr)
+            {
                 return fail("--arch: unknown target '" + arch + "'");
+            }
             // jitkc_artifact names one target, which the provider compares with the device's.
             if(artifactFields && isGenericTarget(arch))
+            {
                 return fail("--arch: generic target '" + arch
                             + "' with --artifact-fields: jitkc_artifact names one processor; list "
                               "the processors, or pass --no-artifact-fields");
+            }
         }
     }
-    json schema = json::parse(jitkc_kernel_schema_json(k));
+    json schema = json::parse(jitkcKernelSchemaJson(k));
     // The jitkc_ prefix is the KMD's: the provider drops jitkc_* keys from every knob vector.
     for(const json& kj : schema["knobs"])
-        if(kj["name"].get<std::string>().rfind("jitkc_", 0) == 0)
+    {
+        if(kj["name"].get<std::string>().starts_with("jitkc_"))
+        {
             return fail("knob '" + kj["name"].get<std::string>()
                         + "': the jitkc_ prefix is reserved for the KMD fields jitkc_artifact and "
                           "jitkc_descriptor");
+        }
+    }
     // An AOT UKD then carries part of its vector; the provider's fused fallback compiles artifact.knobs,
     // the full vector, so the two disagree on what the entry is.
     if(artifactFields && hd.contains("metadata_knobs"))
+    {
         return fail("hipdnn.metadata_knobs is not supported with --artifact-fields; pass "
                     "--no-artifact-fields");
+    }
     // KMD: one field per metadata knob (hipdnn.metadata_knobs, default every knob). Knobs left out of the
     // metadata are still compile inputs: an AOT code object is compiled from the full vector, so a catalog
     // can mirror another producer's KMD exactly. A JIT UKD carries only its metadata, so the provider
     // compiles the knobs left out at their defaults.
     std::vector<std::string> metaKnobs;
     if(hd.contains("metadata_knobs"))
+    {
         for(const json& n : hd["metadata_knobs"])
+        {
             metaKnobs.push_back(n.get<std::string>());
+        }
+    }
     else
+    {
         for(const json& kj : schema["knobs"])
+        {
             metaKnobs.push_back(kj["name"].get<std::string>());
-    json fields = json::array(), tuning = json::array();
+        }
+    }
+    json fields = json::array();
+    json tuning = json::array();
     std::vector<std::pair<std::string, json>> dims;
     // --aot-select defaults: the tuning knobs with a default, pinned to it.
     std::vector<std::pair<std::string, json>> pinned;
     for(const json& kj : schema["knobs"])
     {
-        dims.push_back({kj["name"], kj["values"]});
+        dims.emplace_back(kj["name"], kj["values"]);
         if(kj["role"] == "tuning" && kj.contains("default"))
-            pinned.push_back({kj["name"], kj["default"]});
-        if(std::find(metaKnobs.begin(), metaKnobs.end(), kj["name"].get<std::string>())
-           == metaKnobs.end())
+        {
+            pinned.emplace_back(kj["name"], kj["default"]);
+        }
+        if(std::ranges::find(metaKnobs, kj["name"].get<std::string>()) == metaKnobs.end())
+        {
             continue;
+        }
         std::string t = kj["type"] == "enum" ? "string" : kj["type"].get<std::string>();
         json f = {{"name", kj["name"]}, {"type", t}};
         if(kj.contains("default"))
+        {
             f["default_value"] = kj["default"];
+        }
         fields.push_back(f);
         if(kj["role"] == "tuning")
+        {
             tuning.push_back(kj["name"]);
+        }
     }
     json matcherOnly = json::array();
     for(const std::string& n : metaKnobs)
+    {
         matcherOnly.push_back(n);
+    }
     // The launch metadata and the bundled descriptor of an AOT UKD: matcher-only strings, empty on JIT
     // UKDs. The UED's knobs never list them.
     if(artifactFields)
+    {
         for(const char* f : {"jitkc_artifact", "jitkc_descriptor"})
         {
             fields.push_back({{"name", f}, {"type", "string"}, {"default_value", ""}});
             matcherOnly.push_back(f);
         }
-    const std::string kmdId = idFor(engine + "/kmd"), uedId = idFor(engine + "/ued"),
-                      umdId = idFor(engine + "/umd"), uhdId = idFor(engine + "/uhd"),
-                      uddId = idFor(engine + "/udd");
-    json kmd = {{"version", "1.0"}, {"id", kmdId}, {"name", engine + " knobs"}, {"fields", fields}};
+    }
+    const std::string kmdId = idFor(engine + "/kmd");
+    const std::string uedId = idFor(engine + "/ued");
+    const std::string umdId = idFor(engine + "/umd");
+    const std::string uhdId = idFor(engine + "/uhd");
+    const std::string uddId = idFor(engine + "/udd");
+    const json kmd
+        = {{"version", "1.0"}, {"id", kmdId}, {"name", engine + " knobs"}, {"fields", fields}};
     json ued = {{"version", "1.0"},
                 {"id", uedId},
                 {"name", engine},
@@ -889,22 +1134,24 @@ int runHipdnn(const Args& a,
     // §4.2). hipDNN offers the engine no graph that uses a newer schema feature (pass-by-value scalars are
     // 1.2.0), so without it the engine sees only baseline graphs.
     if(hd.contains("sdk_version"))
+    {
         ued["sdk_version"] = hd["sdk_version"];
-    json umd = {{"version", "1.0"},
-                {"id", umdId},
-                {"name", engine + " kernel match"},
-                {"scope", "kernel"},
-                {"match_symbol", sym["kernel_match"]}};
-    json uhd = {{"version", "1.0"},
-                {"id", uhdId},
-                {"name", engine + " score"},
-                {"adapter", "native"},
-                {"objective", "max"},
-                {"native", {{"symbol", sym["score"]}}}};
-    json udd = {{"version", "1.0"},
-                {"id", uddId},
-                {"name", engine + " dispatch"},
-                {"dispatch_symbol", sym["dispatch"]}};
+    }
+    const json umd = {{"version", "1.0"},
+                      {"id", umdId},
+                      {"name", engine + " kernel match"},
+                      {"scope", "kernel"},
+                      {"match_symbol", sym["kernel_match"]}};
+    const json uhd = {{"version", "1.0"},
+                      {"id", uhdId},
+                      {"name", engine + " score"},
+                      {"adapter", "native"},
+                      {"objective", "max"},
+                      {"native", {{"symbol", sym["score"]}}}};
+    const json udd = {{"version", "1.0"},
+                      {"id", uddId},
+                      {"name", engine + " dispatch"},
+                      {"dispatch_symbol", sym["dispatch"]}};
     // hipdnn.catalog: the shipped subset of the enumerated vectors. An entry names some knobs, each with
     // one value or a list; a vector ships when every knob an entry names takes an allowed value. The
     // semantic knobs are usually left out, so each entry spans every dtype / mask / bucket. An entry naming
@@ -912,23 +1159,33 @@ int runHipdnn(const Args& a,
     // lists the variants per arch.)
     json filter = hd.value("catalog", json::array());
     if(!filter.is_array())
+    {
         return fail("hipdnn.catalog must be an array");
+    }
     for(const json& entry : filter)
     {
         if(!entry.is_object())
+        {
             return fail("hipdnn.catalog entries must be objects");
+        }
         for(auto it = entry.begin(); it != entry.end(); ++it)
         {
             bool known = false;
             for(auto& [n, v] : dims)
+            {
                 known |= n == it.key();
+            }
             if(!known)
+            {
                 return fail("hipdnn.catalog names unknown knob '" + it.key() + "'");
+            }
         }
     }
-    auto inFilter = [&filter](const json& kv) {
+    const auto inFilter = [&filter](const json& kv) {
         if(filter.empty())
+        {
             return true;
+        }
         for(const json& entry : filter)
         {
             bool all = true;
@@ -936,12 +1193,13 @@ int runHipdnn(const Args& a,
             {
                 const json& allowed = it.value();
                 const json& value = kv.at(it.key());
-                all = allowed.is_array()
-                          ? std::find(allowed.begin(), allowed.end(), value) != allowed.end()
-                          : allowed == value;
+                all = allowed.is_array() ? std::ranges::find(allowed, value) != allowed.end()
+                                         : allowed == value;
             }
             if(all)
+            {
                 return true;
+            }
         }
         return false;
     };
@@ -953,7 +1211,7 @@ int runHipdnn(const Args& a,
     json catalog;
     if(src.contains("catalog"))
     {
-        fs::path cp = fs::path(a.desc).parent_path() / src["catalog"].get<std::string>();
+        const fs::path cp = fs::path(a.desc).parent_path() / src["catalog"].get<std::string>();
         inputs.push_back(fs::absolute(cp).string());
         catalog = json::parse(readText(cp.string()));
     }
@@ -968,8 +1226,10 @@ int runHipdnn(const Args& a,
     {
         const fs::path rel = manifestPath.lexically_relative(outDir);
         if(!rel.empty() && *rel.begin() != "..")
+        {
             return fail("--manifest " + manifestPath.string() + " lies inside -o " + outDir.string()
                         + "; it must be written outside the descriptor tree");
+        }
     }
     // The variants: the descriptor's catalog file ({"archs": {arch: [{name, priority, knobs}]}}), else
     // every knob vector hipdnn.catalog keeps, in enumeration order. shipped[i] lists, in order, the
@@ -981,9 +1241,9 @@ int runHipdnn(const Args& a,
         json knobs;
         std::string tag; // enumerated vectors: "k=v_k=v", the arch-free UKD id seed
     };
-    auto validOn = [&](const json& knobs, const std::string& arch) {
-        KnobsPtr kn = knobsOf(k, knobs);
-        return kn && jitkc_check(k, kn.get(), arch.c_str(), nullptr) == JITKC_OK;
+    const auto validOn = [&](const json& knobs, const std::string& arch) {
+        const KnobsPtr kn = knobsOf(k, knobs);
+        return kn && jitkcCheck(k, kn.get(), arch.c_str(), nullptr) == JITKC_STATUS_SUCCESS;
     };
     std::vector<Variant> variants;
     std::vector<std::vector<size_t>> shipped(archs.size());
@@ -994,12 +1254,19 @@ int runHipdnn(const Args& a,
         for(size_t i = 0; i < archs.size(); ++i)
         {
             if(!rows.contains(archs[i]))
+            {
                 return fail("catalog has no variant list for '" + archs[i] + "'");
+            }
             for(const json& r : rows.at(archs[i]))
             {
-                Variant v{r.value("name", ""), r.value("priority", int64_t(0)), r.at("knobs"), {}};
+                Variant v{.name = r.value("name", ""),
+                          .priority = r.value("priority", int64_t(0)),
+                          .knobs = r.at("knobs"),
+                          .tag = {}};
                 if(!validOn(v.knobs, archs[i]))
+                {
                     return fail("catalog variant '" + v.name + "' is not valid on " + archs[i]);
+                }
                 shipped[i].push_back(variants.size());
                 variants.push_back(std::move(v));
             }
@@ -1009,7 +1276,9 @@ int runHipdnn(const Args& a,
     {
         size_t total = 1;
         for(auto& [n, v] : dims)
+        {
             total *= std::max<size_t>(v.size(), 1);
+        }
         for(size_t idx = 0; idx < total; ++idx)
         {
             json kv = json::object();
@@ -1018,7 +1287,9 @@ int runHipdnn(const Args& a,
             for(auto& [n, v] : dims)
             {
                 if(v.empty())
+                {
                     continue;
+                }
                 kv[n] = v[r % v.size()];
                 r /= v.size();
                 tag += (tag.empty() ? "" : "_") + n + "="
@@ -1030,61 +1301,90 @@ int runHipdnn(const Args& a,
                 continue;
             }
             for(size_t i = 0; i < archs.size(); ++i)
+            {
                 if(validOn(kv, archs[i]))
+                {
                     shipped[i].push_back(variants.size());
-            variants.push_back({name + "." + tag, 0, std::move(kv), std::move(tag)});
+                }
+            }
+            variants.push_back({.name = cat({name, ".", tag}),
+                                .priority = 0,
+                                .knobs = std::move(kv),
+                                .tag = std::move(tag)});
         }
     }
     // The AOT selection: every shipped variant, or (defaults) those whose pinned knobs take their default.
-    auto selected = [&](const Variant& v) {
+    const auto selected = [&](const Variant& v) {
         if(!selectDefaults)
+        {
             return true;
+        }
         for(const auto& [n, def] : pinned)
+        {
             if(v.knobs.contains(n) && v.knobs.at(n) != def)
+            {
                 return false;
+            }
+        }
         return true;
     };
     // Catalog variants carry no tag to seed a JIT UKD id with, so a catalog descriptor has no JIT
     // remainder: its AOT selection must be its shipped set.
     if(aot && !catalog.is_null())
+    {
         for(size_t i = 0; i < archs.size(); ++i)
-            for(size_t idx : shipped[i])
+        {
+            for(const size_t idx : shipped[i])
+            {
                 if(!selected(variants[idx]))
+                {
                     return fail("--aot-select defaults: catalog variant '" + variants[idx].name
                                 + "' on " + archs[i]
                                 + " sets a tuning knob away from its default; a catalog "
                                   "descriptor's AOT selection must equal its catalog");
+                }
+            }
+        }
+    }
 
     std::map<std::string, const json*> shippedVectors;
     // The archs that get an AOT KDP: those with at least one selected variant. A KDP with no UKD is invalid
     // for hipDNN's loader and packer, so an arch whose selection is empty has none.
     std::set<std::string> kdpArchs;
     for(size_t i = 0; i < archs.size(); ++i)
-        for(size_t idx : shipped[i])
+    {
+        for(const size_t idx : shipped[i])
         {
             shippedVectors.emplace(archs[i] + "/" + variants[idx].name, &variants[idx].knobs);
             if(selected(variants[idx]))
+            {
                 kdpArchs.insert(archs[i]);
+            }
         }
-    const AotLayout layout{name,
-                           descFile,
-                           kfile,
-                           outDir,
-                           manifestPath,
-                           archs,
-                           kdpArchs,
-                           &shippedVectors,
-                           artifactFields};
-    auto verifyReport = [&](const json* objectDigests) {
+    }
+    const AotLayout layout{.name = name,
+                           .descFile = descFile,
+                           .kernelFile = kfile,
+                           .out = outDir,
+                           .manifest = manifestPath,
+                           .archs = archs,
+                           .kdpArchs = kdpArchs,
+                           .vectors = &shippedVectors,
+                           .artifactFields = artifactFields};
+    const auto verifyReport = [&](const json* objectDigests) {
         const std::vector<std::string> bad = verifyAot(ctx, k, layout, objectDigests);
         if(bad.empty())
+        {
             return 0;
+        }
         return report(false, {{"stage", "verify"}, {"diagnostic", bad.front()}, {"failures", bad}});
     };
     if(a.verifyOnly)
     {
-        if(int rc = verifyReport(nullptr); rc != 0)
+        if(const int rc = verifyReport(nullptr); rc != 0)
+        {
             return rc;
+        }
         return report(true,
                       {{"engine", engine},
                        {"archs", archs},
@@ -1093,29 +1393,39 @@ int runHipdnn(const Args& a,
                        {"manifest", manifestPath.string()}});
     }
 
-    json provenance = {{"specialization_contract",
-                        {{"schema_version", 1},
-                         {"consumers",
-                          {{{"engine_id", uedId},
-                            {"kmd_id", kmdId},
-                            {"metadata_fields", json::array()},
-                            {"matcher_only_fields", matcherOnly},
-                            {"bindings", json::object()},
-                            {"vocabulary", json::object()}}}}}}};
+    const json provenance = {{"specialization_contract",
+                              {{"schema_version", 1},
+                               {"consumers",
+                                {{{"engine_id", uedId},
+                                  {"kmd_id", kmdId},
+                                  {"metadata_fields", json::array()},
+                                  {"matcher_only_fields", matcherOnly},
+                                  {"bindings", json::object()},
+                                  {"vocabulary", json::object()}}}}}}};
 
     auto metaOf = [&](const Variant& v) {
         json meta = json::object();
         for(const std::string& n : metaKnobs)
+        {
             if(v.knobs.contains(n))
+            {
                 meta[n] = v.knobs.at(n);
+            }
             else
+            {
                 for(const json& kj : schema["knobs"])
+                {
                     if(kj["name"] == n && kj.contains("default"))
+                    {
                         meta[n] = kj["default"];
+                    }
+                }
+            }
+        }
         return meta;
     };
     // A JIT UKD: the provider compiles its metadata's knob vector from the bundled descriptor.
-    auto jitUkd = [&](const Variant& v, const std::string& id) {
+    const auto jitUkd = [&](const Variant& v, const std::string& id) {
         return json{{"version", "1.0"},
                     {"id", id},
                     {"name", v.name},
@@ -1123,7 +1433,7 @@ int runHipdnn(const Args& a,
                     {"metadata", metaOf(v)},
                     {"priority", v.priority}};
     };
-    auto kdpOf = [&](const std::string& id, const std::string& kdpName, json ukds) {
+    const auto kdpOf = [&](const std::string& id, const std::string& kdpName, json ukds) {
         return json{{"version", "1.0"},
                     {"id", id},
                     {"name", kdpName},
@@ -1135,94 +1445,125 @@ int runHipdnn(const Args& a,
     // The variants each KDP below lists, checked before anything is compiled or written: two UKDs of one KDP
     // with the same metadata tuple make hipDNN's loader drop the engine (duplicateTuples).
     {
-        auto shippedAnywhere = [&](size_t idx) {
+        const auto shippedAnywhere = [&](size_t idx) {
             for(size_t i = 0; i < archs.size(); ++i)
+            {
                 if(std::binary_search(shipped[i].begin(), shipped[i].end(), idx))
+                {
                     return true;
+                }
+            }
             return false;
         };
         std::vector<std::pair<std::string, std::vector<size_t>>> kdps;
         if(aot || !catalog.is_null())
+        {
             for(size_t i = 0; i < archs.size(); ++i)
             {
                 std::vector<size_t> listed;
-                for(size_t idx : shipped[i])
+                for(const size_t idx : shipped[i])
+                {
                     if(!aot || selected(variants[idx]))
+                    {
                         listed.push_back(idx);
-                kdps.push_back({name + "." + archs[i] + ".kdp.json", std::move(listed)});
+                    }
+                }
+                kdps.emplace_back(name + "." + archs[i] + ".kdp.json", std::move(listed));
             }
+        }
         // The JIT remainder (--aot, no catalog), or the one arch-free JIT KDP.
         if(catalog.is_null())
         {
             std::vector<size_t> listed;
             for(size_t idx = 0; idx < variants.size(); ++idx)
+            {
                 if((!aot || !selected(variants[idx])) && shippedAnywhere(idx))
+                {
                     listed.push_back(idx);
-            kdps.push_back({name + ".kdp.json", std::move(listed)});
+                }
+            }
+            kdps.emplace_back(name + ".kdp.json", std::move(listed));
         }
         std::vector<std::string> bad;
         for(const auto& [file, listed] : kdps)
         {
             json ukds = json::array();
-            for(size_t idx : listed)
+            for(const size_t idx : listed)
+            {
                 ukds.push_back({{"name", variants[idx].name}, {"metadata", metaOf(variants[idx])}});
+            }
             for(std::string& line : duplicateTuples(fields, file, ukds))
+            {
                 bad.push_back(std::move(line));
+            }
         }
         if(!bad.empty())
+        {
             return report(false,
                           {{"stage", "hipdnn"}, {"diagnostic", bad.front()}, {"failures", bad}});
+        }
     }
 
     fs::create_directories(a.out);
     std::vector<std::string> written;
-    auto put = [&](const std::string& f, const json& j) {
+    const auto put = [&](const std::string& f, const json& j) {
         writeIfChanged(fs::path(a.out) / f, j.dump(2) + "\n");
         written.push_back(f);
     };
     json objectDigests = json::object(); // <name>-<key>.co -> sha256
-    size_t nUkd = 0, nJit = 0, nCompiled = 0;
+    size_t nUkd = 0;
+    size_t nJit = 0;
+    size_t nCompiled = 0;
     double compileMs = 0;
     bool jitKdp = false;
     if(aot)
     {
         // One KDP per arch of hsaco UKDs: the objects differ per arch.
-        const jitkc_compile_options opts{sizeof(jitkc_compile_options), 0, nullptr};
+        const jitkcCompileOptions_t opts{
+            .structSize = sizeof(jitkcCompileOptions_t), .emit = 0, .fusionJson = nullptr};
         for(size_t i = 0; i < archs.size(); ++i)
         {
             const std::string& arch = archs[i];
             json ukds = json::array();
-            for(size_t idx : shipped[i])
+            for(const size_t idx : shipped[i])
             {
                 const Variant& v = variants[idx];
                 if(!selected(v))
+                {
                     continue;
-                KnobsPtr kv = knobsOf(k, v.knobs);
+                }
+                const KnobsPtr kv = knobsOf(k, v.knobs);
                 if(!kv)
+                {
                     return fail("variant '" + v.name + "': knobs " + v.knobs.dump()
                                 + " do not fit the descriptor");
-                jitkc_artifact* raw = nullptr;
-                jitkc_diag* d = nullptr;
-                auto t0 = std::chrono::steady_clock::now();
-                if(jitkc_status s
+                }
+                jitkcArtifact_t* raw = nullptr;
+                jitkcDiag_t* d = nullptr;
+                const auto t0 = std::chrono::steady_clock::now();
+                if(const jitkcStatus_t s
                    = compileCached(ctx, k, kv.get(), arch.c_str(), &opts, a.cache, &raw, &d);
-                   s != JITKC_OK)
+                   s != JITKC_STATUS_SUCCESS)
+                {
                     return failDiag(("aot " + v.name + " on " + arch).c_str(), s, d);
-                ArtifactPtr art(raw);
+                }
+                const ArtifactPtr art(raw);
                 compileMs += std::chrono::duration<double, std::milli>(
                                  std::chrono::steady_clock::now() - t0)
                                  .count();
                 ++nCompiled;
                 // Content-keyed: the same inputs and compiler give the same name and bytes.
-                const std::string co = name + "-" + jitkc_artifact_key(art.get()) + ".co";
+                const std::string co = name + "-" + jitkcArtifactKey(art.get()) + ".co";
                 if(!objectDigests.contains(co))
                 {
                     const void* bytes;
                     size_t n;
-                    jitkc_artifact_code_object(art.get(), &bytes, &n);
+                    jitkcArtifactCodeObject(art.get(), &bytes, &n);
                     const std::string_view obj(static_cast<const char*>(bytes), n);
                     if(!writeIfChanged(fs::path(a.out) / co, obj))
+                    {
                         return fail("cannot write " + (fs::path(a.out) / co).string());
+                    }
                     objectDigests[co] = sha256Hex(obj);
                     written.push_back(co);
                 }
@@ -1230,57 +1571,75 @@ int runHipdnn(const Args& a,
                 if(artifactFields)
                 {
                     meta["jitkc_artifact"]
-                        = shippedArtifactJson(jitkc_artifact_metadata_json(art.get()));
+                        = shippedArtifactJson(jitkcArtifactMetadataJson(art.get()));
                     meta["jitkc_descriptor"] = descFile;
                 }
                 ukds.push_back({{"version", "1.0"},
-                                {"id", idFor(engine + "/" + arch + "/" + v.name)},
+                                {"id", idFor(cat({engine, "/", arch, "/", v.name}))},
                                 {"name", v.name},
                                 {"arch", targetMembers(arch)},
                                 {"kernel_source",
                                  {{"kind", "hsaco"},
                                   {"file", co},
-                                  {"symbol", jitkc_artifact_symbol(art.get())}}},
+                                  {"symbol", jitkcArtifactSymbol(art.get())}}},
                                 {"metadata", std::move(meta)},
                                 {"priority", v.priority}});
                 ++nUkd;
             }
             if(ukds.empty())
+            {
                 continue; // no AOT variant on this arch (see kdpArchs)
-            json kdp = kdpOf(
-                idFor(engine + "/kdp/" + arch), engine + " (" + arch + ")", std::move(ukds));
+            }
+            json kdp = kdpOf(idFor(cat({engine, "/kdp/", arch})),
+                             cat({engine, " (", arch, ")"}),
+                             std::move(ukds));
             kdp["arch"] = targetMembers(arch);
             kdp["provenance"] = provenance;
-            put(name + "." + arch + ".kdp.json", kdp);
+            put(cat({name, ".", arch, ".kdp.json"}), kdp);
         }
         // The JIT remainder: the shipped vectors outside the AOT selection, in one arch-free list. The
         // selection depends on the knobs only, so no vector is both AOT on one arch and JIT on another.
         if(catalog.is_null())
         {
-            json ukds = json::array(), kdpArch = json::array();
+            json ukds = json::array();
+            json kdpArch = json::array();
             std::vector<bool> archUsed(archs.size(), false);
             for(size_t idx = 0; idx < variants.size(); ++idx)
             {
                 if(selected(variants[idx]))
+                {
                     continue;
+                }
                 bool any = false;
                 for(size_t i = 0; i < archs.size(); ++i)
+                {
                     if(std::binary_search(shipped[i].begin(), shipped[i].end(), idx))
                     {
                         archUsed[i] = true;
                         any = true;
                     }
+                }
                 if(!any)
+                {
                     continue;
+                }
                 ukds.push_back(jitUkd(variants[idx], idFor(engine + "/" + variants[idx].tag)));
                 ++nUkd;
                 ++nJit;
             }
             for(size_t i = 0; i < archs.size(); ++i)
+            {
                 if(archUsed[i])
+                {
                     for(const json& m : targetMembers(archs[i]))
-                        if(std::find(kdpArch.begin(), kdpArch.end(), m) == kdpArch.end())
+                    {
+                        if(std::ranges::find(kdpArch, m) == kdpArch.end())
+                        {
                             kdpArch.push_back(m);
+                        }
+                    }
+                }
+            }
             if(!ukds.empty())
             {
                 json kdp = kdpOf(idFor(engine + "/kdp"), engine, std::move(ukds));
@@ -1297,7 +1656,7 @@ int runHipdnn(const Args& a,
         for(size_t i = 0; i < archs.size(); ++i)
         {
             json ukds = json::array();
-            for(size_t idx : shipped[i])
+            for(const size_t idx : shipped[i])
             {
                 json ukd = jitUkd(variants[idx],
                                   idFor(engine + "/" + archs[i] + "/" + variants[idx].name));
@@ -1320,9 +1679,13 @@ int runHipdnn(const Args& a,
         {
             bool any = false;
             for(size_t i = 0; i < archs.size() && !any; ++i)
+            {
                 any = std::binary_search(shipped[i].begin(), shipped[i].end(), idx);
+            }
             if(!any)
+            {
                 continue;
+            }
             ukds.push_back(jitUkd(variants[idx], idFor(engine + "/" + variants[idx].tag)));
             ++nUkd;
         }
@@ -1346,46 +1709,60 @@ int runHipdnn(const Args& a,
         std::set<std::string> seen;
         json digests = json::object();
         std::string bundleStdVersion;
-        fs::path bundle = fs::path(a.out) / "jitkc_modules";
+        const fs::path bundle = fs::path(a.out) / "jitkc_modules";
         std::set<std::string> keep;
         const char* mj = nullptr;
-        jitkc_diag* d = nullptr;
-        if(jitkc_status s = jitkc_kernel_modules_json(ctx, k, &mj, &d); s != JITKC_OK)
+        jitkcDiag_t* d = nullptr;
+        if(const jitkcStatus_t s = jitkcKernelModulesJson(ctx, k, &mj, &d);
+           s != JITKC_STATUS_SUCCESS)
+        {
             return failDiag("hipdnn", s, d);
+        }
         json mods = json::parse(mj);
         if(!mods["missing"].empty())
+        {
             return report(
                 false,
                 {{"stage", "hipdnn"},
                  {"diagnostic", "imported modules not found, output would not be self-contained"},
                  {"missing", mods["missing"]}});
+        }
         for(const json& m : mods["modules"])
         {
-            std::string bp = m["bundle_path"].get<std::string>();
+            const std::string bp = m["bundle_path"].get<std::string>();
             if(!seen.insert(bp).second)
+            {
                 continue;
+            }
             const std::string mpath = m["path"].get<std::string>();
-            const bool embedded
-                = mpath.rfind("embedded:", 0) == 0; // std compiled into the compiler
+            const bool embedded = mpath.starts_with("embedded:"); // std compiled into the compiler
             if(!embedded)
+            {
                 inputs.push_back(fs::absolute(mpath).string());
+            }
             bundled.push_back(m["name"]);
             digests[m["name"].get<std::string>()] = m["digest"];
             if(!mods["std_version"].is_null())
+            {
                 bundleStdVersion = mods["std_version"].get<std::string>();
+            }
             if(!shipBundle)
+            {
                 continue;
-            fs::path dst = bundle / bp;
+            }
+            const fs::path dst = bundle / bp;
             fs::create_directories(dst.parent_path());
             std::string text;
             if(embedded)
             {
                 const std::string* t
                     = jitkc::embeddedStdFile(bp.substr(4)); // "std/x.lua" -> "x.lua"
-                text = t ? *t : std::string();
+                text = (t != nullptr) ? *t : std::string();
             }
             else
+            {
                 text = readText(mpath);
+            }
             writeIfChanged(dst, text);
             keep.insert(fs::path(dst).lexically_normal().string());
             written.push_back("jitkc_modules/" + bp);
@@ -1395,7 +1772,7 @@ int runHipdnn(const Args& a,
         // compiling against the std it was built with.
         if(shipBundle && !keep.empty())
         {
-            fs::path dj = bundle / jitkc::kBundleDigests;
+            const fs::path dj = bundle / jitkc::BUNDLE_DIGESTS;
             writeIfChanged(dj,
                            json{{"modules", digests},
                                 {"std_version",
@@ -1403,36 +1780,49 @@ int runHipdnn(const Args& a,
                                    .dump(1)
                                + "\n");
             keep.insert(dj.lexically_normal().string());
-            written.push_back(std::string("jitkc_modules/") + jitkc::kBundleDigests);
+            written.push_back(std::string("jitkc_modules/") + jitkc::BUNDLE_DIGESTS);
         }
         // Drop stale bundled modules a previous run left behind.
         if(fs::exists(bundle))
         {
             std::vector<fs::path> stale;
             for(auto& e : fs::recursive_directory_iterator(bundle))
+            {
                 if(e.is_regular_file()
-                   && (!shipBundle || !keep.count(e.path().lexically_normal().string())))
+                   && (!shipBundle || (!keep.contains(e.path().lexically_normal().string()))))
+                {
                     stale.push_back(e.path());
-            for(auto& p : stale)
+                }
+            }
+            for(const auto& p : stale)
+            {
                 fs::remove(p);
+            }
             if(!shipBundle || keep.empty())
+            {
                 fs::remove_all(bundle);
+            }
         }
     }
     // The descriptor and kernel file, byte-identical copies (same content key as the source).
     for(const std::string& f : {descFile, kfile})
     {
-        const fs::path from = fs::path(a.desc).parent_path() / f, to = fs::path(a.out) / f;
+        const fs::path from = fs::path(a.desc).parent_path() / f;
+        const fs::path to = fs::path(a.out) / f;
         std::error_code ec;
         if(fs::equivalent(from, to, ec))
+        {
             continue; // -o is the descriptor's own directory
+        }
         if(shipBundle)
         {
             writeIfChanged(to, readText(from.string()));
             written.push_back(f);
         }
         else
+        {
             fs::remove(to, ec); // a previous run's bundle
+        }
     }
     // Drop this kernel's code objects and KDPs that a previous run wrote and this one did not (an edited
     // kernel gets new content keys; a dropped arch leaves its KDP), and a manifest a previous run left in
@@ -1444,21 +1834,28 @@ int runHipdnn(const Args& a,
         for(auto& e : fs::directory_iterator(a.out, ec))
         {
             const std::string f = e.path().filename().string();
-            if(!e.is_regular_file(ec) || now.count(f) || f.rfind(name, 0) != 0)
+            if(!e.is_regular_file(ec) || (now.contains(f)) || !f.starts_with(name))
+            {
                 continue;
+            }
             const std::string rest = f.substr(name.size());
             const bool co = !objectKey(name, f).empty();
             const bool kdp = rest == ".kdp.json"
-                             || (rest.size() > 10 && rest[0] == '.'
-                                 && rest.compare(rest.size() - 9, 9, ".kdp.json") == 0
+                             || (rest.size() > 10 && rest[0] == '.' && rest.ends_with(".kdp.json")
                                  && rest.find('.', 1) == rest.size() - 9);
             if(co || kdp)
+            {
                 stale.push_back(e.path());
+            }
         }
         if(manifestPath != inTreeManifest && fs::exists(inTreeManifest, ec))
+        {
             stale.push_back(inTreeManifest);
+        }
         for(const fs::path& p : stale)
+        {
             fs::remove(p, ec);
+        }
     }
     // The manifest is the build's stamp: written last, so a CMake rule can name it as its OUTPUT and the
     // depfile lists every input that was read. Its mtime is the time the inputs were read from, not the
@@ -1467,21 +1864,25 @@ int runHipdnn(const Args& a,
     // and the output's mtime for CMake's restat custom commands, so a manifest stamped at the end would
     // hide such an edit for good, leaving stale objects.) Written whole: temp file, mtime, rename. AOT
     // manifests map each object to its sha256, the digest the packer writes into the object's kpack UKD.
-    std::sort(written.begin(), written.end());
+    std::ranges::sort(written);
     json manifest = {
         {"engine", engine}, {"archs", archs}, {"aot", aot}, {"inputs", inputs}, {"files", written}};
     if(aot)
+    {
         manifest["objects"] = objectDigests;
+    }
     const std::string mpath = manifestPath.string();
     // --verify runs before the stamp exists: a failed check leaves no manifest (an earlier run's is removed),
     // so every build system reruns the rule.
     if(a.verify)
-        if(int rc = verifyReport(&objectDigests); rc != 0)
+    {
+        if(const int rc = verifyReport(&objectDigests); rc != 0)
         {
             std::error_code ec;
             fs::remove(manifestPath, ec);
             return rc;
         }
+    }
     {
         std::error_code ec;
         fs::create_directories(manifestPath.parent_path(), ec);
@@ -1491,27 +1892,35 @@ int runHipdnn(const Args& a,
             o << manifest.dump(2) << "\n";
         }
         if(haveInputsReadAt)
+        {
             fs::last_write_time(tmp, inputsReadAt, ec);
+        }
         fs::rename(tmp, mpath, ec);
         if(ec)
+        {
             return fail("cannot write " + mpath + ": " + ec.message());
+        }
     }
     if(!a.depfile.empty())
     {
         std::ofstream o(a.depfile, std::ios::binary);
-        auto esc = [](const std::string& s) {
+        const auto esc = [](const std::string& s) {
             std::string r;
-            for(char c : s)
+            for(const char c : s)
             {
                 if(c == ' ')
+                {
                     r += '\\';
+                }
                 r += c;
             }
             return r;
         };
         o << esc(mpath) << ":";
         for(const std::string& in : inputs)
+        {
             o << " \\\n  " << esc(in);
+        }
         o << "\n";
     }
     return report(true,
@@ -1532,47 +1941,75 @@ int runHipdnn(const Args& a,
                    {"manifest", mpath}});
 }
 
-} // namespace
-
-int main(int argc, char** argv)
+int runCli(int argc, char** argv)
 {
     if(argc < 3)
+    {
         return usage();
+    }
     Args a;
     a.cmd = argv[1];
     a.desc = argv[2];
     for(int i = 3; i < argc; ++i)
     {
-        std::string s = argv[i];
-        auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
+        const std::string s = argv[i];
+        const auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
         if(s == "--target")
+        {
             a.target = next();
+        }
         else if(s == "--arch")
+        {
             a.arch = next();
+        }
         else if(s == "--knob")
+        {
             a.knobs.push_back(next());
+        }
         else if(s == "--knobs")
+        {
             a.knobsJson = next();
+        }
         else if(s == "-o")
+        {
             a.out = next();
+        }
         else if(s == "--emit")
+        {
             a.emit = next();
+        }
         else if(s == "--fusion")
+        {
             a.fusion = next();
+        }
         else if(s == "--cache")
+        {
             a.cache = next();
+        }
         else if(s == "--aot")
+        {
             a.aot = true;
+        }
         else if(s == "--depfile")
+        {
             a.depfile = next();
+        }
         else if(s == "--limit")
+        {
             a.limit = std::stoul(next());
+        }
         else if(s == "--std-dir")
+        {
             a.stdDir = next();
+        }
         else if(s == "--module-path")
+        {
             a.modulePaths.push_back(next());
+        }
         else if(s == "--batch")
+        {
             a.batch = true;
+        }
         else if(s == "--aot-select")
         {
             a.aotSelect = next();
@@ -1584,13 +2021,21 @@ int main(int argc, char** argv)
             a.artifactFieldsGiven = true;
         }
         else if(s == "--manifest")
+        {
             a.manifest = next();
+        }
         else if(s == "--verify")
+        {
             a.verify = true;
+        }
         else if(s == "--verify-only")
+        {
             a.verifyOnly = true;
+        }
         else
+        {
             return usage();
+        }
     }
 
     // hipdnn: the time the inputs are read from, taken before anything is read, on the clock of the
@@ -1604,63 +2049,92 @@ int main(int argc, char** argv)
                    inputsReadAt);
 
     std::vector<const char*> modPaths;
+    modPaths.reserve(a.modulePaths.size());
     for(const std::string& p : a.modulePaths)
+    {
         modPaths.push_back(p.c_str());
+    }
     const std::string worker = workerPath();
-    jitkc_context_options co{};
-    co.struct_size = sizeof(jitkc_context_options);
-    co.std_dir = a.stdDir.empty() ? nullptr : a.stdDir.c_str();
-    co.module_paths = modPaths.data();
-    co.module_path_count = modPaths.size();
-    co.worker_path = worker.empty() ? nullptr : worker.c_str();
-    jitkc_context* ctx = nullptr;
+    jitkcContextOptions_t co{};
+    co.structSize = sizeof(jitkcContextOptions_t);
+    co.stdDir = a.stdDir.empty() ? nullptr : a.stdDir.c_str();
+    co.modulePaths = modPaths.data();
+    co.modulePathCount = modPaths.size();
+    co.workerPath = worker.empty() ? nullptr : worker.c_str();
+    jitkcContext_t* ctx = nullptr;
     // Every compile goes through jitkc-worker, as for any C API host. `bir` runs the front end only (no code
     // generation), in this process.
     if(a.cmd == "bir")
+    {
         jitkc::api::contextCreate(&co, jitkc::localCompiler(), &ctx);
+    }
     else
-        jitkc_context_create(&co, &ctx);
-    jitkc_kernel* k = nullptr;
-    jitkc_diag* d = nullptr;
-    if(jitkc_status s = jitkc_kernel_load_file(ctx, a.desc.c_str(), &k, &d); s != JITKC_OK)
+    {
+        jitkcContextCreate(&co, &ctx);
+    }
+    jitkcKernel_t* k = nullptr;
+    jitkcDiag_t* d = nullptr;
+    if(const jitkcStatus_t s = jitkcKernelLoadFile(ctx, a.desc.c_str(), &k, &d);
+       s != JITKC_STATUS_SUCCESS)
+    {
         return failDiag("load", s, d);
+    }
 
     if(a.cmd == "schema")
     {
-        std::printf("%s\n", jitkc_kernel_schema_json(k));
+        std::printf("%s\n", jitkcKernelSchemaJson(k));
         return 0;
     }
 
-    jitkc_knobs* kn = nullptr;
-    jitkc_knobs_create(k, &kn);
+    jitkcKnobs_t* kn = nullptr;
+    jitkcKnobsCreate(k, &kn);
     if(!a.knobsJson.empty())
-        if(jitkc_status s = jitkc_knobs_set_json(kn, a.knobsJson.c_str(), &d); s != JITKC_OK)
+    {
+        if(const jitkcStatus_t s = jitkcKnobsSetJson(kn, a.knobsJson.c_str(), &d);
+           s != JITKC_STATUS_SUCCESS)
+        {
             return failDiag("knobs", s, d);
+        }
+    }
     for(const std::string& kv : a.knobs)
-        if(jitkc_status s = setKnob(kn, kv, &d); s != JITKC_OK)
+    {
+        if(const jitkcStatus_t s = setKnob(kn, kv, &d); s != JITKC_STATUS_SUCCESS)
+        {
             return failDiag("knobs", s, d);
+        }
+    }
 
     if(a.cmd == "hipdnn")
+    {
         return runHipdnn(a, ctx, k, haveInputsReadAt, inputsReadAt);
+    }
 
     if(a.cmd == "check")
     {
-        if(jitkc_status s = jitkc_check(k, kn, a.target.c_str(), &d); s != JITKC_OK)
+        if(const jitkcStatus_t s = jitkcCheck(k, kn, a.target.c_str(), &d);
+           s != JITKC_STATUS_SUCCESS)
+        {
             return failDiag("check", s, d);
+        }
         return report(true, {{"target", a.target}});
     }
 
     if(a.cmd == "enumerate")
     {
-        // Cartesian product of the knob domains, filtered by jitkc_check.
-        json schema = json::parse(jitkc_kernel_schema_json(k));
+        // Cartesian product of the knob domains, filtered by jitkcCheck.
+        json schema = json::parse(jitkcKernelSchemaJson(k));
         std::vector<std::pair<std::string, json>> dims;
         for(const json& kj : schema["knobs"])
-            dims.push_back({kj["name"].get<std::string>(), kj["values"]});
+        {
+            dims.emplace_back(kj["name"].get<std::string>(), kj["values"]);
+        }
         json valid = json::array();
-        size_t total = 1, rejected = 0;
+        size_t total = 1;
+        size_t rejected = 0;
         for(auto& [n, v] : dims)
+        {
             total *= std::max<size_t>(v.size(), 1);
+        }
         for(size_t idx = 0; idx < total && valid.size() < a.limit; ++idx)
         {
             json kv = json::object();
@@ -1668,34 +2142,43 @@ int main(int argc, char** argv)
             for(auto& [n, v] : dims)
             {
                 if(v.empty())
+                {
                     continue;
+                }
                 kv[n] = v[r % v.size()];
                 r /= v.size();
             }
-            jitkc_knobs* trial = nullptr;
-            jitkc_knobs_create(k, &trial);
-            bool ok = jitkc_knobs_set_json(trial, kv.dump().c_str(), nullptr) == JITKC_OK
-                      && jitkc_check(k, trial, a.target.c_str(), nullptr) == JITKC_OK;
-            jitkc_knobs_destroy(trial);
+            jitkcKnobs_t* trial = nullptr;
+            jitkcKnobsCreate(k, &trial);
+            const bool ok
+                = jitkcKnobsSetJson(trial, kv.dump().c_str(), nullptr) == JITKC_STATUS_SUCCESS
+                  && jitkcCheck(k, trial, a.target.c_str(), nullptr) == JITKC_STATUS_SUCCESS;
+            jitkcKnobsDestroy(trial);
             if(ok)
+            {
                 valid.push_back(kv);
+            }
             else
+            {
                 ++rejected;
+            }
         }
         return report(
             true,
             {{"target", a.target}, {"space", total}, {"rejected", rejected}, {"variants", valid}});
     }
 
-    // jitkc key: the content key a compile of this request gets (jitkc_compile_key), without compiling.
+    // jitkc key: the content key a compile of this request gets (jitkcCompileKey), without compiling.
     if(a.cmd == "key")
     {
-        char key[JITKC_KEY_BYTES];
-        if(jitkc_status s
-           = jitkc_compile_key(ctx, k, kn, a.target.c_str(), nullptr, key, sizeof key, &d);
-           s != JITKC_OK)
+        std::array<char, JITKC_KEY_BYTES> key{};
+        if(const jitkcStatus_t s
+           = jitkcCompileKey(ctx, k, kn, a.target.c_str(), nullptr, key.data(), key.size(), &d);
+           s != JITKC_STATUS_SUCCESS)
+        {
             return failDiag("key", s, d);
-        return report(true, {{"target", a.target}, {"key", key}});
+        }
+        return report(true, {{"target", a.target}, {"key", key.data()}});
     }
 
     // jitkc bir: the front end only. Prints the BIR text; a decline or error prints the JSON
@@ -1704,105 +2187,151 @@ int main(int argc, char** argv)
     // diagnostic) after it, ended by "@@END".
     if(a.cmd == "bir")
     {
-        auto fnv = [](const std::string& t) {
+        const auto fnv = [](const std::string& t) {
             uint64_t h = 1469598103934665603ull;
-            for(unsigned char c : t)
+            for(const unsigned char c : t)
             {
                 h ^= c;
                 h *= 1099511628211ull;
             }
-            char b[17];
-            std::snprintf(b, sizeof b, "%016llx", static_cast<unsigned long long>(h));
-            return std::string(b);
+            std::array<char, 17> b{};
+            std::snprintf(b.data(), b.size(), "%016llx", static_cast<unsigned long long>(h));
+            return std::string(b.data());
         };
         if(!a.batch)
         {
             std::string bir;
-            if(jitkc_status s = jitkc::api::frontEnd(ctx, k, kn, a.target.c_str(), bir, &d);
-               s != JITKC_OK)
+            if(const jitkcStatus_t s = jitkc::api::frontEnd(ctx, k, kn, a.target.c_str(), bir, &d);
+               s != JITKC_STATUS_SUCCESS)
+            {
                 return failDiag("bir", s, d);
+            }
             std::fwrite(bir.data(), 1, bir.size(), stdout);
             return 0;
         }
         std::string line;
-        char buf[1 << 16];
-        while(std::fgets(buf, sizeof buf, stdin))
+        std::array<char, 1 << 16> buf{};
+        while(std::fgets(buf.data(), static_cast<int>(buf.size()), stdin) != nullptr)
         {
-            line = buf;
+            line = buf.data();
             while(!line.empty() && (line.back() == '\n' || line.back() == '\r'))
+            {
                 line.pop_back();
-            jitkc_knobs* trial = nullptr;
-            jitkc_knobs_create(k, &trial);
-            std::string bir, diagText;
+            }
+            jitkcKnobs_t* trial = nullptr;
+            jitkcKnobsCreate(k, &trial);
+            std::string bir;
+            std::string diagText;
             int stage = 0;
-            jitkc_diag* dd = nullptr;
-            jitkc_status s = jitkc_knobs_set_json(trial, line.empty() ? "{}" : line.c_str(), &dd);
-            if(s == JITKC_OK)
+            jitkcDiag_t* dd = nullptr;
+            jitkcStatus_t s = jitkcKnobsSetJson(trial, line.empty() ? "{}" : line.c_str(), &dd);
+            if(s == JITKC_STATUS_SUCCESS)
+            {
                 s = jitkc::api::frontEnd(ctx, k, trial, a.target.c_str(), bir, &dd);
-            jitkc_knobs_destroy(trial);
-            if(s == JITKC_OK)
+            }
+            jitkcKnobsDestroy(trial);
+            if(s == JITKC_STATUS_SUCCESS)
+            {
                 std::printf("%s\n", fnv(bir).c_str());
+            }
             else
             {
                 stage = static_cast<int>(s);
-                diagText = dd ? jitkc_diag_message(dd) : "";
+                diagText = (dd != nullptr) ? jitkcDiagMessage(dd) : "";
                 std::printf("FAIL %d\n", stage);
             }
-            jitkc_diag_destroy(dd);
+            jitkcDiagDestroy(dd);
             if(a.emit.find("bir") != std::string::npos)
-                std::printf("%s\n@@END\n", s == JITKC_OK ? bir.c_str() : diagText.c_str());
+            {
+                std::printf("%s\n@@END\n",
+                            s == JITKC_STATUS_SUCCESS ? bir.c_str() : diagText.c_str());
+            }
             std::fflush(stdout);
         }
         return 0;
     }
 
     if(a.cmd != "compile")
+    {
         return usage();
-    jitkc_compile_options opts{sizeof(jitkc_compile_options), 0, nullptr};
+    }
+    jitkcCompileOptions_t opts{
+        .structSize = sizeof(jitkcCompileOptions_t), .emit = 0, .fusionJson = nullptr};
     std::string fusionText;
     if(!a.fusion.empty())
     {
         std::ifstream ff(a.fusion);
         fusionText.assign(std::istreambuf_iterator<char>(ff), std::istreambuf_iterator<char>());
-        opts.fusion_json = fusionText.c_str();
+        opts.fusionJson = fusionText.c_str();
     }
     if(a.emit.find("bir") != std::string::npos)
+    {
         opts.emit |= JITKC_EMIT_BIR;
+    }
     if(a.emit.find("llvm") != std::string::npos)
+    {
         opts.emit |= JITKC_EMIT_LLVM;
+    }
     if(a.emit.find("isa") != std::string::npos)
+    {
         opts.emit |= JITKC_EMIT_ISA;
-    jitkc_artifact* art = nullptr;
-    auto t0 = std::chrono::steady_clock::now();
-    if(jitkc_status s = compileCached(ctx, k, kn, a.target.c_str(), &opts, a.cache, &art, &d);
-       s != JITKC_OK)
+    }
+    jitkcArtifact_t* art = nullptr;
+    const auto t0 = std::chrono::steady_clock::now();
+    if(const jitkcStatus_t s
+       = compileCached(ctx, k, kn, a.target.c_str(), &opts, a.cache, &art, &d);
+       s != JITKC_STATUS_SUCCESS)
+    {
         return failDiag("compile", s, d);
+    }
     double ms
         = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    std::string out = a.out.empty() ? std::string(jitkc_kernel_name(k)) + "." + a.target : a.out;
+    const std::string out
+        = a.out.empty() ? std::string(jitkcKernelName(k)) + "." + a.target : a.out;
     const void* bytes;
     size_t n;
-    jitkc_artifact_code_object(art, &bytes, &n);
+    jitkcArtifactCodeObject(art, &bytes, &n);
     writeFile(out + ".co", bytes, n);
-    std::string md = jitkc_artifact_metadata_json(art);
+    std::string md = jitkcArtifactMetadataJson(art);
     writeFile(out + ".json", md.data(), md.size());
     json files = {out + ".co", out + ".json"};
     for(auto [what, ext] :
         {std::pair{"bir", ".bir"}, std::pair{"llvm", ".ll"}, std::pair{"isa", ".s"}})
-        if(const char* t = jitkc_artifact_text(art, what))
+    {
+        if(const char* t = jitkcArtifactText(art, what))
         {
             writeFile(out + ext, t, std::strlen(t));
             files.push_back(out + ext);
         }
+    }
     json meta = json::parse(md);
     return report(true,
                   {{"target", a.target},
-                   {"symbol", jitkc_artifact_symbol(art)},
-                   {"key", jitkc_artifact_key(art)},
+                   {"symbol", jitkcArtifactSymbol(art)},
+                   {"key", jitkcArtifactKey(art)},
                    {"compile_ms", ms},
                    {"bytes", n},
                    {"resources", meta["resources"]},
                    {"warnings", meta.value("warnings", json::array())},
                    {"knobs", meta["knobs"]},
                    {"files", files}});
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    try
+    {
+        return runCli(argc, argv);
+    }
+    catch(const std::exception& e)
+    {
+        std::fprintf(stderr, "jitkc: %s\n", e.what());
+    }
+    catch(...)
+    {
+        std::fprintf(stderr, "jitkc: unknown exception\n");
+    }
+    return 1;
 }

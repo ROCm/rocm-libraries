@@ -35,7 +35,7 @@ code:
 
 - **std is compiled into the library** (`jitkc_client`; generated from `B/std` by `cmake/embed_std.cmake`
   at build time, `std/**/*.lua` + `VERSION`): no path is baked in and no file is read. Metadata module paths
-  read `embedded:std/x.lua`. Override: `jitkc_context_options.std_dir`, `jitkc --std-dir DIR` (a directory, read
+  read `embedded:std/x.lua`. Override: `jitkcContextOptions_t.stdDir`, `jitkc --std-dir DIR` (a directory, read
   as before). A development build with `-DJITKC_DEV_STD_DIR=ON` defaults to the live `B/std` instead, so std
   edits need no rebuild; a release build never does. Without it, **edit std then rebuild** (only the
   generated table and the link run), or pass `--std-dir B/std`.
@@ -43,9 +43,9 @@ code:
   imports std (transitively) against another major fails closed (`unsupported`, before any Lua runs); without
   the field it compiles against the current major with a metadata warning. `std/VERSION` (and
   `std.version`'s `VERSION_STRING`) is the library semver.
-- Extra roots: descriptor `"module_paths": ["../common"]`; C API `jitkc_context_options.module_paths` /
-  `module_path_count`; `jitkc --module-path DIR` (repeatable). A relative descriptor root needs the kernel to
-  be loaded with `jitkc_kernel_load_file` (a descriptor loaded from memory has no directory).
+- Extra roots: descriptor `"module_paths": ["../common"]`; C API `jitkcContextOptions_t.modulePaths` /
+  `modulePathCount`; `jitkc --module-path DIR` (repeatable). A relative descriptor root needs the kernel to
+  be loaded with `jitkcKernelLoadFile` (a descriptor loaded from memory has no directory).
 - Names are dotted identifiers (`[A-Za-z_][A-Za-z0-9_]*`, separated by `.`); no paths, no `..`.
 
 ## Key, metadata, diagnostics
@@ -54,7 +54,7 @@ code:
   token stream** (comments and layout dropped: editing a module's header or comments does not re-key AOT
   artifacts; any token edit does), the names that resolved to nothing, the **std version** (when std is
   used), knobs, target, fusion request. The kernel file itself enters raw (its lines are what diagnostics
-  name). Get the key without compiling: `jitkc_compile_key` / `jitkc key`.
+  name). Get the key without compiling: `jitkcCompileKey` / `jitkc key`.
 - Artifact metadata `"modules"`: `{name, file, path, digest}` (digest of the exact text) for each module the
   kernel names (transitively; a superset of what one knob vector runs); `"std_version"` when std is used.
 - Locations: an error raised in a module names the module file and line (`std/wmma.lua:75: ...`, or
@@ -144,7 +144,7 @@ taken from the std the compiler uses) and writes `jitkc_modules/digests.json` (`
   The std version is the bundle's.
 - without it (older outputs): the bundle is searched last, only for names nothing else has.
 The key covers module name + tokens, not location, so a bundled compile has the same key as the source-tree
-compile. `jitkc_kernel_modules_json(ctx, k, &json, &diag)` lists the resolved set (`name`, `path`,
+compile. `jitkcKernelModulesJson(ctx, k, &json, &diag)` lists the resolved set (`name`, `path`,
 `bundle_path`, `digest`, plus `missing` and `std_version`). Regression check: `check_diagnostics.py` §9.
 `cmake --install` still copies std's sources to `<prefix>/share/jitkc/std` (to read, or as an explicit
-`std_dir`).
+`stdDir`).

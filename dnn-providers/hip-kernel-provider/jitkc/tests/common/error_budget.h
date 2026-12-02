@@ -15,6 +15,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -35,14 +36,9 @@ struct Row
     long nRef;
 };
 
-inline const Row* rows(size_t* count)
-{
-    static const Row r[] = {
+inline constexpr auto ROWS = std::to_array<Row>({
 #include "tolerances.inc"
-    };
-    *count = sizeof(r) / sizeof(r[0]);
-    return r;
-}
+});
 
 inline double scaled(double tol, long nRef, long n)
 {
@@ -52,14 +48,15 @@ inline double scaled(double tol, long nRef, long n)
 /// The kernel's own rows: "tolerances" of <descriptor stem>.test.json (none when the file does not exist).
 inline const nlohmann::json& kernelRows(const std::string& descriptor)
 {
-    static std::map<std::string, nlohmann::json> cache;
-    auto it = cache.find(descriptor);
-    if(it != cache.end())
+    static std::map<std::string, nlohmann::json> s_cache;
+    const auto it = s_cache.find(descriptor);
+    if(it != s_cache.end())
+    {
         return it->second;
+    }
     const std::string suffix = ".jitkcd.json";
     nlohmann::json rows = nlohmann::json::array();
-    if(descriptor.size() > suffix.size()
-       && descriptor.compare(descriptor.size() - suffix.size(), suffix.size(), suffix) == 0)
+    if(descriptor.size() > suffix.size() && descriptor.ends_with(suffix))
     {
         const std::string path
             = descriptor.substr(0, descriptor.size() - suffix.size()) + ".test.json";
@@ -73,10 +70,12 @@ inline const nlohmann::json& kernelRows(const std::string& descriptor)
                 std::abort();
             }
             if(t.contains("tolerances"))
+            {
                 rows = t["tolerances"];
+            }
         }
     }
-    return cache[descriptor] = rows;
+    return s_cache[descriptor] = rows;
 }
 
 /// The policy tolerance for one kernel (its descriptor path) and (op class, output dtype, accumulation);
@@ -89,21 +88,27 @@ inline double tolerance(const std::string& descriptor,
                         const char* acc = nullptr)
 {
     for(const auto& r : kernelRows(descriptor))
+    {
         if(r.value("class", "") == cls && r.value("dtype", "") == dtype
-           && (!acc || r.value("acc", "") == acc))
+           && ((acc == nullptr) || r.value("acc", "") == acc))
+        {
             return scaled(r.at("tol").get<double>(), r.value("n_ref", 0L), n);
-    size_t c;
-    const Row* r = rows(&c);
-    for(size_t i = 0; i < c; ++i)
-        if(!std::strcmp(r[i].cls, cls) && dtype == r[i].dtype
-           && (!acc || !std::strcmp(r[i].acc, acc)))
-            return scaled(r[i].tol, r[i].nRef, n);
+        }
+    }
+    for(const Row& row : ROWS)
+    {
+        if((std::strcmp(row.cls, cls) == 0) && dtype == row.dtype
+           && ((acc == nullptr) || (std::strcmp(row.acc, acc) == 0)))
+        {
+            return scaled(row.tol, row.nRef, n);
+        }
+    }
     std::fprintf(stderr,
                  "tolerance policy: no row for class=%s dtype=%s acc=%s for %s "
                  "(kb/policy/tolerances.json or the kernel's .test.json)\n",
                  cls,
                  dtype.c_str(),
-                 acc ? acc : "*",
+                 (acc != nullptr) ? acc : "*",
                  descriptor.c_str());
     std::abort();
 }
@@ -130,7 +135,9 @@ struct ErrorBudget
     {
         double r = std::nextafter(tolerance - baselineBound, -INFINITY);
         if(margin > 0)
+        {
             r = std::nextafter(r - margin, -INFINITY);
+        }
         return r;
     }
     bool ok(double distance) const

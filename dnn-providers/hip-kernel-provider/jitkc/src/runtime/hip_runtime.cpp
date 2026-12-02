@@ -3,6 +3,7 @@
 #include "runtime/hip_runtime.h"
 #include "core/env.h"
 
+#include <array>
 #include <cstdlib>
 #include <mutex>
 #include <type_traits>
@@ -25,7 +26,7 @@ namespace
 
 #if defined(_WIN32)
 // The HIP SDK's runtime DLL carries the major version in its name; an unversioned name is a fallback.
-const char* const kNames[] = {"amdhip64_7.dll", "amdhip64_6.dll", "amdhip64.dll"};
+const std::array<const char*, 3> NAMES = {"amdhip64_7.dll", "amdhip64_6.dll", "amdhip64.dll"};
 
 void* findLoaded(const char* name)
 {
@@ -44,7 +45,7 @@ std::string lastError()
     return "error " + std::to_string(static_cast<unsigned long>(::GetLastError()));
 }
 #else
-const char* const kNames[] = {"libamdhip64.so.7", "libamdhip64.so.6", "libamdhip64.so"};
+const std::array<const char*, 3> NAMES = {"libamdhip64.so.7", "libamdhip64.so.6", "libamdhip64.so"};
 
 // A host that links HIP already has it loaded: use that copy (RTLD_NOLOAD finds it without loading another).
 void* findLoaded(const char* name)
@@ -62,7 +63,7 @@ void* symbol(void* lib, const char* name)
 std::string lastError()
 {
     const char* e = ::dlerror();
-    return e ? e : "not found";
+    return (e != nullptr) ? e : "not found";
 }
 #endif
 
@@ -74,33 +75,47 @@ void loadOnce()
     std::vector<std::string> names;
     // JITKC_HIP_RUNTIME names the one library to use; otherwise the standard names, newest first.
     if(const auto env = jitkc::getEnv("JITKC_HIP_RUNTIME"); env && !env->empty())
+    {
         names.emplace_back(*env);
+    }
     else
-        for(const char* n : kNames)
+    {
+        for(const char* n : NAMES)
+        {
             names.emplace_back(n);
+        }
+    }
     void* lib = nullptr;
     std::string tried;
     for(const std::string& n : names)
-        if((lib = findLoaded(n.c_str())))
+    {
+        lib = findLoaded(n.c_str());
+        if(lib != nullptr)
         {
             gApi.library = n + " (already loaded)";
             break;
         }
-    for(size_t i = 0; !lib && i < names.size(); ++i)
-    {
-        if((lib = load(names[i].c_str())))
-            gApi.library = names[i];
-        else
-            tried += (tried.empty() ? "" : "; ") + names[i] + ": " + lastError();
     }
-    if(!lib)
+    for(size_t i = 0; (lib == nullptr) && i < names.size(); ++i)
+    {
+        lib = load(names[i].c_str());
+        if(lib != nullptr)
+        {
+            gApi.library = names[i];
+        }
+        else
+        {
+            tried += (tried.empty() ? "" : "; ") + names[i] + ": " + lastError();
+        }
+    }
+    if(lib == nullptr)
     {
         gErr = "the HIP runtime could not be loaded (" + tried
                + "); set JITKC_HIP_RUNTIME to its path";
         return;
     }
     bool ok = true;
-    auto get = [&](auto& fn, const char* name, bool required) {
+    const auto get = [&](auto& fn, const char* name, bool required) {
         fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(symbol(lib, name));
         if(!fn && required)
         {
@@ -116,7 +131,9 @@ void loadOnce()
     get(gApi.getErrorString, "hipGetErrorString", true);
     get(gApi.streamIsCapturing, "hipStreamIsCapturing", false);
     if(!ok)
+    {
         gErr = "the HIP runtime " + gApi.library + " lacks " + gErr;
+    }
 }
 
 std::once_flag gOnce;
@@ -136,8 +153,8 @@ const Api* api(std::string& err)
 
 std::string describe(const Api& a, int code)
 {
-    const char* s = a.getErrorString ? a.getErrorString(code) : nullptr;
-    return std::string(s ? s : "HIP error") + " (" + std::to_string(code) + ")";
+    const char* s = (a.getErrorString != nullptr) ? a.getErrorString(code) : nullptr;
+    return std::string((s != nullptr) ? s : "HIP error") + " (" + std::to_string(code) + ")";
 }
 
 } // namespace jitkc::hip

@@ -9,7 +9,7 @@ signature; a complete program is in [`examples/c_api_vecadd/main.c`](../examples
 
 - **It compiles one kernel at a time**, from a descriptor, a kernel file, knob values, a target and an optional
   fusion request, and returns an artifact: a code object plus launch metadata.
-- **Compiling never touches a GPU.** To run a kernel, call `jitkc_launch` with your own HIP stream, or load the
+- **Compiling never touches a GPU.** To run a kernel, call `jitkcLaunch` with your own HIP stream, or load the
   code object and launch it yourself with the launch helpers: kernel-argument offsets and packing, and
   evaluation of the launch grid, workgroup size and dynamic LDS. The library loads the HIP runtime only when it
   launches, and has no link-time dependency on it.
@@ -22,14 +22,14 @@ signature; a complete program is in [`examples/c_api_vecadd/main.c`](../examples
 
 ## Conventions
 
-- Every call returns a `jitkc_status`; `JITKC_OK` is 0.
-- Objects are opaque handles that the caller owns and destroys (`jitkc_*_destroy`).
+- Every call returns a `jitkcStatus_t`; `JITKC_STATUS_SUCCESS` is 0.
+- Objects are opaque handles that the caller owns and destroys (`jitkc*Destroy`).
 - Strings returned through out-parameters live as long as the object that returned them.
-- A failing call can return a diagnostic through an optional `jitkc_diag**` argument. Pass `NULL` if you do not
-  want it; otherwise destroy it with `jitkc_diag_destroy`.
-- Option structs start with `struct_size`. Set it to `sizeof` the struct and zero the rest; zero fields take the
+- A failing call can return a diagnostic through an optional `jitkcDiag_t**` argument. Pass `NULL` if you do not
+  want it; otherwise destroy it with `jitkcDiagDestroy`.
+- Option structs start with `structSize`. Set it to `sizeof` the struct and zero the rest; zero fields take the
   defaults. This lets the structs grow without breaking callers.
-- `jitkc_api_version()` returns the API version (`JITKC_API_VERSION`, currently 5) and `jitkc_build_id()` the compiler
+- `jitkcApiVersion()` returns the API version (`JITKC_API_VERSION`, currently 6) and `jitkcBuildId()` the compiler
   build: `jitkc-<version>+<commit>`, the last commit that touched the jitkc sources, with `-dirty` when they were
   modified (or an id the packager set). The build identity is part of every content key, so two compiler builds never share
   keys.
@@ -39,29 +39,29 @@ signature; a complete program is in [`examples/c_api_vecadd/main.c`](../examples
 A context holds module search settings and a pool of compile workers.
 
 ```c
-jitkc_context_options opts;
+jitkcContextOptions_t opts;
 memset(&opts, 0, sizeof opts);
-opts.struct_size = sizeof opts;
-opts.worker_pool_size = 2;           /* concurrent worker processes, started lazily */
-jitkc_context* ctx;
-jitkc_context_create(&opts, &ctx);
+opts.structSize = sizeof opts;
+opts.workerPoolSize = 2;             /* concurrent worker processes, started lazily */
+jitkcContext_t* ctx;
+jitkcContextCreate(&opts, &ctx);
 ```
 
 | Option | Default | Environment override | Meaning |
 |---|---|---|---|
-| `std_dir` | the std compiled into the library | — | A directory that replaces the built-in std for `std.*` modules |
-| `module_paths`, `module_path_count` | none | — | Extra roots for other `jitkc.import` names, searched after the descriptor's own `module_paths` |
-| `worker_pool_size` | 2 | `JITKC_WORKER_POOL` | Worker processes that may run at once |
-| `worker_deadline_ms` | 120000 | `JITKC_WORKER_DEADLINE_MS` | Time limit per compile; past it the worker is killed |
-| `worker_memory_cap_bytes` | 4 GiB | `JITKC_WORKER_MEMORY_MB` | Address-space limit per worker |
-| `worker_path` | `jitkc-worker` beside the library | `JITKC_WORKER_PATH` | The worker executable |
+| `stdDir` | the std compiled into the library | — | A directory that replaces the built-in std for `std.*` modules |
+| `modulePaths`, `modulePathCount` | none | — | Extra roots for other `jitkc.import` names, searched after the descriptor's own `module_paths` |
+| `workerPoolSize` | 2 | `JITKC_WORKER_POOL` | Worker processes that may run at once |
+| `workerDeadlineMs` | 120000 | `JITKC_WORKER_DEADLINE_MS` | Time limit per compile; past it the worker is killed |
+| `workerMemoryCapBytes` | 4 GiB | `JITKC_WORKER_MEMORY_MB` | Address-space limit per worker |
+| `workerPath` | `jitkc-worker` beside the library | `JITKC_WORKER_PATH` | The worker executable |
 
 - Workers start on the first compile that needs one and stay alive for later compiles.
 - Contexts in one process with the same worker settings share one pool.
-- If no worker can be started, compiles fail with `JITKC_ERROR_WORKER` and failure class `JITKC_FAILURE_SPAWN`, and the
+- If no worker can be started, compiles fail with `JITKC_STATUS_WORKER_ERROR` and failure class `JITKC_FAILURE_SPAWN`, and the
   diagnostic begins `JIT unavailable`. There is no fallback to compiling inside your process. Checks that need
   no code generation, such as knob validation, still work.
-- `jitkc_context_worker_stats_json(ctx)` returns counters for the pool: workers started, requests, failures,
+- `jitkcContextWorkerStatsJson(ctx)` returns counters for the pool: workers started, requests, failures,
   cache hits, and round-trip times.
 
 Install `jitkc-worker` next to `libjitkc` (the build and `install` targets already do), or point
@@ -100,9 +100,9 @@ missing from every directory, the worker exits at once and writes the directorie
 From files:
 
 ```c
-jitkc_kernel* k;
-jitkc_diag* d = NULL;
-if(jitkc_kernel_load_file(ctx, "examples/vector_add/vector_add.jitkcd.json", &k, &d) != JITKC_OK) { /* report d */ }
+jitkcKernel_t* k;
+jitkcDiag_t* d = NULL;
+if(jitkcKernelLoadFile(ctx, "examples/vector_add/vector_add.jitkcd.json", &k, &d) != JITKC_STATUS_SUCCESS) { /* report d */ }
 ```
 
 The descriptor names its kernel file, which must be a relative path inside the descriptor's directory.
@@ -112,7 +112,7 @@ From memory, when the descriptor and kernel text come from somewhere other than 
 generator, a network):
 
 ```c
-jitkc_kernel_load(ctx, descriptor_json_text, kernel_file_text, &k, &d);
+jitkcKernelLoad(ctx, descriptor_json_text, kernel_file_text, &k, &d);
 ```
 
 A kernel loaded from memory has no directory, so relative `module_paths` in its descriptor cannot be resolved;
@@ -120,32 +120,32 @@ pass module roots in the context options instead.
 
 Useful queries:
 
-- `jitkc_kernel_name(k)`: the kernel's name;
-- `jitkc_kernel_schema_json(k)`: knobs (types, domains, defaults, roles), parameters (with each pointer parameter's
+- `jitkcKernelName(k)`: the kernel's name;
+- `jitkcKernelSchemaJson(k)`: knobs (types, domains, defaults, roles), parameters (with each pointer parameter's
   `tensor`), constraints, applicability, `let` and the `op` binding, as JSON;
-- `jitkc_kernel_modules_json(ctx, k, &json, &d)`: every module the kernel imports, transitively, and where each
+- `jitkcKernelModulesJson(ctx, k, &json, &d)`: every module the kernel imports, transitively, and where each
   resolves, plus any that are missing.
 
 ## 3. Knobs, and checking without compiling
 
-A `jitkc_knobs` starts from the descriptor's defaults:
+A `jitkcKnobs_t` starts from the descriptor's defaults:
 
 ```c
-jitkc_knobs* kn;
-jitkc_knobs_create(k, &kn);
-jitkc_knobs_set_json(kn, "{\"dtype\": \"f32\", \"block\": 256}", &d);   /* or one at a time: */
-jitkc_knobs_set_int(kn, "block", 256, &d);
-jitkc_knobs_set_enum(kn, "dtype", "f32", &d);
-jitkc_knobs_set_bool(kn, "causal", 1, &d);                              /* for a kernel with a bool knob */
+jitkcKnobs_t* kn;
+jitkcKnobsCreate(k, &kn);
+jitkcKnobsSetJson(kn, "{\"dtype\": \"f32\", \"block\": 256}", &d);   /* or one at a time: */
+jitkcKnobsSetInt(kn, "block", 256, &d);
+jitkcKnobsSetEnum(kn, "dtype", "f32", &d);
+jitkcKnobsSetBool(kn, "causal", 1, &d);                              /* for a kernel with a bool knob */
 ```
 
-A value outside a knob's domain is refused at once with `JITKC_ERROR_UNSUPPORTED`:
+A value outside a knob's domain is refused at once with `JITKC_STATUS_UNSUPPORTED`:
 
 ```text
 knob 'block' = 100 is not in its domain {64, 128, 256, 512}
 ```
 
-`jitkc_check(k, kn, target, &d)` checks the knob values and the descriptor's constraints for a target, without
+`jitkcCheck(k, kn, target, &d)` checks the knob values and the descriptor's constraints for a target, without
 compiling. A violated constraint names itself:
 
 ```text
@@ -153,7 +153,7 @@ constraint violated: dtype != "f32" || vec <= 4  (knobs: {"block":256,"dtype":"f
 ```
 
 To check whether a variant applies to a problem, still without compiling, bind the problem's runtime values
-(section 6) and call `jitkc_kernel_check_args(k, kn, target, args, &d)`. It checks knobs and constraints, then the
+(section 6) and call `jitkcKernelCheckArgs(k, kn, target, args, &d)`. It checks knobs and constraints, then the
 parameters' facts and the descriptor's applicability expressions. **Today, an expression that names a parameter
 you did not bind is skipped**, so you can check with the values you have. A three-state result (pass, fail,
 cannot evaluate) that fails closed is planned.
@@ -171,11 +171,11 @@ descriptor's expressions itself:
 ```c
 const char* json;
 /* lets and tensors for a knob assignment and the runtime values bound so far (section 6) */
-jitkc_kernel_resolve_json(k, kn, "gfx1151", args, &json, &d);
+jitkcKernelResolveJson(k, kn, "gfx1151", args, &json, &d);
 /* {"let": {}, "tensors": {"gamma": {"dims": [4096], "strides": [1]}, "x": {"dims": [64, 4096], "strides": [4096, 1]}, ...}} */
 
 /* the kernel's arguments for one problem of its operation, by role */
-jitkc_kernel_bind_json(k, kn, "gfx1151", "{\"rows\": 64, \"cols\": 4096, \"eps\": 1e-6}", &json, &d);
+jitkcKernelBindJson(k, kn, "gfx1151", "{\"rows\": 64, \"cols\": 4096, \"eps\": 1e-6}", &json, &d);
 /* {"op": "rmsnorm", "values": {"cols": 4096, "eps": 1e-06, "gamma": "gamma", "rows": 64, "x": "x", "y": "y"}} */
 ```
 
@@ -183,26 +183,26 @@ A value whose expression names a parameter (or role) that was not given is `null
 what it has: resolve with the problem's sizes before binding strides, or bind with `kn == NULL` to learn the knobs
 a problem determines (an `op.bind` entry on a semantic knob such as `causal`) before setting them. Pointer
 parameters bind to the name of the tensor role they read. A `require` condition of the binding that does not hold
-for the problem is `JITKC_ERROR_UNSUPPORTED`. Both strings live until the next call on the kernel.
+for the problem is `JITKC_STATUS_UNSUPPORTED`. Both strings live until the next call on the kernel.
 
 ## 4. Compiling, with an optional fusion request
 
 ```c
-jitkc_compile_options co;
+jitkcCompileOptions_t co;
 memset(&co, 0, sizeof co);
-co.struct_size = sizeof co;
-co.fusion_json = NULL;                 /* or a fusion request, below */
+co.structSize = sizeof co;
+co.fusionJson = NULL;                  /* or a fusion request, below */
 co.emit = 0;                           /* or JITKC_EMIT_BIR | JITKC_EMIT_LLVM | JITKC_EMIT_ISA */
-jitkc_artifact* art;
-jitkc_status s = jitkc_compile(ctx, k, kn, "gfx1151", &co, &art, &d);
+jitkcArtifact_t* art;
+jitkcStatus_t s = jitkcCompile(ctx, k, kn, "gfx1151", &co, &art, &d);
 ```
 
 - **Target** is a processor (`gfx1151`, `gfx942`, `gfx950`) or a generic target (`gfx11-generic`,
-  `gfx12-generic`, `gfx9-4-generic`). `jitkc_target_facts_json(target)` returns the facts jitkc uses for a
+  `gfx12-generic`, `gfx9-4-generic`). `jitkcTargetFactsJson(target)` returns the facts jitkc uses for a
   target, or `NULL` if it does not support it. A HIP device reports its processor in `gcnArchName`, followed by
   feature flags such as `:xnack-`; strip them.
 - **Emit** keeps intermediate text in the artifact: the BIR, the optimized LLVM IR, or the disassembly. Read it
-  with `jitkc_artifact_text(art, "bir" | "llvm" | "isa")`. Compiles that emit text bypass the in-process cache.
+  with `jitkcArtifactText(art, "bir" | "llvm" | "isa")`. Compiles that emit text bypass the in-process cache.
 - **Fusion request.** Kernels declare *hooks* in their descriptor: points where pointwise operations may be
   applied to an input after it is loaded (prologues) or to an output before it is stored (epilogues). A fusion
   request attaches a chain of operations to a hook and may add parameters. For example, on `vector_add`'s
@@ -225,11 +225,11 @@ jitkc_status s = jitkc_compile(ctx, k, kn, "gfx1151", &co, &art, &d);
 
 | Call | Returns |
 |---|---|
-| `jitkc_artifact_code_object(art, &bytes, &size)` | The code object (an AMDGPU ELF), ready for `hipModuleLoadData` |
-| `jitkc_artifact_symbol(art)` | The kernel symbol, for `hipModuleGetFunction` |
-| `jitkc_artifact_key(art)` | The content key: a hash of every input that affects the bytes |
-| `jitkc_artifact_metadata_json(art)` | Launch metadata (schema `jitkc.artifact/v0`) |
-| `jitkc_artifact_text(art, what)` | Emitted BIR, LLVM IR or ISA, or `NULL` |
+| `jitkcArtifactCodeObject(art, &bytes, &size)` | The code object (an AMDGPU ELF), ready for `hipModuleLoadData` |
+| `jitkcArtifactSymbol(art)` | The kernel symbol, for `hipModuleGetFunction` |
+| `jitkcArtifactKey(art)` | The content key: a hash of every input that affects the bytes |
+| `jitkcArtifactMetadataJson(art)` | Launch metadata (schema `jitkc.artifact/v0`) |
+| `jitkcArtifactText(art, what)` | Emitted BIR, LLVM IR or ISA, or `NULL` |
 
 The metadata includes the parameters with their kernel-argument offsets, sizes and facts; the launch formulas
 for the grid, workgroup and dynamic LDS; the applicability expressions; resources (VGPRs, SGPRs, AGPRs, LDS,
@@ -240,14 +240,14 @@ with its digest; and the compiler and LLVM versions.
 it later, possibly in another process:
 
 ```c
-jitkc_artifact* again;
-jitkc_artifact_load(code_object, size, metadata_json, &again, &d);
+jitkcArtifact_t* again;
+jitkcArtifactLoad(code_object, size, metadata_json, &again, &d);
 ```
 
 A loaded artifact supports every query and launch helper, without a compile. The library itself never writes
 files; where your cache lives, how it is shared and when it is cleaned are your decisions.
 
-**Cache lookup before compiling.** `jitkc_compile_key` returns the key `jitkc_compile` would give the same request,
+**Cache lookup before compiling.** `jitkcCompileKey` returns the key `jitkcCompile` would give the same request,
 without compiling, so you can look up your own cache before a worker round trip.
 
 ## 6. Arguments and launch helpers
@@ -256,31 +256,31 @@ Bind the runtime values by the descriptor's parameter names, plus the names of a
 added:
 
 ```c
-jitkc_args* a;
-jitkc_args_create(&a);
-jitkc_args_set_ptr(a, "a", d_a);
-jitkc_args_set_ptr(a, "b", d_b);
-jitkc_args_set_ptr(a, "c", d_c);
-jitkc_args_set_int(a, "n", n);
-jitkc_args_set_float(a, "alpha", -0.5);  /* a fusion parameter */
+jitkcArgs_t* a;
+jitkcArgsCreate(&a);
+jitkcArgsSetPtr(a, "a", d_a);
+jitkcArgsSetPtr(a, "b", d_b);
+jitkcArgsSetPtr(a, "c", d_c);
+jitkcArgsSetInt(a, "n", n);
+jitkcArgsSetFloat(a, "alpha", -0.5);  /* a fusion parameter */
 ```
 
 Then, for each launch:
 
 | Helper | What it does |
 |---|---|
-| `jitkc_artifact_check_args(art, a, &d)` | Checks the parameters' facts and the applicability expressions for these values |
-| `jitkc_artifact_pack_kernargs(art, a, NULL, 0, &size, &d)` | Returns the kernel-argument segment size |
-| `jitkc_artifact_pack_kernargs(art, a, buf, size, &size, &d)` | Packs the arguments into `buf`, zero-filled to the segment size |
-| `jitkc_artifact_launch_dims(art, a, grid, block, &lds, &d)` | Evaluates the grid (in workgroups), the workgroup size (in threads) and the dynamic LDS bytes |
-| `jitkc_artifact_arg_offsets(art, offsets, cap, &count)` | The offset of each kernel argument, in signature order: descriptor parameters, then fusion parameters |
+| `jitkcArtifactCheckArgs(art, a, &d)` | Checks the parameters' facts and the applicability expressions for these values |
+| `jitkcArtifactPackKernargs(art, a, NULL, 0, &size, &d)` | Returns the kernel-argument segment size |
+| `jitkcArtifactPackKernargs(art, a, buf, size, &size, &d)` | Packs the arguments into `buf`, zero-filled to the segment size |
+| `jitkcArtifactLaunchDims(art, a, grid, block, &lds, &d)` | Evaluates the grid (in workgroups), the workgroup size (in threads) and the dynamic LDS bytes |
+| `jitkcArtifactArgOffsets(art, offsets, cap, &count)` | The offset of each kernel argument, in signature order: descriptor parameters, then fusion parameters |
 
 ## 7. Launching
 
-`jitkc_launch` launches an artifact on your stream:
+`jitkcLaunch` launches an artifact on your stream:
 
 ```c
-jitkc_status s = jitkc_launch(art, a, stream, &d);   /* stream: a hipStream_t; NULL = the null stream */
+jitkcStatus_t s = jitkcLaunch(art, a, stream, &d);   /* stream: a hipStream_t; NULL = the null stream */
 ```
 
 It checks the parameters' facts, packs the arguments, evaluates the launch geometry, loads the code object on the
@@ -290,13 +290,13 @@ streams and does not synchronize: it returns once the launch is enqueued, and yo
 - **Modules.** Loaded code objects are kept in a process-wide cache, one module per code object and device,
   shared by every artifact with the same bytes, for the life of the process. Any number of threads may launch
   at once.
-- **HIP graphs.** A module cannot be loaded while a stream is capturing. Call `jitkc_artifact_prepare(art, device,
+- **HIP graphs.** A module cannot be loaded while a stream is capturing. Call `jitkcArtifactPrepare(art, device,
   &d)` before the capture; captured launches then only enqueue the kernel, with the arguments recorded by value.
   A launch during capture of an artifact not prepared for the device returns a diagnostic saying so.
-- **The HIP runtime** is loaded on the first `jitkc_launch` or `jitkc_artifact_prepare`: the copy your process
+- **The HIP runtime** is loaded on the first `jitkcLaunch` or `jitkcArtifactPrepare`: the copy your process
   already has, else `libamdhip64.so` (`amdhip64_N.dll` on Windows) by its standard names. `JITKC_HIP_RUNTIME`
   names the one library to use. If it cannot be loaded, or a HIP call fails, the status is
-  `JITKC_ERROR_RUNTIME` and the diagnostic names the call and HIP's message.
+  `JITKC_STATUS_RUNTIME_ERROR` and the diagnostic names the call and HIP's message.
 
 To launch with your own HIP calls instead, use the helpers above:
 
@@ -304,7 +304,7 @@ To launch with your own HIP calls instead, use the helpers above:
 hipModule_t module;
 hipFunction_t fn;
 hipModuleLoadData(&module, code_object);
-hipModuleGetFunction(&fn, module, jitkc_artifact_symbol(art));
+hipModuleGetFunction(&fn, module, jitkcArtifactSymbol(art));
 
 void* config[] = {HIP_LAUNCH_PARAM_BUFFER_POINTER, kernargs,
                   HIP_LAUNCH_PARAM_BUFFER_SIZE, &size, HIP_LAUNCH_PARAM_END};
@@ -321,36 +321,36 @@ provides it.
 
 ## 8. Diagnostics, failure classes and logging
 
-`jitkc_diag_message(d)` returns the diagnostic text, which is the same text `jitkc` prints. The status says what
+`jitkcDiagMessage(d)` returns the diagnostic text, which is the same text `jitkc` prints. The status says what
 kind of failure it was:
 
 | Status | Meaning |
 |---|---|
-| `JITKC_ERROR_INVALID_ARGUMENT` | A bad handle, an unknown name, or a value of the wrong type |
-| `JITKC_ERROR_PARSE` | The descriptor or kernel file is malformed |
-| `JITKC_ERROR_UNSUPPORTED` | A knob outside its domain, a violated constraint, or a false applicability expression |
-| `JITKC_ERROR_GENERATE` | The kernel code failed while building the kernel |
-| `JITKC_ERROR_COMPILE` | Code generation or linking failed |
-| `JITKC_ERROR_IO` | A file could not be read |
-| `JITKC_ERROR_INTERNAL` | An internal error |
-| `JITKC_ERROR_WORKER` | The compile worker crashed, aborted, timed out, exceeded its memory limit, broke the protocol, or could not be started |
-| `JITKC_ERROR_RUNTIME` | `jitkc_launch` or `jitkc_artifact_prepare`: the HIP runtime could not be loaded, or a HIP call failed |
+| `JITKC_STATUS_INVALID_ARGUMENT` | A bad handle, an unknown name, or a value of the wrong type |
+| `JITKC_STATUS_PARSE_ERROR` | The descriptor or kernel file is malformed |
+| `JITKC_STATUS_UNSUPPORTED` | A knob outside its domain, a violated constraint, or a false applicability expression |
+| `JITKC_STATUS_GENERATE_ERROR` | The kernel code failed while building the kernel |
+| `JITKC_STATUS_COMPILE_ERROR` | Code generation or linking failed |
+| `JITKC_STATUS_IO_ERROR` | A file could not be read |
+| `JITKC_STATUS_INTERNAL_ERROR` | An internal error |
+| `JITKC_STATUS_WORKER_ERROR` | The compile worker crashed, aborted, timed out, exceeded its memory limit, broke the protocol, or could not be started |
+| `JITKC_STATUS_RUNTIME_ERROR` | `jitkcLaunch` or `jitkcArtifactPrepare`: the HIP runtime could not be loaded, or a HIP call failed |
 
-For compile failures in or around the worker, `jitkc_diag_failure(d)` gives the failure class:
+For compile failures in or around the worker, `jitkcDiagFailure(d)` gives the failure class:
 
 | Class | Meaning |
 |---|---|
 | `JITKC_FAILURE_CRASH`, `JITKC_FAILURE_ABORT` | The worker died from a signal or exited unexpectedly, or aborted |
 | `JITKC_FAILURE_TIMEOUT` | The compile passed the deadline; the worker was killed |
 | `JITKC_FAILURE_MEMORY` | The worker passed its memory limit |
-| `JITKC_FAILURE_LLD`, `JITKC_FAILURE_LLVM_FATAL` | A linker error, or an LLVM fatal error caught in the worker (status `JITKC_ERROR_COMPILE`) |
+| `JITKC_FAILURE_LLD`, `JITKC_FAILURE_LLVM_FATAL` | A linker error, or an LLVM fatal error caught in the worker (status `JITKC_STATUS_COMPILE_ERROR`) |
 | `JITKC_FAILURE_PROTOCOL` | A malformed or inconsistent reply from the worker |
 | `JITKC_FAILURE_SPAWN` | No worker could be started |
 
 After a worker failure, the worker is replaced and the next compile proceeds normally.
 
 **Failures are remembered.** A compile that fails is recorded, by content key, for the life of the process; the
-same request fails again at once without compiling, and `jitkc_diag_cached(d)` returns 1. `jitkc_negative_cache_clear()`
+same request fails again at once without compiling, and `jitkcDiagCached(d)` returns 1. `jitkcNegativeCacheClear()`
 forgets these records, for example after you change the worker settings.
 
 **Logging.** The library's own messages (worker starts, worker failures, JIT unavailable) go to a process-wide
@@ -358,7 +358,7 @@ callback; by default, warnings and errors go to standard error.
 
 ```c
 static void on_log(int level, const char* message, void* user) { /* 0 error, 1 warning, 2 info */ }
-jitkc_set_log_callback(on_log, NULL);   /* NULL restores the default */
+jitkcSetLogCallback(on_log, NULL);   /* NULL restores the default */
 ```
 
 Structured diagnostics (records with stage, code, file, line and column) are planned; today a diagnostic is one
@@ -368,17 +368,17 @@ message string, and kernel-source errors include the kernel file's line in the t
 
 A successful compile that asked for no emitted text is kept by content key for the life of the process, up to
 256 MiB (oldest out first). A later request with the same key returns a copy with no worker round trip; the pool
-counters show it as a cache hit. `jitkc_artifact_cache_clear()` empties the cache.
+counters show it as a cache hit. `jitkcArtifactCacheClear()` empties the cache.
 
 ## 10. Thread safety
 
-- Any number of threads may call `jitkc_compile` through one context, and may share loaded `jitkc_kernel` handles
+- Any number of threads may call `jitkcCompile` through one context, and may share loaded `jitkcKernel_t` handles
   while doing so. Concurrent compiles give the same bytes as one thread; the robustness tests check this.
-- Give each thread its own `jitkc_knobs` and `jitkc_args` while it modifies them.
-- Calls that return a string owned by an object (`jitkc_kernel_modules_json`, `jitkc_context_worker_stats_json`)
+- Give each thread its own `jitkcKnobs_t` and `jitkcArgs_t` while it modifies them.
+- Calls that return a string owned by an object (`jitkcKernelModulesJson`, `jitkcContextWorkerStatsJson`)
   overwrite that string on the next call on the same object; do not make them concurrently on one object.
-- The log callback, the negative cache, the artifact cache and the module cache of `jitkc_launch` are process-wide.
-- Any number of threads may call `jitkc_launch` and `jitkc_artifact_prepare` on one artifact.
+- The log callback, the negative cache, the artifact cache and the module cache of `jitkcLaunch` are process-wide.
+- Any number of threads may call `jitkcLaunch` and `jitkcArtifactPrepare` on one artifact.
 
 A written thread-safety contract for every handle is planned together with a library version (SOVERSION) and an
 ABI policy.
@@ -390,11 +390,11 @@ ABI policy.
 
 1. creates a context with one worker, and loads the kernel;
 2. sets knobs, checks them, and shows the diagnostic for an out-of-domain knob;
-3. compiles, prints the kernel-argument offsets, launches `c = a + b` on 100,000 elements with `jitkc_launch` on
+3. compiles, prints the kernel-argument offsets, launches `c = a + b` on 100,000 elements with `jitkcLaunch` on
    its own stream, and checks every element;
 4. compiles with the fusion request above, binds `alpha`, launches, and checks `c = relu(alpha * (a + b))`;
 5. saves the fused artifact's code object and metadata, loads them back, and compares the keys;
-6. prepares the reloaded artifact on the device, captures a `jitkc_launch` into a HIP graph, replays it, and
+6. prepares the reloaded artifact on the device, captures a `jitkcLaunch` into a HIP graph, replays it, and
    checks the result;
 7. compiles the first variant again, which the in-process cache answers, and prints the pool counters.
 

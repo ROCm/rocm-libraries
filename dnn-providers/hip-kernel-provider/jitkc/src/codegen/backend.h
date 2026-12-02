@@ -28,22 +28,24 @@ class OptionsGuard
 public:
     enum class Use
     {
-        Compile,
-        Link,
+        COMPILE,
+        LINK,
     };
     explicit OptionsGuard(Use use);
     ~OptionsGuard();
     OptionsGuard(const OptionsGuard&) = delete;
     OptionsGuard& operator=(const OptionsGuard&) = delete;
-    // Parses `-name=value` options into LLVM's global option table (for the rest of the process).
-    void apply(const std::vector<std::string>& options);
-    // The same for one command line of words (the JITKC_LLVM_ARGS form: "-opt value" pairs allowed).
-    void applyCommandLine(const std::vector<std::string>& words);
 
 private:
-    std::unique_lock<std::mutex> lock_;
-    Use use_;
+    std::unique_lock<std::mutex> _lock;
+    Use _use;
 };
+
+// Parses `-name=value` options into LLVM's global option table (for the rest of the process).
+// `held` is the caller's guard: options are only ever applied under one.
+void applyOptions(const OptionsGuard& held, const std::vector<std::string>& options);
+// The same for one command line of words (the JITKC_LLVM_ARGS form: "-opt value" pairs allowed).
+void applyCommandLine(const OptionsGuard& held, const std::vector<std::string>& words);
 
 // Empty when a compile may start in this process; otherwise why not (LLVM options set by an earlier
 // compile may still be in effect). Call under an OptionsGuard.

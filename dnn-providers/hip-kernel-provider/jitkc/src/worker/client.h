@@ -5,7 +5,7 @@
 //
 // No LLVM is called here: the content key uses the toolchain string the worker reported in its hello
 // frame, and generation and code generation run only in the worker. The C API library compiles only
-// through workers; when none can be started, a compile fails ("JIT unavailable", Failure::Spawn). So
+// through workers; when none can be started, a compile fails ("JIT unavailable", Failure::SPAWN). So
 // does jitkc. A program that links the compiler library itself may give a pool a LocalCompiler instead,
 // so that its requests run in that process: tests, and jitkc bir (the front end only, no code generation).
 #pragma once
@@ -58,8 +58,8 @@ struct Stats
 // What a compile returned besides the artifact.
 struct Outcome
 {
-    Stage stage = Stage::Ok;
-    Failure failure = Failure::None;
+    Stage stage = Stage::OK;
+    Failure failure = Failure::NONE;
     std::string diag;
     bool fromNegativeCache = false;
     bool inWorker = false; // compiled (or failed) in a worker process
@@ -76,13 +76,13 @@ public:
 
     // Compiles `req` in a worker (or with the LocalCompiler, when the pool has one). Thread-safe.
     Outcome compile(const CompileRequest& req, Artifact& out);
-    // The content key `req` would get (jitkc_compile_key): prepareCompile with the code generator's toolchain
+    // The content key `req` would get (jitkcCompileKey): prepareCompile with the code generator's toolchain
     // (the LocalCompiler's, or the workers'; a worker is started once to learn it). No compile runs.
     Outcome key(const CompileRequest& req, std::string& key);
 
     const Config& config() const
     {
-        return config_;
+        return _config;
     }
     Stats stats() const;
     std::vector<uint64_t> workerPids() const; // idle and busy workers alive now
@@ -95,16 +95,16 @@ private:
     Outcome local(const CompileRequest& req, Artifact& out);
     Outcome viaWorker(const CompileRequest& req, Artifact& out);
 
-    const Config config_;
-    mutable std::mutex mutex_;
-    std::condition_variable cv_;
-    std::vector<std::unique_ptr<Worker>> idle_;
-    std::vector<uint64_t> busyPids_;
-    unsigned live_ = 0;
-    bool spawnLogged_ = false;
-    std::string toolchain_; // from the first hello
-    Stats stats_;
-    uint64_t nextId_ = 1;
+    const Config _config;
+    mutable std::mutex _mutex;
+    std::condition_variable _cv;
+    std::vector<std::unique_ptr<Worker>> _idle;
+    std::vector<uint64_t> _busyPids;
+    unsigned _live = 0;
+    bool _spawnLogged = false;
+    std::string _toolchain; // from the first hello
+    Stats _stats;
+    uint64_t _nextId = 1;
 };
 
 // The pool for this configuration, shared by every context in the process that asks for the same
@@ -113,8 +113,8 @@ private:
 std::shared_ptr<Pool> sharedPool(const Config& c);
 
 // Process-wide in-process artifact cache: content key -> artifact, for compiles that ask for no
-// emitted text, bounded (kArtifactCacheBytes; oldest entries go first). Persistent caches belong to the
-// consumer (jitkc_artifact_load + the key). Pools with a LocalCompiler (tests, jitkc bir) do not use it.
+// emitted text, bounded (ARTIFACT_CACHE_BYTES; oldest entries go first). Persistent caches belong to the
+// consumer (jitkcArtifactLoad + the key). Pools with a LocalCompiler (tests, jitkc bir) do not use it.
 void artifactCacheClear();
 size_t artifactCacheSize();
 
@@ -126,9 +126,9 @@ size_t negativeCacheSize();
 // Process-wide log sink. Default: warnings and errors to stderr, prefixed "jitkc: ".
 enum LogLevel
 {
-    LogError = 0,
-    LogWarn = 1,
-    LogInfo = 2
+    LOG_ERROR = 0,
+    LOG_WARN = 1,
+    LOG_INFO = 2
 };
 using LogFn = void (*)(int level, const char* message, void* user);
 void setLogCallback(LogFn fn, void* user);

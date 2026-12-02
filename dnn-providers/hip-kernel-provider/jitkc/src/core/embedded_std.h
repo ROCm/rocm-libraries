@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstddef>
+#include <span>
 
 namespace jitkc::embedded
 {
@@ -16,7 +17,7 @@ struct File
     size_t size;
 };
 
-extern const File kStd[];
-extern const size_t kStdCount;
+// Every embedded file, sorted by path.
+extern const std::span<const File> STD;
 
 } // namespace jitkc::embedded

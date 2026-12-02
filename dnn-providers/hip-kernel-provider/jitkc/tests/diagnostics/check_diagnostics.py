@@ -138,7 +138,7 @@ def main():
             json.dumps(j)[:300],
         )
 
-    # 5. LDS over the target limit: JITKC_ERROR_UNSUPPORTED with the numbers.
+    # 5. LDS over the target limit: JITKC_STATUS_UNSUPPORTED with the numbers.
     j, _ = compile_case("lds")
     expect(
         "lds: static overflow (backend)",
@@ -640,28 +640,28 @@ def check_hipdnn_bundle(build, tmp, check):
 
 
 def check_launch_lds(build, tmp, check):
-    """Dynamic LDS that depends on a param can only be checked at launch: jitkc_artifact_launch_dims."""
+    """Dynamic LDS that depends on a param can only be checked at launch: jitkcArtifactLaunchDims."""
     lib = ctypes.CDLL(
         os.path.join(build, "jitkc.dll" if os.name == "nt" else "libjitkc.so")
     )
     P = ctypes.c_void_p
-    lib.jitkc_diag_message.restype = ctypes.c_char_p
-    lib.jitkc_diag_message.argtypes = [P]
-    lib.jitkc_context_create.argtypes = [P, ctypes.POINTER(P)]
-    lib.jitkc_kernel_load_file.argtypes = [
+    lib.jitkcDiagMessage.restype = ctypes.c_char_p
+    lib.jitkcDiagMessage.argtypes = [P]
+    lib.jitkcContextCreate.argtypes = [P, ctypes.POINTER(P)]
+    lib.jitkcKernelLoadFile.argtypes = [
         P,
         ctypes.c_char_p,
         ctypes.POINTER(P),
         ctypes.POINTER(P),
     ]
-    lib.jitkc_knobs_create.argtypes = [P, ctypes.POINTER(P)]
-    lib.jitkc_knobs_set_enum.argtypes = [
+    lib.jitkcKnobsCreate.argtypes = [P, ctypes.POINTER(P)]
+    lib.jitkcKnobsSetEnum.argtypes = [
         P,
         ctypes.c_char_p,
         ctypes.c_char_p,
         ctypes.POINTER(P),
     ]
-    lib.jitkc_compile.argtypes = [
+    lib.jitkcCompile.argtypes = [
         P,
         P,
         P,
@@ -670,10 +670,10 @@ def check_launch_lds(build, tmp, check):
         ctypes.POINTER(P),
         ctypes.POINTER(P),
     ]
-    lib.jitkc_args_create.argtypes = [ctypes.POINTER(P)]
-    lib.jitkc_args_set_int.argtypes = [P, ctypes.c_char_p, ctypes.c_int64]
+    lib.jitkcArgsCreate.argtypes = [ctypes.POINTER(P)]
+    lib.jitkcArgsSetInt.argtypes = [P, ctypes.c_char_p, ctypes.c_int64]
     U3 = ctypes.c_uint32 * 3
-    lib.jitkc_artifact_launch_dims.argtypes = [
+    lib.jitkcArtifactLaunchDims.argtypes = [
         P,
         P,
         U3,
@@ -684,25 +684,25 @@ def check_launch_lds(build, tmp, check):
 
     class CtxOpts(ctypes.Structure):
         _fields_ = [
-            ("struct_size", ctypes.c_size_t),
-            ("std_dir", ctypes.c_char_p),
+            ("structSize", ctypes.c_size_t),
+            ("stdDir", ctypes.c_char_p),
         ]  # a prefix of the struct
 
     opts = CtxOpts(ctypes.sizeof(CtxOpts), None)
     ctx, k, kn, art, args, diag = P(), P(), P(), P(), P(), P()
-    lib.jitkc_context_create(ctypes.byref(opts), ctypes.byref(ctx))
-    st = lib.jitkc_kernel_load_file(
+    lib.jitkcContextCreate(ctypes.byref(opts), ctypes.byref(ctx))
+    st = lib.jitkcKernelLoadFile(
         ctx, DESC_DYN.encode(), ctypes.byref(k), ctypes.byref(diag)
     )
-    lib.jitkc_knobs_create(k, ctypes.byref(kn))
-    lib.jitkc_knobs_set_enum(kn, b"case", b"lds_small", None)
-    st = st or lib.jitkc_compile(
+    lib.jitkcKnobsCreate(k, ctypes.byref(kn))
+    lib.jitkcKnobsSetEnum(kn, b"case", b"lds_small", None)
+    st = st or lib.jitkcCompile(
         ctx, k, kn, b"gfx1151", None, ctypes.byref(art), ctypes.byref(diag)
     )
     check(
         "lds: param-dependent compiles",
         st == 0,
-        lib.jitkc_diag_message(diag).decode() if st and diag else str(st),
+        lib.jitkcDiagMessage(diag).decode() if st and diag else str(st),
     )
     if st:
         return
@@ -711,13 +711,13 @@ def check_launch_lds(build, tmp, check):
         (1024, 0),
         (16384, 3),
     ):  # 256 + 4096 fits; 256 + 65536 does not (3 = UNSUPPORTED)
-        lib.jitkc_args_create(ctypes.byref(args))
-        lib.jitkc_args_set_int(args, b"lds_n", lds_n)
+        lib.jitkcArgsCreate(ctypes.byref(args))
+        lib.jitkcArgsSetInt(args, b"lds_n", lds_n)
         diag = P()
-        st = lib.jitkc_artifact_launch_dims(
+        st = lib.jitkcArtifactLaunchDims(
             art, args, grid, block, ctypes.byref(dyn), ctypes.byref(diag)
         )
-        msg = lib.jitkc_diag_message(diag).decode() if diag else ""
+        msg = lib.jitkcDiagMessage(diag).decode() if diag else ""
         check(
             "lds: launch lds_n=%d -> status %d" % (lds_n, want),
             st == want and (want == 0 or "resource limit: LDS" in msg),

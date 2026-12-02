@@ -5,7 +5,7 @@
 
 Every validation rule has one mutation of a valid base descriptor that breaks exactly that rule and must be
 rejected with its diagnostic; then the base's lets, tensors and op binding are evaluated through the C API
-(jitkc_kernel_resolve_json, jitkc_kernel_bind_json, jitkc_kernel_check_args, jitkc_check) and one compile checks that
+(jitkcKernelResolveJson, jitkcKernelBindJson, jitkcKernelCheckArgs, jitkcCheck) and one compile checks that
 an artifact carries its lets (launch dims from the artifact, and from its metadata alone).
 
   python3 tests/diagnostics/check_descriptor.py <build-dir>
@@ -441,7 +441,7 @@ def main():
     h, d = ctypes.c_void_p(), ctypes.c_void_p()
     buf = ctypes.create_string_buffer(co, len(co))
     api._ok(
-        api.lib.jitkc_artifact_load(
+        api.lib.jitkcArtifactLoad(
             buf,
             len(co),
             json.dumps(art.meta).encode(),

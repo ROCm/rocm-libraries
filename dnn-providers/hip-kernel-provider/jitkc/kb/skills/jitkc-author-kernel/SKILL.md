@@ -51,7 +51,7 @@ kernels in `B/kernels/` are optional extra examples.
    knob extremes (`--knob`), plus `--target gfx11-generic` (and gfx942/gfx950 when the kernel claims CDNA).
 5. **Test** `B/kernels/<family>/tests/test_<name>.cpp` (call sequence and the reusable harness `tests/common/rowwise_test_util.h`:
    `kb/language/c-api.md`; `kernels/norm/tests/test_rmsnorm.cpp` is a complete example): load the descriptor through the C API,
-   compile per case, `jitkc_artifact_check_args`, pack kernargs, `jitkc_artifact_launch_dims`, `hipModuleLaunchKernel`,
+   compile per case, `jitkcArtifactCheckArgs`, pack kernargs, `jitkcArtifactLaunchDims`, `hipModuleLaunchKernel`,
    compare to a CPU reference in double. Cases:
    - every dtype; several knob vectors including the defaults and extremes;
    - shapes with tails / partial tiles and the smallest legal shape; distinct non-zero random data per tensor

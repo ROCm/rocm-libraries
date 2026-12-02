@@ -9,7 +9,7 @@ enable_language(C)
 
 add_executable(jitkc_example_c_api_vecadd c_api_vecadd/main.c)
 set_target_properties(jitkc_example_c_api_vecadd PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
-target_include_directories(jitkc_example_c_api_vecadd PRIVATE ${ROCM_PATH}/include)
+target_include_directories(jitkc_example_c_api_vecadd SYSTEM PRIVATE ${ROCM_PATH}/include)
 target_compile_definitions(jitkc_example_c_api_vecadd
   PRIVATE JITKC_EXAMPLE_DESCRIPTOR="${CMAKE_CURRENT_SOURCE_DIR}/vector_add/vector_add.jitkcd.json")
 target_link_libraries(jitkc_example_c_api_vecadd PRIVATE jitkc ${JITKC_HIP_LIB})

@@ -77,7 +77,7 @@ the output-bounds predicate).
 ## Using it
 
 - CLI: `jitkc compile D.jitkcd.json --fusion req.json ...`
-- C API: `jitkc_compile_options.fusion_json`. Bind the extra params by name with `jitkc_args_set_*`.
+- C API: `jitkcCompileOptions_t.fusionJson`. Bind the extra params by name with `jitkcArgsSet*`.
 - Tests: `ported/hipdnn/tests/test_conv_fusion_ops.cpp` (every op and operand form on both conv kernels), `tests/lang/check_lang.py`.
 - Test: compare against a CPU reference that applies the same chain in the compute precision, including a case
   with padding / partial tiles where `f(0) != 0` (e.g. `add 1.0`), which proves the `valid` handling.

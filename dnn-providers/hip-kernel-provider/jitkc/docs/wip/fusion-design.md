@@ -73,7 +73,7 @@ baseline when measuring a fused epilogue.
 ### Generating kernels at run time
 
 A consumer can already generate a descriptor and kernel source as strings and compile them with
-`jitkc_kernel_load` and `jitkc_compile`. The generated source can import the standard library, compiles in
+`jitkcKernelLoad` and `jitkcCompile`. The generated source can import the standard library, compiles in
 the worker, is content-keyed and binds parameters by name.
 
 This is not yet a supportable way to fuse:

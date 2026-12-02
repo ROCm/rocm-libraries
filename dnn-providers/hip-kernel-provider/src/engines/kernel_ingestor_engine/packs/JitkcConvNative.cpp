@@ -55,7 +55,7 @@
  *     params, so one code object serves every graph of a pattern whatever its values;
  *   - the knob pins: dtype (semantic), and for depthwise the filter / stride buckets.
  * Per-variant applicability (tile constraints, channel divisibility, size limits, output-extent
- * facts) is the jitkc descriptor's, evaluated without compiling (jitkcCheck).
+ * facts) is the jitkc descriptor's, evaluated without compiling (checkJitkcMatch).
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
@@ -318,7 +318,7 @@ public:
             EpScalar s;
             try
             {
-                auto op = hipdnn_plugin_sdk::makeScalarOperand(
+                const auto op = hipdnn_plugin_sdk::makeScalarOperand(
                     _context.graph.getTensorMap(), uid, "conv epilogue scalar");
                 if(op.isRuntimeUserSupplied)
                 {
@@ -666,7 +666,7 @@ private:
 /// The graph as @p kernel runs it, or nullopt (logged) when it declines.
 std::optional<ConvProblem> parseProblem(const MatchContext& context, ConvKernel kernel, bool log)
 {
-    auto no = [&](const std::string& why) -> std::optional<ConvProblem> {
+    const auto no = [&](const std::string& why) -> std::optional<ConvProblem> {
         if(log)
         {
             decline(kernel, why);
@@ -715,7 +715,7 @@ std::optional<ConvProblem> parseProblem(const MatchContext& context, ConvKernel 
     {
         ChainParser chain(context, kernel, p, yDims);
         int64_t out = 0;
-        if(auto e = chain.parse(conv->y_tensor_uid(), out); !e.empty())
+        if(const auto e = chain.parse(conv->y_tensor_uid(), out); !e.empty())
         {
             return no("fusion: " + e);
         }
@@ -829,7 +829,7 @@ std::optional<ConvProblem> parseProblem(const MatchContext& context, ConvKernel 
 JitkcArgs problemArgs(const ConvProblem& p, ConvKernel kernel)
 {
     auto args = makeJitkcArgs();
-    auto set = [&](const char* name, int64_t v) { jitkc_args_set_int(args.get(), name, v); };
+    const auto set = [&](const char* name, int64_t v) { jitkcArgsSetInt(args.get(), name, v); };
     set("N", p.n);
     set("C", p.c);
     set("H", p.in[1]);
@@ -870,7 +870,7 @@ std::string fusionRequest(const ConvProblem& p, ConvKernel kernel)
     std::ostringstream params;
     std::ostringstream ops;
     bool first = true;
-    auto addParam = [&](const std::string& name, const std::string& type) {
+    const auto addParam = [&](const std::string& name, const std::string& type) {
         params << (first ? "" : ",") << R"({"name":")" << name << R"(","type":")" << type
                << R"("})";
         first = false;
@@ -982,7 +982,7 @@ bool kernelMatchesFor(const MatchContext& context, const KernelDefinition& kerne
         return false;
     }
     const auto args = problemArgs(*p, which);
-    return jitkcCheck(context, kernel, *args).empty();
+    return checkJitkcMatch(context, kernel, *args).empty();
 }
 
 bool kernelMatchesIgemm(const MatchContext& context,
@@ -1106,25 +1106,25 @@ public:
     {
         const auto& pd = dynamic_cast<const PreparedJitkcConv&>(prepared);
         const auto& p = pd.problem;
-        auto args = problemArgs(p, pd.kernel);
-        auto ptr = [&](int64_t uid) {
+        const auto args = problemArgs(p, pd.kernel);
+        const auto ptr = [&](int64_t uid) {
             return hipdnn_plugin_sdk::findDeviceBuffer(uid, deviceBuffers, numDeviceBuffers).ptr;
         };
-        jitkc_args_set_ptr(args.get(), "x", ptr(p.xUid));
-        jitkc_args_set_ptr(args.get(), "w", ptr(p.wUid));
-        jitkc_args_set_ptr(args.get(), "y", ptr(p.yUid));
+        jitkcArgsSetPtr(args.get(), "x", ptr(p.xUid));
+        jitkcArgsSetPtr(args.get(), "w", ptr(p.wUid));
+        jitkcArgsSetPtr(args.get(), "y", ptr(p.yUid));
         for(size_t i = 0; i < p.operands.size(); ++i)
         {
             const auto& o = p.operands[i];
             const std::string t = "t" + std::to_string(i);
-            jitkc_args_set_ptr(args.get(), t.c_str(), ptr(o.uid));
+            jitkcArgsSetPtr(args.get(), t.c_str(), ptr(o.uid));
             if(o.form == EpOperand::Form::PER_ELEMENT && pd.kernel == ConvKernel::DEPTHWISE)
             {
                 // [N, K, H, W] strides -> the hook's (n, p, q, k).
-                jitkc_args_set_int(args.get(), (t + "_sn").c_str(), o.strides[0]);
-                jitkc_args_set_int(args.get(), (t + "_sp").c_str(), o.strides[2]);
-                jitkc_args_set_int(args.get(), (t + "_sq").c_str(), o.strides[3]);
-                jitkc_args_set_int(args.get(), (t + "_sk").c_str(), o.strides[1]);
+                jitkcArgsSetInt(args.get(), (t + "_sn").c_str(), o.strides[0]);
+                jitkcArgsSetInt(args.get(), (t + "_sp").c_str(), o.strides[2]);
+                jitkcArgsSetInt(args.get(), (t + "_sq").c_str(), o.strides[3]);
+                jitkcArgsSetInt(args.get(), (t + "_sk").c_str(), o.strides[1]);
             }
         }
         for(size_t i = 0; i < p.scalars.size(); ++i)
@@ -1134,7 +1134,7 @@ public:
                 = s.runtime ? hipdnn_plugin_sdk::toDouble(hipdnn_plugin_sdk::resolveScalarOperand(
                                   *s.runtime, deviceBuffers, numDeviceBuffers))
                             : static_cast<double>(s.value);
-            jitkc_args_set_float(args.get(), ("s" + std::to_string(i)).c_str(), v);
+            jitkcArgsSetFloat(args.get(), ("s" + std::to_string(i)).c_str(), v);
         }
         launchJitkc(pd.jit.code, *pd.jit.artifact, *args, handle.getStream());
     }

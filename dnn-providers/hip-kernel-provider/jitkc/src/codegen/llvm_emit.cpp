@@ -17,6 +17,7 @@
 #include <llvm-c/Transforms/PassBuilder.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -60,8 +61,8 @@ thread_local std::string tlFatalContext;
 
 void initTargets()
 {
-    static std::once_flag once;
-    std::call_once(once, [] {
+    static std::once_flag s_once;
+    std::call_once(s_once, [] {
         LLVMInitializeAMDGPUTargetInfo();
         LLVMInitializeAMDGPUTarget();
         LLVMInitializeAMDGPUTargetMC();
@@ -79,108 +80,150 @@ void initTargets()
 void diagHandler(LLVMDiagnosticInfoRef di, void* user)
 {
     if(LLVMGetDiagInfoSeverity(di) != LLVMDSError)
+    {
         return;
+    }
     char* d = LLVMGetDiagInfoDescription(di);
     auto* errs = static_cast<std::string*>(user);
-    *errs += (errs->empty() ? "" : "; ") + std::string(d ? d : "error");
+    *errs += (errs->empty() ? "" : "; ") + std::string((d != nullptr) ? d : "error");
     LLVMDisposeMessage(d);
+}
+
+// The float, unsigned or signed form of an arithmetic op, by its operand kind.
+template <typename T>
+T byOperandKind(bool isFloat, bool isUnsigned, T f, T u, T s)
+{
+    if(isFloat)
+    {
+        return f;
+    }
+    return isUnsigned ? u : s;
 }
 
 class Emitter
 {
 public:
     Emitter(const Kernel& k, LLVMContextRef ctx, LLVMModuleRef mod)
-        : k_(k)
-        , ctx_(ctx)
-        , mod_(mod)
+        : _k(k)
+        , _ctx(ctx)
+        , _mod(mod)
 #if LLVM_VERSION_MAJOR >= 24
-        , b_(LLVMCreateBuilderForModule(mod)) // LLVM 24 deprecates LLVMCreateBuilderInContext
+        , _b(LLVMCreateBuilderForModule(mod)) // LLVM 24 deprecates LLVMCreateBuilderInContext
 #else
-        , b_(LLVMCreateBuilderInContext(ctx))
+        , _b(LLVMCreateBuilderInContext(ctx))
 #endif
     {
-        vals_.resize(k.values.size(), nullptr);
+        _vals.resize(k.values.size(), nullptr);
     }
     ~Emitter()
     {
-        LLVMDisposeBuilder(b_);
+        LLVMDisposeBuilder(_b);
     }
 
     std::string run()
     {
         std::vector<LLVMTypeRef> ptys;
-        for(const Param& p : k_.params)
+        ptys.reserve(_k.params.size());
+        for(const Param& p : _k.params)
+        {
             ptys.push_back(paramType(p));
+        }
         LLVMTypeRef fty = LLVMFunctionType(
-            LLVMVoidTypeInContext(ctx_), ptys.data(), static_cast<unsigned>(ptys.size()), 0);
-        fn_ = LLVMAddFunction(mod_, k_.name.c_str(), fty);
-        LLVMSetFunctionCallConv(fn_, LLVMAMDGPUKERNELCallConv);
-        uint32_t wg = k_.workgroupSize[0] * k_.workgroupSize[1] * k_.workgroupSize[2];
-        uint32_t wgMin = k_.flatWorkgroupMin ? std::min(k_.flatWorkgroupMin, wg) : wg;
-        std::string fwg = std::to_string(wgMin) + "," + std::to_string(wg);
+            LLVMVoidTypeInContext(_ctx), ptys.data(), static_cast<unsigned>(ptys.size()), 0);
+        _fn = LLVMAddFunction(_mod, _k.name.c_str(), fty);
+        LLVMSetFunctionCallConv(_fn, LLVMAMDGPUKERNELCallConv);
+        const uint32_t wg = _k.workgroupSize[0] * _k.workgroupSize[1] * _k.workgroupSize[2];
+        const uint32_t wgMin = (_k.flatWorkgroupMin != 0u) ? std::min(_k.flatWorkgroupMin, wg) : wg;
+        const std::string fwg = std::to_string(wgMin) + "," + std::to_string(wg);
         fnAttr("amdgpu-flat-work-group-size", fwg);
         fnAttr("uniform-work-group-size", "true");
-        if(!k_.autoVectorize)
+        if(!_k.autoVectorize)
         {
             // The SLP vectorizer skips functions marked noimplicitfloat (the pass-builder option
             // alone did not stop it in the in-process O3 pipeline). Removed again after the
             // O3 pipeline: the backend's load/store vectorizer also honours it.
-            unsigned nif = LLVMGetEnumAttributeKindForName("noimplicitfloat", 15);
+            const unsigned nif = LLVMGetEnumAttributeKindForName("noimplicitfloat", 15);
             LLVMAddAttributeAtIndex(
-                fn_, LLVMAttributeFunctionIndex, LLVMCreateEnumAttribute(ctx_, nif, 0));
+                _fn, LLVMAttributeFunctionIndex, LLVMCreateEnumAttribute(_ctx, nif, 0));
         }
-        if(k_.wavesPerEu)
-            fnAttr("amdgpu-waves-per-eu",
-                   std::to_string(k_.wavesPerEu) + "," + std::to_string(k_.wavesPerEu));
-        for(const auto& [key, val] : k_.fnAttrs)
-            fnAttr(key.c_str(), val);
-        for(size_t i = 0; i < k_.params.size(); ++i)
+        if(_k.wavesPerEu != 0u)
         {
-            const Param& p = k_.params[i];
-            LLVMValueRef arg = LLVMGetParam(fn_, static_cast<unsigned>(i));
+            fnAttr("amdgpu-waves-per-eu",
+                   std::to_string(_k.wavesPerEu) + "," + std::to_string(_k.wavesPerEu));
+        }
+        for(const auto& [key, val] : _k.fnAttrs)
+        {
+            fnAttr(key.c_str(), val);
+        }
+        for(size_t i = 0; i < _k.params.size(); ++i)
+        {
+            const Param& p = _k.params[i];
+            LLVMValueRef arg = LLVMGetParam(_fn, static_cast<unsigned>(i));
             LLVMSetValueName2(arg, p.name.c_str(), p.name.size());
             if(p.isStruct())
+            {
                 continue; // fields are extracted in the entry block below
-            vals_[p.value->id] = arg;
-            unsigned idx = static_cast<unsigned>(i + 1);
+            }
+            _vals[p.value->id] = arg;
+            const auto idx = static_cast<unsigned>(i + 1);
             if(p.type.isPointer())
             {
                 if(p.attrs.noalias)
+                {
                     enumAttr(idx, "noalias", 0);
+                }
                 if(p.attrs.readonly)
+                {
                     enumAttr(idx, "readonly", 0);
+                }
                 if(p.attrs.writeonly)
+                {
                     enumAttr(idx, "writeonly", 0);
-                if(p.attrs.align)
+                }
+                if(p.attrs.align != 0u)
+                {
                     enumAttr(idx, "align", p.attrs.align);
+                }
             }
         }
-        entry_ = LLVMAppendBasicBlockInContext(ctx_, fn_, "entry");
-        LLVMPositionBuilderAtEnd(b_, entry_);
-        if(k_.assumeParamFacts)
+        _entry = LLVMAppendBasicBlockInContext(_ctx, _fn, "entry");
+        LLVMPositionBuilderAtEnd(_b, _entry);
+        if(_k.assumeParamFacts)
+        {
             paramFacts();
+        }
         // By-value struct params: each field becomes its own value (an s_load from the kernarg
         // segment after argument lowering).
-        for(size_t i = 0; i < k_.params.size(); ++i)
+        for(size_t i = 0; i < _k.params.size(); ++i)
         {
-            const Param& p = k_.params[i];
+            const Param& p = _k.params[i];
             for(size_t f = 0; f < p.fields.size(); ++f)
-                vals_[p.fields[f].value->id]
-                    = LLVMBuildExtractValue(b_,
-                                            LLVMGetParam(fn_, static_cast<unsigned>(i)),
+            {
+                _vals[p.fields[f].value->id]
+                    = LLVMBuildExtractValue(_b,
+                                            LLVMGetParam(_fn, static_cast<unsigned>(i)),
                                             static_cast<unsigned>(f),
                                             p.fields[f].name.c_str());
+            }
         }
         declareFuncs();
         // Interned constants first: LLVM constants (a vector one folds to a constant vector), no
         // instructions, usable from every block and device function.
-        for(const Op* c : k_.consts)
+        for(const Op* c : _k.consts)
+        {
             if(auto e = emit(*c); !e.empty())
+            {
                 return e;
-        if(auto e = region(k_.body); !e.empty())
+            }
+        }
+        if(auto e = region(_k.body); !e.empty())
+        {
             return e;
-        if(!LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(b_)))
-            LLVMBuildRetVoid(b_);
+        }
+        if(LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(_b)) == nullptr)
+        {
+            LLVMBuildRetVoid(_b);
+        }
         return emitFuncs();
     }
 
@@ -190,71 +233,89 @@ public:
     // code generation need them to agree). A kernel without device functions emits nothing here.
     void declareFuncs()
     {
-        for(const auto& f : k_.funcs)
+        for(const auto& f : _k.funcs)
         {
             std::vector<LLVMTypeRef> ps;
             for(const Value* p : f->params)
+            {
                 ps.push_back(type(p->type));
-            LLVMTypeRef rt = LLVMVoidTypeInContext(ctx_);
+            }
+            LLVMTypeRef rt = LLVMVoidTypeInContext(_ctx);
             if(f->results.size() == 1)
+            {
                 rt = type(f->results[0]);
+            }
             else if(f->results.size() > 1)
             {
                 std::vector<LLVMTypeRef> rs;
                 for(const Type& t : f->results)
+                {
                     rs.push_back(type(t));
-                rt = LLVMStructTypeInContext(ctx_, rs.data(), static_cast<unsigned>(rs.size()), 0);
+                }
+                rt = LLVMStructTypeInContext(_ctx, rs.data(), static_cast<unsigned>(rs.size()), 0);
             }
             LLVMTypeRef fty = LLVMFunctionType(rt, ps.data(), static_cast<unsigned>(ps.size()), 0);
-            std::string sym = "__jitkc_fn_" + f->name;
-            LLVMValueRef fn = LLVMAddFunction(mod_, sym.c_str(), fty);
+            const std::string sym = "__jitkc_fn_" + f->name;
+            LLVMValueRef fn = LLVMAddFunction(_mod, sym.c_str(), fty);
             LLVMSetLinkage(fn, LLVMInternalLinkage);
             const char* inl = f->alwaysInline ? "alwaysinline" : "noinline";
             LLVMAddAttributeAtIndex(
                 fn,
                 LLVMAttributeFunctionIndex,
                 LLVMCreateEnumAttribute(
-                    ctx_, LLVMGetEnumAttributeKindForName(inl, strlen(inl)), 0));
-            if(!k_.autoVectorize)
+                    _ctx, LLVMGetEnumAttributeKindForName(inl, strlen(inl)), 0));
+            if(!_k.autoVectorize)
+            {
                 LLVMAddAttributeAtIndex(
                     fn,
                     LLVMAttributeFunctionIndex,
                     LLVMCreateEnumAttribute(
-                        ctx_, LLVMGetEnumAttributeKindForName("noimplicitfloat", 15), 0));
-            for(const auto& [key, val] : k_.fnAttrs)
+                        _ctx, LLVMGetEnumAttributeKindForName("noimplicitfloat", 15), 0));
+            }
+            for(const auto& [key, val] : _k.fnAttrs)
+            {
                 if(key == "target-features" || key == "denormal-fp-math"
                    || key == "denormal-fp-math-f32")
+                {
                     LLVMAddAttributeAtIndex(
                         fn,
                         LLVMAttributeFunctionIndex,
-                        LLVMCreateStringAttribute(ctx_,
+                        LLVMCreateStringAttribute(_ctx,
                                                   key.c_str(),
                                                   static_cast<unsigned>(key.size()),
                                                   val.c_str(),
                                                   static_cast<unsigned>(val.size())));
-            funcs_.push_back(fn);
-            funcTypes_.push_back(fty);
+                }
+            }
+            _funcs.push_back(fn);
+            _funcTypes.push_back(fty);
         }
     }
 
     std::string emitFuncs()
     {
-        for(size_t i = 0; i < k_.funcs.size(); ++i)
+        for(size_t i = 0; i < _k.funcs.size(); ++i)
         {
-            const Function& f = *k_.funcs[i];
-            fn_ = funcs_[i];
-            curFunc_ = static_cast<int32_t>(i);
-            tagAlias_ = f.alwaysInline;
+            const Function& f = *_k.funcs[i];
+            _fn = _funcs[i];
+            _curFunc = static_cast<int32_t>(i);
+            _tagAlias = f.alwaysInline;
             for(size_t p = 0; p < f.params.size(); ++p)
-                vals_[f.params[p]->id] = LLVMGetParam(fn_, static_cast<unsigned>(p));
-            entry_ = LLVMAppendBasicBlockInContext(ctx_, fn_, "entry");
-            LLVMPositionBuilderAtEnd(b_, entry_);
+            {
+                _vals[f.params[p]->id] = LLVMGetParam(_fn, static_cast<unsigned>(p));
+            }
+            _entry = LLVMAppendBasicBlockInContext(_ctx, _fn, "entry");
+            LLVMPositionBuilderAtEnd(_b, _entry);
             if(auto e = region(f.body); !e.empty())
+            {
                 return e;
+            }
             // Code after the body's func_ret (none; the verifier requires it last) or an empty block left
             // by a return inside it is unreachable.
-            if(!LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(b_)))
-                LLVMBuildUnreachable(b_);
+            if(LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(_b)) == nullptr)
+            {
+                LLVMBuildUnreachable(_b);
+            }
         }
         return {};
     }
@@ -262,60 +323,62 @@ public:
 private:
     void fnAttr(const char* key, const std::string& val)
     {
-        LLVMAttributeRef a = LLVMCreateStringAttribute(ctx_,
+        LLVMAttributeRef a = LLVMCreateStringAttribute(_ctx,
                                                        key,
                                                        static_cast<unsigned>(strlen(key)),
                                                        val.c_str(),
                                                        static_cast<unsigned>(val.size()));
-        LLVMAddAttributeAtIndex(fn_, LLVMAttributeFunctionIndex, a);
+        LLVMAddAttributeAtIndex(_fn, LLVMAttributeFunctionIndex, a);
     }
     // jitkc.param_facts("assume"): descriptor bounds as a `range` attribute on the integer param, a
     // multiple as llvm.assume((p & (m-1)) == 0) or (p urem m == 0).
     void paramFacts()
     {
-        for(size_t i = 0; i < k_.params.size(); ++i)
+        for(size_t i = 0; i < _k.params.size(); ++i)
         {
-            const Param& p = k_.params[i];
+            const Param& p = _k.params[i];
             if(p.isStruct() || !p.type.isScalar() || !p.type.isIntElem())
+            {
                 continue;
+            }
             const unsigned bits = scalarBits(p.type.scalar);
             const int64_t smin = bits == 64 ? INT64_MIN : -(int64_t(1) << (bits - 1));
             const int64_t smax = bits == 64 ? INT64_MAX : (int64_t(1) << (bits - 1)) - 1;
             const ParamAttrs& a = p.attrs;
             if(a.hasLo || a.hasHi)
             {
-                const int64_t lo = a.hasLo ? std::max(a.lo, smin) : smin,
-                              hi = a.hasHi ? std::min(a.hi, smax) : smax;
-                if(lo <= hi && !(lo == smin && hi == smax))
+                const int64_t lo = a.hasLo ? std::max(a.lo, smin) : smin;
+                const int64_t hi = a.hasHi ? std::min(a.hi, smax) : smax;
+                if(lo <= hi && (lo != smin || hi != smax))
                 {
                     const uint64_t mask = bits == 64 ? ~uint64_t(0) : (uint64_t(1) << bits) - 1;
-                    uint64_t lw = static_cast<uint64_t>(lo) & mask,
-                             uw = (static_cast<uint64_t>(hi) + 1) & mask;
-                    unsigned kind = LLVMGetEnumAttributeKindForName("range", 5);
+                    const uint64_t lw = static_cast<uint64_t>(lo) & mask;
+                    const uint64_t uw = (static_cast<uint64_t>(hi) + 1) & mask;
+                    const unsigned kind = LLVMGetEnumAttributeKindForName("range", 5);
                     LLVMAddAttributeAtIndex(
-                        fn_,
+                        _fn,
                         static_cast<unsigned>(i + 1),
-                        LLVMCreateConstantRangeAttribute(ctx_, kind, bits, &lw, &uw));
+                        LLVMCreateConstantRangeAttribute(_ctx, kind, bits, &lw, &uw));
                 }
             }
             if(a.multipleOf > 1)
             {
-                LLVMValueRef v = vals_[p.value->id];
+                LLVMValueRef v = _vals[p.value->id];
                 LLVMTypeRef t = type(p.type);
                 const uint64_t m = a.multipleOf;
                 LLVMValueRef r = (m & (m - 1)) == 0
-                                     ? LLVMBuildAnd(b_, v, LLVMConstInt(t, m - 1, 0), "")
-                                     : LLVMBuildURem(b_, v, LLVMConstInt(t, m, 0), "");
+                                     ? LLVMBuildAnd(_b, v, LLVMConstInt(t, m - 1, 0), "")
+                                     : LLVMBuildURem(_b, v, LLVMConstInt(t, m, 0), "");
                 callIntrinsic("llvm.assume",
-                              LLVMVoidTypeInContext(ctx_),
-                              {LLVMBuildICmp(b_, LLVMIntEQ, r, LLVMConstNull(t), "")});
+                              LLVMVoidTypeInContext(_ctx),
+                              {LLVMBuildICmp(_b, LLVMIntEQ, r, LLVMConstNull(t), "")});
             }
         }
     }
     void enumAttr(unsigned idx, const char* name, uint64_t v)
     {
-        unsigned kind = LLVMGetEnumAttributeKindForName(name, strlen(name));
-        LLVMAddAttributeAtIndex(fn_, idx, LLVMCreateEnumAttribute(ctx_, kind, v));
+        const unsigned kind = LLVMGetEnumAttributeKindForName(name, strlen(name));
+        LLVMAddAttributeAtIndex(_fn, idx, LLVMCreateEnumAttribute(_ctx, kind, v));
     }
 
     LLVMTypeRef scalar(Scalar s)
@@ -323,23 +386,23 @@ private:
         switch(s)
         {
         case Scalar::I1:
-            return LLVMInt1TypeInContext(ctx_);
+            return LLVMInt1TypeInContext(_ctx);
         case Scalar::I8:
-            return LLVMInt8TypeInContext(ctx_);
+            return LLVMInt8TypeInContext(_ctx);
         case Scalar::I16:
-            return LLVMInt16TypeInContext(ctx_);
+            return LLVMInt16TypeInContext(_ctx);
         case Scalar::I32:
-            return LLVMInt32TypeInContext(ctx_);
+            return LLVMInt32TypeInContext(_ctx);
         case Scalar::I64:
-            return LLVMInt64TypeInContext(ctx_);
+            return LLVMInt64TypeInContext(_ctx);
         case Scalar::F16:
-            return LLVMHalfTypeInContext(ctx_);
+            return LLVMHalfTypeInContext(_ctx);
         case Scalar::BF16:
-            return LLVMBFloatTypeInContext(ctx_);
+            return LLVMBFloatTypeInContext(_ctx);
         case Scalar::F32:
-            return LLVMFloatTypeInContext(ctx_);
+            return LLVMFloatTypeInContext(_ctx);
         case Scalar::F64:
-            return LLVMDoubleTypeInContext(ctx_);
+            return LLVMDoubleTypeInContext(_ctx);
         }
         return nullptr;
     }
@@ -347,47 +410,56 @@ private:
     LLVMTypeRef paramType(const Param& p)
     {
         if(!p.isStruct())
+        {
             return type(p.type);
+        }
         std::vector<LLVMTypeRef> ftys;
+        ftys.reserve(p.fields.size());
         for(const ParamField& f : p.fields)
+        {
             ftys.push_back(type(f.type));
-        return LLVMStructTypeInContext(ctx_, ftys.data(), static_cast<unsigned>(ftys.size()), 0);
+        }
+        return LLVMStructTypeInContext(_ctx, ftys.data(), static_cast<unsigned>(ftys.size()), 0);
     }
     LLVMTypeRef type(const Type& t)
     {
         switch(t.kind)
         {
-        case Type::Kind::Void:
-            return LLVMVoidTypeInContext(ctx_);
-        case Type::Kind::Scalar:
+        case Type::Kind::VOID_TY:
+            return LLVMVoidTypeInContext(_ctx);
+        case Type::Kind::SCALAR:
             return scalar(t.scalar);
-        case Type::Kind::Vector:
+        case Type::Kind::VECTOR:
             return LLVMVectorType(scalar(t.scalar), t.lanes);
-        case Type::Kind::Pointer:
-            return LLVMPointerTypeInContext(ctx_, static_cast<unsigned>(t.space));
+        case Type::Kind::POINTER:
+            return LLVMPointerTypeInContext(_ctx, static_cast<unsigned>(t.space));
         }
         return nullptr;
     }
     // Overload suffix used by LLVM intrinsic names, e.g. ".f32", ".v4f16".
     static std::string mangle(const Type& t)
     {
-        std::string e = scalarName(t.scalar);
+        const std::string e = scalarName(t.scalar);
         if(t.isVector())
+        {
             return ".v" + std::to_string(t.lanes) + e;
+        }
         return "." + e;
     }
 
     // jitkc.ir_flags "volatile" / "nontemporal" on a load or store.
     void memFlags(const Op& op, LLVMValueRef inst)
     {
-        if(op.irFlags & 8)
+        if((op.irFlags & 8) != 0)
+        {
             LLVMSetVolatile(inst, 1);
-        if(op.irFlags & 16)
+        }
+        if((op.irFlags & 16) != 0)
         {
             LLVMMetadataRef one
-                = LLVMValueAsMetadata(LLVMConstInt(LLVMInt32TypeInContext(ctx_), 1, 0));
-            LLVMValueRef node = LLVMMetadataAsValue(ctx_, LLVMMDNodeInContext2(ctx_, &one, 1));
-            LLVMSetMetadata(inst, LLVMGetMDKindIDInContext(ctx_, "nontemporal", 11), node);
+                = LLVMValueAsMetadata(LLVMConstInt(LLVMInt32TypeInContext(_ctx), 1, 0));
+            LLVMValueRef node = LLVMMetadataAsValue(_ctx, LLVMMDNodeInContext2(_ctx, &one, 1));
+            LLVMSetMetadata(inst, LLVMGetMDKindIDInContext(_ctx, "nontemporal", 11), node);
         }
     }
 
@@ -395,42 +467,48 @@ private:
         callIntrinsic(const std::string& name, LLVMTypeRef ret, std::vector<LLVMValueRef> args)
     {
         std::vector<LLVMTypeRef> tys;
+        tys.reserve(args.size());
         for(LLVMValueRef a : args)
+        {
             tys.push_back(LLVMTypeOf(a));
+        }
         LLVMTypeRef fty = LLVMFunctionType(ret, tys.data(), static_cast<unsigned>(tys.size()), 0);
-        LLVMValueRef f = LLVMGetNamedFunction(mod_, name.c_str());
-        if(!f)
-            f = LLVMAddFunction(mod_, name.c_str(), fty);
-        return LLVMBuildCall2(b_, fty, f, args.data(), static_cast<unsigned>(args.size()), "");
+        LLVMValueRef f = LLVMGetNamedFunction(_mod, name.c_str());
+        if(f == nullptr)
+        {
+            f = LLVMAddFunction(_mod, name.c_str(), fty);
+        }
+        return LLVMBuildCall2(_b, fty, f, args.data(), static_cast<unsigned>(args.size()), "");
     }
 
     LLVMValueRef v(const Value* x)
     {
-        return vals_[x->id];
+        return _vals[x->id];
     }
 
     // ---- memory model ----
     unsigned scopeId(SyncScope sc)
     {
-        static const char* names[] = {"", "agent", "workgroup", "wavefront", "cluster"};
-        const char* n = names[static_cast<int>(sc)];
-        return LLVMGetSyncScopeID(ctx_, n, strlen(n));
+        static const std::array<const char*, 5> s_names
+            = {"", "agent", "workgroup", "wavefront", "cluster"};
+        const char* n = s_names[static_cast<size_t>(sc)];
+        return LLVMGetSyncScopeID(_ctx, n, strlen(n));
     }
     static LLVMAtomicOrdering ordering(Ordering o)
     {
         switch(o)
         {
-        case Ordering::NotAtomic:
+        case Ordering::NOT_ATOMIC:
             return LLVMAtomicOrderingNotAtomic;
-        case Ordering::Monotonic:
+        case Ordering::MONOTONIC:
             return LLVMAtomicOrderingMonotonic;
-        case Ordering::Acquire:
+        case Ordering::ACQUIRE:
             return LLVMAtomicOrderingAcquire;
-        case Ordering::Release:
+        case Ordering::RELEASE:
             return LLVMAtomicOrderingRelease;
-        case Ordering::AcqRel:
+        case Ordering::ACQ_REL:
             return LLVMAtomicOrderingAcquireRelease;
-        case Ordering::SeqCst:
+        case Ordering::SEQ_CST:
             return LLVMAtomicOrderingSequentiallyConsistent;
         }
         return LLVMAtomicOrderingMonotonic;
@@ -438,29 +516,32 @@ private:
     // Empty-node metadata kinds (Op::mem.md): the AMDGPU memory-model annotations and !invariant.load.
     void memMd(const Op& op, LLVMValueRef inst)
     {
-        const char* kinds[] = {"amdgpu.no.fine.grained.memory",
-                               "amdgpu.no.remote.memory",
-                               backend::ignoreDenormalMdKind(),
-                               "invariant.load",
-                               "amdgpu.last.use"};
-        if(op.mem.md & MdNontemporal) // !nontemporal !{i32 1}, as jitkc.ir_flags("nontemporal")
+        const std::array<const char*, 5> kinds = {"amdgpu.no.fine.grained.memory",
+                                                  "amdgpu.no.remote.memory",
+                                                  backend::ignoreDenormalMdKind(),
+                                                  "invariant.load",
+                                                  "amdgpu.last.use"};
+        if((op.mem.md & MD_NONTEMPORAL)
+           != 0) // !nontemporal !{i32 1}, as jitkc.ir_flags("nontemporal")
         {
             LLVMMetadataRef one
-                = LLVMValueAsMetadata(LLVMConstInt(LLVMInt32TypeInContext(ctx_), 1, 0));
+                = LLVMValueAsMetadata(LLVMConstInt(LLVMInt32TypeInContext(_ctx), 1, 0));
             LLVMSetMetadata(inst,
-                            LLVMGetMDKindIDInContext(ctx_, "nontemporal", 11),
-                            LLVMMetadataAsValue(ctx_, LLVMMDNodeInContext2(ctx_, &one, 1)));
+                            LLVMGetMDKindIDInContext(_ctx, "nontemporal", 11),
+                            LLVMMetadataAsValue(_ctx, LLVMMDNodeInContext2(_ctx, &one, 1)));
         }
-        for(int b = 0; b < 5; ++b)
-            if(op.mem.md & (1 << b))
+        for(size_t b = 0; b < kinds.size(); ++b)
+        {
+            if((op.mem.md & (1 << b)) != 0)
             {
                 LLVMValueRef node
-                    = LLVMMetadataAsValue(ctx_, LLVMMDNodeInContext2(ctx_, nullptr, 0));
+                    = LLVMMetadataAsValue(_ctx, LLVMMDNodeInContext2(_ctx, nullptr, 0));
                 LLVMSetMetadata(inst,
                                 LLVMGetMDKindIDInContext(
-                                    ctx_, kinds[b], static_cast<unsigned>(strlen(kinds[b]))),
+                                    _ctx, kinds[b], static_cast<unsigned>(strlen(kinds[b]))),
                                 node);
             }
+        }
     }
     // Scoped-alias metadata. LLVM-C's LLVMMDNodeInContext2 builds uniqued nodes only; a scope and its
     // domain must be `distinct` self-referential nodes (`distinct !{!self, !domain, !"name"}`). LLVM makes
@@ -469,37 +550,41 @@ private:
     // temporary node, then LLVMMetadataReplaceAllUsesWith(temporary, node). Pure LLVM-C.
     LLVMMetadataRef selfRefNode(std::vector<LLVMMetadataRef> rest)
     {
-        LLVMMetadataRef tmp = LLVMTemporaryMDNode(ctx_, nullptr, 0);
+        LLVMMetadataRef tmp = LLVMTemporaryMDNode(_ctx, nullptr, 0);
         rest.insert(rest.begin(), tmp);
-        LLVMMetadataRef n = LLVMMDNodeInContext2(ctx_, rest.data(), rest.size());
+        LLVMMetadataRef n = LLVMMDNodeInContext2(_ctx, rest.data(), rest.size());
         LLVMMetadataReplaceAllUsesWith(tmp, n); // deletes tmp; n is now distinct
         return n;
     }
     LLVMMetadataRef aliasScopeNode(uint32_t i)
     {
-        if(scopeNodes_.empty())
+        if(_scopeNodes.empty())
         {
             std::vector<LLVMMetadataRef> domains;
-            for(const std::string& d : k_.aliasDomains)
+            for(const std::string& d : _k.aliasDomains)
             {
                 std::vector<LLVMMetadataRef> ops;
                 if(!d.empty())
-                    ops.push_back(LLVMMDStringInContext2(ctx_, d.data(), d.size()));
+                {
+                    ops.push_back(LLVMMDStringInContext2(_ctx, d.data(), d.size()));
+                }
                 domains.push_back(selfRefNode(ops));
             }
-            for(const AliasScope& sc : k_.aliasScopes)
+            for(const AliasScope& sc : _k.aliasScopes)
             {
                 std::vector<LLVMMetadataRef> ops = {domains[sc.domain]};
                 if(!sc.name.empty())
-                    ops.push_back(LLVMMDStringInContext2(ctx_, sc.name.data(), sc.name.size()));
-                scopeNodes_.push_back(selfRefNode(ops));
+                {
+                    ops.push_back(LLVMMDStringInContext2(_ctx, sc.name.data(), sc.name.size()));
+                }
+                _scopeNodes.push_back(selfRefNode(ops));
             }
         }
-        return scopeNodes_[i];
+        return _scopeNodes[i];
     }
     void aliasMd(const Op& op, LLVMValueRef inst)
     {
-        if(tagAlias_ && (!op.aliasScopes.empty() || !op.noalias.empty()))
+        if(_tagAlias && (!op.aliasScopes.empty() || !op.noalias.empty()))
         {
             // Inside an alwaysinline device function: LLVM's inliner would deep-clone the scope and domain
             // nodes at every call site (ScopedAliasMetadataDeepCloner), so the copies would no longer be
@@ -507,23 +592,23 @@ private:
             // index, a uniqued node the inliner copies as is) instead; resolveAliasTags() attaches the
             // kernel's own nodes after the device functions are inlined.
             LLVMMetadataRef ix = LLVMValueAsMetadata(
-                LLVMConstInt(LLVMInt32TypeInContext(ctx_), tagged_.size(), 0));
-            tagged_.push_back(&op);
+                LLVMConstInt(LLVMInt32TypeInContext(_ctx), _tagged.size(), 0));
+            _tagged.push_back(&op);
             LLVMSetMetadata(
-                inst, tagKind(), LLVMMetadataAsValue(ctx_, LLVMMDNodeInContext2(ctx_, &ix, 1)));
+                inst, tagKind(), LLVMMetadataAsValue(_ctx, LLVMMDNodeInContext2(_ctx, &ix, 1)));
             return;
         }
         attachAlias(op, inst);
     }
     unsigned tagKind()
     {
-        return LLVMGetMDKindIDInContext(ctx_, "jitkc.alias", 9);
+        return LLVMGetMDKindIDInContext(_ctx, "jitkc.alias", 9);
     }
 
 public:
     bool hasAliasTags() const
     {
-        return !tagged_.empty();
+        return !_tagged.empty();
     }
     // After the alwaysinline device functions are inlined: every tagged instruction (in the kernel and in
     // any function left) gets the !alias.scope / !noalias of its BIR op, built from the kernel's scope
@@ -531,36 +616,47 @@ public:
     void resolveAliasTags()
     {
         const unsigned kind = tagKind();
-        for(LLVMValueRef f = LLVMGetFirstFunction(mod_); f; f = LLVMGetNextFunction(f))
-            for(LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(f); bb;
+        for(LLVMValueRef f = LLVMGetFirstFunction(_mod); f != nullptr; f = LLVMGetNextFunction(f))
+        {
+            for(LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(f); bb != nullptr;
                 bb = LLVMGetNextBasicBlock(bb))
-                for(LLVMValueRef in = LLVMGetFirstInstruction(bb); in;
+            {
+                for(LLVMValueRef in = LLVMGetFirstInstruction(bb); in != nullptr;
                     in = LLVMGetNextInstruction(in))
                 {
                     LLVMValueRef tag = LLVMGetMetadata(in, kind);
-                    if(!tag)
+                    if(tag == nullptr)
+                    {
                         continue;
+                    }
                     LLVMValueRef ix = nullptr;
                     LLVMGetMDNodeOperands(tag, &ix);
-                    attachAlias(*tagged_[LLVMConstIntGetZExtValue(ix)], in);
+                    attachAlias(*_tagged[LLVMConstIntGetZExtValue(ix)], in);
                     LLVMSetMetadata(in, kind, nullptr);
                 }
+            }
+        }
     }
 
 private:
     void attachAlias(const Op& op, LLVMValueRef inst)
     {
-        auto list = [&](const std::vector<uint32_t>& ids, const char* kind) {
+        const auto list = [&](const std::vector<uint32_t>& ids, const char* kind) {
             if(ids.empty())
+            {
                 return;
+            }
             std::vector<LLVMMetadataRef> ns;
-            for(uint32_t i : ids)
+            ns.reserve(ids.size());
+            for(const uint32_t i : ids)
+            {
                 ns.push_back(aliasScopeNode(i));
+            }
             LLVMValueRef node
-                = LLVMMetadataAsValue(ctx_, LLVMMDNodeInContext2(ctx_, ns.data(), ns.size()));
+                = LLVMMetadataAsValue(_ctx, LLVMMDNodeInContext2(_ctx, ns.data(), ns.size()));
             LLVMSetMetadata(
                 inst,
-                LLVMGetMDKindIDInContext(ctx_, kind, static_cast<unsigned>(strlen(kind))),
+                LLVMGetMDKindIDInContext(_ctx, kind, static_cast<unsigned>(strlen(kind))),
                 node);
         };
         list(op.aliasScopes, "alias.scope");
@@ -569,8 +665,10 @@ private:
 
     void atomicAccess(const Op& op, LLVMValueRef inst)
     {
-        if(op.mem.ordering == Ordering::NotAtomic)
+        if(op.mem.ordering == Ordering::NOT_ATOMIC)
+        {
             return;
+        }
         LLVMSetOrdering(inst, ordering(op.mem.ordering));
         LLVMSetAtomicSyncScopeID(inst, scopeId(op.mem.scope));
     }
@@ -580,283 +678,324 @@ private:
         for(const Op* op : r.ops)
         {
             if(auto e = emit(*op); !e.empty())
+            {
                 return e;
+            }
         }
         return {};
     }
 
     void branchIfOpen(LLVMBasicBlockRef to)
     {
-        if(!LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(b_)))
-            LLVMBuildBr(b_, to);
+        if(LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(_b)) == nullptr)
+        {
+            LLVMBuildBr(_b, to);
+        }
     }
 
     std::string emit(const Op& op)
     {
-        const Type rt = op.result ? op.result->type : Type::voidTy();
-        auto set = [&](LLVMValueRef x) {
+        const Type rt = (op.result != nullptr) ? op.result->type : Type::voidTy();
+        const auto set = [&](LLVMValueRef x) {
             if(op.fmf && LLVMIsAInstruction(x) && LLVMCanValueUseFastMathFlags(x))
+            {
                 LLVMSetFastMathFlags(x, op.fmf);
+            }
             // jitkc.ir_flags (constant-folded results are not instructions and carry no flags).
             if(op.irFlags && LLVMIsAInstruction(x))
             {
-                const bool intArith = (op.kind == OpKind::Add || op.kind == OpKind::Sub
-                                       || op.kind == OpKind::Mul || op.kind == OpKind::Shl)
+                const bool intArith = (op.kind == OpKind::ADD || op.kind == OpKind::SUB
+                                       || op.kind == OpKind::MUL || op.kind == OpKind::SHL)
                                       && !rt.isFloatElem();
                 if(intArith && (op.irFlags & 1))
+                {
                     LLVMSetNSW(x, 1);
+                }
                 if(intArith && (op.irFlags & 2))
+                {
                     LLVMSetNUW(x, 1);
-                if(op.kind == OpKind::PtrAdd && (op.irFlags & 4))
+                }
+                if(op.kind == OpKind::PTR_ADD && (op.irFlags & 4))
+                {
                     LLVMSetIsInBounds(x, 1);
+                }
             }
-            vals_[op.result->id] = x;
+            _vals[op.result->id] = x;
         };
-        auto a = [&](size_t i) { return v(op.operands[i]); };
+        const auto a = [&](size_t i) { return v(op.operands[i]); };
         const Type at = op.operands.empty() ? Type::voidTy() : op.operands[0]->type;
         const bool fl = at.isFloatElem();
         switch(op.kind)
         {
-        case OpKind::ConstInt:
+        case OpKind::CONST_INT:
         {
             LLVMValueRef c
                 = LLVMConstInt(scalar(rt.scalar), static_cast<unsigned long long>(op.intAttr), 1);
             set(rt.isVector() ? splat(c, rt.lanes) : c);
             return {};
         }
-        case OpKind::ConstFloat:
+        case OpKind::CONST_FLOAT:
         {
             LLVMValueRef c = LLVMConstReal(scalar(rt.scalar), op.floatAttr);
             set(rt.isVector() ? splat(c, rt.lanes) : c);
             return {};
         }
-        case OpKind::Add:
-            set(fl ? LLVMBuildFAdd(b_, a(0), a(1), "") : LLVMBuildAdd(b_, a(0), a(1), ""));
+        case OpKind::ADD:
+            set(fl ? LLVMBuildFAdd(_b, a(0), a(1), "") : LLVMBuildAdd(_b, a(0), a(1), ""));
             return {};
-        case OpKind::Sub:
-            set(fl ? LLVMBuildFSub(b_, a(0), a(1), "") : LLVMBuildSub(b_, a(0), a(1), ""));
+        case OpKind::SUB:
+            set(fl ? LLVMBuildFSub(_b, a(0), a(1), "") : LLVMBuildSub(_b, a(0), a(1), ""));
             return {};
-        case OpKind::Mul:
-            set(fl ? LLVMBuildFMul(b_, a(0), a(1), "") : LLVMBuildMul(b_, a(0), a(1), ""));
+        case OpKind::MUL:
+            set(fl ? LLVMBuildFMul(_b, a(0), a(1), "") : LLVMBuildMul(_b, a(0), a(1), ""));
             return {};
         // Integer div/rem truncate toward zero (C semantics); op.isUnsigned selects udiv/urem.
-        case OpKind::Div:
-            set(fl              ? LLVMBuildFDiv(b_, a(0), a(1), "")
-                : op.isUnsigned ? LLVMBuildUDiv(b_, a(0), a(1), "")
-                                : LLVMBuildSDiv(b_, a(0), a(1), ""));
+        case OpKind::DIV:
+            set(byOperandKind(fl, op.isUnsigned, &LLVMBuildFDiv, &LLVMBuildUDiv, &LLVMBuildSDiv)(
+                _b, a(0), a(1), ""));
             return {};
-        case OpKind::Rem:
-            set(fl              ? LLVMBuildFRem(b_, a(0), a(1), "")
-                : op.isUnsigned ? LLVMBuildURem(b_, a(0), a(1), "")
-                                : LLVMBuildSRem(b_, a(0), a(1), ""));
+        case OpKind::REM:
+            set(byOperandKind(fl, op.isUnsigned, &LLVMBuildFRem, &LLVMBuildURem, &LLVMBuildSRem)(
+                _b, a(0), a(1), ""));
             return {};
-        case OpKind::Min:
-            set(callIntrinsic(std::string(fl              ? "llvm.minnum"
-                                          : op.isUnsigned ? "llvm.umin"
-                                                          : "llvm.smin")
+        case OpKind::MIN:
+            set(callIntrinsic(std::string(byOperandKind<const char*>(
+                                  fl, op.isUnsigned, "llvm.minnum", "llvm.umin", "llvm.smin"))
                                   + mangle(at),
                               type(at),
                               {a(0), a(1)}));
             return {};
-        case OpKind::Max:
-            set(callIntrinsic(std::string(fl              ? "llvm.maxnum"
-                                          : op.isUnsigned ? "llvm.umax"
-                                                          : "llvm.smax")
+        case OpKind::MAX:
+            set(callIntrinsic(std::string(byOperandKind<const char*>(
+                                  fl, op.isUnsigned, "llvm.maxnum", "llvm.umax", "llvm.smax"))
                                   + mangle(at),
                               type(at),
                               {a(0), a(1)}));
             return {};
-        case OpKind::And:
-            set(LLVMBuildAnd(b_, a(0), a(1), ""));
+        case OpKind::AND:
+            set(LLVMBuildAnd(_b, a(0), a(1), ""));
             return {};
-        case OpKind::Or:
-            set(LLVMBuildOr(b_, a(0), a(1), ""));
+        case OpKind::OR:
+            set(LLVMBuildOr(_b, a(0), a(1), ""));
             return {};
-        case OpKind::Xor:
-            set(LLVMBuildXor(b_, a(0), a(1), ""));
+        case OpKind::XOR:
+            set(LLVMBuildXor(_b, a(0), a(1), ""));
             return {};
-        case OpKind::Shl:
-            set(LLVMBuildShl(b_, a(0), a(1), ""));
+        case OpKind::SHL:
+            set(LLVMBuildShl(_b, a(0), a(1), ""));
             return {};
-        case OpKind::Shr:
-            set(op.isUnsigned ? LLVMBuildLShr(b_, a(0), a(1), "")
-                              : LLVMBuildAShr(b_, a(0), a(1), ""));
+        case OpKind::SHR:
+            set(op.isUnsigned ? LLVMBuildLShr(_b, a(0), a(1), "")
+                              : LLVMBuildAShr(_b, a(0), a(1), ""));
             return {};
-        case OpKind::Neg:
-            set(fl ? LLVMBuildFNeg(b_, a(0), "") : LLVMBuildNeg(b_, a(0), ""));
+        case OpKind::NEG:
+            set(fl ? LLVMBuildFNeg(_b, a(0), "") : LLVMBuildNeg(_b, a(0), ""));
             return {};
-        case OpKind::Not:
-            set(LLVMBuildNot(b_, a(0), ""));
+        case OpKind::NOT:
+            set(LLVMBuildNot(_b, a(0), ""));
             return {};
-        case OpKind::Sqrt:
+        case OpKind::SQRT:
             set(callIntrinsic("llvm.sqrt" + mangle(at), type(at), {a(0)}));
             return {};
-        case OpKind::Rsqrt:
+        case OpKind::RSQRT:
         {
             LLVMValueRef s = callIntrinsic("llvm.sqrt" + mangle(at), type(at), {a(0)});
             LLVMValueRef one = LLVMConstReal(scalar(at.scalar), 1.0);
-            set(LLVMBuildFDiv(b_, at.isVector() ? splat(one, at.lanes) : one, s, ""));
+            set(LLVMBuildFDiv(_b, at.isVector() ? splat(one, at.lanes) : one, s, ""));
             return {};
         }
-        case OpKind::Exp:
+        case OpKind::EXP:
             set(callIntrinsic("llvm.exp" + mangle(at), type(at), {a(0)}));
             return {};
-        case OpKind::Exp2:
+        case OpKind::EXP2:
             set(callIntrinsic("llvm.exp2" + mangle(at), type(at), {a(0)}));
             return {};
-        case OpKind::Log:
+        case OpKind::LOG:
             set(callIntrinsic("llvm.log" + mangle(at), type(at), {a(0)}));
             return {};
-        case OpKind::Log2:
+        case OpKind::LOG2:
             set(callIntrinsic("llvm.log2" + mangle(at), type(at), {a(0)}));
             return {};
-        case OpKind::Floor:
+        case OpKind::FLOOR:
             set(callIntrinsic("llvm.floor" + mangle(at), type(at), {a(0)}));
             return {};
-        case OpKind::Ceil:
+        case OpKind::CEIL:
             set(callIntrinsic("llvm.ceil" + mangle(at), type(at), {a(0)}));
             return {};
-        case OpKind::Abs:
+        case OpKind::ABS:
             if(fl)
+            {
                 set(callIntrinsic("llvm.fabs" + mangle(at), type(at), {a(0)}));
+            }
             else
+            {
                 set(callIntrinsic("llvm.abs" + mangle(at),
                                   type(at),
-                                  {a(0), LLVMConstInt(LLVMInt1TypeInContext(ctx_), 0, 0)}));
+                                  {a(0), LLVMConstInt(LLVMInt1TypeInContext(_ctx), 0, 0)}));
+            }
             return {};
-        case OpKind::Fma:
+        case OpKind::FMA:
             set(callIntrinsic("llvm.fma" + mangle(at), type(at), {a(0), a(1), a(2)}));
             return {};
-        case OpKind::Cmp:
+        case OpKind::CMP:
         {
-            static const LLVMIntPredicate ip[]
+            static const std::array<LLVMIntPredicate, 6> s_ip
                 = {LLVMIntSLT, LLVMIntSLE, LLVMIntSGT, LLVMIntSGE, LLVMIntEQ, LLVMIntNE};
-            static const LLVMIntPredicate up[]
+            static const std::array<LLVMIntPredicate, 6> s_up
                 = {LLVMIntULT, LLVMIntULE, LLVMIntUGT, LLVMIntUGE, LLVMIntEQ, LLVMIntNE};
-            static const LLVMRealPredicate fp[] = {LLVMRealOLT,
-                                                   LLVMRealOLE,
-                                                   LLVMRealOGT,
-                                                   LLVMRealOGE,
-                                                   LLVMRealOEQ,
-                                                   LLVMRealUNE,
-                                                   LLVMRealORD,
-                                                   LLVMRealUNO,
-                                                   LLVMRealONE,
-                                                   LLVMRealUEQ,
-                                                   LLVMRealULT,
-                                                   LLVMRealULE,
-                                                   LLVMRealUGT,
-                                                   LLVMRealUGE};
-            set(fl ? LLVMBuildFCmp(b_, fp[op.intAttr], a(0), a(1), "")
-                   : LLVMBuildICmp(b_, (op.isUnsigned ? up : ip)[op.intAttr], a(0), a(1), ""));
+            static const std::array<LLVMRealPredicate, 14> s_fp = {LLVMRealOLT,
+                                                                   LLVMRealOLE,
+                                                                   LLVMRealOGT,
+                                                                   LLVMRealOGE,
+                                                                   LLVMRealOEQ,
+                                                                   LLVMRealUNE,
+                                                                   LLVMRealORD,
+                                                                   LLVMRealUNO,
+                                                                   LLVMRealONE,
+                                                                   LLVMRealUEQ,
+                                                                   LLVMRealULT,
+                                                                   LLVMRealULE,
+                                                                   LLVMRealUGT,
+                                                                   LLVMRealUGE};
+            set(fl ? LLVMBuildFCmp(_b, s_fp[op.intAttr], a(0), a(1), "")
+                   : LLVMBuildICmp(_b, (op.isUnsigned ? s_up : s_ip)[op.intAttr], a(0), a(1), ""));
             return {};
         }
-        case OpKind::Select:
-            set(LLVMBuildSelect(b_, a(0), a(1), a(2), ""));
+        case OpKind::SELECT:
+            set(LLVMBuildSelect(_b, a(0), a(1), a(2), ""));
             return {};
-        case OpKind::Cast:
+        case OpKind::CAST:
         {
             const Type& from = at;
             LLVMTypeRef to = type(rt);
             if(op.intAttr == 1) // v:trunc(T)
             {
-                set(LLVMBuildTrunc(b_, a(0), to, ""));
+                set(LLVMBuildTrunc(_b, a(0), to, ""));
                 return {};
             }
             if(op.isUnsigned) // v:ucast(T)
             {
                 if(from.isFloatElem())
-                    set(LLVMBuildFPToUI(b_, a(0), to, ""));
+                {
+                    set(LLVMBuildFPToUI(_b, a(0), to, ""));
+                }
                 else if(rt.isFloatElem())
-                    set(LLVMBuildUIToFP(b_, a(0), to, ""));
+                {
+                    set(LLVMBuildUIToFP(_b, a(0), to, ""));
+                }
                 else
-                    set(LLVMBuildIntCast2(b_, a(0), to, 0, ""));
+                {
+                    set(LLVMBuildIntCast2(_b, a(0), to, 0, ""));
+                }
                 return {};
             }
             if(from.isFloatElem() && rt.isFloatElem())
-                set(LLVMBuildFPCast(b_, a(0), to, ""));
+            {
+                set(LLVMBuildFPCast(_b, a(0), to, ""));
+            }
             else if(from.isFloatElem())
-                set(LLVMBuildFPToSI(b_, a(0), to, ""));
+            {
+                set(LLVMBuildFPToSI(_b, a(0), to, ""));
+            }
             else if(rt.isFloatElem())
-                set(from.scalar == Scalar::I1 ? LLVMBuildUIToFP(b_, a(0), to, "")
-                                              : LLVMBuildSIToFP(b_, a(0), to, ""));
+            {
+                set(from.scalar == Scalar::I1 ? LLVMBuildUIToFP(_b, a(0), to, "")
+                                              : LLVMBuildSIToFP(_b, a(0), to, ""));
+            }
             else if(rt.scalar == Scalar::I1)
-                set(LLVMBuildICmp(b_, LLVMIntNE, a(0), LLVMConstNull(type(from)), ""));
+            {
+                set(LLVMBuildICmp(_b, LLVMIntNE, a(0), LLVMConstNull(type(from)), ""));
+            }
             else
-                set(LLVMBuildIntCast2(b_, a(0), to, from.scalar == Scalar::I1 ? 0 : 1, ""));
+            {
+                set(LLVMBuildIntCast2(_b, a(0), to, from.scalar == Scalar::I1 ? 0 : 1, ""));
+            }
             return {};
         }
-        case OpKind::Bitcast:
+        case OpKind::BITCAST:
             if(!op.operands[0]->type.isPointer() && rt.isPointer())
-                set(LLVMBuildIntToPtr(b_, a(0), type(rt), ""));
+            {
+                set(LLVMBuildIntToPtr(_b, a(0), type(rt), ""));
+            }
             else if(op.operands[0]->type.isPointer() && !rt.isPointer())
-                set(LLVMBuildPtrToInt(b_, a(0), type(rt), ""));
+            {
+                set(LLVMBuildPtrToInt(_b, a(0), type(rt), ""));
+            }
             else
-                set(LLVMBuildBitCast(b_, a(0), type(rt), ""));
+            {
+                set(LLVMBuildBitCast(_b, a(0), type(rt), ""));
+            }
             return {};
-        case OpKind::Opaque:
+        case OpKind::OPAQUE_VALUE:
         {
             LLVMTypeRef t = type(rt);
             LLVMTypeRef fty = LLVMFunctionType(t, &t, 1, 0);
             // intAttr bit 0: SGPR ("=s,0") instead of VGPR; bit 1: no side effect (movable).
-            const char* cons = (op.intAttr & 1) ? "=s,0" : "=v,0";
+            const char* cons = ((op.intAttr & 1) != 0) ? "=s,0" : "=v,0";
             LLVMValueRef asmv = LLVMGetInlineAsm(fty,
                                                  const_cast<char*>(""),
                                                  0,
                                                  const_cast<char*>(cons),
                                                  4,
-                                                 (op.intAttr & 2) ? 0 : 1,
+                                                 ((op.intAttr & 2) != 0) ? 0 : 1,
                                                  0,
                                                  LLVMInlineAsmDialectATT,
                                                  0);
             LLVMValueRef arg = a(0);
-            set(LLVMBuildCall2(b_, fty, asmv, &arg, 1, ""));
+            set(LLVMBuildCall2(_b, fty, asmv, &arg, 1, ""));
             return {};
         }
-        case OpKind::PtrAdd:
+        case OpKind::PTR_ADD:
         {
             LLVMValueRef idx = a(1);
             LLVMTypeRef elem = op.operands[0]->type.lanes > 1
                                    ? LLVMVectorType(scalar(at.scalar), at.lanes)
                                    : scalar(at.scalar);
-            set(LLVMBuildGEP2(b_, elem, a(0), &idx, 1, ""));
+            set(LLVMBuildGEP2(_b, elem, a(0), &idx, 1, ""));
             return {};
         }
-        case OpKind::Gep:
+        case OpKind::GEP:
         {
             auto agg = parseAggType(op.strAttr);
             if(!agg)
+            {
                 return "codegen: bad gep type '" + op.strAttr + "'";
+            }
             LLVMTypeRef ty = type(agg->elem);
             for(size_t i = agg->dims.size(); i-- > 0;)
+            {
                 ty = LLVMArrayType2(ty, agg->dims[i]);
+            }
             std::vector<LLVMValueRef> ix;
             for(size_t i = 1; i < op.operands.size(); ++i)
+            {
                 ix.push_back(a(i));
+            }
             // jitkc.ir_flags: inbounds and nuw are the GEP's own no-wrap flags (also on a GEP the builder
             // folds into a constant expression, e.g. constant indices into an LDS global).
-            LLVMGEPNoWrapFlags nw = ((op.irFlags & 4) ? LLVMGEPFlagInBounds : 0)
-                                    | ((op.irFlags & 2) ? LLVMGEPFlagNUW : 0);
-            vals_[op.result->id] = LLVMBuildGEPWithNoWrapFlags(
-                b_, ty, a(0), ix.data(), static_cast<unsigned>(ix.size()), "", nw);
+            const LLVMGEPNoWrapFlags nw = (((op.irFlags & 4) != 0) ? LLVMGEPFlagInBounds : 0)
+                                          | (((op.irFlags & 2) != 0) ? LLVMGEPFlagNUW : 0);
+            _vals[op.result->id] = LLVMBuildGEPWithNoWrapFlags(
+                _b, ty, a(0), ix.data(), static_cast<unsigned>(ix.size()), "", nw);
             return {};
         }
-        case OpKind::Load:
+        case OpKind::LOAD:
         {
-            LLVMValueRef l = LLVMBuildLoad2(b_, type(rt), a(0), "");
-            LLVMSetAlignment(l, op.align ? op.align : naturalAlign(rt));
+            LLVMValueRef l = LLVMBuildLoad2(_b, type(rt), a(0), "");
+            LLVMSetAlignment(l, (op.align != 0u) ? op.align : naturalAlign(rt));
             if(op.hasRange)
             {
                 // !range !{lo, hi + 1} (half-open in LLVM; the BIR range is inclusive).
                 LLVMTypeRef it = scalar(rt.scalar);
-                LLVMMetadataRef r[2]
+                std::array<LLVMMetadataRef, 2> r
                     = {LLVMValueAsMetadata(
                            LLVMConstInt(it, static_cast<unsigned long long>(op.rangeLo), 1)),
                        LLVMValueAsMetadata(
                            LLVMConstInt(it, static_cast<unsigned long long>(op.rangeHi) + 1, 1))};
-                LLVMSetMetadata(l,
-                                LLVMGetMDKindIDInContext(ctx_, "range", 5),
-                                LLVMMetadataAsValue(ctx_, LLVMMDNodeInContext2(ctx_, r, 2)));
+                LLVMSetMetadata(
+                    l,
+                    LLVMGetMDKindIDInContext(_ctx, "range", 5),
+                    LLVMMetadataAsValue(_ctx, LLVMMDNodeInContext2(_ctx, r.data(), r.size())));
             }
             memFlags(op, l);
             atomicAccess(op, l);
@@ -865,43 +1004,47 @@ private:
             set(l);
             return {};
         }
-        case OpKind::Store:
+        case OpKind::STORE:
         {
-            LLVMValueRef s = LLVMBuildStore(b_, a(1), a(0));
-            LLVMSetAlignment(s, op.align ? op.align : naturalAlign(op.operands[1]->type));
+            LLVMValueRef s = LLVMBuildStore(_b, a(1), a(0));
+            LLVMSetAlignment(s, (op.align != 0u) ? op.align : naturalAlign(op.operands[1]->type));
             memFlags(op, s);
             atomicAccess(op, s);
             memMd(op, s);
             aliasMd(op, s);
             return {};
         }
-        case OpKind::AtomicRmw:
+        case OpKind::ATOMIC_RMW:
         {
-            static const LLVMAtomicRMWBinOp ops[] = {LLVMAtomicRMWBinOpAdd,
-                                                     LLVMAtomicRMWBinOpSub,
-                                                     LLVMAtomicRMWBinOpAnd,
-                                                     LLVMAtomicRMWBinOpOr,
-                                                     LLVMAtomicRMWBinOpXor,
-                                                     LLVMAtomicRMWBinOpXchg,
-                                                     LLVMAtomicRMWBinOpMax,
-                                                     LLVMAtomicRMWBinOpMin,
-                                                     LLVMAtomicRMWBinOpUMax,
-                                                     LLVMAtomicRMWBinOpUMin,
-                                                     LLVMAtomicRMWBinOpFAdd,
-                                                     LLVMAtomicRMWBinOpFSub,
-                                                     LLVMAtomicRMWBinOpFMax,
-                                                     LLVMAtomicRMWBinOpFMin};
-            LLVMValueRef x = LLVMBuildAtomicRMWSyncScope(
-                b_, ops[op.intAttr], a(0), a(1), ordering(op.mem.ordering), scopeId(op.mem.scope));
+            static const std::array<LLVMAtomicRMWBinOp, 14> s_ops = {LLVMAtomicRMWBinOpAdd,
+                                                                     LLVMAtomicRMWBinOpSub,
+                                                                     LLVMAtomicRMWBinOpAnd,
+                                                                     LLVMAtomicRMWBinOpOr,
+                                                                     LLVMAtomicRMWBinOpXor,
+                                                                     LLVMAtomicRMWBinOpXchg,
+                                                                     LLVMAtomicRMWBinOpMax,
+                                                                     LLVMAtomicRMWBinOpMin,
+                                                                     LLVMAtomicRMWBinOpUMax,
+                                                                     LLVMAtomicRMWBinOpUMin,
+                                                                     LLVMAtomicRMWBinOpFAdd,
+                                                                     LLVMAtomicRMWBinOpFSub,
+                                                                     LLVMAtomicRMWBinOpFMax,
+                                                                     LLVMAtomicRMWBinOpFMin};
+            LLVMValueRef x = LLVMBuildAtomicRMWSyncScope(_b,
+                                                         s_ops[op.intAttr],
+                                                         a(0),
+                                                         a(1),
+                                                         ordering(op.mem.ordering),
+                                                         scopeId(op.mem.scope));
             memFlags(op, x);
             memMd(op, x);
             aliasMd(op, x);
             set(x);
             return {};
         }
-        case OpKind::AtomicCas:
+        case OpKind::ATOMIC_CAS:
         {
-            LLVMValueRef x = LLVMBuildAtomicCmpXchgSyncScope(b_,
+            LLVMValueRef x = LLVMBuildAtomicCmpXchgSyncScope(_b,
                                                              a(0),
                                                              a(1),
                                                              a(2),
@@ -909,18 +1052,20 @@ private:
                                                              ordering(op.mem.failOrdering),
                                                              scopeId(op.mem.scope));
             if(op.mem.weak)
+            {
                 LLVMSetWeak(x, 1);
+            }
             memFlags(op, x);
             memMd(op, x);
             aliasMd(op, x);
-            vals_[op.results[0]->id] = LLVMBuildExtractValue(b_, x, 0, "");
-            vals_[op.results[1]->id] = LLVMBuildExtractValue(b_, x, 1, "");
+            _vals[op.results[0]->id] = LLVMBuildExtractValue(_b, x, 0, "");
+            _vals[op.results[1]->id] = LLVMBuildExtractValue(_b, x, 1, "");
             return {};
         }
-        case OpKind::Fence:
-            LLVMBuildFenceSyncScope(b_, ordering(op.mem.ordering), scopeId(op.mem.scope), "");
+        case OpKind::FENCE:
+            LLVMBuildFenceSyncScope(_b, ordering(op.mem.ordering), scopeId(op.mem.scope), "");
             return {};
-        case OpKind::InlineAsm:
+        case OpKind::INLINE_ASM:
         {
             std::vector<LLVMTypeRef> tys;
             std::vector<LLVMValueRef> args;
@@ -934,9 +1079,12 @@ private:
             if(!op.results.empty())
             {
                 std::vector<LLVMTypeRef> fs;
+                fs.reserve(op.results.size());
                 for(const Value* r : op.results)
+                {
                     fs.push_back(type(r->type));
-                ret = LLVMStructTypeInContext(ctx_, fs.data(), static_cast<unsigned>(fs.size()), 0);
+                }
+                ret = LLVMStructTypeInContext(_ctx, fs.data(), static_cast<unsigned>(fs.size()), 0);
             }
             LLVMTypeRef fty
                 = LLVMFunctionType(ret, tys.data(), static_cast<unsigned>(tys.size()), 0);
@@ -945,58 +1093,70 @@ private:
                                                  op.strAttr.size(),
                                                  const_cast<char*>(op.strAttr2.data()),
                                                  op.strAttr2.size(),
-                                                 (op.intAttr & 1) ? 1 : 0,
+                                                 ((op.intAttr & 1) != 0) ? 1 : 0,
                                                  0,
                                                  LLVMInlineAsmDialectATT,
                                                  0);
             LLVMValueRef c = LLVMBuildCall2(
-                b_, fty, asmv, args.data(), static_cast<unsigned>(args.size()), "");
-            if(op.result)
+                _b, fty, asmv, args.data(), static_cast<unsigned>(args.size()), "");
+            if(op.result != nullptr)
+            {
                 set(c);
+            }
             for(size_t i = 0; i < op.results.size(); ++i)
-                vals_[op.results[i]->id]
-                    = LLVMBuildExtractValue(b_, c, static_cast<unsigned>(i), "");
+            {
+                _vals[op.results[i]->id]
+                    = LLVMBuildExtractValue(_b, c, static_cast<unsigned>(i), "");
+            }
             return {};
         }
-        case OpKind::Shuffle:
+        case OpKind::SHUFFLE:
         {
             std::vector<LLVMValueRef> m;
-            LLVMTypeRef i32 = LLVMInt32TypeInContext(ctx_);
+            LLVMTypeRef i32 = LLVMInt32TypeInContext(_ctx);
             size_t pos = 0;
             while(pos <= op.strAttr.size())
             {
-                size_t c = op.strAttr.find(',', pos);
-                long lane = std::strtol(op.strAttr.c_str() + pos, nullptr, 10);
+                const size_t c = op.strAttr.find(',', pos);
+                const long lane = std::strtol(op.strAttr.c_str() + pos, nullptr, 10);
                 m.push_back(lane < 0 ? LLVMGetPoison(i32)
                                      : LLVMConstInt(i32, static_cast<unsigned long long>(lane), 0));
                 if(c == std::string::npos)
+                {
                     break;
+                }
                 pos = c + 1;
             }
             set(LLVMBuildShuffleVector(
-                b_, a(0), a(1), LLVMConstVector(m.data(), static_cast<unsigned>(m.size())), ""));
+                _b, a(0), a(1), LLVMConstVector(m.data(), static_cast<unsigned>(m.size())), ""));
             return {};
         }
-        case OpKind::Repeat:
+        case OpKind::REPEAT:
         {
-            LLVMBasicBlockRef body = LLVMAppendBasicBlockInContext(ctx_, fn_, "repeat.body");
-            LLVMBasicBlockRef exit = LLVMAppendBasicBlockInContext(ctx_, fn_, "repeat.exit");
-            LLVMBuildBr(b_, body);
-            LLVMPositionBuilderAtEnd(b_, body);
+            LLVMBasicBlockRef body = LLVMAppendBasicBlockInContext(_ctx, _fn, "repeat.body");
+            LLVMBasicBlockRef exit = LLVMAppendBasicBlockInContext(_ctx, _fn, "repeat.exit");
+            LLVMBuildBr(_b, body);
+            LLVMPositionBuilderAtEnd(_b, body);
             if(auto e = region(*op.regions[0]); !e.empty())
+            {
                 return e;
-            if(k_.programOrderBlocks)
-                LLVMMoveBasicBlockAfter(exit, LLVMGetLastBasicBlock(fn_));
-            if(!LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(b_)))
-                LLVMBuildCondBr(b_, v(op.regions[0]->ops.back()->operands[0]), exit, body);
-            LLVMPositionBuilderAtEnd(b_, exit);
+            }
+            if(_k.programOrderBlocks)
+            {
+                LLVMMoveBasicBlockAfter(exit, LLVMGetLastBasicBlock(_fn));
+            }
+            if(LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(_b)) == nullptr)
+            {
+                LLVMBuildCondBr(_b, v(op.regions[0]->ops.back()->operands[0]), exit, body);
+            }
+            LLVMPositionBuilderAtEnd(_b, exit);
             return {};
         }
-        case OpKind::AtomicAdd:
+        case OpKind::ATOMIC_ADD:
         {
-            unsigned agent = LLVMGetSyncScopeID(ctx_, "agent", 5);
+            const unsigned agent = LLVMGetSyncScopeID(_ctx, "agent", 5);
             const Type& vt = op.operands[1]->type;
-            LLVMValueRef x = LLVMBuildAtomicRMWSyncScope(b_,
+            LLVMValueRef x = LLVMBuildAtomicRMWSyncScope(_b,
                                                          vt.isFloatElem() ? LLVMAtomicRMWBinOpFAdd
                                                                           : LLVMAtomicRMWBinOpAdd,
                                                          a(0),
@@ -1007,281 +1167,331 @@ private:
             set(x);
             return {};
         }
-        case OpKind::LdsAlloc:
+        case OpKind::LDS_ALLOC:
         {
             LLVMTypeRef arr = LLVMArrayType2(scalar(rt.scalar), static_cast<uint64_t>(op.intAttr));
             // Named by allocation order or by the kernel (Op::strAttr), never by op id: LLVM lays LDS out by
             // alignment, size, then name, so the name reaches the code object.
-            std::string name = "__jitkc_lds_" + op.strAttr;
+            const std::string name = "__jitkc_lds_" + op.strAttr;
             LLVMValueRef g = LLVMAddGlobalInAddressSpace(
-                mod_, arr, name.c_str(), static_cast<unsigned>(Space::Lds));
+                _mod, arr, name.c_str(), static_cast<unsigned>(Space::LDS));
             LLVMSetInitializer(g, LLVMGetUndef(arr));
             LLVMSetLinkage(g, LLVMInternalLinkage);
             LLVMSetAlignment(g, 16);
             set(g);
             return {};
         }
-        case OpKind::VarAlloc:
+        case OpKind::VAR_ALLOC:
         {
             // Allocas live in the entry block so SROA/mem2reg promotes them to registers.
-            LLVMBasicBlockRef cur = LLVMGetInsertBlock(b_);
-            LLVMValueRef first = LLVMGetFirstInstruction(entry_);
-            if(first)
-                LLVMPositionBuilderBefore(b_, first);
+            LLVMBasicBlockRef cur = LLVMGetInsertBlock(_b);
+            LLVMValueRef first = LLVMGetFirstInstruction(_entry);
+            if(first != nullptr)
+            {
+                LLVMPositionBuilderBefore(_b, first);
+            }
             else
-                LLVMPositionBuilderAtEnd(b_, entry_);
-            Type et = rt;
+            {
+                LLVMPositionBuilderAtEnd(_b, _entry);
+            }
+            const Type et = rt;
             LLVMTypeRef elem
                 = et.lanes > 1 ? LLVMVectorType(scalar(et.scalar), et.lanes) : scalar(et.scalar);
-            set(LLVMBuildAlloca(b_, elem, ""));
-            LLVMPositionBuilderAtEnd(b_, cur);
+            set(LLVMBuildAlloca(_b, elem, ""));
+            LLVMPositionBuilderAtEnd(_b, cur);
             return {};
         }
-        case OpKind::VecSplat:
+        case OpKind::VEC_SPLAT:
             set(splat(a(0), rt.lanes));
             return {};
-        case OpKind::VecExtract:
+        case OpKind::VEC_EXTRACT:
             set(LLVMBuildExtractElement(
-                b_, a(0), LLVMConstInt(LLVMInt32TypeInContext(ctx_), op.intAttr, 0), ""));
+                _b, a(0), LLVMConstInt(LLVMInt32TypeInContext(_ctx), op.intAttr, 0), ""));
             return {};
-        case OpKind::VecInsert:
+        case OpKind::VEC_INSERT:
             set(LLVMBuildInsertElement(
-                b_, a(0), a(1), LLVMConstInt(LLVMInt32TypeInContext(ctx_), op.intAttr, 0), ""));
+                _b, a(0), a(1), LLVMConstInt(LLVMInt32TypeInContext(_ctx), op.intAttr, 0), ""));
             return {};
-        case OpKind::VecBuild:
+        case OpKind::VEC_BUILD:
         {
             LLVMValueRef acc = LLVMGetUndef(type(rt));
             for(size_t i = 0; i < op.operands.size(); ++i)
+            {
                 acc = LLVMBuildInsertElement(
-                    b_, acc, a(i), LLVMConstInt(LLVMInt32TypeInContext(ctx_), i, 0), "");
+                    _b, acc, a(i), LLVMConstInt(LLVMInt32TypeInContext(_ctx), i, 0), "");
+            }
             set(acc);
             return {};
         }
-        case OpKind::ThreadId:
+        case OpKind::THREAD_ID:
         {
-            static const char* n[] = {"llvm.amdgcn.workitem.id.x",
-                                      "llvm.amdgcn.workitem.id.y",
-                                      "llvm.amdgcn.workitem.id.z"};
-            set(callIntrinsic(n[op.intAttr], LLVMInt32TypeInContext(ctx_), {}));
+            static const std::array<const char*, 3> s_n = {"llvm.amdgcn.workitem.id.x",
+                                                           "llvm.amdgcn.workitem.id.y",
+                                                           "llvm.amdgcn.workitem.id.z"};
+            set(callIntrinsic(s_n[op.intAttr], LLVMInt32TypeInContext(_ctx), {}));
             return {};
         }
-        case OpKind::BlockId:
+        case OpKind::BLOCK_ID:
         {
-            static const char* n[] = {"llvm.amdgcn.workgroup.id.x",
-                                      "llvm.amdgcn.workgroup.id.y",
-                                      "llvm.amdgcn.workgroup.id.z"};
-            set(callIntrinsic(n[op.intAttr], LLVMInt32TypeInContext(ctx_), {}));
+            static const std::array<const char*, 3> s_n = {"llvm.amdgcn.workgroup.id.x",
+                                                           "llvm.amdgcn.workgroup.id.y",
+                                                           "llvm.amdgcn.workgroup.id.z"};
+            set(callIntrinsic(s_n[op.intAttr], LLVMInt32TypeInContext(_ctx), {}));
             return {};
         }
-        case OpKind::Barrier:
+        case OpKind::BARRIER:
         {
             if(op.intAttr == 2)
             {
                 // Wave scope: lanes of one wave hand data over through LDS. No s_barrier; the
                 // wavefront fences keep the compiler from reordering the LDS ops across it.
-                unsigned wv = LLVMGetSyncScopeID(ctx_, "wavefront", 9);
-                LLVMBuildFenceSyncScope(b_, LLVMAtomicOrderingRelease, wv, "");
-                callIntrinsic("llvm.amdgcn.wave.barrier", LLVMVoidTypeInContext(ctx_), {});
-                LLVMBuildFenceSyncScope(b_, LLVMAtomicOrderingAcquire, wv, "");
+                const unsigned wv = LLVMGetSyncScopeID(_ctx, "wavefront", 9);
+                LLVMBuildFenceSyncScope(_b, LLVMAtomicOrderingRelease, wv, "");
+                callIntrinsic("llvm.amdgcn.wave.barrier", LLVMVoidTypeInContext(_ctx), {});
+                LLVMBuildFenceSyncScope(_b, LLVMAtomicOrderingAcquire, wv, "");
                 return {};
             }
-            unsigned wg = LLVMGetSyncScopeID(ctx_, "workgroup", 9);
-            LLVMValueRef rel = LLVMBuildFenceSyncScope(b_, LLVMAtomicOrderingRelease, wg, "");
-            callIntrinsic("llvm.amdgcn.s.barrier", LLVMVoidTypeInContext(ctx_), {});
-            LLVMValueRef acq = LLVMBuildFenceSyncScope(b_, LLVMAtomicOrderingAcquire, wg, "");
+            const unsigned wg = LLVMGetSyncScopeID(_ctx, "workgroup", 9);
+            LLVMValueRef rel = LLVMBuildFenceSyncScope(_b, LLVMAtomicOrderingRelease, wg, "");
+            callIntrinsic("llvm.amdgcn.s.barrier", LLVMVoidTypeInContext(_ctx), {});
+            LLVMValueRef acq = LLVMBuildFenceSyncScope(_b, LLVMAtomicOrderingAcquire, wg, "");
             if(op.intAttr == 1)
             {
                 // Memory model relaxation annotation: the fences only order the local (LDS) address space.
-                LLVMMetadataRef kv[2] = {LLVMMDStringInContext2(ctx_, "amdgpu-synchronize-as", 21),
-                                         LLVMMDStringInContext2(ctx_, "local", 5)};
-                LLVMValueRef md = LLVMMetadataAsValue(ctx_, LLVMMDNodeInContext2(ctx_, kv, 2));
-                unsigned kind = LLVMGetMDKindIDInContext(ctx_, "mmra", 4);
+                std::array<LLVMMetadataRef, 2> kv
+                    = {LLVMMDStringInContext2(_ctx, "amdgpu-synchronize-as", 21),
+                       LLVMMDStringInContext2(_ctx, "local", 5)};
+                LLVMValueRef md
+                    = LLVMMetadataAsValue(_ctx, LLVMMDNodeInContext2(_ctx, kv.data(), kv.size()));
+                const unsigned kind = LLVMGetMDKindIDInContext(_ctx, "mmra", 4);
                 LLVMSetMetadata(rel, kind, md);
                 LLVMSetMetadata(acq, kind, md);
             }
             return {};
         }
-        case OpKind::Intrinsic:
+        case OpKind::INTRINSIC:
         {
             if(LLVMLookupIntrinsicID(op.strAttr.c_str(), op.strAttr.size()) == 0)
+            {
                 return (op.loc.empty() ? "" : op.loc + ": ") + std::string("intrinsic: '")
                        + op.strAttr + "' is not an LLVM intrinsic";
+            }
             std::vector<LLVMValueRef> args;
+            args.reserve(op.operands.size());
             for(size_t i = 0; i < op.operands.size(); ++i)
+            {
                 args.push_back(a(i));
+            }
             if(op.intAttr == 1)
             {
                 // A struct-returning intrinsic: call it with {T, T, ...}, then hand the fields to the
                 // kernel as one vector (lane i = field i); the extract/insert pairs fold away.
                 std::vector<LLVMTypeRef> fields(rt.lanes, scalar(rt.scalar));
-                LLVMTypeRef st = LLVMStructTypeInContext(ctx_, fields.data(), rt.lanes, 0);
+                LLVMTypeRef st = LLVMStructTypeInContext(_ctx, fields.data(), rt.lanes, 0);
                 LLVMValueRef c = callIntrinsic(op.strAttr, st, args);
                 LLVMValueRef vec = LLVMGetUndef(type(rt));
                 for(uint32_t i = 0; i < rt.lanes; ++i)
-                    vec = LLVMBuildInsertElement(b_,
+                {
+                    vec = LLVMBuildInsertElement(_b,
                                                  vec,
-                                                 LLVMBuildExtractValue(b_, c, i, ""),
-                                                 LLVMConstInt(LLVMInt32TypeInContext(ctx_), i, 0),
+                                                 LLVMBuildExtractValue(_b, c, i, ""),
+                                                 LLVMConstInt(LLVMInt32TypeInContext(_ctx), i, 0),
                                                  "");
+                }
                 set(vec);
                 return {};
             }
             LLVMValueRef c = callIntrinsic(op.strAttr, type(rt), args);
             aliasMd(op, c);
-            if(op.result)
+            if(op.result != nullptr)
+            {
                 set(c);
+            }
             return {};
         }
-        case OpKind::For:
+        case OpKind::FOR:
         {
-            LLVMBasicBlockRef pre = LLVMGetInsertBlock(b_);
-            LLVMBasicBlockRef head = LLVMAppendBasicBlockInContext(ctx_, fn_, "for.head");
-            LLVMBasicBlockRef body = LLVMAppendBasicBlockInContext(ctx_, fn_, "for.body");
-            LLVMBasicBlockRef exit = LLVMAppendBasicBlockInContext(ctx_, fn_, "for.exit");
-            LLVMBuildBr(b_, head);
-            LLVMPositionBuilderAtEnd(b_, head);
-            LLVMValueRef iv = LLVMBuildPhi(b_, type(op.operands[0]->type), "iv");
-            vals_[op.regions[0]->arg->id] = iv;
+            LLVMBasicBlockRef pre = LLVMGetInsertBlock(_b);
+            LLVMBasicBlockRef head = LLVMAppendBasicBlockInContext(_ctx, _fn, "for.head");
+            LLVMBasicBlockRef body = LLVMAppendBasicBlockInContext(_ctx, _fn, "for.body");
+            LLVMBasicBlockRef exit = LLVMAppendBasicBlockInContext(_ctx, _fn, "for.exit");
+            LLVMBuildBr(_b, head);
+            LLVMPositionBuilderAtEnd(_b, head);
+            LLVMValueRef iv = LLVMBuildPhi(_b, type(op.operands[0]->type), "iv");
+            _vals[op.regions[0]->arg->id] = iv;
             // iter_args: one header phi per carried value, in declaration order, after iv's.
             const std::vector<Value*>& carried = op.regions[0]->iterArgs;
             std::vector<LLVMValueRef> cphis;
             for(const Value* c : carried)
             {
-                cphis.push_back(LLVMBuildPhi(b_, type(c->type), ""));
-                vals_[c->id] = cphis.back();
+                cphis.push_back(LLVMBuildPhi(_b, type(c->type), ""));
+                _vals[c->id] = cphis.back();
             }
-            LLVMBuildCondBr(b_, LLVMBuildICmp(b_, LLVMIntSLT, iv, a(1), ""), body, exit);
-            LLVMPositionBuilderAtEnd(b_, body);
+            LLVMBuildCondBr(_b, LLVMBuildICmp(_b, LLVMIntSLT, iv, a(1), ""), body, exit);
+            LLVMPositionBuilderAtEnd(_b, body);
             if(auto e = region(*op.regions[0]); !e.empty())
-                return e;
-            if(k_.programOrderBlocks)
-                LLVMMoveBasicBlockAfter(exit, LLVMGetLastBasicBlock(fn_));
-            LLVMBasicBlockRef latch = LLVMGetInsertBlock(b_);
-            LLVMValueRef next = nullptr;
-            if(!LLVMGetBasicBlockTerminator(latch))
             {
-                next = LLVMBuildAdd(b_, iv, a(2), "iv.next");
-                // jitkc.ir_flags around the jitkc.for_ call: the induction step gets the wrap flags.
-                if(LLVMIsAInstruction(next) && (op.irFlags & 1))
-                    LLVMSetNSW(next, 1);
-                if(LLVMIsAInstruction(next) && (op.irFlags & 2))
-                    LLVMSetNUW(next, 1);
-                LLVMBuildBr(b_, head);
+                return e;
             }
-            LLVMValueRef inV[2] = {a(0), next};
-            LLVMBasicBlockRef inB[2] = {pre, latch};
-            LLVMAddIncoming(iv, inV, inB, next ? 2 : 1);
+            if(_k.programOrderBlocks)
+            {
+                LLVMMoveBasicBlockAfter(exit, LLVMGetLastBasicBlock(_fn));
+            }
+            LLVMBasicBlockRef latch = LLVMGetInsertBlock(_b);
+            LLVMValueRef next = nullptr;
+            if(LLVMGetBasicBlockTerminator(latch) == nullptr)
+            {
+                next = LLVMBuildAdd(_b, iv, a(2), "iv.next");
+                // jitkc.ir_flags around the jitkc.for_ call: the induction step gets the wrap flags.
+                if((LLVMIsAInstruction(next) != nullptr) && ((op.irFlags & 1) != 0))
+                {
+                    LLVMSetNSW(next, 1);
+                }
+                if((LLVMIsAInstruction(next) != nullptr) && ((op.irFlags & 2) != 0))
+                {
+                    LLVMSetNUW(next, 1);
+                }
+                LLVMBuildBr(_b, head);
+            }
+            std::array<LLVMValueRef, 2> inV = {a(0), next};
+            std::array<LLVMBasicBlockRef, 2> inB = {pre, latch};
+            LLVMAddIncoming(iv, inV.data(), inB.data(), (next != nullptr) ? 2 : 1);
             const Op* yield = carried.empty() ? nullptr : op.regions[0]->ops.back();
             for(size_t i = 0; i < carried.size(); ++i)
             {
-                LLVMValueRef cv[2] = {a(3 + i), next ? v(yield->operands[i]) : nullptr};
-                LLVMAddIncoming(cphis[i], cv, inB, next ? 2 : 1);
+                std::array<LLVMValueRef, 2> cv
+                    = {a(3 + i), (next != nullptr) ? v(yield->operands[i]) : nullptr};
+                LLVMAddIncoming(cphis[i], cv.data(), inB.data(), (next != nullptr) ? 2 : 1);
                 // The loop exits only from its header: the results are the header phis.
-                vals_[op.results[i]->id] = cphis[i];
+                _vals[op.results[i]->id] = cphis[i];
             }
-            LLVMPositionBuilderAtEnd(b_, exit);
+            LLVMPositionBuilderAtEnd(_b, exit);
             return {};
         }
-        case OpKind::If:
+        case OpKind::IF:
         {
-            LLVMBasicBlockRef thenB = LLVMAppendBasicBlockInContext(ctx_, fn_, "if.then");
+            LLVMBasicBlockRef thenB = LLVMAppendBasicBlockInContext(_ctx, _fn, "if.then");
             LLVMBasicBlockRef elseB = op.regions.size() > 1
-                                          ? LLVMAppendBasicBlockInContext(ctx_, fn_, "if.else")
+                                          ? LLVMAppendBasicBlockInContext(_ctx, _fn, "if.else")
                                           : nullptr;
-            LLVMBasicBlockRef merge = LLVMAppendBasicBlockInContext(ctx_, fn_, "if.end");
-            LLVMBuildCondBr(b_, a(0), thenB, elseB ? elseB : merge);
-            LLVMPositionBuilderAtEnd(b_, thenB);
+            LLVMBasicBlockRef merge = LLVMAppendBasicBlockInContext(_ctx, _fn, "if.end");
+            LLVMBuildCondBr(_b, a(0), thenB, (elseB != nullptr) ? elseB : merge);
+            LLVMPositionBuilderAtEnd(_b, thenB);
             if(auto e = region(*op.regions[0]); !e.empty())
+            {
                 return e;
-            // If with results: the block each body ends in, when it falls through to the merge block.
-            auto openEnd = [&]() -> LLVMBasicBlockRef {
-                LLVMBasicBlockRef cur = LLVMGetInsertBlock(b_);
+            }
+            // IF with results: the block each body ends in, when it falls through to the merge block.
+            const auto openEnd = [&]() -> LLVMBasicBlockRef {
+                LLVMBasicBlockRef cur = LLVMGetInsertBlock(_b);
                 return LLVMGetBasicBlockTerminator(cur) ? nullptr : cur;
             };
-            LLVMBasicBlockRef thenEnd = openEnd(), elseEnd = nullptr;
+            LLVMBasicBlockRef thenEnd = openEnd();
+            LLVMBasicBlockRef elseEnd = nullptr;
             branchIfOpen(merge);
-            if(elseB)
+            if(elseB != nullptr)
             {
-                if(k_.programOrderBlocks)
-                    LLVMMoveBasicBlockAfter(elseB, LLVMGetLastBasicBlock(fn_));
-                LLVMPositionBuilderAtEnd(b_, elseB);
+                if(_k.programOrderBlocks)
+                {
+                    LLVMMoveBasicBlockAfter(elseB, LLVMGetLastBasicBlock(_fn));
+                }
+                LLVMPositionBuilderAtEnd(_b, elseB);
                 if(auto e = region(*op.regions[1]); !e.empty())
+                {
                     return e;
+                }
                 elseEnd = openEnd();
                 branchIfOpen(merge);
             }
-            if(k_.programOrderBlocks)
-                LLVMMoveBasicBlockAfter(merge, LLVMGetLastBasicBlock(fn_));
-            LLVMPositionBuilderAtEnd(b_, merge);
+            if(_k.programOrderBlocks)
+            {
+                LLVMMoveBasicBlockAfter(merge, LLVMGetLastBasicBlock(_fn));
+            }
+            LLVMPositionBuilderAtEnd(_b, merge);
             // One merge phi per result, in declaration order: [then value, then end], [else value, else end].
             // When neither body reaches the merge block (both return), the results are poison.
             for(size_t i = 0; i < op.results.size(); ++i)
             {
                 std::vector<LLVMValueRef> vs;
                 std::vector<LLVMBasicBlockRef> bs;
-                if(thenEnd)
+                if(thenEnd != nullptr)
                 {
                     vs.push_back(v(op.regions[0]->ops.back()->operands[i]));
                     bs.push_back(thenEnd);
                 }
-                if(elseEnd)
+                if(elseEnd != nullptr)
                 {
                     vs.push_back(v(op.regions[1]->ops.back()->operands[i]));
                     bs.push_back(elseEnd);
                 }
                 if(vs.empty())
                 {
-                    vals_[op.results[i]->id] = LLVMGetPoison(type(op.results[i]->type));
+                    _vals[op.results[i]->id] = LLVMGetPoison(type(op.results[i]->type));
                     continue;
                 }
-                LLVMValueRef phi = LLVMBuildPhi(b_, type(op.results[i]->type), "");
+                LLVMValueRef phi = LLVMBuildPhi(_b, type(op.results[i]->type), "");
                 LLVMAddIncoming(phi, vs.data(), bs.data(), static_cast<unsigned>(vs.size()));
-                vals_[op.results[i]->id] = phi;
+                _vals[op.results[i]->id] = phi;
             }
             return {};
         }
-        case OpKind::Call:
+        case OpKind::CALL:
         {
-            const Function& fn = *k_.funcs[op.intAttr];
+            const Function& fn = *_k.funcs[op.intAttr];
             std::vector<LLVMValueRef> args;
+            args.reserve(op.operands.size());
             for(size_t i = 0; i < op.operands.size(); ++i)
+            {
                 args.push_back(a(i));
-            LLVMValueRef c = LLVMBuildCall2(b_,
-                                            funcTypes_[op.intAttr],
-                                            funcs_[op.intAttr],
+            }
+            LLVMValueRef c = LLVMBuildCall2(_b,
+                                            _funcTypes[op.intAttr],
+                                            _funcs[op.intAttr],
                                             args.data(),
                                             static_cast<unsigned>(args.size()),
                                             "");
             if(fn.results.size() == 1)
+            {
                 set(c);
-            else
-                for(size_t i = 0; i < op.results.size(); ++i)
-                    vals_[op.results[i]->id]
-                        = LLVMBuildExtractValue(b_, c, static_cast<unsigned>(i), "");
-            return {};
-        }
-        case OpKind::FuncRet:
-        {
-            if(op.operands.empty())
-                LLVMBuildRetVoid(b_);
-            else if(op.operands.size() == 1)
-                LLVMBuildRet(b_, a(0));
+            }
             else
             {
-                LLVMValueRef agg = LLVMGetUndef(LLVMGetReturnType(funcTypes_[curFunc_]));
-                for(size_t i = 0; i < op.operands.size(); ++i)
-                    agg = LLVMBuildInsertValue(b_, agg, a(i), static_cast<unsigned>(i), "");
-                LLVMBuildRet(b_, agg);
+                for(size_t i = 0; i < op.results.size(); ++i)
+                {
+                    _vals[op.results[i]->id]
+                        = LLVMBuildExtractValue(_b, c, static_cast<unsigned>(i), "");
+                }
             }
             return {};
         }
-        case OpKind::Yield:
-            return {}; // consumed by the enclosing For (latch phi inputs), Repeat (exit condition) or If (merge phis)
-        case OpKind::Return:
+        case OpKind::FUNC_RET:
         {
-            LLVMBuildRetVoid(b_);
+            if(op.operands.empty())
+            {
+                LLVMBuildRetVoid(_b);
+            }
+            else if(op.operands.size() == 1)
+            {
+                LLVMBuildRet(_b, a(0));
+            }
+            else
+            {
+                LLVMValueRef agg = LLVMGetUndef(LLVMGetReturnType(_funcTypes[_curFunc]));
+                for(size_t i = 0; i < op.operands.size(); ++i)
+                {
+                    agg = LLVMBuildInsertValue(_b, agg, a(i), static_cast<unsigned>(i), "");
+                }
+                LLVMBuildRet(_b, agg);
+            }
+            return {};
+        }
+        case OpKind::YIELD:
+            return {}; // consumed by the enclosing FOR (latch phi inputs), REPEAT (exit condition) or IF (merge phis)
+        case OpKind::RETURN:
+        {
+            LLVMBuildRetVoid(_b);
             // Code after a return in the same region is unreachable; give it a block of its own.
-            LLVMPositionBuilderAtEnd(b_, LLVMAppendBasicBlockInContext(ctx_, fn_, "after.ret"));
+            LLVMPositionBuilderAtEnd(_b, LLVMAppendBasicBlockInContext(_ctx, _fn, "after.ret"));
             return {};
         }
         }
@@ -1293,52 +1503,56 @@ private:
         LLVMTypeRef vt = LLVMVectorType(LLVMTypeOf(s), lanes);
         LLVMValueRef acc = LLVMGetUndef(vt);
         for(uint32_t i = 0; i < lanes; ++i)
+        {
             acc = LLVMBuildInsertElement(
-                b_, acc, s, LLVMConstInt(LLVMInt32TypeInContext(ctx_), i, 0), "");
+                _b, acc, s, LLVMConstInt(LLVMInt32TypeInContext(_ctx), i, 0), "");
+        }
         return acc;
     }
     static unsigned naturalAlign(const Type& t)
     {
-        unsigned bytes = (scalarBits(t.scalar) + 7) / 8 * t.lanes;
+        const unsigned bytes = (scalarBits(t.scalar) + 7) / 8 * t.lanes;
         unsigned al = 1;
         while(al < bytes && al < 16)
+        {
             al <<= 1;
+        }
         return al;
     }
 
-    const Kernel& k_;
-    LLVMContextRef ctx_;
-    LLVMModuleRef mod_;
-    LLVMBuilderRef b_;
-    LLVMValueRef fn_ = nullptr;
-    LLVMBasicBlockRef entry_ = nullptr;
-    std::vector<LLVMValueRef> vals_;
-    std::vector<LLVMMetadataRef> scopeNodes_; // per Kernel::aliasScopes, built on first use
-    bool tagAlias_
+    const Kernel& _k;
+    LLVMContextRef _ctx;
+    LLVMModuleRef _mod;
+    LLVMBuilderRef _b;
+    LLVMValueRef _fn = nullptr;
+    LLVMBasicBlockRef _entry = nullptr;
+    std::vector<LLVMValueRef> _vals;
+    std::vector<LLVMMetadataRef> _scopeNodes; // per Kernel::aliasScopes, built on first use
+    bool _tagAlias
         = false; // emitting an alwaysinline device function: alias metadata goes in as tags
-    std::vector<const Op*> tagged_; // the BIR op of each tag index
-    std::vector<LLVMValueRef> funcs_; // per Kernel::funcs
-    std::vector<LLVMTypeRef> funcTypes_;
-    int32_t curFunc_ = kFuncKernel;
+    std::vector<const Op*> _tagged; // the BIR op of each tag index
+    std::vector<LLVMValueRef> _funcs; // per Kernel::funcs
+    std::vector<LLVMTypeRef> _funcTypes;
+    int32_t _curFunc = FUNC_KERNEL;
 };
 
 std::string takeError(LLVMErrorRef err)
 {
     char* m = LLVMGetErrorMessage(err);
-    std::string s = m ? m : "unknown LLVM error";
+    std::string s = (m != nullptr) ? m : "unknown LLVM error";
     LLVMDisposeErrorMessage(m);
     return s;
 }
 
 } // namespace
 
-void llvmVersion(int out[3])
+std::array<int, 3> llvmVersion()
 {
-    unsigned maj = 0, min = 0, pat = 0;
+    unsigned maj = 0;
+    unsigned min = 0;
+    unsigned pat = 0;
     LLVMGetVersion(&maj, &min, &pat);
-    out[0] = static_cast<int>(maj);
-    out[1] = static_cast<int>(min);
-    out[2] = static_cast<int>(pat);
+    return {static_cast<int>(maj), static_cast<int>(min), static_cast<int>(pat)};
 }
 
 static std::string compileGuarded(const ir::Kernel& k,
@@ -1348,23 +1562,29 @@ static std::string compileGuarded(const ir::Kernel& k,
 
 std::string compile(const ir::Kernel& k, const Options& opts, Output& out)
 {
-    if(auto e = ir::verify(k); !e.empty())
+    if(const auto e = ir::verify(k); !e.empty())
+    {
         return "verify: " + e;
+    }
     initTargets();
     {
         // LLVM options are process-global and cannot be reset: a compile starts only where none
         // can be left from an earlier one (backend.h).
         const std::vector<std::string>& debugArgs = backend::debugLlvmArgs();
-        backend::OptionsGuard options(backend::OptionsGuard::Use::Compile);
+        backend::OptionsGuard options(backend::OptionsGuard::Use::COMPILE);
         if(auto e = backend::optionsRefusal(); !e.empty())
+        {
             return e;
+        }
         // Debug aid: JITKC_LLVM_ARGS="-print-after=slp-vectorizer ..." passes LLVM cl options to
         // every compile (never set in production).
-        options.applyCommandLine(debugArgs);
+        backend::applyCommandLine(options, debugArgs);
         if(auto e = compileGuarded(k, opts, options, out); !e.empty())
+        {
             return e;
+        }
     }
-    auto t0 = std::chrono::steady_clock::now();
+    const auto t0 = std::chrono::steady_clock::now();
     std::string e = backend::linkAndReadMetadata(opts.target, out);
     out.linkMs = msSince(t0);
     return e;
@@ -1380,22 +1600,27 @@ static std::string compileGuarded(const ir::Kernel& k,
                                   backend::OptionsGuard& options,
                                   Output& out)
 {
-    unsigned maj = 0, min = 0, pat = 0;
+    unsigned maj = 0;
+    unsigned min = 0;
+    unsigned pat = 0;
     LLVMGetVersion(&maj, &min, &pat);
     out.llvmVersion = std::to_string(maj) + "." + std::to_string(min) + "." + std::to_string(pat);
 
     // The TargetMachine takes the bare processor ("gfx942", "gfx11-generic") plus target-id
     // features as LLVM features; a "gfx942:xnack+" CPU string is unknown to LLVM, which then
     // selects for no processor and aborts in instruction selection.
-    std::string cpu, features;
-    if(auto e = desc::parseTargetFeatures(opts.target, &cpu, &features); !e.empty())
+    std::string cpu;
+    std::string features;
+    if(const auto e = desc::parseTargetFeatures(opts.target, &cpu, &features); !e.empty())
+    {
         return "codegen: " + e;
+    }
     const std::string triple = backend::targetTriple(cpu);
     LLVMTargetRef target = nullptr;
     char* err = nullptr;
-    if(LLVMGetTargetFromTriple(triple.c_str(), &target, &err))
+    if(LLVMGetTargetFromTriple(triple.c_str(), &target, &err) != 0)
     {
-        std::string s = err ? err : "no AMDGPU target";
+        const std::string s = (err != nullptr) ? err : "no AMDGPU target";
         LLVMDisposeMessage(err);
         return "codegen: " + s;
     }
@@ -1415,7 +1640,8 @@ static std::string compileGuarded(const ir::Kernel& k,
     LLVMSetModuleDataLayout(mod, dl);
     backend::setTargetIdModuleFlags(mod, features);
 
-    std::string diag, preOpt;
+    std::string diag;
+    std::string preOpt;
     auto tPhase = std::chrono::steady_clock::now();
     {
         Emitter em(k, ctx, mod);
@@ -1427,10 +1653,14 @@ static std::string compileGuarded(const ir::Kernel& k,
             // path above only and are unchanged.
             LLVMPassBuilderOptionsRef po = LLVMCreatePassBuilderOptions();
             if(LLVMErrorRef e = LLVMRunPasses(mod, "always-inline", tm, po))
+            {
                 diag = "codegen: inlining device functions failed: " + takeError(e);
+            }
             LLVMDisposePassBuilderOptions(po);
             if(diag.empty())
+            {
                 em.resolveAliasTags();
+            }
         }
     }
     // Round-trip through bitcode so LLVM's reader canonicalizes intrinsic declarations: its
@@ -1448,13 +1678,13 @@ static std::string compileGuarded(const ir::Kernel& k,
     if(diag.empty())
     {
         char* vmsg = nullptr;
-        if(LLVMVerifyModule(mod, LLVMReturnStatusAction, &vmsg))
+        if(LLVMVerifyModule(mod, LLVMReturnStatusAction, &vmsg) != 0)
         {
-            std::string m = vmsg ? vmsg : "";
+            const std::string m = (vmsg != nullptr) ? vmsg : "";
             preVerify = m;
             // LLVM 24 words the signature errors differently and also lets arity changes through
             // (it upgrades e.g. asyncmark's added operand and gfx1250 WMMA's dropped neg operands).
-            bool upgradable
+            const bool upgradable
                 = m.find("Intrinsic name not mangled correctly") != std::string::npos
                   || m.find("Intrinsic has incorrect argument type") != std::string::npos
                   || m.find("Intrinsic has incorrect return type") != std::string::npos
@@ -1463,7 +1693,9 @@ static std::string compileGuarded(const ir::Kernel& k,
                       && m.find(" type expected ") != std::string::npos)
                   || m.find("intrinsic return type expected ") != std::string::npos;
             if(!upgradable)
+            {
                 diag = "codegen: LLVM module verification failed: " + m;
+            }
         }
         LLVMDisposeMessage(vmsg);
     }
@@ -1477,13 +1709,17 @@ static std::string compileGuarded(const ir::Kernel& k,
         // If the upgrade cannot repair the module it may end in a fatal error; the compile
         // worker then reports what the verifier saw first.
         if(!preVerify.empty())
+        {
             tlFatalContext = "codegen: LLVM module verification failed: " + preVerify;
-        bool failed = LLVMParseBitcodeInContext2(ctx, buf, &canon);
+        }
+        const bool failed = LLVMParseBitcodeInContext2(ctx, buf, &canon) != 0;
         tlFatalContext.clear();
         if(failed)
         {
             if(diag.empty())
+            {
                 diag = "codegen: bitcode round trip failed";
+            }
         }
         else
         {
@@ -1495,8 +1731,11 @@ static std::string compileGuarded(const ir::Kernel& k,
     if(diag.empty())
     {
         char* vmsg = nullptr;
-        if(LLVMVerifyModule(mod, LLVMReturnStatusAction, &vmsg))
-            diag = std::string("codegen: LLVM module verification failed: ") + (vmsg ? vmsg : "");
+        if(LLVMVerifyModule(mod, LLVMReturnStatusAction, &vmsg) != 0)
+        {
+            diag = std::string("codegen: LLVM module verification failed: ")
+                   + ((vmsg != nullptr) ? vmsg : "");
+        }
         LLVMDisposeMessage(vmsg);
     }
     if(diag.empty() && opts.keepLlvmText && getEnv("JITKC_LLVM_PREOPT"))
@@ -1512,26 +1751,36 @@ static std::string compileGuarded(const ir::Kernel& k,
     if(diag.empty())
     {
         LLVMPassBuilderOptionsRef po = LLVMCreatePassBuilderOptions();
-        LLVMPassBuilderOptionsSetSLPVectorization(po, k.autoVectorize);
-        LLVMPassBuilderOptionsSetLoopVectorization(po, k.autoVectorize);
+        LLVMPassBuilderOptionsSetSLPVectorization(po, static_cast<LLVMBool>(k.autoVectorize));
+        LLVMPassBuilderOptionsSetLoopVectorization(po, static_cast<LLVMBool>(k.autoVectorize));
         if(LLVMErrorRef e = LLVMRunPasses(mod, "default<O3>", tm, po))
+        {
             diag = "codegen: optimization failed: " + takeError(e);
+        }
         else if(!llvmErrors.empty())
+        {
             diag = "codegen: " + llvmErrors;
+        }
         LLVMDisposePassBuilderOptions(po);
         if(!k.autoVectorize)
         {
             if(LLVMValueRef f = LLVMGetNamedFunction(mod, k.name.c_str()))
+            {
                 LLVMRemoveEnumAttributeAtIndex(
                     f,
                     LLVMAttributeFunctionIndex,
                     LLVMGetEnumAttributeKindForName("noimplicitfloat", 15));
+            }
             for(const auto& fn : k.funcs)
+            {
                 if(LLVMValueRef f = LLVMGetNamedFunction(mod, ("__jitkc_fn_" + fn->name).c_str()))
+                {
                     LLVMRemoveEnumAttributeAtIndex(
                         f,
                         LLVMAttributeFunctionIndex,
                         LLVMGetEnumAttributeKindForName("noimplicitfloat", 15));
+                }
+            }
         }
     }
     out.frontO3Ms = msSince(tPhase);
@@ -1551,8 +1800,10 @@ static std::string compileGuarded(const ir::Kernel& k,
     // -emit-llvm-uselists bitcode does between comgr's two jobs (a bitcode hand-off without use-list
     // order changes the code of 56 of 451 jitkc objects).
     if(diag.empty())
+    {
         diag = backend::codegenModule(
             mod, llvmErrors, opts.target, opts.keepIsa, k.llvmOptions, options, out);
+    }
     LLVMDisposeModule(mod);
     LLVMContextDispose(ctx);
     out.backMs = msSince(tPhase);

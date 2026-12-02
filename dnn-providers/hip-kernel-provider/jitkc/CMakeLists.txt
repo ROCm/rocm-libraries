@@ -35,7 +35,7 @@ if(NOT TARGET nlohmann_json::nlohmann_json)
                         "ROCm SDK that includes it, or pass -DJITKC_NLOHMANN_INCLUDE_DIR=<dir containing nlohmann/>.")
   endif()
   add_library(nlohmann_json INTERFACE)
-  target_include_directories(nlohmann_json INTERFACE ${JITKC_NLOHMANN_INCLUDE_DIR})
+  target_include_directories(nlohmann_json SYSTEM INTERFACE ${JITKC_NLOHMANN_INCLUDE_DIR})
   add_library(nlohmann_json::nlohmann_json ALIAS nlohmann_json)
 endif()
 
@@ -96,7 +96,7 @@ add_custom_command(
   DEPENDS ${JITKC_STD_FILES} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_std.cmake
   COMMENT "Embedding jitkc-std")
 
-# The build id (jitkc_build_id(), artifact keys, the worker handshake): the last git commit that touched this
+# The build id (jitkcBuildId(), artifact keys, the worker handshake): the last git commit that touched this
 # tree plus "-dirty" for uncommitted changes, "unknown" without git; -DJITKC_BUILD_ID=<id> sets it (packagers).
 # Commits elsewhere in the repository leave it, and every AOT object's key, unchanged. The step runs at every
 # build and rewrites the file only when the id changes.
@@ -141,9 +141,13 @@ if(EXISTS ${JITKC_LUA_SOURCE_DIR}/lapi.c)
   # tables (which would std::terminate the host, RFC 0023 A3).
   set_source_files_properties(${JITKC_LUA_C} PROPERTIES LANGUAGE CXX)
   add_library(jitkc_lua STATIC ${JITKC_LUA_C})
-  target_include_directories(jitkc_lua PUBLIC ${JITKC_LUA_SOURCE_DIR})
+  # Vendored upstream Lua, kept byte-identical: SYSTEM keeps the jitkc sources' warnings and clang-tidy
+  # checks out of its headers, and clang-tidy does not run on its sources (a host such as the hipDNN
+  # superbuild may set CMAKE_CXX_CLANG_TIDY for every target).
+  target_include_directories(jitkc_lua SYSTEM PUBLIC ${JITKC_LUA_SOURCE_DIR})
   target_compile_definitions(jitkc_lua PUBLIC JITKC_LUA_AS_CXX=1)
-  set_target_properties(jitkc_lua PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON LINKER_LANGUAGE CXX)
+  set_target_properties(jitkc_lua PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON LINKER_LANGUAGE CXX
+                                             CXX_CLANG_TIDY "")
 endif()
 
 find_package(Threads REQUIRED)
@@ -160,9 +164,10 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
 endif()
 
 add_library(jitkc_compiler STATIC ${JITKC_COMPILER_SOURCES})
-target_include_directories(jitkc_compiler PUBLIC ${JITKC_LLVM_INCLUDE_DIR})
+# The LLVM C API and ROCm headers are SYSTEM: jitkc's warnings and clang-tidy checks stop at them.
+target_include_directories(jitkc_compiler SYSTEM PUBLIC ${JITKC_LLVM_INCLUDE_DIR})
 if(ROCM_PATH)
-  target_include_directories(jitkc_compiler PUBLIC ${ROCM_PATH}/include)
+  target_include_directories(jitkc_compiler SYSTEM PUBLIC ${ROCM_PATH}/include)
 endif()
 if(JITKC_DEV_STD_DIR)
   target_compile_definitions(jitkc_client PRIVATE JITKC_DEV_STD_DIR="${CMAKE_CURRENT_SOURCE_DIR}/std")
@@ -360,7 +365,7 @@ target_link_libraries(jitkc_robust_concurrency PRIVATE jitkc Threads::Threads)
 #   ninja jitkc_robust_option_isolation && jitkc_robust_option_isolation <kernels-dir>
 add_executable(jitkc_robust_option_isolation EXCLUDE_FROM_ALL tests/robust/option_isolation.cpp)
 target_link_libraries(jitkc_robust_option_isolation PRIVATE jitkc ${JITKC_LLVM_LIB})
-target_include_directories(jitkc_robust_option_isolation PRIVATE ${JITKC_LLVM_INCLUDE_DIR})
+target_include_directories(jitkc_robust_option_isolation SYSTEM PRIVATE ${JITKC_LLVM_INCLUDE_DIR})
 if(Python3_FOUND)
   set(_jitkc_robust ${CMAKE_CURRENT_SOURCE_DIR}/tests/robust)
   add_custom_target(jitkc_robust_fuzz

@@ -36,14 +36,14 @@ key. A kernel's test policy (its own tolerance rows and resource budgets) lives 
 | Key | Meaning |
 |---|---|
 | `name` | identifier visible in the kernel code and in expressions. Must differ from every knob name. |
-| `type` | type string; may reference knobs as `${knob}`, e.g. `"ptr<${dtype},global>"`. Scalars: `i32` (bind with `jitkc_args_set_int`) and `f32` (`jitkc_args_set_float`, e.g. a norm's `eps`); only integer params may appear in expressions. Binding: `language/c-api.md`. |
+| `type` | type string; may reference knobs as `${knob}`, e.g. `"ptr<${dtype},global>"`. Scalars: `i32` (bind with `jitkcArgsSetInt`) and `f32` (`jitkcArgsSetFloat`, e.g. a norm's `eps`); only integer params may appear in expressions. Binding: `language/c-api.md`. |
 | `noalias`, `readonly`, `writeonly` | LLVM pointer attributes. They are promises: `noalias` on aliasing buffers is undefined behavior. |
 | `align` | pointer alignment promise in bytes; lets wide loads be emitted without a runtime check |
-| `facts` | boolean expressions over integer params and knobs (e.g. `"n >= 1"`, `"P == (H + 2*pad - dil*(R-1) - 1)/stride + 1"`). The host checks them before launch (`jitkc_artifact_check_args`); codegen does not use them today. |
+| `facts` | boolean expressions over integer params and knobs (e.g. `"n >= 1"`, `"P == (H + 2*pad - dil*(R-1) - 1)/stride + 1"`). The host checks them before launch (`jitkcArtifactCheckArgs`); codegen does not use them today. |
 | `doc` | free text: layout, packing, units. Write it; agents read it. |
-| `fields` | with `"type": "struct"`: a by-value C-layout struct kernarg (natural alignment) of scalar fields `[{name, type, doc}]`. Each field is a named value in kernel code and expressions and is set through `jitkc_args` by its field name (e.g. FlyDSL's `{i32 M, i32 N, i64 stride}` tensor descriptors). |
+| `fields` | with `"type": "struct"`: a by-value C-layout struct kernarg (natural alignment) of scalar fields `[{name, type, doc}]`. Each field is a named value in kernel code and expressions and is set through `jitkcArgs_t` by its field name (e.g. FlyDSL's `{i32 M, i32 N, i64 stride}` tensor descriptors). |
 | `tensor` | pointer params only: `{"dims": [...], "strides": [...]}`, expressions over params, knobs, lets and target facts, in the bound operation's logical axis order (a channels-last conv input: dims `[N, C, H, W]`, strides `[H*W*C, 1, W*C, C]`). `strides` omitted: packed row-major. Dims and strides counts must match. |
-| `host_only` | `true`: a launch value (e.g. a grid's batch count) usable in `launch`/applicability/facts and set through `jitkc_args`, but not a kernel argument and not visible to the kernel code. |
+| `host_only` | `true`: a launch value (e.g. a grid's batch count) usable in `launch`/applicability/facts and set through `jitkcArgs_t`, but not a kernel argument and not visible to the kernel code. |
 
 ## `knobs[]`
 
@@ -81,8 +81,8 @@ evaluates it (through the C API).
 |---|---|---|
 | Question | Can this knob vector be built for this target? | Can this built kernel run this problem? |
 | May use | knobs, `target.*` (a param name is a parse error) | knobs, integer params, `target.*` |
-| Checked by | `jitkc check/enumerate/compile`, `jitkc_check`, before any codegen | `jitkc_kernel_check_args` (no compile; skips expressions naming params the caller did not supply) and `jitkc_artifact_check_args` (all params required) |
-| On failure | `JITKC_ERROR_UNSUPPORTED`, `constraint violated: <expr> (knobs ..., target ...)` | `JITKC_ERROR_UNSUPPORTED`, names the failing expression |
+| Checked by | `jitkc check/enumerate/compile`, `jitkcCheck`, before any codegen | `jitkcKernelCheckArgs` (no compile; skips expressions naming params the caller did not supply) and `jitkcArtifactCheckArgs` (all params required) |
+| On failure | `JITKC_STATUS_UNSUPPORTED`, `constraint violated: <expr> (knobs ..., target ...)` | `JITKC_STATUS_UNSUPPORTED`, names the failing expression |
 | Typical | `block % target.wave_size == 0`, `stages * (bm + bn) * (bk + pad) * 2 <= target.lds_bytes`, `target.has_wmma` | `M % bm == 0`, `cols % vec == 0`, `N * P * Q * K < 2147483647` |
 
 Third stage: `jitkc.require(cond, msg)` inside the kernel code rejects a combination only the generator can
@@ -97,7 +97,7 @@ declare that in applicability (`N * H * W * C < 2147483647`) or use `i64` offset
 | Key | Meaning |
 |---|---|
 | `workgroup` | 1-3 expressions over **knobs and target facts only**. Baked into the kernel (`amdgpu-flat-work-group-size`) and readable in code as `jitkc.block_size(d)`. |
-| `grid` | 1-3 expressions, **in workgroups** (not threads), over integer params, knobs and target facts. Evaluated at launch by `jitkc_artifact_launch_dims`. Missing dimensions are 1. |
+| `grid` | 1-3 expressions, **in workgroups** (not threads), over integer params, knobs and target facts. Evaluated at launch by `jitkcArtifactLaunchDims`. Missing dimensions are 1. |
 | `dynamic_lds` | bytes of dynamic LDS, evaluated at launch. The kernel language has no way to address dynamic LDS yet; use `jitkc.lds` (static). |
 
 ## `let`
@@ -106,7 +106,7 @@ declare that in applicability (`N * H * W * C < 2147483647`) or use `i64` offset
 cycles; a let name must not be a param or knob name). Launch, applicability, constraints, facts and tensors read lets
 like params; a let read by `launch.workgroup` or a constraint must itself read only knobs and target facts.
 Artifacts carry the lets (`"let"` in the metadata), so launch dims and applicability evaluate from metadata alone.
-Kernel code does not see lets. `jitkc_kernel_resolve_json` evaluates them (`language/c-api.md`).
+Kernel code does not see lets. `jitkcKernelResolveJson` evaluates them (`language/c-api.md`).
 
 ## `op`
 
@@ -126,7 +126,7 @@ Kernel code does not see lets. `jitkc_kernel_resolve_json` evaluates them (`lang
 - `require`: conditions over roles that the kernel needs and no bound name expresses (`G == 1`, square-only
   `stride_w == stride_h`).
 
-`jitkc_kernel_bind_json` evaluates the binding for a problem. `B/tools/check_kernel_tree.py` checks the bound names
+`jitkcKernelBindJson` evaluates the binding for a problem. `B/tools/check_kernel_tree.py` checks the bound names
 against the library and flags a run file beside a descriptor whose operation is in the library.
 
 ## `fusion`
@@ -165,7 +165,7 @@ and the consumer ships one code object per kernel.
 
 ## Artifact metadata (`<out>.json`, schema `jitkc.artifact/v0`)
 
-Written by `jitkc compile` and `jitkc_artifact_metadata_json`: `kernel`, `symbol`, `target`, `key`,
+Written by `jitkc compile` and `jitkcArtifactMetadataJson`: `kernel`, `symbol`, `target`, `key`,
 `compiler {jitkc, llvm}`, `knobs`, `params[] {name, type, offset, size, facts}` (descriptor params then
 fusion params), `kernarg_size`, `launch {workgroup (numbers), grid (expressions), dynamic_lds}`,
 `applicability`, `let` (when the descriptor has lets), `hooks`, `fusion` (canonical request or null), `resources {vgpr, sgpr, agpr, vgpr_spill,

@@ -15,8 +15,10 @@
 
 #include <nlohmann/json.hpp>
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -28,7 +30,7 @@ namespace
 
 std::string readAll(const std::string& p)
 {
-    std::ifstream f(p, std::ios::binary);
+    const std::ifstream f(p, std::ios::binary);
     std::stringstream ss;
     ss << f.rdbuf();
     return ss.str();
@@ -37,19 +39,17 @@ std::string readAll(const std::string& p)
 std::string fnv(const std::string& s)
 {
     uint64_t h = 1469598103934665603ull;
-    for(unsigned char c : s)
+    for(const unsigned char c : s)
     {
         h ^= c;
         h *= 1099511628211ull;
     }
-    char buf[17];
-    std::snprintf(buf, sizeof buf, "%016llx", static_cast<unsigned long long>(h));
-    return buf;
+    std::array<char, 17> buf{};
+    std::snprintf(buf.data(), buf.size(), "%016llx", static_cast<unsigned long long>(h));
+    return buf.data();
 }
 
-} // namespace
-
-int main(int argc, char** argv)
+int run(int argc, char** argv)
 {
     if(argc < 4)
     {
@@ -58,18 +58,20 @@ int main(int argc, char** argv)
             "usage: jitkc_bir_dump <descriptor> <target> <std_dir> [--text] < knob-json-lines\n");
         return 2;
     }
-    std::string descPath = argv[1], target = argv[2], stdDir = argv[3];
-    bool text = argc > 4 && std::string(argv[4]) == "--text";
+    const std::string descPath = argv[1];
+    const std::string target = argv[2];
+    const std::string stdDir = argv[3];
+    const bool text = argc > 4 && std::string(argv[4]) == "--text";
     jitkc::desc::Descriptor d;
-    if(auto e = jitkc::desc::parseDescriptor(readAll(descPath), d); !e.empty())
+    if(const auto e = jitkc::desc::parseDescriptor(readAll(descPath), d); !e.empty())
     {
         std::fprintf(stderr, "descriptor: %s\n", e.c_str());
         return 1;
     }
-    std::filesystem::path dir = std::filesystem::path(descPath).parent_path();
-    std::string kernelText = readAll((dir / d.kernelFile).string());
+    const std::filesystem::path dir = std::filesystem::path(descPath).parent_path();
+    const std::string kernelText = readAll((dir / d.kernelFile).string());
     jitkc::desc::KernelFile kf;
-    if(auto e = jitkc::desc::parseKernelFile(kernelText, kf); !e.empty())
+    if(const auto e = jitkc::desc::parseKernelFile(kernelText, kf); !e.empty())
     {
         std::fprintf(stderr, "kernel file: %s\n", e.c_str());
         return 1;
@@ -84,50 +86,88 @@ int main(int argc, char** argv)
         req.target = target;
         req.modules.stdDir = stdDir;
         for(const std::string& p : d.modulePaths)
+        {
             req.modules.roots.push_back((dir / p).lexically_normal().string());
+        }
         nlohmann::json kj = nlohmann::json::parse(line.empty() ? "{}" : line);
         for(auto it = kj.begin(); it != kj.end(); ++it)
         {
             if(it->is_boolean())
+            {
                 req.knobs[it.key()] = jitkc::desc::Val(it->get<bool>());
+            }
             else if(it->is_number_integer())
+            {
                 req.knobs[it.key()] = jitkc::desc::Val(it->get<int64_t>());
+            }
             else
+            {
                 req.knobs[it.key()] = jitkc::desc::Val(it->get<std::string>());
+            }
         }
-        std::string bir, diag;
+        std::string bir;
+        std::string diag;
         jitkc::PreparedCompile p;
         jitkc::Stage st = jitkc::prepareCompile(req, "bir-dump", p, diag);
-        if(st == jitkc::Stage::Ok)
+        if(st == jitkc::Stage::OK)
         {
             jitkc::Generator lua = jitkc::luaGenerator(kf, d.kernelFile);
             req.generator = [&](jitkc::GenContext& gc) -> std::string {
                 if(std::string e = lua(gc); !e.empty())
+                {
                     return e;
+                }
                 if(!gc.b.ok())
+                {
                     return "kernel code: " + gc.b.error();
+                }
                 bir = jitkc::ir::print(gc.b.kernel());
                 return "@@bir-dump-stop";
             };
             jitkc::Artifact art;
             st = jitkc::compilePrepared(req, p, art, diag);
             if(diag == "@@bir-dump-stop")
-                st = jitkc::Stage::Ok;
+            {
+                st = jitkc::Stage::OK;
+            }
         }
-        if(st == jitkc::Stage::Ok)
+        if(st == jitkc::Stage::OK)
         {
             std::printf("%s\n", fnv(bir).c_str());
             if(text)
+            {
                 std::printf("%s\n@@END\n", bir.c_str());
+            }
         }
         else
         {
             std::printf("FAIL %d\n",
                         static_cast<int>(st)); // the stage only: diagnostics quote line numbers
             if(text)
+            {
                 std::printf("%s\n@@END\n", diag.c_str());
+            }
         }
         std::fflush(stdout);
     }
     return 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    try
+    {
+        return run(argc, argv);
+    }
+    catch(const std::exception& e)
+    {
+        std::fprintf(stderr, "jitkc_bir_dump: %s\n", e.what());
+    }
+    catch(...)
+    {
+        std::fprintf(stderr, "jitkc_bir_dump: unknown exception\n");
+    }
+    return 1;
 }

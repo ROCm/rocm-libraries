@@ -17,15 +17,19 @@ inline std::optional<std::string> getEnv(const char* name)
 #if defined(_MSC_VER)
     char* v = nullptr;
     size_t n = 0;
-    if(_dupenv_s(&v, &n, name) != 0 || !v)
+    if(_dupenv_s(&v, &n, name) != 0 || (v == nullptr))
+    {
         return std::nullopt;
+    }
     std::string s(v);
     std::free(v);
     return s;
 #else
     const char* v = std::getenv(name);
-    if(!v)
+    if(v == nullptr)
+    {
         return std::nullopt;
+    }
     return std::string(v);
 #endif
 }

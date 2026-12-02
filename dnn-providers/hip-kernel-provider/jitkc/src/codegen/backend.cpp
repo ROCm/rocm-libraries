@@ -17,6 +17,7 @@
 #include <llvm-c/TargetMachine.h>
 #include <llvm-c/Transforms/PassBuilder.h>
 
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cstdlib>
@@ -34,13 +35,13 @@ namespace
 
 std::mutex& optionsMutex()
 {
-    static std::mutex m;
-    return m;
+    static std::mutex s_m;
+    return s_m;
 }
 
 std::string takeMessage(char* m, const char* fallback)
 {
-    std::string s = m ? m : fallback;
+    std::string s = (m != nullptr) ? m : fallback;
     LLVMDisposeMessage(m);
     return s;
 }
@@ -48,7 +49,7 @@ std::string takeMessage(char* m, const char* fallback)
 std::string takeError(LLVMErrorRef err)
 {
     char* m = LLVMGetErrorMessage(err);
-    std::string s = m ? m : "unknown LLVM error";
+    std::string s = (m != nullptr) ? m : "unknown LLVM error";
     LLVMDisposeErrorMessage(m);
     return s;
 }
@@ -56,7 +57,9 @@ std::string takeError(LLVMErrorRef err)
 void diagHandler(LLVMDiagnosticInfoRef di, void* user)
 {
     if(LLVMGetDiagInfoSeverity(di) != LLVMDSError)
+    {
         return;
+    }
     auto* errs = static_cast<std::string*>(user);
     *errs += (errs->empty() ? "" : "; ") + takeMessage(LLVMGetDiagInfoDescription(di), "error");
 }
@@ -70,7 +73,9 @@ uint64_t le(const uint8_t* p, int n)
 {
     uint64_t v = 0;
     for(int i = n - 1; i >= 0; --i)
+    {
         v = (v << 8) | p[i];
+    }
     return v;
 }
 
@@ -82,32 +87,42 @@ std::string comgrLink(const std::vector<uint8_t>& relocatable,
                       const std::string& target,
                       std::vector<uint8_t>& codeObject)
 {
-    if(auto e = desc::parseTargetFeatures(target); !e.empty())
+    if(const auto e = desc::parseTargetFeatures(target); !e.empty())
+    {
         return "link: " + e;
+    }
     {
         ElfInfo info;
-        if(auto e = readElfHeader(relocatable.data(), relocatable.size(), info); !e.empty())
+        if(const auto e = readElfHeader(relocatable.data(), relocatable.size(), info); !e.empty())
+        {
             return "link: input " + e;
+        }
         if(info.type != 1)
+        {
             return "link: input is not a relocatable object";
+        }
         const uint8_t* d = relocatable.data();
-        const uint64_t shoff = le(d + 40, 8), shentsize = le(d + 58, 2), shnum = le(d + 60, 2);
-        if(shnum
+        const uint64_t shoff = le(d + 40, 8);
+        const uint64_t shentsize = le(d + 58, 2);
+        const uint64_t shnum = le(d + 60, 2);
+        if((shnum != 0u)
            && (shentsize < 64 || shoff > relocatable.size()
                || shentsize * shnum > relocatable.size() - shoff))
+        {
             return "link: input section header table goes past the end of the file";
+        }
     }
     // A comgr job on this process's LLVM resets every LLVM option: never while a compile is inside
     // its code generation.
-    OptionsGuard guard(OptionsGuard::Use::Link);
+    const OptionsGuard guard(OptionsGuard::Use::LINK);
     return toolchain::link(relocatable, target, codeObject);
 }
 
 } // namespace
 
 OptionsGuard::OptionsGuard(Use use)
-    : lock_(optionsMutex())
-    , use_(use)
+    : _lock(optionsMutex())
+    , _use(use)
 {
 }
 
@@ -115,14 +130,18 @@ OptionsGuard::~OptionsGuard()
 {
     // comgr clears every LLVM option before each job it runs; when it runs on this process's LLVM
     // the link has reset whatever an earlier compile applied.
-    if(use_ == Use::Link && toolchain::comgrSharesLlvm())
+    if(_use == Use::LINK && toolchain::comgrSharesLlvm())
+    {
         gOptionsLive = false;
+    }
 }
 
 std::string optionsRefusal()
 {
     if(!gOptionsLive)
+    {
         return {};
+    }
     return "codegen: LLVM options set by an earlier compile in this process (jitkc.llvm_option or "
            "JITKC_LLVM_ARGS) may "
            "still be in effect, and LLVM cannot reset them; compile in a fresh process "
@@ -136,30 +155,40 @@ bool optionsEverApplied()
     return gOptionsEver;
 }
 
-void OptionsGuard::apply(const std::vector<std::string>& options)
+void applyOptions([[maybe_unused]] const OptionsGuard& held,
+                  const std::vector<std::string>& options)
 {
     if(options.empty())
+    {
         return;
+    }
     gOptionsEver = true;
     gOptionsLive = true;
     // One argv per option, as comgr's -mllvm parsing did. LLVMParseCommandLineOptions reports
     // errors to a null stream and never exits; jitkc.llvm_option allow-lists names and values.
     for(const std::string& o : options)
     {
-        const char* argv[] = {"jitkc", o.c_str()};
-        LLVMParseCommandLineOptions(2, argv, nullptr);
+        const std::array<const char*, 2> argv = {"jitkc", o.c_str()};
+        LLVMParseCommandLineOptions(static_cast<int>(argv.size()), argv.data(), nullptr);
     }
 }
 
-void OptionsGuard::applyCommandLine(const std::vector<std::string>& words)
+void applyCommandLine([[maybe_unused]] const OptionsGuard& held,
+                      const std::vector<std::string>& words)
 {
     if(words.empty())
+    {
         return;
+    }
     gOptionsEver = true;
     gOptionsLive = true;
-    std::vector<const char*> argv{"jitkc"};
+    std::vector<const char*> argv;
+    argv.reserve(words.size() + 1);
+    argv.push_back("jitkc");
     for(const std::string& w : words)
+    {
         argv.push_back(w.c_str());
+    }
     LLVMParseCommandLineOptions(static_cast<int>(argv.size()), argv.data(), nullptr);
 }
 
@@ -169,8 +198,8 @@ std::vector<uint8_t> writeBitcode(LLVMModuleRef mod)
     // given (the C API has no parameter for it). Set before every write, with the same value in every
     // compile, so it holds whatever reset LLVM's options in between; it changes only what bitcode
     // records, never code generation.
-    const char* argv[] = {"jitkc", "-preserve-bc-uselistorder=true"};
-    LLVMParseCommandLineOptions(2, argv, nullptr);
+    const std::array<const char*, 2> argv = {"jitkc", "-preserve-bc-uselistorder=true"};
+    LLVMParseCommandLineOptions(static_cast<int>(argv.size()), argv.data(), nullptr);
     LLVMMemoryBufferRef buf = LLVMWriteBitcodeToMemoryBuffer(mod);
     const char* p = LLVMGetBufferStart(buf);
     std::vector<uint8_t> bytes(p, p + LLVMGetBufferSize(buf));
@@ -180,7 +209,7 @@ std::vector<uint8_t> writeBitcode(LLVMModuleRef mod)
 
 const std::vector<std::string>& debugLlvmArgs()
 {
-    static const std::vector<std::string> words = [] {
+    static const std::vector<std::string> s_words = [] {
         std::vector<std::string> w;
         if(const std::optional<std::string> value = getEnv("JITKC_LLVM_ARGS"))
         {
@@ -191,18 +220,24 @@ const std::vector<std::string>& debugLlvmArgs()
                 if(*c == ' ' || *c == 0)
                 {
                     if(!cur.empty())
+                    {
                         w.push_back(cur);
+                    }
                     cur.clear();
                     if(*c == 0)
+                    {
                         break;
+                    }
                 }
                 else
+                {
                     cur += *c;
+                }
             }
         }
         return w;
     }();
-    return words;
+    return s_words;
 }
 
 namespace
@@ -224,14 +259,24 @@ std::string runBackend(LLVMModuleRef mod,
     // definition, then GlobalDCE). On a jitkc module that is a no-op: the only definitions
     // are the kernel (an entry point, always kept) and internal LDS globals. Checked, so it stays
     // a no-op and needs no process-global option.
-    for(LLVMValueRef f = LLVMGetFirstFunction(mod); f && diag.empty(); f = LLVMGetNextFunction(f))
-        if(!LLVMIsDeclaration(f) && LLVMGetFunctionCallConv(f) != LLVMAMDGPUKERNELCallConv
+    for(LLVMValueRef f = LLVMGetFirstFunction(mod); (f != nullptr) && diag.empty();
+        f = LLVMGetNextFunction(f))
+    {
+        if((LLVMIsDeclaration(f) == 0) && LLVMGetFunctionCallConv(f) != LLVMAMDGPUKERNELCallConv
            && LLVMGetLinkage(f) != LLVMInternalLinkage && LLVMGetLinkage(f) != LLVMPrivateLinkage)
+        {
             diag = "codegen: module defines an externally visible non-kernel function";
-    for(LLVMValueRef g = LLVMGetFirstGlobal(mod); g && diag.empty(); g = LLVMGetNextGlobal(g))
-        if(!LLVMIsDeclaration(g) && LLVMGetLinkage(g) != LLVMInternalLinkage
+        }
+    }
+    for(LLVMValueRef g = LLVMGetFirstGlobal(mod); (g != nullptr) && diag.empty();
+        g = LLVMGetNextGlobal(g))
+    {
+        if((LLVMIsDeclaration(g) == 0) && LLVMGetLinkage(g) != LLVMInternalLinkage
            && LLVMGetLinkage(g) != LLVMPrivateLinkage)
+        {
             diag = "codegen: module defines an externally visible global";
+        }
+    }
     LLVMTargetMachineRef tm = nullptr;
     if(diag.empty())
     {
@@ -242,8 +287,10 @@ std::string runBackend(LLVMModuleRef mod,
                                      LLVMCodeGenLevelAggressive,
                                      LLVMRelocPIC,
                                      LLVMCodeModelDefault);
-        if(!tm)
+        if(tm == nullptr)
+        {
             diag = "codegen: cannot create a target machine for " + target;
+        }
     }
     if(diag.empty())
     {
@@ -256,7 +303,9 @@ std::string runBackend(LLVMModuleRef mod,
         LLVMPassBuilderOptionsSetLoopInterleaving(po, 1);
         LLVMPassBuilderOptionsSetMergeFunctions(po, 0);
         if(LLVMErrorRef e = LLVMRunPasses(mod, "default<O3>", tm, po))
+        {
             diag = "codegen: backend optimization failed: " + takeError(e);
+        }
         LLVMDisposePassBuilderOptions(po);
     }
     if(diag.empty())
@@ -265,23 +314,36 @@ std::string runBackend(LLVMModuleRef mod,
         LLVMMemoryBufferRef obj = nullptr;
         char* msg = nullptr;
         if(LLVMTargetMachineEmitToMemoryBuffer(
-               tm, mod, isa ? LLVMAssemblyFile : LLVMObjectFile, &msg, &obj))
+               tm, mod, isa ? LLVMAssemblyFile : LLVMObjectFile, &msg, &obj)
+           != 0)
+        {
             diag = "codegen: " + takeMessage(msg, "emission failed");
+        }
         else if(!llvmErrors.empty())
+        {
             diag = "codegen: " + llvmErrors;
+        }
         else
         {
             const char* p = LLVMGetBufferStart(obj);
             if(isa)
+            {
                 out.isa.assign(p, LLVMGetBufferSize(obj));
+            }
             else
+            {
                 out.relocatable.assign(p, p + LLVMGetBufferSize(obj));
+            }
         }
-        if(obj)
+        if(obj != nullptr)
+        {
             LLVMDisposeMemoryBuffer(obj);
+        }
     }
-    if(tm)
+    if(tm != nullptr)
+    {
         LLVMDisposeTargetMachine(tm);
+    }
     return diag;
 }
 
@@ -295,19 +357,26 @@ std::string codegenModule(LLVMModuleRef mod,
                           OptionsGuard& guard,
                           Output& out)
 {
-    std::string cpu, features;
-    if(auto e = desc::parseTargetFeatures(target, &cpu, &features); !e.empty())
+    std::string cpu;
+    std::string features;
+    if(const auto e = desc::parseTargetFeatures(target, &cpu, &features); !e.empty())
+    {
         return "codegen: " + e;
+    }
     LLVMTargetRef tgt = nullptr;
     char* err = nullptr;
-    if(LLVMGetTargetFromTriple(targetTriple(cpu).c_str(), &tgt, &err))
+    if(LLVMGetTargetFromTriple(targetTriple(cpu).c_str(), &tgt, &err) != 0)
+    {
         return "codegen: " + takeMessage(err, "no AMDGPU target");
-    guard.apply(llvmOptions);
+    }
+    applyOptions(guard, llvmOptions);
     // The ISA run needs a module the object run has not lowered: a bitcode copy, parsed again in a
     // context of its own (writeBitcode keeps use-list order, so the ISA text is the object's code).
     std::vector<uint8_t> isaBitcode;
     if(keepIsa)
+    {
         isaBitcode = writeBitcode(mod);
+    }
     std::string diag = runBackend(mod, tgt, target, cpu, features, false, llvmErrors, out);
     if(diag.empty() && keepIsa)
     {
@@ -317,13 +386,19 @@ std::string codegenModule(LLVMModuleRef mod,
         LLVMMemoryBufferRef buf = LLVMCreateMemoryBufferWithMemoryRange(
             reinterpret_cast<const char*>(isaBitcode.data()), isaBitcode.size(), "kernel.bc", 0);
         LLVMModuleRef isaMod = nullptr;
-        if(LLVMParseBitcodeInContext2(ctx, buf, &isaMod))
+        if(LLVMParseBitcodeInContext2(ctx, buf, &isaMod) != 0)
+        {
             diag = "codegen: cannot read the module copy for the ISA";
+        }
         LLVMDisposeMemoryBuffer(buf);
         if(diag.empty())
+        {
             diag = runBackend(isaMod, tgt, target, cpu, features, true, isaErrors, out);
-        if(isaMod)
+        }
+        if(isaMod != nullptr)
+        {
             LLVMDisposeModule(isaMod);
+        }
         LLVMContextDispose(ctx);
     }
     return diag;
@@ -332,9 +407,13 @@ std::string codegenModule(LLVMModuleRef mod,
 std::string linkAndReadMetadata(const std::string& target, Output& out)
 {
     if(auto e = comgrLink(out.relocatable, target, out.codeObject); !e.empty())
+    {
         return e;
-    if(auto e = kernelsMetadataJson(out.codeObject, out.metadataJson); !e.empty())
+    }
+    if(const auto e = kernelsMetadataJson(out.codeObject, out.metadataJson); !e.empty())
+    {
         return "codegen: " + e;
+    }
     return {};
 }
 
@@ -346,23 +425,35 @@ namespace
 // neither form.
 std::string versionedSubArch(const std::string& cpu)
 {
-    if(cpu.rfind("gfx", 0) != 0)
+    if(!cpu.starts_with("gfx"))
+    {
         return {};
+    }
     std::string body = cpu.substr(3);
     const std::string gen = "-generic";
-    if(body.size() > gen.size() && body.compare(body.size() - gen.size(), gen.size(), gen) == 0)
+    if(body.size() > gen.size() && body.ends_with(gen))
     {
         body = body.substr(0, body.size() - gen.size());
         for(char& c : body)
+        {
             if(c == '-')
+            {
                 c = '.';
+            }
+        }
         return body;
     }
     if(body.size() < 3)
+    {
         return {};
-    for(char c : body)
-        if(!std::isalnum(static_cast<unsigned char>(c)))
+    }
+    for(const char c : body)
+    {
+        if(std::isalnum(static_cast<unsigned char>(c)) == 0)
+        {
             return {};
+        }
+    }
     return body.substr(0, body.size() - 2) + "." + body.substr(body.size() - 2);
 }
 
@@ -370,33 +461,39 @@ std::string versionedSubArch(const std::string& cpu)
 
 std::string targetTriple(const std::string& cpu)
 {
-    static std::mutex m;
-    static std::map<std::string, std::string> cache;
-    std::lock_guard<std::mutex> lock(m);
-    if(auto it = cache.find(cpu); it != cache.end())
+    static std::mutex s_m;
+    static std::map<std::string, std::string> s_cache;
+    const std::lock_guard<std::mutex> lock(s_m);
+    if(const auto it = s_cache.find(cpu); it != s_cache.end())
+    {
         return it->second;
+    }
     std::string triple = "amdgcn-amd-amdhsa";
-    if(std::string sub = versionedSubArch(cpu); !sub.empty())
+    if(const std::string sub = versionedSubArch(cpu); !sub.empty())
     {
         const std::string v = "amdgpu" + sub + "-amd-amdhsa";
         LLVMTargetRef tgt = nullptr;
         char* err = nullptr;
-        if(!LLVMGetTargetFromTriple(v.c_str(), &tgt, &err))
+        if(LLVMGetTargetFromTriple(v.c_str(), &tgt, &err) == 0)
+        {
             triple = v;
+        }
         LLVMDisposeMessage(err);
     }
-    cache.emplace(cpu, triple);
+    s_cache.emplace(cpu, triple);
     return triple;
 }
 
 unsigned llvmMajor()
 {
-    static const unsigned major = [] {
-        unsigned maj = 0, min = 0, pat = 0;
+    static const unsigned s_major = [] {
+        unsigned maj = 0;
+        unsigned min = 0;
+        unsigned pat = 0;
         LLVMGetVersion(&maj, &min, &pat);
         return maj;
     }();
-    return major;
+    return s_major;
 }
 
 std::string machineFeatures(const std::string& features)
@@ -407,20 +504,26 @@ std::string machineFeatures(const std::string& features)
 void setTargetIdModuleFlags(LLVMModuleRef mod, const std::string& features)
 {
     if(llvmMajor() < 24)
+    {
         return;
+    }
     LLVMContextRef ctx = LLVMGetModuleContext(mod);
     size_t pos = 0;
     while(pos < features.size())
     {
-        size_t next = features.find(',', pos);
+        const size_t next = features.find(',', pos);
         std::string f
             = features.substr(pos, next == std::string::npos ? std::string::npos : next - pos);
         pos = next == std::string::npos ? features.size() : next + 1;
         if(f.size() < 2 || (f[0] != '+' && f[0] != '-'))
+        {
             continue;
+        }
         const std::string key = "amdgpu." + f.substr(1);
-        if(LLVMGetModuleFlag(mod, key.c_str(), key.size()))
+        if(LLVMGetModuleFlag(mod, key.c_str(), key.size()) != nullptr)
+        {
             continue;
+        }
         LLVMMetadataRef v = LLVMValueAsMetadata(
             LLVMConstInt(LLVMInt32TypeInContext(ctx), f[0] == '+' ? 1 : 0, 0));
         LLVMAddModuleFlag(mod, LLVMModuleFlagBehaviorError, key.c_str(), key.size(), v);
@@ -436,7 +539,7 @@ const char* ignoreDenormalMdKind()
 
 // The compile pipeline's shape: emission round trip (AutoUpgrade) through bitcode, front O3,
 // in-memory hand-off, back O3, comgr link. Bump on any change that alters bytes for the same libraries.
-const char* const kPipeline = "upgrade-rt=bc,handoff=memory,o3x2,link=comgr";
+const char* const PIPELINE = "upgrade-rt=bc,handoff=memory,o3x2,link=comgr";
 
 const std::string& toolchainVersion()
 {
@@ -444,9 +547,9 @@ const std::string& toolchainVersion()
     // generates code and the comgr library that links it, each with its version and the build id of
     // the exact binary loaded, and the pipeline shape (the same libraries give other bytes through
     // another hand-off, so artifacts cached under an older shape are never served).
-    static const std::string v = "llvm " + toolchain::llvmIdentity() + " "
-                                 + toolchain::comgrIdentity() + " pipeline " + kPipeline;
-    return v;
+    static const std::string s_v = "llvm " + toolchain::llvmIdentity() + " "
+                                   + toolchain::comgrIdentity() + " pipeline " + PIPELINE;
+    return s_v;
 }
 
 bool llvmOptionsApplied()

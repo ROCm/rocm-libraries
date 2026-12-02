@@ -11,6 +11,7 @@
 #include "desc/descriptor.h"
 #include "ir/ir.h"
 
+#include <array>
 #include <functional>
 #include <map>
 #include <string>
@@ -35,7 +36,8 @@ struct GenContext
         hook;
     // Modules the kernel may jitkc.import, resolved and read by the compiler before generation.
     const ModuleSet* modules = nullptr;
-    int llvmVersion[3] = {0, 0, 0}; // the LLVM that codegen links (jitkc.llvm_version())
+    std::array<int, 3> llvmVersion
+        = {0, 0, 0}; // the LLVM that codegen links (jitkc.llvm_version())
     // The descriptor's declared fusion hooks and the request attached to this compile (jitkc.hooks()).
     const std::vector<fusion::HookDecl>* hookDecls = nullptr;
     const fusion::Request* fusionRequest = nullptr;
@@ -79,8 +81,8 @@ struct Artifact
     // Launch data (also recoverable from metadataJson alone).
     std::vector<ArgInfo> args;
     uint32_t kernargSize = 0;
-    uint32_t workgroup[3] = {1, 1, 1};
-    std::string grid[3];
+    std::array<uint32_t, 3> workgroup = {1, 1, 1};
+    std::array<std::string, 3> grid;
     std::string dynamicLds;
     uint32_t staticLds = 0; // code object group segment size (resources.lds_bytes)
     std::vector<std::string> applicability;
@@ -98,18 +100,18 @@ std::string codeObjectDigest(const std::vector<uint8_t>& bytes);
 uint64_t maxScratchPerLane(const desc::TargetInfo& t);
 // Scratch bytes per lane above which a compile warns (one 256-VGPR register file): spills beyond it
 // usually mean a tile too large for the target. Shipped kernels stay under it.
-constexpr uint64_t kScratchWarnBytes = 1024;
+constexpr uint64_t SCRATCH_WARN_BYTES = 1024;
 
 enum class Stage
 {
-    Ok,
-    Unsupported,
-    Generate,
-    Compile,
-    Io,
-    Parse,
-    Worker, // the compile worker failed (crash, abort, timeout, memory cap, protocol, unavailable)
-    Internal // an exception escaped the compile (the C API's JITKC_ERROR_INTERNAL)
+    OK,
+    UNSUPPORTED,
+    GENERATE,
+    COMPILE,
+    IO,
+    PARSE,
+    WORKER, // the compile worker failed (crash, abort, timeout, memory cap, protocol, unavailable)
+    INTERNAL // an exception escaped the compile (the C API's JITKC_STATUS_INTERNAL_ERROR)
 };
 
 struct CompileRequest
@@ -154,7 +156,7 @@ struct PreparedCompile
 };
 Stage prepareCompile(const CompileRequest& req,
                      const std::string& toolchain,
-                     PreparedCompile& out,
+                     PreparedCompile& p,
                      std::string& diag);
 // Generation + codegen for a prepared request.
 Stage compilePrepared(const CompileRequest& req,
@@ -163,7 +165,7 @@ Stage compilePrepared(const CompileRequest& req,
                       std::string& diag);
 
 // Rebuilds launch data from a metadata JSON written by compileKernel.
-std::string artifactFromMetadata(const std::string& json, Artifact& out);
+std::string artifactFromMetadata(const std::string& text, Artifact& a);
 
 // The 128-bit content hash of the key (FNV-1a over length-prefixed fields, two offsets), hex.
 std::string contentKey(const std::vector<std::string>& fields);

@@ -6,23 +6,28 @@
 // (conv*scale[k]+bias[k]->relu) and the F2 prologue (x*scale[c]+1 with zero padding).
 #include "conv_ref.h"
 
+#include <cstdio>
+#include <exception>
 #include <random>
 
 using namespace jitkc_test;
 
-int main(int argc, char** argv)
+namespace
 {
-    std::string root = argc > 1 ? argv[1] : "ported/hipdnn";
-    std::string target = argc > 2 ? argv[2] : "gfx1151";
-    jitkc_context* ctx;
-    jitkc_context_create(nullptr, &ctx);
-    jitkc_kernel* kern;
-    jitkc_diag* d = nullptr;
-    if(jitkc_kernel_load_file(
+
+int runTest(int argc, char** argv)
+{
+    const std::string root = argc > 1 ? argv[1] : "ported/hipdnn";
+    const std::string target = argc > 2 ? argv[2] : "gfx1151";
+    jitkcContext_t* ctx;
+    jitkcContextCreate(nullptr, &ctx);
+    jitkcKernel_t* kern;
+    jitkcDiag_t* d = nullptr;
+    if(jitkcKernelLoadFile(
            ctx, (root + "/conv_fwd_dw_rowtile/conv_fwd_dw_rowtile.jitkcd.json").c_str(), &kern, &d)
-       != JITKC_OK)
+       != JITKC_STATUS_SUCCESS)
     {
-        std::fprintf(stderr, "load: %s\n", jitkc_diag_message(d));
+        std::fprintf(stderr, "load: %s\n", jitkcDiagMessage(d));
         return 1;
     }
     struct Case
@@ -32,39 +37,195 @@ int main(int argc, char** argv)
     };
     // N H W C K R S sh sw ph pw dh dw G
     std::vector<Case> cases = {
-        {{2, 17, 13, 40, 40, 3, 3, 1, 1, 1, 1, 1, 1, 40}, 4, 8, 1},
-        {{1, 14, 14, 96, 96, 3, 3, 1, 1, 1, 1, 1, 1, 96}, 2, 8, 2},
-        {{2, 9, 23, 66, 66, 3, 3, 1, 1, 0, 0, 1, 1, 66}, 7, 7, 2},
-        {{1, 19, 15, 72, 72, 5, 5, 1, 1, 2, 2, 1, 1, 72}, 4, 4, 1},
-        {{1, 11, 30, 130, 130, 7, 7, 1, 1, 3, 3, 1, 1, 130}, 2, 14, 2},
-        {{2, 7, 7, 64, 64, 7, 7, 1, 1, 3, 3, 1, 1, 64}, 7, 7, 1},
-        {{2, 21, 18, 48, 48, 3, 3, 2, 2, 1, 1, 1, 1, 48}, 4, 8, 2},
-        {{1, 16, 17, 34, 34, 5, 5, 2, 2, 2, 2, 1, 1, 34}, 2, 8, 1},
-        {{1, 12, 12, 32, 32, 3, 3, 2, 2, 0, 0, 1, 1, 32}, 4, 4, 1},
+        {.s = {.n = 2,
+               .h = 17,
+               .w = 13,
+               .c = 40,
+               .k = 40,
+               .r = 3,
+               .s = 3,
+               .sh = 1,
+               .sw = 1,
+               .ph = 1,
+               .pw = 1,
+               .dh = 1,
+               .dw = 1,
+               .g = 40},
+         .th = 4,
+         .tw = 8,
+         .vec = 1},
+        {.s = {.n = 1,
+               .h = 14,
+               .w = 14,
+               .c = 96,
+               .k = 96,
+               .r = 3,
+               .s = 3,
+               .sh = 1,
+               .sw = 1,
+               .ph = 1,
+               .pw = 1,
+               .dh = 1,
+               .dw = 1,
+               .g = 96},
+         .th = 2,
+         .tw = 8,
+         .vec = 2},
+        {.s = {.n = 2,
+               .h = 9,
+               .w = 23,
+               .c = 66,
+               .k = 66,
+               .r = 3,
+               .s = 3,
+               .sh = 1,
+               .sw = 1,
+               .ph = 0,
+               .pw = 0,
+               .dh = 1,
+               .dw = 1,
+               .g = 66},
+         .th = 7,
+         .tw = 7,
+         .vec = 2},
+        {.s = {.n = 1,
+               .h = 19,
+               .w = 15,
+               .c = 72,
+               .k = 72,
+               .r = 5,
+               .s = 5,
+               .sh = 1,
+               .sw = 1,
+               .ph = 2,
+               .pw = 2,
+               .dh = 1,
+               .dw = 1,
+               .g = 72},
+         .th = 4,
+         .tw = 4,
+         .vec = 1},
+        {.s = {.n = 1,
+               .h = 11,
+               .w = 30,
+               .c = 130,
+               .k = 130,
+               .r = 7,
+               .s = 7,
+               .sh = 1,
+               .sw = 1,
+               .ph = 3,
+               .pw = 3,
+               .dh = 1,
+               .dw = 1,
+               .g = 130},
+         .th = 2,
+         .tw = 14,
+         .vec = 2},
+        {.s = {.n = 2,
+               .h = 7,
+               .w = 7,
+               .c = 64,
+               .k = 64,
+               .r = 7,
+               .s = 7,
+               .sh = 1,
+               .sw = 1,
+               .ph = 3,
+               .pw = 3,
+               .dh = 1,
+               .dw = 1,
+               .g = 64},
+         .th = 7,
+         .tw = 7,
+         .vec = 1},
+        {.s = {.n = 2,
+               .h = 21,
+               .w = 18,
+               .c = 48,
+               .k = 48,
+               .r = 3,
+               .s = 3,
+               .sh = 2,
+               .sw = 2,
+               .ph = 1,
+               .pw = 1,
+               .dh = 1,
+               .dw = 1,
+               .g = 48},
+         .th = 4,
+         .tw = 8,
+         .vec = 2},
+        {.s = {.n = 1,
+               .h = 16,
+               .w = 17,
+               .c = 34,
+               .k = 34,
+               .r = 5,
+               .s = 5,
+               .sh = 2,
+               .sw = 2,
+               .ph = 2,
+               .pw = 2,
+               .dh = 1,
+               .dw = 1,
+               .g = 34},
+         .th = 2,
+         .tw = 8,
+         .vec = 1},
+        {.s = {.n = 1,
+               .h = 12,
+               .w = 12,
+               .c = 32,
+               .k = 32,
+               .r = 3,
+               .s = 3,
+               .sh = 2,
+               .sw = 2,
+               .ph = 0,
+               .pw = 0,
+               .dh = 1,
+               .dw = 1,
+               .g = 32},
+         .th = 4,
+         .tw = 4,
+         .vec = 1},
     };
-    int failures = 0, runs = 0;
+    int failures = 0;
+    int runs = 0;
     std::mt19937 rng(11);
-    std::uniform_real_distribution<float> U(-1.f, 1.f);
+    std::uniform_real_distribution<float> u(-1.f, 1.f);
     for(const std::string dt : {"f16", "bf16", "f32"})
+    {
         for(const Case& cs : cases)
-            for(ConvFuse fz :
-                {ConvFuse::None, ConvFuse::EpiScaleBiasRelu, ConvFuse::ProScaleAddOne})
+        {
+            for(const ConvFuse fz :
+                {ConvFuse::NONE, ConvFuse::EPI_SCALE_BIAS_RELU, ConvFuse::PRO_SCALE_ADD_ONE})
             {
                 const ConvShape& s = cs.s;
-                if(fz != ConvFuse::None && &cs - &cases[0] > 2 && dt != "f16")
+                if(fz != ConvFuse::NONE && &cs - cases.data() > 2 && dt != "f16")
+                {
                     continue; // fused chains on a subset; every shape in f16
-                const int P = s.P(), Q = s.Q();
-                Buf x(dt, size_t(s.N) * s.H * s.W * s.C), w(dt, size_t(s.K) * s.R * s.S),
-                    y(dt, size_t(s.N) * P * Q * s.K);
-                Buf scale("f32", s.C), bias("f32", s.C);
+                }
+                const int p = s.p();
+                const int q = s.q();
+                Buf x(dt, size_t(s.n) * s.h * s.w * s.c);
+                Buf w(dt, size_t(s.k) * s.r * s.s);
+                Buf y(dt, size_t(s.n) * p * q * s.k);
+                Buf scale("f32", s.c);
+                Buf bias("f32", s.c);
                 for(size_t i = 0; i < x.n; ++i)
-                    x.set(i, U(rng));
+                {
+                    x.set(i, u(rng));
+                }
                 for(size_t i = 0; i < w.n; ++i)
-                    w.set(i, U(rng));
+                {
+                    w.set(i, u(rng));
+                }
                 for(size_t i = 0; i < scale.n; ++i)
                 {
-                    scale.set(i, 0.5f + U(rng));
-                    bias.set(i, 0.5f * U(rng));
+                    scale.set(i, 0.5f + u(rng));
+                    bias.set(i, 0.5f * u(rng));
                 }
                 x.up();
                 w.up();
@@ -73,37 +234,38 @@ int main(int argc, char** argv)
                 HIP_OK(
                     hipMemset(y.dev, 0x7f, y.host.size())); // poison: every output must be written
                 ConvRun run;
-                bool built = run.build(ctx,
-                                       kern,
-                                       [&](jitkc_knobs* kn) {
-                                           jitkc_knobs_set_enum(kn, "dtype", dt.c_str(), nullptr);
-                                           jitkc_knobs_set_int(kn, "R", s.R, nullptr);
-                                           jitkc_knobs_set_int(kn, "S", s.S, nullptr);
-                                           jitkc_knobs_set_int(kn, "stride", s.sh, nullptr);
-                                           jitkc_knobs_set_int(kn, "th", cs.th, nullptr);
-                                           jitkc_knobs_set_int(kn, "tw", cs.tw, nullptr);
-                                           jitkc_knobs_set_int(kn, "vec", cs.vec, nullptr);
-                                       },
-                                       convFuseJson(fz),
-                                       target,
-                                       {{"x", x.dev},
-                                        {"w", w.dev},
-                                        {"y", y.dev},
-                                        {"scale", scale.dev},
-                                        {"bias", bias.dev}},
-                                       {{"N", s.N},
-                                        {"C", s.C},
-                                        {"H", s.H},
-                                        {"W", s.W},
-                                        {"K", s.K},
-                                        {"P", P},
-                                        {"Q", Q},
-                                        {"pad_h", s.ph},
-                                        {"pad_w", s.pw},
-                                        {"stride_h", s.sh},
-                                        {"stride_w", s.sw},
-                                        {"dil_h", s.dh},
-                                        {"dil_w", s.dw}});
+                const bool built
+                    = run.build(ctx,
+                                kern,
+                                [&](jitkcKnobs_t* kn) {
+                                    jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr);
+                                    jitkcKnobsSetInt(kn, "R", s.r, nullptr);
+                                    jitkcKnobsSetInt(kn, "S", s.s, nullptr);
+                                    jitkcKnobsSetInt(kn, "stride", s.sh, nullptr);
+                                    jitkcKnobsSetInt(kn, "th", cs.th, nullptr);
+                                    jitkcKnobsSetInt(kn, "tw", cs.tw, nullptr);
+                                    jitkcKnobsSetInt(kn, "vec", cs.vec, nullptr);
+                                },
+                                convFuseJson(fz),
+                                target,
+                                {{"x", x.dev},
+                                 {"w", w.dev},
+                                 {"y", y.dev},
+                                 {"scale", scale.dev},
+                                 {"bias", bias.dev}},
+                                {{"N", s.n},
+                                 {"C", s.c},
+                                 {"H", s.h},
+                                 {"W", s.w},
+                                 {"K", s.k},
+                                 {"P", p},
+                                 {"Q", q},
+                                 {"pad_h", s.ph},
+                                 {"pad_w", s.pw},
+                                 {"stride_h", s.sh},
+                                 {"stride_w", s.sw},
+                                 {"dil_h", s.dh},
+                                 {"dil_w", s.dw}});
                 ++runs;
                 if(!built)
                 {
@@ -114,10 +276,10 @@ int main(int argc, char** argv)
                 HIP_OK(hipDeviceSynchronize());
                 y.down();
                 // Depthwise: the reference's w is [K][R][S][1].
-                double err = convMaxErr(y, convRef(s, x, w, scale, bias, fz));
-                bool ok = convOk(
+                const double err = convMaxErr(y, convRef(s, x, w, scale, bias, fz));
+                const bool ok = convOk(
                     err, dt, root + "/conv_fwd_dw_rowtile/conv_fwd_dw_rowtile.jitkcd.json");
-                failures += !ok;
+                failures += static_cast<int>(!ok);
                 std::printf("%-4s %-40s t%dx%d v%d  %-28s compile %6.1f ms  max err %.2e  %s\n",
                             dt.c_str(),
                             s.str().c_str(),
@@ -129,6 +291,27 @@ int main(int argc, char** argv)
                             err,
                             ok ? "PASS" : "FAIL");
             }
-    std::printf("%d runs, %s\n", runs, failures ? "FAILED" : "ALL PASS");
-    return failures != 0;
+        }
+    }
+    std::printf("%d runs, %s\n", runs, (failures != 0) ? "FAILED" : "ALL PASS");
+    return static_cast<int>(failures != 0);
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    try
+    {
+        return runTest(argc, argv);
+    }
+    catch(const std::exception& e)
+    {
+        std::fprintf(stderr, "error: %s\n", e.what());
+    }
+    catch(...)
+    {
+        std::fprintf(stderr, "error: unknown exception\n");
+    }
+    return 1;
 }

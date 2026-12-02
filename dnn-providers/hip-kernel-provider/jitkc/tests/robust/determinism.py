@@ -45,9 +45,9 @@ def key_checks(api, ctx):
         st, a, msg = api.compile(ctx, k, kn, target, fusion)
         assert st == 0, msg
         r = api.key(a), hashlib.sha256(api.code_object(a)).hexdigest()
-        api.lib.jitkc_artifact_destroy(a)
-        api.lib.jitkc_knobs_destroy(kn)
-        api.lib.jitkc_kernel_destroy(k)
+        api.lib.jitkcArtifactDestroy(a)
+        api.lib.jitkcKnobsDestroy(kn)
+        api.lib.jitkcKernelDestroy(k)
         return r
 
     base = key()
@@ -108,24 +108,24 @@ def key_checks(api, ctx):
 
 def cache_check(api):
     """In-process artifact cache: a repeated request is served from memory with the same bytes, and
-    after jitkc_artifact_cache_clear it compiles again (in the worker) to the same bytes.
+    after jitkcArtifactCacheClear it compiles again (in the worker) to the same bytes.
     """
     ctx = api.context()
     va = VADD
     st, k, _ = api.kernel_file(ctx, va)
     _, kn, _ = api.knobs(k)
-    api.lib.jitkc_artifact_cache_clear()
+    api.lib.jitkcArtifactCacheClear()
     # Contexts with the same settings share one pool (and its counters): count this check's requests only.
-    s0 = json.loads(api.lib.jitkc_context_worker_stats_json(ctx).decode())
+    s0 = json.loads(api.lib.jitkcContextWorkerStatsJson(ctx).decode())
     out = []
     for clear in (False, False, True):
         if clear:
-            api.lib.jitkc_artifact_cache_clear()
+            api.lib.jitkcArtifactCacheClear()
         t = time.perf_counter()
         st, a, _ = api.compile(ctx, k, kn, "gfx1151")
         out.append((api.code_object(a), time.perf_counter() - t))
-        api.lib.jitkc_artifact_destroy(a)
-    stats = json.loads(api.lib.jitkc_context_worker_stats_json(ctx).decode())
+        api.lib.jitkcArtifactDestroy(a)
+    stats = json.loads(api.lib.jitkcContextWorkerStatsJson(ctx).decode())
     same = out[0][0] == out[1][0] == out[2][0]
     hits, reqs = (
         stats["cache_hits"] - s0["cache_hits"],

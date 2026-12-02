@@ -68,7 +68,7 @@ built on. Items marked *planned* do not exist yet; see [status and roadmap](stat
 | Problem applicability | — | yes (three-state result planned) | yes, in its own expression form | planned |
 | Fusion admission check | at compile time | planned | yes | planned |
 | Fusion discovery and partitioning | — | — | **yes** | planned, from traced regions |
-| Launch one kernel | — | yes (`jitkc_launch`), plus argument packing and geometry for the caller's own launch | yes, its own launcher | planned |
+| Launch one kernel | — | yes (`jitkcLaunch`), plus argument packing and geometry for the caller's own launch | yes, its own launcher | planned |
 | Workspace size | — | planned | yes | planned |
 | Workspace allocation | — | — (caller) | **yes** | the framework allocator |
 | In-process artifact cache | — | **yes** | through the C API | through the C API |
@@ -160,8 +160,8 @@ reduction, a Winograd filter transform before the main kernel. The C API has no 
 The current format (`jitkc.descriptor/v0`) has a consumer-neutral compiler core and C API. Three pieces of
 option (b) below are in it already: tensor views on pointer parameters (`tensor`: dims and strides), derived values
 (`let`), and the operation the kernel computes with its parameters bound to the operation's roles (`op`, against
-the operation library in `ops/`), all evaluated through the C API (`jitkc_kernel_resolve_json`,
-`jitkc_kernel_bind_json`). The loader rejects unknown keys. The coupling to hipDNN lies elsewhere:
+the operation library in `ops/`), all evaluated through the C API (`jitkcKernelResolveJson`,
+`jitkcKernelBindJson`). The loader rejects unknown keys. The coupling to hipDNN lies elsewhere:
 
 - some kernel facts live in the `hipdnn` section, such as which variants ship prebuilt and which kernels
   run together;

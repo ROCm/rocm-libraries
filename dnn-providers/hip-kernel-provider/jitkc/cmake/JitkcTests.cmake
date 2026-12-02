@@ -87,7 +87,7 @@ if(Python3_FOUND)
   add_test(NAME jitkc_worker_linkage COMMAND ${Python3_EXECUTABLE} ${_B}/tests/worker/check_no_llvm.py --compiler
                                            $<TARGET_FILE:jitkc-worker> $<TARGET_FILE:jitkc_cli> ${_readobj})
   set_tests_properties(jitkc_worker_linkage PROPERTIES LABELS "nogpu;worker" TIMEOUT 60)
-  # The launch API without a GPU runtime: compiles never load HIP; jitkc_launch reports a missing runtime.
+  # The launch API without a GPU runtime: compiles never load HIP; jitkcLaunch reports a missing runtime.
   add_test(NAME jitkc_launch_no_hip COMMAND ${Python3_EXECUTABLE} ${_B}/tests/launch/check_launch_cpu.py $<TARGET_FILE:jitkc> ${_K})
   set_tests_properties(jitkc_launch_no_hip PROPERTIES LABELS "nogpu" TIMEOUT 300)
 endif()

@@ -44,13 +44,13 @@ Available today:
 
 - loading a descriptor and kernel, from files or from memory;
 - setting knobs and checking them against their domains and constraints, without compiling;
-- checking a problem's applicability without compiling (`jitkc_kernel_check_args`). Today, an expression that
+- checking a problem's applicability without compiling (`jitkcKernelCheckArgs`). Today, an expression that
   names a parameter the caller did not supply is skipped rather than reported;
 - compiling, with an optional fusion request, and computing a request's content key without compiling;
 - an in-process artifact cache keyed by content, and serializing and reloading artifacts. There is no disk
   cache;
-- launching on the caller's stream (`jitkc_launch`), and loading a kernel on a device ahead of time for HIP
-  graph capture (`jitkc_artifact_prepare`). The HIP runtime is loaded on first launch, never linked;
+- launching on the caller's stream (`jitkcLaunch`), and loading a kernel on a device ahead of time for HIP
+  graph capture (`jitkcArtifactPrepare`). The HIP runtime is loaded on first launch, never linked;
 - packing kernel arguments, reporting argument offsets, and evaluating the launch grid, workgroup size and
   dynamic LDS, for callers that launch with their own HIP calls;
 - diagnostics with a failure class, and a log callback.

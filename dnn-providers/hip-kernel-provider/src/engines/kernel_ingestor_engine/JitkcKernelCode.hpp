@@ -29,7 +29,7 @@
  *     descriptor with the artifact's `knobs` otherwise.
  *
  * Packs use it in three places:
- *   - kernel matching: jitkcCheck() evaluates the jitkc descriptor's knob
+ *   - kernel matching: checkJitkcMatch() evaluates the jitkc descriptor's knob
  *     constraints, param facts and applicability for one UKD and one problem, without compiling;
  *   - prepare: loadJitkcKernel() loads the prebuilt object or JIT-compiles, and returns the
  *     loaded code with the artifact's launch metadata;
@@ -41,30 +41,30 @@ namespace hip_kernel_provider::kernel_ingestor_engine
 
 struct JitkcArgsDeleter
 {
-    void operator()(jitkc_args* a) const
+    void operator()(jitkcArgs_t* a) const
     {
-        jitkc_args_destroy(a);
+        jitkcArgsDestroy(a);
     }
 };
-using JitkcArgs = std::unique_ptr<jitkc_args, JitkcArgsDeleter>;
+using JitkcArgs = std::unique_ptr<jitkcArgs_t, JitkcArgsDeleter>;
 
 JitkcArgs makeJitkcArgs();
 
 /// The target name jitkc compiles for: the device's processor without feature flags.
-std::string jitkcTarget(const hipdnn_plugin_sdk::ingestor::MatchContext& context);
+std::string deviceJitkcTarget(const hipdnn_plugin_sdk::ingestor::MatchContext& context);
 
 /// Empty when the UKD's knob vector serves @p problem on this device, else the reason.
 /// Never compiles. A knob vector whose unfused JIT compile failed earlier in this process
 /// is declined, except for an entry that runs prebuilt on this device: a failed compile
 /// never stops that entry from matching.
-std::string jitkcCheck(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
-                       const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
-                       const jitkc_args& problem);
+std::string checkJitkcMatch(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+                            const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
+                            const jitkcArgs_t& problem);
 
 /// A loaded jitkc kernel: the code and the artifact that describes how to launch it.
 struct JitkcLoadedKernel
 {
-    std::shared_ptr<const jitkc_artifact> artifact;
+    std::shared_ptr<const jitkcArtifact_t> artifact;
     IngestorKernelCode code;
     /// True when the code is the shipped object; false when it was JIT-compiled.
     bool prebuilt = false;
@@ -82,12 +82,12 @@ struct JitkcLoadedKernel
 /// carries one, else its metadata without the `jitkc_*` fields). Compiles always run in
 /// jitkc's supervised compile worker, so a compiler crash, hang or memory blow-up is a
 /// failed compile, not a host crash. Compiled artifacts are memoized in-process by
-/// jitkcCompileKey().
+/// computeJitkcCompileKey().
 ///
 /// @throws HipdnnPluginException with HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE when a compile
 ///         fails (unsupported knob, generation or codegen error, worker failure): the failure
 ///         is logged and remembered under its compile key, so the plan builder skips this
-///         candidate now and later plans with the same key decline it (jitkcCheck() for the
+///         candidate now and later plans with the same key decline it (checkJitkcMatch() for the
 ///         unfused key). HIPDNN_PLUGIN_STATUS_INVALID_VALUE for a malformed descriptor or
 ///         kernel file, and for a prebuilt object that fails its checks.
 JitkcLoadedKernel loadJitkcKernel(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
@@ -104,13 +104,13 @@ void resetJitkcPrebuiltCaches();
 /// @p fusionJson or `none` when it is null.
 /// @throws HipdnnPluginException INVALID_VALUE when the UKD is not a jitkc kernel or its
 ///         `jitkc_artifact` is malformed.
-std::string jitkcCompileKey(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
-                            const std::string& target,
-                            const char* fusionJson);
+std::string computeJitkcCompileKey(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
+                                   const std::string& target,
+                                   const char* fusionJson);
 
 /// Whether the artifact's kernel arguments sit where @p signature puts them, each at its size's
 /// natural alignment (at most 8): the packed block a pack's launch builds then fits it unchanged.
-bool hasArgumentLayout(const jitkc_artifact& artifact,
+bool hasArgumentLayout(const jitkcArtifact_t& artifact,
                        const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>& signature);
 
 /// For a pack whose dispatch marshals its own argument list (@p signature) and launches a
@@ -127,13 +127,13 @@ std::optional<IngestorKernelCode> compileJitkcForSignature(
 
 /// Sets grid, block and dynamic LDS on @p code from the artifact's launch formulas.
 void applyJitkcLaunchDims(IngestorKernelCode& code,
-                          const jitkc_artifact& artifact,
-                          const jitkc_args& args);
+                          const jitkcArtifact_t& artifact,
+                          const jitkcArgs_t& args);
 
 /// Packs @p args with the artifact's kernarg layout and launches on @p stream.
 void launchJitkc(const IngestorKernelCode& code,
-                 const jitkc_artifact& artifact,
-                 const jitkc_args& args,
+                 const jitkcArtifact_t& artifact,
+                 const jitkcArgs_t& args,
                  hipStream_t stream);
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

@@ -15,6 +15,7 @@
 #include "worker/process.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -24,11 +25,12 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <windows.h> // first: psapi.h needs its types
+
 #include <cwchar>
 #include <fcntl.h>
 #include <io.h>
 #include <psapi.h>
-#include <windows.h>
 #else
 #include <cerrno>
 #include <csignal>
@@ -46,7 +48,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
-extern char** environ;
+
 #endif
 
 namespace jitkc::worker::proc
@@ -57,18 +59,20 @@ namespace
 
 int remainingMs(Clock::time_point deadline)
 {
-    auto left
+    const auto left
         = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
     if(left <= 0)
+    {
         return 0;
+    }
     return left > 1 << 30 ? 1 << 30 : static_cast<int>(left) + 1;
 }
 
 #if defined(_WIN32)
-constexpr bool kEnvCaseInsensitive = true;
+constexpr bool ENV_CASE_INSENSITIVE = true;
 #else
-constexpr bool kEnvCaseInsensitive = false;
-constexpr int kChannelFd = 3; // the worker's end of the channel
+constexpr bool ENV_CASE_INSENSITIVE = false;
+constexpr int CHANNEL_FD = 3; // the worker's end of the channel
 #endif
 
 std::string envName(const std::string& entry)
@@ -79,20 +83,24 @@ std::string envName(const std::string& entry)
 std::string upper(std::string s)
 {
     for(char& c : s)
+    {
         if(c >= 'a' && c <= 'z')
+        {
             c = static_cast<char>(c - 'a' + 'A');
+        }
+    }
     return s;
 }
 
 bool sameEnvName(const std::string& a, const std::string& b)
 {
-    return kEnvCaseInsensitive ? upper(a) == upper(b) : a == b;
+    return ENV_CASE_INSENSITIVE ? upper(a) == upper(b) : a == b;
 }
 
 // The variables a worker keeps from the host's environment (workerEnvironment).
 bool keepForWorker(const std::string& name, const std::vector<std::string>& extra)
 {
-    static const char* const kNames[] = {
+    static const auto s_NAMES = std::to_array<const char*>({
         "PATH",
         "HOME",
         "TMPDIR",
@@ -126,16 +134,26 @@ bool keepForWorker(const std::string& name, const std::vector<std::string>& extr
         "ProgramFiles(x86)",
         "CommonProgramFiles",
 #endif
-    };
-    const std::string key = kEnvCaseInsensitive ? upper(name) : name;
-    if(key.rfind("JITKC_", 0) == 0 || key.rfind("LC_", 0) == 0)
+    });
+    const std::string key = ENV_CASE_INSENSITIVE ? upper(name) : name;
+    if(key.starts_with("JITKC_") || key.starts_with("LC_"))
+    {
         return true;
-    for(const char* n : kNames)
+    }
+    for(const char* n : s_NAMES)
+    {
         if(sameEnvName(name, n))
+        {
             return true;
+        }
+    }
     for(const std::string& n : extra)
+    {
         if(sameEnvName(name, n))
+        {
             return true;
+        }
+    }
     return false;
 }
 
@@ -144,6 +162,7 @@ std::vector<std::string> buildWorkerEnvironment(const std::vector<std::string>& 
 {
     std::vector<std::string> extra;
     for(const std::string& e : host)
+    {
         if(sameEnvName(envName(e), "JITKC_WORKER_ENV_PASS"))
         {
             const std::string list = e.substr(e.find('=') + 1);
@@ -152,25 +171,34 @@ std::vector<std::string> buildWorkerEnvironment(const std::vector<std::string>& 
             {
                 size_t comma = list.find(',', start);
                 if(comma == std::string::npos)
+                {
                     comma = list.size();
+                }
                 if(comma > start)
+                {
                     extra.push_back(list.substr(start, comma - start));
+                }
                 start = comma + 1;
             }
         }
+    }
     std::vector<std::string> env;
     for(const std::string& e : host)
     {
         const size_t eq = e.find('=');
-        if(eq == std::string::npos || eq == 0) // Windows' "=C:=C:\..." per-drive entries go too
+        if(eq == std::string::npos || eq == 0)
+        { // Windows' "=C:=C:\..." per-drive entries go too
             continue;
+        }
         if(keepForWorker(e.substr(0, eq), extra))
+        {
             setEnvironmentEntry(env, e.substr(0, eq), e.c_str() + eq + 1);
+        }
     }
     adjustWorkerEnvironment(env);
-    std::sort(env.begin(), env.end(), [](const std::string& a, const std::string& b) {
-        return kEnvCaseInsensitive ? upper(envName(a)) < upper(envName(b))
-                                   : envName(a) < envName(b);
+    std::ranges::sort(env, [](const std::string& a, const std::string& b) {
+        return ENV_CASE_INSENSITIVE ? upper(envName(a)) < upper(envName(b))
+                                    : envName(a) < envName(b);
     });
     return env;
 }
@@ -179,12 +207,11 @@ std::vector<std::string> buildWorkerEnvironment(const std::vector<std::string>& 
 
 void setEnvironmentEntry(std::vector<std::string>& env, const std::string& name, const char* value)
 {
-    env.erase(std::remove_if(env.begin(),
-                             env.end(),
-                             [&](const std::string& e) { return sameEnvName(envName(e), name); }),
-              env.end());
-    if(value)
+    std::erase_if(env, [&](const std::string& e) { return sameEnvName(envName(e), name); });
+    if(value != nullptr)
+    {
         env.push_back(name + "=" + value);
+    }
 }
 
 void adjustWorkerEnvironment(std::vector<std::string>& env)
@@ -211,11 +238,14 @@ namespace
 std::string describeWait(int st)
 {
     if(WIFEXITED(st))
+    {
         return "exit code " + std::to_string(WEXITSTATUS(st));
+    }
     if(WIFSIGNALED(st))
     {
         const char* name = strsignal(WTERMSIG(st));
-        return "signal " + std::to_string(WTERMSIG(st)) + " (" + (name ? name : "?") + ")";
+        return "signal " + std::to_string(WTERMSIG(st)) + " (" + ((name != nullptr) ? name : "?")
+               + ")";
     }
     return "status " + std::to_string(st);
 }
@@ -226,7 +256,9 @@ ExitStatus fromWait(int st, bool killed)
     s.known = true;
     s.killedByHost = killed;
     if(WIFEXITED(st))
+    {
         s.code = WEXITSTATUS(st);
+    }
     if(WIFSIGNALED(st))
     {
         s.signaled = true;
@@ -241,112 +273,140 @@ class PosixChild final : public Child
 {
 public:
     PosixChild(pid_t pid, int data)
-        : pid_(pid)
-        , data_(data)
+        : _pid(pid)
+        , _data(data)
     {
     }
     ~PosixChild() override
     {
-        if(!reaped_)
+        if(!_reaped)
+        {
             reap(std::chrono::milliseconds(1000));
+        }
         closeFds();
     }
     uint64_t pid() const override
     {
-        return static_cast<uint64_t>(pid_);
+        return static_cast<uint64_t>(_pid);
     }
 
     Io write(const uint8_t* p, size_t n, Clock::time_point deadline) override
     {
         while(n > 0)
         {
-            pollfd pf{data_, POLLOUT, 0};
-            int r = ::poll(&pf, 1, remainingMs(deadline));
+            pollfd pf{.fd = _data, .events = POLLOUT, .revents = 0};
+            const int r = ::poll(&pf, 1, remainingMs(deadline));
             if(r < 0 && errno == EINTR)
+            {
                 continue;
+            }
             if(r < 0)
-                return Io::Error;
+            {
+                return Io::IO_ERROR;
+            }
             if(r == 0)
-                return Io::Timeout;
-            if(pf.revents & (POLLERR | POLLHUP | POLLNVAL))
-                return Io::Closed;
-            ssize_t w = ::send(data_, p, n, MSG_NOSIGNAL);
+            {
+                return Io::TIMEOUT;
+            }
+            if((pf.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
+            {
+                return Io::CLOSED;
+            }
+            const ssize_t w = ::send(_data, p, n, MSG_NOSIGNAL);
             if(w < 0)
             {
                 if(errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+                {
                     continue;
-                return (errno == EPIPE || errno == ECONNRESET) ? Io::Closed : Io::Error;
+                }
+                return (errno == EPIPE || errno == ECONNRESET) ? Io::CLOSED : Io::IO_ERROR;
             }
             p += w;
             n -= static_cast<size_t>(w);
         }
-        return Io::Ok;
+        return Io::OK;
     }
 
     Io read(uint8_t* p, size_t n, Clock::time_point deadline) override
     {
         while(n > 0)
         {
-            pollfd pf{data_, POLLIN, 0};
-            int r = ::poll(&pf, 1, remainingMs(deadline));
+            pollfd pf{.fd = _data, .events = POLLIN, .revents = 0};
+            const int r = ::poll(&pf, 1, remainingMs(deadline));
             if(r < 0 && errno == EINTR)
+            {
                 continue;
+            }
             if(r < 0)
-                return Io::Error;
+            {
+                return Io::IO_ERROR;
+            }
             if(r == 0)
-                return Io::Timeout;
-            ssize_t g = ::recv(data_, p, n, 0);
+            {
+                return Io::TIMEOUT;
+            }
+            const ssize_t g = ::recv(_data, p, n, 0);
             if(g == 0)
-                return Io::Closed;
+            {
+                return Io::CLOSED;
+            }
             if(g < 0)
             {
                 if(errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+                {
                     continue;
-                return errno == ECONNRESET ? Io::Closed : Io::Error;
+                }
+                return errno == ECONNRESET ? Io::CLOSED : Io::IO_ERROR;
             }
             p += g;
             n -= static_cast<size_t>(g);
         }
-        return Io::Ok;
+        return Io::OK;
     }
 
     ExitStatus kill() override
     {
-        if(reaped_)
-            return status_;
-        ::kill(pid_, SIGKILL);
+        if(_reaped)
+        {
+            return _status;
+        }
+        ::kill(_pid, SIGKILL);
         return waitBlocking(true);
     }
 
     ExitStatus reap(std::chrono::milliseconds grace) override
     {
-        if(reaped_)
-            return status_;
+        if(_reaped)
+        {
+            return _status;
+        }
         closeFds(); // the channel closes: a healthy worker exits at once
         const auto until = Clock::now() + grace;
         for(int sleepUs = 200;; sleepUs = std::min(sleepUs * 2, 20000))
         {
             int st = 0;
-            pid_t r = ::waitpid(pid_, &st, WNOHANG);
-            if(r == pid_)
+            const pid_t r = ::waitpid(_pid, &st, WNOHANG);
+            if(r == _pid)
             {
-                reaped_ = true;
-                status_ = fromWait(st, false);
-                return status_;
+                _reaped = true;
+                _status = fromWait(st, false);
+                return _status;
             }
             if(r < 0 && errno != EINTR)
             {
                 // ECHILD: the host set SIGCHLD to SIG_IGN (auto-reap) or reaped it elsewhere.
-                reaped_ = true;
-                status_.known = false;
-                status_.text = "exit status unavailable";
-                return status_;
+                _reaped = true;
+                _status.known = false;
+                _status.text = "exit status unavailable";
+                return _status;
             }
             if(Clock::now() >= until)
+            {
                 break;
+            }
             std::this_thread::sleep_for(std::chrono::microseconds(sleepUs));
         }
-        ::kill(pid_, SIGKILL);
+        ::kill(_pid, SIGKILL);
         return waitBlocking(true);
     }
 
@@ -356,31 +416,36 @@ private:
         int st = 0;
         pid_t r;
         do
-            r = ::waitpid(pid_, &st, 0);
-        while(r < 0 && errno == EINTR);
-        reaped_ = true;
-        if(r == pid_)
-            status_ = fromWait(st, killed);
+        {
+            r = ::waitpid(_pid, &st, 0);
+        } while(r < 0 && errno == EINTR);
+        _reaped = true;
+        if(r == _pid)
+        {
+            _status = fromWait(st, killed);
+        }
         else
         {
-            status_.known = false;
-            status_.killedByHost = killed;
-            status_.text = "exit status unavailable";
+            _status.known = false;
+            _status.killedByHost = killed;
+            _status.text = "exit status unavailable";
         }
         closeFds();
-        return status_;
+        return _status;
     }
     void closeFds()
     {
-        if(data_ >= 0)
-            ::close(data_);
-        data_ = -1;
+        if(_data >= 0)
+        {
+            ::close(_data);
+        }
+        _data = -1;
     }
 
-    pid_t pid_;
-    int data_;
-    bool reaped_ = false;
-    ExitStatus status_;
+    pid_t _pid;
+    int _data;
+    bool _reaped = false;
+    ExitStatus _status;
 };
 
 } // namespace
@@ -388,8 +453,10 @@ private:
 std::vector<std::string> workerEnvironment()
 {
     std::vector<std::string> host;
-    for(char** e = environ; e && *e; ++e)
+    for(char** e = environ; (e != nullptr) && ((*e) != nullptr); ++e)
+    {
         host.emplace_back(*e);
+    }
     return buildWorkerEnvironment(host);
 }
 
@@ -401,8 +468,8 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
         err = "worker executable " + exe + " is not executable: " + std::strerror(errno);
         return nullptr;
     }
-    int sv[2];
-    if(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
+    std::array<int, 2> sv{};
+    if(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv.data()) != 0)
     {
         err = std::string("socketpair: ") + std::strerror(errno);
         return nullptr;
@@ -412,10 +479,14 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
     int cData = ::fcntl(sv[1], F_DUPFD_CLOEXEC, 10);
     ::close(sv[1]);
     int hData = sv[0];
-    auto closeAll = [&] {
-        for(int fd : {cData, hData})
+    const auto closeAll = [&] {
+        for(const int fd : {cData, hData})
+        {
             if(fd >= 0)
+            {
                 ::close(fd);
+            }
+        }
     };
     if(cData < 0)
     {
@@ -432,59 +503,70 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
     // log; the protocol never touches stdio. A host without a stderr gives the worker /dev/null.
     posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
     if(::fcntl(2, F_GETFD) < 0)
+    {
         posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    }
     posix_spawn_file_actions_adddup2(&fa, 2, 1);
-    posix_spawn_file_actions_adddup2(&fa, cData, kChannelFd);
+    posix_spawn_file_actions_adddup2(&fa, cData, CHANNEL_FD);
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
     // Belt and braces for descriptors a host opened without O_CLOEXEC: the worker inherits stdio and
     // the channel only.
-    posix_spawn_file_actions_addclosefrom_np(&fa, kChannelFd + 1);
+    posix_spawn_file_actions_addclosefrom_np(&fa, CHANNEL_FD + 1);
 #endif
     // Hosts block or handle signals on their threads (the HIP runtime does); the worker starts
     // with an empty mask and default dispositions.
-    sigset_t mask, defaults;
+    sigset_t mask;
+    sigset_t defaults;
     sigemptyset(&mask);
     sigemptyset(&defaults);
-    for(int s : {SIGPIPE,
-                 SIGINT,
-                 SIGTERM,
-                 SIGHUP,
-                 SIGQUIT,
-                 SIGCHLD,
-                 SIGALRM,
-                 SIGUSR1,
-                 SIGUSR2,
-                 SIGSEGV,
-                 SIGBUS,
-                 SIGFPE,
-                 SIGILL,
-                 SIGABRT,
-                 SIGTRAP,
-                 SIGXCPU,
-                 SIGXFSZ})
+    for(const int s : {SIGPIPE,
+                       SIGINT,
+                       SIGTERM,
+                       SIGHUP,
+                       SIGQUIT,
+                       SIGCHLD,
+                       SIGALRM,
+                       SIGUSR1,
+                       SIGUSR2,
+                       SIGSEGV,
+                       SIGBUS,
+                       SIGFPE,
+                       SIGILL,
+                       SIGABRT,
+                       SIGTRAP,
+                       SIGXCPU,
+                       SIGXFSZ})
+    {
         sigaddset(&defaults, s);
+    }
     posix_spawnattr_setsigmask(&at, &mask);
     posix_spawnattr_setsigdefault(&at, &defaults);
     posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
 
     std::vector<std::string> args = {exe,
-                                     "--channel=" + std::to_string(kChannelFd),
+                                     "--channel=" + std::to_string(CHANNEL_FD),
                                      "--memory-cap=" + std::to_string(opts.memoryCapBytes)};
 #if !(defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34)))
     // No closefrom in the spawn: the worker closes what it inherited itself, first thing.
     args.push_back("--close-inherited-fds");
 #endif
     std::vector<char*> argv;
+    argv.reserve(args.size() + 1);
     for(std::string& a : args)
+    {
         argv.push_back(a.data());
+    }
     argv.push_back(nullptr);
     std::vector<std::string> env = workerEnvironment();
     std::vector<char*> envp;
+    envp.reserve(env.size() + 1);
     for(std::string& e : env)
+    {
         envp.push_back(e.data());
+    }
     envp.push_back(nullptr);
     pid_t pid = -1;
-    int rc = ::posix_spawn(&pid, exe.c_str(), &fa, &at, argv.data(), envp.data());
+    const int rc = ::posix_spawn(&pid, exe.c_str(), &fa, &at, argv.data(), envp.data());
     posix_spawn_file_actions_destroy(&fa);
     posix_spawnattr_destroy(&at);
     ::close(cData);
@@ -497,10 +579,10 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
     }
     ::fcntl(hData, F_SETFL, ::fcntl(hData, F_GETFL) | O_NONBLOCK);
 #if defined(__linux__)
-    if(opts.memoryCapBytes)
+    if(opts.memoryCapBytes != 0u)
     {
         // The cap is authoritative from the host too (the worker also sets it itself at start).
-        rlimit lim{opts.memoryCapBytes, opts.memoryCapBytes};
+        const rlimit lim{.rlim_cur = opts.memoryCapBytes, .rlim_max = opts.memoryCapBytes};
         ::prlimit(pid, RLIMIT_AS, &lim, nullptr);
     }
 #endif
@@ -515,25 +597,30 @@ std::filesystem::path moduleDirectory()
     // names it by argv[0], which is relative to the start directory or a bare name found on PATH. The
     // kernel's /proc/self/exe is the resolved executable.
     link_map* lm = nullptr;
-    if(::dladdr1(reinterpret_cast<void*>(&moduleDirectory),
-                 &info,
-                 reinterpret_cast<void**>(&lm),
-                 RTLD_DL_LINKMAP)
-       && lm && lm->l_name && !*lm->l_name)
+    if((::dladdr1(reinterpret_cast<void*>(&moduleDirectory),
+                  &info,
+                  reinterpret_cast<void**>(&lm),
+                  RTLD_DL_LINKMAP)
+        != 0)
+       && (lm != nullptr) && (lm->l_name != nullptr) && ((*lm->l_name) == 0))
     {
         std::error_code ec;
-        std::filesystem::path p = std::filesystem::canonical("/proc/self/exe", ec);
+        const std::filesystem::path p = std::filesystem::canonical("/proc/self/exe", ec);
         if(!ec)
+        {
             return p.parent_path();
+        }
     }
 #endif
-    if(::dladdr(reinterpret_cast<void*>(&moduleDirectory), &info) && info.dli_fname
-       && *info.dli_fname)
+    if((::dladdr(reinterpret_cast<void*>(&moduleDirectory), &info) != 0)
+       && (info.dli_fname != nullptr) && ((*info.dli_fname) != 0))
     {
         std::error_code ec;
         std::filesystem::path p = std::filesystem::canonical(info.dli_fname, ec);
         if(ec)
+        {
             p = std::filesystem::absolute(info.dli_fname, ec);
+        }
         return p.parent_path();
     }
     return {};
@@ -550,27 +637,35 @@ std::vector<uint64_t> childProcesses()
 #if defined(__linux__)
     const pid_t self = ::getpid();
     DIR* d = ::opendir("/proc");
-    if(!d)
+    if(d == nullptr)
+    {
         return out;
+    }
     while(dirent* e = ::readdir(d))
     {
         char* end = nullptr;
         long pid = std::strtol(e->d_name, &end, 10);
-        if(!end || *end || pid <= 0)
+        if((end == nullptr) || ((*end) != 0) || pid <= 0)
+        {
             continue;
-        std::string path = std::string("/proc/") + e->d_name + "/stat";
+        }
+        const std::string path = std::string("/proc/") + e->d_name + "/stat";
         FILE* f = std::fopen(path.c_str(), "r");
-        if(!f)
+        if(f == nullptr)
+        {
             continue;
-        char buf[1024];
-        size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+        }
+        std::array<char, 1024> buf{};
+        const size_t n = std::fread(buf.data(), 1, buf.size() - 1, f);
         std::fclose(f);
         buf[n] = 0;
-        const char* rp = std::strrchr(buf, ')');
+        const char* rp = std::strrchr(buf.data(), ')');
         char state = 0;
         long ppid = 0;
-        if(rp && std::sscanf(rp + 1, " %c %ld", &state, &ppid) == 2 && ppid == self)
+        if((rp != nullptr) && std::sscanf(rp + 1, " %c %ld", &state, &ppid) == 2 && ppid == self)
+        {
             out.push_back(static_cast<uint64_t>(pid));
+        }
     }
     ::closedir(d);
 #endif
@@ -600,27 +695,35 @@ void workerSetup(const WorkerArgs& args)
     {
 #if defined(__linux__) && defined(SYS_close_range)
         if(keep > 3)
+        {
             ::syscall(SYS_close_range, 3u, static_cast<unsigned>(keep - 1), 0u);
+        }
         ::syscall(SYS_close_range, static_cast<unsigned>(std::max(keep + 1, 3)), ~0u, 0u);
 #else
         long maxFd = ::sysconf(_SC_OPEN_MAX);
         if(maxFd < 0 || maxFd > 65536)
+        {
             maxFd = 65536;
+        }
         for(int fd = 3; fd < maxFd; ++fd)
+        {
             if(fd != keep)
+            {
                 ::close(fd);
+            }
+        }
 #endif
     }
-    if(args.memoryCapBytes)
+    if(args.memoryCapBytes != 0u)
     {
-        rlimit lim{args.memoryCapBytes, args.memoryCapBytes};
+        const rlimit lim{.rlim_cur = args.memoryCapBytes, .rlim_max = args.memoryCapBytes};
         ::setrlimit(RLIMIT_AS, &lim);
     }
     // No core files from a crashing worker (a JIT host must not fill the disk; dumping also takes
     // hundreds of ms). JITKC_WORKER_CORE=1 keeps the inherited limit for debugging.
-    if(const char* c = std::getenv("JITKC_WORKER_CORE"); !c || std::strcmp(c, "1") != 0)
+    if(const char* c = std::getenv("JITKC_WORKER_CORE"); (c == nullptr) || std::strcmp(c, "1") != 0)
     {
-        rlimit none{0, 0};
+        const rlimit none{.rlim_cur = 0, .rlim_max = 0};
         ::setrlimit(RLIMIT_CORE, &none);
     }
     // Host death: the host holds the other end of the channel, and nothing else does. When it closes
@@ -632,18 +735,24 @@ void workerSetup(const WorkerArgs& args)
         for(;;)
         {
 #if defined(POLLRDHUP)
-            pollfd pf{keep, POLLRDHUP, 0};
+            pollfd pf{.fd = keep, .events = POLLRDHUP, .revents = 0};
 #else
             pollfd pf{keep, 0, 0};
 #endif
-            int r = ::poll(&pf, 1, -1);
+            const int r = ::poll(&pf, 1, -1);
             if(r < 0 && errno == EINTR)
+            {
                 continue;
+            }
             if(r < 0 || (pf.revents & (POLLHUP | POLLERR | POLLNVAL)))
+            {
                 ::_exit(0);
+            }
 #if defined(POLLRDHUP)
             if(pf.revents & POLLRDHUP)
+            {
                 ::_exit(0);
+            }
 #endif
         }
     }).detach();
@@ -653,13 +762,17 @@ bool readChannel(uint8_t* p, size_t n)
 {
     while(n > 0)
     {
-        ssize_t g = ::recv(gChannel, p, n, 0);
+        const ssize_t g = ::recv(gChannel, p, n, 0);
         if(g == 0)
+        {
             return false;
+        }
         if(g < 0)
         {
             if(errno == EINTR)
+            {
                 continue;
+            }
             return false;
         }
         p += g;
@@ -672,11 +785,13 @@ bool writeChannel(const uint8_t* p, size_t n)
 {
     while(n > 0)
     {
-        ssize_t w = ::send(gChannel, p, n, MSG_NOSIGNAL);
+        const ssize_t w = ::send(gChannel, p, n, MSG_NOSIGNAL);
         if(w < 0)
         {
             if(errno == EINTR)
+            {
                 continue;
+            }
             return false;
         }
         p += w;
@@ -705,7 +820,9 @@ uint64_t maxRssKb()
 {
     rusage ru{};
     if(::getrusage(RUSAGE_SELF, &ru) != 0)
+    {
         return 0;
+    }
     return static_cast<uint64_t>(ru.ru_maxrss); // KiB on Linux
 }
 
@@ -722,7 +839,7 @@ uint64_t currentPid()
 namespace
 {
 
-constexpr DWORD kKilledByHostCode = 0xB0C0DEADu;
+constexpr DWORD KILLED_BY_HOST_CODE = 0xB0C0DEADu;
 
 std::wstring quoteArg(const std::wstring& a)
 {
@@ -737,9 +854,13 @@ std::wstring quoteArg(const std::wstring& a)
             continue;
         }
         if(c == L'"')
+        {
             q.append(slashes * 2 + 1, L'\\');
+        }
         else
+        {
             q.append(slashes, L'\\');
+        }
         slashes = 0;
         q.push_back(c);
     }
@@ -753,14 +874,19 @@ ExitStatus fromExitCode(DWORD code, bool killed)
     ExitStatus s;
     s.known = true;
     s.code = static_cast<int>(code);
-    s.killedByHost = killed || code == kKilledByHostCode;
+    s.killedByHost = killed || code == KILLED_BY_HOST_CODE;
     s.abort = code == 3; // the MSVC runtime's abort() exit code
-    char buf[64];
+    std::array<char, 64> buf{};
     if(code >= 0xC0000000u)
-        std::snprintf(buf, sizeof(buf), "exception 0x%08lx", static_cast<unsigned long>(code));
+    {
+        std::snprintf(
+            buf.data(), buf.size(), "exception 0x%08lx", static_cast<unsigned long>(code));
+    }
     else
-        std::snprintf(buf, sizeof(buf), "exit code %lu", static_cast<unsigned long>(code));
-    s.text = buf;
+    {
+        std::snprintf(buf.data(), buf.size(), "exit code %lu", static_cast<unsigned long>(code));
+    }
+    s.text = buf.data();
     s.signaled = code >= 0xC0000000u;
     return s;
 }
@@ -769,28 +895,36 @@ class WinChild final : public Child
 {
 public:
     WinChild(HANDLE process, DWORD pid, HANDLE job, HANDLE channel)
-        : process_(process)
-        , pid_(pid)
-        , job_(job)
-        , channel_(channel)
-        , event_(CreateEventW(nullptr, TRUE, FALSE, nullptr))
+        : _process(process)
+        , _pid(pid)
+        , _job(job)
+        , _channel(channel)
+        , _event(CreateEventW(nullptr, TRUE, FALSE, nullptr))
     {
     }
     ~WinChild() override
     {
-        if(!reaped_)
+        if(!_reaped)
+        {
             reap(std::chrono::milliseconds(1000));
+        }
         closeChannel();
-        if(event_)
-            CloseHandle(event_);
-        if(process_)
-            CloseHandle(process_);
-        if(job_)
-            CloseHandle(job_); // KILL_ON_JOB_CLOSE ends anything still running
+        if(_event)
+        {
+            CloseHandle(_event);
+        }
+        if(_process)
+        {
+            CloseHandle(_process);
+        }
+        if(_job)
+        {
+            CloseHandle(_job); // KILL_ON_JOB_CLOSE ends anything still running
+        }
     }
     uint64_t pid() const override
     {
-        return pid_;
+        return _pid;
     }
 
     Io write(const uint8_t* p, size_t n, Clock::time_point deadline) override
@@ -804,20 +938,26 @@ public:
 
     ExitStatus kill() override
     {
-        if(reaped_)
-            return status_;
-        TerminateJobObject(job_, kKilledByHostCode);
-        WaitForSingleObject(process_, INFINITE);
+        if(_reaped)
+        {
+            return _status;
+        }
+        TerminateJobObject(_job, KILLED_BY_HOST_CODE);
+        WaitForSingleObject(_process, INFINITE);
         return finish(true);
     }
 
     ExitStatus reap(std::chrono::milliseconds grace) override
     {
-        if(reaped_)
-            return status_;
+        if(_reaped)
+        {
+            return _status;
+        }
         closeChannel(); // EOF on the worker's channel: a healthy worker exits at once
-        if(WaitForSingleObject(process_, static_cast<DWORD>(grace.count())) == WAIT_OBJECT_0)
+        if(WaitForSingleObject(_process, static_cast<DWORD>(grace.count())) == WAIT_OBJECT_0)
+        {
             return finish(false);
+        }
         return kill();
     }
 
@@ -825,69 +965,76 @@ private:
     // One request or reply at a time (the pool never shares a worker), so one event serves both directions.
     Io transfer(bool writing, uint8_t* p, size_t n, Clock::time_point deadline)
     {
-        if(!channel_ || !event_)
-            return Io::Closed;
+        if(!_channel || !_event)
+        {
+            return Io::CLOSED;
+        }
         while(n > 0)
         {
             OVERLAPPED ov{};
-            ResetEvent(event_);
-            ov.hEvent = event_;
-            DWORD chunk = n > (1u << 30) ? (1u << 30) : static_cast<DWORD>(n), done = 0;
-            BOOL ok = writing ? WriteFile(channel_, p, chunk, nullptr, &ov)
-                              : ReadFile(channel_, p, chunk, nullptr, &ov);
+            ResetEvent(_event);
+            ov.hEvent = _event;
+            const DWORD chunk = n > (1u << 30) ? (1u << 30) : static_cast<DWORD>(n);
+            DWORD done = 0;
+            const BOOL ok = writing ? WriteFile(_channel, p, chunk, nullptr, &ov)
+                                    : ReadFile(_channel, p, chunk, nullptr, &ov);
             if(!ok && GetLastError() != ERROR_IO_PENDING)
             {
-                DWORD e = GetLastError();
+                const DWORD e = GetLastError();
                 return (e == ERROR_BROKEN_PIPE || e == ERROR_NO_DATA
                         || e == ERROR_PIPE_NOT_CONNECTED)
-                           ? Io::Closed
-                           : Io::Error;
+                           ? Io::CLOSED
+                           : Io::IO_ERROR;
             }
-            if(WaitForSingleObject(event_, static_cast<DWORD>(remainingMs(deadline)))
+            if(WaitForSingleObject(_event, static_cast<DWORD>(remainingMs(deadline)))
                != WAIT_OBJECT_0)
             {
-                CancelIoEx(channel_, &ov);
-                GetOverlappedResult(channel_, &ov, &done, TRUE);
-                return Io::Timeout;
+                CancelIoEx(_channel, &ov);
+                GetOverlappedResult(_channel, &ov, &done, TRUE);
+                return Io::TIMEOUT;
             }
-            if(!GetOverlappedResult(channel_, &ov, &done, FALSE))
+            if(!GetOverlappedResult(_channel, &ov, &done, FALSE))
             {
-                DWORD e = GetLastError();
+                const DWORD e = GetLastError();
                 return (e == ERROR_BROKEN_PIPE || e == ERROR_NO_DATA
                         || e == ERROR_PIPE_NOT_CONNECTED)
-                           ? Io::Closed
-                           : Io::Error;
+                           ? Io::CLOSED
+                           : Io::IO_ERROR;
             }
             if(done == 0 && !writing)
-                return Io::Closed;
+            {
+                return Io::CLOSED;
+            }
             p += done;
             n -= done;
         }
-        return Io::Ok;
+        return Io::OK;
     }
     ExitStatus finish(bool killed)
     {
         DWORD code = 0;
-        GetExitCodeProcess(process_, &code);
-        reaped_ = true;
-        status_ = fromExitCode(code, killed);
+        GetExitCodeProcess(_process, &code);
+        _reaped = true;
+        _status = fromExitCode(code, killed);
         closeChannel();
-        return status_;
+        return _status;
     }
     void closeChannel()
     {
-        if(channel_)
-            CloseHandle(channel_);
-        channel_ = nullptr;
+        if(_channel)
+        {
+            CloseHandle(_channel);
+        }
+        _channel = nullptr;
     }
 
-    HANDLE process_;
-    DWORD pid_;
-    HANDLE job_;
-    HANDLE channel_;
-    HANDLE event_;
-    bool reaped_ = false;
-    ExitStatus status_;
+    HANDLE _process;
+    DWORD _pid;
+    HANDLE _job;
+    HANDLE _channel;
+    HANDLE _event;
+    bool _reaped = false;
+    ExitStatus _status;
 };
 
 std::string lastError(const char* what)
@@ -898,22 +1045,32 @@ std::string lastError(const char* what)
 std::string toUtf8(const wchar_t* w, size_t n)
 {
     if(n == 0)
+    {
         return {};
-    int len = WideCharToMultiByte(CP_UTF8, 0, w, static_cast<int>(n), nullptr, 0, nullptr, nullptr);
+    }
+    const int len
+        = WideCharToMultiByte(CP_UTF8, 0, w, static_cast<int>(n), nullptr, 0, nullptr, nullptr);
     std::string s(static_cast<size_t>(len > 0 ? len : 0), '\0');
     if(len > 0)
+    {
         WideCharToMultiByte(CP_UTF8, 0, w, static_cast<int>(n), s.data(), len, nullptr, nullptr);
+    }
     return s;
 }
 
 std::wstring toWide(const std::string& s)
 {
     if(s.empty())
+    {
         return {};
-    int len = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    }
+    const int len
+        = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
     std::wstring w(static_cast<size_t>(len > 0 ? len : 0), L'\0');
     if(len > 0)
+    {
         MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), len);
+    }
     return w;
 }
 
@@ -922,7 +1079,9 @@ std::string envUtf8(const wchar_t* name)
 {
     DWORD n = GetEnvironmentVariableW(name, nullptr, 0);
     if(n == 0)
+    {
         return {};
+    }
     std::wstring w(n, L'\0');
     n = GetEnvironmentVariableW(name, w.data(), n);
     return toUtf8(w.data(), n);
@@ -938,7 +1097,9 @@ std::vector<std::string> workerEnvironment()
     if(wchar_t* block = GetEnvironmentStringsW())
     {
         for(const wchar_t* e = block; *e; e += wcslen(e) + 1)
+        {
             host.push_back(toUtf8(e, wcslen(e)));
+        }
         FreeEnvironmentStringsW(block);
     }
     return buildWorkerEnvironment(host);
@@ -982,6 +1143,7 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
     HANDLE childErr = nullptr;
     HANDLE stdErr = GetStdHandle(STD_ERROR_HANDLE);
     if(stdErr && stdErr != INVALID_HANDLE_VALUE)
+    {
         DuplicateHandle(GetCurrentProcess(),
                         stdErr,
                         GetCurrentProcess(),
@@ -989,15 +1151,22 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
                         0,
                         TRUE,
                         DUPLICATE_SAME_ACCESS);
+    }
     HANDLE job = nullptr;
     LPPROC_THREAD_ATTRIBUTE_LIST attrs = nullptr;
     PROCESS_INFORMATION pi{};
     auto cleanup = [&](bool all) {
         for(HANDLE h : {childEnd, nul})
+        {
             if(h != INVALID_HANDLE_VALUE)
+            {
                 CloseHandle(h);
+            }
+        }
         if(childErr)
+        {
             CloseHandle(childErr);
+        }
         if(attrs)
         {
             DeleteProcThreadAttributeList(attrs);
@@ -1006,16 +1175,22 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
         if(all)
         {
             if(hostEnd != INVALID_HANDLE_VALUE)
+            {
                 CloseHandle(hostEnd);
+            }
             if(job)
+            {
                 CloseHandle(job);
+            }
             if(pi.hProcess)
             {
-                TerminateProcess(pi.hProcess, kKilledByHostCode);
+                TerminateProcess(pi.hProcess, KILLED_BY_HOST_CODE);
                 CloseHandle(pi.hProcess);
             }
             if(pi.hThread)
+            {
                 CloseHandle(pi.hThread);
+            }
         }
     };
     if(hostEnd == INVALID_HANDLE_VALUE || childEnd == INVALID_HANDLE_VALUE
@@ -1029,10 +1204,12 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
         // The worker's end is connected already (it opened the only instance); confirm it on the host end.
         OVERLAPPED ov{};
         ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        BOOL ok = ov.hEvent && ConnectNamedPipe(hostEnd, &ov);
-        DWORD e = ok ? ERROR_PIPE_CONNECTED : GetLastError();
+        const BOOL ok = ov.hEvent && ConnectNamedPipe(hostEnd, &ov);
+        const DWORD e = ok ? ERROR_PIPE_CONNECTED : GetLastError();
         if(ov.hEvent)
+        {
             CloseHandle(ov.hEvent);
+        }
         if(e != ERROR_PIPE_CONNECTED)
         {
             SetLastError(e);
@@ -1064,13 +1241,13 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
     InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
     attrs = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(HeapAlloc(GetProcessHeap(), 0, size));
     // Each handle once (the list rejects duplicates).
-    HANDLE inherit[3] = {childEnd, nul, childErr};
+    std::array<HANDLE, 3> inherit = {childEnd, nul, childErr};
     const DWORD inheritCount = childErr ? 3 : 2;
     if(!attrs || !InitializeProcThreadAttributeList(attrs, 1, 0, &size)
        || !UpdateProcThreadAttribute(attrs,
                                      0,
                                      PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                     inherit,
+                                     inherit.data(),
                                      inheritCount * sizeof(HANDLE),
                                      nullptr,
                                      nullptr))
@@ -1095,7 +1272,9 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
         envBlock.push_back(L'\0');
     }
     if(envBlock.empty())
+    {
         envBlock.push_back(L'\0');
+    }
     envBlock.push_back(L'\0');
 
     const std::wstring exe = opts.exe.wstring();
@@ -1141,13 +1320,17 @@ std::filesystem::path moduleDirectory()
                                | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            reinterpret_cast<LPCWSTR>(&moduleDirectory),
                            &h))
+    {
         return {};
+    }
     std::wstring buf(MAX_PATH, L'\0');
     for(;;)
     {
-        DWORD n = GetModuleFileNameW(h, buf.data(), static_cast<DWORD>(buf.size()));
+        const DWORD n = GetModuleFileNameW(h, buf.data(), static_cast<DWORD>(buf.size()));
         if(n == 0)
+        {
             return {};
+        }
         if(n < buf.size())
         {
             buf.resize(n);
@@ -1176,17 +1359,23 @@ std::vector<std::filesystem::path> workerDllDirectories()
     auto add = [&](const std::filesystem::path& p) {
         std::error_code ec;
         if(p.empty() || !std::filesystem::is_directory(p, ec))
+        {
             return;
+        }
         for(const auto& d : dirs)
+        {
             if(std::filesystem::equivalent(d, p, ec))
+            {
                 return;
+            }
+        }
         dirs.push_back(p);
     };
     // The worker's own directory first: DLLs shipped beside it (and beside the host plugin) win.
     std::wstring self(MAX_PATH, L'\0');
     for(;;)
     {
-        DWORD n = GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size()));
+        const DWORD n = GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size()));
         if(n == 0)
         {
             self.clear();
@@ -1200,13 +1389,19 @@ std::vector<std::filesystem::path> workerDllDirectories()
         self.resize(self.size() * 2);
     }
     if(!self.empty())
+    {
         add(std::filesystem::path(self).parent_path());
+    }
     std::vector<std::filesystem::path> roots;
     for(const wchar_t* v : {L"JITKC_ROCM_PATH", L"ROCM_PATH", L"HIP_PATH"})
-        if(std::string r = envUtf8(v); !r.empty())
-            roots.push_back(std::filesystem::path(toWide(r)));
+    {
+        if(const std::string r = envUtf8(v); !r.empty())
+        {
+            roots.emplace_back(toWide(r));
+        }
+    }
 #ifdef JITKC_DEFAULT_ROCM_PATH
-    roots.push_back(std::filesystem::path(toWide(JITKC_DEFAULT_ROCM_PATH)));
+    roots.emplace_back(toWide(JITKC_DEFAULT_ROCM_PATH));
 #endif
     for(const auto& r : roots)
     {
@@ -1222,24 +1417,35 @@ namespace
 std::vector<std::string> delayImportedDlls()
 {
     std::vector<std::string> out;
-    auto* base = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
+    const auto* base = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
     if(!base)
+    {
         return out;
-    auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    }
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
     if(dos->e_magic != IMAGE_DOS_SIGNATURE)
+    {
         return out;
-    auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    }
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
     if(nt->Signature != IMAGE_NT_SIGNATURE
        || nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT)
+    {
         return out;
+    }
     const IMAGE_DATA_DIRECTORY& dir
         = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
     if(!dir.VirtualAddress || !dir.Size)
+    {
         return out;
-    for(auto* d = reinterpret_cast<const IMAGE_DELAYLOAD_DESCRIPTOR*>(base + dir.VirtualAddress);
+    }
+    for(const auto* d
+        = reinterpret_cast<const IMAGE_DELAYLOAD_DESCRIPTOR*>(base + dir.VirtualAddress);
         d->DllNameRVA;
         ++d)
+    {
         out.push_back(upper(reinterpret_cast<const char*>(base + d->DllNameRVA)));
+    }
     return out;
 }
 } // namespace
@@ -1254,25 +1460,33 @@ std::string loadWorkerLibraries(const char* names)
     const std::vector<std::string> imported = delayImportedDlls();
     const std::vector<std::filesystem::path> dirs = workerDllDirectories();
     for(const auto& d : dirs)
+    {
         AddDllDirectory(d.wstring().c_str());
-    std::string list = names ? names : "";
+    }
+    const std::string list = names ? names : "";
     size_t start = 0;
     while(start < list.size())
     {
         size_t semi = list.find_first_of(",;", start);
         if(semi == std::string::npos)
+        {
             semi = list.size();
+        }
         const std::string dll = list.substr(start, semi - start);
         start = semi + 1;
         if(dll.empty() || std::find(imported.begin(), imported.end(), upper(dll)) == imported.end())
+        {
             continue;
+        }
         bool loaded = false;
         for(const auto& d : dirs)
         {
             const std::filesystem::path full = d / toWide(dll);
             std::error_code ec;
             if(!std::filesystem::is_regular_file(full, ec))
+            {
                 continue;
+            }
             // By absolute path; its own dependencies resolve from its directory, then the default dirs.
             if(LoadLibraryExW(full.wstring().c_str(),
                               nullptr,
@@ -1288,11 +1502,16 @@ std::string loadWorkerLibraries(const char* names)
         {
             std::string searched;
             for(const auto& d : dirs)
+            {
                 searched += (searched.empty() ? "" : "; ") + d.string();
-            return dll + " not found (searched: " + (searched.empty() ? "nothing" : searched)
-                   + "); put it beside jitkc-worker.exe or set JITKC_ROCM_PATH / ROCM_PATH to the "
-                     "SDK "
-                     "root";
+            }
+            std::string msg = dll;
+            msg.append(" not found (searched: ")
+                .append(searched.empty() ? "nothing" : searched)
+                .append(
+                    "); put it beside jitkc-worker.exe or set JITKC_ROCM_PATH / ROCM_PATH to the "
+                    "SDK root");
+            return msg;
         }
     }
     return {};
@@ -1308,10 +1527,14 @@ void workerSetup(const WorkerArgs& args)
     // stdout is the log (the host already made it stderr; this covers a worker started otherwise).
     HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
     if(err && err != INVALID_HANDLE_VALUE)
+    {
         SetStdHandle(STD_OUTPUT_HANDLE, err);
+    }
     std::fflush(stdout);
     if(_fileno(stderr) >= 0 && _fileno(stdout) >= 0)
+    {
         _dup2(_fileno(stderr), _fileno(stdout));
+    }
 }
 
 bool readChannel(uint8_t* p, size_t n)
@@ -1322,7 +1545,9 @@ bool readChannel(uint8_t* p, size_t n)
         if(!ReadFile(
                gChannel, p, n > (1u << 30) ? (1u << 30) : static_cast<DWORD>(n), &got, nullptr)
            || got == 0)
+        {
             return false;
+        }
         p += got;
         n -= got;
     }
@@ -1336,7 +1561,9 @@ bool writeChannel(const uint8_t* p, size_t n)
         DWORD put = 0;
         if(!WriteFile(
                gChannel, p, n > (1u << 30) ? (1u << 30) : static_cast<DWORD>(n), &put, nullptr))
+        {
             return false;
+        }
         p += put;
         n -= put;
     }
@@ -1355,7 +1582,9 @@ uint64_t maxRssKb()
 {
     PROCESS_MEMORY_COUNTERS pmc{};
     if(!GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc)))
+    {
         return 0;
+    }
     return static_cast<uint64_t>(pmc.PeakWorkingSetSize / 1024);
 }
 
@@ -1373,33 +1602,45 @@ std::string parseWorkerArgs(int argc, char** argv, WorkerArgs& out)
     for(int i = 1; i < argc; ++i)
     {
         std::string a = argv[i];
-        auto num = [&](const char* prefix, uint64_t& v) -> bool {
-            size_t n = std::strlen(prefix);
+        const auto num = [&](const char* prefix, uint64_t& v) -> bool {
+            const size_t n = std::strlen(prefix);
             if(a.compare(0, n, prefix) != 0)
+            {
                 return false;
+            }
             char* end = nullptr;
             v = std::strtoull(a.c_str() + n, &end, 10);
             return end && *end == 0 && a.size() > n;
         };
         uint64_t v = 0;
         if(num("--memory-cap=", v))
+        {
             out.memoryCapBytes = v;
+        }
         else if(num("--channel=", v))
         {
 #if !defined(_WIN32)
-            if(v < 3 || v > 1023) // never stdio: the channel is a descriptor of its own
+            if(v < 3 || v > 1023)
+            { // never stdio: the channel is a descriptor of its own
                 return "bad --channel '" + a + "'";
+            }
 #endif
             out.channel = v;
             out.haveChannel = true;
         }
         else if(a == "--close-inherited-fds")
+        {
             out.closeInheritedFds = true;
+        }
         else
+        {
             return "unknown argument '" + a + "'";
+        }
     }
     if(!out.haveChannel)
+    {
         return "no --channel";
+    }
     return {};
 }
 

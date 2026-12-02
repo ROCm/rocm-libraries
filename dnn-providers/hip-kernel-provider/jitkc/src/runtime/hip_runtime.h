@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // The HIP runtime, loaded on first use (dlopen of libamdhip64 / LoadLibrary of amdhip64): libjitkc has no
 // link-time dependency on any GPU runtime, so compiles, jitkc and CPU-only hosts never need HIP or a GPU. Only
-// jitkc_artifact_prepare and jitkc_launch load it.
+// jitkcArtifactPrepare and jitkcLaunch load it.
 #pragma once
 
 #include <string>
@@ -50,8 +50,8 @@ const Api* api(std::string& err);
 std::string describe(const Api& a, int code);
 
 // hipModuleLaunchKernel's `extra` markers (HIP_LAUNCH_PARAM_*).
-inline void* const kParamBufferPointer = reinterpret_cast<void*>(0x01);
-inline void* const kParamBufferSize = reinterpret_cast<void*>(0x02);
-inline void* const kParamEnd = reinterpret_cast<void*>(0x03);
+inline void* const PARAM_BUFFER_POINTER = reinterpret_cast<void*>(0x01);
+inline void* const PARAM_BUFFER_SIZE = reinterpret_cast<void*>(0x02);
+inline void* const PARAM_END = reinterpret_cast<void*>(0x03);
 
 } // namespace jitkc::hip

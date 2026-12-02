@@ -8,10 +8,12 @@
 
 #include <hip/hip_runtime_api.h>
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <random>
 #include <string>
 #include <vector>
@@ -27,20 +29,18 @@ const char* kFusion = R"JSON({"schema": "jitkc.fusion/v0",
   "params": [{"name": "scale", "type": "ptr<f32,global>", "readonly": true}],
   "hooks": {"y": [{"op": "mul", "rhs": {"param": "scale", "index": ["col"]}}, {"op": "relu"}]}})JSON";
 
-} // namespace
-
-int main(int argc, char** argv)
+int runTest(int argc, char** argv)
 {
-    std::string root = argc > 1 ? argv[1] : "kernels/norm";
-    std::string target = argc > 2 ? argv[2] : "gfx1151";
-    jitkc_context* ctx;
-    jitkc_context_create(nullptr, &ctx);
-    jitkc_kernel* k;
-    jitkc_diag* d = nullptr;
-    if(jitkc_kernel_load_file(ctx, (root + "/rmsnorm/rmsnorm.jitkcd.json").c_str(), &k, &d)
-       != JITKC_OK)
+    const std::string root = argc > 1 ? argv[1] : "kernels/norm";
+    const std::string target = argc > 2 ? argv[2] : "gfx1151";
+    jitkcContext_t* ctx;
+    jitkcContextCreate(nullptr, &ctx);
+    jitkcKernel_t* k;
+    jitkcDiag_t* d = nullptr;
+    if(jitkcKernelLoadFile(ctx, (root + "/rmsnorm/rmsnorm.jitkcd.json").c_str(), &k, &d)
+       != JITKC_STATUS_SUCCESS)
     {
-        std::fprintf(stderr, "load: %s\n", jitkc_diag_message(d));
+        std::fprintf(stderr, "load: %s\n", jitkcDiagMessage(d));
         return 1;
     }
     struct Case
@@ -49,78 +49,92 @@ int main(int argc, char** argv)
         int block, vec;
         bool fused;
     };
-    std::vector<Case> cases = {{"f16", 256, 4, false},
-                               {"bf16", 256, 8, false},
-                               {"f32", 128, 4, false},
-                               {"f16", 64, 1, false},
-                               {"bf16", 512, 8, true},
-                               {"f32", 256, 2, true}};
-    const int rows = 37, cols = 4096 + 64;
+    const std::vector<Case> cases = {{.dt = "f16", .block = 256, .vec = 4, .fused = false},
+                                     {.dt = "bf16", .block = 256, .vec = 8, .fused = false},
+                                     {.dt = "f32", .block = 128, .vec = 4, .fused = false},
+                                     {.dt = "f16", .block = 64, .vec = 1, .fused = false},
+                                     {.dt = "bf16", .block = 512, .vec = 8, .fused = true},
+                                     {.dt = "f32", .block = 256, .vec = 2, .fused = true}};
+    const int rows = 37;
+    const int cols = 4096 + 64;
     const float eps = 1e-5f;
     int failures = 0;
     std::mt19937 rng(42);
-    std::uniform_real_distribution<float> U(-2.f, 2.f);
+    std::uniform_real_distribution<float> u(-2.f, 2.f);
     for(const Case& c : cases)
     {
-        jitkc_knobs* kn;
-        jitkc_knobs_create(k, &kn);
-        jitkc_knobs_set_enum(kn, "dtype", c.dt.c_str(), nullptr);
-        jitkc_knobs_set_int(kn, "block", c.block, nullptr);
-        jitkc_knobs_set_int(kn, "vec", c.vec, nullptr);
-        jitkc_artifact* art = nullptr;
-        auto t0 = std::chrono::steady_clock::now();
-        jitkc_compile_options opts{sizeof(jitkc_compile_options), 0, c.fused ? kFusion : nullptr};
-        jitkc_status s = jitkc_compile(ctx, k, kn, target.c_str(), &opts, &art, &d);
-        double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
-                        .count();
-        if(s != JITKC_OK)
+        jitkcKnobs_t* kn;
+        jitkcKnobsCreate(k, &kn);
+        jitkcKnobsSetEnum(kn, "dtype", c.dt.c_str(), nullptr);
+        jitkcKnobsSetInt(kn, "block", c.block, nullptr);
+        jitkcKnobsSetInt(kn, "vec", c.vec, nullptr);
+        jitkcArtifact_t* art = nullptr;
+        const auto t0 = std::chrono::steady_clock::now();
+        const jitkcCompileOptions_t opts{.structSize = sizeof(jitkcCompileOptions_t),
+                                         .emit = 0,
+                                         .fusionJson = c.fused ? kFusion : nullptr};
+        const jitkcStatus_t s = jitkcCompile(ctx, k, kn, target.c_str(), &opts, &art, &d);
+        const double ms
+            = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
+                  .count();
+        if(s != JITKC_STATUS_SUCCESS)
         {
-            std::fprintf(stderr, "compile %s: %s\n", c.dt.c_str(), jitkc_diag_message(d));
+            std::fprintf(stderr, "compile %s: %s\n", c.dt.c_str(), jitkcDiagMessage(d));
             return 1;
         }
-        Buf x(c.dt, size_t(rows) * cols), g(c.dt, cols), y(c.dt, size_t(rows) * cols),
-            scale("f32", cols);
+        Buf x(c.dt, size_t(rows) * cols);
+        Buf g(c.dt, cols);
+        Buf y(c.dt, size_t(rows) * cols);
+        Buf scale("f32", cols);
         for(size_t i = 0; i < x.n; ++i)
-            x.set(i, U(rng));
+        {
+            x.set(i, u(rng));
+        }
         for(size_t i = 0; i < g.n; ++i)
-            g.set(i, U(rng));
+        {
+            g.set(i, u(rng));
+        }
         for(size_t i = 0; i < scale.n; ++i)
-            scale.set(i, U(rng));
+        {
+            scale.set(i, u(rng));
+        }
         x.up();
         g.up();
         scale.up();
-        jitkc_args* a;
-        jitkc_args_create(&a);
-        jitkc_args_set_ptr(a, "x", x.dev);
-        jitkc_args_set_ptr(a, "gamma", g.dev);
-        jitkc_args_set_ptr(a, "y", y.dev);
-        jitkc_args_set_ptr(a, "scale", scale.dev);
-        jitkc_args_set_int(a, "rows", rows);
-        jitkc_args_set_int(a, "cols", cols);
-        jitkc_args_set_float(a, "eps", eps);
-        if(jitkc_artifact_check_args(art, a, &d) != JITKC_OK)
+        jitkcArgs_t* a;
+        jitkcArgsCreate(&a);
+        jitkcArgsSetPtr(a, "x", x.dev);
+        jitkcArgsSetPtr(a, "gamma", g.dev);
+        jitkcArgsSetPtr(a, "y", y.dev);
+        jitkcArgsSetPtr(a, "scale", scale.dev);
+        jitkcArgsSetInt(a, "rows", rows);
+        jitkcArgsSetInt(a, "cols", cols);
+        jitkcArgsSetFloat(a, "eps", eps);
+        if(jitkcArtifactCheckArgs(art, a, &d) != JITKC_STATUS_SUCCESS)
         {
-            std::fprintf(stderr, "check: %s\n", jitkc_diag_message(d));
+            std::fprintf(stderr, "check: %s\n", jitkcDiagMessage(d));
             return 1;
         }
         size_t ks;
-        jitkc_artifact_pack_kernargs(art, a, nullptr, 0, &ks, nullptr);
+        jitkcArtifactPackKernargs(art, a, nullptr, 0, &ks, nullptr);
         std::vector<uint8_t> kbuf(ks);
-        jitkc_artifact_pack_kernargs(art, a, kbuf.data(), ks, &ks, nullptr);
-        uint32_t grid[3], block[3], lds;
-        jitkc_artifact_launch_dims(art, a, grid, block, &lds, nullptr);
+        jitkcArtifactPackKernargs(art, a, kbuf.data(), ks, &ks, nullptr);
+        std::array<uint32_t, 3> grid{};
+        std::array<uint32_t, 3> block{};
+        uint32_t lds;
+        jitkcArtifactLaunchDims(art, a, grid.data(), block.data(), &lds, nullptr);
         const void* co;
         size_t cosz;
-        jitkc_artifact_code_object(art, &co, &cosz);
+        jitkcArtifactCodeObject(art, &co, &cosz);
         hipModule_t mod;
         hipFunction_t fn;
         HIP_OK(hipModuleLoadData(&mod, co));
-        HIP_OK(hipModuleGetFunction(&fn, mod, jitkc_artifact_symbol(art)));
-        void* cfg[] = {HIP_LAUNCH_PARAM_BUFFER_POINTER,
-                       kbuf.data(),
-                       HIP_LAUNCH_PARAM_BUFFER_SIZE,
-                       &ks,
-                       HIP_LAUNCH_PARAM_END};
+        HIP_OK(hipModuleGetFunction(&fn, mod, jitkcArtifactSymbol(art)));
+        std::array<void*, 5> cfg = {HIP_LAUNCH_PARAM_BUFFER_POINTER,
+                                    kbuf.data(),
+                                    HIP_LAUNCH_PARAM_BUFFER_SIZE,
+                                    &ks,
+                                    HIP_LAUNCH_PARAM_END};
         HIP_OK(hipModuleLaunchKernel(fn,
                                      grid[0],
                                      grid[1],
@@ -131,7 +145,7 @@ int main(int argc, char** argv)
                                      lds,
                                      nullptr,
                                      nullptr,
-                                     cfg));
+                                     cfg.data()));
         HIP_OK(hipDeviceSynchronize());
         y.down();
         double maxErr = 0;
@@ -145,18 +159,24 @@ int main(int argc, char** argv)
         {
             double ss = 0;
             for(int j = 0; j < cols; ++j)
+            {
                 ss += double(x.get(size_t(r) * cols + j)) * x.get(size_t(r) * cols + j);
-            double inv = 1.0 / std::sqrt(ss / cols + eps);
+            }
+            const double inv = 1.0 / std::sqrt(ss / cols + eps);
             for(int j = 0; j < cols; ++j)
             {
                 double ref = x.get(size_t(r) * cols + j) * inv * g.get(j);
                 if(c.fused)
+                {
                     ref = std::max(0.0, ref * scale.get(j));
-                double got = y.get(size_t(r) * cols + j);
-                double err = std::fabs(got - ref) / std::max(1.0, std::fabs(ref));
+                }
+                const double got = y.get(size_t(r) * cols + j);
+                const double err = std::fabs(got - ref) / std::max(1.0, std::fabs(ref));
                 maxErr = std::max(maxErr, err);
                 if(err > tol)
+                {
                     ok = false;
+                }
             }
         }
         std::printf("rmsnorm %-4s block=%-4d vec=%d %-7s compile %6.1f ms  max rel err %.2e  %s\n",
@@ -167,44 +187,65 @@ int main(int argc, char** argv)
                     ms,
                     maxErr,
                     ok ? "PASS" : "FAIL");
-        failures += !ok;
+        failures += static_cast<int>(!ok);
         (void)hipModuleUnload(mod);
-        jitkc_args_destroy(a);
-        jitkc_artifact_destroy(art);
-        jitkc_knobs_destroy(kn);
+        jitkcArgsDestroy(a);
+        jitkcArtifactDestroy(art);
+        jitkcKnobsDestroy(kn);
     }
     // Applicability: cols not divisible by vec is refused before launch.
     {
-        jitkc_knobs* kn;
-        jitkc_knobs_create(k, &kn);
-        jitkc_knobs_set_int(kn, "vec", 8, nullptr);
-        jitkc_artifact* art;
-        jitkc_compile(ctx, k, kn, target.c_str(), nullptr, &art, nullptr);
-        jitkc_args* a;
-        jitkc_args_create(&a);
+        jitkcKnobs_t* kn;
+        jitkcKnobsCreate(k, &kn);
+        jitkcKnobsSetInt(kn, "vec", 8, nullptr);
+        jitkcArtifact_t* art;
+        jitkcCompile(ctx, k, kn, target.c_str(), nullptr, &art, nullptr);
+        jitkcArgs_t* a;
+        jitkcArgsCreate(&a);
         for(const char* p : {"x", "gamma", "y"})
-            jitkc_args_set_ptr(a, p, nullptr);
-        jitkc_args_set_int(a, "rows", 4);
-        jitkc_args_set_int(a, "cols", 1001);
-        jitkc_args_set_float(a, "eps", eps);
-        jitkc_status s = jitkc_artifact_check_args(art, a, &d);
+        {
+            jitkcArgsSetPtr(a, p, nullptr);
+        }
+        jitkcArgsSetInt(a, "rows", 4);
+        jitkcArgsSetInt(a, "cols", 1001);
+        jitkcArgsSetFloat(a, "eps", eps);
+        const jitkcStatus_t s = jitkcArtifactCheckArgs(art, a, &d);
         std::printf("applicability cols=1001 vec=8: %s (%s)\n",
-                    s == JITKC_ERROR_UNSUPPORTED ? "refused as expected" : "NOT refused",
-                    s != JITKC_OK ? jitkc_diag_message(d) : "");
-        failures += s != JITKC_ERROR_UNSUPPORTED;
+                    s == JITKC_STATUS_UNSUPPORTED ? "refused as expected" : "NOT refused",
+                    s != JITKC_STATUS_SUCCESS ? jitkcDiagMessage(d) : "");
+        failures += static_cast<int>(s != JITKC_STATUS_UNSUPPORTED);
     }
     // A knob outside its domain or violating a constraint never reaches codegen.
     {
-        jitkc_knobs* kn;
-        jitkc_knobs_create(k, &kn);
-        jitkc_knobs_set_enum(kn, "dtype", "f32", nullptr);
-        jitkc_knobs_set_int(kn, "vec", 8, nullptr);
-        jitkc_status s = jitkc_check(k, kn, target.c_str(), &d);
+        jitkcKnobs_t* kn;
+        jitkcKnobsCreate(k, &kn);
+        jitkcKnobsSetEnum(kn, "dtype", "f32", nullptr);
+        jitkcKnobsSetInt(kn, "vec", 8, nullptr);
+        const jitkcStatus_t s = jitkcCheck(k, kn, target.c_str(), &d);
         std::printf("constraint dtype=f32 vec=8: %s (%s)\n",
-                    s == JITKC_ERROR_UNSUPPORTED ? "refused as expected" : "NOT refused",
-                    s != JITKC_OK ? jitkc_diag_message(d) : "");
-        failures += s != JITKC_ERROR_UNSUPPORTED;
+                    s == JITKC_STATUS_UNSUPPORTED ? "refused as expected" : "NOT refused",
+                    s != JITKC_STATUS_SUCCESS ? jitkcDiagMessage(d) : "");
+        failures += static_cast<int>(s != JITKC_STATUS_UNSUPPORTED);
     }
-    std::printf("%s\n", failures ? "FAILED" : "ALL PASS");
-    return failures != 0;
+    std::printf("%s\n", (failures != 0) ? "FAILED" : "ALL PASS");
+    return static_cast<int>(failures != 0);
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    try
+    {
+        return runTest(argc, argv);
+    }
+    catch(const std::exception& e)
+    {
+        std::fprintf(stderr, "error: %s\n", e.what());
+    }
+    catch(...)
+    {
+        std::fprintf(stderr, "error: unknown exception\n");
+    }
+    return 1;
 }

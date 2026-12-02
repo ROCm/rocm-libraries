@@ -14,12 +14,12 @@ those needs jitkc meets today. It is a design for an integration that does not e
 hipTensor API call ─► hipTensor plan creation
                         │ map modes, extents, strides onto a kernel's parameters   (hipTensor)
                         │ choose candidate knob vectors                             (hipTensor's selector)
-                        │ jitkc_kernel_check_args: does this variant apply?           (jitkc, no compile)
+                        │ jitkcKernelCheckArgs: does this variant apply?              (jitkc, no compile)
                         │ build a fusion request from alpha, beta and the operators (hipTensor)
-                        │ look up its own persistent cache by key, else jitkc_compile (jitkc, in jitkc-worker)
+                        │ look up its own persistent cache by key, else jitkcCompile  (jitkc, in jitkc-worker)
                         ▼
                       hipTensor plan: artifact(s) + argument slots
-hipTensor execute ─► jitkc_launch on the user's stream: packs the arguments,         (jitkc)
+hipTensor execute ─► jitkcLaunch on the user's stream: packs the arguments,          (jitkc)
                      evaluates the launch geometry, enqueues the kernel
 ```
 
@@ -90,8 +90,8 @@ epilogue is direct:
 |---|---|---|
 | **Free strides** | Contractions and permutations are stride-driven: any mode may be the contiguous one, and strides are arbitrary | **Partly met.** A kernel can declare stride parameters as runtime arguments, and fusion tensor operands take strides that are launch arguments. The shipped GEMM kernels take packed operands only. Tensor shapes and strides as part of the descriptor's interface are **planned** (next descriptor version) |
 | **Workspace** | Split-K partials, trinary intermediates, complex-contraction pieces; hipTensor reports workspace size to its users | **Planned:** each kernel reporting its workspace size and preconditions (such as "zero this output first"). Today the consumer computes it from the kernel's documentation. Allocation always stays with hipTensor |
-| **Host-side admission** | Filtering candidates at plan creation without building or launching anything | **Met:** `jitkc_check` and `jitkc_kernel_check_args` evaluate knobs, constraints, facts and applicability with no compile. Today an expression naming an unbound parameter is skipped; a three-state result that fails closed is **planned**, as is checking a fusion request without compiling |
-| **A structural cache key** | One compile per kernel *structure*, not per shape, and a cache that survives processes | **Met:** the content key covers the descriptor, kernel source, modules, knobs, target, fusion request and toolchain; sizes and strides passed as arguments are not in it. Saving and loading artifacts is available. Computing the key without compiling (`jitkc_compile_key`) lets hipTensor's own disk cache be checked before the worker is involved; the key includes the compiler's build identity |
+| **Host-side admission** | Filtering candidates at plan creation without building or launching anything | **Met:** `jitkcCheck` and `jitkcKernelCheckArgs` evaluate knobs, constraints, facts and applicability with no compile. Today an expression naming an unbound parameter is skipped; a three-state result that fails closed is **planned**, as is checking a fusion request without compiling |
+| **A structural cache key** | One compile per kernel *structure*, not per shape, and a cache that survives processes | **Met:** the content key covers the descriptor, kernel source, modules, knobs, target, fusion request and toolchain; sizes and strides passed as arguments are not in it. Saving and loading artifacts is available. Computing the key without compiling (`jitkcCompileKey`) lets hipTensor's own disk cache be checked before the worker is involved; the key includes the compiler's build identity |
 | **β = 0 does not read C** | BLAS semantics: NaN or infinity in C must not leak into the result when β is 0 | **Planned** as a core rule (`zero_skips`, see [open decisions](open-decisions.md#the-β--0-rule)). Today hipTensor would compile a separate variant without the C term for β = 0 |
 | **Enumeration** | Building candidate lists without the command line | **Planned** in the C API; `jitkc enumerate` today |
 | **Failing closed** | No silent fallback to a different kernel | **Met:** every failure is a status and a diagnostic; what to do next is hipTensor's decision |

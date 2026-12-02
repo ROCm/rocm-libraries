@@ -7,10 +7,10 @@ Mutates the descriptors and kernel files of the test kernels in tests/kernels (p
 C API through ctypes in a *child process* (a worker that runs one case at a time), so a crash or
 hang is observed by this harness instead of taking it down. Each case is classified:
 
-  ok          JITKC_OK
+  ok          JITKC_STATUS_SUCCESS
   diagnosed   non-OK status with a non-empty diagnostic
   nodiag      non-OK status with an empty diagnostic           (A3 finding)
-  internal    JITKC_ERROR_INTERNAL (an exception reached the C boundary; diagnosed, but unanticipated)
+  internal    JITKC_STATUS_INTERNAL_ERROR (an exception reached the C boundary; diagnosed, but unanticipated)
   crash       the worker died on a signal or exited (abort, SIGSEGV, LLVM report_fatal_error -> exit)
   hang        the case did not finish within --timeout seconds
 
@@ -1394,37 +1394,33 @@ def worker_main(build):
         args = _p_args(lib)
         for p in mj.get("params", []):
             if p["type"].startswith("ptr"):
-                lib.jitkc_args_set_ptr(
-                    args, p["name"].encode(), ctypes.c_void_p(0x1000)
-                )
+                lib.jitkcArgsSetPtr(args, p["name"].encode(), ctypes.c_void_p(0x1000))
             elif p["type"].startswith(("f", "bf")):
-                lib.jitkc_args_set_float(
+                lib.jitkcArgsSetFloat(
                     args,
                     p["name"].encode(),
                     rng.choice([0.0, 1.5, -1e300, float("nan")]),
                 )
             else:
-                lib.jitkc_args_set_int(
+                lib.jitkcArgsSetInt(
                     args, p["name"].encode(), rng.choice(INTERESTING_INTS)
                 )
         d = ctypes.c_void_p()
-        lib.jitkc_artifact_check_args(a, args, ctypes.byref(d))
+        lib.jitkcArtifactCheckArgs(a, args, ctypes.byref(d))
         api.take_diag(d)
         g = (ctypes.c_uint32 * 3)()
         b = (ctypes.c_uint32 * 3)()
         lds = ctypes.c_uint32()
-        lib.jitkc_artifact_launch_dims(
-            a, args, g, b, ctypes.byref(lds), ctypes.byref(d)
-        )
+        lib.jitkcArtifactLaunchDims(a, args, g, b, ctypes.byref(lds), ctypes.byref(d))
         api.take_diag(d)
         n = ctypes.c_size_t()
-        lib.jitkc_artifact_pack_kernargs(
+        lib.jitkcArtifactPackKernargs(
             a, args, None, 0, ctypes.byref(n), ctypes.byref(d)
         )
         api.take_diag(d)
         if n.value < (1 << 20):
             buf = ctypes.create_string_buffer(n.value)
-            lib.jitkc_artifact_pack_kernargs(
+            lib.jitkcArtifactPackKernargs(
                 a, args, buf, n.value, ctypes.byref(n), ctypes.byref(d)
             )
             api.take_diag(d)
@@ -1433,32 +1429,32 @@ def worker_main(build):
             mj = mutate_metadata(mj, rng)
         md2 = json.dumps(mj) if not isinstance(mj, str) else mj
         a2, d = ctypes.c_void_p(), ctypes.c_void_p()
-        st = lib.jitkc_artifact_load(
+        st = lib.jitkcArtifactLoad(
             co, len(co), md2.encode(), ctypes.byref(a2), ctypes.byref(d)
         )
         api.take_diag(d)
         if st == 0:
-            lib.jitkc_artifact_launch_dims(
+            lib.jitkcArtifactLaunchDims(
                 a2, args, g, b, ctypes.byref(lds), ctypes.byref(d)
             )
             api.take_diag(d)
-            lib.jitkc_artifact_check_args(a2, args, ctypes.byref(d))
+            lib.jitkcArtifactCheckArgs(a2, args, ctypes.byref(d))
             api.take_diag(d)
             n = ctypes.c_size_t()
-            lib.jitkc_artifact_pack_kernargs(
+            lib.jitkcArtifactPackKernargs(
                 a2, args, None, 0, ctypes.byref(n), ctypes.byref(d)
             )
             api.take_diag(d)
             if n.value < (1 << 20):
                 buf = ctypes.create_string_buffer(n.value)
-                lib.jitkc_artifact_pack_kernargs(
+                lib.jitkcArtifactPackKernargs(
                     a2, args, buf, n.value, ctypes.byref(n), ctypes.byref(d)
                 )
                 api.take_diag(d)
             offs = (ctypes.c_uint32 * 64)()
-            lib.jitkc_artifact_arg_offsets(a2, offs, 64, ctypes.byref(n))
-            lib.jitkc_artifact_destroy(a2)
-        lib.jitkc_args_destroy(args)
+            lib.jitkcArtifactArgOffsets(a2, offs, 64, ctypes.byref(n))
+            lib.jitkcArtifactDestroy(a2)
+        lib.jitkcArgsDestroy(args)
 
     for line in sys.stdin:
         c = json.loads(line)
@@ -1473,24 +1469,24 @@ def worker_main(build):
         if st:
             report(cid, st, msg, "load")
             continue
-        lib.jitkc_kernel_schema_json(k)
+        lib.jitkcKernelSchemaJson(k)
         st, kn, msg = api.knobs(k, c.get("knobs"))
         if st:
-            lib.jitkc_knobs_destroy(kn)
-            lib.jitkc_kernel_destroy(k)
+            lib.jitkcKnobsDestroy(kn)
+            lib.jitkcKernelDestroy(k)
             report(cid, st, msg, "knobs")
             continue
         d = ctypes.c_void_p()
-        lib.jitkc_check(k, kn, B.enc(c["target"]), ctypes.byref(d))
+        lib.jitkcCheck(k, kn, B.enc(c["target"]), ctypes.byref(d))
         api.take_diag(d)
         st, a, msg = api.compile(ctx, k, kn, c["target"], c.get("fusion"))
         where = "compile"
         if st == 0:
             exercise(a, random.Random(c["md_seed"]), c.get("md_mutate"))
-            lib.jitkc_artifact_destroy(a)
+            lib.jitkcArtifactDestroy(a)
             where = "artifact"
-        lib.jitkc_knobs_destroy(kn)
-        lib.jitkc_kernel_destroy(k)
+        lib.jitkcKnobsDestroy(kn)
+        lib.jitkcKernelDestroy(k)
         report(cid, st, msg, where)
 
 
@@ -1498,7 +1494,7 @@ def _p_args(lib):
     import ctypes
 
     a = ctypes.c_void_p()
-    lib.jitkc_args_create(ctypes.byref(a))
+    lib.jitkcArgsCreate(ctypes.byref(a))
     return a
 
 
@@ -1555,46 +1551,46 @@ def run_api_case(api, ctx, name):
     vecadd = os.path.join(ROOT, "tests", "kernels", "vadd", "vadd.jitkcd.json")
     if name == "null_everything":
         for f, args in [
-            ("jitkc_context_create", (None, None)),
-            ("jitkc_kernel_load", (None, None, None, None, None)),
-            ("jitkc_kernel_load_file", (None, None, None, None)),
-            ("jitkc_knobs_create", (None, None)),
-            ("jitkc_knobs_set_json", (None, None, None)),
-            ("jitkc_knobs_set_int", (None, None, 0, None)),
-            ("jitkc_knobs_set_enum", (None, None, None, None)),
-            ("jitkc_check", (None, None, None, None)),
-            ("jitkc_compile", (None, None, None, None, None, None, None)),
-            ("jitkc_artifact_code_object", (None, None, None)),
-            ("jitkc_artifact_load", (None, 0, None, None, None)),
-            ("jitkc_args_create", (None,)),
-            ("jitkc_args_set_int", (None, None, 0)),
-            ("jitkc_args_set_ptr", (None, None, None)),
-            ("jitkc_artifact_check_args", (None, None, None)),
-            ("jitkc_kernel_check_args", (None, None, None, None, None)),
-            ("jitkc_artifact_pack_kernargs", (None, None, None, 0, None, None)),
-            ("jitkc_artifact_launch_dims", (None, None, None, None, None, None)),
+            ("jitkcContextCreate", (None, None)),
+            ("jitkcKernelLoad", (None, None, None, None, None)),
+            ("jitkcKernelLoadFile", (None, None, None, None)),
+            ("jitkcKnobsCreate", (None, None)),
+            ("jitkcKnobsSetJson", (None, None, None)),
+            ("jitkcKnobsSetInt", (None, None, 0, None)),
+            ("jitkcKnobsSetEnum", (None, None, None, None)),
+            ("jitkcCheck", (None, None, None, None)),
+            ("jitkcCompile", (None, None, None, None, None, None, None)),
+            ("jitkcArtifactCodeObject", (None, None, None)),
+            ("jitkcArtifactLoad", (None, 0, None, None, None)),
+            ("jitkcArgsCreate", (None,)),
+            ("jitkcArgsSetInt", (None, None, 0)),
+            ("jitkcArgsSetPtr", (None, None, None)),
+            ("jitkcArtifactCheckArgs", (None, None, None)),
+            ("jitkcKernelCheckArgs", (None, None, None, None, None)),
+            ("jitkcArtifactPackKernargs", (None, None, None, 0, None, None)),
+            ("jitkcArtifactLaunchDims", (None, None, None, None, None, None)),
         ]:
             st = getattr(lib, f)(*args)
             if st == 0:
                 return 7, f + " accepted NULLs"
         for f in [
-            "jitkc_kernel_destroy",
-            "jitkc_knobs_destroy",
-            "jitkc_artifact_destroy",
-            "jitkc_args_destroy",
-            "jitkc_diag_destroy",
-            "jitkc_context_destroy",
+            "jitkcKernelDestroy",
+            "jitkcKnobsDestroy",
+            "jitkcArtifactDestroy",
+            "jitkcArgsDestroy",
+            "jitkcDiagDestroy",
+            "jitkcContextDestroy",
         ]:
             getattr(lib, f)(None)
-        lib.jitkc_kernel_name(None)
-        lib.jitkc_kernel_schema_json(None)
-        lib.jitkc_artifact_symbol(None)
-        lib.jitkc_artifact_metadata_json(None)
-        lib.jitkc_artifact_key(None)
-        lib.jitkc_artifact_text(None, None)
-        lib.jitkc_diag_message(None)
-        lib.jitkc_target_facts_json(None)
-        lib.jitkc_status_string(99)
+        lib.jitkcKernelName(None)
+        lib.jitkcKernelSchemaJson(None)
+        lib.jitkcArtifactSymbol(None)
+        lib.jitkcArtifactMetadataJson(None)
+        lib.jitkcArtifactKey(None)
+        lib.jitkcArtifactText(None, None)
+        lib.jitkcDiagMessage(None)
+        lib.jitkcTargetFactsJson(None)
+        lib.jitkcStatusString(99)
         return 1, "all NULL calls rejected"
     st, k, msg = api.kernel_file(ctx, vecadd)
     if st:
@@ -1602,7 +1598,7 @@ def run_api_case(api, ctx, name):
     _, kn, _ = api.knobs(k)
     try:
         if name == "knobs_null_enum":
-            st = lib.jitkc_knobs_set_enum(kn, b"dtype", None, ctypes.byref(d))
+            st = lib.jitkcKnobsSetEnum(kn, b"dtype", None, ctypes.byref(d))
             return st, api.take_diag(d)
         if name == "load_file_dir":
             st, _, m = api.kernel_file(ctx, ROOT)
@@ -1650,15 +1646,15 @@ def run_api_case(api, ctx, name):
                 ).read(),
             )
             if st == 0:
-                lib.jitkc_kernel_schema_json(k2)
-                lib.jitkc_kernel_destroy(k2)
+                lib.jitkcKernelSchemaJson(k2)
+                lib.jitkcKernelDestroy(k2)
             return st, m or "loaded"
         if name == "compile_short_opts":
             o = B.CompileOptions(
                 4, 7, b"{"
-            )  # struct_size too small to reach emit/fusion_json
+            )  # structSize too small to reach emit/fusionJson
             a = P()
-            st = lib.jitkc_compile(
+            st = lib.jitkcCompile(
                 ctx,
                 k,
                 kn,
@@ -1668,7 +1664,7 @@ def run_api_case(api, ctx, name):
                 ctypes.byref(d),
             )
             if st == 0:
-                lib.jitkc_artifact_destroy(a)
+                lib.jitkcArtifactDestroy(a)
             return st, api.take_diag(d) or "ok"
         st, a, m = api.compile(ctx, k, kn, "gfx1151")
         if st:
@@ -1678,13 +1674,13 @@ def run_api_case(api, ctx, name):
         args = _p_args(lib)
         for p in mj["params"]:
             if p["type"].startswith("ptr"):
-                lib.jitkc_args_set_ptr(args, p["name"].encode(), P(16))
+                lib.jitkcArgsSetPtr(args, p["name"].encode(), P(16))
             else:
-                lib.jitkc_args_set_int(args, p["name"].encode(), 100)
+                lib.jitkcArgsSetInt(args, p["name"].encode(), 100)
 
         def load_md(doc):
             a2 = P()
-            s = lib.jitkc_artifact_load(
+            s = lib.jitkcArtifactLoad(
                 co, len(co), doc.encode(), ctypes.byref(a2), ctypes.byref(d)
             )
             return s, a2, api.take_diag(d)
@@ -1700,7 +1696,7 @@ def run_api_case(api, ctx, name):
             ]:
                 s, a2, m = load_md(doc)
                 if s == 0:
-                    lib.jitkc_artifact_destroy(a2)
+                    lib.jitkcArtifactDestroy(a2)
             return 1, "garbage metadata handled"
         if name == "artifact_load_bad_offsets":
             for off, size in [
@@ -1715,17 +1711,17 @@ def run_api_case(api, ctx, name):
                 s, a2, m = load_md(json.dumps(mj2))
                 if s == 0:
                     n = ctypes.c_size_t()
-                    s1 = lib.jitkc_artifact_pack_kernargs(
+                    s1 = lib.jitkcArtifactPackKernargs(
                         a2, args, None, 0, ctypes.byref(n), ctypes.byref(d)
                     )
                     api.take_diag(d)
                     if s1 == 0 and n.value < (1 << 24):
                         buf = ctypes.create_string_buffer(max(n.value, 1))
-                        lib.jitkc_artifact_pack_kernargs(
+                        lib.jitkcArtifactPackKernargs(
                             a2, args, buf, n.value, ctypes.byref(n), ctypes.byref(d)
                         )
                         api.take_diag(d)
-                    lib.jitkc_artifact_destroy(a2)
+                    lib.jitkcArtifactDestroy(a2)
             return 1, "bad offsets handled"
         if name == "artifact_load_wrong_types":
             for mut in [
@@ -1749,47 +1745,45 @@ def run_api_case(api, ctx, name):
                 if s == 0:
                     g = (ctypes.c_uint32 * 3)()
                     b = (ctypes.c_uint32 * 3)()
-                    lib.jitkc_artifact_launch_dims(
-                        a2, args, g, b, None, ctypes.byref(d)
-                    )
+                    lib.jitkcArtifactLaunchDims(a2, args, g, b, None, ctypes.byref(d))
                     api.take_diag(d)
-                    lib.jitkc_artifact_destroy(a2)
+                    lib.jitkcArtifactDestroy(a2)
             return 1, "wrong types handled"
         if name == "artifact_load_short_struct":
             s, a2, m = load_md(json.dumps({"schema": "jitkc.artifact/v0"}))
             if s == 0:
                 g = (ctypes.c_uint32 * 3)()
                 b = (ctypes.c_uint32 * 3)()
-                lib.jitkc_artifact_launch_dims(a2, args, g, b, None, ctypes.byref(d))
+                lib.jitkcArtifactLaunchDims(a2, args, g, b, None, ctypes.byref(d))
                 api.take_diag(d)
                 n = ctypes.c_size_t()
-                lib.jitkc_artifact_pack_kernargs(
+                lib.jitkcArtifactPackKernargs(
                     a2, args, None, 0, ctypes.byref(n), ctypes.byref(d)
                 )
                 api.take_diag(d)
-                lib.jitkc_artifact_destroy(a2)
+                lib.jitkcArtifactDestroy(a2)
             return 1, "short metadata handled"
         if name == "pack_small_buffer":
             n = ctypes.c_size_t()
             buf = ctypes.create_string_buffer(4)
-            s = lib.jitkc_artifact_pack_kernargs(
+            s = lib.jitkcArtifactPackKernargs(
                 a, args, buf, 4, ctypes.byref(n), ctypes.byref(d)
             )
             return s, api.take_diag(d)
         if name == "launch_dims_overflow":
-            lib.jitkc_args_set_int(args, b"n", 2**63 - 1)
+            lib.jitkcArgsSetInt(args, b"n", 2**63 - 1)
             g = (ctypes.c_uint32 * 3)()
             b = (ctypes.c_uint32 * 3)()
-            s = lib.jitkc_artifact_launch_dims(a, args, g, b, None, ctypes.byref(d))
+            s = lib.jitkcArtifactLaunchDims(a, args, g, b, None, ctypes.byref(d))
             return s, api.take_diag(d) or "grid %d" % g[0]
         if name == "check_args_types":
-            lib.jitkc_args_set_float(args, b"n", 1.5)
-            s = lib.jitkc_artifact_check_args(a, args, ctypes.byref(d))
+            lib.jitkcArgsSetFloat(args, b"n", 1.5)
+            s = lib.jitkcArtifactCheckArgs(a, args, ctypes.byref(d))
             return s, api.take_diag(d)
         return 7, "unknown api case"
     finally:
-        lib.jitkc_knobs_destroy(kn)
-        lib.jitkc_kernel_destroy(k)
+        lib.jitkcKnobsDestroy(kn)
+        lib.jitkcKernelDestroy(k)
 
 
 # --------------------------------------------------------------------------------------------- harness

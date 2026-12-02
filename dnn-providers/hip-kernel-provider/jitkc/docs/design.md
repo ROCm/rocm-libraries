@@ -222,7 +222,7 @@ The C API covers what a consumer needs for one kernel:
 - loading a kernel, checking knob values, and checking whether a problem applies;
 - compiling;
 - loading and saving artifacts;
-- launching on the caller's stream (`jitkc_launch`), with modules loaded once per device and loadable ahead
+- launching on the caller's stream (`jitkcLaunch`), with modules loaded once per device and loadable ahead
   of time for HIP graph capture; the HIP runtime is loaded on first launch, never linked, so compiling needs
   no GPU runtime;
 - launch helpers for callers that launch with their own HIP calls: kernel-argument offsets and packing, and

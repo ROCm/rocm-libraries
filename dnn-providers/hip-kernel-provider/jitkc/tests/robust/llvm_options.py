@@ -45,10 +45,10 @@ for path, knobs in json.loads(sys.argv[3]):
     assert st == 0, m
     st, kn, m = api.knobs(k, knobs)
     assert st == 0, m
-    api.lib.jitkc_artifact_cache_clear()
+    api.lib.jitkcArtifactCacheClear()
     st, a, m = api.compile(ctx, k, kn, sys.argv[4])
     out.append({"status": st, "diag": m, "sha": hashlib.sha256(api.code_object(a)).hexdigest() if st == 0 else None})
-    stats = json.loads(api.lib.jitkc_context_worker_stats_json(ctx).decode())
+    stats = json.loads(api.lib.jitkcContextWorkerStatsJson(ctx).decode())
     out[-1]["retired"] = stats.get("retired")
     out[-1]["pids"] = stats.get("pids")
 print(json.dumps(out))

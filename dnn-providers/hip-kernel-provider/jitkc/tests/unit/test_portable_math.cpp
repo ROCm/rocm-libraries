@@ -36,7 +36,8 @@ int gFailures = 0;
 #define CHECK(cond, ...)                                                      \
     do                                                                        \
     {                                                                         \
-        if(!(cond))                                                           \
+        const bool checkPassed = static_cast<bool>(cond);                     \
+        if(!checkPassed)                                                      \
         {                                                                     \
             if(++gFailures <= 20)                                             \
             {                                                                 \
@@ -47,8 +48,8 @@ int gFailures = 0;
         }                                                                     \
     } while(0)
 
-constexpr int64_t kMin = std::numeric_limits<int64_t>::min();
-constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+constexpr int64_t I64_MIN = std::numeric_limits<int64_t>::min();
+constexpr int64_t I64_MAX = std::numeric_limits<int64_t>::max();
 
 std::vector<int64_t> edgeValues()
 {
@@ -61,14 +62,14 @@ std::vector<int64_t> edgeValues()
                               -3,
                               7,
                               -7,
-                              kMax,
-                              kMin,
-                              kMax - 1,
-                              kMin + 1,
-                              kMax / 2,
-                              kMin / 2,
-                              kMax / 2 + 1,
-                              kMin / 2 - 1,
+                              I64_MAX,
+                              I64_MIN,
+                              I64_MAX - 1,
+                              I64_MIN + 1,
+                              I64_MAX / 2,
+                              I64_MIN / 2,
+                              I64_MAX / 2 + 1,
+                              I64_MIN / 2 - 1,
                               int64_t(1) << 31,
                               -(int64_t(1) << 31),
                               int64_t(1) << 32,
@@ -101,51 +102,68 @@ std::vector<int64_t> edgeValues()
 // decide overflow with comparisons only.
 bool refAddOverflow(int64_t a, int64_t b)
 {
-    return (b > 0 && a > kMax - b) || (b < 0 && a < kMin - b);
+    return (b > 0 && a > I64_MAX - b) || (b < 0 && a < I64_MIN - b);
 }
 bool refSubOverflow(int64_t a, int64_t b)
 {
-    return (b < 0 && a > kMax + b) || (b > 0 && a < kMin + b);
+    return (b < 0 && a > I64_MAX + b) || (b > 0 && a < I64_MIN + b);
 }
 bool refMulOverflow(int64_t a, int64_t b)
 {
     if(a == 0 || b == 0)
+    {
         return false;
+    }
     if(a == -1)
-        return b == kMin;
+    {
+        return b == I64_MIN;
+    }
     if(b == -1)
-        return a == kMin;
+    {
+        return a == I64_MIN;
+    }
     if(a > 0)
-        return b > 0 ? a > kMax / b : b < kMin / a;
-    return b > 0 ? a < kMin / b : a < kMax / b; // a < 0
+    {
+        return b > 0 ? a > I64_MAX / b : b < I64_MIN / a;
+    }
+    return b > 0 ? a < I64_MIN / b : a < I64_MAX / b; // a < 0
 }
 
 void testIntegers()
 {
-    std::vector<int64_t> v = edgeValues();
-    size_t pairs = 0, overflows = 0;
-    for(int64_t a : v)
-        for(int64_t b : v)
+    const std::vector<int64_t> v = edgeValues();
+    size_t pairs = 0;
+    size_t overflows = 0;
+    for(const int64_t a : v)
+    {
+        for(const int64_t b : v)
         {
             ++pairs;
             int64_t r = 0;
             bool o = jitkc::addOverflow(a, b, &r);
             CHECK(o == refAddOverflow(a, b), "add %" PRId64 " %" PRId64, a, b);
             if(!o)
+            {
                 CHECK(r == a + b, "add %" PRId64 " %" PRId64 " = %" PRId64, a, b, r);
-            overflows += o;
+            }
+            overflows += static_cast<size_t>(o);
             o = jitkc::subOverflow(a, b, &r);
             CHECK(o == refSubOverflow(a, b), "sub %" PRId64 " %" PRId64, a, b);
             if(!o)
+            {
                 CHECK(r == a - b, "sub %" PRId64 " %" PRId64 " = %" PRId64, a, b, r);
-            overflows += o;
+            }
+            overflows += static_cast<size_t>(o);
             o = jitkc::mulOverflow(a, b, &r);
             CHECK(o == refMulOverflow(a, b), "mul %" PRId64 " %" PRId64, a, b);
             if(!o)
+            {
                 CHECK(r == a * b, "mul %" PRId64 " %" PRId64 " = %" PRId64, a, b, r);
-            overflows += o;
+            }
+            overflows += static_cast<size_t>(o);
 #if JITKC_HAVE_BUILTIN_OVERFLOW
-            int64_t rb = 0, rp = 0;
+            int64_t rb = 0;
+            int64_t rp = 0;
             CHECK(__builtin_add_overflow(a, b, &rb) == jitkc::addOverflow(a, b, &rp) && rb == rp,
                   "add vs builtin %" PRId64 " %" PRId64,
                   a,
@@ -161,36 +179,38 @@ void testIntegers()
 #endif
             if(b > 0)
             {
-                bool c = jitkc::congruent(a, b == 1 ? 0 : a / 3, b);
+                const bool c = jitkc::congruent(a, b == 1 ? 0 : a / 3, b);
 #if JITKC_HAVE_INT128
                 __extension__ typedef __int128 i128;
-                bool ref = ((static_cast<i128>(a) - (b == 1 ? 0 : a / 3)) % b) == 0;
+                const bool ref = ((static_cast<i128>(a) - (b == 1 ? 0 : a / 3)) % b) == 0;
                 CHECK(c == ref, "congruent %" PRId64 " %" PRId64, a, b);
 #endif
                 CHECK(jitkc::congruent(a, a, b), "congruent(a, a, %" PRId64 ")", b);
                 (void)c;
             }
         }
+    }
     // Spot values whose answers are known by hand.
     int64_t r = 0;
-    CHECK(jitkc::mulOverflow(kMin, 1, &r) == false && r == kMin, "kMin * 1");
-    CHECK(jitkc::mulOverflow(kMin, -1, &r), "kMin * -1");
+    CHECK(jitkc::mulOverflow(I64_MIN, 1, &r) == false && r == I64_MIN, "I64_MIN * 1");
+    CHECK(jitkc::mulOverflow(I64_MIN, -1, &r), "I64_MIN * -1");
     CHECK(jitkc::mulOverflow(int64_t(1) << 62, 2, &r), "2^62 * 2");
-    CHECK(!jitkc::mulOverflow(int64_t(1) << 62, -2, &r) && r == kMin, "2^62 * -2");
+    CHECK(!jitkc::mulOverflow(int64_t(1) << 62, -2, &r) && r == I64_MIN, "2^62 * -2");
     CHECK(jitkc::mulOverflow(int64_t(3037000500), int64_t(3037000500), &r), "3037000500^2");
     CHECK(!jitkc::mulOverflow(int64_t(3037000499), int64_t(3037000499), &r)
               && r == int64_t(9223372030926249001LL),
           "3037000499^2");
-    CHECK(jitkc::addOverflow(kMax, 1, &r) && jitkc::subOverflow(kMin, 1, &r)
-              && !jitkc::subOverflow(-1, kMax, &r) && r == kMin,
+    CHECK(jitkc::addOverflow(I64_MAX, 1, &r) && jitkc::subOverflow(I64_MIN, 1, &r)
+              && !jitkc::subOverflow(-1, I64_MAX, &r) && r == I64_MIN,
           "add/sub edges");
-    CHECK(jitkc::congruent(kMax, kMin, 2) == false && jitkc::congruent(kMax, kMin + 1, 2)
-              && jitkc::congruent(-1, 1, 2),
+    CHECK(jitkc::congruent(I64_MAX, I64_MIN, 2) == false
+              && jitkc::congruent(I64_MAX, I64_MIN + 1, 2) && jitkc::congruent(-1, 1, 2),
           "congruent edges");
-    CHECK(jitkc::congruent(kMin, kMax, kMax) == false && jitkc::congruent(kMin + 1, 0, kMax)
-              && jitkc::congruent(-5, 7, 4),
+    CHECK(jitkc::congruent(I64_MIN, I64_MAX, I64_MAX) == false
+              && jitkc::congruent(I64_MIN + 1, 0, I64_MAX) && jitkc::congruent(-5, 7, 4),
           "congruent edges 2");
-    uint64_t hi = 0, lo = 0;
+    uint64_t hi = 0;
+    uint64_t lo = 0;
     jitkc::mulU64Wide(~0ull, ~0ull, &hi, &lo);
     CHECK(hi == ~0ull - 1 && lo == 1, "(2^64-1)^2 = %016" PRIx64 "%016" PRIx64, hi, lo);
     std::printf("integers: %zu pairs x {add, sub, mul, congruent}, %zu overflows%s\n",
@@ -207,7 +227,7 @@ void testIntegers()
 uint16_t refHalf(float f)
 {
 #if JITKC_HAVE_FLOAT16
-    _Float16 h = static_cast<_Float16>(f);
+    const auto h = static_cast<_Float16>(f);
     return std::bit_cast<uint16_t>(h);
 #else
     return jitkc::floatToHalfBits(f);
@@ -220,9 +240,9 @@ void testHalf([[maybe_unused]] uint64_t stride)
     size_t nans = 0;
     for(uint32_t h = 0; h < 65536; ++h)
     {
-        const uint16_t hb = static_cast<uint16_t>(h);
+        const auto hb = static_cast<uint16_t>(h);
         const float f = jitkc::halfBitsToFloat(hb);
-        const bool isNan = (hb & 0x7c00u) == 0x7c00u && (hb & 0x3ffu);
+        const bool isNan = (hb & 0x7c00u) == 0x7c00u && ((hb & 0x3ffu) != 0u);
 #if JITKC_HAVE_FLOAT16
         // Signaling NaNs: GCC quiets them, Clang does not; compare with the quiet bit set on both sides.
         CHECK((std::bit_cast<uint32_t>(f) | (isNan ? 0x400000u : 0u))
@@ -269,11 +289,11 @@ void testHalf([[maybe_unused]] uint64_t stride)
                                 + static_cast<double>(
                                     (hb & 0x7fffu) == 0x7bffu ? std::copysign(65536.0f, f) : up))
                                / 2;
-            const float m = static_cast<float>(mid); // exact: the midpoint has 12 significant bits
-            const float below = std::nextafter(m, f),
-                        above = std::nextafter(m, std::copysign(INFINITY, f));
+            const auto m = static_cast<float>(mid); // exact: the midpoint has 12 significant bits
+            const float below = std::nextafter(m, f);
+            const float above = std::nextafter(m, std::copysign(INFINITY, f));
             const uint16_t expectMid
-                = (hb & 1u) ? static_cast<uint16_t>(hb + 1) : hb; // ties to even
+                = ((hb & 1u) != 0u) ? static_cast<uint16_t>(hb + 1) : hb; // ties to even
             CHECK(jitkc::floatToHalfBits(m) == expectMid,
                   "midpoint above %04x: %04x",
                   h,
@@ -298,7 +318,7 @@ void testHalf([[maybe_unused]] uint64_t stride)
 #if JITKC_HAVE_FLOAT16
     for(uint64_t x = 0; x <= 0xffffffffull; x += stride)
     {
-        const float f = std::bit_cast<float>(static_cast<uint32_t>(x));
+        const auto f = std::bit_cast<float>(static_cast<uint32_t>(x));
         CHECK(jitkc::floatToHalfBits(f) == refHalf(f),
               "f32 %08" PRIx64 ": %04x vs _Float16 %04x",
               x,
@@ -344,7 +364,7 @@ int main(int argc, char** argv)
     const bool full = argc > 1 && std::string(argv[1]) == "--full";
     testIntegers();
     testHalf(full ? 1 : 251);
-    if(gFailures)
+    if(gFailures != 0)
     {
         std::printf("FAIL: %d checks\n", gFailures);
         return 1;

@@ -12,9 +12,9 @@ and no LLD, clang or LLVM component library; on Linux it also references no LLVM
 C functions and amd_comgr_*) and defines no LLVM / lld code.
 
 Linux (readelf, ldd, nm): no libLLVM / lld / comgr / HIP runtime in its DT_NEEDED or ldd closure, no LLVM / lld /
-Lua symbol referenced or defined, and only jitkc_* exported.
+Lua symbol referenced or defined, and only the C API (jitkc[A-Z]*) exported.
 Windows (llvm-readobj --coff-imports --coff-exports, from the ROCm SDK's lib/llvm/bin or PATH): no LLVM / lld /
-comgr / HIP runtime DLL imported, and only jitkc_* exported. A static link of LLVM code into the DLL leaves no
+comgr / HIP runtime DLL imported, and only the C API exported. A static link of LLVM code into the DLL leaves no
 symbol table to inspect there; the import and export checks are what Windows can prove.
 """
 import argparse
@@ -23,6 +23,9 @@ import re
 import shutil
 import subprocess
 import sys
+
+# The C API's exported names: jitkc followed by a capitalized word (jitkcCompile, ...).
+C_API = re.compile(r"jitkc[A-Z]")
 
 BAD_DEP = re.compile(r"llvm|lld|comgr", re.I)
 GPU_RT = re.compile(r"amdhip|hsa-runtime", re.I)
@@ -57,11 +60,11 @@ def check_elf(lib):
     extra = [
         s
         for s in defined
-        if not s.startswith("jitkc_")
+        if not C_API.match(s)
         and s not in ("_init", "_fini", "_edata", "_end", "__bss_start")
     ]
     print("undefined LLVM/lld/Lua symbols: %d" % len(und))
-    print("exported symbols other than jitkc_*: %d" % len(extra))
+    print("exported symbols other than the C API: %d" % len(extra))
     if und:
         print("FAIL: LLVM symbols referenced")
         fail = True
@@ -75,11 +78,11 @@ def check_elf(lib):
         print("FAIL: LLVM code inside the library")
         fail = True
     print(
-        "exported jitkc_* functions: %d"
+        "exported C API functions: %d"
         % sum(
             1
             for l in sh(["nm", "-D", "--defined-only", lib]).splitlines()
-            if " jitkc_" in l
+            if re.search(r" jitkc[A-Z]", l)
         )
     )
     return fail
@@ -124,12 +127,12 @@ def check_coff(lib, readobj):
         fail = True
     # Export blocks: "Export {\n Ordinal: N\n Name: sym\n RVA: ...\n}"
     exports = re.findall(r"Export\s*\{[^}]*?Name:\s*(\S+)", text)
-    extra = [e for e in exports if not e.startswith("jitkc_")]
-    print("exported symbols other than jitkc_*: %d" % len(extra))
+    extra = [e for e in exports if not C_API.match(e)]
+    print("exported symbols other than the C API: %d" % len(extra))
     if extra:
         print("FAIL: exports beyond the C API:\n" + "\n".join(extra[:10]))
         fail = True
-    print("exported jitkc_* functions: %d" % (len(exports) - len(extra)))
+    print("exported C API functions: %d" % (len(exports) - len(extra)))
     if not exports:
         print("FAIL: no exports found (is this the DLL?)")
         fail = True

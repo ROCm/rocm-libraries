@@ -79,7 +79,7 @@ build/jitkc compile kernels/norm/rmsnorm/rmsnorm.jitkcd.json --target gfx942 \
 ```
 
 This writes `out/rmsnorm.co` (the code object) and `out/rmsnorm.json` (the launch metadata, the same JSON as
-`jitkc_artifact_metadata_json`), and prints a summary:
+`jitkcArtifactMetadataJson`), and prints a summary:
 
 ```json
 {
@@ -142,7 +142,7 @@ build/jitkc compile examples/vector_add/vector_add.jitkcd.json --target gfx11-ge
 ```
 
 Run the command twice: the second run is answered from `out/cache`, keyed by the request's content key
-(`jitkc_compile_key`). Requests that emit text (`--emit`) do not use the cache.
+(`jitkcCompileKey`). Requests that emit text (`--emit`) do not use the cache.
 
 `jitkc` compiles in `jitkc-worker`, under the worker's limits: a 120-second deadline per compile, a 4 GiB
 address-space cap, and at most 262,144 BIR operations per kernel. It uses the worker that `JITKC_WORKER_PATH`
@@ -232,7 +232,7 @@ compiling on demand:
   This is the form the hip kernel provider's descriptor packer packs into per-architecture kernel packs. A
   generic target's UKDs list every processor it runs on.
 - **With `--artifact-fields`**, two string fields in the KMD after the knob fields, both with default `""`:
-  - `jitkc_artifact`: the artifact's launch metadata (`jitkc_artifact_metadata_json`) without the module paths,
+  - `jitkc_artifact`: the artifact's launch metadata (`jitkcArtifactMetadataJson`) without the module paths,
     compact, with sorted keys. It holds the full knob vector the object was compiled from (`knobs`), so the UKD
     metadata is always a subset of it.
   - `jitkc_descriptor`: the bundled descriptor, relative to the KDP.

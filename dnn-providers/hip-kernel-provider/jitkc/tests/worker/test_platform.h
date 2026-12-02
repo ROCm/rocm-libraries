@@ -7,6 +7,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -34,7 +35,6 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
-extern char** environ;
 #endif
 
 #include "worker/process.h"
@@ -76,7 +76,7 @@ inline fs::path selfExe()
 {
 #if defined(_WIN32)
     std::wstring buf(32768, L'\0');
-    DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
     buf.resize(n);
     return fs::path(buf);
 #else
@@ -90,15 +90,19 @@ inline bool processGone(uint64_t pid)
 #if defined(_WIN32)
     HANDLE h = OpenProcess(
         SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
-    if(!h)
+    if(h == nullptr)
+    {
         return GetLastError() == ERROR_INVALID_PARAMETER; // no such process
+    }
     const bool gone = WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
     CloseHandle(h);
     return gone;
 #else
-    const pid_t p = static_cast<pid_t>(pid);
+    const auto p = static_cast<pid_t>(pid);
     if(::kill(p, 0) != 0 && errno == ESRCH)
+    {
         return true;
+    }
     // A zombie whose parent has not reaped it yet has exited too. The process can be reaped between
     // kill() and this read, which then fails with ESRCH (libstdc++ throws it from the read): that also means it is gone.
     std::string st;
@@ -112,9 +116,11 @@ inline bool processGone(uint64_t pid)
         return true;
     }
     if(st.empty())
+    {
         return true;
+    }
     const char* rp = std::strrchr(st.c_str(), ')');
-    return rp && rp[1] == ' ' && rp[2] == 'Z';
+    return (rp != nullptr) && rp[1] == ' ' && rp[2] == 'Z';
 #endif
 }
 
@@ -125,29 +131,43 @@ inline std::vector<uint64_t> childProcesses()
 {
 #if defined(_WIN32)
     std::vector<uint64_t> out;
-    FILETIME selfCreated, x1, x2, x3;
+    FILETIME selfCreated;
+    FILETIME x1;
+    FILETIME x2;
+    FILETIME x3;
     GetProcessTimes(GetCurrentProcess(), &selfCreated, &x1, &x2, &x3);
     const DWORD self = GetCurrentProcessId();
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if(snap == INVALID_HANDLE_VALUE)
+    {
         return out;
+    }
     PROCESSENTRY32W e{};
     e.dwSize = sizeof(e);
-    for(BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e))
+    for(BOOL ok = Process32FirstW(snap, &e); ok != FALSE; ok = Process32NextW(snap, &e))
     {
         if(e.th32ParentProcessID != self)
+        {
             continue;
+        }
         HANDLE h
             = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID);
-        if(!h)
+        if(h == nullptr)
+        {
             continue;
-        FILETIME created, a, b, c;
-        const bool mine = GetProcessTimes(h, &created, &a, &b, &c)
+        }
+        FILETIME created;
+        FILETIME a;
+        FILETIME b;
+        FILETIME c;
+        const bool mine = GetProcessTimes(h, &created, &a, &b, &c) != FALSE
                           && CompareFileTime(&created, &selfCreated) >= 0;
         const bool live = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
         CloseHandle(h);
         if(mine && live)
+        {
             out.push_back(e.th32ProcessID);
+        }
     }
     CloseHandle(snap);
     return out;
@@ -159,7 +179,8 @@ inline std::vector<uint64_t> childProcesses()
 inline void killProcess(uint64_t pid)
 {
 #if defined(_WIN32)
-    if(HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid)))
+    HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid));
+    if(h != nullptr)
     {
         TerminateProcess(h, 1);
         CloseHandle(h);
@@ -180,16 +201,20 @@ public:
 #if defined(_WIN32)
         SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
         HANDLE w = nullptr;
-        if(!CreatePipe(&read_, &w, &sa, 0))
+        if(CreatePipe(&_read, &w, &sa, 0) == FALSE)
         {
             err = "CreatePipe: " + std::to_string(GetLastError());
             return false;
         }
-        SetHandleInformation(read_, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(_read, HANDLE_FLAG_INHERIT, 0);
         std::wstring cmd = L"\"" + self.wstring() + L"\"";
         for(const std::string& a : args)
-            cmd += L" \"" + fs::path(a).wstring()
-                   + L"\""; // test arguments: no quotes or trailing backslashes
+        {
+            // test arguments: no quotes or trailing backslashes
+            cmd += L" \"";
+            cmd += fs::path(a).wstring();
+            cmd += L"\"";
+        }
         STARTUPINFOW si{};
         si.cb = sizeof(si);
         si.dwFlags = STARTF_USESTDHANDLES;
@@ -208,18 +233,18 @@ public:
                                        &si,
                                        &pi);
         CloseHandle(w);
-        if(!ok)
+        if(ok == FALSE)
         {
             err = "CreateProcessW: " + std::to_string(GetLastError());
             return false;
         }
         CloseHandle(pi.hThread);
-        process_ = pi.hProcess;
-        pid_ = pi.dwProcessId;
+        _process = pi.hProcess;
+        _pid = pi.dwProcessId;
         return true;
 #else
-        int out[2];
-        if(::pipe(out) != 0)
+        std::array<int, 2> out{};
+        if(::pipe(out.data()) != 0)
         {
             err = std::strerror(errno);
             return false;
@@ -231,11 +256,14 @@ public:
         std::vector<std::string> all = {self.string()};
         all.insert(all.end(), args.begin(), args.end());
         std::vector<char*> argv;
+        argv.reserve(all.size() + 1);
         for(auto& s : all)
+        {
             argv.push_back(s.data());
+        }
         argv.push_back(nullptr);
         pid_t host = -1;
-        int rc = ::posix_spawn(&host, all[0].c_str(), &fa, nullptr, argv.data(), environ);
+        const int rc = ::posix_spawn(&host, all[0].c_str(), &fa, nullptr, argv.data(), environ);
         posix_spawn_file_actions_destroy(&fa);
         ::close(out[1]);
         if(rc != 0)
@@ -244,68 +272,80 @@ public:
             err = std::strerror(rc);
             return false;
         }
-        fd_ = out[0];
-        pid_ = static_cast<uint64_t>(host);
+        _fd = out[0];
+        _pid = static_cast<uint64_t>(host);
         return true;
 #endif
     }
 
     // One line of the child's stdout (without the newline); empty at EOF.
-    std::string readLine()
+    std::string readLine() const
     {
         std::string line;
         char ch;
 #if defined(_WIN32)
         DWORD got = 0;
-        while(ReadFile(read_, &ch, 1, &got, nullptr) && got == 1 && ch != '\n')
+        while(ReadFile(_read, &ch, 1, &got, nullptr) != FALSE && got == 1 && ch != '\n')
+        {
             line += ch;
+        }
         if(!line.empty() && line.back() == '\r')
+        {
             line.pop_back();
+        }
 #else
-        while(::read(fd_, &ch, 1) == 1 && ch != '\n')
+        while(::read(_fd, &ch, 1) == 1 && ch != '\n')
+        {
             line += ch;
+        }
 #endif
         return line;
     }
 
     // Kills the child the hard way (SIGKILL / TerminateProcess) and reaps it.
-    void killAndReap()
+    void killAndReap() const
     {
 #if defined(_WIN32)
-        TerminateProcess(process_, 1);
-        WaitForSingleObject(process_, INFINITE);
+        TerminateProcess(_process, 1);
+        WaitForSingleObject(_process, INFINITE);
 #else
-        ::kill(static_cast<pid_t>(pid_), SIGKILL);
+        ::kill(static_cast<pid_t>(_pid), SIGKILL);
         int st = 0;
-        ::waitpid(static_cast<pid_t>(pid_), &st, 0);
+        ::waitpid(static_cast<pid_t>(_pid), &st, 0);
 #endif
     }
 
     uint64_t pid() const
     {
-        return pid_;
+        return _pid;
     }
 
     ~SelfChild()
     {
 #if defined(_WIN32)
-        if(read_)
-            CloseHandle(read_);
-        if(process_)
-            CloseHandle(process_);
+        if(_read != nullptr)
+        {
+            CloseHandle(_read);
+        }
+        if(_process != nullptr)
+        {
+            CloseHandle(_process);
+        }
 #else
-        if(fd_ >= 0)
-            ::close(fd_);
+        if(_fd >= 0)
+        {
+            ::close(_fd);
+        }
 #endif
     }
 
 private:
-    uint64_t pid_ = 0;
+    uint64_t _pid = 0;
 #if defined(_WIN32)
-    HANDLE read_ = nullptr;
-    HANDLE process_ = nullptr;
+    HANDLE _read = nullptr;
+    HANDLE _process = nullptr;
 #else
-    int fd_ = -1;
+    int _fd = -1;
 #endif
 };
 
@@ -318,81 +358,85 @@ public:
     {
 #if defined(_WIN32)
         SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-        leak_ = CreateEventW(&sa, TRUE, FALSE, nullptr); // inheritable
+        _leak = CreateEventW(&sa, TRUE, FALSE, nullptr); // inheritable
         DuplicateHandle(GetCurrentProcess(),
                         GetStdHandle(STD_ERROR_HANDLE),
                         GetCurrentProcess(),
-                        &leak2_,
+                        &_leak2,
                         0,
                         TRUE,
                         DUPLICATE_SAME_ACCESS); // an inheritable copy of stderr
 #else
-        leak_ = ::open("/dev/null", O_RDONLY); // deliberately without O_CLOEXEC
-        leak2_ = ::dup(2);
+        _leak = ::open("/dev/null", O_RDONLY); // deliberately without O_CLOEXEC
+        _leak2 = ::dup(2);
 #endif
     }
     ~LeakProbe()
     {
 #if defined(_WIN32)
-        if(leak_)
-            CloseHandle(leak_);
-        if(leak2_)
-            CloseHandle(leak2_);
+        if(_leak != nullptr)
+        {
+            CloseHandle(_leak);
+        }
+        if(_leak2 != nullptr)
+        {
+            CloseHandle(_leak2);
+        }
 #else
-        ::close(leak_);
-        ::close(leak2_);
+        ::close(_leak);
+        ::close(_leak2);
 #endif
     }
     std::string describe() const
     {
 #if defined(_WIN32)
-        char b[96];
-        std::snprintf(b,
-                      sizeof(b),
+        std::array<char, 96> b{};
+        std::snprintf(b.data(),
+                      b.size(),
                       "inheritable handles %p (event), %p (stderr copy)",
-                      static_cast<void*>(leak_),
-                      static_cast<void*>(leak2_));
-        return b;
+                      static_cast<void*>(_leak),
+                      static_cast<void*>(_leak2));
+        return b.data();
 #else
-        return "fds " + std::to_string(leak_) + ", " + std::to_string(leak2_)
+        return "fds " + std::to_string(_leak) + ", " + std::to_string(_leak2)
                + " without O_CLOEXEC";
 #endif
     }
     // POSIX: the worker's descriptors must be exactly {0, 1, 2, 3} (stdio + lifeline). Windows: neither
     // probe handle may be open in the worker (the spawn passes an explicit handle list). Fills `what`.
+    // NOLINTNEXTLINE(readability-convert-member-functions-to-static): Windows reads members
     bool workerClean(uint64_t workerPid, std::string& what) const
     {
 #if defined(_WIN32)
         HANDLE w = OpenProcess(PROCESS_DUP_HANDLE, FALSE, static_cast<DWORD>(workerPid));
-        if(!w)
+        if(w == nullptr)
         {
             what = "OpenProcess(worker): " + std::to_string(GetLastError());
             return false;
         }
         bool clean = true;
-        for(HANDLE mine : {leak_, leak2_})
+        for(HANDLE mine : {_leak, _leak2})
         {
             // The same handle value in the worker naming the same kernel object = inherited.
             HANDLE dup = nullptr;
-            if(DuplicateHandle(w, mine, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS))
+            std::array<char, 64> b{};
+            if(DuplicateHandle(w, mine, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS)
+               != FALSE)
             {
-                const bool same = CompareObjectHandles(dup, mine);
+                const bool same = CompareObjectHandles(dup, mine) != FALSE;
                 CloseHandle(dup);
-                char b[64];
-                std::snprintf(b,
-                              sizeof(b),
+                std::snprintf(b.data(),
+                              b.size(),
                               "%p:%s ",
                               static_cast<void*>(mine),
                               same ? "INHERITED" : "other-object");
-                what += b;
                 clean = clean && !same;
             }
             else
             {
-                char b[64];
-                std::snprintf(b, sizeof(b), "%p:absent ", static_cast<void*>(mine));
-                what += b;
+                std::snprintf(b.data(), b.size(), "%p:absent ", static_cast<void*>(mine));
             }
+            what += b.data();
         }
         CloseHandle(w);
         return clean;
@@ -400,21 +444,22 @@ public:
         std::vector<int> fds;
         for(const auto& e : fs::directory_iterator("/proc/" + std::to_string(workerPid) + "/fd"))
         {
-            int fd = std::atoi(e.path().filename().c_str());
+            const int fd = std::atoi(e.path().filename().c_str());
             fds.push_back(fd);
             std::error_code ec;
             what += std::to_string(fd) + "->" + fs::read_symlink(e.path(), ec).string() + " ";
         }
-        std::sort(fds.begin(), fds.end());
+        std::ranges::sort(fds);
         return fds == std::vector<int>{0, 1, 2, 3};
 #endif
     }
 
 private:
 #if defined(_WIN32)
-    HANDLE leak_ = nullptr, leak2_ = nullptr;
+    HANDLE _leak = nullptr;
+    HANDLE _leak2 = nullptr;
 #else
-    int leak_ = -1, leak2_ = -1;
+    int _leak = -1, _leak2 = -1;
 #endif
 };
 

@@ -787,8 +787,8 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             endif()
         endif()
         # SYSTEM, as hipDNN marks its other dependencies' targets: jitkc is a separate
-        # component whose C API follows C naming (jitkc_*), so the provider's warnings and
-        # clang-tidy checks stop at its headers.
+        # component whose own sources carry its clang-tidy checks, so the provider's warnings
+        # and clang-tidy checks stop at its headers.
         add_subdirectory(jitkc SYSTEM)
         include(HkpJitkcAot)
         hkp_add_jitkc_aot()

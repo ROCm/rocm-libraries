@@ -5,6 +5,8 @@
 #include "core/env.h"
 #include "worker/process.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -22,14 +24,14 @@ namespace
 using Clock = std::chrono::steady_clock;
 
 // Worker exit codes with a meaning (tools/jitkc_worker.cpp).
-constexpr int kExitOutOfMemory = 86;
+constexpr int EXIT_OUT_OF_MEMORY = 86;
 
 // ---- log ---------------------------------------------------------------------------------------
 
 std::mutex& logMutex()
 {
-    static std::mutex m;
-    return m;
+    static std::mutex s_m;
+    return s_m;
 }
 LogFn gLogFn = nullptr;
 void* gLogUser = nullptr;
@@ -42,25 +44,27 @@ struct Negative
     Failure failure;
     std::string diag;
 };
-constexpr size_t kNegativeCap = 1 << 14; // entries; past this, new failures are not remembered
+constexpr size_t NEGATIVE_CAP = 1 << 14; // entries; past this, new failures are not remembered
 
 std::mutex& negMutex()
 {
-    static std::mutex m;
-    return m;
+    static std::mutex s_m;
+    return s_m;
 }
 std::unordered_map<std::string, Negative>& negMap()
 {
-    static std::unordered_map<std::string, Negative> m;
-    return m;
+    static std::unordered_map<std::string, Negative> s_m;
+    return s_m;
 }
 
 bool negativeLookup(const std::string& key, Outcome& o)
 {
-    std::lock_guard<std::mutex> l(negMutex());
-    auto it = negMap().find(key);
+    const std::lock_guard<std::mutex> l(negMutex());
+    const auto it = negMap().find(key);
     if(it == negMap().end())
+    {
         return false;
+    }
     o.stage = it->second.stage;
     o.failure = it->second.failure;
     o.diag = it->second.diag;
@@ -70,17 +74,21 @@ bool negativeLookup(const std::string& key, Outcome& o)
 
 void negativeRecord(const std::string& key, const Outcome& o)
 {
-    if(key.empty() || o.stage == Stage::Ok)
+    if(key.empty() || o.stage == Stage::OK)
+    {
         return;
-    std::lock_guard<std::mutex> l(negMutex());
-    if(negMap().size() < kNegativeCap)
-        negMap().emplace(key, Negative{o.stage, o.failure, o.diag});
+    }
+    const std::lock_guard<std::mutex> l(negMutex());
+    if(negMap().size() < NEGATIVE_CAP)
+    {
+        negMap().emplace(key, Negative{.stage = o.stage, .failure = o.failure, .diag = o.diag});
+    }
 }
 
 // ---- in-process artifact cache ------------------------------------------------------------
 
-constexpr size_t kArtifactCacheBytes = size_t(256)
-                                       << 20; // code objects + metadata; oldest evicted first
+constexpr size_t ARTIFACT_CACHE_BYTES = size_t(256)
+                                        << 20; // code objects + metadata; oldest evicted first
 
 struct ArtifactCache
 {
@@ -91,30 +99,32 @@ struct ArtifactCache
 };
 ArtifactCache& artCache()
 {
-    static ArtifactCache* c = new ArtifactCache; // never destroyed: hosts may compile during exit
-    return *c;
+    static auto* s_c = new ArtifactCache; // never destroyed: hosts may compile during exit
+    return *s_c;
 }
 size_t artBytes(const Artifact& a)
 {
     return a.codeObject.size() + a.metadataJson.size() + 256;
 }
 
-thread_local TestFault tlTestFault = TestFault::None;
+thread_local TestFault tlTestFault = TestFault::NONE;
 
 // The in-process cache serves only requests that want no emitted text (those keep BIR/LLVM/ISA the
 // cached artifact may lack), and never a test-fault request (the fault must reach a worker).
 bool memCacheable(const CompileRequest& req)
 {
-    return !req.emitBir && !req.emitLlvm && !req.emitIsa && tlTestFault == TestFault::None;
+    return !req.emitBir && !req.emitLlvm && !req.emitIsa && tlTestFault == TestFault::NONE;
 }
 
 bool artifactLookup(const std::string& key, Artifact& out)
 {
     ArtifactCache& c = artCache();
-    std::lock_guard<std::mutex> l(c.m);
-    auto it = c.map.find(key);
+    const std::lock_guard<std::mutex> l(c.m);
+    const auto it = c.map.find(key);
     if(it == c.map.end())
+    {
         return false;
+    }
     out = *it->second;
     return true;
 }
@@ -122,16 +132,20 @@ bool artifactLookup(const std::string& key, Artifact& out)
 void artifactStore(const std::string& key, const Artifact& a)
 {
     const size_t n = artBytes(a);
-    if(key.empty() || n > kArtifactCacheBytes / 4)
+    if(key.empty() || n > ARTIFACT_CACHE_BYTES / 4)
+    {
         return;
+    }
     auto copy = std::make_shared<const Artifact>(a);
     ArtifactCache& c = artCache();
-    std::lock_guard<std::mutex> l(c.m);
-    if(c.map.count(key))
-        return;
-    while(c.bytes + n > kArtifactCacheBytes && !c.order.empty())
+    const std::lock_guard<std::mutex> l(c.m);
+    if(c.map.contains(key))
     {
-        auto it = c.map.find(c.order.front());
+        return;
+    }
+    while(c.bytes + n > ARTIFACT_CACHE_BYTES && !c.order.empty())
+    {
+        const auto it = c.map.find(c.order.front());
         if(it != c.map.end())
         {
             c.bytes -= artBytes(*it->second);
@@ -146,8 +160,8 @@ void artifactStore(const std::string& key, const Artifact& a)
 
 std::string firstLine(const std::string& s)
 {
-    size_t nl = s.find('\n');
-    std::string l = nl == std::string::npos ? s : s.substr(0, nl) + " ...";
+    const size_t nl = s.find('\n');
+    const std::string l = nl == std::string::npos ? s : s.substr(0, nl) + " ...";
     return l.size() > 400 ? l.substr(0, 400) + " ..." : l;
 }
 
@@ -156,28 +170,41 @@ std::string firstLine(const std::string& s)
 std::string jsonNestingError(const std::string& text, int maxDepth)
 {
     int depth = 0;
-    bool inString = false, escaped = false;
-    for(char c : text)
+    bool inString = false;
+    bool escaped = false;
+    for(const char c : text)
     {
         if(inString)
         {
             if(escaped)
+            {
                 escaped = false;
+            }
             else if(c == '\\')
+            {
                 escaped = true;
+            }
             else if(c == '"')
+            {
                 inString = false;
+            }
             continue;
         }
         if(c == '"')
+        {
             inString = true;
+        }
         else if(c == '{' || c == '[')
         {
             if(++depth > maxDepth)
+            {
                 return "metadata JSON nests deeper than " + std::to_string(maxDepth) + " levels";
+            }
         }
         else if(c == '}' || c == ']')
+        {
             --depth;
+        }
     }
     return {};
 }
@@ -186,10 +213,12 @@ uint64_t envU64(const char* name, uint64_t fallback)
 {
     const std::optional<std::string> v = jitkc::getEnv(name);
     if(!v || v->empty())
+    {
         return fallback;
+    }
     char* end = nullptr;
-    unsigned long long n = std::strtoull(v->c_str(), &end, 10);
-    return (end && *end == 0) ? n : fallback;
+    const unsigned long long n = std::strtoull(v->c_str(), &end, 10);
+    return ((end != nullptr) && *end == 0) ? n : fallback;
 }
 
 } // namespace
@@ -197,40 +226,48 @@ uint64_t envU64(const char* name, uint64_t fallback)
 Config withEnvironment(Config c)
 {
     if(const auto v = jitkc::getEnv("JITKC_WORKER_PATH"); v && !v->empty())
+    {
         c.workerPath = *v;
+    }
     c.poolSize = static_cast<unsigned>(envU64("JITKC_WORKER_POOL", c.poolSize));
     c.deadlineMs = static_cast<uint32_t>(envU64("JITKC_WORKER_DEADLINE_MS", c.deadlineMs));
-    if(uint64_t mb = envU64("JITKC_WORKER_MEMORY_MB", 0))
+    if(const uint64_t mb = envU64("JITKC_WORKER_MEMORY_MB", 0))
+    {
         c.memoryCapBytes = mb << 20;
+    }
     if(c.poolSize == 0)
+    {
         c.poolSize = 1;
-    if(c.poolSize > 64)
-        c.poolSize = 64;
+    }
+    c.poolSize = std::min<unsigned int>(c.poolSize, 64);
     return c;
 }
 
 std::shared_ptr<Pool> sharedPool(const Config& c)
 {
-    static std::mutex m;
-    static std::map<std::string, std::weak_ptr<Pool>>* pools
-        = new std::map<std::string, std::weak_ptr<Pool>>; // never destroyed
+    static std::mutex s_m;
+    static auto* s_pools = new std::map<std::string, std::weak_ptr<Pool>>; // never destroyed
     const std::string key = c.workerPath + "|" + std::to_string(c.poolSize) + "|"
                             + std::to_string(c.deadlineMs) + "|" + std::to_string(c.startupMs) + "|"
                             + std::to_string(c.memoryCapBytes);
     if(c.local)
+    {
         return std::make_shared<Pool>(c);
-    std::lock_guard<std::mutex> l(m);
-    if(auto p = (*pools)[key].lock())
+    }
+    const std::lock_guard<std::mutex> l(s_m);
+    if(auto p = (*s_pools)[key].lock())
+    {
         return p;
+    }
     auto p = std::make_shared<Pool>(c);
-    (*pools)[key] = p;
+    (*s_pools)[key] = p;
     return p;
 }
 
 void artifactCacheClear()
 {
     ArtifactCache& c = artCache();
-    std::lock_guard<std::mutex> l(c.m);
+    const std::lock_guard<std::mutex> l(c.m);
     c.map.clear();
     c.order.clear();
     c.bytes = 0;
@@ -239,39 +276,41 @@ void artifactCacheClear()
 size_t artifactCacheSize()
 {
     ArtifactCache& c = artCache();
-    std::lock_guard<std::mutex> l(c.m);
+    const std::lock_guard<std::mutex> l(c.m);
     return c.map.size();
 }
 
 void negativeCacheClear()
 {
-    std::lock_guard<std::mutex> l(negMutex());
+    const std::lock_guard<std::mutex> l(negMutex());
     negMap().clear();
 }
 
 size_t negativeCacheSize()
 {
-    std::lock_guard<std::mutex> l(negMutex());
+    const std::lock_guard<std::mutex> l(negMutex());
     return negMap().size();
 }
 
 void setLogCallback(LogFn fn, void* user)
 {
-    std::lock_guard<std::mutex> l(logMutex());
+    const std::lock_guard<std::mutex> l(logMutex());
     gLogFn = fn;
     gLogUser = user;
 }
 
 void log(int level, const std::string& message)
 {
-    std::lock_guard<std::mutex> l(logMutex());
-    if(gLogFn)
+    const std::lock_guard<std::mutex> l(logMutex());
+    if(gLogFn != nullptr)
     {
         gLogFn(level, message.c_str(), gLogUser);
         return;
     }
-    if(level <= LogWarn)
+    if(level <= LOG_WARN)
+    {
         std::fprintf(stderr, "jitkc: %s\n", message.c_str());
+    }
 }
 
 void setThreadTestFault(TestFault f)
@@ -288,7 +327,7 @@ struct Pool::Worker
 };
 
 Pool::Pool(Config c)
-    : config_(std::move(c))
+    : _config(std::move(c))
 {
 }
 
@@ -296,33 +335,35 @@ Pool::~Pool()
 {
     std::vector<std::unique_ptr<Worker>> idle;
     {
-        std::lock_guard<std::mutex> l(mutex_);
-        idle.swap(idle_);
+        const std::lock_guard<std::mutex> l(_mutex);
+        idle.swap(_idle);
     }
     idle.clear(); // each Child closes its channel (EOF: the worker exits) and reaps
 }
 
 Stats Pool::stats() const
 {
-    std::lock_guard<std::mutex> l(mutex_);
-    return stats_;
+    const std::lock_guard<std::mutex> l(_mutex);
+    return _stats;
 }
 
 std::vector<uint64_t> Pool::workerPids() const
 {
-    std::lock_guard<std::mutex> l(mutex_);
-    std::vector<uint64_t> pids = busyPids_;
-    for(const auto& w : idle_)
+    const std::lock_guard<std::mutex> l(_mutex);
+    std::vector<uint64_t> pids = _busyPids;
+    for(const auto& w : _idle)
+    {
         pids.push_back(w->child->pid());
+    }
     return pids;
 }
 
 std::unique_ptr<Pool::Worker> Pool::spawnWorker(std::string& err)
 {
-    std::filesystem::path exe = config_.workerPath;
+    std::filesystem::path exe = _config.workerPath;
     if(exe.empty())
     {
-        std::filesystem::path dir = proc::moduleDirectory();
+        const std::filesystem::path dir = proc::moduleDirectory();
         if(dir.empty())
         {
             err = "cannot locate the library directory to find "
@@ -334,37 +375,40 @@ std::unique_ptr<Pool::Worker> Pool::spawnWorker(std::string& err)
     const auto t0 = Clock::now();
     proc::SpawnOptions so;
     so.exe = exe;
-    so.memoryCapBytes = config_.memoryCapBytes;
+    so.memoryCapBytes = _config.memoryCapBytes;
     auto child = proc::spawn(so, err);
     if(!child)
-        return nullptr;
-    // Hello: the first frame, bounded and checked like any other.
-    const auto deadline = t0 + std::chrono::milliseconds(config_.startupMs);
-    uint8_t hdr[kHeaderBytes];
-    auto io = child->read(hdr, sizeof(hdr), deadline);
-    if(io != proc::Child::Io::Ok)
     {
-        proc::ExitStatus st = io == proc::Child::Io::Timeout
-                                  ? child->kill()
-                                  : child->reap(std::chrono::milliseconds(2000));
+        return nullptr;
+    }
+    // Hello: the first frame, bounded and checked like any other.
+    const auto deadline = t0 + std::chrono::milliseconds(_config.startupMs);
+    std::array<uint8_t, HEADER_BYTES> hdr{};
+    const auto io = child->read(hdr.data(), hdr.size(), deadline);
+    if(io != proc::Child::Io::OK)
+    {
+        const proc::ExitStatus st = io == proc::Child::Io::TIMEOUT
+                                        ? child->kill()
+                                        : child->reap(std::chrono::milliseconds(2000));
         err = "worker " + exe.string() + " did not say hello ("
-              + (io == proc::Child::Io::Timeout
-                     ? "no reply within " + std::to_string(config_.startupMs) + " ms"
+              + (io == proc::Child::Io::TIMEOUT
+                     ? "no reply within " + std::to_string(_config.startupMs) + " ms"
                      : st.text)
               + ")";
         return nullptr;
     }
     FrameType type;
-    uint32_t len = 0, sum = 0;
-    if(auto e = decodeHeader(hdr, kMaxHelloBytes, type, len, sum);
-       !e.empty() || type != FrameType::Hello)
+    uint32_t len = 0;
+    uint32_t sum = 0;
+    if(const auto e = decodeHeader(hdr.data(), MAX_HELLO_BYTES, type, len, sum);
+       !e.empty() || type != FrameType::HELLO)
     {
         child->kill();
         err = "worker " + exe.string() + ": " + (e.empty() ? "first frame is not a hello" : e);
         return nullptr;
     }
     std::vector<uint8_t> payload(len);
-    if(child->read(payload.data(), len, deadline) != proc::Child::Io::Ok
+    if(child->read(payload.data(), len, deadline) != proc::Child::Io::OK
        || fnv1a32(payload.data(), len) != sum)
     {
         child->kill();
@@ -372,106 +416,112 @@ std::unique_ptr<Pool::Worker> Pool::spawnWorker(std::string& err)
         return nullptr;
     }
     auto w = std::make_unique<Worker>();
-    if(auto e = decodeHello(payload, w->hello); !e.empty())
+    if(const auto e = decodeHello(payload, w->hello); !e.empty())
     {
         child->kill();
         err = "worker " + exe.string() + ": " + e;
         return nullptr;
     }
-    if(w->hello.protocol != kProtocolVersion || w->hello.buildId != buildId())
+    if(w->hello.protocol != PROTOCOL_VERSION || w->hello.buildId != buildId())
     {
         child->kill();
         err = "worker " + exe.string() + " speaks protocol " + std::to_string(w->hello.protocol)
               + " build '" + w->hello.buildId + "'; this library needs protocol "
-              + std::to_string(kProtocolVersion) + " build '" + buildId() + "'";
+              + std::to_string(PROTOCOL_VERSION) + " build '" + buildId() + "'";
         return nullptr;
     }
     w->child = std::move(child);
     {
-        std::lock_guard<std::mutex> l(mutex_);
-        ++stats_.spawns;
-        stats_.lastStartupMicros = static_cast<uint64_t>(
+        const std::lock_guard<std::mutex> l(_mutex);
+        ++_stats.spawns;
+        _stats.lastStartupMicros = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t0).count());
-        if(toolchain_.empty())
-            toolchain_ = w->hello.toolchain;
+        if(_toolchain.empty())
+        {
+            _toolchain = w->hello.toolchain;
+        }
     }
-    log(LogInfo,
+    log(LOG_INFO,
         "compile worker " + std::to_string(w->hello.pid) + " started (" + exe.string() + ")");
     return w;
 }
 
 std::unique_ptr<Pool::Worker> Pool::acquire(std::string& err)
 {
-    std::unique_lock<std::mutex> l(mutex_);
+    std::unique_lock<std::mutex> l(_mutex);
     for(;;)
     {
-        if(!idle_.empty())
+        if(!_idle.empty())
         {
-            auto w = std::move(idle_.back());
-            idle_.pop_back();
-            busyPids_.push_back(w->child->pid());
+            auto w = std::move(_idle.back());
+            _idle.pop_back();
+            _busyPids.push_back(w->child->pid());
             return w;
         }
-        if(live_ < config_.poolSize)
+        if(_live < _config.poolSize)
         {
-            ++live_;
+            ++_live;
             l.unlock();
             auto w = spawnWorker(err);
             l.lock();
             if(w)
             {
-                busyPids_.push_back(w->child->pid());
+                _busyPids.push_back(w->child->pid());
                 return w;
             }
-            --live_;
-            ++stats_.spawnFailures;
-            cv_.notify_one();
-            if(!spawnLogged_)
+            --_live;
+            ++_stats.spawnFailures;
+            _cv.notify_one();
+            if(!_spawnLogged)
             {
-                spawnLogged_ = true;
+                _spawnLogged = true;
                 l.unlock();
-                log(LogWarn,
+                log(LOG_WARN,
                     "JIT unavailable: no compile worker could be started (" + err
                         + "); compiles fail until one can (jitkc never compiles in the host "
                           "process)");
             }
             return nullptr;
         }
-        cv_.wait(l);
+        _cv.wait(l);
     }
 }
 
 void Pool::release(std::unique_ptr<Worker> w, bool healthy)
 {
     {
-        std::lock_guard<std::mutex> l(mutex_);
-        for(size_t i = 0; i < busyPids_.size(); ++i)
-            if(busyPids_[i] == w->child->pid())
+        const std::lock_guard<std::mutex> l(_mutex);
+        for(size_t i = 0; i < _busyPids.size(); ++i)
+        {
+            if(_busyPids[i] == w->child->pid())
             {
-                busyPids_.erase(busyPids_.begin() + static_cast<long>(i));
+                _busyPids.erase(_busyPids.begin() + static_cast<long>(i));
                 break;
             }
+        }
         if(healthy)
         {
-            idle_.push_back(std::move(w));
-            cv_.notify_one();
+            _idle.push_back(std::move(w));
+            _cv.notify_one();
             return;
         }
-        --live_;
-        cv_.notify_one();
+        --_live;
+        _cv.notify_one();
     }
     w.reset(); // outside the lock: reaping waits for the worker to exit
 }
 
 Outcome Pool::compile(const CompileRequest& req, Artifact& out)
 {
-    if(config_.local)
+    if(_config.local)
+    {
         return local(req, out);
+    }
     // A C++ generator (a test tool linking the compiler library) cannot cross a process boundary.
     if(req.generator)
     {
         Outcome o;
-        o.stage = Stage::Internal;
+        o.stage = Stage::INTERNAL;
         o.diag = "a C++ generator compiles only in a program that links the compiler library "
                  "(LocalCompiler)";
         return o;
@@ -483,26 +533,31 @@ Outcome Pool::key(const CompileRequest& req, std::string& key)
 {
     Outcome o;
     std::string toolchain;
-    if(config_.local)
-        toolchain = config_.local->toolchain;
+    if(_config.local)
+    {
+        toolchain = _config.local->toolchain;
+    }
     else
     {
         {
-            std::lock_guard<std::mutex> l(mutex_);
-            toolchain = toolchain_;
+            const std::lock_guard<std::mutex> l(_mutex);
+            toolchain = _toolchain;
         }
         if(toolchain.empty())
         {
-            // Pre-codegen errors answer without a worker, as jitkc_compile does.
+            // Pre-codegen errors answer without a worker, as jitkcCompile does.
             PreparedCompile probe;
-            if((o.stage = prepareCompile(req, "", probe, o.diag)) != Stage::Ok)
+            o.stage = prepareCompile(req, "", probe, o.diag);
+            if(o.stage != Stage::OK)
+            {
                 return o;
+            }
             std::string err;
             std::unique_ptr<Worker> w = acquire(err);
             if(!w)
             {
-                o.stage = Stage::Worker;
-                o.failure = Failure::Spawn;
+                o.stage = Stage::WORKER;
+                o.failure = Failure::SPAWN;
                 o.diag = "JIT unavailable: no compile worker could be started (" + err
                          + "); the content key includes the worker's toolchain";
                 return o;
@@ -512,8 +567,11 @@ Outcome Pool::key(const CompileRequest& req, std::string& key)
         }
     }
     PreparedCompile p;
-    if((o.stage = prepareCompile(req, toolchain, p, o.diag)) != Stage::Ok)
+    o.stage = prepareCompile(req, toolchain, p, o.diag);
+    if(o.stage != Stage::OK)
+    {
         return o;
+    }
     key = p.key;
     return o;
 }
@@ -522,60 +580,70 @@ Outcome Pool::local(const CompileRequest& req, Artifact& out)
 {
     Outcome o;
     PreparedCompile p;
-    if((o.stage = prepareCompile(req, config_.local->toolchain, p, o.diag)) != Stage::Ok)
-        return o;
-    if(negativeLookup(p.key, o))
+    o.stage = prepareCompile(req, _config.local->toolchain, p, o.diag);
+    if(o.stage != Stage::OK)
     {
-        std::lock_guard<std::mutex> l(mutex_);
-        ++stats_.negativeHits;
         return o;
     }
-    o.stage = config_.local->compile(req, p, out, o.diag);
-    if(o.stage != Stage::Ok)
+    if(negativeLookup(p.key, o))
+    {
+        const std::lock_guard<std::mutex> l(_mutex);
+        ++_stats.negativeHits;
+        return o;
+    }
+    o.stage = _config.local->compile(req, p, out, o.diag);
+    if(o.stage != Stage::OK)
+    {
         negativeRecord(p.key, o);
+    }
     return o;
 }
 
 Outcome Pool::viaWorker(const CompileRequest& req, Artifact& out)
 {
     Outcome o;
-    const std::string kernel = req.descriptor ? req.descriptor->name : "?";
+    const std::string kernel = (req.descriptor != nullptr) ? req.descriptor->name : "?";
     // Prepare first (no LLVM): pre-codegen errors never need a worker. Until a worker has reported
     // its toolchain, the key is computed again once one has.
     PreparedCompile p;
     std::string toolchain;
     {
-        std::lock_guard<std::mutex> l(mutex_);
-        toolchain = toolchain_;
+        const std::lock_guard<std::mutex> l(_mutex);
+        toolchain = _toolchain;
     }
-    if((o.stage = prepareCompile(req, toolchain, p, o.diag)) != Stage::Ok)
+    o.stage = prepareCompile(req, toolchain, p, o.diag);
+    if(o.stage != Stage::OK)
+    {
         return o;
+    }
     const bool useCache = memCacheable(req);
-    auto cachedResult = [&]() -> bool {
+    const auto cachedResult = [&]() -> bool {
         if(negativeLookup(p.key, o))
         {
-            std::lock_guard<std::mutex> l(mutex_);
-            ++stats_.negativeHits;
+            const std::lock_guard<std::mutex> l(_mutex);
+            ++_stats.negativeHits;
             return true;
         }
         if(useCache && artifactLookup(p.key, out))
         {
-            std::lock_guard<std::mutex> l(mutex_);
-            ++stats_.cacheHits;
+            const std::lock_guard<std::mutex> l(_mutex);
+            ++_stats.cacheHits;
             o.fromCache = true;
             return true;
         }
         return false;
     };
     if(!toolchain.empty() && cachedResult())
+    {
         return o;
+    }
 
     std::string err;
     std::unique_ptr<Worker> w = acquire(err);
     if(!w)
     {
-        o.stage = Stage::Worker;
-        o.failure = Failure::Spawn;
+        o.stage = Stage::WORKER;
+        o.failure = Failure::SPAWN;
         o.diag = "JIT unavailable: no compile worker could be started (" + err
                  + "); jitkc compiles only in jitkc-worker, never in the host process";
         return o;
@@ -583,8 +651,8 @@ Outcome Pool::viaWorker(const CompileRequest& req, Artifact& out)
     if(toolchain.empty())
     {
         p = PreparedCompile{};
-        if((o.stage = prepareCompile(req, w->hello.toolchain, p, o.diag)) != Stage::Ok
-           || cachedResult())
+        o.stage = prepareCompile(req, w->hello.toolchain, p, o.diag);
+        if(o.stage != Stage::OK || cachedResult())
         {
             release(std::move(w), true);
             return o;
@@ -593,16 +661,20 @@ Outcome Pool::viaWorker(const CompileRequest& req, Artifact& out)
 
     CompileMsg m;
     {
-        std::lock_guard<std::mutex> l(mutex_);
-        m.id = nextId_++;
-        ++stats_.requests;
+        const std::lock_guard<std::mutex> l(_mutex);
+        m.id = _nextId++;
+        ++_stats.requests;
     }
     m.descriptorJson = req.descriptor->sourceText;
     m.kernelText = req.kernelText;
     for(const auto& [name, mod] : p.modules.found)
+    {
         m.modules.push_back(mod);
+    }
     for(const auto& [name, searched] : p.modules.missing)
+    {
         m.missingModules.emplace_back(name, searched);
+    }
     m.stdVersion = p.modules.stdVersion;
     m.knobsJson = desc::knobsJson(req.knobs);
     m.target = req.target;
@@ -612,83 +684,107 @@ Outcome Pool::viaWorker(const CompileRequest& req, Artifact& out)
     const std::vector<uint8_t> frame = encodeCompile(m);
 
     const auto t0 = Clock::now();
-    const auto deadline = t0 + std::chrono::milliseconds(config_.deadlineMs);
+    const auto deadline = t0 + std::chrono::milliseconds(_config.deadlineMs);
     const uint64_t pid = w->child->pid();
     bool healthy = true;
 
     // Ends the request with a worker failure: the worker is killed (or reaped) and replaced later.
     auto workerFailed = [&](Failure f, const std::string& detail) {
-        o.stage = Stage::Worker;
+        o.stage = Stage::WORKER;
         o.failure = f;
         const std::string prefix = std::string(failureName(f)) + ": ";
         o.diag = "compile worker: " + prefix
-                 + (detail.rfind(prefix, 0) == 0 ? detail.substr(prefix.size()) : detail);
+                 + (detail.starts_with(prefix) ? detail.substr(prefix.size()) : detail);
         healthy = false;
     };
     // The worker stopped talking: find out why from its exit status.
-    auto lost = [&](proc::Child::Io io, const char* when) {
-        if(io == proc::Child::Io::Timeout)
+    const auto lost = [&](proc::Child::Io io, const char* when) {
+        if(io == proc::Child::Io::TIMEOUT)
         {
             w->child->kill();
-            workerFailed(Failure::Timeout,
-                         "no result within " + std::to_string(config_.deadlineMs) + " ms; worker "
+            workerFailed(Failure::TIMEOUT,
+                         "no result within " + std::to_string(_config.deadlineMs) + " ms; worker "
                              + std::to_string(pid) + " killed");
             return;
         }
-        proc::ExitStatus st = w->child->reap(std::chrono::milliseconds(2000));
-        std::string how = "worker " + std::to_string(pid) + " ended " + when + " (" + st.text + ")";
+        const proc::ExitStatus st = w->child->reap(std::chrono::milliseconds(2000));
+        const std::string how
+            = "worker " + std::to_string(pid) + " ended " + when + " (" + st.text + ")";
         if(st.abort)
-            workerFailed(Failure::Abort, how);
-        else if(st.known && !st.signaled && st.code == kExitOutOfMemory)
-            workerFailed(Failure::Memory,
+        {
+            workerFailed(Failure::ABORT, how);
+        }
+        else if(st.known && !st.signaled && st.code == EXIT_OUT_OF_MEMORY)
+        {
+            workerFailed(Failure::MEMORY,
                          how + ": out of memory under its "
-                             + std::to_string(config_.memoryCapBytes >> 20) + " MiB cap");
+                             + std::to_string(_config.memoryCapBytes >> 20) + " MiB cap");
+        }
         else
-            workerFailed(Failure::Crash, how);
+        {
+            workerFailed(Failure::CRASH, how);
+        }
     };
 
     ResultMsg r;
     proc::Child::Io io = w->child->write(frame.data(), frame.size(), deadline);
-    if(io != proc::Child::Io::Ok)
+    if(io != proc::Child::Io::OK)
+    {
         lost(io, "before reading the request");
+    }
     else
     {
-        uint8_t hdr[kHeaderBytes];
-        io = w->child->read(hdr, sizeof(hdr), deadline);
-        if(io != proc::Child::Io::Ok)
+        std::array<uint8_t, HEADER_BYTES> hdr{};
+        io = w->child->read(hdr.data(), hdr.size(), deadline);
+        if(io != proc::Child::Io::OK)
+        {
             lost(io, "without a result");
+        }
         else
         {
             FrameType type;
-            uint32_t len = 0, sum = 0;
-            std::string e = decodeHeader(hdr, kMaxReplyBytes, type, len, sum);
-            if(e.empty() && type != FrameType::Result)
+            uint32_t len = 0;
+            uint32_t sum = 0;
+            std::string e = decodeHeader(hdr.data(), MAX_REPLY_BYTES, type, len, sum);
+            if(e.empty() && type != FrameType::RESULT)
+            {
                 e = "protocol: expected a result frame";
+            }
             std::vector<uint8_t> payload;
             if(e.empty())
             {
                 payload.resize(len);
                 io = w->child->read(payload.data(), len, deadline);
-                if(io != proc::Child::Io::Ok)
+                if(io != proc::Child::Io::OK)
                 {
-                    if(io == proc::Child::Io::Timeout)
+                    if(io == proc::Child::Io::TIMEOUT)
+                    {
                         lost(io, "mid-result");
+                    }
                     else
+                    {
                         e = "protocol: result truncated after the header (" + std::to_string(len)
                             + " bytes announced)";
+                    }
                 }
                 else if(fnv1a32(payload.data(), len) != sum)
+                {
                     e = "protocol: result checksum mismatch";
+                }
             }
             if(healthy && e.empty())
+            {
                 e = decodeResult(payload, r);
+            }
             if(healthy && e.empty() && r.id != m.id)
+            {
                 e = "protocol: result for request " + std::to_string(r.id) + ", expected "
                     + std::to_string(m.id);
+            }
             if(healthy && !e.empty())
             {
                 w->child->kill();
-                workerFailed(Failure::Protocol, e + " (worker " + std::to_string(pid) + " killed)");
+                workerFailed(Failure::PROTOCOL, e + " (worker " + std::to_string(pid) + " killed)");
             }
         }
     }
@@ -697,29 +793,35 @@ Outcome Pool::viaWorker(const CompileRequest& req, Artifact& out)
     {
         const auto stage = static_cast<Stage>(r.stage);
         const auto failure = static_cast<Failure>(r.failure);
-        if(stage == Stage::Ok && failure != Failure::None)
+        if(stage == Stage::OK && failure != Failure::NONE)
         {
             w->child->kill();
-            workerFailed(Failure::Protocol, "result is OK and failed at once");
+            workerFailed(Failure::PROTOCOL, "result is OK and failed at once");
         }
-        else if(stage == Stage::Ok)
+        else if(stage == Stage::OK)
         {
             // Untrusted until checked: the metadata parses, names this request's key, and the code
             // object matches the digest it records.
             Artifact a;
             std::string e = jsonNestingError(r.metadataJson, 64);
             if(e.empty())
+            {
                 e = artifactFromMetadata(r.metadataJson, a);
+            }
             if(e.empty() && (r.key != p.key || a.key != p.key))
+            {
                 e = "result key " + r.key + " is not the request's key " + p.key
                     + " (worker and library builds differ?)";
+            }
             if(e.empty()
                && (r.codeObject.empty() || codeObjectDigest(r.codeObject) != a.codeObjectDigest))
+            {
                 e = "code object does not match the digest in its metadata";
+            }
             if(!e.empty())
             {
                 w->child->kill();
-                workerFailed(Failure::Protocol, e);
+                workerFailed(Failure::PROTOCOL, e);
             }
             else
             {
@@ -728,7 +830,7 @@ Outcome Pool::viaWorker(const CompileRequest& req, Artifact& out)
                 a.llvm = std::move(r.llvm);
                 a.isa = std::move(r.isa);
                 out = std::move(a);
-                o.stage = Stage::Ok;
+                o.stage = Stage::OK;
             }
         }
         else
@@ -736,11 +838,13 @@ Outcome Pool::viaWorker(const CompileRequest& req, Artifact& out)
             o.stage = stage;
             o.failure = failure;
             o.diag = r.diag;
-            if(failure != Failure::None && o.diag.rfind("compile worker", 0) != 0
-               && failure != Failure::Lld && failure != Failure::LlvmFatal)
+            if(failure != Failure::NONE && !o.diag.starts_with("compile worker")
+               && failure != Failure::LLD && failure != Failure::LLVM_FATAL)
+            {
                 o.diag = "compile worker: " + std::string(failureName(failure)) + ": " + o.diag;
+            }
         }
-        if(healthy && r.exiting)
+        if(healthy && (r.exiting != 0u))
         {
             w->child->reap(std::chrono::milliseconds(2000));
             healthy = false;
@@ -750,28 +854,38 @@ Outcome Pool::viaWorker(const CompileRequest& req, Artifact& out)
     const uint64_t rt = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t0).count());
     {
-        std::lock_guard<std::mutex> l(mutex_);
-        stats_.roundTripMicros += rt;
-        stats_.workerMicros += r.workerMicros;
-        if(o.failure != Failure::None)
-            ++stats_.failures;
-        else if(r.exiting && o.inWorker && !healthy)
-            ++stats_.retired;
+        const std::lock_guard<std::mutex> l(_mutex);
+        _stats.roundTripMicros += rt;
+        _stats.workerMicros += r.workerMicros;
+        if(o.failure != Failure::NONE)
+        {
+            ++_stats.failures;
+        }
+        else if((r.exiting != 0u) && o.inWorker && !healthy)
+        {
+            ++_stats.retired;
+        }
     }
     release(std::move(w), healthy);
 
-    if(o.failure != Failure::None)
-        log(LogWarn,
+    if(o.failure != Failure::NONE)
+    {
+        log(LOG_WARN,
             "compile worker " + std::to_string(pid) + " " + failureName(o.failure) + ": kernel "
                 + kernel + " on " + req.target + " (key " + p.key + "): " + firstLine(o.diag)
                 + (healthy ? "" : "; the worker is replaced"));
-    if(o.stage == Stage::Ok)
+    }
+    if(o.stage == Stage::OK)
     {
         if(useCache)
+        {
             artifactStore(p.key, out);
+        }
     }
     else
+    {
         negativeRecord(p.key, o);
+    }
     return o;
 }
 

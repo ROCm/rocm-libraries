@@ -41,15 +41,15 @@ struct Operand
 {
     enum class Kind
     {
-        None,
-        Const,
-        Scalar, // by-value fusion param
-        Tensor // pointer fusion param at sum(coord_i * stride_i) over hook coordinates (empty: element 0)
+        NONE,
+        CONSTANT, // not CONST: windows.h defines CONST as a macro
+        SCALAR, // by-value fusion param
+        TENSOR // pointer fusion param at sum(coord_i * stride_i) over hook coordinates (empty: element 0)
     } kind
-        = Kind::None;
+        = Kind::NONE;
     double constant = 0.0;
     std::string param;
-    std::vector<std::string> index; // hook coordinate names (Tensor)
+    std::vector<std::string> index; // hook coordinate names (TENSOR)
     std::vector<Stride> strides; // one per index entry
 };
 
@@ -61,7 +61,7 @@ struct FusedOp
     std::string op;
     Operand rhs; // binary ops
     bool reverse = false;
-    std::map<std::string, Operand> attrs; // Const or Scalar operands
+    std::map<std::string, Operand> attrs; // CONSTANT or SCALAR operands
 };
 
 struct ExtraParam
@@ -83,7 +83,7 @@ struct Request
 };
 
 // Parses a fusion request and checks it against the kernel's declared hooks.
-std::string parseRequest(const std::string& json, const std::vector<HookDecl>& hooks, Request& out);
+std::string parseRequest(const std::string& text, const std::vector<HookDecl>& hooks, Request& out);
 
 // Applies the request's chain for `hook` to v. coords maps the hook's coordinate names to i32
 // values; valid is the in-bounds predicate (null = always valid). Positions where valid is false
