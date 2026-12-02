@@ -126,7 +126,7 @@ TEST_F(TestCustomOpOperationFromNode, PreservesDeclaredFlops)
 {
     auto node = createStandardNode();
     node.attributes.AsCustomOpAttributes()->declared_flops = 4096;
-    auto desc = CustomOpOperationDescriptor::fromNode(node, _tensorMap);
+    const auto desc = CustomOpOperationDescriptor::fromNode(node, _tensorMap);
 
     EXPECT_EQ(desc->getData().declared_flops, 4096);
     EXPECT_EQ(desc->buildNode()->attributes.AsCustomOpAttributes()->declared_flops, 4096);

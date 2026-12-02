@@ -324,7 +324,7 @@ TEST(TestJson, SdpaGraphWithoutCuSeqLenKeysStillLoads)
 
 TEST(TestJson, CustomOpDeclaredFlopsRoundTrips)
 {
-    auto graphBuilder = hipdnn_test_sdk::utilities::createValidCustomOpGraph(int64_t{4096});
+    const auto graphBuilder = hipdnn_test_sdk::utilities::createValidCustomOpGraph(int64_t{4096});
     const auto* graph = GetGraph(graphBuilder.GetBufferPointer());
     const nlohmann::json graphJson = *graph;
     EXPECT_EQ(graphJson.at("nodes").at(0).at("declared_flops"), 4096);
@@ -336,7 +336,7 @@ TEST(TestJson, CustomOpDeclaredFlopsRoundTrips)
 // absent, so the node's work stays unknown rather than failing to load.
 TEST(TestJson, CustomOpGraphWithoutDeclaredFlopsKeyStillLoads)
 {
-    auto sourceBuilder = hipdnn_test_sdk::utilities::createValidCustomOpGraph();
+    const auto sourceBuilder = hipdnn_test_sdk::utilities::createValidCustomOpGraph();
     nlohmann::json graphJson = *GetGraph(sourceBuilder.GetBufferPointer());
     ASSERT_EQ(graphJson.at("nodes").at(0).erase("declared_flops"), 1U);
 

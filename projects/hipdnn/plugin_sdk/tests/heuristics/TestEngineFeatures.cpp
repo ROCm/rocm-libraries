@@ -2245,8 +2245,8 @@ TEST(TestEngineFeatures, IntegerMultiplyAddsCountAsFloatingPointOnesDo)
     matmul.tensors[2]->data_type = DataType::INT32;
     EXPECT_DOUBLE_EQ(features(matmul).at("graph.flops").get<double>(), 840.0);
 
-    auto conv = convFwdGraph();
-    for(auto& value : conv.tensors)
+    const auto conv = convFwdGraph();
+    for(const auto& value : conv.tensors)
     {
         value->data_type = DataType::INT8;
     }

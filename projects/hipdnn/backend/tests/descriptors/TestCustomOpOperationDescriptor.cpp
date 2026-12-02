@@ -188,7 +188,7 @@ TEST_F(TestCustomOpOperationDescriptor, FinalizeFailsWithNonPositiveDeclaredFlop
         SCOPED_TRACE(declared);
         _wrapper = createDescriptor<CustomOpOperationDescriptor>();
         setAllAttributesExcept();
-        auto desc = getDescriptor();
+        const auto desc = getDescriptor();
         desc->setAttribute(
             HIPDNN_ATTR_OPERATION_CUSTOM_OP_DECLARED_FLOPS_EXT, HIPDNN_TYPE_INT64, 1, &declared);
         ASSERT_THROW_HIPDNN_STATUS(desc->finalize(), HIPDNN_STATUS_BAD_PARAM);
@@ -278,7 +278,7 @@ TEST_F(TestCustomOpOperationDescriptor, SetComputeDataType)
 TEST_F(TestCustomOpOperationDescriptor, DeclaredFlopsRoundTripAndReachTheNode)
 {
     setAllAttributesExcept();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     const int64_t declared = 4096;
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_OPERATION_CUSTOM_OP_DECLARED_FLOPS_EXT, HIPDNN_TYPE_INT64, 1, &declared));
@@ -305,7 +305,7 @@ TEST_F(TestCustomOpOperationDescriptor, DeclaredFlopsRoundTripAndReachTheNode)
 TEST_F(TestCustomOpOperationDescriptor, UndeclaredFlopsReadAsNoElements)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     int64_t count = -1;
     ASSERT_NO_THROW(desc->getAttribute(
         HIPDNN_ATTR_OPERATION_CUSTOM_OP_DECLARED_FLOPS_EXT, HIPDNN_TYPE_INT64, 0, &count, nullptr));
