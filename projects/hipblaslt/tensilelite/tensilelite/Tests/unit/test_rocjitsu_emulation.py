@@ -489,7 +489,14 @@ def test_batches_cover_exactly_the_shard():
     assert batched == shard
 
 
+@pytest.mark.parametrize("value", ["0", "two", "-1"])
+def test_batch_settings_must_be_positive_integers(value):
+    with pytest.raises(SystemExit, match="ROCJITSU_GTEST_PARALLEL"):
+        launcher.positive_int({"ROCJITSU_GTEST_PARALLEL": value}, "ROCJITSU_GTEST_PARALLEL")
+
+
 @linux_only
+@pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs 2 cores for 2 batches at once")
 @pytest.mark.parametrize("args, code", [((), 0), (("fail",), 1)])
 def test_gtest_batches_run_every_sub_shard(tmp_path, rocm, args, code):
     (tmp_path / "fake_gtest.py").write_text(FAKE_GTEST)
@@ -511,3 +518,6 @@ def test_gtest_batches_run_every_sub_shard(tmp_path, rocm, args, code):
     # Shard 2 of 3 in 2 batches is gtest shards 1 and 4 of 6.
     assert "fake gtest shard 1/6" in result.stdout
     assert "fake gtest shard 4/6" in result.stdout
+    # Each of the 2 batches running at once is pinned to half the cores.
+    half = len(os.sched_getaffinity(0)) // 2
+    assert result.stdout.count(f" cores={half} ") == 2, result.stdout
