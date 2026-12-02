@@ -411,8 +411,8 @@ BenchmarkProblems:
         - ProblemSizes:
           - Exact: [1025, 1023, 2, 128, 1040, 1040, 128, 128]
   ########################################
-  # Non-atomic StreamK 3: the final stores of the tiles go through the TDM block and the partial
-  # tiles keep buffer_store. K=256 gives whole tiles, and with K=1600 tiles are completed by the fixup.
+  # Non-atomic StreamK 3: the final stores of the tiles go through the TDM block, and so do the
+  # partial tiles. K=256 gives whole tiles, and with K=1600 tiles are completed by the fixup.
   ########################################
   -
     - *problem_type_bf16
@@ -620,3 +620,35 @@ BenchmarkProblems:
           - Exact: [512, 264, 1, 256]
           - Exact: [520, 256, 1, 256]
           - Exact: [520, 264, 1, 256]
+  ########################################
+  # The workspace writes of TDMStoreInst with beta != 0. A workspace store carries no beta*C, so only
+  # the group whose kernel loads C into the staged tile beside a TDM workspace store that no group
+  # above covers is repeated here: GSU MultipleBuffer at GlobalSplitU=-1, whose GSU == 1 pass loads C
+  # into the staged tile in the kernel whose GSU>1 pass stores the workspace through the TDM block;
+  # the PostGSU kernel adds beta*C and keeps its buffer_store of D. The K=128 sizes, whose C and D
+  # have different leading dimensions, run GSU 1 and the single-tile K=512 sizes GSU > 1.
+  ########################################
+  -
+    - *problem_type_bf16
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 8, 8, 2, 2]
+        - WavefrontSize: [32]
+        - DepthU: [64]
+        - PrefetchGlobalRead: [2]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - StoreVectorWidth: [-1]
+        - GlobalSplitU: [-1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - TDMStoreInst: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [511, 509, 2, 128, 511, 520, 128, 128]
+          - Exact: [511, 509, 2, 128, 520, 511, 128, 128]
+          - Exact: [256, 253, 1, 512]
+          - Exact: [255, 253, 1, 512]
