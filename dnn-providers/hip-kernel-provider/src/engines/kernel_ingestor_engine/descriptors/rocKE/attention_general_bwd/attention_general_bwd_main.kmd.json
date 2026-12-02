@@ -61,6 +61,35 @@
       "type": "string"
     },
     {
+      "name": "family",
+      "type": "string"
+    },
+    {
+      "name": "seqlen_q",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "seqlen_kv",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "num_query_heads",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "num_kv_heads",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "layout",
+      "type": "string",
+      "default_value": ""
+    },
+    {
       "name": "tuning_key_id",
       "type": "int"
     },
@@ -82,6 +111,10 @@
     },
     {
       "name": "static_scale_id",
+      "type": "int"
+    },
+    {
+      "name": "family_id",
       "type": "int"
     }
   ]

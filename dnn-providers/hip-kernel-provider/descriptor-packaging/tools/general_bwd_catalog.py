@@ -47,7 +47,11 @@ os.environ["ROCKE_BACKEND"] = "python"
 import yaml  # noqa: E402
 from dispatch.attention_bwd import hipdnn as H  # noqa: E402
 from dispatch.attention_bwd import hipdnn_catalog as C  # noqa: E402
+from dispatch.attention_bwd.dense_tuning import dense_spec_legality  # noqa: E402
 from hkp_pack.rocke_compile import build_spec  # noqa: E402
+from kernels.common.attention_dense_bwd_dq import (  # noqa: E402
+    validate_attn_dense_bwd_dq_spec,
+)
 from kernels.common import attention_bwd as _main_mod  # noqa: E402
 from kernels.common import attention_bwd_aux as _aux_mod  # noqa: E402
 from kernels.common import attention_bwd_dq as _dq_mod  # noqa: E402
@@ -73,6 +77,31 @@ TRAINED_RANKERS = Path(__file__).with_name("general_bwd_trained_rankers.yaml")
 MAIN_SOURCE = "kernels/common/attention_bwd.py"
 AUX_SOURCE = "kernels/common/attention_bwd_aux.py"
 DQ_SOURCE = "kernels/common/attention_bwd_dq.py"
+# The dense main kernel is per-arch (one builder name, one module per target);
+# its split dQ kernel is shared.
+DENSE_SOURCES = {a: f"kernels/{a}/attention_dense_bwd.py" for a in H.ENGINE_ARCHS}
+DENSE_DQ_SOURCE = "kernels/common/attention_dense_bwd_dq.py"
+DENSE_BUILDER = "build_attention_dense_bwd"
+DENSE_DQ_BUILDER = "build_attention_dense_bwd_dq"
+
+
+def _dense_supports(spec, *, arch: str):
+    """The dense family's legality verdict in the shape of the general
+    builders' support predicates. The dense family has no ``supports_*`` of
+    its own: ``dense_spec_legality`` is its analogue (the family validator,
+    the known-wrong values, then the emission check)."""
+    verdict = dense_spec_legality(spec, arch)
+    return (verdict == "legal", "" if verdict == "legal" else verdict)
+
+
+def _dense_dq_supports(spec, *, arch: str):
+    try:
+        validate_attn_dense_bwd_dq_spec(spec, arch)
+    except ValueError as exc:
+        return (False, str(exc))
+    return (True, "")
+
+
 # builder -> (source, supports predicate, kernel-name stage)
 BUILDERS = {
     "build_attn_bwd_main": (MAIN_SOURCE, _main_mod.supports_attn_bwd_main, "main"),
@@ -83,6 +112,9 @@ BUILDERS = {
         "convert",
     ),
     "build_attn_bwd_dq": (DQ_SOURCE, _dq_mod.supports_attn_bwd_dq, None),
+    # the source of the dense main builder is the row's arch module
+    DENSE_BUILDER: (None, _dense_supports, None),
+    DENSE_DQ_BUILDER: (DENSE_DQ_SOURCE, _dense_dq_supports, None),
 }
 MAIN_LAUNCHES = ("main", "dq", "convert_dk", "convert_dv")
 # Fields every main and prep spec states, so a launch override stating them agrees.
@@ -118,7 +150,19 @@ MAIN_FIELDS = (
     ("main_block_n", "int", None),
     ("main_worklist", "bool", None),
     ("main_static_scale", "string", None),
+    # Which family's main kernel this is, and the shape a dense one was
+    # compiled for. All matcher-only: a general kernel states the wildcard
+    # (0 / "") because its shape is run-time, which no binding to a spec
+    # field could express, and the dense spec's own names differ anyway.
+    ("family", "string", None),
+    ("seqlen_q", "int", None),
+    ("seqlen_kv", "int", None),
+    ("num_query_heads", "int", None),
+    ("num_kv_heads", "int", None),
+    ("layout", "string", None),
 )
+if {f for f, _k, _b in MAIN_FIELDS} != set(H.MAIN_TOKENS):
+    raise RuntimeError("MAIN_FIELDS and the adapter's MAIN_TOKENS disagree")
 
 # Main-slot knobs (RFC 0021 section 4), owned by rocKE's hipDNN adapter beside MAIN_TOKENS:
 # the int KMD fields a slot ranker reads as `$kernel.*`. KNOB_FIELDS are the ones that
@@ -136,6 +180,8 @@ def knob_values(row: C.CatalogRow, metadata: dict) -> dict:
         "lb_interleave_on": int(metadata["lb_interleave"]),
         "worklist_on": int(metadata["main_worklist"]),
         "static_scale_id": H.STATIC_SCALES.index(metadata["main_static_scale"]),
+        # dense against general for this shape: the ranker's own choice
+        "family_id": H.FAMILIES.index(metadata["family"]),
     }
 
 
@@ -335,6 +381,91 @@ def main_kernel(row: C.CatalogRow) -> dict:
     }
 
 
+def dense_main_kernel(row: C.CatalogRow) -> dict:
+    """One dense main kernel of the engine, with the launches its plan runs.
+
+    Same four launches as a general main kernel, and the same convert kernels:
+    only the main launch, and under split dQ the dQ launch, are the dense
+    family's. The shape is in the name because it is in the code object.
+    """
+    if row.family != H.DENSE_FAMILY:
+        raise CatalogError(f"{row.kernels['main']}: not a dense row")
+    s = row.shape
+    name = (
+        f"dense.{row.arch}.{row.dtype}_d{row.head_size}_{s['layout']}"
+        f"_sq{s['seqlen_q']}_sk{s['seqlen_kv']}"
+        f"_hq{s['num_query_heads']}_hk{s['num_kv_heads']}"
+        f"_{row.dkv_mode}_{row.mask_class}_{row.dq_mode}"
+    )
+    split = row.dq_mode == "split"
+    if split != (row.dq_spec is not None):
+        raise CatalogError(f"{name}: dq_mode {row.dq_mode} with dq spec {row.dq_spec}")
+
+    convert = spec_dict(row.convert_spec)
+    _self_check(
+        "build_attn_bwd_convert",
+        row.convert_spec,
+        convert,
+        row.arch,
+        row.kernels["convert_dk"],
+    )
+    convert_launch = {
+        "source": AUX_SOURCE,
+        "builder": "build_attn_bwd_convert",
+        "spec": convert,
+    }
+    if split:
+        dq = spec_dict(row.dq_spec)
+        _self_check(
+            DENSE_DQ_BUILDER, row.dq_spec, dq, row.arch, row.kernels["dq"]
+        )
+        dq_launch = {
+            "source": DENSE_DQ_SOURCE,
+            "builder": DENSE_DQ_BUILDER,
+            "spec": dq,
+        }
+        launch_specs = {"dq": row.dq_spec}
+    else:
+        if row.kernels["dq"] != row.kernels["convert_dk"]:
+            raise CatalogError(f"{name}: the dQ launch is not the convert kernel")
+        dq_launch = dict(convert_launch)
+        launch_specs = {"dq": row.convert_spec}
+    launch_specs.update(convert_dk=row.convert_spec, convert_dv=row.convert_spec)
+
+    main = spec_dict(row.main_spec, STATED_FIELDS)
+    _self_check(
+        DENSE_BUILDER, row.main_spec, main, row.arch, row.kernels["main"]
+    )
+    for spec in (row.main_spec, row.convert_spec, row.dq_spec):
+        if spec is not None:
+            _check_engine_invariants(spec, name)
+
+    metadata = dict(row.main_kmd)
+    metadata["dtype"] = KMD_DTYPES[metadata["dtype"]]
+    _check_bindings(
+        "main", MAIN_FIELDS, metadata, {"main": row.main_spec, **launch_specs}, name
+    )
+    return {
+        "name": name,
+        "kernel_source": {
+            "kind": "rocke",
+            "source": DENSE_SOURCES[row.arch],
+            "builder": DENSE_BUILDER,
+            "spec": main,
+            "launches": {
+                "main": {},
+                "dq": dq_launch,
+                "convert_dk": dict(convert_launch),
+                "convert_dv": dict(convert_launch),
+            },
+        },
+        "metadata": {
+            **{n: metadata[n] for n, _k, _b in MAIN_FIELDS},
+            **knob_values(row, metadata),
+        },
+    }
+
+
 def trained_rankers(path: Path = TRAINED_RANKERS) -> dict:
     """The main slot's `heuristics` / `trained_catalog_sha256` entries from @p path.
 
@@ -367,8 +498,11 @@ def _slot(
     kmd = []
     for field, kind, _bound in fields:
         entry = {"name": field, "type": kind}
-        if field == "tuning_key":
-            entry["default_value"] = ""
+        # The wildcard a kernel states when the field does not apply to it: the
+        # class default for the tuning key, and a run-time shape for a general
+        # main kernel.
+        if field == "tuning_key" or field in H.DENSE_SHAPE_FIELDS:
+            entry["default_value"] = H.DENSE_SHAPE_WILDCARD.get(field, "")
         kmd.append(entry)
     kmd.extend({"name": field, "type": "int"} for field in knob_fields)
     bound = [(f, b) for f, _k, b in fields if b is not None]
@@ -426,10 +560,19 @@ def build_config() -> dict:
         if len({r.main_spec.ws_layout for r in rows}) != 1:
             raise CatalogError(f"{arch}: main ws_layout varies")
         for row in rows:
-            pack(row.pack, "main", arch).append(main_kernel(row))
+            emit = dense_main_kernel if row.family == H.DENSE_FAMILY else main_kernel
+            pack(row.pack, "main", arch).append(emit(row))
+    # The dense packs carry only the tuned dense keys the engine admits, so
+    # they are absent until one exists; every other pack is always there.
     order = [
         f"{slot}_{arch}" for slot in ("prep", "main") for arch in H.ENGINE_ARCHS
     ] + ["main_splitdq_gfx950"]
+    optional = [
+        f"dense{suffix}_{arch}"
+        for arch in H.ENGINE_ARCHS
+        for suffix in ("", "_splitdq")
+    ]
+    order += [name for name in optional if name in packs]
     if set(packs) != set(order):
         raise CatalogError(f"unexpected packs {sorted(packs)}")
     for name, p in packs.items():

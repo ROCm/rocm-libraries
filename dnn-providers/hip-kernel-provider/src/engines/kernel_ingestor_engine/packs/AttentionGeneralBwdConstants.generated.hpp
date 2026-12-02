@@ -280,21 +280,11 @@ inline constexpr std::array<std::string_view, 7> PREP_TOKENS = {{
     "rows_per_cta",
     "narrow_vec",
 }};
-inline constexpr std::array<std::string_view, 14> MAIN_TOKENS = {{
-    "dtype",
-    "head_size",
-    "seq_mode",
-    "stage_vec",
-    "dkv_mode",
-    "mask_class",
-    "dq_mode",
-    "head_pack",
-    "lb_mirror",
-    "lb_interleave",
-    "tuning_key",
-    "main_block_n",
-    "main_worklist",
-    "main_static_scale",
+inline constexpr std::array<std::string_view, 20> MAIN_TOKENS = {{
+    "dtype",      "head_size",    "seq_mode",        "stage_vec",         "dkv_mode",
+    "mask_class", "dq_mode",      "head_pack",       "lb_mirror",         "lb_interleave",
+    "tuning_key", "main_block_n", "main_worklist",   "main_static_scale", "family",
+    "seqlen_q",   "seqlen_kv",    "num_query_heads", "num_kv_heads",      "layout",
 }};
 inline constexpr std::array<std::string_view, 7> MAIN_PINNED_FIELDS = {{
     "dtype",
@@ -305,7 +295,7 @@ inline constexpr std::array<std::string_view, 7> MAIN_PINNED_FIELDS = {{
     "mask_class",
     "dq_mode",
 }};
-inline constexpr std::array<std::string_view, 7> MAIN_KNOBS = {{
+inline constexpr std::array<std::string_view, 8> MAIN_KNOBS = {{
     "main_block_n",
     "tuning_key_id",
     "head_pack_on",
@@ -313,6 +303,7 @@ inline constexpr std::array<std::string_view, 7> MAIN_KNOBS = {{
     "lb_interleave_on",
     "worklist_on",
     "static_scale_id",
+    "family_id",
 }};
 struct WorkspaceRegion
 {
