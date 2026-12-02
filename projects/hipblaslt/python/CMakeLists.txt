@@ -50,6 +50,26 @@ endif()
 file(TO_CMAKE_PATH "${HIPBLASLT_PY_HIPBLASLT_ROOT}" HIPBLASLT_PY_HIPBLASLT_ROOT)
 find_package(hipblaslt CONFIG REQUIRED PATHS "${HIPBLASLT_PY_HIPBLASLT_ROOT}" NO_DEFAULT_PATH)
 
+# A hint such as -Dhipblaslt_DIR still wins over PATHS, so check that the package found is the
+# install the version came from: the same hipblaslt-version.h, as a real file.
+get_filename_component(_version_header
+    "${HIPBLASLT_PY_HIPBLASLT_ROOT}/include/hipblaslt/hipblaslt-version.h" REALPATH)
+get_target_property(_found_includes roc::hipblaslt INTERFACE_INCLUDE_DIRECTORIES)
+set(_found_header "")
+foreach(_dir IN LISTS _found_includes)
+    if(EXISTS "${_dir}/hipblaslt/hipblaslt-version.h")
+        get_filename_component(_found_header "${_dir}/hipblaslt/hipblaslt-version.h" REALPATH)
+        break()
+    endif()
+endforeach()
+if(NOT _found_header STREQUAL _version_header)
+    message(FATAL_ERROR
+        "The package version comes from ${_version_header} (the first of hipblaslt_ROOT, ROCM_PATH, "
+        "ROCM_HOME and /opt/rocm that has one), but find_package(hipblaslt) found ${hipblaslt_DIR}, "
+        "whose header is '${_found_header}'. Point them at one install: unset hipblaslt_DIR, or "
+        "set hipblaslt_ROOT to the install you mean to test.")
+endif()
+
 get_target_property(_hipblaslt_type roc::hipblaslt TYPE)
 if(NOT _hipblaslt_type STREQUAL "SHARED_LIBRARY")
     message(FATAL_ERROR

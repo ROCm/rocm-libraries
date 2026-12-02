@@ -10,10 +10,13 @@ Two extra cases run only when a second ROCm is available, because CI has one:
 - HIPBLASLT_PY_TEST_OTHER_ROCM_LIB: another ROCm's lib directory, put on LD_LIBRARY_PATH.
 """
 
+import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import textwrap
 
 import pytest
@@ -206,27 +209,49 @@ def test_a_preloaded_hipblaslt_on_another_runtime_maps_nothing_more(tmp_path):
     assert out.endswith("refused")
 
 
-def test_a_preloaded_hipblaslt_is_known_by_its_soname_not_its_file_name(tmp_path):
-    # other-blas.so is libhipblaslt.so.N inside, and _core binds to it. The import must treat it
-    # as the hipBLASLt in use. Here its companions come from another directory, so it refuses,
-    # naming other-blas.so.
-    fake = tmp_path / "other-blas.so"
-    fake.write_bytes(open(hipblaslt.library.path, "rb").read())
-    out = _run_child(
-        f"""
-        import ctypes, warnings
-        warnings.simplefilter("ignore")
-        ctypes.CDLL("{fake}", mode=ctypes.RTLD_GLOBAL)
-        try:
+@contextlib.contextmanager
+def _renamed_install(new_name: str):
+    """A copy of hipBLASLt's library directory, as hard links on the same filesystem, with
+    libhipblaslt's file renamed: companions, kernels and RPATH all resolve as they do for the
+    real one. Skips the test where that can't be made (a read-only /opt/rocm, say)."""
+    real = os.path.realpath(hipblaslt.library.path)
+    lib_dir = os.path.dirname(real)
+    try:
+        copy = tempfile.mkdtemp(prefix="hipblaslt-test-", dir=os.path.dirname(lib_dir))
+    except OSError as e:
+        pytest.skip(f"can't make a directory next to {lib_dir}: {e}")
+    try:
+        for name in os.listdir(lib_dir):
+            src = os.path.join(lib_dir, name)
+            dst = os.path.join(copy, new_name if src == real else name)
+            if os.path.isdir(src):
+                os.symlink(src, dst)
+            else:
+                try:
+                    os.link(os.path.realpath(src), dst)
+                except OSError as e:
+                    pytest.skip(f"can't hard-link {src} next to it: {e}")
+        yield os.path.join(copy, new_name)
+    finally:
+        shutil.rmtree(copy, ignore_errors=True)
+
+
+def test_a_preloaded_hipblaslt_is_known_by_its_soname_not_its_file_name():
+    # other-blas.so is libhipblaslt.so.N inside, and _core binds to it, so it's the hipBLASLt
+    # the bindings use and report, the only one in the process.
+    with _renamed_install("other-blas.so") as fake:
+        out = _run_child(
+            f"""
+            import ctypes, warnings
+            warnings.simplefilter("ignore")
+            ctypes.CDLL("{fake}", mode=ctypes.RTLD_GLOBAL)
             import hipblaslt
-            raise SystemExit("imported")
-        except ImportError as e:
-            assert "{fake}" in str(e), e
-        print("recognized")
-        """,
-        LD_LIBRARY_PATH=_loaded_dirs(),
-    )
-    assert out.endswith("recognized")
+            assert hipblaslt.library.path == "{fake}", hipblaslt.library
+            assert hipblaslt.library.source == "already loaded", hipblaslt.library
+            print("bound")
+            """
+        )
+    assert out.endswith("bound")
 
 
 def test_a_renamed_hip_runtime_is_still_a_hip_runtime(tmp_path):

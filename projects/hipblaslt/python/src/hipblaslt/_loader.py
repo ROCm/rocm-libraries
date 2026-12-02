@@ -49,6 +49,7 @@ __all__ = [
     "matches_lib_name",
     "not_the_build_warning",
     "override_warning",
+    "pe_imports",
     "windows_dirs_to_register",
     "windows_dll_dirs",
 ]
@@ -371,7 +372,7 @@ def check_runtime_matches_core(
     _core does: importing _core would then load a second one."""
     ours = [n for n in core_needed if _is_hip_runtime(n, platform)]
     theirs = [n for n in needed if _is_hip_runtime(n, platform)]
-    if ours and theirs and ours[0] != theirs[0]:
+    if ours and theirs and ours[0].lower() != theirs[0].lower():
         raise HipblasLtLoadError(
             f"{path} needs the HIP runtime {theirs[0]}, but these bindings were built against "
             f"{ours[0]}, and the two can't share a process. Point {LIBRARY_ENV} at a hipBLASLt "
@@ -718,16 +719,84 @@ def _rocm_sdk_find(name: str) -> list[str]:
         return []
 
 
-def _core_needed() -> list[str]:
-    """_core's NEEDED names, read from the extension file without importing it."""
-    import importlib.machinery
+def pe_imports(path: str) -> list[str] | None:
+    """The DLL names a 64-bit PE file imports (its import table, not delay loads). None for
+    anything else, or a file that can't be read."""
+    import struct
 
-    here = os.path.dirname(os.path.abspath(__file__))
-    for suffix in importlib.machinery.EXTENSION_SUFFIXES:
-        dynamic = elf_dynamic(os.path.join(here, "_core" + suffix))
-        if dynamic:
-            return dynamic.needed
-    return []
+    try:
+        with open(path, "rb") as f:
+            dos = f.read(64)
+            if len(dos) < 64 or dos[:2] != b"MZ":
+                return None
+            (pe,) = struct.unpack_from("<I", dos, 0x3C)
+            f.seek(pe)
+            head = f.read(24)
+            if len(head) < 24 or head[:4] != b"PE\0\0":
+                return None
+            sections, optional_size = struct.unpack_from("<H12xH", head, 6)
+            optional = f.read(optional_size)
+            if len(optional) < 128 or struct.unpack_from("<H", optional, 0)[0] != 0x20B:
+                return None
+            (imports_rva,) = struct.unpack_from("<I", optional, 120)  # data directory 1
+            table = f.read(40 * sections)
+
+            def offset(rva: int) -> int | None:
+                for i in range(sections):
+                    size, va, raw_size, raw = struct.unpack_from(
+                        "<4I", table, i * 40 + 8
+                    )
+                    if va <= rva < va + max(size, raw_size):
+                        return raw + rva - va
+                return None
+
+            names: list[str] = []
+            at = offset(imports_rva) if imports_rva else None
+            while at is not None:
+                f.seek(at)
+                entry = f.read(20)
+                if len(entry) < 20 or not any(entry):
+                    break
+                name_at = offset(struct.unpack_from("<I", entry, 12)[0])
+                if name_at is not None:
+                    f.seek(name_at)
+                    names.append(
+                        f.read(256).split(b"\0", 1)[0].decode("ascii", "replace")
+                    )
+                at += 20
+            return names
+    except (OSError, struct.error):
+        return None
+
+
+def _dependencies(path: str, platform: str) -> list[str]:
+    """The libraries `path` loads by name: its NEEDED entries, or on Windows its imported DLLs."""
+    if platform == "win32":
+        return pe_imports(path) or []
+    dynamic = elf_dynamic(path)
+    return dynamic.needed if dynamic else []
+
+
+def _core_needed(build_hip_runtime: str) -> list[str]:
+    """_core's NEEDED names, read from the extension file without importing it.
+
+    The import machinery finds the file, so an editable install, whose _core lives apart from
+    this module, works too. If it can't be read, the HIP runtime recorded at build time stands
+    in, so the runtime checks never silently pass for lack of an answer.
+    """
+    import importlib.util
+
+    try:
+        spec = importlib.util.find_spec(__package__ + "._core")
+    except (ImportError, ValueError):
+        spec = None
+    needed = _dependencies(spec.origin, sys.platform) if spec and spec.origin else []
+    if needed:
+        return needed
+    if sys.platform == "win32":
+        return [ntpath.basename(build_hip_runtime)] if build_hip_runtime else []
+    recorded = elf_dynamic(build_hip_runtime) if build_hip_runtime else None
+    return [recorded.soname] if recorded and recorded.soname else []
 
 
 @functools.lru_cache(maxsize=None)
@@ -763,6 +832,13 @@ def load(
     platform = sys.platform
     override = environ.get(LIBRARY_ENV)
     before = loaded_libraries()
+    # What _core itself loads by name: the hipBLASLt it binds to, and its HIP runtime. Reading
+    # it beats the names recorded at build time, which say the same thing when nothing's moved.
+    core_needed = _core_needed(build_hip_runtime)
+    lib_name = next(
+        (n for n in core_needed if _base(n, platform).startswith("libhipblaslt")),
+        lib_name,
+    )
     build_library = (
         os.path.join(build_lib_dir, library_file_name(platform, lib_name))
         if build_lib_dir
@@ -776,8 +852,6 @@ def load(
         if msg:
             warnings.warn(msg, HipblasLtLoadWarning, stacklevel=4)
 
-    # The HIP runtime _core itself loads must be the only one, whichever hipBLASLt is used.
-    core_needed = _core_needed() if platform != "win32" else []
     if override:
         check_override_can_take_effect(override, before, platform, _soname_of)
     else:
@@ -795,14 +869,14 @@ def load(
         ),
         os.path.isfile,
     )
+    # The HIP runtime _core loads must be the only one, whichever hipBLASLt is used: refuse a
+    # mismatch before anything new is mapped.
+    needed = _dependencies(chosen.path, platform)
+    dynamic = elf_dynamic(chosen.path) if platform != "win32" else None
     if platform != "win32":
-        dynamic = elf_dynamic(chosen.path)
-        needed = dynamic.needed if dynamic else []
         check_soname(chosen.path, dynamic.soname if dynamic else "", lib_name)
-        check_runtime_matches_core(chosen.path, needed, core_needed, platform)
-        check_hip_runtime_before_load(
-            core_needed or needed, before, platform, _soname_of
-        )
+    check_runtime_matches_core(chosen.path, needed, core_needed, platform)
+    check_hip_runtime_before_load(core_needed or needed, before, platform, _soname_of)
     # Companions already loaded from another build would make the preload fail with an
     # "undefined symbol" error, or, between ABI-compatible builds, load and mix silently.
     check_companions(chosen.path, before, platform, _soname_of)
