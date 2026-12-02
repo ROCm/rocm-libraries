@@ -2,14 +2,15 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """Step 10: re-compile the t16x16x512 winner through the alternate
-HIP-C++ -> amdclang++ backend instead of the default LLVM-IR -> libamd_comgr.
+HIP-C++ -> hipcc backend instead of the default LLVM-IR -> libamd_comgr.
 
-`rocke.helpers.compile_kernel_via_hip` lowers the same IR to HIP C++
-and pushes it through `amdclang++ --offload-device-only -x hip -O3`. The runtime ABI is identical
-(same HSACO arg-pack), but the codegen path is different:
+The committed data was measured with hipcc; `compile_kernel_via_hip` now
+calls `amdclang++ --offload-device-only` directly — new work should use
+amdclang++ instead of hipcc. The runtime ABI is identical (same HSACO
+arg-pack), but the codegen path is different:
 
   default (compile_kernel):       IR -> LLVM IR -> libamd_comgr      ~90 ms
-  alternate (via_hip):            IR -> HIP C++ -> amdclang++ -O3    ~450 ms
+  alternate (via_hip):            IR -> HIP C++ -> hipcc -O3         ~450 ms
 
 Per the helpers/compile.py docstring, this has historically given
 ~5% speedup on long-running attention kernels because the clang
@@ -65,14 +66,14 @@ def _build_hip(spec, flags=None):
 
 VARIANTS = [
     ("llvm_default", lambda s: _build_llvm(s)),
-    ("hip_O3", lambda s: _build_hip(s, [])),
-    ("hip_O3_ffast", lambda s: _build_hip(s, ["-ffast-math"])),
+    ("hipcc_O3", lambda s: _build_hip(s, [])),
+    ("hipcc_O3_ffast", lambda s: _build_hip(s, ["-ffast-math"])),
     (
-        "hip_O3_flushdenorm",
+        "hipcc_O3_flushdenorm",
         lambda s: _build_hip(s, ["-ffast-math", "-fgpu-flush-denormals-to-zero"]),
     ),
     (
-        "hip_O3_inline_all",
+        "hipcc_O3_inline_all",
         lambda s: _build_hip(
             s,
             [
