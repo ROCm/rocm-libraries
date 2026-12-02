@@ -408,6 +408,21 @@ remap is a bijection of the launch grid, so correctness never depends on the
 decision. `xcd_tile_order=False` (name tag `_noxcd`) builds the launch-order
 kernel for an A/B comparison; the AOT grid does not sweep it.
 
+## Split-slice launch order (`split_order`)
+
+The split-K kernel's K slices ride `blockIdx.z`, so the tiles of one slice are
+dealt to every XCD and each XCD's L2 refetches the whole filter. With
+`split_order=True` (name tag `_sko`; stride 1, the folded record, `split_k >
+1`) the flat launch id `w = block_id_x + tiles * (block_id_y + groups *
+block_id_z)` gives the slice `w % split_k` and the (group, tile) pair `w /
+split_k`: the slices of one tile run adjacent, and with a degree that is a
+multiple of the XCD count (8) each XCD owns one slice and fetches that slice
+of `dY` and `W` once. The same grid, the same kernargs and the same result;
+the remap is a bijection of the launch grid. The AOT cache builds these twins
+at stride 1 for every geometry up to 64 x 128 at degrees 2, 4, 8 and 16 (fp32
+and TF32), no in-kernel clear twin: with the tile's slices adjacent, slice 0's
+clear and release hold the other slices back.
+
 ## Key Files
 
 | File | Purpose |
