@@ -276,8 +276,8 @@ parity runs on the matching device and is not implied by the ✅ here.
   flavors, its dispatch tests pass, and its GPU-numeric differential cases
   (`differential/numeric.py::BATCHNORM_CONFIGS`, both training and inference,
   both dtypes) are GREEN on gfx950 (max_rel ≤ 1.1e-2, well inside the
-  `rtol=2e-1` tolerance; training mode's in-place `RunningMean`/`RunningVar`
-  EMA update also verified against a non-trivial prior).
+  `rtol=2e-1` tolerance; training mode's in-place `RunningMeanIn`/`RunningMeanOut`
+  (and `RunningVar`) EMA update also verified against a non-trivial prior).
   - **`channels_per_block`** (default `1`, byte-identical when `1`) is a
     default-off grid lever: `>1` groups multiple channels into one CTA,
     processed sequentially, shrinking the grid (`C // channels_per_block`

@@ -409,13 +409,13 @@ Contract:
 
 ```text
 X: [N, C, H, W]   (NCHW)
-gamma: [C]
-beta: [C]
-Y: [N, C, H, W]
-running_mean: [C]  (f32, read in inference, read-modify-write in training)
-running_var:  [C]  (f32, read in inference, read-modify-write in training)
-optional mean: [C]      (training only)
-optional invstd: [C]    (training only)
+gamma: [C]        (f32)
+beta: [C]         (f32)
+Y: [N, C, H, W]   (X dtype, or f32 with `out_dtype`)
+inference: mean [C] and var [C] (stat_form var_eps) or inv_var [C] (stat_form inv_var), all f32, read only
+training:  running_mean_in / running_var_in [C] (f32, read), running_mean_out / running_var_out [C]
+           (f32, written, may alias the inputs; null skips the update)
+           optional saved mean [C] and inv_std [C] (f32; null skips the stores)
 ```
 
 Own dispatch family (`dispatch/families/batchnorm.py`), not a third `kind` in
@@ -444,8 +444,9 @@ Pass 1 (N-loop of per-sample row sweeps):
    mean = sum / (N*H*W)
    variance = Welford-combined M2 / (N*H*W)
    inv_std = rsqrt(variance + epsilon)
-3. Update running stats (EMA): running = (1 - momentum) * running + momentum * batch_stat
-4. Optionally store mean and invstd.
+3. Update running stats (EMA): running = (1 - momentum) * running_in + momentum * batch_stat,
+   with the unbiased variance for the running variance (skipped when RunningMeanOut is null).
+4. Optionally store mean and invstd (skipped when SavedMean is null).
 
 Pass 2 (N-loop of per-sample row writes):
 5. For each n in range(N): y = (x - mean) * inv_std * gamma + beta
@@ -453,7 +454,7 @@ Pass 2 (N-loop of per-sample row writes):
 ```
 
 `training=False` (inference) skips the reduction entirely: no LDS, no sync —
-`mean`/`inv_std` are read directly from `running_mean`/`running_var`, and the
+`mean` / `var` (or `inv_var`, per `stat_form`) are read directly from the supplied statistics, and the
 kernel degenerates to the elementwise pass-2 affine transform only. Gamma and
 Beta are per-channel scalars (constant for the whole CTA in both modes), so
 they're loaded once per kernel invocation rather than once per swept chunk
