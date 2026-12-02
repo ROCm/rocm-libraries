@@ -418,6 +418,8 @@ struct GenerationRecipeAccess {
     }
 
     // These indices can exceed the exact range of double before destination conversion.
+    // Keep each pattern's fixed traversal properties visible to scalar dispatch so it can omit
+    // unused constant-fill and coordinate-free loops.
     template <typename Consumer>
     static bool withIntegralIndexGenerator(const Component& component, size_t sampleOffset,
                                            Consumer&& consume) {
@@ -425,17 +427,19 @@ struct GenerationRecipeAccess {
             component.zeroOutsideMainDiagonal_)
             return false;
         if (std::holds_alternative<Component::SerialIndexPattern>(component.pattern_)) {
-            consume(false, [sampleOffset](std::span<const size_t>, const Shape&, size_t index) {
-                return index + sampleOffset;
-            });
+            consume(std::false_type{},
+                    [sampleOffset](std::span<const size_t>, const Shape&, size_t index) {
+                        return index + sampleOffset;
+                    });
         } else if (const auto* serial =
                        std::get_if<Component::SerialDimensionPattern>(&component.pattern_)) {
-            consume(true, [axis = serial->parameters.dimension](std::span<const size_t> indices,
-                                                                const Shape&,
-                                                                size_t) { return indices[axis]; });
+            consume(std::true_type{}, [axis = serial->parameters.dimension](
+                                          std::span<const size_t> indices, const Shape&, size_t) {
+                return indices[axis];
+            });
         } else if (const auto* affine =
                        std::get_if<Component::AffineIndexRemainderPattern>(&component.pattern_)) {
-            consume(true, [&](std::span<const size_t> indices, const Shape&, size_t) {
+            consume(std::true_type{}, [&](std::span<const size_t> indices, const Shape&, size_t) {
                 return affineIndexRemainder<false>(affine->parameters, indices);
             });
         } else {
@@ -1108,7 +1112,7 @@ struct GenerationRecipeAccess {
     template <typename Generator>
     static void generateConvertedValues(Tensor destination, std::span<const size_t> order,
                                         const ScalarConversionOptions& options,
-                                        bool usesCoordinates, bool isConstant,
+                                        auto usesCoordinates, auto isConstant,
                                         const Generator& generator) {
         const auto storage = destination.rawEncodedBackingStorage();
         const Shape& shape = destination.shape();
@@ -1142,9 +1146,9 @@ struct GenerationRecipeAccess {
                                         const Component& component, size_t sampleOffset,
                                         const ScalarConversionOptions& options) {
         return withIntegralIndexGenerator(
-            component, sampleOffset, [&](bool usesCoordinates, const auto& generator) {
-                generateConvertedValues(destination, order, options, usesCoordinates, false,
-                                        generator);
+            component, sampleOffset, [&](auto usesCoordinates, const auto& generator) {
+                generateConvertedValues(destination, order, options, usesCoordinates,
+                                        std::false_type{}, generator);
             });
     }
 
