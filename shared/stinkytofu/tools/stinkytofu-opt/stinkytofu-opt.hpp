@@ -327,6 +327,8 @@ const std::vector<PassInfo> availablePasses = {
          return createInsertCoexecHazardPass(
              /*checkInPlaceAccumulation=*/hasPassArg(args, "checkInPlaceAccumulation"));
      }},
+    {"WmmaInPlaceAccumulationCheckPass",
+     [](const auto&) { return createWmmaInPlaceAccumulationCheckPass(); }},
     {"RegionClonePass",
      [](const auto&) {
          return createRegionClonePass({CloneSpec{"InitCIterWmma", "label_LoopBeginL"}});

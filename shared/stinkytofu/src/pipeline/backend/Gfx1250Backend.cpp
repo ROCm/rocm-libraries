@@ -345,10 +345,15 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
             gfx1250InsertWaitAluOptions(moduleOptions.EnableESM2TrackValuVsrc)));
     }
 
+    constexpr bool kCheckInPlaceAccumulation = false;
+
     mpm.addPass(createFunctionToModuleAdaptor(createInsertCoexecHazardPass()));
 
     if (runScheduler) {
         mpm.addPass(createFunctionToModuleAdaptor(createInsertDelayAluPass(/*minWavesPerSimd=*/2)));
+    }
+    if (kCheckInPlaceAccumulation) {
+        mpm.addPass(createFunctionToModuleAdaptor(createWmmaInPlaceAccumulationCheckPass()));
     }
 
     {

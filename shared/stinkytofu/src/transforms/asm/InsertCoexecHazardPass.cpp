@@ -319,6 +319,19 @@ void printInPlaceSummary(const Function& func, const InPlaceReport& report) {
               << " representative diagnostic(s)\n";
 }
 
+void checkInPlaceAccumulationInFunction(Function& func, GfxArchID archId) {
+    if (!isGfx125(archId)) return;
+    InPlaceReport report;
+    for (BasicBlock& bb : func) {
+        for (IRBase& node : bb) {
+            auto* inst = dyn_cast<StinkyInstruction>(&node);
+            if (!inst || isPseudoInst(inst) || !isAnyWmma(*inst)) continue;
+            checkInPlaceAccumulation(func, bb, *inst, report);
+        }
+    }
+    printInPlaceSummary(func, report);
+}
+
 // WMMA producer D vs a co-executable VALU consumer: RAW (D->src), WAW (D->dst),
 // WAR (producer A/B, or SWMMAC index, -> consumer dst).
 bool wmmaToValuOverlap(const StinkyInstruction& prod, const StinkyInstruction& cons) {
@@ -535,10 +548,35 @@ class InsertCoexecHazardPass : public StinkyInstPass {
 
 char InsertCoexecHazardPass::ID = 0;
 
+class WmmaInPlaceAccumulationCheckPass : public StinkyInstPass {
+   public:
+    static char ID;
+
+    const char* getName() const override {
+        return "WmmaInPlaceAccumulationCheckPass";
+    }
+
+    PassID getPassID() const override {
+        return &WmmaInPlaceAccumulationCheckPass::ID;
+    }
+
+    PreservedAnalyses run(Function& func, PassContext& passCtx, AnalysisManager& /*AM*/) override {
+        auto arch = passCtx.getGemmTileConfig().arch;
+        checkInPlaceAccumulationInFunction(func, getGfxArchID(arch[0], arch[1], arch[2]));
+        return preserveCFGAnalyses();
+    }
+};
+
+char WmmaInPlaceAccumulationCheckPass::ID = 0;
+
 }  // namespace
 
 namespace stinkytofu {
 std::unique_ptr<Pass> createInsertCoexecHazardPass(bool checkInPlaceAccumulation) {
     return std::make_unique<InsertCoexecHazardPass>(checkInPlaceAccumulation);
+}
+
+std::unique_ptr<Pass> createWmmaInPlaceAccumulationCheckPass() {
+    return std::make_unique<WmmaInPlaceAccumulationCheckPass>();
 }
 }  // namespace stinkytofu
