@@ -81,6 +81,7 @@ constexpr std::string_view SCALE_BITS_TOKEN = ".scale_bits";
 constexpr std::string_view STATS_TOKEN = ".stats.uid";
 /// Bound for every graph; 0 for one without dropout.
 constexpr std::string_view DROPOUT_FORM_TOKEN = ".dropout.form";
+constexpr std::string_view DROPOUT_DUMP_TOKEN = ".dropout.dump.uid";
 
 /// @p arch's spelling of @p suffix.
 std::string tokenName(const AttentionDenseTestArch& arch, std::string_view suffix)
@@ -100,7 +101,8 @@ std::vector<std::string> allTokens(const AttentionDenseTestArch& arch)
                                          CAUSAL_TOKEN,
                                          SLIDING_WINDOW_TOKEN,
                                          SCALE_BITS_TOKEN,
-                                         DROPOUT_FORM_TOKEN})
+                                         DROPOUT_FORM_TOKEN,
+                                         DROPOUT_DUMP_TOKEN})
     {
         tokens.push_back(tokenName(arch, suffix));
     }

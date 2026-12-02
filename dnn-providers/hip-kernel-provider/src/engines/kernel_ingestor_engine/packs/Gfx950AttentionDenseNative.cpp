@@ -84,6 +84,7 @@ constexpr attention_dense::AttentionDenseArch gfx950Arch()
     arch.tokens.dropoutOffset = "gfx950_attention_dense.dropout.offset.uid";
     arch.tokens.dropoutMask = "gfx950_attention_dense.dropout.mask.uid";
     arch.tokens.dropoutScale = "gfx950_attention_dense.dropout.scale.uid";
+    arch.tokens.dropoutDump = "gfx950_attention_dense.dropout.dump.uid";
     arch.isSupportedTile = &isSupportedGfx950AttentionDenseTile;
     arch.geometry = &gfx950Geometry;
     // No catalog variant carries a non-zero sliding_window, so a windowed mask has no

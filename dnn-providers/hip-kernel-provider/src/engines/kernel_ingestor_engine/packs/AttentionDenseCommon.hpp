@@ -73,6 +73,8 @@ struct AttentionDenseBinding
     int64_t stats = ATTENTION_DENSE_NO_STATS;
     /// The dropout the graph asks for, and the tensors it reads; form NONE for none.
     attention_dropout::AttentionDropout dropout{};
+    /// The rng_dump the dump kernel writes after the attention launch, or NO_DROPOUT_DUMP.
+    int64_t dropoutDump = attention_dropout::NO_DROPOUT_DUMP;
 };
 
 using AttentionDenseDropoutLaunch = attention_dropout::DropoutLaunch;
@@ -203,6 +205,8 @@ struct AttentionDenseTokens
     std::string_view dropoutOffset;
     std::string_view dropoutMask;
     std::string_view dropoutScale;
+    /// The rng_dump's uid, or NO_DROPOUT_DUMP, bound for every graph.
+    std::string_view dropoutDump;
 };
 
 /// The grid and block a variant must launch with.

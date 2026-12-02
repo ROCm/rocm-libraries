@@ -77,6 +77,8 @@ inline constexpr std::string_view DROPOUT_MASK_TOKEN
     = "gfx942_attention_unified_2d.dropout.mask.uid";
 inline constexpr std::string_view DROPOUT_SCALE_TOKEN
     = "gfx942_attention_unified_2d.dropout.scale.uid";
+inline constexpr std::string_view DROPOUT_DUMP_TOKEN
+    = "gfx942_attention_unified_2d.dropout.dump.uid";
 
 using namespace unified_attention;
 

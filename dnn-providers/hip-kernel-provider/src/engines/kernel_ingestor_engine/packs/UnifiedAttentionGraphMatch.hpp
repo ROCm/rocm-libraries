@@ -26,6 +26,7 @@
 
 #include "engines/asm_sdpa_engine/plans/SdpaPlanUtils.hpp"
 #include "engines/kernel_ingestor_engine/packs/AttentionDropout.hpp"
+#include "engines/kernel_ingestor_engine/packs/AttentionDropoutDump.hpp"
 #include "engines/kernel_ingestor_engine/packs/PackFeatures.hpp"
 #include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
 #include "engines/kernel_ingestor_engine/packs/UnifiedAttentionGeometry.hpp"
@@ -380,18 +381,17 @@ struct MatchedAttributes
  *
  * The LSE-on kernels write the natural-log LSE, FP32, head-major [B, Hq, Sq, 1] (see
  * hasHeadMajorStatsStrides()). generate_stats and the stats tensor must come together; the
- * max, sum_exp and rng_dump outputs are never written.
+ * max and sum_exp outputs are never written.
  */
 inline std::optional<int64_t> matchStats(const MatchContext& context,
                                          const data_objects::SdpaAttributes& attributes,
                                          const SdpaShape& problem,
                                          std::string_view engine)
 {
-    if(attributes.max_tensor_uid().has_value() || attributes.sum_exp_tensor_uid().has_value()
-       || attributes.rng_dump_tensor_uid().has_value())
+    if(attributes.max_tensor_uid().has_value() || attributes.sum_exp_tensor_uid().has_value())
     {
         HIPDNN_PLUGIN_LOG_INFO((DeclinedBy{engine, "stats"})
-                               << "softmax max, sum_exp and rng_dump outputs are not supported");
+                               << "softmax max and sum_exp outputs are not supported");
         return std::nullopt;
     }
     // generate_stats is optional<bool>; explicit false is no request.
@@ -525,9 +525,8 @@ inline std::optional<MatchedAttributes>
         return std::nullopt;
     }
     // Dropout. A probability of 0 is no dropout on every engine. The declared extents the
-    // Philox counters take are the graph's dims: ragged and varlen graphs declined above. The
-    // RNG dump it may name is an output these kernels do not write; the stats checks below
-    // decline it.
+    // Philox counters take are the graph's dims: ragged and varlen graphs declined above. Its
+    // rng_dump is written by the dump kernel after the attention launch.
     const auto dropout = attention_dropout::admitDropout(context, attributes, problem);
     if(!dropout.served())
     {
@@ -537,6 +536,18 @@ inline std::optional<MatchedAttributes>
     if(!servesDropout && dropout.dropout.form != attention_dropout::DropoutForm::NONE)
     {
         HIPDNN_PLUGIN_LOG_INFO((DeclinedBy{engine, "dropout"}) << "dropout is not supported");
+        return std::nullopt;
+    }
+    if(const auto dumpProblem = attention_dropout::dropoutDumpProblem(context,
+                                                                      attributes,
+                                                                      dropout.dropout,
+                                                                      problem.batch,
+                                                                      problem.numQueryHeads,
+                                                                      problem.seqLenQ,
+                                                                      problem.seqLenKv);
+       !dumpProblem.empty())
+    {
+        HIPDNN_PLUGIN_LOG_INFO((DeclinedBy{engine, "dropout_dump"}) << dumpProblem);
         return std::nullopt;
     }
     // Caller-paged KV: these engines page K/V themselves; a graph that already carries page
@@ -590,11 +601,10 @@ inline std::optional<MatchedAttributes>
     }
     else if(attributes.stats_tensor_uid().has_value() || attributes.max_tensor_uid().has_value()
             || attributes.sum_exp_tensor_uid().has_value()
-            || attributes.rng_dump_tensor_uid().has_value()
             || (attributes.generate_stats().has_value() && attributes.generate_stats().value()))
     {
         HIPDNN_PLUGIN_LOG_INFO((DeclinedBy{engine, "stats"})
-                               << "softmax statistics outputs (stats, max, sum_exp, rng_dump or "
+                               << "softmax statistics outputs (stats, max, sum_exp or "
                                   "generate_stats) are not supported");
         return std::nullopt;
     }
@@ -685,6 +695,8 @@ struct BoundTokenNames
     /// MASK: the mask and scale uids.
     std::string_view dropoutMask;
     std::string_view dropoutScale;
+    /// The rng_dump's uid, or NO_DROPOUT_DUMP.
+    std::string_view dropoutDump;
 };
 
 /// The bound tokens of a matched graph. @p maskKey is the catalog mask kind that serves the
@@ -730,6 +742,8 @@ inline BoundTokens bindGraph(const data_objects::SdpaAttributes& attributes,
         bound[std::string(names.dropoutMask)] = dropout.mask;
         bound[std::string(names.dropoutScale)] = dropout.scale;
     }
+    bound[std::string(names.dropoutDump)]
+        = attributes.rng_dump_tensor_uid().value_or(attention_dropout::NO_DROPOUT_DUMP);
     return bound;
 }
 
@@ -746,6 +760,8 @@ struct UnifiedAttentionBinding
     /// The stats output's uid, or NO_STATS.
     int64_t stats = NO_STATS;
     attention_dropout::AttentionDropout dropout{};
+    /// The rng_dump the dump kernel writes after the attention launch, or NO_DROPOUT_DUMP.
+    int64_t dropoutDump = attention_dropout::NO_DROPOUT_DUMP;
 };
 
 /// Re-reads the bindings bindGraph() established. Throws if one is missing.
@@ -803,6 +819,7 @@ inline UnifiedAttentionBinding readBinding(const BoundTokens& bound, const Bound
                 + std::string(names.dropoutForm) + "' = " + std::to_string(form)
                 + ", which names no dropout form");
     }
+    binding.dropoutDump = read(names.dropoutDump);
     return binding;
 }
 

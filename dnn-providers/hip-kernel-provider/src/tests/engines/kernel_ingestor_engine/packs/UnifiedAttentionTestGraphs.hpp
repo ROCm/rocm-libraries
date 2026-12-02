@@ -63,6 +63,8 @@ inline constexpr int64_t DROPOUT_SEED_UID = 71;
 inline constexpr int64_t DROPOUT_OFFSET_UID = 72;
 inline constexpr int64_t DROPOUT_MASK_UID = 73;
 inline constexpr int64_t DROPOUT_SCALE_UID = 74;
+/// The rng_dump BasicGraphSpec::dropoutDump adds.
+inline constexpr int64_t DROPOUT_DUMP_UID = 75;
 
 /// The mask kinds in the catalog's `mask_type` numbering.
 inline constexpr int64_t NO_MASK = 0;
@@ -128,6 +130,8 @@ struct BasicGraphSpec
     attention_dropout::DropoutForm dropout = attention_dropout::DropoutForm::NONE;
     float dropoutProbability = 0.2F;
     bool dropoutByValue = false;
+    /// An rng_dump (the keep mask the dump op writes): FLOAT [B, Hq, Sq, Skv], packed.
+    bool dropoutDump = false;
 
     /// Operand uid (Q/K/V/O) that carries a ragged offsets tensor, if any.
     std::optional<int64_t> raggedOperand;
@@ -246,6 +250,17 @@ flatbuffers::FlatBufferBuilder buildSdpaGraph(const Spec& spec)
             tensorFor(DROPOUT_MASK_UID, data_objects::DataType::FLOAT, maskStrides, maskDims));
         tensors.push_back(scalarTensor(DROPOUT_SCALE_UID, data_objects::DataType::FLOAT, true));
     }
+    if(spec.dropoutDump)
+    {
+        const std::vector<int64_t> dumpDims{
+            spec.batch, spec.numQueryHeads, spec.seqLenQ, spec.seqLenKv};
+        const std::vector<int64_t> dumpStrides{spec.numQueryHeads * spec.seqLenQ * spec.seqLenKv,
+                                               spec.seqLenQ * spec.seqLenKv,
+                                               spec.seqLenKv,
+                                               1};
+        tensors.push_back(
+            tensorFor(DROPOUT_DUMP_UID, data_objects::DataType::FLOAT, dumpStrides, dumpDims));
+    }
     if(spec.raggedOperand.has_value())
     {
         const std::vector<int64_t> offsetDims{spec.batch + 1, 1, 1, 1};
@@ -294,6 +309,10 @@ flatbuffers::FlatBufferBuilder buildSdpaGraph(const Spec& spec)
         {
             attributesBuilder.add_dropout_mask_tensor_uid(DROPOUT_MASK_UID);
             attributesBuilder.add_dropout_scale_tensor_uid(DROPOUT_SCALE_UID);
+        }
+        if(spec.dropoutDump)
+        {
+            attributesBuilder.add_rng_dump_tensor_uid(DROPOUT_DUMP_UID);
         }
         if(spec.extra)
         {

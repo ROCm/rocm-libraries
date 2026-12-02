@@ -101,6 +101,8 @@ constexpr std::string_view DROPOUT_OFFSET_TOKEN = "gfx950_attention_unified_2d.d
 /// MASK: the mask and scale uids.
 constexpr std::string_view DROPOUT_MASK_TOKEN = "gfx950_attention_unified_2d.dropout.mask.uid";
 constexpr std::string_view DROPOUT_SCALE_TOKEN = "gfx950_attention_unified_2d.dropout.scale.uid";
+/// The rng_dump's uid, or NO_DROPOUT_DUMP.
+constexpr std::string_view DROPOUT_DUMP_TOKEN = "gfx950_attention_unified_2d.dropout.dump.uid";
 
 /// The engine's bound-token names, field by field.
 constexpr unified_attention::BoundTokenNames tokenNames()
@@ -121,6 +123,7 @@ constexpr unified_attention::BoundTokenNames tokenNames()
     names.dropoutOffset = DROPOUT_OFFSET_TOKEN;
     names.dropoutMask = DROPOUT_MASK_TOKEN;
     names.dropoutScale = DROPOUT_SCALE_TOKEN;
+    names.dropoutDump = DROPOUT_DUMP_TOKEN;
     return names;
 }
 

@@ -26,6 +26,14 @@ def test_unknown_arch_is_refused():
         )
 
 
+def test_support_predicate_takes_exactly_the_builders_arches():
+    spec = dump.AttentionDropoutDumpSpec()
+    for arch in ("gfx942", "gfx950"):
+        assert dump.supports_attention_dropout_dump(spec, arch=arch) == (True, "")
+    ok, reason = dump.supports_attention_dropout_dump(spec, arch="gfx1100")
+    assert not ok and "gfx1100" in reason
+
+
 def test_launch_on_unknown_arch_is_refused():
     with pytest.raises(ValueError, match="arch must be one of gfx942, gfx950"):
         dump.run_dropout_dump(HostArray(_SHAPE, "fp32"), arch="gfx1100", **_DROPOUT)
@@ -42,7 +50,25 @@ def test_name_and_abi(arch):
 
 
 def test_grid_is_one_workgroup_per_row():
-    assert dump.attention_dropout_dump_grid(_SHAPE) == ((2 * 3 * 70, 1, 1), (256, 1, 1))
+    spec = dump.AttentionDropoutDumpSpec(block_threads=128)
+    assert dump.attention_dropout_dump_grid(spec, _SHAPE) == (
+        (2 * 3 * 70, 1, 1),
+        (128, 1, 1),
+    )
+
+
+@pytest.mark.parametrize("block_threads", [0, 32, 96, 2048, 256.0, True])
+def test_block_threads_off_the_power_of_two_range_is_refused(block_threads):
+    with pytest.raises(ValueError, match="block_threads must be a power of two"):
+        dump.AttentionDropoutDumpSpec(block_threads=block_threads)
+
+
+@pytest.mark.parametrize("block_threads", [64, 128, 1024])
+def test_block_threads_sets_the_workgroup_size(block_threads):
+    kernel = dump.build_attention_dropout_dump(
+        dump.AttentionDropoutDumpSpec(block_threads=block_threads), arch="gfx950"
+    )
+    assert kernel.attrs["max_workgroup_size"] == block_threads
 
 
 @pytest.mark.parametrize("arch", ARCHES)

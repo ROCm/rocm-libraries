@@ -15,6 +15,7 @@
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
 
 #include "engines/kernel_ingestor_engine/packs/AttentionDropout.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/AttentionDropoutDumpTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified2DTestGraphs.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified3dTestGraphs.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/Gfx950AttentionUnified2DTestGraphs.hpp"
@@ -24,8 +25,9 @@
  * @file TestUnifiedAttention2DDropout.cpp
  * @brief Dropout in the unified-attention 2D packs (hipkernel:Gfx950AttentionUnified2D and
  *        hipkernel:Gfx942AttentionUnified2D): admission, the bound tokens, the pairing with a
- *        candidate of the graph's form, and the argument list each form launches; and that
- *        the unified 3D packs, which have no dropout kernels, still decline it.
+ *        candidate of the graph's form, the rng_dump the dump op writes, and the argument
+ *        list each form launches; and that the unified 3D packs, which have no dropout
+ *        kernels, still decline it.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
 {
@@ -59,6 +61,7 @@ struct Gfx950
     static constexpr std::string_view OFFSET_TOKEN = unified2d::DROPOUT_OFFSET_TOKEN;
     static constexpr std::string_view MASK_TOKEN = unified2d::DROPOUT_MASK_TOKEN;
     static constexpr std::string_view SCALE_TOKEN = unified2d::DROPOUT_SCALE_TOKEN;
+    static constexpr std::string_view DUMP_TOKEN = unified2d::DROPOUT_DUMP_TOKEN;
 
     static std::optional<BoundTokens> match(const Graph& graph)
     {
@@ -114,6 +117,7 @@ struct Gfx942
     static constexpr std::string_view OFFSET_TOKEN = gfx942_unified2d::DROPOUT_OFFSET_TOKEN;
     static constexpr std::string_view MASK_TOKEN = gfx942_unified2d::DROPOUT_MASK_TOKEN;
     static constexpr std::string_view SCALE_TOKEN = gfx942_unified2d::DROPOUT_SCALE_TOKEN;
+    static constexpr std::string_view DUMP_TOKEN = gfx942_unified2d::DROPOUT_DUMP_TOKEN;
 
     static std::optional<BoundTokens> match(const Graph& graph)
     {
@@ -335,6 +339,41 @@ TYPED_TEST(TestUnifiedAttention2DDropout, StatsWithDropoutWhereTheArchServesStat
             graph,
             unified_attention::withDropoutForm(TypeParam::kernel(/*emitLse=*/true),
                                                DropoutForm::PHILOX)));
+    }
+}
+
+/// The dump op writes the rng_dump after the attention launch (its rules are
+/// TestAttentionDropoutDump.cpp's): the match binds it, and a candidate serves it only from a
+/// shard that ships the dump op.
+TYPED_TEST(TestUnifiedAttention2DDropout, BindsTheDropoutDumpAndNeedsTheDumpOpInTheShard)
+{
+    auto spec = dropoutSpec<TypeParam>(DropoutForm::PHILOX);
+    const typename TypeParam::Graph philox(spec);
+    spec.dropoutDump = true;
+    const typename TypeParam::Graph dumping(spec);
+    const auto bound = TypeParam::match(dumping);
+    ASSERT_TRUE(bound.has_value());
+    EXPECT_EQ(tokenValue(*bound, TypeParam::DUMP_TOKEN), unified_attention::DROPOUT_DUMP_UID);
+    const auto plainBound = TypeParam::match(philox);
+    ASSERT_TRUE(plainBound.has_value());
+    EXPECT_EQ(tokenValue(*plainBound, TypeParam::DUMP_TOKEN), attention_dropout::NO_DROPOUT_DUMP);
+
+    const auto kernel
+        = unified_attention::withDropoutForm(TypeParam::kernel(), DropoutForm::PHILOX);
+    EXPECT_FALSE(TypeParam::kernelMatches(dumping, kernel));
+    EXPECT_TRUE(TypeParam::kernelMatches(dumping, withDropoutDumpPack(kernel)));
+    EXPECT_TRUE(TypeParam::kernelMatches(philox, kernel));
+}
+
+/// A dump needs a mask drawn from Philox: no dropout and an explicit mask draw none.
+TYPED_TEST(TestUnifiedAttention2DDropout, DeclinesADropoutDumpWithoutPhilox)
+{
+    for(const auto form : {DropoutForm::NONE, DropoutForm::MASK})
+    {
+        auto spec = dropoutSpec<TypeParam>(form);
+        spec.dropoutDump = true;
+        EXPECT_FALSE(TypeParam::match(typename TypeParam::Graph(spec)).has_value())
+            << static_cast<int>(form);
     }
 }
 

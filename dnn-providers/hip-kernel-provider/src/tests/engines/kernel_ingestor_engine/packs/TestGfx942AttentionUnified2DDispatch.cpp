@@ -60,7 +60,8 @@ const std::vector<std::string_view>& allTokens()
                                                         SLIDING_WINDOW_TOKEN,
                                                         SCALE_BITS_TOKEN,
                                                         STATS_TOKEN,
-                                                        DROPOUT_FORM_TOKEN};
+                                                        DROPOUT_FORM_TOKEN,
+                                                        DROPOUT_DUMP_TOKEN};
     return s_tokens;
 }
 

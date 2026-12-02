@@ -12,9 +12,9 @@ with the attention kernels' helpers, so the bits are theirs. Sq and Skv are
 the declared extents (SEM-015), so one dense plane also serves padded and
 packed graphs.
 
-One workgroup per row ``(b * Hq + h) * Sq + i``; each thread draws one Philox
-call (four consecutive keys) per step. Every shape is a runtime value: one
-binary per arch, both under one kernel name.
+One workgroup of ``block_threads`` per row ``(b * Hq + h) * Sq + i``; each
+thread draws one Philox call (four consecutive keys) per step. Every shape is
+a runtime value: one binary per arch, both under one kernel name.
 """
 
 from __future__ import annotations
@@ -46,16 +46,36 @@ __all__ = [
     "check_dropout_dump",
     "prepare_dropout_dump",
     "run_dropout_dump",
+    "supports_attention_dropout_dump",
 ]
 
 # (xor3, mad64) Philox round forms per arch, as its attention kernels draw them.
 _ROUND_FORMS = {"gfx942": (False, False), "gfx950": (True, True)}
-_BLOCK = 256
 
 
 @dataclass(frozen=True)
 class AttentionDropoutDumpSpec:
-    """The dump kernel: no knobs; the arch picks the Philox round forms."""
+    """The dump kernel; the arch picks the Philox round forms.
+
+    ``block_threads`` is the workgroup size; hipDNN's descriptors carry it as
+    kernel metadata, and the launch takes its block from there.
+    """
+
+    block_threads: int = 256
+
+    def __post_init__(self) -> None:
+        n = self.block_threads
+        # A power of two: the step count is a shift by its log2.
+        if (
+            not isinstance(n, numbers.Integral)
+            or isinstance(n, bool)
+            or not 64 <= n <= 1024
+            or n & (n - 1)
+        ):
+            raise ValueError(
+                f"attention dropout dump: block_threads must be a power of two "
+                f"in [64, 1024], got {n!r}"
+            )
 
     def kernel_name(self) -> str:
         return "rocke_attention_dropout_dump"
@@ -71,12 +91,24 @@ def _round_forms(arch: str) -> tuple[bool, bool]:
     return forms
 
 
+def supports_attention_dropout_dump(
+    spec: AttentionDropoutDumpSpec, *, arch: str
+) -> tuple[bool, str]:
+    """Whether the dump builds for ``arch``; the spec checks its own fields. The
+    descriptor packer asks before it builds."""
+    del spec
+    if arch not in _ROUND_FORMS:
+        return False, f"no Philox round forms for {arch!r}"
+    return True, ""
+
+
 def build_attention_dropout_dump(
     spec: AttentionDropoutDumpSpec, *, arch: str
 ) -> KernelDef:
     xor3, mad64 = _round_forms(arch)
     b = IRBuilder(spec.kernel_name())
-    b.kernel.attrs["max_workgroup_size"] = _BLOCK
+    block = spec.block_threads
+    b.kernel.attrs["max_workgroup_size"] = block
     dump = b.param(
         "rng_dump", PtrType(F32, "global"), noalias=True, writeonly=True, align=4
     )
@@ -91,11 +123,13 @@ def build_attention_dropout_dump(
     row_bytes = b.mul(b.zext(seqlen_kv, I64), b.const_i64(4))
     row_dump = b.global_ptr_add(dump, b.mul(row, row_bytes))
     calls = b.lshr(b.add(seqlen_kv, b.const_i32(KEYS_PER_CALL - 1)), b.const_i32(2))
-    steps = b.lshr(b.add(calls, b.const_i32(_BLOCK - 1)), b.const_i32(8))
+    steps = b.lshr(
+        b.add(calls, b.const_i32(block - 1)), b.const_i32(block.bit_length() - 1)
+    )
     one, zero = b.const_f32(1.0), b.const_f32(0.0)
     tid = b.thread_id_x()
     with b.scf_for(b.const_i32(0), steps, b.const_i32(1), iv_name="step") as step:
-        call = b.add(b.mul(step, b.const_i32(_BLOCK)), tid)
+        call = b.add(b.mul(step, b.const_i32(block)), tid)
         with b.scf_if(b.cmp_lt(call, calls)):
             c_lo, c_hi = philox_counter_add(b, row_ctr[0], row_ctr[1], call)
             words = dropout_words(
@@ -124,11 +158,11 @@ def attention_dropout_dump_signature(spec: AttentionDropoutDumpSpec) -> list:
 
 
 def attention_dropout_dump_grid(
-    mask_shape,
+    spec: AttentionDropoutDumpSpec, mask_shape
 ) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
     """``(grid, block)`` of the launch for ``mask_shape`` ``(B, Hq, Sq, Skv)``."""
     batch, heads, seqlen_q, _ = (int(n) for n in mask_shape)
-    return (batch * heads * seqlen_q, 1, 1), (_BLOCK, 1, 1)
+    return (batch * heads * seqlen_q, 1, 1), (spec.block_threads, 1, 1)
 
 
 _LAUNCHERS: dict = {}
@@ -158,8 +192,9 @@ def check_dropout_dump(rng_dump, *, mask_shape=None, others=None) -> tuple:
             f"(B, Hq, max_sq, max_sk) {tuple(mask_shape)}"
         )
     # The dispatch packet counts work-items in 32 bits.
-    max_rows = ((1 << 32) - 1) // _BLOCK
-    if attention_dropout_dump_grid(info.shape)[0][0] > max_rows:
+    spec = AttentionDropoutDumpSpec()
+    max_rows = ((1 << 32) - 1) // spec.block_threads
+    if attention_dropout_dump_grid(spec, info.shape)[0][0] > max_rows:
         raise ValueError(
             f"rng_dump {info.shape} has more than {max_rows} rows "
             "(B * Hq * Sq), beyond the launch grid"
@@ -221,7 +256,7 @@ def prepare_dropout_dump(rng_dump, *, arch: str, mask_shape=None, others=None):
     _round_forms(arch)
     shape = check_dropout_dump(rng_dump, mask_shape=mask_shape, others=others)
     launcher = _dropout_dump_launcher(arch)
-    grid, block = attention_dropout_dump_grid(shape)
+    grid, block = attention_dropout_dump_grid(AttentionDropoutDumpSpec(), shape)
 
     def launch(*, dropout_seed, dropout_offset, dropout_p: float, stream: int = 0):
         drop_vals = dropout_launch_args(

@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "e7f5980c-282d-41bd-beac-301d273e4385",
+  "name": "kernel dtype matches the graph's dtype",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.attention_dropout_dump.kernel_match"
+}

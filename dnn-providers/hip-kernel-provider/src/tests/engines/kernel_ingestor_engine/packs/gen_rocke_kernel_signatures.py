@@ -23,7 +23,9 @@ signature and dispatch tests check each pack's C++ list against it.
   form, without and with LSE, and on gfx942 for each persistent work decode;
   each again with dropout (``.dropout``: Philox, ``.dropout_mask``: explicit
   mask), with LSE only on gfx942, the one arch whose dense pack serves stats,
-  and on the persistent grid in the Philox form only.
+  and on the persistent grid in the Philox form only;
+* the dropout dump (``common.attention_dropout_dump``), one list for both
+  arches: ``attention_dropout_dump_signature``.
 
 A signature does not depend on the dtype, head size or problem shape, only on
 the form, so one representative spec stands for each form.
@@ -39,6 +41,10 @@ hand, from the provider root:
 import dataclasses
 import itertools
 
+from kernels.common.attention_dropout_dump import (
+    AttentionDropoutDumpSpec,
+    attention_dropout_dump_signature,
+)
 from kernels.common.attention_unified import tiled_2d_signature, tiled_3d_signatures
 from kernels.gfx942.attention_dense import Gfx942AttentionDenseSpec
 from kernels.gfx942.attention_dense import (
@@ -133,8 +139,18 @@ def dense_signatures():
             )
 
 
+def dump_signatures():
+    yield "common.attention_dropout_dump", attention_dropout_dump_signature(
+        AttentionDropoutDumpSpec()
+    )
+
+
 def main():
-    for key, signature in (*unified_signatures(), *dense_signatures()):
+    for key, signature in (
+        *unified_signatures(),
+        *dense_signatures(),
+        *dump_signatures(),
+    ):
         arguments = ",\n  ".join(
             f'{{"{kind}", {width}, 0, "{name}"}}'
             for kind, width, name in map(kernarg, signature)
