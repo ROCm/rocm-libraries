@@ -1084,12 +1084,13 @@ TEST_P(TestAttentionDenseMatch, DeclinesARaggedOperand)
 }
 
 // =============================================================================
-// One stride axis at a time. hasBshdStrides ANDs four per-axis clauses, and the whole
-// layouts above each break two at once (BHSD: head and sequence; padded: sequence and
-// batch). Each case below perturbs exactly one axis of one operand at B=2, H=4, so no
-// axis is unit-extent and exempt, and that axis's clause is the only one that can decline
-// it. Each opens with the unperturbed graph as a control, which is what keeps the decline
-// attributable here in place of the logged cause the cases above assert.
+// One stride axis at a time. The layouts above each move two at once (BHSD: head and
+// sequence; padded: sequence and batch). The case below perturbs exactly one axis of one
+// operand at B=2, H=4, so no axis is unit-extent and exempt, and the stride predicate
+// (attention_dense::denseStridesAdmit) serves the move or declines it by that axis alone.
+// Its other two verdicts are pinned elsewhere: stride_alignment for a zero or negative
+// stride by DeclinesAZeroOrNegativeStrideOnAnAxisThatSteps, and head_dim_stride for the
+// element axis by DeclinesAHeadDimStrideOtherThanOne, both over every operand.
 // =============================================================================
 
 namespace
@@ -1098,7 +1099,6 @@ namespace
 /// Indices into a (B, H, S, D) stride vector.
 constexpr std::size_t BATCH_STRIDE = 0;
 constexpr std::size_t HEAD_STRIDE = 1;
-constexpr std::size_t ELEMENT_STRIDE = 3;
 
 /// The packed BSHD strides of the base shape with the stride at @p axis replaced.
 std::vector<int64_t> packedStridesWith(std::size_t axis, int64_t stride)
@@ -1110,51 +1110,16 @@ std::vector<int64_t> packedStridesWith(std::size_t axis, int64_t stride)
 
 } // namespace
 
-TEST_P(TestAttentionDenseMatch, DeclinesABroadcastBatchStride)
-{
-    // Batch stride 0: one K broadcast across the batch. The kernel would read a distinct
-    // K per batch from memory that holds one.
-    const auto spec = baseGraph();
-    EXPECT_TRUE(matchGraph(arch(), spec).has_value());
-
-    auto broadcast = spec;
-    broadcast.operand(K_UID).strides = packedStridesWith(BATCH_STRIDE, 0);
-    EXPECT_FALSE(matchGraph(arch(), broadcast).has_value());
-}
-
 TEST_P(TestAttentionDenseMatch, DeclinesAHeadStrideAlone)
 {
-    // Rows packed at H * D, heads at a 2 * D pitch: the heads overlap one another.
+    // Rows packed at H * D, heads at a 2 * D pitch: a head runs into the next row, so two
+    // index tuples land on one element.
     const auto spec = baseGraph();
     EXPECT_TRUE(matchGraph(arch(), spec).has_value());
 
     auto overlapping = spec;
     overlapping.operand(K_UID).strides = packedStridesWith(HEAD_STRIDE, 2 * HEAD_SIZE);
-    EXPECT_FALSE(matchGraph(arch(), overlapping).has_value());
-}
-
-TEST_P(TestAttentionDenseMatch, DeclinesABroadcastHeadStride)
-{
-    // Head stride 0: the MQA-expanded view, one KV head presented as H of them. The
-    // kernel would read H distinct heads from memory that holds one.
-    const auto spec = baseGraph();
-    EXPECT_TRUE(matchGraph(arch(), spec).has_value());
-
-    auto expanded = spec;
-    expanded.operand(K_UID).strides = packedStridesWith(HEAD_STRIDE, 0);
-    EXPECT_FALSE(matchGraph(arch(), expanded).has_value());
-}
-
-TEST_P(TestAttentionDenseMatch, DeclinesANonUnitElementStrideAlone)
-{
-    // head_size stride 2 with every other axis packed: legal as a stride vector, and read
-    // by the kernel as if contiguous.
-    const auto spec = baseGraph();
-    EXPECT_TRUE(matchGraph(arch(), spec).has_value());
-
-    auto strided = spec;
-    strided.operand(Q_UID).strides = packedStridesWith(ELEMENT_STRIDE, 2);
-    EXPECT_FALSE(matchGraph(arch(), strided).has_value());
+    EXPECT_EQ(loggedDecline(arch(), overlapping).cause, "overlap");
 }
 
 TEST_P(TestAttentionDenseMatch, DeclinesAnOperandOfAnotherRank)
@@ -1226,9 +1191,10 @@ TEST_P(TestAttentionDenseMatch, DeclinesAQueryBatchStrideOf2To67)
 {
     // Q dims {2, 2^30, 2^30, 128}: S * H * D = 2^67, which does not fit in int64_t, and Q
     // and O carry the batch stride 0 it would wrap to beside packed head, row and element
-    // strides. hasBshdStrides forms that product through checkedProduct, which removes the
-    // undefined behaviour but is not observable in any verdict: every graph whose S * H * D
-    // overflows also overflows B * S * H * D, which the Q bound declines.
+    // strides. The stride predicate forms that product only through overflow-checked steps,
+    // which removes the undefined behaviour but is not observable in any verdict: every
+    // graph whose S * H * D overflows also overflows B * S * H * D, which the Q bound
+    // declines.
     const std::vector<int64_t> wrappedStrides{0, HEAD_SIZE, (int64_t{1} << 30) * HEAD_SIZE, 1};
     auto spec = baseGraph();
     spec.numQueryHeads = int64_t{1} << 30;
@@ -1236,18 +1202,18 @@ TEST_P(TestAttentionDenseMatch, DeclinesAQueryBatchStrideOf2To67)
     spec.numKvHeads = 1;
     spec.operand(Q_UID).strides = wrappedStrides;
     spec.operand(O_UID).strides = wrappedStrides;
-    EXPECT_FALSE(matchGraph(arch(), spec).has_value());
+    EXPECT_EQ(loggedDecline(arch(), spec).cause, "size_limit");
 }
 
 TEST_P(TestAttentionDenseMatch, DeclinesOverflowingOutputExtents)
 {
     // O's extents here are positive and rank-4, so the well-formedness predicate passes
-    // them through, but S * H * D for those extents is 2^63 -- one past INT64_MAX, and that
-    // product is what hasBshdStrides derives O's batch stride from. As ordered, the
-    // head-count compare rejects the graph before O's layout is read; the case exists to
-    // keep the overflow-capable domain reachable and declined. O's strides are written out
-    // as the ordinary dense BSHD spelling of the PROBLEM shape, so no stride value is what
-    // rejects this graph.
+    // them through, but S * H * D for those extents is 2^63, one past INT64_MAX, the packed
+    // batch stride of such an O. As ordered, the head-count compare rejects the graph before
+    // O's layout is read, which is why the cause is shape rather than size_limit. The case
+    // exists to keep the overflow-capable domain reachable and declined. O's strides are
+    // written out as the ordinary dense BSHD spelling of the PROBLEM shape, so no stride
+    // value is what rejects this graph.
     const auto spec = baseGraph();
     EXPECT_TRUE(matchGraph(arch(), spec).has_value());
 
@@ -1255,7 +1221,7 @@ TEST_P(TestAttentionDenseMatch, DeclinesOverflowingOutputExtents)
     overflowing.operand(O_UID).dims
         = std::vector<int64_t>{BATCH, int64_t{1} << 16, int64_t{1} << 31, int64_t{1} << 16};
     overflowing.operand(O_UID).strides = sdpaStrides(SdpaLayout::BSHD, HEADS, SEQ, HEAD_SIZE);
-    EXPECT_FALSE(matchGraph(arch(), overflowing).has_value());
+    EXPECT_EQ(loggedDecline(arch(), overflowing).cause, "shape");
 }
 
 TEST_P(TestAttentionDenseMatch, DeclinesTheGraphMatchGateCounterexample)
@@ -1272,7 +1238,7 @@ TEST_P(TestAttentionDenseMatch, DeclinesTheGraphMatchGateCounterexample)
     spec.seqLenKv = int64_t{1} << 33;
     spec.leftBound = std::nullopt;
     spec.rightBound = std::nullopt;
-    EXPECT_FALSE(matchGraph(arch(), spec).has_value());
+    EXPECT_EQ(loggedDecline(arch(), spec).cause, "size_limit");
 }
 
 // =============================================================================
@@ -1620,7 +1586,7 @@ TEST_P(TestAttentionDenseMatch, DeclinesKeyValueExtentsOf2To97Bytes)
     {
         spec.operand(uid).strides = wrappedStrides;
     }
-    EXPECT_FALSE(matchGraph(arch(), spec).has_value());
+    EXPECT_EQ(loggedDecline(arch(), spec).cause, "size_limit");
 }
 
 /// kernel_match re-reads the node instead of trusting graph_match to have vetted it. The
