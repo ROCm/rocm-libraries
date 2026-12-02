@@ -1,4 +1,4 @@
-# RUN: %stinkytofu-opt --arch gfx1250 %s --InsertCoexecHazardPass=checkInPlaceAccumulation 2>&1
+# RUN: %stinkytofu-opt --arch gfx1250 %s --WmmaInPlaceAccumulationCheckPass 2>&1
 #
 # gfx1250 requires a WMMA that takes the previous WMMA's D through the C
 # fast-forward path to write a different accumulator (d1 = A*B + d0), unless its
@@ -7,15 +7,21 @@
 #   - f16, bf16, iu8, 16x16x128 f4xf4: WMMAs pair up (one 2xK tile each), with
 #     different A and B within a pair and from the previous pair.
 #   - 32x16x128 f4: no requirement.
-# Where the same accumulator is allowed, A and B of one WMMA must not overlap.
-# Only WMMAs count toward "previous": any other instruction in between, including
-# a branch, does not break the chain. Non-XDL WMMAs (FP32 input, gfx12-era
-# 16x16x16) follow the same rules but only warn: the rule is unconfirmed for them.
+# SWMMAC follows the rule of its type. An exception holds only between WMMAs of
+# one opcode and matrix format. Where the same accumulator is allowed, A and B of
+# one WMMA must not overlap, and a matrix reused as the other WMMA's A or B is
+# still the same matrix.
 #
-# checkInPlaceAccumulation opts into this analysis. A broken rule is reported as
-# a violation and the pass goes on, so every case runs in one file. A paired
-# chain that continues from another block cannot be checked and is only a
-# warning.
+# Two WMMAs are back to back while no WMMA issues between them and the earlier
+# one may still be in the matrix pipe: the issue cycles in between stay below its
+# latency plus the latencies of up to queueDepth-1 WMMAs queued ahead of it, plus
+# a writeback cycle. Any other instruction in between, including a branch, only
+# adds its issue cycles. Non-XDL WMMAs (FP32 input, gfx12-era 16x16x16) follow
+# the same rules but only warn: the rule is unconfirmed for them.
+#
+# A broken rule is reported as a violation and the pass goes on, so every case
+# runs in one file. A paired chain that continues from another block cannot have
+# its pairing checked and is only a warning.
 
 #===----------------------------------------------------------------------===#
 # Rule 1: no exception, switch the accumulator.
@@ -300,9 +306,10 @@ st.func @bf16_pair_across_blocks() {
   "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
 }
 
-#--- One bf16 accumulator per loop trip: the chain crosses the backedge.
-# CHECK: warning: WMMA in function "bf16_loop_self_chain" block "loop"
-# CHECK-SAME: the pairs continue from another block and cannot be checked
+#--- One bf16 accumulator per loop trip: across the backedge the WMMA follows
+#--- itself, with the same A and B, whichever pair it is in.
+# CHECK: violation: WMMA in function "bf16_loop_self_chain" block "loop"
+# CHECK-SAME: needs different A and B from its pair and the previous pair
 st.func @bf16_loop_self_chain() {
 ^entry:
   "st.s_branch"("loop")
@@ -437,13 +444,177 @@ st.func @xdl_then_non_xdl() {
   "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
 }
 
-#--- An XDL WMMA skips a non-XDL one in between, so its chain still stands.
-# CHECK: violation: WMMA in function "non_xdl_between_xdl" block "entry"
-# CHECK-SAME: switch the accumulator
+#--- A non-XDL WMMA in between breaks the chain like any other WMMA.
+# CHECK-NOT: "non_xdl_between_xdl"
 st.func @non_xdl_between_xdl() {
 ^entry:
   v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[20:27], v[30:37], v[0:7]) {}
   v[8:15] = "st.v_wmma_f32_16x16x4_f32"(v[40:41], v[42:43], v[8:15]) {}
   v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[50:57], v[60:67], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#===----------------------------------------------------------------------===#
+# The back-to-back window. An f8 K=64 WMMA with nothing queued ahead in its block
+# drains within 4 + 1 + 7 * 4 = 33 cycles: its latency, a writeback cycle, and
+# seven queued WMMAs at the longest latency in the function.
+#===----------------------------------------------------------------------===#
+
+#--- 1 + 2 * 12 = 25 issue cycles apart: still in the pipe.
+# CHECK: violation: WMMA in function "f8_k64_within_window" block "entry"
+# CHECK-SAME: switch the accumulator (issued 25 cycles after it, which drains within 33)
+st.func @f8_k64_within_window() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[20:27], v[30:37], v[0:7]) {}
+  v[50:53] = "st.buffer_load_b128"(v8, s[0:3], 0) { issueCycles = 12, latencyCycles = 116, mod.mubuf = { offen = true, offset12 = 0, glc = false, slc = false, nt = false, lds = false } }
+  v[54:57] = "st.buffer_load_b128"(v8, s[0:3], 0) { issueCycles = 12, latencyCycles = 116, mod.mubuf = { offen = true, offset12 = 0, glc = false, slc = false, nt = false, lds = false } }
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[40:47], v[100:107], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- 1 + 3 * 12 = 37 issue cycles apart: retired, so not back to back.
+# CHECK-NOT: "f8_k64_past_window"
+st.func @f8_k64_past_window() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[20:27], v[30:37], v[0:7]) {}
+  v[50:53] = "st.buffer_load_b128"(v8, s[0:3], 0) { issueCycles = 12, latencyCycles = 116, mod.mubuf = { offen = true, offset12 = 0, glc = false, slc = false, nt = false, lds = false } }
+  v[54:57] = "st.buffer_load_b128"(v8, s[0:3], 0) { issueCycles = 12, latencyCycles = 116, mod.mubuf = { offen = true, offset12 = 0, glc = false, slc = false, nt = false, lds = false } }
+  v[58:61] = "st.buffer_load_b128"(v8, s[0:3], 0) { issueCycles = 12, latencyCycles = 116, mod.mubuf = { offen = true, offset12 = 0, glc = false, slc = false, nt = false, lds = false } }
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[40:47], v[100:107], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- A third bf16 WMMA whose partner issues past the window stays unpaired.
+# CHECK: violation: WMMA in function "bf16_partner_past_window" block "entry"
+# CHECK-SAME: must be paired with the next WMMA
+# CHECK: "st.v_wmma_f32_16x16x32_bf16"(v[60:67]
+st.func @bf16_partner_past_window() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[40:47], v[50:57], v[0:7]) {}
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[60:67], v[70:77], v[0:7]) {}
+  v[110:113] = "st.buffer_load_b128"(v8, s[0:3], 0) { issueCycles = 12, latencyCycles = 116, mod.mubuf = { offen = true, offset12 = 0, glc = false, slc = false, nt = false, lds = false } }
+  v[114:117] = "st.buffer_load_b128"(v8, s[0:3], 0) { issueCycles = 12, latencyCycles = 116, mod.mubuf = { offen = true, offset12 = 0, glc = false, slc = false, nt = false, lds = false } }
+  v[118:121] = "st.buffer_load_b128"(v8, s[0:3], 0) { issueCycles = 12, latencyCycles = 116, mod.mubuf = { offen = true, offset12 = 0, glc = false, slc = false, nt = false, lds = false } }
+  v[122:125] = "st.buffer_load_b128"(v8, s[0:3], 0) { issueCycles = 12, latencyCycles = 116, mod.mubuf = { offen = true, offset12 = 0, glc = false, slc = false, nt = false, lds = false } }
+  v[126:129] = "st.buffer_load_b128"(v8, s[0:3], 0) { issueCycles = 12, latencyCycles = 116, mod.mubuf = { offen = true, offset12 = 0, glc = false, slc = false, nt = false, lds = false } }
+  v[130:133] = "st.buffer_load_b128"(v8, s[0:3], 0) { issueCycles = 12, latencyCycles = 116, mod.mubuf = { offen = true, offset12 = 0, glc = false, slc = false, nt = false, lds = false } }
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[80:87], v[90:97], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#===----------------------------------------------------------------------===#
+# Paired chains across block edges.
+#===----------------------------------------------------------------------===#
+
+#--- The second pair straddles the edge: the third WMMA finds its partner in the
+#--- next block. Only that partner, whose pairs start in another block, warns.
+# CHECK-NOT: must be paired
+# CHECK: warning: WMMA in function "bf16_pair_straddles_block" block "next"
+# CHECK-SAME: the pairs continue from another block and cannot be checked
+st.func @bf16_pair_straddles_block() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[100:107]) {}
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[40:47], v[50:57], v[0:7]) {}
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[60:67], v[70:77], v[0:7]) {}
+  "st.s_branch"("next")
+  Successors: ^next
+^next:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[80:87], v[90:97], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- A loop-carried chain where neighbors share A and B breaks the rule whichever
+#--- way the pairs fall.
+# CHECK: violation: WMMA in function "bf16_loop_same_ab" block "loop"
+# CHECK-SAME: needs different A and B from its pair and the previous pair
+st.func @bf16_loop_same_ab() {
+^entry:
+  "st.s_branch"("loop")
+  Successors: ^loop
+^loop:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  "st.s_cbranch_scc1"("loop", SCC0)
+  Successors: ^loop, ^exit
+^exit:
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#===----------------------------------------------------------------------===#
+# Same type, same matrices, same accumulator.
+#===----------------------------------------------------------------------===#
+
+#--- f8xf8 then f8xf4: both need different A and B, but they are not one type.
+# CHECK: violation: WMMA in function "f8xf8_then_f8xf4" block "entry"
+# CHECK-SAME: switch the accumulator
+st.func @f8xf8_then_f8xf4() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x128_f8f6f4"(v[20:35], v[36:51], v[0:7]) { mod.matrix_fmt = { fmtA = MATRIX_FMT_FP8, fmtB = MATRIX_FMT_FP8 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_f8f6f4"(v[52:67], v[68:75], v[0:7]) { mod.matrix_fmt = { fmtA = MATRIX_FMT_FP8, fmtB = MATRIX_FMT_FP4 } }
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- An f16 WMMA and a bf16 WMMA do not form a pair.
+# CHECK: violation: WMMA in function "f16_then_bf16" block "entry"
+# CHECK-SAME: switch the accumulator
+st.func @f16_then_bf16() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_f16"(v[20:27], v[30:37], v[100:107]) {}
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[40:47], v[50:57], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- The second WMMA's A is the first one's B: still the same matrix.
+# CHECK: violation: WMMA in function "f8_k128_a_is_previous_b" block "entry"
+# CHECK-SAME: needs different A and B
+st.func @f8_k128_a_is_previous_b() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[20:35], v[36:51], v[0:7]) {}
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[36:51], v[52:67], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- D partly overlaps the forwarded accumulator: not switched.
+# CHECK: violation: WMMA in function "f8_k64_partial_d" block "entry"
+# CHECK-SAME: switch the accumulator: it partly overlaps the forwarded one
+st.func @f8_k64_partial_d() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[20:27], v[30:37], v[0:7]) {}
+  v[4:11] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[40:47], v[50:57], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#===----------------------------------------------------------------------===#
+# SWMMAC follows the rule of its type.
+#===----------------------------------------------------------------------===#
+
+#--- One f16 SWMMAC pair, every A and B different.
+# CHECK-NOT: "swmmac_f16_pair"
+st.func @swmmac_f16_pair() {
+^entry:
+  v[0:7] = "st.v_swmmac_f32_16x16x64_f16"(v[20:27], v[30:45], v80) {}
+  v[0:7] = "st.v_swmmac_f32_16x16x64_f16"(v[50:57], v[60:75], v81) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- An odd iu8 SWMMAC chain: iu8 pairs up even at 16x16x128.
+# CHECK: violation: WMMA in function "swmmac_iu8_odd_chain" block "entry"
+# CHECK-SAME: must be paired with the next WMMA
+st.func @swmmac_iu8_odd_chain() {
+^entry:
+  v[0:7] = "st.v_swmmac_i32_16x16x128_iu8"(v[20:27], v[30:45], v[80:81]) {}
+  v[0:7] = "st.v_swmmac_i32_16x16x128_iu8"(v[50:57], v[60:75], v[82:83]) {}
+  v[0:7] = "st.v_swmmac_i32_16x16x128_iu8"(v[100:107], v[110:125], v[84:85]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- K=128 fp8 SWMMAC neighbors need different A and B.
+# CHECK: violation: WMMA in function "swmmac_fp8_same_a" block "entry"
+# CHECK-SAME: needs different A and B
+st.func @swmmac_fp8_same_a() {
+^entry:
+  v[0:7] = "st.v_swmmac_f32_16x16x128_fp8_fp8"(v[20:27], v[30:45], v[80:81]) {}
+  v[0:7] = "st.v_swmmac_f32_16x16x128_fp8_fp8"(v[20:27], v[60:75], v[82:83]) {}
   "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
 }

@@ -33,18 +33,7 @@ class Pass;
 /// each consumer, scan back for an overlapping XDL/TRANS producer, and space them by
 /// VALU-pipe co-execution slots.
 ///
-/// The optional gfx12.5 in-place WMMA accumulation check is disabled by default
-/// and intended for direct pass debugging. In the backend pipeline, prefer
-/// createWmmaInPlaceAccumulationCheckPass() after scheduling so diagnostics see
-/// the final WMMA order.
-///
 /// Per-function pass; run over all functions via createFunctionToModuleAdaptor.
-STINKYTOFU_EXPORT std::unique_ptr<Pass> createInsertCoexecHazardPass(
-    bool checkInPlaceAccumulation = false);
-
-/// Diagnostic-only pass: report gfx12.5 in-place WMMA accumulation violations
-/// without inserting coexec hazard NOPs. Run after scheduling when checking
-/// generated kernels.
-STINKYTOFU_EXPORT std::unique_ptr<Pass> createWmmaInPlaceAccumulationCheckPass();
+STINKYTOFU_EXPORT std::unique_ptr<Pass> createInsertCoexecHazardPass();
 
 }  // namespace stinkytofu
