@@ -40,11 +40,33 @@ namespace Tensile
     // backslash separators.
     constexpr std::size_t windowsMaxPath = 260;
 
+    namespace detail
+    {
+        // True when the native path string `native` is in the \\?\ form.
+        inline bool isVerbatim(std::wstring const& native)
+        {
+            return native.rfind(L"\\\\?\\", 0) == 0;
+        }
+
+        // The form of an absolute, normalized Windows path string that opens past MAX_PATH:
+        // unchanged when it is already verbatim or shorter than windowsMaxPath, \\?\UNC\ in
+        // place of the leading \\ of a network path, and \\?\ in front of anything else. Kept
+        // free of platform calls so it can be unit tested on every platform.
+        inline std::wstring verbatimForm(std::wstring const& native)
+        {
+            if(isVerbatim(native) || native.size() < windowsMaxPath)
+                return native;
+            if(native.rfind(L"\\\\", 0) == 0)
+                return L"\\\\?\\UNC\\" + native.substr(2);
+            return L"\\\\?\\" + native;
+        }
+    } // namespace detail
+
     // True when `path` is in the \\?\ form, which only wide-path APIs accept.
     inline bool isVerbatimPath(std::filesystem::path const& path)
     {
 #ifdef _WIN32
-        return path.native().rfind(L"\\\\?\\", 0) == 0;
+        return detail::isVerbatim(path.native());
 #else
         static_cast<void>(path);
         return false;
@@ -69,9 +91,7 @@ namespace Tensile
         std::wstring const& native = absolute.native();
         if(native.size() < windowsMaxPath)
             return given;
-        if(native.rfind(L"\\\\", 0) == 0)
-            return std::filesystem::path(L"\\\\?\\UNC\\" + native.substr(2));
-        return std::filesystem::path(L"\\\\?\\" + native);
+        return std::filesystem::path(detail::verbatimForm(native));
 #else
         return given;
 #endif

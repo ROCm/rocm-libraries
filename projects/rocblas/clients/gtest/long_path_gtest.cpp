@@ -50,7 +50,10 @@
 #include <vector>
 
 #include "client_utility.hpp"
+#include "rocblas_data.hpp"
+#include "rocblas_test.hpp"
 #include "testing_kernel_select.hpp"
+#include "type_dispatch.hpp"
 
 #include <gtest/gtest.h>
 
@@ -507,40 +510,24 @@ namespace
             << tail(r.output);
     }
 
-    class rocblas_long_path : public ::testing::Test
-    {
-    protected:
-        stdfs::path m_source;
-        std::string m_arch;
-
-        void SetUp() override
-        {
-            m_source = find_tensile_library();
-            m_arch   = device_arch();
-            if(m_source.empty() || m_arch.empty() || !has_device_library(m_source, m_arch))
-                LONG_PATH_UNAVAILABLE << "no Tensile library for the device architecture '"
-                                      << m_arch << "' in '" << m_source.string() << "'";
-        }
-    };
-
     // The case reported in issue 15596: the library directory and its lazy catalog stay
     // under MAX_PATH, and only the per-type library files reach it.
-    TEST_F(rocblas_long_path, quick_tensile_libpath_longest_files)
+    void testing_longest_files(const stdfs::path& source, const std::string& arch)
     {
-        const stdfs::path catalog_dir = lazy_catalog_dir(m_source, m_arch);
+        const stdfs::path catalog_dir = lazy_catalog_dir(source, arch);
         const size_t      shortest
-            = catalog_dir.empty() ? 0 : shortest_sgemm_library_name(catalog_dir, m_arch);
+            = catalog_dir.empty() ? 0 : shortest_sgemm_library_name(catalog_dir, arch);
         if(!shortest)
-            LONG_PATH_UNAVAILABLE << "no lazy " << m_arch << " library in " << m_source.string();
+            LONG_PATH_UNAVAILABLE << "no lazy " << arch << " library in " << source.string();
 
         // The catalog's directory relative to the library root: empty in a flat layout.
-        const std::string sub  = catalog_dir == m_source ? "" : catalog_dir.filename().string();
-        const std::string lazy = "TensileLibrary_lazy_" + m_arch + ".dat";
+        const std::string sub        = catalog_dir == source ? "" : catalog_dir.filename().string();
+        const std::string lazy       = "TensileLibrary_lazy_" + arch + ".dat";
         const size_t      sub_length = sub.empty() ? 0 : sub.size() + 1;
 
         // Put the shortest sgemm library file a few characters past the limit.
         const size_t      root = c_max_path + 4 - (1 + sub_length + shortest);
-        deep_library      library(m_source, m_arch, root);
+        deep_library      library(source, arch, root);
         const stdfs::path dir = sub.empty() ? library.root() : library.root() / sub;
         if(path_length(dir) + 1 + shortest < c_max_path || path_length(dir / lazy) >= c_max_path)
             LONG_PATH_UNAVAILABLE << "cannot build the layout: the base directory of "
@@ -549,19 +536,73 @@ namespace
         expect_child_passed(run_child(library.root(), "lazy"));
     }
 
-    // The whole library directory past MAX_PATH, loaded lazily.
-    TEST_F(rocblas_long_path, quick_tensile_libpath_lazy)
+    // The whole library directory past MAX_PATH, loaded lazily, or eagerly by
+    // rocblas_initialize().
+    void testing_deep_library(const stdfs::path& source, const std::string& arch, const char* mode)
     {
-        deep_library library(m_source, m_arch, c_max_path + 40);
-        expect_child_passed(run_child(library.root(), "lazy"));
+        deep_library library(source, arch, c_max_path + 40);
+        expect_child_passed(run_child(library.root(), mode));
     }
 
-    // The whole library directory past MAX_PATH, loaded eagerly by rocblas_initialize().
-    TEST_F(rocblas_long_path, quick_tensile_libpath_eager)
+    void testing_long_path(const Arguments& arg)
     {
-        deep_library library(m_source, m_arch, c_max_path + 40);
-        expect_child_passed(run_child(library.root(), "eager"));
+        const stdfs::path source = find_tensile_library();
+        const std::string arch   = device_arch();
+        if(source.empty() || arch.empty() || !has_device_library(source, arch))
+            LONG_PATH_UNAVAILABLE << "no Tensile library for the device architecture '" << arch
+                                  << "' in '" << source.string() << "'";
+
+        const std::string name = arg.name;
+        if(name == "long_path_longest_files")
+            testing_longest_files(source, arch);
+        else if(name == "long_path_lazy")
+            testing_deep_library(source, arch, "lazy");
+        else if(name == "long_path_eager")
+            testing_deep_library(source, arch, "eager");
+        else
+            FAIL() << "Internal error: unknown long_path test: " << name;
     }
+
+    template <typename...>
+    struct long_path_testing : rocblas_test_valid
+    {
+        void operator()(const Arguments& arg)
+        {
+            if(!strcmp(arg.function, "long_path"))
+                testing_long_path(arg);
+            else
+                FAIL() << "Internal error: Test called with unknown function: " << arg.function;
+        }
+    };
+
+    struct long_path : RocBLAS_Test<long_path, long_path_testing>
+    {
+        // Filter for which types apply to this suite
+        static bool type_filter(const Arguments& arg)
+        {
+            return true;
+        }
+
+        // Filter for which functions apply to this suite
+        static bool function_filter(const Arguments& arg)
+        {
+            return !strcmp(arg.function, "long_path");
+        }
+
+        // Google Test name suffix based on parameters
+        static std::string name_suffix(const Arguments& arg)
+        {
+            return RocBLAS_TestName<long_path>(arg.name);
+        }
+    };
+
+    TEST_P(long_path, auxiliary_tensile)
+    {
+        CATCH_SIGNALS_AND_EXCEPTIONS_AS_FAILURES(
+            rocblas_simple_dispatch<long_path_testing>(GetParam()));
+    }
+
+    INSTANTIATE_TEST_CATEGORIES(long_path);
 } // namespace
 
 // Runs only inside the processes started above, which pass --gtest_also_run_disabled_tests
@@ -570,7 +611,7 @@ TEST(rocblas_long_path_child, DISABLED_gemm)
 {
     const char* mode = getenv(c_child_env);
     if(!mode)
-        GTEST_SKIP() << "started only by the rocblas_long_path tests";
+        GTEST_SKIP() << "started only by the long_path tests";
     if(std::string(mode) == "eager")
         rocblas_initialize();
 
