@@ -64,8 +64,23 @@ header's first WMMA region, a region cut by an `s_barrier_wait`, a movable `s_ba
 issuing) puts ready WMMAs ahead of ds_loads and fillers until the queue depth is outstanding,
 even when a ds_load's stage falls behind its even line. A ds_load whose stage has reached its
 end (the last load its barrier waits for) is not held. The `DsSpread` stages that were held
-count their batches from where the fill ended. Barriers, prefetches and `tensor_load_to_lds`
-keep their own schedule, and the loop-head deferral wins.
+count their batches from where the fill ended. The fill is skipped (the held stages start at the
+reset) when the WMMAs it would take leave a held stage too few batches before its end, so that
+the longest run of back-to-back ds_loads exceeds what a full queue hides,
+`ceil(queue depth x WMMA latency / cycles per load)`, at the LDS rate the pacer plans with
+(`DsReadCyclesPerLoad`): 11 for depth 8, latency 8 and 6 cycles per load; no limit with
+`DsReadCyclesPerLoad=0`. A fill that leaves enough WMMAs after it, or whose skip would not
+shorten the run, is not changed. Barriers, prefetches and `tensor_load_to_lds` keep their own
+schedule, and the loop-head deferral wins.
+
+One barrier wait is not a queue reset: the before wait of a resolved exclusive overlap (`gap` or
+`proportional`) whose after barriers and the tensor_loads they gate were scheduled in front of
+it. An exclusive overlap means the region is short of WMMAs, so after that wait the before
+stage's ds loads are spread first instead of refilling the queue: the wait keeps the queue and
+starts no fill. This is a scheduling policy; it does not claim the wait never stalls. Every
+other wait still resets, including the after wait and a before wait whose overlap order the DAG
+did not keep (for example a hard constraint dropped because it would form a cycle), and the same
+rule decides whether a region cut by a wait starts with an empty queue.
 
 ```
 cover = cycles until the pipe has run everything queued
@@ -146,7 +161,7 @@ On gfx1250 it is currently 1, so this is inert.
 |---|---|---|---|
 | `GlobalReadQueueDepth` | 0 (off) | `--global-read-queue-depth=N` | In-flight `tensor_load_to_lds` credits. 0 disables the throttle. |
 | `GlobalReadDrainLatency` | 0 | `--global-read-drain-latency=N` | Cycles until one tensor_load credit frees. |
-| `TensorLoadWmmaSpace` | Pipeline (`-O` / Tensile): -1 → 6 when the main loop has WMMA and ds_load counts, else 0. That 6 was measured on the K>=1024 OOB winners (+1.66% geomean vs 0; worst slowdowns nvf4_r28 +4.7%, mxf4_r28 +3.5%, bbs_r20 +3.4%). It is applied to every non-degenerate main loop. Individual-pass `stinkytofu-opt` (no `-O`) does not run the policy: an absent flag leaves the `Types.hpp` value 0. Under `-O` the CLI flag is not forwarded into `ModuleOptions`. | `--tensor-load-wmma-space=N` | Extra WMMAs between exclusive after/before barrier groups: after-thresholds move N/2 WMMAs earlier, before-thresholds ceil(N/2) later. A resolved 0 is not applied: `CDNA5::tensorLoadWmmaSpace()` uses the value only when it is > 0 and otherwise uses `CDNA5Config::tensorLoadWmmaSpace` (0), so the thresholds stay unshifted. |
+| `TensorLoadWmmaSpace` | Pipeline (`-O` / Tensile): -1 → 6 when the main loop has WMMA and ds_load counts, else 0. That 6 was measured on the K>=1024 OOB winners before already-spaced pairs were skipped (+1.66% geomean vs 0; worst slowdowns nvf4_r28 +4.7%, mxf4_r28 +3.5%, bbs_r20 +3.4%). It is applied to every non-degenerate main loop. Individual-pass `stinkytofu-opt` (no `-O`) does not run the policy: an absent flag leaves the `Types.hpp` value 0. Under `-O` the CLI flag is not forwarded into `ModuleOptions`. | `--tensor-load-wmma-space=N` | Extra WMMAs between exclusive after/before barrier groups: after-thresholds move N/2 WMMAs earlier, before-thresholds ceil(N/2) later. A group is left in place when every ring-paired group on the other side is already at least N WMMAs away (before threshold minus after threshold >= N, judged on the thresholds before any group moves): the shift would only delay the next ds_loads. A group with any closer pair gets the full shift, and a group with no ring pair always does. A resolved 0 is not applied: `CDNA5::tensorLoadWmmaSpace()` uses the value only when it is > 0 and otherwise uses `CDNA5Config::tensorLoadWmmaSpace` (0), so the thresholds stay unshifted. |
 | `TensorLoadDsLoadGapCycles` | Pipeline: -1 → 64 whether or not the policy runs. Individual-pass `stinkytofu-opt` leaves the `Types.hpp` value 64 when the flag is absent. Under `-O` the CLI flag is not forwarded into `ModuleOptions`. | `--tensor-load-ds-load-gap-cycles=N` | Extra gap, in cycles, between an after-barrier and the before-side ds_loads on the gap-placement path. Rounded up to whole WMMAs. The value is clamped at 0, so an explicit 0 turns the extra gap off. |
 
 Per WMMA window, at most `globalReadPerWmma` (arch default 1) tensor_loads issue while other work is ready; not a module option.
