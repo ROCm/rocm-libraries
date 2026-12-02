@@ -30,6 +30,7 @@ SDK adapter is already implemented separately. Section 1.5 records the #15579
 validation and its limits. The preceding status and SHA table are historical.
 
 **Current status (2026-11-27):** this block supersedes the status notes above.
+Section 1.6 lists the open work and decisions as of 2026-12-02.
 
 - #11016–#11019 and #15579 (R0) were squash-merged on 2026-11-20.
 - The open stack is GitHub stack #16726, bottom to top: #11020, #11021, #11022,
@@ -1045,7 +1046,75 @@ the native kernel build (F1). Points to settle with the RFC owners:
 - validation needs fresh consumer installs and loaded-library checks, separating
   generated-kernel tests from shipped-library tests (F2, F7).
 
-A comment on the RFC is drafted but not posted.
+No comment will be posted on the RFC (decided 2026-12-02). These points stay recorded
+here for when TensileLite's packaging is discussed with the RFC owners.
+
+## 1.6 Open work and recent decisions (2026-12-02)
+
+### Decisions
+
+- **#11020 keeps `develop`'s six `Tensile*` console scripts** (`Tensile`,
+  `TensileCreateLibrary`, `TensileBenchmarkCluster`, `TensileRetuneLibrary`,
+  `TensileGetPath`, `TensileVerifyStinkyElfText`). Its wheel validator requires
+  exactly that command set. Retiring them belongs with #11025, which removes the
+  `bin/` wrappers and migrates their callers.
+- **#11020's wheel validator checks build output, not declarations.** It checks
+  the filename and version against the CMake metadata, the stamped source revision,
+  the `py3-none-any` tag, forbidden files and client bindings, and required modules,
+  headers, resources and custom kernels. `test_packaging_metadata.py` and
+  `test_dependency_sync.py` check the `pyproject.toml` declarations.
+- **No RFC0019 comment** (F10).
+- **C1 and C2 stay separate future PRs**: removing hipSPARSELt's identity fallback
+  (F9) and preparing a rocisa wheel (F4). Neither starts before its gate.
+- **`validate_client()` checks source pairing only.** The runtime reads the build
+  ROCm with `client_build_rocm()`; the extra client launch per process is accepted.
+
+### Open work in rocm-libraries
+
+1. **#11020:** on current `develop` and mergeable; waiting on required checks.
+2. **CI review of the current heads** of every PR in stack #16726.
+3. **#11025, retire the legacy command interface** (carried from the #11020 review):
+   - remove the six console scripts from `pyproject.toml` and update
+     `test_packaging_metadata.py`;
+   - add `tensilelite` entry points for `TensileGetPath` and
+     `TensileVerifyStinkyElfText`, which have no subcommand. The other four map to
+     `run`, `create-library`, `benchmark-cluster` and `retune-library`;
+   - investigate both before choosing replacements. `TensileGetPath` came from
+     Tensile's `TensileConfig.cmake`, has no caller here, and targets
+     `PrintTensileRoot`, which #11025 deletes, so it is broken on #11025 until
+     removed. `TensileVerifyStinkyElfText` is the manual form of the code-size check
+     `create-library` already runs;
+   - document the old-to-new command mapping for installed and checkout users.
+4. **#11032:** resolve the open thread asking to remove
+   `test_python_sdk_runtime_defaults.py` ("Test not needed for this"); the file is
+   still present.
+5. **If #16933 (rocisa/StinkyTofu binding check) lands first:**
+   - #11025 rewrites `tensilelite/__init__.py`; carry #16933's three
+     `install_rocisa_check` lines into it above `_runtime.initialize()`, then run
+     `source_only/test_binding_check.py` under `tox -e unit` (its subprocess needs
+     the editable install and a valid ROCm selection);
+   - from #11031 on, #16933's source-checkout test can use
+     `Installation.editable` and `Installation.source_root` instead of probing for
+     `rocisa/CMakeLists.txt`, and its `AGENTS.md` sentence changes with it.
+6. **`tasks.py` `build_client` docstring** still says
+   `To run Tensile after building, use: tensilelite/bin/Tensile <args>`; it should
+   name `python -m tensilelite run`.
+7. **Not ours:** `develop`'s `test_common_yaml_cpu_threads` rejects
+   `gemm/gfx12/tdm_single_loop_nocomment_gfx1250.yaml` (`CpuThreads: 1` without
+   `allow_serial_codegen`), from #15283 and #16808 merging independently.
+
+### Open work in TheRock (no PRs open yet)
+
+| Item | Gates |
+| --- | --- |
+| T1: pass `THEROCK_PACKAGE_VERSION` to hipBLASLt | #11030, #11031. Settle `hipblaslt-asan-ci.yml`'s `package_version: ADHOCBUILD` first. |
+| T2: `clang-offload-bundler` console script in `rocm-sdk-core` | #11032, once in a published nightly |
+| T8–T10: installed-wheel runner on both TensileLite jobs | #15580 |
+| ROCm/TheRock#9914 installs the artifact's wheel before the race smoke script | #15580 |
+| T15: pass `THEROCK_PACKAGE_VERSION` to hipSPARSELt | F9 |
+
+The longer-term items (F1 with one wheel for both products, F2, F4 and the
+TheRock rocisa wheel stage) are in section 1.4.
 
 ## 1.5 Implementation notes (updated 2026-11-17)
 
