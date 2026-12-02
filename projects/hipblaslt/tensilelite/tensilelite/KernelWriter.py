@@ -7416,7 +7416,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       module.addComment1("remove stagger offsets")
       module.add(self.removeStaggerAB(kernel, tensorParametersA, tensorParametersB))
 
-    module.add(VNop(self.states.miVALUInstrDataHazard, "Add v_nop before releasing ValuA/B"))
+    # mfma->valu data hazard v_nop. Reserve its tree position with a holder now; the
+    # VNop is only materialized below on the non-StinkyTofu path (the converted path
+    # leaves it empty, InsertCoexecHazardPass owns the hazard). The VNop's count is
+    # not Python-settable (rocisa C++ binding exposes no count), hence the holder.
+    miValuHazardHolder = Module("mfma->valu data hazard v_nop")
+    module.add(miValuHazardHolder)
     reclaimRanges = self.rapReclaimableValuABRanges(kernel)
     for reclaimStart, reclaimSize in reclaimRanges:
       self.vgprPool.add(reclaimStart, reclaimSize, "ValuAB")
@@ -8126,6 +8131,20 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                  and rocisa.isSupportedByStinkyTofu(self.states.version))
       if stinkyReinsertsDelayAlu:
         ripo.insertDelayAlu = False
+
+    # mfma->valu data hazard v_nop is owned by StinkyTofu's InsertCoexecHazardPass
+    # (wmmaToValuOverlap; unconditional in Gfx1250Backend, runs at EVERY OptLevel,
+    # and StinkyRemoveNopPass strips any front-end copy before the scheduler). So on
+    # the converted path leave the holder empty (a pure logical-IR frontend gets this
+    # hazard from lowering alone); only materialize the front-end VNop where StinkyTofu
+    # does NOT run and it stays load-bearing (subtile / non-StinkyTofu arch / rejected).
+    # No OptLevel clause: unlike delay-alu's scheduler-gated reinsert, coexec runs even
+    # at OptLevel 0. overflowedResources is finalized by applyOverflowVerdict above.
+    stinkyCoversMiValuHazard = (not kernel["UseSubtileImpl"]
+                                and self.states.overflowedResources == 0
+                                and rocisa.isSupportedByStinkyTofu(self.states.version))
+    if not stinkyCoversMiValuHazard:
+      miValuHazardHolder.add(VNop(self.states.miVALUInstrDataHazard, "Add v_nop before releasing ValuA/B"))
 
     passResult = rocIsaPass(moduleKernelBody, ripo)
     kernel["MathClocksUnrolledLoop"] = passResult.cycles
