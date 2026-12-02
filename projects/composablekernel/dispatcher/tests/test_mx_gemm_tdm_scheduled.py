@@ -1332,137 +1332,101 @@ class TestFp6(unittest.TestCase):
             {"comp_tdm", "comp_tdm_v2", "comp_tdm_scheduled"},
         )
 
+    def test_configs(self):
+        # The FP6 configs for compute-bound, memory-bound and small problems: each lists every
+        # tuning key, builds FP6 comp_tdm_scheduled kernels only, and every value it lists
+        # survives the rules on some kernel.
+        for name, count in (("comp", 44), ("mem", 10), ("small", 4128)):
+            with self.subTest(config=name):
+                path = _MX / "configs" / f"comp_tdm_scheduled_fp6_{name}_gfx1250.json"
+                config = json.loads(path.read_text())
+                self.assertEqual(
+                    set(config["tuning_config"]),
+                    {*sched.TUNING_DEFAULTS, *sched.SHAPE_DEFAULTS},
+                )
+                cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp6", c_datatype="bf16")
+                self.assertEqual(len(cfgs), count)
+                self.assertEqual(
+                    {(c.datatype, c.pipeline) for c in cfgs},
+                    {("fp6", "comp_tdm_scheduled")},
+                )
+                for key, entry in config["tile_config"].items():
+                    self.assertEqual(
+                        {getattr(c, key) for c in cfgs}, set(entry["values"])
+                    )
+                for key, entry in config["tuning_config"].items():
+                    want = {
+                        sched.normalize_tuning({key: v})[key] for v in entry["values"]
+                    }
+                    self.assertEqual({c.tuning[key] for c in cfgs}, want, key)
+
     def test_instance_configs(self):
-        # Example 56's FP6 instances: their policy and traits, with a bf16 C.
+        # Example 56's FP6 instances are kernels of these configs: their policy and traits, with a
+        # bf16 C. The small config builds every kernel with edge_m.
         expect = {
             "sm_fp6": (
-                "64x128x512_2x2x1_16x16x128_cbf16_c4x4_pf2_hplrnone_lsi0_lb3_noedge",
+                "small",
+                "64x128x512_2x2x1_16x16x128_cbf16_c4x4_pf2_hplrnone_lsi0_lb3_noedgen",
                 "<2, true, false, false, 3>",
-                "<false, false, false, false, false, 0>",
+                "<true, false, false, false, false, 0>",
+            ),
+            "sm_fp6_rg": (
+                "small",
+                "64x128x512_2x2x1_16x16x128_cbf16_c4x4_pf2_hplrnone_lsi0_lb3_rg_noedgen",
+                "<2, true, false, false, 3, true>",
+                "<true, false, false, false, false, 0>",
             ),
             "mab_fp6": (
+                "mem",
                 "256x16x512_4x1x1_16x16x128_cbf16_c1x2_pf0_lp0_hplrnone_noedge",
                 "<0, false, false, true>",
                 "<false, false, false, false, false, 0>",
             ),
             "mab_fp6_t128_lb3": (
+                "mem",
                 "128x16x512_4x1x1_16x16x128_cbf16_c1x2_pf0_lp0_hplrnone_lsi0_lb3_noedge",
                 "<0, false, false, false, 3>",
                 "<false, false, false, false, false, 0>",
             ),
             "mab_fp6_wide": (
+                "mem",
                 "256x16x512_4x1x1_16x16x128_cbf16_c1x2_pf0_lp0_hplrnone_noedge_widea",
                 "<0, false, false, true>",
                 "<false, false, true, false, false, 0>",
             ),
             "med_fp6": (
+                "comp",
                 "128x128x512_2x2x1_16x16x128_cbf16_c2x4_hplrnone_lsi0_lb3_noedge",
                 "<4, true, false, false, 3>",
                 "<false, false, false, false, false, 0>",
             ),
             "maf_fp6": (
-                "256x128x512_2x2x1_16x16x128_cbf16_c4x4_noedge",
-                "<4, true, true, true>",
+                "comp",
+                "128x128x512_2x2x1_16x16x128_cbf16_c4x4_hplrnone_noedge",
+                "<4, true, false, true>",
                 "<false, false, false, false, false, 0>",
             ),
         }
-        for case, (suffix, policy, traits) in expect.items():
+        cfgs = {
+            name: mx.expand_mx_sweep(
+                _MX / "configs" / f"comp_tdm_scheduled_fp6_{name}_gfx1250.json",
+                "gfx1250",
+                "fp6",
+                c_datatype="bf16",
+            )
+            for name in ("comp", "mem", "small")
+        }
+        for case, (config, suffix, policy, traits) in expect.items():
             with self.subTest(case=case):
-                path = _MX / "configs" / f"comp_tdm_scheduled_{case}_gfx1250.json"
-                cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp6", c_datatype="bf16")
-                self.assertEqual(len(cfgs), 1)
-                self.assertTrue(cfgs[0].name.endswith(suffix), cfgs[0].name)
+                found = [c for c in cfgs[config] if c.name.endswith("_" + suffix)]
+                self.assertEqual(len(found), 1, suffix)
                 with tempfile.TemporaryDirectory() as out:
                     header = codegen.generate_kernel(
-                        Path(out), cfgs[0].to_codegen_config()
+                        Path(out), found[0].to_codegen_config()
                     ).read_text()
                 self.assertIn(f"CompTDMScheduledPolicy{policy};", header)
                 self.assertIn(f"MxTdmScheduledGemmTraits{traits};", header)
                 self.assertIn("using CDataType = ck_tile::bf16_t;", header)
-
-    def test_tuning_config(self):
-        path = _MX / "configs" / "comp_tdm_scheduled_fp6_tuning_gfx1250.json"
-        tuning_config = json.loads(path.read_text())["tuning_config"]
-        self.assertEqual(
-            set(tuning_config), {*sched.TUNING_DEFAULTS, *sched.SHAPE_DEFAULTS}
-        )
-        cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp6")
-        self.assertTrue(cfgs)
-        self.assertEqual(
-            {(c.datatype, c.pipeline) for c in cfgs}, {("fp6", "comp_tdm_scheduled")}
-        )
-        # Every value listed survives the rules on some tile.
-        for key, entry in tuning_config.items():
-            with self.subTest(key=key):
-                want = {sched.normalize_tuning({key: v})[key] for v in entry["values"]}
-                self.assertEqual({c.tuning[key] for c in cfgs}, want)
-        problems = json.loads(
-            (_MX / "configs" / "comp_tdm_scheduled_fp6_problems.json").read_text()
-        )["problems"]
-        self.assertEqual(len(problems), 6)
-        for p in problems:
-            self.assertEqual(set(p), {"M", "N", "K"})
-            self.assertEqual(p["K"] % mx.FP6_PACK_K, 0)
-
-    def test_k_tails_config(self):
-        # The FP6 K-tail sweep: every listed value survives, every tail_steps value among them,
-        # the clusters are one M tile high, and each M below or past a tile with each K tail and
-        # K below tile_k has kernels with the scales in LDS and with register scales that run it
-        # as given (the spec at the problem, its tail_steps the instance's).
-        path = _MX / "configs" / "comp_tdm_scheduled_fp6_k_tails_gfx1250.json"
-        cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp6", c_datatype="bf16")
-        self.assertTrue(cfgs)
-        self.assertEqual({c.tuning["tail_steps"] for c in cfgs}, {0, 1, 2, 3})
-        # Every value listed survives the rules on some tile (register_scales true included), and
-        # kernels with the scales in LDS and with register scales take every tail_steps value.
-        tuning_config = json.loads(path.read_text())["tuning_config"]
-        for key, entry in tuning_config.items():
-            with self.subTest(key=key):
-                want = {sched.normalize_tuning({key: v})[key] for v in entry["values"]}
-                self.assertEqual({c.tuning[key] for c in cfgs}, want)
-        self.assertEqual(
-            {(c.tuning["register_scales"], c.tuning["tail_steps"]) for c in cfgs},
-            set(itertools.product((False, True), range(4))),
-        )
-        self.assertEqual({c.tuning["cluster_dim"][1] for c in cfgs}, {1})
-        instances = [({k: getattr(c, k) for k in TILE}, c.tuning) for c in cfgs]
-        for M, K in itertools.product((1, 100, 512), (16, 48, 112, 400, 528, 1840)):
-            with self.subTest(M=M, K=K):
-                # Kernels with the scales in LDS and kernels with register scales.
-                takes = {False: 0, True: 0}
-                for tile, tuning in instances:
-                    spec = sched.spec_from_tile(
-                        tile, tuning, "fp6", "fp6", "bf16", M=M, N=2048, K=K
-                    )
-                    if (
-                        spec.validate(check_shape=True) == "ok"
-                        and spec.tail_steps == tuning["tail_steps"]
-                    ):
-                        takes[tuning["register_scales"]] += 1
-                self.assertTrue(all(takes.values()), takes)
-
-    def test_sreg_edges_config(self):
-        # The register-scale edge config: FP6 64x64x128 4x1 (1 x 4 repeats, two B scale words per
-        # lane with register_scales) at every combination of the scale placement, edge_m, edge_n
-        # and 2 or 3 LDS buffers: 16 kernels.
-        path = _MX / "configs" / "comp_tdm_scheduled_fp6_sreg_edges_gfx1250.json"
-        tuning_config = json.loads(path.read_text())["tuning_config"]
-        self.assertEqual(
-            set(tuning_config), {*sched.TUNING_DEFAULTS, *sched.SHAPE_DEFAULTS}
-        )
-        cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp6", c_datatype="bf16")
-        keys = ("register_scales", "edge_m", "edge_n", "lds_buffers")
-        self.assertEqual(len(cfgs), 16)
-        self.assertEqual(
-            {tuple(c.tuning[k] for k in keys) for c in cfgs},
-            set(itertools.product((False, True), (False, True), (False, True), (2, 3))),
-        )
-        for c in cfgs:
-            with self.subTest(name=c.name):
-                tile = {k: getattr(c, k) for k in TILE}
-                spec = sched.spec_from_tile(tile, c.tuning, "fp6", "fp6", "bf16")
-                self.assertEqual((spec.wave_repeat_m, spec.wave_repeat_n), (1, 4))
-                self.assertEqual(spec.uses_register_scales, c.tuning["register_scales"])
 
     def test_codec(self):
         # Every E2M3 value round-trips; value k of a row sits at bits 6k..6k+5 of its bytes.
