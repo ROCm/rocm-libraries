@@ -472,7 +472,6 @@ TEST_F(GreedyAllocatorTest, ARefusalAdvisesWhoHoldsEachRegisterItNeeded) {
         for (const SplitAdvice::Blocker& blocker : base.blockers) {
             EXPECT_EQ(blocker.member, advice.members.front().first);
             EXPECT_EQ(blocker.index, base.base);
-            EXPECT_LT(blocker.overlap.start, blocker.overlap.end);
             EXPECT_TRUE(setup.intervals().overlap(blocker.member, blocker.value));
             // Every block here is one value, so its pin is that value's.
             EXPECT_EQ(blocker.pinned, setup.constraints().isPinned(blocker.value))

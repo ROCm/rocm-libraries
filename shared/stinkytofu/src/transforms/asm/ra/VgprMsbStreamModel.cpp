@@ -16,10 +16,6 @@
 namespace stinkytofu {
 namespace {
 
-// BankCostModel's unit is the greedy engine's loop weighting, so a switch and a
-// use weigh alike; like the greedy engine's, it stops growing at this depth.
-constexpr uint32_t kMaxLoopDepth = 4;
-
 uint8_t bankIn(std::span<const uint8_t> bankOfValue, SSAValueID value) {
     return value < bankOfValue.size() ? bankOfValue[value] : kUnknownBank;
 }
@@ -34,9 +30,8 @@ VgprMsbStreamModel::VgprMsbStreamModel(const Function& function, const std::vect
         for (const Loop& loop : loops) {
             if (loop.contains(&bb)) ++nesting;
         }
-        double weight = 1.0;
-        for (uint32_t level = 0; level < std::min(nesting, kMaxLoopDepth); ++level)
-            weight *= kBankCostLoopWeight;
+        // The greedy's loop weighting too, so a switch and a use weigh alike.
+        const double weight = loopNestWeight(nesting);
 
         // Walked as InsertVgprMsbPass walks it, so the segments are where its
         // tracker forgets the word or takes one from a setter in the stream.
