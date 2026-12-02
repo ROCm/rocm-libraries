@@ -1,5 +1,5 @@
 outs:
-- md5: 4a73e921f4c35cc6aa09189399c1ac75
+- md5: 98ad2b3cd22e88532c202b29586eb595
   size: 117336
   hash: md5
   path: model.bin
