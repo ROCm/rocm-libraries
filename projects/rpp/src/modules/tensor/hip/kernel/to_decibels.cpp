@@ -137,10 +137,11 @@ __global__ void max_reduction_2d_hip_tensor(float* srcPtr, uint2 srcStridesNH,
     partialMaxRowPtr_smem[hipThreadIdx_x] =
         srcPtr[srcIdx];  // initialization of LDS to start value using all 16 x 16 threads
 
-    if ((id_y >= srcDims[id_z].height) || (id_x >= srcDims[id_z].width)) return;
-
-    srcIdx += ((id_y * srcStridesNH.y) + id_x);
-    partialMaxRowPtr_smem[hipThreadIdx_x] = srcPtr[srcIdx];
+    // Out-of-ROI threads keep the start value so every block reaches the barrier and the store.
+    if ((id_y < srcDims[id_z].height) && (id_x < srcDims[id_z].width)) {
+        srcIdx += ((id_y * srcStridesNH.y) + id_x);
+        partialMaxRowPtr_smem[hipThreadIdx_x] = srcPtr[srcIdx];
+    }
     __syncthreads();  // syncthreads
 
     // Reduction of 16 floats on 16 threads per block in x dimension (for every y dimension)
