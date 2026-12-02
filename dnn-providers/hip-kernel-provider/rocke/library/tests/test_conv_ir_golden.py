@@ -3622,7 +3622,7 @@ def cases():
     # buffer_load ... lds staging, two wave ranks with s_setprio ping-pong,
     # per-buffer LDS alias scopes. The C++ twin is gated (every knob, both
     # dtypes) by library/tests/parity/conv_direct_fwd_pp_mfma_emit.*.
-    def build_fwd_pp_mfma_case(dtype, KH, block_k):
+    def build_fwd_pp_mfma_case(dtype, KH, block_k, PAD=None):
         def _build():
             from kernels.common.conv_direct_fwd_pp_mfma import (
                 FwdPpMfmaSpec,
@@ -3639,7 +3639,7 @@ def cases():
                 kpg=96,
                 KH=KH,
                 KW=KH,
-                PAD=(KH - 1) // 2,
+                PAD=(KH - 1) // 2 if PAD is None else PAD,
                 stride=1,
                 dtype=dtype,
             )
@@ -3649,16 +3649,19 @@ def cases():
 
         return _build
 
-    for _case_id, _dtype, _KH, _bk in (
-        ("bf16_k3_bk64", "bf16", 3, 64),
-        ("fp16_k3_bk128", "fp16", 3, 128),
-        ("bf16_k3_bk256", "bf16", 3, 256),
+    for _case_id, _dtype, _KH, _bk, _pad in (
+        ("bf16_k3_bk64", "bf16", 3, 64, None),
+        ("fp16_k3_bk128", "fp16", 3, 128, None),
+        ("bf16_k3_bk256", "bf16", 3, 256, None),
+        # valid padding (PAD 0): Ho / Wo = H - 2 / W - 2, the input window
+        # starting at the tile's first output row and column
+        ("bf16_k3_bk128_valid", "bf16", 3, 128, 0),
     ):
         add(
             "conv_direct_fwd_pp_mfma",
             f"conv_direct_fwd_pp_mfma/gfx950/{_case_id}",
             "gfx950",
-            build_fwd_pp_mfma_case(_dtype, _KH, _bk),
+            build_fwd_pp_mfma_case(_dtype, _KH, _bk, _pad),
         )
 
     # --- conv_direct_fwd_flex_mfma: flattened-pixel implicit-GEMM forward

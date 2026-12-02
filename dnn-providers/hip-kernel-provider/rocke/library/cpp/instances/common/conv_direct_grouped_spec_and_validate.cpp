@@ -1762,6 +1762,36 @@ int rocke_direct_depthwise_spatial_threads_per_block(
     return spec->block_waves * spec->wave_size;
 }
 
+/* Python: DW_SPATIAL_MAX_BLOCK_H / _DW_SPATIAL_MAX_GRID_Z. A row tile's walk,
+ * (block_h - 1) * stride + KH padded input rows, is a build-time i32 constant, so
+ * block_h stays well inside i32; the spatial launch puts N * ceil(Ho / block_h)
+ * blocks on grid z. */
+#define ROCKE_DW_SPATIAL_MAX_BLOCK_H 1024
+#define ROCKE_DW_SPATIAL_MAX_GRID_Z 65535
+
+/* Python: _dw_spatial_block_h_reason. True (and the reason) when block_h is out of
+ * 0..ROCKE_DW_SPATIAL_MAX_BLOCK_H. */
+static bool rocke_dw_spatial_block_h_reason(int block_h, char* reason, size_t reason_cap)
+{
+    if(block_h < 0)
+    {
+        if(reason && reason_cap > 0)
+            snprintf(reason, reason_cap, "block_h must be >= 0 (got %d)", block_h);
+        return true;
+    }
+    if(block_h > ROCKE_DW_SPATIAL_MAX_BLOCK_H)
+    {
+        if(reason && reason_cap > 0)
+            snprintf(reason,
+                     reason_cap,
+                     "block_h must be <= %d (got %d)",
+                     ROCKE_DW_SPATIAL_MAX_BLOCK_H,
+                     block_h);
+        return true;
+    }
+    return false;
+}
+
 rocke_status_t rocke_direct_depthwise_spatial_kernel_name(
     const rocke_direct_depthwise_spatial_spec_t* spec, char* out, size_t out_cap)
 {
@@ -1887,13 +1917,24 @@ bool rocke_direct_depthwise_spatial_is_valid_spec(const rocke_direct_depthwise_s
         }
         return false;
     }
-    if(spec->block_h < 0)
-    {
-        if(reason && reason_cap > 0)
-        {
-            snprintf(reason, reason_cap, "block_h must be >= 0 (got %d)", spec->block_h);
-        }
+    if(rocke_dw_spatial_block_h_reason(spec->block_h, reason, reason_cap))
         return false;
+    {
+        /* The launch (direct_launch_geometry) puts every image's row tiles on z. */
+        const long long z
+            = (long long)p->N
+              * (spec->block_h ? rocke_ceil_div(rocke_direct_conv_problem_Ho(p), spec->block_h)
+                               : 1);
+        if(z > ROCKE_DW_SPATIAL_MAX_GRID_Z)
+        {
+            if(reason && reason_cap > 0)
+                snprintf(reason,
+                         reason_cap,
+                         "grid z N * ceil(Ho / block_h) = %lld exceeds %d",
+                         z,
+                         ROCKE_DW_SPATIAL_MAX_GRID_Z);
+            return false;
+        }
     }
     rocke_spec_set_reason(reason, reason_cap, "ok");
     return true;
@@ -1906,12 +1947,8 @@ rocke_status_t rocke_direct_depthwise_spatial_validate(
     if(spec == NULL)
         return ROCKE_ERR_VALUE;
     p = &spec->problem;
-    if(spec->block_h < 0)
-    {
-        if(reason && reason_cap > 0)
-            snprintf(reason, reason_cap, "block_h must be >= 0 (got %d)", spec->block_h);
+    if(rocke_dw_spatial_block_h_reason(spec->block_h, reason, reason_cap))
         return ROCKE_ERR_VALUE;
-    }
     /* if p.dtype not in ("fp16", "bf16"): raise ValueError(...) */
     {
         const char* dt = p->dtype ? p->dtype : "fp16";

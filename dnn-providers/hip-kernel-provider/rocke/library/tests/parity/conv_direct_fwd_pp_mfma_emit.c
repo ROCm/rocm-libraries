@@ -22,7 +22,8 @@
 #include "rocke/lower_llvm.h"
 #include "rocke/verify.h"
 
-/* The N=2, 20x24, C=cpg, K=96 "same"-padded stride-1 forward problem. */
+/* The N=2, 20x24, C=cpg, K=96 "same"-padded stride-1 forward problem (the
+ * valid-padding configs set PAD 0 after). */
 static rocke_direct_conv_problem_t make_problem(int KH, const char* dtype, int cpg)
 {
     rocke_direct_conv_problem_t p = rocke_direct_conv_problem_default();
@@ -93,6 +94,19 @@ static int make_cfg(int idx, rocke_fwd_pp_mfma_spec_t* s, const char** arch)
         return 0;
     case 12: /* rejected by both engines: C = 12 */
         s->problem = make_problem(3, "bf16", 12);
+        return 0;
+    case 13: /* bf16, 3x3, block_k 128, valid padding */
+        s->problem = make_problem(3, "bf16", 72);
+        s->problem.PAD = 0;
+        return 0;
+    case 14: /* fp16, 5x5, block_k 64, valid padding */
+        s->problem = make_problem(5, "fp16", 72);
+        s->problem.PAD = 0;
+        s->block_k = 64;
+        return 0;
+    case 15: /* rejected by both engines: 5x5 at PAD 1 */
+        s->problem = make_problem(5, "bf16", 72);
+        s->problem.PAD = 1;
         return 0;
     default:
         return -1;

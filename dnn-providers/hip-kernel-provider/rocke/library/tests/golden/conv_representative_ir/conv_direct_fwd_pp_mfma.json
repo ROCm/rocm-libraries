@@ -3,6 +3,14 @@
   "flavors": {
     "llvm20": {
       "cases": {
+        "conv_direct_fwd_pp_mfma/gfx950/bf16_k3_bk128_valid": {
+          "arch": "gfx950",
+          "bytes": 812651,
+          "family": "conv_direct_fwd_pp_mfma",
+          "kernel_name": "fwd_pp_mfma_f3x3_p0_bk128_bf16",
+          "sha256": "4f60044132ff4603d8d2d18f70781c68755bcaa9181680f925b662e26fa7845a",
+          "status": "ok"
+        },
         "conv_direct_fwd_pp_mfma/gfx950/bf16_k3_bk256": {
           "arch": "gfx950",
           "bytes": 1215455,
@@ -32,6 +40,14 @@
     },
     "llvm22": {
       "cases": {
+        "conv_direct_fwd_pp_mfma/gfx950/bf16_k3_bk128_valid": {
+          "arch": "gfx950",
+          "bytes": 812831,
+          "family": "conv_direct_fwd_pp_mfma",
+          "kernel_name": "fwd_pp_mfma_f3x3_p0_bk128_bf16",
+          "sha256": "64756dec779b438b7e2c830c5a1011766f9b8133b1800bc054c0914ab0ffd8e2",
+          "status": "ok"
+        },
         "conv_direct_fwd_pp_mfma/gfx950/bf16_k3_bk256": {
           "arch": "gfx950",
           "bytes": 1215600,
@@ -61,6 +77,14 @@
     },
     "llvm23": {
       "cases": {
+        "conv_direct_fwd_pp_mfma/gfx950/bf16_k3_bk128_valid": {
+          "arch": "gfx950",
+          "bytes": 812895,
+          "family": "conv_direct_fwd_pp_mfma",
+          "kernel_name": "fwd_pp_mfma_f3x3_p0_bk128_bf16",
+          "sha256": "a596d5215ecf968e520c3ef86359fdc3c103e4913b41b5d12d4002b9c73c224f",
+          "status": "ok"
+        },
         "conv_direct_fwd_pp_mfma/gfx950/bf16_k3_bk256": {
           "arch": "gfx950",
           "bytes": 1215664,
@@ -90,6 +114,14 @@
     },
     "llvm24": {
       "cases": {
+        "conv_direct_fwd_pp_mfma/gfx950/bf16_k3_bk128_valid": {
+          "arch": "gfx950",
+          "bytes": 812895,
+          "family": "conv_direct_fwd_pp_mfma",
+          "kernel_name": "fwd_pp_mfma_f3x3_p0_bk128_bf16",
+          "sha256": "a596d5215ecf968e520c3ef86359fdc3c103e4913b41b5d12d4002b9c73c224f",
+          "status": "ok"
+        },
         "conv_direct_fwd_pp_mfma/gfx950/bf16_k3_bk256": {
           "arch": "gfx950",
           "bytes": 1215664,

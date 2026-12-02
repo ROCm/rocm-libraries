@@ -68,7 +68,8 @@ rocke_fwd_flex_mfma_spec_t rocke_fwd_flex_mfma_spec_default(void);
 /* Derived geometry (Python @property / methods). */
 int rocke_fwd_flex_mfma_kt(const rocke_fwd_flex_mfma_spec_t* spec);
 int rocke_fwd_flex_mfma_threads_per_block(const rocke_fwd_flex_mfma_spec_t* spec);
-/* spec.items() -> ceil(N * Ho * Wo / 256) * ceil(total_k / bk) * split_c. */
+/* spec.items() -> ceil(N * Ho * Wo / 256) * groups * ceil(kpg / bk) * split_c
+ * (the K tiles of each group; ceil(total_k / bk) at groups == 1). */
 long long rocke_fwd_flex_mfma_items(const rocke_fwd_flex_mfma_spec_t* spec);
 /* spec.grid() -> (min(items, 256), 1, 1): the persistent grid. */
 void rocke_fwd_flex_mfma_grid(const rocke_fwd_flex_mfma_spec_t* spec, int grid[3]);

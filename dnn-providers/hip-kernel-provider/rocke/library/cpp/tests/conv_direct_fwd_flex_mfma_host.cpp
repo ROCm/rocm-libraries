@@ -224,9 +224,35 @@ static void test_knob_refusals(void)
                    "workspace exceeds 2147483647 B, the i32 byte-count kernarg");
 }
 
+/* items() counts the K tiles of each group (Python's FwdFlexMfmaSpec.items,
+ * test_direct_fwd_flex_mfma.test_grouped_items): groups * ceil(kpg / bk), not
+ * ceil(total_k / bk). The two agree at groups == 1, the only grouping this
+ * engine builds (it refuses groups != 1; the grouped grp WIP is Python's). */
+static void test_items_count_k_tiles_per_group(void)
+{
+    rocke_fwd_flex_mfma_spec_t s = base_spec();
+    s.problem.stride = 1;
+    s.problem.H = 19;
+    s.problem.W = 21; /* NX = 2 * 19 * 21 = 798: 4 pixel tiles of 256 */
+    s.problem.groups = 3;
+    s.problem.cpg = 64;
+    s.problem.kpg = 200;
+    s.bk = 128;
+    CHECK(rocke_fwd_flex_mfma_items(&s) == 4LL * 3 * 2,
+          "grouped items: got %lld, want 24",
+          rocke_fwd_flex_mfma_items(&s));
+    expect_refused("groups 3", &s, "gfx950", "groups must be 1");
+    s.problem.groups = 1;
+    s.problem.kpg = 600;
+    CHECK(rocke_fwd_flex_mfma_items(&s) == 4LL * 5,
+          "dense items: got %lld, want 20",
+          rocke_fwd_flex_mfma_items(&s));
+}
+
 int main(void)
 {
     test_accepted();
+    test_items_count_k_tiles_per_group();
     test_arch_and_dtype_refusals();
     test_problem_refusals();
     test_knob_refusals();

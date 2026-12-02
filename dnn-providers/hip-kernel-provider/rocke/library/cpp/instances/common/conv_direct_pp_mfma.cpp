@@ -262,11 +262,18 @@ bool pp_is_valid_spec(
     }
     else if(p->PAD != (p->KH - 1) / 2 && !(f.valid_ok && p->PAD == 0))
     {
-        ROCKE_ERR_SNPRINTF(msg,
-                           sizeof msg,
-                           "'same' padding only: PAD must be %d (got %d)",
-                           (p->KH - 1) / 2,
-                           p->PAD);
+        if(f.valid_ok)
+            ROCKE_ERR_SNPRINTF(msg,
+                               sizeof msg,
+                               "'same' or 'valid' padding only: PAD must be %d or 0 (got %d)",
+                               (p->KH - 1) / 2,
+                               p->PAD);
+        else
+            ROCKE_ERR_SNPRINTF(msg,
+                               sizeof msg,
+                               "'same' padding only: PAD must be %d (got %d)",
+                               (p->KH - 1) / 2,
+                               p->PAD);
         why = msg;
     }
     else if(rocke_direct_conv_one_padding_reason(p, "", msg, sizeof msg))

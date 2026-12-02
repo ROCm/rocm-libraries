@@ -215,6 +215,11 @@ def pp_mfma_reason(
     if p.KH != p.KW or p.KH < 3 or p.KH % 2 == 0:
         return "square odd filters >= 3 only"
     if p.PAD != (p.KH - 1) // 2 and not (valid_ok and p.PAD == 0):
+        if valid_ok:
+            return (
+                f"'same' or 'valid' padding only: PAD must be "
+                f"{(p.KH - 1) // 2} or 0 (got {p.PAD})"
+            )
         return f"'same' padding only: PAD must be {(p.KH - 1) // 2} (got {p.PAD})"
     why = one_padding_reason(p)
     if why is not None:

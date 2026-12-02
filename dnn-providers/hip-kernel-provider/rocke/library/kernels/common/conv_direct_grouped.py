@@ -14406,6 +14406,25 @@ def build_direct_depthwise_col(
 # ---------------------------------------------------------------------------
 
 
+#: Largest ``DirectDepthwiseSpatialSpec.block_h``. A row tile's walk,
+#: ``(block_h - 1) * stride + KH`` padded input rows, is a build-time i32
+#: constant of the kernel, so the knob is bounded well inside i32; the AOT grid
+#: uses 16..64 (``direct_aot_jobs.DW_SPATIAL_BLOCK_H``).
+DW_SPATIAL_MAX_BLOCK_H = 1024
+#: gridDim.z limit; the spatial launch puts ``N * ceil(Ho / block_h)`` blocks
+#: there (``N`` without a row tile).
+_DW_SPATIAL_MAX_GRID_Z = 65535
+
+
+def _dw_spatial_block_h_reason(block_h: int) -> Optional[str]:
+    """Why ``block_h`` is out of ``0..DW_SPATIAL_MAX_BLOCK_H``, else ``None``."""
+    if block_h < 0:
+        return f"block_h must be >= 0 (got {block_h})"
+    if block_h > DW_SPATIAL_MAX_BLOCK_H:
+        return f"block_h must be <= {DW_SPATIAL_MAX_BLOCK_H} (got {block_h})"
+    return None
+
+
 @dataclass(frozen=True)
 class DirectDepthwiseSpatialSpec:
     """Depthwise kernel for groups ≤ wave_size (small-group variant).
@@ -14462,8 +14481,9 @@ class DirectDepthwiseSpatialSpec:
 
     def validate(self) -> None:
         p = self.problem
-        if self.block_h < 0:
-            raise ValueError(f"block_h must be >= 0 (got {self.block_h})")
+        why = _dw_spatial_block_h_reason(self.block_h)
+        if why is not None:
+            raise ValueError(why)
         why = _scalar_dtype_reason("DirectDepthwiseSpatialSpec", p.dtype)
         if why is not None:
             raise ValueError(why)
@@ -14513,8 +14533,15 @@ def is_valid_depthwise_spatial_spec(
         return False, f"groups {p.groups} > wave_size {spec.wave_size}"
     if spec.n_w_per_wave == 0:
         return False, f"groups={p.groups} == wave_size: no W positions per wave"
-    if spec.block_h < 0:
-        return False, f"block_h must be >= 0 (got {spec.block_h})"
+    why = _dw_spatial_block_h_reason(spec.block_h)
+    if why is not None:
+        return False, why
+    # The launch (direct_launch_geometry) puts every image's row tiles on z.
+    z = p.N * (ceil_div(p.Ho, spec.block_h) if spec.block_h else 1)
+    if z > _DW_SPATIAL_MAX_GRID_Z:
+        return False, (
+            f"grid z N * ceil(Ho / block_h) = {z} exceeds {_DW_SPATIAL_MAX_GRID_Z}"
+        )
     return True, "ok"
 
 

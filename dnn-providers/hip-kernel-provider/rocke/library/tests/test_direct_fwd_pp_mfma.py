@@ -106,7 +106,7 @@ def test_reasons():
     assert why(N=0) == "N must be >= 1 (got 0)"
     # "Same" padding on both axes only.
     assert why(PAD=0) is None  # valid padding
-    assert why(PAD=2) == "'same' padding only: PAD must be 1 (got 2)"
+    assert why(PAD=2) == "'same' or 'valid' padding only: PAD must be 1 or 0 (got 2)"
     assert why(pad_w=0) == "one padding for both axes (got PAD=1x0)"
     assert "pad_w must be -1" in why(pad_w=-3)
     assert why(pad_w=1) is None
@@ -426,6 +426,44 @@ def test_forward_matches_torch(dtype, kh, block_k, C, K):
     _launch(spec, x, w, y)
     ref = torch.nn.functional.conv2d(
         x.permute(0, 3, 1, 2).float(), w.permute(0, 3, 1, 2).float(), padding=p.PAD
+    ).permute(0, 2, 3, 1)
+    assert not torch.isnan(y).any()
+    tol = 2e-2 if dtype == "bf16" else 5e-3
+    rel = float((y.float() - ref).abs().max() / ref.abs().max().clamp(min=1))
+    assert rel < tol, rel
+
+
+@_GPU
+@pytest.mark.parametrize("dtype", ["bf16", "fp16"])
+@pytest.mark.parametrize(
+    "kh,block_k,C,K",
+    [
+        (3, 128, 96, 136),  # Ho x Wo = 35 x 39: partial last row and column tiles
+        (5, 64, 72, 100),  # 33 x 37
+        (7, 64, 72, 100),  # 31 x 35
+    ],
+)
+def test_valid_padding_matches_torch(dtype, kh, block_k, C, K):
+    """PAD 0 (valid padding): the tile grid, the input window (ih0 = oh0) and
+    the store mask follow Ho / Wo = H - KH + 1 / W - KW + 1; the output starts
+    NaN, so an unwritten pixel fails, and a store past Ho / Wo would land on
+    another pixel of the packed output and break the comparison."""
+    if _gpu_arch() != "gfx950":
+        pytest.skip("needs a gfx950 GPU")
+    import torch
+
+    p = replace(_problem(C=C, K=K, KH=kh, dtype=dtype), PAD=0)
+    assert (p.Ho % 16, p.Wo % 16) != (0, 0)
+    spec = FwdPpMfmaSpec(problem=p, block_k=block_k)
+    assert fwd_pp_mfma_reason(spec) is None
+    td = torch.bfloat16 if dtype == "bf16" else torch.float16
+    torch.manual_seed(0)
+    x = torch.empty(p.N, p.H, p.W, p.cpg, dtype=td, device="cuda").uniform_(-1, 1)
+    w = torch.empty(p.kpg, kh, kh, p.cpg, dtype=td, device="cuda").uniform_(-1, 1)
+    y = torch.full((p.N, p.Ho, p.Wo, p.kpg), float("nan"), dtype=td, device="cuda")
+    _launch(spec, x, w, y)
+    ref = torch.nn.functional.conv2d(
+        x.permute(0, 3, 1, 2).float(), w.permute(0, 3, 1, 2).float(), padding=0
     ).permute(0, 2, 3, 1)
     assert not torch.isnan(y).any()
     tol = 2e-2 if dtype == "bf16" else 5e-3
