@@ -1404,6 +1404,169 @@ INSTANTIATE_TEST_SUITE_P(
         }
     });
 
+namespace
+{
+    auto packedBatchArgs(size_t batches)
+    {
+        auto args = makeMinimalClientArgs(0);
+        setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+        setOption(args, "problem-size", std::vector<std::vector<size_t>>{{16, 16, batches, 96}});
+        setOption(args, "type", rocisa::DataType::Float4);
+        for(auto name : {"a-type", "compute-input-type-A"})
+            setOption(args, name, rocisa::DataType::Float4);
+        for(auto name : {"b-type", "compute-input-type-B"})
+            setOption(args, name, rocisa::DataType::Float6);
+        setOption(args, "a-strides", std::vector<std::vector<size_t>>{{1, 96, 4096}});
+        setOption(args, "b-strides", std::vector<std::vector<size_t>>{{1, 96, 2304}});
+        setOption(args, "init-a", InitMode::One);
+        setOption(args, "init-b", InitMode::One);
+        setOption(args, "batch-mode", 1);
+        return args;
+    }
+}
+
+class DataInitializationPackedBatches : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        if(DataTypeInfo::Get(rocisa::DataType::Float4).elementSize != 0.5f
+           || DataTypeInfo::Get(rocisa::DataType::Float6).elementSize != 0.75f)
+            GTEST_SKIP() << "requires packed FP4 and FP6 storage";
+        int devices = 0;
+        if(hipGetDeviceCount(&devices) != hipSuccess || devices == 0)
+            GTEST_SKIP() << "No HIP device";
+    }
+};
+
+TEST_F(DataInitializationPackedBatches, TablePointsToEachCopiedBatch)
+{
+    using TensileLite::Client::BoundsCheckMode;
+    for(auto mode :
+        {BoundsCheckMode::Disable, BoundsCheckMode::NaN, BoundsCheckMode::GuardPageBack})
+    {
+        SCOPED_TRACE(::testing::Message() << mode);
+        auto args = packedBatchArgs(3);
+        setOption(args, "bounds-check", mode);
+        // K = 96 expands to 128 in the staged FP4 operand.
+        bool const swizzled = mode != BoundsCheckMode::Disable;
+        setOption(args, "swizzle-tensor-a", swizzled);
+        TensileLite::Client::ClientProblemFactory factory(args);
+        UploadCacheProbe                          init(args, factory);
+        auto const& problem = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+        init.prepareCPUInputs(problem);
+        auto inputs = std::dynamic_pointer_cast<TensileLite::ContractionInputs>(
+            init.prepareGPUInputs(problem));
+        ASSERT_TRUE(inputs);
+        for(size_t i = 0; i < 2; ++i)
+        {
+            auto const& desc = problem.tensors()[i];
+            SCOPED_TRACE(desc.getName());
+            auto const* first = static_cast<uint8_t const*>(i == 0 ? inputs->a : inputs->b);
+            auto        table = i == 0 ? inputs->batchA : inputs->batchB;
+            ASSERT_NE(table, nullptr);
+            std::array<void const*, 3> addresses{};
+            ASSERT_EQ(hipMemcpy(addresses.data(), table, sizeof(addresses), hipMemcpyDeviceToHost),
+                      hipSuccess);
+            size_t const batchBytes = i == 0 ? 4096 / 2 : 2304 * 3 / 4;
+            size_t const dataBytes  = i == 0 ? 16 * (swizzled ? 128 : 96) / 2 : 16 * 96 * 3 / 4;
+            auto const&  unit       = init.pristine(i, desc);
+            auto const*  valid      = static_cast<uint8_t const*>(unit.gpuInput.valid.get());
+            for(size_t b = 0; b < addresses.size(); ++b)
+            {
+                EXPECT_EQ(addresses[b], first + b * batchBytes) << "batch " << b;
+                if(addresses[b] == first + b * batchBytes)
+                {
+                    std::vector<uint8_t> expected(dataBytes), actual(dataBytes);
+                    ASSERT_EQ(hipMemcpy(expected.data(),
+                                        valid + b * batchBytes,
+                                        dataBytes,
+                                        hipMemcpyDeviceToHost),
+                              hipSuccess);
+                    ASSERT_EQ(
+                        hipMemcpy(actual.data(), addresses[b], dataBytes, hipMemcpyDeviceToHost),
+                        hipSuccess);
+                    EXPECT_TRUE(actual == expected) << "uploaded bytes of batch " << b;
+                }
+            }
+            if(mode == BoundsCheckMode::GuardPageBack)
+            {
+                auto const*  allocation = static_cast<uint8_t const*>(unit.gpuInput.current.get());
+                size_t const allocationBytes
+                    = i == 0 ? unit.maxElements / 2 : unit.maxElements * 3 / 4;
+                EXPECT_EQ(first + 2 * batchBytes + dataBytes, allocation + allocationBytes);
+            }
+        }
+    }
+}
+
+TEST_F(DataInitializationPackedBatches, SubByteBatchStartRequiresStridedAddressing)
+{
+    for(size_t operand = 0; operand < 2; ++operand)
+        for(int batchMode : {0, 1, 2})
+        {
+            SCOPED_TRACE(operand);
+            SCOPED_TRACE(batchMode);
+            auto args = packedBatchArgs(17);
+            setOption(args, "batch-mode", batchMode == 1 ? 1 : 0);
+            setOption(args, "strided-batched", batchMode != 2);
+            for(auto name : {"b-type", "compute-input-type-B"})
+                setOption(args, name, rocisa::DataType::BFloat6);
+            if(operand == 0)
+                setOption(args, "a-strides", std::vector<std::vector<size_t>>{{1, 96, 4097}});
+            else
+                setOption(args, "b-strides", std::vector<std::vector<size_t>>{{1, 96, 2306}});
+            TensileLite::Client::ClientProblemFactory factory(args);
+            DataInitialization                        init(args, factory);
+            auto const&                               problem
+                = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+            init.prepareCPUInputs(problem);
+            if(batchMode)
+                EXPECT_THROW(init.prepareGPUInputs(problem), std::invalid_argument);
+            else
+            {
+                auto inputs = std::dynamic_pointer_cast<TensileLite::ContractionInputs>(
+                    init.prepareGPUInputs(problem));
+                ASSERT_TRUE(inputs);
+                EXPECT_EQ(operand == 0 ? inputs->batchA : inputs->batchB, nullptr);
+                EXPECT_NE(operand == 0 ? inputs->batchB : inputs->batchA, nullptr);
+            }
+        }
+}
+
+TEST_F(DataInitializationPackedBatches, CachedBuffersRefreshTablesAcrossProblems)
+{
+    auto args = packedBatchArgs(17);
+    setOption(args, "batch-mode", 0);
+    setOption(args, "problem-size", std::vector<std::vector<size_t>>(3, {16, 16, 17, 96}));
+    setOption(args,
+              "a-strides",
+              std::vector<std::vector<size_t>>{{1, 96, 4096}, {1, 96, 4097}, {1, 96, 6144}});
+    setOption(args, "b-strides", std::vector<std::vector<size_t>>(3, {1, 96, 2304}));
+    TensileLite::Client::ClientProblemFactory factory(args);
+    DataInitialization                        init(args, factory);
+    ASSERT_EQ(factory.problems().size(), 3u);
+    for(size_t i = 0; i < factory.problems().size(); ++i)
+    {
+        auto* p = factory.problems()[i].get();
+        init.preProblem(p);
+        init.prepareCPUInputs(p);
+        auto inputs
+            = std::dynamic_pointer_cast<TensileLite::ContractionInputs>(init.prepareGPUInputs(p));
+        ASSERT_TRUE(inputs);
+        if(i == 1)
+            EXPECT_EQ(inputs->batchA, nullptr);
+        else
+        {
+            ASSERT_NE(inputs->batchA, nullptr);
+            void const* next{};
+            ASSERT_EQ(hipMemcpy(&next, inputs->batchA + 1, sizeof(next), hipMemcpyDeviceToHost),
+                      hipSuccess);
+            EXPECT_EQ(next, static_cast<uint8_t const*>(inputs->a) + (i == 0 ? 2048 : 3072));
+        }
+    }
+}
+
 // The unused destination tail distinguishes extent-limited copies from whole-buffer copies.
 // Sparse inputs exercise compressed data/metadata, and both rotating modes use the same uploads.
 struct CopyBoundaryParam

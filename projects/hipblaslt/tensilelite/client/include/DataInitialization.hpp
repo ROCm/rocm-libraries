@@ -377,7 +377,7 @@ namespace TensileLite
                     kind = hipMemcpyHostToDevice;
                 }
 
-                if(m_gpuInit && m_curBoundsCheck == BoundsCheckMode::Disable
+                if(m_preparedGPUProblem && m_curBoundsCheck == BoundsCheckMode::Disable
                    && !m_problemDependentData)
                 {
                     if(m_validateOutput)
@@ -389,7 +389,8 @@ namespace TensileLite
                                     problem.gemms[0],
                                     kind);
                     }
-                    return m_cachedGPUInputs;
+                    if(m_preparedGPUProblem == &problem)
+                        return m_cachedGPUInputs;
                 }
                 else
                 {
@@ -409,14 +410,15 @@ namespace TensileLite
                                hipMemcpyDeviceToDevice,
                                m_curBoundsCheck == BoundsCheckMode::Disable
                                    && !m_problemDependentData);
-                    m_gpuInit = true;
                 }
+                m_preparedGPUProblem = nullptr;
                 initializeGPUBatchedInputs(problem.gemms[0]);
 
                 if(m_cpuPtrs.empty())
                     initializeConstantInputs(problem.gemms[0]);
 
                 m_cachedGPUInputs = ConvertToProblemInputs(problem.gemms[0], true);
+                m_preparedGPUProblem = &problem;
                 return m_cachedGPUInputs;
             }
 
@@ -445,7 +447,7 @@ namespace TensileLite
                     kind = hipMemcpyHostToDevice;
                 }
 
-                if(m_gpuInit && fastPathEligible)
+                if(m_preparedGPUProblem && fastPathEligible)
                 {
                     // The cached inputs point at the batched-pointer arrays, which still hold
                     // the previous problem's batches; skipped when they are unchanged.
@@ -461,7 +463,8 @@ namespace TensileLite
                                     problem,
                                     kind);
                     }
-                    return m_cachedGPUInputs;
+                    if(m_preparedGPUProblem == &problem)
+                        return m_cachedGPUInputs;
                 }
                 else
                 {
@@ -527,8 +530,8 @@ namespace TensileLite
                                 }
                             }
                     }
-                    m_gpuInit = true;
                 }
+                m_preparedGPUProblem = nullptr;
                 {
                     ScopedTimer timer(gpuInputCategory("gpu_input_reset_batched_inputs",
                                                        "gpu_input_prep_batched_inputs"));
@@ -547,6 +550,7 @@ namespace TensileLite
                                                        "gpu_input_prep_convert_to_inputs"));
                     m_cachedGPUInputs = ConvertToProblemInputs(problem, true);
                 }
+                m_preparedGPUProblem = &problem;
                 return m_cachedGPUInputs;
             }
 
@@ -756,13 +760,12 @@ namespace TensileLite
 
             // Everything a batched-pointer array (gpuInput.batch) is built from: the start
             // pointer of batch 0 (the current buffer plus the bounds-check padding) and the
-            // tensor's batch sizes, strides and element size.
+            // tensor's batch sizes and byte strides.
             struct BatchedPointersKey
             {
                 uint8_t*            base = nullptr;
                 std::vector<size_t> batchSizes;
-                std::vector<size_t> batchStrides;
-                size_t              elementBytes = 0;
+                std::vector<size_t> batchByteStrides;
 
                 bool operator==(BatchedPointersKey const&) const = default;
             };
@@ -843,10 +846,12 @@ namespace TensileLite
             // Uploads to p.gpuInput.batch the start pointer of each batch of `tensor`, whose
             // batch 0 starts at `base`, unless p.gpuBatchKey says it already holds them (then,
             // with m_verifyUploadSkip, reads them back and throws if they differ).
-            void uploadBatchedPointers(PristineUnit&              p,
-                                       uint8_t*                   base,
-                                       TensorDescriptor const&    tensor,
-                                       std::vector<size_t> const& batchIdx);
+            // An unaddressable sub-byte batch has no pointer array in strided mode.
+            void** uploadBatchedPointers(PristineUnit&              p,
+                                         uint8_t*                   base,
+                                         TensorDescriptor const&    tensor,
+                                         std::vector<size_t> const& batchIdx,
+                                         bool                       required);
 
             void initializeCPUInputs(ContractionProblemGroupedGemm const& problem);
             void initializeCPUInputs(ContractionProblemGemm const& problem);
@@ -926,7 +931,8 @@ namespace TensileLite
             std::vector<ConstDataInitProperties>  m_cdata;
 
             bool m_cpuInit = false;
-            bool m_gpuInit = false;
+            // Independent data can span problems; each problem still needs its own batch geometry.
+            ContractionProblem const* m_preparedGPUProblem = nullptr;
 
             std::shared_ptr<ProblemInputs> m_cachedGPUInputs;
 
