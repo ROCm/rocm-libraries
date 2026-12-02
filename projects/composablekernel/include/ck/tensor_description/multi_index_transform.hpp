@@ -1983,8 +1983,9 @@ struct ConvBwdDataImplicitGemmOutTransform
         {
             LowerIndex idx_low;
             CalculateLowerIndex(idx_low, idx_up);
-            // Unsigned compares check both bounds: a negative or poisoned index becomes >= 2^30,
-            // larger than any valid length.
+            // Unsigned compares check both bounds: a negative index converted to uint32_t is
+            // >= 2^31, larger than any valid length, and a poisoned (GEMM padding) Ho coordinate
+            // is >= Ho_ by construction, see Poison().
             return static_cast<uint32_t>(idx_low[I1]) < static_cast<uint32_t>(Ho_) &&
                    static_cast<uint32_t>(idx_low[I2]) < static_cast<uint32_t>(Wo_);
         }
