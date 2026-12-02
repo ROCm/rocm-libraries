@@ -28,9 +28,11 @@
 #include "UserDrivenTuningParser.hpp"
 #include "check_numerics_matrix.hpp"
 #include "exceptions.hpp"
+#include "emulation.hpp"
 #include "handle.h"
 #include "hipblaslt/hipblaslt-ext-op.h"
 #include "hipblaslt_internal.hpp"
+#include "utility.hpp" /* fixedPointEmulatedComputeDataType */
 #include "rocblaslt_mat_utils.hpp"
 
 #include <hip/hip_runtime_api.h>
@@ -351,7 +353,7 @@ namespace
  *******************************************************************************/
 struct hipblasLtFusionDescriptor
 {
-    std::vector<hipblasLtFuseableEpilogue_t> stages;
+    std::vector<hipblasLtFuseableEpilogue_t> epilogue_stages;
     std::vector<hipblasLtFuseablePrologue_t> prologue_stages;
 
     // HIPBLASLT_FUSEABLE_EPILOGUE_A2A_PREFIX parameters. The per-rank arrays are
@@ -373,7 +375,7 @@ namespace
 {
     bool fused_epilogue_has_stage(const hipblasLtFusionDescriptor* d, hipblasLtFuseableEpilogue_t e)
     {
-        for(auto s : d->stages)
+        for(auto s : d->epilogue_stages)
             if(s == e)
                 return true;
         return false;
@@ -415,7 +417,7 @@ namespace
     bool fused_epilogue_stage_composes(const hipblasLtFusionDescriptor* desc,
                                        hipblasLtFuseableEpilogue_t      stage)
     {
-        if(desc->stages.empty())
+        if(desc->epilogue_stages.empty())
             return true;
         if(stage == HIPBLASLT_FUSEABLE_EPILOGUE_A2A_PREFIX)
             return false;
@@ -625,17 +627,17 @@ namespace
 
     // Runs the checks a matmul carrying a fused epilogue or prologue owes before
     // it is dispatched. A descriptor with no communicating stage passes through.
-    hipblasStatus_t validate_fused_epilogue_dispatch(hipblasLtHandle_t       handle,
-                                                     hipblasLtMatmulDesc_t   matmulDesc,
-                                                     hipblasLtMatrixLayout_t Bdesc,
-                                                     hipblasLtMatrixLayout_t Ddesc)
+    hipblasStatus_t validate_fusion_dispatch(hipblasLtHandle_t       handle,
+                                             hipblasLtMatmulDesc_t   matmulDesc,
+                                             hipblasLtMatrixLayout_t Bdesc,
+                                             hipblasLtMatrixLayout_t Ddesc)
     {
         if(matmulDesc == nullptr)
             return HIPBLAS_STATUS_SUCCESS;
 
         const rocblaslt_matmul_desc desc = (rocblaslt_matmul_desc)matmulDesc;
-        RocblasltFusedEpilogueInfo  info;
-        if(!rocblaslt_resolve_fused_epilogue(desc->fused_epilogue, desc->fused_prologue, info))
+        RocblasltFusionInfo         info;
+        if(!rocblaslt_resolve_fusion(desc->fused_epilogue, desc->fused_prologue, info))
             return HIPBLAS_STATUS_SUCCESS;
 
         if(info.misattached)
@@ -648,7 +650,7 @@ namespace
 
         switch(info.mode)
         {
-        case RocblasltFusedEpilogueInfo::Mode::GemmA2A:
+        case RocblasltFusionInfo::Mode::GemmA2A:
         {
             const hipblasStatus_t contents = validate_fused_epilogue_contents(desc->fused_epilogue);
             if(contents != HIPBLAS_STATUS_SUCCESS)
@@ -656,12 +658,12 @@ namespace
             return validate_fused_a2a_launch(
                 (rocblaslt_handle)handle, desc->fused_epilogue, (rocblaslt_matrix_layout)Ddesc);
         }
-        case RocblasltFusedEpilogueInfo::Mode::A2AGemm:
+        case RocblasltFusionInfo::Mode::A2AGemm:
             return validate_fused_prologue_launch((rocblaslt_handle)handle,
                                                   desc->fused_prologue,
                                                   (rocblaslt_matrix_layout)Bdesc,
                                                   (rocblaslt_matrix_layout)Ddesc);
-        case RocblasltFusedEpilogueInfo::Mode::Disabled:
+        case RocblasltFusionInfo::Mode::Disabled:
             break;
         }
         return HIPBLAS_STATUS_SUCCESS;
@@ -670,9 +672,9 @@ namespace
 
 // The pointers alias the descriptor's own storage; they stay valid only as long as
 // the descriptor does.
-bool rocblaslt_resolve_fused_epilogue(const hipblasLtFusionDescriptor* epilogue,
-                                      const hipblasLtFusionDescriptor* prologue,
-                                      RocblasltFusedEpilogueInfo&      out)
+bool rocblaslt_resolve_fusion(const hipblasLtFusionDescriptor* epilogue,
+                              const hipblasLtFusionDescriptor* prologue,
+                              RocblasltFusionInfo&             out)
 {
     if(epilogue == nullptr && prologue == nullptr)
         return false;
@@ -683,10 +685,10 @@ bool rocblaslt_resolve_fused_epilogue(const hipblasLtFusionDescriptor* epilogue,
         = prologue && fused_prologue_has_stage(prologue, HIPBLASLT_FUSEABLE_PROLOGUE_A2A_PREFIX);
 
     out.misattached = (epilogue && !epilogue->prologue_stages.empty())
-                      || (prologue && !prologue->stages.empty()) || (gemmA2A && a2aGemm);
-    out.mode = a2aGemm   ? RocblasltFusedEpilogueInfo::Mode::A2AGemm
-               : gemmA2A ? RocblasltFusedEpilogueInfo::Mode::GemmA2A
-                         : RocblasltFusedEpilogueInfo::Mode::Disabled;
+                      || (prologue && !prologue->epilogue_stages.empty()) || (gemmA2A && a2aGemm);
+    out.mode = a2aGemm   ? RocblasltFusionInfo::Mode::A2AGemm
+               : gemmA2A ? RocblasltFusionInfo::Mode::GemmA2A
+                         : RocblasltFusionInfo::Mode::Disabled;
 
     const hipblasLtFusionDescriptor* desc = a2aGemm || epilogue == nullptr ? prologue : epilogue;
     out.a2aSdmaQueues     = desc->a2a_queues.empty() ? nullptr : desc->a2a_queues.data();
@@ -700,24 +702,22 @@ bool rocblaslt_resolve_fused_epilogue(const hipblasLtFusionDescriptor* epilogue,
     return true;
 }
 
-rocblaslt_status rocblaslt_validate_fused_epilogue_dispatch(rocblaslt_handle        handle,
-                                                            rocblaslt_matmul_desc   matmulDesc,
-                                                            rocblaslt_matrix_layout matB,
-                                                            rocblaslt_matrix_layout matD)
+rocblaslt_status rocblaslt_validate_fusion_dispatch(rocblaslt_handle        handle,
+                                                    rocblaslt_matmul_desc   matmulDesc,
+                                                    rocblaslt_matrix_layout matB,
+                                                    rocblaslt_matrix_layout matD)
 {
-    return validate_fused_epilogue_dispatch((hipblasLtHandle_t)handle,
-                                            (hipblasLtMatmulDesc_t)matmulDesc,
-                                            (hipblasLtMatrixLayout_t)matB,
-                                            (hipblasLtMatrixLayout_t)matD)
+    return validate_fusion_dispatch((hipblasLtHandle_t)handle,
+                                    (hipblasLtMatmulDesc_t)matmulDesc,
+                                    (hipblasLtMatrixLayout_t)matB,
+                                    (hipblasLtMatrixLayout_t)matD)
                    == HIPBLAS_STATUS_SUCCESS
                ? rocblaslt_status_success
                : rocblaslt_status_invalid_value;
 }
 #endif
 
-#ifdef __cplusplus
 extern "C" {
-#endif
 
 #define RETURN_IF_HIPBLASLT_ERROR(INPUT_STATUS_FOR_CHECK)              \
     {                                                                  \
@@ -1145,7 +1145,7 @@ try
     }
     else
     {
-        desc->stages.push_back(epilogue);
+        desc->epilogue_stages.push_back(epilogue);
     }
 
     rocblaslt::Debug::Instance().markerStop();
@@ -1167,7 +1167,7 @@ try
     {
         status = HIPBLAS_STATUS_INVALID_VALUE;
     }
-    else if(!desc->prologue_stages.empty() || !desc->stages.empty())
+    else if(!desc->prologue_stages.empty() || !desc->epilogue_stages.empty())
     {
         log_error(__func__, "prologue stage does not compose with the stages already added");
         status = HIPBLAS_STATUS_INVALID_VALUE;
@@ -1522,8 +1522,7 @@ try
     // Everything a communicating stage can be judged on before a solution exists
     // is judged here: an all-to-all's extent participates in tile selection, so a
     // request that cannot be served must not come back as a usable algo.
-    hipblasStatus_t fused_status
-        = validate_fused_epilogue_dispatch(handle, matmulDesc, Bdesc, Ddesc);
+    hipblasStatus_t fused_status = validate_fusion_dispatch(handle, matmulDesc, Bdesc, Ddesc);
     if(fused_status != HIPBLAS_STATUS_SUCCESS)
     {
         rocblaslt::Debug::Instance().markerStop();
@@ -1566,6 +1565,52 @@ try
         requestedAlgoCount,
         (rocblaslt_matmul_heuristic_result*)heuristicResultsArray,
         returnAlgoCount));
+
+    /* FP64 emulation workspace override. Only inspect descriptors after the
+     * normal heuristic path has accepted the caller's arguments.  Pointer-array
+     * layouts are never emulated (see rocblaslt_matmul_impl), so they keep the
+     * native workspace size. */
+    if(status == HIPBLAS_STATUS_SUCCESS && handle && matmulDesc && Adesc && Bdesc && Cdesc
+       && Ddesc && heuristicResultsArray && returnAlgoCount
+       && reinterpret_cast<const _rocblaslt_matrix_layout*>(Adesc)->batch_mode
+              == HIPBLASLT_BATCH_MODE_STRIDED)
+    {
+        const auto* h = reinterpret_cast<const _rocblaslt_handle*>(handle);
+        /* Read layout dimensions directly from the internal struct — the public
+         * get_attribute API only exposes attributes managed via set_attribute;
+         * creation-time fields (m, n, type) live in the struct itself.        */
+        const auto* A_layout = reinterpret_cast<const _rocblaslt_matrix_layout*>(Adesc);
+        const auto* B_layout = reinterpret_cast<const _rocblaslt_matrix_layout*>(Bdesc);
+        const auto* C_layout = reinterpret_cast<const _rocblaslt_matrix_layout*>(Cdesc);
+        const auto* D_layout = reinterpret_cast<const _rocblaslt_matrix_layout*>(Ddesc);
+        const auto* desc_ptr = reinterpret_cast<const _rocblaslt_matmul_desc*>(matmulDesc);
+
+        const int64_t     m           = static_cast<int64_t>(D_layout->m);
+        const int64_t     n           = static_cast<int64_t>(D_layout->n);
+        const int64_t     k           = (desc_ptr->op_A == HIPBLAS_OP_N)
+                                        ? static_cast<int64_t>(A_layout->n)
+                                        : static_cast<int64_t>(A_layout->m);
+        const int32_t                batch_count  = A_layout->batch_count;
+        const rocblaslt_compute_type compute_type = desc_ptr->compute_type;
+
+        const FixedPointEmulationSettings emulDecision =
+            fixedPointEmulationDecision(h, desc_ptr, compute_type,
+                                        A_layout->type, B_layout->type, C_layout->type,
+                                        D_layout->type,
+                                        m, n, k, batch_count,
+                                          reinterpret_cast<const _rocblaslt_matmul_preference*>(pref)->max_workspace_bytes);
+        if(emulDecision.status != rocblaslt_status_success)
+            return RocBlasLtStatusToHIPStatus(emulDecision.status);
+        if(emulDecision.apply && *returnAlgoCount > 0)
+        {
+            const size_t emul_ws = fixedPointEmulationWorkspaceSize(
+                h, fixedPointEmulatedComputeDataType(compute_type), desc_ptr->op_A, desc_ptr->op_B,
+                                           m, n, k, emulDecision);
+            for(int i = 0; i < *returnAlgoCount; ++i)
+                heuristicResultsArray[i].workspaceSize = emul_ws;
+        }
+    }
+
     rocblaslt::Debug::Instance().markerStop();
     return status;
 }
@@ -1596,7 +1641,7 @@ try
     hipblasStatus_t return_status = HIPBLAS_STATUS_SUCCESS;
 
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
-    return_status = validate_fused_epilogue_dispatch(handle, matmul_descr, matB, matD);
+    return_status = validate_fusion_dispatch(handle, matmul_descr, matB, matD);
     if(return_status != HIPBLAS_STATUS_SUCCESS)
     {
         rocblaslt::Debug::Instance().markerStop();
@@ -1895,6 +1940,101 @@ catch(...)
     return exception_to_hipblas_status();
 }
 
-#ifdef __cplusplus
+/* =========================================================================
+ * Emulation API — per-matmul settings live in a hipblasLtEmulationDesc_t
+ * (hipblasLtEmulationDescCreate / ...SetAttribute with HIPBLASLT_EMULATION_DESC_*),
+ * attached to a matmul descriptor via HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR.
+ * The old handle-level setters have been removed.
+ * ========================================================================= */
+
+/* Forward declarations: emulation descriptor helpers (rocblaslt_auxiliary.cpp,
+ * same shared library, same extern "C" block). */
+rocblaslt_status rocblaslt_emulation_desc_create(hipblasLtEmulationDesc_t* desc);
+rocblaslt_status rocblaslt_emulation_desc_destroy(hipblasLtEmulationDesc_t desc);
+rocblaslt_status rocblaslt_emulation_desc_set_attribute(hipblasLtEmulationDesc_t           desc,
+                                                        hipblasLtEmulationDescAttributes_t attr,
+                                                        const void*                        buf,
+                                                        size_t sizeInBytes);
+rocblaslt_status rocblaslt_emulation_desc_get_attribute(hipblasLtEmulationDesc_t           desc,
+                                                        hipblasLtEmulationDescAttributes_t attr,
+                                                        void*   buf,
+                                                        size_t  sizeInBytes,
+                                                        size_t* sizeWritten);
+
+hipblasStatus_t hipblasLtEmulationDescCreate(hipblasLtEmulationDesc_t* desc)
+{
+    auto st = rocblaslt_emulation_desc_create(desc);
+    return (st == rocblaslt_status_success) ? HIPBLAS_STATUS_SUCCESS : HIPBLAS_STATUS_ALLOC_FAILED;
 }
-#endif
+
+hipblasStatus_t hipblasLtEmulationDescDestroy(hipblasLtEmulationDesc_t desc)
+{
+    rocblaslt_emulation_desc_destroy(desc);
+    return HIPBLAS_STATUS_SUCCESS;
+}
+
+hipblasStatus_t hipblasLtEmulationDescSetAttribute(hipblasLtEmulationDesc_t           desc,
+                                                    hipblasLtEmulationDescAttributes_t attr,
+                                                    const void*                        buf,
+                                                    size_t                             sizeInBytes)
+{
+    auto st = rocblaslt_emulation_desc_set_attribute(desc, attr, buf, sizeInBytes);
+    return (st == rocblaslt_status_success) ? HIPBLAS_STATUS_SUCCESS
+                                             : HIPBLAS_STATUS_INVALID_VALUE;
+}
+
+hipblasStatus_t hipblasLtEmulationDescGetAttribute(hipblasLtEmulationDesc_t           desc,
+                                                    hipblasLtEmulationDescAttributes_t attr,
+                                                    void*                              buf,
+                                                    size_t                             sizeInBytes,
+                                                    size_t*                            sizeWritten)
+{
+    auto st = rocblaslt_emulation_desc_get_attribute(desc, attr, buf, sizeInBytes, sizeWritten);
+    return (st == rocblaslt_status_success) ? HIPBLAS_STATUS_SUCCESS
+                                             : HIPBLAS_STATUS_INVALID_VALUE;
+}
+
+
+size_t hipblasLtEmulationWorkspaceSize(hipblasLtHandle_t     handle,
+                                       hipblasLtMatmulDesc_t matmulDesc,
+                                       hipDataType           computeInputType,
+                                       int64_t               m,
+                                       int64_t               n,
+                                       int64_t               k,
+                                       int32_t               batch_count)
+try
+{
+    if(m < 0 || n < 0 || k < 0) return 0;
+    /* Only FP64/FP32 emulation is supported; reject any other input type. */
+    if(computeInputType != HIP_R_64F && computeInputType != HIP_R_32F) return 0;
+    /* batch_count != 1: emulation only supports non-batched GEMMs for now.
+     * Return 0 so callers can detect the unsupported configuration.
+     * Reserved for future batched support. */
+    if(batch_count != 1) return 0;
+    /* Resolve emulation settings via the canonical decision function.
+     * Reads from matmulDesc (if non-null) then falls back to env vars.
+     * Returns 0 when emulation is disabled for this type or the device is
+     * unsupported. */
+    const auto* h    = reinterpret_cast<const _rocblaslt_handle*>(handle);
+    const auto* desc = reinterpret_cast<const _rocblaslt_matmul_desc*>(matmulDesc);
+    const hipblasOperation_t opA = desc ? desc->op_A : HIPBLAS_OP_N;
+    const hipblasOperation_t opB = desc ? desc->op_B : HIPBLAS_OP_N;
+    /* Compute type: taken from matmulDesc when given (it must emulate the
+     * requested input type); without a descriptor the query is treated as a
+     * request for fixed-point emulation of computeInputType.                 */
+    const rocblaslt_compute_type ctype
+        = desc ? desc->compute_type
+               : (computeInputType == HIP_R_64F ? rocblaslt_compute_f64_emulated_fixedpoint
+                                                : rocblaslt_compute_f32_emulated_fixedpoint);
+    if(fixedPointEmulatedComputeDataType(ctype) != computeInputType) return 0;
+    const FixedPointEmulationSettings d = fixedPointEmulationDecision(
+        h, desc, ctype, computeInputType, computeInputType, computeInputType, computeInputType,
+        m, n, k, 1, ~size_t{0});
+    if(d.status != rocblaslt_status_success || !d.apply) return 0;
+    return fixedPointEmulationWorkspaceSize(h, computeInputType, opA, opB, m, n, k, d);
+}
+catch(...)
+{
+    return 0;
+}
+}
