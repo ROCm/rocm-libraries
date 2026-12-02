@@ -766,9 +766,9 @@ TEST_F(TestGpuHipblasltMxMatmulPlanBuilder, IsApplicableAcceptsEveryLayoutOnGfx9
     }
     for(const bool mnContiguousScales : {false, true})
     {
-        auto fb = createMxGraphWithLayout(
+        const auto fb = createMxGraphWithLayout(
             MxOperandLayout::K_K, DT::FP4_E2M1, DT::HALF, DT::UNSET, mnContiguousScales);
-        GraphWrapper const graph(fb.GetBufferPointer(), fb.GetSize());
+        const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
         EXPECT_TRUE(_builder.isApplicable(_handle, graph))
             << "FP4_E2M1 K_K mnContiguousScales=" << mnContiguousScales;
     }

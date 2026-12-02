@@ -392,9 +392,9 @@ TEST(TestMxMatmulParams, ScaleFormatForArchTypesAndLayouts)
     };
     for(const auto& row : rows)
     {
-        auto fb
+        const auto fb
             = createMxGraphWithLayout(row.layout, row.a, DT::HALF, row.b, row.mnContiguousScales);
-        GraphWrapper const graph(fb.GetBufferPointer(), fb.GetSize());
+        const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
         const auto [xA, xB] = mxInputs(graph);
         EXPECT_EQ(mxScaleFormatFor(row.arch, xA, xB), row.expected)
             << row.arch << " " << toString(row.layout) << " "
@@ -404,9 +404,9 @@ TEST(TestMxMatmulParams, ScaleFormatForArchTypesAndLayouts)
     }
 
     // Padded K-contiguous A and B (packedMxOrder gives no order) are not eligible.
-    auto fb = createValidMxMatmulGraph(
+    const auto fb = createValidMxMatmulGraph(
         {32, 128}, {136, 1}, {128, 32}, {1, 136}, {32, 32}, {32, 1}, {32, 4}, {4, 32});
-    GraphWrapper const graph(fb.GetBufferPointer(), fb.GetSize());
+    const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto [xA, xB] = mxInputs(graph);
     EXPECT_EQ(mxScaleFormatFor("gfx950", xA, xB), F::NATURAL);
 }
@@ -548,13 +548,13 @@ TEST_F(TestGpuMxMatmulPlan, SelectsScaleFormatByProblemOnGfx950)
     {
         GTEST_SKIP() << "gfx950-only check";
     }
-    HipblasltMxMatmulPlanBuilder const builder;
+    const HipblasltMxMatmulPlanBuilder builder;
     for(const auto& [layout, expected] :
         {std::pair{MxOperandLayout::K_K, MxScaleFormat::SWIZZLED_GFX950},
          std::pair{MxOperandLayout::MN_MN, MxScaleFormat::NATURAL}})
     {
-        auto fb = createMxGraphWithLayout(layout);
-        GraphWrapper const graph(fb.GetBufferPointer(), fb.GetSize());
+        const auto fb = createMxGraphWithLayout(layout);
+        const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
         const auto [xA, xB] = mxInputs(graph);
         EXPECT_EQ(selectMxScaleFormat(_handle, xA, xB), expected) << toString(layout);
 
@@ -910,8 +910,8 @@ MxExecution execute(const HipdnnEnginePluginHandle& handle,
     const auto deviceBytes = [&in](const std::vector<uint8_t>& codes) {
         return in.shape.xType == DT::FP4_E2M1 ? packFp4(codes) : codes;
     };
-    auto a = upload(deviceBytes(inMemoryOrder(in.a, m, k, s.aKContiguous)));
-    auto b = upload(deviceBytes(inMemoryOrder(in.b, k, n, !s.bKContiguous)));
+    const auto a = upload(deviceBytes(inMemoryOrder(in.a, m, k, s.aKContiguous)));
+    const auto b = upload(deviceBytes(inMemoryOrder(in.b, k, n, !s.bKContiguous)));
     auto scaleA = upload(inMemoryOrder(in.scaleA, m, kBlocks, s.scaleAKContiguous));
     auto scaleB = upload(inMemoryOrder(in.scaleB, kBlocks, n, !s.scaleBKContiguous));
     // C starts far from any result, so a matmul that adds to it (beta != 0) changes C.
