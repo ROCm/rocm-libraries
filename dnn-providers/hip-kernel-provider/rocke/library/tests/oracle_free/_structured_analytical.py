@@ -37,17 +37,21 @@ from types import MappingProxyType
 import numpy as np
 from rocke.numeric.bf16 import f32_to_bf16
 
-from ._analytical import _FORMAT, decode_bits, target_bits
+from ._analytical import (
+    _FORMAT,
+    UniformMutation,
+    decode_bits,
+    legal_interval,
+    target_bits,
+)
 from ._structured_shapes import (
     BASIS_OFFSETS,
     QUICK_SHAPES,
     DenseShape,
-    MaskMutation,
     Observation,
     SpecFingerprint,
     basis_offset,
     validate_observation,
-    legal_interval,
     exposure_values,
 )
 
@@ -800,13 +804,24 @@ class StructuredCase:
         elif self.late:
             raise ValueError("late applies to the late-max fixture only")
 
-    # The shape protocol the subject adapter reads.
+    # What the subject adapter reads from a case (``DenseCase`` of
+    # ``_dense_subject.py``): the shape, dtype, mask and scope of the base.
+    batch = property(lambda self: self.base.batch)
+    seqlen_q = property(lambda self: self.base.seqlen_q)
+    seqlen_k = property(lambda self: self.base.seqlen_k)
+    nhead_q = property(lambda self: self.base.nhead_q)
+    nhead_k = property(lambda self: self.base.nhead_k)
+    head_dim = property(lambda self: self.base.head_dim)
     output_shape = property(lambda self: self.base.output_shape)
     key_shape = property(lambda self: self.base.key_shape)
     dtype = property(lambda self: self.base.dtype)
     mask = property(lambda self: self.base.mask)
     window = property(lambda self: self.base.window)
     head_scale_exponents = property(lambda self: self.base.head_scale_exponents)
+
+    def require_scope(self) -> None:
+        """Refuse a case whose shape is outside the two quick shapes."""
+        self.base.require_scope()
 
     @property
     def residue_shift(self) -> int:
@@ -868,7 +883,7 @@ _OMITTED_WALSH_BLOCK = {
 _WALSH_BLOCK = 16
 # The one-key mask-boundary mutations, as changes of the legal key interval.
 _BOUNDARY_MUTATION = {
-    mutation: MaskMutation(mutation.value)
+    mutation: UniformMutation(mutation.value)
     for mutation in (
         StructuredMutation.INCLUDE_FUTURE_KEY,
         StructuredMutation.EXCLUDE_LAST_KEY,
