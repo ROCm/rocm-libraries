@@ -317,6 +317,37 @@ TEST(TestGfx942ConvDgradGeometry, TheKmdHoldsCplButNoneOfGfx1250sKnobs)
     EXPECT_FALSE(dgrad::parseAotInstance(catalog::FieldsMetadata{negative}, dgrad::GFX942));
 }
 
+TEST(TestGfx942ConvDgradGeometry, Gfx950sInstructionsAreRefused)
+{
+    // gfx942 ships gfx950's pipelines but has neither the 16x16x32 MFMA fold_k32 emits nor
+    // the ds_read_b64_tr_b16 dgrad_weights_lds stages with. Each gfx950 kernel stating one,
+    // given gfx942's cpl field, is refused on gfx942 for those knobs alone: cleared, it parses.
+    ASSERT_FALSE(dgrad::GFX942.hasMfma16x16x32);
+    ASSERT_FALSE(dgrad::GFX942.hasDsReadTr);
+    for(const auto& stated : std::vector<std::pair<std::string, std::string>>{
+            {"reorganize", "fold_k32"},
+            {"reorganize_rtc", "fold_k32"},
+            {"grouped_dgrad_mfma", "fold_k32"},
+            {"dgrad_mfma_rtc", "fold_k32"},
+            {"grouped_dgrad_fused", "fold_k32"},
+            {"grouped_dgrad_fused", "dgrad_weights_lds"},
+            {"grouped_dgrad_4c", "dgrad_weights_lds"}})
+    {
+        const auto& [variant, knob] = stated;
+        SCOPED_TRACE(testing::Message() << variant << " " << knob);
+        const auto& entry = catalog::firstEntry("fp16", [&stated](const catalog::Entry& e) {
+            return e.text("direct_variant") == stated.first && e.integer(stated.second) == 1;
+        });
+        auto fields = entry.fields;
+        fields["cpl"] = int64_t{0};
+        EXPECT_FALSE(dgrad::parseAotInstance(catalog::FieldsMetadata{fields}, dgrad::GFX942));
+        // (A fused kernel may state both.)
+        fields["fold_k32"] = int64_t{0};
+        fields["dgrad_weights_lds"] = int64_t{0};
+        EXPECT_TRUE(dgrad::parseAotInstance(catalog::FieldsMetadata{fields}, dgrad::GFX942));
+    }
+}
+
 TEST(TestGfx942ConvDgradGeometry, UnknownOrIncompleteMetadataIsRefused)
 {
     const auto& implicit = catalog::firstEntry(
