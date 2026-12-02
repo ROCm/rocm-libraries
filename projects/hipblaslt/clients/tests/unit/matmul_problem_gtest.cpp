@@ -443,6 +443,32 @@ TEST(HostUnitMatmulPreparation, smoke_PassesClampLimitsScalesAndAuxLayoutToExtEp
     EXPECT_EQ(epilogue.getScalingBType(), HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0);
 }
 
+TEST(HostUnitMatmulPreparation, smoke_EncodesWidePackedAuxiliaryStrideWithoutNarrowing)
+{
+    auto arguments            = baseArguments();
+    arguments.batch_count     = 2;
+    arguments.use_e           = true;
+    arguments.aux_type        = HIP_R_16F;
+    arguments.activation_type = hipblaslt_activation_type::gelu;
+    arguments.lde[0]          = (int64_t{1} << 30) + 1;
+    arguments.stride_e[0]     = 0;
+
+    auto makeEpilogue = [&] {
+        const auto problems = hipblaslt::client::normalizeMatmulProblems(arguments);
+        return hipblaslt::client::makeExtEpilogue(
+            arguments, problems.front(), hipblaslt::client::matmulEpilogue(arguments));
+    };
+    auto epilogue = makeEpilogue();
+    EXPECT_EQ(epilogue.getAuxLeadingDimension(), arguments.lde[0]);
+    EXPECT_EQ(epilogue.getAuxBatchStride(), 0);
+
+    arguments.stride_e[0] = arguments.lde[0] * arguments.N[0] + 1;
+    EXPECT_THROW(makeEpilogue(), std::overflow_error);
+    arguments.stride_e[0] = 0;
+    arguments.lde[0]      = int64_t{1} << 31;
+    EXPECT_THROW(makeEpilogue(), std::overflow_error);
+}
+
 TEST(HostUnitMatmulPreparation, smoke_UsesPhysicalMxScaleStoragePlansForEveryTranspose)
 {
     using hipblaslt::hostnumerics::MxScaleStorageLayout;

@@ -151,9 +151,23 @@ namespace hipblaslt::client
             epilogue.setBiasDataType(arguments.bias_type);
         if(problem.auxiliary)
         {
+            const auto& auxiliary = *problem.auxiliary;
+            const auto  ld        = auxiliary.leadingDimension();
+            auto        stride    = auxiliary.batchStride();
+            if(ld > std::numeric_limits<int>::max())
+                throw std::overflow_error(
+                    "Auxiliary leading dimension exceeds the GemmEpilogue range.");
+            if(stride > std::numeric_limits<int>::max())
+            {
+                // A zero stride asks the extension to compute the packed stride in 64 bits.
+                if(stride != ld * auxiliary.columns())
+                    throw std::overflow_error(
+                        "Auxiliary batch stride exceeds the GemmEpilogue range.");
+                stride = 0;
+            }
             epilogue.setAuxDataType(arguments.aux_type);
-            epilogue.setAuxLeadingDimension(problem.auxiliary->leadingDimension());
-            epilogue.setAuxBatchStride(problem.auxiliary->batchStride());
+            epilogue.setAuxLeadingDimension(static_cast<int>(ld));
+            epilogue.setAuxBatchStride(static_cast<int>(stride));
         }
         epilogue.setScalingAType(matmulScaleMode(arguments.scaleA));
         epilogue.setScalingBType(matmulScaleMode(arguments.scaleB));
