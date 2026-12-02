@@ -28,6 +28,8 @@ nanobind = pytest.importorskip("nanobind")
 _SOURCE = pathlib.Path(__file__).resolve().parents[1]
 _ROCM = os.environ.get("ROCM_PATH") or _build_info.ROCM_ROOT
 _HEADER = os.path.join(_build_info.INCLUDE_DIR, "hipblaslt", "hipblaslt-version.h")
+# The install the bindings were built against, which invoke build puts outside ROCm.
+_HIPBLASLT_ROOT = os.path.dirname(_build_info.INCLUDE_DIR)
 
 _CONFIG = """
 add_library(roc::hipblaslt {type} IMPORTED)
@@ -61,9 +63,7 @@ def _fake_prefix(root: pathlib.Path, type: str = "SHARED") -> pathlib.Path:
 def _configure(
     build: pathlib.Path, *args: str, **env: str
 ) -> subprocess.CompletedProcess:
-    environ = {
-        k: v for k, v in os.environ.items() if k not in ("hipblaslt_ROOT", "ROCM_HOME")
-    }
+    environ = {k: v for k, v in os.environ.items() if k != "ROCM_HOME"}
     return subprocess.run(
         [
             "cmake",
@@ -77,7 +77,7 @@ def _configure(
             f"-Dnanobind_DIR={nanobind.cmake_dir()}",
             *args,
         ],
-        env={**environ, "ROCM_PATH": _ROCM, **env},
+        env={**environ, "ROCM_PATH": _ROCM, "hipblaslt_ROOT": _HIPBLASLT_ROOT, **env},
         capture_output=True,
         text=True,
         timeout=300,
