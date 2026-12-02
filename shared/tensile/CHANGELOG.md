@@ -2,6 +2,10 @@
 
 ## Tensile 4.50.0
 
+### Resolved issues
+
+- Fixed source kernels on gfx12 silently skipping work-groups when the grid has more than 65535 work-groups in Y or Z. The work-group id in Y and Z has only 16 bits on gfx12. The host now folds such grids into Y and Z of at most 65535 and source kernels recover their work-group ids from the folded grid. Assembly kernels on gfx12 still use 16-bit ids, so the host raises an error for grids they cannot cover instead of launching them.
+
 ## Tensile 4.49.0
 
 ## Tensile 4.48.0

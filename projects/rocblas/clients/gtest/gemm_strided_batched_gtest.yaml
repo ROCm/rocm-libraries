@@ -774,6 +774,23 @@ Tests:
   use_hipblaslt: [ 0, 1 ]
   os_flags: LINUX
 
+# gfx12 has only 16 bits for the work-group ids in grid Y and Z; N / MT1 > 65535 needs folding
+# across the batch as well.
+- name: gemm_strided_batched_grid_y_16bit
+  category: pre_checkin
+  function:
+    - gemm_strided_batched: *single_precision
+    - gemm_strided_batched_ex: *nonint8_real_precisions
+  matrix_size:
+    - { M: 8, N: 4400000, K: 8, lda: 8, ldb: 8, ldc: 8, ldd: 8, stride_a: 64, stride_b: 35200000, stride_c: 35200000, stride_d: 35200000 }
+  transA: N
+  transB: N
+  alpha: 1
+  beta: [ 0, 2 ]
+  batch_count: [ 2 ]
+  pointer_mode_host: false
+  os_flags: LINUX
+
 - name: gemm_strided_batched_repeatability_check
   category: stress
   function:
