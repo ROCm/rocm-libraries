@@ -274,9 +274,16 @@ namespace TensileLite
                                              + std::to_string(kBlocks) + " covers "
                                              + std::to_string(mnExtent * kBlocks) + " of "
                                              + std::to_string(natural.size()) + " scales");
-                // Slow and fast describe the natural layout (see preSwizzleScalesGFX1250).
-                return DGen::preSwizzleScalesGFX1250(
-                    natural, kIsRows ? mnExtent : kBlocks, kIsRows ? kBlocks : mnExtent, mxBlock);
+                // The swizzle groups K blocks in every orientation (one lane's scale register
+                // holds the 128 / mxBlock K blocks of a WMMA K step), so it reads [MN][K block],
+                // as the in-memory swizzle of the canonical scales in prepareGPUInputs does.
+                if(kIsRows)
+                    return DGen::preSwizzleScalesGFX1250(natural, mnExtent, kBlocks, mxBlock);
+                std::vector<uint8_t> mnMajor(natural.size());
+                for(size_t kb = 0; kb < kBlocks; ++kb)
+                    for(size_t mn = 0; mn < mnExtent; ++mn)
+                        mnMajor[mn * kBlocks + kb] = natural[kb * mnExtent + mn];
+                return DGen::preSwizzleScalesGFX1250(mnMajor, mnExtent, kBlocks, mxBlock);
             }
             inline float decodeMXElement(rocisa::DataType dataType,
                                          uint8_t const*   scalePtr,

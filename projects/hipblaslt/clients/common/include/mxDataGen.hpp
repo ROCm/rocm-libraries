@@ -67,8 +67,9 @@ inline uint32_t mxSeedIndex(bool isMatrixA, int64_t batch, int64_t batchStride)
 // Scale blocks always run along K, and a partial trailing K block gets its own scale, so the
 // unswizzled output holds MN * ceil(K / block) scales: (mn, kBlock) at mn * kBlocks + kBlock with
 // K along the stored rows (transposed A or non-transposed B), at kBlock * MN + mn with K along
-// the stored columns (non-transposed A or transposed B). The GFX1250 swizzle starts from that
-// layout; the GFX950 swizzle reads [MN][K block] (mn * kBlocks + kBlock) in both orientations.
+// the stored columns (non-transposed A or transposed B). The GFX950 and GFX1250 swizzles both read
+// [MN][K block] (mn * kBlocks + kBlock) in both orientations, so the GFX1250 swizzle groups
+// 128 / block K blocks per MN element either way.
 // Data and scales are generated from the logical dense dimensions, then data
 // and reference values are placed at the requested leading dimension with zero padding. The
 // leading dimension must be at least the stored row count, and non-positive dimensions throw

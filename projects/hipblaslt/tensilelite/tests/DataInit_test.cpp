@@ -1753,11 +1753,10 @@ INSTANTIATE_TEST_SUITE_P(Shapes,
                                     + std::to_string(info.param.freeBlock);
                          });
 
-// GFX1250 swizzle of a batched non-transposed A (64 x 128, two batches): the natural scales are
-// [K block][M], so each batch is uploaded as preSwizzleScalesGFX1250(slow = K blocks, fast = M)
-// at the descriptor's batch stride. Swizzling it as [M][K block] used to size the upload as
-// K x M / 32 and fail the copy, or overrun the next batch.
-TEST(DataInitializationMXKAlongColumns, Gfx1250UploadSwizzlesEachBatchFromTheNaturalLayout)
+// GFX1250 swizzle of a batched non-transposed A (64 x 128, two batches): one lane's scale register
+// holds the 128 / 32 = 4 K blocks of a WMMA K step, so scale (m, kBlock) lands at
+// (kBlock / 4) * 4M + 4m + kBlock % 4 of its batch, the batch at the descriptor's batch stride.
+TEST(DataInitializationMXKAlongColumns, Gfx1250UploadGroupsKBlocksInEachBatch)
 {
     int deviceCount = 0;
     if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
@@ -1784,27 +1783,125 @@ TEST(DataInitializationMXKAlongColumns, Gfx1250UploadSwizzlesEachBatchFromTheNat
     size_t const batchStep = sa.strides()[2];
     auto const   canonical = init.canonicalBytes(ContractionProblemGemm::TENSOR::MXSA, sa);
     auto const   device    = deviceMXScaleA(inputs, gemm);
+    size_t const dimk      = 128 / mxBlock;
+    ASSERT_LE(batchStep + m * kBlocks, device.size());
     for(size_t b = 0; b < 2; b++)
-    {
-        std::vector<uint8_t> natural(kBlocks * m);
         for(size_t kb = 0; kb < kBlocks; kb++)
             for(size_t i = 0; i < m; i++)
-                natural[kb * m + i]
-                    = canonical[b * batchStep + kb * sa.strides()[1] + i * sa.strides()[0]];
-        auto const expected = DGen::preSwizzleScalesGFX1250(natural, kBlocks, m, mxBlock);
-        ASSERT_LE(b * batchStep + expected.size(), device.size());
-        EXPECT_TRUE(std::equal(expected.begin(), expected.end(), device.begin() + b * batchStep))
-            << "batch " << b;
-    }
+                ASSERT_EQ(device[b * batchStep + (kb / dimk) * m * dimk + i * dimk + kb % dimk],
+                          canonical[b * batchStep + kb * sa.strides()[1] + i * sa.strides()[0]])
+                    << "batch " << b << " m " << i << " K block " << kb;
     init.postProblem();
 }
 
-// With K along the columns the GFX1250 swizzle pads MN to 128 / block while the gfx1250 scale tensor
-// pads only K blocks, so for M = 50, K = 128 one swizzled batch needs 4 x 52 = 208 bytes where the
-// tensor holds 4 x 50 = 200 per batch. The upload must refuse rather than write past the device
-// buffer (one batch) or into the next batch (two batches). With two free elements per scaling tile
-// the 25 tiles pad to 28 the same way. On a gfx950 device the descriptor pads the free dimension to
-// 32 and K blocks to 8, the batch fits, and the upload goes ahead.
+// The default upload (the kernel's InMemorySwizzle, with no --mx-scale-format) swizzles the
+// canonical scales in prepareGPUInputs; --mx-scale-format 1 builds the swizzled copy from the
+// generator's scales. Both must give a gfx1250 kernel the same bytes in every orientation, a
+// partial trailing K block included.
+TEST(DataInitializationMXKAlongColumns, Gfx1250DefaultAndOptInUploadsAgree)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+    for(auto const* layout : {"Contraction_l_Alik_Bljk_Cijk_Dijk",
+                              "Contraction_l_Ailk_Bljk_Cijk_Dijk",
+                              "Contraction_l_Ailk_Bjlk_Cijk_Dijk",
+                              "Contraction_l_Alik_Bjlk_Cijk_Dijk"})
+        for(size_t k : {size_t(128), size_t(33)})
+        {
+            SCOPED_TRACE(std::string(layout) + " K " + std::to_string(k));
+            // Uploads the scales of A and B the way a gfx1250 kernel with this format reads them.
+            auto upload = [&](int clientFormat, int kernelFormat) {
+                auto args = makeMXLaunchArgs({{64, 48, 1, k}});
+                setOption(args, "problem-identifier", std::string(layout));
+                setOption(args, "mx-scale-format", clientFormat);
+                TensileLite::Client::ClientProblemFactory factory(args);
+                MXReuseProbe                              init(args, factory);
+                init.useGfx1250ScaleLayout(); // host transform only; no kernel runs
+                auto*               problem = factory.problems()[0].get();
+                auto const&         gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
+                ContractionSolution solution;
+                setMXSolution(solution, kernelFormat, 128);
+                init.preProblem(problem);
+                init.prepareCPUInputs(problem);
+                init.preSolution(&solution);
+                auto const  inputs = init.prepareGPUInputs(problem);
+                auto const* gemmInputs
+                    = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
+                std::vector<uint8_t> a(gemm.mxsa().totalAllocatedBytes());
+                std::vector<uint8_t> b(gemm.mxsb().totalAllocatedBytes());
+                HIP_CHECK_EXC(
+                    hipMemcpy(a.data(), gemmInputs->mxsa, a.size(), hipMemcpyDeviceToHost));
+                HIP_CHECK_EXC(
+                    hipMemcpy(b.data(), gemmInputs->mxsb, b.size(), hipMemcpyDeviceToHost));
+                init.postSolution();
+                init.postProblem();
+                return std::make_pair(a, b);
+            };
+            auto const inMemory = upload(/*clientFormat=*/0, /*kernelFormat=*/2);
+            auto const hostPre  = upload(/*clientFormat=*/1, /*kernelFormat=*/1);
+            EXPECT_EQ(inMemory.first, hostPre.first) << "scales of A";
+            EXPECT_EQ(inMemory.second, hostPre.second) << "scales of B";
+        }
+}
+
+// Grouped GEMM fills MX sides through initArray, not mxDataGenerator, so a MAF mode on an MX side
+// (its data or its block scales) is refused by name instead of running another recipe. Other
+// initializations of a grouped MX problem still go through.
+TEST(DataInitializationMafGroupedMX, MafOnAnMXSideIsRefused)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+    using TensileLite::Client::InitMode;
+    struct Case
+    {
+        char const* option;
+        InitMode    mode;
+        char const* message; // empty: accepted
+    };
+    for(Case c : {Case{"init-a", InitMode::Maf2_0, "Maf2_0 block-scaled (MX) data"},
+                  Case{"init-b", InitMode::Maf1_0, "Maf1_0 block-scaled (MX) data"},
+                  Case{"init-mx-a", InitMode::Maf2_0UnitScale, "Maf2_0UnitScale block-scaled"},
+                  Case{"init-a", InitMode::RandomNarrow, ""}})
+    {
+        SCOPED_TRACE(std::string(c.option) + " " + TensileLite::Client::ToString(c.mode));
+        auto args = makeMXLaunchArgs({{64, 64, 1, 128}, {32, 64, 1, 128}});
+        setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+        setOption(args, "grouped-gemm", true);
+        setOption(args, c.option, c.mode);
+        auto run = [&] {
+            TensileLite::Client::ClientProblemFactory factory(args);
+            MXReuseProbe                              init(args, factory);
+            auto const& problem = dynamic_cast<TensileLite::ContractionProblemGroupedGemm const&>(
+                *factory.problems()[0]);
+            init.prepareCPUInputs(problem);
+        };
+        if(*c.message == 0)
+        {
+            EXPECT_NO_THROW(run());
+            continue;
+        }
+        try
+        {
+            run();
+            ADD_FAILURE() << "expected grouped MX with a MAF mode to be refused";
+        }
+        catch(std::runtime_error const& e)
+        {
+            std::string const what = e.what();
+            EXPECT_NE(what.find(c.message), std::string::npos) << what;
+            EXPECT_NE(what.find("not supported for grouped GEMM"), std::string::npos) << what;
+        }
+    }
+}
+
+// The GFX1250 swizzle pads K blocks to 128 / block like the scale tensor does, so with one free
+// element per scaling tile an M = 50, K = 128 batch (50 x 4 = 200 bytes) fills its slot and uploads.
+// With two free elements per tile and K along the columns the 2D swizzle pads the 25 free tiles to
+// 28 while the tensor holds only 25 per K block, so a swizzled batch is larger than its slot; the
+// upload must refuse rather than write past the device buffer (one batch) or into the next batch
+// (two batches).
 TEST(DataInitializationMXKAlongColumns, Gfx1250UploadRefusesAScaleBatchLargerThanItsSlot)
 {
     int deviceCount = 0;
@@ -1828,9 +1925,9 @@ TEST(DataInitializationMXKAlongColumns, Gfx1250UploadRefusesAScaleBatchLargerTha
         init.useGfx1250ScaleLayout(); // host transform only; no architecture-specific kernel
         auto*               problem = factory.problems()[0].get();
         auto const&         sa      = dynamic_cast<ContractionProblemGemm const&>(*problem).mxsa();
-        // One swizzled batch: K blocks (the descriptor's, padded, with free tiles) by the free extent
-        // (50, or 25 tiles) padded to 128 / 32.
-        size_t const        swizzledBatch = c.freeBlock > 1 ? sa.sizes()[1] * 28 : 4 * 52;
+        // One swizzled batch: 1xK is 50 by the K blocks padded to 128 / 32; 2D is the descriptor's
+        // padded K blocks by the 25 free tiles padded to 28.
+        size_t const        swizzledBatch = c.freeBlock > 1 ? sa.sizes()[1] * 28 : 50 * 4;
         size_t const        slot = batches > 1 ? sa.strides()[2] : sa.totalAllocatedBytes();
         ContractionSolution swizzle;
         setMXSolution(swizzle, 1, 128);

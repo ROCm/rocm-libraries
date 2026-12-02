@@ -1827,6 +1827,33 @@ namespace TensileLite
             if(m_mxDataGenerator == 1)
                 throw std::runtime_error("mx-data-generator=1 is not supported for grouped GEMM");
 
+            // Grouped GEMM fills block-scaled (MX) sides through initArray, not mxDataGenerator, so a
+            // MAF mode would reach neither the data nor the block scales (MX FP4 data fails on the
+            // type, and the scales keep init-mx-a/-b). Refuse it instead of running something else.
+            for(auto const& gemm : problem.gemms)
+            {
+                struct Side
+                {
+                    char const* name;
+                    bool        mx;
+                    int         data, scale;
+                };
+                for(Side const side : {Side{"A",
+                                            isMXTensor(gemm.a(), gemm.mxBlockA()),
+                                            ContractionProblemGemm::TENSOR::A,
+                                            ContractionProblemGemm::TENSOR::MXSA},
+                                       Side{"B",
+                                            isMXTensor(gemm.b(), gemm.mxBlockB()),
+                                            ContractionProblemGemm::TENSOR::B,
+                                            ContractionProblemGemm::TENSOR::MXSB}})
+                    for(int tensor : {side.data, side.scale})
+                        if(side.mx && IsMaf(m_vdata[tensor].init))
+                            throw std::runtime_error(ToString(m_vdata[tensor].init)
+                                                     + " block-scaled (MX) data is not supported "
+                                                       "for grouped GEMM ("
+                                                     + side.name + " side)");
+            }
+
             // May rewrite the host inputs the reference reads; over-reporting is safe.
             ++m_inputEpoch;
             for(size_t i = 0; i < m_vdata.size(); i++)
@@ -2585,11 +2612,10 @@ namespace TensileLite
                           = (mxBlock > 0) ? (kExtentSw + mxBlock - 1) / mxBlock : 0;
 
                       // gfx1250 dimk pads the fast dim up to dimk = 128/mxBlock.
-                      // 1xK: the natural layout is [MN][K block] (fast = K blocks) with
-                      // K along the rows and [K block][MN] (fast = MN) with K along the
-                      // columns. 2D: same permute on the compressed free dim.
-                      size_t slowDim = kIsRows ? mnExtentSw : kBlocksSw;
-                      size_t fastDim = kIsRows ? kBlocksSw : mnExtentSw;
+                      // 1xK: slow = MN, fast = K blocks in either orientation (the swizzle
+                      // groups K blocks). 2D: same permute on the compressed free dim.
+                      size_t slowDim = mnExtentSw;
+                      size_t fastDim = kBlocksSw;
                       if(mxBlockFree > 1)
                       {
                           if(kFast)
@@ -2621,10 +2647,10 @@ namespace TensileLite
                                             : ((fastDim + dimk - 1) / dimk) * dimk;
                           size_t const paddedElemsPerBatch = slowDim * paddedFast;
                           // Each batch is copied in at the descriptor's batch stride, into a
-                          // device buffer sized from the descriptor. With K along the columns
-                          // the swizzle pads the free dimension (or, with MXBlockFree > 1, the
-                          // free tiles) while the descriptor pads K blocks, so a swizzled batch
-                          // can be larger than its slot.
+                          // device buffer sized from the descriptor. The descriptor pads K blocks
+                          // to dimk, so a 1xK batch fills its slot exactly; with MXBlockFree > 1
+                          // and K along the columns the swizzle pads the free tiles instead, and
+                          // a swizzled batch can be larger than its slot.
                           size_t const slotBytes = batchCount > 1 ? scaleBatchStrideBytes
                                                                   : scaleDesc.totalAllocatedBytes();
                           if(paddedElemsPerBatch * eltSize > slotBytes)

@@ -297,11 +297,11 @@ TEST(HostUnitMXDataGenKAlongColumns, smoke_Gfx950SwizzlesAPartialKBlock)
         }
 }
 
-// GFX1250 swizzle, whose slow and fast dimensions describe the natural layout: with K along
-// the rows the natural scales are [MN][K block] (slow MN, fast K blocks), with K along the
-// columns [K block][MN] (slow K blocks, fast MN). Each orientation's output equals the swizzle of
-// its own unswizzled output and fills slow * roundUp(fast, 128 / block) bytes.
-TEST(HostUnitMXDataGenKAlongColumns, smoke_Gfx1250SwizzlesTheNaturalLayout)
+// GFX1250 swizzle: one lane's scale register holds the dimk = 128 / block K blocks of a WMMA K
+// step, so in either orientation scale (mn, kBlock) lands at
+// (kBlock / dimk) * MN * dimk + mn * dimk + kBlock % dimk, and the output fills
+// MN * roundUp(K blocks, dimk) bytes with zero padding.
+TEST(HostUnitMXDataGenKAlongColumns, smoke_Gfx1250SwizzleGroupsKBlocks)
 {
     struct Shape
     {
@@ -316,9 +316,7 @@ TEST(HostUnitMXDataGenKAlongColumns, smoke_Gfx1250SwizzlesTheNaturalLayout)
                 size_t const               block    = 32;
                 size_t const               dimk     = 128 / block;
                 size_t const               kBlocks  = (s.k + block - 1) / block;
-                size_t const               slow     = kAlongRows ? s.mn : kBlocks;
-                size_t const               fast     = kAlongRows ? kBlocks : s.mn;
-                size_t const               padded   = slow * ((fast + dimk - 1) / dimk * dimk);
+                size_t const               padded   = s.mn * ((kBlocks + dimk - 1) / dimk * dimk);
                 uint64_t const             ld       = kAlongRows ? s.k : s.mn;
                 Operand const              natural  = generate(HIP_R_8F_E4M3,
                                                  HIP_R_8U,
@@ -341,11 +339,13 @@ TEST(HostUnitMXDataGenKAlongColumns, smoke_Gfx1250SwizzlesTheNaturalLayout)
                                                   block,
                                                   padded,
                                                   MXScaleLayout::GFX1250);
-                std::vector<uint8_t> const naturalScales(natural.scale.begin(),
-                                                         natural.scale.begin() + s.mn * kBlocks);
-                std::vector<uint8_t> const expected
-                    = DGen::preSwizzleScalesGFX1250(naturalScales, slow, fast, block);
-                ASSERT_EQ(expected.size(), padded);
+                // Natural scales are [MN][K block] with K along the rows, [K block][MN] with K
+                // along the columns; padding scales are zero.
+                std::vector<uint8_t> expected(padded, 0);
+                for(size_t mn = 0; mn < s.mn; mn++)
+                    for(size_t kb = 0; kb < kBlocks; kb++)
+                        expected[(kb / dimk) * s.mn * dimk + mn * dimk + kb % dimk]
+                            = natural.scale[kAlongRows ? mn * kBlocks + kb : kb * s.mn + mn];
                 EXPECT_EQ(unwrittenFrom(swizzled.scale, padded), 0u);
                 for(size_t i = 0; i < padded; i++)
                     ASSERT_EQ(swizzled.scale[i], expected[i]) << "swizzled scale " << i;

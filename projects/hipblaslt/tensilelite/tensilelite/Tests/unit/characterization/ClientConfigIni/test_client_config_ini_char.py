@@ -392,6 +392,14 @@ class TestDataInitParams:
         assert result["init-scaleA"] == "Maf1_0"
         assert result["init-scaleB"] == "Two"
 
+    def test_scale_ab_defaults_follow_maf1_0_operands(self, monkeypatch):
+        """A config that sets only DataInitTypeAB: 28 gets Maf1_0 scales from the real defaults."""
+        for k, v in {"DataInitTypeA": -1, "DataInitTypeB": -1, "DataInitTypeAB": 28}.items():
+            monkeypatch.setitem(globalParameters, k, v)
+        result = dict(CW.dataInitParams(self._make_pt()))
+        assert result["init-scaleA"] == "Maf1_0"
+        assert result["init-scaleB"] == "Maf1_0"
+
     def test_scale_ab_explicit_overrides_maf1_0(self, monkeypatch):
         """An explicit DataInitTypeScaleA/B is kept even for a Maf1_0 operand."""
         self._set_keys(monkeypatch, DataInitTypeA=-1, DataInitTypeB=-1, DataInitTypeAB=28,

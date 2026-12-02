@@ -105,6 +105,8 @@ namespace TensileLite
         //   the run.
         // Maf2_0UnitScale (30): the MAF2.0 X=1 rows: MX FP8 and FP4 sides get every block scale
         //   1.0 and N(0,1) data; every other tensor is filled as Maf2_0.
+        // Grouped GEMM does not run mxDataGenerator, so it refuses Maf1_0, Maf2_0 and
+        //   Maf2_0UnitScale on a block-scaled (MX) side (its data or its block scales).
         enum class InitMode
         {
             Zero = 0, // 0

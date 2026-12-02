@@ -542,10 +542,10 @@ std::vector<float> generateData(T                           dgen,
             ref = transposeDense(ref, kExtent, mnExtent);
     }
 
-    // Natural scales in the order callers expect, which the unswizzled output and the GFX950 and
-    // GFX1250 swizzles take; with K along the rows that is the generator's order.
+    // Natural scales in the order callers expect, which the unswizzled output and the GFX950
+    // swizzle take; with K along the rows that is the generator's order.
     std::vector<uint8_t> transposedScaleBytes;
-    if(!kIsRows && scaleLayout != MXScaleLayout::Tile128x4)
+    if(!kIsRows && (scaleLayout == MXScaleLayout::None || scaleLayout == MXScaleLayout::GFX950))
         transposedScaleBytes = transposeDense(scaleBytes, kBlocks, mnExtent);
     std::vector<uint8_t> const& naturalScaleBytes = kIsRows ? scaleBytes : transposedScaleBytes;
 
@@ -558,14 +558,12 @@ std::vector<float> generateData(T                           dgen,
         swizzledScaleBytes = swizzleScaleGFX950(naturalScaleBytes, rows, cols, kIsRows, block);
         break;
     case MXScaleLayout::GFX1250:
-        // Slow and fast describe the natural layout: [MN][K block] (fast = K blocks) with K
-        // along the rows, [K block][MN] (fast = MN) with K along the columns.
+        // One lane's scale register holds the 128 / block K blocks of one WMMA K step, so the
+        // swizzle groups K blocks in every orientation: it reads [MN][K block], the generator's
+        // order, as TensileLite's in-memory swizzle of the canonical scales does.
         if(block > 0)
-            swizzledScaleBytes
-                = DGen::preSwizzleScalesGFX1250(naturalScaleBytes,
-                                                /*slowDim=*/kIsRows ? mnExtent : kBlocks,
-                                                /*fastDim=*/kIsRows ? kBlocks : mnExtent,
-                                                /*mxBlock=*/block);
+            swizzledScaleBytes = DGen::preSwizzleScalesGFX1250(
+                scaleBytes, /*slowDim=*/mnExtent, /*fastDim=*/kBlocks, /*mxBlock=*/block);
         break;
     case MXScaleLayout::Tile128x4:
         if(!kIsRows || block == 0 || kExtent % block != 0)
