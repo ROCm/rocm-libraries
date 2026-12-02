@@ -81,8 +81,6 @@ bool quick_tests_only = false;
 // Number of random tests per suite
 size_t n_random_tests = 0;
 
-GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(bitwise_repro_test);
-
 // Transform parameters for manual test:
 fft_params manual_params;
 
@@ -674,6 +672,37 @@ int main(int argc, char* argv[])
     // extract remaining arguments for subsequent gtest initialization
     std::vector<std::string> remaining_args = app.remaining();
     std::string              gtest_help_opt = "--help";
+    // Without a repro DB, exclude bitwise repro tests so they don't
+    // appear as skipped noise in the output.  Manipulate remaining_args
+    // before taking char* pointers into it below.
+    std::string no_repro_filter;
+    if(repro_db_path.empty())
+    {
+        auto it = std::find_if(remaining_args.begin(),
+                               remaining_args.end(),
+                               [](const std::string& s) {
+                                   return s.rfind("--gtest_filter=", 0) == 0;
+                               });
+        if(it != remaining_args.end())
+        {
+            // gtest_filter format: positive[-negative], only one '-' separator allowed.
+            // If a negative section already exists, just append to it; otherwise start one.
+            const std::string value = it->substr(std::string("--gtest_filter=").size());
+            if(value.find('-') != std::string::npos)
+                it->append(":bitwise_repro_test.*");
+            else
+                it->append(":-bitwise_repro_test.*");
+            if(verbose)
+                std::cout << "gtest_filter (modified): " << *it << std::endl;
+        }
+        else
+        {
+            no_repro_filter = "--gtest_filter=-bitwise_repro_test.*";
+            if(verbose)
+                std::cout << "gtest_filter (added): " << no_repro_filter << std::endl;
+        }
+    }
+
     // NB: If we initialize gtest first, then it removes all of its own command-line
     // arguments and sets argc and argv correctly;
     std::vector<char*> gtest_argv;
@@ -682,6 +711,8 @@ int main(int argc, char* argv[])
     {
         gtest_argv.push_back(&s[0]);
     }
+    if(!no_repro_filter.empty())
+        gtest_argv.push_back(&no_repro_filter[0]);
     if(*opt_help)
     {
         // make sure gtest prints its help as well
