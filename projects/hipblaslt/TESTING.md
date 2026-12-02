@@ -403,7 +403,7 @@ with these filters:
 
 | ASAN tier | GTest filter |
 | --- | --- |
-| `quick` (pull requests) | `*smoke*-*HipBufferTransferMemoryMode.*/Managed` |
+| `quick` (pull requests and pushes to `develop`) | `*smoke*-*HipBufferTransferMemoryMode.*/Managed` |
 | `standard` (nightly) | `*smoke*:*quick*:*pre_checkin*-*known_bug*:*HipBufferTransferMemoryMode.*/Managed` |
 
 The dedicated HOST_ASAN jobs run with `DEBUG_CLR_DEV_SIGNALS=0` to work around
@@ -695,7 +695,7 @@ the C++ build and test.
 | CPU reference GEMM (`cpu-gemm-driver`, TensileLite C++ gtests) | Yes, in the selected standard tier | Component team | TheRock's TensileLite job runs the installed CTest suite and reports through `Multi-Arch CI Summary`. Math CI separately runs the build-tree cases for C++ coverage. AMAX-D uses thread limits 1, 3 and 8; see [CPU reference GEMM tests](tensilelite/TESTING.md#cpu-reference-gemm-tests) |
 | Integration / smoke tests (client GTest) | Yes | Component team | Validate behavior across key scenarios |
 | Characterization goldens | Yes, when `tensilelite/` is touched | Component team | Asserted by the gating `preliminary` job and by the TensileLite coverage lane. Review every golden diff; never bulk-regenerate |
-| AddressSanitizer build and tests | **No** | Component team | The hipBLASLt ASAN lane runs quick tests for relevant PRs and pushes to `develop`, standard tests nightly, and the selected test type manually, but its summary check is not required. Keep it green anyway |
+| AddressSanitizer build and tests | **No** | Component team | See [Sanitizer Coverage](#sanitizer-coverage) for the hipBLASLt ASAN lane's schedule and draft opt-in |
 | Code coverage floor and ratchet (TensileLite) | Yes, when `tensilelite/` is touched | Component team / CI | Enforced by the `Component CI: TensileLite coverage` lane, which rolls up to the required `Component CI Summary`. Floors move up only, on the honor system |
 | Formatting and lint (`pre-commit`) | Yes | CI / DevOps | Maintain hooks |
 | Sensitive-word scan (the Math CI job named `static-analysis`) | Yes | CI / DevOps | Gating, but it is a disclosure gate rather than code analysis |
@@ -737,9 +737,8 @@ tracked as a gap.
 
 **Informational.** Worth reading, cannot block a merge.
 
-- The hipBLASLt ASAN lane runs host-only ASAN quick tests on relevant pull requests and pushes
-  to `develop`, standard tests nightly, and the selected test type manually. Multi-Arch CI ASAN
-  (host-only ASAN on gfx94X and gfx950) runs on every pull request. Neither is a required check
+- The hipBLASLt ASAN and TheRock Multi-Arch CI ASAN lanes. See
+  [Sanitizer Coverage](#sanitizer-coverage) for triggers and draft opt-in.
 - The characterization-versus-unit coverage summary card
 - The `tensilelite-unit-codecov` and `codecov` checks and the codecov reports
 - Planned in [TheRock#9914](https://github.com/ROCm/TheRock/pull/9914): the rocjitsu race checks
@@ -991,26 +990,27 @@ hipBLASLt has a dedicated per-PR sanitizer lane, which is unusual among ROCm com
 of the stronger parts of its story. Its weakness is that no sanitizer lane is a required check, so a
 red sanitizer run does not block a merge.
 
-**What runs.** The `hipBLASLt ASAN CI` workflow
-([`.github/workflows/hipblaslt-asan-ci.yml`](../../.github/workflows/hipblaslt-asan-ci.yml)) triggers
-on pull requests and pushes to `develop` touching either library, either test driver, the
-suppression file, the workflow, or the shared CI environment,
-nightly at 07:00 UTC, and on manual dispatch.
-It builds through TheRock using its `linux-release-host-asan` preset directly for host-only
-ASAN, runs quick tests for relevant PRs and pushes to `develop`, and runs standard tests
-nightly on gfx942 and gfx950. Both architectures test hipBLASLt and hipSPARSELt.
-Manual dispatch accepts the test type as a workflow input.
-The selected type is passed to the test runners for every architecture.
-Each architecture has one build and each library has a separate
-GPU job. Separately, `TheRock Multi-Arch CI ASAN` runs on every pull
-request to this repository with host-only ASAN, and builds full ASAN for its nightly and
-manually dispatched runs.
+**What runs.** The `hipBLASLt ASAN CI` workflow runs quick tests for pull requests and pushes to
+`develop` that touch either library, either test driver, the suppression file, the workflow, or
+the shared CI environment. It runs standard tests nightly at 07:00 UTC and uses the selected
+test type for manual runs. The workflow uses TheRock's `linux-release-host-asan` preset. Each
+architecture (gfx942 and gfx950) has one build and a separate GPU test job for each library.
+[hipBLASLt ASAN workflow](../../.github/workflows/hipblaslt-asan-ci.yml)
+
+Draft PRs skip the dedicated lane's build and tests unless they carry `ci:run-on-draft`.
+After adding the label to a draft, push to start the lane. Marking a PR ready for review
+also starts a run.
+
+TheRock Multi-Arch CI ASAN also starts when a label is added. On PRs, `ci:host-asan` selects
+host-only ASAN and `ci:asan` selects full ASAN. Drafts also require `ci:run-on-draft`.
+Nightly and manual runs use full ASAN by default.
+[Multi-Arch ASAN workflow](../../.github/workflows/therock-multi-arch-ci-asan.yml)
 
 | Sanitizer | What it catches | Where it runs | Gating |
 | --- | --- | --- | --- |
-| **HOST_ASAN** (host-side AddressSanitizer) | Host-side heap and stack overflows, use-after-free, and leaks (via LeakSanitizer) in the library and client code | `hipBLASLt ASAN CI` on gfx942/gfx950: quick tests on relevant PRs and pushes to `develop`; standard tests nightly; manually selected test type | No. `hipBLASLt ASAN CI Summary` is not a required check |
-| **HOST_ASAN** | Same as the first row | Every PR, via Multi-Arch CI ASAN, gfx94X and gfx950 | No. `Multi-Arch CI ASAN Summary` is not a required check |
-| **Full ASAN** (host plus device instrumentation) | Adds device-side memory errors in kernels | Nightly Multi-Arch ASAN and manual dispatch, gfx94X and gfx950 | No |
+| **HOST_ASAN** (host-side AddressSanitizer) | Host-side heap and stack overflows, use-after-free, and leaks (via LeakSanitizer) in the library and client code | `hipBLASLt ASAN CI` on gfx942/gfx950. Quick tests on matching non-draft or opted-in draft PRs and matching pushes to `develop`. Standard tests nightly. Selected test type on manual dispatch | No. `hipBLASLt ASAN CI Summary` is informational |
+| **HOST_ASAN** | Same as the first row | Multi-Arch CI ASAN on eligible PRs labeled `ci:host-asan` | No. `Multi-Arch CI ASAN Summary` is informational |
+| **Full ASAN** (host plus device instrumentation) | Adds device-side memory errors in kernels | Multi-Arch CI ASAN on eligible PRs labeled `ci:asan`, in nightly runs, and on manual dispatch | No |
 | **rocjitsu race detector** (CPU emulation) | GPU kernel races within one workgroup: register or LDS reads before the required `s_waitcnt` or `s_barrier`. Not races between workgroups through global memory | Pull requests: not running yet; two small GEMMs on gfx942 and gfx950 are planned in [TheRock#9914](https://github.com/ROCm/TheRock/pull/9914), after the integration and repository revision updates. Nightly: Multi-Arch sidecar, 100 fixed-seed GEMMs per emulated target (currently gfx950); see [Nightly Validation](#nightly-validation) | No |
 | **TSAN** | Host-side data races between threads | **Nowhere yet.** hipBLASLt has the build option and TheRock defines a `tsan` variant, but TSAN builds across ROCm are still being made to work ([TheRock#8485](https://github.com/ROCm/TheRock/pull/8485)) | No |
 
@@ -1042,11 +1042,8 @@ potentially for nightly testing, is a separate follow-up; the hang investigation
 in [rocm-libraries #12727](https://github.com/ROCm/rocm-libraries/issues/12727) and
 [TheRock-Infra #978](https://github.com/ROCm/TheRock-Infra/issues/978).
 
-**Explicitly not covered:** thread safety (no TSAN lane yet, despite the build option existing);
-undefined behavior (no UBSAN); device-side memory errors on any per-PR lane; and, in the
-hipBLASLt ASAN lane, tests outside the quick tier on PRs or the standard tier on
-nightly runs. Manual coverage depends on the selected test type.
-None of these lanes can block a merge today.
+**Coverage limits.** Thread safety and undefined behavior are outside the current sanitizer
+coverage. Device-side memory checking requires the full ASAN lane.
 
 ## Static Analysis
 
