@@ -1062,9 +1062,9 @@ constexpr auto HALF = data_objects::DataType::HALF;
 /// ships narrow kernels, the narrow kernel nearest rocKE's geometry (16 rows per warp, then the
 /// tile nearest rocKE's, then the warps nearest 1 for MHA or 2 for GQA) ranks first up to and at
 /// the engine's bound (Sq 64); past it, mid prefill included, the cell's own order returns (the
-/// production stack, else the default).
+/// production stack, else the default), although rocKE's own route stays narrow up to Sq 768.
 TEST(TestGfx942AttentionUnified2DMatchers,
-     ScoreRanksTheNarrowKernelFirstWhereRockeRoutesShortPrefillToIt)
+     ScoreRanksTheNarrowKernelFirstUpToTheEngineShortPrefillBound)
 {
     struct Case
     {

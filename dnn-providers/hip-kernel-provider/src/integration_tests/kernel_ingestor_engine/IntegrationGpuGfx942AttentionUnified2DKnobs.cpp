@@ -171,11 +171,13 @@ struct ForcedClass
 };
 
 /// Every kernel class the catalog ships, forced once on a prefill shape with B > 1 and
-/// Sq != Skv; then cold cases the engine's own ranking serves. With the trained rankers bound,
-/// a cold case accepts any kernel of its graph's cell. The expectations below are the native
-/// score's, which decides when the rankers were not pulled: for short prefill (1 < Sq <= 64,
-/// bf16 at every ratio, fp16 GQA) a narrow kernel; otherwise rocKE's production stack, which
-/// the catalog ships in every cell.
+/// Sq != Skv; then cold cases the engine's own ranking serves. A cold case checks that the
+/// graph's cell serves it and that the launch is correct: with the trained ranker bound (a
+/// pulled model.bin, as every build that packs this engine has) it accepts any kernel of the
+/// cell. Its expected class, the native score's pick, is pinned only on a descriptor tree
+/// packed without the model, and always by the CPU suite TestGfx942AttentionUnified2DMatchers:
+/// for short prefill (1 < Sq <= 64, bf16 at every ratio, fp16 GQA) a narrow kernel; otherwise
+/// rocKE's production stack, which the catalog ships in every cell.
 std::vector<KnobCase> knobCases()
 {
     constexpr auto BF16 = DataType::BFLOAT16;
@@ -214,33 +216,33 @@ std::vector<KnobCase> knobCases()
                          knobsOf(g)});
     }
 
-    cases.push_back({"D64_Cold_SelectsTheProductionStack",
+    cases.push_back({"D64_Cold_ServesTheCell",
                      {DataType::BFLOAT16, 64, 32, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 3, 512, 512},
                      {},
                      knobsOf(D64_GEOMETRIES[1])});
-    cases.push_back({"D128_Fp16_Cold_SelectsTheProductionStack",
+    cases.push_back({"D128_Fp16_Cold_ServesTheCell",
                      {DataType::HALF, 128, 64, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 1, 512, 2048},
                      {},
                      knobsOf(D128_GEOMETRIES[2])});
-    cases.push_back({"D128_Bf16_ShortPrefill_Cold_SelectsTheNarrowKernel",
+    cases.push_back({"D128_Bf16_ShortPrefill_Cold_ServesTheCell",
                      {DataType::BFLOAT16, 128, 64, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 1, 64, 2048},
                      {},
                      knobsOf(D128_GEOMETRIES[5])});
     // One past the short-prefill bound: the production stack, not rocKE's 768 narrow route.
-    cases.push_back({"D128_Bf16_Cold_SelectsTheProductionStack",
+    cases.push_back({"D128_Bf16_PastShortPrefill_Cold_ServesTheCell",
                      {DataType::BFLOAT16, 128, 64, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 1, 65, 2048},
                      {},
                      knobsOf(D128_GEOMETRIES[3])});
-    cases.push_back({"D64_Bf16_Mha_ShortPrefill_Cold_SelectsTheNarrowKernel",
+    cases.push_back({"D64_Bf16_Mha_ShortPrefill_Cold_ServesTheCell",
                      {DataType::BFLOAT16, 64, 8, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 2, 64, 1024},
                      {},
                      knobsOf(D64_GEOMETRIES[4])});
-    cases.push_back({"D64_Bf16_Mha_MidPrefill_Cold_SelectsTheProductionStack",
+    cases.push_back({"D64_Bf16_Mha_MidPrefill_Cold_ServesTheCell",
                      {DataType::BFLOAT16, 64, 8, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 2, 768, 1024},
                      {},
                      knobsOf(D64_GEOMETRIES[1])});
     // rocKE keeps its fp16 flash stack for MHA at every Sq.
-    cases.push_back({"D64_Fp16_Mha_ShortPrefill_Cold_SelectsTheProductionStack",
+    cases.push_back({"D64_Fp16_Mha_ShortPrefill_Cold_ServesTheCell",
                      {DataType::HALF, 64, 8, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 2, 64, 1024},
                      {},
                      knobsOf(D64_GEOMETRIES[1])});
@@ -467,7 +469,8 @@ TEST_P(IntegrationGpuGfx942AttentionUnified2DKnobs,
     // ranks fastest, so only the cell is pinned (the CPU reference below still checks the
     // launch); one that could not rank fell back to declared kernel order, which is a failure
     // unless the pack left the ranker out because its model.bin was never pulled. Without a
-    // trained ranker the native score decides, and the case's expected class is pinned.
+    // trained ranker the native score decides, and the case's expected class is pinned; the
+    // native pick itself is TestGfx942AttentionUnified2DMatchers' to check.
     const auto decidedBy = testCase.knobs.empty() ? detail::rankingDecidedBy(ENGINE, recorder)
                                                   : std::optional<std::string>{};
     if(testCase.knobs.empty())

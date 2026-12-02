@@ -26,6 +26,11 @@ plan's workspace (`packs/Gfx942AttentionUnified2DGeometry.hpp`).
     (D64: 8 at KV tile 16, 7 at 32, 8 at 64, 4 at 128; D128: 2 at 16, 9 at 32, 6 at 64).
   - Narrow 2 warps x 16 rows: KV tile 16 in every D128 cell (10); KV tile 64 at bf16 D64
     ratio 16 (1).
+  - Against the previous 50-variant catalog: 56 added, 39 unchanged, 11 retired. The retired
+    classes are the bf16 D128 transposed 4 warps x 32 rows (5), narrow 4 warps x 16 rows (2)
+    and transposed 2 warps x 32 rows without the production stack (2), and the D64 ratio-1
+    narrow 2 warps x 16 rows (bf16, fp16): a knob pin or winner record naming one of them no
+    longer resolves.
 - Cells: head size x dtype x GQA ratio. The kernels read the head counts as kernel arguments
   and bake only the ratio (KMD `num_queries_per_kv`), so one variant serves every head pair of
   its ratio.
@@ -50,9 +55,11 @@ plan's workspace (`packs/Gfx942AttentionUnified2DGeometry.hpp`).
   the 1-warp narrow geometry, which no other geometry matched on short prefill.
 - Reduction evidence: one autotuned hipDNN ranking per graph over 401 bottom-right graphs
   (real, recast, synthetic and short-prefill corpora), cross-checked against an independent
-  rocKE-launcher sweep (the kept set is within 0.9% geomean of the best of the full space);
-  the final sweep of this selection (3 rounds, correctness on) measured a 1.7% noise floor,
-  at which `variant_reduce` keeps 94 of these 95 and proposes no rule.
+  rocKE-launcher sweep (the kept set is within that sweep's noise of the best of the full
+  space). The final sweep of this selection (3 rounds, correctness on) measured its noise
+  floor, at which `variant_reduce` would keep 94 of these 95 and proposes no rule: the one it
+  drops is the fp16 D128 ratio-16 1-warp narrow kernel at KV tile 16, whose margin over its
+  cell's next kernel is within the sweep's run-to-run drift, so it ships.
 - Batch: any. The kernel takes the batch as the `num_seqs` kernarg and derives its `cu_q`
   binary-search trip count from it at run time.
 - Fixed in every variant: no sliding window, no sinks, no ALiBi, no softcap, no fp8, 32-bit K/V
@@ -73,24 +80,35 @@ too and is not shipped: it lost to the native scorer on short-context MHA prefil
   `sdpa_fwd` allows bottom-right alignment only for Sq < Skv. Equal-length prefill came in
   through `--model-shapes`: the stage 7 sweep's 401 shapes plus seeded synthetic Sq = Skv
   shapes, weighted toward short-context MHA and MQA, where a first round lost to native.
+  `TRAINING.md` beside the model records the commands, seeds, shape lists
+  (`training_shapes/`), held-out split, device and toolchain, so a retrain can reproduce the
+  model or be compared with it.
 - Validated on the held-out graphs (never trained on): the model lowers the native scorer's
-  mean regret in every regime. End to end the gain is small: on graphs that run in tens of
-  microseconds hipDNN's per-call cost hides the kernel differences, and single timings vary
-  widely there. Stage V on gfx942 (`validate_l2.py`, `decide.py l2 --baseline native`): the
-  runtime reads the model, no winner record decides, and the regret gate passes once those
-  short graphs are timed five times each. The PR that shipped it gives the measured ratios.
-- The engine config binds the ids (`engine.heuristics`) and records the fingerprint of the
-  catalog they were trained on (`engine.trained_catalog_sha256`).
-  `tests/test_trained_rankers.py` in the IngestorGenerator fails when the shipped KDP no
-  longer matches: any kernel added, removed, renamed or changed needs a retrain (the skill's
-  `generate.md`), then the new ids and
-  `tools/catalog_fingerprint.py <this bundle>/artifacts/<pack>.kdp.json` in both configs.
+  mean regret in every regime. Stage V on gfx942 (`decide.py l2 --baseline native`) times
+  200 held-out graphs under one protocol, five interleaved paired rounds per graph and the
+  median per arm (`TRAINING.md`): the runtime
+  reads the model, no winner record decides, and the regret gate passes. The model is faster
+  than native on mid and large graphs. On the smallest graphs, where hipDNN's per-call cost
+  dominates and timings spread most, it is slightly slower on average: an accepted trade-off.
+  A few graphs are slower than native in every round, among them bf16 MQA append shapes.
+  The PR that shipped it gives the measured ratios.
+- The engine config binds the ids (`engine.heuristics`) and records what they were trained
+  on: the catalog fingerprint (`engine.trained_catalog_sha256`,
+  `tools/catalog_fingerprint.py`), which hashes the kernels' descriptor fields, and the
+  codegen fingerprint (`engine.trained_codegen`, `tools/codegen_fingerprint.py`), which hashes
+  the LLVM IR the kernels lower to at `llvm24`. `tests/test_trained_rankers.py` in the
+  IngestorGenerator fails when either no longer matches the shipped KDP: a kernel added,
+  removed, renamed or respecified, or an edit to the builder, a helper it calls or rocKE's
+  lowering that changes the code a kernel emits. Either needs a retrain (the skill's
+  `generate.md`), then the new ids and both fingerprints in both configs. A compiler update
+  that only rebuilds the code objects moves neither.
   `TestGfx942AttentionUnified2DModelBinding` (census) fails the build when the runtime would
   refuse a bound model.
-- A build without `dvc pull -r ingestor` on a `model.bin.dvc` packs the bundle without that
-  model: the pack warns, the model's UHD does not ship, and the engine ranks with the native
-  scorer. Release builds set `HIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS=ON`, which makes it an
-  error.
+- A build without `dvc pull -r ingestor` on `model.bin.dvc` leaves this whole bundle out, like
+  any bundle with a DVC output missing: CMake warns and the engine is not packed. Release
+  builds set `HIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS=ON`, which makes it an error. The
+  native scorer still ranks every arch the model does not cover, and decides on a descriptor
+  tree packed without the model.
 
 ## Files
 
@@ -101,7 +119,7 @@ too and is not shipped: it lost to the native scorer on short-context MHA prefil
 | `gfx942_attention_unified_2d.udd.json` | git | dispatch symbol |
 | `gfx942_attention_unified_2d.ued.json` | git | engine, knobs `tile_size`, `num_warps`, `block_m_per_warp`, `use_mfma_32x32x8`, `use_transposed_qk_32x32`, `use_k_sliced_ring`, `use_q_direct_global`, `use_conflict_free_v_store`, `use_transposed_mask_limit`, `use_transposed_invariant_hoist` |
 | `gfx942_attention_unified_2d.uhd.json` | git | native selector |
-| `heuristics/7bd1634d-b1dc-4486-a2e6-7e576b327258/sort_kernel_catalog/gfx942/tflops/` | git + DVC | trained ranker: `heuristic.uhd.json` in git, `model.bin` in DVC (`model.bin.dvc`) |
+| `heuristics/7bd1634d-b1dc-4486-a2e6-7e576b327258/sort_kernel_catalog/gfx942/tflops/` | git + DVC | trained ranker: `heuristic.uhd.json` in git, `model.bin` in DVC (`model.bin.dvc`); `TRAINING.md` and `training_shapes/` record how it was trained |
 | `kernel_dtype_matches_graph.umd.json` | git | dtype matcher |
 
 ## Notes
