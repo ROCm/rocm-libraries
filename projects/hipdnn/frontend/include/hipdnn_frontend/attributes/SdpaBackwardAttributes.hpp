@@ -60,7 +60,7 @@ namespace hipdnn_frontend::graph
  *
  * The sink, dSink and RNG-dump inputs and outputs, their getters, and the
  * is_deterministic_algorithm and max_total_seq_len_q/kv members were introduced in
- * hipdnn_frontend 0.5.0; before it, their setters recorded the graph as unsupported.
+ * hipdnn_frontend 0.7.0; before it, their setters recorded the graph as unsupported.
  *
  * @code{.cpp}
  * SdpaBackwardAttributes attr;
