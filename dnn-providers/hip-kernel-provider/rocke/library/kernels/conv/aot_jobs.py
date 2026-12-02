@@ -117,12 +117,15 @@ Per direction, on top of that:
 
 Every direction builds the grouped kernel only: it serves groups == 1 as well
 (``CACHE_GROUPED``), so there is no separate ungrouped binary -- except the
-wgrad pointwise twins below.
+fwd and wgrad pointwise twins below.
 
 Not swept (spec defaults): fwd ``lds_k_outer`` (off), wgrad ``async_dma``,
 ``chiplet_swizzle``, ``lds_layout``, ``waves_per_eu``, accumulator epilogues,
 ``cshuffle_no_alias`` and the pointwise fast path (1x1 problems run the general
-kernels), apart from one wgrad cover: on ``CACHE_WGRAD_POINTWISE_ARCHS`` each
+kernels), apart from two covers. Forward: on ``CACHE_FWD_POINTWISE_ARCHS`` each
+register-prefetch kernel (plain, non-temporal store, filter pre-split,
+overlapped loop; not the uniform-decode, split-K or 3-D ones) gets an
+ungrouped pointwise twin (:func:`_fwd_pointwise_twin`). Wgrad: on ``CACHE_WGRAD_POINTWISE_ARCHS`` each
 fp32-storage (fp32, TF32) K-outer, widest-vector (4 / 4), default-epilogue
 split-K kernel (atomic and two-stage) gets an ungrouped pointwise twin
 (``is_pointwise``, 2-D only) with the flat dY / X addressing, served to 1x1 /
