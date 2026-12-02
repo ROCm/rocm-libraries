@@ -46,6 +46,7 @@ namespace hipblaslt_ext
     namespace detail
     {
         struct GemmInputsAccess;
+        struct GemmEpilogueAccess;
     }
 
     using HipBufferDeleter = hipError_t (*)(void*);
@@ -283,6 +284,7 @@ namespace hipblaslt_ext
     private:
         friend Gemm;
         friend GroupedGemm;
+        friend detail::GemmEpilogueAccess; // library-internal read of the fields
         class GemmEpilogueImpl;
         std::unique_ptr<GemmEpilogueImpl> pimpl;
     };
