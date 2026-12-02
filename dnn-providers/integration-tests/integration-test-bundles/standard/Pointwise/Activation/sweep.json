@@ -1393,16 +1393,11 @@
       },
       "metadata": {
         "format_version": 1,
+        "generator": "hand-written",
+        "generator_version": "1.0.0",
         "operation": "Pointwise activation forward",
         "seed": 1,
-        "inputs": {
-          "1": {
-            "kind": "free",
-            "lo": -1,
-            "hi": 1
-          }
-        },
-        "enforcement_level": "full",
+        "notes": "Abs forward on an FP32 NCHW tensor, cloned from the sigmoid case",
         "reference_source": "hipDNN runtime pointwise reference executors"
       }
     },
@@ -1454,16 +1449,11 @@
       },
       "metadata": {
         "format_version": 1,
+        "generator": "hand-written",
+        "generator_version": "1.0.0",
         "operation": "Pointwise activation forward",
         "seed": 1,
-        "inputs": {
-          "1": {
-            "kind": "free",
-            "lo": -1,
-            "hi": 1
-          }
-        },
-        "enforcement_level": "full",
+        "notes": "Identity forward on an FP32 NCHW tensor, cloned from the sigmoid case",
         "reference_source": "hipDNN runtime pointwise reference executors"
       }
     },
@@ -1515,16 +1505,11 @@
       },
       "metadata": {
         "format_version": 1,
+        "generator": "hand-written",
+        "generator_version": "1.0.0",
         "operation": "Pointwise activation forward",
         "seed": 1,
-        "inputs": {
-          "1": {
-            "kind": "free",
-            "lo": -1,
-            "hi": 1
-          }
-        },
-        "enforcement_level": "full",
+        "notes": "Abs forward on an FP16 NCHW tensor, cloned from the sigmoid case",
         "reference_source": "hipDNN runtime pointwise reference executors"
       }
     },
@@ -1576,16 +1561,11 @@
       },
       "metadata": {
         "format_version": 1,
+        "generator": "hand-written",
+        "generator_version": "1.0.0",
         "operation": "Pointwise activation forward",
         "seed": 1,
-        "inputs": {
-          "1": {
-            "kind": "free",
-            "lo": -1,
-            "hi": 1
-          }
-        },
-        "enforcement_level": "full",
+        "notes": "Identity forward on an FP16 NCHW tensor, cloned from the sigmoid case",
         "reference_source": "hipDNN runtime pointwise reference executors"
       }
     }
