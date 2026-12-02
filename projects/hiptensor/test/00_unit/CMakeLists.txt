@@ -50,6 +50,10 @@
      ${HIPTENSOR_COMMON_TEST_SOURCES}
      ${CMAKE_CURRENT_SOURCE_DIR}/plan_cache_lru_test.cpp
      )
+ add_hiptensor_unit_test(plan_cache_api_test
+     ${HIPTENSOR_COMMON_TEST_SOURCES}
+     ${CMAKE_CURRENT_SOURCE_DIR}/plan_cache_api_test.cpp
+     )
  add_hiptensor_unit_test(plan_cache_key_test
      ${HIPTENSOR_COMMON_TEST_SOURCES}
      ${CMAKE_CURRENT_SOURCE_DIR}/plan_cache_key_test.cpp
@@ -74,6 +78,10 @@ add_hiptensor_unit_test(reduction_mode_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/reduction_mode_test.cpp
     )
+add_hiptensor_unit_test(operator_validation_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/operator_validation_test.cpp
+    )
 add_hiptensor_unit_test(compute_descriptor_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/compute_descriptor_test.cpp
@@ -84,6 +92,10 @@ add_hiptensor_unit_test(device_init_test
 add_hiptensor_unit_test(concurrency_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/concurrency_test.cpp
+    )
+add_hiptensor_unit_test(create_plan_args_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/create_plan_args_test.cpp
     )
 add_hiptensor_unit_test(tensor_descriptor_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
