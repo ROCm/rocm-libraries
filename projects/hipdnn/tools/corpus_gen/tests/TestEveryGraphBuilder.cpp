@@ -492,6 +492,9 @@ std::vector<FormExpectation> formExpectations()
         // The offsets go on the tensors, not the node.
         {"ragged", {}, {}, {}, 7, 0},
         {"bias", {"attn_mask"}, {}, {}, 6, 10},
+        // The FP32 bias, full and broadcast; the backward declares neither.
+        {"bias_f32", {"attn_mask"}, {}, {}, 6, 0},
+        {"bias_f32_bcast", {"attn_mask"}, {}, {}, 6, 0},
         {"sink", {"sink_token"}, {}, {}, 6, 0},
     };
 }
@@ -718,6 +721,30 @@ TEST(TestSdpaForms, TheBiasTakesQsTypeAndOneScorePerQueryAndKey)
     }
 }
 
+TEST(TestSdpaForms, TheFp32BiasFormsAreFloatFullOrBroadcast)
+{
+    // The layouts the AOT attention kernels read (an extent-1 axis broadcasts), row-major.
+    const std::vector<std::pair<std::string, Ints>> layouts{
+        {"bias_f32", {BATCH, HEADS, SEQLEN_Q, SEQLEN_K}},
+        {"bias_f32_bcast", {1, 1, SEQLEN_Q, SEQLEN_K}},
+    };
+    for(const auto& [form, dims] : layouts)
+    {
+        const auto built = buildForm(test::shippedOperation("sdpa_fwd"), form);
+        ASSERT_TRUE(built.ok()) << form << ": " << built.error;
+        const auto* graph = asGraph(built.bytes);
+        const auto bound = operandsOf(*graph);
+        ASSERT_EQ(bound.tensors.count("attn_mask"), 1U) << form;
+        const auto* bias = tensorWithUid(*graph, bound.tensors.at("attn_mask"));
+        ASSERT_NE(bias, nullptr) << form;
+        EXPECT_EQ(dimsOf(bias), dims) << form;
+        const Ints strides(bias->strides()->begin(), bias->strides()->end());
+        EXPECT_EQ(strides, (Ints{dims[1] * SEQLEN_Q * SEQLEN_K, SEQLEN_Q * SEQLEN_K, SEQLEN_K, 1}))
+            << form;
+        EXPECT_EQ(bias->data_type(), fb::DataType::FLOAT) << form;
+    }
+}
+
 TEST(TestSdpaForms, TheSinkIsOneFloatLogitPerQueryHead)
 {
     const auto built = buildForm(test::shippedOperation("sdpa_fwd"), "sink");
@@ -860,6 +887,7 @@ TEST(TestSdpaForms, AFormWhoseOperandIsNotDeclaredIsRefusedByFormAndArgument)
         {"sdpa_fwd", "dropout", "seedDims"},
         {"sdpa_fwd", "padded", "seqLenStrides"},
         {"sdpa_fwd", "bias", "biasDataType"},
+        {"sdpa_fwd", "bias_f32_bcast", "biasF32DataType"},
         {"sdpa_fwd", "sink", "sinkStrides"},
         {"sdpa_fwd", "ragged", "offsetsStrides"},
         {"sdpa_bwd", "scale_tensor", "scaleDataType"},

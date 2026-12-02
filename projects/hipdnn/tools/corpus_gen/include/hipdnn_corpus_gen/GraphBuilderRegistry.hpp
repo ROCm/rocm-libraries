@@ -575,9 +575,12 @@ inline std::string applySdpaCommonForm(const ArgumentResolution& resolved,
         operands.seqLenKv = std::move(seqLenKv);
         return {};
     }
-    if(form == "bias")
+    // `bias` takes Q's type; `bias_f32` (full) and `bias_f32_bcast` are the FP32 bias the AOT
+    // kernels read, declared under their own role (biasF32Dims/Strides/DataType).
+    if(form == "bias" || form == "bias_f32" || form == "bias_f32_bcast")
     {
-        auto bias = sdpaOperand(resolved, builder, form, SDPA_BIAS_UID, "bias", "bias", error);
+        const std::string role = form == "bias" ? "bias" : "biasF32";
+        auto bias = sdpaOperand(resolved, builder, form, SDPA_BIAS_UID, "bias", role, error);
         if(!bias.has_value())
         {
             return error;

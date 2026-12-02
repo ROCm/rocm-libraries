@@ -42,9 +42,9 @@ parameter repeated widens it. Examples:
   `--keep q.dtype=bf16 --keep q.head_dim=128 --keep q.is_causal=false`
   (`dtype` values are `fp16`, `bf16`, `fp32`; `is_causal` is a bool).
 - SDPA also varies `form` (which optional attributes and tensors the graph binds: `plain`,
-  `scale_unset`, `scale_tensor`, `dropout`, `padded`, `bias`, and on `sdpa_fwd` `ragged` and
-  `sink`), `layout` (`bshd`, `bhsd`, `kv_bhsd`: the strides), `scale` (`inv_sqrt_d`, `unit`,
-  `jitter`) and, on `sdpa_fwd`, `window` (`none`, `local_128`, `local_1024`, `local_4096`). An
+  `scale_unset`, `scale_tensor`, `dropout`, `padded`, `bias`, and on `sdpa_fwd` `ragged`,
+  `sink`, `bias_f32` and `bias_f32_bcast`), `layout` (`bshd`, `bhsd`, `kv_bhsd`: the
+  strides), `scale` (`inv_sqrt_d`, `unit`, `jitter`) and, on `sdpa_fwd`, `window` (`none`, `local_128`, `local_1024`, `local_4096`). An
   engine that serves only plain BSHD keeps `--keep q.form=plain --keep q.layout=bshd`;
   otherwise leave them free, since a set with one form, layout or scale teaches a model nothing
   about the others. Not every pairing is declared, so a `--keep` on one facet can pin another:
@@ -54,6 +54,16 @@ parameter repeated widens it. Examples:
   strides). A window needs seqlen_q <= seqlen_k whatever the form. Every other pairing, dropout,
   sink, bias and padded included with any window and layout, is declared: whether an engine
   serves it is the engine oracle's decision, not the declaration's.
+- The additive bias (`attn_mask`) comes in three forms. `bias` is `[1, 1, seqlen_q, seqlen_k]`
+  in Q's type. The AOT attention engines (rocKE dense and unified) read only an FP32 bias, so
+  they serve `bias_f32` (`[batch, heads, seqlen_q, seqlen_k]`; at batch 1 that is the bias one
+  batch shares, `[1, heads, ...]`, and at heads 1 the one every query head shares,
+  `[batch, 1, ...]`) and `bias_f32_bcast` (`[1, 1, seqlen_q, seqlen_k]`). A set for such an
+  engine's bias kernels keeps both: `--keep q.form=bias_f32 --keep q.form=bias_f32_bcast`, plus
+  `--keep q.form=plain` (and any other form the engine serves) to keep its plain graphs. To ask
+  for one layout, add a numeric keep: `--keep q.form=bias_f32 --keep q.batch=1` gives the
+  `[1, heads, ...]` bias. `bias_f32` is not declared at batch 1 and heads 1, which is
+  `bias_f32_bcast`'s graph.
 - `pointwise` for an fp16 ADD kernel: `--keep q.dtype=fp16 --keep q.mode=ADD`
   (`mode` uses the FlatBuffers enumerator names ADD, MUL, SUB, DIV, MAX_OP, MIN_OP).
 
@@ -86,28 +96,29 @@ The SDPA files do not weight `form`, so each form is a stratum of its own and co
 first pass's budget like `dtype` does. That budget is `--per-combination` (default 50) for each
 live combination of the unweighted parameters (`is_causal`, `alignment`, `dtype`, `form`, and on
 `sdpa_fwd` `generate_stats`), not of the weighted ones: without `--count`, `sdpa_fwd` is about
-8,900 problems and `sdpa_bwd` about 2,700. That is the default corpus cost: an engine-backed
+10,500 problems and `sdpa_bwd` about 2,700. That is the default corpus cost: an engine-backed
 default `sdpa_fwd` run issues about four times the engine queries of the declaration without the
 SDPA facets (1.03 million against 0.26 million, 1,600 s against 470 s, for one RDNA engine at
 `--count 300`), and a lower `--per-combination` shortens it in proportion. The pipeline passes
 `--count 2000` per operation.
 
 Without `--count` the forms come out in proportion to the combinations that can hold them:
-`sdpa_fwd` holds about 1,400 graphs each of `plain`, `dropout`, `padded`, `bias` and `sink`,
-about 650 each of `scale_tensor` and `ragged` and about 560 of `scale_unset`, because those
+`sdpa_fwd` holds about 1,250 graphs each of `plain`, `dropout`, `padded`, `bias`, `sink`,
+`bias_f32` and `bias_f32_bcast`, and about 570 each of `scale_unset`, `scale_tensor` and
+`ragged`, because those
 forms are declared with one scale (`scale_unset`, `scale_tensor`: `inv_sqrt_d` only) or one
 layout (`ragged`: `bshd` only), so fewer combinations can hold a problem. With `--count` the cut
 takes each form evenly, as far as the first pass holds it: `sdpa_fwd` at `--count 2000` comes
-out at about an eighth each, while `sdpa_bwd` holds only about 220 rows each of `scale_unset`
+out at about a tenth each, while `sdpa_bwd` holds only about 220 rows each of `scale_unset`
 and `scale_tensor`, all of which a 2000 cut takes (about 11% each, against about 19.5% for each
 of the other four forms). Those two forms state only `1/sqrt(head_dim)`, so with them used up
 its share of `sdpa_bwd` at `--count 2000` is about 0.44. `--form-floor` tops each form up to its
 count regardless.
 
-Because the product of sdpa_fwd's facets (6912 combinations) is past the 1024 bound, the forward
+Because the product of sdpa_fwd's facets (8640 combinations) is past the 1024 bound, the forward
 explores a scattered sample of the combinations that can hold a problem, every declared value
 present. A `--keep` on an enum or bool facet narrows the combinations before that bound applies,
-so the sample is of the combinations the keep admits (a keep that leaves 8 of the 6912 explores
+so the sample is of the combinations the keep admits (a keep that leaves 8 of the 8640 explores
 all 8). `manifest.json` reports the combinations under
 `reports.categorical_combinations.<operation>`: `total` is the product the keeps admit,
 `constraint_empty` how many of them the declaration's constraints leave unable to hold a problem
@@ -141,7 +152,8 @@ pack-coverage engine adds its entry there on its branch.
   archetypes and their neighbourhoods, with or without it.
 - `--form-floor n` asks n in every optional **form** the operation declares (`form_label`):
   for `sdpa_fwd` plain, `scale_unset`, `scale_tensor`, `dropout`, `padded`, `ragged`, `bias`,
-  `sink`; for `sdpa_bwd` all but `ragged` and `sink`. Each form varies one optional attribute
+  `sink`, `bias_f32`, `bias_f32_bcast`; for `sdpa_bwd` all but `ragged`, `sink` and the two
+  `bias_f32` forms. Each form varies one optional attribute
   or tensor from the plain graph, so a model trains and is validated on graphs that leave it
   unbound (RFC 0019 §6.7, absent is not zero, and §6.8 rule 9). Forms are a manifest column of
   their own, not part of the regime label, and are reported as `form:<label>` in

@@ -77,33 +77,33 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
                 # parameters, the form among them), tens of seconds depending on the host:
                 # --per-combination 10 shortens it to about 1800 problems.
                 "regime_quota|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,10,--regime-quota,decode_short_mha=3|0|3"
-                # One form axis of eight labels: one graph under each, and nothing else. Each
+                # One form axis of ten labels: one graph under each, and nothing else. Each
                 # label is a value of the manifest's own `form` column and a reported quota. The
                 # small --per-combination is as for regime_quota.
-                "form_floor|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,10,--form-floor,1|0|8|plain,scale_unset,scale_tensor,dropout,padded,ragged,bias,sink"
+                "form_floor|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,10,--form-floor,1|0|10|plain,scale_unset,scale_tensor,dropout,padded,ragged,bias,sink,bias_f32,bias_f32_bcast"
                 # The backward declares six of them: no sink token, and no ragged form.
                 "form_floor_sdpa_bwd|--without-engine,--operations,${_operations_dir},--operation,sdpa_bwd,--form-floor,1|0|6|plain,scale_unset,scale_tensor,dropout,padded,bias"
                 # Both floors at once, narrowed to one form so that the seven other forms are
                 # short: one graph fills a regime's floor and the form's, so `requested` is the
-                # graphs plus the larger of the two shortfalls (CorpusGenRun.cmake), 24 + 7, not
-                # the floors' sum, 24 + 8. All 24 regimes are served, cross attention (more
+                # graphs plus the larger of the two shortfalls (CorpusGenRun.cmake), 24 + 9, not
+                # the floors' sum, 24 + 10. All 24 regimes are served, cross attention (more
                 # queries than keys) among them.
                 "regime_and_form_floor|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--regime-floor,1,--form-floor,1,--keep,q.form=padded|0|24|padded"
                 # A sweep with no share still delivers the regimes the quotas name.
                 "regime_quota_without_sweep|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--regime-quota,decode_short_mha=3,--sweep-share,0|0|3"
                 # A keep on enum facets narrows the categorical combinations before the search's
-                # bound: of sdpa_fwd's 6912, the 8 of is_causal x alignment x generate_stats, 2 of
+                # bound: of sdpa_fwd's 8640, the 8 of is_causal x alignment x generate_stats, 2 of
                 # them empty by the declaration and none left unexplored, as manifest.json reports
                 # them (total:constraint_empty:not_explored), and the declared weights of the
                 # weighted facets.
                 "keep_narrows_combinations|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--count,20,--keep,q.form=plain,--keep,q.layout=bshd,--keep,q.scale=inv_sqrt_d,--keep,q.window=none,--keep,q.dtype=fp16|0|20||8:2:0|reports.categorical_weights.sdpa_fwd.layout.bshd=2.0,reports.categorical_weights.sdpa_fwd.scale.inv_sqrt_d=2.0,reports.categorical_weights.sdpa_fwd.window.none=3.0"
                 # Past the bound of 1024 the sample holds combinations that can hold a problem
-                # only: of the 6912, 2052 are empty by the declaration, and 3836 of the 4860 that
+                # only: of the 8640, 2160 are empty by the declaration, and 5456 of the 6480 that
                 # are not are left out.
-                "combinations_past_the_bound|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,2,--count,20|0|20||6912:2052:3836"
-                # The cut to --count holds every form at about an even share (an eighth), though
+                "combinations_past_the_bound|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,2,--count,20|0|20||8640:2160:5456"
+                # The cut to --count holds every form at about an even share (a tenth), though
                 # fewer combinations can hold some forms than others.
-                "count_cut_keeps_forms_even|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,10,--count,400|0|400|||||9:plain:scale_unset:scale_tensor:dropout:padded:ragged:bias:sink"
+                "count_cut_keeps_forms_even|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,10,--count,400|0|400|||||7:plain:scale_unset:scale_tensor:dropout:padded:ragged:bias:sink:bias_f32:bias_f32_bcast"
                 # With --anchor-scaling the declared mixture (80% archetypes and neighbourhood)
                 # holds at a count far above the first pass; without it the first pass's fixed
                 # quotas are diluted by exploration. anchored_share reports the delivered corpus.
@@ -115,7 +115,7 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
                 # A focused search that stops without proof reports the regime not reached, not
                 # saturated, and the short quota exits 3: with the sweep off this seed's search
                 # finds none of cross_long_gqa, a sliver (more than 2048 keys, then more queries).
-                "regime_not_reached|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--regime-quota,cross_long_gqa=1,--regime-quota,decode_short_mha=3,--sweep-share,0,--seed,3|3|3|||reports.regime_quota.sdpa_fwd.cross_long_gqa.saturated=OFF,reports.regime_quota.sdpa_fwd.cross_long_gqa.delivered=0,reports.regime_quota.sdpa_fwd.decode_short_mha.delivered=3"
+                "regime_not_reached|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--regime-quota,cross_long_gqa=1,--regime-quota,decode_short_mha=3,--sweep-share,0,--seed,9|3|3|||reports.regime_quota.sdpa_fwd.cross_long_gqa.saturated=OFF,reports.regime_quota.sdpa_fwd.cross_long_gqa.delivered=0,reports.regime_quota.sdpa_fwd.decode_short_mha.delivered=3"
                 # The model shapes file carries no column for layout, scale or window, so its one
                 # row takes the declared defaults, and the report counts them.
                 "model_shapes|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--model-shapes,${_model_shapes},--count,1,--model-share,1,--sweep-share,0|0|1|||reports.model_shapes.0.rows=1,reports.model_shapes.0.defaulted.layout=1,reports.model_shapes.0.defaulted.scale=1,reports.model_shapes.0.defaulted.window=1"
