@@ -397,6 +397,7 @@ class TestKernelIdentityPrefetchAddr(unittest.TestCase):
         del fields["streamk"], fields["streamk_reduction"]  # stream-K, off
         del fields["zero_flag"]  # in-kernel dW / dX clear, off
         del fields["x_halo_image"]  # wgrad's zero-halo X image, off
+        del fields["split_order"]  # dgrad split-slice launch order, off
         legacy = hashlib.sha1(
             json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
