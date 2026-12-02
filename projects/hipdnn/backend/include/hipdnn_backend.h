@@ -622,8 +622,9 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendGetSerializedBinaryContents_ex
  *
  * A JSON graph without a version stamp is read as the baseline 1.0.0. The version rules above
  * apply to JSON text only: binary graph import compares the stamp against the same newest
- * supported version and re-derives the stamp when the graph is finalized, so it does not
- * reject a zero major component.
+ * supported version and does not keep it. The descriptor derives the stamp again from the graph
+ * whenever it serializes or finalizes the graph, so binary import does not reject a zero major
+ * component.
  */
 HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendCreateAndDeserializeJsonGraph_ext(
     hipdnnBackendDescriptor_t* descriptor, const char* jsonGraph, size_t jsonByteSize);
