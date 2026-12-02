@@ -1388,7 +1388,7 @@ TEST(TestSdpaBwdNode, PreValidateFailsEachUnsupportedSetter)
 }
 
 //==============================================================================
-// Philox seed / offset (cuDNN): INT32 or INT64, exactly one element
+// Philox seed / offset: not validated by the node
 //==============================================================================
 
 namespace
@@ -1412,79 +1412,41 @@ error_code_t validateBwd(const std::function<void(SdpaBackwardAttributes&)>& con
     const SdpaBwdNode node(std::move(attrs), graphAttrs);
     return node.pre_validate_node().code;
 }
-
-error_code_t validateSeedOffset(const std::shared_ptr<TensorAttributes>& seed,
-                                const std::shared_ptr<TensorAttributes>& offset)
-{
-    return validateBwd([&](SdpaBackwardAttributes& a) { a.set_dropout(0.1f, seed, offset); });
-}
 } // namespace
 
-TEST(TestSdpaBwdNode, PreValidateAcceptsSeedOffsetSetValueInt32)
+TEST(TestSdpaBwdNode, PreValidateIgnoresSeedAndOffsetTypeAndShapeWithoutDropout)
 {
-    const auto seed = std::make_shared<TensorAttributes>();
-    seed->set_value(int32_t{42});
-    const auto offset = std::make_shared<TensorAttributes>();
-    offset->set_value(int32_t{0});
-    EXPECT_EQ(validateSeedOffset(seed, offset), error_code_t::OK);
+    // Engines check seed and offset when they plan the graph; the node, like cuDNN and
+    // SdpaFwdNode, checks neither their data type nor their shape.
+    EXPECT_EQ(validateBwd([](SdpaBackwardAttributes& a) {
+                  a.set_seed(makeTyped({2}, DataType::FLOAT));
+                  a.set_offset(makeTyped({1, 1, 1, 1, 1}, DataType::HALF));
+              }),
+              error_code_t::OK)
+        << "no dropout_probability";
+    EXPECT_EQ(validateBwd([](SdpaBackwardAttributes& a) {
+                  a.set_dropout(0.0f,
+                                makeTyped({}, DataType::NOT_SET),
+                                makeTyped({1, 2, 1, 1}, DataType::INT32));
+              }),
+              error_code_t::OK)
+        << "dropout_probability 0";
 }
 
-TEST(TestSdpaBwdNode, PreValidateAcceptsSeedOffsetInt64Device1111)
+TEST(TestSdpaBwdNode, PreValidateAcceptsAnySeedOffsetTypeAndShapeWithDropout)
 {
-    EXPECT_EQ(validateSeedOffset(makeTyped({1, 1, 1, 1}, DataType::INT64),
-                                 makeTyped({1, 1, 1, 1}, DataType::INT64)),
+    EXPECT_EQ(validateBwd([](SdpaBackwardAttributes& a) {
+                  a.set_dropout(
+                      0.1f, makeTyped({2}, DataType::FLOAT), makeTyped({1}, DataType::HALF));
+              }),
+              error_code_t::OK)
+        << "dropout_probability above 0: engines check the operands, not the node";
+    EXPECT_EQ(validateBwd([](SdpaBackwardAttributes& a) {
+                  a.set_dropout(0.1f,
+                                makeTyped({1, 1, 1, 1, 1}, DataType::INT64),
+                                makeTyped({}, DataType::NOT_SET));
+              }),
               error_code_t::OK);
-}
-
-TEST(TestSdpaBwdNode, PreValidateAcceptsSeedOffsetInt64Device1)
-{
-    EXPECT_EQ(validateSeedOffset(makeTyped({1}, DataType::INT64), makeTyped({1}, DataType::INT32)),
-              error_code_t::OK);
-}
-
-TEST(TestSdpaBwdNode, PreValidateFailsSeedFloat)
-{
-    EXPECT_EQ(validateSeedOffset(makeTyped({1}, DataType::FLOAT), makeTyped({1}, DataType::INT64)),
-              error_code_t::INVALID_VALUE);
-}
-
-TEST(TestSdpaBwdNode, PreValidateFailsSeedUnsetDtypeResolvesToIoType)
-{
-    // An unset dtype becomes the graph I/O type (HALF), which is neither INT32 nor INT64.
-    EXPECT_EQ(
-        validateSeedOffset(makeTyped({1}, DataType::NOT_SET), makeTyped({1}, DataType::INT64)),
-        error_code_t::INVALID_VALUE);
-}
-
-TEST(TestSdpaBwdNode, PreValidateFailsSeedTwoElements)
-{
-    EXPECT_EQ(validateSeedOffset(makeTyped({2}, DataType::INT64), makeTyped({1}, DataType::INT64)),
-              error_code_t::INVALID_VALUE);
-    EXPECT_EQ(validateSeedOffset(makeTyped({1}, DataType::INT64),
-                                 makeTyped({1, 2, 1, 1}, DataType::INT64)),
-              error_code_t::INVALID_VALUE)
-        << "offset follows the same single-element rule";
-}
-
-TEST(TestSdpaBwdNode, PreValidateFailsOffsetWrongType)
-{
-    EXPECT_EQ(validateSeedOffset(makeTyped({1}, DataType::INT64), makeTyped({1}, DataType::HALF)),
-              error_code_t::INVALID_VALUE);
-}
-
-TEST(TestSdpaBwdNode, PreValidateFailsSeedRank5)
-{
-    EXPECT_EQ(validateSeedOffset(makeTyped({1, 1, 1, 1, 1}, DataType::INT64),
-                                 makeTyped({1}, DataType::INT64)),
-              error_code_t::INVALID_VALUE);
-}
-
-TEST(TestSdpaBwdNode, PreValidateFailsSeedOffsetEmptyDims)
-{
-    EXPECT_EQ(validateSeedOffset(makeTyped({}, DataType::INT64), makeTyped({1}, DataType::INT64)),
-              error_code_t::INVALID_VALUE);
-    EXPECT_EQ(validateSeedOffset(makeTyped({1}, DataType::INT64), makeTyped({}, DataType::INT64)),
-              error_code_t::INVALID_VALUE);
 }
 
 //==============================================================================
@@ -1723,53 +1685,20 @@ TEST(TestSdpaBwdNode, PreValidateSucceedsMaxTotalSeqLenWithRaggedOnlyO)
         << "any of Q, K, V, O counts as packed";
 }
 
-TEST(TestSdpaBwdNode, PreValidateFailsMaxTotalSeqLenQBelowQSMax)
+TEST(TestSdpaBwdNode, PreValidateSucceedsMaxTotalSeqLenBelowDims)
 {
-    // Q is [2, 8, 16, 64]: S_max = 16.
+    // Q is [2, 8, 16, 64] and K is [2, 2, 32, 64]: dims[2] is a padded or bucketed bound that
+    // may exceed the batch's packed token count, so the totals are not compared with it.
     EXPECT_EQ(validateBwd([](SdpaBackwardAttributes& a) {
                   a.get_q()->set_ragged_offset(makeTyped({3, 1, 1, 1}, DataType::INT32));
-                  a.set_max_total_seq_len_q(15);
+                  a.set_max_total_seq_len_q(15).set_max_total_seq_len_kv(31);
               }),
-              error_code_t::INVALID_VALUE);
+              error_code_t::OK);
     EXPECT_EQ(validateBwd([](SdpaBackwardAttributes& a) {
                   a.get_k()->set_ragged_offset(makeTyped({3, 1, 1, 1}, DataType::INT32));
-                  a.set_max_total_seq_len_q(0);
-              }),
-              error_code_t::INVALID_VALUE);
-}
-
-TEST(TestSdpaBwdNode, PreValidateFailsMaxTotalSeqLenKvBelowKSMax)
-{
-    // K is [2, 2, 32, 64]: S_max = 32.
-    EXPECT_EQ(validateBwd([](SdpaBackwardAttributes& a) {
-                  a.get_k()->set_ragged_offset(makeTyped({3, 1, 1, 1}, DataType::INT32));
-                  a.set_max_total_seq_len_kv(31);
-              }),
-              error_code_t::INVALID_VALUE);
-    EXPECT_EQ(validateBwd([](SdpaBackwardAttributes& a) {
-                  a.get_q()->set_ragged_offset(makeTyped({3, 1, 1, 1}, DataType::INT32));
-                  a.set_max_total_seq_len_kv(-5);
-              }),
-              error_code_t::INVALID_VALUE);
-}
-
-TEST(TestSdpaBwdNode, PreValidateSucceedsMaxTotalSeqLenEqualToSMax)
-{
-    EXPECT_EQ(validateBwd([](SdpaBackwardAttributes& a) {
-                  a.get_q()->set_ragged_offset(makeTyped({3, 1, 1, 1}, DataType::INT32));
-                  a.set_max_total_seq_len_q(16).set_max_total_seq_len_kv(32);
-              }),
-              error_code_t::OK)
-        << "equal to S_max (a single sequence spanning the buffer) is valid";
-}
-
-TEST(TestSdpaBwdNode, PreValidateRaggedRuleStillPrecedesTheSMaxCheck)
-{
-    EXPECT_EQ(validateBwd([](SdpaBackwardAttributes& a) {
                   a.set_max_total_seq_len_q(1).set_max_total_seq_len_kv(1);
               }),
-              error_code_t::GRAPH_NOT_SUPPORTED)
-        << "a dense graph is not supported, whatever the value";
+              error_code_t::OK);
 }
 
 TEST(TestSdpaBwdNode, PreValidateFailsSinkInFp8Dtype)

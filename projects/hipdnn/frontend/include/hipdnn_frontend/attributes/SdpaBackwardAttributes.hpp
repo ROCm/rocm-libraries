@@ -146,10 +146,9 @@ public:
     bool is_deterministic_algorithm = false;
     /// Physical token span of the packed Q buffer: at least max(offset[b] + len[b]) over the
     /// batch. An engine may read it to size buffers; engines that do not need it ignore it.
-    /// validate() requires a ragged Q, K, V or O when it is set, and a value of at least Q's S_max.
+    /// validate() requires a ragged Q, K, V or O when it is set, and checks nothing else about it.
     std::optional<int64_t> max_total_seq_len_q;
-    /// Physical token span of the packed K/V buffers; same contract as max_total_seq_len_q,
-    /// checked against K's S_max.
+    /// Physical token span of the packed K/V buffers; same contract as max_total_seq_len_q.
     std::optional<int64_t> max_total_seq_len_kv;
 
     // NOLINTEND(readability-identifier-naming)
@@ -382,8 +381,7 @@ public:
     {
         return setInput(InputNames::SEQ_LEN_KV, std::move(value));
     }
-    /// Philox seed (INT32 or INT64, one element); see docs/KNOWN_DIVERGENCES.md for the hipDNN
-    /// differences.
+    /// Philox seed (one element); the engine that takes it checks its dtype and shape.
     // NOLINTNEXTLINE(readability-identifier-naming)
     SdpaBackwardAttributes& set_seed(const std::shared_ptr<TensorAttributes>& value)
     {
@@ -705,7 +703,7 @@ public:
      *
      * At least max(offset[b] + len[b]) over the batch. An engine may read it to size buffers.
      * validate() requires a ragged (packed) Q, K, V or O when it is set, as cuDNN does, and
-     * rejects a value below Q's S_max with INVALID_VALUE (stricter than cuDNN).
+     * checks nothing else about the value.
      */
     // NOLINTNEXTLINE(readability-identifier-naming)
     SdpaBackwardAttributes& set_max_total_seq_len_q(int64_t value)
@@ -714,8 +712,7 @@ public:
         return *this;
     }
     /// @brief Set the physical token span of the packed K/V buffers (cuDNN
-    ///        set_max_total_seq_len_kv); validate() rejects a value below K's S_max. See
-    ///        set_max_total_seq_len_q().
+    ///        set_max_total_seq_len_kv); the contract is that of set_max_total_seq_len_q().
     // NOLINTNEXTLINE(readability-identifier-naming)
     SdpaBackwardAttributes& set_max_total_seq_len_kv(int64_t value)
     {
