@@ -54,7 +54,7 @@ public:
                              const char* funcName)
     {
         auto& archive = asm_kernels::AsmKpackArchive::instance();
-        auto kernelData = archive.getKernel(tocKey, arch);
+        const auto kernelData = archive.getKernel(tocKey, arch);
         auto loaded
             = loadKernelModuleFromMemory(kernelData.data, kernelData.size, funcName, deviceOrdinal);
         if(!loaded)

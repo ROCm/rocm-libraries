@@ -102,8 +102,8 @@ bool isSupportedSdpaAlibi(const SdpaAttributesType& nodeAttributes)
 }
 
 /// The raw pointer an options setter takes, or nullptr. (Calling get() inline inside the
-/// templated options chains trips clang-tidy-20's readability-redundant-smartptr-get, a false
-/// positive in dependent calls.)
+/// templated options chains trips clang-tidy's readability-redundant-smartptr-get, a false
+/// positive in dependent calls that clang-tidy 23 still reports.)
 template <typename T>
 T* rawPointer(const std::unique_ptr<T>& owner)
 {
@@ -559,6 +559,21 @@ bool isSdpaPhiloxDropoutWithDump(const hipdnn_flatbuffers_sdk::data_objects::Sdp
            && d->Get(1) == q->Get(1) && d->Get(2) == q->Get(2) && d->Get(3) == k->Get(2);
 }
 
+/// Whether a seed or offset an SDPA node names is in the graph; an absent one is fine because
+/// probability-0 dropout does not read it. Shared by the forward and backward attributes.
+template <typename Attrs, typename TensorMap>
+bool sdpaDropoutSeedOffsetPresent(const Attrs& attrs, const TensorMap& tensorMap)
+{
+    for(const auto uid : {attrs.seed_tensor_uid(), attrs.offset_tensor_uid()})
+    {
+        if(uid.has_value() && tensorMap.find(uid.value()) == tensorMap.end())
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 /// Whether an SDPA forward node's dropout is probability 0 with nothing to check or apply: no
 /// rng_dump, no explicit mask and no dropout_scale. Probability 0 drops no element, so the
 /// references compute the undropped result, as cudnn-frontend builds no dropout at probability 0
@@ -574,24 +589,34 @@ bool isSdpaZeroProbabilityDropout(const hipdnn_flatbuffers_sdk::data_objects::Sd
     {
         return false;
     }
-    for(const auto uid : {attrs.seed_tensor_uid(), attrs.offset_tensor_uid()})
-    {
-        if(uid.has_value() && tensorMap.find(uid.value()) == tensorMap.end())
-        {
-            return false;
-        }
-    }
-    return true;
+    return sdpaDropoutSeedOffsetPresent(attrs, tensorMap);
 }
 
-#define CHECK_TENSOR_EXISTS(tensor_map, tensor_uid) \
-    do                                              \
-    {                                               \
-        auto it = (tensor_map).find((tensor_uid));  \
-        if(it == (tensor_map).end())                \
-        {                                           \
-            return false;                           \
-        }                                           \
+/// The backward overload: probability 0 with no explicit mask, dropout_scale or
+/// dropout_scale_inv. The seed and offset rule is the forward's.
+template <typename TensorMap>
+bool isSdpaZeroProbabilityDropout(
+    const hipdnn_flatbuffers_sdk::data_objects::SdpaBackwardAttributes& attrs,
+    const TensorMap& tensorMap)
+{
+    if(!attrs.dropout_probability().has_value() || attrs.dropout_probability().value() != 0.0F
+       || attrs.dropout_mask_tensor_uid().has_value()
+       || attrs.dropout_scale_tensor_uid().has_value()
+       || attrs.dropout_scale_inv_tensor_uid().has_value())
+    {
+        return false;
+    }
+    return sdpaDropoutSeedOffsetPresent(attrs, tensorMap);
+}
+
+#define CHECK_TENSOR_EXISTS(tensor_map, tensor_uid)      \
+    do                                                   \
+    {                                                    \
+        const auto it = (tensor_map).find((tensor_uid)); \
+        if(it == (tensor_map).end())                     \
+        {                                                \
+            return false;                                \
+        }                                                \
     } while(0)
 
 #define CHECK_TENSOR_TYPE(tensor_map, tensor_uid, datatype_enum) \
@@ -697,6 +722,12 @@ bool isSupportedSdpaFwdNode(const hipdnn_flatbuffers_sdk::data_objects::SdpaAttr
     CHECK_NO_RAGGED_TENSORS(tensorMap);
 
     if(!isSupportedSdpaAlibi(attrs))
+    {
+        return false;
+    }
+
+    // Cumulative sequence lengths (cu_seq_len_q / cu_seq_len_kv) are not implemented.
+    if(attrs.cu_seq_len_q_tensor_uid().has_value() || attrs.cu_seq_len_kv_tensor_uid().has_value())
     {
         return false;
     }
@@ -883,8 +914,9 @@ bool isSupportedSdpaBwdNode(
         }
     }
 
-    // Dropout: only cuDNN's explicit-mask form; dropout_scale_inv must be one FLOAT element.
-    if(!isSupportedSdpaDropout(attrs, tensorMap))
+    // Dropout: cuDNN's explicit-mask form (dropout_scale_inv must be one FLOAT element), or
+    // probability 0, which is no dropout (isSdpaZeroProbabilityDropout).
+    if(!isSdpaZeroProbabilityDropout(attrs, tensorMap) && !isSupportedSdpaDropout(attrs, tensorMap))
     {
         return false;
     }

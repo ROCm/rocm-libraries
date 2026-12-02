@@ -33,8 +33,8 @@ struct SdpaKernelRef
     std::string knlName;
 };
 
-/// The backward modules one device launches. `post` is empty on the A16 path, which has
-/// no DQ_CONVERT stage.
+/// The backward modules one device launches. `post` (DQ_CONVERT or DQ_SHUFFLE) is empty
+/// when DQDKDV writes dQ directly, as on gfx942 A16.
 struct SdpaBwdModules
 {
     CachedModule odo;
@@ -47,10 +47,6 @@ using SdpaBwdKernels = hip_kernel_provider::device::PerDeviceResolver<SdpaBwdMod
 /// Whether a PCI chip id names an MI308-class gfx942 board, which has its own forward
 /// binaries. Exposed for testing.
 bool isMi308ChipId(int chipId);
-
-/// The kpack toc key of a forward kernel. On gfx942 it depends on the board as well as
-/// the architecture, so it is derived per device. Exposed for testing.
-std::string fwdKernelTocKey(std::string coName, const std::string& archId, bool isMi308);
 
 /// Loads the forward kernel on each device a plan executes on.
 ///

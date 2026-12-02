@@ -16,12 +16,28 @@ const std::vector<IngestorPack>& ingestorPacks()
     // in a way that matters before main().
     static const std::vector<IngestorPack> s_packs = {
         {"hipkernel:Pointwise", &registerPointwiseSymbols, &resetPointwiseModuleCache},
+        {"hipkernel:StandalonePointwise",
+         &registerStandalonePointwiseSymbols,
+         &resetStandalonePointwiseModuleCache},
+        {"hipkernel:BatchnormInferencePointwise",
+         &registerBatchnormInferencePointwiseSymbols,
+         nullptr},
         {"hipkernel:ConvFwd", &registerConvFwdSymbols, &resetConvFwdModuleCache},
+        // The HIP MLOps operations (packs/hip_mlops/), one engine per primary operation.
+        {"hipkernel:ResampleFwd", &registerHipMlopsResampleFwdSymbols, nullptr},
+        {"hipkernel:ResampleBwd", &registerHipMlopsResampleBwdSymbols, nullptr},
+        {"hipkernel:LayernormFwd", &registerHipMlopsLayernormFwdSymbols, nullptr},
+        {"hipkernel:LayernormBwd", &registerHipMlopsLayernormBwdSymbols, nullptr},
+        {RMS_NORM_FWD_ENGINE_NAME, &registerHipMlopsRmsNormFwdSymbols, nullptr},
+        {RMS_NORM_BWD_ENGINE_NAME, &registerHipMlopsRmsNormBwdSymbols, nullptr},
+        {"hipkernel:BatchnormInference", &registerHipMlopsBatchnormInferenceSymbols, nullptr},
+        {"hipkernel:BatchnormTraining", &registerHipMlopsBatchnormTrainingSymbols, nullptr},
+        {"hipkernel:BatchnormBackward", &registerHipMlopsBatchnormBackwardSymbols, nullptr},
 #ifdef HIPDNN_ENGINE_FLYDSL
         // Compiled only when FlyDSL staged a shard; see the gate in this directory's
         // CMakeLists.txt.
         {"hipkernel:FlydslRmsNorm", &registerFlydslRmsNormSymbols, &resetFlydslRmsNormModuleCache},
-        {"hipkernel:flydsl_rmsnorm_bwd",
+        {FLYDSL_RMSNORM_BWD_ENGINE_NAME,
          &registerFlydslRmsNormBwdSymbols,
          &resetFlydslRmsNormBwdModuleCache},
         {"hipkernel:FlydslSdpaRdna",
@@ -46,6 +62,12 @@ const std::vector<IngestorPack>& ingestorPacks()
         {"hipkernel:FlydslSdpaHeadPad",
          &registerFlydslSdpaHeadPadSymbols,
          &resetFlydslSdpaHeadPadModuleCache},
+        {"hipkernel:FlydslSdpaBwdMerged",
+         &registerFlydslSdpaBwdMergedSymbols,
+         &resetFlydslSdpaBwdMergedModuleCache},
+        {"hipkernel:FlydslSdpaBwdSplit",
+         &registerFlydslSdpaBwdSplitSymbols,
+         &resetFlydslSdpaBwdSplitModuleCache},
 #endif
         {GFX950_ATTENTION_DENSE_ENGINE_NAME,
          &registerGfx950AttentionDenseSymbols,
@@ -59,6 +81,12 @@ const std::vector<IngestorPack>& ingestorPacks()
         {GFX950_ATTENTION_UNIFIED_3D_ENGINE_NAME,
          &registerGfx950AttentionUnified3DSymbols,
          &resetGfx950AttentionUnified3DModuleCache},
+        {GFX942_ATTENTION_UNIFIED_2D_ENGINE_NAME,
+         &registerGfx942AttentionUnified2DSymbols,
+         &resetGfx942AttentionUnified2DModuleCache},
+        {"hipkernel:Gfx950ConvFwdAot",
+         &registerGfx950ConvFwdAotSymbols,
+         &resetGfx950ConvFwdAotModuleCache},
         {GFX942_ATTENTION_DENSE_ENGINE_NAME,
          &registerGfx942AttentionDenseSymbols,
          &resetGfx942AttentionDenseModuleCache},
@@ -71,6 +99,9 @@ const std::vector<IngestorPack>& ingestorPacks()
         {"hipkernel:Gfx950ConvDgradAot",
          &registerGfx950ConvDgradAotSymbols,
          &resetGfx950ConvDgradAotModuleCache},
+        {"hipkernel:Gfx1250ConvDgradAot",
+         &registerGfx1250ConvDgradAotSymbols,
+         &resetGfx1250ConvDgradAotModuleCache},
     };
     return s_packs;
 }

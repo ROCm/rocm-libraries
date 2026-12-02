@@ -97,7 +97,8 @@ Program::Binary Program::compileBinary(const std::string& kernelFileName,
         optPtrs.push_back(opt.c_str());
     }
 
-    auto result = hiprtcCompileProgram(prog, static_cast<int>(optPtrs.size()), optPtrs.data());
+    const auto result
+        = hiprtcCompileProgram(prog, static_cast<int>(optPtrs.size()), optPtrs.data());
     if(result != HIPRTC_SUCCESS)
     {
         // Get compilation log (check return values gracefully — we are already
@@ -156,7 +157,7 @@ Program::~Program()
         // refused bind is logged by ScopedDevice; the unload is still attempted, as a
         // destructor has nowhere to report a refusal.
         const device::ScopedDevice binding(_deviceOrdinal);
-        auto result = hipModuleUnload(_module);
+        const auto result = hipModuleUnload(_module);
         if(result != hipSuccess)
         {
             // Log the error for debugging purposes

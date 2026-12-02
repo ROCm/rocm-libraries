@@ -145,13 +145,6 @@ TEST(TestSdpaKernelResolvers, Mi308ChipIdsAreRecognised)
     EXPECT_FALSE(isMi308ChipId(0x74a1));
 }
 
-TEST(TestSdpaKernelResolvers, FwdTocKeySelectsTheBoardDirectoryOnGfx942Only)
-{
-    EXPECT_EQ(fwdKernelTocKey("fmha_v3_fwd/fwd.co", "gfx942", false), "fmha_v3_fwd/MI300/fwd.co");
-    EXPECT_EQ(fwdKernelTocKey("fmha_v3_fwd/fwd.co", "gfx942", true), "fmha_v3_fwd/MI308/fwd.co");
-    EXPECT_EQ(fwdKernelTocKey("fmha_v3_fwd/fwd.co", "gfx950", true), "fmha_v3_fwd/fwd.co");
-}
-
 TEST(TestSdpaKernelResolvers, FwdLoadsASecondOrdinalOfTheSameArchitectureOnThatDevice)
 {
     const FakeFwdResolver kernels(twoGfx942(false, false), "gfx942");

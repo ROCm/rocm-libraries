@@ -10,8 +10,10 @@
 #include "core/Handle.hpp"
 #include "core/Settings.hpp"
 
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <utility>
 
 namespace asm_sdpa_engine
 {
@@ -19,25 +21,26 @@ namespace asm_sdpa_engine
 /**
  * @brief SDPA backward kernel plan.
  *
- * Orchestrates 2 or 3 ASM kernels for the backward pass:
- *   1. ODO        — D reduction: D[b,h,i] = sum_j(O * dO)
- *   2. DQDKDV     — Main gradients: dQ (FP32 via A32, or direct BF16 via A16), dK, dV
- *   3. DQ_CONVERT — Post-processing: FP32 dQ → BF16 (A32 path only)
+ * Runs 2 or 3 ASM kernels, as AITER v0.1.29 mha_bwd.cu fmha_v3_bwd() does:
+ *   1. ODO    — D reduction: D[b,h,i] = sum_j(O * dO)
+ *   2. DQDKDV — dK, dV, and dQ, either accumulated into a dq_acc workspace or
+ *               written directly
+ *   3. Post   — dQ from dq_acc: DQ_CONVERT (A32) or DQ_SHUFFLE (gfx950 A16)
  *
- * Accumulator type selects the path:
- *   - A32 (3-kernel path): ODO → DQDKDV → DQ_CONVERT
- *   - A16 (2-kernel path): ODO → DQDKDV (dQ written directly in BF16)
- *
- * When A16, the resolved modules carry no DQ_CONVERT stage and the DQ_CONVERT
- * launch + dq_acc workspace are both skipped.
+ * With a post kernel the workspace holds a zeroed dq_acc after the D buffer
+ * (sdpaBwdDqAccLayout()). Without one (gfx942 A16) DQDKDV accumulates into the
+ * dQ output, which execute() zeroes first.
  */
 class SdpaBwdPlan : public hipdnn_plugin_sdk::IPlan<Handle>
 {
 public:
-    /// @param kernels Answers for the device each execute() runs on; plan build seeds it
-    ///                with the build device's modules. Its DQ_CONVERT stage is present
-    ///                exactly when @p params selects the A32 path.
-    SdpaBwdPlan(std::unique_ptr<SdpaBwdKernels> kernels, SdpaBwdParams params);
+    /// @param kernels       Answers for the device each execute() runs on; plan build seeds
+    ///                      it with the build device's modules.
+    /// @param hasPostKernel Whether a post kernel writes dQ from dq_acc. The post stage
+    ///                      follows from the architecture, so it is the same on every device
+    ///                      @p kernels answers for, and their modules carry one exactly when
+    ///                      this is set.
+    SdpaBwdPlan(std::unique_ptr<SdpaBwdKernels> kernels, bool hasPostKernel, SdpaBwdParams params);
 
     ~SdpaBwdPlan() override = default;
 
@@ -55,6 +58,7 @@ public:
 
 private:
     std::unique_ptr<SdpaBwdKernels> _kernels;
+    bool _hasPostKernel;
     SdpaBwdParams _params;
 };
 

@@ -35,6 +35,7 @@
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "device/LaunchDeviceOrdinal.hpp"
+#include "device/ScopedDevice.hpp"
 #include "engines/kernel_ingestor_engine/CodeObjectTarget.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanRefusal.hpp"
 
@@ -66,9 +67,12 @@ compilation::KpackModuleCache& flydslSdpaCdnaDecodeKpackModuleCache();
 
 compilation::KpackModuleCache& gfx950AttentionDenseKpackModuleCache();
 compilation::KpackModuleCache& gfx950ConvDgradAotKpackModuleCache();
+compilation::KpackModuleCache& gfx1250ConvDgradAotKpackModuleCache();
 compilation::KpackModuleCache& gfx942AttentionUnified3dKpackModuleCache();
 compilation::KpackModuleCache& gfx950AttentionUnified2DKpackModuleCache();
 compilation::KpackModuleCache& gfx950AttentionUnified3DKpackModuleCache();
+compilation::KpackModuleCache& gfx942AttentionUnified2DKpackModuleCache();
+compilation::KpackModuleCache& gfx950ConvFwdAotKpackModuleCache();
 compilation::KpackModuleCache& gfx942AttentionDenseKpackModuleCache();
 
 /// What a kpack kernel needs to be loaded again for another device, or read again for a
@@ -473,7 +477,7 @@ private:
     void applyGeometryToResolved() const
     {
         const std::lock_guard<std::mutex> lock(_memo->mutex);
-        for(auto& entry : _memo->byOrdinal)
+        for(const auto& entry : _memo->byOrdinal)
         {
             applyGeometry(*entry.second.kernel);
         }
@@ -503,7 +507,8 @@ private:
     compilation::IRunnableKernel& storeResolved(int deviceOrdinal, Resolved resolved) const
     {
         requireLoaded(deviceOrdinal, resolved);
-        auto& entry = _memo->byOrdinal.emplace(deviceOrdinal, std::move(resolved)).first->second;
+        const auto& entry
+            = _memo->byOrdinal.emplace(deviceOrdinal, std::move(resolved)).first->second;
         return *entry.kernel;
     }
 
@@ -760,6 +765,24 @@ inline IngestorKernelCode buildForSourceKind(
                     "kernel", kernel.name, kernel.kernelId)
                     + " has source kind 'embedded_source', but its pack supplies no "
                       "source-compilation inputs");
+        }
+
+        // The compiler loads the program on the current device, and the options target the
+        // architecture of the context's device -- the handle's. Make that device current for
+        // the compile, so the plan is built for the device the handle names rather than
+        // whichever device the caller left current. Best effort: if it cannot be made
+        // current, the compile proceeds on the current device as before, and the kernels
+        // still resolve their device from the stream at every launch.
+        std::optional<device::ScopedDevice> binding;
+        if(context.deviceId != hipdnn_plugin_sdk::ingestor::NO_DEVICE)
+        {
+            binding.emplace(context.deviceId);
+            if(!binding->bound())
+            {
+                HIPDNN_PLUGIN_LOG_WARN("cannot make device "
+                                       << context.deviceId << " current to compile "
+                                       << source.sourceFile << "; compiling on the current device");
+            }
         }
         auto program = compiler->compile(source.sourceFile, *options);
         auto runnableKernel = program->getKernel(source.entryPoint);

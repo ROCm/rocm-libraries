@@ -40,23 +40,6 @@ bool isMi308ChipId(int chipId)
     return chipId == 0x74a2 || chipId == 0x74a8 || chipId == 0x74b6 || chipId == 0x74bc;
 }
 
-std::string fwdKernelTocKey(std::string coName, const std::string& archId, bool isMi308)
-{
-    if(archId == "gfx942")
-    {
-        const auto pos = coName.rfind('/');
-        if(isMi308)
-        {
-            coName = coName.substr(0, pos + 1) + "MI308/" + coName.substr(pos + 1);
-        }
-        else
-        {
-            coName = coName.substr(0, pos + 1) + "MI300/" + coName.substr(pos + 1);
-        }
-    }
-    return asm_kernels::getAsmKernelTocKey(coName);
-}
-
 SdpaFwdKernelResolver::SdpaFwdKernelResolver(SdpaModuleCache& cache,
                                              const std::string& arch,
                                              std::string coName,
@@ -73,7 +56,8 @@ CachedModule SdpaFwdKernelResolver::resolveForDevice(int deviceOrdinal,
 {
     // Only gfx942 splits its binaries by board, so only gfx942 pays for the query.
     const bool isMi308 = builtArch() == "gfx942" && queryIsMi308(deviceOrdinal);
-    const std::string tocKey = fwdKernelTocKey(_coName, builtArch(), isMi308);
+    // On gfx942 the toc key depends on the board as well as the architecture.
+    const std::string tocKey = asm_kernels::getFwdKernelTocKey(_coName, builtArch(), isMi308);
 
     HIPDNN_PLUGIN_LOG_INFO("Using kernel with tocKey: " << tocKey << " arch: " << builtArch()
                                                         << " device: " << deviceOrdinal);
