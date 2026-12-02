@@ -171,6 +171,30 @@ TEST(PreparedIteration, AffinePrefixOverflowFailsBeforeAnyOutputWrite) {
     EXPECT_EQ(tensor.loadAs<float>({0, 0}, truncateAndWrap), 7.0f);
 }
 
+TEST(PreparedIteration, AffineProductsAcceptInt64MinimumAndRejectOverflowBeforeWriting) {
+    const auto recipe = [](int64_t coefficient) {
+        return GenerationRecipe::realOnly(
+            GenerationRecipe::affineIndexRemainder(
+                {.dimensionCoefficients = {coefficient}, .positiveDivisor = 7}),
+            0, LastDimensionFastest{});
+    };
+    constexpr auto halfMinimum = std::numeric_limits<int64_t>::min() / 2;
+    const auto valid = recipe(halfMinimum);
+    Tensor output(ScalarType::Int32, Shape{3});
+    generate(output, valid);
+    EXPECT_EQ(output.loadAs<int32_t>({1}, truncateAndWrap), -4);
+    EXPECT_EQ(output.loadAs<int32_t>({2}, truncateAndWrap), -1);
+    output.storeFrom({2}, 19, truncateAndWrap);
+    generateAt(output, 2, valid);
+    EXPECT_EQ(output.loadAs<int32_t>({2}, truncateAndWrap), -1);
+
+    output.storeFrom({0}, 19, truncateAndWrap);
+    for (int64_t coefficient : {halfMinimum - 1, -halfMinimum}) {
+        EXPECT_THROW(generate(output, recipe(coefficient)), std::runtime_error);
+        EXPECT_EQ(output.loadAs<int32_t>({0}, truncateAndWrap), 19);
+    }
+}
+
 TEST(PreparedIteration, ElementwiseSelectionUsesPermutationAndRejectsInvalidEmptyOrders) {
     const Shape shape{2, 3, 4};
     Tensor input(ScalarType::Float32, shape), output(ScalarType::Float32, shape);

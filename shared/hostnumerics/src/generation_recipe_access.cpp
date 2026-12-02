@@ -159,23 +159,12 @@ struct GenerationRecipeAccess {
                         static_cast<size_t>(std::numeric_limits<int64_t>::max()))
                         throw std::runtime_error("Affine-index coordinate exceeds Int64.");
                     const int64_t index = static_cast<int64_t>(indices[dimension]);
-                    int64_t term = 0;
-                    if (coefficient > 0) {
-                        if (index > std::numeric_limits<int64_t>::max() / coefficient)
-                            throw std::runtime_error("Affine-index multiplication overflow.");
-                        term = coefficient * index;
-                    } else if (coefficient < 0) {
-                        if (coefficient == std::numeric_limits<int64_t>::min()) {
-                            if (index > 1)
-                                throw std::runtime_error("Affine-index multiplication overflow.");
-                            term = index == 0 ? 0 : std::numeric_limits<int64_t>::min();
-                        } else {
-                            const int64_t magnitude = -coefficient;
-                            if (index > std::numeric_limits<int64_t>::max() / magnitude)
-                                throw std::runtime_error("Affine-index multiplication overflow.");
-                            term = -(magnitude * index);
-                        }
-                    }
+                    if ((coefficient > 0 &&
+                         index > std::numeric_limits<int64_t>::max() / coefficient) ||
+                        (coefficient < 0 && index > 0 &&
+                         coefficient < std::numeric_limits<int64_t>::min() / index))
+                        throw std::runtime_error("Affine-index multiplication overflow.");
+                    const int64_t term = coefficient * index;
 
                     if ((term > 0 && value > std::numeric_limits<int64_t>::max() - term) ||
                         (term < 0 && value < std::numeric_limits<int64_t>::min() - term))
