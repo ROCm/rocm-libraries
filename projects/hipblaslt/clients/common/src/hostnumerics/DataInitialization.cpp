@@ -203,8 +203,8 @@ namespace hipblaslt::hostnumerics
                     return GenerationRecipe::uniformInteger(
                         {.lower = configuration.positiveOnly ? 0 : -1, .upper = 1});
 
-                GenerationRecipe::Component uniform
-                    = GenerationRecipe::uniformReal({.lower = -0.5, .upper = 0.5});
+                GenerationRecipe::Component uniform = GenerationRecipe::uniformReal(
+                    {.lower = hplLowerBound, .upper = hplUpperBound});
                 return configuration.positiveOnly || type == ScalarType::E5M3
                            ? uniform.withAbsoluteTransform()
                            : uniform;

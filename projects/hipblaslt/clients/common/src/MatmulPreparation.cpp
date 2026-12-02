@@ -58,6 +58,12 @@ namespace hipblaslt::client
             }
             throw std::runtime_error("Invalid MX scale storage layout.");
         }
+        bool uncheckedHplBenchmark(const Arguments& arguments, bool checksOutput)
+        {
+            return arguments.timing && arguments.initialization == hipblaslt_initialization::hpl
+                   && arguments.batch_mode == HIPBLASLT_BATCH_MODE_STRIDED && !arguments.dump_matrix
+                   && !checksOutput;
+        }
     } // namespace
 
     bool needsMatmulHostC(const Arguments& arguments, bool checksOutput)
@@ -65,9 +71,29 @@ namespace hipblaslt::client
         // Some kernels test beta's bits, after applying scaleC. Negative zero can load C.
         const auto positiveZero = [](double value) { return value == 0.0 && !std::signbit(value); };
         return !positiveZero(arguments.beta) || !positiveZero(arguments.betai) || arguments.scaleC
-               || arguments.c_equal_d || arguments.batch_mode != HIPBLASLT_BATCH_MODE_STRIDED
-               || !arguments.timing || arguments.initialization != hipblaslt_initialization::hpl
-               || arguments.dump_matrix || checksOutput;
+               || arguments.c_equal_d || !uncheckedHplBenchmark(arguments, checksOutput);
+    }
+
+    bool canGenerateDenseHplInputs(const Arguments&               arguments,
+                                   std::span<const MatmulProblem> problems,
+                                   bool                           checksOutput)
+    {
+        if(!uncheckedHplBenchmark(arguments, checksOutput) || arguments.ulp_check
+           || std::isnan(arguments.alpha) || std::isnan(arguments.alphai) || arguments.swizzle_a
+           || arguments.swizzle_b || arguments.scaleA != hipblaslt_scaling_format::none
+           || arguments.scaleB != hipblaslt_scaling_format::none)
+            return false;
+        const auto supported = [](const MatmulMatrix& matrix) {
+            const auto& shape = matrix.layout.shape();
+            return (matrix.apiType == HIP_R_32F || matrix.apiType == HIP_R_16BF)
+                   && matrix.allocationElements > 0
+                   && matrix.allocationElements == shape.elementCount()
+                   && matrix.layout
+                          == roc::hostnumerics::Layout::contiguousFirstDimensionFastest(shape);
+        };
+        return std::ranges::all_of(problems, [&](const auto& problem) {
+            return supported(problem.a) && supported(problem.b);
+        });
     }
 
     bool supportsMatmulSwizzle(hipDataType dataType)

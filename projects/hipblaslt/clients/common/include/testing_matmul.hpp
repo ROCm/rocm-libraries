@@ -61,6 +61,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <hipblaslt/client/DeviceHpl.hpp>
 #include <hipblaslt/client/FreivaldsCheck.hpp>
 #include <hipblaslt/client/MatmulPreparation.hpp>
 #include <hipblaslt/client/MatmulProblem.hpp>
@@ -1747,8 +1748,10 @@ void testing_matmul_with_bias(const Arguments&                                  
     const bool numericalValidation
         = arg.freivalds || arg.unit_check || arg.norm_check || arg.allclose_check;
     const bool checkOutputs = numericalValidation || arg.bounds_check;
-    const bool prepareC     = hipblaslt::client::needsMatmulHostC(
-        arg, checkOutputs || arg.uniform_check != hipblaslt_uniform_check::none);
+    const bool inputChecks  = checkOutputs || arg.uniform_check != hipblaslt_uniform_check::none;
+    const bool prepareC     = hipblaslt::client::needsMatmulHostC(arg, inputChecks);
+    const bool deviceHplInputs
+        = hipblaslt::client::canGenerateDenseHplInputs(arg, matmulProblems, inputChecks);
     if(arg.freivalds || arg.bounds_check)
     {
         std::string why;
@@ -2144,8 +2147,11 @@ void testing_matmul_with_bias(const Arguments&                                  
             size_t     pinned = 0;
             const auto pin
                 = [&](size_t bytes, size_t count) { pinned += host_pool_capacity(bytes) * count; };
-            pin(hostInputElements(problem.a) * realDataTypeSize(TiA), copies);
-            pin(hostInputElements(problem.b) * realDataTypeSize(TiB), copies);
+            if(!deviceHplInputs)
+            {
+                pin(hostInputElements(problem.a) * realDataTypeSize(TiA), copies);
+                pin(hostInputElements(problem.b) * realDataTypeSize(TiB), copies);
+            }
             const size_t bytesC = hostInputElements(problem.c) * sizeC;
             const size_t bytesD = prepared.outputCopyElements * sizeTo;
             // hD_1 reuses hC's memory when the pool would hand it out for that size.
@@ -2507,8 +2513,11 @@ void testing_matmul_with_bias(const Arguments&                                  
             }
 
             // Naming: dX is in GPU (device) memory. hK is in CPU (host) memory
-            hA.emplace_back(TiA, hostInputElements(problem.a));
-            hB.emplace_back(TiB, hostInputElements(problem.b));
+            if(!deviceHplInputs)
+            {
+                hA.emplace_back(TiA, hostInputElements(problem.a));
+                hB.emplace_back(TiB, hostInputElements(problem.b));
+            }
             if(prepareC)
                 hC.emplace_back(TiC, hostInputElements(problem.c));
             hD_gold.emplace_back(To, preparedProblems[i].outputCopyElements);
@@ -3024,7 +3033,7 @@ void testing_matmul_with_bias(const Arguments&                                  
             CHECK_HIP_ERROR(copyHostInputToDevice(dA[i], hA[i], problem.a));
             CHECK_HIP_ERROR(synchronize(dScaleA[i], hScaleA[i], block_count));
         }
-        else
+        else if(!deviceHplInputs)
         {
             if(batchMode == HIPBLASLT_BATCH_MODE_STRIDED)
             {
@@ -3126,7 +3135,7 @@ void testing_matmul_with_bias(const Arguments&                                  
             CHECK_HIP_ERROR(copyHostInputToDevice(dB[i], hB[i], problem.b));
             CHECK_HIP_ERROR(synchronize(dScaleB[i], hScaleB[i], block_count));
         }
-        else
+        else if(!deviceHplInputs)
         {
             if(batchMode == HIPBLASLT_BATCH_MODE_STRIDED)
             {
@@ -3155,10 +3164,32 @@ void testing_matmul_with_bias(const Arguments&                                  
 
         if(batchMode == HIPBLASLT_BATCH_MODE_STRIDED)
         {
-            if(!isBlockScaling(arg.scaleA) && !do_swizzle_a)
-                CHECK_HIP_ERROR(copyHostInputToDevice(dA[i], hA[i], problem.a));
-            if(!isBlockScaling(arg.scaleB) && !do_swizzle_b)
-                CHECK_HIP_ERROR(copyHostInputToDevice(dB[i], hB[i], problem.b));
+            if(deviceHplInputs)
+            {
+                using hipblaslt::hostnumerics::MatrixRole;
+                CHECK_HIP_ERROR(
+                    hipblaslt::client::generateDenseHplInput(dA[i].buf(),
+                                                             TiA,
+                                                             problem.a.allocationElements,
+                                                             block_count,
+                                                             matrixSeed(MatrixRole::A),
+                                                             stream));
+                CHECK_HIP_ERROR(
+                    hipblaslt::client::generateDenseHplInput(dB[i].buf(),
+                                                             TiB,
+                                                             problem.b.allocationElements,
+                                                             block_count,
+                                                             matrixSeed(MatrixRole::B),
+                                                             stream));
+                CHECK_HIP_ERROR(hipStreamSynchronize(stream));
+            }
+            else
+            {
+                if(!isBlockScaling(arg.scaleA) && !do_swizzle_a)
+                    CHECK_HIP_ERROR(copyHostInputToDevice(dA[i], hA[i], problem.a));
+                if(!isBlockScaling(arg.scaleB) && !do_swizzle_b)
+                    CHECK_HIP_ERROR(copyHostInputToDevice(dB[i], hB[i], problem.b));
+            }
             if(prepareC)
             {
                 initializeHostMatrix(hC[i],

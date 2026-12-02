@@ -17,6 +17,10 @@ namespace hipblaslt::hostnumerics
     // intentionally independent from ordinary matrix generation.
     inline constexpr uint64_t oneSpecialInitializationSeed = 12'345;
 
+    // Bounds of the HPL uniform-real matrix recipe.
+    inline constexpr double hplLowerBound = -0.5;
+    inline constexpr double hplUpperBound = 0.5;
+
     namespace initialization
     {
         enum class OperandSequence : uint64_t

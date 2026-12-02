@@ -107,14 +107,15 @@ function(_install_project build_dir install_dir label)
         )
     endif()
 
-    # Public metadata headers and descriptor adapters need these internal
-    # headers. Operation implementation headers stay outside the package.
+    # Public metadata headers, descriptor adapters, and device generators
+    # use these internal headers.
     file(GLOB_RECURSE _installed_detail_headers
         LIST_DIRECTORIES FALSE
         RELATIVE "${install_dir}/include/roc/hostnumerics/detail"
         "${install_dir}/include/roc/hostnumerics/detail/*"
     )
-    if(NOT _installed_detail_headers STREQUAL "layout_offset.hpp;prime.hpp;small_float.hpp")
+    if(NOT _installed_detail_headers STREQUAL
+       "counter_random.hpp;layout_offset.hpp;prime.hpp;small_float.hpp")
         message(FATAL_ERROR
             "${label} installed unexpected internal headers: "
             "${_installed_detail_headers}."

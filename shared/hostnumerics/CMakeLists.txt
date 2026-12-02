@@ -204,6 +204,7 @@ target_sources(hostnumerics
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/exact_verification.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/freivalds.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/generation.hpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/detail/counter_random.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/gemm.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/layer_norm.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/mx.hpp"

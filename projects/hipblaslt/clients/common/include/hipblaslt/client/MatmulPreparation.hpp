@@ -75,6 +75,10 @@ namespace hipblaslt::client
 
     bool needsMatmulHostC(const Arguments& arguments, bool checksOutput);
 
+    bool canGenerateDenseHplInputs(const Arguments&               arguments,
+                                   std::span<const MatmulProblem> problems,
+                                   bool                           checksOutput);
+
     hipblasLtOrder_t matmulOrderForDataType(hipDataType dataType);
 
     hipblasLtMatmulMatrixScale_t matmulScaleMode(hipblaslt_scaling_format format);

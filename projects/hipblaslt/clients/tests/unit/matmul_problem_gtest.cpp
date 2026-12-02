@@ -70,6 +70,31 @@ namespace
     }
 } // namespace
 
+TEST(HostUnitMatmulPreparation, smoke_DirectHplRequiresDenseUncheckedInputs)
+{
+    auto arg           = baseArguments();
+    arg.timing         = true;
+    arg.initialization = hipblaslt_initialization::hpl;
+    arg.a_type         = HIP_R_32F;
+    arg.b_type         = HIP_R_16BF;
+    arg.lda[0]         = arg.M[0];
+    arg.ldb[0]         = arg.K[0];
+    arg.batch_count    = 2;
+    arg.stride_a[0]    = arg.lda[0] * arg.K[0];
+    arg.stride_b[0]    = arg.ldb[0] * arg.N[0];
+    const auto direct  = [&](bool checksOutput = false) {
+        return hipblaslt::client::canGenerateDenseHplInputs(
+            arg, hipblaslt::client::normalizeMatmulProblems(arg), checksOutput);
+    };
+    ASSERT_TRUE(direct());
+    EXPECT_FALSE(direct(true));
+    ++arg.lda[0];
+    EXPECT_FALSE(direct());
+    --arg.lda[0];
+    arg.stride_a[0] = 0;
+    EXPECT_FALSE(direct());
+}
+
 TEST(HostUnitMatmulProblem, smoke_NormalizesLogicalMatrixGeometry)
 {
     auto arguments   = baseArguments();

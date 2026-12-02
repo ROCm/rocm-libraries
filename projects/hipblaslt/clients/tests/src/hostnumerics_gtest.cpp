@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include <hipBuffer.hpp>
+#include <hipblaslt/client/DeviceHpl.hpp>
 #include <hipblaslt/client/MatmulProblem.hpp>
 #include <hipblaslt/hostnumerics/HipblasltDataInitialization.hpp>
 #include <hipblaslt/hostnumerics/MatmulValidation.hpp>
@@ -1005,6 +1006,42 @@ TEST(HostNumericsDataInitializationBridge, PinnedTensorInitializationUploadsToDe
               hipSuccess);
     EXPECT_TRUE(
         std::equal(observed.begin(), observed.end(), expected.rawEncodedBackingStorage().begin()));
+}
+
+TEST(HostNumericsDataInitializationBridge, DenseDeviceHplMatchesHostInEveryRotationBlock)
+{
+    using namespace hipblaslt::hostnumerics;
+
+    const auto    layout    = Layout::contiguousFirstDimensionFastest(Shape{43, 75, 3});
+    constexpr int rotations = 3;
+    for(const hipDataType type : {HIP_R_32F, HIP_R_16BF})
+    {
+        Tensor          expected(scalarType(type), layout);
+        const size_t    elements = layout.shape().elementCount();
+        HipDeviceBuffer device(type, rotations * elements);
+        ASSERT_EQ(device.memcheck(), hipSuccess);
+        std::vector<std::byte> observed(device.getNumBytes());
+        for(auto role : {MatrixRole::A, MatrixRole::B})
+            for(const uint64_t base :
+                {defaultInitializationSeed, std::numeric_limits<uint64_t>::max()})
+            {
+                const uint64_t seed = seedForMatrixRole(base, role);
+                SCOPED_TRACE(::testing::Message() << "type " << type << " seed " << seed);
+                initializeMatrix(expected, role, hipblaslt_initialization::hpl, seed);
+                ASSERT_EQ(hipblaslt::client::generateDenseHplInput(
+                              device.buf(), type, elements, rotations, seed, nullptr),
+                          hipSuccess);
+                ASSERT_EQ(
+                    hipMemcpy(
+                        observed.data(), device.buf(), observed.size(), hipMemcpyDeviceToHost),
+                    hipSuccess);
+                const auto bytes = expected.rawEncodedBackingStorage();
+                for(int block = 0; block < rotations; ++block)
+                    EXPECT_TRUE(std::ranges::equal(
+                        bytes, std::span(observed).subspan(block * bytes.size(), bytes.size())))
+                        << "rotation block " << block;
+            }
+    }
 }
 
 TEST(HostNumericsCblasBridge, DistinctHalfCAndFloatD)

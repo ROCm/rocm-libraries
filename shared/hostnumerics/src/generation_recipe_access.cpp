@@ -85,8 +85,8 @@ struct GenerationRecipeAccess {
 
     static double uniformRealValue(const Component::UniformRealPattern& pattern,
                                    uint64_t randomMantissa) {
-        return pattern.parameters.lower + uniformUnitFromMantissa(randomMantissa) *
-                                              (pattern.parameters.upper - pattern.parameters.lower);
+        return uniformRealFromMantissa(randomMantissa, pattern.parameters.lower,
+                                       pattern.parameters.upper);
     }
 
     template <bool Checked = true, typename Pattern>

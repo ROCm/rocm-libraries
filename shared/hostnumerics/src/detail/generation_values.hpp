@@ -11,15 +11,6 @@
 #include "generation_primitives.hpp"
 
 namespace roc::hostnumerics::detail {
-inline double uniformUnitFromMantissa(uint64_t mantissa) {
-    constexpr double inverseTwoTo53 = 1.0 / 9007199254740992.0;
-    return (static_cast<double>(mantissa) + 0.5) * inverseTwoTo53;
-}
-
-inline double indexedUniformUnit(uint64_t seed, uint64_t domain, uint64_t index) {
-    const uint64_t mantissa = counterRandom(seed, domain, index) >> 11;
-    return uniformUnitFromMantissa(mantissa);
-}
 // Prepared once for a validated source encoding and exponent interval.
 struct PreparedEncodedExponent {
     int lowerExponent = 0;

@@ -10,6 +10,7 @@ target_sources(hipblaslt-clients-common
         "${CMAKE_CURRENT_SOURCE_DIR}/hostnumerics/DataInitialization.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/hostnumerics/MatmulValidation.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/MatmulPreparation.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/DeviceHpl.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/MatmulProblem.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/argument_model.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/hipblaslt_parse_data.cpp"
