@@ -172,6 +172,22 @@ pipeline, and invalid combinations are dropped by the policy's rules
 Only `comp_tdm_scheduled` takes a tuning: a section for another pipeline, or the old
 flat `tuning_config` section, is an error, and other pipelines reject tuning keys.
 
+Configs written for the earlier shape traits (`edge`, `wide` and `tail_steps`) need these
+changes:
+
+- The edge traits are off by default. `edge` used to default to `true`, so a kernel ran
+  any M and N; now `edge_m` and `edge_n` default to `false`. A kernel built without
+  fitting (an `MxGemmKernelConfig` that does not set them, or `--no-shape-specialize`
+  with a sweep JSON that does not set them) is rejected at run time on a partial last
+  M or N tile. Set `edge_m` and `edge_n` for such kernels.
+- `edge` and `wide` are replaced by `edge_m`, `edge_n`, `wide_a`, `wide_b` and `wide_d`;
+  the old keys are unknown. The `_noedge` and `_wide` name suffixes are replaced by the
+  suffixes of the traits that are on.
+- The sweep JSON's `tuning_config` is now `pipeline_tuning_config`, with one section per
+  pipeline.
+- The kernel `.so` cache keeps the config each kernel was built from next to it, so
+  kernels from before rebuild once in a reused output directory.
+
 `mx_gemm/configs/comp_tdm_scheduled_tuning_gfx1250.json` lists every tuning knob above,
 so a sweep is a matter of editing its values. To run it on your own shapes, copy
 `mx_gemm/configs/comp_tdm_scheduled_problems.json`, edit the M, N and K, and pass it to
