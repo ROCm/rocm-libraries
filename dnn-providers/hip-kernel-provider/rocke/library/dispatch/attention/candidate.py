@@ -28,7 +28,6 @@ from .common import (
     _request_errors,
     _tuning_problem,
     _unified_path_coverage,
-    UNIFIED_ALIBI_ARCHES,
 )
 from .dense_rules import DenseSpace, DenseSupports
 from .unified_rules import TUNING_ALGORITHM, AttentionGeometryVariant, unified_space
@@ -134,11 +133,7 @@ def make_tuning_candidate(
                 else ATTENTION_FEATURES | {"lse"}
             )
             | frozenset(extra_features)
-            | (
-                {"alibi", "alibi_external_slopes"}
-                if variant.arch in UNIFIED_ALIBI_ARCHES
-                else set()
-            ),
+            | {"alibi", "alibi_external_slopes"},
         ),
         space=unified_space(variant),
         base=_tuning_problem,

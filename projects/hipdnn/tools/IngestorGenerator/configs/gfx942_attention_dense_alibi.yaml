@@ -324,25 +324,7 @@ packs:
     - {dtype: fp16, head_size: 128, sliding_window: 1024, waves_per_eu: 2, emit_lse: true, knobs: knobs3, resolved: {use_additive_bias: 0}}
     - {dtype: fp16, head_size: 128, sliding_window: 2048, waves_per_eu: 2, emit_lse: false, knobs: knobs3, resolved: {use_additive_bias: 0}}
     - {dtype: fp16, head_size: 128, sliding_window: 2048, waves_per_eu: 2, emit_lse: true, knobs: knobs3, resolved: {use_additive_bias: 0}}
-  - name: attention_{tag}_d128_c1_swa0_lse{emit_lse}_bm128_bn64_lds_row_pad8_pv_priority0_persistent1_persist_decodebt_hkv_minor_nonpersist_decodeqb_minor_lds_num_buffers1_v_reg_prefetch0_causal_diag_split0_o_store_width4_pv_loop_orderd_major_use_cfvstu1_use_exp2_fastu1_lds_k_group_pad8_alibi.gfx942
-    metadata: [dtype, head_size, num_query_heads, num_kv_heads, causal, ragged, sliding_window, emit_lse, batch, seqlen_q, seqlen_kv, block_m, block_n, lds_row_pad, pv_priority, persistent, num_persistent, persist_decode, nonpersist_decode, kv_segments, lds_num_buffers, v_reg_prefetch, causal_diag_split, o_store_width, pv_loop_order, lds_k_group_pad, use_cfvst, use_exp2_fast, use_additive_bias, use_alibi]
-    spec_order: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, use_alibi]
-    vocabulary:
-      dtype:
-        bf16: BF16
-        fp16: FP16
-    spec_defaults: {head_size: 128, num_query_heads: 8, num_kv_heads: 8, causal: true, batch: 1, seqlen_q: 512, seqlen_kv: 512, sliding_window: 0, ragged: false, varlen: false, paged: false, waves_per_eu: 2, lazy_rescale: true, interleave: false, num_persistent: 304, block_size: 0, num_kv_blocks: 0, use_sinks: false, causal_bottom_right: false, v_row_pad: null, use_v_swizzle: null, iglp: false, iglp_mode: 0, pv_sched_fence_mask: null, kv_segments: 1, window_wave_skip: false, chiplet_num_xcds: 8, use_alibi: true}
-    knob_sets:
-      knobs0:
-      - {block_m: 128, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: true, persist_decode: bt_hkv_minor, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.bf16, default: true}
-      knobs1:
-      - {block_m: 128, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: true, persist_decode: bt_hkv_minor, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16}
-    shapes:
-    - {dtype: bf16, emit_lse: false, knobs: knobs0, resolved: {use_additive_bias: 0}}
-    - {dtype: bf16, emit_lse: true, knobs: knobs0, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, emit_lse: false, knobs: knobs1, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, emit_lse: true, knobs: knobs1, resolved: {use_additive_bias: 0}}
-  - name: attention_{tag}_d{head_size}_c1_swa{sliding_window}_lse{emit_lse}_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb_minor_lds_num_buffers1_v_reg_prefetch0_causal_diag_split0_o_store_width4_pv_loop_orderd_major_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad8_alibi.gfx942
+  - name: attention_{tag}_minor_lds_num_buffers1_v_reg_prefetch0_causal_diag_split0_o_store_width4_pv_loop_orderd_major_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad8_alibi.gfx942
     metadata: [dtype, head_size, num_query_heads, num_kv_heads, causal, ragged, sliding_window, emit_lse, batch, seqlen_q, seqlen_kv, block_m, block_n, lds_row_pad, pv_priority, persistent, num_persistent, persist_decode, nonpersist_decode, kv_segments, lds_num_buffers, v_reg_prefetch, causal_diag_split, o_store_width, pv_loop_order, lds_k_group_pad, use_cfvst, use_exp2_fast, use_additive_bias, use_alibi]
     spec_order: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, use_alibi]
     vocabulary:
@@ -352,87 +334,147 @@ packs:
     spec_defaults: {num_query_heads: 8, num_kv_heads: 8, causal: true, batch: 1, seqlen_q: 512, seqlen_kv: 512, ragged: false, varlen: false, paged: false, lazy_rescale: true, interleave: false, num_persistent: 304, block_size: 0, num_kv_blocks: 0, use_sinks: false, causal_bottom_right: false, v_row_pad: null, use_v_swizzle: null, iglp: false, iglp_mode: 0, pv_sched_fence_mask: null, kv_segments: 1, window_wave_skip: false, chiplet_num_xcds: 8, use_alibi: true}
     knob_sets:
       knobs0:
-      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.bf16, default: true}
+      - {block_m: 128, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: true, persist_decode: bt_hkv_minor, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.bf16_d128_c1_swa0_lse0_bm128_bn64_lds_row_pad8_pv_priority0_persistent1_persist_decodebt_hkv_minor_nonpersist_decodeqb, default: true}
       knobs1:
-      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16, default: true}
+      - {block_m: 128, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: true, persist_decode: bt_hkv_minor, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.bf16_d128_c1_swa0_lse1_bm128_bn64_lds_row_pad8_pv_priority0_persistent1_persist_decodebt_hkv_minor_nonpersist_decodeqb, default: true}
       knobs2:
-      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: false, lds_k_group_pad: 8, tag: dense.bf16, default: true}
+      - {block_m: 128, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: true, persist_decode: bt_hkv_minor, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d128_c1_swa0_lse0_bm128_bn64_lds_row_pad8_pv_priority0_persistent1_persist_decodebt_hkv_minor_nonpersist_decodeqb}
       knobs3:
-      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16, default: true}
+      - {block_m: 128, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: true, persist_decode: bt_hkv_minor, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d128_c1_swa0_lse1_bm128_bn64_lds_row_pad8_pv_priority0_persistent1_persist_decodebt_hkv_minor_nonpersist_decodeqb}
+      knobs4:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.bf16_d64_c1_swa128_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs5:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.bf16_d64_c1_swa128_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs6:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.bf16_d64_c1_swa512_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs7:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.bf16_d64_c1_swa512_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs8:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.bf16_d64_c1_swa1024_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs9:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.bf16_d64_c1_swa1024_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs10:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.bf16_d64_c1_swa2048_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs11:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.bf16_d64_c1_swa2048_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs12:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d64_c1_swa128_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs13:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d64_c1_swa128_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs14:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d64_c1_swa512_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs15:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d64_c1_swa512_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs16:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d64_c1_swa1024_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs17:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d64_c1_swa1024_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs18:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d64_c1_swa2048_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs19:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d64_c1_swa2048_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs20:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: bt_hkv_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.bf16_d64_c1_swa0_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodebt_hkv, default: true}
+      knobs21:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: bt_hkv_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.bf16_d64_c1_swa0_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodebt_hkv, default: true}
+      knobs22:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: bt_hkv_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d64_c1_swa0_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodebt_hkv, default: true}
+      knobs23:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: bt_hkv_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d64_c1_swa0_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodebt_hkv, default: true}
+      knobs24:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: false, lds_k_group_pad: 8, tag: dense.bf16_d128_c1_swa128_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs25:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: false, lds_k_group_pad: 8, tag: dense.bf16_d128_c1_swa128_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs26:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: false, lds_k_group_pad: 8, tag: dense.bf16_d128_c1_swa512_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs27:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: false, lds_k_group_pad: 8, tag: dense.bf16_d128_c1_swa512_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs28:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: false, lds_k_group_pad: 8, tag: dense.bf16_d128_c1_swa1024_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs29:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: false, lds_k_group_pad: 8, tag: dense.bf16_d128_c1_swa1024_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs30:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: false, lds_k_group_pad: 8, tag: dense.bf16_d128_c1_swa2048_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs31:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: false, lds_k_group_pad: 8, tag: dense.bf16_d128_c1_swa2048_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs32:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: bt_hkv_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: false, lds_k_group_pad: 8, tag: dense.bf16_d128_c1_swa0_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodebt_hkv, default: true}
+      knobs33:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: bt_hkv_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: false, lds_k_group_pad: 8, tag: dense.bf16_d128_c1_swa0_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodebt_hkv, default: true}
+      knobs34:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d128_c1_swa128_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs35:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d128_c1_swa128_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs36:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d128_c1_swa512_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs37:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d128_c1_swa512_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs38:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d128_c1_swa1024_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs39:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d128_c1_swa1024_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs40:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d128_c1_swa2048_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs41:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d128_c1_swa2048_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodeqb, default: true}
+      knobs42:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: bt_hkv_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d128_c1_swa0_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodebt_hkv, default: true}
+      knobs43:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: bt_hkv_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d128_c1_swa0_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodebt_hkv, default: true}
+      knobs44:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: true, persist_decode: bt_hkv_minor, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.bf16_d128_c1_swa0_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent1_persist_decodebt_hkv_minor_nonpersist_decodeqb, default: true}
+      knobs45:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: true, persist_decode: bt_hkv_minor, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.bf16_d128_c1_swa0_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent1_persist_decodebt_hkv_minor_nonpersist_decodeqb, default: true}
+      knobs46:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: true, persist_decode: bt_hkv_minor, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d128_c1_swa0_lse0_bm256_bn64_lds_row_pad8_pv_priority0_persistent1_persist_decodebt_hkv_minor_nonpersist_decodeqb}
+      knobs47:
+      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: true, persist_decode: bt_hkv_minor, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16_d128_c1_swa0_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent1_persist_decodebt_hkv_minor_nonpersist_decodeqb}
     shapes:
-    - {dtype: bf16, head_size: 64, sliding_window: 128, waves_per_eu: 4, emit_lse: false, knobs: knobs0, resolved: {use_additive_bias: 0}}
-    - {dtype: bf16, head_size: 64, sliding_window: 128, waves_per_eu: 4, emit_lse: true, knobs: knobs0, resolved: {use_additive_bias: 0}}
-    - {dtype: bf16, head_size: 64, sliding_window: 512, waves_per_eu: 4, emit_lse: false, knobs: knobs0, resolved: {use_additive_bias: 0}}
-    - {dtype: bf16, head_size: 64, sliding_window: 512, waves_per_eu: 4, emit_lse: true, knobs: knobs0, resolved: {use_additive_bias: 0}}
-    - {dtype: bf16, head_size: 64, sliding_window: 1024, waves_per_eu: 4, emit_lse: false, knobs: knobs0, resolved: {use_additive_bias: 0}}
-    - {dtype: bf16, head_size: 64, sliding_window: 1024, waves_per_eu: 4, emit_lse: true, knobs: knobs0, resolved: {use_additive_bias: 0}}
-    - {dtype: bf16, head_size: 64, sliding_window: 2048, waves_per_eu: 4, emit_lse: false, knobs: knobs0, resolved: {use_additive_bias: 0}}
-    - {dtype: bf16, head_size: 64, sliding_window: 2048, waves_per_eu: 4, emit_lse: true, knobs: knobs0, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, head_size: 64, sliding_window: 128, waves_per_eu: 2, emit_lse: false, knobs: knobs1, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, head_size: 64, sliding_window: 128, waves_per_eu: 2, emit_lse: true, knobs: knobs1, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, head_size: 64, sliding_window: 512, waves_per_eu: 2, emit_lse: false, knobs: knobs1, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, head_size: 64, sliding_window: 512, waves_per_eu: 2, emit_lse: true, knobs: knobs1, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, head_size: 64, sliding_window: 1024, waves_per_eu: 2, emit_lse: false, knobs: knobs1, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, head_size: 64, sliding_window: 1024, waves_per_eu: 2, emit_lse: true, knobs: knobs1, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, head_size: 64, sliding_window: 2048, waves_per_eu: 2, emit_lse: false, knobs: knobs1, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, head_size: 64, sliding_window: 2048, waves_per_eu: 2, emit_lse: true, knobs: knobs1, resolved: {use_additive_bias: 0}}
-    - {dtype: bf16, head_size: 128, sliding_window: 128, waves_per_eu: 2, emit_lse: false, knobs: knobs2, resolved: {use_additive_bias: 0}}
-    - {dtype: bf16, head_size: 128, sliding_window: 128, waves_per_eu: 2, emit_lse: true, knobs: knobs2, resolved: {use_additive_bias: 0}}
-    - {dtype: bf16, head_size: 128, sliding_window: 512, waves_per_eu: 2, emit_lse: false, knobs: knobs2, resolved: {use_additive_bias: 0}}
-    - {dtype: bf16, head_size: 128, sliding_window: 512, waves_per_eu: 2, emit_lse: true, knobs: knobs2, resolved: {use_additive_bias: 0}}
-    - {dtype: bf16, head_size: 128, sliding_window: 1024, waves_per_eu: 2, emit_lse: false, knobs: knobs2, resolved: {use_additive_bias: 0}}
-    - {dtype: bf16, head_size: 128, sliding_window: 1024, waves_per_eu: 2, emit_lse: true, knobs: knobs2, resolved: {use_additive_bias: 0}}
-    - {dtype: bf16, head_size: 128, sliding_window: 2048, waves_per_eu: 2, emit_lse: false, knobs: knobs2, resolved: {use_additive_bias: 0}}
-    - {dtype: bf16, head_size: 128, sliding_window: 2048, waves_per_eu: 2, emit_lse: true, knobs: knobs2, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, head_size: 128, sliding_window: 128, waves_per_eu: 2, emit_lse: false, knobs: knobs3, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, head_size: 128, sliding_window: 128, waves_per_eu: 2, emit_lse: true, knobs: knobs3, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, head_size: 128, sliding_window: 512, waves_per_eu: 2, emit_lse: false, knobs: knobs3, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, head_size: 128, sliding_window: 512, waves_per_eu: 2, emit_lse: true, knobs: knobs3, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, head_size: 128, sliding_window: 1024, waves_per_eu: 2, emit_lse: false, knobs: knobs3, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, head_size: 128, sliding_window: 1024, waves_per_eu: 2, emit_lse: true, knobs: knobs3, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, head_size: 128, sliding_window: 2048, waves_per_eu: 2, emit_lse: false, knobs: knobs3, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, head_size: 128, sliding_window: 2048, waves_per_eu: 2, emit_lse: true, knobs: knobs3, resolved: {use_additive_bias: 0}}
-  - name: attention_{tag}_d{head_size}_c1_swa0_lse{emit_lse}_bm256_bn64_lds_row_pad8_pv_priority0_persistent0_persist_decodeauto_nonpersist_decodebt_hkv_minor_lds_num_buffers1_v_reg_prefetch0_causal_diag_split0_o_store_width4_pv_loop_orderd_major_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad8_alibi.gfx942
-    metadata: [dtype, head_size, num_query_heads, num_kv_heads, causal, ragged, sliding_window, emit_lse, batch, seqlen_q, seqlen_kv, block_m, block_n, lds_row_pad, pv_priority, persistent, num_persistent, persist_decode, nonpersist_decode, kv_segments, lds_num_buffers, v_reg_prefetch, causal_diag_split, o_store_width, pv_loop_order, lds_k_group_pad, use_cfvst, use_exp2_fast, use_additive_bias, use_alibi]
-    spec_order: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, use_alibi]
-    vocabulary:
-      dtype:
-        bf16: BF16
-        fp16: FP16
-    spec_defaults: {sliding_window: 0, num_query_heads: 8, num_kv_heads: 8, causal: true, batch: 1, seqlen_q: 512, seqlen_kv: 512, ragged: false, varlen: false, paged: false, lazy_rescale: true, interleave: false, num_persistent: 304, block_size: 0, num_kv_blocks: 0, use_sinks: false, causal_bottom_right: false, v_row_pad: null, use_v_swizzle: null, iglp: false, iglp_mode: 0, pv_sched_fence_mask: null, kv_segments: 1, window_wave_skip: false, chiplet_num_xcds: 8, use_alibi: true}
-    knob_sets:
-      knobs0:
-      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: bt_hkv_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.bf16, default: true}
-      knobs1:
-      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: bt_hkv_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: false, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16, default: true}
-      knobs2:
-      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: bt_hkv_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: false, lds_k_group_pad: 8, tag: dense.bf16, default: true}
-      knobs3:
-      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: false, persist_decode: auto, nonpersist_decode: bt_hkv_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16, default: true}
-    shapes:
-    - {dtype: bf16, head_size: 64, waves_per_eu: 4, emit_lse: false, knobs: knobs0, resolved: {use_additive_bias: 0}}
-    - {dtype: bf16, head_size: 64, waves_per_eu: 4, emit_lse: true, knobs: knobs0, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, head_size: 64, waves_per_eu: 2, emit_lse: false, knobs: knobs1, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, head_size: 64, waves_per_eu: 2, emit_lse: true, knobs: knobs1, resolved: {use_additive_bias: 0}}
-    - {dtype: bf16, head_size: 128, waves_per_eu: 2, emit_lse: false, knobs: knobs2, resolved: {use_additive_bias: 0}}
-    - {dtype: bf16, head_size: 128, waves_per_eu: 2, emit_lse: true, knobs: knobs2, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, head_size: 128, waves_per_eu: 2, emit_lse: false, knobs: knobs3, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, head_size: 128, waves_per_eu: 2, emit_lse: true, knobs: knobs3, resolved: {use_additive_bias: 0}}
-  - name: attention_{tag}_d128_c1_swa0_lse{emit_lse}_bm256_bn64_lds_row_pad8_pv_priority0_persistent1_persist_decodebt_hkv_minor_nonpersist_decodeqb_minor_lds_num_buffers1_v_reg_prefetch0_causal_diag_split0_o_store_width4_pv_loop_orderd_major_use_cfvstu1_use_exp2_fastu1_lds_k_group_pad8_alibi.gfx942
-    metadata: [dtype, head_size, num_query_heads, num_kv_heads, causal, ragged, sliding_window, emit_lse, batch, seqlen_q, seqlen_kv, block_m, block_n, lds_row_pad, pv_priority, persistent, num_persistent, persist_decode, nonpersist_decode, kv_segments, lds_num_buffers, v_reg_prefetch, causal_diag_split, o_store_width, pv_loop_order, lds_k_group_pad, use_cfvst, use_exp2_fast, use_additive_bias, use_alibi]
-    spec_order: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, use_alibi]
-    vocabulary:
-      dtype:
-        bf16: BF16
-        fp16: FP16
-    spec_defaults: {head_size: 128, num_query_heads: 8, num_kv_heads: 8, causal: true, batch: 1, seqlen_q: 512, seqlen_kv: 512, sliding_window: 0, ragged: false, varlen: false, paged: false, waves_per_eu: 2, lazy_rescale: true, interleave: false, num_persistent: 304, block_size: 0, num_kv_blocks: 0, use_sinks: false, causal_bottom_right: false, v_row_pad: null, use_v_swizzle: null, iglp: false, iglp_mode: 0, pv_sched_fence_mask: null, kv_segments: 1, window_wave_skip: false, chiplet_num_xcds: 8, use_alibi: true}
-    knob_sets:
-      knobs0:
-      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: true, persist_decode: bt_hkv_minor, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.bf16, default: true}
-      knobs1:
-      - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: true, persist_decode: bt_hkv_minor, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.fp16}
-    shapes:
-    - {dtype: bf16, emit_lse: false, knobs: knobs0, resolved: {use_additive_bias: 0}}
-    - {dtype: bf16, emit_lse: true, knobs: knobs0, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, emit_lse: false, knobs: knobs1, resolved: {use_additive_bias: 0}}
-    - {dtype: fp16, emit_lse: true, knobs: knobs1, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, sliding_window: 0, waves_per_eu: 2, emit_lse: false, knobs: knobs0, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, sliding_window: 0, waves_per_eu: 2, emit_lse: true, knobs: knobs1, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, sliding_window: 0, waves_per_eu: 2, emit_lse: false, knobs: knobs2, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, sliding_window: 0, waves_per_eu: 2, emit_lse: true, knobs: knobs3, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, sliding_window: 128, waves_per_eu: 4, emit_lse: false, knobs: knobs4, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, sliding_window: 128, waves_per_eu: 4, emit_lse: true, knobs: knobs5, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, sliding_window: 512, waves_per_eu: 4, emit_lse: false, knobs: knobs6, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, sliding_window: 512, waves_per_eu: 4, emit_lse: true, knobs: knobs7, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, sliding_window: 1024, waves_per_eu: 4, emit_lse: false, knobs: knobs8, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, sliding_window: 1024, waves_per_eu: 4, emit_lse: true, knobs: knobs9, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, sliding_window: 2048, waves_per_eu: 4, emit_lse: false, knobs: knobs10, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, sliding_window: 2048, waves_per_eu: 4, emit_lse: true, knobs: knobs11, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 64, sliding_window: 128, waves_per_eu: 2, emit_lse: false, knobs: knobs12, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 64, sliding_window: 128, waves_per_eu: 2, emit_lse: true, knobs: knobs13, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 64, sliding_window: 512, waves_per_eu: 2, emit_lse: false, knobs: knobs14, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 64, sliding_window: 512, waves_per_eu: 2, emit_lse: true, knobs: knobs15, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 64, sliding_window: 1024, waves_per_eu: 2, emit_lse: false, knobs: knobs16, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 64, sliding_window: 1024, waves_per_eu: 2, emit_lse: true, knobs: knobs17, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 64, sliding_window: 2048, waves_per_eu: 2, emit_lse: false, knobs: knobs18, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 64, sliding_window: 2048, waves_per_eu: 2, emit_lse: true, knobs: knobs19, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, sliding_window: 0, waves_per_eu: 4, emit_lse: false, knobs: knobs20, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, sliding_window: 0, waves_per_eu: 4, emit_lse: true, knobs: knobs21, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 64, sliding_window: 0, waves_per_eu: 2, emit_lse: false, knobs: knobs22, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 64, sliding_window: 0, waves_per_eu: 2, emit_lse: true, knobs: knobs23, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, sliding_window: 128, waves_per_eu: 2, emit_lse: false, knobs: knobs24, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, sliding_window: 128, waves_per_eu: 2, emit_lse: true, knobs: knobs25, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, sliding_window: 512, waves_per_eu: 2, emit_lse: false, knobs: knobs26, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, sliding_window: 512, waves_per_eu: 2, emit_lse: true, knobs: knobs27, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, sliding_window: 1024, waves_per_eu: 2, emit_lse: false, knobs: knobs28, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, sliding_window: 1024, waves_per_eu: 2, emit_lse: true, knobs: knobs29, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, sliding_window: 2048, waves_per_eu: 2, emit_lse: false, knobs: knobs30, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, sliding_window: 2048, waves_per_eu: 2, emit_lse: true, knobs: knobs31, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, sliding_window: 0, waves_per_eu: 2, emit_lse: false, knobs: knobs32, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, sliding_window: 0, waves_per_eu: 2, emit_lse: true, knobs: knobs33, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, sliding_window: 128, waves_per_eu: 2, emit_lse: false, knobs: knobs34, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, sliding_window: 128, waves_per_eu: 2, emit_lse: true, knobs: knobs35, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, sliding_window: 512, waves_per_eu: 2, emit_lse: false, knobs: knobs36, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, sliding_window: 512, waves_per_eu: 2, emit_lse: true, knobs: knobs37, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, sliding_window: 1024, waves_per_eu: 2, emit_lse: false, knobs: knobs38, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, sliding_window: 1024, waves_per_eu: 2, emit_lse: true, knobs: knobs39, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, sliding_window: 2048, waves_per_eu: 2, emit_lse: false, knobs: knobs40, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, sliding_window: 2048, waves_per_eu: 2, emit_lse: true, knobs: knobs41, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, sliding_window: 0, waves_per_eu: 2, emit_lse: false, knobs: knobs42, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, sliding_window: 0, waves_per_eu: 2, emit_lse: true, knobs: knobs43, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, sliding_window: 0, waves_per_eu: 2, emit_lse: false, knobs: knobs44, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, sliding_window: 0, waves_per_eu: 2, emit_lse: true, knobs: knobs45, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, sliding_window: 0, waves_per_eu: 2, emit_lse: false, knobs: knobs46, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, sliding_window: 0, waves_per_eu: 2, emit_lse: true, knobs: knobs47, resolved: {use_additive_bias: 0}}

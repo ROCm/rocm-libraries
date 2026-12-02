@@ -74,9 +74,9 @@ def _lowered(arch, spec):
         ),
     ]
     + [
-        # Names before the rename and the removed split modes.
-        ({"use_alibi": True, "alibi_mode": d}, "alibi_mode must be one of")
-        for d in ("seed_tile", "fma_tile", "seed_split", "seed_inv", "fma_split")
+        ({"use_alibi": True, "alibi_mode": "seed_tile"}, "alibi_mode must be one of"),
+        ({"use_alibi": False, "alibi_mode": "pre_qk"}, "alibi_mode requires use_alibi"),
+        ({"use_alibi": 1}, "use_alibi must be a bool"),
     ],
 )
 def test_spec_refusals(arch, over, match):
@@ -144,35 +144,10 @@ def test_default_mode_per_family(arch, head_size, mask, mode, persistent):
     )
 
 
-@pytest.mark.parametrize(
-    "over",
-    [{}, dict(wide_lds_dma=False, sliding_window=128)],
-    ids=["wide_dma", "window"],
-)
-def test_gfx950_persistent_seeds_the_qk_accumulator(over):
-    """The gfx950 persistent grid serves ALiBi (folded-scale and window phases):
-    the slopes pointer is the one new parameter, where the launch signature has it,
-    and every QK MFMA chain that starts from zero without ALiBi starts from a bias
-    built from it."""
-    off_spec = _spec("gfx950", persistent=True, **over)
-    on_spec = _spec("gfx950", persistent=True, use_alibi=True, **over)
-    off_params, _ = _params("gfx950", off_spec)
-    on_params, _ = _params("gfx950", on_spec)
-    assert [p for p in on_params if p not in off_params] == ["alibi_slopes_ptr"]
-    assert [a["name"] for a in dense950.attention_dense_signature(on_spec)] == on_params
-    off, on = _lowered("gfx950", off_spec), _lowered("gfx950", on_spec)
-    off_seeds, on_seeds = _mfma_seeds(off), _mfma_seeds(on)
-    assert len(on_seeds) == len(off_seeds)
-    qk_heads = [i for i, seed in enumerate(off_seeds) if _is_zero(off, seed)]
-    assert qk_heads
-    slope_readers = _readers_of(on, _SLOPES)
-    for i in qk_heads:
-        assert not _is_zero(on, on_seeds[i])
-        assert on_seeds[i] in slope_readers
-
-
-@pytest.mark.parametrize("arch", _ARCHES)
-def test_name_token_and_cache_identity(arch):
+# gfx942 is covered by test_kernel_name_covers_every_baked_parameter
+# (test_attention_dense_gfx942.py).
+def test_gfx950_name_token_and_cache_identity():
+    arch = "gfx950"
     off = _spec(arch)
     on = _spec(arch, use_alibi=True)
     assert "_alibi_" in on.kernel_name() + "_"
@@ -270,14 +245,28 @@ def test_slope_source_is_picked_at_run_time(arch):
     assert any(seed in merged for seed in _mfma_seeds(on))
 
 
-@pytest.mark.parametrize("arch", _ARCHES)
-@pytest.mark.parametrize("causal", [True, False])
-def test_alibi_seeds_the_qk_accumulator(arch, causal):
+# The gfx950 persistent grid serves ALiBi too (folded-scale and window phases).
+@pytest.mark.parametrize(
+    "arch,over",
+    [
+        pytest.param(arch, dict(causal=causal), id=f"{causal}-{arch}")
+        for causal in (True, False)
+        for arch in _ARCHES
+    ]
+    + [
+        pytest.param("gfx950", dict(persistent=True, **over), id=f"persistent-{i}")
+        for i, over in (
+            ("wide_dma", {}),
+            ("window", dict(wide_lds_dma=False, sliding_window=128)),
+        )
+    ],
+)
+def test_alibi_seeds_the_qk_accumulator(arch, over):
     """The ALiBi bias seeds the QK MFMA accumulator: every MFMA chain that
     starts from zero without ALiBi starts from a bias built from the slopes
     pointer with it, and the MFMA count does not change."""
-    off = _lowered(arch, _spec(arch, causal=causal))
-    on = _lowered(arch, _spec(arch, causal=causal, use_alibi=True))
+    off = _lowered(arch, _spec(arch, **over))
+    on = _lowered(arch, _spec(arch, use_alibi=True, **over))
     off_seeds, on_seeds = _mfma_seeds(off), _mfma_seeds(on)
     assert len(on_seeds) == len(off_seeds)
     qk_heads = [i for i, seed in enumerate(off_seeds) if _is_zero(off, seed)]

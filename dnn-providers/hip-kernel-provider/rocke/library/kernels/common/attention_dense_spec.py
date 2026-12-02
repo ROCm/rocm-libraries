@@ -19,6 +19,7 @@ from rocke.core.ir import BF16, F16
 from rocke.helpers.spec import kernel_name_join
 
 from kernels.common._attention_alibi import ALIBI_MODES
+from kernels.common._spec_checks import require_bool
 from kernels.common._attention_dense_paged import paged_cache_bytes, paged_tile_check
 from kernels.common.attention_dense_decode import (
     NONPERSIST_DECODES,
@@ -182,6 +183,7 @@ class AttentionDenseSpec:
         return ()
 
     def __post_init__(self) -> None:
+        require_bool("use_alibi", self.use_alibi)
         if self.dtype not in _DTYPE_IR:
             raise ValueError(
                 f"dtype must be one of {sorted(_DTYPE_IR)}, got {self.dtype}"

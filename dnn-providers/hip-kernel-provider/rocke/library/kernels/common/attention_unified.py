@@ -169,6 +169,7 @@ class UnifiedAttentionProblem:
 
     def __post_init__(self):
         require_bool("emit_lse", self.emit_lse)
+        require_bool("use_alibi", self.use_alibi)
         if self.right_bound < -1:
             raise ValueError(
                 f"right_bound must be >= -1 (-1 = unbounded), got {self.right_bound}"

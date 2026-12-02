@@ -578,7 +578,7 @@ static void fwg_alibi_add(fwg_ctx_t* c,
         rocke_value_t* v = acc;
         for(int i = 0; i < 16; i++)
         {
-            int k = kt * 32 + (i / 4) * 8 + i % 4;
+            int k = kt * 32 + rocke_attn_alibi_tile_key_offset(i);
             rocke_value_t* df = d0f;
             if(k != 0)
                 df = rocke_b_fadd(b, d0f, rocke_b_const_f32(b, (double)k));

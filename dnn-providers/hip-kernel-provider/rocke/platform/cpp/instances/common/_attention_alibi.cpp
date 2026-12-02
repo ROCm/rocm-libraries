@@ -7,6 +7,7 @@
  */
 #include "rocke/helper_rocke.instances.common._attention_alibi.h"
 
+#include <stdio.h>
 #include <string.h>
 
 /* _alibi_builtin_slope_exponent(b, head, num_heads) for a runtime num_heads: log2(slope(head)).
@@ -87,6 +88,51 @@ const char* rocke_attn_alibi_mode_token(const char* mode)
     return NULL;
 }
 
+const char* rocke_attn_alibi_check_mode(const char* mode,
+                                        bool use_alibi,
+                                        bool has_softcap,
+                                        bool has_score_bias,
+                                        const char* score_bias_kinds,
+                                        bool non_transposed_32x32,
+                                        char* msg,
+                                        size_t msg_cap)
+{
+    if(mode == NULL)
+        return NULL;
+    if(rocke_attn_alibi_mode_token(mode) == NULL)
+        snprintf(msg,
+                 msg_cap,
+                 "alibi_mode must be one of ['post_qk', 'pre_qk', 'pre_qk_invariant'] or None "
+                 "(got '%s')",
+                 mode);
+    else if(!use_alibi)
+        snprintf(msg, msg_cap, "alibi_mode requires use_alibi");
+    /* The arms fold the term into the scale op or the QK accumulator, so nothing may sit
+     * between the scale and the term. */
+    else if(has_softcap)
+        snprintf(msg,
+                 msg_cap,
+                 "alibi_mode=%s is not supported on softcap: softcap applies between the scale "
+                 "and the ALiBi term",
+                 mode);
+    else if(has_score_bias)
+        snprintf(msg,
+                 msg_cap,
+                 "alibi_mode=%s is not supported with %s bias: ALiBi plus a score bias is out of "
+                 "scope",
+                 mode,
+                 score_bias_kinds);
+    else if(non_transposed_32x32)
+        snprintf(msg,
+                 msg_cap,
+                 "alibi_mode=%s is not supported on the non-transposed 32x32 path: no fast "
+                 "variant runs on it",
+                 mode);
+    else
+        return NULL;
+    return msg;
+}
+
 rocke_value_t* rocke_attn_alibi_slope_log2(rocke_ir_builder_t* b,
                                            rocke_value_t* head,
                                            rocke_value_t* num_heads,
@@ -97,10 +143,31 @@ rocke_value_t* rocke_attn_alibi_slope_log2(rocke_ir_builder_t* b,
     return rocke_b_fmul(b, slope, log2e);
 }
 
-/* Key offset of element i of a 32-key sub-block in the transposed 32x32 C layout. */
-static int alibi_c32_key(int i)
+int rocke_attn_alibi_tile_key_offset(int i)
 {
     return (i / 4) * 8 + i % 4;
+}
+
+rocke_value_t* rocke_attn_alibi_tile_base(rocke_ir_builder_t* b,
+                                          rocke_value_t* slope,
+                                          rocke_value_t* tile_key0,
+                                          rocke_value_t* lane_key_off,
+                                          rocke_value_t* anchor)
+{
+    rocke_value_t* key0 = rocke_b_add(b, tile_key0, lane_key_off);
+    rocke_value_t* dist = rocke_b_sub(b, key0, anchor);
+    return rocke_b_fmul(b, slope, rocke_b_sitofp_f32(b, dist));
+}
+
+rocke_value_t* rocke_attn_alibi_tile_term(rocke_ir_builder_t* b,
+                                          rocke_value_t* slope,
+                                          rocke_value_t* base,
+                                          int c)
+{
+    if(c == 0)
+        return base;
+    rocke_value_t* c_f = rocke_b_const_f32(b, (double)c);
+    return rocke_b_fma(b, slope, c_f, base);
 }
 
 void rocke_attn_alibi_tile_bias(rocke_ir_builder_t* b,
@@ -111,23 +178,11 @@ void rocke_attn_alibi_tile_bias(rocke_ir_builder_t* b,
                                 int n_sub,
                                 rocke_value_t** out)
 {
-    rocke_value_t* key0 = rocke_b_add(b, tile_key0, lane_key_off);
-    rocke_value_t* dist = rocke_b_sub(b, key0, anchor);
-    rocke_value_t* base = rocke_b_fmul(b, slope, rocke_b_sitofp_f32(b, dist));
+    rocke_value_t* base = rocke_attn_alibi_tile_base(b, slope, tile_key0, lane_key_off, anchor);
     for(int nsub = 0; nsub < n_sub; ++nsub)
-    {
         for(int i = 0; i < 16; ++i)
-        {
-            int c = nsub * 32 + alibi_c32_key(i);
-            if(c == 0)
-            {
-                out[nsub * 16 + i] = base;
-                continue;
-            }
-            rocke_value_t* c_f = rocke_b_const_f32(b, (double)c);
-            out[nsub * 16 + i] = rocke_b_fma(b, slope, c_f, base);
-        }
-    }
+            out[nsub * 16 + i] = rocke_attn_alibi_tile_term(
+                b, slope, base, nsub * 32 + rocke_attn_alibi_tile_key_offset(i));
 }
 
 void rocke_attn_alibi_invariant_lane_terms(rocke_ir_builder_t* b,
@@ -137,16 +192,7 @@ void rocke_attn_alibi_invariant_lane_terms(rocke_ir_builder_t* b,
 {
     rocke_value_t* base = rocke_b_fmul(b, slope, rocke_b_sitofp_f32(b, lane_key));
     for(int i = 0; i < 16; ++i)
-    {
-        int c = alibi_c32_key(i);
-        if(c == 0)
-        {
-            out[i] = base;
-            continue;
-        }
-        rocke_value_t* c_f = rocke_b_const_f32(b, (double)c);
-        out[i] = rocke_b_fma(b, slope, c_f, base);
-    }
+        out[i] = rocke_attn_alibi_tile_term(b, slope, base, rocke_attn_alibi_tile_key_offset(i));
 }
 
 void rocke_attn_alibi_invariant_tile_offsets(rocke_ir_builder_t* b,
@@ -159,13 +205,5 @@ void rocke_attn_alibi_invariant_tile_offsets(rocke_ir_builder_t* b,
     rocke_value_t* d0 = rocke_b_sub(b, tile_key0, anchor0);
     rocke_value_t* base = rocke_b_fmul(b, slope, rocke_b_sitofp_f32(b, d0));
     for(int n = 0; n < n_sub; ++n)
-    {
-        if(n == 0)
-        {
-            out[n] = base;
-            continue;
-        }
-        rocke_value_t* c_f = rocke_b_const_f32(b, 32.0 * n);
-        out[n] = rocke_b_fma(b, slope, c_f, base);
-    }
+        out[n] = rocke_attn_alibi_tile_term(b, slope, base, 32 * n);
 }

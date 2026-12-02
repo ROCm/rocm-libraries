@@ -27,6 +27,12 @@ _CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 _MANIFEST_SUFFIX = ".engine.yaml"
 
 
+def is_satellite_dir(installed: Path) -> bool:
+    """Whether an installed bundle directory is a satellite's: it exists and holds no
+    UED (generator README, "More than one bundle for one engine")."""
+    return installed.is_dir() and not any(installed.glob("*.ued.json"))
+
+
 def shipped_bundles() -> tuple:
     """Every manifest-backed shipped rocKE bundle, named by its engine manifest
     (``configs/<bundle>.engine.yaml``; its selection is ``configs/<bundle>.yaml``). The

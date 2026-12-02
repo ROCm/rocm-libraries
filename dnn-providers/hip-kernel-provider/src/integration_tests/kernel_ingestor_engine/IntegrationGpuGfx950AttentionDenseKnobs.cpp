@@ -1088,13 +1088,9 @@ TEST_F(IntegrationGpuGfx950AttentionDenseSaveLoad, RestoresPlanOnlyInAFreshHandl
 /// An ALiBi plan carries no ALiBi launch value; only its contract name restores the flag.
 /// A loaded plan that launched without ALiBi, or with v2's ten arguments, fails the
 /// comparison or the load.
-TEST_F(IntegrationGpuGfx950AttentionDenseSaveLoad, RestoresAnAlibiGraphAndPlanInAFreshHandle)
+TEST_F(IntegrationGpuGfx950AttentionDenseSaveLoad, RestoresAnAlibiPlanInAFreshHandle)
 {
     roundTripInAFreshHandle(ALIBI_SAVE_LOAD_CASE, SaveForm::GRAPH_AND_PLAN);
-}
-
-TEST_F(IntegrationGpuGfx950AttentionDenseSaveLoad, RestoresAnAlibiPlanOnlyInAFreshHandle)
-{
     roundTripInAFreshHandle(ALIBI_SAVE_LOAD_CASE, SaveForm::PLAN_ONLY);
 }
 

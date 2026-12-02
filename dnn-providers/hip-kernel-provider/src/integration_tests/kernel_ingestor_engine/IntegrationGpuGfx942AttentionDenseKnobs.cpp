@@ -295,7 +295,6 @@ struct KnobClass
     bool causal;
     int64_t window;
     bool emitLse;
-    bool alibi;
     int64_t blockM;
     int64_t blockN;
     bool persistent;
@@ -303,6 +302,8 @@ struct KnobClass
     Levers levers;
     /// use_additive_bias of the kernel. Last, so a generated row that omits it is a plain one.
     bool useAdditiveBias = false;
+    /// use_alibi of the kernel; trailing and defaulted like useAdditiveBias.
+    bool alibi = false;
 };
 
 // KNOB_CLASSES: every class of configs/gfx942_attention_dense.yaml and its ALiBi satellite
@@ -1530,25 +1531,12 @@ TEST_F(IntegrationGpuGfx942AttentionDenseSaveLoad, RestoresAPersistentLsePlanInA
 
 // An ALiBi plan carries no ALiBi launch value; only its contract name restores the flag. A
 // loaded plan that launched without ALiBi, or with v1's argument list, fails the reference.
-TEST_F(IntegrationGpuGfx942AttentionDenseSaveLoad, RestoresAnAlibiGraphAndPlanInAFreshHandle)
+TEST_F(IntegrationGpuGfx942AttentionDenseSaveLoad, RestoresAnAlibiPlanInAFreshHandle)
 {
-    roundTripInAFreshHandle(SaveForm::GRAPH_AND_PLAN, ALIBI_SAVE_LOAD_CASE);
-}
-
-TEST_F(IntegrationGpuGfx942AttentionDenseSaveLoad, RestoresAnAlibiPlanOnlyInAFreshHandle)
-{
-    roundTripInAFreshHandle(SaveForm::PLAN_ONLY, ALIBI_SAVE_LOAD_CASE);
-}
-
-TEST_F(IntegrationGpuGfx942AttentionDenseSaveLoad, RestoresAPersistentLseAlibiPlanInAFreshHandle)
-{
-    roundTripInAFreshHandle(SaveForm::GRAPH_AND_PLAN, ALIBI_SAVE_LOAD_PERSISTENT_LSE_CASE);
-    roundTripInAFreshHandle(SaveForm::PLAN_ONLY, ALIBI_SAVE_LOAD_PERSISTENT_LSE_CASE);
-}
-
-TEST_F(IntegrationGpuGfx942AttentionDenseSaveLoad, RestoresAWindowedAlibiPlanInAFreshHandle)
-{
-    for(const auto* name : {ALIBI_WINDOW_SAVE_LOAD_CASE, ALIBI_WINDOW_SAVE_LOAD_LSE_CASE})
+    for(const auto* name : {ALIBI_SAVE_LOAD_CASE,
+                            ALIBI_SAVE_LOAD_PERSISTENT_LSE_CASE,
+                            ALIBI_WINDOW_SAVE_LOAD_CASE,
+                            ALIBI_WINDOW_SAVE_LOAD_LSE_CASE})
     {
         SCOPED_TRACE(name);
         roundTripInAFreshHandle(SaveForm::GRAPH_AND_PLAN, name);

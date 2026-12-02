@@ -694,6 +694,12 @@ std::optional<std::string>
 std::optional<bool>
     candidateAdditiveBias(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel);
 
+/// Whether the candidate adds ALiBi with hipDNN's slopes: use_alibi 1 or 0, the descriptor
+/// hook of an arch that serves it (AttentionDenseArch::candidateUsesAlibi). A record without
+/// the field reads as a plain kernel (the KMD default 0); any other value is malformed and
+/// declines rather than reading as a plain kernel.
+std::optional<bool> candidateAlibi(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel);
+
 /**
  * @brief Refuses a binding and a launch contract that disagree on the additive bias.
  *

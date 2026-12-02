@@ -47,6 +47,7 @@
 #endif
 
 #include "../IntegrationGraphVerificationHarness.hpp"
+#include "IngestorMetadataKey.hpp"
 #include "ScopedPluginLogCapture.hpp"
 #include "engines/kernel_ingestor_engine/packs/SdpaLayoutTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/RankingTraceSupport.hpp"
@@ -308,51 +309,6 @@ void forEachServedKernel(const ServedEngine& engine, Visit&& visit)
             visit(kernel);
         }
     }
-}
-
-// A kernel metadata field and the value a case expects it to carry.
-using MetadataKey = std::vector<std::pair<std::string, hipdnn_plugin_sdk::ingestor::MetadataValue>>;
-
-inline std::string describeKey(const MetadataKey& key)
-{
-    std::string text;
-    for(const auto& [field, value] : key)
-    {
-        text += (text.empty() ? "" : " ") + field + "=";
-        std::visit(
-            [&text](const auto& alternative) {
-                using Alternative = std::decay_t<decltype(alternative)>;
-                if constexpr(std::is_same_v<Alternative, std::string>)
-                {
-                    text += alternative;
-                }
-                else if constexpr(std::is_arithmetic_v<Alternative>)
-                {
-                    text += std::to_string(alternative);
-                }
-            },
-            value);
-    }
-    return text;
-}
-
-// Whether kernel carries every field of key at the key's value. A home bundle's descriptors omit
-// use_alibi (builder_default: only its ALiBi satellite builds the field) and an ALiBi satellite's
-// omit use_additive_bias (matcher-only there: no ALiBi kernel adds a bias); the engine completes
-// either omitted field to the KMD default 0, so a kernel without it carries 0.
-inline bool carriesKey(const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel,
-                       const MetadataKey& key)
-{
-    return std::all_of(key.begin(), key.end(), [&kernel](const auto& field) {
-        const auto value = kernel.metadata.find(field.first);
-        if(value == kernel.metadata.end())
-        {
-            const auto* wanted = std::get_if<int64_t>(&field.second);
-            return (field.first == "use_alibi" || field.first == "use_additive_bias")
-                   && wanted != nullptr && *wanted == 0;
-        }
-        return value->second == field.second;
-    });
 }
 
 // The id of the one kernel engine serves that carries key, as the selection line spells it.

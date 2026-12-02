@@ -408,9 +408,8 @@ static void fh_alibi_tile_base(rocke_gfx942_attn2d_build_ctx_t* ctx,
     rocke_ir_builder_t* b = ctx->b;
     if(ctx->ALIBI_TRANSPOSED)
     {
-        rocke_value_t* key0 = rocke_b_add(b, tile_off, ctx->alibi_key_off);
-        rocke_value_t* dist = rocke_b_sub(b, key0, ctx->alibi_anchor);
-        out[0] = rocke_b_fmul(b, ctx->alibi_term_slope, rocke_b_sitofp_f32(b, dist));
+        out[0] = rocke_attn_alibi_tile_base(
+            b, ctx->alibi_term_slope, tile_off, ctx->alibi_key_off, ctx->alibi_anchor);
         return;
     }
     for(int reg = 0; reg < ctx->REGS_PER_LANE; ++reg)
@@ -427,25 +426,10 @@ static rocke_value_t* fh_alibi_tile_term(rocke_gfx942_attn2d_build_ctx_t* ctx,
                                          int n,
                                          int reg)
 {
-    int c;
-    rocke_value_t* u;
-    rocke_value_t* b0;
     if(ctx->ALIBI_TRANSPOSED)
-    {
-        c = n * 32 + (reg / 4) * 8 + reg % 4;
-        u = ctx->alibi_term_slope;
-        b0 = base[0];
-    }
-    else
-    {
-        c = n * 16;
-        u = ctx->alibi_term_slope_r[reg];
-        b0 = base[reg];
-    }
-    if(c == 0)
-        return b0;
-    rocke_value_t* c_f = rocke_b_const_f32(ctx->b, (double)c);
-    return rocke_b_fma(ctx->b, u, c_f, b0);
+        return rocke_attn_alibi_tile_term(
+            ctx->b, ctx->alibi_term_slope, base[0], n * 32 + rocke_attn_alibi_tile_key_offset(reg));
+    return rocke_attn_alibi_tile_term(ctx->b, ctx->alibi_term_slope_r[reg], base[reg], n * 16);
 }
 
 /* QK accumulator init of block ``n`` (``atom`` on 16x16): the pre_qk modes' term

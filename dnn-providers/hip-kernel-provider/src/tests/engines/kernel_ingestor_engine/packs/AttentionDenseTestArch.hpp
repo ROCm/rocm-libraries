@@ -82,8 +82,6 @@ struct AttentionDenseTestArch
     std::string_view biasContractSymbol;
     /// The engine's own descriptor, whose contracts a save writes under (launchValuesUnder).
     const attention_dense::AttentionDenseArch& (*engineArch)();
-    /// Binds an ALiBi flag and ships use_alibi forms (both arches do).
-    bool bindsAlibi;
 };
 
 inline constexpr AttentionDenseTestArch GFX942_ATTENTION_DENSE{
@@ -101,8 +99,7 @@ inline constexpr AttentionDenseTestArch GFX942_ATTENTION_DENSE{
     "hipkernel:Gfx942AttentionDense",
     "hipkernel.gfx942_attention_dense.dispatch.v3",
     "hipkernel.gfx942_attention_dense.dispatch.v4",
-    &gfx942AttentionDenseArch,
-    true};
+    &gfx942AttentionDenseArch};
 
 inline constexpr AttentionDenseTestArch GFX950_ATTENTION_DENSE{
     "Gfx950",
@@ -119,8 +116,7 @@ inline constexpr AttentionDenseTestArch GFX950_ATTENTION_DENSE{
     "hipkernel:Gfx950AttentionDense",
     "hipkernel.gfx950_attention_dense.dispatch.v4",
     "hipkernel.gfx950_attention_dense.dispatch.v5",
-    &gfx950AttentionDenseArch,
-    true};
+    &gfx950AttentionDenseArch};
 
 /// The arches a case on the additive bias runs on: those that serve one.
 inline std::vector<const AttentionDenseTestArch*> biasServingArches()

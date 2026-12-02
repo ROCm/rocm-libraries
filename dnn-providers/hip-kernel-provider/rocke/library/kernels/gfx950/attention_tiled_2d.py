@@ -54,6 +54,7 @@ from kernels.common._attention_alibi import (
     alibi_slope,
     alibi_slope_log2,
     alibi_tile_bias,
+    check_alibi_mode,
 )
 from kernels.common._lse_store import (
     UNIFIED_LSE_LAYOUTS,
@@ -570,6 +571,7 @@ class UnifiedAttention2DTiledSpec:
 
     def __post_init__(self):
         require_bool("emit_lse", self.emit_lse)
+        require_bool("use_alibi", self.use_alibi)
         if self.lse_layout not in UNIFIED_LSE_LAYOUTS:
             raise ValueError(
                 f"lse_layout must be one of {UNIFIED_LSE_LAYOUTS}, "
@@ -592,31 +594,16 @@ class UnifiedAttention2DTiledSpec:
             raise ValueError(
                 f"right_bound must be >= -1 (-1 = unbounded), got {self.right_bound}"
             )
-        if self.alibi_mode is not None:
-            if self.alibi_mode not in ALIBI_MODES:
-                raise ValueError(
-                    f"alibi_mode must be one of {sorted(ALIBI_MODES)} or None "
-                    f"(got {self.alibi_mode!r})"
-                )
-            if not self.use_alibi:
-                raise ValueError("alibi_mode requires use_alibi")
-            # The arms fold the term into the scale op or the QK accumulator, so
-            # nothing may sit between the scale and the term.
-            if self.has_softcap:
-                raise ValueError(
-                    f"alibi_mode={self.alibi_mode} is not supported on softcap: "
-                    "softcap applies between the scale and the ALiBi term"
-                )
-            if self.use_qq_bias or self.use_additive_bias:
-                raise ValueError(
-                    f"alibi_mode={self.alibi_mode} is not supported with QQ or "
-                    "additive bias: ALiBi plus a score bias is out of scope"
-                )
-            if self.use_mfma_32x32 and not self.use_transposed_qk_32x32:
-                raise ValueError(
-                    f"alibi_mode={self.alibi_mode} is not supported on the "
-                    "non-transposed 32x32 path: no fast variant runs on it"
-                )
+        check_alibi_mode(
+            self.alibi_mode,
+            use_alibi=self.use_alibi,
+            has_softcap=self.has_softcap,
+            has_score_bias=self.use_qq_bias or self.use_additive_bias,
+            score_bias_kinds="QQ or additive",
+            non_transposed_32x32=(
+                self.use_mfma_32x32 and not self.use_transposed_qk_32x32
+            ),
+        )
         if self.right_bound != 0 and (self.use_alibi or self.use_qq_bias):
             raise ValueError(
                 "right_bound != 0 is incompatible with use_alibi / use_qq_bias "

@@ -25,7 +25,12 @@ import pytest
 from codegen.config_loader import load_config
 from codegen.generator import IngestorGenerator
 from codegen.models import IngestorConfig
-from tests.helpers import make_engine, make_minimal_config, shipped_bundles
+from tests.helpers import (
+    is_satellite_dir,
+    make_engine,
+    make_minimal_config,
+    shipped_bundles,
+)
 
 _ROOT = Path(__file__).resolve().parents[1]
 _REPO_ROOT = Path(__file__).resolve().parents[5]
@@ -68,10 +73,8 @@ _NAME_ARRAY = re.compile(
 
 
 def _is_satellite(config: IngestorConfig) -> bool:
-    """A satellite bundle's installed directory holds only its KDP, no UED (generator
-    README, "More than one bundle for one engine")."""
-    installed = _DESCRIPTORS / config.authored_subpath
-    return installed.is_dir() and not any(installed.glob("*.ued.json"))
+    """A satellite bundle's installed directory holds only its KDP, no UED."""
+    return is_satellite_dir(_DESCRIPTORS / config.authored_subpath)
 
 
 def _satellites_of(home: IngestorConfig) -> list:

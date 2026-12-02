@@ -98,51 +98,20 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
     ctx->spec = spec;
     ctx->arch = arch;
 
-    /* ---- alibi_mode (Python __post_init__): a known mode, on ALiBi, and
-     * only where the arms run. The arms fold the term into the scale op or the
-     * QK accumulator, so nothing may sit between the scale and the term. ---- */
-    if(spec->alibi_mode != NULL)
+    /* ---- alibi_mode (Python __post_init__). Checked again here because the
+     * gfx950 fastKV register-P build drives this prologue without the gfx942
+     * spec validation. ---- */
     {
-        const char* why = NULL;
         char msg[ROCKE_ERR_MSG_CAP];
-        if(rocke_attn_alibi_mode_token(spec->alibi_mode) == NULL)
-        {
-            snprintf(msg,
-                     sizeof(msg),
-                     "alibi_mode must be one of ['post_qk', 'pre_qk', 'pre_qk_invariant'] or "
-                     "None (got '%s')",
-                     spec->alibi_mode);
-            why = msg;
-        }
-        else if(!spec->use_alibi)
-            why = "alibi_mode requires use_alibi";
-        else if(spec->has_softcap)
-        {
-            snprintf(msg,
-                     sizeof(msg),
-                     "alibi_mode=%s is not supported on softcap: softcap applies between "
-                     "the scale and the ALiBi term",
-                     spec->alibi_mode);
-            why = msg;
-        }
-        else if(spec->use_qq_bias)
-        {
-            snprintf(msg,
-                     sizeof(msg),
-                     "alibi_mode=%s is not supported with QQ bias: ALiBi plus a score bias "
-                     "is out of scope",
-                     spec->alibi_mode);
-            why = msg;
-        }
-        else if((spec->use_mfma_32x32 || spec->use_mfma_32x32x8) && !spec->use_transposed_qk_32x32)
-        {
-            snprintf(msg,
-                     sizeof(msg),
-                     "alibi_mode=%s is not supported on the non-transposed 32x32 path: no "
-                     "fast variant runs on it",
-                     spec->alibi_mode);
-            why = msg;
-        }
+        const char* why = rocke_attn_alibi_check_mode(
+            spec->alibi_mode,
+            spec->use_alibi,
+            spec->has_softcap,
+            spec->use_qq_bias,
+            "QQ",
+            (spec->use_mfma_32x32 || spec->use_mfma_32x32x8) && !spec->use_transposed_qk_32x32,
+            msg,
+            sizeof(msg));
         if(why != NULL)
         {
             b->status = ROCKE_ERR_VALUE;

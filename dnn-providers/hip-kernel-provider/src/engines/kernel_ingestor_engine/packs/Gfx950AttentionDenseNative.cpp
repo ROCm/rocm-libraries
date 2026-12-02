@@ -55,10 +55,6 @@ constexpr std::string_view KERNEL_MATCHER_SYMBOL = "hipkernel.gfx950_attention_d
 constexpr std::string_view SCORE_SYMBOL = "hipkernel.gfx950_attention_dense.score";
 constexpr std::string_view DISPATCH_SYMBOL = "hipkernel.gfx950_attention_dense.dispatch";
 
-/// The KMD field only this engine's schema carries and the shared pack reads through the
-/// arch: 1 for a kernel that adds ALiBi with hipDNN's slopes.
-constexpr std::string_view USE_ALIBI_FIELD = "use_alibi";
-
 // The KMD fields the stride rule below reads besides attention_dense::RAGGED_FIELD. The KMD does
 // not declare `persistent` or `persist_decode` (no catalog kernel is persistent), so a record that
 // has neither is the grid body.
@@ -143,23 +139,6 @@ attention_dense::AttentionDenseGeometry gfx950Geometry(int64_t blockM,
         geometry.gridX, geometry.gridY, geometry.gridZ, geometry.blockX};
 }
 
-/// Whether a candidate adds ALiBi: use_alibi 1 or 0. A record written before the field
-/// reads as a plain kernel (the KMD default 0); any other value is malformed and declines
-/// rather than reading as a plain kernel.
-std::optional<bool> candidateUsesAlibi(const KernelDefinition& kernel)
-{
-    if(kernel.metadata.find(std::string(USE_ALIBI_FIELD)) == kernel.metadata.end())
-    {
-        return false;
-    }
-    const auto useAlibi = attention_dense::integerMetadata(kernel, USE_ALIBI_FIELD);
-    if(!useAlibi.has_value() || (*useAlibi != 0 && *useAlibi != 1))
-    {
-        return std::nullopt;
-    }
-    return *useAlibi == 1;
-}
-
 constexpr attention_dense::AttentionDenseArch gfx950Arch()
 {
     attention_dense::AttentionDenseArch arch{};
@@ -194,7 +173,7 @@ constexpr attention_dense::AttentionDenseArch gfx950Arch()
     // ALiBi with hipDNN's slopes on the top-left causal band: the use_alibi variants serve
     // it without a window (no variant carries one, so maskFor declines windowed ALiBi), and
     // strided operands as their plain twins do.
-    arch.candidateUsesAlibi = &candidateUsesAlibi;
+    arch.candidateUsesAlibi = &attention_dense::candidateAlibi;
     // A bias kernel takes the strided arguments and the bias's before the strides, and an
     // ALiBi kernel the strided arguments with alibi_slopes_ptr, so their plans are saved under
     // their own names; the current handler serves all three.

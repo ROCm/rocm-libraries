@@ -374,7 +374,9 @@ enumerate:
   # are reduction.fields.performance, every other varying field is held at default.
   space: full
   # Fields of the registry spec every generated kernel carries: the whole
-  # Gfx942AttentionDenseSpec, so hkp_pack hydrates nothing from a changed default.
+  # Gfx942AttentionDenseSpec, so hkp_pack hydrates nothing from a changed default,
+  # except use_alibi (off in this catalog; the ALiBi satellite carries it) and
+  # alibi_mode (the builder picks the ALiBi mode).
   # use_bias_x4 is carried as null like the other policy fields (the kernel's policy
   # resolves it); an explicit value would rename the symbol (`_bx41`), and the
   # enumerated registry never sets one.

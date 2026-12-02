@@ -463,22 +463,26 @@ def _request_errors(
         errors.append(
             f"use_attn_bias must be a bool, got {type(req.use_attn_bias).__name__}"
         )
-    if bool(getattr(req, "use_alibi_external_slopes", False)) and not bool(
-        getattr(req, "use_alibi", False)
-    ):
-        errors.append("use_alibi_external_slopes requires use_alibi")
     if type(req.runtime_head_dims) is not bool:
         errors.append(
             "runtime_head_dims must be a bool, got "
             f"{type(req.runtime_head_dims).__name__}"
         )
     # Checked before any candidate coerces them: bool("false") is True, so a
-    # string flag would select an fp8 kernel, and bool(None) is False, so a
+    # string flag would select an fp8 or ALiBi kernel, and bool(None) is False, so a
     # missing encoding would pass as OCP instead of being refused.
-    for field in (*QUERY_SIDE_OPTIONS, "use_fp8", "fp8_fnuz"):
+    for field in (
+        *QUERY_SIDE_OPTIONS,
+        "use_fp8",
+        "fp8_fnuz",
+        "use_alibi",
+        "use_alibi_external_slopes",
+    ):
         value = getattr(req, field)
         if type(value) is not bool:
             errors.append(f"{field} must be a bool, got {type(value).__name__}")
+    if req.use_alibi_external_slopes and not req.use_alibi:
+        errors.append("use_alibi_external_slopes requires use_alibi")
     for field in ("batch", "nhead_q", "nhead_k", "seqlen_q", "seqlen_k", "hdim_q"):
         if int(getattr(req, field)) <= 0:
             errors.append(f"{field} must be positive")

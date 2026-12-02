@@ -21,12 +21,10 @@ import numpy as np
 
 from dispatch.sdpa import SdpaRequest
 from rocke.numeric.sdpa_reference import (
-    alibi_bias,
-    alibi_slopes,
     hipdnn_left_to_window,
     sdpa_reference,
 )
-from .helpers import strided_view
+from .helpers import alibi_oracle_bias, strided_view
 
 __all__ = ["sdpa_reference_from_request"]
 
@@ -245,7 +243,7 @@ def sdpa_reference_from_request(
     if req.bias is not None:
         bias = _dense_operand("bias", tensors["bias"], req.bias.tensor)
     if req.alibi:
-        alibi = alibi_bias(alibi_slopes(h_q), s_q, s_kv)
+        alibi = alibi_oracle_bias(h_q, s_q, s_kv)
         bias = alibi if bias is None else np.asarray(bias, dtype=np.float64) + alibi
 
     out, lse = sdpa_reference(

@@ -262,10 +262,9 @@ from kernels.common._attention_additive_bias import (
     validate_dense_additive_bias,
 )
 from kernels.common._attention_alibi import (
-    alibi_invariant_lane_terms,
+    alibi_dense_prologue,
     alibi_invariant_tile_offsets,
     alibi_lse_shift,
-    alibi_slope_log2,
     alibi_tile_bias,
     check_alibi_slopes,
 )
@@ -2283,40 +2282,28 @@ def _build_attention_dense_single_buffer(
         diag_off = _diag_off() if BR else None
         q_tok0 = b.add(b.mul(qb, b.const_i32(BLOCK_M)), b.mul(wave, b.const_i32(32)))
         if ALIBI:
-            alibi_slope = alibi_slope_log2(
+            (
+                alibi_slope,
+                alibi_slope_raw,
+                alibi_query,
+                alibi_anchor,
+                alibi_lane_key,
+                alibi_anchor0,
+                alibi_seed,
+            ) = alibi_dense_prologue(
                 b,
                 hq,
                 num_heads=hq_p if spec.runtime_shape else Hq,
                 slopes=alibi_slopes,
+                qk_scale=qk_scale,
+                q_tok0=q_tok0,
+                lane_h=lane_h,
+                lane_col=lambda: _mfma_32x32_c_col(b, lane, 0),
+                causal=causal,
+                anchor_off=diag_off,
+                seqlen_kv=seqlen_kv_p if spec.runtime_shape else Skv,
+                invariant=ALIBI_INVARIANT,
             )
-            # The bias seeds the QK accumulator, so it is in raw (unscaled) units.
-            alibi_slope_raw = b.fdiv(alibi_slope, qk_scale)
-            # Per-row anchor: the query's diagonal if causal, else the last key
-            # (see _attention_alibi).
-            alibi_query = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
-            if not causal:
-                alibi_anchor = b.sub(
-                    seqlen_kv_p if spec.runtime_shape else b.const_i32(Skv),
-                    b.const_i32(1),
-                )
-            elif BR:
-                alibi_anchor = b.add(alibi_query, diag_off)
-            else:
-                alibi_anchor = alibi_query
-            alibi_lane_key = b.mul(lane_h, b.const_i32(4))
-            if ALIBI_INVARIANT:
-                # The seed takes the lane's query column, the offsets the wave's
-                # first anchor (causal anchors are the query plus diag_off).
-                if causal:
-                    alibi_anchor0 = b.add(q_tok0, diag_off) if BR else q_tok0
-                    alibi_seed_key = b.sub(
-                        alibi_lane_key, _mfma_32x32_c_col(b, lane, 0)
-                    )
-                else:
-                    alibi_anchor0, alibi_seed_key = alibi_anchor, alibi_lane_key
-                alibi_seed = b.vec_pack(
-                    alibi_invariant_lane_terms(b, alibi_slope_raw, alibi_seed_key), F32
-                )
         if STRIDED:
             # One slab per tensor and work item: K and V get their own buffer
             # resource, Q its own slab pointer (O's is formed at the epilogue), each

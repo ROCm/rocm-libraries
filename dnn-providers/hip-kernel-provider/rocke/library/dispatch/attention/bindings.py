@@ -51,7 +51,7 @@ def _check_alibi_slopes_bound(request, slopes) -> None:
     (``use_alibi_external_slopes``). The kernel takes either: without a tensor
     it gets a null pointer and uses hipDNN's built-in slopes, so a forgotten
     tensor would silently change the bias."""
-    external = bool(getattr(request, "use_alibi_external_slopes", False))
+    external = bool(request.use_alibi_external_slopes)
     if external and slopes is None:
         raise ValueError(
             "use_alibi_external_slopes=True requires tensors['alibi_slopes']"

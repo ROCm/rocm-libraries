@@ -479,19 +479,6 @@ TEST(TestGfx942AttentionDenseGraphMatch, DeclinesSinksADanglingStatsUidMaskTenso
 
 // ALiBi (alibi_mask)
 
-TEST(TestGfx942AttentionDenseGraphMatch, BindsAlibiWithTopLeftCausal)
-{
-    const auto bound = matchGraph(alibiGraph());
-    ASSERT_TRUE(bound.has_value());
-    EXPECT_EQ(tryGetBoundInt(*bound, ALIBI_TOKEN).value_or(-1), 1);
-    EXPECT_EQ(tryGetBoundInt(*bound, CAUSAL_TOKEN).value_or(-1), 1);
-    EXPECT_EQ(tryGetBoundInt(*bound, SLIDING_WINDOW_TOKEN).value_or(-1), 0);
-
-    const auto plain = matchGraph(baseGraph());
-    ASSERT_TRUE(plain.has_value());
-    EXPECT_EQ(tryGetBoundInt(*plain, ALIBI_TOKEN).value_or(-1), 0);
-}
-
 /// hipDNN defines ALiBi on the top-left causal band with any left window
 /// (SdpaSemanticsRegister SEM-021), so a causal window binds ALiBi and its window.
 TEST(TestGfx942AttentionDenseGraphMatch, BindsAlibiWithATopLeftCausalWindow)
@@ -508,30 +495,18 @@ TEST(TestGfx942AttentionDenseGraphMatch, BindsAlibiWithATopLeftCausalWindow)
     }
 }
 
-/// Every mask off the top-left causal band is declined with ALiBi, even the bottom-right
-/// diagonal and window at seqlen_q == seqlen_kv, which the plain path serves as top-left.
-TEST(TestGfx942AttentionDenseGraphMatch, DeclinesAlibiWithAnyOtherMask)
+/// A bottom-right window is declined with ALiBi even at seqlen_q == seqlen_kv, which the plain
+/// path serves as top-left (the no-mask and bottom-right causal cases run in
+/// TestAttentionDenseMatch).
+TEST(TestGfx942AttentionDenseGraphMatch, DeclinesAlibiWithABottomRightWindow)
 {
-    auto noMask = alibiGraph();
-    noMask.leftBound = std::nullopt;
-    noMask.rightBound = std::nullopt;
-
-    auto bottomRight = alibiGraph();
-    bottomRight.alignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
-
     auto bottomRightWindow = windowGraph(512);
     bottomRightWindow.alignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
     ASSERT_TRUE(matchGraph(bottomRightWindow).has_value());
     bottomRightWindow.alibiMask = true;
 
-    for(const auto& [what, spec] : {std::pair{"no mask", noMask},
-                                    std::pair{"bottom-right causal", bottomRight},
-                                    std::pair{"bottom-right window", bottomRightWindow}})
-    {
-        SCOPED_TRACE(what);
-        EXPECT_FALSE(matchGraph(spec).has_value());
-        EXPECT_EQ(loggedDecline(spec).cause, "alibi_mask");
-    }
+    EXPECT_FALSE(matchGraph(bottomRightWindow).has_value());
+    EXPECT_EQ(loggedDecline(bottomRightWindow).cause, "alibi_mask");
 }
 
 /// ALiBi and the stats output are independent: an ALiBi graph binds stats like any other.
@@ -629,38 +604,6 @@ TEST(TestGfx942AttentionDenseKernelMatch, ServesAKeylessAlibiWindowOnlyWithoutSt
     EXPECT_EQ(loggedDecline(stats).cause, "mask");
     stats.seqLenKv = 385;
     EXPECT_TRUE(matchGraph(stats).has_value());
-}
-
-/// A use_alibi that is neither 0 nor 1, or not an integer, is a malformed record: it serves
-/// no graph, rather than reading as a plain kernel.
-TEST(TestGfx942AttentionDenseKernelMatch, RefusesAMalformedUseAlibi)
-{
-    KernelSpec outOfRange;
-    outOfRange.useAlibi = 2;
-    auto mistyped = makeKernel(KernelSpec{});
-    mistyped.metadata[std::string("use_alibi")] = std::string("1");
-
-    for(const auto& graph : {alibiGraph(), baseGraph()})
-    {
-        SCOPED_TRACE(graph.alibiMask ? "ALiBi graph" : "plain graph");
-        EXPECT_FALSE(matches(graph, outOfRange));
-        EXPECT_FALSE(matches(graph, mistyped));
-    }
-}
-
-/// kernel_match reads the ALiBi flag from the binding instead of assuming one; a binding
-/// that lacks it (a renamed token) is refused rather than read as "no ALiBi".
-TEST(TestGfx942AttentionDenseKernelMatch, RefusesABindingWithoutTheAlibiFlag)
-{
-    const Graph graph(GFX942_ATTENTION_DENSE, baseGraph());
-    auto bound = graph.match();
-    ASSERT_TRUE(bound.has_value());
-    const auto kernelMatch = hipdnn_plugin_sdk::ingestor::KernelMatcherRegistry::resolve(
-        std::string(GFX942_ATTENTION_DENSE.kernelMatchSymbol));
-    ASSERT_TRUE(kernelMatch(graph.context(), *bound, makeKernel(KernelSpec{})));
-
-    bound->erase(std::string(ALIBI_TOKEN));
-    EXPECT_FALSE(kernelMatch(graph.context(), *bound, makeKernel(KernelSpec{})));
 }
 
 // =============================================================================

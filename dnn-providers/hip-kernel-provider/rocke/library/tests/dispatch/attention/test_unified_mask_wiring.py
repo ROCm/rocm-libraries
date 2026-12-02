@@ -13,6 +13,7 @@ bottom-right causal one. Covers every unified candidate: ``unified_2d``, ``unifi
 
 from __future__ import annotations
 
+import itertools
 import unittest
 from dataclasses import replace
 from unittest import mock
@@ -271,6 +272,25 @@ class TestBandInputRules(unittest.TestCase):
                     self._errors(mask_type=mask, diagonal_alignment=ok), []
                 )
                 self.assertEqual(self._errors(mask_type=mask), [])
+
+    def test_alibi_flags_must_be_bools(self):
+        for kw, want in (
+            (dict(use_alibi="false"), "use_alibi must be a bool"),
+            (dict(use_alibi=1), "use_alibi must be a bool"),
+            (
+                dict(use_alibi=True, use_alibi_external_slopes=1),
+                "use_alibi_external_slopes must be a bool",
+            ),
+            (
+                dict(use_alibi_external_slopes=True),
+                "use_alibi_external_slopes requires use_alibi",
+            ),
+        ):
+            with self.subTest(**kw):
+                self.assertTrue(any(want in e for e in self._errors(**kw)))
+        self.assertEqual(
+            self._errors(use_alibi=True, use_alibi_external_slopes=True), []
+        )
 
     def test_unset_alignment_is_the_same_request_as_the_value_it_resolves_to(self):
         for mask, resolved in (
@@ -837,7 +857,6 @@ class TestMaskGates(unittest.TestCase):
         # Folded to bottom-right it would be refused as undefined; it is top-left.
         kw = dict(arch="gfx942", seqlen_q=1024, seqlen_k=1024, use_alibi=True)
         problem = attention_problem(_req(mask_type=TOP_LEFT, emit_lse=True, **kw))
-        self.assertTrue(problem.causal_top_left)
         ok, why = au._reject_mask_on_arch(problem, "gfx942")
         self.assertFalse(ok)
         self.assertIn("top-left", why)
@@ -864,13 +883,15 @@ class TestMaskGates(unittest.TestCase):
                     self.assertFalse(ok)
                     self.assertIn("sinks", why)
 
-    def test_square_alibi_with_sinks_stays_top_left(self):
+    def test_square_alibi_lse_or_sinks_stays_top_left(self):
         # Folded to bottom-right it would be refused as undefined.
-        kw = dict(seqlen_q=1024, seqlen_k=1024, use_alibi=True, use_sinks=True)
-        for arch in ("gfx942", "gfx950"):
-            with self.subTest(arch=arch):
-                problem = attention_problem(_req(arch=arch, mask_type=TOP_LEFT, **kw))
-                self.assertTrue(problem.causal_top_left)
+        kw = dict(seqlen_q=1024, seqlen_k=1024, use_alibi=True)
+        for arch, extra in itertools.product(
+            ("gfx942", "gfx950"), ("emit_lse", "use_sinks")
+        ):
+            with self.subTest(arch=arch, extra=extra):
+                req = _req(arch=arch, mask_type=TOP_LEFT, **kw, **{extra: True})
+                self.assertTrue(attention_problem(req).causal_top_left)
 
     def test_a_window_with_any_right_bound_is_valid(self):
         for right in (-1, 0, 8):

@@ -109,6 +109,15 @@ def test_tile_bias_layout():
                 assert bias[nsub][i] == pytest.approx(0.25 * (key - 150))
 
 
+def test_tile_key_offsets_cover_the_32_key_block_once():
+    keys = sorted(
+        alibi.alibi_tile_key_offset(i) + lane_key
+        for lane_key in (0, 4)
+        for i in range(16)
+    )
+    assert keys == list(range(32))
+
+
 def test_invariant_seed_plus_offset_is_the_tile_bias():
     # Rows of one wave have their own anchors; the seed carries each row's
     # distance to the wave's first anchor, so seed + offset must equal the
@@ -160,15 +169,29 @@ def test_tiled_spec_alibi_name_token(spec_cls, extra):
     assert "alibi" not in tokens()
 
 
-# Names before the rename and the removed split modes.
-_OLD_MODES = ["seed_tile", "fma_tile", "seed_split", "seed_inv", "fma_split"]
-
-
-@pytest.mark.parametrize("mode", _OLD_MODES)
 @pytest.mark.parametrize("spec_cls", [Gfx942Spec2D, Gfx950Spec2D])
-def test_tiled_2d_spec_refuses_an_unknown_alibi_mode(spec_cls, mode):
-    with pytest.raises(ValueError, match="alibi_mode must be one of"):
-        spec_cls(**_SPEC_BASE, use_alibi=True, alibi_mode=mode)
+@pytest.mark.parametrize(
+    "kw,match",
+    [
+        # Any unknown string takes the same branch.
+        (dict(use_alibi=True, alibi_mode="seed_tile"), "alibi_mode must be one of"),
+        (dict(use_alibi=False, alibi_mode="pre_qk"), "alibi_mode requires use_alibi"),
+    ],
+)
+def test_tiled_2d_spec_refuses_a_bad_alibi_mode(spec_cls, kw, match):
+    with pytest.raises(ValueError, match=match):
+        spec_cls(**_SPEC_BASE, **kw)
+
+
+@pytest.mark.parametrize("spec_cls,extra", _TILED_SPECS)
+def test_tiled_spec_use_alibi_must_be_a_bool(spec_cls, extra):
+    with pytest.raises(ValueError, match="use_alibi must be a bool"):
+        spec_cls(**_SPEC_BASE, **extra, use_alibi=1)
+
+
+def test_unified_problem_use_alibi_must_be_a_bool():
+    with pytest.raises(ValueError, match="use_alibi must be a bool"):
+        _problem(use_alibi=1)
 
 
 # A gfx942 tiled 2D spec on the 16x16 path without ALiBi-specific flags.

@@ -35,22 +35,31 @@ choice is uniform and costs a few prologue instructions, and hipDNN (which has
 no slopes tensor) binds a null pointer to the same binary.
 
 The dense kernels have no hand-written C++ twin (the C++ engine lowers their IR
-generically); the unified tiled kernels do, so :func:`alibi_slope` with a runtime
-head count is mirrored in ``cpp/instances/common/_attention_alibi.cpp``.
+generically); the unified tiled kernels do, so the helpers they call are mirrored
+in ``cpp/instances/common/_attention_alibi.cpp``.
 """
 
 from __future__ import annotations
 
+from typing import Callable, NamedTuple
+
 from rocke.core.ir import F32, I32, IRBuilder, Value
+from rocke.helpers.attention_fwd_ext import LOG2E
 
 __all__ = [
     "ALIBI_MODES",
+    "AlibiDensePrologue",
+    "alibi_tile_key_offset",
+    "alibi_dense_prologue",
     "alibi_invariant_lane_terms",
     "alibi_invariant_tile_offsets",
     "alibi_lse_shift",
     "alibi_slope",
     "alibi_slope_log2",
+    "alibi_tile_base",
     "alibi_tile_bias",
+    "alibi_tile_term",
+    "check_alibi_mode",
     "check_alibi_slopes",
 ]
 
@@ -67,7 +76,44 @@ ALIBI_MODES = {
     "pre_qk_invariant": "prei",
 }
 
-_LOG2E = 1.4426950408889634
+
+def check_alibi_mode(
+    mode,
+    *,
+    use_alibi: bool,
+    has_softcap: bool,
+    has_score_bias: bool,
+    score_bias_kinds: str,
+    non_transposed_32x32: bool,
+) -> None:
+    """Spec check of a tiled 2D ``alibi_mode`` (None = the path's default).
+    ``score_bias_kinds`` names the path's score biases in the message
+    ("QQ", "QQ or additive"). Mirrored by ``rocke_attn_alibi_check_mode``."""
+    if mode is None:
+        return
+    if mode not in ALIBI_MODES:
+        raise ValueError(
+            f"alibi_mode must be one of {sorted(ALIBI_MODES)} or None (got {mode!r})"
+        )
+    if not use_alibi:
+        raise ValueError("alibi_mode requires use_alibi")
+    # The arms fold the term into the scale op or the QK accumulator, so
+    # nothing may sit between the scale and the term.
+    if has_softcap:
+        raise ValueError(
+            f"alibi_mode={mode} is not supported on softcap: "
+            "softcap applies between the scale and the ALiBi term"
+        )
+    if has_score_bias:
+        raise ValueError(
+            f"alibi_mode={mode} is not supported with {score_bias_kinds} "
+            "bias: ALiBi plus a score bias is out of scope"
+        )
+    if non_transposed_32x32:
+        raise ValueError(
+            f"alibi_mode={mode} is not supported on the "
+            "non-transposed 32x32 path: no fast variant runs on it"
+        )
 
 
 def check_alibi_slopes(spec, alibi_slopes) -> None:
@@ -152,7 +198,31 @@ def alibi_slope_log2(b: IRBuilder, head: Value, *, num_heads, slopes: Value) -> 
     """``slope(head) * log2(e)`` as f32, the slope in log2-domain score units
     (see :func:`alibi_slope`)."""
     slope = alibi_slope(b, head, num_heads=num_heads, slopes=slopes)
-    return b.fmul(slope, b.const_f32(_LOG2E))
+    return b.fmul(slope, b.const_f32(LOG2E))
+
+
+def alibi_tile_key_offset(i: int) -> int:
+    """Key offset of accumulator element ``i`` (0..15) within its 32-key block
+    in the transposed 32x32 MFMA C layout, the lane's ``(lane // 32) * 4`` not
+    included. A compile-time table, so each element's term is one FMA against a
+    constant instead of a per-element runtime row."""
+    return (i // 4) * 8 + i % 4
+
+
+def alibi_tile_base(
+    b: IRBuilder, slope: Value, tile_key0: Value, lane_key_off: Value, anchor: Value
+) -> Value:
+    """``slope * (tile_key0 + lane_key_off - anchor)``: the term of the lane's
+    first key in a KV tile (transposed 32x32 C layout, ``lane_key_off = (lane //
+    32) * 4``), in the units of ``slope``."""
+    return b.fmul(slope, b.sitofp_f32(b.sub(b.add(tile_key0, lane_key_off), anchor)))
+
+
+def alibi_tile_term(b: IRBuilder, slope: Value, base: Value, c: int) -> Value:
+    """The term ``c`` keys past ``base``'s key: one FMA against a compile-time
+    offset. Bodies that emit each term at its use (short live ranges) call this
+    per element; :func:`alibi_tile_bias` builds a whole tile."""
+    return b.fma(slope, b.const_f32(float(c)), base) if c else base
 
 
 def alibi_tile_bias(
@@ -167,33 +237,29 @@ def alibi_tile_bias(
     MFMA C layout (key on the accumulator element, query on ``lane % 32``).
 
     The key of element ``i`` of 32-key block ``nsub`` is ``tile_key0 +
-    lane_key_off + nsub * 32 + (i // 4) * 8 + i % 4``, with ``lane_key_off =
-    (lane // 32) * 4``. The per-lane part is folded once per tile, so each
-    element costs one FMA against a compile-time offset. Returns ``[n_sub][16]``
-    f32 values in the units of ``slope``."""
-    base = b.fmul(slope, b.sitofp_f32(b.sub(b.add(tile_key0, lane_key_off), anchor)))
-    out = []
-    for nsub in range(n_sub):
-        row = []
-        for i in range(16):
-            c = nsub * 32 + (i // 4) * 8 + i % 4
-            row.append(b.fma(slope, b.const_f32(float(c)), base) if c else base)
-        out.append(row)
-    return out
+    lane_key_off + nsub * 32 + alibi_tile_key_offset(i)``. The per-lane part is folded
+    once per tile (:func:`alibi_tile_base`). Returns ``[n_sub][16]`` f32 values
+    in the units of ``slope``."""
+    base = alibi_tile_base(b, slope, tile_key0, lane_key_off, anchor)
+    return [
+        [
+            alibi_tile_term(b, slope, base, nsub * 32 + alibi_tile_key_offset(i))
+            for i in range(16)
+        ]
+        for nsub in range(n_sub)
+    ]
 
 
 def alibi_invariant_lane_terms(b: IRBuilder, slope: Value, lane_key: Value) -> list:
     """``pre_qk_invariant``: the loop-invariant accumulator seed ``slope *
-    (lane_key + c_i)`` for one 32-key sub-block (``c_i`` as in
-    :func:`alibi_tile_bias`), in the units of ``slope``. ``lane_key`` is the
-    lane's key offset minus its query's distance to the wave's first anchor;
-    the per-tile rest is :func:`alibi_invariant_tile_offsets`."""
+    (lane_key + alibi_tile_key_offset(i))`` for one 32-key sub-block, in the units of
+    ``slope``. ``lane_key`` is the lane's key offset minus its query's distance
+    to the wave's first anchor; the per-tile rest is
+    :func:`alibi_invariant_tile_offsets`."""
     base = b.fmul(slope, b.sitofp_f32(lane_key))
-    out = []
-    for i in range(16):
-        c = (i // 4) * 8 + i % 4
-        out.append(b.fma(slope, b.const_f32(float(c)), base) if c else base)
-    return out
+    return [
+        alibi_tile_term(b, slope, base, alibi_tile_key_offset(i)) for i in range(16)
+    ]
 
 
 def alibi_invariant_tile_offsets(
@@ -209,9 +275,73 @@ def alibi_invariant_tile_offsets(
     (the mask then overwrites the keys past the anchor). Either way it needs no
     clamp."""
     base = b.fmul(slope, b.sitofp_f32(b.sub(tile_key0, anchor0)))
-    return [
-        b.fma(slope, b.const_f32(32.0 * n), base) if n else base for n in range(n_sub)
-    ]
+    return [alibi_tile_term(b, slope, base, 32 * n) for n in range(n_sub)]
+
+
+class AlibiDensePrologue(NamedTuple):
+    """Per-work-item ALiBi state of a dense body (see :func:`alibi_dense_prologue`)."""
+
+    slope: Value  # log2 units
+    slope_raw: Value  # raw (unscaled) score units
+    query: Value
+    anchor: Value
+    lane_key: Value  # (lane // 32) * 4, the tile base's lane part
+    anchor0: Value | None  # pre_qk_invariant only
+    seed: Value | None  # pre_qk_invariant only: the QK accumulator init
+
+
+def alibi_dense_prologue(
+    b: IRBuilder,
+    head: Value,
+    *,
+    num_heads,
+    slopes: Value,
+    qk_scale: Value,
+    q_tok0: Value,
+    lane_h: Value,
+    lane_col: Callable[[], Value],
+    causal: bool,
+    anchor_off,
+    seqlen_kv,
+    invariant: bool,
+) -> AlibiDensePrologue:
+    """ALiBi state of a dense body's wave (transposed 32x32 layout: query on
+    ``lane % 32``, ``q_tok0`` the wave's first query, ``lane_h = lane // 32``).
+
+    ``lane_col`` emits the lane's query column; the invariant seed calls it a
+    second time. Causal anchors are the query plus ``anchor_off``: None adds
+    nothing, an i32 value or an int (added even when 0) is added; the wave's
+    first anchor skips a zero int. Otherwise the anchor is the last key,
+    ``seqlen_kv - 1`` (a baked int or an i32 value)."""
+    slope = alibi_slope_log2(b, head, num_heads=num_heads, slopes=slopes)
+    # The pre_qk modes seed the QK accumulator, so in raw (unscaled) units.
+    slope_raw = b.fdiv(slope, qk_scale)
+    query = b.add(q_tok0, lane_col())
+    if not causal:
+        kv = b.const_i32(seqlen_kv) if isinstance(seqlen_kv, int) else seqlen_kv
+        anchor = b.sub(kv, b.const_i32(1))
+    elif anchor_off is None:
+        anchor = query
+    else:
+        off = b.const_i32(anchor_off) if isinstance(anchor_off, int) else anchor_off
+        anchor = b.add(query, off)
+    lane_key = b.mul(lane_h, b.const_i32(4))
+    anchor0 = seed = None
+    if invariant:
+        # The seed takes the lane's query column, the offsets the wave's first
+        # anchor.
+        if not causal:
+            anchor0, seed_key = anchor, lane_key
+        else:
+            if anchor_off is None or (isinstance(anchor_off, int) and not anchor_off):
+                anchor0 = q_tok0
+            elif isinstance(anchor_off, int):
+                anchor0 = b.add(q_tok0, b.const_i32(anchor_off))
+            else:
+                anchor0 = b.add(q_tok0, anchor_off)
+            seed_key = b.sub(lane_key, lane_col())
+        seed = b.vec_pack(alibi_invariant_lane_terms(b, slope_raw, seed_key), F32)
+    return AlibiDensePrologue(slope, slope_raw, query, anchor, lane_key, anchor0, seed)
 
 
 def alibi_lse_shift(b: IRBuilder, slope_log2: Value, anchor: Value, query: Value):

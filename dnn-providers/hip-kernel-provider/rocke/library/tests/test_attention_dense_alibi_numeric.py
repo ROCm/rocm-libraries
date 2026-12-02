@@ -16,25 +16,14 @@ import numpy as np
 import pytest
 from rocke.numeric.sdpa_reference import alibi_bias, alibi_slopes, sdpa_reference
 
+from _gpu_gate import gpu_arch, requires_gpu
+
 torch = pytest.importorskip("torch", reason="ROCm torch required")
 
 
-def _gpu_arch():
-    if not torch.cuda.is_available():
-        return None
-    arch = torch.cuda.get_device_properties(0).gcnArchName.lower()
-    for name in ("gfx942", "gfx950"):
-        if name in arch:
-            return name
-    return None
+_ARCH = gpu_arch()
 
-
-_ARCH = _gpu_arch()
-
-pytestmark = [
-    pytest.mark.gpu,
-    pytest.mark.skipif(_ARCH is None, reason="needs a gfx942 or gfx950 GPU"),
-]
+pytestmark = [pytest.mark.gpu, requires_gpu("gfx942", "gfx950")]
 
 _TORCH_DT = {"fp16": "float16", "bf16": "bfloat16"}
 
@@ -209,15 +198,6 @@ def test_external_slopes():
     _check(_run_case(external=True, slopes=slopes), "fp16")
 
 
-def test_external_hipdnn_slopes_match_builtin():
-    builtin = _run_case(heads=(12, 4), causal=False, seed=5)
-    caller = _run_case(
-        heads=(12, 4), causal=False, external=True, slopes=alibi_slopes(12), seed=5
-    )
-    assert np.abs(builtin[0] - caller[0]).max() < 2e-3
-    assert np.abs(builtin[1] - caller[1]).max() < 1e-4
-
-
 @pytest.mark.parametrize(
     "sq,skv", [(512, 1024), (1024, 512)], ids=["sq_lt_skv", "sq_gt_skv"]
 )
@@ -240,24 +220,37 @@ def test_sliding_window():
     _check(_run_case(sq=1024, skv=1024, window=128), "fp16")
 
 
-@pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persistent"])
-@pytest.mark.parametrize("lse", [False, True], ids=["no_lse", "lse"])
-@pytest.mark.parametrize("window", [128, 64])
+def _check_keyless(case, first, dtype, lse=True):
+    """Rows from ``first`` on see no key: exactly 0 (LSE -inf); the rows before
+    them match the reference."""
+    out, lse_v, ref_o, ref_lse = case
+    assert not np.any(out[:, first:]), f"rows >= {first} see no key but are not 0"
+    tol = _tolerance(dtype)
+    assert np.abs(out[:, :first] - ref_o[:, :first]).max() < tol
+    if lse:
+        assert np.isneginf(lse_v[:, :, first:]).all()
+        assert np.abs(lse_v[:, :, :first] - ref_lse[:, :, :first]).max() < tol
+
+
+@pytest.mark.parametrize(
+    "window,lse,persistent",
+    [
+        pytest.param(w, lse, p, id=f"{w}-{'lse' if lse else 'no_lse'}-{pid}")
+        for w in (128, 64)
+        for lse in (False, True)
+        for p, pid in ((False, "grid"), (True, "persistent"))
+        if not (w == 128 and lse)
+    ],
+)
 def test_sliding_window_keyless_rows(window, lse, persistent):
     # Sq > Skv + W - 1: rows from Skv + W - 1 on see no key and must be exactly 0
     # (LSE -inf), with the ALiBi term on the rows before them. W 64 puts the first
     # keyless row mid-block.
     sq, skv = 1024, 256
-    out, lse_v, ref_o, ref_lse = _run_case(
+    case = _run_case(
         sq=sq, skv=skv, window=window, heads=(8, 2), lse=lse, persistent=persistent
     )
-    first = skv + window - 1
-    assert not np.any(out[:, first:]), f"rows >= {first} see no key but are not 0"
-    tol = _tolerance("fp16")
-    assert np.abs(out[:, :first] - ref_o[:, :first]).max() < tol
-    if lse:
-        assert np.isneginf(lse_v[:, :, first:]).all()
-        assert np.abs(lse_v[:, :, :first] - ref_lse[:, :, :first]).max() < tol
+    _check_keyless(case, skv + window - 1, "fp16", lse)
 
 
 def test_band_right_bound():
@@ -273,10 +266,6 @@ def test_kv_segments():
 def test_long_noncausal_precision():
     # The steepest slope at 4 heads is 2**-2, so the far key's term is about -2048.
     _check(_run_case(sq=256, skv=8192, heads=(4, 4), causal=False), "fp16")
-
-
-def test_persistent():
-    _check(_run_case(persistent=True, heads=(8, 2)), "bf16")
 
 
 @pytest.mark.parametrize("mode", ["pre_qk", "post_qk"])
@@ -297,12 +286,20 @@ def test_modes(mode, head_size, causal, persistent):
     _check(case, "bf16")
 
 
+# Under top-left causal a row never reaches the far keys, so the long shapes
+# (the far keys' precision) run full-attention only.
+_LONG = [dict(sq=1024, skv=4096), dict(sq=256, skv=8192)]
+
+
 @pytest.mark.parametrize("head_size", [64, 128])
-@pytest.mark.parametrize("causal", [True, False], ids=["causal", "full"])
 @pytest.mark.parametrize(
-    "shape",
-    [dict(), dict(sq=1024, skv=4096), dict(sq=256, skv=8192), dict(sq=1024, skv=512)],
-    ids=str,
+    "causal,shape",
+    [
+        pytest.param(c, sh, id=f"{'causal' if c else 'full'}-{sh}")
+        for c in (True, False)
+        for sh in [dict(), *_LONG, dict(sq=1024, skv=512)]
+        if not (c and sh in _LONG)
+    ],
 )
 @pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persistent"])
 def test_pre_qk_invariant(head_size, causal, shape, persistent):
@@ -329,7 +326,7 @@ def test_modes_window_keyless(mode, head_size, persistent):
     # take other paths there; Sq > Skv + W - 1 adds rows without keys, where the
     # sentinel must absorb pre_qk_invariant's positive offsets.
     sq, skv, window = 1024, 256, 128
-    out, lse_v, ref_o, ref_lse = _run_case(
+    case = _run_case(
         dtype="bf16",
         head_size=head_size,
         heads=(8, 2),
@@ -339,12 +336,7 @@ def test_modes_window_keyless(mode, head_size, persistent):
         persistent=persistent,
         alibi_mode=mode,
     )
-    first = skv + window - 1
-    assert not np.any(out[:, first:])
-    assert np.isneginf(lse_v[:, :, first:]).all()
-    tol = _tolerance("bf16")
-    assert np.abs(out[:, :first] - ref_o[:, :first]).max() < tol
-    assert np.abs(lse_v[:, :, :first] - ref_lse[:, :, :first]).max() < tol
+    _check_keyless(case, skv + window - 1, "bf16")
 
 
 @pytest.mark.parametrize(

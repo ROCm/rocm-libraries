@@ -51,14 +51,9 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
   defines ALiBi only on the top-left causal band (any left window, no right bound), so an ALiBi graph with no
   mask or a bottom-right diagonal is declined. An ALiBi graph is served only by them and
   every other graph only by the `use_alibi` 0 variants (a record without the field is
-  one). They ship for every causal cell, the four windows included, D64 and D128, both
-  dtypes, with and without LSE, at the 128/64 and 256/64 tiles on the grids this catalog
-  uses there (`qb_minor`; `bt_hkv_minor` at 256/64 without a window; D128 persistent without
-  a window), so an ALiBi graph needs seqlen_q and
-  seqlen_kv multiples of 128 and 64; where seqlen_q is a multiple of 256 the trained
-  ranker picks the tile. Their plans save under
-  `hipkernel.gfx942_attention_dense.dispatch.alibi.v1`, which records the twelve strides as
-  `dispatch.v3` does. ALiBi does not depend on the operand layout: an ALiBi variant reads the
+  one). Coverage (tiles, grids, windows, seqlen multiples): `../gfx942_attention_dense_alibi/README.md`.
+  Their plans save under `hipkernel.gfx942_attention_dense.dispatch.alibi.v1`, which records the twelve
+  strides as `dispatch.v3` does. ALiBi does not depend on the operand layout: an ALiBi variant reads the
   strides under the same rule as its plain twin (see Layouts).
 - ALiBi together with an `attn_mask`: no kernel adds both, so the engine declines such a
   graph under the cause `alibi_mask`.

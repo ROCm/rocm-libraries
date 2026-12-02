@@ -9,7 +9,9 @@ configs/gfx942_attention_dense_alibi.yaml).
 A row is what the knob suite forces one graph onto: head size, dtype, mask cell (causal,
 sliding window), the stats output, ALiBi, the tile, the launch grid and the body levers, which are
 engine knobs too, and whether the kernel adds the additive bias (use_additive_bias), so each
-row selects exactly one kernel. A bias row ends with a trailing `true`; a plain row omits it. The suite runs every row against
+row selects exactly one kernel. Bias and ALiBi are trailing defaulted fields, so a plain row
+omits both: a bias row ends with `true`, an ALiBi row with `false, true` (or `true, true` with
+bias). The suite runs every row against
 the CPU reference, and its coverage test checks the rows' classes are exactly the runtime
 catalog's, so a reduction that changes the catalog fails until this is rerun.
 
@@ -50,9 +52,9 @@ LEVERS = (
 
 
 def classes() -> list:
-    """Sorted rows (head_size, dtype, causal, window, emit_lse, use_alibi, block_m,
-    block_n, persistent, grid order, *LEVERS, use_additive_bias), one per distinct class of
-    the selection's kernels."""
+    """Sorted rows (head_size, dtype, causal, window, emit_lse, block_m, block_n,
+    persistent, grid order, *LEVERS, use_additive_bias, use_alibi), one per distinct class
+    of the selection's kernels."""
     if str(_GENERATOR) not in sys.path:
         sys.path.insert(0, str(_GENERATOR))
     from codegen.config_loader import load_config
@@ -69,7 +71,6 @@ def classes() -> list:
                 bool(m["causal"]),
                 int(m["sliding_window"]),
                 bool(m["emit_lse"]),
-                bool(m.get("use_alibi", 0)),
                 int(m["block_m"]),
                 int(m["block_n"]),
                 persistent,
@@ -79,6 +80,7 @@ def classes() -> list:
                     for lever in LEVERS
                 ),
                 bool(m.get("use_additive_bias", 0)),
+                bool(m.get("use_alibi", 0)),
             )
         )
     return sorted(rows)
@@ -92,6 +94,13 @@ def _cpp(value) -> str:
     return str(value)
 
 
+def _flags(bias: bool, alibi: bool) -> str:
+    """The trailing defaulted fields a row must spell out."""
+    if alibi:
+        return f", {_cpp(bias)}, true"
+    return ", true" if bias else ""
+
+
 def render() -> str:
     rows = classes()
     lines = [
@@ -103,19 +112,19 @@ def render() -> str:
         "// ALiBi satellite, configs/gfx942_attention_dense_alibi.yaml.",
         "// Do not edit; rerun the generator after the selection changes.",
         "",
-        "// {head_size, dtype, causal, window, emit_lse, alibi, block_m, block_n, persistent,",
+        "// {head_size, dtype, causal, window, emit_lse, block_m, block_n, persistent,",
         "//  order,",
-        "//  {" + ", ".join(LEVERS) + "}[, true]}",
-        "// The trailing true marks a use_additive_bias row; a plain row omits it.",
+        "//  {" + ", ".join(LEVERS) + "}[, bias[, alibi]]}",
+        "// The trailing flags are use_additive_bias and use_alibi; a plain row omits both.",
         f"constexpr std::array<KnobClass, {len(rows)}> KNOB_CLASSES{{{{",
     ]
     lines += [
         "    {"
-        + ", ".join(_cpp(v) for v in row[:10])
+        + ", ".join(_cpp(v) for v in row[:9])
         + ", {"
-        + ", ".join(_cpp(v) for v in row[10:-1])
+        + ", ".join(_cpp(v) for v in row[9:-2])
         + "}"
-        + (", true" if row[-1] else "")
+        + _flags(row[-2], row[-1])
         + "},"
         for row in rows
     ]
@@ -126,8 +135,9 @@ def render() -> str:
 def main() -> int:
     OUT.write_text(render(), encoding="utf-8")
     rows = classes()
-    bias = sum(1 for row in rows if row[-1])
-    print(f"{len(rows)} classes ({bias} bias) -> {OUT}")
+    bias = sum(1 for row in rows if row[-2])
+    alibi = sum(1 for row in rows if row[-1])
+    print(f"{len(rows)} classes ({bias} bias, {alibi} ALiBi) -> {OUT}")
     return 0
 
 

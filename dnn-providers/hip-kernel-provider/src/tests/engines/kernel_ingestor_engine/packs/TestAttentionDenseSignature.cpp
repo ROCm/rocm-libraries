@@ -646,53 +646,38 @@ TEST(TestAttentionDenseAlibiSignature, AcceptsTheAlibiAbiForAStridedGraph)
     }
 }
 
-TEST(TestAttentionDenseAlibiSignature, RefusesTheAlibiFormWithoutTheStrides)
+// Each refused pairing of an ALiBi graph or candidate with an argument list, on both arches.
+TEST(TestAttentionDenseAlibiSignature, RefusesAnArgumentListThatDisagreesWithTheCandidate)
 {
-    // The pre-stride ALiBi form: the launch would write the twelve strides past its end.
-    for(const auto* arch : ALIBI_ARCHES)
-    {
-        SCOPED_TRACE(arch->label);
-        expectAlibiRefused(*arch,
-                           pythonAlibiShapeAbi(),
-                           "an ALiBi variant takes the twelve strides after the slopes pointer",
-                           /*alibi=*/true);
-    }
-}
-
-TEST(TestAttentionDenseAlibiSignature, RefusesTheTenArgumentFormForAnAlibiCandidate)
-{
-    // An ALiBi candidate whose object records no slopes pointer: the launch would write
-    // one argument past the end of its kernarg segment.
-    for(const auto* arch : ALIBI_ARCHES)
-    {
-        SCOPED_TRACE(arch->label);
-        expectAlibiRefused(
-            *arch, pythonAbi(), "an ALiBi variant takes the slopes pointer", /*alibi=*/true);
-    }
-}
-
-TEST(TestAttentionDenseAlibiSignature, RefusesTheAlibiFormForAPlainCandidate)
-{
-    // The kernel would read an unwritten slot as the slopes pointer.
-    for(const auto* arch : ALIBI_ARCHES)
-    {
-        SCOPED_TRACE(arch->label);
-        expectAlibiRefused(
-            *arch, pythonAlibiAbi(), "a plain variant takes no slopes pointer", /*alibi=*/false);
-    }
-}
-
-TEST(TestAttentionDenseAlibiSignature, RefusesTheSlopesPointerUnderAnotherName)
-{
-    // The one slot an ALiBi variant adds is told apart from any other trailing pointer by
-    // its name alone.
     auto renamed = pythonAlibiAbi();
     renamed.at(NUM_KV_HEADS_INDEX + 1).name = "additive_bias_ptr";
-    for(const auto* arch : ALIBI_ARCHES)
+    struct Refusal
     {
-        SCOPED_TRACE(arch->label);
-        expectAlibiRefused(
-            *arch, renamed, "the eleventh argument is alibi_slopes_ptr", /*alibi=*/true);
+        std::vector<KernelArgument> abi;
+        const char* what;
+        bool alibi;
+    };
+    const std::array<Refusal, 4> refusals{{
+        // The pre-stride ALiBi form: the launch would write the twelve strides past its end.
+        {pythonAlibiShapeAbi(),
+         "an ALiBi variant takes the twelve strides after the slopes pointer",
+         true},
+        // An ALiBi candidate whose object records no slopes pointer: the launch would write one
+        // argument past the end of its kernarg segment.
+        {pythonAbi(), "an ALiBi variant takes the slopes pointer", true},
+        // The kernel would read an unwritten slot as the slopes pointer.
+        {pythonAlibiAbi(), "a plain variant takes no slopes pointer", false},
+        // The one slot an ALiBi variant adds is told apart from any other trailing pointer by
+        // its name alone.
+        {renamed, "the eleventh argument is alibi_slopes_ptr", true},
+    }};
+    for(const auto& refusal : refusals)
+    {
+        for(const auto* arch : ALIBI_ARCHES)
+        {
+            SCOPED_TRACE(arch->label);
+            expectAlibiRefused(*arch, refusal.abi, refusal.what, refusal.alibi);
+        }
     }
 }
 

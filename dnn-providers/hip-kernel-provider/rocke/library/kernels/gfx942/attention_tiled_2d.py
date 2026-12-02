@@ -40,10 +40,14 @@ from typing import ClassVar, Optional, Tuple
 
 from kernels.common._attention_alibi import (
     ALIBI_MODES,
+    alibi_tile_key_offset,
     alibi_invariant_lane_terms,
     alibi_invariant_tile_offsets,
     alibi_slope,
     alibi_slope_log2,
+    alibi_tile_base,
+    alibi_tile_term,
+    check_alibi_mode,
 )
 from kernels.common._fmha_common import check_head_counts, gqa_ratio
 from kernels.common._lse_store import lse_row_has_mass, lse_store
@@ -528,35 +532,20 @@ class UnifiedAttention2DTiledSpec:
 
     def __post_init__(self):
         require_bool("emit_lse", self.emit_lse)
+        require_bool("use_alibi", self.use_alibi)
         if self.block_size <= 0:
             raise ValueError(f"block_size must be positive, got {self.block_size}")
-        if self.alibi_mode is not None:
-            if self.alibi_mode not in ALIBI_MODES:
-                raise ValueError(
-                    f"alibi_mode must be one of {sorted(ALIBI_MODES)} or None "
-                    f"(got {self.alibi_mode!r})"
-                )
-            if not self.use_alibi:
-                raise ValueError("alibi_mode requires use_alibi")
-            # The arms fold the term into the scale op or the QK accumulator, so
-            # nothing may sit between the scale and the term.
-            if self.has_softcap:
-                raise ValueError(
-                    f"alibi_mode={self.alibi_mode} is not supported on softcap: "
-                    "softcap applies between the scale and the ALiBi term"
-                )
-            if self.use_qq_bias:
-                raise ValueError(
-                    f"alibi_mode={self.alibi_mode} is not supported with QQ "
-                    "bias: ALiBi plus a score bias is out of scope"
-                )
-            if (
-                self.use_mfma_32x32 or self.use_mfma_32x32x8
-            ) and not self.use_transposed_qk_32x32:
-                raise ValueError(
-                    f"alibi_mode={self.alibi_mode} is not supported on the "
-                    "non-transposed 32x32 path: no fast variant runs on it"
-                )
+        check_alibi_mode(
+            self.alibi_mode,
+            use_alibi=self.use_alibi,
+            has_softcap=self.has_softcap,
+            has_score_bias=self.use_qq_bias,
+            score_bias_kinds="QQ",
+            non_transposed_32x32=(
+                (self.use_mfma_32x32 or self.use_mfma_32x32x8)
+                and not self.use_transposed_qk_32x32
+            ),
+        )
         # gfx942 (CDNA3) variant: the narrow ``16x16x16`` default path only.
         # The wide-K (32x32x16 migration) and transpose-read / native-fp8
         # experimental knobs all depend on gfx950-only ISA (wide-K MFMA atoms,
@@ -4356,7 +4345,7 @@ def build_unified_attention_2d_tiled(
                 b.fdiv(alibi_log2_slope, qk_scale) if ALIBI_PRE_QK else alibi_log2_slope
             )
             # Key of C element ``reg`` of 32-key block ``n``: ``tile_off + n*32
-            # + alibi_key_off + (reg//4)*8 + reg%4``.
+            # + alibi_key_off + alibi_tile_key_offset(reg)``.
             alibi_key_off = b.mul(lane_half32, b.const_i32(4))
             if ALIBI_INVARIANT:
                 alibi_lane_terms = alibi_invariant_lane_terms(
@@ -4408,9 +4397,8 @@ def build_unified_attention_2d_tiled(
         on the transposed path, per row slot on 16x16), in ``alibi_term_slope`` units.
         """
         if ALIBI_TRANSPOSED:
-            return b.fmul(
-                alibi_term_slope,
-                b.sitofp_f32(b.sub(b.add(tile_off, alibi_key_off), alibi_anchor)),
+            return alibi_tile_base(
+                b, alibi_term_slope, tile_off, alibi_key_off, alibi_anchor
             )
         return [
             b.fmul(
@@ -4423,12 +4411,10 @@ def build_unified_attention_2d_tiled(
         """pre_qk and post_qk: the term of element ``(n, reg)``, one FMA against a
         compile-time key offset (emitted at its use to keep live ranges short)."""
         if ALIBI_TRANSPOSED:
-            c = n * 32 + (reg // 4) * 8 + reg % 4
-            u, b0 = alibi_term_slope, base
-        else:
-            c = n * 16
-            u, b0 = alibi_term_slope[reg], base[reg]
-        return b.fma(u, b.const_f32(float(c)), b0) if c else b0
+            return alibi_tile_term(
+                b, alibi_term_slope, base, n * 32 + alibi_tile_key_offset(reg)
+            )
+        return alibi_tile_term(b, alibi_term_slope[reg], base[reg], n * 16)
 
     def _alibi_qk_init(seed_base, n, atom=0):
         """QK accumulator init of block ``n`` (``atom`` on 16x16): the pre_qk
@@ -6385,7 +6371,7 @@ def _4wgqa_alibi_add(b, S_T, u, kv, BN, lane, anchor):
     QK score, ``u = slope / scale``, so the bodies' later ``* scale * log2(e)``
     yields the term in log2 units (hipDNN SEM-021, measured from the query's
     causal diagonal ``anchor``). S^T holds the key on the accumulator element
-    (``(i // 4) * 8 + (lane // 32) * 4 + i % 4`` within each 32-key block) and the
+    (``(lane // 32) * 4 + alibi_tile_key_offset(i)`` within each 32-key block) and the
     query on ``lane % 32``. The tile's key distance is converted to f32 once and
     the per-element offsets are added in f32 (exact: distances fit 24 bits),
     which saves a conversion per element. Folding them into a float ``u * c_i``
@@ -6400,7 +6386,7 @@ def _4wgqa_alibi_add(b, S_T, u, kv, BN, lane, anchor):
     for kt, acc in enumerate(S_T):
         v = acc
         for i in range(16):
-            c = kt * 32 + (i // 4) * 8 + i % 4
+            c = kt * 32 + alibi_tile_key_offset(i)
             d = b.fadd(d0f, b.const_f32(float(c))) if c else d0f
             v = b.vec_insert(v, b.fma(u, d, b.vec_extract(acc, i)), i)
         out.append(v)

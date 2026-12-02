@@ -8,8 +8,12 @@
  *   Python (_attention_alibi.py)                    C (this header)
  *   ----------------------------------------------  ----------------------------
  *   ALIBI_MODES[mode]                           rocke_attn_alibi_mode_token(mode)
+ *   check_alibi_mode(mode, use_alibi=..., ...)      rocke_attn_alibi_check_mode(mode, ..., msg, cap)
  *   alibi_slope(b, head, num_heads=H, slopes=p)     rocke_attn_alibi_slope(b, head, H, p)
  *   alibi_slope_log2(b, head, num_heads=H, ...)     rocke_attn_alibi_slope_log2(b, head, H, p)
+ *   alibi_tile_key_offset(i)                        rocke_attn_alibi_tile_key_offset(i)
+ *   alibi_tile_base(b, s, k0, lk, a)                rocke_attn_alibi_tile_base(b, s, k0, lk, a)
+ *   alibi_tile_term(b, s, base, c)                  rocke_attn_alibi_tile_term(b, s, base, c)
  *   alibi_tile_bias(b, s, k0, lk, a, n_sub)         rocke_attn_alibi_tile_bias(b, s, k0, lk, a, n_sub, out)
  *   alibi_invariant_lane_terms(b, s, lane_key)      rocke_attn_alibi_invariant_lane_terms(b, s, lane_key, out)
  *   alibi_invariant_tile_offsets(b, s, k0, a0, n)   rocke_attn_alibi_invariant_tile_offsets(b, s, k0, a0, n, out)
@@ -24,6 +28,9 @@
 #define ROCKE_HELPER_ROCKE_INSTANCES_COMMON__ATTENTION_ALIBI_H
 
 #include "rocke/ir.h"
+
+#include <stdbool.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -45,16 +52,48 @@ rocke_value_t* rocke_attn_alibi_slope(rocke_ir_builder_t* b,
  * are described at ALIBI_MODES in the Python helper. */
 const char* rocke_attn_alibi_mode_token(const char* mode);
 
+/* The tiled 2D spec check of ``mode`` (NULL = the path's default): NULL when
+ * it passes, else ``msg`` holding the Python check_alibi_mode message.
+ * ``score_bias_kinds`` names the path's
+ * score biases in the message ("QQ", "QQ or additive"). */
+const char* rocke_attn_alibi_check_mode(const char* mode,
+                                        bool use_alibi,
+                                        bool has_softcap,
+                                        bool has_score_bias,
+                                        const char* score_bias_kinds,
+                                        bool non_transposed_32x32,
+                                        char* msg,
+                                        size_t msg_cap);
+
 /* slope(head) * log2(e): the slope in log2-domain score units. */
 rocke_value_t* rocke_attn_alibi_slope_log2(rocke_ir_builder_t* b,
                                            rocke_value_t* head,
                                            rocke_value_t* num_heads,
                                            rocke_value_t* slopes);
 
+/* Key offset of accumulator element i (0..15) within its 32-key block in the
+ * transposed 32x32 MFMA C layout, the lane's (lane / 32) * 4 not included. */
+int rocke_attn_alibi_tile_key_offset(int i);
+
+/* slope * (tile_key0 + lane_key_off - anchor): the term of the lane's first key
+ * in a KV tile (transposed 32x32 C layout, lane_key_off = (lane / 32) * 4). */
+rocke_value_t* rocke_attn_alibi_tile_base(rocke_ir_builder_t* b,
+                                          rocke_value_t* slope,
+                                          rocke_value_t* tile_key0,
+                                          rocke_value_t* lane_key_off,
+                                          rocke_value_t* anchor);
+
+/* The term c keys past base's key: one FMA against a compile-time offset (base
+ * itself for c == 0). */
+rocke_value_t* rocke_attn_alibi_tile_term(rocke_ir_builder_t* b,
+                                          rocke_value_t* slope,
+                                          rocke_value_t* base,
+                                          int c);
+
 /* slope * (key - anchor) for one KV tile in the transposed 32x32 MFMA C layout:
  * out[nsub * 16 + i] for the key ``tile_key0 + lane_key_off + nsub * 32 +
- * (i / 4) * 8 + i % 4`` (lane_key_off = (lane / 32) * 4). ``out`` holds
- * n_sub * 16 values, in the units of ``slope``. */
+ * rocke_attn_alibi_tile_key_offset(i)``. ``out`` holds n_sub * 16 values, in the units
+ * of ``slope``. */
 void rocke_attn_alibi_tile_bias(rocke_ir_builder_t* b,
                                 rocke_value_t* slope,
                                 rocke_value_t* tile_key0,

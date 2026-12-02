@@ -129,10 +129,7 @@ std::vector<std::string> allTokens(const AttentionDenseTestArch& arch)
     {
         tokens.push_back(tokenName(arch, BIAS_TOKEN));
     }
-    if(arch.bindsAlibi)
-    {
-        tokens.push_back(tokenName(arch, ALIBI_TOKEN));
-    }
+    tokens.push_back(tokenName(arch, ALIBI_TOKEN));
     return tokens;
 }
 

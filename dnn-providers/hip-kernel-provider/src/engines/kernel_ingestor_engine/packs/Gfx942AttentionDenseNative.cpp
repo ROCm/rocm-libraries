@@ -78,8 +78,6 @@ constexpr std::string_view DISPATCH_SYMBOL = "hipkernel.gfx942_attention_dense.d
 constexpr std::string_view LDS_ROW_PAD_FIELD = "lds_row_pad";
 constexpr std::string_view PV_PRIORITY_FIELD = "pv_priority";
 constexpr std::string_view EMIT_LSE_FIELD = "emit_lse";
-/// 1 for a kernel that adds ALiBi with hipDNN's slopes.
-constexpr std::string_view USE_ALIBI_FIELD = "use_alibi";
 constexpr std::string_view HEAD_SIZE_FIELD = "head_size";
 constexpr std::string_view SLIDING_WINDOW_FIELD = "sliding_window";
 constexpr std::string_view CAUSAL_FIELD = "causal";
@@ -136,23 +134,6 @@ std::optional<bool> candidateWritesLse(const KernelDefinition& kernel)
         return std::nullopt;
     }
     return *emitLse == 1;
-}
-
-/// Whether a candidate adds ALiBi: use_alibi 1 or 0. A record without the field reads as a
-/// plain kernel (the KMD default 0); any other value is malformed and declines rather than
-/// reading as a plain kernel.
-std::optional<bool> candidateUsesAlibi(const KernelDefinition& kernel)
-{
-    if(kernel.metadata.find(std::string(USE_ALIBI_FIELD)) == kernel.metadata.end())
-    {
-        return false;
-    }
-    const auto useAlibi = attention_dense::integerMetadata(kernel, USE_ALIBI_FIELD);
-    if(!useAlibi.has_value() || (*useAlibi != 0 && *useAlibi != 1))
-    {
-        return std::nullopt;
-    }
-    return *useAlibi == 1;
 }
 
 /**
@@ -280,7 +261,7 @@ constexpr attention_dense::AttentionDenseArch gfx942Arch()
     // ALiBi with hipDNN's slopes on the top-left causal band: the use_alibi variants serve
     // it, on every grid, with or without LSE, and (qb_minor grid) with every shipped window;
     // strided operands as their plain twins do.
-    arch.candidateUsesAlibi = &candidateUsesAlibi;
+    arch.candidateUsesAlibi = &attention_dense::candidateAlibi;
     // A bias kernel takes the strided arguments and the bias's before the strides, and an
     // ALiBi kernel the strided arguments with alibi_slopes_ptr, so their plans are saved under
     // their own names; the current handler serves all three.

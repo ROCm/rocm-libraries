@@ -4187,9 +4187,10 @@ _GFX942_ALIBI_16X16 = {
     "waves_per_eu": 2,
     "tile_size": 64,
 }
-_GFX942_ALIBI_MODE_ORDER = ("pre_qk", "post_qk", "pre_qk_invariant")
+# Matches the gfx942 emitter's alibi_mode_order (idx = base + position).
+_ALIBI_MODE_ORDER = ("pre_qk", "post_qk", "pre_qk_invariant")
 GFX942_ATTENTION_TILED_2D += [
-    {**_GFX942_X8_MLIM, "alibi_mode": d} for d in _GFX942_ALIBI_MODE_ORDER
+    {**_GFX942_X8_MLIM, "alibi_mode": d} for d in _ALIBI_MODE_ORDER
 ] + [{**_GFX942_X8_MLIM, "head_size": 64}]
 GFX942_ATTENTION_TILED_2D += [
     {
@@ -4222,7 +4223,7 @@ GFX942_ATTENTION_TILED_2D += [
     },
 ]
 GFX942_ATTENTION_TILED_2D += [
-    {**_GFX942_ALIBI_16X16, "alibi_mode": d} for d in _GFX942_ALIBI_MODE_ORDER
+    {**_GFX942_ALIBI_16X16, "alibi_mode": d} for d in _ALIBI_MODE_ORDER
 ]
 GFX942_ATTENTION_TILED_2D += [
     {**_GFX942_X8_MLIM, "emit_lse": True},
@@ -4353,7 +4354,6 @@ _ALIBI_16X16 = {
     "block_m_per_warp": 32,
     "tile_size": 64,
 }
-_ALIBI_MODE_ORDER = ("pre_qk", "post_qk", "pre_qk_invariant")
 _GKV2_ALIBI = {**_TRANSPOSED_ALIBI, "use_grouped_kv2_softmax": True}
 GFX950_ATTENTION_TILED_2D += [
     {**_MLIM_ALIBI, "alibi_mode": d} for d in _ALIBI_MODE_ORDER

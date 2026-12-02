@@ -377,7 +377,7 @@ _CONFIGS = {
         num_warps=8,
         tile_size=64,
     ),
-    # ALiBi: per-row hoist (GQA, 59 heads so the built-in slope formula's
+    # ALiBi: per-row hoist (GQA, 24 heads so the built-in slope formula's
     # tail heads appear), then the transposed x8 per-iter slope (mask-once).
     56: dict(
         head_size=64,

@@ -90,6 +90,8 @@ constexpr std::string_view KV_SEGMENTS_FIELD = "kv_segments";
 // 1 for a kernel that adds an fp32 bias. Both KMDs declare it with the default 0, which
 // completes a record without it.
 constexpr std::string_view USE_ADDITIVE_BIAS_FIELD = "use_additive_bias";
+/// 1 for a kernel that adds ALiBi with hipDNN's slopes.
+constexpr std::string_view USE_ALIBI_FIELD = "use_alibi";
 
 /// The largest bias stride and bias element index a launch may use: the kernel takes each
 /// stride as an int32_t and addresses the bias with 32-bit element offsets. rocKE states the
@@ -1244,6 +1246,20 @@ std::optional<bool> candidateAdditiveBias(const KernelDefinition& kernel)
         return std::nullopt;
     }
     return *value == 1;
+}
+
+std::optional<bool> candidateAlibi(const KernelDefinition& kernel)
+{
+    if(kernel.metadata.find(std::string(USE_ALIBI_FIELD)) == kernel.metadata.end())
+    {
+        return false;
+    }
+    const auto useAlibi = integerMetadata(kernel, USE_ALIBI_FIELD);
+    if(!useAlibi.has_value() || (*useAlibi != 0 && *useAlibi != 1))
+    {
+        return std::nullopt;
+    }
+    return *useAlibi == 1;
 }
 
 void requireBiasBindingMatchesContract(const AttentionDenseBinding& binding,

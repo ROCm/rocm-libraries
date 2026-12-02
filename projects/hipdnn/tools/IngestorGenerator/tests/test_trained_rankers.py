@@ -25,6 +25,7 @@ import yaml
 
 from codegen.config_loader import ConfigError, load_config
 from codegen.generator import build_ued, mint_ids
+from tests.helpers import is_satellite_dir
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -253,11 +254,7 @@ def _is_satellite(path: Path) -> bool:
     checked there; the rankers rank the home's catalog."""
     subpath = yaml.safe_load(path.read_text()).get("authored_subpath")
     installed = _DESCRIPTORS / subpath if subpath else None
-    return (
-        installed is not None
-        and installed.is_dir()
-        and not any(installed.glob("*.ued.json"))
-    )
+    return installed is not None and is_satellite_dir(installed)
 
 
 _SELECTIONS = [

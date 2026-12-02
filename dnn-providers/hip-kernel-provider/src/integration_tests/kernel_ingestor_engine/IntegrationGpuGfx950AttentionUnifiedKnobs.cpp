@@ -41,6 +41,7 @@
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "../IntegrationGraphVerificationHarness.hpp"
+#include "IngestorMetadataKey.hpp"
 #include "ScopedPluginLogCapture.hpp"
 
 using namespace hipdnn_frontend;
@@ -502,30 +503,8 @@ std::vector<KnobSetting> knobSettingsFor(const Knobs& knobs)
     return settings;
 }
 
-using MetadataKey = std::vector<std::pair<std::string, hipdnn_plugin_sdk::ingestor::MetadataValue>>;
-
-std::string describeKey(const MetadataKey& key)
-{
-    std::string text;
-    for(const auto& [field, value] : key)
-    {
-        text += (text.empty() ? "" : " ") + field + "=";
-        std::visit(
-            [&text](const auto& alternative) {
-                using Alternative = std::decay_t<decltype(alternative)>;
-                if constexpr(std::is_same_v<Alternative, std::string>)
-                {
-                    text += alternative;
-                }
-                else if constexpr(std::is_arithmetic_v<Alternative>)
-                {
-                    text += std::to_string(alternative);
-                }
-            },
-            value);
-    }
-    return text;
-}
+using detail::describeKey;
+using detail::MetadataKey;
 
 /// The production descriptors HIPDNN_DESCRIPTOR_RUNTIME_DIR names, loaded once.
 const hipdnn_plugin_sdk::ingestor::DescriptorCatalog& runtimeCatalog()
@@ -603,18 +582,8 @@ std::vector<std::string> kernelIdsFor(const KnobCase& knobCase)
     forEachServedKernel(
         knobCase.engine, [&key, &ids](const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel) {
             // Unified2D's home descriptors omit use_alibi (builder_default: only the ALiBi
-            // satellite builds it); the engine completes it to the KMD default 0.
-            const bool carriesKey
-                = std::all_of(key.begin(), key.end(), [&kernel](const auto& field) {
-                      const auto value = kernel.metadata.find(field.first);
-                      if(value == kernel.metadata.end())
-                      {
-                          const auto* wanted = std::get_if<int64_t>(&field.second);
-                          return field.first == "use_alibi" && wanted != nullptr && *wanted == 0;
-                      }
-                      return value->second == field.second;
-                  });
-            if(carriesKey)
+            // satellite builds it); detail::carriesKey completes it to the KMD default 0.
+            if(detail::carriesKey(kernel, key))
             {
                 ids.push_back(hipdnn_plugin_sdk::ingestor::toString(kernel.id));
             }

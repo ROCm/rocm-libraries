@@ -472,19 +472,7 @@ def _make_gfx942_attention_dense_candidate() -> KernelCandidate:
         # K/V or with ALiBi, so a request for either pair is reported as a refused
         # pin. Head size stays out: D64/D128 coverage is ``supports_attention_dense``'s
         # call.
-        features=frozenset(
-            {
-                "causal",
-                "causal_bottom_right",
-                "sliding_window",
-                "sinks",
-                "alibi",
-                "alibi_external_slopes",
-                "lse",
-                "attn_bias",
-                "layout_paged",
-            }
-        ),
+        features=_INGESTOR_FEATURES | {"attn_bias", "layout_paged"},
         # tuned_base_spec picks these from the dtype, head size, work count and window.
         recorded=frozenset(
             {"persistent", "waves_per_eu", "block_m", "block_n", "window_wave_skip"}

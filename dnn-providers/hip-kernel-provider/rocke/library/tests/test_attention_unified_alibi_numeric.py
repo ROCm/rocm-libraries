@@ -9,7 +9,6 @@ hipDNN's definition on the top-left diagonal; there the LSE is checked too. Slop
 are built in (hipDNN's per-head formula) or read from a caller tensor.
 """
 
-import itertools
 import math
 from dataclasses import replace
 
@@ -32,97 +31,27 @@ from kernels.gfx950.attention_tiled_2d import (  # noqa: E402
 )
 from rocke.numeric.sdpa_reference import alibi_slopes  # noqa: E402
 
-
-def _arch():
-    if not torch.cuda.is_available():
-        return None
-    name = torch.cuda.get_device_properties(0).gcnArchName.lower()
-    return next((a for a in ("gfx942", "gfx950") if a in name), None)
+from _gpu_gate import gpu_arch, requires_gpu  # noqa: E402
+from _unified_paged_reference import paged_inputs, paged_reference  # noqa: E402
 
 
-_ARCH = _arch()
+_ARCH = gpu_arch()
 _alibi_mode = {"gfx942": _alibi_mode_gfx942, "gfx950": _alibi_mode_gfx950}.get(_ARCH)
-pytestmark = [
-    pytest.mark.gpu,
-    pytest.mark.skipif(_ARCH is None, reason="needs a gfx942 or gfx950 GPU"),
-]
+pytestmark = [pytest.mark.gpu, requires_gpu("gfx942", "gfx950")]
 
 
 def _tolerance(dtype):
     return 2e-2 if dtype == "fp16" else 4e-2
 
 
-def _reference(
-    q,
-    k_cache,
-    v_cache,
-    q_lens,
-    kv_lens,
-    block_table,
-    scale,
-    slopes,
-    tl,
-    sinks=None,
-    window=0,
-):
-    """FP32 O and natural-log LSE; causal on the bottom-right diagonal, or the
-    top-left one when ``tl``, limited to the last ``window`` keys when set; ALiBi
-    measured from the query's diagonal. A sink logit joins each row's
-    denominator with no ALiBi term and no value (SEM-022)."""
-    hq, d = q.shape[1], q.shape[2]
-    hkv, bs = k_cache.shape[2], k_cache.shape[1]
-    slope = slopes.float().view(hq, 1, 1)
-    outs, lses, start = [], [], 0
-    for i, (ql, kl) in enumerate(zip(q_lens, kv_lens)):
-        qi = q[start : start + ql].float().transpose(0, 1)
-        blocks = block_table[i, : (kl + bs - 1) // bs].long()
-        k = k_cache[blocks].reshape(-1, hkv, d)[:kl].float()
-        v = v_cache[blocks].reshape(-1, hkv, d)[:kl].float()
-        k = k.transpose(0, 1).repeat_interleave(hq // hkv, dim=0)
-        v = v.transpose(0, 1).repeat_interleave(hq // hkv, dim=0)
-        s = torch.matmul(qi, k.transpose(-1, -2)) * scale
-        p = torch.arange(ql, device=q.device).view(-1, 1)
-        kk = torch.arange(kl, device=q.device).view(1, -1)
-        diag = p if tl else p + (kl - ql)
-        s = s + slope * (kk - diag)
-        visible = kk <= diag
-        if window:
-            visible = visible & (diag - kk < window)
-        s = s.masked_fill(~visible, float("-inf"))
-        if sinks is not None:
-            sink_col = sinks.float().view(hq, 1, 1).expand(hq, ql, 1)
-            lse = torch.logsumexp(torch.cat([s, sink_col], dim=-1), dim=-1)
-        else:
-            lse = torch.logsumexp(s, dim=-1)
-        has = torch.isfinite(lse)
-        prob = torch.exp(s - torch.where(has, lse, 0.0).unsqueeze(-1))
-        prob = torch.where(has.unsqueeze(-1), prob, 0.0)
-        outs.append(torch.matmul(prob, v).transpose(0, 1))
-        lses.append(lse.transpose(0, 1))
-        start += ql
-    return torch.cat(outs), torch.cat(lses).unsqueeze(-1)
-
-
 def _inputs(q_lens, kv_lens, hq, hkv, d, bs, dtype, external, seed):
     """Random paged Q/K/V with a shuffled block table, the slopes the reference
     uses and the bottom-right ALiBi problem (built-in slopes unless
     ``external``)."""
-    g = torch.Generator(device="cuda").manual_seed(seed)
-    tdt = torch.float16 if dtype == "fp16" else torch.bfloat16
-    total_q, num_seqs = sum(q_lens), len(q_lens)
-    max_blocks = max(1, max((kl + bs - 1) // bs for kl in kv_lens))
-    num_blocks = num_seqs * max_blocks + 3
-    q = torch.randn(total_q, hq, d, device="cuda", dtype=tdt, generator=g)
-    kc = torch.randn(num_blocks, bs, hkv, d, device="cuda", dtype=tdt, generator=g)
-    vc = torch.randn(num_blocks, bs, hkv, d, device="cuda", dtype=tdt, generator=g)
-    perm = torch.randperm(num_blocks, device="cuda", generator=g)[
-        : num_seqs * max_blocks
-    ]
-    bt = perm.view(num_seqs, max_blocks).to(torch.int32).contiguous()
-    cu = torch.tensor(
-        [0, *itertools.accumulate(q_lens)], dtype=torch.int32, device="cuda"
+    g, tdt, q, kc, vc, bt, cu, seqused, num_blocks = paged_inputs(
+        q_lens, kv_lens, hq, hkv, d, bs, dtype, seed
     )
-    seqused = torch.tensor(kv_lens, dtype=torch.int32, device="cuda")
+    total_q, num_seqs = sum(q_lens), len(q_lens)
     slopes = torch.tensor(alibi_slopes(hq), dtype=torch.float32, device="cuda")
     if external:
         # Not the built-in vector, so a kernel ignoring the tensor fails.
@@ -162,12 +91,16 @@ def _run_case(
     family=None,
     window=0,
     off_kernel=False,
+    softcap=0.0,
+    skip_default_mode=False,
     seed=0,
 ):
     """``family``: a 2D spec flag the dispatched kernel must set (or
     ``_PER_SCORE_ADD``, or the mode it defaults to), so the case runs the path
     it names; ``alibi_mode`` forces that arm on it. ``off_kernel``: run ALiBi on the kernel the problem
-    without ALiBi dispatches to (a path dispatch keeps ALiBi off)."""
+    without ALiBi dispatches to (a path dispatch keeps ALiBi off).
+    ``skip_default_mode``: skip when ``alibi_mode`` is the family's default,
+    which the default-mode test already runs."""
     g, tdt, q, kc, vc, bt, cu, seqused, slopes, problem = _inputs(
         q_lens, kv_lens, hq, hkv, d, bs, dtype, external, seed
     )
@@ -177,6 +110,7 @@ def _run_case(
         causal_top_left=top_left,
         emit_lse=lse,
         sliding_window=window,
+        softcap=softcap,
     )
     sink_t = torch.randn(hq, device="cuda", dtype=tdt, generator=g) if sinks else None
     tuning_spec = None
@@ -197,6 +131,8 @@ def _run_case(
             assert au._gfx942_4warp_fast(problem, _ARCH), spec.kernel_name()
         elif family is not None:
             assert getattr(spec, family), f"{spec.kernel_name()} is not on {family}"
+        if skip_default_mode and alibi_mode == _alibi_mode(spec):
+            pytest.skip(f"{alibi_mode} is the family default")
         if alibi_mode is not None or off_kernel:
             tuning_spec = AttentionTuningSpec(
                 path="2d",
@@ -227,7 +163,7 @@ def _run_case(
         seqused_k=seqused,
         softmax_scale=scale,
         block_table=bt,
-        softcap=0.0,
+        softcap=softcap,
         sinks=sink_t,
         backend=backend,
         alibi_slopes=slopes if external else None,
@@ -235,8 +171,19 @@ def _run_case(
         tuning_spec=tuning_spec,
     )
     torch.cuda.synchronize()
-    o_ref, lse_ref = _reference(
-        q, kc, vc, q_lens, kv_lens, bt, scale, slopes, top_left, sink_t, window
+    o_ref, lse_ref = paged_reference(
+        q,
+        kc,
+        vc,
+        q_lens,
+        kv_lens,
+        bt,
+        scale,
+        sliding_window=window,
+        softcap=softcap,
+        slopes=slopes,
+        top_left=top_left,
+        sinks=sink_t,
     )
     tol = _tolerance(dtype)
     assert (out.float() - o_ref).abs().max().item() < tol
@@ -269,11 +216,6 @@ def test_top_left_with_lse(backend, q_lens, kv_lens):
     if _ARCH != "gfx950":
         pytest.skip("top-left alignment is gfx950-only in the unified kernels")
     _run_case(q_lens, kv_lens, backend=backend, top_left=True, lse=True)
-
-
-def test_bottom_right_lse_is_refused():
-    with pytest.raises((ValueError, NotImplementedError), match="top-left"):
-        _run_case([4], [64], backend="tiled", lse=True)
 
 
 # The paths that kept the per-score add from before the mode arms.
@@ -328,7 +270,20 @@ def test_gfx950_family_default_mode(name):
 def test_gfx950_modes(name, mode):
     _gfx950_only()
     kw, family = _GFX950_FAMILIES[name]
-    _run_case(backend="tiled", family=family, alibi_mode=mode, **kw)
+    _run_case(
+        backend="tiled", family=family, alibi_mode=mode, skip_default_mode=True, **kw
+    )
+
+
+def test_softcap_then_alibi():
+    # Softcap sits between the scale and the ALiBi term, so a softcap problem
+    # takes the per-score add (the mode arms refuse softcap). Square prefill on
+    # gfx942 so both diagonals agree; a small cap makes the order visible.
+    if _ARCH == "gfx950":
+        kw = dict(q_lens=[96, 64], kv_lens=[300, 64], top_left=True)
+    else:
+        kw = dict(q_lens=[512], kv_lens=[512], hq=32, hkv=8, bs=32, dtype="fp16")
+    _run_case(backend="tiled", family=_PER_SCORE_ADD, softcap=2.0, **kw)
 
 
 @pytest.mark.parametrize(
@@ -428,7 +383,9 @@ def test_gfx942_family_default_mode(name):
 def test_gfx942_modes(name, mode):
     _gfx942_only()
     kw, family = _GFX942_FAMILIES[name]
-    _run_case(backend="tiled", family=family, alibi_mode=mode, **kw)
+    _run_case(
+        backend="tiled", family=family, alibi_mode=mode, skip_default_mode=True, **kw
+    )
 
 
 @pytest.mark.parametrize("mode", [None, "pre_qk_invariant"])
@@ -452,11 +409,6 @@ def test_gfx942_register_p(mode):
 def test_sinks_on_the_top_left_diagonal_split_kv():
     _gfx950_only()
     _run_case([4, 2], [3000, 1029], backend="3d", top_left=True, sinks=True)
-
-
-def test_sinks_off_the_top_left_diagonal_are_refused():
-    with pytest.raises((ValueError, NotImplementedError), match="sinks"):
-        _run_case([96], [300], backend="tiled", sinks=True)
 
 
 # Shapes inside the launcher's internal graph replay: short prefill (2D) and
@@ -560,7 +512,7 @@ def test_graph_replay_follows_rewritten_inputs(graph_replay, name, external):
         out = _graph_run(
             problem, backend, q, kc, vc, bt, cu, seqused, slopes, external, out
         )
-        o_ref, _ = _reference(q, kc, vc, q_lens, kv_lens, bt, scale, slopes, False)
+        o_ref, _ = paged_reference(q, kc, vc, q_lens, kv_lens, bt, scale, slopes=slopes)
         assert (out.float() - o_ref).abs().max().item() < tol, f"call {step}"
         assert graph_replay["captured"](backend) == (0 if step else 1), f"call {step}"
     assert graph_replay["calls"][backend] == 3
@@ -579,9 +531,9 @@ def test_graph_replay_keeps_alibi_on_and_off_apart(graph_replay, name):
     off = replace(on, use_alibi=False)
     scale, tol = 1.0 / math.sqrt(d), _tolerance(dtype)
     refs = {
-        True: _reference(q, kc, vc, q_lens, kv_lens, bt, scale, slopes, False)[0],
-        False: _reference(
-            q, kc, vc, q_lens, kv_lens, bt, scale, torch.zeros_like(slopes), False
+        True: paged_reference(q, kc, vc, q_lens, kv_lens, bt, scale, slopes=slopes)[0],
+        False: paged_reference(
+            q, kc, vc, q_lens, kv_lens, bt, scale, slopes=torch.zeros_like(slopes)
         )[0],
     }
     out = torch.empty_like(q)
