@@ -41,6 +41,7 @@
 #include "mx_scale_format.hpp"
 #include "rocblaslt_fused_a2a_peers.hpp"
 #include "candidate_preparation.hpp"
+#include "gemm_scheduling_for_test.hpp"
 #include "get_all_search_type_for_test.hpp"
 #include "grouped_predicate_problem.hpp"
 #include "solution_lookup_miss_for_test.hpp"
@@ -87,6 +88,7 @@
 #include <atomic>
 #include <chrono>
 #include <complex>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
@@ -282,41 +284,8 @@ RocblasltContractionProblem::RocblasltContractionProblem(hipblasOperation_t     
     , uniform_summation_order(uniform_summation_order)
 {
     if(this->bias_type == HIPBLASLT_DATATYPE_INVALID)
-    {
-        // FIXME: Currently the default bias_type is set to match the yamls' configuration, should add the default type when the yamls are fixed.
-        if(this->compute_type == rocblaslt_compute_i32)
-        {
-            this->bias_type = HIP_R_32I;
-        }
-        else if(this->compute_type == rocblaslt_compute_f32_fast_xf32)
-        {
-            this->bias_type = HIP_R_32F;
-        }
-        else if((this->a_type == HIP_R_8F_E4M3_FNUZ || this->a_type == HIP_R_8F_E5M2_FNUZ)
-                && (this->b_type == HIP_R_8F_E4M3_FNUZ || this->b_type == HIP_R_8F_E5M2_FNUZ))
-        {
-            if(this->d_type == HIP_R_32F || this->d_type == HIP_R_16BF)
-                this->bias_type = HIP_R_16BF;
-            else if(this->d_type == HIP_R_16F)
-                this->bias_type = HIP_R_16F;
-            else //more default cases once support C != D
-                this->bias_type = HIP_R_16F;
-        }
-        else if((this->a_type == HIP_R_8F_E4M3 || this->a_type == HIP_R_8F_E5M2)
-                && (this->b_type == HIP_R_8F_E4M3 || this->b_type == HIP_R_8F_E5M2))
-        {
-            if(this->d_type == HIP_R_32F || this->d_type == HIP_R_16BF)
-                this->bias_type = HIP_R_16BF;
-            else if(this->d_type == HIP_R_16F)
-                this->bias_type = HIP_R_16F;
-            else //more default cases once support C != D
-                this->bias_type = HIP_R_16F;
-        }
-        else
-        {
-            this->bias_type = this->d_type;
-        }
-    }
+        this->bias_type
+            = defaultBiasType(this->a_type, this->b_type, this->d_type, this->compute_type);
 
     if(this->aux_type == HIPBLASLT_DATATYPE_INVALID)
     {
@@ -3771,6 +3740,52 @@ namespace
 
 } // namespace
 
+hipDataType RocblasltContractionProblem::defaultBiasType(hipDataType            a_type,
+                                                         hipDataType            b_type,
+                                                         hipDataType            d_type,
+                                                         rocblaslt_compute_type compute_type)
+{
+    // FIXME: Currently the default bias_type is set to match the yamls' configuration, should add the default type when the yamls are fixed.
+    if(compute_type == rocblaslt_compute_i32)
+    {
+        return HIP_R_32I;
+    }
+    else if(compute_type == rocblaslt_compute_f32_fast_xf32)
+    {
+        return HIP_R_32F;
+    }
+    else if((a_type == HIP_R_8F_E4M3_FNUZ || a_type == HIP_R_8F_E5M2_FNUZ)
+            && (b_type == HIP_R_8F_E4M3_FNUZ || b_type == HIP_R_8F_E5M2_FNUZ))
+    {
+        if(d_type == HIP_R_32F || d_type == HIP_R_16BF)
+            return HIP_R_16BF;
+        else if(d_type == HIP_R_16F)
+            return HIP_R_16F;
+        else //more default cases once support C != D
+            return HIP_R_16F;
+    }
+    else if((a_type == HIP_R_8F_E4M3 || a_type == HIP_R_8F_E5M2)
+            && (b_type == HIP_R_8F_E4M3 || b_type == HIP_R_8F_E5M2))
+    {
+        if(d_type == HIP_R_32F || d_type == HIP_R_16BF)
+            return HIP_R_16BF;
+        else if(d_type == HIP_R_16F)
+            return HIP_R_16F;
+        else //more default cases once support C != D
+            return HIP_R_16F;
+    }
+    else
+    {
+        return d_type;
+    }
+}
+
+size_t RocblasltContractionProblem::scaleVectorElementBytes(rocblaslt_compute_type compute_type)
+{
+    // The f16 fallback, as for the compute type passed to setScaleAlphaVec and setScaleA/B.
+    return TensileLite::DataTypeInfo::Get(roc2TensileType(compute_type)).elementSize;
+}
+
 bool mxScaleTensorPadsFreeDim()
 {
     return mxScaleTensorNeedsPaddingFreeDim();
@@ -4172,17 +4187,56 @@ inline bool onlineTunable(const RocblasltContractionProblem& prob)
     return tuningCacheKeyable(prob) && !prob.adaptive_sm_count && !isFusedAllToAll(prob);
 }
 
-// Apply the GemmPreference-supplied StreamK tile scheduling mode onto every
-// contraction problem currently carried by gemmData. Called from
-// rocblaslt_algo_get_heuristic_cpp before solution ranking so the SK5
-// arg-pack and the heuristic-selection paths see the same mode value.
-// Defined here because gemmData's concrete type (TensileDataGemm /
-// TensileDataGroupedGemm) only exists in this translation unit.
+extern "C" HIPBLASLT_EXPORT bool hipblaslt_gemm_scheduling_for_test(
+    std::shared_ptr<void> gemmData, bool grouped, size_t index, int32_t* smCount, int32_t* mode)
+{
+    if(!gemmData || !smCount || !mode)
+        return false;
+    const TensileLite::ContractionProblemGemm* problem = nullptr;
+    if(grouped)
+    {
+        const auto data = std::static_pointer_cast<TensileDataGroupedGemm>(gemmData);
+        if(index >= data->problem.gemms.size())
+            return false;
+        problem = &data->problem.gemms[index];
+    }
+    else
+    {
+        if(index != 0)
+            return false;
+        problem = ExtractProblemGemm(gemmData);
+    }
+    *smCount = problem->getParams().smCountTarget();
+    *mode    = problem->getParams().streamKTileSchedulingMode();
+    return true;
+}
+
+extern "C" HIPBLASLT_EXPORT bool hipblaslt_gemm_argument_for_test(std::shared_ptr<void> gemmData,
+                                                                  const char*           name,
+                                                                  uint32_t*             value)
+{
+    if(!gemmData || !name || !value)
+        return false;
+    const auto data = std::static_pointer_cast<TensileDataGemm>(gemmData);
+    for(const auto& kernel : data->kernels)
+    {
+        const TensileLite::KernelArguments::const_iterator arg(kernel.args, name);
+        if(arg != kernel.args.end() && arg->second == sizeof(*value))
+        {
+            std::memcpy(value, arg->first, sizeof(*value));
+            return true;
+        }
+    }
+    return false;
+}
+
+// The concrete GEMM data types only exist here. A negative mode inherits the
+// setting resolved when the problem was created from its descriptor or defaults.
 void applyStreamKTileSchedulingMode(std::shared_ptr<void>  gemmData,
                                 rocblaslt::RocGemmType gemmType,
                                 int32_t                mode)
 {
-    if(!gemmData)
+    if(!gemmData || mode < 0)
         return;
     if(gemmType == rocblaslt::RocGemmType::ROCBLASLT_GEMM)
     {
