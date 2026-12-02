@@ -24476,7 +24476,8 @@ class KernelWriterAssembly(KernelWriter):
           outVgprN += numRegs
           idx += gwvwK
           dsOffset += bps
-    return module, outVgprN
+    # These loads have never carried tokens; naming some would change the token stream.
+    return recorderOf(self).ldsAccess(module, EPILOGUE_LDS, READ, ()), outVgprN
 
   '''
   This is a tiny version of globalWriteElements for Bias reduction.

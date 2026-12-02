@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from .Recorder import (OPERANDS, READ_STREAM, SWAP, TENSOR_STREAM, WRITE_STREAM,
-                       GirFrameCheckError)
+                       GirFrameCheckError, setMembers)
 
 #: Generation ids follow the operands, then these streams.
 STREAMS = (READ_STREAM, TENSOR_STREAM, WRITE_STREAM)
@@ -388,21 +388,90 @@ def _kindOf(value):
     raise GirFrameCheckError("GIR action kind %r is not a GirActionKind" % (value,))
 
 
+def _text(inst):
+    return str(inst).split("//")[0].strip()
+
+
+def checkCoverage(span, kernelName=""):
+    """K1: every LDS instruction of the span carries GIR action data, so an access no entry point
+    described cannot slip past StinkyTofu. A ds_bpermute touches no LDS memory and is not
+    counted."""
+    from rocisa.instruction import (DSBPermuteB32, DSLoadInstruction, DSStoreInstruction,
+                                    TensorLoadToLds, TensorStoreFromLds)
+    kinds = (DSLoadInstruction, DSStoreInstruction, TensorLoadToLds, TensorStoreFromLds)
+    lds = [item for item in span if isinstance(item, kinds) and not isinstance(item, DSBPermuteB32)]
+    missing = [item for item in lds if item.getGirActionData() is None]
+    if missing:
+        raise GirFrameCheckError("%s: %d of the %d LDS instructions in the region StinkyTofu "
+                                 "analyses carry no GIR action data, such as %s"
+                                 % (kernelName, len(missing), len(lds),
+                                    [_text(item) for item in missing[:3]]))
+
+
+def addressStreams(inst, kernel):
+    """The (operand, stream) pairs whose LDS address `inst` writes."""
+    regName = getattr(getattr(inst, "dst", None), "regName", None)
+    if regName is None:
+        return ()
+    for tc in OPERANDS:
+        if regName.name == "LocalReadAddr%s" % tc:
+            return ((tc, READ_STREAM),)
+        if regName.name == "LocalWriteAddr%s" % tc:
+            return ((tc, WRITE_STREAM),)
+        if str(regName) == "tdm%sGroup0+1" % tc:
+            return tuple((member, TENSOR_STREAM) for member in setMembers(kernel, tc))
+    if regName.name == "LDSBufferReadInc":
+        return tuple((tc, READ_STREAM) for tc in OPERANDS)
+    if regName.name == "LDSBufferWriteInc":
+        return tuple((tc, stream) for tc in OPERANDS for stream in (TENSOR_STREAM, WRITE_STREAM))
+    return ()
+
+
+def checkAddressWrites(span, records, kernel, kernelName=""):
+    """K5: once a stream of an operand has been accessed or swapped, only a marked swap writes its
+    LDS address, so a swap helper that marks nothing cannot move a phase behind the frame's back.
+    A write before then sets the address the stream starts from. `records` maps each provisional
+    action id to its ActionRecord."""
+    from rocisa.instruction import Instruction
+    used, unmarked = set(), []
+    for item in span:
+        if not isinstance(item, Instruction):
+            continue
+        data = item.getGirActionData()
+        if data is None:
+            if used.intersection(addressStreams(item, kernel)):
+                unmarked.append(item)
+            continue
+        record = records[data["action_id"]]
+        if record.kind == SWAP:
+            used.update((member, record.stream) for member in record.members)
+        elif record.rotating:
+            used.update((OPERANDS[access["operand"]], record.stream)
+                        for access in data["accesses"])
+    if unmarked:
+        raise GirFrameCheckError("%s: %d instruction(s) write an LDS address the frame already "
+                                 "follows without being marked as a swap, such as %s"
+                                 % (kernelName, len(unmarked),
+                                    [_text(item) for item in unmarked[:3]]))
+
+
 def nameActions(writer, body):
     """Name the actions the recorder stamped in `body`, their anchors and their frames; returns
     the frame and its contract."""
     from rocisa.instruction import Instruction
     span = analysedSpan(body)
     inSpan = {id(item) for item in span}
-    strays = [str(item).split("//")[0].strip() for item in body.flatitems()
+    strays = [_text(item) for item in body.flatitems()
               if isinstance(item, Instruction) and id(item) not in inSpan
               and item.getGirActionData() is not None]
     if strays:
         raise GirFrameCheckError("%s: %d instruction(s) carry GIR action data outside the region "
                                  "StinkyTofu analyses, such as %s"
                                  % (writer.states.kernelName, len(strays), strays[:3]))
-    blocks = splitBlocks(span)
     records = writer.states.girActions
+    checkCoverage(span, writer.states.kernelName)
+    checkAddressWrites(span, records, writer.states.kernel, writer.states.kernelName)
+    blocks = splitBlocks(span)
     actions = {}
     stamped = {}
     for block in blocks:

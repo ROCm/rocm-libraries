@@ -33,6 +33,7 @@ from rocisa.functions import vectorStaticDivide, vectorStaticRemainder, vectorSt
 from ..Component import SumUnroll
 from ..AsmMemoryHelpers import dsStore
 from ..Common import printExit, log2
+from .GirFrame.Recorder import EPILOGUE_LDS, WRITE, recorderOf
 
 class SumUnrollMfma(SumUnroll):
     kernel = {"EnableMatrixInstruction": True}
@@ -341,5 +342,6 @@ class SumUnrollMfma(SumUnroll):
         # tReg
         writer.vgprPool.checkIn(tReg)
         imod.add(SSetMask(dst=EXEC(), src=-1, comment="reset mask" ))
-        # For later write in Global Write Batch
-        return imod
+        # For later write in Global Write Batch. These stores have never carried tokens; naming
+        # some would change the token stream.
+        return recorderOf(writer).ldsAccess(imod, EPILOGUE_LDS, WRITE, ())

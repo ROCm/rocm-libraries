@@ -503,16 +503,25 @@ class GirFrameRecorder:
     def ldsAccess(self, item, storage, role, tokens=None, gir=False):
         """Put `tokens` on the LDS access `item`, or on every LDS instruction of the module `item`:
         a `role` access of `storage`. Without `tokens`, the one list the storage can carry
-        (`LdsStorageMap.only`). `gir` says GIR chose the tokens, in its own numbering, so the
-        storage check does not apply. Returns `item`."""
-        from rocisa.instruction import DSLoadInstruction, DSStoreInstruction
+        (`LdsStorageMap.only`). `tokens=()` names none: the access keeps no token, and when it is
+        recorded StinkyTofu learns of it without the storage it touches. `gir` says GIR chose the
+        tokens, in its own numbering, so the storage check does not apply. A ds_bpermute moves
+        data between lanes without touching LDS memory, so it carries the tokens but describes no
+        access. Returns `item`."""
+        from rocisa.instruction import DSBPermuteB32, DSLoadInstruction, DSStoreInstruction
+        unnamed = tokens is not None and len(tokens) == 0
         if tokens is None:
             tokens = self.storages.only(storage, role)
-        elif not gir:
+        elif not (gir or unnamed):
             self._check(storage, role, tokens)
         data = None if gir else self._accessStamp(storage, role, tokens)
         for inst in _instructions(item, (DSLoadInstruction, DSStoreInstruction)):
-            attachTokens(inst, tokens, data)
+            permute = isinstance(inst, DSBPermuteB32)
+            if unnamed:
+                if data is not None and not permute:
+                    stamp(inst, data)
+            else:
+                attachTokens(inst, tokens, None if permute else data)
         return item
 
     def tdmIssue(self, comp, storage, tokens, girTokens=None):
