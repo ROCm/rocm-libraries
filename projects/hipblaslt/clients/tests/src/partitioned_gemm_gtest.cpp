@@ -763,6 +763,16 @@ namespace
 
     float toFloat(hipDataType t, std::vector<uint8_t> const& buf, size_t i)
     {
+        if(t == HIP_R_8F_E4M3) // OCP e4m3: bias 7, no infinity, S.1111.111 is NaN
+        {
+            const uint8_t v = buf[i];
+            const int     e = (v >> 3) & 0xF, m = v & 7;
+            if((v & 0x7F) == 0x7F)
+                return std::nanf("");
+            const float mag
+                = e == 0 ? std::ldexp(float(m) / 8.f, -6) : std::ldexp(1.f + float(m) / 8.f, e - 7);
+            return v & 0x80 ? -mag : mag;
+        }
         if(t == HIP_R_32F)
         {
             float f;
@@ -781,6 +791,13 @@ namespace
         half_t x;
         std::memcpy(&x, &h, 2);
         return float(x);
+    }
+
+    // Relative tolerance of a comparison in type `t`: about one unit in the last place, as the
+    // partitions may run other kernels than the unsplit Gemm.
+    float tolerance(hipDataType t)
+    {
+        return t == HIP_R_8F_E4M3 ? 0.13f : t == HIP_R_16BF ? 8e-3f : 4e-3f;
     }
 
     // `count` values of type `t` in [lo, hi), from a seed.
@@ -1037,7 +1054,7 @@ namespace
                         continue;
                     const size_t i = size_t(row + col * ld + bb * stride);
                     const float  w = toFloat(t, want, i), h = toFloat(t, got, i);
-                    bad += !(std::fabs(w - h) <= 4e-3f * std::max(1.f, std::fabs(w)));
+                    bad += !(std::fabs(w - h) <= tolerance(t) * std::max(1.f, std::fabs(w)));
                 }
         return bad;
     }
@@ -1164,6 +1181,9 @@ TEST_P(partitioned_gemm_ext_epilogue_multi_gpu, MatchesGemm)
     }
 }
 
+// Every case uses a problem type the gfx1250 library has a kernel for (op T / op N). Not here,
+// for want of one: vector scales with an f16 compute type, and scalar scales or amaxD with
+// fp16 inputs.
 INSTANTIATE_TEST_SUITE_P(
     partitioned_gemm_ext_epilogue_multi_gpu,
     partitioned_gemm_ext_epilogue_multi_gpu,
@@ -1211,28 +1231,52 @@ INSTANTIATE_TEST_SUITE_P(
                 false,
                 false,
                 4},
+        // Scalar scales with scaleC/scaleD: fp8 in and out (gfx1250 has them for fp8 only).
         ExtCase{"M_ScalarScales",
                 SplitDim::M,
                 HIPBLASLT_EPILOGUE_DEFAULT,
                 false,
                 HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F,
-                true},
+                true,
+                false,
+                1,
+                false,
+                HIP_R_8F_E4M3,
+                HIP_R_8F_E4M3},
         ExtCase{"N_ScalarScales",
                 SplitDim::N,
                 HIPBLASLT_EPILOGUE_DEFAULT,
                 false,
                 HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F,
-                true},
+                true,
+                false,
+                1,
+                false,
+                HIP_R_8F_E4M3,
+                HIP_R_8F_E4M3},
+        // Vector scales: fp8 in, bf16 out, the only gfx1250 layout with them.
         ExtCase{"M_VectorScales",
                 SplitDim::M,
                 HIPBLASLT_EPILOGUE_DEFAULT,
                 false,
-                HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F},
+                HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F,
+                false,
+                false,
+                1,
+                false,
+                HIP_R_8F_E4M3,
+                HIP_R_16BF},
         ExtCase{"N_VectorScales",
                 SplitDim::N,
                 HIPBLASLT_EPILOGUE_DEFAULT,
                 false,
-                HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F},
+                HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F,
+                false,
+                false,
+                1,
+                false,
+                HIP_R_8F_E4M3,
+                HIP_R_16BF},
         ExtCase{"N_VectorScalesShared",
                 SplitDim::N,
                 HIPBLASLT_EPILOGUE_DEFAULT,
@@ -1241,7 +1285,9 @@ INSTANTIATE_TEST_SUITE_P(
                 false,
                 false,
                 1,
-                true},
+                true,
+                HIP_R_8F_E4M3,
+                HIP_R_16BF},
         ExtCase{"Batch_VectorScales",
                 SplitDim::Batch,
                 HIPBLASLT_EPILOGUE_DEFAULT,
@@ -1249,9 +1295,33 @@ INSTANTIATE_TEST_SUITE_P(
                 HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F,
                 false,
                 false,
-                4},
-        ExtCase{"M_AmaxD", SplitDim::M, HIPBLASLT_EPILOGUE_DEFAULT, false, kNoScale, false, true},
-        ExtCase{"N_AmaxD", SplitDim::N, HIPBLASLT_EPILOGUE_DEFAULT, false, kNoScale, false, true},
+                4,
+                false,
+                HIP_R_8F_E4M3,
+                HIP_R_16BF},
+        // amaxD: fp8 in and out (gfx1250 has it for fp8 outputs only).
+        ExtCase{"M_AmaxD",
+                SplitDim::M,
+                HIPBLASLT_EPILOGUE_DEFAULT,
+                false,
+                kNoScale,
+                false,
+                true,
+                1,
+                false,
+                HIP_R_8F_E4M3,
+                HIP_R_8F_E4M3},
+        ExtCase{"N_AmaxD",
+                SplitDim::N,
+                HIPBLASLT_EPILOGUE_DEFAULT,
+                false,
+                kNoScale,
+                false,
+                true,
+                1,
+                false,
+                HIP_R_8F_E4M3,
+                HIP_R_8F_E4M3},
         ExtCase{"Batch_AmaxD",
                 SplitDim::Batch,
                 HIPBLASLT_EPILOGUE_DEFAULT,
@@ -1259,7 +1329,10 @@ INSTANTIATE_TEST_SUITE_P(
                 kNoScale,
                 false,
                 true,
-                4},
+                4,
+                false,
+                HIP_R_8F_E4M3,
+                HIP_R_8F_E4M3},
         // MX: shared scale tensors first, then a full copy per partition.
         ExtCase{"M_MXFP8_SharedScales",
                 SplitDim::M,
@@ -1349,36 +1422,12 @@ INSTANTIATE_TEST_SUITE_P(
                 false,
                 HIP_R_4F_E2M1,
                 HIP_R_16BF},
-        // An f16 compute type: scaleAlphaVec and vector scales are widened to f32.
+        // An f16 compute type: scaleAlphaVec is widened to f32.
         ExtCase{"M_AlphaVec_Compute16F",
                 SplitDim::M,
                 HIPBLASLT_EPILOGUE_DEFAULT,
                 true,
                 kNoScale,
-                false,
-                false,
-                1,
-                false,
-                HIP_R_16F,
-                HIP_R_16F,
-                HIPBLAS_COMPUTE_16F},
-        ExtCase{"M_VectorScales_Compute16F",
-                SplitDim::M,
-                HIPBLASLT_EPILOGUE_DEFAULT,
-                false,
-                HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F,
-                false,
-                false,
-                1,
-                false,
-                HIP_R_16F,
-                HIP_R_16F,
-                HIPBLAS_COMPUTE_16F},
-        ExtCase{"N_VectorScales_Compute16F",
-                SplitDim::N,
-                HIPBLASLT_EPILOGUE_DEFAULT,
-                false,
-                HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F,
                 false,
                 false,
                 1,
