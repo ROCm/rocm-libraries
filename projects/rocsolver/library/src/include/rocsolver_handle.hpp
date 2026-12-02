@@ -36,10 +36,11 @@ struct rocsolver_handle_data_
 {
     rocblas_int checksum;
 
-    rocsolver_alg_mode bdsqr_mode = rocsolver_alg_mode_gpu;
-    rocsolver_alg_mode sterf_mode = rocsolver_alg_mode_gpu;
-    rocsolver_alg_mode steqr_mode = rocsolver_alg_mode_gpu;
+    rocsolver_alg_mode bdsqr_mode       = rocsolver_alg_mode_gpu;
+    rocsolver_alg_mode sterf_mode       = rocsolver_alg_mode_gpu;
+    rocsolver_alg_mode steqr_mode       = rocsolver_alg_mode_gpu;
     rocsolver_alg_mode sytrd_hetrd_mode = rocsolver_alg_mode_1stage;
+    rocsolver_alg_mode geqrf_mode       = rocsolver_alg_mode_qr_trmm;
 };
 
 typedef struct rocsolver_handle_data_* rocsolver_handle_data;

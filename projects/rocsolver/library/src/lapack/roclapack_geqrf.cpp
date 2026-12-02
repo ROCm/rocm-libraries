@@ -53,50 +53,83 @@ try
     rocblas_stride stridep = 0;
     I batch_count = 1;
 
-    // memory workspace sizes:
-    // size for constants in rocblas calls
-    size_t size_scalars;
-    // size of arrays of pointers (for batched cases) and re-usable workspace
-    bool optim_mem;
-    size_t size_work_workArr_work1, size_work2, size_work3, size_work4, size_workArr;
-    // extra requirements for calling GEQR2 and to store temporary triangular factor
-    size_t size_Abyx_norms_trfact;
-    // extra requirements for calling GEQR2 and LARFB
-    size_t size_diag_tmptr;
-    rocsolver_geqrf_getMemorySize<false, false, T>(
-        m, n, batch_count, &size_scalars, &size_work_workArr_work1, &size_work2, &size_work3,
-        &size_work4, &size_Abyx_norms_trfact, &size_diag_tmptr, &size_workArr, &optim_mem);
+    // select algorithm variant
+    rocsolver_alg_mode geqrf_mode;
+    ROCBLAS_CHECK(rocsolver_get_alg_mode(handle, rocsolver_function_geqrf, &geqrf_mode));
 
-    if(rocblas_is_device_memory_size_query(handle))
-        return rocblas_set_optimal_device_memory_size(
-            handle, size_scalars, size_work_workArr_work1, size_work2, size_work3, size_work4,
-            size_Abyx_norms_trfact, size_diag_tmptr, size_workArr);
+    if(geqrf_mode == rocsolver_alg_mode_qr_trsm)
+    {
+        // inverse (trsm) path: larft_inverse + larfb_inverse
+        size_t size_scalars;
+        bool optim_mem;
+        size_t size_work_workArr_work1, size_work2, size_work3, size_work4, size_workArr;
+        size_t size_Abyx_norms_trfact;
+        size_t size_diag_tmptr;
+        rocsolver_geqrf_getMemorySize<false, false, T>(
+            m, n, batch_count, &size_scalars, &size_work_workArr_work1, &size_work2, &size_work3,
+            &size_work4, &size_Abyx_norms_trfact, &size_diag_tmptr, &size_workArr, &optim_mem);
 
-    // memory workspace allocation
-    void *scalars, *work_workArr_work1, *work2, *work3, *work4, *Abyx_norms_trfact, *diag_tmptr,
-        *workArr;
-    rocblas_device_malloc mem(handle, size_scalars, size_work_workArr_work1, size_work2, size_work3,
-                              size_work4, size_Abyx_norms_trfact, size_diag_tmptr, size_workArr);
+        if(rocblas_is_device_memory_size_query(handle))
+            return rocblas_set_optimal_device_memory_size(
+                handle, size_scalars, size_work_workArr_work1, size_work2, size_work3, size_work4,
+                size_Abyx_norms_trfact, size_diag_tmptr, size_workArr);
 
-    if(!mem)
-        return rocblas_status_memory_error;
+        void *scalars, *work_workArr_work1, *work2, *work3, *work4, *Abyx_norms_trfact,
+            *diag_tmptr, *workArr;
+        rocblas_device_malloc mem(handle, size_scalars, size_work_workArr_work1, size_work2,
+                                  size_work3, size_work4, size_Abyx_norms_trfact, size_diag_tmptr,
+                                  size_workArr);
+        if(!mem)
+            return rocblas_status_memory_error;
 
-    scalars = mem[0];
-    work_workArr_work1 = mem[1];
-    work2 = mem[2];
-    work3 = mem[3];
-    work4 = mem[4];
-    Abyx_norms_trfact = mem[5];
-    diag_tmptr = mem[6];
-    workArr = mem[7];
-    if(size_scalars > 0)
-        init_scalars(handle, (T*)scalars);
+        scalars             = mem[0];
+        work_workArr_work1  = mem[1];
+        work2               = mem[2];
+        work3               = mem[3];
+        work4               = mem[4];
+        Abyx_norms_trfact   = mem[5];
+        diag_tmptr          = mem[6];
+        workArr             = mem[7];
+        if(size_scalars > 0)
+            init_scalars(handle, (T*)scalars);
 
-    // execution
-    return rocsolver_geqrf_template<false, false, T>(
-        handle, m, n, A, shiftA, lda, strideA, ipiv, stridep, batch_count, (T*)scalars,
-        work_workArr_work1, work2, work3, work4, (T*)Abyx_norms_trfact, (T*)diag_tmptr,
-        (T**)workArr, optim_mem);
+        return rocsolver_geqrf_template<false, false, T>(
+            handle, m, n, A, shiftA, lda, strideA, ipiv, stridep, batch_count, (T*)scalars,
+            work_workArr_work1, work2, work3, work4, (T*)Abyx_norms_trfact, (T*)diag_tmptr,
+            (T**)workArr, optim_mem);
+    }
+    else
+    {
+        // traditional (trmm) path: larft + larfb — LAPACK-compatible default
+        size_t size_scalars;
+        size_t size_work_workArr, size_Abyx_norms_trfact, size_diag_tmptr, size_workArr;
+        rocsolver_geqrf_getMemorySize<false, T>(m, n, batch_count, &size_scalars, &size_work_workArr,
+                                                &size_Abyx_norms_trfact, &size_diag_tmptr,
+                                                &size_workArr);
+
+        if(rocblas_is_device_memory_size_query(handle))
+            return rocblas_set_optimal_device_memory_size(
+                handle, size_scalars, size_work_workArr, size_Abyx_norms_trfact, size_diag_tmptr,
+                size_workArr);
+
+        void *scalars, *work_workArr, *Abyx_norms_trfact, *diag_tmptr, *workArr;
+        rocblas_device_malloc mem(handle, size_scalars, size_work_workArr, size_Abyx_norms_trfact,
+                                  size_diag_tmptr, size_workArr);
+        if(!mem)
+            return rocblas_status_memory_error;
+
+        scalars             = mem[0];
+        work_workArr        = mem[1];
+        Abyx_norms_trfact   = mem[2];
+        diag_tmptr          = mem[3];
+        workArr             = mem[4];
+        if(size_scalars > 0)
+            init_scalars(handle, (T*)scalars);
+
+        return rocsolver_geqrf_template<false, false, T>(
+            handle, m, n, A, shiftA, lda, strideA, ipiv, stridep, batch_count, (T*)scalars,
+            work_workArr, (T*)Abyx_norms_trfact, (T*)diag_tmptr, (T**)workArr);
+    }
 }
 catch(...)
 {
