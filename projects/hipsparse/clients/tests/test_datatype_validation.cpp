@@ -1331,19 +1331,15 @@ namespace
                                            buffer);
         }
 
+        hipsparseStatus_t copy(hipDataType t, const void* alpha, const void* beta)
+        {
+            return hipsparseSpGEMM_copy(
+                p.handle, op_n, op_n, alpha, p.A, B, beta, C, t, HIPSPARSE_SPGEMM_DEFAULT, descr);
+        }
+
         hipsparseStatus_t copy(hipDataType t)
         {
-            return hipsparseSpGEMM_copy(p.handle,
-                                        op_n,
-                                        op_n,
-                                        &p.alpha,
-                                        p.A,
-                                        B,
-                                        &p.beta,
-                                        C,
-                                        t,
-                                        HIPSPARSE_SPGEMM_DEFAULT,
-                                        descr);
+            return copy(t, &p.alpha, &p.beta);
         }
 
         void run_work_estimation()
@@ -1424,6 +1420,25 @@ namespace
         CHECK_HIP_ERROR(hipMemcpy(host.data(), device, sizeof(int) * count, hipMemcpyDeviceToHost));
         return host;
     }
+
+    std::vector<float> read_floats(const void* device, size_t count)
+    {
+        std::vector<float> host(count);
+        CHECK_HIP_ERROR(
+            hipMemcpy(host.data(), device, sizeof(float) * count, hipMemcpyDeviceToHost));
+        return host;
+    }
+
+    // Scalars for a compute type that differs from the float value type of the matrices. The
+    // calls that use them are rejected, so only their type matters. Each holds a scalar of the
+    // largest type, a double complex.
+    const double mismatched_scalar_one[2]  = {1.0, 0.0};
+    const double mismatched_scalar_zero[2] = {0.0, 0.0};
+
+    // Compute types that differ from the float value type of the matrices. SpGEMM supports only
+    // matrices and a compute type of the same type, and the compute type selects the scalar
+    // that is combined with the values of C, which are read with the value type of C.
+    const hipDataType mismatched_compute_types[] = {HIP_R_64F, HIP_C_32F, HIP_C_64F, HIP_R_16F};
 }
 
 TEST_P(datatype_validation, hipsparseSpGEMM_copy)
@@ -1446,6 +1461,32 @@ TEST_P(datatype_validation, hipsparseSpGEMM_copy)
     }
 
     EXPECT_EQ(read_ints(s.c_ptr.get(), 3), (std::vector<int>{0, 1, 2}));
+}
+
+// The first two stages run with float, as does C. A copy with another compute type used to
+// succeed and write zeros into C, because the scalar it combines with C was read as the wrong
+// type. The copy is rejected before it touches C, and a copy with the matching type then gives
+// A * B = diag(4, 9).
+TEST_P(datatype_validation, hipsparseSpGEMM_copy_compute_type_differs_from_C)
+{
+    spgemm_problem s;
+    ASSERT_NO_FATAL_FAILURE(s.prepare_copy());
+
+    for(hipDataType type : mismatched_compute_types)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(type));
+        EXPECT_EQ(s.copy(type, mismatched_scalar_one, mismatched_scalar_zero),
+                  HIPSPARSE_STATUS_NOT_SUPPORTED);
+
+        EXPECT_EQ(read_ints(s.c_ptr.get(), 3), (std::vector<int>{0, 0, 0}));
+        EXPECT_EQ(read_ints(s.c_col.get(), 2), (std::vector<int>{0, 0}));
+        EXPECT_EQ(read_floats(s.c_val.get(), 2), (std::vector<float>{0, 0}));
+    }
+
+    EXPECT_EQ(s.copy(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    EXPECT_EQ(read_ints(s.c_ptr.get(), 3), (std::vector<int>{0, 1, 2}));
+    EXPECT_EQ(read_ints(s.c_col.get(), 2), (std::vector<int>{0, 1}));
+    EXPECT_EQ(read_floats(s.c_val.get(), 2), (std::vector<float>{4, 9}));
 }
 
 // SpGEMM does not execute a C with integer values. Each stage checks the value type of C with a
@@ -1505,6 +1546,167 @@ TEST_P(datatype_validation, hipsparseSpGEMM_integer_value_type_of_C)
                                        supported_type,
                                        HIPSPARSE_SPGEMM_DEFAULT,
                                        descr),
+                  HIPSPARSE_STATUS_NOT_SUPPORTED);
+    }
+}
+
+// The compute type comes before the algorithm in the parameter list, so an unsupported
+// compute type is reported even when the algorithm is invalid. HIP_R_8I is valid for other
+// routines but SpGEMM does not execute it, so it must match HIP_R_8U.
+TEST_P(datatype_validation, hipsparseSpGEMM_unsupported_type_before_invalid_alg)
+{
+    const hipDataType types[]     = {HIP_R_8U, HIP_R_8I};
+    const auto        invalid_alg = static_cast<hipsparseSpGEMMAlg_t>(-1);
+
+    problem           p;
+    hipsparseLocalCsr B(
+        2, 2, 2, p.ptr3.get(), p.idx2.get(), p.val2.get(), idx32, idx32, base0, supported_type);
+    auto              c_ptr = make_device(std::vector<int>{0, 0, 0});
+    hipsparseLocalCsr C(
+        2, 2, 0, c_ptr.get(), nullptr, nullptr, idx32, idx32, base0, supported_type);
+    hipsparseLocalSpGEMMDescr descr;
+    size_t                    size1 = 0, size2 = 0;
+
+    for(hipDataType type : types)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(type));
+        EXPECT_EQ(hipsparseSpGEMM_workEstimation(p.handle,
+                                                 op_n,
+                                                 op_n,
+                                                 &p.alpha,
+                                                 p.A,
+                                                 B,
+                                                 &p.beta,
+                                                 C,
+                                                 type,
+                                                 invalid_alg,
+                                                 descr,
+                                                 &size1,
+                                                 nullptr),
+                  HIPSPARSE_STATUS_NOT_SUPPORTED);
+        EXPECT_EQ(hipsparseSpGEMM_compute(p.handle,
+                                          op_n,
+                                          op_n,
+                                          &p.alpha,
+                                          p.A,
+                                          B,
+                                          &p.beta,
+                                          C,
+                                          type,
+                                          invalid_alg,
+                                          descr,
+                                          &size2,
+                                          nullptr),
+                  HIPSPARSE_STATUS_NOT_SUPPORTED);
+        EXPECT_EQ(hipsparseSpGEMM_copy(
+                      p.handle, op_n, op_n, &p.alpha, p.A, B, &p.beta, C, type, invalid_alg, descr),
+                  HIPSPARSE_STATUS_NOT_SUPPORTED);
+        EXPECT_EQ(hipsparseSpGEMMreuse_compute(
+                      p.handle, op_n, op_n, &p.alpha, p.A, B, &p.beta, C, type, invalid_alg, descr),
+                  HIPSPARSE_STATUS_NOT_SUPPORTED);
+    }
+}
+
+// C comes before the compute type and the algorithm in the parameter list, so an unsupported
+// value type of C is reported even when the algorithm is invalid. SpGEMM does not execute the
+// integer types. SpGEMMreuse also does not execute the 16 bit types.
+TEST_P(datatype_validation, hipsparseSpGEMM_unsupported_C_type_before_invalid_alg)
+{
+    const auto invalid_alg = static_cast<hipsparseSpGEMMAlg_t>(-1);
+
+    problem           p;
+    hipsparseLocalCsr B(
+        2, 2, 2, p.ptr3.get(), p.idx2.get(), p.val2.get(), idx32, idx32, base0, supported_type);
+    auto                      c_ptr = make_device(std::vector<int>{0, 0, 0});
+    hipsparseLocalSpGEMMDescr descr;
+    size_t                    size1 = 0, size2 = 0, size3 = 0, size4 = 0;
+
+    const hipDataType spgemm_c_types[] = {HIP_R_8I, HIP_R_32I};
+    for(hipDataType c_type : spgemm_c_types)
+    {
+        SCOPED_TRACE(testing::Message() << "C hipDataType " << static_cast<int>(c_type));
+        hipsparseLocalCsr C(2, 2, 0, c_ptr.get(), nullptr, nullptr, idx32, idx32, base0, c_type);
+
+        EXPECT_EQ(hipsparseSpGEMM_workEstimation(p.handle,
+                                                 op_n,
+                                                 op_n,
+                                                 &p.alpha,
+                                                 p.A,
+                                                 B,
+                                                 &p.beta,
+                                                 C,
+                                                 supported_type,
+                                                 invalid_alg,
+                                                 descr,
+                                                 &size1,
+                                                 nullptr),
+                  HIPSPARSE_STATUS_NOT_SUPPORTED);
+        EXPECT_EQ(hipsparseSpGEMM_compute(p.handle,
+                                          op_n,
+                                          op_n,
+                                          &p.alpha,
+                                          p.A,
+                                          B,
+                                          &p.beta,
+                                          C,
+                                          supported_type,
+                                          invalid_alg,
+                                          descr,
+                                          &size2,
+                                          nullptr),
+                  HIPSPARSE_STATUS_NOT_SUPPORTED);
+        EXPECT_EQ(hipsparseSpGEMM_copy(p.handle,
+                                       op_n,
+                                       op_n,
+                                       &p.alpha,
+                                       p.A,
+                                       B,
+                                       &p.beta,
+                                       C,
+                                       supported_type,
+                                       invalid_alg,
+                                       descr),
+                  HIPSPARSE_STATUS_NOT_SUPPORTED);
+    }
+
+    const hipDataType reuse_c_types[] = {HIP_R_8I, HIP_R_32I, HIP_R_16F, HIP_R_16BF};
+    for(hipDataType c_type : reuse_c_types)
+    {
+        SCOPED_TRACE(testing::Message() << "C hipDataType " << static_cast<int>(c_type));
+        hipsparseLocalCsr C(2, 2, 0, c_ptr.get(), nullptr, nullptr, idx32, idx32, base0, c_type);
+
+        EXPECT_EQ(hipsparseSpGEMMreuse_workEstimation(
+                      p.handle, op_n, op_n, p.A, B, C, invalid_alg, descr, &size1, nullptr),
+                  HIPSPARSE_STATUS_NOT_SUPPORTED);
+        EXPECT_EQ(hipsparseSpGEMMreuse_nnz(p.handle,
+                                           op_n,
+                                           op_n,
+                                           p.A,
+                                           B,
+                                           C,
+                                           invalid_alg,
+                                           descr,
+                                           &size1,
+                                           nullptr,
+                                           &size2,
+                                           nullptr,
+                                           &size3,
+                                           nullptr),
+                  HIPSPARSE_STATUS_NOT_SUPPORTED);
+        EXPECT_EQ(hipsparseSpGEMMreuse_copy(
+                      p.handle, op_n, op_n, p.A, B, C, invalid_alg, descr, &size4, nullptr),
+                  HIPSPARSE_STATUS_NOT_SUPPORTED);
+        EXPECT_EQ(hipsparseSpGEMMreuse_compute(p.handle,
+                                               op_n,
+                                               op_n,
+                                               &p.alpha,
+                                               p.A,
+                                               B,
+                                               &p.beta,
+                                               C,
+                                               supported_type,
+                                               invalid_alg,
+                                               descr),
                   HIPSPARSE_STATUS_NOT_SUPPORTED);
     }
 }
@@ -1588,6 +1790,27 @@ TEST_P(datatype_validation, hipsparseSpGEMMreuse_compute)
                   p.handle, op_n, op_n, p.A, B, C, alg, descr, &size5, buffer5.get()),
               HIPSPARSE_STATUS_SUCCESS);
 
+    // A compute type that differs from the float value type of C is rejected before it writes
+    // into C. It used to succeed and write zeros, because the scalar it combines with C was
+    // read as the wrong type.
+    for(hipDataType type : mismatched_compute_types)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(type));
+        EXPECT_EQ(hipsparseSpGEMMreuse_compute(p.handle,
+                                               op_n,
+                                               op_n,
+                                               mismatched_scalar_one,
+                                               p.A,
+                                               B,
+                                               mismatched_scalar_zero,
+                                               C,
+                                               type,
+                                               alg,
+                                               descr),
+                  HIPSPARSE_STATUS_NOT_SUPPORTED);
+        EXPECT_EQ(read_floats(c_val.get(), nnz), (std::vector<float>(nnz, 0.0f)));
+    }
+
     for(const type_case& c : type_cases)
     {
         SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
@@ -1595,6 +1818,9 @@ TEST_P(datatype_validation, hipsparseSpGEMMreuse_compute)
                       p.handle, op_n, op_n, &p.alpha, p.A, B, &p.beta, C, c.type, alg, descr),
                   c.status);
     }
+
+    // A * B = diag(4, 9)
+    EXPECT_EQ(read_floats(c_val.get(), nnz), (std::vector<float>{4, 9}));
 }
 
 // SpGEMMreuse does not execute the 16 bit floating point types or the integer types.

@@ -22,6 +22,7 @@
  * ************************************************************************ */
 
 #include "hipsparse_local_handle.hpp"
+#include "hipsparse_local_spmat.hpp"
 
 #include <gtest/gtest.h>
 #include <type_traits>
@@ -43,7 +44,9 @@
 // Every other argument is `any`. It is the handle of the fixture for a handle
 // parameter, a non-null placeholder for a pointer, and zero for anything else. A
 // routine validates its enumerations before it reads any other argument, so the
-// placeholders are never dereferenced.
+// placeholders are never dereferenced. The SpGEMM routines are the exception: they read
+// the output matrix C before they check the compute type and the algorithm, so their tests
+// pass a real descriptor for C.
 //
 // Supported enumerators run through real arguments elsewhere. The functional tests
 // call the routines with real data, test_datatype_validation.cpp runs the
@@ -2888,182 +2891,234 @@ TEST_P(enum_validation, hipsparseSpGEAM)
 
 TEST_P(enum_validation, hipsparseSpGEMM_workEstimation)
 {
+    // The output matrix C is read before the compute type and the algorithm are checked, so
+    // these calls pass a real descriptor for it.
+    int               c_row_ptr[3] = {0, 0, 0};
+    hipsparseLocalCsr c_real(
+        2, 2, 0, c_row_ptr, nullptr, nullptr, index_32i, index_32i, base_zero, type_f32);
+
     EXPECT_EQ(
         hipsparseSpGEMM_workEstimation(
-            any, invalid, op_n, any, any, any, any, any, type_f32, default_alg, any, any, any),
+            any, invalid, op_n, any, any, any, any, c_real, type_f32, default_alg, any, any, any),
         invalid_value);
     EXPECT_EQ(
         hipsparseSpGEMM_workEstimation(
-            any, op_n, invalid, any, any, any, any, any, type_f32, default_alg, any, any, any),
+            any, op_n, invalid, any, any, any, any, c_real, type_f32, default_alg, any, any, any),
         invalid_value);
     EXPECT_EQ(hipsparseSpGEMM_workEstimation(
-                  any, op_n, op_n, any, any, any, any, any, invalid, default_alg, any, any, any),
+                  any, op_n, op_n, any, any, any, any, c_real, invalid, default_alg, any, any, any),
               invalid_value);
     EXPECT_EQ(hipsparseSpGEMM_workEstimation(
-                  any, op_n, op_n, any, any, any, any, any, type_f32, invalid, any, any, any),
+                  any, op_n, op_n, any, any, any, any, c_real, type_f32, invalid, any, any, any),
               invalid_value);
-    EXPECT_EQ(hipsparseSpGEMM_workEstimation(
-                  any, op_n, op_n, any, any, any, any, any, HIP_R_8U, default_alg, any, any, any),
-              not_supported);
-    EXPECT_EQ(hipsparseSpGEMM_workEstimation(
-                  any, op_n, op_n, any, any, any, any, any, HIP_C_16F, default_alg, any, any, any),
-              not_supported);
+    EXPECT_EQ(
+        hipsparseSpGEMM_workEstimation(
+            any, op_n, op_n, any, any, any, any, c_real, HIP_R_8U, default_alg, any, any, any),
+        not_supported);
+    EXPECT_EQ(
+        hipsparseSpGEMM_workEstimation(
+            any, op_n, op_n, any, any, any, any, c_real, HIP_C_16F, default_alg, any, any, any),
+        not_supported);
 
     // Two bad parameters: the status comes from the first one in the parameter list.
     EXPECT_EQ(
         hipsparseSpGEMM_workEstimation(
-            any, invalid, op_n, any, any, any, any, any, HIP_R_8U, default_alg, any, any, any),
+            any, invalid, op_n, any, any, any, any, c_real, HIP_R_8U, default_alg, any, any, any),
         invalid_value);
     EXPECT_EQ(
         hipsparseSpGEMM_workEstimation(
-            any, op_n, invalid, any, any, any, any, any, HIP_R_8U, default_alg, any, any, any),
+            any, op_n, invalid, any, any, any, any, c_real, HIP_R_8U, default_alg, any, any, any),
         invalid_value);
     EXPECT_EQ(hipsparseSpGEMM_workEstimation(
-                  any, op_n, op_n, any, any, any, any, any, HIP_R_8U, invalid, any, any, any),
+                  any, op_n, op_n, any, any, any, any, c_real, HIP_R_8U, invalid, any, any, any),
               not_supported);
 }
 
 TEST_P(enum_validation, hipsparseSpGEMM_compute)
 {
+    // The output matrix C is read before the compute type and the algorithm are checked, so
+    // these calls pass a real descriptor for it.
+    int               c_row_ptr[3] = {0, 0, 0};
+    hipsparseLocalCsr c_real(
+        2, 2, 0, c_row_ptr, nullptr, nullptr, index_32i, index_32i, base_zero, type_f32);
+
     EXPECT_EQ(
         hipsparseSpGEMM_compute(
-            any, invalid, op_n, any, any, any, any, any, type_f32, default_alg, any, any, any),
+            any, invalid, op_n, any, any, any, any, c_real, type_f32, default_alg, any, any, any),
         invalid_value);
     EXPECT_EQ(
         hipsparseSpGEMM_compute(
-            any, op_n, invalid, any, any, any, any, any, type_f32, default_alg, any, any, any),
+            any, op_n, invalid, any, any, any, any, c_real, type_f32, default_alg, any, any, any),
         invalid_value);
     EXPECT_EQ(hipsparseSpGEMM_compute(
-                  any, op_n, op_n, any, any, any, any, any, invalid, default_alg, any, any, any),
+                  any, op_n, op_n, any, any, any, any, c_real, invalid, default_alg, any, any, any),
               invalid_value);
     EXPECT_EQ(hipsparseSpGEMM_compute(
-                  any, op_n, op_n, any, any, any, any, any, type_f32, invalid, any, any, any),
+                  any, op_n, op_n, any, any, any, any, c_real, type_f32, invalid, any, any, any),
               invalid_value);
-    EXPECT_EQ(hipsparseSpGEMM_compute(
-                  any, op_n, op_n, any, any, any, any, any, HIP_R_8U, default_alg, any, any, any),
-              not_supported);
-    EXPECT_EQ(hipsparseSpGEMM_compute(
-                  any, op_n, op_n, any, any, any, any, any, HIP_C_16F, default_alg, any, any, any),
-              not_supported);
+    EXPECT_EQ(
+        hipsparseSpGEMM_compute(
+            any, op_n, op_n, any, any, any, any, c_real, HIP_R_8U, default_alg, any, any, any),
+        not_supported);
+    EXPECT_EQ(
+        hipsparseSpGEMM_compute(
+            any, op_n, op_n, any, any, any, any, c_real, HIP_C_16F, default_alg, any, any, any),
+        not_supported);
 
     // Two bad parameters: the status comes from the first one in the parameter list.
     EXPECT_EQ(
         hipsparseSpGEMM_compute(
-            any, invalid, op_n, any, any, any, any, any, HIP_R_8U, default_alg, any, any, any),
+            any, invalid, op_n, any, any, any, any, c_real, HIP_R_8U, default_alg, any, any, any),
         invalid_value);
     EXPECT_EQ(
         hipsparseSpGEMM_compute(
-            any, op_n, invalid, any, any, any, any, any, HIP_R_8U, default_alg, any, any, any),
+            any, op_n, invalid, any, any, any, any, c_real, HIP_R_8U, default_alg, any, any, any),
         invalid_value);
     EXPECT_EQ(hipsparseSpGEMM_compute(
-                  any, op_n, op_n, any, any, any, any, any, HIP_R_8U, invalid, any, any, any),
+                  any, op_n, op_n, any, any, any, any, c_real, HIP_R_8U, invalid, any, any, any),
               not_supported);
 }
 
 TEST_P(enum_validation, hipsparseSpGEMM_copy)
 {
+    // The output matrix C is read before the compute type and the algorithm are checked, so
+    // these calls pass a real descriptor for it.
+    int               c_row_ptr[3] = {0, 0, 0};
+    hipsparseLocalCsr c_real(
+        2, 2, 0, c_row_ptr, nullptr, nullptr, index_32i, index_32i, base_zero, type_f32);
+
     EXPECT_EQ(hipsparseSpGEMM_copy(
-                  any, invalid, op_n, any, any, any, any, any, type_f32, default_alg, any),
+                  any, invalid, op_n, any, any, any, any, c_real, type_f32, default_alg, any),
               invalid_value);
     EXPECT_EQ(hipsparseSpGEMM_copy(
-                  any, op_n, invalid, any, any, any, any, any, type_f32, default_alg, any),
+                  any, op_n, invalid, any, any, any, any, c_real, type_f32, default_alg, any),
+              invalid_value);
+    EXPECT_EQ(hipsparseSpGEMM_copy(
+                  any, op_n, op_n, any, any, any, any, c_real, invalid, default_alg, any),
               invalid_value);
     EXPECT_EQ(
-        hipsparseSpGEMM_copy(any, op_n, op_n, any, any, any, any, any, invalid, default_alg, any),
+        hipsparseSpGEMM_copy(any, op_n, op_n, any, any, any, any, c_real, type_f32, invalid, any),
         invalid_value);
-    EXPECT_EQ(
-        hipsparseSpGEMM_copy(any, op_n, op_n, any, any, any, any, any, type_f32, invalid, any),
-        invalid_value);
-    EXPECT_EQ(
-        hipsparseSpGEMM_copy(any, op_n, op_n, any, any, any, any, any, HIP_R_8U, default_alg, any),
-        not_supported);
-    EXPECT_EQ(
-        hipsparseSpGEMM_copy(any, op_n, op_n, any, any, any, any, any, HIP_C_16F, default_alg, any),
-        not_supported);
+    EXPECT_EQ(hipsparseSpGEMM_copy(
+                  any, op_n, op_n, any, any, any, any, c_real, HIP_R_8U, default_alg, any),
+              not_supported);
+    EXPECT_EQ(hipsparseSpGEMM_copy(
+                  any, op_n, op_n, any, any, any, any, c_real, HIP_C_16F, default_alg, any),
+              not_supported);
 
     // Two bad parameters: the status comes from the first one in the parameter list.
     EXPECT_EQ(hipsparseSpGEMM_copy(
-                  any, invalid, op_n, any, any, any, any, any, HIP_R_8U, default_alg, any),
+                  any, invalid, op_n, any, any, any, any, c_real, HIP_R_8U, default_alg, any),
               invalid_value);
     EXPECT_EQ(hipsparseSpGEMM_copy(
-                  any, op_n, invalid, any, any, any, any, any, HIP_R_8U, default_alg, any),
+                  any, op_n, invalid, any, any, any, any, c_real, HIP_R_8U, default_alg, any),
               invalid_value);
     EXPECT_EQ(
-        hipsparseSpGEMM_copy(any, op_n, op_n, any, any, any, any, any, HIP_R_8U, invalid, any),
+        hipsparseSpGEMM_copy(any, op_n, op_n, any, any, any, any, c_real, HIP_R_8U, invalid, any),
         not_supported);
 }
 
 TEST_P(enum_validation, hipsparseSpGEMMreuse_workEstimation)
 {
+    // The output matrix C is read before the compute type and the algorithm are checked, so
+    // these calls pass a real descriptor for it.
+    int               c_row_ptr[3] = {0, 0, 0};
+    hipsparseLocalCsr c_real(
+        2, 2, 0, c_row_ptr, nullptr, nullptr, index_32i, index_32i, base_zero, type_f32);
+
     EXPECT_EQ(hipsparseSpGEMMreuse_workEstimation(
-                  any, invalid, op_n, any, any, any, default_alg, any, any, any),
+                  any, invalid, op_n, any, any, c_real, default_alg, any, any, any),
               invalid_value);
     EXPECT_EQ(hipsparseSpGEMMreuse_workEstimation(
-                  any, op_n, invalid, any, any, any, default_alg, any, any, any),
+                  any, op_n, invalid, any, any, c_real, default_alg, any, any, any),
               invalid_value);
-    EXPECT_EQ(
-        hipsparseSpGEMMreuse_workEstimation(any, op_n, op_n, any, any, any, invalid, any, any, any),
-        invalid_value);
+    EXPECT_EQ(hipsparseSpGEMMreuse_workEstimation(
+                  any, op_n, op_n, any, any, c_real, invalid, any, any, any),
+              invalid_value);
 }
 
 TEST_P(enum_validation, hipsparseSpGEMMreuse_nnz)
 {
+    // The output matrix C is read before the compute type and the algorithm are checked, so
+    // these calls pass a real descriptor for it.
+    int               c_row_ptr[3] = {0, 0, 0};
+    hipsparseLocalCsr c_real(
+        2, 2, 0, c_row_ptr, nullptr, nullptr, index_32i, index_32i, base_zero, type_f32);
+
     EXPECT_EQ(
         hipsparseSpGEMMreuse_nnz(
-            any, invalid, op_n, any, any, any, default_alg, any, any, any, any, any, any, any),
+            any, invalid, op_n, any, any, c_real, default_alg, any, any, any, any, any, any, any),
         invalid_value);
     EXPECT_EQ(
         hipsparseSpGEMMreuse_nnz(
-            any, op_n, invalid, any, any, any, default_alg, any, any, any, any, any, any, any),
+            any, op_n, invalid, any, any, c_real, default_alg, any, any, any, any, any, any, any),
         invalid_value);
     EXPECT_EQ(hipsparseSpGEMMreuse_nnz(
-                  any, op_n, op_n, any, any, any, invalid, any, any, any, any, any, any, any),
+                  any, op_n, op_n, any, any, c_real, invalid, any, any, any, any, any, any, any),
               invalid_value);
 }
 
 TEST_P(enum_validation, hipsparseSpGEMMreuse_copy)
 {
+    // The output matrix C is read before the compute type and the algorithm are checked, so
+    // these calls pass a real descriptor for it.
+    int               c_row_ptr[3] = {0, 0, 0};
+    hipsparseLocalCsr c_real(
+        2, 2, 0, c_row_ptr, nullptr, nullptr, index_32i, index_32i, base_zero, type_f32);
+
     EXPECT_EQ(
-        hipsparseSpGEMMreuse_copy(any, invalid, op_n, any, any, any, default_alg, any, any, any),
+        hipsparseSpGEMMreuse_copy(any, invalid, op_n, any, any, c_real, default_alg, any, any, any),
         invalid_value);
     EXPECT_EQ(
-        hipsparseSpGEMMreuse_copy(any, op_n, invalid, any, any, any, default_alg, any, any, any),
+        hipsparseSpGEMMreuse_copy(any, op_n, invalid, any, any, c_real, default_alg, any, any, any),
         invalid_value);
-    EXPECT_EQ(hipsparseSpGEMMreuse_copy(any, op_n, op_n, any, any, any, invalid, any, any, any),
+    EXPECT_EQ(hipsparseSpGEMMreuse_copy(any, op_n, op_n, any, any, c_real, invalid, any, any, any),
               invalid_value);
 }
 
 TEST_P(enum_validation, hipsparseSpGEMMreuse_compute)
 {
+    // The output matrix C is read before the compute type and the algorithm are checked, so
+    // these calls pass a real descriptor for it.
+    int               c_row_ptr[3] = {0, 0, 0};
+    hipsparseLocalCsr c_real(
+        2, 2, 0, c_row_ptr, nullptr, nullptr, index_32i, index_32i, base_zero, type_f32);
+
     EXPECT_EQ(hipsparseSpGEMMreuse_compute(
-                  any, invalid, op_n, any, any, any, any, any, type_f32, default_alg, any),
+                  any, invalid, op_n, any, any, any, any, c_real, type_f32, default_alg, any),
               invalid_value);
     EXPECT_EQ(hipsparseSpGEMMreuse_compute(
-                  any, op_n, invalid, any, any, any, any, any, type_f32, default_alg, any),
+                  any, op_n, invalid, any, any, any, any, c_real, type_f32, default_alg, any),
               invalid_value);
     EXPECT_EQ(hipsparseSpGEMMreuse_compute(
-                  any, op_n, op_n, any, any, any, any, any, invalid, default_alg, any),
+                  any, op_n, op_n, any, any, any, any, c_real, invalid, default_alg, any),
               invalid_value);
     EXPECT_EQ(hipsparseSpGEMMreuse_compute(
-                  any, op_n, op_n, any, any, any, any, any, type_f32, invalid, any),
+                  any, op_n, op_n, any, any, any, any, c_real, type_f32, invalid, any),
               invalid_value);
     EXPECT_EQ(hipsparseSpGEMMreuse_compute(
-                  any, op_n, op_n, any, any, any, any, any, HIP_R_8U, default_alg, any),
+                  any, op_n, op_n, any, any, any, any, c_real, HIP_R_8U, default_alg, any),
               not_supported);
     EXPECT_EQ(hipsparseSpGEMMreuse_compute(
-                  any, op_n, op_n, any, any, any, any, any, HIP_C_16F, default_alg, any),
+                  any, op_n, op_n, any, any, any, any, c_real, HIP_C_16F, default_alg, any),
               not_supported);
 
     // Two bad parameters: the status comes from the first one in the parameter list.
     EXPECT_EQ(hipsparseSpGEMMreuse_compute(
-                  any, invalid, op_n, any, any, any, any, any, HIP_R_8U, default_alg, any),
+                  any, invalid, op_n, any, any, any, any, c_real, HIP_R_8U, default_alg, any),
               invalid_value);
     EXPECT_EQ(hipsparseSpGEMMreuse_compute(
-                  any, op_n, invalid, any, any, any, any, any, HIP_R_8U, default_alg, any),
+                  any, op_n, invalid, any, any, any, any, c_real, HIP_R_8U, default_alg, any),
               invalid_value);
     EXPECT_EQ(hipsparseSpGEMMreuse_compute(
-                  any, op_n, op_n, any, any, any, any, any, HIP_R_8U, invalid, any),
+                  any, op_n, op_n, any, any, any, any, c_real, HIP_R_8U, invalid, any),
               not_supported);
+
+    // C is checked for null before the compute type, so a null C is reported even when the
+    // compute type is not supported.
+    EXPECT_EQ(hipsparseSpGEMMreuse_compute(
+                  any, op_n, op_n, any, any, any, any, nullptr, HIP_R_8U, default_alg, any),
+              invalid_value);
 }
 
 TEST_P(enum_validation, hipsparseSpMM_bufferSize)

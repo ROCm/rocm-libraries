@@ -213,6 +213,11 @@ hipsparseStatus_t hipsparseSpSM_solve_ex(hipsparseHandle_t           handle,
     rocsparse_spsm_alg_ backend_alg{};
     RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipSpSMAlgToHCCSpSMAlg(alg, &backend_alg));
 
+    if(spsmDescr == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
     return hipsparseSpSM_solve(
         handle, opA, opB, alpha, matA, matB, matC, computeType, alg, spsmDescr, nullptr);
 }
