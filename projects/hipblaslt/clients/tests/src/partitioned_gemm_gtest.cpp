@@ -692,6 +692,15 @@ TEST(pre_checkin_partitioned_gemm_ext, MovedFromAndNullHandlesAreRejected)
 // Epilogue, scale, aux, amaxD and MX inputs (the setProblem overload with a GemmEpilogue)
 // ---------------------------------------------------------------------------------------------
 
+// gfx1250 only, without the gfx950 switch: the MX scale offsets and the scale tensors these tests
+// build use gfx1250's layout (no free-dimension padding, K blocks padded to 128 / block).
+#define SKIP_UNLESS_GFX1250()                                            \
+    do                                                                   \
+    {                                                                    \
+        if(!isGfx1250())                                                 \
+            GTEST_SKIP() << "PartitionedGemm is tested on gfx1250 only"; \
+    } while(0)
+
 namespace
 {
     constexpr int kNoScale = -1; // no scaling type set
