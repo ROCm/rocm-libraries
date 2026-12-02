@@ -1158,6 +1158,20 @@ TEST_F(LiveRangeSplitTest, APlanForTheCopiesAnEarlierRoundMadeIsTheSameSplit) {
     EXPECT_FALSE(sameSplit(first, otherPlace));
 }
 
+TEST_F(LiveRangeSplitTest, ABaseNothingHoldsNamesNoSplit) {
+    // The greedy writes no such base, but the advice is a plain struct: a base
+    // without blockers frees nothing, so no kind of split reaches it.
+    BasicBlock* entry = block("entry");
+    const StinkyInstruction* x = vMov(entry, 2);
+    readLane(entry, 4, 2);
+    ASSERT_TRUE(liftForAllocation(*func));
+    AllocationSetup setup(*func);
+    const SplitPlan split = planWith(setup, adviceFor(idOf(x), {{1, {}}}), true);
+
+    EXPECT_FALSE(split.kind.has_value()) << describeSplitPlan(split);
+    EXPECT_FALSE(split.ready());
+}
+
 TEST_F(LiveRangeSplitTest, OnePlanPerBlockTakesALaterPlanOnlyWhenTheFirstCannotBeMade) {
     BasicBlock* entry = block("entry");
     const auto planFor = [entry](const std::string& subject, bool ready, uint32_t copies) {

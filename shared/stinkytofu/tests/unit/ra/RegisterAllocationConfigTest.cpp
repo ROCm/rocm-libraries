@@ -288,6 +288,20 @@ TEST(RegisterAllocationConfigTest, BlanksAndEmptyWordsAreIgnored) {
     EXPECT_EQ(config.options.allocate, RegClassSet::all());
 }
 
+TEST(RegisterAllocationConfigTest, BlanksAroundTheWordsOfAListAreIgnored) {
+    // The words joined with '+' are trimmed as the list's own are, so the
+    // spelling with blanks canonicalizes to the one without, which parses back
+    // to itself, and the matrix rule it names keeps the pin.
+    const std::string spaced = canonical(
+        "3, noRule = ProducerPinMatrix + WmmaAccumulatorReuse , allocator = greedy + "
+        "greedy-compact, pinReg = s4 + s0:1 +");
+    EXPECT_EQ(spaced, canonical("3,noRule=ProducerPinMatrix+WmmaAccumulatorReuse,"
+                                "allocator=greedy+greedy-compact,pinReg=s4+s0:1"));
+    EXPECT_EQ(spaced.find(' '), std::string::npos) << spaced;
+    EXPECT_EQ(canonical(spaced), spaced);
+    EXPECT_EQ(parsed("3,noRule= ProducerPinMatrix ").options.matrix, Matrix::Pin);
+}
+
 TEST(RegisterAllocationConfigTest, AnUnknownWordIsAnErrorThatNamesIt) {
     EXPECT_NE(errorOf("apply,clases=vs").find("'clases=vs'"), std::string::npos);
     EXPECT_NE(errorOf("hybrid").find("'hybrid'"), std::string::npos);

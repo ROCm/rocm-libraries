@@ -624,6 +624,8 @@ std::optional<NamedSplit> namedSplitOf(const SplitFacts& facts, const SplitAdvic
             if (std::find(movable.begin(), movable.end(), blocker.value) == movable.end())
                 movable.push_back(blocker.value);
         }
+        // Nothing holds a base without blockers, so no split frees it.
+        if (movable.empty()) continue;
 
         const Loop* around = nullptr;
         bool region = true;
