@@ -93,7 +93,8 @@ from ..Components.CustomSchedule import hasCustomSchedule
 
 from ..Component import TensorDataMover
 from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreLdsPads, tdmStoreRejectReason, \
-  tdmStoreVectorRejectReason, tdmStoreWorkspaceBypassReason, tdmStoreWorkspaceVectorBypassReason
+  tdmStoreVectorRejectReason, tdmStoreWorkspaceBypassReason, tdmStoreWorkspaceLdsBytes, tdmStoreWorkspaceLdsPads, \
+  tdmStoreWorkspaceVectorBypassReason
 from ..Components.TensorDataMover import TensorDataMoverLoad
 from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, roundupRatio, pvar
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
@@ -7986,25 +7987,35 @@ class Solution(collections.abc.Mapping):
     # _TDMStoreLdsPad, the pad of the staged D tile, is fixed at codegen and no parameter sets it: the first pad of
     # tdmStoreLdsPads, stepping down that list while the padded tile alone takes the kernel past MaxLDS, so the pad never
     # rejects a kernel that fits without one. Only TDMStoreInst kernels carry it; readers default it to 0.
+    # _TDMStoreWorkspaceLdsPad, the pad of the staged workspace tile, comes from tdmStoreWorkspaceLdsPads, the rule of
+    # tdmStoreLdsPads for its elements, and steps down that list first, the same way; a workspace tile that does not
+    # fit even without a pad leaves the workspace writes on buffer_store rather than reject the kernel, which then
+    # reserves the D tile alone. Only _TDMStoreWorkspace kernels carry it.
     state.pop("_TDMStoreLdsPad", None)
+    state.pop("_TDMStoreWorkspaceLdsPad", None)
     tdmStorePads = tdmStoreLdsPads(state)
     if state["TDMStoreInst"]:
       state["_TDMStoreLdsPad"] = tdmStorePads[0]
+    workspacePads = tdmStoreWorkspaceLdsPads(state)
+    if state.get("_TDMStoreWorkspace", False):
+      state["_TDMStoreWorkspaceLdsPad"] = workspacePads[0]
     tdmStoreBytes = tdmStoreLdsBytes(state)
     assert not (tdmStoreBytes and state["PrefetchAcrossPersistent"])
     liveEnd = state["LdsOffsetBias"] + epilogueSize if epilogueSize else 0
     state["_TDMStoreLdsOffset"] = int(math.ceil(liveEnd / 256) * 256) if tdmStoreBytes else 0
     assert not tdmStoreBytes or state["_TDMStoreLdsOffset"] >= liveEnd
+    for pad in workspacePads[1:]:
+      if state["_TDMStoreLdsOffset"] + tdmStoreWorkspaceLdsBytes(state) + ldsAmaxDBytes <= state["MaxLDS"]:
+        break
+      state["_TDMStoreWorkspaceLdsPad"] = pad
+    if state["_TDMStoreLdsOffset"] + tdmStoreWorkspaceLdsBytes(state) + ldsAmaxDBytes > state["MaxLDS"]:
+      state.pop("_TDMStoreWorkspace", None)
+      state.pop("_TDMStoreWorkspaceLdsPad", None)
+    tdmStoreBytes = tdmStoreLdsBytes(state)
     for pad in tdmStorePads[1:]:
       if state["_TDMStoreLdsOffset"] + tdmStoreBytes + ldsAmaxDBytes <= state["MaxLDS"]:
         break
       state["_TDMStoreLdsPad"] = pad
-      tdmStoreBytes = tdmStoreLdsBytes(state)
-    if state.get("_TDMStoreWorkspace", False) \
-       and state["_TDMStoreLdsOffset"] + tdmStoreBytes + ldsAmaxDBytes > state["MaxLDS"]:
-      # A staged workspace tile that does not fit leaves the workspace writes on buffer_store rather than reject the
-      # kernel, which then reserves the D tile alone.
-      del state["_TDMStoreWorkspace"]
       tdmStoreBytes = tdmStoreLdsBytes(state)
     ldsNumBytes = max(ldsNumBytes, state["LdsOffsetBias"] + epilogueSize, state["_TDMStoreLdsOffset"] + tdmStoreBytes)
 
@@ -8453,6 +8464,7 @@ class Solution(collections.abc.Mapping):
       # The workspace writes keep buffer_store when the block cannot stage their vectors; the LDS reserved for their
       # staged tile stays unused.
       del state["_TDMStoreWorkspace"]
+      state.pop("_TDMStoreWorkspaceLdsPad", None)
 
     state["_PrefetchAcrossPersistentEnabled"] = bool(state["PrefetchAcrossPersistent"])
     state["AssignedDerivedParameters"] = True
