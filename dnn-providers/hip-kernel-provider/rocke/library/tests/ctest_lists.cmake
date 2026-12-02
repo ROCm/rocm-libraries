@@ -46,6 +46,7 @@ set(_ROCKE_LIBRARY_CONV_TEST_RELPATHS
     "tests/library/tests/test_conv_wgrad_prefetch_global_regs.py"
     "tests/library/tests/test_conv_wgrad_uniform_k_decode.py"
     "tests/library/tests/test_conv_wgrad_zero_flag.py"
+    "tests/library/tests/test_conv_wgrad_x_halo.py"
     "tests/library/tests/test_conv_dgrad_zero_flag.py"
     "tests/library/tests/test_conv_dgrad_split_order.py"
     "tests/library/tests/test_conv_dgrad_spec_policy.py"
@@ -608,6 +609,7 @@ set(_ROCKE_LIBRARY_GPU_TEST_RELPATHS
     "tests/library/tests/test_conv_direct_tf32_scalar.py::TestGpuCorrectness"
     "tests/library/tests/test_conv_tf32_presplit.py::GpuNumericsTest"
     "tests/library/tests/test_conv_dgrad_depth_fold.py::GpuNumericsTest"
+    "tests/library/tests/test_conv_wgrad_x_halo.py::TestXHaloGpu"
     # The sweep sampler (test_sweep_candidates) compiles exact-fp32 grid
     # specs for minutes; it stays a manual run.
     "tests/library/tests/test_conv_direct_nongrouped_tf32.py::TestNongroupedF32Gpu::test_cases"
