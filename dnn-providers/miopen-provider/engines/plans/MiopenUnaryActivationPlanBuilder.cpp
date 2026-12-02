@@ -2,9 +2,11 @@
 // SPDX-License-Identifier:  MIT
 
 #include <memory>
+#include <optional>
 
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 
+#include "MiopenUtils.hpp"
 #include "engines/plans/MiopenUnaryActivationChecks.hpp"
 #include "engines/plans/MiopenUnaryActivationPlan.hpp"
 #include "engines/plans/MiopenUnaryActivationPlanBuilder.hpp"
@@ -66,7 +68,15 @@ void MiopenUnaryActivationPlanBuilder::buildPlan(
                                   attrs.operation())
                            << " plan for node: " << nodeName);
 
-    auto plan = std::make_unique<MiopenUnaryActivationPlan>(attrs, opGraph.getTensorMap());
+    std::optional<int32_t> flatElementCount;
+    if(unary_activation_applicability::usesFlatDescriptors(attrs.operation()))
+    {
+        flatElementCount = unary_activation_applicability::checkedFlatElementCount(
+            miopen_utils::findTensorAttributes(opGraph.getTensorMap(), attrs.in_0_tensor_uid()));
+    }
+
+    auto plan = std::make_unique<MiopenUnaryActivationPlan>(
+        attrs, opGraph.getTensorMap(), flatElementCount);
     executionContext.setPlan(std::move(plan));
 }
 

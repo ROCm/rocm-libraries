@@ -1,12 +1,19 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include <algorithm>
+#include <cstdint>
 #include <gtest/gtest.h>
+#include <hip/hip_runtime.h>
+#include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
+#include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/MockEngineConfig.hpp>
 #include <hipdnn_test_sdk/utilities/MockGraph.hpp>
@@ -14,6 +21,7 @@
 
 #include "HipdnnMiopenHandle.hpp"
 #include "common/PointwiseCommon.hpp"
+#include "engines/plans/MiopenUnaryActivationPlan.hpp"
 #include "engines/plans/MiopenUnaryActivationPlanBuilder.hpp"
 
 using namespace miopen_plugin;
@@ -27,23 +35,42 @@ using hipdnn_flatbuffers_sdk::data_objects::PointwiseMode;
 namespace
 {
 
-// The pointwise modes handled by MiopenUnaryActivationPlanBuilder. Every check that is not
-// ReLU-parameter specific must behave identically for all of them.
+// The pointwise modes handled by MiopenUnaryActivationPlanBuilder. Legacy modes keep the
+// graph's descriptors; Abs and Identity run as a flat view.
 struct ActivationCase
 {
     PointwiseMode mode;
     const char* name;
+    bool legacy;
 };
 
 const std::vector<ActivationCase>& getActivationCases()
 {
-    static const std::vector<ActivationCase> s_cases = {{PointwiseMode::RELU_FWD, "ReluFwd"},
-                                                        {PointwiseMode::SIGMOID_FWD, "SigmoidFwd"},
-                                                        {PointwiseMode::TANH_FWD, "TanhFwd"}};
+    static const std::vector<ActivationCase> s_cases
+        = {{PointwiseMode::RELU_FWD, "ReluFwd", true},
+           {PointwiseMode::SIGMOID_FWD, "SigmoidFwd", true},
+           {PointwiseMode::TANH_FWD, "TanhFwd", true},
+           {PointwiseMode::ABS, "Abs", false},
+           {PointwiseMode::IDENTITY, "Identity", false}};
     return s_cases;
 }
 
-// Shared state for both fixtures below. A single builder handles every unary activation, so
+std::vector<ActivationCase> selectActivationCases(bool legacy)
+{
+    std::vector<ActivationCase> cases;
+    std::copy_if(getActivationCases().begin(),
+                 getActivationCases().end(),
+                 std::back_inserter(cases),
+                 [legacy](const ActivationCase& c) { return c.legacy == legacy; });
+    return cases;
+}
+
+std::string activationCaseName(const ::testing::TestParamInfo<ActivationCase>& info)
+{
+    return info.param.name;
+}
+
+// Shared state for the fixtures below. A single builder handles every unary activation, so
 // there is nothing per-activation to configure here.
 class UnaryActivationPlanBuilderFixture
 {
@@ -67,7 +94,7 @@ protected:
     }
 };
 
-// Behavior that must hold identically for every supported activation mode.
+// Behavior that must hold identically for every legacy activation mode.
 class TestMiopenUnaryActivationPlanBuilderModes : public ::testing::TestWithParam<ActivationCase>,
                                                   protected UnaryActivationPlanBuilderFixture
 {
@@ -86,10 +113,118 @@ protected:
 
 INSTANTIATE_TEST_SUITE_P(AllCases,
                          TestMiopenUnaryActivationPlanBuilderModes,
-                         ::testing::ValuesIn(getActivationCases()),
-                         [](const ::testing::TestParamInfo<ActivationCase>& info) {
-                             return std::string(info.param.name);
-                         });
+                         ::testing::ValuesIn(selectActivationCases(true)),
+                         activationCaseName);
+
+// Rank-4 admission and build of the flat-view modes; the full predicate matrix lives in
+// TestMiopenUnaryActivationChecks.
+class TestMiopenUnaryActivationPlanBuilderFlatModes
+    : public ::testing::TestWithParam<ActivationCase>,
+      protected UnaryActivationPlanBuilderFixture
+{
+protected:
+    void SetUp() override
+    {
+        SKIP_IF_NO_DEVICES();
+        _dummyHandle = std::make_unique<HipdnnMiopenHandle>();
+    }
+};
+
+INSTANTIATE_TEST_SUITE_P(AllCases,
+                         TestMiopenUnaryActivationPlanBuilderFlatModes,
+                         ::testing::ValuesIn(selectActivationCases(false)),
+                         activationCaseName);
+
+TEST_P(TestMiopenUnaryActivationPlanBuilderFlatModes, BuildPlanSucceedsForRankFourGraph)
+{
+    for(const auto dataType : {DataType::FLOAT, DataType::HALF})
+    {
+        auto builder
+            = createPointwiseGraph(PointwiseGraphSpec::unary(GetParam().mode,
+                                                             {2, 3, 4, 4},
+                                                             std::vector<int64_t>{48, 1, 12, 3},
+                                                             {2, 3, 4, 4},
+                                                             std::vector<int64_t>{48, 1, 12, 3},
+                                                             dataType));
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+
+        ASSERT_TRUE(_planBuilder.isApplicable(*_dummyHandle, graph));
+        HipdnnMiopenContext ctx;
+        EXPECT_NO_THROW(_planBuilder.buildPlan(*_dummyHandle, graph, _mockEngineConfig, ctx));
+        EXPECT_EQ(ctx.plan().getWorkspaceSize(*_dummyHandle), 0u);
+    }
+}
+
+TEST_P(TestMiopenUnaryActivationPlanBuilderFlatModes,
+       IsApplicableReturnsFalseForOverrideShapeEnabledGraph)
+{
+    auto spec = PointwiseGraphSpec::unary(GetParam().mode);
+    spec.overrideShapeEnabled = true;
+    auto builder = createPointwiseGraph(spec);
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_FALSE(_planBuilder.isApplicable(*_dummyHandle, graph));
+}
+
+// Executes an Identity plan up to the span check; the check throws before MIOpen is called.
+TEST_F(TestMiopenUnaryActivationPlanBuilder, ExecuteRejectsNullOrOverlappingFlatBuffers)
+{
+    const std::vector<int64_t> dims = {8, 4};
+    const std::vector<int64_t> strides = {4, 1};
+    auto builder = createPointwiseGraph(
+        PointwiseGraphSpec::unary(PointwiseMode::IDENTITY, dims, strides, dims, strides));
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+    ASSERT_TRUE(_planBuilder.isApplicable(*_dummyHandle, graph));
+    HipdnnMiopenContext ctx;
+    _planBuilder.buildPlan(*_dummyHandle, graph, _mockEngineConfig, ctx);
+
+    constexpr size_t SPAN_BYTES = 32 * sizeof(float);
+    void* device = nullptr;
+    ASSERT_EQ(hipMalloc(&device, 2 * SPAN_BYTES), hipSuccess);
+    auto* base = static_cast<char*>(device);
+    const auto execute = [&](void* x, void* y) {
+        const std::vector<hipdnnPluginDeviceBuffer_t> buffers{{1, x}, {2, y}};
+        ctx.plan().execute(
+            *_dummyHandle, buffers.data(), static_cast<uint32_t>(buffers.size()), nullptr);
+    };
+    EXPECT_THROW(execute(nullptr, base), hipdnn_plugin_sdk::HipdnnPluginException);
+    EXPECT_THROW(execute(base, nullptr), hipdnn_plugin_sdk::HipdnnPluginException);
+    EXPECT_THROW(execute(base, base), hipdnn_plugin_sdk::HipdnnPluginException);
+    EXPECT_THROW(execute(base, base + 16), hipdnn_plugin_sdk::HipdnnPluginException);
+    EXPECT_THROW(execute(base + 16, base), hipdnn_plugin_sdk::HipdnnPluginException);
+    EXPECT_NO_THROW(execute(base, base + SPAN_BYTES));
+    EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
+    EXPECT_EQ(hipFree(device), hipSuccess);
+}
+
+// FP32 at INT32_MAX elements spans 8589934588 bytes, past 32 bits: an overlap of one byte at the
+// end must still be caught. Addresses only; every call throws before MIOpen is called.
+TEST_F(TestMiopenUnaryActivationPlanBuilder, ExecuteRejectsOverlapAtEndOfFullWidthSpan)
+{
+    constexpr int64_t MAX_COUNT = std::numeric_limits<int32_t>::max();
+    const std::vector<int64_t> dims = {1, MAX_COUNT};
+    const std::vector<int64_t> strides = {MAX_COUNT, 1};
+    auto builder = createPointwiseGraph(
+        PointwiseGraphSpec::unary(PointwiseMode::IDENTITY, dims, strides, dims, strides));
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+    ASSERT_TRUE(_planBuilder.isApplicable(*_dummyHandle, graph));
+    HipdnnMiopenContext ctx;
+    _planBuilder.buildPlan(*_dummyHandle, graph, _mockEngineConfig, ctx);
+
+    constexpr uintptr_t SPAN_BYTES = 8589934588ULL;
+    constexpr uintptr_t X = uintptr_t{1} << 44;
+    const auto address = [](uintptr_t value) {
+        // NOLINTNEXTLINE(performance-no-int-to-ptr)
+        return reinterpret_cast<void*>(value);
+    };
+    const auto execute = [&](uintptr_t x, uintptr_t y) {
+        const std::vector<hipdnnPluginDeviceBuffer_t> buffers{{1, address(x)}, {2, address(y)}};
+        ctx.plan().execute(
+            *_dummyHandle, buffers.data(), static_cast<uint32_t>(buffers.size()), nullptr);
+    };
+    EXPECT_THROW(execute(X, X + SPAN_BYTES - 1), hipdnn_plugin_sdk::HipdnnPluginException);
+    EXPECT_THROW(execute(X + SPAN_BYTES - 1, X), hipdnn_plugin_sdk::HipdnnPluginException);
+}
 
 // ============================================================================
 // Per-mode behavior

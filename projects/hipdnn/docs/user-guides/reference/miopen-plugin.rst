@@ -81,8 +81,8 @@ This table lists all operations supported in hipDNN:
      - Cross-correlation only², explicit ``dw`` dimensions⁶, applicability limits⁹
    * - Pointwise Activation (standalone)
      - ``FP16``, ``FP32``
-     - NCHW, NHWC
-     - Single-node graph
+     - Any dimension order; rank 1-4 (rank 2-4 for Abs and Identity)
+     - Single-node graph¹⁰
    * - Pointwise Binary Elementwise (standalone)
      - ``FP16``, ``FP32``
      - NCHW, NCDHW
@@ -94,7 +94,7 @@ This table lists all operations supported in hipDNN:
 
 .. note::
 
-  - For annotations ¹ through ⁴ and ⁶ through ⁹, see :ref:`operations`.
+  - For annotations ¹ through ⁴ and ⁶ through ¹⁰, see :ref:`operations`.
   - For annotation ⁵, see :ref:`detailed` for more information.
 
 .. _detailed:
@@ -157,9 +157,6 @@ Operation notes
 - ⁶ **Convolution Backward Output Dimensions**: Convolution Dgrad requires explicit ``dx`` dimensions matching the original forward input tensor. Convolution Wgrad requires explicit ``dw`` dimensions matching the original forward weights tensor. These dimensions aren't inferred from ``dy`` and the other convolution tensors because floor division in the forward spatial formula can make multiple input or kernel shapes map to the same output-gradient shape. Output strides may still be inferred once explicit dimensions are present.
 
 - **Activation Functions (fused)**: Supports ReLU, Clipped ReLU (with configurable upper clip), and CLAMP (with a configurable lower clip and an optional upper clip; a batchnorm fusion needs the upper clip, see ReLU Parameters). Leaky ReLU (non-zero ``relu_lower_clip_slope``), Sigmoid and Tanh are not supported when fused onto a producer op; use a standalone activation node for those.
-- **Standalone Activation**: A single-node pointwise graph supports ReLU, Clipped ReLU (configurable upper clip), CLAMP (configurable lower clip and optional upper clip), Leaky ReLU (configurable negative slope), Sigmoid and Tanh.
-  Standalone ELU forward is disabled. On gfx90a, MIOpen returned ``0`` instead of
-  ``-3.998046875`` for FP16 input ``-2^-14`` with ``elu_alpha = 65504``.
 - **ReLU Parameters**: An unset ``relu_lower_clip`` is treated as 0, an unset ``relu_upper_clip`` as no upper bound, and an unset ``relu_lower_clip_slope`` or a slope of exactly 0 as no leaky slope, so equivalent encodings select the same MIOpen activation. A non-zero ``relu_lower_clip`` without an upper clip runs as CLAMP with the float maximum as its upper bound, as the hipDNN reference does, in a standalone activation and in a convolution + (bias) + activation fusion. A batchnorm fusion (training, inference and backward) declines it because of `MIOpen issue 16803 <https://github.com/ROCm/rocm-libraries/issues/16803>`_: MIOpen reuses a cached fused batchnorm kernel without comparing the activation clips, so a later graph can run with an earlier graph's clips. Leaky ReLU with a non-zero ``relu_lower_clip`` is not supported.
 - ⁷ **Standalone Binary Elementwise**: A single-node pointwise graph supports ADD, SUB, MUL, MAX and MIN across ranks 3-5, with packed channels-first strides and ``FP16``/``FP32`` datatypes only. ``in_0`` must be the full-shape operand; only ``in_1`` may broadcast per-axis at matching rank, and all three tensors must share one datatype. In-place execution (``out_0`` aliasing an input) isn't supported.
 - ⁸ **Standalone Reduction**: A single-node reduction graph supports ADD, MUL, MIN, MAX, AMAX, AVG, NORM1 and NORM2 with an ``FP32`` compute type. Input and output share one datatype and one rank (1-5), and each output dimension is either 1 (reduced) or equal to the input dimension, with at least one dimension reduced. MUL_NO_ZEROS, ``BFP16``, deterministic reduction (``is_deterministic``) and in-place execution aren't supported; reduction is only available through the default (non-deterministic) engine.
@@ -171,6 +168,9 @@ Operation notes
   - **Packing, plain Convolution Dgrad and Wgrad**: a channels-first non-packed tensor is accepted; a channels-last non-packed tensor is declined.
   - **Size, plain Convolution Dgrad**: ``dy`` and ``dx`` must each have at most 2^31 - 1 elements.
   - **Fused Convolution Forward + (Bias) + Activation**: none of the rules above is applied to its ``x``, ``w`` and ``y``. The graph is declined when the bias operand does not meet the requirements under :ref:`detailed` (dims, channel stride and data type), or when the final activation output does not have the data type of ``x`` and the dims of the convolution output, packed in the same layout as ``x``. An ADD with any other operand, for example a residual of the output's shape, is not treated as a bias and the graph is declined.
+- ¹⁰ **Standalone Activation**: A single-node pointwise graph supports ReLU, Clipped ReLU (configurable upper clip), CLAMP (configurable lower clip and optional upper clip), Leaky ReLU (configurable negative slope), Sigmoid and Tanh.
+  Abs and Identity are also supported standalone, with narrower requirements: ``x`` and ``y`` are both FP16 or both FP32 with FP32 compute, rank 2-4, identical dims and the same dense dimension order with positive strides, and at most ``INT32_MAX`` elements. Overlapping or in-place ``x`` and ``y`` buffers are rejected when the plan executes, with no fallback to another engine.
+  Standalone ELU and Softplus forward are not supported: MIOpen produces incorrect results for negative inputs.
 - **Sparse Support**: All operations only work with dense tensors.
 
 Knobs

@@ -22,7 +22,7 @@ The following table lists all operations currently supported in hipDNN:
 | Convolution Forward | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Cross-correlation only<sup>2,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
 | Convolution Forward + (Bias) + Activation<sup>4</sup> | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Fused graph<sup>2,3,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
 | Convolution Wgrad   | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Cross-correlation only<sup>2,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
-| Pointwise Activation (standalone) | FP16, FP32 | Rank 1-4, any dimension order | Single-node graph<sup>7</sup> |
+| Pointwise Activation (standalone) | FP16, FP32 | Rank 1-4 (rank 2-4 for Abs and Identity), any dimension order | Single-node graph<sup>7</sup> |
 | Pointwise Binary Elementwise (standalone) | FP16, FP32 | NCHW, NCDHW | Single-node graph<sup>8</sup> |
 | Reduction (standalone) | FP16, FP32 | Any, rank 1-5 | Single-node graph<sup>9</sup> |
 
@@ -103,8 +103,8 @@ The following table lists all operations currently supported in hipDNN:
 
 > [!NOTE]
 > **Standalone Activation:** A single-node pointwise graph supports ReLU, Clipped ReLU (configurable upper clip), CLAMP (configurable lower clip and optional upper clip), Leaky ReLU (configurable negative slope), Sigmoid and Tanh. Tensors have rank 1-4. `x` and `y` have identical dims and are both packed with the same layout, in any dimension order; strides of unit dimensions are ignored. A padded, sliced, broadcast or otherwise non-packed tensor is declined because of [MIOpen issue 16024](https://github.com/ROCm/rocm-libraries/issues/16024).
-> Standalone ELU forward is disabled. On gfx90a, MIOpen returned `0` instead of
-> `-3.998046875` for FP16 input `-2^-14` with `elu_alpha = 65504`.
+> Abs and Identity are also supported standalone, with narrower requirements: `x` and `y` are both FP16 or both FP32 with FP32 compute, rank 2-4, identical dims and the same dense dimension order with positive strides, and at most `INT32_MAX` elements. Overlapping or in-place `x` and `y` buffers are rejected when the plan executes, with no fallback to another engine.
+> Standalone ELU and Softplus forward are not supported: MIOpen produces incorrect results for negative inputs.
 
 > [!NOTE]
 > **ReLU parameters:** An unset `relu_lower_clip` is treated as 0, an unset `relu_upper_clip` as no
