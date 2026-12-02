@@ -32,9 +32,12 @@ namespace hipblaslt_handle_create_errors
             return kChildDeviceVisible;
         hipblasLtHandle_t handle = nullptr;
         const auto        status = hipblasLtCreate(&handle);
-        std::fprintf(stderr, "hipblasLtCreate returned %d\n", int(status));
-        return status != HIPBLAS_STATUS_SUCCESS && handle == nullptr ? kChildReturnedStatus
-                                                                     : kChildFailed;
+        std::fprintf(stderr,
+                     "hipblasLtCreate returned %d, expected HIPBLAS_STATUS_INTERNAL_ERROR (%d)\n",
+                     int(status),
+                     int(HIPBLAS_STATUS_INTERNAL_ERROR));
+        return status == HIPBLAS_STATUS_INTERNAL_ERROR && handle == nullptr ? kChildReturnedStatus
+                                                                            : kChildFailed;
     }
 } // namespace hipblaslt_handle_create_errors
 
@@ -79,13 +82,16 @@ namespace
             static_cast<void>(hipblasLtDestroy(other));
         static_cast<void>(hipStreamDestroy(stream));
         std::fprintf(stderr,
-                     "during capture: hipblasLtCreate returned %d, hipblasLtDestroy returned %d\n",
+                     "during capture: hipblasLtCreate returned %d, hipblasLtDestroy returned %d; "
+                     "expected HIPBLAS_STATUS_INTERNAL_ERROR (%d) for both\n",
                      int(created),
-                     int(destroyed));
+                     int(destroyed),
+                     int(HIPBLAS_STATUS_INTERNAL_ERROR));
 
         if(mallocAllowed || freeAllowed)
             std::exit(kChildCaptureAllowed);
-        if(created == HIPBLAS_STATUS_SUCCESS || otherLeftSet || destroyed == HIPBLAS_STATUS_SUCCESS)
+        if(created != HIPBLAS_STATUS_INTERNAL_ERROR || otherLeftSet
+           || destroyed != HIPBLAS_STATUS_INTERNAL_ERROR)
             std::exit(kChildFailed);
         std::exit(kChildReturnedStatus);
     }
