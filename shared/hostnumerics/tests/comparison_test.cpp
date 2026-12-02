@@ -4,6 +4,8 @@
 #include <array>
 #include <complex>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <span>
 #include <vector>
 
@@ -11,6 +13,44 @@
 #include "test_support.hpp"
 
 using roc::hostnumerics::test::truncateAndWrap;
+
+TEST(Comparison, WideIntegerSentinelsRejectAnAdjacentStoredValue) {
+    using namespace roc::hostnumerics;
+    const auto check = []<typename T>(T sentinel, T overwritten) {
+        const std::array<T, 4> values{sentinel, overwritten, overwritten, sentinel};
+        const auto bytes = std::as_bytes(std::span(values));
+        const auto range =
+            checkUnwrittenSentinel(nativeScalarType<T>, bytes, 0, 4, SentinelRegion::Before, 2);
+        EXPECT_EQ(range.checked, 4u);
+        EXPECT_EQ(range.mismatches, 2u);
+
+        const auto tensor =
+            Tensor::copyNativeStorage(Layout(Shape{2}, {2}, 0), std::span<const T>(values));
+        const auto holes = checkUnusedTensorStorage(tensor, 4, SentinelRegion::Inside, 1);
+        EXPECT_EQ(holes.checked, 2u);
+        EXPECT_EQ(holes.mismatches, 1u);
+        ASSERT_EQ(range.reportedMismatches.size(), 2u);
+        EXPECT_EQ(range.reportedMismatches[0].index, 1u);
+        EXPECT_EQ(range.reportedMismatches[1].index, 2u);
+        ASSERT_EQ(holes.reportedMismatches.size(), 1u);
+        EXPECT_EQ(holes.reportedMismatches[0].index, 1u);
+    };
+    constexpr auto low = std::numeric_limits<int64_t>::lowest();
+    constexpr auto high = std::numeric_limits<uint64_t>::max();
+    check(low, low + 1);
+    check(high, high - 1);
+}
+
+TEST(Comparison, PackedSignedSentinelUsesTheFourBitMinimum) {
+    using namespace roc::hostnumerics;
+    const std::array bytes{std::byte{0x98}};  // -8, then -7.
+    const auto report =
+        checkUnwrittenSentinel(ScalarType::Int4, bytes, 0, 2, SentinelRegion::Before, 1);
+    EXPECT_EQ(report.checked, 2u);
+    ASSERT_EQ(report.mismatches, 1u);
+    ASSERT_EQ(report.reportedMismatches.size(), 1u);
+    EXPECT_EQ(report.reportedMismatches[0].index, 1u);
+}
 
 TEST(Comparison, Float32ToleranceUsesWiderDifference) {
     using namespace roc::hostnumerics;

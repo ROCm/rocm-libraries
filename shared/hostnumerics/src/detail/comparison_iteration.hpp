@@ -7,6 +7,7 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 
 #include "comparison_common.hpp"
@@ -42,10 +43,12 @@ bool isUnwrittenSentinelValue(const Value& value) {
         return info.supportsInfinity ? std::isinf(value) : std::isnan(value);
     else if constexpr (info.category == ScalarCategory::Complex)
         return std::isinf(value.real()) && std::isinf(value.imag());
+    else if constexpr (Tag::type == ScalarType::Int4)
+        return value == -8;
     else if constexpr (info.category == ScalarCategory::SignedInteger)
-        return static_cast<double>(value) == -std::ldexp(1.0, info.storageBits - 1);
+        return value == std::numeric_limits<Value>::lowest();
     else if constexpr (info.category == ScalarCategory::UnsignedInteger)
-        return static_cast<double>(value) == std::ldexp(1.0, info.storageBits) - 1.0;
+        return value == std::numeric_limits<Value>::max();
     else
         return false;
 }
