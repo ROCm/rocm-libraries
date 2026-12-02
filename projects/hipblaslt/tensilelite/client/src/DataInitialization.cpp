@@ -1094,7 +1094,7 @@ namespace TensileLite
                                       pUnit.cpuInput.valid.get(),
                                       multiplyElementSize(pUnit.maxElements, dataTypeSize),
                                       hipMemcpyHostToDevice));
-                        pUnit.swizzlePadsTo64Bytes.reset();
+                        pUnit.gpuSwizzle.reset();
                         pUnit.gpuValidEpoch    = m_inputEpoch;
                         pUnit.gpuValidElements = pUnit.maxElements;
                     }
@@ -2331,10 +2331,11 @@ namespace TensileLite
                         return copyGuardPageBackInput(
                             layout, to.current.get(), from.valid.get(), p.maxElements, kind);
                     };
-                    if(kind == hipMemcpyDeviceToDevice && p.swizzlePadsTo64Bytes)
+                    if(kind == hipMemcpyDeviceToDevice && p.gpuSwizzle)
                     {
                         // Staged batches include padded K and free dimensions; gaps between batches are guards.
-                        auto const g = detail::swizzleStageGeometry(desc, *p.swizzlePadsTo64Bytes);
+                        auto const g = detail::swizzleStageGeometry(p.gpuSwizzle->descriptor,
+                                                                    p.gpuSwizzle->padTo64Bytes);
                         ptrs.push_back(copy(TensorDescriptor(desc.getName().c_str(),
                                                              desc.dataType(),
                                                              {g.perBatchNative, g.numBatch},
@@ -2591,7 +2592,9 @@ namespace TensileLite
                         = m_currentSolution && m_currentSolution->sizeMapping.useSubtileImpl;
                     const bool padTo64Bytes
                         = detail::swizzledKPadsTo64Bytes(desc.dataType(), subtile);
-                    if(p.gpuValidEpoch == m_inputEpoch && p.swizzlePadsTo64Bytes == padTo64Bytes)
+                    if(p.gpuValidEpoch == m_inputEpoch && p.gpuSwizzle
+                       && p.gpuSwizzle->padTo64Bytes == padTo64Bytes
+                       && p.gpuSwizzle->descriptor == desc)
                         ptr = p.gpuInput.valid.get();
                     else
                     {
@@ -2605,7 +2608,7 @@ namespace TensileLite
                                                geom.totalNative,
                                                hipMemcpyHostToDevice);
                         p.gpuValidEpoch        = m_inputEpoch;
-                        p.swizzlePadsTo64Bytes = padTo64Bytes;
+                        p.gpuSwizzle.emplace(desc, padTo64Bytes);
                     }
                 }
                 else if(needMXSwizzle)

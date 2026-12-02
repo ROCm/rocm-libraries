@@ -784,7 +784,12 @@ namespace TensileLite
                 // written yet, or last written with another layout, e.g. a swizzled copy).
                 InputEpoch gpuValidEpoch    = 0;
                 size_t     gpuValidElements = 0;
-                std::optional<bool> swizzlePadsTo64Bytes;
+                struct SwizzledLayout
+                {
+                    TensorDescriptor descriptor;
+                    bool             padTo64Bytes;
+                };
+                std::optional<SwizzledLayout> gpuSwizzle;
 
                 // What gpuInput.batch holds: the pointers built from this key. Empty means
                 // unknown (not written yet).
@@ -835,7 +840,7 @@ namespace TensileLite
             static void invalidateGPUValid(PristineUnit& p)
             {
                 p.gpuValidElements = 0;
-                p.swizzlePadsTo64Bytes.reset();
+                p.gpuSwizzle.reset();
             }
 
             void initializeGPUBatchedInputs(ContractionProblemGemm const& problem);

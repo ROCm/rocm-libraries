@@ -1601,6 +1601,42 @@ TEST_F(DataInitializationPackedBatches, CachedBuffersRefreshTablesAcrossProblems
     }
 }
 
+TEST_F(DataInitializationPackedBatches, StagedBytesFollowTheBatchStrideAcrossProblems)
+{
+    using TensileLite::Client::detail::stageSwizzledTensor;
+    using TensileLite::Client::detail::swizzleStageGeometry;
+
+    auto args = packedBatchArgs(3);
+    setOption(args, "swizzle-tensor-a", true);
+    setOption(args, "init-a", InitMode::Random);
+    setOption(args, "problem-size", std::vector<std::vector<size_t>>(2, {16, 16, 3, 96}));
+    setOption(args, "a-strides", std::vector<std::vector<size_t>>{{1, 96, 4096}, {1, 96, 6144}});
+    TensileLite::Client::ClientProblemFactory factory(args);
+    UploadCacheProbe                          init(args, factory);
+    const auto                                epoch = init.inputEpoch();
+    for(size_t i : {0, 1, 0})
+    {
+        SCOPED_TRACE(i);
+        auto*       p    = factory.problems().at(i).get();
+        auto const& gemm = dynamic_cast<ContractionProblemGemm const&>(*p);
+        init.preProblem(p);
+        init.prepareCPUInputs(p);
+        auto inputs
+            = std::dynamic_pointer_cast<TensileLite::ContractionInputs>(init.prepareGPUInputs(p));
+        ASSERT_TRUE(inputs);
+        EXPECT_EQ(init.inputEpoch(), epoch);
+        auto const& source
+            = init.pristine(ContractionProblemGemm::TENSOR::A, gemm.a()).cpuInput.valid;
+        auto const             geometry = swizzleStageGeometry(gemm.a(), true);
+        auto const             expected = stageSwizzledTensor(gemm.a(), source.get(), geometry);
+        std::vector<std::byte> actual(expected.size());
+        ASSERT_EQ(hipMemcpy(actual.data(), inputs->a, actual.size(), hipMemcpyDeviceToHost),
+                  hipSuccess);
+        EXPECT_TRUE(actual == expected) << "batch stride " << geometry.batchStride;
+        init.postProblem();
+    }
+}
+
 // The unused destination tail distinguishes extent-limited copies from whole-buffer copies.
 // Sparse inputs exercise compressed data/metadata, and both rotating modes use the same uploads.
 struct CopyBoundaryParam
