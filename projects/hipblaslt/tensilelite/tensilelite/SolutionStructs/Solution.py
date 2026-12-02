@@ -26,6 +26,8 @@ from ..ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isStreamK, 
 
 import collections
 import copy
+import contextlib
+import io
 import math
 import sys
 
@@ -58,9 +60,10 @@ from ..Components.DecouplePGR import pgrLevelsForTensors, ldsBlocksForPgrLevel, 
                                        resolvePrefetchGlobalReadSpecialValues
 from ..Components.TDMFuse import TDM_FUSE_GROUPING, TDM_SCALE_TENSORS, tdmBothTensors, \
                                        tdmGroupingName, tdmKDimStepsInElements, tdmKDimTrackable, tdmLiveScales, \
-                                       tdmPairOnEveryWave, \
+                                       tdmABShareOneLoad, tdmPairOnEveryWave, \
                                        tdmPapRejectReason, tdmSeparateABDescriptors, tdmWavePartition, \
                                        tdmWaveSeparated
+from ..Components.NonTemporal import ntBitIgnored, tdmAbsentHints, tdmIgnoredHints
 from ..Common.TypeValidationErrors import ConfigTypeError
 from ..CustomKernels import isCustomKernelConfig, supportsUserSgprKernargPreload, validateCustomPersistentArgs
 from ..SolutionStructs.LdsPadding import get_fp4_mt_config, get_fp8_mt_config, get_mxs_mt_config, \
@@ -2655,6 +2658,7 @@ class Solution(collections.abc.Mapping):
         Solution.assignPostLoopStoreInNll(state)
         return
     state["AssignedDerivedParameters"] = False
+    state["_WaveTileContiguousA"] = False
 
     for s in Solution.InternalKeys:
       if '_'+s not in state:
@@ -3275,7 +3279,7 @@ class Solution(collections.abc.Mapping):
     # expanded over every tensor.)
     # Under TDMFuse=1/2/3 a data tensor (A or B) and its scale tensor(s) share one tensor_load_to_lds
     # whose th/scope/nv bits are instruction-wide. The data tensor decides: its TemporalHint,
-    # NonTemporal and NonVolatile are emitted and the scale tensors' are ignored for that
+    # NonTemporal and NonVolatile are emitted for that
     # instruction (see tdmHintDeciders), so the generated asm follows A/B. Under TDMFuse=0 a field
     # is emitted only when the members of each set ({A,B}, {MXSA,MXSB}) agree.
     if state["NonTemporal"] != -1:
@@ -3286,17 +3290,19 @@ class Solution(collections.abc.Mapping):
       state["NonTemporalGate"] = state["NonTemporal"]
       state["NonTemporalMetadata"] = state["NonTemporal"]
 
-    if isaInfoMap[isa].asmCaps.get("HasTHModifier", False):
-      droppedNT = sorted(
-        "NonTemporal%s"%ch for ch in ("",) + _cacheHintTensors
-        if state["NonTemporal%s"%ch] >= 4
-      )
-      if droppedNT:
-        printWarning(
-          "gfx1250 ignores the NonTemporal nt bit (0x4) on %s; use TemporalHint*=1 (TH_NT) for non-temporal hints."
-          % ", ".join(droppedNT)
-        )
+    droppedNT = sorted(
+      "NonTemporal%s"%ch for ch in ("",) + _cacheHintTensors
+      if state.get("NonTemporal%s"%ch, 0) >= 4
+    )
+    if droppedNT and ntBitIgnored(isaInfoMap[isa].asmCaps):
+      reject(state, printRejectionReason,
+             "NonTemporal 4-7 set the nt bit (0x4), which TemporalHint replaces wherever th: modifiers "
+             "exist, so they emit what NonTemporal & 3 emits (%s): set each to NonTemporal & 3, and use "
+             "TemporalHint*=1 (TH_NT) for non-temporal hints"
+             % ", ".join("%s=%d emits %d" % (key, state[key], state[key] & 3) for key in droppedNT))
+      return
 
+    if isaInfoMap[isa].asmCaps.get("HasTHModifier", False):
       reservedLoadHints = [
         "TemporalHint%s"%ch for ch in _cacheHintLoadTensors
         if state["TemporalHint%s"%ch] == 7
@@ -3829,11 +3835,6 @@ class Solution(collections.abc.Mapping):
         reject(state, printRejectionReason, "MIWaveTile0(%u) should be multiple of VectorWidthB(%u)" % (state["MIWaveTile"][1], state["VectorWidthB"]))
         return
 
-      # A full-wave vector already stays in one M half. Keep its original path,
-      # including any later TDM width fallback.
-      if state.get("WaveTileContiguousA") and state["VectorWidthA"] == state["MIWaveTile"][0]:
-        state["WaveTileContiguousA"] = False
-
     if len(problemType["IndicesSummation"]) > 1:
       # not supported with multiple summations, bug is maybe something with
       # how stagger iteration is wrapped when unroll loop exits
@@ -4126,6 +4127,35 @@ class Solution(collections.abc.Mapping):
         reject(state, printRejectionReason, papGroupingReason)
         return
 
+    if state.get("AdaptiveGemmNTAB", 0) and isaInfoMap[isa].asmCaps.get("HasTHModifier", False) \
+        and tdmABShareOneLoad(state):
+      reject(state, printRejectionReason,
+             "AdaptiveGemmNTAB is not implemented where A and B share one tensor_load_to_lds "
+             "(TDMFuse=%d on %d waves): the instruction keeps only the cache hints A and B agree "
+             "on, so the NTA and NTB loop bodies, which set TemporalHint on one tensor, issue the "
+             "same loads as the default body. Use TDMFuse=1, or AdaptiveGemmNTAB=0"
+             % (tdmFuse, state["NumWaves"]))
+      return
+
+    ignoredHints = tdmIgnoredHints(state, isaInfoMap[isa].asmCaps)
+    if ignoredHints:
+      reject(state, printRejectionReason,
+             "TDM cache hints that no tensor_load_to_lds carries (%s): wave-separated TDM loads a "
+             "descriptor set with one instruction, which keeps only the hints its data tensors "
+             "(or, without one, both scales) agree on, and a scale riding a data tensor's "
+             "instruction takes that tensor's hints (TDMFuse=%d). Use TDMFuse=1 for per-tensor A/B "
+             "hints, with each scale's hints equal to those of the data tensor it rides"
+             % (", ".join("%s=%d emits %d" % hint for hint in ignoredHints), tdmFuse))
+      return
+
+    absentHints = tdmAbsentHints(state) if isaInfoMap[isa].asmCaps.get("HasTHModifier", False) else []
+    if absentHints:
+      reject(state, printRejectionReason,
+             "Cache-hint keys on a tensor this problem does not carry (%s): an MX scale without "
+             "MXBlock, or the metadata of a dense problem, is never loaded. Set them to 0"
+             % ", ".join("%s=%d" % hint for hint in absentHints))
+      return
+
     # DepthU == -1?
     if state["DepthU"] == -1:
       depthuList = [1024,512,256,128,64,32,16]
@@ -4149,6 +4179,9 @@ class Solution(collections.abc.Mapping):
     state["HalfPLRA"] = bool(halfPLR & 0x01)
     state["HalfPLRB"] = bool(halfPLR & 0x02)
 
+    # Save the inputs before the first DepthU attempt.
+    # Start each interleave attempt from a fresh copy of those inputs.
+    layoutInputs = None
     while True:
       for backup in backupValues:
         state[backup[0]] = backup[1]
@@ -4157,26 +4190,31 @@ class Solution(collections.abc.Mapping):
       state["ValidDepthU"] = True
       state.pop(Solution.DCP_LDS_CAPACITY_REFUSED, None)
       state["DepthU"]      = depthuList[index[0]]
-      Solution.depthUIteration(
-        state,
-        index,
-        depthuList,
-        problemType,
-        isa,
-        bufferLoad,
-        packedC0,
-        packedC1,
-        printRejectionReason,
-        isaInfoMap,
-        rocmVersion
-      )
-      if state["Valid"] or (state["ValidDepthU"] and (not state["Valid"])):
+      if (layoutInputs is None and tuple(state["ISA"]) == (12, 5, 0)
+          and state["LDSSegmentInterleave"] != 0):
+        layoutInputs = copy.deepcopy(state)
+      selected, output = state, ""
+      if layoutInputs is None:
+        Solution.depthUIteration(
+          state, index, depthuList, problemType, isa, bufferLoad, packedC0, packedC1,
+          printRejectionReason, isaInfoMap, rocmVersion)
+      else:
+        selected, output = Solution._selectLdsLayoutForDepthU(
+          state, layoutInputs, isa, bufferLoad, packedC0, packedC1,
+          printRejectionReason, isaInfoMap, rocmVersion)
+
+      if selected["Valid"] or selected["ValidDepthU"] or index[0] + 1 >= len(depthuList):
+        if selected is not state:
+          state.clear()
+          state.update(selected)
+        if output:
+          sys.stdout.write(output)
         break
       index[0] += 1
-      if index[0] >= len(depthuList):
-        break
     if "ValidDepthU" in state:
       del state["ValidDepthU"]
+    # Layout selection may commit a separately derived ProblemType copy.
+    problemType = state["ProblemType"]
 
     if state["A2ASubRounds"] > 1 \
         and state["DepthU"] * state["ProblemType"]["DataTypeB"].numBytes() % 128 != 0:
@@ -4627,6 +4665,64 @@ class Solution(collections.abc.Mapping):
 
   ########################################
   @staticmethod
+  def _selectLdsLayoutForDepthU(
+      baseline, inputs, isa, bufferLoad, packedC0, packedC1,
+      printRejectionReason, isaInfoMap, rocmVersion
+    ):
+    """Derive gfx1250 interleave; only auto also derives an ordinary fallback."""
+    requested = inputs["LDSSegmentInterleave"]
+    depthU = baseline["DepthU"]
+
+    def derive(candidate):
+      retryInputs = {key: candidate[key] for key in (
+        "StaggerUStride", "LocalReadVectorWidth", "LocalReadVectorWidthA",
+        "LocalReadVectorWidthB", "GlobalReadVectorWidthA", "GlobalReadVectorWidthB")}
+      candidate["Valid"] = candidate["ValidDepthU"] = True
+      index = [0]
+      info = {}
+      output = io.StringIO()
+      with contextlib.redirect_stdout(output):
+        Solution.depthUIteration(
+          candidate, index, [depthU], candidate["ProblemType"], isa, bufferLoad,
+          packedC0, packedC1, printRejectionReason, isaInfoMap, rocmVersion,
+          layoutInfo=info)
+      if index[0] > 0:
+        # The inner search requested another DU; let the outer loop retry.
+        candidate["ValidDepthU"] = False
+        # Restore the inputs that the inner loop would reuse for its next DU.
+        candidate.update(retryInputs)
+      return info, output.getvalue()
+
+    trial = copy.deepcopy(inputs)
+    trial["DepthU"] = depthU
+    trialInfo, trialOutput = derive(trial)
+    if requested == 1:
+      return trial, trialOutput
+
+    # Only auto needs an ordinary layout for its budget and fallback.
+    baseline["LDSSegmentInterleave"] = 0
+    baseline["_WaveTileContiguousA"] = False
+    baseline["LDSSegmentBRotate"] = 0
+    baseInfo, baseOutput = derive(baseline)
+
+    if trial["Valid"] and trial["LDSSegmentInterleave"] == 1:
+      withinBudget = all(key in baseInfo and key in trialInfo
+                         and trialInfo[key] <= baseInfo[key]
+                         for key in ("ldsBytesAB", "ldsBytes"))
+      if withinBudget:
+        return trial, trialOutput
+
+    # Explicit B rotation cannot be satisfied by an interleave-off fallback.
+    if inputs["LDSSegmentBRotate"]:
+      reason = "LDSSegmentBRotate requires active interleave; auto fallback is unavailable"
+      reject(trial, False, reason)
+      return trial, trialOutput + "\nreject: " + reason + "\n"
+
+    print2("LDSSegmentInterleave=-1: selecting the complete ordinary layout "
+           "with _WaveTileContiguousA=False")
+    return baseline, baseOutput
+
+  @staticmethod
   def depthUIteration(
       state,
       index,
@@ -4638,7 +4734,8 @@ class Solution(collections.abc.Mapping):
       packedC1,
       printRejectionReason: bool,
       isaInfoMap: Dict[IsaVersion, IsaInfo],
-      rocmVersion: SemanticVersion
+      rocmVersion: SemanticVersion,
+      layoutInfo=None,
     ):
     ########################################
     # Auto search for DepthU starts here
@@ -4771,20 +4868,11 @@ class Solution(collections.abc.Mapping):
       iterModeMask = state["TDMIterateMode"]
       autoTdmIterateMode = iterModeMask == -1
       if state["TDMInst"] and state["EnableMatrixInstruction"]:
-        contiguousA = state.get("WaveTileContiguousA", False)
-        if contiguousA:
-          # A uses row padding through pad_interval; only B may iterate.
-          state.pop("_TDMIterateModeA", None)
-          if iterModeMask != -1:
-            iterModeMask &= ~1
-            state["TDMIterateMode"] = iterModeMask
         # Stage 1: decide iterate-mode per tensor.
         if iterModeMask == -1:
           state.pop("_TDMIterateModeA", None)
           state.pop("_TDMIterateModeB", None)
           for tc in ["A", "B"]:
-            if tc == "A" and contiguousA:
-              continue
             if not state["UnrollMajorLDS%s" % tc]:
               continue
             vw = state["VectorWidth%s" % tc]
@@ -4808,21 +4896,10 @@ class Solution(collections.abc.Mapping):
               return
             state["_TDMIterateModeB"] = True
 
-        # The walk steps along the tile dimension, which is what dim1 carries only when
-        # the tensor is unroll-major in global memory. TransposeLDS 2 sets
-        # UnrollMajorLDS without that being true, so check TLU as well.
-        for tc in ["A", "B"]:
-          if state.get("_TDMIterateMode%s" % tc, False) and state["ProblemType"]["TLU%s" % tc]:
-            reject(state, printRejectionReason,
-                   "TDMIterateMode %s requires TLU%s to be False" % (tc, tc))
-            return
-
         # Stage 2: for non-iterate tensors, halve auto-derived VW until LBSPP
         # fits the pad_interval 1024 B limit.
         multiple = 256
         for tc in ["A", "B"]:
-          if tc == "A" and contiguousA:
-            continue
           if state.get("_TDMIterateMode%s" % tc, False):
             continue
           if not state.get("_inputVW%s_was_auto" % tc, False):
@@ -4845,6 +4922,24 @@ class Solution(collections.abc.Mapping):
             # Update derived values that were set from VW before depthUIteration
             if state["ProblemType"].get("MXBlock%s" % tc) and not state.get("DirectToVgpr%s" % tc):
               state["VectorWidthMXS%s" % tc] = vw
+
+      # Select the gfx1250 mapping after the ordinary iterate/VW policy resolves widths.
+      state["_WaveTileContiguousA"] = (tuple(state["ISA"]) == (12, 5, 0)
+                                    and state["LDSSegmentInterleave"] != 0
+                                    and state["EnableMatrixInstruction"]
+                                    and state["MIWaveGroup"] == [2, 2]
+                                    and not state["TDMSplit"]
+                                    and state["MIWaveTile"][0] > state["VectorWidthA"])
+      if state["TDMInst"] and state["_WaveTileContiguousA"] and autoTdmIterateMode:
+        # Recompute auto A from its actual padding block below; keep VW fixed.
+        state.pop("_TDMIterateModeA", None)
+        state["TDMIterateMode"] &= ~1
+
+      for tc in ["A", "B"]:
+        if state.get("_TDMIterateMode%s" % tc, False) and state["ProblemType"]["TLU%s" % tc]:
+          reject(state, printRejectionReason,
+                 "TDMIterateMode %s requires TLU%s to be False" % (tc, tc))
+          return
 
       Solution.checkAndAssignWaveSeparateGlobalRead(state, 'A', printRejectionReason)
       Solution.checkAndAssignWaveSeparateGlobalRead(state, 'B', printRejectionReason)
@@ -5103,7 +5198,7 @@ class Solution(collections.abc.Mapping):
           if not state["ProblemType"][f"MXBlock{sub}"]:
             return 0
           if wmmaV3:
-            vectorWidth = mxReadVectorWidth(state, tc) if state.get("WaveTileContiguousA") and tc == "MXSA" else state[f"VectorWidth{sub}"]
+            vectorWidth = mxReadVectorWidth(state, tc) if state.get("_WaveTileContiguousA") and tc == "MXSA" else state[f"VectorWidth{sub}"]
             return get_mxs_mt_config(state["MatrixInstK"],
                                       state["ProblemType"][f"MXBlock{sub}"],
                                       vectorWidth, "pad")
@@ -5127,6 +5222,21 @@ class Solution(collections.abc.Mapping):
 
       def checkLdsBlockSizePerPadForTDM(ldsBlockSizePerPadA: int, ldsBlockSizePerPadB: int, ldsBlockSizePerPadMXSA: int, ldsBlockSizePerPadMXSB: int, ldsBlockSizePerPadMetadata: int = 0):
         if state["TDMInst"]:
+          if state.get("_WaveTileContiguousA") and autoTdmIterateMode:
+            # WTCA changes the row mapping, not whether TDM may walk rows.
+            # Explicit iterate bits are preserved; auto uses the recomputed
+            # padding block at the already-fixed vector width.
+            if (state["UnrollMajorLDSA"] and state["LdsPadA"] != 0
+                and ldsBlockSizePerPadA > TDM_PAD_INTERVAL_LIMIT):
+              if state["ProblemType"]["TLUA"]:
+                reject(state, printRejectionReason,
+                       "TDMIterateMode A requires TLUA to be False")
+                return
+              state["_TDMIterateModeA"] = True
+            else:
+              state.pop("_TDMIterateModeA", None)
+            state["TDMIterateMode"] = ((1 if state.get("_TDMIterateModeA", False) else 0)
+                                       | (2 if state.get("_TDMIterateModeB", False) else 0))
           pads = {"A": ldsBlockSizePerPadA, "B": ldsBlockSizePerPadB, "MXSA": ldsBlockSizePerPadMXSA, "MXSB": ldsBlockSizePerPadMXSB}
           if state["ProblemType"]["Sparse"]:
             pads["Metadata"] = ldsBlockSizePerPadMetadata
@@ -5157,12 +5267,9 @@ class Solution(collections.abc.Mapping):
             if val == 0: continue
             err = ldsBlockError(val)
             if err:
-              hint = ("WaveTileContiguousA disables A iterate; reduce DepthU or disable WaveTileContiguousA."
-                      if tc == "A" and state.get("WaveTileContiguousA")
-                      else "Set TDMIterateMode or reduce DepthU / VectorWidth.")
               reject(state, printRejectionReason,
                      f"LdsBlockSizePerPad{tc}={val}: {err} for the TDM pad_interval "
-                     f"field. {hint}")
+                     "field. Set TDMIterateMode or reduce DepthU / VectorWidth.")
               return
 
       def calcMXSLdsBlockSizePerPad(tc: str, lrvw: int) -> int:
@@ -5174,7 +5281,7 @@ class Solution(collections.abc.Mapping):
           mxBlock = state["ProblemType"]["MXBlock%s"%subTc]
           if not mxBlock:
             return 0
-          vectorWidth = mxReadVectorWidth(state, tc) if state.get("WaveTileContiguousA") and tc == "MXSA" else state["VectorWidth%s"%subTc]
+          vectorWidth = mxReadVectorWidth(state, tc) if state.get("_WaveTileContiguousA") and tc == "MXSA" else state["VectorWidth%s"%subTc]
           return get_mxs_mt_config(state["MatrixInstK"], mxBlock,
                                    vectorWidth, "perBlock")
         return 0
@@ -5244,7 +5351,7 @@ class Solution(collections.abc.Mapping):
         if LdsBlockSizePerPad == -1:
           if state["EnableMatrixInstruction"] and tmpBpe != 0.75:
             if state["UnrollMajorLDS%s"%tc]:
-              rowStride = 1 if tc == "A" and state.get("WaveTileContiguousA") else state["VectorWidth%s"%tc]
+              rowStride = 1 if tc == "A" and state.get("_WaveTileContiguousA") else state["VectorWidth%s"%tc]
               LdsBlockSizePerPad = roundUpToNearestMultiple(int(state["_DepthU%s"%tc] * tmpBpe), multiple)
               if state["_DepthU%s"%tc] * tmpBpe * rowStride > multiple:
                 LdsBlockSizePerPad = roundUpToNearestMultiple(int(state["_DepthU%s"%tc] * tmpBpe * rowStride), multiple)
@@ -6238,7 +6345,7 @@ class Solution(collections.abc.Mapping):
 
     # Default GlobalStoreVectorWidth
     if state["StoreVectorWidth"] == -1:
-      if state.get("WaveTileContiguousA") and state["EnableMatrixInstruction"]:
+      if state.get("_WaveTileContiguousA") and state["EnableMatrixInstruction"]:
         # Wider stores would need results from another lane.
         state["StoreVectorWidth"] = 1 if state["SourceSwap"] else state["MIOutputVectorWidth"]
       elif state["SourceSwap"]:
@@ -6273,7 +6380,7 @@ class Solution(collections.abc.Mapping):
     if state["EnableMatrixInstruction"]:
       for tc in ("A", "B"):
         vw = state["VectorWidth%s" % tc]
-        if tc == "A" and state.get("WaveTileContiguousA"):
+        if tc == "A" and state.get("_WaveTileContiguousA"):
           continue
         if vw < 1 or (vw & (vw - 1)) != 0:
           reject(state, printRejectionReason,
@@ -6289,11 +6396,11 @@ class Solution(collections.abc.Mapping):
              % (svw, state["VectorWidthA"]))
       return
 
-    if state.get("WaveTileContiguousA") and state["EnableMatrixInstruction"]:
+    if state.get("_WaveTileContiguousA") and state["EnableMatrixInstruction"]:
       nativeStoreWidth = 1 if state["SourceSwap"] else state["MIOutputVectorWidth"]
       if state["StoreVectorWidth"] > nativeStoreWidth:
         reject(state, printRejectionReason,
-               "WaveTileContiguousA requires StoreVectorWidth <= %u for direct stores; requested %u"
+               "_WaveTileContiguousA requires StoreVectorWidth <= %u for direct stores; requested %u"
                % (nativeStoreWidth, state["StoreVectorWidth"]))
         return
 
@@ -7447,7 +7554,7 @@ class Solution(collections.abc.Mapping):
       # Aligned interleave grows the per-buffer block; keep it only if it still double-buffers
       # within MaxLDS, else disable (a too-tight forced kernel is rejected below, not run baseline).
       # Contiguous A uses the paired-buffer budget checked below.
-      if _segAligned and not state.get("WaveTileContiguousA"):
+      if _segAligned and not state.get("_WaveTileContiguousA"):
         _ok, _inflated = segAlignedBudget(_segRes["blockSpan"], numLdsBlk, offsetBlk, state["MaxLDS"])
         if _ok:
           offsetBlk = _inflated   # already a power of two -> roundup below is a no-op
@@ -7602,14 +7709,14 @@ class Solution(collections.abc.Mapping):
     # Tight layouts pair each component's ping/pong buffers when supported. Persistent
     # kernels retain their existing unpaired interleave if pairing is unavailable;
     # those that cannot afford the swap-mask SGPRs skip the attempt entirely.
-    if state["LDSSegmentInterleave"] == 1 and not state["TDMSplit"] and (not _segAligned or state.get("WaveTileContiguousA")) \
+    _pairedCapacityExceeded = False
+    if state["LDSSegmentInterleave"] == 1 and not state["TDMSplit"] and (not _segAligned or state.get("_WaveTileContiguousA")) \
         and not (isPersistent(state) and segPersistentKeepsUnpaired(state)):
       _pairedReason = None if state["LDSSegmentBRotate"] else segPairedReason(state)
       if _pairedReason is None:
         _pairedOffsets = segPairedOffsets(state)
+        _pairedCapacityExceeded = _pairedOffsets is None
         _pairedReason = "layout exceeds MaxLDS" if _pairedOffsets is None else segPairedLayoutReason(state, _pairedOffsets)
-      if _pairedReason is None and _segRequested == -1 and _pairedOffsets["pairedUsedBytes"] > ldsNumBytesAB:
-        _pairedReason = "paired layout needs more LDS than the ordinary layout"
       if _pairedReason is None:
         state["LDSSegInterleaveOffsets"] = _pairedOffsets
         state["StoreSwapAddr"] = True
@@ -7617,6 +7724,8 @@ class Solution(collections.abc.Mapping):
       elif state["LDSSegmentBRotate"] or (_segRequested == 1 and not isPersistent(state)):
         # Non-persistent explicit tight interleave and tight B rotation require pairing.
         _parameter = "LDSSegmentBRotate" if state["LDSSegmentBRotate"] else "LDSSegmentInterleave=1"
+        if _pairedCapacityExceeded:
+          state["ValidDepthU"] = False  # A smaller DepthU may fit the paired buffers.
         reject(state, printRejectionReason, "%s requires paired LDS placement: %s" % (_parameter, _pairedReason))
         return
       elif not isPersistent(state):
@@ -7625,16 +7734,20 @@ class Solution(collections.abc.Mapping):
         state["LDSSegmentInterleave"] = 0
     # Contiguous A skips the aligned unpaired buffer-stride reservation above.
     # Reject both a failed pairing attempt and persistent paths that skip it.
-    if state.get("WaveTileContiguousA") and state["LDSSegmentInterleave"] == 1 \
+    if state.get("_WaveTileContiguousA") and state["LDSSegmentInterleave"] == 1 \
         and not state["LDSSegInterleaveOffsets"].get("pairedBuffers"):
+      if _pairedCapacityExceeded:
+        state["ValidDepthU"] = False
       reject(state, printRejectionReason,
-             "WaveTileContiguousA with LDSSegmentInterleave requires paired LDS buffers; "
+             "_WaveTileContiguousA with LDSSegmentInterleave requires paired LDS buffers; "
              "unpaired fallback is not supported")
       return
     if state["LDSSegmentInterleave"] == 0 and not state["TDMSplit"]:
       state["LDSSegInterleaveOffsets"] = {}
 
     # lds size is the greater of the two
+    if layoutInfo is not None:
+      layoutInfo["ldsBytesAB"] = ldsNumBytesAB
     ldsNumBytes = max(ldsNumBytesAB, ldsNumBytesReduction, ldsNumBytesOccupancy)
     # With PAP the next tile's prefetched A/B banks are live while the epilogue
     # runs, so the LocalSplitU reduction scratch, which otherwise starts at LDS 0,
@@ -7999,7 +8112,7 @@ class Solution(collections.abc.Mapping):
     state["LdsBytesNoAmax"] = ldsNumBytes
     ldsNumBytes += ldsAmaxDBytes
 
-    if state.get("WaveTileContiguousA"):
+    if state.get("_WaveTileContiguousA"):
       pt = state["ProblemType"]
       supported = (tuple(state["ISA"]) == (12, 5, 0)
                    and (state["MatrixInstM"], state["MatrixInstN"]) in
@@ -8029,10 +8142,12 @@ class Solution(collections.abc.Mapping):
                       and pt.get("MXBlockFreeA", 1) == 1
                       and not state.get("DirectToVgprMXSA"))
       if not supported:
-        reject(state, printRejectionReason, "WaveTileContiguousA: unsupported read/store layout or padding phase")
+        reject(state, printRejectionReason, "_WaveTileContiguousA: unsupported read/store layout or padding phase")
         return
 
     state["LdsNumBytes"] = ldsNumBytes
+    if layoutInfo is not None:
+      layoutInfo["ldsBytes"] = ldsNumBytes
     ldsSize = ldsNumBytes
     if ldsSize > state["MaxLDS"]:
       ldsWhy = ""
