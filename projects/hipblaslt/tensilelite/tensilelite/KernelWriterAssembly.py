@@ -9010,7 +9010,6 @@ class KernelWriterAssembly(KernelWriter):
       do = doA if  tc == "A" else doB
       strSize = "SizeI" if tc == "A" else "SizeJ"
       strMacroTile = "MacroTile0" if tc == "A" else "MacroTile1"
-      strWG = "WorkGroup0" if tc == "A" else "WorkGroup1"
       tP = tPA if tc == "A" else tPB
       nlp = nlpA if tc == "A" else nlpB
       nlc = nlcA if tc == "A" else nlcB
@@ -9032,22 +9031,15 @@ class KernelWriterAssembly(KernelWriter):
 
       loopIdx = self.states.unrollIdx
       if do:
-        imod.addComment("Calculate %s %% %s"%(strSize, strMacroTile))
-        imod.add(SMulI32(dst=sgpr(sTmp0), src0=sgpr(strWG), src1=kernel[strMacroTile], \
-                         comment="Calculate the remaining dimension along I/J direction."))
-        imod.add(SSubU32(dst=sgpr(sTmp0), src0=sgpr(strSize), src1=sgpr(sTmp0), \
-                         comment="Calculate the remaining dimension along I/J direction."))
-        imod.add(SMulI32(dst=sgpr(sTmp0), src0=sgpr(sTmp0), src1=int(tP["bpeGR"]), \
-                         comment="In bytes"))
         imod.add(SAndB32(dst=sgpr(sTmp1), src0=sgpr("SizeL"), src1=(kernel["DepthU"] - 1), \
                          comment="Calculate the remaining dimension along L direction."))
         imod.add(SLShiftRightB32(dst=sgpr(sx2Tmp1), shiftHex=hex(log2(lsc)), \
                                  src=sgpr(sTmp1), comment="Divided by lsc(%s)"%(lsc)))
-        imod.add(self.s_mul_u64_u32(sgpr(sValidBytes), sgpr(sReloadFlag), sgpr(sTmp0), sgpr(sTmp1), \
-                               comment="Calculate total number of valid elements."))
-        imod.add(SCmpGtU32(src0=sgpr(sReloadFlag), src1=0))
-        imod.add(SCMovB32(dst=sgpr(sValidBytes), src=hex(0xFFFFFFFF), \
-                          comment="If valid elements > max(U32), set the value to max"))
+        # Rows are StrideI apart, not SizeL % DU, so rows * (SizeL % DU) undercounts a padded tile.
+        # Srd+2 already holds the bytes from the tail-loop base to the tensor end, plus the prepad.
+        imod.add(SSubU32(dst=sgpr(sValidBytes), src0=sgpr("Srd%s+2"%tc), \
+                         src1=int(self.states.srdShiftLeft[tc] * tP["bpeGR"]), \
+                         comment="Total valid bytes = buffer limit - prepad"))
 
         if (kernel[strWSGR] == 0):
           tmpSgpr = sTmp0
