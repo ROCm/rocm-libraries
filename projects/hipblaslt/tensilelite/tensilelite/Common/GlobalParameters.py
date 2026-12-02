@@ -600,6 +600,7 @@ defaultBenchmarkCommonParameters = [
     {"UseSubtileImpl": [False]},
     {"StoreCachelineAlign": [True]},
     {"A2ASubRounds": [1]},
+    {"A2APeerGroups": [0]},
     {"UseSgprForGRO": [-1]},
     {"UseInstOffsetForGRO": [0]},
     {"AssertSummationElementMultiple": [1]},
@@ -715,6 +716,7 @@ defaultBenchmarkCommonParameters = [
     {"TDMInst": [0]},
     {"TDMSplit": [False]},
     {"TDMLoadWaveSync": [False]},
+    {"TDMStoreInst": [False]},
     {"MXScaleFormat": ["Auto"]},
     {"MXLoadInst": ["Auto"]},
     # SwInstructionPrefetch — StinkyTofu software instruction-prefetch mode (single integer):
