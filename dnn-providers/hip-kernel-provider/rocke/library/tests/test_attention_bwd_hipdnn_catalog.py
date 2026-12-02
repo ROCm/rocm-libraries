@@ -18,8 +18,15 @@ import collections
 
 import pytest
 
+from dispatch.attention_bwd import hipdnn as _hipdnn
+from dispatch.attention_bwd import hipdnn_catalog as _catalog_mod
+from dispatch.attention_bwd.dense_tuning import dense_spec_legality
 from dispatch.attention_bwd.hipdnn import (
+    DENSE_FAMILY,
+    DENSE_SHAPE_FIELDS,
+    DENSE_SHAPE_WILDCARD,
     ENGINE_ARCHS,
+    GENERAL_FAMILY,
     engine_verdict,
     from_hipdnn_graph,
     main_fields,
@@ -31,6 +38,8 @@ from dispatch.attention_bwd.hipdnn_catalog import (
     CLASS_FIELDS,
     catalog_rows,
     default_block_n,
+    dense_declines,
+    dense_rows,
     prep_rows,
     row_key,
 )
@@ -51,8 +60,12 @@ _AOT_BUDGET_PER_PACK = 1000
 
 
 def _binaries(arch):
+    """Distinct code objects of the general rows, by stage. The dense rows are
+    counted on their own (:data:`_BINARIES` is the general catalog's shape)."""
     out = collections.defaultdict(set)
     for r in catalog_rows(arch):
+        if r.family != GENERAL_FAMILY:
+            continue
         out["prep"].add(r.kernels["prep"])
         out["main"].add(r.kernels["main"])
         if r.dq_spec is not None:
@@ -80,7 +93,8 @@ def test_rows_are_unique_and_ordered(arch):
     ids = {i for i, _k, _s in tuned_keys(arch)} | {0}
     for r in rows:
         assert r.arch == arch and r.tuning_key_id in ids
-        want = "main_splitdq_" if r.dq_mode == "split" else "main_"
+        stem = "dense" if r.family == DENSE_FAMILY else "main"
+        want = f"{stem}_splitdq_" if r.dq_mode == "split" else f"{stem}_"
         assert r.pack == want + arch
         assert r.kernels["convert_dk"] == r.kernels["convert_dv"]
         assert (r.dq_spec is None) == (r.dq_mode == "atomic")
@@ -92,11 +106,18 @@ def test_rows_are_unique_and_ordered(arch):
 @pytest.mark.parametrize("arch", ENGINE_ARCHS)
 def test_every_kernel_passes_its_support_predicate(arch):
     for r in catalog_rows(arch):
-        for name, ok in (
-            ("main", supports_attn_bwd_main(r.main_spec, arch=arch)),
+        checks = [
             ("prep", supports_attn_bwd_prep(r.prep_spec, arch=arch)),
             ("convert", supports_attn_bwd_convert(r.convert_spec, arch=arch)),
-        ):
+        ]
+        if r.family == DENSE_FAMILY:
+            # the dense family's legality verdict, the analogue of the
+            # general builders' support predicates
+            legality = dense_spec_legality(r.main_spec, arch)
+            assert legality == "legal", (r.kernels["main"], legality)
+        else:
+            checks.append(("main", supports_attn_bwd_main(r.main_spec, arch=arch)))
+        for name, ok in checks:
             assert ok == (True, ""), (name, r.kernels, ok)
         if r.dq_spec is not None:
             assert supports_attn_bwd_dq(r.dq_spec, arch=arch) == (True, "")
@@ -171,3 +192,123 @@ def test_default_block_n_is_the_default_geometry():
             assert r.main_block_n == default_block_n(
                 "gfx942", r.head_size, r.dtype, r.stage_vec, r.seq_mode
             )
+
+
+# --------------------------------------------------------------------------- dense rows
+# The shipped tuned dense table holds no entry the engine can offer yet (every
+# one plans another prep launch or another workspace than the engine's own
+# pick, which the shared slot forbids), so the dense path is exercised against
+# an injected table. `test_dense_keys_are_rows_or_recorded_declines` is what
+# holds the shipped table and the catalog to each other.
+
+_DENSE_KEY = (
+    "gfx950",
+    (4096, 4096, 64, 8, 128, "bf16", "bshd", "causal_tl", (-1, 0, False)),
+)
+_DENSE_CODES = (
+    "DENSE_INELIGIBLE",
+    "DENSE_UNTUNED",
+    "DENSE_UNPLANNABLE",
+    "DENSE_PREP",
+    "DENSE_WORKSPACE",
+)
+
+
+@pytest.fixture
+def admissible_dense_table(monkeypatch):
+    """One tuned dense entry the engine admits: the shipped gfx950 causal_tl
+    entry without its `g_split`, so its dK / dV mode and workspace are the
+    engine's own pick's."""
+    from dispatch.attention_bwd import gfx950_tuning
+
+    knobs = {
+        k: v
+        for k, v in gfx950_tuning.DENSE_TUNED[_DENSE_KEY].items()
+        if k != "g_split"
+    }
+    table = {_DENSE_KEY: knobs}
+    for mod in (_hipdnn, _catalog_mod):
+        monkeypatch.setattr(mod, "engine_dense_table", lambda: table, raising=True)
+    monkeypatch.setattr(
+        _hipdnn, "_engine_dense_policy", _hipdnn._engine_dense_policy.__wrapped__
+    )
+    _catalog_mod._catalog.cache_clear()
+    yield table
+    _catalog_mod._catalog.cache_clear()
+
+
+@pytest.mark.parametrize("arch", ENGINE_ARCHS)
+def test_dense_keys_are_rows_or_recorded_declines(arch):
+    """Every tuned dense key is either a catalog row or carries a reason."""
+    from dispatch.attention_bwd.hipdnn import engine_dense_table
+
+    keys = {k for (a, k) in engine_dense_table() if a == arch}
+    served = {r.shape_key for r in dense_rows(arch)}
+    declined = dense_declines(arch)
+    assert set(declined) <= keys
+    assert len(served) + len(declined) == len(keys)
+    for key, why in declined.items():
+        assert why.split(":")[0] in _DENSE_CODES, (key, why)
+
+
+@pytest.mark.parametrize("arch", ENGINE_ARCHS)
+def test_general_rows_carry_the_wildcard_shape(arch):
+    for r in catalog_rows(arch):
+        if r.family == GENERAL_FAMILY:
+            assert r.shape == DENSE_SHAPE_WILDCARD
+            assert r.main_kmd["family"] == GENERAL_FAMILY
+
+
+def test_an_admissible_entry_becomes_a_dense_row(admissible_dense_table):
+    rows = dense_rows("gfx950")
+    assert dense_declines("gfx950") == {}
+    assert len(rows) == 1
+    (row,) = rows
+    _arch, key = _DENSE_KEY
+    s_q, s_kv, h_q, h_k, d, dtype, layout, _mask, _band = key
+    assert row.family == DENSE_FAMILY
+    assert row.pack == "dense_gfx950"
+    assert row.shape == {
+        "seqlen_q": s_q,
+        "seqlen_kv": s_kv,
+        "num_query_heads": h_q,
+        "num_kv_heads": h_k,
+        "layout": layout,
+    }
+    assert row.dtype == dtype and row.head_size == d
+    # the shape is in the kernel's own name: one code object per shape
+    assert f"sq{s_q}_sk{s_kv}_hq{h_q}_hk{h_k}" in row.kernels["main"]
+    assert row.main_kmd["family"] == DENSE_FAMILY
+
+
+def test_a_dense_row_shares_the_general_pick_s_prep_and_workspace(
+    admissible_dense_table,
+):
+    """The rule the shared prep slot and shared workspace impose."""
+    from dispatch.attention_bwd.hipdnn import dense_admissible, engine_dense_verdict
+
+    (row,) = dense_rows("gfx950")
+    req = row.representative
+    _c, _d, general = engine_verdict(req, "gfx950")
+    code, detail, dense = engine_dense_verdict(req, "gfx950")
+    assert (code, detail) == ("OK", "")
+    assert dense_admissible(general, dense) == ("OK", "")
+    assert general.workspace_bytes == dense.workspace_bytes
+    assert dict(general.workspace_layout) == dict(dense.workspace_layout)
+    prep = [s for s in dense.launches if s.stage == "prep"]
+    assert [s.kernel for s in prep] == [row.kernels["prep"]]
+
+
+def test_a_dense_row_keeps_the_class_of_the_general_pick(admissible_dense_table):
+    """A dense kernel is ranked against the general ones of its own class, so
+    every pinned class field has to agree with the engine's own pick."""
+    from dispatch.attention_bwd.hipdnn import MAIN_PINNED_FIELDS
+
+    (row,) = dense_rows("gfx950")
+    _c, _d, general = engine_verdict(row.representative, "gfx950")
+    want = main_fields(general)
+    got = row.main_kmd
+    for field in MAIN_PINNED_FIELDS:
+        assert got[field] == want[field], field
+    assert got["family"] != want["family"]
+    assert all(want[f] == DENSE_SHAPE_WILDCARD[f] for f in DENSE_SHAPE_FIELDS)
