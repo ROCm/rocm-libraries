@@ -1239,8 +1239,8 @@ data_type_t lds_dtype_a(const problem_t& problem, const hardware_t& hardware) {
 }
 
 // MALL and DRAM rates (hardware_t::mem2_perf_ratio / mem3_perf_ratio) the tile model uses for
-// a problem: on gfx1151 a W4A16 problem keeps the rates its constants were fitted with
-// (w4a16_params_t::GFX1151_FIT_*_RATE_SCALE).
+// a problem: on gfx1151 and gfx1150 a W4A16 problem keeps the rates its constants were fitted
+// with (w4a16_params_t::GFX1151_FIT_*_RATE_SCALE, GFX1150_FIT_DRAM_RATE_SCALE).
 static bool uses_w4a16_fit_rates(const problem_t& problem, const hardware_t& hardware) {
   return hardware.arch == hardware_t::architecture_t::gfx1151 && is_w4a16(problem, hardware);
 }
@@ -1249,6 +1249,8 @@ static double mall_rate(const problem_t& problem, const hardware_t& hardware) {
          (uses_w4a16_fit_rates(problem, hardware) ? w4a16_params_t::GFX1151_FIT_MALL_RATE_SCALE : 1.0);
 }
 static double dram_rate(const problem_t& problem, const hardware_t& hardware) {
+  if (hardware.arch == hardware_t::architecture_t::gfx1150 && is_w4a16(problem, hardware))
+    return hardware.mem3_perf_ratio * w4a16_params_t::GFX1150_FIT_DRAM_RATE_SCALE;
   return hardware.mem3_perf_ratio *
          (uses_w4a16_fit_rates(problem, hardware) ? w4a16_params_t::GFX1151_FIT_DRAM_RATE_SCALE : 1.0);
 }
@@ -2004,6 +2006,7 @@ static double compute_memory_latency_cdna5(const problem_t& problem,
 }
 
 // Determine the memory latency
+
 double compute_memory_latency(const problem_t& problem,
                               const hardware_t& hardware,
                               const config_t& config,
