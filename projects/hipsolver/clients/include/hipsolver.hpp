@@ -7845,116 +7845,136 @@ inline hipsolverStatus_t hipsolver_getrs(testAPI_t               API,
 // normal and strided_batched
 inline hipsolverStatus_t hipsolver_potrf_bufferSize(testAPI_t           API,
                                                     hipsolverHandle_t   handle,
+                                                    hipsolverDnParams_t params,
                                                     hipsolverFillMode_t uplo,
                                                     int                 n,
                                                     float*              A,
                                                     int                 lda,
-                                                    int*                lwork,
+                                                    int*                lworkOnDevice,
+                                                    int*                lworkOnHost,
                                                     int                 bc)
 {
+    *lworkOnHost = 0;
     switch(API)
     {
     case API_NORMAL:
-        return hipsolverSpotrf_bufferSize(handle, uplo, n, A, lda, lwork);
+        return hipsolverSpotrf_bufferSize(handle, uplo, n, A, lda, lworkOnDevice);
     case API_FORTRAN:
-        return hipsolverSpotrf_bufferSizeFortran(handle, uplo, n, A, lda, lwork);
+        return hipsolverSpotrf_bufferSizeFortran(handle, uplo, n, A, lda, lworkOnDevice);
     case API_COMPAT:
-        return hipsolverDnSpotrf_bufferSize(handle, uplo, n, A, lda, lwork);
+        return hipsolverDnSpotrf_bufferSize(handle, uplo, n, A, lda, lworkOnDevice);
     default:
-        *lwork = 0;
+        *lworkOnDevice = 0;
         return HIPSOLVER_STATUS_NOT_SUPPORTED;
     }
 }
 
 inline hipsolverStatus_t hipsolver_potrf_bufferSize(testAPI_t           API,
                                                     hipsolverHandle_t   handle,
+                                                    hipsolverDnParams_t params,
                                                     hipsolverFillMode_t uplo,
                                                     int                 n,
                                                     double*             A,
                                                     int                 lda,
-                                                    int*                lwork,
+                                                    int*                lworkOnDevice,
+                                                    int*                lworkOnHost,
                                                     int                 bc)
 {
+    *lworkOnHost = 0;
     switch(API)
     {
     case API_NORMAL:
-        return hipsolverDpotrf_bufferSize(handle, uplo, n, A, lda, lwork);
+        return hipsolverDpotrf_bufferSize(handle, uplo, n, A, lda, lworkOnDevice);
     case API_FORTRAN:
-        return hipsolverDpotrf_bufferSizeFortran(handle, uplo, n, A, lda, lwork);
+        return hipsolverDpotrf_bufferSizeFortran(handle, uplo, n, A, lda, lworkOnDevice);
     case API_COMPAT:
-        return hipsolverDnDpotrf_bufferSize(handle, uplo, n, A, lda, lwork);
+        return hipsolverDnDpotrf_bufferSize(handle, uplo, n, A, lda, lworkOnDevice);
     default:
-        *lwork = 0;
+        *lworkOnDevice = 0;
         return HIPSOLVER_STATUS_NOT_SUPPORTED;
     }
 }
 
 inline hipsolverStatus_t hipsolver_potrf_bufferSize(testAPI_t           API,
                                                     hipsolverHandle_t   handle,
+                                                    hipsolverDnParams_t params,
                                                     hipsolverFillMode_t uplo,
                                                     int                 n,
                                                     hipsolverComplex*   A,
                                                     int                 lda,
-                                                    int*                lwork,
+                                                    int*                lworkOnDevice,
+                                                    int*                lworkOnHost,
                                                     int                 bc)
 {
+    *lworkOnHost = 0;
     switch(API)
     {
     case API_NORMAL:
-        return hipsolverCpotrf_bufferSize(handle, uplo, n, (hipFloatComplex*)A, lda, lwork);
+        return hipsolverCpotrf_bufferSize(handle, uplo, n, (hipFloatComplex*)A, lda, lworkOnDevice);
     case API_FORTRAN:
-        return hipsolverCpotrf_bufferSizeFortran(handle, uplo, n, (hipFloatComplex*)A, lda, lwork);
+        return hipsolverCpotrf_bufferSizeFortran(
+            handle, uplo, n, (hipFloatComplex*)A, lda, lworkOnDevice);
     case API_COMPAT:
-        return hipsolverDnCpotrf_bufferSize(handle, uplo, n, (hipFloatComplex*)A, lda, lwork);
+        return hipsolverDnCpotrf_bufferSize(
+            handle, uplo, n, (hipFloatComplex*)A, lda, lworkOnDevice);
     default:
-        *lwork = 0;
+        *lworkOnDevice = 0;
         return HIPSOLVER_STATUS_NOT_SUPPORTED;
     }
 }
 
 inline hipsolverStatus_t hipsolver_potrf_bufferSize(testAPI_t               API,
                                                     hipsolverHandle_t       handle,
+                                                    hipsolverDnParams_t     params,
                                                     hipsolverFillMode_t     uplo,
                                                     int                     n,
                                                     hipsolverDoubleComplex* A,
                                                     int                     lda,
-                                                    int*                    lwork,
+                                                    int*                    lworkOnDevice,
+                                                    int*                    lworkOnHost,
                                                     int                     bc)
 {
+    *lworkOnHost = 0;
     switch(API)
     {
     case API_NORMAL:
-        return hipsolverZpotrf_bufferSize(handle, uplo, n, (hipDoubleComplex*)A, lda, lwork);
+        return hipsolverZpotrf_bufferSize(
+            handle, uplo, n, (hipDoubleComplex*)A, lda, lworkOnDevice);
     case API_FORTRAN:
-        return hipsolverZpotrf_bufferSizeFortran(handle, uplo, n, (hipDoubleComplex*)A, lda, lwork);
+        return hipsolverZpotrf_bufferSizeFortran(
+            handle, uplo, n, (hipDoubleComplex*)A, lda, lworkOnDevice);
     case API_COMPAT:
-        return hipsolverDnZpotrf_bufferSize(handle, uplo, n, (hipDoubleComplex*)A, lda, lwork);
+        return hipsolverDnZpotrf_bufferSize(
+            handle, uplo, n, (hipDoubleComplex*)A, lda, lworkOnDevice);
     default:
-        *lwork = 0;
+        *lworkOnDevice = 0;
         return HIPSOLVER_STATUS_NOT_SUPPORTED;
     }
 }
 
 inline hipsolverStatus_t hipsolver_potrf(testAPI_t           API,
                                          hipsolverHandle_t   handle,
+                                         hipsolverDnParams_t params,
                                          hipsolverFillMode_t uplo,
                                          int                 n,
                                          float*              A,
                                          int                 lda,
                                          int                 stA,
-                                         float*              work,
-                                         int                 lwork,
+                                         float*              workOnDevice,
+                                         int                 lworkOnDevice,
+                                         float*              workOnHost,
+                                         int                 lworkOnHost,
                                          int*                info,
                                          int                 bc)
 {
     switch(API)
     {
     case API_NORMAL:
-        return hipsolverSpotrf(handle, uplo, n, A, lda, work, lwork, info);
+        return hipsolverSpotrf(handle, uplo, n, A, lda, workOnDevice, lworkOnDevice, info);
     case API_FORTRAN:
-        return hipsolverSpotrfFortran(handle, uplo, n, A, lda, work, lwork, info);
+        return hipsolverSpotrfFortran(handle, uplo, n, A, lda, workOnDevice, lworkOnDevice, info);
     case API_COMPAT:
-        return hipsolverDnSpotrf(handle, uplo, n, A, lda, work, lwork, info);
+        return hipsolverDnSpotrf(handle, uplo, n, A, lda, workOnDevice, lworkOnDevice, info);
     default:
         return HIPSOLVER_STATUS_NOT_SUPPORTED;
     }
@@ -7962,24 +7982,27 @@ inline hipsolverStatus_t hipsolver_potrf(testAPI_t           API,
 
 inline hipsolverStatus_t hipsolver_potrf(testAPI_t           API,
                                          hipsolverHandle_t   handle,
+                                         hipsolverDnParams_t params,
                                          hipsolverFillMode_t uplo,
                                          int                 n,
                                          double*             A,
                                          int                 lda,
                                          int                 stA,
-                                         double*             work,
-                                         int                 lwork,
+                                         double*             workOnDevice,
+                                         int                 lworkOnDevice,
+                                         double*             workOnHost,
+                                         int                 lworkOnHost,
                                          int*                info,
                                          int                 bc)
 {
     switch(API)
     {
     case API_NORMAL:
-        return hipsolverDpotrf(handle, uplo, n, A, lda, work, lwork, info);
+        return hipsolverDpotrf(handle, uplo, n, A, lda, workOnDevice, lworkOnDevice, info);
     case API_FORTRAN:
-        return hipsolverDpotrfFortran(handle, uplo, n, A, lda, work, lwork, info);
+        return hipsolverDpotrfFortran(handle, uplo, n, A, lda, workOnDevice, lworkOnDevice, info);
     case API_COMPAT:
-        return hipsolverDnDpotrf(handle, uplo, n, A, lda, work, lwork, info);
+        return hipsolverDnDpotrf(handle, uplo, n, A, lda, workOnDevice, lworkOnDevice, info);
     default:
         return HIPSOLVER_STATUS_NOT_SUPPORTED;
     }
@@ -7987,27 +8010,48 @@ inline hipsolverStatus_t hipsolver_potrf(testAPI_t           API,
 
 inline hipsolverStatus_t hipsolver_potrf(testAPI_t           API,
                                          hipsolverHandle_t   handle,
+                                         hipsolverDnParams_t params,
                                          hipsolverFillMode_t uplo,
                                          int                 n,
                                          hipsolverComplex*   A,
                                          int                 lda,
                                          int                 stA,
-                                         hipsolverComplex*   work,
-                                         int                 lwork,
+                                         hipsolverComplex*   workOnDevice,
+                                         int                 lworkOnDevice,
+                                         hipsolverComplex*   workOnHost,
+                                         int                 lworkOnHost,
                                          int*                info,
                                          int                 bc)
 {
     switch(API)
     {
     case API_NORMAL:
-        return hipsolverCpotrf(
-            handle, uplo, n, (hipFloatComplex*)A, lda, (hipFloatComplex*)work, lwork, info);
+        return hipsolverCpotrf(handle,
+                               uplo,
+                               n,
+                               (hipFloatComplex*)A,
+                               lda,
+                               (hipFloatComplex*)workOnDevice,
+                               lworkOnDevice,
+                               info);
     case API_FORTRAN:
-        return hipsolverCpotrfFortran(
-            handle, uplo, n, (hipFloatComplex*)A, lda, (hipFloatComplex*)work, lwork, info);
+        return hipsolverCpotrfFortran(handle,
+                                      uplo,
+                                      n,
+                                      (hipFloatComplex*)A,
+                                      lda,
+                                      (hipFloatComplex*)workOnDevice,
+                                      lworkOnDevice,
+                                      info);
     case API_COMPAT:
-        return hipsolverDnCpotrf(
-            handle, uplo, n, (hipFloatComplex*)A, lda, (hipFloatComplex*)work, lwork, info);
+        return hipsolverDnCpotrf(handle,
+                                 uplo,
+                                 n,
+                                 (hipFloatComplex*)A,
+                                 lda,
+                                 (hipFloatComplex*)workOnDevice,
+                                 lworkOnDevice,
+                                 info);
     default:
         return HIPSOLVER_STATUS_NOT_SUPPORTED;
     }
@@ -8015,27 +8059,285 @@ inline hipsolverStatus_t hipsolver_potrf(testAPI_t           API,
 
 inline hipsolverStatus_t hipsolver_potrf(testAPI_t               API,
                                          hipsolverHandle_t       handle,
+                                         hipsolverDnParams_t     params,
                                          hipsolverFillMode_t     uplo,
                                          int                     n,
                                          hipsolverDoubleComplex* A,
                                          int                     lda,
                                          int                     stA,
-                                         hipsolverDoubleComplex* work,
-                                         int                     lwork,
+                                         hipsolverDoubleComplex* workOnDevice,
+                                         int                     lworkOnDevice,
+                                         hipsolverDoubleComplex* workOnHost,
+                                         int                     lworkOnHost,
                                          int*                    info,
                                          int                     bc)
 {
     switch(API)
     {
     case API_NORMAL:
-        return hipsolverZpotrf(
-            handle, uplo, n, (hipDoubleComplex*)A, lda, (hipDoubleComplex*)work, lwork, info);
+        return hipsolverZpotrf(handle,
+                               uplo,
+                               n,
+                               (hipDoubleComplex*)A,
+                               lda,
+                               (hipDoubleComplex*)workOnDevice,
+                               lworkOnDevice,
+                               info);
     case API_FORTRAN:
-        return hipsolverZpotrfFortran(
-            handle, uplo, n, (hipDoubleComplex*)A, lda, (hipDoubleComplex*)work, lwork, info);
+        return hipsolverZpotrfFortran(handle,
+                                      uplo,
+                                      n,
+                                      (hipDoubleComplex*)A,
+                                      lda,
+                                      (hipDoubleComplex*)workOnDevice,
+                                      lworkOnDevice,
+                                      info);
     case API_COMPAT:
-        return hipsolverDnZpotrf(
-            handle, uplo, n, (hipDoubleComplex*)A, lda, (hipDoubleComplex*)work, lwork, info);
+        return hipsolverDnZpotrf(handle,
+                                 uplo,
+                                 n,
+                                 (hipDoubleComplex*)A,
+                                 lda,
+                                 (hipDoubleComplex*)workOnDevice,
+                                 lworkOnDevice,
+                                 info);
+    default:
+        return HIPSOLVER_STATUS_NOT_SUPPORTED;
+    }
+}
+
+// 64-bit (hipsolverDnXpotrf)
+inline hipsolverStatus_t hipsolver_potrf_bufferSize(testAPI_t           API,
+                                                    hipsolverHandle_t   handle,
+                                                    hipsolverDnParams_t params,
+                                                    hipsolverFillMode_t uplo,
+                                                    int64_t             n,
+                                                    float*              A,
+                                                    int64_t             lda,
+                                                    size_t*             lworkOnDevice,
+                                                    size_t*             lworkOnHost,
+                                                    int                 bc)
+{
+    switch(API)
+    {
+    case API_COMPAT:
+        return hipsolverDnXpotrf_bufferSize(
+            handle, params, uplo, n, HIP_R_32F, A, lda, HIP_R_32F, lworkOnDevice, lworkOnHost);
+    default:
+        *lworkOnDevice = 0;
+        *lworkOnHost   = 0;
+        return HIPSOLVER_STATUS_NOT_SUPPORTED;
+    }
+}
+
+inline hipsolverStatus_t hipsolver_potrf_bufferSize(testAPI_t           API,
+                                                    hipsolverHandle_t   handle,
+                                                    hipsolverDnParams_t params,
+                                                    hipsolverFillMode_t uplo,
+                                                    int64_t             n,
+                                                    double*             A,
+                                                    int64_t             lda,
+                                                    size_t*             lworkOnDevice,
+                                                    size_t*             lworkOnHost,
+                                                    int                 bc)
+{
+    switch(API)
+    {
+    case API_COMPAT:
+        return hipsolverDnXpotrf_bufferSize(
+            handle, params, uplo, n, HIP_R_64F, A, lda, HIP_R_64F, lworkOnDevice, lworkOnHost);
+    default:
+        *lworkOnDevice = 0;
+        *lworkOnHost   = 0;
+        return HIPSOLVER_STATUS_NOT_SUPPORTED;
+    }
+}
+
+inline hipsolverStatus_t hipsolver_potrf_bufferSize(testAPI_t           API,
+                                                    hipsolverHandle_t   handle,
+                                                    hipsolverDnParams_t params,
+                                                    hipsolverFillMode_t uplo,
+                                                    int64_t             n,
+                                                    hipsolverComplex*   A,
+                                                    int64_t             lda,
+                                                    size_t*             lworkOnDevice,
+                                                    size_t*             lworkOnHost,
+                                                    int                 bc)
+{
+    switch(API)
+    {
+    case API_COMPAT:
+        return hipsolverDnXpotrf_bufferSize(
+            handle, params, uplo, n, HIP_C_32F, A, lda, HIP_C_32F, lworkOnDevice, lworkOnHost);
+    default:
+        *lworkOnDevice = 0;
+        *lworkOnHost   = 0;
+        return HIPSOLVER_STATUS_NOT_SUPPORTED;
+    }
+}
+
+inline hipsolverStatus_t hipsolver_potrf_bufferSize(testAPI_t               API,
+                                                    hipsolverHandle_t       handle,
+                                                    hipsolverDnParams_t     params,
+                                                    hipsolverFillMode_t     uplo,
+                                                    int64_t                 n,
+                                                    hipsolverDoubleComplex* A,
+                                                    int64_t                 lda,
+                                                    size_t*                 lworkOnDevice,
+                                                    size_t*                 lworkOnHost,
+                                                    int                     bc)
+{
+    switch(API)
+    {
+    case API_COMPAT:
+        return hipsolverDnXpotrf_bufferSize(
+            handle, params, uplo, n, HIP_C_64F, A, lda, HIP_C_64F, lworkOnDevice, lworkOnHost);
+    default:
+        *lworkOnDevice = 0;
+        *lworkOnHost   = 0;
+        return HIPSOLVER_STATUS_NOT_SUPPORTED;
+    }
+}
+
+inline hipsolverStatus_t hipsolver_potrf(testAPI_t           API,
+                                         hipsolverHandle_t   handle,
+                                         hipsolverDnParams_t params,
+                                         hipsolverFillMode_t uplo,
+                                         int64_t             n,
+                                         float*              A,
+                                         int64_t             lda,
+                                         int64_t             stA,
+                                         float*              workOnDevice,
+                                         size_t              lworkOnDevice,
+                                         float*              workOnHost,
+                                         size_t              lworkOnHost,
+                                         int*                info,
+                                         int                 bc)
+{
+    switch(API)
+    {
+    case API_COMPAT:
+        return hipsolverDnXpotrf(handle,
+                                 params,
+                                 uplo,
+                                 n,
+                                 HIP_R_32F,
+                                 A,
+                                 lda,
+                                 HIP_R_32F,
+                                 workOnDevice,
+                                 lworkOnDevice,
+                                 workOnHost,
+                                 lworkOnHost,
+                                 info);
+    default:
+        return HIPSOLVER_STATUS_NOT_SUPPORTED;
+    }
+}
+
+inline hipsolverStatus_t hipsolver_potrf(testAPI_t           API,
+                                         hipsolverHandle_t   handle,
+                                         hipsolverDnParams_t params,
+                                         hipsolverFillMode_t uplo,
+                                         int64_t             n,
+                                         double*             A,
+                                         int64_t             lda,
+                                         int64_t             stA,
+                                         double*             workOnDevice,
+                                         size_t              lworkOnDevice,
+                                         double*             workOnHost,
+                                         size_t              lworkOnHost,
+                                         int*                info,
+                                         int                 bc)
+{
+    switch(API)
+    {
+    case API_COMPAT:
+        return hipsolverDnXpotrf(handle,
+                                 params,
+                                 uplo,
+                                 n,
+                                 HIP_R_64F,
+                                 A,
+                                 lda,
+                                 HIP_R_64F,
+                                 workOnDevice,
+                                 lworkOnDevice,
+                                 workOnHost,
+                                 lworkOnHost,
+                                 info);
+    default:
+        return HIPSOLVER_STATUS_NOT_SUPPORTED;
+    }
+}
+
+inline hipsolverStatus_t hipsolver_potrf(testAPI_t           API,
+                                         hipsolverHandle_t   handle,
+                                         hipsolverDnParams_t params,
+                                         hipsolverFillMode_t uplo,
+                                         int64_t             n,
+                                         hipsolverComplex*   A,
+                                         int64_t             lda,
+                                         int64_t             stA,
+                                         hipsolverComplex*   workOnDevice,
+                                         size_t              lworkOnDevice,
+                                         hipsolverComplex*   workOnHost,
+                                         size_t              lworkOnHost,
+                                         int*                info,
+                                         int                 bc)
+{
+    switch(API)
+    {
+    case API_COMPAT:
+        return hipsolverDnXpotrf(handle,
+                                 params,
+                                 uplo,
+                                 n,
+                                 HIP_C_32F,
+                                 A,
+                                 lda,
+                                 HIP_C_32F,
+                                 workOnDevice,
+                                 lworkOnDevice,
+                                 workOnHost,
+                                 lworkOnHost,
+                                 info);
+    default:
+        return HIPSOLVER_STATUS_NOT_SUPPORTED;
+    }
+}
+
+inline hipsolverStatus_t hipsolver_potrf(testAPI_t               API,
+                                         hipsolverHandle_t       handle,
+                                         hipsolverDnParams_t     params,
+                                         hipsolverFillMode_t     uplo,
+                                         int64_t                 n,
+                                         hipsolverDoubleComplex* A,
+                                         int64_t                 lda,
+                                         int64_t                 stA,
+                                         hipsolverDoubleComplex* workOnDevice,
+                                         size_t                  lworkOnDevice,
+                                         hipsolverDoubleComplex* workOnHost,
+                                         size_t                  lworkOnHost,
+                                         int*                    info,
+                                         int                     bc)
+{
+    switch(API)
+    {
+    case API_COMPAT:
+        return hipsolverDnXpotrf(handle,
+                                 params,
+                                 uplo,
+                                 n,
+                                 HIP_C_64F,
+                                 A,
+                                 lda,
+                                 HIP_C_64F,
+                                 workOnDevice,
+                                 lworkOnDevice,
+                                 workOnHost,
+                                 lworkOnHost,
+                                 info);
     default:
         return HIPSOLVER_STATUS_NOT_SUPPORTED;
     }
@@ -8044,110 +8346,127 @@ inline hipsolverStatus_t hipsolver_potrf(testAPI_t               API,
 // batched
 inline hipsolverStatus_t hipsolver_potrf_bufferSize(testAPI_t           API,
                                                     hipsolverHandle_t   handle,
+                                                    hipsolverDnParams_t params,
                                                     hipsolverFillMode_t uplo,
                                                     int                 n,
                                                     float*              A[],
                                                     int                 lda,
-                                                    int*                lwork,
+                                                    int*                lworkOnDevice,
+                                                    int*                lworkOnHost,
                                                     int                 bc)
 {
+    *lworkOnHost = 0;
     switch(API)
     {
     case API_NORMAL:
-        return hipsolverSpotrfBatched_bufferSize(handle, uplo, n, A, lda, lwork, bc);
+        return hipsolverSpotrfBatched_bufferSize(handle, uplo, n, A, lda, lworkOnDevice, bc);
     case API_FORTRAN:
-        return hipsolverSpotrfBatched_bufferSizeFortran(handle, uplo, n, A, lda, lwork, bc);
+        return hipsolverSpotrfBatched_bufferSizeFortran(handle, uplo, n, A, lda, lworkOnDevice, bc);
     default:
-        *lwork = 0;
+        *lworkOnDevice = 0;
         return HIPSOLVER_STATUS_NOT_SUPPORTED;
     }
 }
 
 inline hipsolverStatus_t hipsolver_potrf_bufferSize(testAPI_t           API,
                                                     hipsolverHandle_t   handle,
+                                                    hipsolverDnParams_t params,
                                                     hipsolverFillMode_t uplo,
                                                     int                 n,
                                                     double*             A[],
                                                     int                 lda,
-                                                    int*                lwork,
+                                                    int*                lworkOnDevice,
+                                                    int*                lworkOnHost,
                                                     int                 bc)
 {
+    *lworkOnHost = 0;
     switch(API)
     {
     case API_NORMAL:
-        return hipsolverDpotrfBatched_bufferSize(handle, uplo, n, A, lda, lwork, bc);
+        return hipsolverDpotrfBatched_bufferSize(handle, uplo, n, A, lda, lworkOnDevice, bc);
     case API_FORTRAN:
-        return hipsolverDpotrfBatched_bufferSizeFortran(handle, uplo, n, A, lda, lwork, bc);
+        return hipsolverDpotrfBatched_bufferSizeFortran(handle, uplo, n, A, lda, lworkOnDevice, bc);
     default:
-        *lwork = 0;
+        *lworkOnDevice = 0;
         return HIPSOLVER_STATUS_NOT_SUPPORTED;
     }
 }
 
 inline hipsolverStatus_t hipsolver_potrf_bufferSize(testAPI_t           API,
                                                     hipsolverHandle_t   handle,
+                                                    hipsolverDnParams_t params,
                                                     hipsolverFillMode_t uplo,
                                                     int                 n,
                                                     hipsolverComplex*   A[],
                                                     int                 lda,
-                                                    int*                lwork,
+                                                    int*                lworkOnDevice,
+                                                    int*                lworkOnHost,
                                                     int                 bc)
 {
+    *lworkOnHost = 0;
     switch(API)
     {
     case API_NORMAL:
         return hipsolverCpotrfBatched_bufferSize(
-            handle, uplo, n, (hipFloatComplex**)A, lda, lwork, bc);
+            handle, uplo, n, (hipFloatComplex**)A, lda, lworkOnDevice, bc);
     case API_FORTRAN:
         return hipsolverCpotrfBatched_bufferSizeFortran(
-            handle, uplo, n, (hipFloatComplex**)A, lda, lwork, bc);
+            handle, uplo, n, (hipFloatComplex**)A, lda, lworkOnDevice, bc);
     default:
-        *lwork = 0;
+        *lworkOnDevice = 0;
         return HIPSOLVER_STATUS_NOT_SUPPORTED;
     }
 }
 
 inline hipsolverStatus_t hipsolver_potrf_bufferSize(testAPI_t               API,
                                                     hipsolverHandle_t       handle,
+                                                    hipsolverDnParams_t     params,
                                                     hipsolverFillMode_t     uplo,
                                                     int                     n,
                                                     hipsolverDoubleComplex* A[],
                                                     int                     lda,
-                                                    int*                    lwork,
+                                                    int*                    lworkOnDevice,
+                                                    int*                    lworkOnHost,
                                                     int                     bc)
 {
+    *lworkOnHost = 0;
     switch(API)
     {
     case API_NORMAL:
         return hipsolverZpotrfBatched_bufferSize(
-            handle, uplo, n, (hipDoubleComplex**)A, lda, lwork, bc);
+            handle, uplo, n, (hipDoubleComplex**)A, lda, lworkOnDevice, bc);
     case API_FORTRAN:
         return hipsolverZpotrfBatched_bufferSizeFortran(
-            handle, uplo, n, (hipDoubleComplex**)A, lda, lwork, bc);
+            handle, uplo, n, (hipDoubleComplex**)A, lda, lworkOnDevice, bc);
     default:
-        *lwork = 0;
+        *lworkOnDevice = 0;
         return HIPSOLVER_STATUS_NOT_SUPPORTED;
     }
 }
 
 inline hipsolverStatus_t hipsolver_potrf(testAPI_t           API,
                                          hipsolverHandle_t   handle,
+                                         hipsolverDnParams_t params,
                                          hipsolverFillMode_t uplo,
                                          int                 n,
                                          float*              A[],
                                          int                 lda,
                                          int                 stA,
-                                         float*              work,
-                                         int                 lwork,
+                                         float*              workOnDevice,
+                                         int                 lworkOnDevice,
+                                         float*              workOnHost,
+                                         int                 lworkOnHost,
                                          int*                info,
                                          int                 bc)
 {
     switch(API)
     {
     case API_NORMAL:
-        return hipsolverSpotrfBatched(handle, uplo, n, A, lda, work, lwork, info, bc);
+        return hipsolverSpotrfBatched(
+            handle, uplo, n, A, lda, workOnDevice, lworkOnDevice, info, bc);
     case API_FORTRAN:
-        return hipsolverSpotrfBatchedFortran(handle, uplo, n, A, lda, work, lwork, info, bc);
+        return hipsolverSpotrfBatchedFortran(
+            handle, uplo, n, A, lda, workOnDevice, lworkOnDevice, info, bc);
     case API_COMPAT:
         return hipsolverDnSpotrfBatched(handle, uplo, n, A, lda, info, bc);
     default:
@@ -8157,22 +8476,27 @@ inline hipsolverStatus_t hipsolver_potrf(testAPI_t           API,
 
 inline hipsolverStatus_t hipsolver_potrf(testAPI_t           API,
                                          hipsolverHandle_t   handle,
+                                         hipsolverDnParams_t params,
                                          hipsolverFillMode_t uplo,
                                          int                 n,
                                          double*             A[],
                                          int                 lda,
                                          int                 stA,
-                                         double*             work,
-                                         int                 lwork,
+                                         double*             workOnDevice,
+                                         int                 lworkOnDevice,
+                                         double*             workOnHost,
+                                         int                 lworkOnHost,
                                          int*                info,
                                          int                 bc)
 {
     switch(API)
     {
     case API_NORMAL:
-        return hipsolverDpotrfBatched(handle, uplo, n, A, lda, work, lwork, info, bc);
+        return hipsolverDpotrfBatched(
+            handle, uplo, n, A, lda, workOnDevice, lworkOnDevice, info, bc);
     case API_FORTRAN:
-        return hipsolverDpotrfBatchedFortran(handle, uplo, n, A, lda, work, lwork, info, bc);
+        return hipsolverDpotrfBatchedFortran(
+            handle, uplo, n, A, lda, workOnDevice, lworkOnDevice, info, bc);
     case API_COMPAT:
         return hipsolverDnDpotrfBatched(handle, uplo, n, A, lda, info, bc);
     default:
@@ -8182,24 +8506,41 @@ inline hipsolverStatus_t hipsolver_potrf(testAPI_t           API,
 
 inline hipsolverStatus_t hipsolver_potrf(testAPI_t           API,
                                          hipsolverHandle_t   handle,
+                                         hipsolverDnParams_t params,
                                          hipsolverFillMode_t uplo,
                                          int                 n,
                                          hipsolverComplex*   A[],
                                          int                 lda,
                                          int                 stA,
-                                         hipsolverComplex*   work,
-                                         int                 lwork,
+                                         hipsolverComplex*   workOnDevice,
+                                         int                 lworkOnDevice,
+                                         hipsolverComplex*   workOnHost,
+                                         int                 lworkOnHost,
                                          int*                info,
                                          int                 bc)
 {
     switch(API)
     {
     case API_NORMAL:
-        return hipsolverCpotrfBatched(
-            handle, uplo, n, (hipFloatComplex**)A, lda, (hipFloatComplex*)work, lwork, info, bc);
+        return hipsolverCpotrfBatched(handle,
+                                      uplo,
+                                      n,
+                                      (hipFloatComplex**)A,
+                                      lda,
+                                      (hipFloatComplex*)workOnDevice,
+                                      lworkOnDevice,
+                                      info,
+                                      bc);
     case API_FORTRAN:
-        return hipsolverCpotrfBatchedFortran(
-            handle, uplo, n, (hipFloatComplex**)A, lda, (hipFloatComplex*)work, lwork, info, bc);
+        return hipsolverCpotrfBatchedFortran(handle,
+                                             uplo,
+                                             n,
+                                             (hipFloatComplex**)A,
+                                             lda,
+                                             (hipFloatComplex*)workOnDevice,
+                                             lworkOnDevice,
+                                             info,
+                                             bc);
     case API_COMPAT:
         return hipsolverDnCpotrfBatched(handle, uplo, n, (hipFloatComplex**)A, lda, info, bc);
     default:
@@ -8209,24 +8550,41 @@ inline hipsolverStatus_t hipsolver_potrf(testAPI_t           API,
 
 inline hipsolverStatus_t hipsolver_potrf(testAPI_t               API,
                                          hipsolverHandle_t       handle,
+                                         hipsolverDnParams_t     params,
                                          hipsolverFillMode_t     uplo,
                                          int                     n,
                                          hipsolverDoubleComplex* A[],
                                          int                     lda,
                                          int                     stA,
-                                         hipsolverDoubleComplex* work,
-                                         int                     lwork,
+                                         hipsolverDoubleComplex* workOnDevice,
+                                         int                     lworkOnDevice,
+                                         hipsolverDoubleComplex* workOnHost,
+                                         int                     lworkOnHost,
                                          int*                    info,
                                          int                     bc)
 {
     switch(API)
     {
     case API_NORMAL:
-        return hipsolverZpotrfBatched(
-            handle, uplo, n, (hipDoubleComplex**)A, lda, (hipDoubleComplex*)work, lwork, info, bc);
+        return hipsolverZpotrfBatched(handle,
+                                      uplo,
+                                      n,
+                                      (hipDoubleComplex**)A,
+                                      lda,
+                                      (hipDoubleComplex*)workOnDevice,
+                                      lworkOnDevice,
+                                      info,
+                                      bc);
     case API_FORTRAN:
-        return hipsolverZpotrfBatchedFortran(
-            handle, uplo, n, (hipDoubleComplex**)A, lda, (hipDoubleComplex*)work, lwork, info, bc);
+        return hipsolverZpotrfBatchedFortran(handle,
+                                             uplo,
+                                             n,
+                                             (hipDoubleComplex**)A,
+                                             lda,
+                                             (hipDoubleComplex*)workOnDevice,
+                                             lworkOnDevice,
+                                             info,
+                                             bc);
     case API_COMPAT:
         return hipsolverDnZpotrfBatched(handle, uplo, n, (hipDoubleComplex**)A, lda, info, bc);
     default:
@@ -8432,6 +8790,7 @@ inline hipsolverStatus_t hipsolver_potri(testAPI_t               API,
 // normal and strided_batched
 inline hipsolverStatus_t hipsolver_potrs_bufferSize(testAPI_t           API,
                                                     hipsolverHandle_t   handle,
+                                                    hipsolverDnParams_t params,
                                                     hipsolverFillMode_t uplo,
                                                     int                 n,
                                                     int                 nrhs,
@@ -8456,6 +8815,7 @@ inline hipsolverStatus_t hipsolver_potrs_bufferSize(testAPI_t           API,
 
 inline hipsolverStatus_t hipsolver_potrs_bufferSize(testAPI_t           API,
                                                     hipsolverHandle_t   handle,
+                                                    hipsolverDnParams_t params,
                                                     hipsolverFillMode_t uplo,
                                                     int                 n,
                                                     int                 nrhs,
@@ -8480,6 +8840,7 @@ inline hipsolverStatus_t hipsolver_potrs_bufferSize(testAPI_t           API,
 
 inline hipsolverStatus_t hipsolver_potrs_bufferSize(testAPI_t           API,
                                                     hipsolverHandle_t   handle,
+                                                    hipsolverDnParams_t params,
                                                     hipsolverFillMode_t uplo,
                                                     int                 n,
                                                     int                 nrhs,
@@ -8506,6 +8867,7 @@ inline hipsolverStatus_t hipsolver_potrs_bufferSize(testAPI_t           API,
 
 inline hipsolverStatus_t hipsolver_potrs_bufferSize(testAPI_t               API,
                                                     hipsolverHandle_t       handle,
+                                                    hipsolverDnParams_t     params,
                                                     hipsolverFillMode_t     uplo,
                                                     int                     n,
                                                     int                     nrhs,
@@ -8532,6 +8894,7 @@ inline hipsolverStatus_t hipsolver_potrs_bufferSize(testAPI_t               API,
 
 inline hipsolverStatus_t hipsolver_potrs(testAPI_t           API,
                                          hipsolverHandle_t   handle,
+                                         hipsolverDnParams_t params,
                                          hipsolverFillMode_t uplo,
                                          int                 n,
                                          int                 nrhs,
@@ -8561,6 +8924,7 @@ inline hipsolverStatus_t hipsolver_potrs(testAPI_t           API,
 
 inline hipsolverStatus_t hipsolver_potrs(testAPI_t           API,
                                          hipsolverHandle_t   handle,
+                                         hipsolverDnParams_t params,
                                          hipsolverFillMode_t uplo,
                                          int                 n,
                                          int                 nrhs,
@@ -8590,6 +8954,7 @@ inline hipsolverStatus_t hipsolver_potrs(testAPI_t           API,
 
 inline hipsolverStatus_t hipsolver_potrs(testAPI_t           API,
                                          hipsolverHandle_t   handle,
+                                         hipsolverDnParams_t params,
                                          hipsolverFillMode_t uplo,
                                          int                 n,
                                          int                 nrhs,
@@ -8640,6 +9005,7 @@ inline hipsolverStatus_t hipsolver_potrs(testAPI_t           API,
 
 inline hipsolverStatus_t hipsolver_potrs(testAPI_t               API,
                                          hipsolverHandle_t       handle,
+                                         hipsolverDnParams_t     params,
                                          hipsolverFillMode_t     uplo,
                                          int                     n,
                                          int                     nrhs,
@@ -8688,9 +9054,211 @@ inline hipsolverStatus_t hipsolver_potrs(testAPI_t               API,
     }
 }
 
+// 64-bit (hipsolverDnXpotrs; it takes no workspace)
+inline hipsolverStatus_t hipsolver_potrs_bufferSize(testAPI_t           API,
+                                                    hipsolverHandle_t   handle,
+                                                    hipsolverDnParams_t params,
+                                                    hipsolverFillMode_t uplo,
+                                                    int64_t             n,
+                                                    int64_t             nrhs,
+                                                    float*              A,
+                                                    int64_t             lda,
+                                                    float*              B,
+                                                    int64_t             ldb,
+                                                    size_t*             lwork,
+                                                    int                 bc)
+{
+    *lwork = 0;
+    switch(API)
+    {
+    case API_COMPAT:
+        return HIPSOLVER_STATUS_SUCCESS;
+    default:
+        return HIPSOLVER_STATUS_NOT_SUPPORTED;
+    }
+}
+
+inline hipsolverStatus_t hipsolver_potrs_bufferSize(testAPI_t           API,
+                                                    hipsolverHandle_t   handle,
+                                                    hipsolverDnParams_t params,
+                                                    hipsolverFillMode_t uplo,
+                                                    int64_t             n,
+                                                    int64_t             nrhs,
+                                                    double*             A,
+                                                    int64_t             lda,
+                                                    double*             B,
+                                                    int64_t             ldb,
+                                                    size_t*             lwork,
+                                                    int                 bc)
+{
+    *lwork = 0;
+    switch(API)
+    {
+    case API_COMPAT:
+        return HIPSOLVER_STATUS_SUCCESS;
+    default:
+        return HIPSOLVER_STATUS_NOT_SUPPORTED;
+    }
+}
+
+inline hipsolverStatus_t hipsolver_potrs_bufferSize(testAPI_t           API,
+                                                    hipsolverHandle_t   handle,
+                                                    hipsolverDnParams_t params,
+                                                    hipsolverFillMode_t uplo,
+                                                    int64_t             n,
+                                                    int64_t             nrhs,
+                                                    hipsolverComplex*   A,
+                                                    int64_t             lda,
+                                                    hipsolverComplex*   B,
+                                                    int64_t             ldb,
+                                                    size_t*             lwork,
+                                                    int                 bc)
+{
+    *lwork = 0;
+    switch(API)
+    {
+    case API_COMPAT:
+        return HIPSOLVER_STATUS_SUCCESS;
+    default:
+        return HIPSOLVER_STATUS_NOT_SUPPORTED;
+    }
+}
+
+inline hipsolverStatus_t hipsolver_potrs_bufferSize(testAPI_t               API,
+                                                    hipsolverHandle_t       handle,
+                                                    hipsolverDnParams_t     params,
+                                                    hipsolverFillMode_t     uplo,
+                                                    int64_t                 n,
+                                                    int64_t                 nrhs,
+                                                    hipsolverDoubleComplex* A,
+                                                    int64_t                 lda,
+                                                    hipsolverDoubleComplex* B,
+                                                    int64_t                 ldb,
+                                                    size_t*                 lwork,
+                                                    int                     bc)
+{
+    *lwork = 0;
+    switch(API)
+    {
+    case API_COMPAT:
+        return HIPSOLVER_STATUS_SUCCESS;
+    default:
+        return HIPSOLVER_STATUS_NOT_SUPPORTED;
+    }
+}
+
+inline hipsolverStatus_t hipsolver_potrs(testAPI_t           API,
+                                         hipsolverHandle_t   handle,
+                                         hipsolverDnParams_t params,
+                                         hipsolverFillMode_t uplo,
+                                         int64_t             n,
+                                         int64_t             nrhs,
+                                         float*              A,
+                                         int64_t             lda,
+                                         int64_t             stA,
+                                         float*              B,
+                                         int64_t             ldb,
+                                         int64_t             stB,
+                                         float*              work,
+                                         size_t              lwork,
+                                         int*                info,
+                                         int                 bc)
+{
+    switch(API)
+    {
+    case API_COMPAT:
+        return hipsolverDnXpotrs(
+            handle, params, uplo, n, nrhs, HIP_R_32F, A, lda, HIP_R_32F, B, ldb, info);
+    default:
+        return HIPSOLVER_STATUS_NOT_SUPPORTED;
+    }
+}
+
+inline hipsolverStatus_t hipsolver_potrs(testAPI_t           API,
+                                         hipsolverHandle_t   handle,
+                                         hipsolverDnParams_t params,
+                                         hipsolverFillMode_t uplo,
+                                         int64_t             n,
+                                         int64_t             nrhs,
+                                         double*             A,
+                                         int64_t             lda,
+                                         int64_t             stA,
+                                         double*             B,
+                                         int64_t             ldb,
+                                         int64_t             stB,
+                                         double*             work,
+                                         size_t              lwork,
+                                         int*                info,
+                                         int                 bc)
+{
+    switch(API)
+    {
+    case API_COMPAT:
+        return hipsolverDnXpotrs(
+            handle, params, uplo, n, nrhs, HIP_R_64F, A, lda, HIP_R_64F, B, ldb, info);
+    default:
+        return HIPSOLVER_STATUS_NOT_SUPPORTED;
+    }
+}
+
+inline hipsolverStatus_t hipsolver_potrs(testAPI_t           API,
+                                         hipsolverHandle_t   handle,
+                                         hipsolverDnParams_t params,
+                                         hipsolverFillMode_t uplo,
+                                         int64_t             n,
+                                         int64_t             nrhs,
+                                         hipsolverComplex*   A,
+                                         int64_t             lda,
+                                         int64_t             stA,
+                                         hipsolverComplex*   B,
+                                         int64_t             ldb,
+                                         int64_t             stB,
+                                         hipsolverComplex*   work,
+                                         size_t              lwork,
+                                         int*                info,
+                                         int                 bc)
+{
+    switch(API)
+    {
+    case API_COMPAT:
+        return hipsolverDnXpotrs(
+            handle, params, uplo, n, nrhs, HIP_C_32F, A, lda, HIP_C_32F, B, ldb, info);
+    default:
+        return HIPSOLVER_STATUS_NOT_SUPPORTED;
+    }
+}
+
+inline hipsolverStatus_t hipsolver_potrs(testAPI_t               API,
+                                         hipsolverHandle_t       handle,
+                                         hipsolverDnParams_t     params,
+                                         hipsolverFillMode_t     uplo,
+                                         int64_t                 n,
+                                         int64_t                 nrhs,
+                                         hipsolverDoubleComplex* A,
+                                         int64_t                 lda,
+                                         int64_t                 stA,
+                                         hipsolverDoubleComplex* B,
+                                         int64_t                 ldb,
+                                         int64_t                 stB,
+                                         hipsolverDoubleComplex* work,
+                                         size_t                  lwork,
+                                         int*                    info,
+                                         int                     bc)
+{
+    switch(API)
+    {
+    case API_COMPAT:
+        return hipsolverDnXpotrs(
+            handle, params, uplo, n, nrhs, HIP_C_64F, A, lda, HIP_C_64F, B, ldb, info);
+    default:
+        return HIPSOLVER_STATUS_NOT_SUPPORTED;
+    }
+}
+
 // batched
 inline hipsolverStatus_t hipsolver_potrs_bufferSize(testAPI_t           API,
                                                     hipsolverHandle_t   handle,
+                                                    hipsolverDnParams_t params,
                                                     hipsolverFillMode_t uplo,
                                                     int                 n,
                                                     int                 nrhs,
@@ -8716,6 +9284,7 @@ inline hipsolverStatus_t hipsolver_potrs_bufferSize(testAPI_t           API,
 
 inline hipsolverStatus_t hipsolver_potrs_bufferSize(testAPI_t           API,
                                                     hipsolverHandle_t   handle,
+                                                    hipsolverDnParams_t params,
                                                     hipsolverFillMode_t uplo,
                                                     int                 n,
                                                     int                 nrhs,
@@ -8741,6 +9310,7 @@ inline hipsolverStatus_t hipsolver_potrs_bufferSize(testAPI_t           API,
 
 inline hipsolverStatus_t hipsolver_potrs_bufferSize(testAPI_t           API,
                                                     hipsolverHandle_t   handle,
+                                                    hipsolverDnParams_t params,
                                                     hipsolverFillMode_t uplo,
                                                     int                 n,
                                                     int                 nrhs,
@@ -8767,6 +9337,7 @@ inline hipsolverStatus_t hipsolver_potrs_bufferSize(testAPI_t           API,
 
 inline hipsolverStatus_t hipsolver_potrs_bufferSize(testAPI_t               API,
                                                     hipsolverHandle_t       handle,
+                                                    hipsolverDnParams_t     params,
                                                     hipsolverFillMode_t     uplo,
                                                     int                     n,
                                                     int                     nrhs,
@@ -8809,6 +9380,7 @@ inline hipsolverStatus_t hipsolver_potrs_bufferSize(testAPI_t               API,
 
 inline hipsolverStatus_t hipsolver_potrs(testAPI_t           API,
                                          hipsolverHandle_t   handle,
+                                         hipsolverDnParams_t params,
                                          hipsolverFillMode_t uplo,
                                          int                 n,
                                          int                 nrhs,
@@ -8839,6 +9411,7 @@ inline hipsolverStatus_t hipsolver_potrs(testAPI_t           API,
 
 inline hipsolverStatus_t hipsolver_potrs(testAPI_t           API,
                                          hipsolverHandle_t   handle,
+                                         hipsolverDnParams_t params,
                                          hipsolverFillMode_t uplo,
                                          int                 n,
                                          int                 nrhs,
@@ -8869,6 +9442,7 @@ inline hipsolverStatus_t hipsolver_potrs(testAPI_t           API,
 
 inline hipsolverStatus_t hipsolver_potrs(testAPI_t           API,
                                          hipsolverHandle_t   handle,
+                                         hipsolverDnParams_t params,
                                          hipsolverFillMode_t uplo,
                                          int                 n,
                                          int                 nrhs,
@@ -8921,6 +9495,7 @@ inline hipsolverStatus_t hipsolver_potrs(testAPI_t           API,
 
 inline hipsolverStatus_t hipsolver_potrs(testAPI_t               API,
                                          hipsolverHandle_t       handle,
+                                         hipsolverDnParams_t     params,
                                          hipsolverFillMode_t     uplo,
                                          int                     n,
                                          int                     nrhs,
