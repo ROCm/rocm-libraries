@@ -14,7 +14,7 @@ parts fit together.
 | [C API](c-api.md) | Compile kernels on demand from your own library and launch them on your HIP stream; includes a complete example program |
 | [Command line](cli.md) | Compile, check and enumerate kernels with `jitkc`, write hipDNN descriptor files, and build prebuilt catalogs in CMake |
 | [hipDNN integration](hipdnn-integration.md) | Understand how jitkc kernels become hipDNN engines, compiled at plan build or ahead of time |
-| [Interim documents](wip/README.md) | Read the plans, designs and open decisions that are still in progress, starting with the plan to land jitkc as hipDNN's kernel tool |
+| [Interim documents](wip/README.md) | Read the [plan](wip/plan.md) (the MVP that lands jitkc, then the longer term, each item with its gate), the [status](wip/status.md), the open decisions and the designs still in progress |
 
 The language and API references, playbooks and GPU facts are in the knowledge base. Start with
 [`kb/AGENTS.md`](../kb/AGENTS.md), which routes each task to the right pages; it serves agents and people
@@ -23,5 +23,5 @@ alike.
 ## Reviewers
 
 Start with the [reviewer guide](reviewer-guide.md). It explains what jitkc is, how it plugs into hipDNN, and
-gives a reading order through these documents and the code. Designs that are not scheduled are listed under
-[future work](design.md#future-work).
+gives a reading order through these documents and the code. What is planned, and in which order, is in the
+[plan](wip/plan.md).

@@ -115,14 +115,13 @@ instruction per one or two elements. The encode sequence is PyTorch's own algori
 
 - BIR scalars are `i1, i8, i16, i32, i64, f16, bf16, f32, f64` (`src/ir/ir.h:40`). There is no
   low-precision type. Descriptor params such as `ptr<fp8>` fail to parse.
-- Kernels carry fp8, fp6 and fp4 data as `i8`, `i32` or `i64` and call the conversion and matrix
-  intrinsics directly. 21 kernel sources and 11 shared kernel modules did this, among them the low-precision
-  matrix, tiled attention and quantization modules of the ported attention kernels.
+- A kernel that needs fp8, fp6 or fp4 must carry the data as `i8`, `i32` or `i64` and call the conversion
+  and matrix intrinsics directly. No kernel in the tree does so today.
 - `std.target` derives `fp8_format` from the processor name (`std/target.lua:96`). `std.quant` handles
   symmetric int8 only, and `std.convert` handles bf16 rounding only.
 - Because the format is not part of the data's type, nothing stops FNUZ data from reaching an OCP
-  instruction. For example, a ported attention kernel accepted the same `fp8` quantization mode on gfx942
-  and gfx950, where the bytes are FNUZ on one processor and OCP on the other.
+  instruction. For example, a kernel can accept the same `fp8` quantization mode on gfx942 and gfx950,
+  where the bytes are FNUZ on one processor and OCP on the other.
 
 ### 3.2 Proposal: the types
 
@@ -282,8 +281,8 @@ then a cast), so they belong in the library ([§5](#5-scaling)).
 ### 5.1 Current state
 
 `std.quant` computes a symmetric int8 scale from a caller-supplied absolute maximum and quantizes with
-round-half-even and clamping (`std/quant.lua`). There is no fp8, MX or E8M0 support. Ported kernels such
-as the gfx950 block-scaled GEMM pass E8M0 scale bytes straight to the scaled matrix instruction.
+round-half-even and clamping (`std/quant.lua`). There is no fp8, MX or E8M0 support. A block-scaled kernel
+today would pass E8M0 scale bytes straight to the scaled matrix instruction.
 
 ### 5.2 Proposal
 
@@ -413,7 +412,7 @@ compiler learns no library module.
 | C5 | `Cast` carries `round`, `sat`, `nan` and an optional `rng` operand. A BIR legalization step after the front end lowers storage casts for the target: an intrinsic call where the table admits one for the exact format, otherwise the integer sequence. Doing it at BIR level keeps the lowered form visible in `jitkc bir`, counted against the operation cap, and testable without a GPU. | new `src/ir/legalize_lowprec.cpp`; `src/codegen/llvm_emit.cpp:611` |
 | C6 | `jitkc.const` exactness check; `jitkc.const_bits`. | `src/front/lua_front.cpp` |
 | C7 | `fp8_format` in the target table, from the measurements in [§2](#2-hardware-facts-measured), exposed as `target.fp8_format` and in `jitkcTargetFactsJson`. | `src/desc/descriptor.cpp:373`, `src/desc/descriptor.h:111` |
-| C8 | Intrinsic rows: the 106 conversion, 49 sparse and remaining gfx1250 matrix rows, plus `dot4.f32.fp8*` and `sdot`/`udot`/`sudot`. These come from the planned [generated intrinsic table](work-areas.md#a-generated-intrinsic-table-m), which also checks immediate operands (matrix format codes 0–4, `op_sel`, `scale_sel`). | `src/core/intrinsics.cpp` |
+| C8 | Intrinsic rows: the 106 conversion, 49 sparse and remaining gfx1250 matrix rows, plus `dot4.f32.fp8*` and `sdot`/`udot`/`sudot`. These come from the planned [generated intrinsic table](plan.md#longer-term), which also checks immediate operands (matrix format codes 0–4, `op_sel`, `scale_sel`). | `src/core/intrinsics.cpp` |
 | C9 | Descriptor param types; hipDNN data-type mapping in the generator. | `src/desc/descriptor.cpp`, `jitkc hipdnn` |
 | C10 | `jitkcArgsSetBits`; one-byte packing of 8-bit by-value params; `jitkcArgsSetFloat` refuses storage params. | `include/jitkc/jitkc.h:229`, `src/api.cpp:904` |
 | C11 | Prerequisite fixes in the same code: f16 ↔ bf16 `cast` (today an invalid `fpext`, `src/codegen/llvm_emit.cpp:631`) and float → `i1` (today `fptosi`: 1.0 becomes poison, and bf16 → `i1` aborts LLVM). | `src/codegen/llvm_emit.cpp` |
@@ -483,8 +482,8 @@ and how it is verified.
 | 13 | **Documentation**: language reference, module docs, knowledge-base pages per processor | S | alongside 3–11 | The knowledge-base drift check |
 
 Packages 0, 1, 2 and the CPU half of 6 can start at once and run in parallel. After 3, packages 4, 5 and
-11 can proceed in parallel; 9 can start on its contract and lane maps as soon as 3 lands. Migrating the
-ported kernels to the typed forms is not in this plan. It would be a separate, optional step, taken
+11 can proceed in parallel; 9 can start on its contract and lane maps as soon as 3 lands. Kernels written
+before the typed forms exist keep their integer forms; moving them is a separate, optional step, taken
 kernel by kernel under the byte-identity check.
 
 ## 11. Existing kernels stay byte-identical
@@ -513,7 +512,7 @@ kernel by kernel under the byte-identity check.
 
 | # | Question | Options | Recommendation |
 |---|---|---|---|
-| Q1 | Type names | MLIR and PyTorch style (`f8e4m3fn`, `f8e5m2`, `f8e4m3fnuz`, `f8e5m2fnuz`, `f8e8m0fnu`, `f6e2m3fn`, `f6e3m2fn`, `f4e2m1fn`, `i4`); the ported kernels' style (`fp8e4m3`, `bf8e5m2`, …); hipDNN style (`fp8_e4m3`, …) | **MLIR and PyTorch style.** The suffix states the special-value rules, the names match what frameworks hand to hipDNN, and `bf8` is an AMD-only name for E5M2. |
+| Q1 | Type names | MLIR and PyTorch style (`f8e4m3fn`, `f8e5m2`, `f8e4m3fnuz`, `f8e5m2fnuz`, `f8e8m0fnu`, `f6e2m3fn`, `f6e3m2fn`, `f4e2m1fn`, `i4`); AMD's `fp8` / `bf8` style (`fp8e4m3`, `bf8e5m2`, …); hipDNN style (`fp8_e4m3`, …) | **MLIR and PyTorch style.** The suffix states the special-value rules, the names match what frameworks hand to hipDNN, and `bf8` is an AMD-only name for E5M2. |
 | Q2 | Default saturation of `cast` | Non-saturating (hardware, PyTorch); saturating (hipDNN's conversion default) | **Non-saturating**, with `sat = true` explicit. It is what the instruction does, so the default costs nothing, and it matches PyTorch. Quantization helpers that need saturation ask for it. |
 | Q3 | NaN codes | Any NaN of the format (compare NaN-ness only); sign-preserving canonical codes as PyTorch (an estimated two extra VALU instructions per element on OCP hardware); for fp4 / fp6, ±max (gfx950 hardware) or +0 (hipDNN) | **Any NaN by default**, `nan = "canonical"` for byte-exact PyTorch output. **±max for fp4 / fp6**, as the hardware does; ask hipDNN to align its reference, or record the difference in the copied reference. |
 | Q4 | E8M0 rounding and MX scale rule | `floor` (OCP MX, hardware scale operand, hipDNN's f32 → E8M0), `ceil` (hipDNN's block-scale quantize), `nearest` (PyTorch) | **No default:** `cast` to E8M0 and `quant.scale{kind = "e8m0"}` require the rule. Three references disagree, and a silent default would make one of them wrong. |

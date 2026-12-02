@@ -185,7 +185,7 @@ When it is on:
   and comgr through its `RUNPATH`, relative to the plugin directory and as absolute SDK paths. On Windows it
   loads `LLVM-C.dll` and `amd_comgr.dll` from its own directory, or else from the SDK's `bin` directories
   (`JITKC_ROCM_PATH`, `ROCM_PATH` or `HIP_PATH`), never through `PATH` (see the [C API guide](c-api.md));
-- jitkc's own tests are not built as part of the provider.
+- jitkc's own tests are built only with `-DHIPKERNELPROVIDER_JITKC_TESTS=ON`; GPU tests run on `JITKC_TEST_TARGET`.
 
 ## Using the generated descriptors
 

@@ -94,6 +94,10 @@ GPU tests compile for and run on `JITKC_TEST_TARGET` (default `gfx1151`). Set it
 
 ## Known gaps
 
+- **GPU validation.** The branch tip has not yet been validated on gfx950, gfx942 and gfx1151 (AOT objects, JIT
+  fallback, the provider's jitkc lanes). It is a landing gate in the [plan](wip/plan.md).
+- **The kernel language.** Kernel sources run in a vendored Lua 5.4.7, which may need third-party approval.
+  Whether to keep or replace it is an [open decision](wip/open-decisions.md#the-kernel-language-and-embedded-lua).
 - **Bundle files and the descriptor loader.** A prebuilt catalog ships its jitkc descriptor and
   `jitkc_modules/digests.json` beside the hipDNN descriptors; hipDNN's loader logs one warning for each per catalog
   load, because neither is a hipDNN descriptor type.
@@ -106,4 +110,5 @@ GPU tests compile for and run on `JITKC_TEST_TARGET` (default `gfx1151`). Set it
   register-allocation regression in LLVM 24 can push a kernel past its resource budget there.
 - **Windows.** The compile worker and the full test suite are not validated on native Windows.
 
-Designs that are not scheduled are listed under [future work](design.md#future-work).
+What lands, what follows and in which order is in the [plan](wip/plan.md); designs beyond it are listed under
+[future work](design.md#future-work).

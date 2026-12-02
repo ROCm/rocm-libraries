@@ -1,0 +1,120 @@
+> **Interim document — work in progress.** This describes current plans and open questions. It will be revised or replaced as decisions are made.
+
+# Plan
+
+This is the single plan for jitkc. Each item ends with its **gate**: the check that closes it. What works today
+is in [status](status.md); open questions are in [open decisions](open-decisions.md).
+
+## Goal
+
+- **jitkc is hipDNN's kernel compiler,** designed so it could grow into a product later. Its first consumer is
+  hipDNN, through the hip kernel provider.
+- **What it gives hipDNN:**
+  - **build-time AOT from source:** kernels compile during the hipDNN build, so no prebuilt code objects are
+    stored in DVC;
+  - **JIT where wanted:** the same source compiles at plan build, for fused graphs and for knob vectors the
+    build did not cover;
+  - **generated hipDNN descriptors:** `jitkc hipdnn` writes them from one kernel descriptor.
+- **First real use after landing:** the new convolution kernels.
+
+## MVP: jitkc lands in rocm-libraries
+
+1. **Trial engines with AOT and JIT fallback.** `jitkc:rmsnorm`, `jitkc:conv_fwd_igemm_wmma`,
+   `jitkc:conv_fwd_dw_rowtile` and `jitkc:flydsl_sdpa_cdna`, built by `HkpJitkcAot.cmake` under
+   `HIPKERNELPROVIDER_ENABLE_JITKC` (off by default). Unfused graphs run the shipped object; fused graphs and
+   knob vectors outside the catalog compile JIT.
+   - **Gate:** the provider builds with the option on and off; with it off, the packed content matches
+     `develop`; every `jitkc_aot_verify_<engine>` check passes.
+2. **CI.** The Linux superbuild lane builds jitkc and runs its `nogpu` tests and the AOT verify checks (slow
+   tests nightly). The Windows lane builds with jitkc off and guards that build.
+   - **Gate:** both lanes are green on the landing PR.
+3. **GPU validation on gfx950, gfx942 and gfx1151.** Not yet run at the branch tip.
+   - **Gate:** on each GPU, jitkc's `gpu` tests and the jitkc integration lanes pass; each engine runs its AOT
+     object for an unfused graph and compiles JIT for a fused graph or an uncatalogued knob vector, both
+     matching the reference.
+4. **Reviewer guide.** [`docs/reviewer-guide.md`](../reviewer-guide.md) exists.
+   - **Gate:** it matches the landing tip: parts, provider files, reading order and known gaps.
+5. **The Lua dependency.** The kernel language runs on a vendored Lua 5.4.7, which may need DevOps third-party
+   approval. Options under research: keep Lua; a custom minimal language; C or C++ generators; HIP through
+   hipRTC. See [open decisions](open-decisions.md#the-kernel-language-and-embedded-lua).
+   - **Open:** whether replacing Lua must happen before landing, pending the research.
+   - **Gate:** a recorded decision; if Lua stays, the third-party approval is granted.
+6. **Conv trial port (input to the MVP).** Before the MVP lands, the new convolutions are ported on a branch off
+   this one, as a test that jitkc provides everything those kernels need. Findings feed fixes into the MVP
+   branch.
+   - **Gate:** the trial found no missing core functionality, or each gap is fixed on the MVP branch or
+     scheduled.
+7. **The landing PR,** as one body of work.
+   - **Gate:** items 1 to 6 are closed, the branch is merged with `develop`, and the PR is reviewed and merged.
+
+## Next: the new convolutions on jitkc
+
+The conv port lands separately, after the MVP, from the trial branch above.
+
+- Each convolution is a `.jitkc` kernel plus descriptor, with only the knobs that change the time.
+- `jitkc hipdnn` generates its hipDNN files.
+- It is built AOT for the shipped targets, and its DVC objects are removed.
+- JIT covers shapes outside the AOT set.
+- **Gate:** hipDNN's convolution test bundles pass on the three GPUs; performance is at or above the kernels
+  replaced, under hipDNN autotuning; no DVC objects remain for them.
+
+## Longer term
+
+Ordered; each phase starts when the one before it passes its gate, unless noted.
+
+1. **Compiler and standard-library completeness.** Fill each surface for its whole domain instead of on
+   demand:
+   - compiler defects (unselectable intrinsics, broken casts, missing libcalls, negative-step loops), `break`,
+     `continue`, `while_` and `switch`, flat pointers, runtime vector indexing, the full operation × type matrix;
+   - math functions without lowerings, accurate `sin`; missing atomics and scopes, with a warning for
+     compare-and-swap expansions;
+   - an intrinsic table generated per toolchain by probing every compute intrinsic on every processor; the
+     target table as the single source of hardware facts;
+   - std breadth: matrix atoms for every admitted instruction, 16- and 64-bit reductions and shuffles, f16,
+     bf16 and f64 math; see [standard library design](std-library-design.md).
+   - **Gate:** existing kernels keep identical code objects unless a change says otherwise; a clean install
+     resolves the standard library with no source tree; std self-tests pass on hardware at both wave sizes.
+2. **Trust boundary and API stability.** Budgets kernel code cannot escape, bounded parsers, structured
+   diagnostics, a SOVERSION and a written ABI policy.
+   - **Gate:** a fuzzing campaign with no findings; the host survives forced worker crashes, hangs and memory
+     exhaustion.
+3. **Descriptor v1 and the complete single-kernel C API.** Strict, fail-closed descriptors; workspace size and
+   preconditions; three-state applicability; variant enumeration; a fusion admission check; interface
+   metadata; a converter from v0. See [consumers and the descriptor](consumers-and-descriptor.md).
+   - **Gate:** every descriptor converts with identical code objects; a consumer can compile, check and launch
+     a kernel without restating its interface.
+4. **Generated engine matching (the hipDNN boundary).** Applicability published in hipDNN's expression form,
+   one generic engine adapter instead of per-engine packs, kernel chains as engine recipes.
+   - **Gate:** a new kernel reaches hipDNN with no C++ change; existing engines keep their test-bundle pass
+     counts with their packs removed.
+5. **Fusion graphs.** Fusion request v1 (fan-out, fan-in, side outputs, per-node compute types, terminal
+   reductions), a pointwise-only kernel, the β = 0 rule. See [fusion design](fusion-design.md). Needs phase 3.
+   - **Gate:** hipDNN's pointwise and core-plus-pointwise bundles pass; equivalent graphs share a key; fused
+     kernels beat the unfused sequence.
+6. **More kernel families.** GEMM (batched, grouped, split-K, stream-K, explicit TF32); convolution in every
+   direction, NCHW and NHWC, every target including those without matrix cores; attention, normalization,
+   reductions and softmax, resampling. Ported kernels move into their families with independent references.
+   - **Gate, per family:** reference-checked on hardware for its target set; at or above the best hipDNN engine
+     under autotuning; hipDNN bundles pass.
+7. **Low precision, mixture of experts and serving.** fp8, fp6, fp4, MX scales and int4 per the
+   [low-precision design](low-precision-design.md); gather and scatter, device-side problem tables; quantization,
+   MoE routing and grouped GEMM, serving kernels.
+   - **Gate, per family:** bit-exact against the reference (OCP MX, PyTorch semantics); at or above existing
+     ROCm kernels on CDNA.
+8. **Testing, knowledge base and authoring.** Test tiers, a generic kernel runner and family references
+   ([testing strategy](testing-strategy.md)); the profiling runbook and `jitkc-tools profile`
+   ([profiling design](profiling-design.md)); a KB drift check in CI.
+   - **Gate:** an agent given only the KB writes a correct CDNA kernel and a correct RDNA kernel that meet their
+     performance targets.
+9. **Python bindings.** A package over the C API, framework operators generated from descriptors, a fast launch
+   plan. See [Python interface](python-interface.md).
+   - **Gate:** generated operators pass against the framework reference, with launch overhead at or below a
+     native framework operator.
+10. **Windows.** The compiler, worker and hipDNN integration built and tested on native Windows.
+    - **Gate:** the full suite passes on a Windows CI lane with jitkc on.
+11. **ROCm-wide integration.** jitkc as an optional ROCm build component; other consumers of the C API, such as
+    a tensor-contraction library, with free strides, workspace reporting and the β = 0 rule.
+    - **Gate:** the [requirements](requirements.md) are signed off by the owning teams.
+12. **A possible product path.** jitkc as a standalone, modular kernel compiler, with hipDNN integration as one
+    extension.
+    - **Gate:** a decision by the owning teams, taken on the evidence of phases 1 to 11.

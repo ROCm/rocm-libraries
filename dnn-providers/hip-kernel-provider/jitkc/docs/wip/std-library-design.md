@@ -13,8 +13,8 @@ needs, and its plan. The per-module reference is generated into
   copies and epilogues are written once and shared. A bug fixed in the library is fixed in every
   kernel.
 - **Building blocks for fused kernels.** A new fused kernel should be a short composition of library
-  blocks, with fusion hooks exposed automatically. For example, the `fused_add_rmsnorm_quant` kernel
-  (residual add, RMSNorm and int8 quantization) is built only from library pieces.
+  blocks, with fusion hooks exposed automatically. For example, the test kernel `rows_quant` (residual
+  add, RMSNorm and int8 quantization) is built only from library pieces.
 - **Hardware details in one place.** Raw intrinsics and per-architecture facts live in the library's
   lowest layer, not in kernels.
 - **Changing the library means updating kernels, not the compiler.** The library is ordinary kernel
@@ -138,8 +138,8 @@ object as the equivalent hand-written code.
 
 The library build-out so far covered five phases: consolidating duplicated helpers; data movement and
 layouts; compute primitives; pipelines and schedules; and blocks. Kernels that are hand-scheduled keep their
-own loops on the lower layers; the L4 blocks have new reference kernels instead (for example `gemm_std`
-and `layernorm_bwd`).
+own loops on the lower layers; the L4 blocks have reference kernels of their own in `tests/kernels/` (for
+example `gemm_blocks` and `rows_bwd`).
 
 The next steps move more duplicated kernel code into the library, cheapest and widest first. Each step
 adds library options or modules first, then migrates kernels, under the byte-identity gate above:

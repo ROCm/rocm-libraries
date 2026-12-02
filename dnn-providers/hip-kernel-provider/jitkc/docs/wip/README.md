@@ -21,21 +21,19 @@ direction before the design settles.
 
 | Document | Read it to |
 |---|---|
-| [Plan: land jitkc as hipDNN's kernel tool](internal-hipdnn-tool-plan.md) | **Start here.** See the current goal (hipDNN first, build-time AOT instead of DVC, JIT where wanted), the changes, the trial kernels and the order of work |
-| [Status and roadmap](status-and-roadmap.md) | See what works today, what is in progress, and the ordered phases ahead, each with its gate |
-| [Work areas](work-areas.md) | Pick a piece of work by area (compiler, hardware facts, standard library, descriptor and C API, kernels, tests, knowledge base, integrations), with its size and how to verify it |
+| [Plan](plan.md) | **Start here.** See the goal, the MVP that lands jitkc in rocm-libraries, the new convolutions that follow it, and the longer-term phases, each with its gate |
+| [Status](status.md) | See what works today, and what is not yet validated |
+| [Open decisions](open-decisions.md) | Find each open decision, including the kernel language (embedded Lua), with its options and the current recommendation |
+| [Requirements](requirements.md) | Review what jitkc must and should do as it grows: platform, targets, safety, interface, fusion, coverage and authoring |
 | [Testing strategy](testing-strategy.md) | Review how the compiler, standard library, kernels and integrations are tested, the smoke, wide and full tiers, and the testing work still needed |
-| [Low-precision design](low-precision-design.md) | Review the proposal for fp8 (OCP and FNUZ), MX scales, fp6, fp4 and int4: types, conversions, scaling, matrix instructions, the standard library, tests and the work plan |
-| [Profiling design](profiling-design.md) | See what profiling works on each platform and GPU, the metrics kernel work needs and how to compute them, and the plan: a runbook first, then a thin `jitkc-tools profile` |
-| [Requirements](requirements.md) | Review what jitkc must and should do: platform, targets, safety, interface, fusion, coverage and authoring |
-| [Open decisions](open-decisions.md) | Find every open decision with its options and the current recommendation |
-| [Consumers and the descriptor](consumers-and-descriptor.md) | Understand the entry points, what the C API covers, how hipDNN, tensor libraries and Python build on it, and the options for the next descriptor format |
-| [Fusion design](fusion-design.md) | Understand today's fusion model, its limits, and the proposed direction for fused kernels |
 | [Standard library design](std-library-design.md) | Understand the purpose, structure and rules of the standard library (`std/`), and its plan |
-| [Python interface](python-interface.md) | Review the planned Python layer: the API, framework operators generated from descriptors, a vLLM plugin, and the fast-launch plan |
-| [hipTensor](hiptensor.md) | See how a tensor library would use the C API directly, how it builds fusion requests, and which of its needs are met today |
+| [Fusion design](fusion-design.md) | Understand today's fusion model, its limits, and the proposed direction for fused kernels |
+| [Consumers and the descriptor](consumers-and-descriptor.md) | Understand the entry points, what the C API covers, how hipDNN and later consumers build on it, and the options for the next descriptor format |
+| [Low-precision design](low-precision-design.md) | Review the proposal for fp8 (OCP and FNUZ), MX scales, fp6, fp4 and int4: types, conversions, scaling, matrix instructions, the standard library, tests and the work plan |
+| [Profiling design](profiling-design.md) | See what profiling works on each platform and GPU, the metrics kernel work needs, and the plan: a runbook first, then a thin `jitkc-tools profile` |
+| [Python interface](python-interface.md) | Review the future Python layer: the API, framework operators generated from descriptors, a framework plugin path, and the fast-launch plan |
 
 ## Commenting
 
-Comments are most useful on the open decisions and on the gates in the roadmap. If a plan here
+Comments are most useful on the open decisions and on the gates in the plan. If a plan here
 conflicts with something you need, say so: plans are cheaper to change before the work starts.

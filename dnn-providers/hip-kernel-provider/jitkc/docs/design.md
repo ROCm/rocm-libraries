@@ -376,8 +376,10 @@ when the code and the knowledge base disagree.
 
 ## Open decisions
 
-These questions are still open:
+These questions are still open; [open decisions](wip/open-decisions.md) has the options:
 
+- **The kernel language:** keep the embedded Lua, or replace it, and whether that must happen before jitkc
+  lands.
 - **Low-precision formats** (fp8, fp6, fp4, MX scaling, int4): how they enter the type system and the
   standard library.
 - **The next version of the descriptor format:**
@@ -388,7 +390,8 @@ These questions are still open:
 
 ## Future work
 
-These are designs for jitkc as a general product. They are not scheduled.
+These are designs for jitkc beyond its first use in hipDNN. The [plan](wip/plan.md) orders them in its
+longer-term phases, each with a gate.
 
 - **Descriptor v1.** A consumer-neutral core with namespaced consumer sections (`consumers.hipdnn` and others),
   plus workspace and preconditions, the catalog's preference order, inheritance (`extends`) and per-hook fusion

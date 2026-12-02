@@ -2,16 +2,16 @@
 
 # Consumers and the descriptor
 
-jitkc serves three kinds of consumer: hipDNN; libraries that call the C API directly, such as a
-tensor-contraction library like hipTensor; and Python. This page sets out what each entry point
-provides, where the C API's scope ends, how each consumer builds on it, and the options for the next
-descriptor format. The decided parts are in the [design](../design.md#8-entry-points-each-with-a-clear-scope);
+jitkc's first consumer is hipDNN. The design also serves libraries that call the C API directly, such as a
+tensor-contraction library like hipTensor, and Python; both are future work in the [plan](plan.md). This page
+sets out what each entry point provides, where the C API's scope ends, how each consumer builds on it, and the
+options for the next descriptor format. The decided parts are in the [design](../design.md#8-entry-points-each-with-a-clear-scope);
 this page adds the detail and the open parts.
 
 ## Entry points
 
 Each entry point has a contract: what it provides, who it is for, what it leaves to others, and what it is
-built on. Items marked *planned* do not exist yet; see [status and roadmap](status-and-roadmap.md).
+built on. Items marked *planned* do not exist yet; see [status](status.md).
 
 ### Command line: `jitkc`
 
@@ -93,7 +93,7 @@ graph, history or measurements, it belongs to the consumer.
 | A kernel's catalog and static preference order | Yes, as data a consumer may ignore |
 | Problem applicability, failing closed | Yes |
 | Fusion request validation and admission | Yes (planned) |
-| Fusion request construction | A small builder helper only; what to fuse is the consumer's decision ([open](open-decisions.md#fusion-request-builder)) |
+| Fusion request construction | A small builder helper only; what to fuse is the consumer's decision ([open](open-decisions.md#fusion-details)) |
 | Graph matching, fusion discovery, partitioning | No |
 | Serialize and load artifacts | Yes |
 | Pack arguments; evaluate grid, workgroup and LDS | Yes |
@@ -139,8 +139,12 @@ reduction, a Winograd filter transform before the main kernel. The C API has no 
   handling. It maps its tensor descriptions (modes, extents, strides) onto a kernel's interface and
   chooses knob vectors. jitkc replaces the kernel source, not those systems. It builds fusion
   requests directly from its operation description, for example `α·acc + β·opC(C)` for a contraction,
-  without constructing any graph. It needs the [β = 0 rule](open-decisions.md#the-β--0-rule) so that C is
-  not read when β is 0.
+  without constructing any graph. Compiles happen at its plan creation, and a failed compile is a failed
+  candidate. What it needs beyond today's C API:
+  - free strides: tensor shapes and strides in the descriptor's interface, so any mode can be the contiguous one;
+  - each kernel's workspace size and preconditions, for split-K partials and multi-kernel contractions;
+  - variant enumeration, three-state applicability and a fusion admission check, all without compiling;
+  - the [β = 0 rule](open-decisions.md#fusion-details), so that C is not read when β is 0.
 - **Python** adds ergonomics over the same API: framework operators generated from the descriptor,
   fusion from traced regions, and a tuning cache. Anything Python needs from jitkc must be
   expressible in the C API.

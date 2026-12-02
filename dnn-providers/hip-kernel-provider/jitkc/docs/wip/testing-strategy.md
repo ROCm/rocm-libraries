@@ -134,7 +134,7 @@ runner cannot express.
 | Reference | GPU | Results match the reference within tolerance, including edge shapes (tails, minimum and maximum sizes, unaligned strides) and special values (NaN, infinity, denormals) |
 | Fusion | GPU | Fused kernels match the reference applied to the fused graph |
 | Budgets | CPU | Stated resource properties hold (no scratch, no spills, or the kernel's own limits with their reasons). Changes in resources and instruction counts are reported for review, never failed |
-| Byte identity on request | CPU | A change that claims to leave code generation alone (a refactor, a standard-library cleanup) produces identical code objects; for ported kernels, identity with the original until their own references take over |
+| Byte identity on request | CPU | A change that claims to leave code generation alone (a refactor, a standard-library cleanup) produces identical code objects |
 | Performance | GPU | Timed against a recorded baseline and the hardware roofline. A separate tier, not a correctness gate |
 
 ### 4. Integrations
@@ -153,7 +153,7 @@ Tiers are labels that cut across the structure above. Each tier includes the one
 |---|---|---|---|
 | **Smoke** | 2 minutes at most, CPU and GPU together | Every local build; before every commit | Compiler unit tests; a small language sample; one kernel per family on one problem with its reference; the C API example; the knowledge-base check |
 | **Wide** | About 30 minutes | Before every merge | All compiler suites at default depth; the full standard-library compile matrix and self-tests on the local GPU; every kernel's wide problem set on the local GPU; resource budgets; determinism; hipDNN quick bundles |
-| **Full** | Hours | Nightly and before releases | Conformance and kernel reference suites on every hardware family; every catalog variant; byte-identity runs for ported kernels; fuzzing campaigns; full hipDNN bundles; performance against baselines |
+| **Full** | Hours | Nightly and before releases | Conformance and kernel reference suites on every hardware family; every catalog variant; fuzzing campaigns; full hipDNN bundles; performance against baselines |
 
 Labels:
 
@@ -166,7 +166,7 @@ wide tier.
 
 ## Keeping CI green
 
-A kernel project in this repository spent months with red CI. Its test history over five months shows
+Another kernel project in this repository spent months with red CI. Its test history over five months shows
 which causes matter most: tier time budgets, goldens tied to incidental output, two changes that pass
 separately but fail together, toolchain updates, and tests that were registered but never run. The usual
 response was to re-run until green, which hid the causes. jitkc's design already removes some
@@ -176,7 +176,7 @@ is no Python in the compile path. The rules below address the rest.
 - **No snapshot gates.** Exact-match checks of compiler output (hashes of IR or ISA, recorded register
   and instruction counts) are never pass/fail tests. They detect that output changed, not that it is
   wrong, so almost every failure is an intended change, and people learn to re-record without looking.
-  The predecessor's hash goldens caused well over a hundred red runs this way. What each concern uses
+  That project's hash goldens caused well over a hundred red runs this way. What each concern uses
   instead:
   - correctness: references;
   - performance: timed runs against baselines and the roofline;
@@ -216,13 +216,11 @@ is no Python in the compile path. The rules below address the rest.
 
 ## Today
 
-- **Labels.** CTest separates `nogpu` from `gpu` and marks `slow`, `worker` and `kb` tests; a kernel tree's
-  tests also carry `kernels` or `ported`. There are no tier labels. The CPU suite, both kernel trees included,
-  takes about four minutes on a laptop with two parallel jobs, so it is too long for a smoke tier and shorter
-  than a full one.
+- **Labels.** CTest separates `nogpu` from `gpu` and marks `slow`, `worker`, `kb` and `jitkc` tests; a kernel
+  tree's tests also carry `kernels` or `ported`. There are no tier labels.
 - **Compiler.** Tested end to end through `jitkc` and the C API:
   - language checks, diagnostics, fuzzing and regression inputs;
-  - an intrinsic matrix, determinism, and a thorough worker fault suite;
+  - an intrinsic matrix, determinism, and a worker fault suite;
   - CPU checks of argument packing and launch geometry.
 
   There are no unit tests of individual compiler components, and no GPU conformance suite for operations
@@ -232,35 +230,28 @@ is no Python in the compile path. The rules below address the rest.
   - Byte identity of kernel code objects is checked when modules change.
   - There is no compile matrix of module × target × data type.
 - **Kernels.**
-  - About 20 kernels have hand-written C++ tests with CPU references, one test file per kernel, in their
-    family's `tests/` directory. Problem sizes and references live in the test code, not the kernel directory.
-  - Nineteen kernels name the operation they compute in their descriptor (`op`), so `jitkc-tools run` checks them
-    against the operation library's CPU or framework references (`ops/`). No kernel has a kernel run spec
-    (`<kernel>.run.py`).
-  - Some ported kernels are checked mainly by agreement with their original binaries, and run outside the
-    default test selection.
-  - The largest group of ported kernels has no numeric tests in this project: their correctness rests on
-    byte identity with their original implementation.
-  - Resource budgets are checked for about 40 kernels; changes in their recorded resources and instruction
-    counts (`<kernel>.golden.json`) are reported, not failed. Per-kernel tolerances and budgets live with each
-    kernel.
-- **CI.** jitkc's tests do not run in any CI lane yet: the hip kernel provider's build turns them
-  off (`JITKC_BUILD_TESTS` is forced off when jitkc is enabled). There is no mapping from the tiers
-  to the repository's CI tiers.
-- **Integrations.** hipDNN's test bundles are run by hand from a plugin build; they are not part of this
-  project's test selection. There is no Python layer yet. A clean-install test exists for the prebuilt
-  catalog CMake flow.
-- **Hardware.** GPU tests run on one local GPU (`JITKC_TEST_TARGET`). Other families are covered by CPU
-  compiles and occasional runs on remote hardware, not by a standing test lane.
+  - The kernel trees have hand-written C++ GPU tests with CPU references, in each family's `tests/`
+    directory. Problem sizes and references live in the test code, not the kernel directory.
+  - Kernels that name their operation (`op`) are also checked by `jitkc-tools run` against the operation
+    library's references (`ops/`).
+  - Every kernel, including the test kernels, has resource budgets; changes in its recorded resources and
+    instruction counts (`<kernel>.golden.json`) are reported, not failed.
+- **CI.** The Linux hipDNN superbuild lane builds jitkc and runs its `nogpu` tests and the
+  `jitkc_aot_verify_<engine>` checks, with slow tests nightly. No CI lane runs jitkc's GPU tests. There is no
+  mapping from the tiers to the repository's CI tiers.
+- **Integrations.** The hip kernel provider registers integration lanes for the jitkc engines. There is no
+  Python layer. A clean-install test covers the prebuilt-catalog CMake flow.
+- **Hardware.** GPU tests run on one local GPU (`JITKC_TEST_TARGET`). Validation of the branch tip on gfx950,
+  gfx942 and gfx1151 is an MVP gate in the [plan](plan.md).
 - **Windows.** The client library (the C API, compiled into the hip kernel provider) uses no GCC or Clang
   extension, and the public header compiles as C and C++ under MSVC. The test suite is portable: the worker
-  suite, the shared-library and AOT CMake checks, the GPU lock and every Python test run on Windows, and the
-  few checks that need Linux report `skipped: Linux-only (<reason>)` (`B/kb/policy/testing.md`, Windows).
-  None of it has run on Windows yet; no CI lane builds jitkc there.
+  suite, the shared-library and AOT CMake checks, the GPU lock and every Python test are registered on
+  Windows, and the few checks that need Linux report `skipped: Linux-only (<reason>)`. None of it has run on
+  Windows yet; the Windows CI lane builds with jitkc off.
 
 ## Work needed
 
-Each item has a size (S, M or L). The items are also listed in [work areas](work-areas.md).
+Each item has a size (S, M or L). The [plan](plan.md) schedules them in its longer-term phases.
 
 1. **Tier labels (S).** Add `smoke`, `wide` and `full` labels and the area labels. Assign every existing
    test. Make a smoke tier that fits in two minutes. Report each tier's time in CI so the budgets hold.
@@ -268,7 +259,7 @@ Each item has a size (S, M or L). The items are also listed in [work areas](work
    descriptor, expressions, BIR verifier, tables, content key, protocol and serialization.
 3. **Compiler conformance suite (M).** Generated small kernels for every operation × type, conversion pair,
    atomic × scope and control-flow form. Each runs against a CPU computation on every hardware family.
-   This is also the regression net for the [completeness work](work-areas.md#1-compiler).
+   This is also the regression net for the [completeness work](plan.md#longer-term).
 4. **Standard-library compile matrix (S) and self-test coverage (M).** Every module × target × data type
    it claims. Every module gets a GPU self-test with a CPU reference.
 5. **Generic kernel test runner (M).** One runner that reads the family's reference binding and problem
@@ -278,16 +269,15 @@ Each item has a size (S, M or L). The items are also listed in [work areas](work
    - Keep a C++ test only where the runner cannot express the check.
    - Every kernel must have a test file to merge.
 6. **Family references and problem sets (M to L).** Copy hipDNN's CPU and GPU references for each kernel
-   family they cover, recording the source commit, and write family problem sets for each tier. Every ported kernel then gets its correctness
-   established here, not inherited from byte identity. Start with the families that hipDNN ships.
+   family they cover, recording the source commit, and write family problem sets for each tier. Start with
+   the families that hipDNN ships: convolution, normalization and attention.
 7. **Edge cases and special values (M).** Standard problem generators for tails, minimum and maximum sizes,
    unaligned strides, and NaN, infinity and denormal inputs. Every kernel's wide set uses them.
 8. **GPU references for large problems (S to M).** Use hipDNN's GPU references where a CPU reference is
    too slow for the wide and full tiers. Write new ones only for families hipDNN lacks, each checked
    against the CPU reference on small sizes.
 9. **Register and run everything (S).**
-   - For the shipping kernel set and the compiler, every test is on or removed. Ported kernels kept as
-     demonstrations are exempt until they are promoted into the shipping set.
+   - Every test of the compiler and the kernel trees is on or removed.
    - Fail the build when a test is built but selected by no tier.
 10. **hipDNN in the test suite (M).** Run hipDNN's quick bundles in the wide tier and its full bundles in
     the full tier, against a plugin built from the same tree.
@@ -298,9 +288,9 @@ Each item has a size (S, M or L). The items are also listed in [work areas](work
 13. **Test value review (S, then ongoing).** Record runtime and failure history per test. Cut tests that
     duplicate others' coverage, and collapse variant × shape products to the distinct code paths they
     reach.
-14. **jitkc in CI (M).** Run its tests in the hip kernel provider's CI, mapping smoke, wide and full
-    to the repository's quick, standard and nightly tiers. Name the lane that owns each tier, and confirm
-    that the nightly build includes jitkc.
+14. **jitkc in CI (M).** Done: the Linux hipDNN superbuild lane runs the `nogpu` tests and the AOT verify
+    checks, with slow tests nightly. Still to do: GPU tests in CI lanes, and mapping smoke, wide and full to
+    the repository's quick, standard and nightly tiers.
 15. **Codegen report in review (S).** Publish the codegen change report on each change, and take the
     toolchain identity from the compile worker instead of the toolchain on the path. Turn any recorded
     value that matters into a budget with a reason.

@@ -41,8 +41,7 @@ The language-level details of today's model are in [`kb/language/fusion.md`](../
 - Computation happens at the hook's declared precision.
 - The request is part of the content key, so each fused variant is cached separately.
 
-A standalone `pointwise` kernel applies a request to a single 2-D tensor. It serves as the unfused
-baseline when measuring a fused epilogue.
+There is no standalone pointwise kernel yet: a graph with no core operation has nothing to attach to.
 
 ## What the current model enables, and its limits
 
@@ -66,7 +65,7 @@ baseline when measuring a fused epilogue.
 | Partial vocabulary | No compare, logical or select operations; no backward activations; no power, modulo, trigonometric or index-generation operations |
 | Fusion applicability not published | A consumer cannot ask whether a kernel accepts a request without compiling it; hipDNN engines hard-code it |
 | Tuning ignores fusion | Knobs are tuned unfused; fusion adds register pressure, which can cost performance on some shapes |
-| Pointwise-only graphs | Only the minimal 2-D standalone kernel exists |
+| Pointwise-only graphs | No pointwise-only kernel exists |
 
 ## Runtime-generated and recipe kernels
 

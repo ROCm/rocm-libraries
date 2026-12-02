@@ -2,12 +2,12 @@
 
 # Python interface (planned)
 
-**Status: planned, not built.** No supported Python package exists today. The developer tool `tools/jitkc-tools run`
-calls the C API from Python for testing, and a measurement prototype informed the design below; neither is the
-interface described here.
+**Status: future work,** a longer-term phase of the [plan](plan.md). No supported Python package exists today.
+The developer tool `tools/jitkc-tools run` calls the C API from Python for testing, and a measurement prototype
+informed the design below; neither is the interface described here.
 
-Python is one of jitkc's three first-class consumers, beside hipDNN and libraries that call the C API
-directly ([consumers and the descriptor](consumers-and-descriptor.md)). It sits *on top of* the C API: Python is
+Python is a later consumer, after hipDNN, beside libraries that call the C API directly
+([consumers and the descriptor](consumers-and-descriptor.md)). It sits *on top of* the C API: Python is
 never in the compile path ([design §12](../design.md#12-no-python-in-the-compile-path)).
 
 ## Goal

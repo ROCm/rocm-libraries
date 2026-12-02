@@ -2,9 +2,10 @@
 
 # Requirements
 
-These are the requirements jitkc is built against. **MUST** items gate a release; **SHOULD** items
-are targets. Where a requirement follows from a recorded decision, the [design](../design.md) has the
-reasoning. For what is met today, see [status and roadmap](status-and-roadmap.md).
+These are the requirements jitkc is built against as it grows beyond hipDNN's kernel tool. **MUST** items
+gate the ROCm-wide release in the [plan](plan.md); **SHOULD** items are targets. The MVP's own gates are in the
+plan. Where a requirement follows from a recorded decision, the [design](../design.md) has the reasoning. For
+what is met today, see [status](status.md).
 
 ## 1. Platform and packaging
 
@@ -60,11 +61,12 @@ reasoning. For what is met today, see [status and roadmap](status-and-roadmap.md
 
 ## 5. Consumers
 
-jitkc has three kinds of consumer, all first-class:
+jitkc's first consumer is hipDNN. The design keeps room for two more:
 
 1. **hipDNN**, through its plugin SDK and descriptor files, with on-demand and prebuilt kernels.
 2. **Libraries that call the C API directly,** such as a tensor-contraction library like hipTensor, which
-   compile, load and launch kernels themselves.
+   compile, load and launch kernels themselves, keep their own selection and caches, and need free strides,
+   workspace reporting and the [β = 0 rule](open-decisions.md#fusion-details).
 3. **Python,** as bindings over the same C API.
 
 - MUST: give all three the same kernel description and the same C API. Nothing a consumer needs may be
@@ -129,8 +131,8 @@ jitkc has three kinds of consumer, all first-class:
 - MUST: cover hipDNN's full data-type set in the type system: fp64, int8, uint8, int32, int64, bool and
   packed int8 forms, plus the low-precision types below.
 - MUST: treat explicit TF32 as a precision tag that is never chosen implicitly.
-- **Low-precision types are required, but their design is deferred** (see
-  [open decisions](open-decisions.md#low-precision-formats)):
+- **Low-precision types are required; their design is a proposal** (see
+  [low-precision design](low-precision-design.md)):
   - fp8 in OCP (E4M3, E5M2) and FNUZ forms, as distinct types that are never interchanged silently;
   - MX scales (E8M0), fp6 (E2M3, E3M2), fp4 (E2M1) and int4, as packed storage types;
   - conversions with round-to-nearest-even and stochastic rounding, saturating and non-saturating, and

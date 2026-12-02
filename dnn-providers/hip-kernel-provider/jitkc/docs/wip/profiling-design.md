@@ -32,7 +32,7 @@ Timing stays the judge: counters and power explain a time, they never replace on
 
 ## 2. What exists per platform and GPU
 
-Probes for this page ran a jitkc GEMM variant (`gemm_mfma` on CDNA, `gemm_wmma_lds` on RDNA; default knobs;
+Probes for this page ran a jitkc GEMM probe kernel (MFMA on CDNA, LDS-staged WMMA on RDNA; default knobs;
 M = N = K = 4096, f16, random inputs) through the same loading path as `jitkc-tools run`: `hipModuleLoadData` from memory,
 `hipModuleGetFunction`, `hipModuleLaunchKernel` with a kernarg buffer. On one CDNA node `jitkc-tools run` itself was also
 run under the profiler (§2.3). "Verified" means observed in these probes; "earlier work" means observed in a previous
@@ -83,8 +83,8 @@ Sustained runs (8 s of back-to-back launches) sampled with `amd-smi metric -p -c
 | Radeon RX 9070 XT | 131 | 304 / 304 W | 2289 / 2400 MHz | as above | power-capped |
 | MI300A (earlier work) | — | 550 / 550 W | ~1350 / 2100 MHz | 784, 548 W, ~1710 MHz | even the matrix loop is power-capped |
 
-The register-only loop is `gemm_mfma` with its existing `probe=2` knob: the compiler removes the LDS and global
-traffic, leaving 16 MFMAs and 5 other instructions per loop iteration. The table shows why a datasheet peak is not a
+The register-only loop is the CDNA probe kernel with a `probe` knob set so that the compiler removes the LDS and
+global traffic, leaving 16 MFMAs and 5 other instructions per loop iteration. The table shows why a datasheet peak is not a
 usable denominator: whether the matrix loop alone reaches the power limit differs by product (MI300A yes, MI325X and
 MI355X no), and real kernels fall below their nominal clock by different amounts. The ceiling is also per
 instruction: the probed 32x32x8 f16 MFMA takes 32 busy cycles on gfx942 and gfx950 and 64 on gfx90a (measured as
@@ -99,7 +99,7 @@ and clock.
 ### 2.3 How jitkc kernels appear in profilers
 
 - **Names.** A dispatch shows the kernel symbol from the code object, which is the descriptor's kernel name
-  (`gemm_mfma`) for every variant. Two variants in one process are indistinguishable by name in a kernel trace; only
+  for every variant. Two variants in one process are indistinguishable by name in a kernel trace; only
   dispatch order and the register and LDS columns tell them apart.
 - **Code objects loaded from memory resolve.** PC sampling (gfx90a, gfx942, gfx950) records the disassembled
   instruction for each sample, and thread trace writes each in-memory code object to disk and attributes hit counts,
@@ -223,7 +223,7 @@ RDNA 4 (gfx12) has no usable counters with the ROCm release probed; use §3.1 pl
 |---|---|---|
 | Power state | median `SOCKET_POWER` / socket power limit; throttle status | `amd-smi metric -p` during a sustained run; `amd-smi static --limit` |
 | Clock state | median graphics clock (mean over XCDs) / maximum clock | `amd-smi metric -c` during the same run |
-| Matrix ceiling | rate of the register-only variant of the same atom and dtype, sustained, with its own power and clock | `probe` knob (`gemm_mfma probe=2` today) |
+| Matrix ceiling | rate of the register-only variant of the same atom and dtype, sustained, with its own power and clock | a `probe` knob on a matrix-core kernel |
 | Ceiling fractions | `achieved / matrix ceiling`; `clock / max clock`; `power / limit` | the three above |
 
 The decomposition `achieved ≈ rate(atom, max clock) · (clock / max clock) · matrix busy` accounts for the MI355X
@@ -298,7 +298,7 @@ Both (a) and (b), in this order, each step gated on the previous one.
 3. **`jitkc-tools profile`, counters and power only** (steps 1, 2, 4 and 5 of option (b)): CDNA first, where the counters are
    richest and the power cap matters most, then gfx11. Gate: the record reproduces the hand-computed tables of §3 on
    gfx950 and gfx1101, and on WSL it returns the §3.1 record with the reason instead of empty profiler output.
-4. **Ceiling variants**: a `probe` knob that keeps only the matrix loop, for the WMMA kernels as `gemm_mfma` has, and
+4. **Ceiling variants**: a `probe` knob that keeps only the matrix loop, on one MFMA and one WMMA kernel, and
    the ceiling cache. Gate: ceilings recorded for one CDNA and one RDNA target.
 5. **Not now**: rocprof-compute integration, automatic thread-trace or PC-sampling analysis (runbook commands only),
    RGP on Windows (after the trial).
