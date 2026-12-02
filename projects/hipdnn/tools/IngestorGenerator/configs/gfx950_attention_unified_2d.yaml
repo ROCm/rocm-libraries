@@ -19,10 +19,10 @@ engine:
   heuristics:
     sort_kernel_catalog:
       gfx950:
-      - af8bdded-7551-437e-82d9-2c2f7c070dca
-      - d83da43e-f23a-4216-ba8a-8c047880a8f2
+      - b25d3953-b219-4bd8-8109-deadf1c1fe13
+      - 475d0f80-5f60-4c66-b691-306beea998d9
   trained_catalog_sha256:
-    gfx950: 4fabc35df9a992176a08839d0176e2dc16183cd63854bc545d4f78ac8fa2a1bd
+    gfx950: c84d333a7c601f3081ef487092f5dc526554c4d63196353e2263b85e81983258
 kmd_fields:
 - name: dtype
   type: string

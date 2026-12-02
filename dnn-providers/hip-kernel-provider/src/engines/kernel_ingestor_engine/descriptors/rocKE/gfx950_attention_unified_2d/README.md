@@ -60,22 +60,23 @@ git, `model.bin` in DVC (`model.bin.dvc`). Only the cells that ship more than on
 a model a choice; elsewhere a graph matches one kernel and the model and the native scorer
 agree.
 
-- Trained on 810 SDPA graphs over the 21 multi-variant cells (D64/D128 cells shipping two or three tile geometries), each kernel timed on gfx950
-  (`hipdnn_corpus_gen`, `hipdnn_bench`, `uhd_gen`; the `hipdnn-uhd` skill).
-- Validated on held-out graphs (never trained on): both models pick the fastest kernel more
-  often than the native scorer and lower its geomean regret, though a few graphs run slower than
-  with the native pick; a retrain on a larger corpus scored
-  the same, so these models stay. The PR that shipped them gives the measured ratios. Stage V on gfx950 (`validate_l2.py`,
-  `decide.py l2 --baseline native`): the runtime reads each model, no winner record decides,
-  and the regret gate passes.
+- Retrained on the current catalog (bias and bias+LSE kernels included) from 5,100 SDPA graphs
+  timed on an MI350X (`hipdnn_corpus_gen`, `hipdnn_bench`, `uhd_gen`; the `hipdnn-uhd` skill):
+  2,000 targeted at the multi-variant D128 cells (query heads 24 to 128 over 4 to 40 KV heads),
+  600 decode graphs of those cells (`--model-shapes`), 2,000 plain causal D128, 200 untargeted
+  and 300 with an fp32 `attn_mask`; 6,425 kernel timings.
+- Held out (never trained on), 121 graphs with a choice: mean top-1 regret 0.0003 for both
+  `tflops` and `time`, against 0.121 and 0.202 for the native static order.
+- Stage V on gfx950 (`validate_l2.py`, `decide.py l2 --baseline model`, against the models these
+  replaced): the runtime reads each model, no winner record decides, and the regret gate passes.
 - The engine config binds the ids (`engine.heuristics`) and records the fingerprint of the
   catalog they were trained on (`engine.trained_catalog_sha256`). `tests/test_trained_rankers.py` in the IngestorGenerator fails
   when the shipped KDP no longer matches: any kernel added, removed, renamed or changed needs a
   retrain (the skill's `generate.md`), then the new ids and
   `tools/catalog_fingerprint.py <this bundle>/artifacts/<pack>.kdp.json` in both configs.
-- The bias kernels are one per cell and stats output, so a graph with an `attn_mask` has one kernel to pick
-  and the models make no bias choice. They were not shown a bias graph: the corpus tool
-  cannot yet emit one (AICK-3322).
+- The bias kernels are one per cell and stats output, so a graph with an `attn_mask` has one
+  kernel to pick and the models make no bias choice; the training set holds fp32 bias graphs
+  (`corpus_gen` forms `bias_f32`, `bias_f32_bcast`) so they are scored on that regime too.
 
 ## Files
 
