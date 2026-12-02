@@ -39,11 +39,20 @@ from codegen.ops.fmha_fwd import (
 )
 
 
-SPLITKV_PIPELINES_TAG = ["qr", "qr_nwarp_sshuffle", "qr_tdm", "qr_tdm_pingpong"]
+SPLITKV_PIPELINES_TAG = [
+    "qr",
+    "qr_nwarp_sshuffle",
+    "qr_tdm",
+    "qr_tdm_pingpong",
+    "qr_tdm_decode_pagedkv",
+]
 
 # TDM pipelines merge the q heads of a kv head with a mask too, except with a sink, and are the
 # only ones that merge with a sink (each merged row reads the sink of its q head)
-TDM_PIPELINES_TAG = ["qr_tdm", "qr_tdm_pingpong"]
+TDM_PIPELINES_TAG = ["qr_tdm", "qr_tdm_pingpong", "qr_tdm_decode_pagedkv"]
+
+# pipelines that run on tiles of their own only, and combine their splits (ClusterCombine)
+OWN_TILE_PIPELINES_TAG = ["qr_tdm_pingpong", "qr_tdm_decode_pagedkv"]
 
 
 def qscale_template_arg(qscale: str) -> str:
@@ -74,12 +83,8 @@ FMHA_FWD_SPLITKV_PIPELINE_MAP = {
     "qr_nwarp_sshuffle": "ck_tile::BlockFmhaFwdSplitKVPipelineNWarpSShuffleQRKSVS",
     "qr_tdm": "ck_tile::BlockFmhaFwdSplitKVPipelineQRKSVSTdm",
     "qr_tdm_pingpong": "ck_tile::BlockFmhaFwdSplitKVPipelineQRKSVSTdmPingPong",
+    "qr_tdm_decode_pagedkv": "ck_tile::BlockFmhaFwdSplitKVPipelineQRKSVSTdmDecodePagedKV",
 }
-
-# the vectorized qr_tdm_pingpong instances run the decode pipeline
-FMHA_FWD_SPLITKV_VECTORIZED_PIPELINE = (
-    "ck_tile::BlockFmhaFwdSplitKVPipelineQRKSVSTdmDecodePagedKV"
-)
 
 FMHA_FWD_SPLITKV_KERNEL_BODY = """
 #include <iostream>
@@ -871,12 +876,12 @@ class FmhaFwdSplitKVKernel:
             F_pagedkv=BOOL_MAP[self.F_pipeline.F_pagedkv],
             F_occupancy=self.F_tile.F_occupancy,
             F_sink=BOOL_MAP[self.F_pipeline.F_sink],
-            # the batch-mode pingpong instances can combine their splits (ClusterCombine)
+            # their batch-mode instances can combine their splits (ClusterCombine)
             F_final_o=(
                 ", std::conditional_t<kMergeNumHeadGroupsSeqLenQ, "
                 f"typename FmhaFwdTypeConfig<{FWD_DTYPE_MAP[self.F_dtype]}>::ODataType, void>"
             )
-            if self.F_pipeline.tag == "qr_tdm_pingpong" and self.F_mode == "batch"
+            if self.F_pipeline.tag in OWN_TILE_PIPELINES_TAG and self.F_mode == "batch"
             else "",
             F_qscale=qscale_template_arg(self.F_pipeline.F_qscale),
             F_kvlayout=kvlayout_template_arg(
@@ -889,9 +894,7 @@ class FmhaFwdSplitKVKernel:
             F_pipeline_enum=PIPELINE_ENUM_MAP[self.F_pipeline.tag],
             F_mask=get_mask_map(self.mask_impl)[self.F_pipeline.F_mask],
             F_mode=MODE_MAP[self.F_mode],
-            F_pipeline=FMHA_FWD_SPLITKV_VECTORIZED_PIPELINE
-            if self.F_pipeline.vectorized
-            else FMHA_FWD_SPLITKV_PIPELINE_MAP[self.F_pipeline.tag],
+            F_pipeline=FMHA_FWD_SPLITKV_PIPELINE_MAP[self.F_pipeline.tag],
             F_merge_masked=BOOL_MAP[
                 self.F_pipeline.tag in TDM_PIPELINES_TAG
                 and self.F_pipeline.F_sink == "f"
@@ -1157,7 +1160,7 @@ class KernelComponentFactoryGfx125(KernelComponentFactoryBase):
                     if mask_impl == "simplified"
                     else ["no", "generic"]
                 ):
-                    pipelines.append(Pipeline("qr_tdm_pingpong", "row", "t", "t", "f", "f", "f", "no", "t", "f", "t", "f", mask, "pertensor", "vectorized"))  # fmt: skip
+                    pipelines.append(Pipeline("qr_tdm_decode_pagedkv", "row", "t", "t", "f", "f", "f", "no", "t", "f", "t", "f", mask, "pertensor", "vectorized"))  # fmt: skip
                 # dynamic Q: the same pipelines on bf16 Q, quantized per row in the kernel
                 pipelines += [replace(p, F_qscale="dynq") for p in pipelines]
         elif dtype in ["fp8fp16"]:
@@ -1204,6 +1207,7 @@ class KernelComponentFactoryGfx125(KernelComponentFactoryBase):
             return {
                 #                      bm0, bn0, bk0, bn1, bk1,
                 "128": [FmhaFwdTileSize(16,  64, 128, 128,  64,  128,  1, 4, 1,  1, 4, 1,  16, 16, 128,  16, 16,  64,  -1, CppConstraint(), "qr_tdm_pingpong"),
+                        FmhaFwdTileSize(16,  64, 128, 128,  64,  128,  1, 4, 1,  1, 4, 1,  16, 16, 128,  16, 16,  64,  -1, CppConstraint(), "qr_tdm_decode_pagedkv"),
                         FmhaFwdTileSize(16, 128, 128, 128, 128,  128,  1, 4, 1,  1, 4, 1,  16, 16, 128,  16, 16, 128,  -1, CppConstraint(), "qr_tdm_pingpong")],
             }  # fmt: skip
         else:
@@ -1249,8 +1253,11 @@ def get_fwd_splitkv_blobs(
                 tiles, factory.get_pipelines(dtype, hdim, mask_impl)
             ):
                 # A tile owned by a pipeline pairs with that pipeline only, and
-                # qr_tdm_pingpong runs on its own tile only
-                if tile.F_pipeline_tag is not None or pipeline.tag == "qr_tdm_pingpong":
+                # these pipelines run on their own tiles only
+                if (
+                    tile.F_pipeline_tag is not None
+                    or pipeline.tag in OWN_TILE_PIPELINES_TAG
+                ):
                     if tile.F_pipeline_tag != pipeline.tag:
                         continue
                     if mode == "group" or receipt != 0:

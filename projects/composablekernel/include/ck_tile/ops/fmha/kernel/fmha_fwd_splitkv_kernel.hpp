@@ -112,9 +112,10 @@ struct FmhaFwdSplitKVKernel
     static_assert(!kIsVectorizedLayout ||
                       (kIsPagedKV && !kIsGroupMode && !kHasSink && kUsesTdmAffineDramPath),
                   "vectorized paged kv: batch mode TDM pipelines, without sink");
-    // the split qr_tdm is on the TDM path too, but only qr_tdm_pingpong turns the vectorized pages
-    static_assert(!kIsVectorizedLayout || std::string_view{FmhaPipeline::name} == "qr_tdm_pingpong",
-                  "vectorized paged kv: qr_tdm_pingpong only");
+    // the other TDM pipelines do not read the vectorized pages
+    static_assert(!kIsVectorizedLayout ||
+                      std::string_view{FmhaPipeline::name} == "qr_tdm_decode_pagedkv",
+                  "vectorized paged kv: qr_tdm_decode_pagedkv only");
 
     // see FmhaFwdKernel::kKVCoherence. The vectorized paged (decode) instances take the hint for
     // every data type: a workgroup holds all q heads of its kv head and reads each K / V page once.

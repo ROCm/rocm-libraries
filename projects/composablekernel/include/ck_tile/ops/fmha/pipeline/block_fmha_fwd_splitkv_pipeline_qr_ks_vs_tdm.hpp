@@ -1152,7 +1152,7 @@ struct BlockFmhaFwdSplitKVPipelineQRKSVSTdm
 // The problem qr_tdm_pingpong and the decode pipeline read for one split of a split-KV
 // problem: its mask limits the K tile range to the split.
 template <typename Problem_>
-struct BlockFmhaFwdSplitKVPingPongProblem : Problem_
+struct BlockFmhaFwdSplitKVRangeProblem : Problem_
 {
     using FmhaMask              = SplitKVAttentionMask<typename Problem_::FmhaMask,
                                                        Problem_::kMergeNumHeadGroupsSeqLenQ,
@@ -1167,10 +1167,10 @@ struct BlockFmhaFwdSplitKVPingPongProblem : Problem_
 // qr_tdm_pingpong on one split of a split-KV problem, K and V in the linear layout.
 template <typename Problem_, typename Policy_ = BlockFmhaPipelineQRKSVSTdmPingPongPolicy>
 struct BlockFmhaFwdSplitKVPipelineQRKSVSTdmPingPong
-    : BlockFmhaPipelineQRKSVSTdmPingPong<BlockFmhaFwdSplitKVPingPongProblem<Problem_>, Policy_>
+    : BlockFmhaPipelineQRKSVSTdmPingPong<BlockFmhaFwdSplitKVRangeProblem<Problem_>, Policy_>
 {
     using Base =
-        BlockFmhaPipelineQRKSVSTdmPingPong<BlockFmhaFwdSplitKVPingPongProblem<Problem_>, Policy_>;
+        BlockFmhaPipelineQRKSVSTdmPingPong<BlockFmhaFwdSplitKVRangeProblem<Problem_>, Policy_>;
 
     // what FmhaFwdSplitKVKernel reads: the split-KV problem and its mask
     using Problem  = remove_cvref_t<Problem_>;
@@ -1235,11 +1235,10 @@ struct BlockFmhaFwdSplitKVPipelineQRKSVSTdmPingPong
 // vectorized paged layout.
 template <typename Problem_, typename Policy_ = BlockFmhaPipelineQRKSVSTdmDecodePagedKVPolicy>
 struct BlockFmhaFwdSplitKVPipelineQRKSVSTdmDecodePagedKV
-    : BlockFmhaPipelineQRKSVSTdmDecodePagedKV<BlockFmhaFwdSplitKVPingPongProblem<Problem_>, Policy_>
+    : BlockFmhaPipelineQRKSVSTdmDecodePagedKV<BlockFmhaFwdSplitKVRangeProblem<Problem_>, Policy_>
 {
     using Base =
-        BlockFmhaPipelineQRKSVSTdmDecodePagedKV<BlockFmhaFwdSplitKVPingPongProblem<Problem_>,
-                                                Policy_>;
+        BlockFmhaPipelineQRKSVSTdmDecodePagedKV<BlockFmhaFwdSplitKVRangeProblem<Problem_>, Policy_>;
 
     // what FmhaFwdSplitKVKernel reads: the split-KV problem and its mask
     using Problem  = remove_cvref_t<Problem_>;

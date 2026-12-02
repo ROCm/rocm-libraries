@@ -3391,9 +3391,21 @@ class SplitKVDecodeDispatch(unittest.TestCase):
 
     def test_pingpong_takes_up_to_16_rows_ahead_of_qr_tdm(self):
         kernels = self._kernels("gfx1250", 0)
-        pingpong = [k for k in kernels if k.F_pipeline.tag == "qr_tdm_pingpong"]
+        own_tile_tags = ("qr_tdm_pingpong", "qr_tdm_decode_pagedkv")
+        pingpong = [k for k in kernels if k.F_pipeline.tag in own_tile_tags]
         self.assertTrue(pingpong)
+        # the vectorized layout is the decode pipeline's, and its only one
+        self.assertEqual(
+            sorted(k.name for k in kernels if k.F_pipeline.vectorized),
+            sorted(
+                k.name for k in kernels if k.F_pipeline.tag == "qr_tdm_decode_pagedkv"
+            ),
+        )
+        self.assertEqual(
+            sum(k.F_pipeline.tag == "qr_tdm_decode_pagedkv" for k in kernels), 4
+        )
         for kernel in pingpong:
+            self.assertEqual(kernel.F_tile.F_pipeline_tag, kernel.F_pipeline.tag)
             self.assertEqual(
                 (kernel.F_hdim, kernel.F_mode, kernel.F_tile.F_bm0), (128, "batch", 16)
             )
@@ -3408,8 +3420,8 @@ class SplitKVDecodeDispatch(unittest.TestCase):
             )
             if kernel.F_dtype == "fp8bf16":
                 # fp8bf16 has no other d128 split-KV tile: larger head groups take
-                # several 16-row tiles, and the paged instances read the vectorized
-                # layout.
+                # several 16-row tiles, and the paged instances are the decode
+                # pipeline's.
                 self.assertNotIn(
                     "<= 16", str(kernel.F_tile.F_constraint), kernel.filename
                 )
@@ -3435,7 +3447,7 @@ class SplitKVDecodeDispatch(unittest.TestCase):
                 [
                     k
                     for k in self._kernels("gfx1250", receipt)
-                    if k.F_pipeline.tag == "qr_tdm_pingpong"
+                    if k.F_pipeline.tag in own_tile_tags
                 ],
                 receipt,
             )

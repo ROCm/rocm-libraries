@@ -85,9 +85,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
     static constexpr float kQFp8Max     = 448.f;  // the e4m3 maximum
     static constexpr float kQScaleFloor = 1e-20f; // keeps rcp(scale) finite on a zero row
 
-    // The pipeline tag in the kernel names; the vectorized layout tells these instances from
-    // the linear ones that carry it.
-    static constexpr const char* name = "qr_tdm_pingpong";
+    static constexpr const char* name = "qr_tdm_decode_pagedkv";
 
     // What FmhaFwdSplitKVKernel reads. V stays (seqlen_k, hdim_v), and the K / V views stay
     // unpadded: the pipeline bounds its own reads of a page.
