@@ -97,7 +97,7 @@ Use it to see the full picture of an engine. Do not use it to reproduce a tier.
 | hip-kernel-provider | `hip-kernel-provider-mlops-<operation>-external-integration-check` | `hipkernel:ResampleFwd`, `hipkernel:LayernormBwd`, … (one per HIP MLOps operation) | each runs only its operation's bundle folders; built with the kernel ingestor (the default) when its production descriptor root ships the HipMlops bundles |
 | hip-kernel-provider | `hip-kernel-provider-asm-sdpa-external-integration-check` | `ASM_SDPA_ENGINE` | |
 | hipblaslt-provider, hip-kernel-provider | `<lane stem>-graph-capture-external-integration-check` | each engine that reports `SUPPORTS_GRAPH_CAPTURE` | runs a few quick suites with `--graph-capture`; see [Check stream capture](#5-check-stream-capture---graph-capture) |
-| hip-kernel-provider | `<lane stem>-graph-capture-first-execute-external-integration-check` | each engine that reports `SUPPORTS_GRAPH_CAPTURE` | runs a few quick suites with `--graph-capture-first-execute`; hipblaslt-provider has no such lane; see [First execute](#first-execute---graph-capture-first-execute) |
+| hip-kernel-provider | `<lane stem>-graph-capture-first-execute-external-integration-check` | each hip-kernel-provider engine that has a graph-capture lane | runs a few quick suites with `--graph-capture-first-execute`; hipblaslt-provider has no such lane; see [First execute](#first-execute---graph-capture-first-execute) |
 | hip-kernel-provider | `hip_kernel_provider_asm_sdpa_gpu_ref_integration_tests` | `ASM_SDPA_ENGINE` | GPU reference, C++ SDPA tests only, no tiers |
 
 A lane registered without a tier YAML, like the last row, is a single CTest
@@ -263,9 +263,10 @@ build/bin/hipdnn_integration_tests \
   BUILDABLE) and a skip are not captured, so count the `[ CAPTURE ]` lines.
 - Each captured test prints a `[ CAPTURE ]` line and records the `graph_capture`
   property (`replayed`, `declined`, `failed` or `mismatch`) in `--gtest_output`
-  files. Under `--graph-capture-first-execute` the three captures of one test
-  record `graph_capture_global`, `graph_capture_thread_local` and
-  `graph_capture_relaxed` instead, and their value can also be `allocated` or
+  files. Under `--graph-capture-first-execute` a test whose `Global` capture passes
+  at verified depth records `graph_capture_global`, `graph_capture_thread_local`
+  and `graph_capture_relaxed` instead; any other test records
+  `graph_capture_global` at most. Their value can also be `allocated` or
   `mismatch,allocated`. The coverage summary counts them on a
   `Graph capture:` line, which includes an `allocated` count. Only
   `--graph-capture-first-execute` can make that count non-zero.
@@ -286,9 +287,10 @@ test, the harness builds a plan and captures its first execute into a HIP graph
 in `Global` stream capture mode. This capture is the verified run: the harness
 instantiates the graph, replays it, resets the output tensors before each
 replay, and verifies the replayed outputs with the same oracle and tolerance as
-a normal run. The verdict of the test comes from that replay. Then the harness
-builds two further fresh plans, each in a session of its own, and captures and
-verifies the first execute of each in `ThreadLocal` and in `Relaxed` mode.
+a normal run. The verdict of the test comes from that replay. Only when that
+capture passes at verified depth, the harness builds two further fresh plans,
+each in a session of its own, and captures and verifies the first execute of
+each in `ThreadLocal` and in `Relaxed` mode.
 
 ```bash
 build/bin/hipdnn_integration_tests \
@@ -313,10 +315,11 @@ build/bin/hipdnn_integration_tests \
   which allocates device memory, so it would fail the free-memory check. It is
   a known violation, pending a hipBLASLt API that loads the code object of the
   selected GEMM without running a GEMM. The engine has no first-execute lane.
-- Each of the three captures prints its own `[ CAPTURE ]` line, and the message
-  names the mode, for example `[ CAPTURE ] <test>: replayed (first execute,
-  Global)`. A free-memory change prints `allocated (first execute, <mode>:
-  free device memory changed by …)`.
+- A test that passes at verified depth prints one `[ CAPTURE ]` line per mode,
+  and the message names the mode, for example `[ CAPTURE ] <test>: replayed
+  (first execute, Global)`. Any other test prints the `Global` line at most. A
+  free-memory change prints `allocated (first execute, <mode>: free device
+  memory changed by …)`.
 - The three capture modes run in one process, so the free-memory check is
   meaningful for the first capture that loads each kernel code object in the
   process. The `ThreadLocal` and `Relaxed` captures verify capturability and
@@ -329,7 +332,7 @@ Every engine that reports the note and has a lane also has a
 `--graph-capture` lane, in the `standard`, `comprehensive` and `full` tiers but
 not in `quick` or `ffm-quick`:
 `<lane stem>-graph-capture-external-integration-check`. Each hip-kernel-provider
-engine of that kind also has a first-execute lane,
+engine that has a `--graph-capture` lane also has a first-execute lane,
 `<lane stem>-graph-capture-first-execute-external-integration-check`, which
 passes `--graph-capture-first-execute`. The hipblaslt-provider has only the
 `--graph-capture` lane. Each lane runs a few quick bundle suites. The suites of

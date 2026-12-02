@@ -223,10 +223,11 @@ briefly or synchronize the stream between the runs. Or use ``MIOPEN_FIND_MODE=FA
 
 The fused convolution, bias, and activation plans (the fusion API) allocate and synchronize when
 they are built, not when they execute. The MIOpen fused builder constructs and compiles a fusion
-plan during the applicability query and again during the plan build. When MIOpen has no fusion
-solver for the problem, the compile runs MIOpen's fusion Find fallback, which allocates and frees
-three tensors and synchronizes around each allocation. Whether this happens depends on the engine
-and on the problem. The applicability query repeats the compile on every heuristic query.
+plan during the applicability query and again during the plan build. With the default fusion find
+mode (``MIOPEN_FIND_MODE_FUSION=FAST``), MIOpen runs its fusion Find fallback in that compile only
+when no fusion solver applies to the problem that the engine builds. The fallback allocates and
+frees three tensors and synchronizes around each allocation. Problems for which a fusion solver
+applies do not run it. The applicability query repeats the compile on every heuristic query.
 
 The cause is the build stage, not the first execute of a fresh plan, so running the plan before
 the capture does not avoid it. Keep applicability queries and plan builds outside any capture, and
@@ -244,7 +245,7 @@ device memory changes across the captured ``execute()``. Only this flag measures
 memory; the query covers the whole device, so another process on the same GPU can change it.
 Each engine in the list above that has a provider test lane also has a graph-capture lane, which
 runs a few quick test cases with ``--graph-capture`` in the standard, comprehensive and full test
-tiers. The hip-kernel-provider engines in the list above also have a first-execute lane. The
-``HIPBLASLT_ENGINE`` has none, because its first ``execute()`` loads its code object. Each flag
-needs a GPU. For the full description and the other options, see
+tiers. Each hip-kernel-provider engine that has a graph-capture lane also has a first-execute
+lane. The ``HIPBLASLT_ENGINE`` has none, because its first ``execute()`` loads its code object.
+Each flag needs a GPU. For the full description and the other options, see
 ``dnn-providers/integration-tests/docs/running-tests.md`` in the repository.
