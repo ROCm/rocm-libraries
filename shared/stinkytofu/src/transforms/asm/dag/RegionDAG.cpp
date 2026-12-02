@@ -28,7 +28,6 @@
 #include <map>
 #include <ostream>
 #include <set>
-#include <tuple>
 
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/support/ErrorHandling.hpp"
@@ -163,7 +162,8 @@ static SplitBarrierPairs splitBarrierPairs(const RegionDAG& dag) {
 /// Both halves are pinned. `owner.anchor` names the fence by its signal, and the token edges all
 /// land on the wait, so pinning the anchor alone gives the halves different windows to drift in.
 static void pinGirFenceWindows(RegionDAG& dag, const GirFrameHazardAnalysis::Result& hazards,
-                               const GirPlanFenceCoverage& fenceCoverage) {
+                               const GirPlanFenceCoverage& fenceCoverage,
+                               const GirFenceWindowConstraints& windowConstraints) {
     const size_t covered = std::min(hazards.hazards.size(), fenceCoverage.byHazard.size());
     if (covered == 0) return;
     const SplitBarrierPairs pairs = splitBarrierPairs(dag);
@@ -191,59 +191,10 @@ static void pinGirFenceWindows(RegionDAG& dag, const GirFrameHazardAnalysis::Res
             }
         }
     }
-}
 
-/// Fence ownership keeps one nearest dynamic path, but a split all-wave fence must remain on one
-/// side of every equivalent loop-carried WAR read. Resolve all local realizations from one rule:
-/// hold following exact endpoints after the pair, and otherwise project a non-neighbor or
-/// ring-aliased GIR access onto the local block. Preceding exact and owner edges remain
-/// authoritative.
-static void pinGirWarPaths(RegionDAG& dag, const GirFrameHazardAnalysis::Result& hazards,
-                           const GirPlanFenceCoverage& fenceCoverage) {
-    const size_t covered = std::min(hazards.hazards.size(), fenceCoverage.byHazard.size());
-    if (covered == 0) return;
-    const SplitBarrierPairs pairs = splitBarrierPairs(dag);
-    std::set<StinkyInstruction*> anchors;
-    for (size_t h = 0; h < covered; ++h) {
-        const GirFrameHazard& hazard = hazards.hazards[h];
-        if (!hazard.crossAgent) continue;
-        for (const GirHazardFenceOwner& owner : fenceCoverage.byHazard[h].owners) {
-            if (!pairs.contains(owner.anchor)) continue;
-            anchors.insert(owner.anchor);
-        }
-    }
-
-    // Kind, storage/operand, ring, generation id, ring phase, absolute generation.
-    using WarPathKey = std::tuple<int, int, int, int, int, int>;
-    const auto storageKey = [](int storage) { return WarPathKey{0, storage, 0, 0, 0, 0}; };
-    const auto accessKey = [](const GirAccessData& access) {
-        int phase = access.gdelta % access.ring;
-        if (phase < 0) phase += access.ring;
-        return WarPathKey{1, access.operand, access.ring, access.genId, phase, access.absolute};
-    };
-    const auto modeledRead = [](const GirAccessData& access) {
-        return !access.isWrite && access.operand >= 0 && access.ring > 0 && access.genId >= 0 &&
-               access.absolute < 0;
-    };
-    std::map<StinkyInstruction*, std::set<WarPathKey>> ownedWarPaths;
-    for (size_t h = 0; h < covered; ++h) {
-        const GirFrameHazard& hazard = hazards.hazards[h];
-        if (!hazard.crossAgent || hazard.kind != GirHazardKind::WAR || hazard.producer == nullptr)
-            continue;
-        const auto* action = hazard.producer->getModifier<GirActionData>();
-        std::set<WarPathKey> keys;
-        if (action && action->kind == GirActionKind::Ds)
-            for (const GirAccessData& access : action->accesses)
-                if (modeledRead(access)) keys.insert(accessKey(access));
-        if (keys.empty() && hazard.storage >= 0) keys.insert(storageKey(hazard.storage));
-        for (const GirHazardFenceOwner& owner : fenceCoverage.byHazard[h].owners) {
-            if (!pairs.contains(owner.anchor)) continue;
-            ownedWarPaths[owner.anchor].insert(keys.begin(), keys.end());
-        }
-    }
-
-    for (StinkyInstruction* anchor : anchors) {
-        const auto pair = pairs.find(anchor);
+    for (const auto& [anchor, paths] : windowConstraints.byAnchor) {
+        auto pair = pairs.find(anchor);
+        if (pair == pairs.end()) continue;
         StinkyInstruction* signal = pair->second.first;
         StinkyInstruction* wait = pair->second.second;
         auto signalIt = dag.instToId.find(signal);
@@ -252,106 +203,41 @@ static void pinGirWarPaths(RegionDAG& dag, const GirFrameHazardAnalysis::Result&
 
         const unsigned signalId = signalIt->second;
         const unsigned waitId = waitIt->second;
-        std::map<WarPathKey, std::set<StinkyInstruction*>> beforeSignal;
-        std::map<WarPathKey, std::set<StinkyInstruction*>> afterWait;
-        std::set<WarPathKey> directBeforeSignal;
-        const auto record = [&](const WarPathKey& key, StinkyInstruction* read) {
-            auto readIt = dag.instToId.find(read);
-            if (readIt == dag.instToId.end()) return;
-            if (readIt->second < signalId) {
+        for (const GirFenceWindowPath& path : paths) {
+            const bool hasPrecedingExact =
+                std::any_of(path.precedingExactReads.begin(), path.precedingExactReads.end(),
+                            [&](StinkyInstruction* read) {
+                                auto readIt = dag.instToId.find(read);
+                                return readIt != dag.instToId.end() && readIt->second < signalId;
+                            });
+            if (hasPrecedingExact) continue;
+
+            std::vector<StinkyInstruction*> beforeSignal;
+            for (StinkyInstruction* read : path.readsBeforeSignal) {
+                auto readIt = dag.instToId.find(read);
+                if (readIt == dag.instToId.end() || readIt->second >= signalId) continue;
                 if (hasPath(dag.graph, readIt->second, signalId) &&
                     hasPath(dag.graph, readIt->second, waitId))
-                    return;
-                beforeSignal[key].insert(read);
-            } else if (readIt->second > waitId) {
+                    continue;
+                beforeSignal.push_back(read);
+            }
+            std::vector<StinkyInstruction*> afterWait;
+            for (StinkyInstruction* read : path.readsAfterWait) {
+                auto readIt = dag.instToId.find(read);
+                if (readIt == dag.instToId.end() || readIt->second <= waitId) continue;
                 if (hasPath(dag.graph, signalId, readIt->second) &&
                     hasPath(dag.graph, waitId, readIt->second))
-                    return;
-                afterWait[key].insert(read);
+                    continue;
+                afterWait.push_back(read);
             }
-        };
-        const auto recordDirect = [&](const WarPathKey& key, StinkyInstruction* read) {
-            auto readIt = dag.instToId.find(read);
-            if (readIt == dag.instToId.end()) return;
-            // A preceding exact producer belongs to the WAR fence that owns it; projecting it
-            // onto this neighboring split pair only adds an unnecessary schedule constraint. Keep
-            // its direction so an opposite following path is still rejected as ambiguous.
-            if (readIt->second < signalId)
-                directBeforeSignal.insert(key);
-            else
-                record(key, read);
-        };
+            if (!beforeSignal.empty() && !afterWait.empty()) continue;
 
-        for (size_t h = 0; h < covered; ++h) {
-            const GirFrameHazard& hazard = hazards.hazards[h];
-            if (!hazard.crossAgent || hazard.kind != GirHazardKind::WAR || hazard.gap <= 0 ||
-                hazard.producer == nullptr)
-                continue;
-            const bool alreadyOwned = std::any_of(
-                fenceCoverage.byHazard[h].owners.begin(), fenceCoverage.byHazard[h].owners.end(),
-                [&](const GirHazardFenceOwner& owner) { return owner.anchor == anchor; });
-
-            const auto* producerAction = hazard.producer->getModifier<GirActionData>();
-            std::vector<const GirAccessData*> producerReads;
-            if (producerAction && producerAction->kind == GirActionKind::Ds)
-                for (const GirAccessData& access : producerAction->accesses)
-                    if (modeledRead(access)) producerReads.push_back(&access);
-
-            if (!alreadyOwned && dag.instToId.contains(hazard.producer)) {
-                if (producerReads.empty()) {
-                    const WarPathKey key = storageKey(hazard.storage);
-                    if (ownedWarPaths[anchor].contains(key)) {
-                        recordDirect(key, hazard.producer);
-                    }
-                } else {
-                    for (const GirAccessData* access : producerReads) {
-                        const WarPathKey key = accessKey(*access);
-                        if (ownedWarPaths[anchor].contains(key)) {
-                            recordDirect(key, hazard.producer);
-                        }
-                    }
-                }
-            }
-
-            if (producerReads.empty()) continue;
-            for (const DAGNode& node : dag.nodes) {
-                if (alreadyOwned && node.inst == hazard.producer) continue;
-                const auto* localAction = node.inst->getModifier<GirActionData>();
-                if (!localAction || localAction->kind != GirActionKind::Ds) continue;
-                for (const GirAccessData& local : localAction->accesses) {
-                    if (!modeledRead(local)) continue;
-                    for (const GirAccessData* source : producerReads) {
-                        if (local.operand != source->operand || local.ring != source->ring ||
-                            local.genId != source->genId || local.absolute != source->absolute)
-                            continue;
-                        const int delta = local.gdelta - source->gdelta;
-                        const bool ringAlias = delta != 0 && delta % local.ring == 0;
-                        const bool nonNeighbor = hazard.gap > 1 && delta == 0;
-                        // A forward WAR projects symmetrically to either side of the pair. Static
-                        // loop-wrap order is a different dynamic path and must not be projected.
-                        if (ringAlias && hazard.producerAction >= hazard.consumerAction) continue;
-                        if (ringAlias || nonNeighbor) {
-                            record(accessKey(local), node.inst);
-                        }
-                    }
-                }
-            }
-        }
-
-        std::set<WarPathKey> pathKeys;
-        for (const auto& [key, _] : beforeSignal) pathKeys.insert(key);
-        for (const auto& [key, _] : afterWait) pathKeys.insert(key);
-        for (const WarPathKey& key : pathKeys) {
-            if (directBeforeSignal.contains(key)) continue;
-            if (beforeSignal.contains(key) && afterWait.contains(key)) continue;
-            // The split pair is one dependency point. Add both edges here, before
-            // ReadyQueue::onInitRegion() computes any barrier or ds-load plan.
-            for (StinkyInstruction* read : beforeSignal[key]) {
+            for (StinkyInstruction* read : beforeSignal) {
                 orderForwardInRegion(dag, read, signal,
                                      "GIR WAR path cannot cross split fence signal");
                 orderForwardInRegion(dag, read, wait, "GIR WAR path cannot cross split fence wait");
             }
-            for (StinkyInstruction* read : afterWait[key]) {
+            for (StinkyInstruction* read : afterWait) {
                 orderForwardInRegion(dag, signal, read,
                                      "GIR split fence signal cannot cross WAR path");
                 orderForwardInRegion(dag, wait, read, "GIR split fence wait cannot cross WAR path");
@@ -363,8 +249,8 @@ static void pinGirWarPaths(RegionDAG& dag, const GirFrameHazardAnalysis::Result&
 /// Keep the pieces of one fence in their emitted order.  The two halves of the barrier share no
 /// register, so nothing else stops the wait from being issued first.
 static void chainGirFencePieces(RegionDAG& dag) {
-    // Pre-schedule GIR placement materializes a physical split barrier without a GirActionData
-    // action. Keep its signal before its wait explicitly, including the case where block-local
+    // Pre-schedule placement materializes a physical split barrier without a shared action
+    // identity. Keep its signal before its wait explicitly, including the case where block-local
     // scheduling needs no memory token on either half.
     DAGNode* pendingSignal = nullptr;
     for (DAGNode& node : dag.nodes) {
@@ -384,14 +270,14 @@ static void chainGirFencePieces(RegionDAG& dag) {
 }
 
 void addGirFrameHazardEdges(RegionDAG& dag, const GirFrameHazardAnalysis::Result& hazards,
-                            const GirPlanFenceCoverage& fenceCoverage) {
+                            const GirPlanFenceCoverage& fenceCoverage,
+                            const GirFenceWindowConstraints& windowConstraints) {
     for (const GirFrameHazard& hazard : hazards.hazards) {
         if (hazard.gap != 0 || hazard.producer == hazard.consumer) continue;
         orderInRegion(dag, hazard.producer, hazard.consumer,
                       "GIR frame hazard introduces a scheduling DAG cycle");
     }
-    pinGirFenceWindows(dag, hazards, fenceCoverage);
-    pinGirWarPaths(dag, hazards, fenceCoverage);
+    pinGirFenceWindows(dag, hazards, fenceCoverage, windowConstraints);
     chainGirFencePieces(dag);
 }
 

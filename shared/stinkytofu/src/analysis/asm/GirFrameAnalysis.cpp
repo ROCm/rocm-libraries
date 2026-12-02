@@ -1126,6 +1126,195 @@ GirPlanFenceCoverage buildGirPlanFenceCoverage(
     return coverage;
 }
 
+GirFenceWindowConstraints buildGirFenceWindowConstraints(
+    const GirFrameAnalysis::Result& frames, const GirFrameHazardAnalysis::Result& hazards,
+    const GirPlanFenceCoverage& coverage) {
+    GirFenceWindowConstraints result;
+    const size_t covered = std::min(hazards.hazards.size(), coverage.byHazard.size());
+    if (covered == 0) return result;
+
+    using PathKey = std::tuple<int, int, int, int, int, int>;
+    const auto storageKey = [](int storage) { return PathKey{0, storage, 0, 0, 0, 0}; };
+    const auto modeledRead = [](const GirAccessSpec& access) {
+        return !access.isWrite && access.operand >= 0 && access.ring > 0 && access.genId >= 0 &&
+               access.absoluteGeneration < 0;
+    };
+    const auto accessKey = [](const GirAccessSpec& access) {
+        int phase = access.gdelta % access.ring;
+        if (phase < 0) phase += access.ring;
+        return PathKey{1,     access.operand,           access.ring, access.genId,
+                       phase, access.absoluteGeneration};
+    };
+
+    std::vector<BasicBlock*> blocks;
+    const auto rememberBlock = [&](BasicBlock* block) {
+        if (block && std::find(blocks.begin(), blocks.end(), block) == blocks.end())
+            blocks.push_back(block);
+    };
+    for (const auto& [action, instructions] : frames.actionInstructions) {
+        (void)action;
+        for (StinkyInstruction* inst : instructions)
+            if (inst) rememberBlock(inst->getParent());
+    }
+    for (const GirAccessOccurrence& occurrence : frames.occurrences)
+        if (occurrence.inst) rememberBlock(occurrence.inst->getParent());
+    for (size_t h = 0; h < covered; ++h) {
+        const GirFrameHazard& hazard = hazards.hazards[h];
+        if (hazard.producer) rememberBlock(hazard.producer->getParent());
+        if (hazard.consumer) rememberBlock(hazard.consumer->getParent());
+        for (const GirHazardFenceOwner& owner : coverage.byHazard[h].owners)
+            if (owner.anchor) rememberBlock(owner.anchor->getParent());
+    }
+
+    std::map<BasicBlock*, size_t> blockOrder;
+    std::map<StinkyInstruction*, size_t> instructionOrder;
+    std::map<StinkyInstruction*, StinkyInstruction*> splitWaits;
+    for (size_t blockIndex = 0; blockIndex < blocks.size(); ++blockIndex) {
+        BasicBlock* block = blocks[blockIndex];
+        blockOrder[block] = blockIndex;
+        size_t next = 0;
+        StinkyInstruction* pendingSignal = nullptr;
+        for (IRBase& ir : *block) {
+            auto* here = dyn_cast<StinkyInstruction>(&ir);
+            if (!here) continue;
+            instructionOrder[here] = next++;
+            if (isBarrierSignal(*here) && isSplitBarrierAllWave(*here)) {
+                pendingSignal = here;
+                continue;
+            }
+            if (isBarrierWait(*here) && isSplitBarrierAllWave(*here) && pendingSignal) {
+                splitWaits[pendingSignal] = here;
+                pendingSignal = nullptr;
+                continue;
+            }
+            if (isBarrier(*here)) pendingSignal = nullptr;
+        }
+    }
+
+    std::map<StinkyInstruction*, std::vector<const GirAccessSpec*>> reads;
+    std::set<std::pair<StinkyInstruction*, size_t>> seen;
+    for (const GirAccessOccurrence& occurrence : frames.occurrences) {
+        if (occurrence.accessIndex >= frames.contract.accesses.size() ||
+            !isDSRead(*occurrence.inst))
+            continue;
+        const GirAccessSpec& access = frames.contract.accesses[occurrence.accessIndex];
+        if (modeledRead(access) && seen.emplace(occurrence.inst, occurrence.accessIndex).second)
+            reads[occurrence.inst].push_back(&access);
+        instructionOrder[occurrence.inst] = occurrence.instructionIndex;
+    }
+
+    std::map<StinkyInstruction*, std::set<PathKey>> ownedPaths;
+    std::vector<StinkyInstruction*> anchors;
+    std::set<StinkyInstruction*> seenAnchors;
+    for (size_t h = 0; h < covered; ++h) {
+        const GirFrameHazard& hazard = hazards.hazards[h];
+        if (!hazard.crossAgent) continue;
+        for (const GirHazardFenceOwner& owner : coverage.byHazard[h].owners)
+            if (splitWaits.contains(owner.anchor) && seenAnchors.insert(owner.anchor).second)
+                anchors.push_back(owner.anchor);
+    }
+    for (size_t h = 0; h < covered; ++h) {
+        const GirFrameHazard& hazard = hazards.hazards[h];
+        if (!hazard.crossAgent || hazard.kind != GirHazardKind::WAR || !hazard.producer) continue;
+        std::set<PathKey> keys;
+        if (auto producerReads = reads.find(hazard.producer); producerReads != reads.end())
+            for (const GirAccessSpec* access : producerReads->second)
+                keys.insert(accessKey(*access));
+        if (keys.empty() && hazard.storage >= 0) keys.insert(storageKey(hazard.storage));
+        for (const GirHazardFenceOwner& owner : coverage.byHazard[h].owners) {
+            if (!splitWaits.contains(owner.anchor)) continue;
+            ownedPaths[owner.anchor].insert(keys.begin(), keys.end());
+        }
+    }
+    std::sort(anchors.begin(), anchors.end(), [&](StinkyInstruction* lhs, StinkyInstruction* rhs) {
+        if (lhs->getParent() != rhs->getParent())
+            return blockOrder.at(lhs->getParent()) < blockOrder.at(rhs->getParent());
+        return instructionOrder.at(lhs) < instructionOrder.at(rhs);
+    });
+
+    struct PathMembers {
+        std::set<StinkyInstruction*> precedingExact;
+        std::set<StinkyInstruction*> before;
+        std::set<StinkyInstruction*> after;
+    };
+    for (StinkyInstruction* anchor : anchors) {
+        StinkyInstruction* wait = splitWaits.at(anchor);
+        BasicBlock* block = anchor->getParent();
+        const size_t signalIndex = instructionOrder.at(anchor);
+        const size_t waitIndex = instructionOrder.at(wait);
+        std::map<PathKey, PathMembers> paths;
+        const auto record = [&](const PathKey& key, StinkyInstruction* read) {
+            if (!read || read->getParent() != block) return;
+            const size_t readIndex = instructionOrder.at(read);
+            if (readIndex < signalIndex)
+                paths[key].before.insert(read);
+            else if (readIndex > waitIndex)
+                paths[key].after.insert(read);
+        };
+        const auto recordDirect = [&](const PathKey& key, StinkyInstruction* read) {
+            if (!read || read->getParent() != block) return;
+            if (instructionOrder.at(read) < signalIndex)
+                paths[key].precedingExact.insert(read);
+            else
+                record(key, read);
+        };
+
+        for (size_t h = 0; h < covered; ++h) {
+            const GirFrameHazard& hazard = hazards.hazards[h];
+            if (!hazard.crossAgent || hazard.kind != GirHazardKind::WAR || hazard.gap <= 0 ||
+                !hazard.producer)
+                continue;
+            const bool alreadyOwned = std::any_of(
+                coverage.byHazard[h].owners.begin(), coverage.byHazard[h].owners.end(),
+                [&](const GirHazardFenceOwner& owner) { return owner.anchor == anchor; });
+            auto producerReads = reads.find(hazard.producer);
+
+            if (!alreadyOwned && hazard.producer->getParent() == block) {
+                if (producerReads == reads.end() || producerReads->second.empty()) {
+                    const PathKey key = storageKey(hazard.storage);
+                    if (ownedPaths[anchor].contains(key)) recordDirect(key, hazard.producer);
+                } else {
+                    for (const GirAccessSpec* access : producerReads->second) {
+                        const PathKey key = accessKey(*access);
+                        if (ownedPaths[anchor].contains(key)) recordDirect(key, hazard.producer);
+                    }
+                }
+            }
+            if (producerReads == reads.end() || producerReads->second.empty()) continue;
+
+            for (const auto& [localInst, localReads] : reads) {
+                if (localInst->getParent() != block ||
+                    (alreadyOwned && localInst == hazard.producer))
+                    continue;
+                for (const GirAccessSpec* local : localReads) {
+                    for (const GirAccessSpec* source : producerReads->second) {
+                        if (local->operand != source->operand || local->ring != source->ring ||
+                            local->genId != source->genId ||
+                            local->absoluteGeneration != source->absoluteGeneration)
+                            continue;
+                        const int delta = local->gdelta - source->gdelta;
+                        const bool ringAlias = delta != 0 && delta % local->ring == 0;
+                        const bool nonNeighbor = hazard.gap > 1 && delta == 0;
+                        if (ringAlias && hazard.producerAction >= hazard.consumerAction) continue;
+                        if (ringAlias || nonNeighbor) record(accessKey(*local), localInst);
+                    }
+                }
+            }
+        }
+
+        for (auto& [key, members] : paths) {
+            (void)key;
+            GirFenceWindowPath path;
+            path.precedingExactReads.assign(members.precedingExact.begin(),
+                                            members.precedingExact.end());
+            path.readsBeforeSignal.assign(members.before.begin(), members.before.end());
+            path.readsAfterWait.assign(members.after.begin(), members.after.end());
+            result.byAnchor[anchor].push_back(std::move(path));
+        }
+    }
+    return result;
+}
+
 GirFrameHazardAnalysis::Result GirFrameHazardAnalysis::run(Function& function,
                                                            AnalysisManager& AM) {
     Result result;
