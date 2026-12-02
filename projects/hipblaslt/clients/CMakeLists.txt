@@ -303,6 +303,7 @@ if(BUILD_TESTING OR HIPBLASLT_BUILD_TESTING)
                 ${CMAKE_DL_LIBS}
         )
         set_target_properties(hipblaslt-test-handle-faults PROPERTIES ENABLE_EXPORTS ON)
+        hipblaslt_target_configure_sanitizers(hipblaslt-test-handle-faults PRIVATE)
         target_compile_definitions(hipblaslt-test PRIVATE HIPBLASLT_HANDLE_FAULTS_HELPER)
         add_dependencies(hipblaslt-test hipblaslt-test-handle-faults)
     endif()

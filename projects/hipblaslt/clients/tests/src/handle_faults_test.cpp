@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -27,15 +28,19 @@ namespace
     // hipblaslt-test reads these exit codes.
     constexpr int kNoDevice = 3;
 
+    // A fault either returns `error` from the call or, when `throws` is set,
+    // throws std::bad_alloc out of it.
     struct Fault
     {
-        const char* call  = nullptr;
-        int         nth   = 0;
-        hipError_t  error = hipSuccess;
+        const char* call   = nullptr;
+        int         nth    = 0;
+        hipError_t  error  = hipSuccess;
+        bool        throws = false;
     };
 
     // Only calls made on the test thread while `active` is set count, and only
-    // the outermost one, so HIP calling its own exported functions doesn't.
+    // the outermost one, so HIP calling its own exported functions doesn't. The
+    // state is never destroyed, because HIP can call these functions at exit.
     struct State
     {
         bool                       active = false;
@@ -45,7 +50,7 @@ namespace
         std::vector<void*>         allocated;
         std::vector<void*>         live;
     };
-    State                 state;
+    State&                state      = *new State;
     const std::thread::id testThread = std::this_thread::get_id();
     thread_local int      depth      = 0;
 
@@ -80,6 +85,8 @@ namespace
             if(fault.call != nullptr && std::strcmp(fault.call, call) == 0 && n == fault.nth)
             {
                 ++state.injected;
+                if(fault.throws)
+                    throw std::bad_alloc();
                 return fault.error;
             }
         return hipSuccess;
@@ -251,6 +258,13 @@ namespace
                                      {"hipGetDeviceProperties", 1, hipErrorInvalidDevice},
                                      {},
                                      HIPBLAS_STATUS_NOT_INITIALIZED,
+                                     0},
+                          // An exception from the handle constructor reaches
+                          // hipblasLtCreate's own handler instead.
+                          CreateCase{"HandleConstructorThrows",
+                                     {"hipGetDeviceProperties", 1, hipSuccess, true},
+                                     {},
+                                     HIPBLAS_STATUS_ALLOC_FAILED,
                                      0},
                           // A capture that another thread starts can make the cleanup free fail
                           // too. There is no handle left to retry with, so that buffer stays
