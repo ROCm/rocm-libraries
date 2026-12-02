@@ -6,6 +6,7 @@ unmatched is not known."""
 
 import pathlib
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -288,6 +289,38 @@ class TestKnownInfra(unittest.TestCase):
             known_infra.ci_runs, "check_runs", side_effect=gh.GhError("HTTP 502")
         ):
             self.assertIsNone(explain([JOB]))
+
+    def test_a_shared_reader_reads_each_log_once_and_a_deadline_stops_starting_jobs(
+        self,
+    ):
+        """explain with LOGS and RUNS given: the base's log and check runs are read once across the calls that share
+        them (the head's log at each call); past DEADLINE no job after the first is started, and those are left out.
+        """
+        other = "Linux::release / Test hipkernelprovider (shard 2/2)"
+        cache = "##[error]The runner could not reach its cache."
+        same = f"develop {'c' * 10} fails the same: `The runner could not reach its cache.`"
+        self.runs["h" * 40] = [run(101), dict(run(102), name=other)]
+        self.logs[101], self.logs[102] = log(cache), log(cache)
+        self.runs["c" * 40], self.logs[302] = [run(302)], log(cache)
+        read, raw = [], self.raw
+
+        def counted(path):
+            read.append(int(path.split("/jobs/")[1].split("/")[0]))
+            return raw(path)
+
+        def explain(names, **kw):
+            return known_infra.explain(
+                CFG, self.st, 7, "h" * 40, names, today=TODAY, base=["c" * 40], **kw
+            )
+
+        logs, runs = known_infra.JobLogs(CFG), {}
+        with mock.patch.object(known_infra.gh, "raw", counted):
+            for _ in range(2):
+                self.assertEqual(explain([JOB], logs=logs, runs=runs), {JOB: same})
+            self.assertEqual(sorted(read), [101, 101, 302])
+            self.assertEqual(
+                explain([JOB, other], deadline=time.monotonic() - 1), {JOB: same}
+            )
 
     def test_the_line_names_the_pr_each_job_and_why(self):
         self.assertEqual(

@@ -23,6 +23,9 @@ last review (rec["ours"]["head"], posted or kept at rec["ours"]["at"]) and that 
 - A red review whose header the CI premise held red for failing jobs alone ("forced", `mark_jobs`): the tick reads the
   check runs when the rollup changed, and every READ_EVERY_MIN minutes for WATCH_HOURS after the post; once every one
   of those jobs passes, the review is queued again, once.
+The step stops starting PRs, and explain stops starting jobs, STEP_LIMIT_S seconds into a tick; the next tick starts
+at the PR after the one it stopped on (st["ci_after_next"]), and a PR whose jobs were not all explained is read again
+when its turn comes. The step's PRs share one log reader and one read of each commit's check runs for the tick.
 Each queues the review again (review.queue_add, `again`), with a CI_AFTER_POST line saying why; the re-review's post
 gate puts its light where the premise does. rec["ci_after"] keeps, for the head and the post: {"head", "at", "rollup",
 "read", "running", "seen", "queued", "covered", "kept", "forced", "released"}. GETs only; a read that fails is tried on
@@ -32,6 +35,7 @@ a later tick.
 from __future__ import annotations
 
 import re
+import time
 import urllib.parse
 
 from . import ci_runs, ci_scope, gh, gitops, known_infra, review, snapshot
@@ -40,6 +44,8 @@ from .store import minutes_since, now
 READ_EVERY_MIN = 30  # while a check run still ran at the last read, the check runs are read again at most this often
 WATCH_HOURS = 24  # after our post, how long a failing rollup, or a job that alone held the header red, is read again
 SHOWN = 2  # the failing jobs a line names
+# A tick's time for this step; the PRs it does not reach start the next tick's.
+STEP_LIMIT_S = 180
 RED, GREEN = "\U0001f534", "\U0001f7e2"
 
 
@@ -79,20 +85,32 @@ def marked_line(jobs: dict) -> str:
     )
 
 
-def after_post(cfg: dict, st: dict, store) -> list[str]:
-    """The tick step: a CI_AFTER_POST line for each PR whose review it queued again."""
+def after_post(cfg: dict, st: dict, store, limit_s: float = STEP_LIMIT_S) -> list[str]:
+    """The tick step: a CI_AFTER_POST line for each PR whose review it queued again. Past LIMIT_S seconds it stops,
+    and the next tick starts at the PR after the one it ended on."""
     pat = ci_scope.test_pattern(cfg)
-    bases: dict[str, list[str]] = (
-        {}
-    )  # each base branch's newest commits, read once a tick
+    # Each base branch's newest commits; job logs and each commit's check runs: read once a tick.
+    bases: dict[str, list[str]] = {}
+    reads = (known_infra.JobLogs(cfg), {})
+    deadline = time.monotonic() + limit_s
     busy = review.unpickable(st)
+    keys = sorted(st.get("prs", {}), key=int)
+    start = st.pop("ci_after_next", None)
+    if start is not None:
+        keys = [k for k in keys if int(k) >= start] + [
+            k for k in keys if int(k) < start
+        ]
     out = []
-    for key in sorted(st.get("prs", {}), key=int):
+    for i, key in enumerate(keys):
         if int(key) in busy:
             continue
-        line = _watch(cfg, st, store, int(key), pat, bases)
+        line = _watch(cfg, st, store, int(key), pat, bases, reads, deadline)
         if line:
             out.append(line)
+        if time.monotonic() > deadline:
+            if i + 1 < len(keys):
+                st["ci_after_next"] = int(keys[i + 1])
+            break
     return out
 
 
@@ -110,7 +128,14 @@ def _due(mark: dict, rollup, at: str, failing: bool) -> bool:
 
 
 def _watch(
-    cfg: dict, st: dict, store, n: int, pat: re.Pattern, bases: dict
+    cfg: dict,
+    st: dict,
+    store,
+    n: int,
+    pat: re.Pattern,
+    bases: dict,
+    reads: tuple,
+    deadline: float,
 ) -> str | None:
     rec = st["prs"][str(n)]
     ours = rec.get("ours") or {}
@@ -141,7 +166,7 @@ def _watch(
     running = sum(1 for r in last.values() if ci_runs.running(r))
     mark.update(rollup=rollup, read=now(), running=running)
     rec["ci_after"] = mark
-    why = _failures(cfg, st, n, mark, last, pat, bases)
+    why = _failures(cfg, st, n, mark, last, pat, bases, reads, deadline)
     if why is None:  # the check runs were not read again: tried on a later tick
         mark["read"] = ""
         return None
@@ -187,7 +212,15 @@ def _passed(run: dict | None) -> bool:
 
 
 def _failures(
-    cfg: dict, st: dict, n: int, mark: dict, last: dict, pat: re.Pattern, bases: dict
+    cfg: dict,
+    st: dict,
+    n: int,
+    mark: dict,
+    last: dict,
+    pat: re.Pattern,
+    bases: dict,
+    reads: tuple,
+    deadline: float,
 ) -> list[str] | None:
     """The reason to review PR n again for the watched CI jobs that failed after our review (MARK's head and post) and
     that the base does not fail the same ([] when there are none); None when known_infra could not read the check runs.
@@ -204,10 +237,25 @@ def _failures(
     if not new:
         return []
     base, name = _base(cfg, st, st["prs"][str(n)], bases)
-    why = known_infra.explain(cfg, st, n, head, new, base=base, base_name=name)
+    why = known_infra.explain(
+        cfg,
+        st,
+        n,
+        head,
+        new,
+        base=base,
+        base_name=name,
+        logs=reads[0],
+        runs=reads[1],
+        deadline=deadline,
+    )
     if why is None:
         return None
-    mark["seen"] = sorted({*mark["seen"], *new})
+    mark["seen"] = sorted({*mark["seen"], *why})
+    if len(why) < len(
+        new
+    ):  # the jobs explain did not reach: read again on the next tick
+        mark["read"] = ""
     unknown = [k for k in new if not why.get(k)]
     if not unknown:
         return []

@@ -134,6 +134,9 @@ class TestAfterPost(unittest.TestCase):
             [T94],
             base=[DEV, "c" * 40, "e" * 40],
             base_name="develop",
+            logs=mock.ANY,
+            runs=mock.ANY,
+            deadline=mock.ANY,
         )
         mark = self.st["prs"]["7"]["ci_after"]
         self.assertEqual(
@@ -200,6 +203,36 @@ class TestAfterPost(unittest.TestCase):
         self.explain.return_value = {T94: ""}
         self.assertEqual(len(self.tick()), 1)
         self.assertEqual(self.read, [SHA, SHA, SHA])
+
+    def test_past_its_time_limit_the_step_stops_and_the_next_tick_goes_on(self):
+        """Past the step's time limit no PR is started: the next tick starts at the PR after the one it ended on. A PR
+        whose jobs explain did not all reach is read again, for those jobs only, when its turn comes.
+        """
+        self.st["prs"]["8"] = self.rec()
+        self.assertEqual(
+            len(ci_watch.after_post(self.cfg, self.st, self.store, limit_s=0)), 1
+        )
+        self.assertEqual(
+            (self.read, self.st["ci_after_next"], self.st["prs"]["8"].get("ci_after")),
+            ([SHA], 8, None),
+        )
+        self.assertEqual(
+            len(ci_watch.after_post(self.cfg, self.st, self.store, limit_s=0)), 1
+        )
+        self.assertIn("ci_after", self.st["prs"]["8"])
+        self.assertEqual(self.st["ci_after_next"], 7)
+        self.st["prs"] = {"7": self.rec()}
+        self.st.pop("ci_after_next")
+        t950 = "Linux / Test gfx950 / Test kit (gfx950)"
+        self.runs[SHA] = [run(T94, 3, "failure"), run(t950, 4, "failure")]
+        self.explain.return_value = {T94: ""}  # explain stopped before t950
+        self.tick()
+        mark = self.st["prs"]["7"]["ci_after"]
+        self.assertEqual((mark["seen"], mark["read"]), ([T94], ""))
+        self.explain.return_value = {t950: "signature `cache`"}
+        self.tick()
+        self.assertEqual(self.explain.call_args.args[4], [t950])
+        self.assertEqual(self.st["prs"]["7"]["ci_after"]["seen"], [T94, t950])
 
     def test_a_new_head_or_post_starts_over(self):
         self.tick()

@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import time
 
 from . import ci_runs, gh
 
@@ -146,24 +147,35 @@ def job_id(run: dict) -> int | None:
     return int(m.group(1)) if m else None
 
 
-class _Logs:
-    """Job logs read once per classification."""
+class JobLogs:
+    """CI job logs read from GitHub. A log's whole text is not kept; its first error line is, per job, so the calls
+    that share one reader (one explain, or every explain of a tick's CI-after-post step) read each job's log once.
+    """
 
     def __init__(self, cfg: dict):
-        self.cfg, self.text = cfg, {}
+        self.cfg, self.firsts = cfg, {}
 
-    def get(self, run: dict) -> str | None:
+    def text(self, run: dict) -> str | None:
+        """The log of RUN's job, read now; None when it is not read."""
         job = job_id(run)
         if job is None:
             return None
-        if job not in self.text:
-            try:
-                self.text[job] = gh.raw(
-                    f"repos/{self.cfg['repo']}/actions/jobs/{job}/logs"
-                )
-            except gh.GhError:
-                self.text[job] = None
-        return self.text[job]
+        try:
+            text = gh.raw(f"repos/{self.cfg['repo']}/actions/jobs/{job}/logs")
+        except gh.GhError:
+            self.firsts[job] = None
+            return None
+        self.firsts[job] = first_error(text)
+        return text
+
+    def first(self, run: dict) -> str | None:
+        """first_error of the log of RUN's job, read once; None when it is not read."""
+        job = job_id(run)
+        if job is None:
+            return None
+        if job not in self.firsts:
+            self.text(run)
+        return self.firsts[job]
 
 
 def _failing(cfg: dict, sha: str) -> dict[str, dict]:
@@ -195,6 +207,9 @@ def explain(
     base: list[str] | None = None,
     base_name: str = "develop",
     first_unknown: bool = False,
+    logs: JobLogs | None = None,
+    runs: dict[str, dict[str, dict]] | None = None,
+    deadline: float | None = None,
 ) -> dict[str, str] | None:
     """{job name: why it is known infrastructure, "" when it is not} for each of `names` (jobs failing at PR n's
     `head`): a known signature in its log; the same first error line in the base's latest completed run of the job
@@ -202,9 +217,11 @@ def explain(
     `base_name`; by default develop's latest SHA, st["develop"]["sha"]); or the same first error at the heads of at
     least OTHER_PRS other open PRs, completed today (UTC). A job whose log is not read, or that has no first error
     line, is not known. None when the check runs at the head are not read. `first_unknown`: stop at the first job that
-    is not known (the jobs after it are left out)."""
+    is not known (the jobs after it are left out). `logs` and `runs` (each commit's latest attempts): readers shared
+    with other calls, so each log and commit is read once across them. `deadline` (a time.monotonic() value): no job
+    after the first is started past it; the jobs not started are left out."""
     today = today or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
-    logs = _Logs(cfg)
+    logs = logs if logs is not None else JobLogs(cfg)
     try:
         at_head = _failing(cfg, head)
     except gh.GhError:
@@ -213,12 +230,14 @@ def explain(
         dev = (st.get("develop") or {}).get("sha")
         base = [dev] if dev else []
     sigs, ended = signatures(cfg), Ancestry(cfg, head)
-    runs: dict[str, dict[str, dict]] = {}  # each commit's latest attempts, read once
+    runs = runs if runs is not None else {}
     others: list[tuple[int, str]] | None = None
     out: dict[str, str] = {}
-    for name in names:
+    for i, name in enumerate(names):
+        if i and deadline is not None and time.monotonic() > deadline:
+            break
         run = at_head.get(name)
-        text = logs.get(run) if run else None
+        text = logs.text(run) if run else None
         why = ""
         if text is not None:
             sig = match(sigs, name, text, ended)
@@ -249,7 +268,7 @@ def _latest(cfg: dict, runs: dict, sha: str) -> dict[str, dict]:
 
 def _same_at_base(
     cfg: dict,
-    logs: _Logs,
+    logs: JobLogs,
     runs: dict,
     base: list[str],
     base_name: str,
@@ -262,7 +281,7 @@ def _same_at_base(
         r = _latest(cfg, runs, sha).get(name)
         if not r or ci_runs.running(r):
             continue
-        if ci_runs.failed(r) and first_error(logs.get(r) or "") == first:
+        if ci_runs.failed(r) and logs.first(r) == first:
             return f"{base_name} {sha[:10]} fails the same: `{first}`"
         return ""
     return ""
@@ -270,7 +289,7 @@ def _same_at_base(
 
 def _same_on_others(
     cfg: dict,
-    logs: _Logs,
+    logs: JobLogs,
     runs: dict,
     others: list[tuple[int, str]],
     name: str,
@@ -286,7 +305,7 @@ def _same_on_others(
             r
             and ci_runs.failed(r)
             and (r.get("completed") or "")[:10] == today
-            and first_error(logs.get(r) or "") == first
+            and logs.first(r) == first
         ):
             same.append(k)
             if len(same) >= OTHER_PRS:
