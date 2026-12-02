@@ -150,6 +150,19 @@ def tdmSeparateABDescriptors(ks):
     return tdmWaveSeparated(ks) and tdmGroupingSeparatesAB(ks)
 
 
+def tdmABShareOneLoad(ks):
+    """True when one tensor_load_to_lds moves both A and B.
+
+    That instruction's th/scope/nv bits are instruction-wide, so the hints of A
+    and B apply only where they agree (see tdmHintDeciders and
+    KernelWriterAssembly.tdmLoadModifiers, which this mirrors): the resolved
+    grouping keeps A and B in one set (TDMFuse=0) on more than one wave, outside
+    the subtile path, which keeps one descriptor per tensor.
+    """
+    return (tdmWaveSeparated(ks) and not ks.get("UseSubtileImpl")
+            and not tdmGroupingSeparatesAB(ks))
+
+
 def tdmMemberIsLive(ks, tc):
     """True when tensor `tc` exists on this problem; only MX scales can be absent."""
     if tc not in ("MXSA", "MXSB"):
@@ -197,6 +210,18 @@ def tdmHintDeciders(members):
     """
     data = tuple(i for i, tc in enumerate(members) if tc in TDM_DATA_TENSORS)
     return data or tuple(range(len(members)))
+
+
+def tdmHintSets(ks):
+    """The live members of each descriptor set whose one tensor_load_to_lds carries several tensors.
+
+    These are the sets tdmLoadModifiers merges: wave-separated TDM off the subtile path, where
+    one instruction moves every live member of a set and its th/scope/nv bits follow
+    tdmHintDeciders. A one-member set carries its own tensor's hints.
+    """
+    if not tdmWaveSeparated(ks) or ks.get("UseSubtileImpl"):
+        return ()
+    return tuple(group for group in liveGroups(ks) if len(group) > 1)
 
 
 def tdmSetGroup(ks, tc):
