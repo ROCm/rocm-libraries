@@ -222,6 +222,20 @@ class TestShapeTuning(unittest.TestCase):
             self.on("edge_m"),
         )
 
+    def test_cluster_must_divide_the_tile_grid(self):
+        # 7040x6528 in 256x256 tiles is a 26 (N) x 28 (M) grid: cluster_dim (x, y) runs
+        # where x divides 26 and y divides 28, and the launcher (rc=-2) rejects the rest.
+        def fits(cluster, **tuning):
+            cfg = _kernel_config(tuning={"cluster_dim": cluster, **tuning})
+            return shape_fit.fit_to_problem(cfg, 7040, 6528, 5632) is not None
+
+        self.assertTrue(fits([2, 2]))
+        self.assertTrue(fits([2, 4]))
+        self.assertFalse(fits([4, 2]))
+        self.assertFalse(fits([4, 4]))
+        # A tile the spec rejects whatever the shape keeps its tuning: the build reports it.
+        self.assertTrue(fits([4, 4], split_b_lds_read=True, prefetch_lds_read=False))
+
     def test_specialize(self):
         base = _kernel_config()
         other = mx.MxGemmKernelConfig(
@@ -233,7 +247,8 @@ class TestShapeTuning(unittest.TestCase):
         problems = [
             {"M": 4096, "N": 4096, "K": 65536},
             {"M": 2048, "N": 2048, "K": 8192},
-            {"M": 1920, "N": 512, "K": 6784},
+            # A 4 x 8 tile grid, which the c4x4 cluster divides.
+            {"M": 1920, "N": 1024, "K": 6784},
             {"M": 1024, "N": 1024, "K": 256},
         ]
         unique, per_problem, dropped = shape_fit.specialize_configs([base], problems)
