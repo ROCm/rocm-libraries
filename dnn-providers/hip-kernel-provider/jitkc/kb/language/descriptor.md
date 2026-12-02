@@ -36,7 +36,7 @@ key. A kernel's test policy (its own tolerance rows and resource budgets) lives 
 | Key | Meaning |
 |---|---|
 | `name` | identifier visible in the kernel code and in expressions. Must differ from every knob name. |
-| `type` | type string; may reference knobs as `${knob}`, e.g. `"ptr<${dtype},global>"`. Scalars: `i32` (bind with `jitkcArgsSetInt`) and `f32` (`jitkcArgsSetFloat`, e.g. a norm's `eps`); only integer params may appear in expressions. Binding: `language/c-api.md`. |
+| `type` | type string; may reference knobs as `${knob}`, e.g. `"ptr<${dtype},global>"`. Scalars: `i32` and `i64` (bind with `jitkcArgsSetInt`; a value that does not fit the param's width, read as signed or unsigned, is refused by the argument check and by packing, never cut to its low bits: declare an extent, stride or offset that can pass 2^31 `i64`) and `f32` (`jitkcArgsSetFloat`, e.g. a norm's `eps`); only integer params may appear in expressions (64-bit there whatever the param's width). Binding: `language/c-api.md`. |
 | `noalias`, `readonly`, `writeonly` | LLVM pointer attributes. They are promises: `noalias` on aliasing buffers is undefined behavior. |
 | `align` | pointer alignment promise in bytes; lets wide loads be emitted without a runtime check |
 | `facts` | boolean expressions over integer params and knobs (e.g. `"n >= 1"`, `"P == (H + 2*pad - dil*(R-1) - 1)/stride + 1"`). The host checks them before launch (`jitkcArtifactCheckArgs`); codegen does not use them today. |

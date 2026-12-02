@@ -57,7 +57,7 @@ jitkcArtifact_t* art; jitkcCompile(ctx, k, kn, "gfx1151", &o, &art, &diag);   //
 
 jitkcArgs_t* a; jitkcArgsCreate(&a);
 jitkcArgsSetPtr(a, "x", dx);          // pointer params, and fusion-request params by their request name
-jitkcArgsSetInt(a, "rows", rows);     // integer params (i32 verified)
+jitkcArgsSetInt(a, "rows", rows);     // integer params (i32, i64; a value too wide for the param is refused)
 jitkcArgsSetFloat(a, "eps", 1e-5);    // float params (f32 verified: layernorm_fwd eps)
 jitkcLaunch(art, a, stream, &diag);     // check facts, pack, dims, load the module once per device, enqueue on `stream`
                                        // (no stream creation, no sync); JITKC_STATUS_RUNTIME_ERROR for HIP failures
