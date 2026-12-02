@@ -7,14 +7,18 @@
 //
 // TensileLite's StinkyTofuRegisterAllocation kernel parameter, the gfx1250
 // pipeline and stinkytofu-opt's --RegisterAllocationPass all read the same
-// comma-separated list, so a configuration tried in one runs unchanged in the
-// others:
+// comma-separated list with one parser, so a word means the same in each:
 //
 //     apply,classes=vs,allocator=greedy-compact-program,unbankable=hold
 //
-// The first word may be a bare mode (off, shadow, apply, force, or 0..3); the
-// rest are `key=value` pairs and flags. docs/developer/register-allocation.md,
-// "Configuring allocation", lists every key.
+// What a list leaves out does not: a kernel and the tool have different
+// defaults (RegisterAllocationDialect), so a kernel's configuration runs the
+// same in the tool only with those keys spelled out.
+//
+// A mode (off, shadow, apply, force, or 0..3) may come anywhere in the list,
+// and a list without one is mode off; the rest are `key=value` pairs and flags.
+// docs/developer/register-allocation.md, "Configuring allocation", lists every
+// key with both defaults.
 
 #include <optional>
 #include <string>
@@ -40,7 +44,8 @@ enum class RegisterAllocationDialect {
     /// A kernel's StinkyTofuRegisterAllocation value, as the pipeline runs it.
     /// Defaults: mode off, classes auto, allocator
     /// greedy-compact+greedy-compact-largest+greedy-compact-program, matrix auto
-    /// (pin when a matrix rule is named), quadrant auto, split all. The keys that
+    /// (pin when the configuration names a matrix rule or sets every rule at
+    /// once), quadrant auto, split all. The keys that
     /// only shape diagnostics (report, emitRegisterMap, emitSymbolBreadcrumbs,
     /// dumpBlocks) are refused, because the pipeline sets those itself.
     Kernel,

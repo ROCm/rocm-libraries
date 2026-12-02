@@ -124,14 +124,7 @@ flowchart LR
 
 ### 2.1. Keys
 
-The keys belong to the register allocation configuration ([register allocation](register-allocation.md), section 12.2). They mean the same in both dialects: TensileLite's `StinkyTofuRegisterAllocation` and `stinkytofu-opt`'s `--RegisterAllocationPass=`.
-
-| Key | Values | Default | What it does |
-| --- | --- | --- | --- |
-| `split=` | `off`, `report`, `merges`, `all` | `all` in a kernel, `off` in the tool | `report`: at a refusal, say which split would reach it, and edit nothing. `merges`: also make the merge splits and colour again, in rounds. `all`: make the local splits too, and let any split put its copies in a loop body |
-| `splitRounds=` | a whole number from 1 | `16` | at most this many rounds under `split=merges` or `split=all` |
-| `splitCopies=` | a whole number from 1 | `1024` | at most this many copies over all rounds |
-| `splitLoopCopies=` | a whole number from 0 | `256` | a colouring that keeps more split copies than this in loop bodies is refused |
+The keys are `split=` (`off`, `report`, `merges`, `all`: `all` in a kernel, `off` in the tool), `splitRounds=`, `splitCopies=` and `splitLoopCopies=`, which belong to the register allocation configuration; [register allocation](register-allocation.md), section 12.2, lists them with every other key and both dialects' defaults. They mean the same in TensileLite's `StinkyTofuRegisterAllocation` and `stinkytofu-opt`'s `--RegisterAllocationPass=`.
 
 - `merges` and `all` edit only an applied run (mode 2 or 3 in TensileLite, `apply` or `force` in the tool) without `regionEnd`. Anywhere else they report, as `report` does.
 - Under `split=all` a split's copies may run on every trip of a loop, and `splitLoopCopies` bounds how many a colouring may keep there. It is the setting for colouring as many kernels as possible; time what it rescues.
@@ -159,9 +152,9 @@ BenchmarkProblems:
 ```
 
 1. To see what splitting would do before anything is edited, run `split=report`. It says whether `split=merges` or `split=all` could help: a ready merge split, or a local split it plans in full.
-2. A kernel is rescued by default: `"3"` reads as `"3,classes=auto,matrix=auto,quadrant=auto,split=all"`. At a refusal the greedy tries other VGPR banks before anything is split, and splitting goes on from there. Together they colour every measured configuration (section 3.10), and a refusal nothing rescues still compacts the SGPRs. When the rounds run out, `split:` says so, and higher bounds may get further: `"3,splitRounds=64,splitCopies=8192"`.
+2. A kernel is rescued by default: `"3"` reads as `"3,classes=auto,matrix=auto,quadrant=auto,split=all"`. At a refusal the greedy tries other VGPR banks before anything is split, and splitting goes on from there. Together they colour all but one of the measured configurations (section 3.10), and a refusal nothing rescues still compacts the SGPRs. When the rounds run out, `split:` says so, and higher bounds may get further: `"3,splitRounds=64,splitCopies=8192"`.
 3. Add `occupancy=best` to keep, at a near miss, the colouring that runs the most waves: `"3,occupancy=best"`.
-4. To colour without the rescues, as a kernel did before they were its defaults, spell them out: `"3,classes=vs,matrix=pin,quadrant=any,split=off"`.
+4. To colour without the rescues, spell them out: `"3,classes=vs,matrix=pin,quadrant=any,split=off"`. That is how a kernel coloured before they were its defaults, except that `unbankable=auto` now tries `hold` before `allocate`, and the old order has no spelling.
 5. Validate what splitting rescued, and time it against what the producer's registers or another configuration give.
 6. Compare settings with one Tensile run each. A kernel name records only the mode, so configurations that differ only in their allocation keys are one kernel to Tensile, and the first one wins.
 
@@ -230,8 +223,10 @@ What each line says:
 | any of these, followed by `; a merge split of ... is refused: <reason>` | a merge split reaches it too, but a rule refuses it | as above |
 | `<subject>: no split, because <reason>` | no kind of split reaches it | change the configuration |
 | `split advice: merge M (R ready), region .., local L (R ready), use .., none ..` | the count by kind over the refusals, ending with `; <n> with a merge split a rule refuses` when any are | add it up over a corpus |
+| `split advice: no refusal named a block it could not place, so no split is planned` | the refusals wrote no advice, so nothing is planned | read the refusal |
 | `split in round <r>: <plan>; kept <k>` | a split the colouring kept | validate and time the kernel |
 | `split in round <r>: <plan>; the colouring needed none of its copies, so they were erased` | the copies changed the order the greedy placed the values in, and the colouring that followed needs none of them | validate and time the kernel |
+| `split in round <r>: <plan>; undone, since no round coloured the function` | the rounds gave up and the copy is gone, also when `classes=auto` then colours the SGPRs alone | read the refusal's `split:` line |
 | `split: tried <r> round(s) and <n> copies, then <why>; the copies are removed` | splitting ran and nothing coloured; the program is as it was given | change the configuration, or add `classes=auto` |
 | `the colouring would keep <k> split copies in loop bodies, more than splitLoopCopies=<n>` | a round's colouring was refused for the copies it keeps in loops, and nothing more was planned | raise `splitLoopCopies=` if the copies are worth their cost |
 | `refused under every bank choice quadrant=auto tries`, then a `quadrant=<choice>:` line for each | under `quadrant=auto`: every bank choice refused, so splitting starts | read each refusal |
@@ -244,18 +239,20 @@ The subject names the refused block by its first value and its size, `%704 (8 un
 
 ### 2.5. When a kernel refuses
 
+A kernel's defaults already try every bank choice and split, and colour the SGPRs alone when the VGPRs stay refused. What is left to try depends on the `split:` line of the refusal:
+
 ```mermaid
 flowchart TD
-    Refused["no allocator colours the kernel"] --> All["run with quadrant=auto,split=all"]
-    All --> Coloured{"coloured?"}
-    Coloured -->|"yes"| Check["validate and time it"]
-    Coloured -->|"no, the rounds ran out"| Bounds["raise splitRounds= and splitCopies="]
-    Bounds --> Coloured
-    Coloured -->|"no, nothing left to split"| Report["read the advice: split=report says<br/>what each refusal would need"]
-    Report --> Config["change the configuration: matrix=shape,<br/>the default allocator chain,<br/>or classes=auto to keep the SGPR colouring"]
+    Refused["the kernel's VGPRs stay refused<br/>under its defaults"] --> Why{"what does split: say?"}
+    Why -->|"no round coloured it"| Bounds["raise splitRounds= and splitCopies="]
+    Bounds --> Check["validate and time what colours"]
+    Why -->|"nothing is left to split,<br/>or it was made already"| Report["read the advice: which split<br/>each refusal would need"]
+    Report --> Peak{"does pressure[loop] say<br/>the peak is over?"}
+    Peak -->|"yes"| Program["no colouring fits: lower the peak,<br/>for example with a smaller tile"]
+    Peak -->|"no"| Config["change the configuration:<br/>another allocator chain, or matrix=pin"]
 ```
 
-On the gfx1250 `maf` kernels, `split=all` colours 8 of the 15 configurations that refuse, all within the default bounds, and all 8 validate. With `quadrant=auto` too, all 15 colour (section 3.10).
+Section 3.10 has how many of the gfx1250 `maf` configurations each step rescues.
 
 ## 3. Current implementation
 
@@ -510,15 +507,7 @@ After the lift and the colouring:
 
 ### 3.7. Remarks and the report
 
-| Remark | Kind | Text | When |
-| --- | --- | --- | --- |
-| `SplitAdvice` | analysis | `split advice for <plan>` | `split=report`, or `merges` and `all` where they may not edit |
-| `SplitAdvice` | analysis | `split advice: merge M (R ready), region .., local L (R ready), use .., none ..`, then `; <n> with a merge split a rule refuses` when any are | after the advice |
-| `SplitAdvice` | analysis | `split advice: no refusal named a block it could not place, so no split is planned` | a refusal that wrote no advice |
-| `Split` | passed | `split in round <r>: <plan>; kept <k>` | a split the colouring kept |
-| `SplitNotKept` | missed | `split in round <r>: <plan>; the colouring needed none of its copies, so they were erased` | a split the colouring did not need |
-| `SplitNotKept` | missed | `split in round <r>: <plan>; undone, since no round coloured the function` | after giving up, also when `classes=auto` then colours the SGPRs alone |
-| `SplitNotKept` | missed | `did not split <plan>; <why>` | a plan not made |
+Section 2.4 has the text of each remark and what it means. They are named for what they report: `SplitAdvice` (analysis) for the advice, under `split=report` or where `merges` and `all` may not edit, with its tally and the note when a refusal wrote none; `Split` (passed) for a split the colouring kept; and `SplitNotKept` (missed) for a split the colouring did not need, one undone after the rounds gave up (also when `classes=auto` then colours the SGPRs alone), and a plan not made.
 
 `<plan>` is `describeSplitPlan`. A merge split names its registers and predecessor, a local split planned in full its registers and block, a named kind where its copies would go, and a plan with no kind why:
 
@@ -554,7 +543,7 @@ remark: RegisterAllocation: @: coloured 46043 value(s) with greedy-compact, with
 
 | Test | What it checks |
 | --- | --- |
-| `tests/unit/ra/LiveRangeSplitTest.cpp` | the planner: merge splits, the legality rules (loop, EXEC, readiness, ties), the advice order; local splits that copy a blocker or the refused value, a whole tuple, the landing base, a meeting from the top of a block, a load or a merge still arriving, and EXEC; a local split before an unbuilt region split; the kinds it only names, with where their copies would go, also after a refused merge split; copies in and out; rounds through `allocateRegisters`, a local split colouring what merges cannot, a merge split in a loop under `split=all`, the copy budget, the bound on copies kept in a loop, giving up, and a shadow run |
+| `tests/unit/ra/LiveRangeSplitTest.cpp` | the planner: merge splits, the legality rules (loop, EXEC, readiness, ties), the advice order; local splits that copy a blocker or the refused value, a whole tuple, the landing base, a meeting from the top of a block, a load or a merge still arriving, EXEC, and an `s_getpc_b64` before the copy; one plan per refused block, and a plan that repeats a round's copies; a local split before an unbuilt region split; the kinds it only names, with where their copies would go, also after a refused merge split; copies in and out; rounds through `allocateRegisters`, a local split colouring what merges cannot, a merge split in a loop under `split=all`, the copy budget, the bound on copies kept in a loop, giving up, and a shadow run |
 | `tests/unit/ra/GreedyAllocatorTest.cpp` | advice at the pressure and capped refusals, and none after a colouring |
 | `tests/unit/ra/RegisterAllocationPassTest.cpp` | the remarks under `report` and `merges`, a shadow run, no advice when the chain colours, and `classes=auto` after a refusal, with and without `split=merges`; `quadrant=auto`'s order of attempts and its remarks; `occupancy=best` keeping the colouring that runs more waves, and not looking past one at the peak's waves |
 | `tests/unit/ra/RegisterAllocationConfigTest.cpp` | the keys, their bounds, and the canonical spelling: `split=all`, `quadrant=auto`, `occupancy=` and `splitLoopCopies=` in both dialects |
@@ -563,6 +552,8 @@ remark: RegisterAllocation: @: coloured 46043 value(s) with greedy-compact, with
 | `tests/filecheck/allocation_split_merge_test.stir` | one copy colours a refused tie (section 3.5) |
 | `tests/filecheck/allocation_split_merge_refused_test.stir` | the readiness rule refuses a copy of a load |
 | `tests/filecheck/allocation_split_local_test.stir` | `split=all` colours the kernel of the test above with a local split, whose copy ends unneeded |
+| `tests/filecheck/allocation_split_getpc_test.stir` | an SGPR local split puts its copy before a long branch's `s_getpc_b64`, not between it and the `s_add_i32` after it |
+| `tests/filecheck/allocation_split_repeat_test.stir` | a refusal that plans the split round 1 made stops the rounds rather than making it again |
 | `tests/filecheck/allocation_classes_auto_test.stir` | `classes=auto` colours the SGPRs alone when the VGPRs of the same kernel are refused |
 
 ### 3.10. Measurements
@@ -574,8 +565,10 @@ remark: RegisterAllocation: @: coloured 46043 value(s) with greedy-compact, with
 | | `split=merges` | `split=all` with 3 rounds and 64 copies | `split=all` with its defaults, 16 rounds and 1024 copies | `quadrant=auto,split=all` |
 | --- | --- | --- | --- | --- |
 | colour without splitting | 110 | 110 | 110 | 115 |
-| colour after splitting | 0 | 6 | 8 | 10 |
-| refuse | 15 | 9 | 7 | 0 |
+| colour after splitting | 0 | 6 | 8 | 9 |
+| refuse | 15 | 9 | 7 | 1 |
+
+The last column was measured at commit "say when a peak outside the loop blocks the next wave". The first three, and everything below until "What `quadrant=auto` added", come from before commit "add read-write sources when lowering logical IR", which ties the half-register packs of the `f8` and `mxf8` epilogues, a constraint those colourings did not have, and they have not been measured again.
 
 What `split=all` rescued, each validated on the GPU over 1024 elements:
 
@@ -593,20 +586,20 @@ What it did not, by itself:
 - **`bbs` under `greedy-compact` without the pin** takes 8 rounds, and then no kind reaches its refusal.
 - **The three under `greedy-compact-freedom`** (`bbs`, `mxf4`, `mxf8`) are one-register webs no kind reaches: no copy of an input frees a base, and no base's blockers all move one way. For `bbs`, every one of the 1024 registers is held at some point of the web's life, by 996 blocks.
 
-What `quadrant=auto` added, under `split=all` ([register allocation](register-allocation.md), "Banks at a refusal"). Each validates on the GPU over 1024 elements:
+What `quadrant=auto` added, under `split=all` ([register allocation](register-allocation.md), "Banks at a refusal"), at commit "say when a peak outside the loop blocks the next wave". Its colourings before commit "add read-write sources when lowering logical IR" validated on the GPU over 1024 elements; these have not been run since:
 
 | Kernel and policy, without the pin | Bank that coloured | Rounds | Copies made | Kept |
 | --- | --- | --- | --- | --- |
 | `f8`, `greedy-compact` | `prefer` | 0 | 0 | 0 |
-| `bbs`, `greedy-compact-freedom` | `prefer` | 0 | 0 | 0 |
-| `bbs`, `greedy-compact` | `plan` | 0 | 0 | 0 |
+| `bbs`, `greedy-compact` | `prefer` | 0 | 0 | 0 |
 | `mxf4`, `greedy-compact` and `greedy-compact-freedom` | `plan` | 0 | 0 | 0 |
-| `mxf8`, `greedy-compact-freedom` | `any` | 8 | 136 | 0 |
-| `nvf4`, `greedy-compact` | `plan` | 9 | 440 | 0 |
-| `nvf4`, `greedy-compact-freedom` | `prefer` | 1 | 80 | 0, against 73 before |
-| `nvf4`, `greedy-compact-largest` | `plan` | 3 | 114 | 0 |
+| `mxf8`, `greedy-compact` | `prefer` | 2 | 283 | 0 |
+| `nvf4`, `greedy-compact` | `plan` | 3 | 342 | 0 |
+| `nvf4`, `greedy-compact-freedom` | `prefer` | 3 | 164 | 0 |
+| `nvf4`, `greedy-compact-largest` | `any` | 4 | 154 | 0 |
+| `mxf8`, `greedy-compact-freedom` | none: refused after 10 rounds and 104 copies, when no split the refusals name could be built and allowed | | | |
 
-The other 116 kernels, the 110 and the six `mxf8` rescues above, are the same as under `split=all` alone.
+The five `mxf8` `greedy` rescues take the same two rounds as in the first table, and `bbs` under `greedy-compact-freedom` now colours without a bank choice; every other configuration colours on its first attempt.
 
 Under `split=merges` the advice for the 15 refusals named 15 local splits, 10 of them with their copies in the main loop, and 3 refusals no kind reached.
 
@@ -616,13 +609,14 @@ Under `split=merges` the advice for the 15 refusals named 15 local splits, 10 of
 
 ### 4.1. Priorities from the measurements
 
-Colouring as many kernels as possible comes first, and then their speed. With `quadrant=auto,split=all` every measured configuration colours (section 3.10), so what comes next is:
+Colouring as many kernels as possible comes first, and then their speed. With `quadrant=auto,split=all` all but one measured configuration colours (section 3.10), so what comes next is:
 
-- **Time what was rescued.** The nine kernels coloured by `quadrant=auto` validate on the GPU. All of them keep no split copy, so a speed difference comes from where the colouring put the values, not from copies.
+- **Validate and time what was rescued.** The kernels `quadrant=auto` colours were validated on the GPU before commit "add read-write sources when lowering logical IR", and their colourings have changed since. None keeps a split copy, so a speed difference comes from where the colouring put the values, not from copies.
+- **The one refusal left.** `mxf8` under `greedy-compact-freedom` without the pin stops after 10 rounds, when no split its refusals name can be built and allowed. It coloured after splitting before commit "add read-write sources when lowering logical IR", and is refused at that commit as at commit "say when a peak outside the loop blocks the next wave", where all 125 results are the same.
 - **A wider corpus.** Under a kernel's defaults, the 33 gfx1250 perf YAMLs colour on the first attempt, and so do the 29 of 45 variants that raise register pressure (`HalfPLR=0`, `PrefetchLocalRead=2`, `DepthU=256`) that Tensile accepts. `HalfPLR=0` puts all five `maf` producers over 1024 VGPRs: the defaults keep all five, by `matrix=auto`, and validate, where the pin drops them. No kernel there reaches splitting, so the refusals left to find need other variants.
-- **Splitting on its own.** Without `quadrant=auto`, seven refusals are left that the split kinds do not reach, or reach slowly (section 4.9 has what would reach them). They matter wherever a bank choice cannot help: on a target that selects no banks, or when the configuration fixes `quadrant=`.
+- **Splitting on its own.** Without `quadrant=auto`, seven refusals were left, before commit "add read-write sources when lowering logical IR", that the split kinds do not reach, or reach slowly (section 4.9 has what would reach them). They matter wherever a bank choice cannot help: on a target that selects no banks, or when the configuration fixes `quadrant=`.
 - **The speed of kept copies.** The copies kept in the main loop are the ones to price: a bank crossing (section 4.8), and a load writing a register a WMMA just read, the write-after-read wait that costs most of unpinned placement ([register allocation](register-allocation.md), "What each placement costs"). `splitLoopCopies` (256) already refuses a colouring that keeps more than that many in loop bodies.
-- **Occupancy.** `occupancy=best` gains a wave on two of the ten `mab` and `medium` kernels (section 4.3), which buys no speed: `bbs_tn_mab` shows no detectable change and `mxf8_tn_mab` is 0.28% slower.
+- **Occupancy.** `occupancy=best` gains a wave on two of the ten `mab` and `medium` kernels, and buys no speed ([register allocation](register-allocation.md), "Occupancy at a near miss", has the measurements).
 - **No measured refusal asks for a region split** or a use split yet.
 
 ### 4.2. Region split: move a value around a loop
@@ -644,7 +638,7 @@ exit:       v130 = v_mov v130     ; leave, when the value is read after the loop
 
 Today splitting starts only at a refusal. The near miss is a second trigger: a colouring exists, but its count sits above the next occupancy step while `peak` fits under it. That is the `fits` of the pressure line ([register allocation](register-allocation.md), section 12.1).
 
-- **Choosing among the colourings is built:** `occupancy=best` keeps whichever of the chain and the bank choices runs the most waves ([register allocation](register-allocation.md), "Occupancy at a near miss"). On the gfx1250 `mab` kernels under `matrix=shape` it closes two near misses, `bbs_tn_mab` at 9 waves and `mxf8_tn_mab` at 6.
+- **Choosing among the colourings is built:** `occupancy=best` keeps whichever of the chain and the bank choices runs the most waves ([register allocation](register-allocation.md), "Occupancy at a near miss", which has where it closes one).
 - **What is left for splitting:** `mxf8_tn_mab`, whose peak of 143 VGPRs would fit 7 waves, while the best colouring reaches 151. Splitting would have to pack it to its peak, which is as far as splitting ever goes (section 4.10).
 - The planner would take the block that sets `highest` and ask what stops it lower, as for a refusal, and keep a split only if the count then reaches the step. It would come with region splits, under `split=loops`.
 

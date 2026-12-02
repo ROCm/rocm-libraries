@@ -121,9 +121,10 @@ struct RegisterAllocationOptions {
     /// First keeps the first that colours, in the order of the bank choices,
     /// the matrix placements and the allocators. Best does too, unless that
     /// colouring runs fewer waves than the VGPR peak allows, a near miss: then
-    /// every allocator of the chain is tried under every bank choice Quadrant
-    /// allows, within the placement that coloured, and the one that runs the
-    /// most waves is kept, the earlier of equals.
+    /// the rest of the chain is tried under that bank choice, and the whole
+    /// chain under each later one Quadrant allows, within the placement that
+    /// coloured, and the one that runs the most waves is kept, the earlier of
+    /// equals. What refused before the near miss would refuse again.
     enum class Occupancy { First, Best };
     Occupancy occupancy = Occupancy::First;
 
@@ -214,9 +215,10 @@ STINKYTOFU_EXPORT std::unique_ptr<Pass> createRegisterAllocationNotRunPass(std::
 
 /// Driver without a PassManager, for tests.
 ///
-/// Under UnbankableOperands::Auto this may colour twice, once allocating the
-/// operands that cannot name a bank and once holding them. Only the colouring
-/// returned is applied, and a refusal of both names each attempt's reason.
+/// Colours as the pass does, so it may colour many times: over the bank
+/// choices, matrix placements, allocators, unbankable treatments and split
+/// rounds the options allow. Only the colouring returned is applied, and a
+/// refusal names what each attempt said.
 ///
 /// \p report receives the per-kernel comparison when `options.report` is set. It
 /// is an out-parameter because the report reads attached SSA, which destruction

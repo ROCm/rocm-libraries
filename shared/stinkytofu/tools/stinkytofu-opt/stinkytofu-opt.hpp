@@ -188,78 +188,10 @@ const std::vector<PassInfo> availablePasses = {
          return createLiftAsmRegistersToSSAPass(options);
      }},
     // RegisterAllocationPass reads the configuration every caller shares
-    // (RegisterAllocationConfig.hpp; docs/developer/register-allocation.md,
-    // "Configuring allocation"), with the tool's defaults: shadow, classes=v,
-    // allocator=greedy. A mode word may come anywhere in the list:
-    //   shadow (default), apply, force, or 0..3 -- apply writes the colouring
-    //                       through destroyAttachedSSA (also runs
-    //                       syncRegisterSymbols; see
-    //                       docs/developer/register-allocation.md §11.1)
-    //   allocator=<name>  — registry name: greedy (default), greedy-compact,
-    //                       legacy, ... Join several with '+' to try them in
-    //                       turn; the first that colours the function is used
-    //   classes=<vs>      — classes the policy may move (default v). Anything else
-    //                       keeps the register it was lifted from, so classes=s
-    //                       reallocates SGPRs and leaves every VGPR alone. Must be
-    //                       a subset of what the lift covered. classes=auto
-    //                       colours vs and, when that is refused, the SGPRs alone
-    //                       (the lift must cover vs).
-    //   regionEnd=<label> — only values whose live range lies entirely before this
-    //                       block's end slot may move (^ prefix optional)
-    //   pinReg=<range>    — leave these registers exactly as found: each keeps
-    //                       the value lifted into it and takes no other. One as
-    //                       pinReg=s0, an inclusive run as pinReg=s0:19. Repeat
-    //                       the key or join with '+' for disjoint runs
-    //   unbankable=auto|hold|allocate — what to do about an operand whose field
-    //                       cannot select a VGPR bank. allocate places it under
-    //                       a ceiling, before the free blocks; hold keeps the
-    //                       register the producer chose; auto (default) tries
-    //                       hold and falls back to allocate
-    //   matrix=pin|accumulators|shape|auto — how matrix operands are placed.
-    //                       pin (default) keeps the producer's registers; shape
-    //                       keeps its grouping and lets the tuples move;
-    //                       accumulators pins the accumulators and moves A and B
-    //                       by shape; auto tries shape and falls back to pin
-    //   quadrant=any|prefer|plan|auto — prefer searches the VGPR bank the
-    //                       producer used for each block before the rest of the
-    //                       file; plan chooses that bank for each block used in
-    //                       a loop, to cut predicted s_set_vgpr_msb; auto colours
-    //                       as any and, when that is refused, tries prefer and
-    //                       then plan
-    //   occupancy=first|best — best: when the first colouring runs fewer waves
-    //                       than the VGPR peak allows, try the rest of the
-    //                       allocator chain and bank choices, and keep the one
-    //                       that runs the most
-    //   split=off|report|merges|all — what a refused colouring does about
-    //                       live-range splitting. report says, in SplitAdvice
-    //                       remarks, which split would reach each refusal;
-    //                       merges also makes the merge splits and colours
-    //                       again, but only under apply or force and without
-    //                       regionEnd; all makes the local splits too, and lets
-    //                       any split's copies go in a loop body. Default off.
-    //                       splitRounds=<n> (16) and splitCopies=<n> (1024)
-    //                       bound the rounds and the copies they insert;
-    //                       splitLoopCopies=<n> (256) refuses a colouring that
-    //                       keeps more copies in loop bodies
-    //   report            — emit the shadow comparison (peak, highest, regionPeak)
-    //   emitRegisterMap   — after apply, insert a producer→allocated TEXTBLOCK
-    //   emitSymbolBreadcrumbs — after apply, append "// s18 was sgprTmp" comments
-    //                       on operands whose symbolic name was stripped
-    //   dumpBlocks=<prefix> — write each attempt's placement table to
-    //                       <prefix><allocator>.<allocate|hold>.tsv, creating
-    //                       the directory; only the greedy allocators write one
-    //   noVerify          — skip AllocationVerifier
-    //   rules=<name>      — force this architecture rule Active, ignoring the
-    //                       chip's own capability gate. Repeat the key or join
-    //                       with '+' for several; an unknown name is an error,
-    //                       because a test that enables nothing still passes
-    //   rules=all         — force every rule the triple declares
-    //   noRule=<name>     — force this rule Off, so a rule the chip ships
-    //                       Active can be compared against without a rebuild.
-    //                       Same spelling of lists as rules=
-    //   ruleAudit         — force every declared rule to Audit, which reports
-    //                       against the producer's colouring without enforcing
-    //   noRules           — behave as if the chip declared no rules
+    // (RegisterAllocationConfig.hpp) with the tool's defaults: shadow, classes=v,
+    // allocator=greedy, and no rescue unless asked for. The words may come in any
+    // order; docs/developer/register-allocation.md, "Configuring allocation",
+    // lists every key with its default here and in a kernel.
     {"RegisterAllocationPass",
      [](const std::vector<std::string>& args) -> std::unique_ptr<Pass> {
          Expected<RegisterAllocationConfig> config =
