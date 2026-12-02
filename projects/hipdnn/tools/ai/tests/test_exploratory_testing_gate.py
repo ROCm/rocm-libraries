@@ -479,6 +479,44 @@ def test_checkpoint_finds_a_pending_job_of_an_earlier_cycle(xg, env, capsys):
     assert "pending:job-8 has no job" in capsys.readouterr().err
 
 
+def write_job(run, job, cycle=1, share="tester", state="running", lanes="A1"):
+    d = run / f"c{cycle}" / "jobs" / job
+    d.mkdir(parents=True, exist_ok=True)
+    text = f"runner: alpha\nshare: {share}\nstate: {state}\n"
+    if lanes:
+        text += f"lanes: {lanes}\n"
+    (d / "JOB").write_text(text, encoding="utf-8")
+
+
+def test_checkpoint_reports_a_tester_job_no_pending_cell_names(xg, env, capsys):
+    run, lanes = env
+    draft(run, "Issue_A1_01_x")  # NOTES.md
+    write_cov(run, full_rows())
+    write_job(run, "job-7")
+    assert gate(xg, "checkpoint", run, "A1", "--lanes-dir", lanes) == 1
+    cap = capsys.readouterr()
+    assert cap.out == "unmarked: job-7\n"
+    assert "1 tester job(s) of A1 are named by no `pending:` cell" in cap.err
+
+
+@pytest.mark.parametrize(
+    "kw, cell",
+    [
+        ({}, "gfx942=pending:job-7"),  # the lane's checkpoint accounts for it
+        ({"state": "fetched"}, "gfx942=open"),  # already collected
+        ({"share": "orchestrator"}, "gfx942=open"),  # the gate's own job
+        ({"lanes": "B2"}, "gfx942=open"),  # another lane's job
+    ],
+)
+def test_checkpoint_passes_over_an_accounted_for_job(xg, env, capsys, kw, cell):
+    run, lanes = env
+    draft(run, "Issue_A1_01_x")  # NOTES.md
+    write_cov(run, full_rows(a=cell))
+    write_job(run, "job-7", **kw)
+    assert gate(xg, "checkpoint", run, "A1", "--lanes-dir", lanes) == 0
+    assert capsys.readouterr().out == "ok\n"
+
+
 # verdict
 OUTCOME_ROWS = [
     ("A1/D1.CaseA", "gfx942", "PASS"),

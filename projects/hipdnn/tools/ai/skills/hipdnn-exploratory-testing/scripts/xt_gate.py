@@ -19,7 +19,8 @@ Every command also takes [--now UTC] (or `XT_NOW`).
               (`<lanes-dir>/<lane>.md`, default `lanes/` of the skill); prints a summary line.
   checkpoint  `coverage`, plus: NOTES.md exists, every `issue:<draft>` cell has its draft and
               test, every `pending:<job>` cell has a job in the `c<N>/jobs/` of any cycle.
-              Prints `ok` or fails.
+              Prints `unmarked: <job>` for a tester job of the lane that is neither fetched nor
+              named by a `pending:` cell, and fails. Prints `ok` otherwise.
   drafts      Prints `<draft>\\tready|not-ready\\t<reason>`; a draft is ready only when a cell
               says `issue:<draft>` and both `drafts/<draft>.md` and its test exist. The test is
               `drafts/<draft>.cpp` (gtest suite) or `drafts/test_<draft>.py` (pytest function).
@@ -164,6 +165,37 @@ def cmd_coverage(a):
     print(summary)
 
 
+def pending_jobs(cov):
+    """The job ids named by the coverage's `pending:<job>` cells."""
+    return {
+        state[len("pending:") :]
+        for row in cov.rows
+        for cell in row.cells()
+        for state in cell.values()
+        if state.startswith("pending:")
+    }
+
+
+def unmarked_jobs(run, lane, marked):
+    """Tester jobs of the lane, in any cycle, that are not fetched and not in `marked`."""
+    out = []
+    for cdir in xr.cycle_dirs(run):
+        jobs = cdir / "jobs"
+        for d in sorted(jobs.iterdir()) if jobs.is_dir() else []:
+            path = d / "JOB"
+            if not path.is_file() or d.name in marked:
+                continue
+            meta = xs.parse_pin(xs.read_text(path, f"job {d.name}"))
+            lanes = [i for i in meta.get("lanes", "").split(",") if i]
+            if (
+                meta.get("share") == "tester"
+                and meta.get("state") != "fetched"
+                and lane in lanes
+            ):
+                out.append(d.name)
+    return out
+
+
 def cmd_checkpoint(a):
     """Check a lane's checkpoint files for consistency."""
     run = Path(a.run_dir)
@@ -179,6 +211,7 @@ def cmd_checkpoint(a):
     for draft, reason in draft_status(drafts, issues):
         if draft in issues and reason:
             problems.append(f"issue:{draft}: {reason}")
+    marked = pending_jobs(cov)
     for row in cov.rows:
         for cell in row.cells():
             for arch, state in cell.items():
@@ -186,6 +219,14 @@ def cmd_checkpoint(a):
                     run, state[len("pending:") :]
                 ):
                     problems.append(f"{row.item} {arch}: {state} has no job in the run")
+    unmarked = unmarked_jobs(run, a.lane, marked)
+    for job in unmarked:
+        print(f"unmarked: {job}")
+    if unmarked:
+        problems.append(
+            f"{len(unmarked)} tester job(s) of {a.lane} are named by no `pending:` cell; "
+            "fetch each and hand it on"
+        )
     if problems:
         raise xs.XtError("; ".join(problems))
     print("ok")

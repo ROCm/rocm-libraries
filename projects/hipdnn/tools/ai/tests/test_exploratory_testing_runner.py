@@ -215,6 +215,35 @@ def test_submit_records_job_and_writes_only_envelope_and_jobs(
     )
 
 
+def test_submit_records_the_lane_ids_it_submitted(xr, xs, tmp_path, fake, capsys):
+    run = make_run(tmp_path, fake)
+    out = run / "c1" / "out"
+    assert (
+        xr.main(
+            [
+                "submit",
+                str(run),
+                "alpha",
+                "--share",
+                "tester",
+                "--now",
+                NOW,
+                "--",
+                "inst",
+                str(out),
+                str(run / "lanes" / "A"),
+                f"{run / 'lanes' / 'B'}:Suite.Case",
+                "--timeout",
+                "30",
+            ]
+        )
+        == 0
+    )
+    job = capsys.readouterr().out.strip()
+    meta = xs.parse_pin((run / "c1" / "jobs" / job / "JOB").read_text())
+    assert meta["lanes"] == "A,B"
+
+
 def test_refuses_past_the_share_and_counts_each_share_alone(
     xr, xs, tmp_path, fake, capsys
 ):
@@ -397,6 +426,18 @@ def test_fetch_validates_and_copies_outcomes(xr, tmp_path, fake, capsys):
         out / "outcomes.tsv"
     ).read_text()
     assert xr.main(["status", str(run), "alpha", job]) == 0
+
+
+def test_status_after_a_fetch_keeps_the_job_fetched(xr, xs, tmp_path, fake, capsys):
+    run = make_run(tmp_path, fake)
+    submit(xr, run, out=tmp_path / "evidence-out")
+    job = capsys.readouterr().out.strip()
+    assert xr.main(["fetch", str(run), "alpha", job]) == 0
+    capsys.readouterr()
+    assert xr.main(["status", str(run), "alpha", job]) == 0
+    assert capsys.readouterr().out == "running\n"  # what the runner still reports
+    meta = xs.parse_pin((run / "c1" / "jobs" / job / "JOB").read_text())
+    assert meta["state"] == "fetched"
 
 
 def test_unregistered_runner_and_bad_arguments_use_the_error_format(

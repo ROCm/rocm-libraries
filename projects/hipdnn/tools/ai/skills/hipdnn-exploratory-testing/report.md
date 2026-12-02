@@ -158,7 +158,7 @@ Outcome rules. Per arch, `FAIL` gives `OPEN`, `PASS` gives `PASS`, and `SKIP` or
 | `DECISIONS.md` | Table `id question ruling grounding lanes`. A decision is answered when its id has a non-empty ruling |
 | `RUNS.tsv` | Header `run head since window_start date cycles lanes_worked findings`; one row per closed run; a record only |
 | `CANDIDATES.md` | Table `lane entry_point observation arch`. Rows name the public entry point and the observation only, never commits, PRs or change details. A row the gate could not confirm starts its observation with `not confirmed:` |
-| `c<N>/jobs/<job>/JOB` | `key: value` lines in the `PIN.md` format: `runner`, `share` (`tester` or `orchestrator`), `state`, `submitted` (UTC), `out` (the out directory of the submit). `xt_runner.py fetch` adds a copy of `outcomes.tsv` beside it |
+| `c<N>/jobs/<job>/JOB` | `key: value` lines in the `PIN.md` format: `runner`, `share` (`tester` or `orchestrator`), `state`, `submitted` (UTC), `out` (the out directory of the submit), and for a `submit` `lanes`, the comma-joined lane ids of its lane directories (the basename of each `<lane-dir>[:<filter>]`). `xt_runner.py fetch` adds a copy of `outcomes.tsv` beside it |
 | `known-blackbox.md` | `LEDGER.md` without the `introduced` and `window` columns; written at pin (from the earlier ledger) and after `regress`, so it exists before wave 1, and rewritten after each gate |
 | `DEVICE-QUEUE.md` | Table `request lane test arch variant runner status job`. A row is open until its `status` is `done` |
 | `lanes/<lane>/NOTES.md` | One line per probe, `- <UTC> <item>: <result>`; a `## Decisions needed` section holds `- <id>: <question>` |
@@ -183,6 +183,8 @@ Only `FAIL` results are promoted. After each gate `xt_ledger.py` rewrites `known
 `c<N>/ENVELOPE.md` is a table `runner approved walltime at_once tester_share orch_share tester_used orch_used`: the approved job count (`tester_share + orch_share`), walltime per job, jobs at once, and the used counters per share. Failed jobs count, and so does a `submit` on which the runner exits non-zero (the remote job may exist). Counters are added under one run-wide lock that re-reads the file, so runners never overwrite each other's counts. Setup jobs count against the orchestrator share of cycle 1.
 
 Jobs belong to the run, not to a cycle: a job is recorded under the `c<N>/jobs/` of the cycle that submitted it and found there from every later cycle by `status`, `fetch`, the jobs-at-once count, `reconcile` and `pending:<job>` checks. Only the current cycle's envelope is counted.
+
+**Unmarked tester jobs.** `xt_gate.py checkpoint <run-dir> <lane>` prints `unmarked: <job>` for every job of any cycle whose `JOB` says `share: tester`, names the lane in `lanes:`, is not `fetched` and is named by no `pending:<job>` cell of the lane's `COVERAGE.md`, and fails. The job is a tester's device work that the lane's checkpoint does not account for: fetch it and hand it on in the lane's next packet. `checkpoint` itself fetches nothing.
 
 ## Runners and harness
 

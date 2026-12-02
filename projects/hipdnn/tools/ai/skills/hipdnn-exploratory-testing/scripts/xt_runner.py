@@ -36,7 +36,8 @@ cycle that submitted it and found there from every later cycle (`status`, `fetch
 at once). Only the envelope of the current cycle is counted.
 
 Writes only `c<N>/ENVELOPE.md` counters and `c<N>/jobs/<job>/`: `JOB` (key: value lines
-`runner`, `share`, `state`, `submitted`, `out`) and, after `fetch`, a copy of `outcomes.tsv`.
+`runner`, `share`, `state`, `submitted`, `out`, and for a `submit` the comma-joined lane ids
+of its lane directories as `lanes`) and, after `fetch`, a copy of `outcomes.tsv`.
 `prepare` calls the runner's `list` before and after the runner's `prepare` and records each
 job that newly appears (state from `list`) as `jobs/<job>/`, counting one per job; a
 `prepare` that adds no job records and counts nothing.
@@ -179,6 +180,19 @@ def job_name(text):
     return rows[0][0]
 
 
+def lane_ids(args):
+    """The lane ids of a `submit`: the basename of each `<lane-dir>[:<filter>]`, filter dropped.
+
+    The lane directories end at the first option of the submit (`--env`, `--timeout`).
+    """
+    out = []
+    for arg in args:
+        if arg.startswith("--"):
+            break
+        out.append(Path(arg.partition(":")[0]).name)
+    return out
+
+
 def refresh_live(ctx):
     """Query `status` of every job still thought live; return how many are."""
     live = 0
@@ -220,17 +234,17 @@ def admit(ctx, share):
         )
 
 
-def record_job(ctx, share, job, state, out=""):
-    ctx.write_job(
-        job,
-        {
-            "runner": ctx.name,
-            "share": share,
-            "state": state,
-            "submitted": ctx.now.strftime(xs.TIME_FMT),
-            "out": out,
-        },
-    )
+def record_job(ctx, share, job, state, out="", lanes=""):
+    meta = {
+        "runner": ctx.name,
+        "share": share,
+        "state": state,
+        "submitted": ctx.now.strftime(xs.TIME_FMT),
+        "out": out,
+    }
+    if lanes:
+        meta["lanes"] = lanes
+    ctx.write_job(job, meta)
 
 
 def count_jobs(ctx, share, n):
@@ -249,7 +263,7 @@ def listed_jobs(ctx):
     return xs.parse_runner_list(ctx.call("list"))
 
 
-def counted_call(ctx, share, command, *args, out="", state="submitted"):
+def counted_call(ctx, share, command, *args, out="", state="submitted", lanes=""):
     """Admit, call the runner, record the job and count it; print the runner's output."""
     with ctx.lock():
         admit(ctx, share)
@@ -261,7 +275,7 @@ def counted_call(ctx, share, command, *args, out="", state="submitted"):
         job = job_name(stdout)
         if locate_job(ctx.run, job):
             raise xs.XtError(f"job {job} is already recorded in {ctx.run.name}")
-        record_job(ctx, share, job, state, out)
+        record_job(ctx, share, job, state, out, lanes)
         count_jobs(ctx, share, 1)
     sys.stdout.write(stdout)
 
@@ -327,16 +341,24 @@ def cmd_submit(a):
     if len(a.rest) < 3:
         raise xs.XtError("want `-- <install-id> <out-dir> <lane-dir>[:<filter>]...`")
     ctx = Context(a.run_dir, a.runner, a.cycle, a.now)
-    counted_call(ctx, a.share, "submit", *a.rest, out=a.rest[1])
+    counted_call(
+        ctx,
+        a.share,
+        "submit",
+        *a.rest,
+        out=a.rest[1],
+        lanes=",".join(lane_ids(a.rest[2:])),
+    )
 
 
 def cmd_status(a):
-    """Print a job's state and record it."""
+    """Print a job's state; record it unless the job is already fetched."""
     ctx = Context(a.run_dir, a.runner, a.cycle, a.now)
     meta = ctx.read_job(a.job)
     state = ctx.call("status", a.job).strip()
-    meta["state"] = state.split()[0] if state else meta["state"]
-    ctx.write_job(a.job, meta)
+    if meta.get("state") != "fetched":
+        meta["state"] = state.split()[0] if state else meta["state"]
+        ctx.write_job(a.job, meta)
     print(state)
 
 

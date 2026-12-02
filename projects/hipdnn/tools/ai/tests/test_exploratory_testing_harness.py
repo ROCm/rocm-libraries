@@ -73,10 +73,29 @@ def test_every_file_has_spdx_header():
 
 
 def test_common_files_exist():
-    for name in ("DeviceBuffer", "Fill", "Skip", "Compare", "Handle"):
+    for name in ("DeviceBuffer", "Fill", "Skip", "Compare", "Handle", "DeviceHealth"):
         assert (COMMON / "include" / "harness" / f"{name}.hpp").is_file()
     assert (COMMON / "HarnessCommon.cmake").is_file()
     assert not (COMMON / "run-gpu.sh").exists()
+
+
+def test_device_health_check_is_declared_and_required_by_the_lane_rule():
+    headers = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in sorted((COMMON / "include" / "harness").glob("*.hpp"))
+    )
+    assert re.search(r"\bbool\s+deviceHealthy\s*\(\s*\)", headers)
+    for call in (
+        "hipDeviceSynchronize",
+        "hipGetLastError",
+        "hipMalloc",
+        "hipMemcpy",
+        "hipFree",
+    ):
+        assert call in headers
+    rule = (fx.SKILL / "lanes" / "common.md").read_text(encoding="utf-8")
+    assert "harness::deviceHealthy()" in rule
+    assert "not run: device fault earlier in this process" in rule
 
 
 def test_cmake_takes_paths_from_arguments_and_fetches_nothing():

@@ -102,6 +102,10 @@ reopened.
 - One gtest suite `Issue_<lane>_<nn>_<slug>` per draft, or one pytest function `test_Issue_<lane>_<nn>_<slug>`; the ledger
   joins outcomes on that name and combines the suite's cases (force each engine in turn, for example one case per engine).
   Probes keep a `<Suite>.<Name>` name that `probe:<name>` cells carry bare.
+- **Check the device after each config.** A test that loops over several configs in one process calls
+  `harness::deviceHealthy()` (`harness/DeviceHealth.hpp`) after each one; the first fault fails the test and stops the loop,
+  and the remaining configs are reported as `not run: device fault earlier in this process`. A decline or a pass observed
+  after a fault in the same process is never evidence and never closes a cell.
 
 ## Contract questions and `## Decisions needed`
 

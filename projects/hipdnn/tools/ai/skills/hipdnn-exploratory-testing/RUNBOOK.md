@@ -103,8 +103,10 @@ testing wave 1`.
 
 ## 7. Wave (`testing`, `wave <k>`)
 
-Start a wave only if it fits in the cycle time left (step 3). `<k>` is the number in `STATUS`; it is the next wave of the
-whole run (`resume` prints it), so cycle 2 does not restart at 1.
+Start a wave only if it fits in the cycle time left (step 3) and the device budget allows it: at least one runner that
+needs approval still has tester share in `c<N>/ENVELOPE.md` (`tester_share - tester_used > 0`), or the run has a runner
+with `approval: none`. Otherwise go to step 11, unless the user asks for a host-only wave. `<k>` is the number in
+`STATUS`; it is the next wave of the whole run (`resume` prints it), so cycle 2 does not restart at 1.
 
 1. Allocate: `xt_allocate.py wave <run-dir> --briefs <briefs> --repo <clone> --wave <k>` picks one lane per slot, per kind,
    updates the focus credit and counts in `STATE.tsv` and sets each allocated lane `testing` with no agent yet. Gate and
@@ -126,8 +128,11 @@ whole run (`resume` prints it), so cycle 2 does not restart at 1.
 At `Deadline + grace`, cancel the tester with the host's agent-cancel primitive and mark the lane:
 `xt_allocate.py lane-state <run-dir> <lane> overrun`. Wait until the agent has ended, then reset the lane to its
 checkpoint: discard drafts whose cell is not `issue:<draft>`, and set the lane `idle` with
-`xt_allocate.py lane-state <run-dir> <lane> idle`. The lane is neither allocated nor gated while `overrun`. The agent id you
-recorded in `STATE.tsv` is what resume uses to find a lost tester (step 14).
+`xt_allocate.py lane-state <run-dir> <lane> idle`. Then run `xt_gate.py checkpoint <run-dir> <lane>`: for each
+`unmarked: <job>` it prints, run `xt_runner.py fetch <run-dir> <runner> <job>` once the job is done, and name the job and
+its out directory in the lane's next tester packet, so the cancelled tester's device work is not lost. The lane is neither
+allocated nor gated while `overrun`. The agent id you recorded in `STATE.tsv` is what resume uses to find a lost tester
+(step 14).
 
 **Gate:** no lane is `overrun` or `testing`.
 
@@ -136,7 +141,9 @@ recorded in `STATE.tsv` is what resume uses to find a lost tester (step 14).
 Per lane that returned:
 
 1. `xt_gate.py checkpoint <run-dir> <lane>` and `xt_gate.py coverage <run-dir> <lane>` (checks `enumeration: complete`
-   against the brief's sections). Fix or reset what fails.
+   against the brief's sections). Fix or reset what fails. An `unmarked: <job>` line is a tester job of the lane that no
+   `pending:` cell names: fetch it (`xt_runner.py fetch`) once it is done and hand the job and its out directory on in the
+   lane's next packet rather than dropping it.
 2. `xt_gate.py drafts <run-dir> <lane>` lists ready drafts. For each, per runner and variant: submit it
    (`xt_runner.py submit ... --share orchestrator`), and track it with
    `xt_gate.py progress <run-dir> <draft> <runner> <variant> queued|running|done --job <job>` (pass `--job` on every update).
@@ -172,8 +179,8 @@ One agent per lane batch of new findings ([roles/triager.md](roles/triager.md)).
 `introduced: unknown: <reason>`, and `window: inside|outside|n/a`, with evidence; you write them to the ledger and the
 `issues/` file. Device bisects run only when the user asks.
 
-**Gate:** every new entry has `introduced` and `window`. If the cycle has time for another wave, set `STATUS` to `cycle <N>
-testing wave <k+1>` and return to step 7; otherwise step 11.
+**Gate:** every new entry has `introduced` and `window`. If the cycle has time for another wave and the device budget
+allows it (step 7), set `STATUS` to `cycle <N> testing wave <k+1>` and return to step 7; otherwise step 11.
 
 ## 11. Cycle report (`awaiting-user`)
 

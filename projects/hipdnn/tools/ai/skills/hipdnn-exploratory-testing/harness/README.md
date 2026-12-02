@@ -27,6 +27,7 @@ and appends `<lane>/<name>` rows to `<out-dir>/outcomes.tsv` (format in `../repo
 | Header (`common/include/harness/`) | Provides |
 |---|---|
 | `DeviceBuffer.hpp` | `DeviceBuffer` RAII, `fromHost`, `toHost`, `zero`; `HARNESS_HIP_CHECK` |
+| `DeviceHealth.hpp` | `deviceHealthy()`: false once a device fault has poisoned the process; checked after each config of a sweep |
 | `Fill.hpp` | deterministic `randomFloats`, `iotaFloats`, `fillRandom` |
 | `Compare.hpp` | `Dtype`, `defaultTolerance`, `compare`, `allClose` (gtest `AssertionResult`) |
 | `Handle.hpp` | `makeHandle()`, `good(Error)` |

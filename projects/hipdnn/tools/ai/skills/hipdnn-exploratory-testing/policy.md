@@ -34,6 +34,9 @@ v1.24.0 (graph API) and v0.x (builders). A divergence the repository documents i
 - It forces each engine in turn, so another engine cannot make it pass. An engine absent on the arch is a skip with a reason.
 - It is named `Issue_<lane>_<nn>_<slug>`; a crash uses a death test or subprocess check, a hang test bounds the hang itself (a watchdog or deadline inside the test) and fails when the bound is hit. The harness timeout yields `ERROR`, which is never promoted.
 - Numerics use an independent CPU reference, guard bytes and fresh cache directories.
+- A test that loops over several configs in one process calls `harness::deviceHealthy()` after each one and stops at the
+  first fault, which fails it; the remaining configs are `not run: device fault earlier in this process`. Nothing observed
+  after a fault in that process is evidence (see [lanes/common.md](lanes/common.md)).
 - A harness that scores a fault as a pass is a defect in the test. The gate reviewer audits the harness check (see
   [roles/gate-reviewer.md](roles/gate-reviewer.md)).
 
