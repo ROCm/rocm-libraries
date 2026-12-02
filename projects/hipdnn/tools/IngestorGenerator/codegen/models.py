@@ -4,8 +4,10 @@
 """Data models for generic-kernel-ingestor descriptor generation."""
 
 import dataclasses
+import posixpath
 import re
 from dataclasses import dataclass, field
+from pathlib import PureWindowsPath
 from typing import Optional
 
 from . import generic_targets as gtmod
@@ -16,7 +18,8 @@ KMD_FIELD_TYPES: tuple[str, ...] = ("bool", "int", "float", "string", "int_list"
 #: The two authored dialects, not interchangeable: the dialect decides the
 #: ``kernel_source`` key names, the ``kind`` vocabulary and the consumer.
 #: ``direct_load`` is read by ``DescriptorLoader.hpp`` from the installed
-#: ``test_descriptors/`` tree; ``packaged`` is read by ``hkp_pack``, which
+#: ``test_descriptors/`` tree (or, when shipped, from the production tree, which
+#: ``hkp_pack`` passes it into unchanged); ``packaged`` is read by ``hkp_pack``, which
 #: compiles ``hip``/``rocke`` kernels, packs an ``hsaco`` code object as-is
 #: without compiling, and rewrites the descriptor to ``kind: kpack``.
 DIALECT_DIRECT_LOAD = "direct_load"
@@ -92,8 +95,32 @@ AUTHORED_TEST_SETS: tuple[str, ...] = (
     "archive_fixture",
 )
 
+#: A ``direct_load`` ``authored_subpath`` starting with this names a SHIPPED bundle:
+#: the subpath, verbatim, under the provider's production ``descriptors/`` root. The
+#: packer passes ``embedded_source`` through unchanged, and the plugin's
+#: ``hkp_verify_embedded_sources`` checks each ``source_file`` against the kernels the
+#: plugin embeds, so the bundle's sources must be registered on the plugin target.
+DIRECT_LOAD_SHIPPED_PREFIX = "descriptors/"
+
 #: RFC 0020 §4.2's closed vocabulary for UED ``behavior_notes``.
 BEHAVIOR_NOTES: tuple[str, ...] = ("runtime_compilation", "supports_graph_capture")
+
+#: ``DescriptorLoader.hpp``'s ``numericalNoteFromString`` vocabulary for UED
+#: ``numerical_notes``: the ten cuDNN numerical-note names, lowercase, in
+#: ``NumericalNote.h`` enum order. ``hkp_pack.descriptors._NUMERICAL_NOTES`` is the
+#: packer's copy; a test pins the two.
+NUMERICAL_NOTES: tuple[str, ...] = (
+    "tensor_core",
+    "down_convert_inputs",
+    "reduced_precision_reduction",
+    "fft",
+    "nondeterministic",
+    "winograd",
+    "winograd_tile_4x4",
+    "winograd_tile_6x6",
+    "winograd_tile_13x13",
+    "strict_nan_prop",
+)
 
 #: RFC 0021 §4: a slot name is a lowercase identifier, unique within the engine.
 #: ``global`` is reserved, since RFC 0004 owns ``global.`` knobs.
@@ -400,6 +427,12 @@ class PackSpec:
     #: "hipkernel.<engine>.add_match". Emitted only when the engine has >1 pack
     #: (for a slotted engine: when the pack's slot has >1 pack).
     discriminator: str = ""
+    #: The dispatch handler this pack's kernels launch through. Empty is the
+    #: engine's own, ``hipkernel.<engine>.dispatch``; a name, e.g. "split_c",
+    #: is ``hipkernel.<engine>.split_c_dispatch``, with its own UDD. A handler
+    #: declares one set of launch names, so packs whose kernels carry another
+    #: launch set (a multi-launch kernel beside single-launch ones) name one.
+    dispatch: str = ""
     #: RFC 0021 §4: the slot this pack's kernels serve. Required of every pack
     #: of a slotted engine and forbidden otherwise.
     slot: str = ""
@@ -432,11 +465,18 @@ class EngineSpec:
     name: str
     sdk_version: str = "1.0.0"
     behavior_notes: list[str] = field(default_factory=list)
+    #: ``None`` is an absent key: the engine states nothing. ``[]`` is a claim ("no
+    #: note applies") and is emitted, so every reader tests ``is not None``.
+    numerical_notes: list[str] | None = None
     knobs: list[str] = field(default_factory=list)
     #: "native" emits a UHD scoring on a symbol; "none" omits the UHD, which is
     #: legal for an engine with no ranking model. A slotted engine's rankers
     #: are per slot (`SlotSpec.ranker`), so its engine-level value is "none".
     heuristic: str = "native"
+    #: Another engine whose native symbols this engine's descriptors name, e.g. a
+    #: test-only engine serving a subset of a shipped engine's catalog through the
+    #: shipped engine's registered code. Empty names this engine's own symbols.
+    native_symbols_from: str = ""
     #: Optional IngestorPacks.hpp engine-name constant used by the generated
     #: census test; the descriptor still carries ``name`` above.
     census_name_symbol: str | None = None
@@ -458,6 +498,12 @@ class EngineSpec:
     #: arch (or `default`) -> UHD ids, in config order: a list per key for every role, as
     #: promote writes it. Empty emits nothing.
     heuristics: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+    #: ``engine.trained_catalog_sha256``: arch -> `tools/catalog_fingerprint.py`'s hash of the
+    #: catalog the ``heuristics.sort_kernel_catalog`` models bound under that arch were
+    #: trained on. The loader ties a model to the UED/KMD/UMD ids only, so a catalog edit
+    #: that keeps them would leave a stale model ranking silently; the regeneration gates
+    #: (tests/test_trained_rankers.py) fail instead.
+    trained_catalog_sha256: dict[str, str] = field(default_factory=dict)
 
     @property
     def namespace(self) -> str:
@@ -539,7 +585,8 @@ class IngestorConfig:
     #: ``rocKE/gfx950_attention_dense``, preserved verbatim into the staged and
     #: installed trees; defaults to ``<kind>/<slug>``.
     #: ``direct_load``: required, one of `AUTHORED_TEST_SETS`, since the set is
-    #: the consuming binary's choice.
+    #: the consuming binary's choice; or `DIRECT_LOAD_SHIPPED_PREFIX` followed by a
+    #: subpath, for a bundle the plugin ships (``descriptors/HipMlops/layernorm``).
     authored_subpath: str = ""
     specialization: dict = field(default_factory=dict)
     #: The ``reduction`` block, for selection tooling; never emitted.
@@ -552,6 +599,14 @@ class IngestorConfig:
     @property
     def is_packaged(self) -> bool:
         return self.dialect == DIALECT_PACKAGED
+
+    @property
+    def is_shipped_direct_load(self) -> bool:
+        """A ``direct_load`` bundle authored under the production ``descriptors/``
+        root rather than one of the ``test_descriptors/`` sets."""
+        return not self.is_packaged and self.authored_subpath.startswith(
+            DIRECT_LOAD_SHIPPED_PREFIX
+        )
 
     @property
     def launch_names(self) -> tuple[str, ...]:
@@ -616,8 +671,11 @@ class IngestorConfig:
     @property
     def descriptor_dir(self) -> str:
         """Where this bundle's descriptor files go, relative to the output dir:
-        ``direct_load`` under the authored set in ``test_descriptors/``,
-        ``packaged`` mirroring the packager's source root."""
+        ``direct_load`` under the authored set in ``test_descriptors/`` (or, when
+        shipped, its ``descriptors/`` subpath verbatim), ``packaged`` mirroring the
+        packager's source root."""
+        if self.is_shipped_direct_load:
+            return posixpath.normpath(PureWindowsPath(self.authored_subpath).as_posix())
         if not self.is_packaged:
             return f"test_descriptors/{self.authored_subpath}/{self.engine.slug}"
         subpath = (
@@ -687,6 +745,23 @@ class IngestorConfig:
     @property
     def dispatch_symbol(self) -> str:
         return f"{self.native_symbol_namespace}.dispatch"
+
+    def pack_dispatch_symbol(self, pack: PackSpec) -> str:
+        """The dispatch symbol of ``pack``: the engine's own, or the one its
+        ``dispatch`` names."""
+        if not pack.dispatch:
+            return self.dispatch_symbol
+        return f"{self.native_symbol_namespace}.{pack.dispatch}_dispatch"
+
+    @property
+    def pack_dispatches(self) -> list[str]:
+        """The ``dispatch`` names the packs use, the engine's own ("") first,
+        each once, in pack order: one UDD each."""
+        names = [""]
+        for pack in self.packs:
+            if pack.dispatch not in names:
+                names.append(pack.dispatch)
+        return names
 
     def slot_dispatch_symbol(self, slot: SlotSpec) -> str:
         """The dispatch symbol of one slot: ``<namespace>.<slot>_dispatch``."""

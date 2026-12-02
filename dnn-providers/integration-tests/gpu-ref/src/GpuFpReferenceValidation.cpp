@@ -55,7 +55,7 @@ bool GpuFpReferenceValidation<T>::gpuAllClose(
     hipdnn_data_sdk::utilities::ITensor& implementation,
     const std::optional<hipdnn_data_sdk::utilities::RaggedIterationInfo>& raggedLayout) const
 {
-    auto totalElements = static_cast<int64_t>(reference.elementCount());
+    const auto totalElements = static_cast<int64_t>(reference.elementCount());
 
     // [0] is the failure flag; [1] is the ragged compared flag.
     hipdnn_data_sdk::utilities::MigratableMemory<int> flagBuf(2);
@@ -67,7 +67,7 @@ bool GpuFpReferenceValidation<T>::gpuAllClose(
     auto* implPtr = implementation.rawDeviceData();
 
     // Build defines and compile kernel
-    auto defines = detail::buildValidatorDefines(detail::HipRtcTypeName<T>::VALUE, "double");
+    const auto defines = detail::buildValidatorDefines(detail::HipRtcTypeName<T>::VALUE, "double");
 
     auto& compiler = detail::GpuRefKernelCompiler::instance();
     auto& kernel = compiler.getOrCompile("GpuRefValidator.cpp", defines, "validateAllClose");

@@ -94,8 +94,14 @@ detail::GpuPlanRegistrySignatureKey buildSignatureKey(
 
     switch(node.attributes_type())
     {
+    case NodeAttrs::BatchnormBackwardAttributes:
+        return detail::GpuBatchnormBwdSignatureKey(node, tensorMap);
     case NodeAttrs::BatchnormAttributes:
         return detail::GpuBatchnormFwdTrainSignatureKey(node, tensorMap, node.compute_data_type());
+    case NodeAttrs::BlockScaleQuantizeAttributes:
+        return detail::GpuBlockScaleQuantizeSignatureKey(node, tensorMap);
+    case NodeAttrs::BlockScaleDequantizeAttributes:
+        return detail::GpuBlockScaleDequantizeSignatureKey(node, tensorMap);
     case NodeAttrs::ConvolutionFwdAttributes:
         return detail::GpuConvolutionFwdSignatureKey(node, tensorMap, node.compute_data_type());
     case NodeAttrs::ConvolutionBwdAttributes:
@@ -141,16 +147,6 @@ detail::GpuPlanRegistrySignatureKey buildSignatureKey(
     case NodeAttrs::SdpaBackwardAttributes:
         return detail::GpuSdpaBwdSignatureKey(node, tensorMap);
 
-    // Node types with no GPU plan yet - throw descriptive error
-    case NodeAttrs::BatchnormBackwardAttributes:
-    case NodeAttrs::BlockScaleDequantizeAttributes:
-    case NodeAttrs::BlockScaleQuantizeAttributes:
-    {
-        const std::string nodeName = node.name() == nullptr ? "unknown" : node.name()->str();
-        throw ReferenceCapabilityError("GPU plan not yet implemented for node '" + nodeName
-                                       + "'. Register a GPU plan for this operation type.");
-    }
-
     case NodeAttrs::CustomOpAttributes:
         throw ReferenceCapabilityError("GPU reference executor does not support custom operations");
 
@@ -171,7 +167,7 @@ struct GpuReferenceGraphExecutor::Impl
     {
         try
         {
-            auto key = buildSignatureKey(node, tensorMap);
+            const auto key = buildSignatureKey(node, tensorMap);
             const auto& builder = planRegistry.getPlanBuilder(key);
             return builder.isApplicable(node, tensorMap);
         }
@@ -183,7 +179,7 @@ struct GpuReferenceGraphExecutor::Impl
 
     bool isApplicableAsIs(void* graphBuffer, size_t size)
     {
-        auto graphWrap
+        const auto graphWrap
             = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
                 graphBuffer, size);
 
@@ -230,7 +226,7 @@ struct GpuReferenceGraphExecutor::Impl
                      size_t size,
                      const std::unordered_map<int64_t, void*>& variantPack)
     {
-        auto graphWrap
+        const auto graphWrap
             = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
                 graphBuffer, size);
 
@@ -247,7 +243,7 @@ struct GpuReferenceGraphExecutor::Impl
         const auto variantPackWithVirtualTensors = populateVariantPackWithMissingVirtualTensors(
             variantPack, graphWrap.getTensorMap(), virtualTensors);
 
-        for(auto& executor : planExecutors)
+        for(const auto& executor : planExecutors)
         {
             executor->execute(variantPackWithVirtualTensors);
         }
@@ -376,7 +372,7 @@ struct GpuReferenceGraphExecutor::Impl
         buildPlanForNode(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& graph,
                          const hipdnn_flatbuffers_sdk::data_objects::Node& node)
     {
-        auto key = buildSignatureKey(node, graph.getTensorMap());
+        const auto key = buildSignatureKey(node, graph.getTensorMap());
 
         const auto& planBuilder = planRegistry.getPlanBuilder(key);
         if(!planBuilder.isApplicable(node, graph.getTensorMap()))

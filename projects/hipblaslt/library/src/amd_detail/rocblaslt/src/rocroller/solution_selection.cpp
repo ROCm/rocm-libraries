@@ -495,6 +495,11 @@ std::vector<SolutionIndexParameters> chooseSolutionIndexParameters(
             useStreamK = true;
         }
 
+        // rocRoller's StreamK implementation is not USO compliant, so the tile runs
+        // data-parallel instead: one workgroup sums all of K.
+        if(prob.uniform_summation_order != 0)
+            useStreamK = false;
+
         // Heuristics:
         // 64x256 performs poorly for StreamK
         if(useStreamK && wgt.m == 64 && wgt.n == 256)
@@ -611,6 +616,23 @@ SolutionIndexParameters indexToParameters(int index)
     result.nonTemporalB = (index >> pos) & 1;
 
     return result;
+}
+
+/**
+ * Whether an index could have come from parametersToIndex: the top bit is set and no bit
+ * between the last field and the top bit is. Tensile indices are non-negative, so they fail.
+ */
+bool isRocRollerSolutionIndex(int index)
+{
+    // workgroupMapping, streamK, tailLoops, nonTemporalA, nonTemporalB
+    constexpr unsigned int flagBits = 5;
+    constexpr unsigned int fieldBits
+        = MAX_BITS_WORKGROUPTILE_K + MAX_BITS_WORKGROUPTILE_N + MAX_BITS_WORKGROUPTILE_M + flagBits;
+    constexpr unsigned int marker   = 1u << 31;
+    constexpr unsigned int reserved = ~((1u << fieldBits) - 1) & ~marker;
+
+    auto bits = static_cast<unsigned int>(index);
+    return (bits & marker) != 0 && (bits & reserved) == 0;
 }
 
 std::string shortRocRollerKernelNameFromSolutionIndex(const SolutionIndexParameters& p)

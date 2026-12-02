@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 # Keep in sync with example/ck_tile/01_fmha/CMakeLists.txt
-if(NOT SUPPORTED_GPU_TARGETS MATCHES "gfx9|gfx12")
+if(NOT SUPPORTED_GPU_TARGETS MATCHES "gfx9|gfx1[12]")
     return()
 endif()
 
@@ -62,6 +62,12 @@ function(add_gtest_fwd test_group)
         set_tests_properties(${name} PROPERTIES TIMEOUT 3600)
         target_compile_definitions(${name} PRIVATE DataTypeConfig=${CPP_TYPE_${type}})
         if(GPU_TARGETS MATCHES "gfx125")
+            if(type MATCHES "^(fp8|fp8bf16|mxfp8|mxfp8bf16)$")
+                target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_NO_LSE)
+                if(NOT sources MATCHES "_${type}_[^;]*_bias_")
+                    target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_NO_FP8_BIAS)
+                endif()
+            endif()
             target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_QSCALE_SWEEP)
             target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_GPTOSS_SINK)
         endif()
@@ -97,6 +103,9 @@ function(add_gtest_bwd test_group)
         # increase timeout limit for fmha_bwd tests to prevent occasional timeout on slower machines
         set_tests_properties(${name} PROPERTIES TIMEOUT 3600)
         target_compile_definitions(${name} PRIVATE DataTypeConfig=${CPP_TYPE_${type}})
+        if(GPU_TARGETS MATCHES "gfx125" AND NOT sources MATCHES "_${type}_[^;]*_dropout")
+            target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_NO_DROPOUT)
+        endif()
         target_link_libraries(${name} PRIVATE ${FMHA_BWD_INSTANCES})
         list(APPEND all_tests ${name})
     endforeach()
@@ -297,6 +306,16 @@ add_test(
 )
 set_tests_properties(${FMHA_BWD_CODEGEN_PY_TEST}
     PROPERTIES LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS")
+
+# Generated FMHA sources must default to the same bf16 rounding as the CMake targets,
+# so builds that only run generate.py do not truncate. No GPU required.
+add_test(
+    NAME test_ck_tile_fmha_bf16_rounding_codegen
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_fmha_bf16_rounding_codegen.py -v
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(test_ck_tile_fmha_bf16_rounding_codegen PROPERTIES
+    LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS;CK_TILE_FMHA_CODEGEN_TESTS")
 
 # Codegen and compiled host-dispatch regression tests require no GPU.
 add_test(
