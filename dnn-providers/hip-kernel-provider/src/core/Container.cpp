@@ -122,11 +122,12 @@ const std::vector<Container::EngineDefinition>& Container::getEngineDefinitions(
                  engine->addPlanBuilder(std::make_unique<asm_sdpa_engine::SdpaBwdPlanBuilder>());
                  return engine;
              },
-             // Reviewed against graph schema 1.4.0: the forward serves ragged Q/K/V/O whose
-             // offset multiplier equals the sequence stride (AITER group mode), the backward
-             // declines ragged tensors, and both decline alignments that are not a multiple of
+             // Reviewed against graph schema 1.6.0: the forward serves ragged Q/K/V/O whose
+             // offset multiplier equals the sequence stride (AITER group mode), with
+             // cu_seq_len_q/kv only in that mode, the backward declines ragged tensors and has
+             // no cu_seq_len fields, and both decline alignments that are not a multiple of
              // 16 bytes.
-             builtInEnginesGraphSchema()},
+             Version{hipdnn_plugin_sdk::K_CU_SEQ_LEN_MIN_API_VERSION}},
 #endif
         };
 
@@ -196,7 +197,7 @@ const std::vector<Container::EngineDefinition>& Container::getEngineDefinitions(
 uint32_t Container::copyEngineIds(int64_t* engineIds, uint32_t maxEngines, uint32_t& numEngines)
 {
     const auto& engineDefinitions = getEngineDefinitions();
-    auto totalEngines = static_cast<uint32_t>(engineDefinitions.size());
+    const auto totalEngines = static_cast<uint32_t>(engineDefinitions.size());
 
     if(maxEngines == 0)
     {
@@ -204,7 +205,7 @@ uint32_t Container::copyEngineIds(int64_t* engineIds, uint32_t maxEngines, uint3
         return totalEngines;
     }
 
-    auto enginesToCopy = std::min(maxEngines, totalEngines);
+    const auto enginesToCopy = std::min(maxEngines, totalEngines);
     for(uint32_t i = 0; i < enginesToCopy; ++i)
     {
         engineIds[i] = engineDefinitions[i].id;

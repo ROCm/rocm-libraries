@@ -75,6 +75,11 @@ target_link_libraries(
 # make it so tests inside folders can find files without having to use a relative path.
 target_include_directories(hip_kernel_provider_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_LIST_DIR}/../../include ${CMAKE_CURRENT_BINARY_DIR}/engines)
 
+# Where the engines' CMakeLists.txt write their selector dumps; the shipped-model gates
+# name this build's dump in their failure message.
+target_compile_definitions(hip_kernel_provider_tests PRIVATE
+    HKP_SELECTOR_DUMP_DIR="${CMAKE_BINARY_DIR}/selector_revisions")
+
 if(ENABLE_ASM_SDPA_ENGINE)
     if(NOT HIPDNN_ENABLE_SDPA)
         message(WARNING
@@ -254,6 +259,27 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             HIPKERNELPROVIDER_FLYDSL_PRODUCT_DESCRIPTOR_RELDIR="${HIPKERNELPROVIDER_PLUGIN_ENGINE_RELDIR}/${HIPKERNELPROVIDER_DESCRIPTOR_SUBDIR}")
     endif()
 
+    # The ASM SDPA engine's L1 models ship loose in the production tree, under asm_sdpa/,
+    # which the unit root does not reach. EachDeclaredModelEstimatesOnItsArchitecture asks
+    # the engine for estimates from them, so main() names that one folder as an additive root
+    # (not the whole production tree, whose packs every other suite here would then load) and
+    # the binary is built after whichever step stages it: the product pack, or the provider's
+    # own copy when production packaging is dormant.
+    #
+    # The case also gets the directory the binary is built into. It only compares that with
+    # its own directory, to tell the build tree (where every model is staged) from an install
+    # (which TheRock splits per GPU family); it never reads descriptors from it.
+    if(asm_sdpa IN_LIST HIPKERNELPROVIDER_DECLARED_MODEL_ENGINES)
+        if(TARGET hkp_packaging_product)
+            add_dependencies(hip_kernel_provider_tests hkp_packaging_product)
+        else()
+            add_dependencies(hip_kernel_provider_tests asm_sdpa_engine_descriptors)
+        endif()
+        target_compile_definitions(hip_kernel_provider_tests PRIVATE
+            HIPKERNELPROVIDER_ASM_SDPA_DESCRIPTOR_RELDIR="${HIPKERNELPROVIDER_PLUGIN_ENGINE_RELDIR}/${HIPKERNELPROVIDER_DESCRIPTOR_SUBDIR}/asm_sdpa"
+            HIPKERNELPROVIDER_ASM_SDPA_TEST_BUILD_DIR="$<TARGET_FILE_DIR:hip_kernel_provider_tests>")
+    endif()
+
     # The packed-load test also reads the slotted fixtures' shards (RFC 0021), beside the
     # unit tree. The fixed-arch roots pack only for their arch (_hkp_wire_fixed_arch_root);
     # the test decides from the staged shards, so no define follows GPU_TARGETS. rocKE is
@@ -311,6 +337,18 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             MatchersCoverBothScopes
             SubtractsInTheRightDirection
     )
+
+    hkp_product_offers_engine(_standalone_pointwise_available "hipkernel:StandalonePointwise")
+    if(_standalone_pointwise_available)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            SUITES TestStandalonePointwisePacks
+            EXPECTED_CASES
+                ShipsOneShapeDynamicKernelPerArchitecture
+                EveryKernelDeclaresTheDynamicLaunchSignature
+        )
+    endif()
 
     # FlyDSL's kernels ship in the production shard, so their census addresses that
     # pack, narrowed to the architectures FlyDSL ships for: the product pack may be
@@ -380,6 +418,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 ShipsUniqueObjectsAndOneTopServeAllPerClass
                 EveryKernelDeclaresItsFamilysSignature
                 ServesHeadDim256OnFourWaves
+                DeclaresItsNumericalNotes
         )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_cdna_decode)
@@ -392,6 +431,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 IsOnePackWithAGraphMatchAndOneKernelScopedMatcher
                 ShipsUniqueObjectsAndOneTopServeAllPerClass
                 EveryKernelDeclaresItsFamilysSignature
+                DeclaresItsNumericalNotes
         )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_rdna)
@@ -433,12 +473,13 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 DeclaresASchemaAtLeastTheRaggedOffsetMultiplierFloor
                 ServesStampedRaggedGraphsAndDeclinesTheFieldsTheMatcherRejects
                 RefusesPlanSerialization
+                DeclaresItsNumericalNotes
         )
     endif()
     # The split engine's slots are ops of their own (prep, dkdv, dq); its descriptor-only
     # engine folder has none. The census reads a shard only for an arch where all three slots
     # ship, and the suite keys its inventory on the arch the entry names: its own content for
-    # gfx950, gfx942 and gfx90a, gfx11-generic content for every gfx11 member. The merged engine's census above
+    # gfx950, gfx942 and gfx90a, gfx11-generic content for every gfx11 member, gfx12-generic content for every gfx12 member. The merged engine's census above
     # is registered only where merged content ships (gfx950).
     set(_hkp_split_arches)
     foreach(_arch IN LISTS HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_bwd_dq)
@@ -466,15 +507,16 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 PrepVecTailIsOneOnTheCdna9RowsAndTheKmdDefaultElsewhere
                 EveryProbeGraphIsServedByTheRowsTheModelNames
                 TheCoverageConstantsAreTheHeadDimsTheShippedParityRowsServe
+                DeclaresItsNumericalNotes
         )
     endif()
-    # The host half of the split engine's parity cases checks the gfx11, gfx90a and gfx942
+    # The host half of the split engine's parity cases checks the gfx11, gfx12, gfx90a and gfx942
     # shards against the matcher contract. The suite is compiled into the census binary whatever GPU_TARGETS
     # holds: TheRock installs one copy of that binary for every family's test job, so a
     # copy built without gfx11 targets must still contain the suite a gfx11 entry runs. The
     # suite skips, which a census entry reports as a failure, when the shard it is handed
     # holds no pack of the entry's family. Only the registration is per arch: an entry for each
-    # gfx11, gfx90a and gfx942 arch the three slot ops ship for, and none in a configuration
+    # gfx11, gfx12, gfx90a and gfx942 arch the three slot ops ship for, and none in a configuration
     # without one.
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
         target_sources(hip_kernel_provider_census_tests PRIVATE
@@ -483,7 +525,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     endif()
     set(_hkp_parity_split_arches)
     foreach(_arch IN LISTS _hkp_split_arches)
-        if(_arch MATCHES "^gfx11" OR _arch STREQUAL "gfx90a" OR _arch STREQUAL "gfx942")
+        if(_arch MATCHES "^gfx11" OR _arch MATCHES "^gfx12" OR _arch STREQUAL "gfx90a" OR _arch STREQUAL "gfx942")
             list(APPEND _hkp_parity_split_arches ${_arch})
         endif()
     endforeach()
@@ -549,6 +591,39 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 IsServedOrDeclinedAsTheMatcherContractStates/AppliesTheDefaultScaleWhenTheGraphGivesNone
         )
     endif()
+    # The head dims past 256 are a suite of their own (TestFlydslSdpaBwdParityGraphsGfx12Wide), which
+    # skips off gfx12, so only the gfx12 members get an entry.
+    set(_hkp_parity_gfx12_arches)
+    foreach(_arch IN LISTS _hkp_parity_split_arches)
+        if(_arch MATCHES "^gfx12")
+            list(APPEND _hkp_parity_gfx12_arches ${_arch})
+        endif()
+    endforeach()
+    if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND _hkp_parity_gfx12_arches)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${_hkp_parity_gfx12_arches}
+            SUITES TestFlydslSdpaBwdParityGraphsGfx12Wide
+            EXPECTED_CASES
+                IsServedOrDeclinedAsTheMatcherContractStates/ComputesHeadDim300OnTheDkdv320AndDq384Rungs
+                IsServedOrDeclinedAsTheMatcherContractStates/ComputesHeadDim320OnTheDkdv320AndDq384Rungs
+                IsServedOrDeclinedAsTheMatcherContractStates/ComputesHeadDim384OnTheDkdv384AndDq384Rungs
+                IsServedOrDeclinedAsTheMatcherContractStates/ComputesHeadDim400OnTheDkdv448AndDq512Rungs
+                IsServedOrDeclinedAsTheMatcherContractStates/ComputesHeadDim448OnTheDkdv448AndDq512Rungs
+                IsServedOrDeclinedAsTheMatcherContractStates/ComputesHeadDim512OnTheDkdv512AndDq512Rungs
+                IsServedOrDeclinedAsTheMatcherContractStates/ComputesHeadDim512NonCausal
+                IsServedOrDeclinedAsTheMatcherContractStates/ServesAValueHeadDimNarrowerThanAWideQueryOne
+                IsServedOrDeclinedAsTheMatcherContractStates/ServesAValueHeadDimWiderThanTheQueryOneOnAWideRung
+                IsServedOrDeclinedAsTheMatcherContractStates/ComputesFp32HeadDim512
+                IsServedOrDeclinedAsTheMatcherContractStates/ComputesFp32HeadDim300OnTheDkdv512AndDq512Rungs
+                IsServedOrDeclinedAsTheMatcherContractStates/DeclinesHeadDim513
+                IsServedOrDeclinedAsTheMatcherContractStates/DeclinesHeadDim640
+                IsServedOrDeclinedAsTheMatcherContractStates/DeclinesAQueryHeadDimPast512
+                IsServedOrDeclinedAsTheMatcherContractStates/DeclinesAValueHeadDimPast512
+                IsServedOrDeclinedAsTheMatcherContractStates/DeclinesFp32HeadDim768
+        )
+    endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_rdna_decode)
         hkp_register_census_tests(
             TARGET hip_kernel_provider_census_tests
@@ -560,7 +635,30 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 ShipsEveryDecodeVariantOnce
                 RanksTheNarrowestServingObjectFirst
                 EveryKernelDeclaresTheFortyFourSlotSignature
+                DeclaresItsNumericalNotes
         )
+    endif()
+    # The trained models of every FlyDSL engine, over every architecture a FlyDSL op ships
+    # for: one suite, because each case checks whichever FlyDSL engines the shard holds.
+    # HKP_REQUIRE_DVC_DESCRIPTORS is set on the file with the rocKE ModelBinding files below.
+    if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
+        set(_hkp_flydsl_model_arches "")
+        foreach(_hkp_op rmsnorm rmsnorm_bwd sdpa_aiw sdpa_cdna sdpa_cdna_decode sdpa_cdna_dualwave
+                        sdpa_rdna sdpa_rdna_decode sdpa_bwd_merged sdpa_bwd_split)
+            list(APPEND _hkp_flydsl_model_arches ${HIPKERNELPROVIDER_FLYDSL_ARCHS_${_hkp_op}})
+        endforeach()
+        list(REMOVE_DUPLICATES _hkp_flydsl_model_arches)
+        if(_hkp_flydsl_model_arches)
+            hkp_register_census_tests(
+                TARGET hip_kernel_provider_census_tests
+                PACK_NAME product
+                ARCHES ${_hkp_flydsl_model_arches}
+                SUITES TestFlydslModelBinding
+                EXPECTED_CASES
+                    EveryBoundL2KernelRankerLoads
+                    EveryBoundL1EnginePredictorLoadsAndMatchesThisBuild
+            )
+        endif()
     endif()
 
     # The cases every generated Test<Engine>Packs suite below registers, shared by the
@@ -584,11 +682,27 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         TestGfx1151WmmaAttentionPacks
         TestGfx1151WmmaAttentionDecodePacks
     )
+    # A suite whose engine config declares numerical_notes, an empty list included, renders
+    # one more case. The list names those suites; keep it in step with the configs'
+    # engine.numerical_notes.
+    set(_hkp_numerical_notes_suites
+        TestGfx950AttentionDensePacks
+        TestGfx942AttentionDensePacks
+        TestGfx942AttentionUnified2DPacks
+        TestGfx942AttentionUnified3dPacks
+        TestGfx950AttentionUnified2DPacks
+        TestGfx950AttentionUnified3DPacks
+        TestGfx1151WmmaAttentionPacks
+        TestGfx1151WmmaAttentionDecodePacks
+    )
     # _hkp_generated_packs_cases_for(<out> <suite>): the cases <suite> registers.
     function(_hkp_generated_packs_cases_for out_var suite)
         set(_cases ${_hkp_generated_packs_cases})
         if(suite IN_LIST _hkp_behavior_notes_suites)
             list(APPEND _cases DeclaresItsConfiguredBehaviorNotes)
+        endif()
+        if(suite IN_LIST _hkp_numerical_notes_suites)
+            list(APPEND _cases DeclaresItsNumericalNotes)
         endif()
         set(${out_var} ${_cases} PARENT_SCOPE)
     endfunction()
@@ -619,7 +733,9 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     set(_hkp_companion_suites CatalogTiles catalog_tiles ModelBinding model_binding)
     set_source_files_properties(
         "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestGfx942AttentionUnified3dModelBinding.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestGfx942AttentionDenseModelBinding.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestGfx1250ConvDgradAotModelBinding.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestFlydslModelBinding.cpp"
         PROPERTIES COMPILE_DEFINITIONS
             "HKP_REQUIRE_DVC_DESCRIPTORS=$<BOOL:${HIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS}>")
     set(_hkp_catalog_tiles_cases_gfx950_dense EveryShippedKernelsTileIsOneTheEngineLaunches)
@@ -636,6 +752,9 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         EveryShippedKernelIsBottomRightCausalWithoutAWindow
         TheShippedGqaRatioListIsTheCatalogsRatios)
     set(_hkp_model_binding_cases_gfx942_unified_3d
+        TheBoundL2KernelRankerLoads
+        TheBoundL1EnginePredictorLoadsAndMatchesThisBuild)
+    set(_hkp_model_binding_cases_gfx942_dense
         TheBoundL2KernelRankerLoads
         TheBoundL1EnginePredictorLoadsAndMatchesThisBuild)
 
@@ -892,10 +1011,13 @@ add_unit_test_target(hip_kernel_provider_tests ${CMAKE_CURRENT_BINARY_DIR})
 # (the device cases are the TestGpuFlydslSdpaBwd* suites, which the host label excludes).
 # The tier suites above run them too, but only the host label reaches a runner without a
 # GPU, so they get an entry of their own. Registered beside the drift-guard entry
-# (flydsl/CMakeLists.txt), with the same labels and the same YAML tier entry.
+# (flydsl/CMakeLists.txt), with the same labels and the same YAML tier entry. The Philox
+# forward case is left out: it reads the loaded aiw pack set and the staged shard, so it
+# runs in the standard tier, not in quick.
 if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
     add_test(NAME hip-kernel-provider-flydsl-sdpa-bwd-host
-             COMMAND hip_kernel_provider_tests "--gtest_filter=TestFlydslSdpaBwd*")
+             COMMAND hip_kernel_provider_tests
+                     "--gtest_filter=TestFlydslSdpaBwd*-TestFlydslSdpaBwdPhiloxForward*")
     set_tests_properties(hip-kernel-provider-flydsl-sdpa-bwd-host PROPERTIES
         LABELS "unit_test;hip-kernel-provider;host"
         ENVIRONMENT "${TEST_ENVIRONMENT}"

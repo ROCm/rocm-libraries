@@ -26,6 +26,9 @@
 
 #include "hipblaslt/hipblaslt-ext.hpp"
 #include "exceptions.hpp"
+#include "hipblaslt-ext-inputs.hpp"
+#include "emulation.hpp"
+#include "handle.h"
 #include "hipblaslt_internal.hpp"
 #include "utility.hpp"
 #include <Debug.hpp>
@@ -35,6 +38,7 @@
 #include <hipblaslt/hipblaslt-types.h>
 #include <iostream>
 #include <rocblaslt.h>
+#include <stdexcept>
 
 namespace
 {
@@ -427,6 +431,8 @@ namespace hipblaslt_ext
                 return RocblasltContractionProblem::ScalingFormat::Block_32_UE5M3;
             case HIPBLASLT_MATMUL_MATRIX_SCALE_VEC16_UE5M3_EXT:
                 return RocblasltContractionProblem::ScalingFormat::Block_16_UE5M3;
+            case HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT:
+                return RocblasltContractionProblem::ScalingFormat::Block_128_UE8M0;
             case HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT:
                 return RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_32_8_EXT;
             case HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT:
@@ -460,6 +466,8 @@ namespace hipblaslt_ext
                 return HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE5M3_EXT;
             case RocblasltContractionProblem::ScalingFormat::Block_16_UE5M3:
                 return HIPBLASLT_MATMUL_MATRIX_SCALE_VEC16_UE5M3_EXT;
+            case RocblasltContractionProblem::ScalingFormat::Block_128_UE8M0:
+                return HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT;
             case RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_32_8_EXT:
                 return HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT;
             case RocblasltContractionProblem::ScalingFormat::Block_32_BF16:
@@ -609,29 +617,6 @@ namespace hipblaslt_ext
     {
         return pimpl->wgm;
     }
-
-    class GemmInputs::GemmInputsImpl
-    {
-    public:
-        const void* a     = nullptr;
-        const void* b     = nullptr;
-        const void* c     = nullptr;
-        const void* d     = nullptr;
-        const void* alpha = nullptr;
-        const void* beta  = nullptr;
-        // Epilogue inputs
-        const void* bias          = nullptr;
-        const void* scaleA        = nullptr;
-        const void* scaleB        = nullptr;
-        const void* scaleC        = nullptr;
-        const void* scaleD        = nullptr;
-        const void* scaleAux      = nullptr;
-        const void* scaleAlphaVec = nullptr;
-        const void* aux           = nullptr;
-        const void* amaxD         = nullptr;
-        // Keep this layout in sync with rocblaslt::RocGemmInputsV2.
-        bool deviceScalarAlpha = false;
-    };
 
     GemmInputs::GemmInputs()
         : pimpl(std::make_unique<GemmInputsImpl>())
@@ -844,6 +829,20 @@ namespace hipblaslt_ext
         return m_gemm_count;
     }
 
+    void GemmInstance::setStreamKTileSchedulingMode(hipblasLtStreamKTileSchedulingMode_t mode)
+    {
+        switch(mode)
+        {
+        case HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF:
+        case HIPBLASLT_STREAMK_TILE_SCHEDULING_ON:
+        case HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO:
+            m_streamk_tile_scheduling_mode = mode;
+            break;
+        default:
+            throw std::invalid_argument("StreamK tile scheduling mode must be OFF, ON, or AUTO");
+        }
+    }
+
     hipblasStatus_t GemmInstance::algoGetHeuristic(
         const int                                      requestedAlgoCount,
         const GemmPreference&                          pref,
@@ -871,6 +870,14 @@ namespace hipblaslt_ext
                                              uniformSummationOrderEnabled(m_handle, m_uniform_summation_order),
                                              requestedAlgoCount,
                                              *results));
+        /* Augment each result's workspaceSize with the FP64 emulation workspace
+         * so that callers (e.g. hipblaslt-bench) see the true total workspace
+         * requirement and pre-allocate it before the timed GEMM iterations.   */
+        if(status == HIPBLAS_STATUS_SUCCESS && m_emul_workspace_bytes > 0)
+        {
+            for(auto& r : heuristicResults)
+                r.workspaceSize = std::max(r.workspaceSize, m_emul_workspace_bytes);
+        }
         rocblaslt::Debug::Instance().markerStop();
         return status;
     }
@@ -890,6 +897,8 @@ namespace hipblaslt_ext
         rocblaslt::RocTuningV2* tuning   = nullptr;
         auto                    status = RocBlasLtStatusToHIPStatus(rocblaslt_is_algo_supported_cpp(
             (rocblaslt_handle)m_handle, gemmType, m_data, *rocalgo, tuning, workspaceSizeInBytes));
+        if(status == HIPBLAS_STATUS_SUCCESS)
+            workspaceSizeInBytes = std::max(workspaceSizeInBytes, m_emul_workspace_bytes);
         rocblaslt::Debug::Instance().markerStop();
         return status;
     }
@@ -919,6 +928,8 @@ namespace hipblaslt_ext
                                                                          *rocalgo,
                                                                          roctuning,
                                                                          workspaceSizeInBytes));
+        if(status == HIPBLAS_STATUS_SUCCESS)
+            workspaceSizeInBytes = std::max(workspaceSizeInBytes, m_emul_workspace_bytes);
         rocblaslt::Debug::Instance().markerStop();
         return status;
     }
@@ -952,6 +963,7 @@ namespace hipblaslt_ext
         auto                    gemmType = static_cast<rocblaslt::RocGemmType>(m_gemm_type);
         auto                    rocalgo  = reinterpret_cast<const rocblaslt_matmul_algo*>(&algo);
         rocblaslt::RocTuningV2* tuning   = nullptr;
+        applyStreamKTileSchedulingMode(m_data, gemmType, m_streamk_tile_scheduling_mode);
         auto                    status
             = RocBlasLtStatusToHIPStatus(rocblaslt_makeArgument_cpp((rocblaslt_handle)m_handle,
                                                                     gemmType,
@@ -986,6 +998,7 @@ namespace hipblaslt_ext
         auto gemmType  = static_cast<rocblaslt::RocGemmType>(m_gemm_type);
         auto rocalgo   = reinterpret_cast<const rocblaslt_matmul_algo*>(&algo);
         auto roctuning = reinterpret_cast<const rocblaslt::RocTuningV2*>(tuning.pimpl.get());
+        applyStreamKTileSchedulingMode(m_data, gemmType, m_streamk_tile_scheduling_mode);
         auto status
             = RocBlasLtStatusToHIPStatus(rocblaslt_makeArgument_cpp((rocblaslt_handle)m_handle,
                                                                     gemmType,
@@ -1221,6 +1234,22 @@ namespace hipblaslt_ext
         if(status == HIPBLAS_STATUS_SUCCESS)
         {
             m_problem_types[0] = problemtype;
+            /* Cache the FP64 emulation workspace requirement for this problem.
+             * Used by algoGetHeuristic / isAlgoSupported to report the true
+             * total workspace so callers can pre-allocate it.                */
+            const auto* h = reinterpret_cast<const _rocblaslt_handle*>(m_handle);
+            const auto  ctype
+                = static_cast<rocblaslt_compute_type>(problemtype.getTypeCompute());
+            const FixedPointEmulationSettings emulDecision =
+                fixedPointEmulationDecision(h, nullptr, ctype,
+                                            problemtype.getTypeA(), problemtype.getTypeB(),
+                                            problemtype.getTypeC(), problemtype.getTypeD(),
+                                            m, n, k, batch_count, ~size_t{0});
+            m_emul_workspace_bytes = emulDecision.apply
+                ? fixedPointEmulationWorkspaceSize(h, fixedPointEmulatedComputeDataType(ctype),
+                                             problemtype.getOpA(), problemtype.getOpB(),
+                                             m, n, k, emulDecision)
+                : 0u;
         }
         rocblaslt::Debug::Instance().markerStop();
         return status;
@@ -1278,6 +1307,33 @@ namespace hipblaslt_ext
                                       (*rocproblemtypes)[0],
                                       m_data,
                                       m_gemm_count));
+        if(status == HIPBLAS_STATUS_SUCCESS && matmul_descr && matA && matB && matC && matD)
+        {
+            /* Cache the FP64 emulation workspace requirement for this problem. */
+            const auto* h        = reinterpret_cast<const _rocblaslt_handle*>(m_handle);
+            const auto* A_layout = reinterpret_cast<const _rocblaslt_matrix_layout*>(matA);
+            const auto* B_layout = reinterpret_cast<const _rocblaslt_matrix_layout*>(matB);
+            const auto* C_layout = reinterpret_cast<const _rocblaslt_matrix_layout*>(matC);
+            const auto* D_layout = reinterpret_cast<const _rocblaslt_matrix_layout*>(matD);
+            const auto* desc_ptr = reinterpret_cast<const _rocblaslt_matmul_desc*>(matmul_descr);
+            const int64_t m_sz = static_cast<int64_t>(D_layout->m);
+            const int64_t n_sz = static_cast<int64_t>(D_layout->n);
+            const int64_t k_sz = (desc_ptr->op_A == HIPBLAS_OP_N)
+                                     ? static_cast<int64_t>(A_layout->n)
+                                     : static_cast<int64_t>(A_layout->m);
+            const int32_t batch = A_layout->batch_count;
+            const FixedPointEmulationSettings emulDecision =
+                fixedPointEmulationDecision(h, desc_ptr, desc_ptr->compute_type,
+                                            A_layout->type, B_layout->type, C_layout->type,
+                                            D_layout->type,
+                                            m_sz, n_sz, k_sz, batch, ~size_t{0});
+            m_emul_workspace_bytes = emulDecision.apply
+                ? fixedPointEmulationWorkspaceSize(
+                      h, fixedPointEmulatedComputeDataType(desc_ptr->compute_type),
+                                             desc_ptr->op_A, desc_ptr->op_B,
+                                             m_sz, n_sz, k_sz, emulDecision)
+                : 0u;
+        }
         rocblaslt::Debug::Instance().markerStop();
         return status;
     }
@@ -1804,7 +1860,7 @@ namespace hipblaslt_ext
                                                       (rocblaslt_matrix_layout)matD);
                status != HIPBLAS_STATUS_SUCCESS)
                 return status;
-        if(heuristicResultsArray[0].algo.data[0] != 0)
+        if(getIndexFromAlgo(heuristicResultsArray[0].algo) != 0)
         {
             rocblaslt_status status = rocblaslt_matmul_is_algo_supported((rocblaslt_handle)handle,
                                                                          (rocblaslt_matmul_desc)matmulDesc,

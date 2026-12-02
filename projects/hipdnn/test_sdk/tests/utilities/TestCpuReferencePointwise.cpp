@@ -63,13 +63,15 @@ protected:
     /// so precision is bounded by float even when ComputeType is double.
     float getDynamicTolerance(PointwiseMode mode, float scale) const
     {
-        auto errorClass = pointwise::classifyPointwiseOp(mode);
-        auto effectiveScale = static_cast<double>(pointwise::isBoundedOutput(mode) ? 1.0f : scale);
-        auto tolerance
+        const auto errorClass = pointwise::classifyPointwiseOp(mode);
+        const auto effectiveScale
+            = static_cast<double>(pointwise::isBoundedOutput(mode) ? 1.0f : scale);
+        const auto tolerance
             = pointwise::calculatePointwiseTolerance<OutputType, Input1Type, ComputeType>(
                 effectiveScale, errorClass);
-        auto floatFloor = pointwise::calculatePointwiseTolerance<OutputType, Input1Type, float>(
-            effectiveScale, errorClass);
+        const auto floatFloor
+            = pointwise::calculatePointwiseTolerance<OutputType, Input1Type, float>(effectiveScale,
+                                                                                    errorClass);
         return std::max(tolerance, floatFloor);
     }
 
@@ -84,14 +86,14 @@ protected:
         input1.fillWithValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1));
         input2.fillWithValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2));
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::ADD, output, input1, input2);
 
         Tensor<OutputType> expected({1, 3, 2, 2});
         expected.fillWithValue(safeTestTypeCast<OutputType>(TEST_VALUE_3));
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::ADD, TEST_VALUE_2);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::ADD, TEST_VALUE_2);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -104,14 +106,14 @@ protected:
         input1.fillWithValue(safeTestTypeCast<Input1Type>(TEST_VALUE_5));
         input2.fillWithValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2));
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::SUB, output, input1, input2);
 
         Tensor<OutputType> expected({1, 3, 2, 2});
         expected.fillWithValue(safeTestTypeCast<OutputType>(TEST_VALUE_3));
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::SUB, TEST_VALUE_5);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::SUB, TEST_VALUE_5);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -131,7 +133,7 @@ protected:
         input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2), 0, 0, 0, 2);
         input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_4), 0, 0, 0, 3);
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::MAX_OP, output, input1, input2);
 
         Tensor<OutputType> expected({1, 1, 1, 4});
@@ -144,7 +146,7 @@ protected:
         expected.setHostValue(
             safeTestTypeCast<OutputType>(std::max(-TEST_VALUE_1, TEST_VALUE_4)), 0, 0, 0, 3);
 
-        auto validator = createAllCloseValidator<OutputType>(0.0f, 0.0f);
+        const auto validator = createAllCloseValidator<OutputType>(0.0f, 0.0f);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -164,7 +166,7 @@ protected:
         input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2), 0, 0, 0, 2);
         input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_4), 0, 0, 0, 3);
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::MIN_OP, output, input1, input2);
 
         Tensor<OutputType> expected({1, 1, 1, 4});
@@ -177,7 +179,7 @@ protected:
         expected.setHostValue(
             safeTestTypeCast<OutputType>(std::min(-TEST_VALUE_1, TEST_VALUE_4)), 0, 0, 0, 3);
 
-        auto validator = createAllCloseValidator<OutputType>(0.0f, 0.0f);
+        const auto validator = createAllCloseValidator<OutputType>(0.0f, 0.0f);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -248,11 +250,11 @@ protected:
                 1); // φ + tan(1)
         }
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::ADD, output, input1, input2);
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::ADD, PI);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::ADD, PI);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -314,11 +316,11 @@ protected:
                 safeTestTypeCast<OutputType>(TEST_VALUE_2 - TEST_VALUE_1), 0, 0, 1, 1); // 2 - 1
         }
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::SUB, output, input1, input2);
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::SUB, E * E);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::SUB, E * E);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -331,7 +333,7 @@ protected:
         input1.fillWithValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2_5));
         input2.fillWithValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5));
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::ADD, output, input1, input2);
 
         Tensor<OutputType> expected({2, 3, 10});
@@ -367,11 +369,11 @@ protected:
                                   0); // e² - e
         }
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::SUB, output, input1, input2);
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::SUB, E * E);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::SUB, E * E);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -384,15 +386,15 @@ protected:
         input1.setHostValue(safeTestTypeCast<Input1Type>(PRECISION_TEST_A), 0, 0, 0, 0);
         input2.setHostValue(safeTestTypeCast<Input2Type>(PRECISION_TEST_B), 0, 0, 0, 0);
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::ADD, output, input1, input2);
 
         Tensor<OutputType> expected({1, 1, 1, 1});
         expected.setHostValue(
             safeTestTypeCast<OutputType>(PRECISION_TEST_A + PRECISION_TEST_B), 0, 0, 0, 0);
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::ADD, PRECISION_TEST_B);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::ADD, PRECISION_TEST_B);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -408,7 +410,7 @@ protected:
             input2.setHostValue(safeTestTypeCast<Input2Type>(static_cast<float>(i * 2)), i);
         }
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::ADD, output, input1, input2);
 
         // Create expected tensor: [1,2,3,4,5] + [0,2,4,6,8] = [1,4,7,10,13]
@@ -419,8 +421,8 @@ protected:
         expected.setHostValue(safeTestTypeCast<OutputType>(static_cast<float>(10)), 3);
         expected.setHostValue(safeTestTypeCast<OutputType>(static_cast<float>(13)), 4);
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::ADD, 8.0f);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::ADD, 8.0f);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -446,7 +448,7 @@ protected:
             input2.setHostValue(safeTestTypeCast<Input2Type>(static_cast<float>((n + 1) * 10)), n);
         }
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::ADD, output, input1, input2);
 
         // Create expected tensor: broadcasting input2[n] to all input1[m,n]
@@ -455,14 +457,14 @@ protected:
         {
             for(int n = 0; n < 4; ++n)
             {
-                auto input1Val = static_cast<float>((m * 10) + n);
-                auto input2Val = static_cast<float>((n + 1) * 10);
+                const auto input1Val = static_cast<float>((m * 10) + n);
+                const auto input2Val = static_cast<float>((n + 1) * 10);
                 expected.setHostValue(safeTestTypeCast<OutputType>(input1Val + input2Val), m, n);
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::ADD, 40.0f);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::ADD, 40.0f);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -478,7 +480,7 @@ protected:
         input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2), 0, 1, 0); // Channel 1
         input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 2, 0); // Channel 2
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::SUB, output, input1, input2);
 
         // Create expected tensor: broadcasting subtraction
@@ -490,15 +492,16 @@ protected:
                 for(int h = 0; h < 4; ++h)
                 {
                     const float input1Val = TEST_VALUE_5;
-                    auto input2Val = static_cast<float>(c + 1); // Channel values: 1.0, 2.0, 3.0
+                    const auto input2Val
+                        = static_cast<float>(c + 1); // Channel values: 1.0, 2.0, 3.0
                     expected.setHostValue(
                         safeTestTypeCast<OutputType>(input1Val - input2Val), n, c, h);
                 }
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::SUB, TEST_VALUE_5);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::SUB, TEST_VALUE_5);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -515,7 +518,7 @@ protected:
         input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2), 1, 0); // Channel 1
         input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 2, 0); // Channel 2
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::SUB, output, input1, input2);
 
         // Create expected tensor: broadcasting subtraction with implicit leading dimension
@@ -527,15 +530,16 @@ protected:
                 for(int h = 0; h < 4; ++h)
                 {
                     const float input1Val = TEST_VALUE_5;
-                    auto input2Val = static_cast<float>(c + 1); // Channel values: 1.0, 2.0, 3.0
+                    const auto input2Val
+                        = static_cast<float>(c + 1); // Channel values: 1.0, 2.0, 3.0
                     expected.setHostValue(
                         safeTestTypeCast<OutputType>(input1Val - input2Val), n, c, h);
                 }
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::SUB, TEST_VALUE_5);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::SUB, TEST_VALUE_5);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -561,7 +565,7 @@ protected:
                             0,
                             0); // Channel 2
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::ADD, output, input1, input2);
 
         // Create expected tensor: broadcasting addition
@@ -575,9 +579,9 @@ protected:
                     for(int w = 0; w < 2; ++w)
                     {
                         const float input1Val = TEST_VALUE_1;
-                        auto input2Val = static_cast<float>(
-                            (static_cast<float>(c) + 1.0f)
-                            * BROADCAST_MULTIPLIER_10); // Channel values: 10.0, 20.0, 30.0
+                        const auto input2Val
+                            = ((static_cast<float>(c) + 1.0f)
+                               * BROADCAST_MULTIPLIER_10); // Channel values: 10.0, 20.0, 30.0
                         expected.setHostValue(
                             safeTestTypeCast<OutputType>(input1Val + input2Val), n, c, h, w);
                     }
@@ -585,8 +589,8 @@ protected:
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::ADD, 30.0f);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::ADD, 30.0f);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -615,7 +619,7 @@ protected:
             }
         }
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::ADD, output, input1, input2);
 
         // Create expected tensor: broadcasting addition
@@ -629,9 +633,9 @@ protected:
                     for(int w = 0; w < 4; ++w)
                     {
                         // input1[n,0,h,0] broadcasts to input1[n,c,h,w]
-                        auto input1Val = static_cast<float>((n * 10) + h);
+                        const auto input1Val = static_cast<float>((n * 10) + h);
                         // input2[0,c,0,w] broadcasts to input2[n,c,h,w]
-                        auto input2Val = static_cast<float>((c * 100) + w);
+                        const auto input2Val = static_cast<float>((c * 100) + w);
                         expected.setHostValue(
                             safeTestTypeCast<OutputType>(input1Val + input2Val), n, c, h, w);
                     }
@@ -639,8 +643,8 @@ protected:
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::ADD, 103.0f);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::ADD, 103.0f);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -664,7 +668,7 @@ protected:
             input2.setHostValue(safeTestTypeCast<Input2Type>(static_cast<float>((n + 1) * 10)), n);
         }
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::MAX_OP, output, input1, input2);
 
         Tensor<OutputType> expected({3, 4});
@@ -672,14 +676,14 @@ protected:
         {
             for(int n = 0; n < 4; ++n)
             {
-                auto input1Val = static_cast<float>((m * 10) + n);
-                auto input2Val = static_cast<float>((n + 1) * 10);
+                const auto input1Val = static_cast<float>((m * 10) + n);
+                const auto input2Val = static_cast<float>((n + 1) * 10);
                 expected.setHostValue(
                     safeTestTypeCast<OutputType>(std::max(input1Val, input2Val)), m, n);
             }
         }
 
-        auto validator = createAllCloseValidator<OutputType>(0.0f, 0.0f);
+        const auto validator = createAllCloseValidator<OutputType>(0.0f, 0.0f);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -703,7 +707,7 @@ protected:
             input2.setHostValue(safeTestTypeCast<Input2Type>(static_cast<float>((n + 1) * 10)), n);
         }
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::MIN_OP, output, input1, input2);
 
         Tensor<OutputType> expected({3, 4});
@@ -711,14 +715,14 @@ protected:
         {
             for(int n = 0; n < 4; ++n)
             {
-                auto input1Val = static_cast<float>((m * 10) + n);
-                auto input2Val = static_cast<float>((n + 1) * 10);
+                const auto input1Val = static_cast<float>((m * 10) + n);
+                const auto input2Val = static_cast<float>((n + 1) * 10);
                 expected.setHostValue(
                     safeTestTypeCast<OutputType>(std::min(input1Val, input2Val)), m, n);
             }
         }
 
-        auto validator = createAllCloseValidator<OutputType>(0.0f, 0.0f);
+        const auto validator = createAllCloseValidator<OutputType>(0.0f, 0.0f);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -755,7 +759,7 @@ protected:
                             0,
                             0); // Channel 2
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::ADD, output, input1, input2);
 
         // Create expected tensor: broadcasting addition
@@ -770,10 +774,10 @@ protected:
                     {
                         for(int w = 0; w < 2; ++w)
                         {
-                            auto input1Val = TEST_VALUE_2;
-                            auto input2Val = static_cast<float>(
-                                (static_cast<float>(c) + 1.0f)
-                                * BROADCAST_MULTIPLIER_10); // Channel values: 10.0, 20.0, 30.0
+                            const auto input1Val = TEST_VALUE_2;
+                            const auto input2Val
+                                = ((static_cast<float>(c) + 1.0f)
+                                   * BROADCAST_MULTIPLIER_10); // Channel values: 10.0, 20.0, 30.0
                             expected.setHostValue(
                                 safeTestTypeCast<OutputType>(input1Val + input2Val), n, c, d, h, w);
                         }
@@ -782,8 +786,8 @@ protected:
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::ADD, 30.0f);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::ADD, 30.0f);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -805,7 +809,7 @@ protected:
         input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_4), 0, 0, 0, 2);
         input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2), 0, 0, 0, 3);
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::DIV, output, input1, input2);
 
         Tensor<OutputType> expected({1, 1, 1, 4});
@@ -818,8 +822,8 @@ protected:
         expected.setHostValue(
             safeTestTypeCast<OutputType>(TEST_VALUE_5 / TEST_VALUE_2), 0, 0, 0, 3);
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::DIV, TEST_VALUE_5);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::DIV, TEST_VALUE_5);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -839,7 +843,7 @@ protected:
         input2.setHostValue(safeTestTypeCast<Input2Type>(-TEST_VALUE_3), 0, 0, 0, 2);
         input2.setHostValue(safeTestTypeCast<Input2Type>(-TEST_VALUE_1), 0, 0, 0, 3);
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::ADD_SQUARE, output, input1, input2);
 
         // add_square(x, y) = x + y^2
@@ -853,8 +857,8 @@ protected:
         expected.setHostValue(
             safeTestTypeCast<OutputType>(TEST_VALUE_3 + TEST_VALUE_1 * TEST_VALUE_1), 0, 0, 0, 3);
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::ADD_SQUARE, TEST_VALUE_5);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::ADD_SQUARE, TEST_VALUE_5);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -875,7 +879,7 @@ protected:
         input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0, 0, 2);
         input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0, 0, 3);
 
-        CpuReferencePointwiseImpl<bool, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<bool, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::CMP_LT, output, input1, input2);
 
         EXPECT_TRUE(output.getHostValue(0, 0, 0, 0)); // 1 < 2
@@ -900,7 +904,7 @@ protected:
         input2.setHostValue(safeTestTypeCast<Input2Type>(-TEST_VALUE_3), 0, 0, 0, 2);
         input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0, 0, 3);
 
-        CpuReferencePointwiseImpl<bool, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<bool, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::CMP_EQ, output, input1, input2);
 
         EXPECT_TRUE(output.getHostValue(0, 0, 0, 0)); // 1 == 1
@@ -930,7 +934,7 @@ protected:
             input2.setHostValue(safeTestTypeCast<Input2Type>(static_cast<float>(n + 1)), n);
         }
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::DIV, output, input1, input2);
 
         Tensor<OutputType> expected({3, 4});
@@ -938,14 +942,14 @@ protected:
         {
             for(int n = 0; n < 4; ++n)
             {
-                auto input1Val = static_cast<float>((m * 4) + n + 4);
-                auto input2Val = static_cast<float>(n + 1);
+                const auto input1Val = static_cast<float>((m * 4) + n + 4);
+                const auto input2Val = static_cast<float>(n + 1);
                 expected.setHostValue(safeTestTypeCast<OutputType>(input1Val / input2Val), m, n);
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::DIV, 12.0f);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::DIV, 12.0f);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -964,8 +968,8 @@ protected:
             {
                 for(int w = 0; w < 2; ++w)
                 {
-                    auto input1Val = static_cast<float>(((c * 4) + (h * 2) + w + 1) * 2);
-                    auto input2Val = static_cast<float>((c * 4) + (h * 2) + w + 1);
+                    const auto input1Val = static_cast<float>(((c * 4) + (h * 2) + w + 1) * 2);
+                    const auto input2Val = static_cast<float>((c * 4) + (h * 2) + w + 1);
                     input1.setHostValue(safeTestTypeCast<Input1Type>(input1Val), 0, c, h, w);
                     input2.setHostValue(safeTestTypeCast<Input2Type>(input2Val), 0, c, h, w);
                     expected.setHostValue(
@@ -974,11 +978,47 @@ protected:
             }
         }
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::DIV, output, input1, input2);
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::DIV, 16.0f);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::DIV, 16.0f);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        EXPECT_TRUE(validator->allClose(expected, output));
+    }
+
+    // Operands in different layouts, each addressed through its own strides.
+    void testBinaryAddMixedLayouts()
+    {
+        const std::vector<int64_t> dims = {2, 3, 4, 5};
+        Tensor<Input1Type> input1(dims, TensorLayout::NHWC);
+        Tensor<Input2Type> input2(dims, TensorLayout::NCHW);
+        Tensor<OutputType> output(dims, TensorLayout::NHWC);
+        Tensor<OutputType> expected(dims, TensorLayout::NHWC);
+
+        // Small integers, so every type holds them and their sums exactly.
+        for(int64_t n = 0; n < dims[0]; ++n)
+        {
+            for(int64_t c = 0; c < dims[1]; ++c)
+            {
+                for(int64_t h = 0; h < dims[2]; ++h)
+                {
+                    for(int64_t w = 0; w < dims[3]; ++w)
+                    {
+                        const auto a = static_cast<float>((n + (2 * c) + (3 * h) + w) % 7);
+                        const auto b = static_cast<float>(((5 * n) + c + h + (2 * w)) % 5);
+                        input1.setHostValue(safeTestTypeCast<Input1Type>(a), n, c, h, w);
+                        input2.setHostValue(safeTestTypeCast<Input2Type>(b), n, c, h, w);
+                        expected.setHostValue(safeTestTypeCast<OutputType>(a + b), n, c, h, w);
+                    }
+                }
+            }
+        }
+
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
+            PointwiseMode::ADD, output, input1, input2);
+
+        const auto tolerance = getDynamicTolerance(PointwiseMode::ADD, 12.0f);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1003,7 +1043,7 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 2, 1, 0); // -3.0
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 2, 1, 1); // 1.5
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::RELU_FWD, output, input);
 
         // Create expected tensor: ReLU(x) = max(0, x)
@@ -1027,8 +1067,8 @@ protected:
         expected.setHostValue(
             safeTestTypeCast<OutputType>(TEST_VALUE_1_5), 0, 2, 1, 1); // max(0, 1.5) = 1.5
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::RELU_FWD, TEST_VALUE_5);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::RELU_FWD, TEST_VALUE_5);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1059,7 +1099,7 @@ protected:
         upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 1, 1, 1); // 3.0
 
         // ReLU backward expects dy first, then x.
-        CpuReferencePointwiseImpl<OutputType, Input2Type, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input2Type, Input1Type>::pointwiseCompute(
             PointwiseMode::RELU_BWD, output, upstreamGrad, input);
 
         // Create expected tensor: dx = dy * (x > 0 ? 1 : 0)
@@ -1105,8 +1145,8 @@ protected:
                               1,
                               1); // dy=3.0, x=1.5>0: dx=3.0*1=3.0
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::RELU_BWD, TEST_VALUE_5);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::RELU_BWD, TEST_VALUE_5);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1135,9 +1175,9 @@ protected:
         // Parameters: lower_clip = -2.0, upper_clip = 4.0, lower_slope = 0.1
         const float lowerClip = -TEST_VALUE_2; // -2.0
         const float upperClip = TEST_VALUE_4; // 4.0
-        auto lowerSlope = static_cast<float>(0.1);
+        const auto lowerSlope = static_cast<float>(0.1);
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::RELU_FWD, output, input, lowerClip, upperClip, lowerSlope);
 
         // Create expected tensor: Generalized ReLU with parameters
@@ -1164,8 +1204,8 @@ protected:
         expected.setHostValue(
             safeTestTypeCast<OutputType>(TEST_VALUE_1), 0, 1, 1, 1); // 1.0 (in range)
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::RELU_FWD, TEST_VALUE_5);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::RELU_FWD, TEST_VALUE_5);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1205,10 +1245,10 @@ protected:
         // Parameters: lower_clip = -2.0, upper_clip = 4.0, lower_slope = 0.1
         const float lowerClip = -TEST_VALUE_2; // -2.0
         const float upperClip = TEST_VALUE_4; // 4.0
-        auto lowerSlope = static_cast<float>(0.1);
+        const auto lowerSlope = static_cast<float>(0.1);
 
         // ReLU backward expects dy first, then x.
-        CpuReferencePointwiseImpl<OutputType, Input2Type, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input2Type, Input1Type>::pointwiseCompute(
             PointwiseMode::RELU_BWD, output, upstreamGrad, input, lowerClip, upperClip, lowerSlope);
 
         // Create expected tensor: dx = dy * local_gradient
@@ -1221,8 +1261,8 @@ protected:
                 {
                     for(int w = 0; w < 2; ++w)
                     {
-                        auto inputVal = static_cast<float>(input.getHostValue(n, c, h, w));
-                        auto upstreamGradVal
+                        const auto inputVal = static_cast<float>(input.getHostValue(n, c, h, w));
+                        const auto upstreamGradVal
                             = static_cast<float>(upstreamGrad.getHostValue(n, c, h, w));
 
                         // For x <= lower_clip: local_gradient = lower_slope
@@ -1242,7 +1282,7 @@ protected:
                             localGradient = 0.0f;
                         }
 
-                        auto downstreamGrad = upstreamGradVal * localGradient;
+                        const auto downstreamGrad = upstreamGradVal * localGradient;
                         expected.setHostValue(
                             safeTestTypeCast<OutputType>(downstreamGrad), n, c, h, w);
                     }
@@ -1250,8 +1290,8 @@ protected:
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::RELU_BWD, TEST_VALUE_5);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::RELU_BWD, TEST_VALUE_5);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1270,7 +1310,7 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_5), 0, 1, 1, 0); // -5.0
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::SIGMOID_FWD, output, input);
 
         // Create expected tensor: sigmoid(x) = 1 / (1 + exp(-x))
@@ -1324,8 +1364,8 @@ protected:
                               1,
                               1); // sigmoid(1.5)
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::SIGMOID_FWD, TEST_VALUE_5);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::SIGMOID_FWD, TEST_VALUE_5);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1356,7 +1396,7 @@ protected:
         upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 1, 1, 1); // 3.0
 
         // Backward activations expect dy first, then x.
-        CpuReferencePointwiseImpl<OutputType, Input2Type, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input2Type, Input1Type>::pointwiseCompute(
             PointwiseMode::SIGMOID_BWD, output, upstreamGrad, input);
 
         // Create expected tensor: dx = dy * sigmoid(x) * (1 - sigmoid(x))
@@ -1369,15 +1409,17 @@ protected:
                 {
                     for(int w = 0; w < 2; ++w)
                     {
-                        auto inputVal = input.getHostValue(n, c, h, w);
-                        auto upstreamGradVal = upstreamGrad.getHostValue(n, c, h, w);
+                        const auto inputVal = input.getHostValue(n, c, h, w);
+                        const auto upstreamGradVal = upstreamGrad.getHostValue(n, c, h, w);
                         // Compute using the template ComputeType
-                        auto xCompute = static_cast<ComputeType>(inputVal);
-                        auto dyCompute = static_cast<ComputeType>(upstreamGradVal);
-                        auto sigmoid = ComputeType{1}
-                                       / (ComputeType{1} + hipdnn_data_sdk::types::exp(-xCompute));
-                        auto localGradient = sigmoid * (ComputeType{1} - sigmoid);
-                        auto downstreamGrad = dyCompute * localGradient;
+                        const auto xCompute = static_cast<ComputeType>(inputVal);
+                        const auto dyCompute = static_cast<ComputeType>(upstreamGradVal);
+                        const auto sigmoid = static_cast<ComputeType>(1)
+                                             / (static_cast<ComputeType>(1)
+                                                + hipdnn_data_sdk::types::exp(-xCompute));
+                        const auto localGradient
+                            = sigmoid * (static_cast<ComputeType>(1) - sigmoid);
+                        const auto downstreamGrad = dyCompute * localGradient;
                         expected.setHostValue(
                             safeTestTypeCast<OutputType>(downstreamGrad), n, c, h, w);
                     }
@@ -1385,8 +1427,8 @@ protected:
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::SIGMOID_BWD, TEST_VALUE_4);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::SIGMOID_BWD, TEST_VALUE_4);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1405,7 +1447,7 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0); // -3.0
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::TANH_FWD, output, input);
 
         // Create expected tensor: tanh(x)
@@ -1427,8 +1469,8 @@ protected:
         expected.setHostValue(
             safeTestTypeCast<OutputType>(std::tanh(TEST_VALUE_1_5)), 0, 1, 1, 1); // tanh(1.5)
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::TANH_FWD, TEST_VALUE_3);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::TANH_FWD, TEST_VALUE_3);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1459,7 +1501,7 @@ protected:
         upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 1, 1, 1); // 3.0
 
         // Backward activations expect dy first, then x.
-        CpuReferencePointwiseImpl<OutputType, Input2Type, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input2Type, Input1Type>::pointwiseCompute(
             PointwiseMode::TANH_BWD, output, upstreamGrad, input);
 
         // Create expected tensor: dx = dy * (1 - tanh²(x))
@@ -1473,14 +1515,15 @@ protected:
                 {
                     for(int w = 0; w < 2; ++w)
                     {
-                        auto inputVal = input.getHostValue(n, c, h, w);
-                        auto upstreamGradVal = upstreamGrad.getHostValue(n, c, h, w);
+                        const auto inputVal = input.getHostValue(n, c, h, w);
+                        const auto upstreamGradVal = upstreamGrad.getHostValue(n, c, h, w);
                         // Compute using the template ComputeType
-                        auto xCompute = static_cast<ComputeType>(inputVal);
-                        auto dyCompute = static_cast<ComputeType>(upstreamGradVal);
-                        auto tanhVal = std::tanh(xCompute);
-                        auto localGradient = ComputeType{1} - (tanhVal * tanhVal);
-                        auto downstreamGrad = dyCompute * localGradient;
+                        const auto xCompute = static_cast<ComputeType>(inputVal);
+                        const auto dyCompute = static_cast<ComputeType>(upstreamGradVal);
+                        const auto tanhVal = std::tanh(xCompute);
+                        const auto localGradient
+                            = static_cast<ComputeType>(1) - (tanhVal * tanhVal);
+                        const auto downstreamGrad = dyCompute * localGradient;
                         expected.setHostValue(
                             safeTestTypeCast<OutputType>(downstreamGrad), n, c, h, w);
                     }
@@ -1488,8 +1531,8 @@ protected:
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::TANH_BWD, TEST_VALUE_4);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::TANH_BWD, TEST_VALUE_4);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1508,7 +1551,7 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2_5), 0, 1, 1, 0); // 2.5
         input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_4), 0, 1, 1, 1); // -4.0
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::ABS, output, input);
 
         // Create expected tensor: abs(x)
@@ -1558,8 +1601,8 @@ protected:
             1,
             1); // |-4| = 4
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::ABS, TEST_VALUE_5);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::ABS, TEST_VALUE_5);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1578,7 +1621,7 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2_5), 0, 1, 1, 0); // 2.5
         input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_4), 0, 1, 1, 1); // -4.0
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::NEG, output, input);
 
         // Create expected tensor: -x
@@ -1593,8 +1636,8 @@ protected:
         expected.setHostValue(safeTestTypeCast<OutputType>(-TEST_VALUE_2_5), 0, 1, 1, 0); // -2.5
         expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_4), 0, 1, 1, 1); // -(-4) = 4
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::NEG, TEST_VALUE_5);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::NEG, TEST_VALUE_5);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1613,15 +1656,16 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_5), 0, 1, 1, 0); // -5.0
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::GELU_FWD, output, input);
 
         // Create expected tensor: gelu_erf(x) = 0.5 * x * (1 + erf(x / sqrt(2)))
-        auto geluErf = [](float x) {
-            auto xCompute = static_cast<ComputeType>(safeTestTypeCast<Input1Type>(x));
-            ComputeType sqrt2 = hipdnn_data_sdk::types::sqrt(ComputeType{2});
-            return ComputeType{0.5} * xCompute
-                   * (ComputeType{1.0} + hipdnn_data_sdk::types::erf(xCompute / sqrt2));
+        const auto geluErf = [](float x) {
+            const auto xCompute = static_cast<ComputeType>(safeTestTypeCast<Input1Type>(x));
+            ComputeType sqrt2 = hipdnn_data_sdk::types::sqrt(static_cast<ComputeType>(2));
+            return static_cast<ComputeType>(0.5) * xCompute
+                   * (static_cast<ComputeType>(1.0)
+                      + hipdnn_data_sdk::types::erf(xCompute / sqrt2));
         };
         Tensor<OutputType> expected({1, 2, 2, 2});
         expected.setHostValue(safeTestTypeCast<OutputType>(geluErf(0.0f)),
@@ -1665,8 +1709,8 @@ protected:
                               1,
                               1); // gelu_erf(1.5)
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::GELU_FWD, TEST_VALUE_5);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::GELU_FWD, TEST_VALUE_5);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1684,18 +1728,18 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_5), 0, 1, 1, 0);
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1);
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::GELU_APPROX_TANH_FWD, output, input);
 
         // gelu_tanh(x) ≈ 0.5 * x * (1 + tanh(sqrt(2/π) * (x + 0.044715 * x³)))
-        auto geluTanh = [](float x) {
-            auto xCompute = static_cast<ComputeType>(safeTestTypeCast<Input1Type>(x));
-            const auto sqrt2OverPi = static_cast<ComputeType>(
-                hipdnn_data_sdk::types::sqrt(ComputeType{2} / static_cast<ComputeType>(PI)));
-            static const auto s_kCoeff = ComputeType{0.044715};
-            auto inner = sqrt2OverPi * (xCompute + s_kCoeff * xCompute * xCompute * xCompute);
-            return ComputeType{0.5} * xCompute
-                   * (ComputeType{1.0} + hipdnn_data_sdk::types::tanh(inner));
+        const auto geluTanh = [](float x) {
+            const auto xCompute = static_cast<ComputeType>(safeTestTypeCast<Input1Type>(x));
+            const auto sqrt2OverPi = static_cast<ComputeType>(hipdnn_data_sdk::types::sqrt(
+                static_cast<ComputeType>(2) / static_cast<ComputeType>(PI)));
+            static const auto s_kCoeff = static_cast<ComputeType>(0.044715);
+            const auto inner = sqrt2OverPi * (xCompute + s_kCoeff * xCompute * xCompute * xCompute);
+            return static_cast<ComputeType>(0.5) * xCompute
+                   * (static_cast<ComputeType>(1.0) + hipdnn_data_sdk::types::tanh(inner));
         };
         Tensor<OutputType> expected({1, 2, 2, 2});
         expected.setHostValue(safeTestTypeCast<OutputType>(geluTanh(0.0f)), 0, 0, 0, 0);
@@ -1707,8 +1751,9 @@ protected:
         expected.setHostValue(safeTestTypeCast<OutputType>(geluTanh(-TEST_VALUE_5)), 0, 1, 1, 0);
         expected.setHostValue(safeTestTypeCast<OutputType>(geluTanh(TEST_VALUE_1_5)), 0, 1, 1, 1);
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::GELU_APPROX_TANH_FWD, TEST_VALUE_5);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance
+            = getDynamicTolerance(PointwiseMode::GELU_APPROX_TANH_FWD, TEST_VALUE_5);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1726,14 +1771,14 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_5), 0, 1, 1, 0);
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1);
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::SWISH_FWD, output, input);
 
         // swish(x) = x * sigmoid(x) = x / (1 + exp(-x))
-        auto swish = [](float x) {
-            auto xCompute = static_cast<ComputeType>(safeTestTypeCast<Input1Type>(x));
-            auto exp = hipdnn_data_sdk::types::exp(-xCompute);
-            return xCompute / (ComputeType{1} + exp);
+        const auto swish = [](float x) {
+            const auto xCompute = static_cast<ComputeType>(safeTestTypeCast<Input1Type>(x));
+            const auto exp = hipdnn_data_sdk::types::exp(-xCompute);
+            return xCompute / (static_cast<ComputeType>(1) + exp);
         };
         Tensor<OutputType> expected({1, 2, 2, 2});
         expected.setHostValue(safeTestTypeCast<OutputType>(swish(0.0f)), 0, 0, 0, 0);
@@ -1745,8 +1790,8 @@ protected:
         expected.setHostValue(safeTestTypeCast<OutputType>(swish(-TEST_VALUE_5)), 0, 1, 1, 0);
         expected.setHostValue(safeTestTypeCast<OutputType>(swish(TEST_VALUE_1_5)), 0, 1, 1, 1);
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::SWISH_FWD, TEST_VALUE_5);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::SWISH_FWD, TEST_VALUE_5);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1762,7 +1807,7 @@ protected:
                                i); // [-2, -1, 0, 1, 2]
         }
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::RELU_FWD, output, input);
 
         // Create expected tensor: ReLU applied to [-2, -1, 0, 1, 2] = [0, 0, 0, 1, 2]
@@ -1773,8 +1818,8 @@ protected:
         expected.setHostValue(safeTestTypeCast<OutputType>(1.0f), 3); // max(0, 1) = 1
         expected.setHostValue(safeTestTypeCast<OutputType>(2.0f), 4); // max(0, 2) = 2
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::RELU_FWD, 2.0f);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::RELU_FWD, 2.0f);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1793,7 +1838,7 @@ protected:
             }
         }
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::ABS, output, input);
 
         // Create expected tensor: abs applied to the pattern
@@ -1802,14 +1847,14 @@ protected:
         {
             for(int n = 0; n < 4; ++n)
             {
-                auto val = static_cast<float>((m - 1) + (n - 2));
+                const auto val = static_cast<float>((m - 1) + (n - 2));
                 expected.setHostValue(
                     safeTestTypeCast<OutputType>(hipdnn_data_sdk::types::abs(val)), m, n);
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::ABS, 3.0f);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::ABS, 3.0f);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1820,15 +1865,15 @@ protected:
 
         input.fillWithValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2_5));
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::NEG, output, input);
 
         // Create expected tensor: negation of -2.5 = 2.5
         Tensor<OutputType> expected({2, 3, 4});
         expected.fillWithValue(safeTestTypeCast<OutputType>(TEST_VALUE_2_5));
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::NEG, TEST_VALUE_2_5);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::NEG, TEST_VALUE_2_5);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1839,15 +1884,15 @@ protected:
 
         input.setHostValue(safeTestTypeCast<Input1Type>(E), 0, 0, 0, 0); // e
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::TANH_FWD, output, input);
 
         // Create expected tensor: tanh(e)
         Tensor<OutputType> expected({1, 1, 1, 1});
         expected.setHostValue(safeTestTypeCast<OutputType>(std::tanh(E)), 0, 0, 0, 0);
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::TANH_FWD, E);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::TANH_FWD, E);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1866,7 +1911,7 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2_5), 0, 1, 1, 0); // 2.5
         input.setHostValue(safeTestTypeCast<Input1Type>(SQRT_2), 0, 1, 1, 1); // √2
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::IDENTITY, output, input);
 
         // Create expected tensor: identity(x) = x
@@ -1880,8 +1925,8 @@ protected:
         expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_2_5), 0, 1, 1, 0); // 2.5
         expected.setHostValue(safeTestTypeCast<OutputType>(SQRT_2), 0, 1, 1, 1); // √2
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::IDENTITY, PI);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::IDENTITY, PI);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1901,7 +1946,7 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0); // -3.0
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::EXP, output, input);
 
         // Create expected tensor: exp(x), computed from the (quantized) input values
@@ -1912,15 +1957,15 @@ protected:
             {
                 for(int w = 0; w < 2; ++w)
                 {
-                    auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
+                    const auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
                     expected.setHostValue(
                         safeTestTypeCast<OutputType>(std::exp(xCompute)), 0, c, h, w);
                 }
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::EXP, 20.0f);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::EXP, 20.0f);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1938,7 +1983,7 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 1, 1, 0); // 0.0
         input.setHostValue(safeTestTypeCast<Input1Type>(PI), 0, 1, 1, 1); // π
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::FLOOR, output, input);
 
         Tensor<OutputType> expected({1, 2, 2, 2});
@@ -1948,15 +1993,15 @@ protected:
             {
                 for(int w = 0; w < 2; ++w)
                 {
-                    auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
+                    const auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
                     expected.setHostValue(
                         safeTestTypeCast<OutputType>(std::floor(xCompute)), 0, c, h, w);
                 }
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::FLOOR, PI);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::FLOOR, PI);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -1975,7 +2020,7 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0); // -3.0
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::ELU_FWD,
             output,
             input,
@@ -1994,17 +2039,18 @@ protected:
             {
                 for(int w = 0; w < 2; ++w)
                 {
-                    auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
-                    auto result = xCompute > ComputeType{0}
-                                      ? xCompute
-                                      : static_cast<ComputeType>(ALPHA) * (std::exp(xCompute) - 1);
+                    const auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
+                    const auto result
+                        = xCompute > static_cast<ComputeType>(0)
+                              ? xCompute
+                              : static_cast<ComputeType>(ALPHA) * (std::exp(xCompute) - 1);
                     expected.setHostValue(safeTestTypeCast<OutputType>(result), 0, c, h, w);
                 }
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::ELU_FWD, TEST_VALUE_3);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::ELU_FWD, TEST_VALUE_3);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -2033,7 +2079,7 @@ protected:
         upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 1, 1, 1); // 3.0
 
         // Backward activations expect dy first, then x.
-        CpuReferencePointwiseImpl<OutputType, Input2Type, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input2Type, Input1Type>::pointwiseCompute(
             PointwiseMode::GELU_BWD, output, upstreamGrad, input);
 
         // dx = dy * (Phi(x) + x * phi(x)), Phi/phi: standard normal CDF/PDF
@@ -2044,13 +2090,16 @@ protected:
             {
                 for(int w = 0; w < 2; ++w)
                 {
-                    auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
-                    auto dyCompute
+                    const auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
+                    const auto dyCompute
                         = static_cast<ComputeType>(upstreamGrad.getHostValue(0, c, h, w));
-                    auto cdf = ComputeType{0.5}
-                               * (ComputeType{1} + std::erf(xCompute / std::sqrt(ComputeType{2})));
-                    auto pdf = std::exp(-xCompute * xCompute / ComputeType{2})
-                               / std::sqrt(ComputeType{2} * static_cast<ComputeType>(3.14159265));
+                    const auto cdf
+                        = static_cast<ComputeType>(0.5)
+                          * (static_cast<ComputeType>(1)
+                             + std::erf(xCompute / std::sqrt(static_cast<ComputeType>(2))));
+                    const auto pdf = std::exp(-xCompute * xCompute / static_cast<ComputeType>(2))
+                                     / std::sqrt(static_cast<ComputeType>(2)
+                                                 * static_cast<ComputeType>(3.14159265));
                     expected.setHostValue(
                         safeTestTypeCast<OutputType>(dyCompute * (cdf + xCompute * pdf)),
                         0,
@@ -2061,8 +2110,8 @@ protected:
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::GELU_BWD, TEST_VALUE_4);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::GELU_BWD, TEST_VALUE_4);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -2084,7 +2133,7 @@ protected:
 
         upstreamGrad.fillWithValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2));
 
-        CpuReferencePointwiseImpl<OutputType, Input2Type, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input2Type, Input1Type>::pointwiseCompute(
             PointwiseMode::SWISH_BWD,
             output,
             upstreamGrad,
@@ -2105,20 +2154,23 @@ protected:
                 for(int w = 0; w < 2; ++w)
                 {
                     const auto beta = static_cast<ComputeType>(BETA);
-                    auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
-                    auto dyCompute
+                    const auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
+                    const auto dyCompute
                         = static_cast<ComputeType>(upstreamGrad.getHostValue(0, c, h, w));
-                    auto sigmoid = ComputeType{1} / (ComputeType{1} + std::exp(-beta * xCompute));
-                    auto localGradient
-                        = sigmoid + beta * xCompute * sigmoid * (ComputeType{1} - sigmoid);
+                    const auto sigmoid
+                        = static_cast<ComputeType>(1)
+                          / (static_cast<ComputeType>(1) + std::exp(-beta * xCompute));
+                    const auto localGradient
+                        = sigmoid
+                          + beta * xCompute * sigmoid * (static_cast<ComputeType>(1) - sigmoid);
                     expected.setHostValue(
                         safeTestTypeCast<OutputType>(dyCompute * localGradient), 0, c, h, w);
                 }
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::SWISH_BWD, TEST_VALUE_4);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::SWISH_BWD, TEST_VALUE_4);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -2129,7 +2181,7 @@ protected:
     {
         Tensor<OutputType> output(dims, outputStrides);
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::GEN_INDEX, output, axis);
 
         std::vector<int64_t> coordinates(dims.size(), 0);
@@ -2184,7 +2236,7 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2_5), 0, 1, 1, 0);
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 1, 1, 1);
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::LOG, output, input);
 
         // log(x) for positive x
@@ -2195,15 +2247,15 @@ protected:
             {
                 for(int w = 0; w < 2; ++w)
                 {
-                    auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
-                    auto result = std::log(xCompute);
+                    const auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
+                    const auto result = std::log(xCompute);
                     expected.setHostValue(safeTestTypeCast<OutputType>(result), 0, c, h, w);
                 }
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::LOG, TEST_VALUE_5);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::LOG, TEST_VALUE_5);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -2222,7 +2274,7 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0);
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1);
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::SOFTPLUS_FWD,
             output,
             input,
@@ -2241,16 +2293,17 @@ protected:
             {
                 for(int w = 0; w < 2; ++w)
                 {
-                    auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
+                    const auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
                     const auto beta = static_cast<ComputeType>(BETA);
-                    auto result = std::log(ComputeType{1} + std::exp(beta * xCompute)) / beta;
+                    const auto result
+                        = std::log(static_cast<ComputeType>(1) + std::exp(beta * xCompute)) / beta;
                     expected.setHostValue(safeTestTypeCast<OutputType>(result), 0, c, h, w);
                 }
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::SOFTPLUS_FWD, TEST_VALUE_3);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::SOFTPLUS_FWD, TEST_VALUE_3);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -2279,7 +2332,7 @@ protected:
         upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 1, 1, 1);
 
         // Backward activations expect dy first, then x.
-        CpuReferencePointwiseImpl<OutputType, Input2Type, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input2Type, Input1Type>::pointwiseCompute(
             PointwiseMode::GELU_APPROX_TANH_BWD, output, upstreamGrad, input);
 
         // dx = dy * d/dx gelu_tanh(x)
@@ -2290,32 +2343,34 @@ protected:
             {
                 for(int w = 0; w < 2; ++w)
                 {
-                    auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
-                    auto dyCompute
+                    const auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
+                    const auto dyCompute
                         = static_cast<ComputeType>(upstreamGrad.getHostValue(0, c, h, w));
-                    const auto sqrt2OverPi
-                        = std::sqrt(ComputeType{2} / static_cast<ComputeType>(3.14159265));
-                    auto inner
+                    const auto sqrt2OverPi = std::sqrt(static_cast<ComputeType>(2)
+                                                       / static_cast<ComputeType>(3.14159265));
+                    const auto inner
                         = sqrt2OverPi
                           * (xCompute
                              + static_cast<ComputeType>(0.044715) * xCompute * xCompute * xCompute);
-                    auto tanhVal = std::tanh(inner);
-                    auto innerGradient = sqrt2OverPi
-                                         * (ComputeType{1}
-                                            + ComputeType{3} * static_cast<ComputeType>(0.044715)
-                                                  * xCompute * xCompute);
-                    auto localGradient = ComputeType{0.5} * (ComputeType{1} + tanhVal)
-                                         + ComputeType{0.5} * xCompute
-                                               * (ComputeType{1} - tanhVal * tanhVal)
-                                               * innerGradient;
+                    const auto tanhVal = std::tanh(inner);
+                    const auto innerGradient
+                        = sqrt2OverPi
+                          * (static_cast<ComputeType>(1)
+                             + static_cast<ComputeType>(3) * static_cast<ComputeType>(0.044715)
+                                   * xCompute * xCompute);
+                    const auto localGradient
+                        = static_cast<ComputeType>(0.5) * (static_cast<ComputeType>(1) + tanhVal)
+                          + static_cast<ComputeType>(0.5) * xCompute
+                                * (static_cast<ComputeType>(1) - tanhVal * tanhVal) * innerGradient;
                     expected.setHostValue(
                         safeTestTypeCast<OutputType>(dyCompute * localGradient), 0, c, h, w);
                 }
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::GELU_APPROX_TANH_BWD, TEST_VALUE_4);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance
+            = getDynamicTolerance(PointwiseMode::GELU_APPROX_TANH_BWD, TEST_VALUE_4);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -2345,7 +2400,7 @@ protected:
         upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 1, 1, 1);
 
         // Backward activations expect dy first, then x.
-        CpuReferencePointwiseImpl<OutputType, Input2Type, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input2Type, Input1Type>::pointwiseCompute(
             PointwiseMode::ELU_BWD,
             output,
             upstreamGrad,
@@ -2365,20 +2420,21 @@ protected:
             {
                 for(int w = 0; w < 2; ++w)
                 {
-                    auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
-                    auto dyCompute
+                    const auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
+                    const auto dyCompute
                         = static_cast<ComputeType>(upstreamGrad.getHostValue(0, c, h, w));
-                    auto localGradient = xCompute > ComputeType{0}
-                                             ? ComputeType{1}
-                                             : static_cast<ComputeType>(ALPHA) * std::exp(xCompute);
+                    const auto localGradient
+                        = xCompute > static_cast<ComputeType>(0)
+                              ? static_cast<ComputeType>(1)
+                              : static_cast<ComputeType>(ALPHA) * std::exp(xCompute);
                     expected.setHostValue(
                         safeTestTypeCast<OutputType>(dyCompute * localGradient), 0, c, h, w);
                 }
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::ELU_BWD, TEST_VALUE_4);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::ELU_BWD, TEST_VALUE_4);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -2396,7 +2452,7 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2_5), 0, 1, 1, 0);
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 1, 1, 1);
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::SQRT, output, input);
 
         // sqrt(x) for positive x
@@ -2407,15 +2463,15 @@ protected:
             {
                 for(int w = 0; w < 2; ++w)
                 {
-                    auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
-                    auto result = std::sqrt(xCompute);
+                    const auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
+                    const auto result = std::sqrt(xCompute);
                     expected.setHostValue(safeTestTypeCast<OutputType>(result), 0, c, h, w);
                 }
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::SQRT, TEST_VALUE_5);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::SQRT, TEST_VALUE_5);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -2433,7 +2489,7 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2_5), 0, 1, 1, 0);
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 1, 1, 1);
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::RSQRT, output, input);
 
         // rsqrt(x) = 1 / sqrt(x) for positive x
@@ -2444,15 +2500,15 @@ protected:
             {
                 for(int w = 0; w < 2; ++w)
                 {
-                    auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
-                    auto result = ComputeType{1} / std::sqrt(xCompute);
+                    const auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
+                    const auto result = static_cast<ComputeType>(1) / std::sqrt(xCompute);
                     expected.setHostValue(safeTestTypeCast<OutputType>(result), 0, c, h, w);
                 }
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::RSQRT, TEST_VALUE_5);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::RSQRT, TEST_VALUE_5);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -2470,7 +2526,7 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2_5), 0, 1, 1, 0);
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 1, 1, 1);
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::RECIPROCAL, output, input);
 
         // reciprocal(x) = 1 / x for positive x
@@ -2481,15 +2537,15 @@ protected:
             {
                 for(int w = 0; w < 2; ++w)
                 {
-                    auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
-                    auto result = ComputeType{1} / xCompute;
+                    const auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
+                    const auto result = static_cast<ComputeType>(1) / xCompute;
                     expected.setHostValue(safeTestTypeCast<OutputType>(result), 0, c, h, w);
                 }
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::RECIPROCAL, TEST_VALUE_5);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::RECIPROCAL, TEST_VALUE_5);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -2507,7 +2563,7 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0); // -3.0
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::SIN, output, input);
 
         // Create expected tensor: sin(x), computed from the (quantized) input values
@@ -2518,15 +2574,15 @@ protected:
             {
                 for(int w = 0; w < 2; ++w)
                 {
-                    auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
+                    const auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
                     expected.setHostValue(
                         safeTestTypeCast<OutputType>(std::sin(xCompute)), 0, c, h, w);
                 }
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::SIN, TEST_VALUE_3);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::SIN, TEST_VALUE_3);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -2544,7 +2600,7 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0); // -3.0
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::TAN, output, input);
 
         // Create expected tensor: tan(x), computed from the (quantized) input values
@@ -2555,15 +2611,15 @@ protected:
             {
                 for(int w = 0; w < 2; ++w)
                 {
-                    auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
+                    const auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
                     expected.setHostValue(
                         safeTestTypeCast<OutputType>(std::tan(xCompute)), 0, c, h, w);
                 }
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::TAN, 20.0f);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::TAN, 20.0f);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -2581,7 +2637,7 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0); // -3.0
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::ERF, output, input);
 
         // Create expected tensor: erf(x), computed from the (quantized) input values
@@ -2592,15 +2648,15 @@ protected:
             {
                 for(int w = 0; w < 2; ++w)
                 {
-                    auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
+                    const auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
                     expected.setHostValue(
                         safeTestTypeCast<OutputType>(std::erf(xCompute)), 0, c, h, w);
                 }
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::ERF, TEST_VALUE_3);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::ERF, TEST_VALUE_3);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -2618,7 +2674,7 @@ protected:
         input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0); // -3.0
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::CEIL, output, input);
 
         // Create expected tensor: ceil(x), computed from the (quantized) input values
@@ -2629,15 +2685,15 @@ protected:
             {
                 for(int w = 0; w < 2; ++w)
                 {
-                    auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
+                    const auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
                     expected.setHostValue(
                         safeTestTypeCast<OutputType>(std::ceil(xCompute)), 0, c, h, w);
                 }
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::CEIL, TEST_VALUE_3);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::CEIL, TEST_VALUE_3);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -2657,7 +2713,7 @@ protected:
         input2.setHostValue(safeTestTypeCast<Input2Type>(-TEST_VALUE_3), 0, 0, 0, 2);
         input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0, 0, 3);
 
-        CpuReferencePointwiseImpl<bool, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<bool, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::CMP_NEQ, output, input1, input2);
 
         EXPECT_FALSE(output.getHostValue(0, 0, 0, 0)); // 1 != 1
@@ -2682,7 +2738,7 @@ protected:
         input2.setHostValue(safeTestTypeCast<Input2Type>(-TEST_VALUE_3), 0, 0, 0, 2);
         input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0, 0, 3);
 
-        CpuReferencePointwiseImpl<bool, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<bool, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::CMP_GE, output, input1, input2);
 
         EXPECT_TRUE(output.getHostValue(0, 0, 0, 0)); // 1 >= 1
@@ -2707,7 +2763,7 @@ protected:
         input2.setHostValue(safeTestTypeCast<Input2Type>(-TEST_VALUE_3), 0, 0, 0, 2);
         input2.setHostValue(safeTestTypeCast<Input2Type>(-TEST_VALUE_1), 0, 0, 0, 3);
 
-        CpuReferencePointwiseImpl<bool, Input1Type, Input2Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<bool, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::CMP_LE, output, input1, input2);
 
         EXPECT_TRUE(output.getHostValue(0, 0, 0, 0)); // 1 <= 1
@@ -2742,7 +2798,7 @@ protected:
         upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 1, 1, 1);
 
         // Backward activations expect dy first, then x.
-        CpuReferencePointwiseImpl<OutputType, Input2Type, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input2Type, Input1Type>::pointwiseCompute(
             PointwiseMode::SOFTPLUS_BWD,
             output,
             upstreamGrad,
@@ -2762,20 +2818,21 @@ protected:
             {
                 for(int w = 0; w < 2; ++w)
                 {
-                    auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
-                    auto dyCompute
+                    const auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
+                    const auto dyCompute
                         = static_cast<ComputeType>(upstreamGrad.getHostValue(0, c, h, w));
-                    auto localGradient
-                        = ComputeType{1}
-                          / (ComputeType{1} + std::exp(-static_cast<ComputeType>(BETA) * xCompute));
+                    const auto localGradient
+                        = static_cast<ComputeType>(1)
+                          / (static_cast<ComputeType>(1)
+                             + std::exp(-static_cast<ComputeType>(BETA) * xCompute));
                     expected.setHostValue(
                         safeTestTypeCast<OutputType>(dyCompute * localGradient), 0, c, h, w);
                 }
             }
         }
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::SOFTPLUS_BWD, TEST_VALUE_4);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::SOFTPLUS_BWD, TEST_VALUE_4);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
@@ -2795,7 +2852,7 @@ protected:
                 for(int w = 0; w < 2; ++w)
                 {
                     input.setHostValue(safeTestTypeCast<Input1Type>(value), 0, c, h, w);
-                    auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
+                    const auto xCompute = static_cast<ComputeType>(input.getHostValue(0, c, h, w));
                     expected.setHostValue(
                         safeTestTypeCast<OutputType>(std::exp(xCompute)), 0, c, h, w);
                     value += 1.0f;
@@ -2803,11 +2860,11 @@ protected:
             }
         }
 
-        CpuReferencePointwiseImpl<OutputType, Input1Type>::pointwiseCompute(
+        CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::EXP, output, input);
 
-        auto tolerance = getDynamicTolerance(PointwiseMode::EXP, 20.0f);
-        auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
+        const auto tolerance = getDynamicTolerance(PointwiseMode::EXP, 20.0f);
+        const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 };
@@ -2951,6 +3008,11 @@ TYPED_TEST(CpuReferencePointwiseFixture, BinaryCompareGreaterEqual)
 TYPED_TEST(CpuReferencePointwiseFixture, BinaryCompareLessEqual)
 {
     this->testBinaryCompareLessEqualOperation();
+}
+
+TYPED_TEST(CpuReferencePointwiseFixture, BinaryAddMixedLayouts)
+{
+    this->testBinaryAddMixedLayouts();
 }
 
 // Unary operation tests
@@ -3400,12 +3462,92 @@ TEST(TestCpuReferencePointwiseRegressions, ParameterizedReluBwdBfloat16LowerClip
 
     EXPECT_NE(lowerClip, safeTestTypeCast<float>(y.getHostValue(0, 0, 0, 0)));
 
-    CpuReferencePointwiseImpl<bfloat16, bfloat16, bfloat16>::pointwiseCompute(
+    CpuReferencePointwiseImpl<bfloat16, double, bfloat16, bfloat16>::pointwiseCompute(
         PointwiseMode::RELU_BWD, output, dy, y, lowerClip, upperClip, lowerSlope);
 
     output.markDeviceModified();
 
     EXPECT_EQ(output.getHostValue(0, 0, 0, 0), dy.getHostValue(0, 0, 0, 0));
+}
+
+// --- Compute type tests ---
+// 2049 is not representable in half (11-bit significand) but is in float.
+
+TEST(TestCpuReferencePointwiseComputeType, BinaryAddUsesComputeType)
+{
+    Tensor<half> in0({1, 1, 1, 1});
+    Tensor<half> in1({1, 1, 1, 1});
+    Tensor<float> output({1, 1, 1, 1});
+    in0.setHostValue(safeTestTypeCast<half>(2048.0f), 0, 0, 0, 0);
+    in0.markHostModified();
+    in1.setHostValue(safeTestTypeCast<half>(1.0f), 0, 0, 0, 0);
+    in1.markHostModified();
+
+    CpuReferencePointwiseImpl<float, float, half, half>::pointwiseCompute(
+        PointwiseMode::ADD, output, in0, in1);
+    EXPECT_EQ(output.getHostValue(0, 0, 0, 0), 2049.0f);
+
+    CpuReferencePointwiseImpl<float, half, half, half>::pointwiseCompute(
+        PointwiseMode::ADD, output, in0, in1);
+    EXPECT_EQ(output.getHostValue(0, 0, 0, 0), 2048.0f);
+}
+
+TEST(TestCpuReferencePointwiseComputeType, UnaryIdentityUsesComputeType)
+{
+    Tensor<float> input({1, 1, 1, 1});
+    Tensor<float> output({1, 1, 1, 1});
+    input.setHostValue(2049.0f, 0, 0, 0, 0);
+    input.markHostModified();
+
+    CpuReferencePointwiseImpl<float, float, float>::pointwiseCompute(
+        PointwiseMode::IDENTITY, output, input);
+    EXPECT_EQ(output.getHostValue(0, 0, 0, 0), 2049.0f);
+
+    CpuReferencePointwiseImpl<float, half, float>::pointwiseCompute(
+        PointwiseMode::IDENTITY, output, input);
+    EXPECT_EQ(output.getHostValue(0, 0, 0, 0), 2048.0f);
+}
+
+TEST(TestCpuReferencePointwiseComputeType, UnaryAbsAndNegUseComputeType)
+{
+    Tensor<float> input({1, 1, 1, 1});
+    Tensor<float> output({1, 1, 1, 1});
+    input.setHostValue(-2049.0f, 0, 0, 0, 0);
+    input.markHostModified();
+
+    CpuReferencePointwiseImpl<float, float, float>::pointwiseCompute(
+        PointwiseMode::ABS, output, input);
+    EXPECT_EQ(output.getHostValue(0, 0, 0, 0), 2049.0f);
+    CpuReferencePointwiseImpl<float, half, float>::pointwiseCompute(
+        PointwiseMode::ABS, output, input);
+    EXPECT_EQ(output.getHostValue(0, 0, 0, 0), 2048.0f);
+
+    CpuReferencePointwiseImpl<float, float, float>::pointwiseCompute(
+        PointwiseMode::NEG, output, input);
+    EXPECT_EQ(output.getHostValue(0, 0, 0, 0), 2049.0f);
+    CpuReferencePointwiseImpl<float, half, float>::pointwiseCompute(
+        PointwiseMode::NEG, output, input);
+    EXPECT_EQ(output.getHostValue(0, 0, 0, 0), 2048.0f);
+}
+
+TEST(TestCpuReferencePointwiseComputeType, BinaryAddUsesDoubleCompute)
+{
+    Tensor<double> in0({1, 1, 1, 1});
+    Tensor<double> in1({1, 1, 1, 1});
+    Tensor<double> output({1, 1, 1, 1});
+    in0.setHostValue(1.0, 0, 0, 0, 0);
+    in0.markHostModified();
+    in1.setHostValue(1e-12, 0, 0, 0, 0);
+    in1.markHostModified();
+
+    CpuReferencePointwiseImpl<double, double, double, double>::pointwiseCompute(
+        PointwiseMode::ADD, output, in0, in1);
+    EXPECT_EQ(output.getHostValue(0, 0, 0, 0), 1.0 + 1e-12);
+
+    // 1 + 1e-12 is lost in float compute
+    CpuReferencePointwiseImpl<double, float, double, double>::pointwiseCompute(
+        PointwiseMode::ADD, output, in0, in1);
+    EXPECT_EQ(output.getHostValue(0, 0, 0, 0), 1.0);
 }
 
 // --- Ternary operation tests ---
@@ -3417,7 +3559,7 @@ TEST(TestCpuReferencePointwiseTernary, BinarySelectInput0BroadcastMismatchThrows
     const Tensor<bool> mask({1, 1, 1, 1});
     Tensor<float> output({1, 3, 1, 1});
 
-    EXPECT_THROW((CpuReferencePointwiseImpl<float, float, float, bool>::pointwiseCompute(
+    EXPECT_THROW((CpuReferencePointwiseImpl<float, double, float, float, bool>::pointwiseCompute(
                      PointwiseMode::BINARY_SELECT, output, in0, in1, mask)),
                  std::runtime_error);
 }
@@ -3429,7 +3571,7 @@ TEST(TestCpuReferencePointwiseTernary, BinarySelectInput1BroadcastMismatchThrows
     const Tensor<bool> mask({1, 1, 1, 1});
     Tensor<float> output({1, 3, 1, 1});
 
-    EXPECT_THROW((CpuReferencePointwiseImpl<float, float, float, bool>::pointwiseCompute(
+    EXPECT_THROW((CpuReferencePointwiseImpl<float, double, float, float, bool>::pointwiseCompute(
                      PointwiseMode::BINARY_SELECT, output, in0, in1, mask)),
                  std::runtime_error);
 }
@@ -3441,7 +3583,7 @@ TEST(TestCpuReferencePointwiseTernary, BinarySelectMaskBroadcastMismatchThrows)
     const Tensor<bool> mask({1, 2, 1, 1});
     Tensor<float> output({1, 3, 1, 1});
 
-    EXPECT_THROW((CpuReferencePointwiseImpl<float, float, float, bool>::pointwiseCompute(
+    EXPECT_THROW((CpuReferencePointwiseImpl<float, double, float, float, bool>::pointwiseCompute(
                      PointwiseMode::BINARY_SELECT, output, in0, in1, mask)),
                  std::runtime_error);
 }
@@ -3456,7 +3598,7 @@ TEST(TestCpuReferencePointwiseTernary, UnsupportedTernaryModeThrows)
     // CMP_GT is a real PointwiseMode but has no ternary functor; calling the
     // 3-input overload directly (bypassing arity classification) must reject
     // it instead of silently misinterpreting the operands.
-    EXPECT_THROW((CpuReferencePointwiseImpl<float, float, float, bool>::pointwiseCompute(
+    EXPECT_THROW((CpuReferencePointwiseImpl<float, double, float, float, bool>::pointwiseCompute(
                      PointwiseMode::CMP_GT, output, in0, in1, mask)),
                  std::runtime_error);
 }
@@ -3487,7 +3629,7 @@ TYPED_TEST(CpuReferencePointwiseNaNFixture, MaxNaNFirstOperandPropagates)
     input1.setHostValue(std::numeric_limits<TypeParam>::quiet_NaN(), 0, 0, 0, 0);
     input2.setHostValue(safeTestTypeCast<TypeParam>(TEST_VALUE_5), 0, 0, 0, 0);
 
-    CpuReferencePointwiseImpl<TypeParam, TypeParam, TypeParam>::pointwiseCompute(
+    CpuReferencePointwiseImpl<TypeParam, double, TypeParam, TypeParam>::pointwiseCompute(
         PointwiseMode::MAX_OP, output, input1, input2);
 
     EXPECT_TRUE(isnan(output.getHostValue(0, 0, 0, 0)));
@@ -3504,7 +3646,7 @@ TYPED_TEST(CpuReferencePointwiseNaNFixture, MaxNaNSecondOperandReturnsFirst)
     input1.setHostValue(safeTestTypeCast<TypeParam>(TEST_VALUE_5), 0, 0, 0, 0);
     input2.setHostValue(std::numeric_limits<TypeParam>::quiet_NaN(), 0, 0, 0, 0);
 
-    CpuReferencePointwiseImpl<TypeParam, TypeParam, TypeParam>::pointwiseCompute(
+    CpuReferencePointwiseImpl<TypeParam, double, TypeParam, TypeParam>::pointwiseCompute(
         PointwiseMode::MAX_OP, output, input1, input2);
 
     EXPECT_FALSE(isnan(output.getHostValue(0, 0, 0, 0)));
@@ -3522,7 +3664,7 @@ TYPED_TEST(CpuReferencePointwiseNaNFixture, MinNaNFirstOperandPropagates)
     input1.setHostValue(std::numeric_limits<TypeParam>::quiet_NaN(), 0, 0, 0, 0);
     input2.setHostValue(safeTestTypeCast<TypeParam>(TEST_VALUE_5), 0, 0, 0, 0);
 
-    CpuReferencePointwiseImpl<TypeParam, TypeParam, TypeParam>::pointwiseCompute(
+    CpuReferencePointwiseImpl<TypeParam, double, TypeParam, TypeParam>::pointwiseCompute(
         PointwiseMode::MIN_OP, output, input1, input2);
 
     EXPECT_TRUE(isnan(output.getHostValue(0, 0, 0, 0)));
@@ -3539,7 +3681,7 @@ TYPED_TEST(CpuReferencePointwiseNaNFixture, MinNaNSecondOperandReturnsFirst)
     input1.setHostValue(safeTestTypeCast<TypeParam>(TEST_VALUE_5), 0, 0, 0, 0);
     input2.setHostValue(std::numeric_limits<TypeParam>::quiet_NaN(), 0, 0, 0, 0);
 
-    CpuReferencePointwiseImpl<TypeParam, TypeParam, TypeParam>::pointwiseCompute(
+    CpuReferencePointwiseImpl<TypeParam, double, TypeParam, TypeParam>::pointwiseCompute(
         PointwiseMode::MIN_OP, output, input1, input2);
 
     EXPECT_FALSE(isnan(output.getHostValue(0, 0, 0, 0)));
@@ -3558,7 +3700,7 @@ TYPED_TEST(CpuReferencePointwiseNaNFixture, DivideByZeroProducesInfinity)
     input1.setHostValue(safeTestTypeCast<TypeParam>(-TEST_VALUE_1), 0, 0, 0, 1);
     input2.fillWithValue(safeTestTypeCast<TypeParam>(0.0f));
 
-    CpuReferencePointwiseImpl<TypeParam, TypeParam, TypeParam>::pointwiseCompute(
+    CpuReferencePointwiseImpl<TypeParam, double, TypeParam, TypeParam>::pointwiseCompute(
         PointwiseMode::DIV, output, input1, input2);
 
     EXPECT_TRUE(isinf(output.getHostValue(0, 0, 0, 0)));
@@ -3578,7 +3720,7 @@ TYPED_TEST(CpuReferencePointwiseNaNFixture, ComparisonsWithNaNFollowIeeeSemantic
     input2.setHostValue(safeTestTypeCast<TypeParam>(TEST_VALUE_2), 0, 0, 0, 0);
 
     const auto compare = [&](PointwiseMode mode) {
-        CpuReferencePointwiseImpl<bool, TypeParam, TypeParam>::pointwiseCompute(
+        CpuReferencePointwiseImpl<bool, double, TypeParam, TypeParam>::pointwiseCompute(
             mode, output, input1, input2);
         return output.getHostValue(0, 0, 0, 0);
     };
@@ -3601,7 +3743,7 @@ TYPED_TEST(CpuReferencePointwiseNaNFixture, ComparisonsWithInfinityFollowIeeeSem
     input2.setHostValue(safeTestTypeCast<TypeParam>(TEST_VALUE_2), 0, 0, 0, 0);
 
     const auto compare = [&](PointwiseMode mode) {
-        CpuReferencePointwiseImpl<bool, TypeParam, TypeParam>::pointwiseCompute(
+        CpuReferencePointwiseImpl<bool, double, TypeParam, TypeParam>::pointwiseCompute(
             mode, output, input1, input2);
         return output.getHostValue(0, 0, 0, 0);
     };
@@ -3636,9 +3778,9 @@ TEST(TestCpuReferencePointwiseLogical, LogicalAndAndOrOperations)
         input2.setHostValue(values2[static_cast<size_t>(i)], 0, 0, 0, i);
     }
 
-    CpuReferencePointwiseImpl<bool, bool, bool>::pointwiseCompute(
+    CpuReferencePointwiseImpl<bool, double, bool, bool>::pointwiseCompute(
         PointwiseMode::LOGICAL_AND, andOutput, input1, input2);
-    CpuReferencePointwiseImpl<bool, bool, bool>::pointwiseCompute(
+    CpuReferencePointwiseImpl<bool, double, bool, bool>::pointwiseCompute(
         PointwiseMode::LOGICAL_OR, orOutput, input1, input2);
 
     for(int64_t i = 0; i < 4; ++i)
@@ -3657,7 +3799,7 @@ TEST(TestCpuReferencePointwiseLogical, LogicalNotOperation)
     input.setHostValue(true, 0, 0, 0, 0);
     input.setHostValue(false, 0, 0, 0, 1);
 
-    CpuReferencePointwiseImpl<bool, bool>::pointwiseCompute(
+    CpuReferencePointwiseImpl<bool, double, bool>::pointwiseCompute(
         PointwiseMode::LOGICAL_NOT, output, input);
 
     EXPECT_FALSE(output.getHostValue(0, 0, 0, 0));
@@ -3679,9 +3821,9 @@ TEST(TestCpuReferencePointwiseLogical, NumericInputsAreTrueWhenNonZero)
         input2.setHostValue(values2[static_cast<size_t>(i)], 0, 0, 0, i);
     }
 
-    CpuReferencePointwiseImpl<bool, float, float>::pointwiseCompute(
+    CpuReferencePointwiseImpl<bool, double, float, float>::pointwiseCompute(
         PointwiseMode::LOGICAL_AND, andOutput, input1, input2);
-    CpuReferencePointwiseImpl<bool, float>::pointwiseCompute(
+    CpuReferencePointwiseImpl<bool, double, float>::pointwiseCompute(
         PointwiseMode::LOGICAL_NOT, notOutput, input1);
 
     EXPECT_FALSE(andOutput.getHostValue(0, 0, 0, 0));
@@ -3698,7 +3840,7 @@ TEST(TestCpuReferencePointwiseGenIndex, Int32OutputAndAxisValidation)
 {
     Tensor<int32_t> output({2, 3, 4});
 
-    CpuReferencePointwiseImpl<int32_t, float>::pointwiseCompute(
+    CpuReferencePointwiseImpl<int32_t, double, float>::pointwiseCompute(
         PointwiseMode::GEN_INDEX, output, int64_t{1});
     for(int64_t i = 0; i < 2; ++i)
     {
@@ -3711,13 +3853,13 @@ TEST(TestCpuReferencePointwiseGenIndex, Int32OutputAndAxisValidation)
         }
     }
 
-    EXPECT_THROW((CpuReferencePointwiseImpl<int32_t, float>::pointwiseCompute(
+    EXPECT_THROW((CpuReferencePointwiseImpl<int32_t, double, float>::pointwiseCompute(
                      PointwiseMode::GEN_INDEX, output, int64_t{3})),
                  std::runtime_error);
-    EXPECT_THROW((CpuReferencePointwiseImpl<int32_t, float>::pointwiseCompute(
+    EXPECT_THROW((CpuReferencePointwiseImpl<int32_t, double, float>::pointwiseCompute(
                      PointwiseMode::GEN_INDEX, output, int64_t{-1})),
                  std::runtime_error);
-    EXPECT_THROW((CpuReferencePointwiseImpl<int32_t, float>::pointwiseCompute(
+    EXPECT_THROW((CpuReferencePointwiseImpl<int32_t, double, float>::pointwiseCompute(
                      PointwiseMode::EXP, output, int64_t{1})),
                  std::runtime_error);
 }
@@ -3731,8 +3873,8 @@ TEST(TestCpuReferencePointwiseScalarDefaults, OmittedScalarAttributesDefaultToOn
     Tensor<float> output({1, 1, 1, 1});
     upstreamGrad.fillWithValue(2.0f);
 
-    using ForwardImpl = CpuReferencePointwiseImpl<float, float>;
-    using BackwardImpl = CpuReferencePointwiseImpl<float, float, float>;
+    using ForwardImpl = CpuReferencePointwiseImpl<float, double, float>;
+    using BackwardImpl = CpuReferencePointwiseImpl<float, double, float, float>;
 
     input.fillWithValue(-1.0f);
     ForwardImpl::pointwiseCompute(PointwiseMode::ELU_FWD, output, input);
@@ -3780,15 +3922,16 @@ TEST(TestCpuReferencePointwiseSoftplusLinearBranch, MatchesFormulaAroundTheCutof
         Tensor<float> output({1, 1, 1, 1});
         input.fillWithValue(testCase.x);
 
-        CpuReferencePointwiseImpl<float, float>::pointwiseCompute(PointwiseMode::SOFTPLUS_FWD,
-                                                                  output,
-                                                                  input,
-                                                                  0.0f,
-                                                                  std::numeric_limits<float>::max(),
-                                                                  0.0f,
-                                                                  1.0f,
-                                                                  1.0f,
-                                                                  testCase.beta);
+        CpuReferencePointwiseImpl<float, double, float>::pointwiseCompute(
+            PointwiseMode::SOFTPLUS_FWD,
+            output,
+            input,
+            0.0f,
+            std::numeric_limits<float>::max(),
+            0.0f,
+            1.0f,
+            1.0f,
+            testCase.beta);
 
         EXPECT_NEAR(output.getHostValue(0, 0, 0, 0), testCase.expected, 1e-7f)
             << "x=" << testCase.x << ", beta=" << testCase.beta;
@@ -3804,15 +3947,16 @@ TEST(TestCpuReferencePointwiseCancellation, EluKeepsTheNegativeBranchNearZero)
     Tensor<float> output({1, 1, 1, 1});
     input.fillWithValue(-1e-20f);
 
-    CpuReferencePointwiseImpl<float, float>::pointwiseCompute(PointwiseMode::ELU_FWD,
-                                                              output,
-                                                              input,
-                                                              0.0f,
-                                                              std::numeric_limits<float>::max(),
-                                                              0.0f,
-                                                              1.0f,
-                                                              1e20f,
-                                                              1.0f);
+    CpuReferencePointwiseImpl<float, double, float>::pointwiseCompute(
+        PointwiseMode::ELU_FWD,
+        output,
+        input,
+        0.0f,
+        std::numeric_limits<float>::max(),
+        0.0f,
+        1.0f,
+        1e20f,
+        1.0f);
 
     EXPECT_NEAR(output.getHostValue(0, 0, 0, 0), -1.0f, 1e-6f);
 }
@@ -3824,15 +3968,16 @@ TEST(TestCpuReferencePointwiseCancellation, SoftplusKeepsTheNegativeTail)
     Tensor<float> output({1, 1, 1, 1});
     input.fillWithValue(-4e17f);
 
-    CpuReferencePointwiseImpl<float, float>::pointwiseCompute(PointwiseMode::SOFTPLUS_FWD,
-                                                              output,
-                                                              input,
-                                                              0.0f,
-                                                              std::numeric_limits<float>::max(),
-                                                              0.0f,
-                                                              1.0f,
-                                                              1.0f,
-                                                              1e-16f);
+    CpuReferencePointwiseImpl<float, double, float>::pointwiseCompute(
+        PointwiseMode::SOFTPLUS_FWD,
+        output,
+        input,
+        0.0f,
+        std::numeric_limits<float>::max(),
+        0.0f,
+        1.0f,
+        1.0f,
+        1e-16f);
 
     EXPECT_NEAR(output.getHostValue(0, 0, 0, 0), 0.0424835f, 1e-7f);
 }
@@ -3850,15 +3995,16 @@ TEST(TestCpuReferencePointwiseCancellation, SoftplusDoesNotUnderflowInFloatCompu
     hipdnn_test_sdk::utilities::ReferencePointwiseBase<
         hipdnn_test_sdk::utilities::CpuDeviceExecutor<float, float>,
         float,
-        float>::pointwiseCompute<float, float, float>(PointwiseMode::SOFTPLUS_FWD,
-                                                      output,
-                                                      input,
-                                                      0.0f,
-                                                      std::numeric_limits<float>::max(),
-                                                      0.0f,
-                                                      1.0f,
-                                                      1.0f,
-                                                      1e-30f);
+        float,
+        float>::pointwiseCompute<float, float>(PointwiseMode::SOFTPLUS_FWD,
+                                               output,
+                                               input,
+                                               0.0f,
+                                               std::numeric_limits<float>::max(),
+                                               0.0f,
+                                               1.0f,
+                                               1.0f,
+                                               1e-30f);
 
     EXPECT_NEAR(output.getHostValue(0, 0, 0, 0), 2.50655548e-16f, 1e-22f);
 }
@@ -3873,7 +4019,7 @@ TEST(TestCpuReferencePointwiseCancellation, GeluBwdKeepsTheNegativeTail)
     dy.fillWithValue(1e20f);
     x.fillWithValue(-9.0f);
 
-    CpuReferencePointwiseImpl<float, float, float>::pointwiseCompute(
+    CpuReferencePointwiseImpl<float, double, float, float>::pointwiseCompute(
         PointwiseMode::GELU_BWD, output, dy, x);
 
     EXPECT_NEAR(output.getHostValue(0, 0, 0, 0), -913.8937557f, 1e-2f);
