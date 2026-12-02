@@ -43,21 +43,24 @@ _DEFAULT_DECODED_DTYPES = {
     ScalarType.E4M3: np.float32,  # noqa: F405
 }
 
-_SCALAR_TYPES_FROM_NUMPY = {
-    np.dtype(np.bool_): ScalarType.Boolean,  # noqa: F405
-    np.dtype(np.uint8): ScalarType.UInt8,  # noqa: F405
-    np.dtype(np.int8): ScalarType.Int8,  # noqa: F405
-    np.dtype(np.uint16): ScalarType.UInt16,  # noqa: F405
-    np.dtype(np.int16): ScalarType.Int16,  # noqa: F405
-    np.dtype(np.uint32): ScalarType.UInt32,  # noqa: F405
-    np.dtype(np.int32): ScalarType.Int32,  # noqa: F405
-    np.dtype(np.uint64): ScalarType.UInt64,  # noqa: F405
-    np.dtype(np.int64): ScalarType.Int64,  # noqa: F405
-    np.dtype(np.float16): ScalarType.Float16,  # noqa: F405
-    np.dtype(np.float32): ScalarType.Float32,  # noqa: F405
-    np.dtype(np.float64): ScalarType.Float64,  # noqa: F405
-    np.dtype(np.complex64): ScalarType.ComplexFloat32,  # noqa: F405
-    np.dtype(np.complex128): ScalarType.ComplexFloat64,  # noqa: F405
+_NATIVE_NUMPY_DTYPES = {
+    np.dtype(dtype)
+    for dtype in (
+        np.bool_,
+        np.uint8,
+        np.int8,
+        np.uint16,
+        np.int16,
+        np.uint32,
+        np.int32,
+        np.uint64,
+        np.int64,
+        np.float16,
+        np.float32,
+        np.float64,
+        np.complex64,
+        np.complex128,
+    )
 }
 
 
@@ -77,23 +80,17 @@ def default_decoded_dtype(scalar_type) -> np.dtype:
 
 
 def from_numpy(array: np.ndarray):
-    """Create an owning tensor whose ScalarType matches the NumPy dtype exactly.
+    """Copy native NumPy encodings into compact, last-dimension-fastest storage.
 
     Use from_numpy_converted to store the values in a different ScalarType.
     """
 
     values = np.asarray(array)
-    try:
-        scalar_type = _SCALAR_TYPES_FROM_NUMPY[values.dtype]
-    except KeyError as error:
+    if values.dtype not in _NATIVE_NUMPY_DTYPES:
         raise RuntimeError(
             f"NumPy dtype {values.dtype} has no exact ScalarType; use from_numpy_converted"
-        ) from error
-    # Every value is representable in its matching ScalarType, so no value is rounded.
-    exact = ScalarConversionOptions(  # noqa: F405
-        IntegerRounding.TowardZero, IntegerOverflow.Identity  # noqa: F405
-    )
-    return from_numpy_converted(values, scalar_type, exact)
+        )
+    return Tensor.from_numpy(np.asarray(values, order="C"))  # noqa: F405
 
 
 def from_numpy_converted(array: np.ndarray, scalar_type, options):
