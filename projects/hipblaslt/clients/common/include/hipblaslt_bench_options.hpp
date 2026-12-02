@@ -12,7 +12,7 @@
 struct Arguments;
 
 // Process-wide CLI settings for hipblaslt-bench. apply_to resolves the settings
-// represented in Arguments before a benchmark case enters the shared client code.
+// represented in Arguments after the validation overrides for each case.
 //
 // cotenant_cus is the workgroup count of a busy kernel kept resident on a separate
 // stream during timed runs (0 disables it); cotenant_max_occupancy caps its
@@ -41,6 +41,7 @@ struct Arguments;
 //
 // post_bench_verify_iters is the number of untimed relaunches of each solution after timing
 // (0 turns them off); every relaunch must give the same D, bit for bit, as the first launch.
+// apply_to enables the CPU reference checks for that first launch in every selected case.
 namespace hipblaslt_bench_options
 {
     int32_t&     cotenant_cus();
@@ -62,4 +63,5 @@ namespace hipblaslt_bench_options
     // hipblaslt_bench_options.cpp without the headers required by Arguments.
     void         apply_to(Arguments& arg);
     int32_t&     post_bench_verify_iters();
+    void         validate_post_bench_verify(const Arguments& arg);
 }

@@ -90,6 +90,18 @@ def main():
             contains=("iteration 2 of 4", "batch 2, row 65, col 33"))
         run("bench-yaml-unit-check", [args.bench, "--data", data, "--validation-inject=0"],
             failure=True, contains=("reference validation", "iteration 0 of 1"))
+        run("bench-post-verify-data",
+            [args.bench, "--data", data, "--verify=0", "--post_bench_verify_iters", "2"],
+            contains=("norm_error",), absent=("post_bench_verify_iters failed",))
+        run("bench-post-verify-negative",
+            [args.bench, "--data", data, "--post_bench_verify_iters", "-1"],
+            failure=True, contains=("--post_bench_verify_iters must be 0 or more",))
+        aliased = directory / "aliased.yaml"
+        aliased.write_text("Tests:\n- function: {matmul: *single_precision}\n"
+                           "  transA: N\n  transB: N\n  c_equal_d: true\n  beta: 1\n")
+        run("bench-post-verify-aliased",
+            [args.bench, "--yaml", aliased, "--post_bench_verify_iters", "2"],
+            failure=True, contains=("--post_bench_verify_iters does not support --c_equal_d",))
         run("test-unknown-option", [args.test, "--data", data, "--unknown-verifier"],
             failure=True, contains=("Unknown option:",))
         invalid = directory / "invalid.yaml"

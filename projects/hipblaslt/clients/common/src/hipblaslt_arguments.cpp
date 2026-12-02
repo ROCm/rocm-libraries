@@ -26,6 +26,7 @@
 
 #include "hipblaslt_arguments.hpp"
 #include "datatype_interface.hpp"
+#include "hipblaslt/client/MatmulProblem.hpp"
 #include "hipblaslt_bench_options.hpp"
 #include "hipblaslt_datatype2string.hpp"
 #include <algorithm>
@@ -48,13 +49,29 @@ void hipblaslt_bench_options::apply_to(Arguments& arg)
     if(arg.uniform_summation_order < 0)
         arg.uniform_summation_order = uniform_summation_order();
 
-    if(verify_strict())
+    if(verify_strict() || post_bench_verify_iters() > 0)
     {
         arg.norm_check     = 1;
         arg.allclose_check = 1;
-        // Let the benchmark collect every failure before choosing its exit code.
-        arg.norm_check_assert = false;
     }
+    // Let the benchmark collect every failure before choosing its strict exit code.
+    if(verify_strict())
+        arg.norm_check_assert = false;
+}
+
+void hipblaslt_bench_options::validate_post_bench_verify(const Arguments& arg)
+{
+    if(post_bench_verify_iters() <= 0 || !arg.c_equal_d)
+        return;
+
+    // Use the coefficient supplied to GEMM, including complex betai and the NaN-to-zero rule.
+    const auto           types = hipblaslt::client::resolveMatmulDataTypes(arg);
+    computeTypeInterface beta{};
+    set_beta_type(beta, arg, types.computeScalar, arg.a_type);
+    if(compute_type_value_as_double(beta, types.coefficient) != 0)
+        throw std::invalid_argument("--post_bench_verify_iters does not support --c_equal_d with "
+                                    "a nonzero beta, since each launch then reads the D the "
+                                    "previous launch wrote");
 }
 
 void Arguments::init()

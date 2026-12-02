@@ -1751,9 +1751,7 @@ void testing_matmul_with_bias(const Arguments&                                  
         = arg.freivalds || arg.unit_check || arg.norm_check || arg.allclose_check;
     const bool checkOutputs = numericalValidation || arg.bounds_check;
     const bool prepareC     = hipblaslt::client::needsMatmulHostC(
-        arg,
-        checkOutputs || arg.uniform_check != hipblaslt_uniform_check::none
-            || hipblaslt_bench_options::post_bench_verify_iters() > 0);
+        arg, checkOutputs || arg.uniform_check != hipblaslt_uniform_check::none);
     if(arg.freivalds || arg.bounds_check)
     {
         std::string why;

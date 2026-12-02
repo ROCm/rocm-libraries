@@ -69,8 +69,6 @@ int run_bench_test(Arguments&         arg,
     hipblaslt_cout << std::setiosflags(std::ios::fixed)
                    << std::setprecision(7); // Set precision to 7 digits
 
-    hipblaslt_bench_options::apply_to(arg);
-
     // enable timing check,otherwise no performance data collected
     arg.timing = 1;
 
@@ -94,6 +92,7 @@ int run_bench_test(Arguments&         arg,
         if(!strstr(function, filter.c_str()))
             return 0;
     }
+    hipblaslt_bench_options::validate_post_bench_verify(arg);
 
     // Leading dimensions and strides below packed storage are raised;
     // --any_stride keeps the given strides.
@@ -839,6 +838,9 @@ try
         return 0;
     }
 
+    if(hipblaslt_bench_options::post_bench_verify_iters() < 0)
+        throw std::invalid_argument("--post_bench_verify_iters must be 0 or more");
+
     if(!hipblaslt_timing_allowed_with_adaptive_sm_count())
         return EXIT_FAILURE;
 
@@ -1375,21 +1377,11 @@ try
         throw std::invalid_argument(
             "Valid value for --skip_slow_solution_ratio is in range (0.0 ~ 1.0).");
 
-    if(hipblaslt_bench_options::post_bench_verify_iters() < 0)
-        throw std::invalid_argument("--post_bench_verify_iters must be 0 or more");
-    if(hipblaslt_bench_options::post_bench_verify_iters() > 0 && arg.c_equal_d && arg.beta != 0)
-        throw std::invalid_argument("--post_bench_verify_iters does not support --c_equal_d with "
-                                    "a nonzero beta, since each launch then reads the D the "
-                                    "previous launch wrote");
-
-    if(ulp || hipblaslt_bench_options::post_bench_verify_iters() > 0)
+    if(ulp)
     {
         arg.norm_check     = 1;
         arg.allclose_check = 1;
-    }
-    if(ulp)
-    {
-        arg.ulp_check = 1;
+        arg.ulp_check      = 1;
     }
 
     arg.api_method = api_method;
