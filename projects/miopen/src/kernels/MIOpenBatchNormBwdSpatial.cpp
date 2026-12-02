@@ -428,7 +428,7 @@ struct MIOpenBatchNormBwdSpatialHIPImpl<1, FpType, FpPrecType, FpAccumType>
         if constexpr(!mio_config::layout_nhwc && mio_bn_config::hw >= 4096 &&
                      mio_bn_config::hw % 4 == 0)
         {
-            fp_prec_read_vec_type read4;
+            fp_read_vec_type read4;
 
             static_unroll_count<unsigned int, 0, less4, grprd, 2>{[&](unsigned int k) {
                 if((k + (lid * read_size)) < less4)
@@ -436,7 +436,7 @@ struct MIOpenBatchNormBwdSpatialHIPImpl<1, FpType, FpPrecType, FpAccumType>
                     nidx  = (k + (lid * read_size)) / mio_bn_config::hw;
                     hwidx = (k + (lid * read_size)) - (nidx * mio_bn_config::hw);
                     index = nidx * mio_bn_config::chw + chwid + hwidx;
-                    read4 = *(reinterpret_cast<const fp_prec_read_vec_type*>(x_in + index));
+                    read4 = *(reinterpret_cast<const fp_read_vec_type*>(x_in + index));
                     fp_prec_read_vec_type read4Prec = cast<fp_prec_read_vec_type>(read4);
 
                     miopen::reduction::welford_step_unroll<FpPrecType, read_size>(
@@ -456,7 +456,7 @@ struct MIOpenBatchNormBwdSpatialHIPImpl<1, FpType, FpPrecType, FpAccumType>
                 // previous way of handling which was: if(index < (mio_bn_config::nchw - 3))
                 if(index + 3 < (mio_bn_config::nchw))
                 {
-                    read4 = *(reinterpret_cast<const fp_prec_read_vec_type*>(x_in + index));
+                    read4 = *(reinterpret_cast<const fp_read_vec_type*>(x_in + index));
                     fp_prec_read_vec_type read4Prec = cast<fp_prec_read_vec_type>(read4);
 
                     miopen::reduction::welford_step_unroll<FpPrecType, read_size>(
