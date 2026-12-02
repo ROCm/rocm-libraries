@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
 #include <stdexcept>
 
@@ -58,6 +59,16 @@ namespace hipblaslt::client
             throw std::runtime_error("Invalid MX scale storage layout.");
         }
     } // namespace
+
+    bool needsMatmulHostC(const Arguments& arguments, bool checksOutput)
+    {
+        // Some kernels test beta's bits, after applying scaleC. Negative zero can load C.
+        const auto positiveZero = [](double value) { return value == 0.0 && !std::signbit(value); };
+        return !positiveZero(arguments.beta) || !positiveZero(arguments.betai) || arguments.scaleC
+               || arguments.c_equal_d || arguments.batch_mode != HIPBLASLT_BATCH_MODE_STRIDED
+               || !arguments.timing || arguments.initialization != hipblaslt_initialization::hpl
+               || arguments.dump_matrix || checksOutput;
+    }
 
     bool supportsMatmulSwizzle(hipDataType dataType)
     {

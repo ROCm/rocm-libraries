@@ -292,6 +292,27 @@ TEST(MatmulPreparation, ComputesLogicalStorageAndScalarState)
     EXPECT_EQ(preparation.rotatingBytes, 316);
 }
 
+TEST(MatmulPreparation, KeepsCForSignedZeroAndScaledBeta)
+{
+    using hipblaslt::client::needsMatmulHostC;
+    auto arguments           = baseArguments();
+    arguments.initialization = hipblaslt_initialization::hpl;
+    arguments.timing         = 1;
+    arguments.beta           = 0.0;
+    arguments.betai          = 0.0;
+    ASSERT_FALSE(needsMatmulHostC(arguments, false));
+    EXPECT_TRUE(needsMatmulHostC(arguments, true));
+
+    arguments.beta = -0.0;
+    EXPECT_TRUE(needsMatmulHostC(arguments, false));
+    arguments.beta  = 0.0;
+    arguments.betai = -0.0;
+    EXPECT_TRUE(needsMatmulHostC(arguments, false));
+    arguments.betai  = 0.0;
+    arguments.scaleC = true;
+    EXPECT_TRUE(needsMatmulHostC(arguments, false));
+}
+
 TEST(MatmulPreparation, CountsPointerArrayStoragePerBatch)
 {
     auto arguments        = baseArguments();

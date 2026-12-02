@@ -72,6 +72,8 @@ namespace hipblaslt::client
 
     bool supportsMatmulSwizzle(hipDataType dataType);
 
+    bool needsMatmulHostC(const Arguments& arguments, bool checksOutput);
+
     hipblasLtOrder_t matmulOrderForDataType(hipDataType dataType);
 
     hipblasLtMatmulMatrixScale_t matmulScaleMode(hipblaslt_scaling_format format);

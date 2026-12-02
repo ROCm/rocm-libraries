@@ -1750,12 +1750,10 @@ void testing_matmul_with_bias(const Arguments&                                  
     const bool numericalValidation
         = arg.freivalds || arg.unit_check || arg.norm_check || arg.allclose_check;
     const bool checkOutputs = numericalValidation || arg.bounds_check;
-    // A timed GEMM with beta zero and distinct C and D needs a device address for C.
-    // Keep the requested input values for checks, dumps, and in-place launches.
-    const bool prepareC = arg.beta != 0 || arg.betai != 0 || firstProblem.cEqualsD
-                          || batchMode != HIPBLASLT_BATCH_MODE_STRIDED || arg.dump_matrix
-                          || checkOutputs || arg.uniform_check != hipblaslt_uniform_check::none
-                          || hipblaslt_bench_options::post_bench_verify_iters() > 0;
+    const bool prepareC     = hipblaslt::client::needsMatmulHostC(
+        arg,
+        checkOutputs || arg.uniform_check != hipblaslt_uniform_check::none
+            || hipblaslt_bench_options::post_bench_verify_iters() > 0);
     if(arg.freivalds || arg.bounds_check)
     {
         std::string why;
@@ -2099,7 +2097,7 @@ void testing_matmul_with_bias(const Arguments&                                  
     // under c_equal_d, so it is released before hD_1, the device result, is allocated. Freivalds
     // keeps views of hC, which would keep its memory allocated. This lowers the host peak.
     const auto hD_1_follows_hC = [&](int i) {
-        return batchMode == HIPBLASLT_BATCH_MODE_STRIDED
+        return prepareC && batchMode == HIPBLASLT_BATCH_MODE_STRIDED
                && preparedProblems[i].outputCopyElements != 0 && !arg.c_equal_d && !arg.freivalds;
     };
 
