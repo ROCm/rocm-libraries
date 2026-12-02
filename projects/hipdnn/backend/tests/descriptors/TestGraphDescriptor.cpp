@@ -913,6 +913,23 @@ TEST_F(TestGraphDescriptor, JsonImportRejectsInvalidEnumsWithoutPublishingDescri
     }
 }
 
+TEST_F(TestGraphDescriptor, JsonImportRejectsMissingGraphNodeAndTensorNames)
+{
+    using Json = nlohmann::json;
+    using hipdnn_flatbuffers_sdk::data_objects::GetGraph;
+    const auto source = makeGraphWithScalarFields(std::nullopt, 0.25f);
+    const Json valid = *GetGraph(source.GetBufferPointer());
+    expectJsonImportStatus(valid, HIPDNN_STATUS_SUCCESS);
+
+    for(const char* pointer : {"", "/nodes/0", "/tensors/0"})
+    {
+        SCOPED_TRACE(pointer);
+        auto graph = valid;
+        ASSERT_EQ(graph[Json::json_pointer(pointer)].erase("name"), 1u);
+        expectJsonImportStatus(graph, HIPDNN_STATUS_BAD_PARAM);
+    }
+}
+
 TEST_F(TestGraphDescriptor, JsonImportDistinguishesAbsentSupportedAndInvalidVersions)
 {
     using Json = nlohmann::json;

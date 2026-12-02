@@ -376,6 +376,9 @@ HIPDNN_BACKEND_EXPORT void hipdnnPeekLastErrorString_ext(char* message, size_t m
  * @retval HIPDNN_STATUS_SUCCESS                The graph was successfully deserialized and stored in the descriptor.
  * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER  descriptor or serializedGraph is null.
  * @retval HIPDNN_STATUS_BAD_PARAM               graphByteSize is zero.
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED           The graph requires a newer engine plugin API version than
+ *                                               this build supports, or a node has a type that no backend
+ *                                               descriptor implements.
  * @retval HIPDNN_STATUS_ALLOC_FAILED            Memory allocation for the descriptor or graph failed.
  * @retval HIPDNN_STATUS_INTERNAL_ERROR          An internal error occurred during deserialization.
  */
@@ -611,7 +614,9 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendGetSerializedBinaryContents_ex
  *                                              not an integer in the unsigned 32-bit range, or a
  *                                              major component of zero).
  * @retval HIPDNN_STATUS_NOT_SUPPORTED          The version stamp is valid but names an engine
- *                                              plugin API version newer than this build supports.
+ *                                              plugin API version newer than this build supports,
+ *                                              or a node has a type that no backend descriptor
+ *                                              implements.
  * @retval HIPDNN_STATUS_ALLOC_FAILED            Memory allocation for the descriptor or graph failed.
  * @retval HIPDNN_STATUS_INTERNAL_ERROR          An internal error occurred during deserialization.
  *

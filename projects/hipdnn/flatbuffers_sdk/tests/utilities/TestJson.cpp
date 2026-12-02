@@ -1107,6 +1107,27 @@ TEST(TestJson, AbsentGraphNodeAndTensorNamesEncodeAsEmptyStrings)
     EXPECT_TRUE(restored->tensors.at(0)->name.empty());
 }
 
+TEST(TestJson, GraphNodeAndTensorNamesAreRequiredKeys)
+{
+    using Json = nlohmann::json;
+    const auto source = hipdnn_test_sdk::utilities::createValidCustomOpGraph();
+    const Json valid = *GetGraph(source.GetBufferPointer());
+    {
+        flatbuffers::FlatBufferBuilder control;
+        EXPECT_NO_THROW(control.Finish(hipdnn_flatbuffers_sdk::json::to<Graph>(control, valid)));
+    }
+
+    for(const char* pointer : {"", "/nodes/0", "/tensors/0"})
+    {
+        SCOPED_TRACE(pointer);
+        auto graph = valid;
+        ASSERT_EQ(graph[Json::json_pointer(pointer)].erase("name"), 1u);
+        flatbuffers::FlatBufferBuilder builder;
+        EXPECT_THROW((void)hipdnn_flatbuffers_sdk::json::to<Graph>(builder, graph),
+                     Json::out_of_range);
+    }
+}
+
 TEST(TestJson, CustomOpIdMustBePresentAndNonempty)
 {
     using Json = nlohmann::json;

@@ -170,7 +170,7 @@ hipDNN knob IDs are matched to `KnobType_t` by their last dot-separated segment,
 - `warmup(handle, tensor map, workspace)` runs plan 0 once. cuDNN FE's `warmup(handle)` signature is not provided.
 - `populate_cuda_graph` and `update_cuda_graph` return `GRAPH_NOT_SUPPORTED`.
 - `get_behavior_notes_for_plan_at_index` resolves the plan's engine from its name: built-in engines by name hash, others (including plugin engines) by the `0x`-prefixed hexadecimal ID hipDNN reports for them.
-- `print()` on a graph whose operation graph is not built prints an empty object.
+- `print()` on a graph whose operation graph is not built prints an empty object. It does the same for a graph that holds a NaN or infinity, because hipDNN refuses to write such a graph as JSON, where cuDNN's frontend writes the value as `null` and the graph no longer round-trips. `serialize` keeps the value.
 - `deserialize` ignores `enforce_precompiled`.
 - A built or deserialized plan executes only on handles whose stream is on the device it was built or deserialized for; `execute` with a handle on another device fails, even when the devices have the same properties. cuDNN allows the same finalized plan on another GPU. To use a plan on another device, `serialize` it and `deserialize` it with a handle on that device. See [backend architecture](./user-guides/conceptual/backend-architecture.rst).
 - `validate()` and `build_operation_graph()` reject a tensor, or its attached ragged-offset tensor, with a negative stride on any axis with `INVALID_VALUE`; cuDNN frontend v1.24.0 accepts one.
