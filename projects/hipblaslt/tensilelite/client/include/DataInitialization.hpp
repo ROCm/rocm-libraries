@@ -382,28 +382,31 @@ namespace TensileLite
                     kind = hipMemcpyHostToDevice;
                 }
 
-                // All three swizzle/data-init paths produce the same bytes on
-                // every eval for a fixed problem, so the cached GPU buffers are
-                // reusable after the first eval:
-                //  - non-MX: data is problem-independent (!m_problemDependentData)
-                //  - needSwizzle: tensor swizzle is a problem-level transform
-                //    (swizzleTensorA/B), constant across solutions
-                //  - gfx1250 MX: scale layout is geometry-based, so the descriptor
-                //    caches added in #11963 make every per-solution regeneration a
-                //    no-op. (gfx950 is excluded because its preswizzle depends on
-                //    the solution's matrix-instruction shape.)
-                // This reuse is only valid within the SAME problem: m_gpuInit is a
-                // client-lifetime flag (never reset per problem), so it alone can't
-                // tell a later, different problem apart from a later solution of the
-                // same problem. m_gpuSwizzledReadyForProblem (reset in preProblem())
-                // closes that gap by requiring at least one real pass for this
-                // problem before trusting the cached buffers.
+                // Determine whether the cached GPU buffers are still valid for
+                // this (problem, solution) pair, so the slow path can be skipped.
+                //
+                // Two mutually exclusive cases:
+                //  - swizzled (tensor-swizzle or MX scales): reusable within the
+                //    same problem after the first slow-path pass, provided the MX
+                //    scale layout is not solution-dependent (gfx950 excluded) and
+                //    the solution's mxScaleFormat has not changed.
+                //  - non-swizzled: reusable whenever the data is problem-independent.
+                //
+                // m_gpuSwizzledReadyForProblem (reset in preProblem()) ensures the
+                // first eval of each new problem always takes the slow path, since
+                // m_gpuInit is a client-lifetime flag that never resets per problem.
+                bool const swizzled = needSwizzle || needMXSwizzle;
                 bool mxInputsReusable = !needMXSwizzle
                     || m_mxScaleLayout == MXScaleLayout::GFX1250;
-                bool inputsUnchanged
-                    = mxInputsReusable
-                      && (!m_problemDependentData
-                          || ((needSwizzle || needMXSwizzle) && m_gpuSwizzledReadyForProblem));
+                int currentMxScaleFormat
+                    = (m_currentSolution && needMXSwizzle)
+                          ? m_currentSolution->problemType.mxScaleFormat : -1;
+                bool formatUnchanged
+                    = !needMXSwizzle || (currentMxScaleFormat == m_gpuMxScaleFormat);
+
+                bool inputsUnchanged = swizzled
+                    ? (mxInputsReusable && m_gpuSwizzledReadyForProblem && formatUnchanged)
+                    : !m_problemDependentData;
 
                 if(m_gpuInit && m_curBoundsCheck == BoundsCheckMode::Disable
                    && inputsUnchanged)
@@ -485,6 +488,7 @@ namespace TensileLite
                     }
                     m_gpuInit                    = true;
                     m_gpuSwizzledReadyForProblem = true;
+                    m_gpuMxScaleFormat           = currentMxScaleFormat;
                 }
                 {
                     ScopedTimer timer(gpuInputCategory("gpu_input_reset_batched_inputs",
@@ -994,8 +998,9 @@ namespace TensileLite
                     = dynamic_cast<ContractionProblemGemm const*>(current);
                 m_currentSolution          = nullptr;
                 m_mxPreswizzleMiK          = -1;
-                m_cpuInputsReadyForProblem = false;
+                m_cpuInputsReadyForProblem   = false;
                 m_gpuSwizzledReadyForProblem = false;
+                m_gpuMxScaleFormat           = -1;
             }
             virtual void postProblem() override {}
             virtual void preSolution(ContractionSolution* const solution) override
@@ -1311,6 +1316,11 @@ namespace TensileLite
             // this a later, different problem would wrongly reuse an earlier problem's
             // stale swizzled GPU buffers on its very first prepareGPUInputs() call.
             bool                          m_gpuSwizzledReadyForProblem = false;
+            // The mxScaleFormat that the slow path last populated into
+            // gpuInput.current. If the next solution requests a different
+            // format, the fast path must be skipped so copySwizzledToGPUBuffer
+            // can upload the correct layout.
+            int                           m_gpuMxScaleFormat           = -1;
 
             int m_mxScaleFormat = 0;
             /// A/B data source. -1: mxDataGenerator for MX inputs only. 1: mxDataGenerator

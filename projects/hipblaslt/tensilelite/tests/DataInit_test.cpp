@@ -740,6 +740,118 @@ TEST(DataInitializationMXFastPath, Gfx1250MXFastPathResetsAcrossProblems)
            "stale reuse across problems would be a correctness bug";
 }
 
+// When a solution changes mxScaleFormat (e.g. 1→0), the fast path must be
+// skipped so copySwizzledToGPUBuffer can upload the correct layout.
+TEST(DataInitializationMXFastPath, Gfx1250MXFormatChangeForcesSlowPath)
+{
+    hipDeviceProp_t prop{};
+    ASSERT_EQ(hipGetDeviceProperties(&prop, 0), hipSuccess);
+    if(std::string(prop.gcnArchName).find("gfx1250") == std::string::npos)
+        GTEST_SKIP() << "gfx1250-specific fast-path reuse is only observable on gfx1250";
+
+    auto args = makeMXLaunchArgs({{128, 128, 1, 512}});
+    TensileLite::Client::ClientProblemFactory factory(args);
+    MXReuseProbe                              dataInit(args, factory);
+    auto* problem = factory.problems()[0].get();
+
+    TimingCapture capture(true);
+
+    auto hasSlowPath = [] {
+        for(auto const& rec : TensileLite::Client::g_timingBuffer)
+            if(std::string(rec.category).find("gpu_input_prep_slow_path") != std::string::npos)
+                return true;
+        return false;
+    };
+
+    // First eval with format=1: slow path.
+    ContractionSolution swizzled;
+    setMXSolution(swizzled, /*mxScaleFormat=*/1, /*miK=*/128);
+    dataInit.preProblem(problem);
+    dataInit.preSolution(&swizzled);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath()) << "first eval should take the slow path";
+    dataInit.postSolution();
+
+    // Second eval with same format=1: fast path.
+    dataInit.preSolution(&swizzled);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath()) << "same format should take the fast path";
+    dataInit.postSolution();
+
+    // Third eval with format=0: must take slow path (format changed).
+    ContractionSolution canonical;
+    setMXSolution(canonical, /*mxScaleFormat=*/0, /*miK=*/128);
+    dataInit.preSolution(&canonical);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath())
+        << "mxScaleFormat change (1->0) should force the slow path";
+    dataInit.postSolution();
+
+    // Fourth eval with format=1 again: must take slow path (format changed back).
+    dataInit.preSolution(&swizzled);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath())
+        << "mxScaleFormat change (0->1) should force the slow path";
+    dataInit.postSolution();
+
+    // Fifth eval with same format=1: fast path again.
+    dataInit.preSolution(&swizzled);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath())
+        << "stable format should take the fast path";
+    dataInit.postSolution();
+
+    dataInit.postProblem();
+}
+
+// gfx950 MX must always take the slow path because its preswizzle depends
+// on the solution's matrix-instruction shape.
+TEST(DataInitializationMXFastPath, Gfx950MXStaysOnSlowPath)
+{
+    if(!deviceIsGfx950())
+        GTEST_SKIP() << "gfx950-specific test requires gfx950";
+
+    auto args = makeMXLaunchArgs({{128, 128, 1, 512}});
+    TensileLite::Client::ClientProblemFactory factory(args);
+    MXReuseProbe                              dataInit(args, factory);
+    auto* problem = factory.problems()[0].get();
+    ContractionSolution solution;
+    setMXSolution(solution, /*mxScaleFormat=*/1, /*miK=*/128);
+
+    TimingCapture capture(true);
+
+    auto hasSlowPath = [] {
+        for(auto const& rec : TensileLite::Client::g_timingBuffer)
+            if(std::string(rec.category).find("gpu_input_prep_slow_path") != std::string::npos)
+                return true;
+        return false;
+    };
+
+    dataInit.preProblem(problem);
+    dataInit.preSolution(&solution);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath()) << "first eval on gfx950 should take the slow path";
+    dataInit.postSolution();
+
+    // Second eval: gfx950 MX must still take the slow path.
+    ContractionSolution solution2;
+    setMXSolution(solution2, /*mxScaleFormat=*/1, /*miK=*/64);
+    dataInit.preSolution(&solution2);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath())
+        << "gfx950 MX should always take the slow path (solution-dependent preswizzle)";
+    dataInit.postSolution();
+
+    dataInit.postProblem();
+}
+
 #endif
 
 // =============================================================================
