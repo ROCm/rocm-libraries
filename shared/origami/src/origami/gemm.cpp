@@ -3605,7 +3605,7 @@ double compute_total_latency(const problem_t& problem,
   // through the CUs.  Occupancy hides stalls inside a tile but doesn't cut the
   // round count, so it belongs in the per-tile model, not as a divisor here.
   double timesteps = static_cast<double>(context.num_timesteps);
-  // A W4A16 Stream-K grid of at most one workgroup per CU that shares more tiles
+  // On gfx115x a Stream-K grid of at most one workgroup per CU that shares more tiles
   // than workgroups runs tiles / workgroups tiles per workgroup (its partial tiles
   // are charged below), not whole waves: below a few tiles per CU, where data
   // parallel pays a partly idle last wave, counting it as whole waves made Origami
@@ -3613,23 +3613,27 @@ double compute_total_latency(const problem_t& problem,
   // Token-tile grids (one workgroup per SIMD, streamk.cpp) are left out and charged whole
   // waves: two workgroups share a CU's SIMDs, so each runs its tiles at half the rate.
   const size_t usable_cus = resolve_num_cus(problem.num_cus, hardware.N_CU);
-  const bool w4 = is_w4a16(problem, hardware);
-  if (w4 && config.stream_k > 0 && context.num_wgs < context.num_output_tiles
-      && context.num_wgs <= usable_cus)
+  // Measured on gfx1151 and gfx1150 Stream-K kernels (the W4A16 ones) and applied to all gfx115x
+  // parts; other architectures keep whole waves until they are measured.
+  const bool sk_gfx115x = config.stream_k > 0 && is_gfx115X(hardware);
+  if (sk_gfx115x && context.num_wgs < context.num_output_tiles && context.num_wgs <= usable_cus)
     timesteps = static_cast<double>(context.num_output_tiles) / static_cast<double>(context.num_wgs);
   double total_latency             = L_timestep * timesteps;
 
-  // W4A16 Stream-K partial tiles: the workgroup that finishes a tile waits for, reads and adds
+  // gfx115x Stream-K partial tiles: the workgroup that finishes a tile waits for, reads and adds
   // the MT_M x MT_N f32 partial of every other workgroup that worked on it, on the critical
   // path. A tile split over s workgroups has s - 1 partials; a grid that shares tiles unevenly
   // has one. Without it, splitting a few large tiles' K over every CU looked as fast as
   // splitting many small ones, and was measured up to 2.3x slower.
-  if (w4 && config.stream_k > 0 && context.num_wgs != context.num_output_tiles) {
+  // The constant was fitted with the epilogue's reduction cost and, for a parallel reduction, the
+  // reduction kernel (compute_parallel_reduction_latency) charged as well, so it is charged for
+  // both reductions: leaving it out for parallel ones changes 14 of 1012 gfx1151 W4A16 picks.
+  if (sk_gfx115x && context.num_wgs != context.num_output_tiles) {
     const double tiles    = static_cast<double>(context.num_output_tiles);
     const double wgs      = static_cast<double>(context.num_wgs);
     const double partials = wgs > tiles ? std::ceil(wgs / tiles) - 1.0
                                         : (context.num_output_tiles % context.num_wgs ? 1.0 : 0.0);
-    total_latency += partials * w4a16_params_t::SK_FIXUP_CYCLES_PER_ELEM
+    total_latency += partials * heuristic_defaults_t::GFX115X_SK_FIXUP_CYCLES_PER_ELEM
                      * static_cast<double>(config.mt.m * config.mt.n);
   }
 

@@ -243,6 +243,13 @@ struct heuristic_defaults_t {
   /// Scale of the LocalSplitU LDS reduction.
   static constexpr double GFX1250_LSU_REDUCTION_SCALE = 3.5;
 
+  /// gfx115x Stream-K: cycles per C element of a partial tile on the critical path (the
+  /// workgroup that finishes a tile waits for, reads and adds the f32 partial of each other
+  /// workgroup).  Fitted on gfx1151 W4A16 Stream-K kernels, which hold the partials in the MALL;
+  /// gfx1150 (no MALL) takes the same value: from 0 to twice it none of 632 measured problems
+  /// changes kernel.
+  static constexpr double GFX115X_SK_FIXUP_CYCLES_PER_ELEM = 2.71;
+
   /// gfx1151: round trip of one K-iteration's global loads that hit the caches, in compute
   /// cycles.  Fitted to memory-only kernel timings at 2100 MHz (tests/test_gemm.cpp, gfx1151
   /// L_mem reference); a shader-clock sweep of one of them kept the cycles nearly constant.
@@ -297,13 +304,6 @@ struct w4a16_params_t {
 
   // --- Tile latency model ---
   // (The dequantize cost is the generic in-kernel conversion term, dequant_params_t.)
-  // Cycles per C element of a Stream-K partial tile on the critical path: the workgroup that
-  // finishes a tile waits for, reads and adds the f32 partial of each other workgroup.
-  // This one depends on the memory system, not only on the kernels: it was fitted on gfx1151,
-  // which holds the partials in its MALL.  gfx1150 has no MALL and takes the same value because
-  // its picks do not depend on it: from 0 to twice this value none of 632 measured problems
-  // changes kernel.
-  static constexpr double SK_FIXUP_CYCLES_PER_ELEM = 2.71;  // [EMPIRICAL]
 
   // --- Stream-K grid (grid_k_split_aware_w4a16) ---
   // Waves of a workgroup when the config does not carry its wave layout.
