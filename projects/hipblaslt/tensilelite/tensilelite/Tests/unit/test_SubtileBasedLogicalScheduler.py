@@ -308,11 +308,13 @@ def make_example_granularities_1():
 
 def make_writer_and_tileinfos(kernel, fp4=False):
     """Create writer with register pools and TileInfos for integration tests."""
+    from functools import partial
     from types import SimpleNamespace
     from rocisa import rocIsa
     from rocisa.register import RegisterPool
     from rocisa.enum import RegisterType
     from tensilelite.Common.RegisterPool import allocTmpGpr
+    from tensilelite.KernelWriter import KernelWriter
 
     ri = rocIsa.getInstance()
     import shutil
@@ -340,7 +342,8 @@ def make_writer_and_tileinfos(kernel, fp4=False):
         archCaps={"LDSBankCount": 64, "LDSBankWidth": 4,
                   "HasWmmaArbStallBit": is_gfx1250},
         asmCaps={"HasMFMA": not is_gfx1250,
-                 "HasWMMA_AccImmZero": is_gfx1250},
+                 "HasWMMA_AccImmZero": is_gfx1250,
+                 "ShortBranchMaxLength": ri.getAsmCaps()["ShortBranchMaxLength"]},
         unrollIdx=0,
         laneSGPRCount=1 if is_gfx1250 else 2,
         subtileLdsSwizzle=not is_gfx1250,
@@ -360,6 +363,7 @@ def make_writer_and_tileinfos(kernel, fp4=False):
     writer.allocTmpSgpr = lambda num, alignment=None, tag=None: allocTmpGpr(
         writer.sgprPool, num, writer.states.regCaps["MaxSgpr"], alignment, tag, None)
     writer.loopCounterName = lambda kernel, loopIdx: "LoopCounterL"
+    writer.updateBranchPlaceHolder = partial(KernelWriter.updateBranchPlaceHolder, writer)
     writer.tailLoopBoundaryDtlLoadAB = lambda *a, **kw: MagicMock()
     _label_counters = {}
     def _getNameInc(base):
