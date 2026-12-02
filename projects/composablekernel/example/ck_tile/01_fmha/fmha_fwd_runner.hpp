@@ -744,7 +744,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
 
     // legalize num_splits according to other options (the heuristic's choice, num_splits < 1,
     // is made past the pack_gqa decision below, on the shape the kernel runs)
-    const bool auto_num_splits = num_splits < 1;
+    [[maybe_unused]] const bool auto_num_splits = num_splits < 1; // (read with split-KV only)
     if(128 < num_splits)
     {
         std::cerr << "num_splits greater than 128 is not supported" << std::endl;
