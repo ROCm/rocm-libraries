@@ -431,17 +431,19 @@ namespace TensileLite
             auto batchOffset
                 = [&](size_t b) { return multiplyElementSize(b * g.batchStride, elementBytes); };
             size_t const blockBytes = multiplyElementSize(g.perBatchNative, elementBytes);
-            size_t const bytes      = batchOffset(g.numBatch - 1) + blockBytes;
+            size_t const bytes      = multiplyElementSize(g.totalNative, elementBytes);
             if(mode == BoundsCheckMode::GuardPageBack)
                 return copyGuardPageBackInput(
                     dst, valid, allocationBytes, bytes, hipMemcpyDeviceToDevice);
 
-            auto*       start  = fillBadInputBuffer(dst,
+            auto* start = fillBadInputBuffer(dst,
                                              bad,
                                              allocationBytes,
                                              allocationBytes - bytes,
                                              elementBytes,
                                              hipMemcpyDeviceToDevice);
+            if(bytes == 0)
+                return start;
             auto const* source = static_cast<uint8_t const*>(valid);
             if(g.numBatch == 1 || g.batchStride == g.perBatchNative)
                 hip::CopyBuffer(start, source, bytes, hipMemcpyDeviceToDevice);
@@ -1282,12 +1284,15 @@ namespace TensileLite
                             throw std::runtime_error(s.str().c_str());
                         }
                         pUnit.gpuInput.current = ptr;
-                        std::string n          = "batch" + it.name;
-                        auto        batch_ptr
-                            = allocNewGPUBuffer<void*>(n.c_str(), sizeof(uint8_t*) * m_maxBatch);
-                        if(batch_ptr == nullptr)
-                            throw std::runtime_error("out of batch gpu memory");
-                        pUnit.gpuInput.batch = batch_ptr;
+                        if(m_maxBatch != 0)
+                        {
+                            std::string n         = "batch" + it.name;
+                            auto        batch_ptr = allocNewGPUBuffer<void*>(
+                                n.c_str(), sizeof(uint8_t*) * m_maxBatch);
+                            if(batch_ptr == nullptr)
+                                throw std::runtime_error("out of batch gpu memory");
+                            pUnit.gpuInput.batch = batch_ptr;
+                        }
                     }
                     if(!pUnit.gpuInput.valid)
                     {
@@ -1383,6 +1388,8 @@ namespace TensileLite
                                                          std::vector<size_t> const& batchIdx,
                                                          bool                       required)
         {
+            if(tensor.totalAllocatedElements() == 0)
+                return nullptr;
             BatchedPointersKey key;
             key.base = base;
             float const elementBytes = tensor.elementBytes();

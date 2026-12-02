@@ -2991,6 +2991,57 @@ TEST_F(DataInitializationPackedBatches, SwizzleRealignsSourceNibblesAtKernelByte
         }
 }
 
+TEST_F(DataInitializationPackedBatches, EmptySwizzledInputsHaveNoPhysicalExtent)
+{
+    using TensileLite::Client::BoundsCheckMode;
+    for(bool standalone : {true, false})
+        for(auto mode :
+            {BoundsCheckMode::Disable, BoundsCheckMode::NaN, BoundsCheckMode::GuardPageBack})
+        {
+            SCOPED_TRACE(::testing::Message() << "standalone " << standalone << " bounds " << mode);
+            auto args = makeMinimalClientArgs(0);
+            setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+            for(auto name : {"type", "a-type", "compute-input-type-A"})
+                setOption(args, name, rocisa::DataType::Float4);
+            std::vector<std::vector<size_t>> sizes{{16, 16, 0, 96}};
+            std::vector<std::vector<size_t>> strides{{1, 96, 1536}};
+            if(!standalone)
+            {
+                sizes   = {{16, 16, 2, 128}, {16, 16, 0, 96}, {16, 16, 2, 0}};
+                strides = {{1, 128, 2048}, {1, 96, 1536}, {1, 0, 4096}};
+            }
+            setOption(args, "problem-size", sizes);
+            setOption(args, "a-strides", strides);
+            setOption(args, "swizzle-tensor-a", true);
+            setOption(args, "bounds-check", mode);
+
+            TensileLite::Client::ClientProblemFactory factory(args);
+            DataInitialization                        init(args, factory);
+            for(auto const& p : factory.problems())
+            {
+                SCOPED_TRACE(p->description());
+                auto const& gemm = dynamic_cast<ContractionProblemGemm const&>(*p);
+                init.preProblem(p.get());
+                auto gpu = std::dynamic_pointer_cast<TensileLite::ContractionInputs>(
+                    init.prepareGPUInputs(gemm));
+                ASSERT_TRUE(gpu);
+                if(gemm.a().totalLogicalElements() == 0)
+                {
+                    EXPECT_EQ(gemm.a().totalAllocatedElements(), 0u);
+                    auto const geometry
+                        = TensileLite::Client::detail::swizzleStageGeometry(gemm.a(), true);
+                    EXPECT_EQ(geometry.totalNative, 0u);
+                    EXPECT_EQ(gpu->batchA, nullptr);
+                    if(standalone)
+                        EXPECT_EQ(gpu->a, nullptr);
+                    if(gemm.boundSize(0) == 0)
+                        EXPECT_NE(gpu->d, nullptr);
+                }
+                init.postProblem();
+            }
+        }
+}
+
 TEST(SwizzledStaging, RejectsAStrideThatCannotHoldAPaddedBatch)
 {
     // One padded batch is 4096 elements, but the batches are only 2000 apart: the kernel would step

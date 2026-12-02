@@ -115,6 +115,8 @@ namespace TensileLite
                                                                 size_t                  packK,
                                                                 bool                    padTo64Bytes)
             {
+                if(desc.totalAllocatedElements() == 0)
+                    return 0;
                 // TODO: currently [0][1] = k, (m or n) is based on TN, need to make this generic in the future
                 const auto k         = desc.sizes()[0];
                 const auto m_n       = desc.sizes()[1];
@@ -199,6 +201,8 @@ namespace TensileLite
                 g.perBatchNative         = g.isSubByte
                                                ? size_t(perBatchEff / desc.elementBytes())
                                                : perBatchEff;
+                if(desc.totalAllocatedElements() == 0)
+                    return g;
                 if(g.numBatch > 1 && g.batchStride < g.perBatchNative)
                 {
                     std::stringstream ss;
@@ -244,6 +248,8 @@ namespace TensileLite
                                                               const void*                 src,
                                                               const SwizzleStageGeometry& g)
             {
+                if(g.totalNative == 0)
+                    return {};
                 const auto bytes = static_cast<size_t>(g.effectiveElem);
                 const roc::hostnumerics::ReshapePermutation transform{
                     {g.tiledSize, g.effUnrolled, bytes},
