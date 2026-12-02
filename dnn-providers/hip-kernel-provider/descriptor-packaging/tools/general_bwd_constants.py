@@ -62,6 +62,12 @@ from kernels.common.attention_bwd import (  # noqa: E402
     attn_bwd_params,
 )
 from kernels.common.attention_bwd_aux import CONVERT_VECS  # noqa: E402
+from kernels.common.attention_dense_bwd_dq import (  # noqa: E402
+    attn_dense_bwd_dq_params,
+)
+from kernels.common.attention_dense_bwd_spec import (  # noqa: E402
+    attn_dense_bwd_params,
+)
 from rocke.helpers.attention_band import I32_FAR  # noqa: E402
 
 CONSTANTS_HEADER = "AttentionGeneralBwdConstants.generated.hpp"
@@ -372,15 +378,21 @@ def constants_header() -> str:
         "// f f32, i i32).\n"
     )
     parts.append(_struct("AbiParam", [("std::string_view", "name"), ("char", "kind")]))
-    for stage in STAGES:
-        params = attn_bwd_params(stage)
+    # The general family's launches, then the two the dense route swaps in for
+    # its main and split-dQ launches (their own ABIs, same launch names).
+    abis = [(stage.upper(), attn_bwd_params(stage)) for stage in STAGES]
+    abis += [
+        ("DENSE", attn_dense_bwd_params()),
+        ("DENSE_DQ", attn_dense_bwd_dq_params()),
+    ]
+    for name, params in abis:
         for _n, k in params:
             if k not in _KIND_TYPE:
                 raise AssertionError(f"unknown kernarg kind {k!r}")
         parts.append(
             _array(
                 "AbiParam",
-                f"ABI_{stage.upper()}",
+                f"ABI_{name}",
                 [_init([_str(n), f"'{k}'"]) for n, k in params],
             )
         )

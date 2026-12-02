@@ -600,6 +600,26 @@ TEST(TestAttentionGeneralBwdGeometry, EveryTunedEntryIsFoundByItsId)
         << "id 0 is the class default, not an entry";
 }
 
+// The dense route's two launches. No tuned dense key is admissible yet, so the catalog has no
+// dense row and no plan reaches these; the test calls the kernarg builders directly so the ABI
+// they fill is checked now rather than when the first dense key lands. `ordered` is the same
+// check a real launch goes through: every ABI name set once, with its kind, and nothing else.
+TEST(TestAttentionGeneralBwdGeometry, DenseKernargsFillTheirAbiInOrder)
+{
+    general_bwd::PlanInput input;
+    input.b = 3;
+    general_bwd::detail::PlanValues values;
+    values.in = &input;
+
+    const auto main = general_bwd::detail::denseMainKernargs(values).ordered(generated::ABI_DENSE);
+    EXPECT_TRUE(std::holds_alternative<std::vector<general_bwd::Kernarg>>(main))
+        << std::get<std::string>(main);
+
+    const auto dq = general_bwd::detail::denseDqKernargs(values).ordered(generated::ABI_DENSE_DQ);
+    EXPECT_TRUE(std::holds_alternative<std::vector<general_bwd::Kernarg>>(dq))
+        << std::get<std::string>(dq);
+}
+
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR

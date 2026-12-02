@@ -1866,6 +1866,20 @@ it only serves cells the general family already declares.
   runtime-shape dense body would be a new body (the lengths as kernargs lose
   the compile-time classification) and is not built; the general family
   serves every shape outside the tuned dense keys.
+* **The hipDNN AOT overlay** (AICK-3063). The dense family reaches hipDNN
+  through the general family's engine, `hipkernel:AttentionGeneralBwd`, as
+  extra kernels of its `main` slot: one exact-shape kernel per tuned dense key
+  in that arch's `dense_*` packs, and every other shape on general. The
+  catalog model was decided between shipping the tuned keys and making the
+  dense backward runtime-shaped with a bucketed catalog; the second is the new
+  body above, not a packaging choice, so the overlay ships the tuned keys. The
+  engine's own pick stays the general plan and a dense kernel is offered only
+  where its plan reproduces that pick's prep launch and workspace, since the
+  slot shares one of each. A dense winner on another `dq_mode`, `dkv_mode` or
+  `g_split` is therefore unservable there, which is what the sweep's
+  engine-pinned lane (9.2, `--dense-engine-pin`) exists to avoid. The engine
+  declines persistent dense kernels: their grid is sized from the device CU
+  count, which no hipDNN request carries.
 * **Tuning.** The sweep's dense slices (9.2) take the general funnel's
   survivors onto the dense route, vary the dense-only knobs in the runtime
   stage and confirm the best dense candidate against the general winner; a

@@ -206,6 +206,7 @@ _DENSE_KEY = (
     (4096, 4096, 64, 8, 128, "bf16", "bshd", "causal_tl", (-1, 0, False)),
 )
 _DENSE_CODES = (
+    "DENSE_PERSISTENT",
     "DENSE_INELIGIBLE",
     "DENSE_UNTUNED",
     "DENSE_UNPLANNABLE",

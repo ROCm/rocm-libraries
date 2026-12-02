@@ -618,6 +618,9 @@ hipdnn_plugin_sdk::ingestor::MetadataValue
         {"dkv_mode", {"direct", "atomic"}},
         {"mask_class", {"none", "band"}},
         {"dq_mode", {"atomic", "split"}},
+        {"family", {"general", "dense"}},
+        // "" is the layout a general kernel states, so its counterpart is a dense one
+        {"layout", {"", "bshd"}},
     };
     const auto pair = spellings.find(field);
     if(pair == spellings.end())
