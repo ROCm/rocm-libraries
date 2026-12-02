@@ -769,6 +769,45 @@ namespace rocisa
         }
     };
 
+    // Width-neutral wave-mask AND: picks s_and_b32 / s_and_b64 from the wave size
+    // at construction time (mirrors SSetMask). Lets the front-end stop hard-selecting
+    // SAndB32/SAndB64 by WavefrontSize.
+    struct SAndMask : public CommonInstruction
+    {
+        SAndMask(const std::shared_ptr<Container>& dst,
+                 const InstructionInput&           src0,
+                 const InstructionInput&           src1,
+                 const std::string&                comment = "")
+            : CommonInstruction(InstType::INST_B64,
+                                dst,
+                                {src0, src1},
+                                std::nullopt,
+                                std::nullopt,
+                                std::nullopt,
+                                comment)
+        {
+            if(kernel().wavefront == 32)
+            {
+                instType = InstType::INST_B32;
+                setInst("s_and_b32");
+            }
+            else
+            {
+                setInst("s_and_b64");
+            }
+        }
+
+        SAndMask(const SAndMask& other)
+            : CommonInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SAndMask>(*this);
+        }
+    };
+
     struct SAndN2B32 : public CommonInstruction
     {
         SAndN2B32(const std::shared_ptr<Container>& dst,
@@ -878,6 +917,43 @@ namespace rocisa
         std::shared_ptr<Item> clone() const override
         {
             return std::make_shared<SOrB64>(*this);
+        }
+    };
+
+    // Width-neutral wave-mask OR: picks s_or_b32 / s_or_b64 from the wave size.
+    struct SOrMask : public CommonInstruction
+    {
+        SOrMask(const std::shared_ptr<Container>& dst,
+                const InstructionInput&           src0,
+                const InstructionInput&           src1,
+                const std::string&                comment = "")
+            : CommonInstruction(InstType::INST_B64,
+                                dst,
+                                {src0, src1},
+                                std::nullopt,
+                                std::nullopt,
+                                std::nullopt,
+                                comment)
+        {
+            if(kernel().wavefront == 32)
+            {
+                instType = InstType::INST_B32;
+                setInst("s_or_b32");
+            }
+            else
+            {
+                setInst("s_or_b64");
+            }
+        }
+
+        SOrMask(const SOrMask& other)
+            : CommonInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SOrMask>(*this);
         }
     };
 
@@ -1255,6 +1331,41 @@ namespace rocisa
         }
     };
 
+    // Width-neutral scalar move: picks s_mov_b32 / s_mov_b64 from the wave size at
+    // construction time. Unlike SSetMask (which is "Scalar Other" + IF_HasSideEffect
+    // for exec/mask writes), this mirrors SMovB32/B64 exactly (Scalar Move + IF_SALU)
+    // so the front-end can stop hard-selecting SMovB32/SMovB64 by WavefrontSize without
+    // changing logical-IR scheduling metadata.
+    struct SMovMask : public CommonInstruction
+    {
+        SMovMask(const std::shared_ptr<Container>& dst,
+                 const InstructionInput&           src,
+                 const std::string&                comment = "")
+            : CommonInstruction(
+                InstType::INST_B64, dst, {src}, std::nullopt, std::nullopt, std::nullopt, comment)
+        {
+            if(kernel().wavefront == 32)
+            {
+                instType = InstType::INST_B32;
+                setInst("s_mov_b32");
+            }
+            else
+            {
+                setInst("s_mov_b64");
+            }
+        }
+
+        SMovMask(const SMovMask& other)
+            : CommonInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SMovMask>(*this);
+        }
+    };
+
     struct SCMovB32 : public CommonInstruction
     {
         SCMovB32(const std::shared_ptr<Container>& dst,
@@ -1322,6 +1433,46 @@ namespace rocisa
             //   } else {
             //     s0 = s0
             //   }
+            auto params = CommonInstruction::getSrcParams();
+            if(dst)
+                params.push_back(dst);
+            return params;
+        }
+    };
+
+    // Width-neutral conditional wave-mask move: picks s_cmov_b32 / s_cmov_b64 from
+    // the wave size (dst is also a src, as in SCMovB32/B64).
+    struct SCMovMask : public CommonInstruction
+    {
+        SCMovMask(const std::shared_ptr<Container>& dst,
+                  const InstructionInput&           src,
+                  const std::string&                comment = "")
+            : CommonInstruction(
+                InstType::INST_B64, dst, {src}, std::nullopt, std::nullopt, std::nullopt, comment)
+        {
+            if(kernel().wavefront == 32)
+            {
+                instType = InstType::INST_B32;
+                setInst("s_cmov_b32");
+            }
+            else
+            {
+                setInst("s_cmov_b64");
+            }
+        }
+
+        SCMovMask(const SCMovMask& other)
+            : CommonInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SCMovMask>(*this);
+        }
+
+        std::vector<InstructionInput> getSrcParams() const override
+        {
             auto params = CommonInstruction::getSrcParams();
             if(dst)
                 params.push_back(dst);
@@ -1435,6 +1586,43 @@ namespace rocisa
         }
     };
 
+    // Width-neutral bit-field-mask: picks s_bfm_b32 / s_bfm_b64 from the wave size.
+    struct SBfmMask : public CommonInstruction
+    {
+        SBfmMask(const std::shared_ptr<Container>& dst,
+                 const InstructionInput&           src0,
+                 const InstructionInput&           src1,
+                 const std::string&                comment = "")
+            : CommonInstruction(InstType::INST_B64,
+                                dst,
+                                {src0, src1},
+                                std::nullopt,
+                                std::nullopt,
+                                std::nullopt,
+                                comment)
+        {
+            if(kernel().wavefront == 32)
+            {
+                instType = InstType::INST_B32;
+                setInst("s_bfm_b32");
+            }
+            else
+            {
+                setInst("s_bfm_b64");
+            }
+        }
+
+        SBfmMask(const SBfmMask& other)
+            : CommonInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SBfmMask>(*this);
+        }
+    };
+
     struct SFlbitI32B32 : public CommonInstruction
     {
         SFlbitI32B32(const std::shared_ptr<Container>& dst,
@@ -1545,6 +1733,37 @@ namespace rocisa
         }
     };
 
+    // Width-neutral AND-save-exec: picks s_and_saveexec_b32 / _b64 from the wave size.
+    struct SAndSaveExecMask : public CommonInstruction
+    {
+        SAndSaveExecMask(const std::shared_ptr<Container>& dst,
+                         const InstructionInput&           src,
+                         const std::string&                comment = "")
+            : CommonInstruction(
+                InstType::INST_B64, dst, {src}, std::nullopt, std::nullopt, std::nullopt, comment)
+        {
+            if(kernel().wavefront == 32)
+            {
+                instType = InstType::INST_B32;
+                setInst("s_and_saveexec_b32");
+            }
+            else
+            {
+                setInst("s_and_saveexec_b64");
+            }
+        }
+
+        SAndSaveExecMask(const SAndSaveExecMask& other)
+            : CommonInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SAndSaveExecMask>(*this);
+        }
+    };
+
     struct SOrSaveExecB32 : public CommonInstruction
     {
         SOrSaveExecB32(const std::shared_ptr<Container>& dst,
@@ -1586,6 +1805,37 @@ namespace rocisa
         std::shared_ptr<Item> clone() const override
         {
             return std::make_shared<SOrSaveExecB64>(*this);
+        }
+    };
+
+    // Width-neutral OR-save-exec: picks s_or_saveexec_b32 / _b64 from the wave size.
+    struct SOrSaveExecMask : public CommonInstruction
+    {
+        SOrSaveExecMask(const std::shared_ptr<Container>& dst,
+                        const InstructionInput&           src,
+                        const std::string&                comment = "")
+            : CommonInstruction(
+                InstType::INST_B64, dst, {src}, std::nullopt, std::nullopt, std::nullopt, comment)
+        {
+            if(kernel().wavefront == 32)
+            {
+                instType = InstType::INST_B32;
+                setInst("s_or_saveexec_b32");
+            }
+            else
+            {
+                setInst("s_or_saveexec_b64");
+            }
+        }
+
+        SOrSaveExecMask(const SOrSaveExecMask& other)
+            : CommonInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SOrSaveExecMask>(*this);
         }
     };
 

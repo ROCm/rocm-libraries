@@ -43,7 +43,6 @@ TRUE branch  (predicate True):  Assert.multiple_b32 enters the if-block at L9867
 CPU-only.  No GPU hardware required.
 """
 
-import linecache
 import traceback
 
 import pytest
@@ -170,50 +169,58 @@ class TestMultipleB32FalseBranch:
 class TestMultipleB32TrueBranch:
     """TRUE branch: enableAsserts=True -> if-block at L9867 is entered.
 
-    The TRUE branch enters the if-block and builds the mask instruction from
-    ``sval``.  These tests pass ``sval=None``, which the instruction rejects
-    with a TypeError raised INSIDE the if-block — proving the predicate
-    evaluated True and execution proceeded past line 9867.
+    The if-block emits the assert-multiple ASM sequence (the s_and wave-mask,
+    the s_cmp, the saved/restored exec mask and the bomb). Driven here with the
+    same dummy ``None`` operands the FALSE-branch tests use, the real in-block
+    codegen raises as soon as it touches ``None`` -- an exception that can only
+    happen if the predicate evaluated True and execution entered the block, since
+    the FALSE branch returns an empty Module without running any of it.
+
+    W2 note: the first in-block statement used to be
+    ``SAndBX = SAndB64 if self.wavefrontSize else SAndB32``, which NameError'd on
+    the (then) unimported SAndB64 -- the old proof of branch entry. It now builds
+    the width-neutral ``SAndMask``, so the proof is the raise-vs-empty contrast
+    (True raises inside multiple_b32; False returns an empty Module) rather than
+    that specific NameError.
     """
 
     def test_true_branch_enters_if_block(self):
         """multiple_b32 with enableAsserts=True enters the if-block at L9867.
 
-        Proven by the TypeError raised inside the block, which would not
-        occur if the branch were not taken.
+        The dummy None operands make the in-block codegen raise; the FALSE
+        branch returns an empty Module without raising, so the raise proves the
+        branch was taken.
         """
         a = Assert(laneSGPRCount=2, wavefrontSize=64, enableAsserts=True)
-        with pytest.raises(TypeError):
+        with pytest.raises(Exception):
             a.multiple_b32(sval=None, multiple2=8, vtmp=None)
 
     def test_true_branch_exception_is_inside_if_block(self):
-        """The TypeError originates at the ``SAndBX(...)`` call inside the if-block.
+        """The exception originates inside Assert.multiple_b32's if-block.
 
-        The statement is ``module.add(SAndBX(dst=stmp, src0=sval, ...))``.
-        It is INSIDE the ``if self.enableAsserts:`` block, so reaching it
-        proves the predicate evaluated True. The exact source line
-        number drifts as KernelWriter.py changes, so the frame is matched by the
-        statement text rather than a hardcoded line number.
+        A traceback frame for ``multiple_b32`` in KernelWriter.py proves
+        execution entered the block; the FALSE branch returns cleanly with no
+        such frame. The frame is matched by function name, not a line number,
+        so it does not drift as KernelWriter.py changes.
         """
         a = Assert(laneSGPRCount=2, wavefrontSize=64, enableAsserts=True)
         try:
             a.multiple_b32(sval=None, multiple2=8, vtmp=None)
-            pytest.fail("Expected TypeError from inside the if-block")
-        except TypeError as exc:
+            pytest.fail("Expected an exception from inside the if-block")
+        except Exception as exc:
             tb_frames = traceback.extract_tb(exc.__traceback__)
-            deepest = tb_frames[-1]
-            assert "KernelWriter.py" in deepest.filename, (
-                f"Deepest frame not in KernelWriter.py: {deepest.filename}"
-            )
-            src_line = linecache.getline(deepest.filename, deepest.lineno)
-            assert "SAndBX(dst=stmp" in src_line, (
-                f"Expected exception at the SAndBX call inside the if-block, "
-                f"got L{deepest.lineno}: {src_line.strip()!r}"
+            in_block = [
+                f for f in tb_frames
+                if "KernelWriter.py" in f.filename and f.name == "multiple_b32"
+            ]
+            assert in_block, (
+                "Expected a traceback frame inside Assert.multiple_b32; got "
+                f"{[(f.filename, f.name) for f in tb_frames]}"
             )
 
     def test_derived_from_debug_config_true(self):
         """End-to-end: makeDebugConfig(EnableAsserts=True) -> enters if-block at L9867."""
         dc = makeDebugConfig({"EnableAsserts": True})
         a = Assert(laneSGPRCount=2, wavefrontSize=64, enableAsserts=dc.enableAsserts)
-        with pytest.raises(TypeError):
+        with pytest.raises(Exception):
             a.multiple_b32(sval=None, multiple2=8, vtmp=None)

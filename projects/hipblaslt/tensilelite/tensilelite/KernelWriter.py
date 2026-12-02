@@ -46,6 +46,7 @@ from .ir import BranchInstruction, BufferLoadB128, BufferLoadB192, BufferLoadB32
   GlobalLoadB64, GlobalLoadB96, GlobalLoadD16B16, GlobalLoadD16U8, GlobalLoadD16HIU8, \
   GlobalStoreB128, GlobalStoreB32, GlobalStoreB64, Instruction, MacroInstruction, \
   MFMAInstruction, MXMFMAInstruction, SAddU32, SAndB32, SBarrier, SBranch, SCBranchSCC0, SCBranchSCC1, SCBranchVCCNZ, SCmpEQU32, SCmpEQU64, SCmpGeU32, SCmpLeU32, \
+  SMovMask, SAndMask, SCMovMask, SAndSaveExecMask, SOrSaveExecMask, \
   SCSelectB32, SLShiftLeftB32, SLShiftRightB32, SMFMAInstruction, SMovB32, SMovB64, SNop, SEndpgm, SOrB32, SSetPrior, SSetRegIMM32B32, SSubU32, SWaitCnt, SWaitAlu, \
   SLongBranchPositive, VFmaMixF32, VMadMixF32, VMovB32, VAndB32, VCmpEQU32, VCndMaskB32, VMovB64, VNop, VReadfirstlaneB32, TensorLoadToLds, TensorStoreFromLds, SCMovB32, SCMovB64, t16
 from .ir import sched_is_mfma, sched_is_smfma, sched_is_mxmfma, sched_is_tensor_load_to_lds
@@ -13967,8 +13968,7 @@ class Assert():
         assert issubclass(inst, VCmpXInstruction)
         module = Module("assertCmpCommon")
         if self.enableAsserts:
-            SOrSaveExecBX = SOrSaveExecB64 if self.wavefrontSize == 64 else SOrSaveExecB32
-            module.add(SOrSaveExecBX(dst=sgpr("SaveExecMask",self.laneSGPRCount), src=0, \
+            module.add(SOrSaveExecMask(dst=sgpr("SaveExecMask",self.laneSGPRCount), src=0, \
                 comment="assert: saved execmask"))
             # true16: 16-bit compares need a .l/.h suffix on their vgpr operands.
             # Tag .l on NoSDWA (no-op on legacy); only vgpr operands are tagged.
@@ -13979,7 +13979,7 @@ class Assert():
                     val1 = t16(val1, HighBitSel.LOW)
             module.add(inst(dst=VCC(), src0=val0, src1=val1, comment="v_cmp")) # type: ignore
             module.add(self.assertCommon(vtmp, cookie))
-            module.add(SOrSaveExecBX(dst=VCC(), src=sgpr("SaveExecMask",self.laneSGPRCount), \
+            module.add(SOrSaveExecMask(dst=VCC(), src=sgpr("SaveExecMask",self.laneSGPRCount), \
                 comment="assert: restore execmask"))
         return module
 
@@ -14029,22 +14029,20 @@ class Assert():
         if self.enableAsserts:
 
             stmp = sgpr("SaveExecMask") # repurpose to get a tmp sgpr
-            SAndBX = SAndB64 if self.wavefrontSize else SAndB32
-            module.add(SAndBX(dst=stmp, src0=sval, src1=multiple2-1, comment="mask" ))
+            # Width-neutral wave-mask ops (W2): rocisa ctor picks b32/b64 from the wave
+            # size, so we no longer hard-select by self.wavefrontSize (which was also a
+            # latent bug here: `if self.wavefrontSize` is truthy for wave32 too).
+            module.add(SAndMask(dst=stmp, src0=sval, src1=multiple2-1, comment="mask" ))
             module.add(SCmpEQU32(src0=stmp, src1=0, comment="if maskedBits==0 then SCC=1 == no fault" ))
-            SMovBX = SMovB64 if self.wavefrontSize else SMovB32
-            module.add(SMovBX(dst=sgpr("SaveExecMask",self.laneSGPRCount), src=-1))
-            SCMovBX= SCMovB64 if self.wavefrontSize else SCMovB32
-            module.add(SCMovBX(dst=sgpr("SaveExecMask", self.laneSGPRCount),  src=0, comment="Clear exec mask"))
+            module.add(SMovMask(dst=sgpr("SaveExecMask",self.laneSGPRCount), src=-1))
+            module.add(SCMovMask(dst=sgpr("SaveExecMask", self.laneSGPRCount),  src=0, comment="Clear exec mask"))
 
-            SAndSaveExecBX = SAndSaveExecB64 if self.wavefrontSize else SAndSaveExecB32
-            module.add(SAndSaveExecBX(dst=sgpr("SaveExecMask",self.laneSGPRCount), src=sgpr("SaveExecMask",self.laneSGPRCount), \
+            module.add(SAndSaveExecMask(dst=sgpr("SaveExecMask",self.laneSGPRCount), src=sgpr("SaveExecMask",self.laneSGPRCount), \
                 comment="assert: saved execmask"))
 
             module.add(self.assertCommon(vtmp, cookie))
 
-            SOrSaveExecBX = SOrSaveExecB64 if self.wavefrontSize else SOrSaveExecB32
-            module.add(SOrSaveExecBX(dst=VCC(), src=sgpr("SaveExecMask",self.laneSGPRCount), \
+            module.add(SOrSaveExecMask(dst=VCC(), src=sgpr("SaveExecMask",self.laneSGPRCount), \
                 comment="assert: restore execmask"))
 
         return module

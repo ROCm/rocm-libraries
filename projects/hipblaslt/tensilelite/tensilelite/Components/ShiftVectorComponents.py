@@ -25,7 +25,7 @@
 from rocisa.code import Label, Module
 from rocisa.container import VCC, DSModifiers, vgpr, sgpr, ContinuousRegister
 from rocisa.instruction import DSBPermuteB32, SBranch, SCBranchVCCNZ, \
-                                SMovB32, SMovB64, SNop, \
+                                SMovMask, SOrSaveExecMask, SMovB32, SMovB64, SNop, \
                                 SOrSaveExecB32, SOrSaveExecB64, SWaitCnt, \
                                 VAddCOU32, \
                                 VAndB32, VCmpEQU32, VCmpLtU32, VCmpXEqU32, \
@@ -182,7 +182,7 @@ class ShiftVectorComponentsVALU(ShiftVectorComponents):
 
                     # end shift reset mask and jump out
                     all1mask = "0xFFFFFFFF" if (kernel["WavefrontSize"] == 32) else "0xFFFFFFFFFFFFFFFF"
-                    SOrSaveExecBX = SOrSaveExecB64 if kernel["WavefrontSize"] == 64 else SOrSaveExecB32
+                    SOrSaveExecBX = SOrSaveExecMask
                     module.add(SMovB32(sgpr(tmpSgpr, writer.states.laneSGPRCount), all1mask, "to restore all threads active"))
                     module.add(SOrSaveExecBX(dst=VCC(), src=sgpr(tmpSgpr, writer.states.laneSGPRCount), comment="all threads active"))
                     module.add(SBranch(labelName=svrLabels[glvw-1].getLabelName(), comment="done shifting" ))
@@ -518,8 +518,8 @@ class ShiftVectorComponentsMFMA(ShiftVectorComponents):
 
                                 # end shift reset mask and jump out
                                 all1mask = "0xFFFFFFFF" if (kernel["WavefrontSize"] == 32) else "0xFFFFFFFFFFFFFFFF"
-                                SMovBX = SMovB64 if kernel["WavefrontSize"] == 64 else SMovB32
-                                SOrSaveExecBX = SOrSaveExecB64 if kernel["WavefrontSize"] == 64 else SOrSaveExecB32
+                                SMovBX = SMovMask
+                                SOrSaveExecBX = SOrSaveExecMask
                                 module.add(SMovBX(dst=sgpr(tmpSgpr, writer.states.laneSGPRCount), src=all1mask, comment="to restore all threads active"))
                                 module.add(SOrSaveExecBX(dst=VCC(), src=sgpr(tmpSgpr,writer.states.laneSGPRCount), comment="all threads active"))
                                 label_name = glvwLabels[glvw-1].getLabelName().replace("label_", "")
@@ -757,8 +757,8 @@ class ShiftVectorComponentsMFMA(ShiftVectorComponents):
 
                                 if not skip:
                                     all1mask = "0xFFFFFFFF" if (kernel["WavefrontSize"] == 32) else "0xFFFFFFFFFFFFFFFF"
-                                    SMovBX = SMovB64 if kernel["WavefrontSize"] == 64 else SMovB32
-                                    SOrSaveExecBX = SOrSaveExecB64 if kernel["WavefrontSize"] == 64 else SOrSaveExecB32
+                                    SMovBX = SMovMask
+                                    SOrSaveExecBX = SOrSaveExecMask
                                     module.add(SMovBX(dst=sgpr(tmpSgpr, writer.states.laneSGPRCount), src=all1mask, comment="to restore all threads active"))
                                     module.add(SOrSaveExecBX(dst=VCC(), src=sgpr(tmpSgpr,writer.states.laneSGPRCount), comment="all threads active"))
                                     module.add(SNop(waitState=3, comment="wait for exec mask"))

@@ -81,7 +81,7 @@ def asm_func(func_name: str, module: Module):
 
 @contextmanager
 def auto_exec_scope(sgpr_pool: RegisterPool, module: Module, wavefront_size: int):
-    SMovBX = ri.SMovB64 if wavefront_size == 64 else ri.SMovB32
+    SMovBX = ri.SMovMask
     laneSGPRCount = 2 if wavefront_size == 64 else 1
     try:
         tmp_exec_reg_idx = sgpr_pool.checkOutAligned(laneSGPRCount, laneSGPRCount)
@@ -109,8 +109,8 @@ class SoftmaxKernelGenerator:
         self.num_workitems = num_workitems
         self.wavefront_size = wavefront_size
         self.laneSGPRCount = 2 if wavefront_size == 64 else 1
-        self.SMovBX = ri.SMovB64 if wavefront_size == 64 else ri.SMovB32
-        self.SAndBX = ri.SAndB64 if wavefront_size == 64 else ri.SAndB32
+        self.SMovBX = ri.SMovMask
+        self.SAndBX = ri.SAndMask
         self.srdUpperValue = SrdUpperValue(isa)
         self.sgpr_pool = RegisterPool(18, RegisterType.Sgpr, True)
         self.vgpr_pool = RegisterPool(10, RegisterType.Vgpr, True)

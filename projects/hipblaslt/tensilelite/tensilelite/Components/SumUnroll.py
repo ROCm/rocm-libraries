@@ -26,7 +26,7 @@ from rocisa.code import RegSet, Module
 from rocisa.container import EXEC, vgpr, sgpr, DSModifiers, ContinuousRegister
 from rocisa.enum import HighBitSel, SelectBit
 from rocisa.instruction import SBarrier, \
-    SMovB32, SSetMask, SWaitCnt, VAddF32, VAddU32, VCmpXEqU32, \
+    SMovB32, SMovMask, SWaitCnt, VAddF32, VAddU32, VCmpXEqU32, \
     VDot2F32BF16, VDot2F32F16, VLShiftLeftB32, VMovB32, VCvtBF16toFP32, \
     ECvtF16toF32, ECvtPkFP8toF32, ECvtPkBF8toF32
 from rocisa.functions import vectorStaticDivide, vectorStaticRemainder, vectorStaticMultiply
@@ -340,6 +340,6 @@ class SumUnrollMfma(SumUnroll):
                 idx += 1
         # tReg
         writer.vgprPool.checkIn(tReg)
-        imod.add(SSetMask(dst=EXEC(), src=-1, comment="reset mask" ))
+        imod.add(SMovMask(dst=EXEC(), src=-1, comment="reset mask" ))
         # For later write in Global Write Batch
         return imod

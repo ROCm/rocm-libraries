@@ -57,8 +57,9 @@ from .ir import BranchInstruction, BufferLoadB128, BufferLoadB32, \
   SCmpKGeU32, SCmpKGtU32, SCmpKLGU32, SCmpLeI32, SCmpLeU32, SCmpLgU32, SCmpLtU32, SCmpLtI32, \
   SEndpgm, SFf1B32, SGetRegB32, SFlbitI32B32, SLShiftLeft2AddU32, SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, \
   SLShiftRightB64, SLoadB32, SLoadB64, SLoadB128, SMFMAInstruction, SMemLoadInstruction, SMaxI32, SMaxU32, SMinI32, \
+  SMovMask, SAndMask, SOrSaveExecMask, \
   SMinU32, SMovB32, SMovB64, SMulHIU32, SMulI32, SNop, SOrB32, SOrB64, SOrSaveExecB32, \
-  SOrSaveExecB64, SSExtI16toI32, SSetMask, SSetPCB64, SSetRegIMM32B32, SSetPrior, SSleep, SSubBU32, SSubI32, SSubU32, SSubU64, SSetVgprMsb,\
+  SOrSaveExecB64, SSExtI16toI32, SSetPCB64, SSetRegIMM32B32, SSetPrior, SSleep, SSubBU32, SSubI32, SSubU32, SSubU64, SSetVgprMsb,\
   SWaitCnt, SWaitAlu, SXorB32, VAShiftRightI32, VAccvgprReadB32, VAccvgprWrite, VAccvgprWriteB32, \
   VAdd3U32, VAddCCOU32, VAddCOU32, VAddF32, VAddF64, VAddLShiftLeftU32, VAddU32, VAndB32, \
   VBfeU32, VBfiB32, VSwapB32, VCmpEQI32, VCmpEQU32, VCmpGEI32, VCmpGEU32, VCmpGtU32, VCmpGTI32, VCmpLeI32, VCmpLtI32, \
@@ -3724,7 +3725,7 @@ class KernelWriterAssembly(KernelWriter):
       module.add(SCmpEQU64(src0=sgpr(sAddr, 2), src1=0, comment="ProbeAddr == 0 ?"))
       module.add(SCBranchSCC1(labelName=skipLabel.getLabelName(), comment="no probe"))
       module.add(VMovB32(dst=vgpr(vEpoch), src=sgpr(sEpoch), comment="ProbeEpoch"))
-      execMovInst = SMovB32 if kernel["WavefrontSize"] == 32 else SMovB64
+      execMovInst = SMovMask
       module.add(VCmpXEqU32(dst=EXEC(), src0=vgpr("Serial"), src1=0, comment="thread 0 stores"))
       module.add(VCmpXGtU32(dst=EXEC(), src0=8, src1=sgpr(sId), comment="mapped CU (XCC < 8)"))
       module.add(SNop(waitState=4, comment="VALU write exec -> VMEM"))
@@ -12137,8 +12138,8 @@ class KernelWriterAssembly(KernelWriter):
       with self.allocTmpSgpr(sgprCnt, tag="closeLoop_tmpSgprInfo3") as tmpSgprInfo:
         fullExec = tmpSgprInfo.idx
         activeMask    = "0xFFFFFFFF" if (waveSize == 32) else "0xFFFFFFFFFFFFFFFF"
-        SMovBX        = SMovB32 if (waveSize == 32) else SMovB64
-        SOrSaveExecBX = SOrSaveExecB32 if (waveSize == 32) else SOrSaveExecB64
+        SMovBX        = SMovMask
+        SOrSaveExecBX = SOrSaveExecMask
         module.add(SMovBX(dst=sgpr(fullExec,sgprCnt), src=activeMask, comment="restore all threads active"))
         module.add(SOrSaveExecBX (dst=sgpr(fullExec,sgprCnt), src=sgpr(fullExec,sgprCnt), comment="full mask -> exec" ))
     return module
@@ -14965,7 +14966,7 @@ class KernelWriterAssembly(KernelWriter):
         sgprCnt = self.states.laneSGPRCount
         waveSize = kernel["WavefrontSize"]
         activeMask = "0xFFFFFFFF" if (waveSize == 32) else "0xFFFFFFFFFFFFFFFF"
-        SMovBX     = SMovB32 if (waveSize == 32) else SMovB64
+        SMovBX     = SMovMask
         module.add(SMovBX(dst=sgpr(fullExec,sgprCnt), src=activeMask, comment="to restore all threads active"))
         bpeVgpr = self.vgprPool.checkOut(1, "bpeVgpr")
         module.add(VMovB32(dst=vgpr(bpeVgpr), src=int(tP["bpeGR"]), comment="bpeGR"))
@@ -15375,7 +15376,7 @@ class KernelWriterAssembly(KernelWriter):
                             comment="load %u flat value(s)"%(numElementsPerLoad), scope=scope, th=th, nv=nv))
 
                   # restore full exec mask
-                  SOrSaveExecBX = SOrSaveExecB32 if self.states.kernel["WavefrontSize"] == 32 else SOrSaveExecB64
+                  SOrSaveExecBX = SOrSaveExecMask
                   module.add(SOrSaveExecBX(dst=VCC(), src=sgpr(fullExec,self.states.laneSGPRCount), comment="all threads active"))
 
                   # increment address by numElementsPerLoad elements
@@ -20079,7 +20080,7 @@ class KernelWriterAssembly(KernelWriter):
 
           module.add(VCmpLtU32(dst=sgpr(tmpS01,self.states.laneSGPRCount), src0=vgpr(coord0), src1=sizeBoundary[0], comment="coord0 < size0" ))
           module.add(VCmpLtU32(dst=sgpr(tmpS23,self.states.laneSGPRCount), src0=vgpr(coord1), src1=sizeBoundary[1], comment="coord1 < size1" ))
-          SAndBX = SAndB32 if self.states.kernel["WavefrontSize"] == 32 else SAndB64
+          SAndBX = SAndMask
           module.add(SAndBX(
                       dst=sgpr(tmpS23,self.states.laneSGPRCount),
                       src0=sgpr(tmpS01,self.states.laneSGPRCount),
@@ -24785,7 +24786,7 @@ class KernelWriterAssembly(KernelWriter):
           tmpVgprN += tmpVgprNStep
           globalOffset += biasBpe
       if partialPass:
-        module.add(SSetMask(dst=EXEC(), src=-1, comment="reset bias tile lane mask"))
+        module.add(SMovMask(dst=EXEC(), src=-1, comment="reset bias tile lane mask"))
     if passSerialVgpr is not None:
       self.vgprPool.checkIn(passSerialVgpr)
     return module
@@ -24881,7 +24882,7 @@ class KernelWriterAssembly(KernelWriter):
     mod.add(SCBranchSCC1(label_wave_end.getLabelName()))
     mod.add(SLShiftLeftB32(sgpr("Tmp"), 1, sgpr("Offset")))
     laneSGPRCount = 1 if wave_size == 32 else 2
-    SAndBX = SAndB32 if wave_size == 32 else SAndB64
+    SAndBX = SAndMask
     mod.add(VCmpLtU32(sgpr("Tmp+2", laneSGPRCount), vgpr("Widx"), sgpr("Tmp")))
     mod.add(VCmpGEU32(sgpr("Tmp+4", laneSGPRCount), vgpr("Widx"), sgpr("Offset")))
     mod.add(SAndBX(VCC(), sgpr("Tmp+2", laneSGPRCount), sgpr("Tmp+4", laneSGPRCount)))
@@ -25235,7 +25236,7 @@ class KernelWriterAssembly(KernelWriter):
       return module
     with logical_region("shiftVector"):
       self._flipInstructionsToLeaves(module,
-                                     skipExtra=(SWaitCnt, SNop, SOrSaveExecB32, SOrSaveExecB64))
+                                     skipExtra=(SWaitCnt, SNop, SOrSaveExecB32, SOrSaveExecB64, SOrSaveExecMask))
     return module
 
   def _flipInstructionsToLeaves(self, module, skipExtra=()):

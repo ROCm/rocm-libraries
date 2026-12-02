@@ -22,7 +22,8 @@
 
 from rocisa.code import Module
 from rocisa.container import EXEC, VCC, vgpr, sgpr
-from rocisa.instruction import MacroInstruction, SAddCU32, SAddU32, SAndB32, \
+from rocisa.instruction import SMovMask, SAndMask, \
+    MacroInstruction, SAddCU32, SAddU32, SAndB32, \
     SAndB64, SLShiftLeftB32, SMovB32, SMovB64, SMulI32, SSubBU32, SSubU32, \
     VAddCCOU32, VAddCOU32, VAddI32, VAddU32, VAndB32, VBfiB32, \
     VCmpEQU32, VCmpGtU32, VCmpLtU32, VCmpXNeU32, VCndMaskB32, VLShiftLeftB32, \
@@ -652,16 +653,16 @@ class AddrCalculation:
 
                 module.add(VCmpLtU32(dst=sgpr(tmpS01,laneSGPRCount), src0=vgpr(self.coord0Vgpr), src1=sizeBoundary[0], comment="coord0 < size0" ))
                 module.add(VCmpLtU32(dst=sgpr(mask,laneSGPRCount), src0=vgpr(self.coord1Vgpr), src1=sizeBoundary[1], comment="coord1 < size1" ))
-                SAndX = SAndB64 if wavefrontSize == 64 else SAndB32
+                SAndX = SAndMask
                 module.add(SAndX(dst=sgpr(mask,laneSGPRCount), src0=sgpr(tmpS01,laneSGPRCount), src1=sgpr(mask,laneSGPRCount), comment="in0 && in1" ))
         else:
             module.add(VCmpLtU32(dst=sgpr(tmpS01,laneSGPRCount), src0=vgpr(self.coord0Vgpr), src1=sgpr("SizesFree+0"), comment="coord0 < size0" ))
             module.add(VCmpLtU32(dst=sgpr(tmpS23,laneSGPRCount), src0=vgpr(self.coord1Vgpr), src1=sgpr("SizesFree+1"), comment="coord1 < size1" ))
-            SAndX = SAndB64 if wavefrontSize == 64 else SAndB32
+            SAndX = SAndMask
             module.add(SAndX(dst=sgpr(mask,laneSGPRCount), src0=sgpr(tmpS01,laneSGPRCount), src1=sgpr(tmpS23,laneSGPRCount), comment="in0 && in1" ))
 
             if (beta or atomic):
-                SMovX = SMovB64 if wavefrontSize == 64 else SMovB32
+                SMovX = SMovMask
                 module.add(SMovX(dst=EXEC(), src=sgpr(mask,laneSGPRCount), comment="sgprs -> exec" ))
 
         return module
@@ -748,7 +749,7 @@ class AddrCalculation:
                 module.add(VCmpEQU32(dst=sgpr(sTmp1,sgprCnt), src0=vgpr(vTmp1), src1=vgpr(vTmp2), comment="if coord1 is in edge glvw"))
                 module.add(VAndB32(dst=vgpr(vTmp2), src0=sgpr("SizesFree+%u"%tPB["idx"]), src1=vw-1, comment="sizeFree mod VW"))
                 module.add(VCmpGtU32(dst=sgpr(sTmp2,sgprCnt), src0=vgpr(vTmp2), src1=0, comment="this problem is not multiple size of glvw"))
-                SAndBX = SAndB64 if waveSize == 64 else SAndB32
+                SAndBX = SAndMask
                 module.add(SAndBX(dst=sgpr(sTmp1,sgprCnt), src0=sgpr(sTmp1,sgprCnt), src1=sgpr(sTmp2,sgprCnt), comment="AND both conditions"))
                 # calculate new coord
                 module.add(VAddU32(dst=vgpr(vTmp1), src0=vgpr(self.coord1Vgpr), src1=vgpr(vTmp2), comment="shift coord1"))
@@ -812,7 +813,7 @@ class AddrCalculation:
                 module.add(VAndB32(dst=vgpr(kidx), src0=(kernel["NumWaveSplitK"]-1), src1=vgpr("Serial"), comment="kidx = Serial % NumWaveSplitK"))
                 module.add(VCmpXNeU32(dst=EXEC(), src0=(kernel["NumWaveSplitK"]-1), src1=vgpr(kidx), comment="kidx == NumWaveSplitK-1" ))
                 module.add(VMovB32(dst=vgpr(addrVgpr), src=vgpr(bufferOOB), comment="LD%s clip if kidx != NumWaveSplitK-1." % tc))
-                SMovX = SMovB64 if kernel["WavefrontSize"] == 64 else SMovB32
+                SMovX = SMovMask
                 module.add(SMovX(dst=EXEC(), src=-1, comment="Reset exec mask"))
 
         else:

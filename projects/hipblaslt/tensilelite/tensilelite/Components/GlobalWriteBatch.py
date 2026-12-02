@@ -58,6 +58,9 @@ from ..Components.PackData import formatting, PackData_F16, PackData_BF16, PackD
 from ..Components.TDMStoreInst import emitTDMStoreFlush, emitTDMStoreLoadC, emitTDMStoreLoadCElement, emitTDMStoreSetup, emitTDMStoreStaging, \
   hasEpilogueSideEffects, storeRemapVectorWidth, tdmStorePitch
 from rocisa.instruction import ECvtF16toF32, ECvtPkFP8toF32, ECvtPkBF8toF32
+# Width-neutral wave-mask ops (W2): rocisa ctor picks b32/b64 from the wave size,
+# so the front-end no longer hard-selects by WavefrontSize.
+from rocisa.instruction import SMovMask, SOrMask, SAndMask, SOrSaveExecMask, SBfmMask
 from ..KernelWriterModules import hasSequentialValuC, accToArchMapper, getAccToArchLen
 from ..ir import logical_region, maybe_logical_leaf
 # NOTE: fusedA2AKernArgLayout / FUSED_A2A_MAX_RANKS are imported lazily inside the
@@ -521,16 +524,16 @@ class GlobalWriteBatchWriter:
     return "globalWriteBatch (Atomic)" if self.atomic else "globalWriteBatch (Non atomic)"
 
   def getEdgeMovInstType(self):
-    return SMovB32 if self.wavelen == 32 else SMovB64
+    return SMovMask
 
   def getEdgeOrInstType(self):
-    return SOrB32 if self.wavelen == 32 else SOrB64
+    return SOrMask
 
   def getEdgeAndInstType(self):
-    return SAndB32 if self.wavelen == 32 else SAndB64
+    return SAndMask
 
   def getSOrSaveExecType(self):
-    return SOrSaveExecB32 if self.wavelen == 32 else SOrSaveExecB64
+    return SOrSaveExecMask
 
   @staticmethod
   def clsMaxNIter(kernel) -> int:
@@ -4128,7 +4131,7 @@ class GlobalWriteBatchWriter:
     # offset 0.  See Signature.py's FUSED_A2A_MAX_RANKS comment for why the S_BFM
     # width field bounds W to 31 and why that bound must not silently drift.
     maskReg  = sgpr(drainTmp) if self.wavelen == 32 else sgpr(drainTmp, 2)
-    maskInst = SBfmB32       if self.wavelen == 32 else SBfmB64
+    maskInst = SBfmMask
     module.add(maskInst(dst=maskReg, src0=sgpr(c3WSgpr), src1=0,
                         comment="fused-A2A: (1 << W) - 1, one lane per peer flag slot"))
     module.add(self.getEdgeMovInstType()(dst=EXEC(), src=maskReg,
