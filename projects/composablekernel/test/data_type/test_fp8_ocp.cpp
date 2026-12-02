@@ -831,18 +831,18 @@ __global__ void cvt_fp16_to_fp8_via_ck_impl(const uint16_t* input, uint8_t* out)
     const auto i     = threadIdx.x;
     const _Float16 x = __builtin_bit_cast(_Float16, input[i]);
     using namespace ck::fp8_impl;
-    out[4 * i + 0]   = cvt_half_t_to_fp8<ck::ck_fp8_interpretation_t::CK_E4M3_OCP,
-                                        ck::ck_saturation_t::CK_SATFINITE,
-                                        false>(x);
+    out[4 * i + 0] = cvt_half_t_to_fp8<ck::ck_fp8_interpretation_t::CK_E4M3_OCP,
+                                       ck::ck_saturation_t::CK_SATFINITE,
+                                       false>(x);
     out[4 * i + 1] = cvt_half_t_to_fp8<ck::ck_fp8_interpretation_t::CK_E4M3_OCP,
-                                        ck::ck_saturation_t::CK_SATFINITE,
-                                        true>(x);
+                                       ck::ck_saturation_t::CK_SATFINITE,
+                                       true>(x);
     out[4 * i + 2] = cvt_half_t_to_fp8<ck::ck_fp8_interpretation_t::CK_E5M2_OCP,
-                                        ck::ck_saturation_t::CK_SATFINITE,
-                                        false>(x);
+                                       ck::ck_saturation_t::CK_SATFINITE,
+                                       false>(x);
     out[4 * i + 3] = cvt_half_t_to_fp8<ck::ck_fp8_interpretation_t::CK_E5M2_OCP,
-                                        ck::ck_saturation_t::CK_SATFINITE,
-                                        true>(x);
+                                       ck::ck_saturation_t::CK_SATFINITE,
+                                       true>(x);
 }
 
 TEST(FP8OCP, ConvertFP16NanOnGfx125)
