@@ -7109,6 +7109,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     module.add(loopComponent.openPersistentLoop(self, kernel))
     pack = loopComponent.compute(self, kernel, tensorParametersA, tensorParametersB, module, expand, tPM)
 
+    if kernel["TDMPlusLdsBuf"] == 1 and not self.girContractActive():
+      # Memory tokens cannot order a 3-buffer rotation. Solution keeps 3 buffers only where
+      # the frame contract applies, so a parameter settled after that check (1LDSBuffer)
+      # took this kernel out of its reach.
+      self.states.overflowedResources = 13
     self.postMainLoopBarrierCheckAndReset(kernel, module)
 
     if self.states.actualSummationLoops>1 and self.states.staggerUCode:
@@ -8628,8 +8633,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     self.states.ldsDirectToLDSTokenIdx = self.states.memTokenLdsBuffer0
     self.states.ldsWriteTokenIdx = self.states.memTokenLdsBuffer0
     self.states.lockLdsReadTokenSwap = False
-    self.states.useGirFrame = girFrameApplies(kernel, self.states.version,
-                                              self.states.numLDSBlk, self.states.dcpTokenGate)
+    self.states.useGirFrame = girFrameApplies(kernel, self.states.numLDSBlk,
+                                              self.states.dcpTokenGate)
     # Kept off self.states, which is restored between body copies and would drop earlier copies' edges.
     self.girEdges = []
 

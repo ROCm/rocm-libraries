@@ -98,6 +98,7 @@ from ..Components.CustomSchedule import hasCustomSchedule
 from ..Component import TensorDataMover
 from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreLdsPads, tdmStoreRejectReason, tdmStoreVectorRejectReason
 from ..Components.TensorDataMover import TensorDataMoverLoad
+from ..GirContract import girFrameSupports
 from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, roundupRatio, pvar
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
@@ -7803,29 +7804,13 @@ class Solution(collections.abc.Mapping):
         # force 1LDSBuffer = 0
         state["1LDSBuffer"] = 0
 
-    # TEMP: TDMPlusLdsBuf (triple LDS buffer) has an unresolved cross-wave
-    # read-after-write race on the rotating LDS (a fast wave overwrites a buffer
-    # a slow wave is still reading). Silently fall back to 2 buffers for every
-    # value (auto -1 and forced 1) so existing library logic that selected a
-    # triple kernel keeps building. Re-enable once the race is fixed.
-    # state["TDMPlusLdsBuf"] = 0
-
-    # disable TDMPlusLdsBuf if not applicable. TDMPlusLdsBuf asks for PGR+1 (3) LDS
-    # buffers for PGR2 without requiring DirectToLds. -1 (auto) is still unresolved
-    # after this block; it is settled by the MaxLDS check further below.
-    if state["TDMPlusLdsBuf"] != 0:
-      if not (state["enableTDMA"] and state["enableTDMB"]) or state["PrefetchGlobalRead"] != 2:
-        state["TDMPlusLdsBuf"] = 0
-      # PAP saves and restores the TDM LDS bank through a single bit in
-      # SkPrefetchPrimed, which cannot name three buffers. PAP implies StreamK==3,
-      # so plain StreamK keeps the extra buffer and only PAP falls back to two.
-      if state["PrefetchAcrossPersistent"]:
-        state["TDMPlusLdsBuf"] = 0
-      # if state["_ScheduleIterAlg"] != 0:
-      #   if  state["TDMPlusLdsBuf"] == 1:
-      #     reject(state, printRejectionReason, "TDMPlusLdsBuf is not supported with ScheduleIterAlg != 0")
-      #     return
-      #   state["TDMPlusLdsBuf"] = 0
+    # TDMPlusLdsBuf asks for PGR+1 (3) LDS buffers for PGR2 TDM without requiring
+    # DirectToLds. Memory tokens name a fixed buffer and cannot order a 3-buffer
+    # rotation across waves; only the GIR frame contract can, so every kernel it does
+    # not cover keeps 2 buffers, as library logic that selected a triple kernel expects.
+    # -1 (auto) is still unresolved after this; the MaxLDS check below settles it.
+    if state["TDMPlusLdsBuf"] != 0 and not girFrameSupports(state, decouplePGR):
+      state["TDMPlusLdsBuf"] = 0
 
     if decouplePGR and state["1LDSBuffer"] == -1:
       # Resolve before a later rule can force 1LDSBuffer=1 over the per-tensor layout.
