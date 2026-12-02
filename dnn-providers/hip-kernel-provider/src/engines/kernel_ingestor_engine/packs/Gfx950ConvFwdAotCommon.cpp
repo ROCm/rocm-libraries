@@ -55,14 +55,14 @@ constexpr size_t PROBLEM_TOKEN_SIZE = 18;
 /// The values the bias tail adds: has-bias, the bias uid, actLo's and actHi's bits.
 constexpr size_t BIAS_TAIL_TOKEN_SIZE = 4;
 
-int64_t floatBits(float value)
+static int64_t floatBits(float value)
 {
     uint32_t bits = 0;
     std::memcpy(&bits, &value, sizeof(bits));
     return bits;
 }
 
-float floatOfBits(int64_t value)
+static float floatOfBits(int64_t value)
 {
     const auto bits = static_cast<uint32_t>(value);
     float result = 0.0f;
