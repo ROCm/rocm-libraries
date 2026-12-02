@@ -287,7 +287,9 @@ class TestTuningCandidates(unittest.TestCase):
         )
         plain = replace(problem, use_additive_bias=False)
         make_explicit_attention_2d_spec(plain, config, arch="gfx942")
-        with self.assertRaisesRegex(ValueError, "4-warp GQA or 32x32 atom paths"):
+        with self.assertRaisesRegex(
+            ValueError, "4-warp GQA, 32x32 atom or register-PV"
+        ):
             make_explicit_attention_2d_spec(problem, config, arch="gfx942")
 
     def test_spec_build_applies_the_shared_bias_geometry_rule(self):
@@ -302,9 +304,26 @@ class TestTuningCandidates(unittest.TestCase):
         # shared rule must be what raises.
         with self.assertRaisesRegex(
             ValueError,
-            "additive bias is not emitted on the 4-warp GQA or 32x32 atom paths",
+            "additive bias is not emitted on the 4-warp GQA, 32x32 atom or "
+            "register-PV paths",
         ):
             make_explicit_attention_2d_spec(problem, config, arch="gfx950")
+
+    def test_spec_build_refuses_bias_on_register_pv(self):
+        # Neither arch's register-PV spec has a bias site, so dispatch's rule
+        # must refuse it with its own text before the kernel validator does.
+        problem = replace(attention_problem(_req()), use_additive_bias=True)
+        config = ExplicitAttention2DConfig(
+            num_warps=1,
+            block_m_per_warp=16,
+            tile_policy="1x",
+            knobs=(("use_register_pv", True),),
+        )
+        for arch in ("gfx942", "gfx950"):
+            with self.subTest(arch=arch), self.assertRaisesRegex(
+                ValueError, "32x32 atom or register-PV paths"
+            ):
+                make_explicit_attention_2d_spec(problem, config, arch=arch)
 
     def test_declared_bias_support_matches_the_kernel(self):
         # candidate._variant_features declares which geometries take a bias as a

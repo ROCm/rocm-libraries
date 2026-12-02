@@ -143,14 +143,14 @@ def additive_bias_geometry_ok(
     ``attn_bias`` feature and the spec build: an arch of
     ``ADDITIVE_BIAS_TILED_ARCHES``, not the 4-warp GQA builder, and not a 32x32
     atom path (gfx942's 32x32x8, or gfx950's non-transposed 32x32:
-    ``use_mfma_32x32`` without ``use_transposed_qk_32x32``), nor gfx942's
-    register-PV (gfx950's has a bias site)."""
+    ``use_mfma_32x32`` without ``use_transposed_qk_32x32``), nor register-PV
+    (neither arch's spec has a bias site there)."""
     if arch not in ADDITIVE_BIAS_TILED_ARCHES:
         return False
     if (
         builder_kind == "gfx942_4warp_gqa"
         or knobs.get("use_mfma_32x32x8")
-        or (arch == "gfx942" and knobs.get("use_register_pv"))
+        or knobs.get("use_register_pv")
     ):
         return False
     return not (
@@ -175,7 +175,8 @@ def _bias_fields(
         )
     if not additive_bias_geometry_ok(arch, knobs, builder_kind):
         raise ValueError(
-            "additive bias is not emitted on the 4-warp GQA or 32x32 atom paths"
+            "additive bias is not emitted on the 4-warp GQA, 32x32 atom or "
+            "register-PV paths"
         )
     return {"use_additive_bias": True}
 
