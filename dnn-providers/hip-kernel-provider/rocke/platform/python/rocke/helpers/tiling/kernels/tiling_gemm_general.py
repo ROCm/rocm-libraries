@@ -101,9 +101,9 @@ def build_general_gemm(
     n_chunks = tile_k // k_chunk
     mma = TileMma(
         (warp_m, warp_n, k_chunk),
-        a="f16",
-        b="f16",
-        c="f32",
+        a=F16,
+        b=F16,
+        c=F32,
         target=arch,
         tiling=Tiling(atom_shape=atom),
     )
@@ -471,9 +471,9 @@ def build_dma_gemm(
 
     mma = TileMma(
         (warp_m, warp_n, tile_k),
-        a="f16",
-        b="f16",
-        c="f32",
+        a=F16,
+        b=F16,
+        c=F32,
         target=arch,
         tiling=Tiling(atom_shape=atom),
     )
@@ -647,9 +647,9 @@ def build_dma_gemm(
         def emit_body(warp_m_w, row_base, does_dma):
             mma_w = TileMma(
                 (warp_m_w, warp_n, tile_k),
-                a="f16",
-                b="f16",
-                c="f32",
+                a=F16,
+                b=F16,
+                c=F32,
                 target=arch,
                 tiling=Tiling(atom_shape=atom),
             )
@@ -1493,9 +1493,9 @@ def build_plr3_gemm(
 
     mma = TileMma(
         (warp_m, warp_n, tile_k),
-        a="f16",
-        b="f16",
-        c="f32",
+        a=F16,
+        b=F16,
+        c=F32,
         target=arch,
         tiling=Tiling(atom_shape=atom),
     )

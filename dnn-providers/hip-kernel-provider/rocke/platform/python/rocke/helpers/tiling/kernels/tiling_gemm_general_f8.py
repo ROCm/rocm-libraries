@@ -106,9 +106,9 @@ def build_dma_gemm_f8(
 
     mma = TileMma(
         (warp_m, warp_n, tkv),
-        a="f16",
-        b="f16",
-        c="f32",
+        a=F16,
+        b=F16,
+        c=F32,
         target=arch,
         tiling=Tiling(atom_shape=atom),
     )

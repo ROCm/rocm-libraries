@@ -23,21 +23,23 @@ SLAB_K = 32  # one ds_read_b128 per lane per atom row covers the whole slab
 
 def _make_mma(warp_m: int, warp_n: int, arch: str, f8: bool):
     """Return `(TileMma, op)`. The f8 atom is `mfma_f32_16x16x32_fp8` (8 bytes per lane)."""
+    from rocke.core.ir import F16, F32, FP8E4M3
+
     if f8:
         mma = TileMma(
             (warp_m, warp_n, 32),
-            a="fp8",
-            b="fp8",
-            c="f32",
+            a=FP8E4M3,
+            b=FP8E4M3,
+            c=F32,
             target=arch,
             tiling=Tiling(atom_shape=(16, 16, 32)),
         )
     else:
         mma = TileMma(
             (warp_m, warp_n, 16),
-            a="f16",
-            b="f16",
-            c="f32",
+            a=F16,
+            b=F16,
+            c=F32,
             target=arch,
             tiling=Tiling(atom_shape=(16, 16, 16)),
         )
