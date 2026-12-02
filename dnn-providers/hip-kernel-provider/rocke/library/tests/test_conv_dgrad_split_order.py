@@ -21,6 +21,7 @@ from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
 from kernels.common.conv_implicit_gemm_dgrad import DgradConvSpec, is_valid_dgrad_spec
 
 _FP32 = ConvDataSpec("fp32", "fp32", "fp32")
+_TF32 = ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32")
 
 
 def _problem(N=2, H=10, C=64, K=96, stride=1, pad=1, groups=1, Y=3):
@@ -218,6 +219,13 @@ class TestDgradSplitOrderNumerics(unittest.TestCase):
             _spec(_problem(C=128, K=128, groups=2), zero_flag=True,
                   epilogue="default", split_k=4),
             _problem(N=2, H=10, C=128, K=128, groups=2),
+        )  # fmt: skip
+        self._check(
+            "tf32",
+            _spec(data=_TF32, warp_tile_k=32, tile_n=64, warp_m=1, warp_n=4,
+                  lds_k_pad=None),
+            _problem(N=2, H=10, C=128, K=128),
+            tol=1e-4,
         )  # fmt: skip
         self._check(
             "tile_k16",

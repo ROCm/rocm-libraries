@@ -2704,11 +2704,12 @@ def _dgrad_jobs(
                     "split_order": True,
                     "vector_size_c": 1 if f32_dx else 2,
                 }
-                zf_sets = ({}, {"zero_flag": True}) if (
-                    _dgrad_zero_flag_twin(arch, wave_size, dd)
-                ) else ({},)
-                for gps_set, zf_set in itertools.product(gps_sets, zf_sets):
-                    gcfg = {**skocfg, **gps_set, **zf_set}
+                # No in-kernel dX clear twin: with the slices of a tile
+                # adjacent, slice 0's clear and release serialise the tile's
+                # other slices, and the one-launch kernel loses to the
+                # memset plus the kernel.
+                for gps_set in gps_sets:
+                    gcfg = {**skocfg, **gps_set}
                     yield BuildJob(
                         identity=KernelIdentity(
                             arch=arch,
@@ -3265,7 +3266,7 @@ def count_jobs(
                         )
                         for caps in _dgrad_caps()
                     )
-                    total += (1 + _gps_n(w)) * zf * sum(
+                    total += (1 + _gps_n(w)) * sum(
                         len(
                             _dgrad_split_order_ks(
                                 target.gfx,
