@@ -171,12 +171,16 @@ static hiptensor::ContractionSolution*
 }
 
 // The registered kernels of the contraction operation, the data types and the unary operators
-// of desc, queried as contractionInitPlan and contractionTrinaryInitPlan query them.
+// of desc, queried as contractionInitPlan and contractionTrinaryInitPlan query them. For a
+// trinary contraction, trinaryCDataType is C's type: the kernels also match the types of step 2
+// (T * C + D -> E, T of E's type), since the same kernel runs both steps.
 static std::vector<hiptensor::ContractionSolution*>
     registeredContractionSolutions(hiptensorOperationDescriptor const& desc,
                                    hiptensorDataType_t                 DDataType,
                                    hiptensorDataType_t                 EDataType,
-                                   bool                                hasUnaryOp)
+                                   bool                                hasUnaryOp,
+                                   std::optional<hiptensorDataType_t>  trinaryCDataType
+                                   = std::nullopt)
 {
     auto& instances = hiptensor::ContractionSolutionInstances::instance();
     auto  unaryOp   = hasUnaryOp ? HIPTENSOR_OP_UNKNOWN : HIPTENSOR_OP_IDENTITY;
@@ -187,6 +191,11 @@ static std::vector<hiptensor::ContractionSolution*>
               .query(
                   desc.mDescA->mType, desc.mDescB->mType, DDataType, EDataType, desc.mDescCompute)
               .query(unaryOp, unaryOp);
+    if(trinaryCDataType)
+    {
+        solutionQ = solutionQ.query(
+            EDataType, *trinaryCDataType, DDataType, EDataType, desc.mDescCompute);
+    }
     return toContractionSolutionVec(solutionQ.solutions());
 }
 
@@ -1363,7 +1372,8 @@ hiptensorStatus_t
         = registeredContractionSolutions(*desc,
                                          desc->mDescD ? desc->mDescD->mType : hiptensor::NONE_TYPE,
                                          desc->mDescE->mType,
-                                         hasUnaryOp);
+                                         hasUnaryOp,
+                                         desc->mDescC->mType);
     auto kernelWs = hiptensor::candidatesWorkspaceSize(
                         candidates,
                         trinaryContractionProblems(*desc, modeT, intermediateDesc),

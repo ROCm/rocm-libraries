@@ -32,6 +32,8 @@
 //  - A trinary contraction holds its intermediate tensor T in the workspace, so plan creation
 //    with a limit smaller than T fails with HIPTENSOR_STATUS_INSUFFICIENT_WORKSPACE and leaves
 //    the caller's plan handle unchanged.
+//  - The estimate of a trinary contraction no kernel can run (C of another type than B) is T
+//    alone, and plan creation returns HIPTENSOR_STATUS_NOT_SUPPORTED.
 // The cases pin the Composable Kernel backend, whose kernels they describe.
 
 #include <gtest/gtest.h>
@@ -93,9 +95,10 @@ namespace
                 HIPTENSOR_STATUS_SUCCESS);
         }
 
-        hiptensorTensorDescriptor_t tensor(std::vector<int64_t> const& lens)
+        hiptensorTensorDescriptor_t tensor(std::vector<int64_t> const& lens,
+                                           hiptensorDataType_t         type = HIPTENSOR_R_32F)
         {
-            return mApi.tensor(lens, {}, HIPTENSOR_R_32F);
+            return mApi.tensor(lens, {}, type);
         }
 
         // D[m,n] = A[m,k] * B[n,k]; nullptr when the device has no contraction kernels.
@@ -124,9 +127,10 @@ namespace
             return status == HIPTENSOR_STATUS_SUCCESS ? op : nullptr;
         }
 
-        // E[n,m] = A[m,k] * B[j,k] * C[n,j], through T[m,j] = A * B; nullptr when the device has
-        // no contraction kernels.
-        hiptensorOperationDescriptor_t trinaryContraction()
+        // E[n,m] = A[m,k] * B[j,k] * C[n,j], through T[m,j] = A * B, with C of type typeC and the
+        // others f32; nullptr when the device has no contraction kernels.
+        hiptensorOperationDescriptor_t trinaryContraction(hiptensorDataType_t typeC
+                                                          = HIPTENSOR_R_32F)
         {
             int32_t const                  modeA[] = {'m', 'k'};
             int32_t const                  modeB[] = {'j', 'k'};
@@ -141,7 +145,7 @@ namespace
                                                             tensor({kJ, kK}),
                                                             modeB,
                                                             HIPTENSOR_OP_IDENTITY,
-                                                            tensor({kN, kJ}),
+                                                            tensor({kN, kJ}, typeC),
                                                             modeC,
                                                             HIPTENSOR_OP_IDENTITY,
                                                             nullptr,
@@ -358,4 +362,22 @@ TEST_F(ContractionWorkspaceTest, TrinaryLimitSmallerThanIntermediateIsRefused)
             << "limit " << limit;
         EXPECT_EQ(plan, kSentinelPlan) << "limit " << limit;
     }
+}
+
+TEST_F(ContractionWorkspaceTest, TrinaryEstimateWithoutRunnableKernelIsIntermediate)
+{
+    auto op = trinaryContraction(HIPTENSOR_R_16F);
+    if(op == nullptr)
+    {
+        GTEST_SKIP() << "This contraction is not supported on this device";
+    }
+
+    for(auto pref : {HIPTENSOR_WORKSPACE_MIN, HIPTENSOR_WORKSPACE_DEFAULT, HIPTENSOR_WORKSPACE_MAX})
+    {
+        EXPECT_EQ(estimate(op, pref), kIntermediateBytes) << "preference " << pref;
+    }
+
+    hiptensorPlan_t plan = kSentinelPlan;
+    EXPECT_EQ(createPlan(op, kLargeLimit, plan), HIPTENSOR_STATUS_NOT_SUPPORTED);
+    EXPECT_EQ(plan, kSentinelPlan);
 }
