@@ -466,17 +466,29 @@ void checkHipblasltConstraints(
     }
 }
 
-/// The scale format for this device and the graph's MX inputs (see
-/// mxScaleFormatFor), checked against the operand layouts.
-MxScaleFormat resolveScaleFormat(const HipdnnEnginePluginHandle& handle,
-                                 const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& graph)
+/// The layout rule of checkMxLayoutForScaleFormat() for the graph's MX inputs xA and xB.
+void checkMxLayoutForScaleFormat(const TensorWrapper& tXA,
+                                 const TensorWrapper& tXB,
+                                 MxScaleFormat scaleFormat)
 {
-    auto [deqAttrA, deqAttrB, matmulAttr] = getNodeAttrs(graph);
-    const auto& tensorMap = graph.getTensorMap();
-    const auto tXA = hipblaslt_utils::findTensorAttributes(tensorMap, deqAttrA.x_tensor_uid());
-    const auto tXB = hipblaslt_utils::findTensorAttributes(tensorMap, deqAttrB.x_tensor_uid());
+    if(scaleFormat != MxScaleFormat::NATURAL && !mxOperandsKContiguous(tXA, tXB))
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            std::string("MX matmul: scale format ") + toString(scaleFormat)
+                + " (hipBLASLt Tensile) needs K-contiguous A (row-major) and B (column-major); "
+                  "hipBLASLt has no MX kernel for other layouts (#13715)");
+    }
+}
+
+/// The scale format for this device and the MX inputs xA and xB (see
+/// mxScaleFormatFor), checked against their layouts.
+MxScaleFormat resolveScaleFormat(const HipdnnEnginePluginHandle& handle,
+                                 const TensorWrapper& tXA,
+                                 const TensorWrapper& tXB)
+{
     const auto scaleFormat = selectMxScaleFormat(handle, tXA, tXB);
-    checkMxLayoutForScaleFormat(graph, scaleFormat);
+    checkMxLayoutForScaleFormat(tXA, tXB, scaleFormat);
     return scaleFormat;
 }
 
@@ -512,9 +524,11 @@ std::unique_ptr<MxMatmulPlan>
                const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph)
 {
     auto [deqAttrA, deqAttrB, matmulAttr] = getNodeAttrs(opGraph);
-    const auto scaleFormat = resolveScaleFormat(handle, opGraph);
-    return createMxMatmulPlan(
-        handle, deqAttrA, deqAttrB, matmulAttr, opGraph.getTensorMap(), scaleFormat);
+    const auto& tensorMap = opGraph.getTensorMap();
+    const auto tXA = hipblaslt_utils::findTensorAttributes(tensorMap, deqAttrA.x_tensor_uid());
+    const auto tXB = hipblaslt_utils::findTensorAttributes(tensorMap, deqAttrB.x_tensor_uid());
+    const auto scaleFormat = resolveScaleFormat(handle, tXA, tXB);
+    return createMxMatmulPlan(handle, deqAttrA, deqAttrB, matmulAttr, tensorMap, scaleFormat);
 }
 
 } // namespace
@@ -536,14 +550,7 @@ void checkMxLayoutForScaleFormat(const hipdnn_flatbuffers_sdk::flatbuffer_utilit
     const auto& tensorMap = graph.getTensorMap();
     const auto tXA = hipblaslt_utils::findTensorAttributes(tensorMap, deqAttrA.x_tensor_uid());
     const auto tXB = hipblaslt_utils::findTensorAttributes(tensorMap, deqAttrB.x_tensor_uid());
-    if(!mxOperandsKContiguous(tXA, tXB))
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-            std::string("MX matmul: scale format ") + toString(scaleFormat)
-                + " (hipBLASLt Tensile) needs K-contiguous A (row-major) and B (column-major); "
-                  "hipBLASLt has no MX kernel for other layouts (#13715)");
-    }
+    checkMxLayoutForScaleFormat(tXA, tXB, scaleFormat);
 }
 
 bool HipblasltMxMatmulPlanBuilder::isApplicable(
