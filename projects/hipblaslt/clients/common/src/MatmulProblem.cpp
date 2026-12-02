@@ -291,8 +291,9 @@ namespace hipblaslt::client
             };
             if(arguments.use_e)
             {
+                // The hipBLASLt epilogue uses a packed batch stride when the caller supplies zero.
                 const int64_t strideE
-                    = useArgumentStrides
+                    = useArgumentStrides && arguments.stride_e[index] != 0
                           ? arguments.stride_e[index]
                           : checkedProduct(arguments.lde[index], n, "canonical E batch stride");
                 problem.auxiliary = normalizeMatrix(

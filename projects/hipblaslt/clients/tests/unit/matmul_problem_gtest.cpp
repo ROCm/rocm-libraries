@@ -116,6 +116,20 @@ TEST(HostUnitMatmulProblem, smoke_KeepsDistinctStridedBatchGeometry)
     expectMatrix(*problem.auxiliary, HIP_R_16F, 3, 5, 4, 10, 505, 2020);
 }
 
+TEST(HostUnitMatmulProblem, smoke_DefaultsAuxiliaryBatchStrideToTheFullMatrix)
+{
+    auto arguments        = baseArguments();
+    arguments.batch_count = 2;
+    arguments.stride_e[0] = 0;
+    arguments.use_e       = true;
+    arguments.aux_type    = HIP_R_16F;
+
+    const auto problems = hipblaslt::client::normalizeMatmulProblems(arguments);
+
+    ASSERT_TRUE(problems.front().auxiliary);
+    expectMatrix(*problems.front().auxiliary, HIP_R_16F, 3, 5, 2, 10, 50, 100);
+}
+
 TEST(HostUnitMatmulProblem, smoke_AllocatesOverlappingPositiveBatchStrides)
 {
     auto arguments        = baseArguments();
