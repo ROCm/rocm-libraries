@@ -329,6 +329,13 @@ class PackData_INT8(PackData):
         vgprI8Temp1 = i8CVTVgprStruct.vgprI8Temp1
 
         ti = rocIsa.getInstance()
+        # SDWAWait: the explicit "1 wait states" s_nop after the byte/word pack ops is a
+        # CDNA (gfx9) requirement where SDWA write->read is not hardware-interlocked. On
+        # HasSchedMode archs (gfx12+, incl. gfx1250) NoSDWA is also true, so no SDWA op is
+        # even emitted (plain v_or/v_lshl path) and the remaining VALU->VALU dependency is
+        # hardware-interlocked (delay-alu only optimizes it), making the s_nop pure legacy
+        # redundancy. Capability gated (no version literal): gfx942/gfx950 keep it, gfx1250 drops it.
+        emitSdwaWait = ti.getArchCaps()["SDWAWait"] and not ti.getArchCaps()["HasSchedMode"]
         module = Module("PackData int8")
         gwvw4 = (gwvw // 4) * 4
         for vi in range(0, gwvw4):
@@ -353,7 +360,7 @@ class PackData_INT8(PackData):
                                       src1=vgpr(formatting(sumIdxV-2, inputPrefix, prefixOffset)), \
                                       sdwa=SDWAModifiers(dst_sel=SelectBit.DWORD, dst_unused=UnusedBit.UNUSED_PAD, \
                                                          src0_sel=SelectBit.BYTE_0, src1_sel=SelectBit.DWORD)))
-                if ti.getArchCaps()["SDWAWait"]:
+                if emitSdwaWait:
                     module.add(SNop(waitState=0, comment="1 wait states"))
                 if ti.getArchCaps()["NoSDWA"]:
                     module.add(VMovB32(vgpr(vgprI8Mask0), "0xFF", comment="bits 7:0")) # src0_sel=SelectBit.BYTE_0
@@ -366,7 +373,7 @@ class PackData_INT8(PackData):
                                       src0=vgpr(formatting(sumIdxV-1, inputPrefix, prefixOffset)), src1=vgpr(formatVgpr), \
                                       sdwa=SDWAModifiers(dst_sel=SelectBit.WORD_1, dst_unused=UnusedBit.UNUSED_PAD, \
                                                          src0_sel=SelectBit.BYTE_0, src1_sel=SelectBit.DWORD)))
-                if ti.getArchCaps()["SDWAWait"]:
+                if emitSdwaWait:
                     module.add(SNop(waitState=0, comment="1 wait states"))
                 if ti.getArchCaps()["NoSDWA"]:
                     module.add(VMovB32(vgpr(vgprI8Mask0), "0xFFFF", comment="bits 15:0")) # src0_sel=SelectBit.WORD_0
@@ -379,7 +386,7 @@ class PackData_INT8(PackData):
                                       src1=vgpr(formatting(sumIdxV-2, inputPrefix, prefixOffset)), \
                                       sdwa=SDWAModifiers(dst_sel=SelectBit.DWORD, dst_unused=UnusedBit.UNUSED_PAD, \
                                                          src0_sel=SelectBit.WORD_0, src1_sel=SelectBit.DWORD)))
-                if ti.getArchCaps()["SDWAWait"]:
+                if emitSdwaWait:
                     module.add(SNop(waitState=0, comment="1 wait states"))
         # Left
         for vi in range(gwvw4, gwvw):
@@ -403,7 +410,7 @@ class PackData_INT8(PackData):
                                       src1=vgpr(formatVgpr), \
                                       sdwa=SDWAModifiers(dst_sel=SelectBit.DWORD, dst_unused=UnusedBit.UNUSED_PAD, \
                                                          src0_sel=SelectBit.BYTE_0, src1_sel=SelectBit.DWORD)))
-                if ti.getArchCaps()["SDWAWait"]:
+                if emitSdwaWait:
                     module.add(SNop(waitState=0, comment="1 wait states"))
             elif vi + 1 >= gwvw:
                 module.add(VSaturateCastInt(vgpr(formatVgpr), vgprI8Temp0, tmpS01, -128, 127, type=SaturateTypeInt8, initGpr=True))
