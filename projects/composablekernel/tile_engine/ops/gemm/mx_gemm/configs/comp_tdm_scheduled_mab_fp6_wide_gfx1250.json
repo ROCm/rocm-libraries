@@ -27,6 +27,7 @@
         "interleave_lds_regions": {"values": [true]},
         "lds_buffers": {"values": [2]},
         "group_lds_reads": {"values": [false]},
+        "register_scales": {"values": [false]},
         "edge": {"values": [false]},
         "tail_steps": {"values": [0]},
         "wide_a": {"values": [true]},

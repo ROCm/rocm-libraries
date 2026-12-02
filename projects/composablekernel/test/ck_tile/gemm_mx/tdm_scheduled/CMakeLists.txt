@@ -22,11 +22,15 @@ if(TARGET test_ck_tile_mx_gemm_tdm_scheduled_host)
 endif()
 add_gtest_executable(test_ck_tile_mx_gemm_tdm_scheduled_host_ref test_mx_gemm_tdm_scheduled_host_ref.cpp)
 # Every GPU case compiled for gfx1250 and checked as a problem its instance runs, without a launch.
-add_gtest_executable(test_ck_tile_mx_gemm_tdm_scheduled_cases test_mx_gemm_tdm_scheduled.cpp)
+# The register-scale cases are a second translation unit of the cases and full binaries, so each
+# binary's two translation units compile in parallel.
+add_gtest_executable(test_ck_tile_mx_gemm_tdm_scheduled_cases test_mx_gemm_tdm_scheduled.cpp
+                     test_mx_gemm_tdm_scheduled_sreg.cpp)
 # On a gfx1250 device: bitwise against the reference on the sparse check inputs. The smoke test
 # runs a few small cases; the full and large-case tests are regression tests (test/CMakeLists.txt).
 add_gtest_executable(test_ck_tile_mx_gemm_tdm_scheduled_smoke test_mx_gemm_tdm_scheduled_smoke.cpp)
-add_gtest_executable(test_ck_tile_mx_gemm_tdm_scheduled test_mx_gemm_tdm_scheduled.cpp)
+add_gtest_executable(test_ck_tile_mx_gemm_tdm_scheduled test_mx_gemm_tdm_scheduled.cpp
+                     test_mx_gemm_tdm_scheduled_sreg.cpp)
 add_gtest_executable(test_ck_tile_mx_gemm_tdm_scheduled_large_cases test_mx_gemm_tdm_scheduled_large_cases.cpp)
 
 # The scheduling options of example 56, so the tests check the code the example times: expert

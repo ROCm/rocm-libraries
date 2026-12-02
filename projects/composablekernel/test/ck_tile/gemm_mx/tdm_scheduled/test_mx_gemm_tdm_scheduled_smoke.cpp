@@ -4,8 +4,8 @@
 // comp_tdm_scheduled smoke test on gfx1250: a few small problems against
 // reference_mx_gemm_tdm_scheduled, bit for bit on the sparse check inputs. FP4 whole tiles, an
 // FP4 edge with a K tail, one 8-bit instance, FP6 with and without PrefetchLdsRead, FP6 with 3
-// LDS buffers, FP6 with grouped reads, FP6 with K below tile_k, and FP8 saturation.
-// test_mx_gemm_tdm_scheduled.cpp has the full coverage. Needs a gfx1250 device.
+// LDS buffers, FP6 with grouped reads, FP6 with K below tile_k, FP6 with register scales, and FP8
+// saturation. test_mx_gemm_tdm_scheduled.cpp has the full coverage. Needs a gfx1250 device.
 
 #include "test_mx_gemm_tdm_scheduled_util.hpp"
 
@@ -123,6 +123,28 @@ TEST(MxGemmTdmScheduledSmoke, Fp6ShortK)
                             Shape<false, false, 1>>;
     check_kernel<WithTailNum<Fp6Short, ck_tile::TailNumber::Two>::type>(
         512, 32, 80, kSparseScaleShift);
+}
+
+// FP6 with register scales, direct reads, no cluster or GL2 prefetch: 64x64x128 4x1 with edges,
+// 3 x 2 tiles and 6 K tiles, the last a partial K step (K % 32 = 16). B's two words (repeats 0-1 in
+// lanes 0-15 and 2-3 in lanes 16-31, selectors 0 and 1) each their own load, rows past N taking
+// N - 1; A's one word in both lane halves, rows past M taking M - 1. Only the TailNumber::Two
+// kernel, the one this problem runs, is built.
+TEST(MxGemmTdmScheduledSmoke, Fp6RegisterScales)
+{
+    using Fp6Sreg = Kernel<pk_fp6x16_t,
+                           pk_fp6x16_t,
+                           bf16_t,
+                           64,
+                           64,
+                           128,
+                           4,
+                           1,
+                           16,
+                           Tu<1, 1, 0, false, false, true, 2, false, true>,
+                           Shape<true, true, 0>>;
+    check_kernel<WithTailNum<Fp6Sreg, ck_tile::TailNumber::Two>::type>(
+        128 + 21, 64 + 45, 5 * 128 + 48, kSparseScaleShift);
 }
 
 /// Scales 2^14 above the sparse check's on each operand take E past +-448: FP8 saturates.

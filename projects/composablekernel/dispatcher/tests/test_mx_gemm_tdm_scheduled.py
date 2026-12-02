@@ -265,6 +265,103 @@ class TestTuning(unittest.TestCase):
             ).tuning_name(),
             "_c4x4_bf16_pf2_hplrnone_lsi0_lb3_rg_mma16",
         )
+        # RegisterScales is spelled only when on, and then LdsBuffers and GroupLdsReads before it,
+        # even at their defaults; _sreg goes after _rg's place and before _mma16, as GetTuningName
+        # spells it.
+        tsr = {**parity_cases.FP6_MAB, "register_scales": True}
+        self.assertEqual(
+            sched.cpp_policy_type(tsr),
+            "ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<0, false, false, true, 2, false, true>",
+        )
+        self.assertEqual(
+            sched.spec_from_tile(
+                parity_cases.T256X16X512, tsr, a_dtype="fp6", out_dtype="bf16"
+            ).tuning_name(),
+            "_c1x2_bf16_wg4x1_pf0_lp0_hplrnone_sreg_mma16",
+        )
+        # With 3 buffers, regions not interleaved (the host test's Sreg3): LdsBuffers 3 reaches
+        # the fifth argument and _sreg follows _lb3, as GetTuningName spells it.
+        tsr3 = {**tsr, "interleave_lds_regions": False, "lds_buffers": 3}
+        self.assertEqual(
+            sched.cpp_policy_type(tsr3),
+            "ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<0, false, false, false, 3, false, true>",
+        )
+        self.assertEqual(
+            sched.spec_from_tile(
+                parity_cases.T256X16X512, tsr3, a_dtype="fp6", out_dtype="bf16"
+            ).tuning_name(with_shape_parts=False),
+            "_c1x2_pf0_lp0_hplrnone_lsi0_lb3_sreg",
+        )
+
+    def test_register_scales_layout(self):
+        # No scale reads and no scale regions: both scale bases where the B scales would start,
+        # with components of 0 bytes; the FP6 MAB tile takes 4608 B less LDS (the C++ host test's
+        # RegisterScales layout).
+        mab = parity_cases.FP6_MAB
+        lds = sched.spec_from_tile(
+            parity_cases.T256X16X512, mab, "fp6", out_dtype="bf16"
+        )
+        regs = sched.spec_from_tile(
+            parity_cases.T256X16X512,
+            {**mab, "register_scales": True},
+            "fp6",
+            out_dtype="bf16",
+        )
+        self.assertEqual((lds.reads_per_step, regs.reads_per_step), (17, 15))
+        layout = regs.lds_layout()
+        self.assertEqual(layout.a_scale.stride, 0)
+        self.assertEqual(layout.b_scale.stride, 0)
+        self.assertEqual(layout.a_scale.base, lds.lds_layout().b_scale.base)
+        self.assertEqual(layout.b_scale.base, layout.a_scale.base)
+        self.assertEqual(lds.lds_layout().lds_bytes - layout.lds_bytes, 4608)
+        # No scale pads either: FP6 128x128x128 4x1 (2 x 8 repeats) pads its B scales in LDS
+        # (16 B per 256 B), 1x4 (8 x 2) its A scales, and neither has any with register_scales.
+        in_lds = {**parity_cases.FP6_SREG, "register_scales": False}
+        for padded, warps in (("b_scale", (4, 1)), ("a_scale", (1, 4))):
+            t8 = {
+                **TILE,
+                "tile_m": 128,
+                "tile_n": 128,
+                "tile_k": 128,
+                "warp_m": warps[0],
+                "warp_n": warps[1],
+                "warp_tile_m": 16,
+            }
+            with self.subTest(padded=padded):
+                self.assertEqual(
+                    sched.spec_from_tile(
+                        t8, in_lds, "fp6", out_dtype="bf16"
+                    ).derived_pads()[padded],
+                    sched.Pad(16, 256),
+                )
+                regs8 = sched.spec_from_tile(
+                    t8, parity_cases.FP6_SREG, "fp6", out_dtype="bf16"
+                )
+                self.assertEqual(
+                    sched.validate_instance(regs8, parity_cases.FP6_SREG), "ok"
+                )
+                for side in ("a_scale", "b_scale"):
+                    with self.subTest(side=side):
+                        self.assertEqual(regs8.derived_pads()[side], sched.Pad())
+                        op = getattr(regs8.lds_layout(), side)
+                        self.assertEqual(
+                            (op.stride, op.pad_bytes, op.block_bytes), (0, 0, 0)
+                        )
+        # register_scales takes the scales out of LDS only with prefetch_lds_read off, as in the
+        # policy's GetRegisterScales: all four combinations of the two keys.
+        for register_scales, prefetch in itertools.product((False, True), repeat=2):
+            with self.subTest(register_scales=register_scales, prefetch=prefetch):
+                tuning = {
+                    **parity_cases.FP6_SREG,
+                    "register_scales": register_scales,
+                    "prefetch_lds_read": prefetch,
+                }
+                spec = sched.spec_from_tile(
+                    parity_cases.T64X64X128, tuning, "fp6", out_dtype="bf16"
+                )
+                self.assertEqual(
+                    spec.uses_register_scales, register_scales and not prefetch
+                )
 
 
 class TestParity(unittest.TestCase):
@@ -289,6 +386,34 @@ class TestParity(unittest.TestCase):
         self.assertFalse(rows & unreachable)
         self.assertEqual(rows | unreachable, set(sched.REASONS))
         self.assertFalse(parity_cases.PYTHON_ONLY & set(sched.REASONS))
+
+    def test_schedule_tunings_span_the_tile_knobs(self):
+        # The scan below reaches a reason only through schedule_tunings(): it starts with the
+        # defaults and takes every combination of each knob a tile's validity turns on (every
+        # policy knob but the GL2 distance), the cluster and the GL2 distance at their defaults.
+        tunings = sched.schedule_tunings()
+        self.assertEqual(tunings[0], sched.normalize_tuning({}))
+        domains = {
+            "split_b_lds_read": (False, True),
+            "prefetch_lds_read": (False, True),
+            "interleave_lds_regions": (False, True),
+            "lds_buffers": sched.LDS_BUFFERS,
+            "group_lds_reads": (False, True),
+            "register_scales": (False, True),
+        }
+        self.assertEqual(
+            set(domains),
+            set(sched.TUNING_DEFAULTS) - {"cluster_dim", "gl2_prefetch_distance"},
+        )
+        self.assertEqual(
+            {tuple(t[k] for k in domains) for t in tunings},
+            set(itertools.product(*domains.values())),
+        )
+        for key in ("cluster_dim", "gl2_prefetch_distance"):
+            with self.subTest(key=key):
+                self.assertEqual(
+                    {t[key] for t in tunings}, {sched.TUNING_DEFAULTS[key]}
+                )
 
     def test_unreachable_reasons_are_unreachable(self):
         # Every instance the tile grid offers (each MX type, tile_m and tile_n 16..256, tile_k
@@ -376,9 +501,9 @@ class TestParity(unittest.TestCase):
 
 class TestLdsLayout(unittest.TestCase):
     """The Python half of the host test's LdsLayoutOfTheTunedInstances, LaneChunksTileTheKStep,
-    RowBytesOfKValues, Fp6BankSpreadPads and the GetReadsPerStep values of
-    PolicyDerivesTheScheduleFromProblemAndParameters (test_mx_gemm_tdm_scheduled_host.cpp), and
-    the policy's pad rule."""
+    RowBytesOfKValues, Fp6BankSpreadPads, RegisterScales' layouts and the GetReadsPerStep values
+    of PolicyDerivesTheScheduleFromProblemAndParameters (test_mx_gemm_tdm_scheduled_host.cpp),
+    and the policy's pad rule."""
 
     def test_tuned_instances(self):
         # The C++ test's instances and problems, each valid for its problem. Its layout fields:
@@ -507,6 +632,46 @@ class TestLdsLayout(unittest.TestCase):
                     784,
                 ),
                 (96, 24, 2, 3, 17),
+                False,
+            ),
+            (
+                # The host test's RegisterScales layouts: no scale regions, both scale bases where
+                # the B scales would start; not interleaved, 3 buffers fit (A at B's end).
+                "fp6 256x16x512, register scales",
+                parity_cases.T256X16X512,
+                {**parity_cases.FP6_MAB, "register_scales": True},
+                "fp6",
+                (49152, 16, 32768),
+                (
+                    49664,
+                    3136,
+                    0,
+                    65536,
+                    115200,
+                    115200,
+                    131072,
+                    246272,
+                    4,
+                    1552,
+                    2,
+                    784,
+                ),
+                (96, 24, 2, 3, 15),
+                False,
+            ),
+            (
+                "fp6 256x16x512, register scales, 3 buffers",
+                parity_cases.T256X16X512,
+                {
+                    **parity_cases.FP6_MAB,
+                    "interleave_lds_regions": False,
+                    "lds_buffers": 3,
+                    "register_scales": True,
+                },
+                "fp6",
+                (49152, 16, 32768),
+                (0, 3136, 6656, 49664, 6656, 6656, 105984, 317952, 4, 1552, 2, 784),
+                (96, 24, 2, 3, 15),
                 False,
             ),
         ):
@@ -929,6 +1094,41 @@ class TestDispatcher(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "grouped_reads"):
             codegen.kernel_name(_cfg(group_lds_reads=True, split_b_lds_read=False))
 
+    def test_register_scales(self):
+        # The top-level register_scales key reaches the name (_sreg) and the policy's seventh
+        # argument, LdsBuffers and GroupLdsReads spelled before it; prefetch_lds_read, the 32x16
+        # atom and wave repeats past 8 refuse it.
+        direct = {"prefetch_lds_read": False, "split_b_lds_read": False}
+        cfg = _cfg(
+            register_scales=True,
+            **direct,
+            tile_config={**TILE, "tile_m": 128, "tile_n": 128, "warp_tile_m": 16},
+        )
+        with tempfile.TemporaryDirectory() as out:
+            path = codegen.generate_kernel(Path(out), cfg)
+            header = path.read_text()
+        self.assertTrue(path.name.endswith("_c4x4_lp0_hplrnone_sreg.hpp"), path.name)
+        self.assertIn(
+            "ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<4, false, false, true, 2, false, "
+            "true>",
+            header,
+        )
+        with self.assertRaisesRegex(ValueError, "register_scales"):
+            codegen.kernel_name(
+                _cfg(
+                    register_scales=True,
+                    split_b_lds_read=False,
+                    tile_config={**TILE, "warp_tile_m": 16},
+                )
+            )
+        with self.assertRaisesRegex(ValueError, "register_scales"):
+            codegen.kernel_name(_cfg(register_scales=True, **direct))
+        # 256x64x512 1x4 (16 x 1 repeats) builds with the scales in LDS, not in registers.
+        t16x1 = {**TILE, "tile_n": 64, "warp_m": 1, "warp_n": 4, "warp_tile_m": 16}
+        self.assertTrue(codegen.kernel_name(_cfg(**direct, tile_config=t16x1)))
+        with self.assertRaisesRegex(ValueError, "register_scales"):
+            codegen.kernel_name(_cfg(register_scales=True, **direct, tile_config=t16x1))
+
     def test_kernel_config(self):
         cfg = _kernel_config(
             tuning={"cluster_dim": (2, 2), "gl2_prefetch_distance": 2}
@@ -1205,27 +1405,64 @@ class TestFp6(unittest.TestCase):
             self.assertEqual(p["K"] % mx.FP6_PACK_K, 0)
 
     def test_k_tails_config(self):
-        # The FP6 K-tail sweep: every tail_steps value survives, the clusters are one M tile
-        # high, and each M below or past a tile with each K tail and K below tile_k has kernels
-        # that run it as given (the spec at the problem, its tail_steps the instance's).
+        # The FP6 K-tail sweep: every listed value survives, every tail_steps value among them,
+        # the clusters are one M tile high, and each M below or past a tile with each K tail and
+        # K below tile_k has kernels with the scales in LDS and with register scales that run it
+        # as given (the spec at the problem, its tail_steps the instance's).
         path = _MX / "configs" / "comp_tdm_scheduled_fp6_k_tails_gfx1250.json"
         cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp6", c_datatype="bf16")
         self.assertTrue(cfgs)
         self.assertEqual({c.tuning["tail_steps"] for c in cfgs}, {0, 1, 2, 3})
+        # Every value listed survives the rules on some tile (register_scales true included), and
+        # kernels with the scales in LDS and with register scales take every tail_steps value.
+        tuning_config = json.loads(path.read_text())["tuning_config"]
+        for key, entry in tuning_config.items():
+            with self.subTest(key=key):
+                want = {sched.normalize_tuning({key: v})[key] for v in entry["values"]}
+                self.assertEqual({c.tuning[key] for c in cfgs}, want)
+        self.assertEqual(
+            {(c.tuning["register_scales"], c.tuning["tail_steps"]) for c in cfgs},
+            set(itertools.product((False, True), range(4))),
+        )
         self.assertEqual({c.tuning["cluster_dim"][1] for c in cfgs}, {1})
         instances = [({k: getattr(c, k) for k in TILE}, c.tuning) for c in cfgs]
         for M, K in itertools.product((1, 100, 512), (16, 48, 112, 400, 528, 1840)):
             with self.subTest(M=M, K=K):
-                takes = 0
+                # Kernels with the scales in LDS and kernels with register scales.
+                takes = {False: 0, True: 0}
                 for tile, tuning in instances:
                     spec = sched.spec_from_tile(
                         tile, tuning, "fp6", "fp6", "bf16", M=M, N=2048, K=K
                     )
-                    takes += (
+                    if (
                         spec.validate(check_shape=True) == "ok"
                         and spec.tail_steps == tuning["tail_steps"]
-                    )
-                self.assertGreater(takes, 0)
+                    ):
+                        takes[tuning["register_scales"]] += 1
+                self.assertTrue(all(takes.values()), takes)
+
+    def test_sreg_edges_config(self):
+        # The register-scale edge config: FP6 64x64x128 4x1 (1 x 4 repeats, two B scale words per
+        # lane with register_scales) at every combination of the scale placement, edge_m, edge_n
+        # and 2 or 3 LDS buffers: 16 kernels.
+        path = _MX / "configs" / "comp_tdm_scheduled_fp6_sreg_edges_gfx1250.json"
+        tuning_config = json.loads(path.read_text())["tuning_config"]
+        self.assertEqual(
+            set(tuning_config), {*sched.TUNING_DEFAULTS, *sched.SHAPE_DEFAULTS}
+        )
+        cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp6", c_datatype="bf16")
+        keys = ("register_scales", "edge_m", "edge_n", "lds_buffers")
+        self.assertEqual(len(cfgs), 16)
+        self.assertEqual(
+            {tuple(c.tuning[k] for k in keys) for c in cfgs},
+            set(itertools.product((False, True), (False, True), (False, True), (2, 3))),
+        )
+        for c in cfgs:
+            with self.subTest(name=c.name):
+                tile = {k: getattr(c, k) for k in TILE}
+                spec = sched.spec_from_tile(tile, c.tuning, "fp6", "fp6", "bf16")
+                self.assertEqual((spec.wave_repeat_m, spec.wave_repeat_n), (1, 4))
+                self.assertEqual(spec.uses_register_scales, c.tuning["register_scales"])
 
     def test_codec(self):
         # Every E2M3 value round-trips; value k of a row sits at bits 6k..6k+5 of its bytes.

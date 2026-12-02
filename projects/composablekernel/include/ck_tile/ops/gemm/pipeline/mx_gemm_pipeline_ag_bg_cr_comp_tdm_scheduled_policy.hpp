@@ -39,6 +39,7 @@ enum class MxTdmScheduledReason : int
     SplitBRead,
     GroupedReads,
     Fp6ReadAheadRepeat,
+    RegisterScales,
     Gl2Distance,
     LdsBuffers,
     LdsBuffersRow,
@@ -75,6 +76,7 @@ CK_TILE_HOST_DEVICE constexpr const char* mx_tdm_scheduled_reason_code(MxTdmSche
     case MxTdmScheduledReason::SplitBRead: return "split_b_read";
     case MxTdmScheduledReason::GroupedReads: return "grouped_reads";
     case MxTdmScheduledReason::Fp6ReadAheadRepeat: return "fp6_read_ahead_repeat";
+    case MxTdmScheduledReason::RegisterScales: return "register_scales";
     case MxTdmScheduledReason::Gl2Distance: return "gl2_distance";
     case MxTdmScheduledReason::LdsBuffers: return "lds_buffers";
     case MxTdmScheduledReason::LdsBuffersRow: return "lds_buffers_row";
@@ -126,6 +128,9 @@ CK_TILE_HOST_DEVICE constexpr const char* mx_tdm_scheduled_reason_message(MxTdmS
         return "GroupLdsReads needs PrefetchLdsRead, no SplitBLdsRead and the 16x16 atom";
     case MxTdmScheduledReason::Fp6ReadAheadRepeat:
         return "fp6 with PrefetchLdsRead needs wave repeats of at most 8 along M and N";
+    case MxTdmScheduledReason::RegisterScales:
+        return "RegisterScales needs PrefetchLdsRead off, the 16x16 atom and wave repeats of at "
+               "most 8 along M and N";
     case MxTdmScheduledReason::Gl2Distance:
         return "gl2_prefetch_distance must be 0 (off) or 2..8 tiles";
     case MxTdmScheduledReason::LdsBuffers: return "lds_buffers must be 2 or 3";
@@ -357,13 +362,24 @@ struct InvalidTuning<MxTdmScheduledReason::Ok>
  *                              group 0 the scales first. Off: the hot loop hints spread the reads
  *                              over the WMMAs (one block in the source order). Needs
  *                              PrefetchLdsRead, no SplitBLdsRead and the 16x16 atom.
+ * @tparam RegisterScales       The E8M0 scale words bypass LDS: each tile loads the next tile's
+ *                              from the K-major scales in global memory into registers with
+ *                              buffer loads (the first tile's before the K loop), so there are no
+ *                              scale TDM loads, scale LDS regions or scale reads. Off: the TDM
+ *                              stages the scales in LDS with the tile. A lane holds GetScaleWords
+ *                              words of an operand per K step: lanes 0-15 those of the first half
+ *                              of the wave's repeats, lanes 16-31 those of the second (with one
+ *                              repeat both hold its word), and each WMMA's scale selector picks
+ *                              the half. Needs PrefetchLdsRead off, the 16x16 atom and wave
+ *                              repeats of at most 8 along M and N.
  */
 template <index_t Gl2PrefetchDistance = 4,
           bool PrefetchLdsRead        = true,
           bool SplitBLdsRead          = true,
           bool InterleaveLdsRegions   = true,
           index_t LdsBuffers          = 2,
-          bool GroupLdsReads          = false>
+          bool GroupLdsReads          = false,
+          bool RegisterScales         = false>
 struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
 {
     static constexpr index_t kGl2PrefetchDistance = Gl2PrefetchDistance;
@@ -372,6 +388,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
     static constexpr bool kInterleaveLdsRegions   = InterleaveLdsRegions;
     static constexpr index_t kLdsBuffers          = LdsBuffers;
     static constexpr bool kGroupLdsReads          = GroupLdsReads;
+    static constexpr bool kRegisterScales         = RegisterScales;
 
     /// K of the scaled WMMA atom, the warp tile's K.
     static constexpr index_t kAtomK = 128;
@@ -392,6 +409,10 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
     /// The largest FP6 wave repeat along M or N with PrefetchLdsRead: at 16 the read-ahead
     /// fragments (12 VGPRs each, two K steps' worth) and the accumulators spill inside the K loop.
     static constexpr index_t kFp6ReadAheadRepeatMax = 8;
+    /// The largest wave repeat along M or N with RegisterScales: at 16 a lane holds 8 words of
+    /// the operand per K step, twice (the tile's and the next tile's), beside the fragments and
+    /// accumulators, and the K loop spills.
+    static constexpr index_t kRegisterScalesRepeatMax = 8;
 
     /// Whether T is an A or B type: pk_fp4_t, pk_fp6x16_t, fp8_t or bf8_t.
     template <typename T>
@@ -578,6 +599,57 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
         return kPrefetchLdsRead && !kSplitBLdsRead && kGroupLdsReads;
     }
 
+    /// Whether the scale words bypass LDS, loaded from global memory into registers:
+    /// RegisterScales with PrefetchLdsRead off.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr bool GetRegisterScales()
+    {
+        return !kPrefetchLdsRead && kRegisterScales;
+    }
+
+    /// With RegisterScales, the scale words a lane holds of A's (IsA) or B's repeats per K step:
+    /// half the repeats, or one for a single repeat (GetScalePlace places each repeat).
+    template <typename Problem, bool IsA>
+    CK_TILE_HOST_DEVICE static constexpr index_t GetScaleWords()
+    {
+        constexpr index_t repeats = GetRepeats<Problem, IsA>();
+        return repeats >= 2 ? repeats / 2 : 1;
+    }
+
+    /// A repeat's scale word in a lane and the lane half holding it (half 0: lanes 0-15, half 1:
+    /// lanes 16-31), which the WMMA's scale selector (OpSelA, OpSelB) names.
+    struct ScalePlace
+    {
+        index_t word;
+        index_t half;
+    };
+
+    /// With RegisterScales, where A's (IsA) or B's repeat r is: word r % words of lane half
+    /// r / words (GetScaleWords). With one repeat both halves hold it, and half 0 is named.
+    template <typename Problem, bool IsA>
+    CK_TILE_HOST_DEVICE static constexpr ScalePlace GetScalePlace(index_t r)
+    {
+        constexpr index_t words = GetScaleWords<Problem, IsA>();
+        return {r % words, r / words};
+    }
+
+    /// With RegisterScales, the row of the wave's 16 * repeats A (IsA) or B rows whose scale lane
+    /// `lane` loads as word j: row (lane % 16) * repeats + r in the fragment order
+    /// (MakeLdsBlockDescriptor), where r = half * words + j is the repeat GetScalePlace puts at
+    /// word j of the lane's half (r = j with one repeat, which both halves hold).
+    template <typename Problem, bool IsA>
+    CK_TILE_HOST_DEVICE static constexpr index_t GetScaleWordRow(index_t lane, index_t j)
+    {
+        // Protects the lane-half row split: with the 16x16 atom the 16 lanes of a half hold the 16
+        // rows of a repeat (GetReason rejects RegisterScales with the 32x16 atom).
+        static_assert(!IsMma32<Problem>(),
+                      "comp_tdm_scheduled: RegisterScales needs the 16x16 atom");
+        constexpr index_t repeats = GetRepeats<Problem, IsA>();
+        constexpr index_t words   = GetScaleWords<Problem, IsA>();
+        const index_t half = repeats >= 2 ? integer_divide_nonnegative<16>(lane) : index_t{0};
+        return integer_modulo_nonnegative<16>(lane) * repeats + half * words + j;
+    }
+
     /// Read groups of a K step with GroupLdsReads, as many as its WMMA chunks: max(rm, rn), group
     /// g with A row g and B fragment g.
     template <typename Problem>
@@ -638,6 +710,16 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
     CK_TILE_HOST_DEVICE static constexpr index_t GetGroupWmmaChunk(index_t g)
     {
         return min_i(g, max_i(GetReadGroups<Problem>() - 2, 0));
+    }
+
+    /// LDS reads of one K step's A and B scales: a lane's word per repeat, up to four words
+    /// (16 B) per read, at least one read each; none with RegisterScales.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr index_t GetScaleReads()
+    {
+        if(GetRegisterScales<Problem>())
+            return 0;
+        return max_i(1, GetWaveRepeatM<Problem>() / 4) + max_i(1, GetWaveRepeatN<Problem>() / 4);
     }
 
     /// LDS reads of read group g: the scales (group 0), A row g (g < rm) and B fragment g
@@ -756,6 +838,9 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
             return R::GroupedReads;
         if(fp6 && kPrefetchLdsRead && (rm > kFp6ReadAheadRepeatMax || rn > kFp6ReadAheadRepeatMax))
             return R::Fp6ReadAheadRepeat;
+        if(kRegisterScales && (kPrefetchLdsRead || wt_m != 16 || rm > kRegisterScalesRepeatMax ||
+                               rn > kRegisterScalesRepeatMax))
+            return R::RegisterScales;
         if(kGl2PrefetchDistance != 0 && !(2 <= kGl2PrefetchDistance && kGl2PrefetchDistance <= 8))
             return R::Gl2Distance;
         if(kLdsBuffers != 2 && kLdsBuffers != 3)
@@ -1350,7 +1435,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
      *        default, each with a leading "_": the out dtype, the wave group, pf<N> (a GL2
      *        prefetch distance other than 4), lp0 (PrefetchLdsRead off), hplrnone (SplitBLdsRead
      *        off), lsi0 (InterleaveLdsRegions off), lb<N> (LdsBuffers other than 2), rg
-     *        (GroupLdsReads on) and mma16 (the 16x16 atom, any type).
+     *        (GroupLdsReads on), sreg (RegisterScales on) and mma16 (the 16x16 atom, any type).
      *
      * @param with_shape_parts  Include the out dtype, wave group and mma16, which a CK kernel name
      *                          already carries in its tile and type fields.
@@ -1382,6 +1467,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
             name += "_lb" + std::to_string(kLdsBuffers);
         if(kGroupLdsReads)
             name += "_rg";
+        if(kRegisterScales)
+            name += "_sreg";
         if(with_shape_parts && !IsMma32<Problem>())
             name += "_mma16";
         return name;
@@ -1449,14 +1536,6 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
         return t == 16 || t == 32 || t == 64 || t == 128 || t == 256;
     }
 
-    /// LDS reads of one K step's A and B scales: a lane's word per repeat, up to four words
-    /// (16 B) per read, at least one read each.
-    template <typename Problem>
-    CK_TILE_HOST_DEVICE static constexpr index_t GetScaleReads()
-    {
-        return max_i(1, GetWaveRepeatM<Problem>() / 4) + max_i(1, GetWaveRepeatN<Problem>() / 4);
-    }
-
     /// LDS reads of one K step: GetScaleReads, then GetReadsPerFragment for each A row and B
     /// fragment.
     template <typename Problem>
@@ -1519,8 +1598,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
     }
 
     /// The scale padding of an operand with wave repeat `repeat`: a K step of its scales is
-    /// 4 * repeat bytes per row group. When that is an odd multiple of 16 B (repeat 4, 12, ...),
-    /// 16 B follow every 256 B; else no padding.
+    /// 4 * repeat bytes per row group. When that is an even multiple of 16 B (repeat 8, 16), 16 B
+    /// follow every 256 B; else no padding.
     CK_TILE_HOST_DEVICE static constexpr LdsPad GetScalePad(index_t repeat)
     {
         const index_t per_block = (kAtomK / 32) * repeat;
@@ -1537,17 +1616,19 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
         LdsPad b_scale{};
     };
 
-    /// The LDS padding of A, B and their scales, from the tile's K bytes and the wave repeats.
+    /// The LDS padding of A, B and their scales, from the tile's K bytes and the wave repeats;
+    /// with RegisterScales the scales have no LDS region and no padding.
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr DerivedPads GetDerivedLdsPads()
     {
-        const index_t k_bytes = GetKBytes<Problem>(Problem::BlockGemmShape::kK);
-        const index_t rm      = GetWaveRepeatM<Problem>();
-        const index_t rn      = GetWaveRepeatN<Problem>();
+        const index_t k_bytes     = GetKBytes<Problem>(Problem::BlockGemmShape::kK);
+        const index_t rm          = GetWaveRepeatM<Problem>();
+        const index_t rn          = GetWaveRepeatN<Problem>();
+        constexpr bool lds_scales = !GetRegisterScales<Problem>();
         return {{kDataPadBytes, GetDataPadBlock(k_bytes, rm)},
                 {kDataPadBytes, GetDataPadBlock(k_bytes, rn)},
-                GetScalePad(rm),
-                GetScalePad(rn)};
+                lds_scales ? GetScalePad(rm) : LdsPad{},
+                lds_scales ? GetScalePad(rn) : LdsPad{}};
     }
 
     struct DataComponent
@@ -1702,29 +1783,37 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
 
     /// The LDS layout of a Problem whose tile, types and wave group are valid. Baseline
     /// (InterleaveLdsRegions off) is [B0 B1][B scales][A scales][A0 A1]; InterleaveLdsRegions
-    /// places the components so the two LDS read ports read different 64 KiB segments.
+    /// places the components so the two LDS read ports read different 64 KiB segments. With
+    /// RegisterScales the scale regions are empty: both scale operands start at the B scales'
+    /// base, with components of 0 bytes.
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr LdsLayout GetLdsLayout()
     {
-        const DerivedPads pads  = GetDerivedLdsPads<Problem>();
-        const index_t row_bytes = GetKBytes<Problem>(Problem::BlockGemmShape::kK);
-        const index_t steps     = GetKSteps<Problem>();
-        const index_t a_rows    = Problem::BlockGemmShape::kM / 2;
-        const index_t b_rows    = Problem::BlockGemmShape::kN / 2;
-        const DataComponent a   = GetDataComponent(a_rows, row_bytes, pads.a);
-        const DataComponent b   = GetDataComponent(b_rows, row_bytes, pads.b);
+        const DerivedPads pads    = GetDerivedLdsPads<Problem>();
+        const index_t row_bytes   = GetKBytes<Problem>(Problem::BlockGemmShape::kK);
+        const index_t steps       = GetKSteps<Problem>();
+        const index_t a_rows      = Problem::BlockGemmShape::kM / 2;
+        const index_t b_rows      = Problem::BlockGemmShape::kN / 2;
+        const DataComponent a     = GetDataComponent(a_rows, row_bytes, pads.a);
+        const DataComponent b     = GetDataComponent(b_rows, row_bytes, pads.b);
+        constexpr bool lds_scales = !GetRegisterScales<Problem>();
 
         const auto scale_component = [&](index_t rows, LdsPad pad) {
+            if(!lds_scales)
+                return index_t{0};
             const index_t size = steps * rows * 4;
             return size + (pad.on() ? size / pad.block_bytes * pad.pad_bytes : 0);
         };
 
-        const index_t align = GetRegionAlign<Problem>();
-        const index_t b_scale_region =
-            static_cast<index_t>(round_up(GetScaleRegionBytes(b_rows, steps, pads.b_scale), align));
-        const index_t a_scale_region =
-            static_cast<index_t>(round_up(GetScaleRegionBytes(a_rows, steps, pads.a_scale), align));
-        const index_t b_end = static_cast<index_t>(round_up(2 * b.bytes, align));
+        const index_t align     = GetRegionAlign<Problem>();
+        const auto scale_region = [&](index_t rows, LdsPad pad) {
+            return lds_scales ? static_cast<index_t>(
+                                    round_up(GetScaleRegionBytes(rows, steps, pad), align))
+                              : index_t{0};
+        };
+        const index_t b_scale_region = scale_region(b_rows, pads.b_scale);
+        const index_t a_scale_region = scale_region(a_rows, pads.a_scale);
+        const index_t b_end          = static_cast<index_t>(round_up(2 * b.bytes, align));
         Placement baseline{};
         baseline.a_base             = b_end + b_scale_region + a_scale_region;
         baseline.a_stride           = a.bytes;

@@ -3,9 +3,10 @@
 
 // comp_tdm_scheduled on gfx1250 against reference_mx_gemm_tdm_scheduled, bit for bit on the
 // sparse check inputs: every type and output, both atoms and wave groups, each schedule variant
-// (grouped reads included), clusters, K paths (even and odd tile counts, the tile count modulo 3
-// with 3 LDS buffers, K tails; FP6 K a multiple of 16 and below tile_k), edges and FP8 saturation.
-// E goes through LDS and is stored by TDM. Needs a gfx1250 device.
+// (grouped reads included; register scales in test_mx_gemm_tdm_scheduled_sreg.cpp, compiled into
+// the same binaries), clusters, K paths (even and odd tile counts, the tile count modulo 3 with 3
+// LDS buffers, K tails; FP6 K a multiple of 16 and below tile_k), edges and FP8 saturation. E goes
+// through LDS and is stored by TDM. Needs a gfx1250 device.
 
 #include "test_mx_gemm_tdm_scheduled_util.hpp"
 
@@ -186,9 +187,7 @@ TEST(MxGemmTdmScheduled, EightBitTypes)
 // GL2 distance 2, no SplitBLdsRead, regions not interleaved; its 384 B rows straddle GL2 lines)
 // and the MAB tuning (256x16x512 4x1, no PrefetchLdsRead, no GL2 prefetch).
 template <typename Tuning, typename Traits>
-using Fp6Sm = Kernel<pk_fp6x16_t, pk_fp6x16_t, bf16_t, 64, 128, 512, 2, 2, 16, Tuning, Traits>;
-template <typename Tuning, typename Traits>
-using Fp6Mab   = Kernel<pk_fp6x16_t, pk_fp6x16_t, bf16_t, 256, 16, 512, 4, 1, 16, Tuning, Traits>;
+using Fp6Sm    = Kernel<pk_fp6x16_t, pk_fp6x16_t, bf16_t, 64, 128, 512, 2, 2, 16, Tuning, Traits>;
 using Fp6SmTu  = Tu<4, 4, 2, true, false, false>;
 using Fp6MabTu = Tu<1, 2, 0, false, false>;
 

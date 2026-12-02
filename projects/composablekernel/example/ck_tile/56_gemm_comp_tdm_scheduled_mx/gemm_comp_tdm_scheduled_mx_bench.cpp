@@ -96,9 +96,9 @@ float launch(const ck_tile::stream_config& s, const typename K::KernelArgs& karg
     }
 }
 
-/// A tuning: the cluster (CX N tiles by CY M tiles), then the policy's knobs with its defaults:
-/// GL2 prefetch distance, PrefetchLdsRead, SplitBLdsRead, InterleaveLdsRegions, LdsBuffers,
-/// GroupLdsReads.
+/// A tuning: the cluster (CX N tiles by CY M tiles), then the policy's first six knobs, with the
+/// policy's defaults: GL2 prefetch distance, PrefetchLdsRead, SplitBLdsRead, InterleaveLdsRegions,
+/// LdsBuffers, GroupLdsReads. The seventh, RegisterScales, keeps the policy's default (off).
 template <index_t CX,
           index_t CY,
           index_t Gl2        = 4,
