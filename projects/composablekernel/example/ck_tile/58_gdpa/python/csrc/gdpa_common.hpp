@@ -1,0 +1,34 @@
+// Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+// torch/python.h and these instead of torch/extension.h: the bindings need few torch headers
+#include <torch/python.h>
+#include <ATen/cuda/CUDAContext.h>
+#include <c10/cuda/CUDAGuard.h>
+
+#include <optional>
+#include <string>
+
+#define CK_TILE_GDPA_CHECK_DEVICE(x) TORCH_CHECK(x.is_cuda(), #x " must be on CUDA")
+#define CK_TILE_GDPA_CHECK_SHAPE(x, ...)                        \
+    TORCH_CHECK(x.sizes() == torch::IntArrayRef({__VA_ARGS__}), \
+                #x " must have shape (" #__VA_ARGS__ ")")
+
+namespace ck_tile::gdpa::torch_api {
+
+// out = act(scale * q k^T) v per batch and head over jagged batches (group mode); out, when
+// given, is written and returned.
+at::Tensor varlen_fwd(const at::Tensor& q,            // total_q x num_heads x head_size
+                      const at::Tensor& k,            // total_k x num_heads_k x head_size
+                      const at::Tensor& v,            // total_k x num_heads_k x head_size
+                      const at::Tensor& cu_seqlens_q, // batch_size + 1
+                      const at::Tensor& cu_seqlens_k, // batch_size + 1
+                      int max_seqlen_q,
+                      int max_seqlen_k,
+                      float scale,
+                      const std::string& activation,
+                      std::optional<at::Tensor> out_); // total_q x num_heads x head_size
+
+} // namespace ck_tile::gdpa::torch_api
