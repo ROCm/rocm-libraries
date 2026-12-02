@@ -65,14 +65,21 @@ static const tensile_params_t& tparams(const config_t& config) {
 }
 
 // TemporalHint of an operand's global reads as the kernel emits it (gfx1250 TH field).  With
-// TDMFuse 0 one tensor_load_to_lds per wave moves both A and B, and TensileLite keeps the hint only
-// when TemporalHintA == TemporalHintB (Components/NonTemporal.py tdmCacheModifiers), else the
-// default TH_RT.  A hint the config does not carry comes from the cache_hints code (>= 4: NT).
+// TDMFuse 0 on more than one wave, outside the subtile path, one tensor_load_to_lds per wave moves
+// both A and B, and TensileLite keeps the hint only when TemporalHintA == TemporalHintB
+// (Components/TDMFuse.py tdmABShareOneLoad, Components/NonTemporal.py tdmCacheModifiers), else the
+// default TH_RT.  One-wave and subtile kernels load A and B separately, each with its own hint.
+// A hint the config does not carry comes from the cache_hints code (>= 4: NT).
 static int load_temporal_hint(const config_t& config, bool b_operand) {
   const tensile_params_t& tp = tparams(config);
   const int ta = tp.temporal_hint_a >= 0 ? tp.temporal_hint_a : (config.cache_hints_a >= 4 ? 1 : 0);
   const int tb = tp.temporal_hint_b >= 0 ? tp.temporal_hint_b : (config.cache_hints_b >= 4 ? 1 : 0);
-  if ((tp.tdm_inst & 3) == 3 && tp.tdm_fuse == 0) return ta == tb ? ta : 0;
+  // TensileLite NumWaves: the wave group x LocalSplitU.
+  const int waves =
+      std::max(tp.wave_group_m, 1) * std::max(tp.wave_group_n, 1) * std::max(tp.local_split_u, 1);
+  const bool shared_load =
+      (tp.tdm_inst & 3) == 3 && tp.tdm_fuse == 0 && waves > 1 && !config.subtile;
+  if (shared_load) return ta == tb ? ta : 0;
   return b_operand ? tb : ta;
 }
 
@@ -1116,21 +1123,12 @@ cache_hit_rates_t estimate_l2_hit_cdna5(const problem_t& problem,
   const double b_load = b_unique * traffic.b_iter_bytes;
   const double load   = a_load + b_load;
   if (unique_bytes) *unique_bytes = load;
-  // Retention by TemporalHint: a regular line (RT, HT) keeps its reuse whatever low-priority fills
-  // (NT, LU) arrive, so a low-priority operand does not count against a regular one's residency.
-  const bool a_low = l2_low_priority_load(load_temporal_hint(config, false));
-  const bool b_low = l2_low_priority_load(load_temporal_hint(config, true));
-  auto hit         = [&](double tiles, double own, double other, bool own_low, bool other_low) {
+  auto hit = [&](double tiles, double own, double other) {
     if (!(own > 0.0)) return 0.0;
-    const double competing = (other_low && !own_low) ? 0.0 : other * own / load;
-    const double residency = std::min(l2_capacity / (own + competing), 1.0);
-    const double share     = std::max(1.0 - tiles / requests, 0.0);
-    return residency * share;
+    const double residency = std::min(l2_capacity / (own + other * own / load), 1.0);
+    return residency * std::max(1.0 - tiles / requests, 0.0);
   };
-  return {hit(a_unique, a_load, b_load, a_low, b_low),
-          hit(b_unique, b_load, a_load, b_low, a_low),
-          0.0,
-          0.0};
+  return {hit(a_unique, a_load, b_load), hit(b_unique, b_load, a_load), 0.0, 0.0};
 }
 
 /* ---------------------------------------------------------------------------------------- */
@@ -1871,9 +1869,8 @@ static double soft_min(double x, double y, double sharpness) {
 //      blocks, at the measured tensor-DMA (or per-lane) bandwidths.
 //   3. Multicast clusters cut the L2 request bytes.  Every peer still receives its whole tile,
 //      so *delivery_floor bounds the time from below at the measured multicast delivery rates.
-//   4. TemporalHint: a low-priority (NT, LU) operand does not count against a regular one's L2
-//      residency (estimate_l2_hit_cdna5), and its narrow tensor-DMA rows refetch the rest of the
-//      DRAM block (below).
+//   4. TemporalHint: the narrow tensor-DMA rows of a low-priority (NT, LU) operand refetch the
+//      rest of the DRAM block (below).  The hit rates of step 1 do not read the hints.
 // *l2_cycles is the L2 read time and *dram_cycles the DRAM read time alone.
 static double compute_memory_latency_cdna5(const problem_t& problem,
                                            const hardware_t& hardware,
@@ -2113,9 +2110,10 @@ double compute_memory_latency(const problem_t& problem,
 // vector width of the store ladder (full, full / 2, ..., 1; only full and 1 with LocalSplitU) that
 // divides M; N-only edge tiles store at full width.  An edge tile costs its full-width store plus
 // the measured in-kernel extra time of each edge-path store instruction at its width.
-// A K-split partial tile is stored as f32.  With the in-kernel fixup it goes to the flat workspace layout and
-// the tile's owner waits for the peers' flags (a DRAM round trip), reads their partials with per-lane loads
-// and then stores D.  With parallel (post-kernel) reduction it goes through the D store code instead.
+// A K-split partial tile is stored as f32.  With the in-kernel fixup it goes to the flat workspace
+// layout and the tile's owner waits for the peers' flags (the wait is not charged), reads their
+// partials with per-lane loads and then stores D.  With parallel (post-kernel) reduction it goes
+// through the D store code instead.
 static double compute_epilogue_latency_cdna5(const problem_t& problem,
                                              const hardware_t& hardware,
                                              const config_t& config,
@@ -2832,18 +2830,6 @@ double compute_tile_latency(const problem_t& problem,
   // ---------------------------------------------------------------------------
   // 1. Prologue (PGR first-load stall)
   // ---------------------------------------------------------------------------
-  // gfx1250: the part of a load's own transfer through L2 that the global-read prefetch leaves
-  // uncovered (no load-to-use latency is charged).  A tile's load issues PGR-1 iterations before
-  // the tile is used.  (Tensor-DMA kernels with PGR >= 2 replace L_latency_iter in the L_main
-  // block below with the stall of the kernel's issue/wait recurrence.)
-  double L_latency_iter = 0.0;
-  if (hardware.is_cdna5()) {
-    const double L_iter   = (pgr <= 1) ? L_mem + L_compute * compute_tile_penalty
-                                       : std::max(L_mem, L_compute * compute_tile_penalty);
-    L_latency_iter =
-        (pgr <= 1) ? 0.0 : std::max(0.0, l2_cycles - static_cast<double>(pgr - 1) * L_iter);
-  }
-
   // The prologue stalls at vmcnt only on the oldest PGR load (~1 x L_mem);
   // skipped when k_iters == 0.  No ETP: loads are bounded to active lanes, so
   // OOB lanes generate no DRAM traffic (compute-only ETP is applied below).
@@ -2879,31 +2865,7 @@ double compute_tile_latency(const problem_t& problem,
     L_main = std::max({smax(c, l, heuristic_defaults_t::GFX1250_KLOOP_L2_OVERLAP),
                        smax(c, d, heuristic_defaults_t::GFX1250_KLOOP_DRAM_OVERLAP),
                        L_mem_floor * static_cast<double>(num_main_iters)});
-    // gfx1250 tensor-DMA load stall, from the kernel's issue/wait recurrence.
-    // Code fact (KernelWriter.py: "wait for previous set of global reads", tdmWait(PGR - 1), then
-    // the workgroup barrier; in the disassembled gfx1250 library kernels the loop is
-    // tensor_load_to_lds ... s_wait_tensorcnt 1 ... s_barrier ... ds_load): an iteration issues the
-    // load of the tile PGR iterations ahead and then waits only for the load issued PGR-1
-    // iterations earlier; the prologue issues PGR loads back to back.  With e[j] the issue time in
-    // iteration j, c_it the wave's own time per iteration (math + the iteration's fixed cost) and a
-    // load landing its transfer S after its issue,
-    //     e[j+1] = max(e[j], e[j-PGR+1] + S) + c_it,
-    // so PGR iterations span one load:  T = max(T_nostall, (c_it + S) / PGR).  Per-lane loads and
-    // PGR <= 1 keep the charge above.
-    if (tp.tdm_inst != 0) {
-      const double depth = static_cast<double>(pgr);
-      const double c1    = L_compute * compute_tile_penalty;
-      const double fixed = heuristic_defaults_t::GFX1250_KITER_FIXED_CLK;
-      const double c_it  = c1 + fixed;
-      // Iteration time without a latency stall: what L_main and L_loop_overhead charge per iteration.
-      const double T_nostall = std::max({smax(c1, l2_cycles, heuristic_defaults_t::GFX1250_KLOOP_L2_OVERLAP),
-                                         smax(c1, dram_cycles, heuristic_defaults_t::GFX1250_KLOOP_DRAM_OVERLAP),
-                                         L_mem_floor}) +
-                               fixed;
-      L_latency_iter = std::max(T_nostall, (c_it + l2_cycles) / depth) - T_nostall;
-    }
   }
-  L_main += L_latency_iter * static_cast<double>(num_main_iters);
   // gfx1250: a multicast cluster's peers advance through the K-loop in lockstep, so its main loop runs slower than
   // its 1x1 twin's by the measured factor for the peers along the cluster's larger axis.
   if (hardware.is_cdna5() && config.cluster_dim.m * config.cluster_dim.n > 1 &&
@@ -3167,7 +3129,6 @@ double compute_tile_latency(const problem_t& problem,
     OLOG_DEBUG("L_lds_read: " << L_lds_read);
     OLOG_DEBUG("L_lds_floor: " << L_lds_floor);
     OLOG_DEBUG("L_local_read: " << L_local_read);
-    OLOG_DEBUG("L_latency_iter: " << L_latency_iter);
     OLOG_DEBUG("L_cluster_sync: " << L_cluster_sync);
     OLOG_DEBUG("L_compute: " << L_compute);
     OLOG_DEBUG("L_cvt: " << L_cvt);

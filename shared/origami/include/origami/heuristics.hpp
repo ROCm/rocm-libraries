@@ -190,9 +190,9 @@ struct heuristic_defaults_t {
   /// (K = 1 and K = DU slopes, rms 2.6 us, n 162) is unchanged by it.  The per-kernel constant and
   /// its two per-KiB parts are then x3 on the ranking of measured bf16 TN candidates: 3 x 569 ns,
   /// 3 x 28.1 ns/KiB of D and 3 x 6.7 ns/KiB of A and B.
-  static constexpr double GFX1250_KERNEL_FIXED_CLK              = 4096.8;
-  static constexpr double GFX1250_KERNEL_FIXED_CLK_PER_KIB_D    = 202.32000000000002;
-  static constexpr double GFX1250_KERNEL_FIXED_CLK_PER_KIB_OP   = 48.24;
+  static constexpr double GFX1250_KERNEL_FIXED_CLK              = 3.0 * 569.0 * 2.4;
+  static constexpr double GFX1250_KERNEL_FIXED_CLK_PER_KIB_D    = 3.0 * 28.1 * 2.4;
+  static constexpr double GFX1250_KERNEL_FIXED_CLK_PER_KIB_OP   = 3.0 * 6.7 * 2.4;
   static constexpr double GFX1250_KERNEL_FIXED_CLK_PER_LOG2_OCC = 680.0 * 2.4;  // 1632 clk (680 ns)
   static constexpr double GFX1250_TILE_FIXED_CLK_PER_KIB_D    = 15.2 * 2.4;  // 36.48 clk/KiB (15.2 ns/KiB)
   static constexpr double GFX1250_TILE_FIXED_CLK_PER_KIB_OP   = 16.8 * 2.4;  // 40.32 clk/KiB (16.8 ns/KiB)

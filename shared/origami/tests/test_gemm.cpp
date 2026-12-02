@@ -2856,6 +2856,21 @@ TEST_CASE("GEMM: tensor-DMA TemporalHint (1,1) refetches narrow rows", "[gemm][g
   REQUIRE(ratio(gemv, narrow) > 1.01);
   REQUIRE(ratio(gemv, wide) == Approx(1.0));
 
+  // One-wave and subtile kernels load A and B separately, so an NT A next to an RT B keeps its
+  // refetch charge; the shared load of a multi-wave TDMFuse 0 kernel drops the hint.
+  auto nt_a_rt_b = [&](int wave_group, bool subtile) {
+    auto c                   = narrow;
+    c.cache_hints_a          = 4;
+    c.cache_hints_b          = 0;
+    c.tensile().wave_group_m = wave_group;
+    c.tensile().wave_group_n = wave_group;
+    c.subtile                = subtile;
+    return ratio(gemv, c);
+  };
+  REQUIRE(nt_a_rt_b(2, false) == Approx(1.0));
+  REQUIRE(nt_a_rt_b(1, false) > 1.01);
+  REQUIRE(nt_a_rt_b(2, true) > 1.01);
+
   // A hint on one operand only costs the same as none (a shared A+B load drops it; separate
   // descriptors were not measured).
   for (const auto& p : {below, above}) {
@@ -3102,6 +3117,29 @@ TEST_CASE("GEMM: gfx1250 non-SourceSwap D stores and per-round fixed cost", "[ge
   ns208.tensile().source_swap = false;
   const auto p208 = make_problem(208 * 64, 8192, 1), p256 = make_problem(256 * 64, 8192, 1);
   REQUIRE(epi(p208, ns208) / (208.0 * 64) > 1.15 * epi(p256, nonswap) / (256.0 * 64));
+  // A raw TemporalHintD decides before the cache_hints code: 1 is priced as NT, 3 (WB) as RT.
+  auto raw_thd = [&](int thd) {
+    auto c                      = nonswap;
+    c.tensile().temporal_hint_d = thd;
+    return epi(p, c);
+  };
+  REQUIRE(raw_thd(1) == epi(p, nonswap_nt));
+  REQUIRE(raw_thd(3) == epi(p, nonswap));
+  REQUIRE(raw_thd(0) == epi(p, nonswap));
+  // Columns under a line (bf16 M < 64): the instruction's 32 B column chunks sit M elements apart.
+  // At M = 16 they form one contiguous run, which stores like the SourceSwap layout; at M = 32
+  // they pack into fewer lines than at M = 64, where each chunk takes its own line.
+  auto nonswap_over_swap = [&](size_t m) {
+    auto s                   = gfx1250_config(m, 256, 64, 3);
+    s.gwvw_d                 = 8;
+    auto ns                  = s;
+    ns.tensile().source_swap = false;
+    const auto small_m       = make_problem(m, 8192, 1);
+    return epi(small_m, ns) / epi(small_m, s);
+  };
+  REQUIRE(nonswap_over_swap(16) == Approx(1.0));
+  REQUIRE(nonswap_over_swap(32) > 1.2);
+  REQUIRE(nonswap_over_swap(64) > 1.2 * nonswap_over_swap(32));
   // Every tile round repeats a fixed cost that grows with the output tile: 16 rounds cost more than 16x the
   // per-round tile model alone would add.
   const auto one = make_problem(256 * 16, 256 * 16, 64), sixteen = make_problem(256 * 16 * 16, 256 * 16, 64);
@@ -3363,7 +3401,7 @@ TEST_CASE("GEMM: gfx1250 ranking prices the WGM the host launches", "[gemm][gfx1
   REQUIRE(discriminates);
 }
 
-TEST_CASE("GEMM: gfx1250 TemporalHint as the kernel emits it, by L2 retention class",
+TEST_CASE("GEMM: gfx1250 TemporalHint does not change the L2 hit rates",
           "[gemm][gfx1250][cache-hints]") {
   const auto hw = gfx1250_hardware();
   auto with     = [](origami::config_t c, int tha, int thb, int tdm_fuse) {
@@ -3382,39 +3420,19 @@ TEST_CASE("GEMM: gfx1250 TemporalHint as the kernel emits it, by L2 retention cl
   const auto rt     = hits(skinny, with(base, 0, 0, 0));
   REQUIRE(std::get<1>(rt) > 0.9);
 
-  // TDMFuse 0: A and B share one tensor_load_to_lds, which carries a hint only when both agree.
-  for (int tha = 0; tha < 8; ++tha)
-    for (int thb = 0; thb < 8; ++thb)
-      if (tha != thb) REQUIRE(hits(skinny, with(base, tha, thb, 0)) == rt);
-  // NT and LU lines are low priority, HT and RT_NT regular (the L2 is gfx1250's near cache).  Two
-  // operands of the same priority compete for the L2 as two regular ones do; the loss of lockstep
-  // reuse of low-priority lines next to streaming fills is not modeled.
-  const auto nt = hits(skinny, with(base, 1, 1, 0));
-  REQUIRE(nt == rt);
-  REQUIRE(hits(skinny, with(base, 3, 3, 0)) == nt);
-  REQUIRE(hits(skinny, with(base, 2, 2, 0)) == rt);
-  REQUIRE(hits(skinny, with(base, 5, 5, 0)) == rt);
+  // The first wave's A and B fit the L2 of an AID, so the retention priority of a hint (NT and LU
+  // low, RT and HT regular) has nothing to evict: the hit rates are the same for every hint pair,
+  // with a shared load (TDMFuse 0) and with separate ones (TDMFuse 1).
+  for (int tdm_fuse : {0, 1})
+    for (int tha = 0; tha < 8; ++tha)
+      for (int thb = 0; thb < 8; ++thb) REQUIRE(hits(skinny, with(base, tha, thb, tdm_fuse)) == rt);
+  auto coded          = base;
+  coded.cache_hints_a = coded.cache_hints_b = 4;
+  REQUIRE(hits(skinny, coded) == rt);
+
   // TH 3 is a value of its own: the config does not equal its TH 1 twin.
   REQUIRE_FALSE(with(base, 3, 3, 0) == with(base, 1, 1, 0));
   REQUIRE(with(base, 3, 3, 0).hash() != with(base, 1, 1, 0).hash());
-  // A config without raw hints takes the cache_hints code (>= 4: NT).
-  auto coded          = base;
-  coded.cache_hints_a = coded.cache_hints_b = 4;
-  REQUIRE(hits(skinny, coded) == nt);
-
-  // Separate A and B loads (TDMFuse 1): the shared B keeps its reuse next to a low-priority A and
-  // as a low-priority operand next to regular A fills.
-  const auto b_reg = hits(skinny, with(base, 1, 0, 1));
-  REQUIRE(std::get<1>(b_reg) == Approx(std::get<1>(rt)));
-  const auto b_low = hits(skinny, with(base, 0, 1, 1));
-  REQUIRE(std::get<1>(b_low) == Approx(std::get<1>(nt)));
-
-  // Lockstep reuse of a square grid: both operands shared by many tiles, nothing streams, so NT
-  // keeps it.
-  const auto square = make_problem(8192, 8192, 8192);
-  const auto sq_rt = hits(square, with(base, 0, 0, 0)), sq_nt = hits(square, with(base, 1, 1, 0));
-  REQUIRE(std::get<0>(sq_nt) == Approx(std::get<0>(sq_rt)));
-  REQUIRE(std::get<1>(sq_nt) == Approx(std::get<1>(sq_rt)));
 }
 
 TEST_CASE("GEMM: gfx1250 TemporalHintD does not change the SourceSwap D store",
