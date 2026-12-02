@@ -33,7 +33,10 @@
 //    first step (T = A * B, with T contiguous along a mode of A) only some of the kernels that
 //    can run the second step can run.
 //  - ModeGroupSelectionTest: no kernel can run a contraction (or trinary step) whose output has
-//    no mode of A or no mode of B alone, so plan creation returns NOT_SUPPORTED.
+//    no mode of A or no mode of B alone, or that contracts more than six modes, so plan creation
+//    returns NOT_SUPPORTED.
+//  - TrinaryTypeSelectionTest: no kernel can run both steps of a trinary contraction whose C
+//    has another data type than B, so plan creation returns NOT_SUPPORTED.
 //  - ActorCriticRowMajorTablesTest: the tables for row-major strides name a kernel that reads A
 //    in vectors along the contracted mode, which cannot run the column-major problems below; a
 //    kernel that can is selected instead. These cases need HIPTENSOR_DEFAULT_STRIDES_COL_MAJOR=OFF
@@ -220,6 +223,52 @@ namespace
     // E[m] = A[m,k] * B[k]: no mode of B alone in the output.
     ContractionProblem const problemWithoutN
         = {{4, 4}, {1, 4}, {'m', 'k'}, {4}, {1}, {'k'}, {}, {}, {}, {4}, {1}, {'m'}, {}};
+
+    // E[m...,n...] = A[m...,k...] * B[n...,k...] with numM, numN and numK modes of extent 2.
+    ContractionProblem problemWithGroups(int numM, int numN, int numK)
+    {
+        std::vector<int32_t> mModes, nModes, kModes;
+        for(int i = 0; i < numM; i++)
+        {
+            mModes.push_back(100 + i);
+        }
+        for(int i = 0; i < numN; i++)
+        {
+            nModes.push_back(200 + i);
+        }
+        for(int i = 0; i < numK; i++)
+        {
+            kModes.push_back(300 + i);
+        }
+        auto concat = [](std::vector<int32_t> x, std::vector<int32_t> const& y) {
+            x.insert(x.end(), y.begin(), y.end());
+            return x;
+        };
+        auto aModes = concat(mModes, kModes);
+        auto bModes = concat(nModes, kModes);
+        auto eModes = concat(mModes, nModes);
+        auto packed = [](std::size_t rank) {
+            std::vector<std::size_t> strides(rank, 1);
+            for(std::size_t i = 1; i < rank; i++)
+            {
+                strides[i] = strides[i - 1] * 2;
+            }
+            return strides;
+        };
+        return {std::vector<std::size_t>(aModes.size(), 2),
+                packed(aModes.size()),
+                aModes,
+                std::vector<std::size_t>(bModes.size(), 2),
+                packed(bModes.size()),
+                bModes,
+                {},
+                {},
+                {},
+                std::vector<std::size_t>(eModes.size(), 2),
+                packed(eModes.size()),
+                eModes,
+                {}};
+    }
 } // namespace
 
 TEST(RunnableSolutionsTest, KeepsTheCandidatesThatCanRunTheProblemInOrder)
@@ -315,6 +364,23 @@ TEST(RunnableSolutionsTest, NoKernelCanRunAProblemWithoutModeMOrN)
     EXPECT_TRUE(candidates.empty());
 
     // Only the check of problemMN in the last call built arguments.
+    EXPECT_EQ(solution.calls, 1);
+}
+
+// The kernels address at most six modes in each of the M, N and K groups; their arguments are
+// not built for a problem with more.
+TEST(RunnableSolutionsTest, NoKernelCanRunAProblemWithMoreThanSixModesInAGroup)
+{
+    MockSolution solution(0, 0);
+    EXPECT_TRUE(hiptensor::runnableWorkspaceSize(solution, problemWithGroups(6, 6, 6)).has_value());
+    EXPECT_EQ(solution.calls, 1);
+
+    EXPECT_FALSE(
+        hiptensor::runnableWorkspaceSize(solution, problemWithGroups(7, 1, 1)).has_value());
+    EXPECT_FALSE(
+        hiptensor::runnableWorkspaceSize(solution, problemWithGroups(1, 7, 1)).has_value());
+    EXPECT_FALSE(
+        hiptensor::runnableWorkspaceSize(solution, problemWithGroups(1, 1, 7)).has_value());
     EXPECT_EQ(solution.calls, 1);
 }
 
@@ -697,15 +763,33 @@ namespace
                                       algo);
     }
 
-    // E[m,n] = sum_k A[k] * B[k,m] * C[n]. Step 2, T[m] * C[n] -> E[m,n], has modes M and N,
-    // but step 1, A[k] * B[k,m] -> T[m], has no mode of A in its output.
-    void expectTrinaryStep1WithoutModeOfANotSupported(hiptensorAlgo_t algo)
+    // D[m,n] = sum_k0..k6 A[m,k0..k6] * B[n,k0..k6]: seven contracted modes.
+    void expectSevenContractedModesNotSupported(hiptensorAlgo_t algo)
     {
-        auto a = makeTensor({'k'}, {8}, 1);
-        auto b = makeTensor({'k', 'm'}, {8, 32}, 2);
-        auto c = makeTensor({'n'}, {32}, 3);
-        auto e = makeTensor({'m', 'n'}, {32, 32}, 0);
+        std::vector<int32_t> aModes = {'m'}, bModes = {'n'};
+        std::vector<int64_t> aLengths = {4}, bLengths = {4};
+        for(int32_t k = 0; k < 7; k++)
+        {
+            aModes.push_back('a' + k);
+            bModes.push_back('a' + k);
+            aLengths.push_back(2);
+            bLengths.push_back(2);
+        }
+        expectContractionNotSupported(makeTensor(aModes, aLengths, 1),
+                                      makeTensor(bModes, bLengths, 2),
+                                      makeTensor({'m', 'n'}, {4, 4}, 0),
+                                      algo);
+    }
 
+    // Plans E = A * B * C with algo, C of type typeC and the others f32, and expects
+    // NOT_SUPPORTED.
+    void expectTrinaryNotSupported(Tensor const&       a,
+                                   Tensor const&       b,
+                                   Tensor const&       c,
+                                   Tensor const&       e,
+                                   hiptensorAlgo_t     algo,
+                                   hiptensorDataType_t typeC = HIPTENSOR_R_32F)
+    {
         hiptensor_test::ScopedBackend backend("ck");
         ApiObjects                    api;
 
@@ -718,7 +802,7 @@ namespace
                                                         descriptor(api, b),
                                                         b.modes.data(),
                                                         HIPTENSOR_OP_IDENTITY,
-                                                        descriptor(api, c),
+                                                        api.tensor(c.lengths, c.strides, typeC),
                                                         c.modes.data(),
                                                         HIPTENSOR_OP_IDENTITY,
                                                         nullptr,
@@ -734,6 +818,29 @@ namespace
         }
         ASSERT_EQ(status, HIPTENSOR_STATUS_SUCCESS);
         expectPlanNotSupported(api, op, algo);
+    }
+
+    // E[m,n] = sum_k A[k] * B[k,m] * C[n]. Step 2, T[m] * C[n] -> E[m,n], has modes M and N,
+    // but step 1, A[k] * B[k,m] -> T[m], has no mode of A in its output.
+    void expectTrinaryStep1WithoutModeOfANotSupported(hiptensorAlgo_t algo)
+    {
+        expectTrinaryNotSupported(makeTensor({'k'}, {8}, 1),
+                                  makeTensor({'k', 'm'}, {8, 32}, 2),
+                                  makeTensor({'n'}, {32}, 3),
+                                  makeTensor({'m', 'n'}, {32, 32}, 0),
+                                  algo);
+    }
+
+    // E[m,n] = sum_j,k A[m,k] * B[j,k] * C[n,j] with an f16 C: the kernels that run step 1 read
+    // their second operand as f32, so none can read C in step 2.
+    void expectTrinaryF16CNotSupported(hiptensorAlgo_t algo)
+    {
+        expectTrinaryNotSupported(makeTensor({'m', 'k'}, {32, 8}, 1),
+                                  makeTensor({'j', 'k'}, {32, 8}, 2),
+                                  makeTensor({'n', 'j'}, {32, 32}, 3),
+                                  makeTensor({'m', 'n'}, {32, 32}, 0),
+                                  algo,
+                                  HIPTENSOR_R_16F);
     }
 } // namespace
 
@@ -795,6 +902,26 @@ TEST(ModeGroupSelectionTest, TrinaryStep1WithoutModeOfANotSupportedDefault)
 TEST(ModeGroupSelectionTest, TrinaryStep1WithoutModeOfANotSupportedActorCritic)
 {
     expectTrinaryStep1WithoutModeOfANotSupported(HIPTENSOR_ALGO_ACTOR_CRITIC);
+}
+
+TEST(ModeGroupSelectionTest, SevenContractedModesNotSupportedDefault)
+{
+    expectSevenContractedModesNotSupported(HIPTENSOR_ALGO_DEFAULT);
+}
+
+TEST(ModeGroupSelectionTest, SevenContractedModesNotSupportedActorCritic)
+{
+    expectSevenContractedModesNotSupported(HIPTENSOR_ALGO_ACTOR_CRITIC);
+}
+
+TEST(TrinaryTypeSelectionTest, CWithAnotherTypeThanBNotSupportedDefault)
+{
+    expectTrinaryF16CNotSupported(HIPTENSOR_ALGO_DEFAULT);
+}
+
+TEST(TrinaryTypeSelectionTest, CWithAnotherTypeThanBNotSupportedActorCritic)
+{
+    expectTrinaryF16CNotSupported(HIPTENSOR_ALGO_ACTOR_CRITIC);
 }
 
 TEST(ActorCriticRowMajorTablesTest, TableKernelThatCannotRunTheProblemIsReplaced)
