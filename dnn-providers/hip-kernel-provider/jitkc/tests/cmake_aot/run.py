@@ -643,7 +643,8 @@ def objects_of(build, m):
 
 def check_depfile_coverage(ninja, build, K):
     """Editing vaddcat's descriptor, catalog or imported module reruns its rule and no other. The catalog and the
-    module reach the rule only through jitkc's depfile. A module edit changes every key: the old objects go.
+    module reach the rule only through jitkc's depfile. The key covers a module's token stream: a comment edit
+    keeps the objects, a code edit changes every key and the old objects go.
     """
     d = os.path.join(K, "vaddcat")
 
@@ -657,6 +658,11 @@ def check_depfile_coverage(ninja, build, K):
         with open(path, "a", newline="") as f:
             f.write("-- edited\n")
 
+    def edit_code(path):
+        text = open(path, newline="").read()
+        with open(path, "w", newline="") as f:
+            f.write(text.replace("return M\n", "M.edited = true\nreturn M\n", 1))
+
     edits = [
         (
             "descriptor",
@@ -668,7 +674,12 @@ def check_depfile_coverage(ninja, build, K):
             "vadd.catalog.json",
             lambda p: edit_json(p, lambda j: j["archs"]["gfx1151"].reverse()),
         ),
-        ("module", os.path.join("modules", "aotmod", "extra.lua"), append_comment),
+        (
+            "module comment",
+            os.path.join("modules", "aotmod", "extra.lua"),
+            append_comment,
+        ),
+        ("module code", os.path.join("modules", "aotmod", "extra.lua"), edit_code),
     ]
     for what, rel, edit in edits:
         before, _ = objects_of(build, "vaddcat")
@@ -687,9 +698,14 @@ def check_depfile_coverage(ninja, build, K):
                 "vaddcat after the %s edit: objects %s, manifest %s"
                 % (what, sorted(after), sorted(listed))
             )
-        if what == "module" and before & after:
+        if what == "module comment" and before != after:
             fail(
-                "vaddcat: objects of the old module text remain: %s"
+                "vaddcat: a module comment edit changed the objects: %s, before %s"
+                % (sorted(after), sorted(before))
+            )
+        if what == "module code" and before & after:
+            fail(
+                "vaddcat: objects of the old module code remain: %s"
                 % sorted(before & after)
             )
         print("edit vaddcat %s: only vaddcat reran" % what)
@@ -837,6 +853,14 @@ def main():
         fail("the edit saved while jitkc ran was lost (stale catalog)")
     if "AOT: vadd" in out:
         fail("vadd reran")
+    # Every output of the rule (the manifest and the generic descriptors, its byproducts) carries the time the
+    # inputs were read, unchanged bytes or not: Ninja then logs that time for its restat rule, whatever the
+    # version (cmake/Jitkc.cmake, _jitkc_aot_byproducts).
+    stamp = os.stat(os.path.join(build, "stamps", "rownorm.manifest.json")).st_mtime_ns
+    for kind in ("kmd", "ued", "umd", "uhd", "udd"):
+        f = os.path.join(build, "aot", "rownorm", "rownorm.%s.json" % kind)
+        if os.stat(f).st_mtime_ns != stamp:
+            fail("%s: mtime differs from the manifest's" % f)
 
     print("== depfile coverage: vaddcat's descriptor, catalog and module")
     check_depfile_coverage(ninja, build, K)

@@ -23,11 +23,12 @@
 # - DEPENDS: targets or files the rule runs after (generator checks, for instance).
 # The generic descriptors (`<kernel>.{kmd,ued,umd,uhd,udd}.json`) are byproducts: deleting them reruns the rule.
 # The rule's output is the manifest (written last); jitkc's depfile lists the descriptor, kernel file,
-# catalog and modules, so the rule reruns only when one of those (or jitkc) changes. The manifest's mtime is
-# the time jitkc started reading its inputs, so an input saved while jitkc runs reruns the rule on the next
-# build. Outputs are deterministic: unchanged inputs give identical bytes and paths, files whose bytes do not
-# change keep their timestamps, and code objects and KDPs that an earlier run wrote but this one did not are
-# removed.
+# catalog and modules, so the rule reruns only when one of those (or jitkc) changes. Every run gives the
+# manifest and the generic descriptors the time jitkc started reading its inputs as their mtime, so an input
+# saved while jitkc runs reruns the rule on the next build, with any Ninja (_jitkc_aot_byproducts says why).
+# Outputs are deterministic: unchanged inputs give identical bytes and paths, the other files whose bytes do
+# not change keep their timestamps, and code objects and KDPs that an earlier run wrote but this one did not
+# are removed.
 #
 # Sets <NAME>_MANIFEST and <NAME>_DIR in the caller's scope, and the target properties JITKC_AOT_DIR and
 # JITKC_AOT_MANIFEST on <NAME>.
@@ -181,6 +182,10 @@ endfunction()
 # variants: the UED, KMD, UMD, UHD and UDD. Declared as byproducts, so deleting the output tree reruns the rule.
 # A `<kernel>.<arch>.kdp.json` is not listed: an arch with no AOT variant has none, and a byproduct that is
 # never written would rerun the rule on every build.
+# Byproducts make the rule a Ninja restat rule. jitkc gives these files and the manifest, the rule's outputs, a
+# new mtime on every run (the time it started reading its inputs), so Ninja never finds one unchanged and logs
+# that time for the rule. Ninja before 1.12 would otherwise log the newest input or depfile mtime after the
+# run, losing an input edit saved while jitkc ran. This list and jitkc's (runHipdnn) must stay equal.
 function(_jitkc_aot_byproducts kernel_name out out_list)
   set(files)
   foreach(kind kmd ued umd uhd udd)

@@ -268,10 +268,12 @@ Make-style dependency file: the descriptor, the kernel file, any catalog, and ev
 The report lists every failure under `failures`. `--verify` checks before the manifest is written: when a check
 fails, no manifest is left (an earlier run's is removed), so the next build reruns the step.
 
-In both modes `jitkc` writes the manifest last, listing the inputs it read and the files it wrote. The
-manifest's timestamp is the time `jitkc` started reading its inputs, not the time it was written, so a build system
-that uses the manifest as the rule's output reruns the rule when an input is saved while `jitkc` runs. Files whose
-content has not changed keep their timestamps, and unchanged inputs give identical outputs. Code objects and KDPs
+In both modes `jitkc` writes the manifest last, listing the inputs it read and the files it wrote. On every run,
+the manifest and the generic descriptors (`<kernel>.{kmd,ued,umd,uhd,udd}.json`) get as their timestamp the time
+`jitkc` started reading its inputs, not the time they were written. A build system that uses them as the rule's
+outputs then reruns the rule when an input is saved while `jitkc` runs (Ninja's restat rules included, in every
+Ninja version: no output is ever left unchanged). Other files whose content has not changed keep their
+timestamps, and unchanged inputs give identical outputs. Code objects and KDPs
 of the kernel that an earlier run wrote and this run did not (after an edit or a dropped target) are removed, as
 is a manifest an earlier run left in `-o`. Artifact metadata in the output names no build path.
 

@@ -1691,11 +1691,18 @@ int runHipdnn(const Args& a,
         }
         put(name + ".kdp.json", kdpOf(idFor(engine + "/kdp"), engine, std::move(ukds)));
     }
-    put(name + ".kmd.json", kmd);
-    put(name + ".ued.json", ued);
-    put(name + ".umd.json", umd);
-    put(name + ".uhd.json", uhd);
-    put(name + ".udd.json", udd);
+    // The generic descriptors: every run writes them, whatever the variants. They carry the manifest's mtime
+    // (see where it is written).
+    const std::array<std::pair<std::string, const json*>, 5> genericDescriptors
+        = {{{name + ".kmd.json", &kmd},
+            {name + ".ued.json", &ued},
+            {name + ".umd.json", &umd},
+            {name + ".uhd.json", &uhd},
+            {name + ".udd.json", &udd}}};
+    for(const auto& [file, doc] : genericDescriptors)
+    {
+        put(file, *doc);
+    }
 
     // The bundle (the descriptor, its kernel file and jitkc_modules/) ships whenever a UKD compiles from
     // it: every JIT UKD, and every AOT UKD's jitkc_descriptor.
@@ -1858,12 +1865,14 @@ int runHipdnn(const Args& a,
         }
     }
     // The manifest is the build's stamp: written last, so a CMake rule can name it as its OUTPUT and the
-    // depfile lists every input that was read. Its mtime is the time the inputs were read from, not the
-    // time it is written: an input edited while jitkc runs is then newer than the stamp and the next build
-    // reruns the rule. (Make compares the manifest's mtime; Ninja records the later of the command's start
-    // and the output's mtime for CMake's restat custom commands, so a manifest stamped at the end would
-    // hide such an edit for good, leaving stale objects.) Written whole: temp file, mtime, rename. AOT
-    // manifests map each object to its sha256, the digest the packer writes into the object's kpack UKD.
+    // depfile lists every input that was read. Its mtime, and that of each generic descriptor (the rule's
+    // byproducts), is the time the inputs were read from, set on every run even when the bytes did not
+    // change. An input edited while jitkc runs is then newer than every output of the rule, and the next build
+    // reruns it. CMake's custom commands with byproducts are Ninja restat rules. When every output's mtime
+    // changed, Ninja logs the newest of them: this time. When one did not, Ninja 1.12 and later log the
+    // command's start, but earlier Ninja logs the newest mtime its inputs and depfile have after the run,
+    // which hides an edit made during it for good. Written whole: temp file, mtime, rename. AOT manifests map
+    // each object to its sha256, the digest the packer writes into the object's kpack UKD.
     std::ranges::sort(written);
     json manifest = {
         {"engine", engine}, {"archs", archs}, {"aot", aot}, {"inputs", inputs}, {"files", written}};
@@ -1893,6 +1902,10 @@ int runHipdnn(const Args& a,
         }
         if(haveInputsReadAt)
         {
+            for(const auto& generic : genericDescriptors)
+            {
+                fs::last_write_time(fs::path(a.out) / generic.first, inputsReadAt, ec);
+            }
             fs::last_write_time(tmp, inputsReadAt, ec);
         }
         fs::rename(tmp, mpath, ec);
