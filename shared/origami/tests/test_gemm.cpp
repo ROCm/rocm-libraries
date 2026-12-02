@@ -244,12 +244,11 @@ TEST_CASE("GEMM: W4A16 tiles pay the in-kernel dequantize", "[gemm][w4a16]") {
     return origami::gemm::compute_tile_latency(
         problem, hardware, config, origami::gemm::context_t(problem, hardware, config));
   };
-  // Same tile and traffic: the bf16 dequantize (rounded f32 products) takes about
-  // twice the VALU of the fp16 one (packed halves).
+  // Same tile and traffic: the bf16 dequantize (rounded f32 products) takes more VALU per
+  // element than the fp16 one (packed halves): 3.5 against 2.25.
   const auto gfx1151 = make_w4a16_gfx1151_hardware();
   REQUIRE(tile(gfx1151, origami::data_type_t::BFloat16) > tile(gfx1151, origami::data_type_t::Half));
-  // gfx1150 runs the same kernels, so it takes the same dequantize constants: its 128x96x128
-  // tiles pay more for the bf16 dequantize (10 VALU per element) than for the fp16 one (5).
+  // gfx1150 runs the same kernels, so it takes the same dequantize constants.
   // gfx1150 (Strix Point) as Origami derives it from the device: 16 CUs, 2 MB L2, 2.9 GHz.
   const auto gfx1150 = origami::hardware_t::get_hardware_for_arch(
       origami::hardware_t::architecture_t::gfx1150, 16, 65536, 262144, 2097152, 2900000);
@@ -261,8 +260,10 @@ TEST_CASE("GEMM: W4A16 tiles pay the in-kernel dequantize", "[gemm][w4a16]") {
     return origami::gemm::compute_total_latency(problem, gfx1150, c);
   };
   REQUIRE(small(origami::data_type_t::BFloat16) > small(origami::data_type_t::Half));
+  // The conversion term is not W4A16-specific: int4 A converted in-kernel costs VALU on any
+  // architecture.
   const auto gfx950 = make_hardware(950);
-  REQUIRE(tile(gfx950, origami::data_type_t::BFloat16) == tile(gfx950, origami::data_type_t::Half));
+  REQUIRE(tile(gfx950, origami::data_type_t::BFloat16) > tile(gfx950, origami::data_type_t::Half));
 }
 
 // A W4A16 decode kernel as hipBLASLt describes it: dot2 (MI 1x1x64), MT_M weight rows x

@@ -216,8 +216,8 @@ ORIGAMI_EXPORT size_t cluster_size(const hardware_t& hardware, const config_t& c
 /**
  * @brief Data type operand A has in LDS
  *
- * The type of A in global memory, unless the kernel converts A before writing it to LDS (a
- * W4A16 kernel dequantizes its int4 A to the MI type).
+ * The type of A in global memory, unless the kernel converts A before writing it to LDS (int4
+ * A dequantized to a bf16/fp16 MI type).
  *
  * @param problem Problem characteristics (@see origami::problem_t)
  * @param hardware Hardware characteristics (@see origami::hardware_t)

@@ -1341,12 +1341,16 @@ double compute_cvt_overhead_x1(const problem_t& problem,
   return overhead;
 }
 
-// The type A has in LDS. A kernel writes A to LDS as it reads it, unless it converts it in
-// between: a W4A16 kernel dequantizes its int4 A between the global read and the LDS write, so
-// the tile sits in LDS (and is read from it) as the MI type. Any other quantized-A scheme
-// (W4A8, ...) belongs here.
-data_type_t lds_dtype_a(const problem_t& problem, const hardware_t& hardware) {
-  return is_w4a16(problem, hardware) ? problem.mi_dtype : problem.a_dtype;
+// Whether the kernel converts A to the MI type between the global read and the LDS write
+// (int4 weights dequantized to bf16/fp16).  Any other quantized-A scheme (W4A8, ...) belongs here.
+static bool converts_a_in_kernel(const problem_t& problem) {
+  return problem.a_dtype == data_type_t::Int4 &&
+         (problem.mi_dtype == data_type_t::BFloat16 || problem.mi_dtype == data_type_t::Half);
+}
+
+// The type A has in LDS: the MI type when the kernel converts A on the way, else A's own type.
+data_type_t lds_dtype_a(const problem_t& problem, [[maybe_unused]] const hardware_t& hardware) {
+  return converts_a_in_kernel(problem) ? problem.mi_dtype : problem.a_dtype;
 }
 
 // MALL and DRAM rates (hardware_t::mem2_perf_ratio / mem3_perf_ratio) the tile model uses for
@@ -1366,22 +1370,24 @@ static double dram_rate(const problem_t& problem, const hardware_t& hardware) {
          (uses_w4a16_fit_rates(problem, hardware) ? w4a16_params_t::GFX1151_FIT_DRAM_RATE_SCALE : 1.0);
 }
 
-// W4A16 dequantize cost per MT_MxMT_NxMT_K iteration, in the same serial-MI cycle
-// units as compute_mt_compute_latency. Every workgroup expands its MT_M x MT_K int4 A
-// tile into the MI type between the global read and the LDS write, with VALU
-// instructions that issue on the SIMDs that run the MIs (RDNA has no separate matrix
-// pipe), so the cost adds to the MI time rather than hiding under it. Relative to the
-// MI time it is 4 * I / MT_N, I being VALU instructions per dequantized element: the A
-// tile is expanded once per output tile, so a wider N tile spreads it over more MI
-// work. Only for W4A16 problems: the caller checks is_w4a16.
-static double compute_w4a16_dequant_latency(const problem_t& problem,
-                                            [[maybe_unused]] const hardware_t& hardware,
-                                            const config_t& config) {
-  assert(is_w4a16(problem, hardware));
-  const double per_elem = problem.mi_dtype == data_type_t::BFloat16 ? w4a16_params_t::BF16_DEQUANT_VALU_PER_ELEM
-                                                                    : w4a16_params_t::F16_DEQUANT_VALU_PER_ELEM;
-  constexpr double lanes = 32.0;  // wave32: one VALU instruction covers 32 elements
-  return static_cast<double>(config.mt.m) * static_cast<double>(config.mt.k) * per_elem / lanes;
+// Cost of converting A to the MI type inside the kernel (dequant_params_t), per K-iteration of
+// a workgroup, in the units of compute_mt_compute_latency (cycles of a CU, its SIMDs in
+// parallel).  Zero when A needs no conversion or the conversion is not modelled.
+static double compute_dequant_latency(const problem_t& problem,
+                                      const hardware_t& hardware,
+                                      const config_t& config) {
+  using d = dequant_params_t;
+  if (!converts_a_in_kernel(problem)) return 0.0;
+  const bool bf16          = problem.mi_dtype == data_type_t::BFloat16;
+  const double valu_per_elem = bf16 ? d::INT4_TO_BF16_VALU_PER_ELEM : d::INT4_TO_F16_VALU_PER_ELEM;
+  const double valu_cycles   = bf16 ? d::INT4_TO_BF16_VALU_CYCLES : d::INT4_TO_F16_VALU_CYCLES;
+  const double lanes     = static_cast<double>(kernel_wavefront_size(hardware, config));
+  const double elems     = static_cast<double>(config.mt.m) * static_cast<double>(config.mt.k);
+  const double valu      = elems * valu_per_elem / lanes;
+  const double lds_bytes = elems * data_type_to_bytes(problem.mi_dtype);
+  const double cycles    = valu * static_cast<double>(kernel_valu_cycles(hardware, config)) * valu_cycles
+                        + lds_bytes * d::LDS_WRITE_CYCLES_PER_BYTE;
+  return cycles / static_cast<double>(std::max<size_t>(hardware.simds_per_cu(), 1));
 }
 
 // W4A16 decode kernels: dot2 (no MI) WaveSplitK kernels, one wave per workgroup that
@@ -2930,7 +2936,7 @@ static double tile_latency_impl(const problem_t&      problem,
 
   // Per-K-iter cycle costs (simple MFMA-only compute model; bytes/BW memory).
   double L_compute = static_cast<double>(compute_mt_compute_latency(problem, hardware, config));
-  if (is_w4a16(problem, hardware)) L_compute += compute_w4a16_dequant_latency(problem, hardware, config);
+  L_compute += compute_dequant_latency(problem, hardware, config);
   memory_latency_terms_t* memory_terms = nullptr;
   if constexpr (kTerms) {
     terms->L_mt_compute = L_compute;

@@ -250,6 +250,35 @@ struct heuristic_defaults_t {
 };
 
 /**
+ * @brief In-kernel conversion of a narrow A operand to the MI type (e.g. int4 weights to
+ *        bf16/fp16) between the global read and the LDS write.
+ *
+ * Every wave expands its share of the MT_M x MT_K A tile with VALU instructions that issue on the
+ * SIMDs that run the matrix instructions (RDNA has no separate matrix pipe), then writes it to
+ * LDS as the MI type.  Calibrated on gfx1151 W4A16 kernels with DebugDisableInstrMask: per wave
+ * and K-iteration, the compute-only kernels take 33.7 cycles per WMMA + 1.8 per VALU + 4.5 per
+ * 512 B ds_write (median error 4.9% over 1834 kernel x problem pairs).
+ */
+struct dequant_params_t {
+  /// VALU lane-operations per converted A element (counted in the main loops of the TensileLite
+  /// W4A16 kernels: symmetric scales; zero-point kernels take 12-14% more).
+  static constexpr double INT4_TO_BF16_VALU_PER_ELEM = 3.5;
+  static constexpr double INT4_TO_F16_VALU_PER_ELEM  = 2.25;
+  /// Cycles per byte of the ds_write of the converted tile: 4.5 per 512-byte wave32 ds_write.
+  static constexpr double LDS_WRITE_CYCLES_PER_BYTE = 4.5 / 512.0;
+  /// Cycles a dequantize VALU instruction costs the K-loop, in units of the kernel's VALU issue
+  /// cycles.  DebugDisableInstrMask measures a throughput of 1.6 (bf16) and 2.2 (fp16) cycles per
+  /// instruction.  These are larger: they keep the per-element dequantize cost the rest of the
+  /// W4A16 tile model was fitted with (10 and 5 cycles per 32 elements of a gfx115x CU, wave32,
+  /// 2 SIMDs).  With the measured throughput, or one shared factor (4.3), gfx1150/gfx1151 W4A16
+  /// kernel picks changed and up to 12 problems got slower (worst 0.69x on gfx1150).
+  static constexpr double INT4_TO_BF16_VALU_CYCLES =
+      (10.0 / 32.0 - 2.0 * LDS_WRITE_CYCLES_PER_BYTE / 2.0) * (32.0 * 2.0) / INT4_TO_BF16_VALU_PER_ELEM;
+  static constexpr double INT4_TO_F16_VALU_CYCLES =
+      (5.0 / 32.0 - 2.0 * LDS_WRITE_CYCLES_PER_BYTE / 2.0) * (32.0 * 2.0) / INT4_TO_F16_VALU_PER_ELEM;
+};
+
+/**
  * @brief W4A16 (int4 A dequantized to a bf16/fp16 MI type) on gfx1150 and gfx1151: constants of
  *        the latency model and of the Stream-K launch grid, fit on hipBLASLt kernel times.
  *
@@ -267,10 +296,7 @@ struct w4a16_params_t {
   //               w4a16_decode_dram_bytes_per_us below).
 
   // --- Tile latency model ---
-  // Dequantize VALU per element, with its dependency stalls (bf16 rounds f32 products, fp16
-  // uses packed halves).
-  static constexpr double BF16_DEQUANT_VALU_PER_ELEM = 10.0;  // [EMPIRICAL]
-  static constexpr double F16_DEQUANT_VALU_PER_ELEM  = 5.0;  // [EMPIRICAL]
+  // (The dequantize cost is the generic in-kernel conversion term, dequant_params_t.)
   // Cycles per C element of a Stream-K partial tile on the critical path: the workgroup that
   // finishes a tile waits for, reads and adds the f32 partial of each other workgroup.
   // This one depends on the memory system, not only on the kernels: it was fitted on gfx1151,
