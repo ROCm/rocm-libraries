@@ -366,6 +366,79 @@ TEST(TestJitkcPrebuilt, ArtifactKnobsAreTheKnobVector)
     EXPECT_EQ(key.find("\"block\":256"), std::string::npos) << key;
 }
 
+/// A `jitkc` UKD whose source names its own knob vector: the rmsnorm defaults with @p block.
+KernelDefinition
+    explicitKnobsDefinition(const std::filesystem::path& directory, uint8_t id, int64_t block)
+{
+    auto kernel = jitDefinition(directory, id);
+    kernel.source.knobs = {{"dtype", std::string("f16")}, {"block", block}, {"vec", int64_t{4}}};
+    return kernel;
+}
+
+TEST(TestJitkcPrebuilt, ExplicitKnobsOverrideTheMetadata)
+{
+    const auto directory = rmsnormSourceDirectory();
+    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const Context context("gfx942");
+    const auto problem = rmsnormProblem();
+
+    // The metadata's block 96 is not one of the descriptor's block values; the source's own
+    // knobs say 512, and those are the vector that is checked and keyed.
+    auto kernel = explicitKnobsDefinition(directory, 0x0F, 512);
+    kernel.metadata["block"] = int64_t{96};
+    EXPECT_EQ(checkJitkcMatch(context.get(), kernel, *problem), "");
+    const std::string key = computeJitkcCompileKey(kernel, "gfx942", nullptr);
+    EXPECT_NE(key.find("\"block\":512"), std::string::npos) << key;
+    EXPECT_EQ(key.find("\"block\":96"), std::string::npos) << key;
+
+    kernel.source.knobs.clear();
+    EXPECT_NE(checkJitkcMatch(context.get(), kernel, *problem), "");
+}
+
+TEST(TestJitkcPrebuilt, ExplicitKnobsSeparateCompileKeys)
+{
+    const auto directory = rmsnormSourceDirectory();
+    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    // Equal metadata, different knob vectors: two compiles.
+    const auto block256 = explicitKnobsDefinition(directory, 0x10, 256);
+    const auto block512 = explicitKnobsDefinition(directory, 0x11, 512);
+    ASSERT_TRUE(block256.metadata == block512.metadata);
+    EXPECT_NE(computeJitkcCompileKey(block256, "gfx942", nullptr),
+              computeJitkcCompileKey(block512, "gfx942", nullptr));
+    // The same vector spelled as knobs or as metadata is one compile.
+    EXPECT_EQ(computeJitkcCompileKey(block256, "gfx942", nullptr),
+              computeJitkcCompileKey(jitDefinition(directory, 0x12), "gfx942", nullptr));
+}
+
+// Explicit knobs are strict: a name the descriptor does not declare, or a value jitkc has no
+// setter for, refuses the kernel. The same field in the metadata is a graph-matching fact
+// and is skipped.
+TEST(TestJitkcPrebuilt, ExplicitKnobTheDescriptorCannotTakeIsRefused)
+{
+    const auto directory = rmsnormSourceDirectory();
+    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const Context context("gfx942");
+    const auto problem = rmsnormProblem();
+
+    auto lenient = jitDefinition(directory, 0x13);
+    lenient.metadata["no_such_knob"] = int64_t{1};
+    EXPECT_EQ(checkJitkcMatch(context.get(), lenient, *problem), "");
+
+    auto undeclared = explicitKnobsDefinition(directory, 0x14, 256);
+    undeclared.source.knobs["no_such_knob"] = int64_t{1};
+    const std::string reason = checkJitkcMatch(context.get(), undeclared, *problem);
+    EXPECT_NE(reason.find("no_such_knob"), std::string::npos) << reason;
+    EXPECT_NE(reason.find("rmsnorm.jit"), std::string::npos) << reason;
+    // Declined before any compile starts.
+    EXPECT_EQ(statusOf([&] { loadJitkcKernel(context.get(), undeclared, nullptr); }),
+              HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
+
+    auto mistyped = explicitKnobsDefinition(directory, 0x15, 256);
+    mistyped.source.knobs["block"] = 2.5;
+    const std::string typeReason = checkJitkcMatch(context.get(), mistyped, *problem);
+    EXPECT_NE(typeReason.find("knob 'block'"), std::string::npos) << typeReason;
+}
+
 // A fused compile that fails declines that fused plan only: the same entry still matches
 // unfused graphs (it runs prebuilt on its target), and the unfused key of its knob vector
 // is not marked failed.

@@ -506,6 +506,93 @@ def test_jitkc_is_refused_as_a_sources_entry(source_root, catalog):
     assert "jitkc" in sources.UNSUPPORTED_AUTHORED_KINDS
 
 
+# --- kernel_source knobs ---------------------------------------------------------------
+def _load(source_root, catalog):
+    return load_flat_input(
+        SourceTree.mount(source_root, {FOLDER: catalog}),
+        GENERIC_TARGETS,
+        log=_silent,
+    )
+
+
+def _set_jit_knobs(catalog, knobs):
+    doc = _read(catalog / JIT_KDP)
+    doc["kernelDescriptors"][0]["kernel_source"]["knobs"] = knobs
+    _write(catalog / JIT_KDP, doc)
+
+
+def test_a_jit_entry_ships_its_knobs_as_authored(
+    tmp_path, source_root, catalog, rocm_kpack_dir
+):
+    """A `jitkc` source's `knobs` (the full knob vector `jitkc hipdnn
+    --emit-knobs` writes) ships unchanged."""
+    knobs = {"dtype": "f32", "block": 128, "vec": 4}
+    _set_jit_knobs(catalog, knobs)
+
+    _pack(
+        tmp_path,
+        source_root,
+        [JIT_ONLY_ARCH],
+        {FOLDER: catalog},
+        rocm_kpack_dir=rocm_kpack_dir,
+    )
+
+    (ukd,) = read_shipped(_shard(tmp_path, JIT_ONLY_ARCH) / JIT_KDP)[
+        "kernelDescriptors"
+    ]
+    assert ukd["kernel_source"] == {
+        "kind": "jitkc",
+        "descriptor": DESCRIPTOR,
+        "knobs": knobs,
+    }
+
+
+def test_jit_knobs_take_every_metadata_value_kind(source_root, catalog):
+    """As the loader's metadataValueFromJson: a boolean, an integer, a float, a
+    string and an array of integers."""
+    _set_jit_knobs(
+        catalog,
+        {"causal": True, "block": 128, "scale": 0.5, "dtype": "f32", "tile": [64, 32]},
+    )
+    _load(source_root, catalog)
+
+
+@pytest.mark.parametrize(
+    "knobs, message",
+    [
+        ([128], "'knobs' must be an object"),
+        ({"": 128}, "has an empty knob name"),
+        ({"block": None}, "knob 'block' must be a boolean, a number"),
+        ({"block": {"value": 128}}, "knob 'block' must be a boolean, a number"),
+        ({"tile": ["64"]}, "knob 'tile' must be a boolean, a number"),
+        ({"block": 2**63}, "knob 'block' must be a boolean, a number"),
+    ],
+    ids=[
+        "not_an_object",
+        "empty_name",
+        "null",
+        "object",
+        "string_array",
+        "int64_overflow",
+    ],
+)
+def test_malformed_jit_knobs_are_refused(source_root, catalog, knobs, message):
+    _set_jit_knobs(catalog, knobs)
+
+    with pytest.raises(HkpPackError, match=message):
+        _load(source_root, catalog)
+
+
+def test_knobs_on_a_non_jitkc_source_are_refused(source_root, catalog):
+    """The loader refuses `knobs` on any kind but `jitkc`; so does the packer."""
+    doc = _read(catalog / AOT_KDP)
+    doc["kernelDescriptors"][0]["kernel_source"]["knobs"] = {"block": 128}
+    _write(catalog / AOT_KDP, doc)
+
+    with pytest.raises(HkpPackError, match="belongs only to a 'jitkc' kernel source"):
+        _load(source_root, catalog)
+
+
 # --- Disabled kind -------------------------------------------------------------------
 def test_disabling_jitkc_leaves_an_existing_root_byte_identical(
     tmp_path, empty_arch_fixture, hsaco_fixture_dir, rocm_kpack_dir

@@ -25,9 +25,27 @@ names a jitkc descriptor, relative to the descriptor pack (KDP) that lists the U
  "metadata": {"block": 64, "dtype": "f16", "vec": 1}}
 ```
 
-The UKD's metadata **is** the knob vector. Each launch of a multi-launch UKD (`sources`, such as a split-KV kernel
-and its reduce) may be a `jitkc` source with its own descriptor. The descriptor must resolve inside the descriptor
-tree it was loaded from; a path that leaves the tree is refused.
+By default the UKD's metadata **is** the knob vector. A `jitkc` source may also carry the vector itself, in
+`knobs` (`jitkc hipdnn --emit-knobs` writes it; it is off by default):
+
+```json
+"kernel_source": {"kind": "jitkc", "descriptor": "rmsnorm.jitkcd.json",
+                  "knobs": {"block": 64, "dtype": "f16", "vec": 1}}
+```
+
+The metadata is then free to hold only the KMD fields, such as another producer's variant fields that a native
+matcher reads. hipDNN's descriptor loader accepts `knobs` only on a `jitkc` source. The provider compiles the first
+of these that the UKD has:
+
+1. the full knob vector in `jitkc_artifact` (a prebuilt UKD, below);
+2. the source's `knobs`, when not empty. Every name must be a knob the descriptor declares, with a boolean, integer
+   or string value; anything else declines the UKD;
+3. the UKD's metadata without the `jitkc_*` fields. Fields the descriptor does not declare as knobs (graph-matching
+   facts a KMD may add) are skipped.
+
+The compile cache key uses the same vector. Each launch of a multi-launch UKD (`sources`, such as a split-KV kernel
+and its reduce) may be a `jitkc` source with its own descriptor and its own `knobs`. The descriptor must resolve
+inside the descriptor tree it was loaded from; a path that leaves the tree is refused.
 
 ## What `jitkc hipdnn` generates
 

@@ -435,6 +435,52 @@ def _validate_kpack_source(ks, where, version):
         )
 
 
+_INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
+
+
+def _is_metadata_value(value):
+    """Whether the loader's metadataValueFromJson accepts `value`: a boolean, a
+    64-bit integer, a float, a string, or an array of 64-bit integers."""
+
+    def is_int64(v):
+        return (
+            isinstance(v, int)
+            and not isinstance(v, bool)
+            and _INT64_MIN <= v <= _INT64_MAX
+        )
+
+    if isinstance(value, (bool, float, str)) or is_int64(value):
+        return True
+    return isinstance(value, list) and all(is_int64(v) for v in value)
+
+
+def _refuse_knobs(ks, where):
+    """`knobs` belongs to a `jitkc` kernel source alone, as in the loader."""
+    if "knobs" in ks:
+        raise HkpPackError(
+            f"{where} kernel_source key 'knobs' belongs only to a 'jitkc' kernel source"
+        )
+
+
+def _validate_jitkc_knobs(ks, where):
+    """A `jitkc` kernel_source's optional `knobs`, the knob vector when it is not
+    the UKD's metadata. Mirrors the loader's parseKernelSource: an object whose
+    names are non-empty and whose values metadataValueFromJson accepts."""
+    if "knobs" not in ks:
+        return
+    knobs = ks["knobs"]
+    if not isinstance(knobs, dict):
+        raise HkpPackError(f"{where} kernel_source 'knobs' must be an object")
+    for name, value in knobs.items():
+        if not name:
+            raise HkpPackError(f"{where} kernel_source 'knobs' has an empty knob name")
+        if not _is_metadata_value(value):
+            raise HkpPackError(
+                f"{where} kernel_source knob '{name}' must be a boolean, a number, "
+                f"a string, or an array of integers, got {value!r}"
+            )
+
+
 def _require_hsaco_arch(ukd, where):
     """An hsaco UKD's non-empty `arch`, for one launch or a `sources` map. Its code
     objects are built for specific archs, so a wildcard would ship their bytes into
@@ -478,6 +524,7 @@ def _validate_sources(ukd, where):
         ):
             raise sourcesmod.refuse_authored_kind(where, name, kind)
         kinds.add(kind)
+        _refuse_knobs(ks, f"{where} sources '{name}'")
         if kind == "rocke":
             _require(ks, ["source", "builder", "spec"], f"{where} sources '{name}'")
             validate_rocke_spec(ks["spec"], where)
@@ -567,6 +614,8 @@ def _validate_ukd_fields(ukd, where, log=print):
             f"(expected one of {', '.join(repr(k) for k in UKD_KINDS)})"
         )
     _validate_provenance(ukd.get("provenance", {}), where, produced=kind == "kpack")
+    if kind != jitkc_bundle.KIND:
+        _refuse_knobs(ks, where)
     if kind == "hip":
         _validate_hip_source(ks, where)
     elif kind == "rocke":
@@ -583,6 +632,7 @@ def _validate_ukd_fields(ukd, where, log=print):
         jitkc_bundle.validate_descriptor_ref(
             ks["descriptor"], where, "kernel_source 'descriptor'"
         )
+        _validate_jitkc_knobs(ks, where)
     else:
         _require(ks, ["source_file", "entry_point"], where)
         _validate_embedded_source_file(ks["source_file"], where)

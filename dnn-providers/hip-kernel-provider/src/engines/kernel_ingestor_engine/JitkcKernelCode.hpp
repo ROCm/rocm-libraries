@@ -20,8 +20,9 @@
 /**
  * @file JitkcKernelCode.hpp
  * @brief The jitkc kernel adapter. A UKD serves a jitkc engine in one of two shapes:
- *   - a `jitkc` source: it names a jitkc descriptor, its metadata is the knob vector, and
- *     the kernel is compiled for the plan's device at plan build (JIT);
+ *   - a `jitkc` source: it names a jitkc descriptor and optionally the knob vector (its
+ *     `knobs`; without them the UKD's metadata is the knob vector), and the kernel is
+ *     compiled for the plan's device at plan build (JIT);
  *   - a `kpack` source whose metadata carries `jitkc_descriptor` (the descriptor, relative
  *     to the UKD's directory) and `jitkc_artifact` (the launch metadata of the shipped
  *     object, schema jitkc.artifact/v0): an object compiled ahead of time for one target.
@@ -78,14 +79,16 @@ struct JitkcLoadedKernel
 /// bytes, and the artifact's symbol, target and argument layout must agree with the UKD.
 /// The artifact is memoized per (UKD id, target). No compile worker starts.
 ///
-/// Every other case JIT-compiles the knob vector (the artifact's `knobs` when the UKD
-/// carries one, else its metadata without the `jitkc_*` fields). Compiles always run in
-/// jitkc's supervised compile worker, so a compiler crash, hang or memory blow-up is a
-/// failed compile, not a host crash. Compiled artifacts are memoized in-process by
-/// computeJitkcCompileKey().
+/// Every other case JIT-compiles the knob vector: the artifact's `knobs` when the UKD
+/// carries one, else the `jitkc` source's own `knobs` when it names them (each a boolean,
+/// integer or string knob the descriptor declares), else its metadata without the `jitkc_*`
+/// fields. Compiles always run in jitkc's supervised compile worker, so a compiler crash,
+/// hang or memory blow-up is a failed compile, not a host crash. Compiled artifacts are
+/// memoized in-process by computeJitkcCompileKey().
 ///
 /// @throws HipdnnPluginException with HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE when a compile
-///         fails (unsupported knob, generation or codegen error, worker failure): the failure
+///         fails (unsupported knob, an explicit knob the descriptor does not declare or
+///         cannot take, generation or codegen error, worker failure): the failure
 ///         is logged and remembered under its compile key, so the plan builder skips this
 ///         candidate now and later plans with the same key decline it (checkJitkcMatch() for the
 ///         unfused key). HIPDNN_PLUGIN_STATUS_INVALID_VALUE for a malformed descriptor or
@@ -100,8 +103,8 @@ JitkcLoadedKernel loadJitkcKernel(const hipdnn_plugin_sdk::ingestor::MatchContex
 void resetJitkcPrebuiltCaches();
 
 /// The key a compile of the UKD is memoized and remembered as failed under: the resolved
-/// descriptor path, the canonical knob vector (never a `jitkc_*` field), @p target, and
-/// @p fusionJson or `none` when it is null.
+/// descriptor path, the canonical knob vector loadJitkcKernel() compiles (never a `jitkc_*`
+/// field), @p target, and @p fusionJson or `none` when it is null.
 /// @throws HipdnnPluginException INVALID_VALUE when the UKD is not a jitkc kernel or its
 ///         `jitkc_artifact` is malformed.
 std::string computeJitkcCompileKey(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,

@@ -13,6 +13,9 @@
 - the jitkc_aot_verify_* ctests pass; --verify-only passes on fresh output, writes nothing, and fails on a
   tampered object, a stray object, metadata that is not a subset of artifact.knobs, an input changed with the
   object unchanged, a bundled module removed, and two UKDs of one KDP with the same metadata tuple;
+- --emit-knobs: every JIT UKD carries its full knob vector in kernel_source.knobs and no AOT UKD does, the
+  output is otherwise the default's, and --verify-only fails on a JIT UKD whose knobs are not the full vector
+  or disagree with its metadata;
 - the CLI rejections: a generic target with artifact fields, hipdnn.metadata_knobs with artifact fields, a
   jitkc_* knob, --aot-select defaults on a catalog descriptor whose catalog is not all defaults, two catalog
   variants that differ only in a knob left out of hipdnn.metadata_knobs (AOT and JIT), --manifest inside -o,
@@ -425,6 +428,119 @@ def check_verify(jitkc, build, K, W):
     with open(kp, "w", encoding="utf-8") as f:
         json.dump(kdp, f, indent=2)
     expect_fail("duplicate metadata tuple", d, m, "duplicates the metadata tuple")
+
+
+def check_emit_knobs(jitkc, K, W):
+    """--emit-knobs on vadd: JIT UKDs carry kernel_source.knobs (the full knob vector), AOT UKDs never do, and
+    --verify-only checks the JIT UKDs' knobs."""
+    E = os.path.join(W, "emit")
+    shutil.rmtree(E, ignore_errors=True)
+    os.makedirs(E)
+    desc = os.path.join(K, "vadd", "vadd.jitkcd.json")
+    names = sorted(k["name"] for k in load(desc)["knobs"])
+
+    def check_jit_knobs(case, kdp):
+        for u in kdp["kernelDescriptors"]:
+            knobs = u["kernel_source"].get("knobs")
+            if (
+                knobs is None
+                or sorted(knobs) != names
+                or any(n in knobs and knobs[n] != v for n, v in u["metadata"].items())
+            ):
+                fail(
+                    "emit-knobs %s %s: kernel_source %s, metadata %s"
+                    % (case, u["name"], u["kernel_source"], u["metadata"])
+                )
+
+    # JIT: the default output plus each UKD's full vector, nothing else.
+    outs = {}
+    for case, extra in (("plain", []), ("knobs", ["--emit-knobs"])):
+        outs[case] = os.path.join(E, case)
+        rc, j = jitkc_json(
+            jitkc, "hipdnn", desc, "-o", outs[case], "--arch", "gfx1151", *extra
+        )
+        if rc != 0 or j.get("ok") is not True:
+            fail("emit-knobs JIT %s: %s" % (case, json.dumps(j)[:600]))
+    plain = load(os.path.join(outs["plain"], "vadd.kdp.json"))
+    emitted = load(os.path.join(outs["knobs"], "vadd.kdp.json"))
+    if any("knobs" in u["kernel_source"] for u in plain["kernelDescriptors"]):
+        fail("emit-knobs: a JIT UKD carries knobs without --emit-knobs")
+    check_jit_knobs("JIT", emitted)
+    for u in emitted["kernelDescriptors"]:
+        del u["kernel_source"]["knobs"]
+    if emitted != plain:
+        fail(
+            "emit-knobs: the JIT KDP differs from the default's beyond kernel_source.knobs"
+        )
+    others = [
+        [s for s in sums(outs[c]) if s[0] != "vadd.kdp.json"]
+        for c in ("plain", "knobs")
+    ]
+    if others[0] != others[1]:
+        fail("emit-knobs: files other than the KDP differ from the default's")
+    print(
+        "emit-knobs JIT: %d UKDs carry their full knob vector"
+        % len(plain["kernelDescriptors"])
+    )
+
+    # AOT with a JIT remainder, checked by --verify as it is written.
+    out = os.path.join(E, "aot", "vadd")
+    man = os.path.join(E, "aot", "vadd.manifest.json")
+    layout = ["--arch", "gfx1151", "--aot-select", "defaults", "--no-artifact-fields"]
+    rc, j = jitkc_json(
+        jitkc,
+        "hipdnn",
+        desc,
+        "-o",
+        out,
+        "--aot",
+        *layout,
+        "--manifest",
+        man,
+        "--emit-knobs",
+        "--verify",
+    )
+    if rc != 0 or j.get("ok") is not True:
+        fail("emit-knobs AOT: %s" % json.dumps(j)[:600])
+    aot = load(os.path.join(out, "vadd.gfx1151.kdp.json"))
+    if not aot["kernelDescriptors"] or any(
+        "knobs" in u["kernel_source"] for u in aot["kernelDescriptors"]
+    ):
+        fail("emit-knobs AOT: an hsaco UKD carries knobs (or there is none)")
+    check_jit_knobs("AOT remainder", load(os.path.join(out, "vadd.kdp.json")))
+    print("emit-knobs AOT: hsaco UKDs carry no knobs; --verify passes")
+
+    def expect_verify_fail(case, edit, needle):
+        d = os.path.join(E, "verify_" + case, "vadd")
+        shutil.copytree(out, d)
+        m = os.path.join(E, "verify_" + case, "vadd.manifest.json")
+        shutil.copy(man, m)
+        kp = os.path.join(d, "vadd.kdp.json")
+        kdp = load(kp)
+        edit(kdp["kernelDescriptors"][0])
+        with open(kp, "w", encoding="utf-8") as f:
+            json.dump(kdp, f, indent=2)
+        rc, j = jitkc_json(
+            jitkc, "hipdnn", desc, "-o", d, *layout, "--verify-only", "--manifest", m
+        )
+        text = "\n".join(j.get("failures") or [j.get("diagnostic", "")])
+        if rc == 0 or j.get("stage") != "verify" or needle not in text:
+            fail(
+                "emit-knobs verify %s: expected a failure naming '%s', got rc %d %s"
+                % (case, needle, rc, json.dumps(j)[:600])
+            )
+        print("emit-knobs verify %s: fails (%s)" % (case, text.splitlines()[0][:120]))
+
+    def disagree(u):
+        knobs = u["kernel_source"]["knobs"]
+        knobs["block"] = 64 if knobs["block"] != 64 else 128
+
+    expect_verify_fail("disagree", disagree, "disagrees with kernel_source.knobs")
+    expect_verify_fail(
+        "partial",
+        lambda u: u["kernel_source"]["knobs"].pop("block"),
+        "is not the descriptor's full knob vector",
+    )
 
 
 def check_rejections(jitkc, K, W):
@@ -935,6 +1051,9 @@ def main():
 
     print("== --verify-only")
     check_verify(jitkc, build, K, W)
+
+    print("== --emit-knobs")
+    check_emit_knobs(jitkc, K, W)
 
     print("== CLI rejections")
     check_rejections(jitkc, K, W)

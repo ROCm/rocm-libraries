@@ -605,8 +605,9 @@ enum class KernelSourceKind
     KPACK, ///< Prebuilt kpack archive plus toc key and symbol.
     HSACO_FILE, ///< Standalone `.hsaco` code-object file. No adapter yet.
     ROCKE_BUILDER, ///< rocke builder name plus build values. No adapter yet.
-    /// jitkc kernel: a jitkc descriptor (params, knobs, launch), compiled for the plan's
-    /// device at plan-build time with the UKD's metadata as its knob values.
+    /// jitkc kernel: a jitkc descriptor (params, knobs, launch) and its knob values
+    /// (the source's own `knobs`, else the UKD's metadata); compiled for the plan's device at
+    /// plan-build time.
     JITKC,
 };
 
@@ -727,6 +728,11 @@ struct KernelSource
     /// changes but not on a compiler bump within one LLVM flavor, so the selector revision
     /// hashes it in place of @ref sha256 (RFC 0019 §8.1). Empty for a prebuilt or HIP-compiled code object.
     std::string identity;
+    /// JITKC: the knob vector, when it is not the UKD's metadata. A kernel whose
+    /// metadata holds another producer's variant fields (an engine's KMD that a native
+    /// matcher reads) names its knobs here; each launch of a multi-launch kernel names its
+    /// own. Empty: the knobs are the UKD's metadata.
+    std::map<std::string, MetadataValue> knobs;
 };
 
 inline bool operator==(const KernelSource& lhs, const KernelSource& rhs)
@@ -739,7 +745,8 @@ inline bool operator==(const KernelSource& lhs, const KernelSource& rhs)
                     lhs.symbol,
                     lhs.sha256,
                     lhs.signature,
-                    lhs.identity)
+                    lhs.identity,
+                    lhs.knobs)
            == std::tie(rhs.kind,
                        rhs.sourceFile,
                        rhs.entryPoint,
@@ -748,7 +755,8 @@ inline bool operator==(const KernelSource& lhs, const KernelSource& rhs)
                        rhs.symbol,
                        rhs.sha256,
                        rhs.signature,
-                       rhs.identity);
+                       rhs.identity,
+                       rhs.knobs);
 }
 
 inline bool operator!=(const KernelSource& lhs, const KernelSource& rhs)
@@ -778,7 +786,7 @@ inline constexpr bool IS_BRACE_INITIALIZABLE_V = IsBraceInitializable<T, void, A
 
 } // namespace detail
 
-// KernelSource's field count is pinned here: accepting exactly nine initializers and no
+// KernelSource's field count is pinned here: accepting exactly ten initializers and no
 // more makes an inserted field ill-formed at this assertion, rather than silently
 // rebinding every value after it at a positional initialization site. Only the count --
 // two same-typed members swapped past each other still brace-initialize.
@@ -791,7 +799,8 @@ static_assert(detail::IS_BRACE_INITIALIZABLE_V<KernelSource,
                                                std::string,
                                                std::string,
                                                std::vector<KernelArgument>,
-                                               std::string>
+                                               std::string,
+                                               std::map<std::string, MetadataValue>>
                   && !detail::IS_BRACE_INITIALIZABLE_V<KernelSource,
                                                        KernelSourceKind,
                                                        std::string,
@@ -802,6 +811,7 @@ static_assert(detail::IS_BRACE_INITIALIZABLE_V<KernelSource,
                                                        std::string,
                                                        std::vector<KernelArgument>,
                                                        std::string,
+                                                       std::map<std::string, MetadataValue>,
                                                        std::string>,
               "KernelSource gained or lost a field; append only, then extend this "
               "assertion.");

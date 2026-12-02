@@ -283,7 +283,11 @@ generator.
   descriptor, relative to the KDP).
 - `<name>.kdp.json`, when the catalog has knob vectors outside the AOT selection,
   holding `jitkc` UKDs (`{"kind": "jitkc", "descriptor": "<name>.jitkcd.json"}`). They
-  pass through.
+  pass through. With `jitkc hipdnn --emit-knobs`, each also carries its full knob vector
+  in an optional `knobs` object, which the provider compiles instead of the metadata.
+  The packer checks it as the loader does: an object of non-empty knob names whose
+  values are booleans, numbers, strings or arrays of integers. `knobs` on any other
+  kind is refused.
 - The bundle: `<name>.jitkcd.json`, the kernel file it names (`kernel`, defaulting to
   `<name>.jitkc`) and `jitkc_modules/` (`digests.json` and one `<a>/<b>.lua` per module
   `a.b`).

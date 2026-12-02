@@ -156,9 +156,13 @@ Cartesian product; a catalog variant that fails the constraints is an error.
            "symbols": {"graph_match": "...", "kernel_match": "...", "score": "...", "dispatch": "..."}}
 ```
 
-All four symbols are required by `jitkc hipdnn`. Optional: `metadata_knobs` (the knob names that become KMD fields / UKD metadata; default all knobs. A JIT UKD's
-`kernel_source` has only `kind` and `descriptor`, so a JIT provider compiles knobs left out of `metadata_knobs` at their
-defaults). The symbols name native escape-hatch functions in the provider until declarative graph matching exists.
+All four symbols are required by `jitkc hipdnn`. Optional: `metadata_knobs` (the knob names that become KMD fields / UKD
+metadata; default all knobs). By default a JIT UKD's `kernel_source` has only `kind` and `descriptor`, its metadata
+is its knob vector, and a JIT provider compiles knobs left out of `metadata_knobs` at their defaults. With
+`jitkc hipdnn --emit-knobs` (opt-in) every JIT UKD also carries its full knob vector in `kernel_source.knobs`, and the
+provider compiles that vector instead of the metadata; the metadata may then hold only the KMD fields, for example
+another producer's variant fields. AOT (`hsaco`) UKDs never carry `knobs`. The symbols name native escape-hatch
+functions in the provider until declarative graph matching exists.
 `engine` defaults to `jitkc:<name>`. One descriptor is one kernel and every code object holds one kernel: an
 operation with several launches (FlyDSL's decode + merge, RMSNorm-bwd partial + reduce) has one descriptor per launch,
 and the consumer ships one code object per kernel.

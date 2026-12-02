@@ -36,6 +36,7 @@ using hipdnn_plugin_sdk::ingestor::KernelDefinition;
 using hipdnn_plugin_sdk::ingestor::KernelSource;
 using hipdnn_plugin_sdk::ingestor::KernelSourceKind;
 using hipdnn_plugin_sdk::ingestor::MatchContext;
+using hipdnn_plugin_sdk::ingestor::MetadataValue;
 
 namespace
 {
@@ -182,6 +183,9 @@ struct JitkcEntry
     /// The UKD's `jitkc_artifact` text and what it says; null when it carries none.
     const std::string* artifactJson = nullptr;
     std::shared_ptr<const ArtifactFacts> artifact;
+    /// The `jitkc` source's own `knobs` when the UKD carries no artifact and they are
+    /// non-empty; null otherwise.
+    const std::map<std::string, MetadataValue>* explicitKnobs = nullptr;
     std::string knobKey;
 };
 
@@ -261,12 +265,12 @@ std::shared_ptr<const ArtifactFacts> artifactFacts(const KernelDefinition& kerne
     return j.facts.emplace(text, std::move(facts)).first->second;
 }
 
-/// The metadata knob vector without the `jitkc_*` fields, dumped as artifactFacts() dumps
-/// an artifact's `knobs`.
-std::string metadataKnobKey(const KernelDefinition& kernel)
+/// @p values without the `jitkc_*` fields, dumped as artifactFacts() dumps an artifact's
+/// `knobs`. No descriptor knob carries that prefix, so an explicit knob vector loses nothing.
+std::string knobKeyOf(const std::map<std::string, MetadataValue>& values)
 {
     nlohmann::json knobs = nlohmann::json::object();
-    for(const auto& [name, value] : kernel.metadata)
+    for(const auto& [name, value] : values)
     {
         if(isReserved(name))
         {
@@ -305,9 +309,14 @@ JitkcEntry resolveEntry(const KernelDefinition& kernel)
         entry.artifact = artifactFacts(kernel, *entry.artifactJson);
         entry.knobKey = entry.artifact->knobKey;
     }
+    else if(entry.source->kind == KernelSourceKind::JITKC && !entry.source->knobs.empty())
+    {
+        entry.explicitKnobs = &entry.source->knobs;
+        entry.knobKey = knobKeyOf(*entry.explicitKnobs);
+    }
     else
     {
-        entry.knobKey = metadataKnobKey(kernel);
+        entry.knobKey = knobKeyOf(kernel.metadata);
     }
     return entry;
 }
@@ -325,23 +334,69 @@ std::string compileKey(const JitkcEntry& entry, const std::string& target, const
            + (fusionJson != nullptr ? fusionJson : UNFUSED);
 }
 
-/// Sets one knob. A name the descriptor does not declare (a graph-matching fact a KMD may
-/// add) is not a knob and is skipped; a value outside a knob's domain throws.
+/// Sets one knob; a value outside a knob's domain throws. A name the descriptor does not
+/// declare throws when @p strict (an explicit knob vector); otherwise it is not a knob (a
+/// graph-matching fact a KMD may add) and is skipped.
 template <typename SetFn>
-void setKnob(const KernelDefinition& kernel, SetFn&& set)
+void setKnob(const KernelDefinition& kernel, bool strict, SetFn&& set)
 {
     jitkcDiag_t* diag = nullptr;
     const jitkcStatus_t s = std::forward<SetFn>(set)(&diag);
     const std::string message = takeDiag(diag);
-    if(s == JITKC_STATUS_UNSUPPORTED)
+    if(s == JITKC_STATUS_UNSUPPORTED || (strict && s != JITKC_STATUS_SUCCESS))
     {
         throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
                                     label(kernel) + ": " + message);
     }
 }
 
-/// The knob vector: the artifact's `knobs` when the UKD carries one, else the UKD's metadata
-/// without the `jitkc_*` fields.
+/// Sets every knob of @p values on @p raw. When @p strict (an explicit knob vector), every
+/// name must be a knob of the descriptor and every value a boolean, an integer or a string.
+/// Otherwise (the UKD's metadata) the `jitkc_*` fields, names the descriptor does not declare
+/// and values of another type are skipped.
+void setKnobValues(jitkcKnobs_t* raw,
+                   const KernelDefinition& kernel,
+                   const std::map<std::string, MetadataValue>& values,
+                   bool strict)
+{
+    for(const auto& field : values)
+    {
+        const std::string& name = field.first;
+        const auto& value = field.second;
+        if(isReserved(name) && !strict)
+        {
+            continue;
+        }
+        if(const auto* str = std::get_if<std::string>(&value))
+        {
+            setKnob(kernel, strict, [&](jitkcDiag_t** d) {
+                return jitkcKnobsSetEnum(raw, name.c_str(), str->c_str(), d);
+            });
+        }
+        else if(const auto* i = std::get_if<int64_t>(&value))
+        {
+            setKnob(kernel, strict, [&](jitkcDiag_t** d) {
+                return jitkcKnobsSetInt(raw, name.c_str(), *i, d);
+            });
+        }
+        else if(const auto* b = std::get_if<bool>(&value))
+        {
+            setKnob(kernel, strict, [&](jitkcDiag_t** d) {
+                return jitkcKnobsSetBool(raw, name.c_str(), *b ? 1 : 0, d);
+            });
+        }
+        else if(strict)
+        {
+            throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
+                                        label(kernel) + ": knob '" + name
+                                            + "' is not a boolean, an integer or a string");
+        }
+    }
+}
+
+/// The knob vector: the artifact's `knobs` when the UKD carries one, else the `jitkc`
+/// source's own `knobs` when it names them (each one a knob of the descriptor), else the
+/// UKD's metadata without the `jitkc_*` fields.
 std::unique_ptr<jitkcKnobs_t, KnobsDeleter> knobsFor(const JitkcEntry& entry,
                                                      const KernelDefinition& kernel)
 {
@@ -358,51 +413,27 @@ std::unique_ptr<jitkcKnobs_t, KnobsDeleter> knobsFor(const JitkcEntry& entry,
             if(value.is_string())
             {
                 const auto& text = value.get_ref<const std::string&>();
-                setKnob(kernel, [&](jitkcDiag_t** d) {
+                setKnob(kernel, /*strict=*/false, [&](jitkcDiag_t** d) {
                     return jitkcKnobsSetEnum(raw, name.c_str(), text.c_str(), d);
                 });
             }
             else if(value.is_boolean())
             {
-                setKnob(kernel, [&](jitkcDiag_t** d) {
+                setKnob(kernel, /*strict=*/false, [&](jitkcDiag_t** d) {
                     return jitkcKnobsSetBool(raw, name.c_str(), value.get<bool>() ? 1 : 0, d);
                 });
             }
             else if(value.is_number_integer())
             {
-                setKnob(kernel, [&](jitkcDiag_t** d) {
+                setKnob(kernel, /*strict=*/false, [&](jitkcDiag_t** d) {
                     return jitkcKnobsSetInt(raw, name.c_str(), value.get<int64_t>(), d);
                 });
             }
         }
         return knobs;
     }
-    for(const auto& field : kernel.metadata)
-    {
-        const std::string& name = field.first;
-        const auto& value = field.second;
-        if(isReserved(name))
-        {
-            continue;
-        }
-        if(const auto* str = std::get_if<std::string>(&value))
-        {
-            setKnob(kernel, [&](jitkcDiag_t** d) {
-                return jitkcKnobsSetEnum(raw, name.c_str(), str->c_str(), d);
-            });
-        }
-        else if(const auto* i = std::get_if<int64_t>(&value))
-        {
-            setKnob(kernel,
-                    [&](jitkcDiag_t** d) { return jitkcKnobsSetInt(raw, name.c_str(), *i, d); });
-        }
-        else if(const auto* b = std::get_if<bool>(&value))
-        {
-            setKnob(kernel, [&](jitkcDiag_t** d) {
-                return jitkcKnobsSetBool(raw, name.c_str(), *b ? 1 : 0, d);
-            });
-        }
-    }
+    const bool strict = entry.explicitKnobs != nullptr;
+    setKnobValues(raw, kernel, strict ? *entry.explicitKnobs : kernel.metadata, strict);
     return knobs;
 }
 
@@ -461,8 +492,9 @@ JitkcLoadedKernel compileEntry(const MatchContext& context,
         }
         catch(const HipdnnPluginException& e)
         {
-            throw decline(
-                e.what()); // a knob outside its domain (UNSUPPORTED): skip, not a broken plan
+            // A knob outside its domain, or an explicit knob the descriptor refuses: skip,
+            // not a broken plan.
+            throw decline(e.what());
         }
         const jitkcCompileOptions_t options{sizeof(jitkcCompileOptions_t), 0, fusionJson};
         jitkcArtifact_t* raw = nullptr;
