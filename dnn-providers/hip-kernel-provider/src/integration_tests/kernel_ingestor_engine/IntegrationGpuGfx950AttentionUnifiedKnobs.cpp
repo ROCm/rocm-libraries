@@ -249,8 +249,8 @@ std::string maskName(Mask mask)
 
 /// Every Unified2D kernel class -- geometry x dtype x mask -- forced once, on a prefill shape
 /// with B > 1 and Sq != Skv: the default geometry cycling through the head configurations
-/// (every cell ships it), the others on a cell that ships them; then one cold case, which
-/// the engine's ranking serves with the default geometry.
+/// (every cell ships it), the others on a cell that ships them; then two cold cases, one at
+/// B 512, which the engine's ranking serves with the default geometry.
 std::vector<KnobCase> knobCases2D()
 {
     std::vector<KnobCase> cases;
@@ -290,14 +290,20 @@ std::vector<KnobCase> knobCases2D()
                      {DataType::BFLOAT16, 128, 8, 2, Mask::TOP_LEFT, 3, 512, 512},
                      {},
                      knobsOf(NARROW_4X16)});
+    // B 512 is one past what the old baked 9-iteration cu_q search resolved; the kernel now
+    // derives the trip count from the num_seqs kernarg, so every batch is served.
+    cases.push_back({"Unified2D_Cold_BatchPastTheOldBakedSearch",
+                     ENGINE_2D,
+                     {DataType::BFLOAT16, 128, 8, 2, Mask::TOP_LEFT, 512, 16, 64},
+                     {},
+                     knobsOf(NARROW_4X16)});
     return cases;
 }
 
 /// Every Unified3D kernel class -- num_segments x dtype x causal mask -- forced once on a
 /// decode shape (Sq 1): the default num_segments cycling through the head configurations, the
 /// others on a cell that ships them; a NO_MASK decode graph (served by the bottom-right
-/// kernel); and a cold B = 1024 decode case, past any 2D batch capacity: the decode grid has
-/// none.
+/// kernel); and a cold B = 1024 decode case.
 std::vector<KnobCase> knobCases3D()
 {
     std::vector<KnobCase> cases;
@@ -347,10 +353,6 @@ std::vector<KnobCase> knobCases()
 std::vector<DeclineCase> declineCases()
 {
     return {
-        // 2D bakes a batch capacity of 511 into its binary search.
-        {"Unified2D_BatchBeyondTheBakedCapacity",
-         ENGINE_2D,
-         {DataType::BFLOAT16, 128, 8, 2, Mask::NO_MASK, 512, 16, 64}},
         // The identity cache is cut into whole 16-token blocks.
         {"Unified2D_SeqKvNotAWholeNumberOfBlocks",
          ENGINE_2D,
@@ -402,17 +404,17 @@ struct SdpaGraph
 /// out explicitly: the frontend's default for an unset output is packed BHSD.
 SdpaGraph buildSdpaGraph(const std::string& name, const GraphShape& shape)
 {
-    auto graph = std::make_shared<Graph>();
+    const auto graph = std::make_shared<Graph>();
     graph->set_name(name)
         .set_io_data_type(shape.dataType)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_compute_data_type(DataType::FLOAT);
 
-    auto q = makeBshdTensor(
+    const auto q = makeBshdTensor(
         Q_UID, "Q", shape.dataType, shape.batch, shape.queryHeads, shape.seqQ, shape.headSize);
-    auto k = makeBshdTensor(
+    const auto k = makeBshdTensor(
         K_UID, "K", shape.dataType, shape.batch, shape.kvHeads, shape.seqKv, shape.headSize);
-    auto v = makeBshdTensor(
+    const auto v = makeBshdTensor(
         V_UID, "V", shape.dataType, shape.batch, shape.kvHeads, shape.seqKv, shape.headSize);
 
     SdpaAttributes attributes;
@@ -427,7 +429,7 @@ SdpaGraph buildSdpaGraph(const std::string& name, const GraphShape& shape)
     }
 
     auto outputs = graph->sdpa(q, k, v, attributes);
-    auto o = outputs[0];
+    const auto& o = outputs[0];
     o->set_uid(O_UID)
         .set_name("O")
         .set_output(true)
@@ -541,6 +543,9 @@ std::vector<std::string> kernelIdsFor(const KnobCase& knobCase)
         {"num_kv_heads", knobCase.shape.kvHeads},
         {"mask_type", catalogMaskType(knobCase)},
         {"sliding_window", int64_t{0}},
+        // These graphs ask for no stats, so each cell's LSE-on twin, which shares its
+        // geometry and knobs, is not one of their kernels (kernelMatches declines it).
+        {"emit_lse", int64_t{0}},
     };
     for(const auto& [field, value] : knobCase.expected)
     {
@@ -647,7 +652,7 @@ protected:
                           hipdnn_test_sdk::utilities::GraphTensorBundle& bundle,
                           unsigned int seed) override
     {
-        for(auto& tensorPair : bundle.tensors)
+        for(const auto& tensorPair : bundle.tensors)
         {
             bundle.randomizeTensor(tensorPair.first,
                                    Harness::DEFAULT_MIN,
@@ -784,7 +789,7 @@ TEST_P(IntegrationGpuGfx950AttentionUnifiedKnobs, SelectsTheExpectedKernelAndMat
     const SelectedKernelReport report(testCase.name, testCase.engine, capture);
     const auto& recorder = capture.recorder();
 
-    auto sdpa = buildSdpaGraph(testCase.name, testCase.shape);
+    const auto sdpa = buildSdpaGraph(testCase.name, testCase.shape);
     ASSERT_TRUE(offers(*sdpa.graph, testCase.engine))
         << testCase.engine << " did not offer to serve this graph on " << SERVED_ARCH
         << "; its packed descriptors load through HIPDNN_DESCRIPTOR_RUNTIME_DIR='"
@@ -834,8 +839,8 @@ TEST_P(IntegrationGpuGfx950AttentionUnifiedKnobs, SelectsTheExpectedKernelAndMat
 /// both catalogs serve, hipkernel:Gfx950AttentionDense still ranks ahead of Unified2D.
 TEST_F(IntegrationGpuGfx950AttentionUnifiedPrecedence, DenseStillRanksAheadWhenUnpinned)
 {
-    auto sdpa = buildSdpaGraph("DenseStillRanksAheadWhenUnpinned",
-                               {DataType::BFLOAT16, 128, 8, 2, Mask::NO_MASK, 1, 512, 512});
+    const auto sdpa = buildSdpaGraph("DenseStillRanksAheadWhenUnpinned",
+                                     {DataType::BFLOAT16, 128, 8, 2, Mask::NO_MASK, 1, 512, 512});
     auto result = sdpa.graph->build_operation_graph(this->_handle);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
     std::vector<int64_t> rankedEngineIds;
@@ -856,7 +861,7 @@ TEST_F(IntegrationGpuGfx950AttentionUnifiedPrecedence, DenseStillRanksAheadWhenU
 TEST_P(IntegrationGpuGfx950AttentionUnifiedDeclines, IsNotOffered)
 {
     const auto& testCase = GetParam();
-    auto sdpa = buildSdpaGraph(testCase.name, testCase.shape);
+    const auto sdpa = buildSdpaGraph(testCase.name, testCase.shape);
     EXPECT_FALSE(offers(*sdpa.graph, testCase.engine))
         << testCase.engine << " offered to serve " << testCase.name;
 }

@@ -1,17 +1,19 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
-# SPDX-License-Identifier:  MIT
+# SPDX-License-Identifier: MIT
 
 add_executable(hipblaslt-bench)
 add_library(hipblaslt-clients-common STATIC)
 
 target_include_directories(hipblaslt-clients-common
+    PRIVATE
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../tensilelite/client>
+)
+
+target_include_directories(hipblaslt-clients-common
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/common/include>
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../tensilelite/include>
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../tensilelite>
         $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/library/src/amd_detail/include>
-    PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/../../tensilelite"
 )
 
 if(HIPBLASLT_ENABLE_COVERAGE)
@@ -90,9 +92,11 @@ if(CMAKE_Fortran_COMPILER_ID MATCHES "Flang")
     unset(_hipblaslt_fortran_search_dirs)
 endif()
 
+# The experimental target: testing_matmul.hpp runs --partitions through the experimental
+# PartitionedGemm, so the bench and the tests opt in.
 target_link_libraries(hipblaslt-clients-common
     PUBLIC
-        roc::hipblaslt
+        roc::hipblaslt_experimental
         hipblaslt-benchmark
         OpenMP::OpenMP_CXX
         ${LAPACK_LIBRARIES}
@@ -255,11 +259,18 @@ if(BUILD_TESTING OR HIPBLASLT_BUILD_TESTING)
         if(HIPBLASLT_ENABLE_ROCROLLER)
             target_link_libraries(hipblaslt-test PRIVATE
                 $<TARGET_OBJECTS:hipblaslt-rocroller>
-                rocroller
+                roc::rocroller
             )
         endif()
     endif()
 
+    # Pull in the fixed-point emulation (FP32/FP64) object files directly
+    # (same objects the hipblaslt shared library is built from) so the test
+    # can call the internal entry points without them being exported from the
+    # release ABI.
+    if(HIPBLASLT_ENABLE_HOST)
+        target_link_libraries(hipblaslt-test PRIVATE hipblaslt-fixed-point-emulation)
+    endif()
     # The tuning file's row format and store, tested on their own: no device,
     # no solution library and no test hooks, so they run wherever the tests
     # build. CI runs the same cases inside hipblaslt-test. Don't register this

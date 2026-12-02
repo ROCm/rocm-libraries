@@ -99,15 +99,13 @@ struct PassFeatureConfig {
         int dsReadQueueDepth = 0;
         int dsReadDrainLatency = 0;
         int tensorLoadWmmaSpace = 0;
-        /// WMMA issue queue: max WMMAs outstanding in the matrix pipe (the pipe buffers
-        /// ~8 on gfx1250). A WMMA is appended whenever fewer are outstanding, instead
-        /// of waiting for the previous one to finish. 1 = the single-window model.
-        int wmmaQueueDepth = 1;
         /// Cycles of queued WMMA work that must remain before a non-WMMA pick (ds_load,
         /// filler, tensor_load) may issue; below it, and with room in the queue, the next
         /// ready WMMA goes first so the pipe never runs dry. Picks the scheduler is forced
         /// to make (a promoted barrier) are not held. < 0 = automatic: one WMMA short of a full
-        /// queue, (wmmaQueueDepth - 1) x the next WMMA's latency. 0 = off; ignored at depth 1.
+        /// queue, (queue depth - 1) x the next WMMA's latency. The queue depth comes from
+        /// each matrix opcode's hardware descriptor. 0 = the queue model is off (the
+        /// single-window model: a WMMA waits for the previous one to finish).
         int wmmaQueueCoverCycles = 0;
         /// How many WMMAs one refill issues once the queue drops below the refill line
         /// (wmmaQueueCoverCycles). Fixed: wmmaBatchSize of them. Dynamic: as many as it takes
@@ -116,8 +114,12 @@ struct PassFeatureConfig {
         /// Fixed mode: WMMAs per refill. <= 0 is treated as 1.
         int wmmaBatchSize = 1;
         /// Dynamic mode: queued cover (cycles) a refill fills up to. 0 = a full queue
-        /// (wmmaQueueDepth * the WMMA latency).
+        /// (queue depth * the WMMA latency).
         int wmmaRefillToCycles = 0;
+        /// Extra modeled cycles required between a queue-fill-held ds_load's return and its first
+        /// matrix consumer. The production backend supplies the resolved scheduling-policy value;
+        /// direct pass users may leave it at 0 for no additional safety margin.
+        int queueFillSafetyMarginCycles = 0;
         /// Spread ds_loads over the region's WMMA batches: each batch takes the region's even share
         /// (see DsSpreadPacer), and a load issues only while the ds queue has a free credit. Off =
         /// ds_loads issue as soon as they are ready and a credit is free.
@@ -149,10 +151,16 @@ struct PassFeatureConfig {
         /// CDNA5ReadyQueue paths that enforce it (see
         /// ReadyQueue::clusterBarrierEnabled).
         bool clusterBarrier = false;
+        /// The GIR frame pipeline owns synchronization and materializes its fences after
+        /// scheduling. Keep the DAG unconstrained, but let candidate selection avoid orders that
+        /// the final InsertWaitAluPass would have to repair.
+        bool girFramePipeline = false;
         /// Mirrors ModuleOptions::LockDsReadOrder. Defaults on: ds_loads that
         /// share a PSEUDO memory token are chained into dsReadPriority order.
-        /// Loads on different tokens are not ordered against each other. Set
-        /// false to leave a ready lower-priority ds_load free to issue first.
+        /// Loads on different tokens are not ordered against each other, except
+        /// the next-trip prefetches (loop ds_loads whose matrix consumers are all
+        /// reached across a back edge), which also form one chain across tokens.
+        /// Set false to leave a ready lower-priority ds_load free to issue first.
         bool lockDsReadOrder = true;
         /// Mirrors moduleOptions.EnableESM2 && EnableESM2TrackValuVsrc. The mode2 WAR
         /// gate only recovers waits va_vsrc tracking creates, so it is inert when false.
@@ -199,6 +207,14 @@ enum class VgprMsbMode : uint8_t {
 /// layer, or discovered by ToolchainCaps::probe() for the standalone path.
 struct AsmCapsConfig {
     VgprMsbMode vgprMsbMode = VgprMsbMode::None;
+
+    /// Treat the VGPR bank slots an instruction does not use as don't-care
+    /// (VgprMsbPolicy::UnusedSlotsDontCare): a setter is needed only when a slot
+    /// it uses holds another bank, and a setter nothing has read since takes the
+    /// banks a later instruction needs. InsertVgprMsbPass emits by it, the
+    /// scheduler's bank tiebreak and the RA's switch prediction follow it.
+    /// Set from module option `VgprMsbUnusedSlotsDontCare`. On by default, like the option.
+    bool vgprMsbUnusedSlotsDontCare = true;
 
     /// rocisa archCaps `RequiresXCntForVolatileVMEM`. False on the standalone
     /// path, which has no rocisa to ask.

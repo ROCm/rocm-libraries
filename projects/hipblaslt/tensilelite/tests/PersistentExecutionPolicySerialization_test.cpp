@@ -185,6 +185,20 @@ namespace TensileLite::Serialization
             mapRequired(io, key, value);
         }
 
+        /// Mirrors the production outputs: a value equal to the one an absent
+        /// key would produce is not recorded, so the fixture carries the same
+        /// keys a written document would.
+        template <typename T>
+        static void mapOptional(PolicyMappingOutput& io,
+                                const char*          key,
+                                T&                   value,
+                                T const&             defaultValue)
+        {
+            if(value == defaultValue)
+                return;
+            mapRequired(io, key, value);
+        }
+
         static bool outputting(PolicyMappingOutput&)
         {
             return true;
@@ -339,7 +353,14 @@ namespace
 #endif
         }
 
-        std::shared_ptr<ContractionSolution> readSolution()
+        enum class LibraryInput
+        {
+            File,
+            Data,
+            Preload
+        };
+
+        std::shared_ptr<ContractionSolution> readSolution(LibraryInput input = LibraryInput::File)
         {
             auto predicate
                 = object(ObjectMap{{"type", object(Predicates::True<Hardware>::Type())}});
@@ -366,7 +387,21 @@ namespace
             file.write(reinterpret_cast<const char*>(bytes.data()),
                        static_cast<std::streamsize>(bytes.size()));
             file.close();
-            auto loaded = LoadLibraryFile<ContractionProblemGemm, ContractionSolution>(path.string());
+            std::shared_ptr<SolutionLibrary<ContractionProblemGemm, ContractionSolution>> loaded;
+            switch(input)
+            {
+            case LibraryInput::File:
+                loaded
+                    = LoadLibraryFile<ContractionProblemGemm, ContractionSolution>(path.string());
+                break;
+            case LibraryInput::Data:
+                loaded = LoadLibraryData<ContractionProblemGemm, ContractionSolution>(bytes);
+                break;
+            case LibraryInput::Preload:
+                loaded = LoadLibraryFilePreload<ContractionProblemGemm, ContractionSolution>(
+                    path.string(), {});
+                break;
+            }
             auto master = std::dynamic_pointer_cast<MasterContractionLibrary>(loaded);
             if(!master)
                 throw std::runtime_error("Persistent policy library failed to deserialize");
@@ -385,6 +420,16 @@ namespace
             size.erase("workAssignment");
             size["streamK"]            = object(policy.legacyMode);
             size["streamKForceDPOnly"] = object(policy.legacyForceDP);
+        }
+
+        /// A selector equal to what an absent key means is not written at all,
+        /// so presence is only required of the other values.
+        void expectSelector(const char* key, const char* value, const char* absent)
+        {
+            if(std::string(value) == absent)
+                EXPECT_EQ(size.count(key), 0u) << key << " means " << absent << " when absent";
+            else
+                EXPECT_EQ(size.at(key).template as<std::string>(), value);
         }
 
         void expectPolicy(const SizeMapping& value, const PolicyCase& policy)
@@ -436,14 +481,27 @@ namespace
     {
     };
 
+    TEST_F(PersistentExecutionPolicySerializationTest, PublicLoadersPreservePersistentPolicy)
+    {
+        canonical(policies.back());
+        for(auto input : {LibraryInput::File, LibraryInput::Data, LibraryInput::Preload})
+        {
+            SCOPED_TRACE(static_cast<int>(input));
+            auto solution = readSolution(input);
+            ASSERT_NE(solution, nullptr);
+            expectPolicy(solution->sizeMapping, policies.back());
+            EXPECT_EQ(solution->kernelName, "prebuilt_kernel_SK3_DP1");
+        }
+    }
+
     TEST_P(PersistentExecutionPolicyRoundTripTest, CanonicalSelectorsRoundTrip)
     {
         canonical(GetParam());
         auto decoded = readSize();
         expectPolicy(decoded, GetParam());
         size = output(decoded);
-        EXPECT_EQ(size.at("tileProcessingStrategy").as<std::string>(), GetParam().strategy);
-        EXPECT_EQ(size.at("workAssignment").as<std::string>(), GetParam().assignment);
+        expectSelector("tileProcessingStrategy", GetParam().strategy, "None");
+        expectSelector("workAssignment", GetParam().assignment, "StaticGrid");
         EXPECT_EQ(size.count("streamK"), 0u);
         EXPECT_EQ(size.count("streamKForceDPOnly"), 0u);
         expectPolicy(readSize(), GetParam());
@@ -473,6 +531,22 @@ namespace
                              [](const ::testing::TestParamInfo<PolicyCase>& info) {
                                  return std::string(info.param.strategy) + info.param.assignment;
                              });
+
+    TEST_F(PersistentExecutionPolicySerializationTest,
+           DeviceScalarAlphaCapabilityRoundTripsOnlyInProblemType)
+    {
+        for(int mode : {0, 1, 2, 3, 5, 6, 7})
+        {
+            SCOPED_TRACE(mode);
+            problem["useScaleAlphaVec"] = object(mode);
+            auto decoded = readSolution();
+            EXPECT_EQ(decoded->problemType.useScaleAlphaVec, mode);
+            internalArgs = output(decoded->internalArgsSupport);
+            EXPECT_EQ(internalArgs.count("deviceScalarAlpha"), 0u);
+            problem = output(decoded->problemType);
+            EXPECT_EQ(readSolution()->problemType.useScaleAlphaVec, mode);
+        }
+    }
 
     TEST_F(PersistentExecutionPolicySerializationTest, OmittedSelectorsDefaultToNonPersistent)
     {
