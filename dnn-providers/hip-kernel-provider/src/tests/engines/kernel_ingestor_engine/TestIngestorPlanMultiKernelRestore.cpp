@@ -432,7 +432,7 @@ TEST_F(TestIngestorPlanMultiKernelRestore,
     payload.runtimePassByValueUids = {5, 9};
     EXPECT_NE(restore(payload), nullptr);
 
-    auto unbound = twoLaunchConfig("hipkernel.restore_test.uids_none.dispatch.v1");
+    const auto unbound = twoLaunchConfig("hipkernel.restore_test.uids_none.dispatch.v1");
     const RegisteredStubHandler unboundStub(unbound);
     auto listed = twoLaunchPayload(unbound.alias);
     listed.runtimePassByValueUids = {5};
