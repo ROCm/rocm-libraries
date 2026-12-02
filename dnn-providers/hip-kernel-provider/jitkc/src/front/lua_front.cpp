@@ -6,12 +6,16 @@
 // jitkc.for_. The front end is internal to jitkc: kernels never see the Lua C API.
 #include "core/compiler.h"
 
-#if JITKC_HAVE_LUA
+#if JITKC_HAVE_LUA || JITKC_FRONTEND_JKL
 
-// Lua is compiled as C++ (CMake: JITKC_LUA_AS_CXX), so lua_error unwinds with a C++ exception:
+// The kernel language runs on jkl (JITKC_FRONTEND=jkl: src/jkl, whose embedding API has the names and behavior
+// of the Lua C API functions used here) or on the vendored Lua 5.4.7 (JITKC_FRONTEND=lua). Both unwind errors as
+// C++ exceptions: Lua is compiled as C++ (CMake: JITKC_LUA_AS_CXX), so lua_error unwinds with a C++ exception;
 // destructors of the C++ locals in the jitkc.* functions below run when a kernel error is raised,
 // and a C++ exception from the builder cannot cross C frames without unwind tables.
-#if JITKC_LUA_AS_CXX
+#if JITKC_FRONTEND_JKL
+#include "jkl/lua_api.h"
+#elif JITKC_LUA_AS_CXX
 #include <lauxlib.h>
 #include <lua.h>
 #include <lualib.h>

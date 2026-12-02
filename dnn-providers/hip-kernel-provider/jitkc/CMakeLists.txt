@@ -20,6 +20,14 @@ option(JITKC_BUILD_TESTS "Build GPU tests (need HIP)" ON)
 # kernel tests and tools, so they are added with the tests; nothing in jitkc needs them.
 option(JITKC_BUILD_KERNEL_TREES "Also build and test the kernel trees kernels/ and ported/ (with JITKC_BUILD_TESTS)" ON)
 set(JITKC_LUA_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lua" CACHE PATH "Lua 5.4 source tree (vendored)")
+# The implementation of the kernel language (kb/language/jkl.md): jkl, jitkc's own interpreter (src/jkl), or
+# the vendored Lua 5.4.7. Both run the same front end (src/front/lua_front.cpp) and give identical output
+# (tools/frontend_gate.py).
+set(JITKC_FRONTEND "lua" CACHE STRING "Kernel language implementation: jkl (src/jkl) or lua (third_party/lua)")
+set_property(CACHE JITKC_FRONTEND PROPERTY STRINGS jkl lua)
+if(NOT JITKC_FRONTEND MATCHES "^(jkl|lua)$")
+  message(FATAL_ERROR "JITKC_FRONTEND must be jkl or lua, got '${JITKC_FRONTEND}'")
+endif()
 
 if(NOT TARGET nlohmann_json::nlohmann_json)
   # The ROCm / TheRock SDK ships nlohmann_json; look there as well as the usual places.
@@ -131,8 +139,25 @@ set(JITKC_COMPILER_SOURCES
   src/codegen/amdgpu_metadata.cpp
   src/codegen/toolchain.cpp)
 
+# jkl: the kernel language interpreter (src/jkl), linked into the compiler library like any jitkc source.
+set(JITKC_JKL_SOURCES
+  src/jkl/capi.cpp
+  src/jkl/interp.cpp
+  src/jkl/lex.cpp
+  src/jkl/lib_base.cpp
+  src/jkl/lib_math.cpp
+  src/jkl/lib_string.cpp
+  src/jkl/lib_table.cpp
+  src/jkl/number.cpp
+  src/jkl/parse.cpp
+  src/jkl/sort_lua_derived.cpp
+  src/jkl/table.cpp)
+add_library(jitkc_jkl STATIC ${JITKC_JKL_SOURCES})
+target_include_directories(jitkc_jkl PUBLIC src)
+set_target_properties(jitkc_jkl PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+
 set(JITKC_HAVE_LUA OFF)
-if(EXISTS ${JITKC_LUA_SOURCE_DIR}/lapi.c)
+if(JITKC_FRONTEND STREQUAL "lua" AND EXISTS ${JITKC_LUA_SOURCE_DIR}/lapi.c)
   set(JITKC_HAVE_LUA ON)
   file(GLOB JITKC_LUA_C ${JITKC_LUA_SOURCE_DIR}/*.c)
   list(FILTER JITKC_LUA_C EXCLUDE REGEX ".*/(lua|luac|onelua|ltests)\\.c$")
@@ -173,10 +198,14 @@ if(JITKC_DEV_STD_DIR)
   target_compile_definitions(jitkc_client PRIVATE JITKC_DEV_STD_DIR="${CMAKE_CURRENT_SOURCE_DIR}/std")
 endif()
 target_link_libraries(jitkc_compiler PUBLIC jitkc_client ${JITKC_LLVM_LIB} amd_comgr)
-if(JITKC_HAVE_LUA)
+if(JITKC_FRONTEND STREQUAL "jkl")
+  target_compile_definitions(jitkc_compiler PRIVATE JITKC_FRONTEND_JKL=1)
+  target_link_libraries(jitkc_compiler PUBLIC jitkc_jkl)
+elseif(JITKC_HAVE_LUA)
   target_compile_definitions(jitkc_compiler PRIVATE JITKC_HAVE_LUA=1)
   target_link_libraries(jitkc_compiler PUBLIC jitkc_lua)
 endif()
+message(STATUS "jitkc: kernel language implementation ${JITKC_FRONTEND}")
 set_target_properties(jitkc_compiler PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
 # libjitkc: the C API over jitkc_client only. No LLVM, no comgr, no Lua: checked by the
@@ -286,7 +315,8 @@ else()
 endif()
 install(DIRECTORY include/jitkc DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(DIRECTORY std/ DESTINATION ${CMAKE_INSTALL_DATADIR}/jitkc/std FILES_MATCHING PATTERN "*.lua")
-# Lua is compiled into the shipped binaries, and its MIT license asks that its notice go with them.
+# Lua (JITKC_FRONTEND=lua), or the parts of jkl derived from Lua (src/jkl/sort_lua_derived.cpp), are compiled into
+# the shipped binaries, and Lua's MIT license asks that its notice go with them.
 # Installed whether jitkc is built on its own or inside a host such as the hip kernel provider.
 install(FILES THIRD_PARTY_LICENSES.md DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/jitkc)
 
