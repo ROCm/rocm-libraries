@@ -127,9 +127,11 @@ namespace TensileLite
                 // Batches sit at the problem's batch stride (see copySwizzledToGPUBuffer). The same
                 // allocation also holds the unswizzled source, which follows the descriptor's own
                 // strides (e.g. a leading dimension > K), so never go below that either.
-                const size_t swizzled
-                    = b <= 1 ? perBatch
-                             : std::max<size_t>(perBatch * b, desc.strides()[2] * (b - 1) + perBatch);
+                size_t lastBatch = b <= 1 ? 0 : desc.strides()[2] * (b - 1);
+                // FP4 kernels start at a whole byte. Keep the pristine allocation in whole containers.
+                if(desc.elementBytes() < 1)
+                    lastBatch -= lastBatch % 2;
+                size_t const swizzled = std::max(perBatch * b, lastBatch + perBatch);
                 return std::max<size_t>(swizzled, desc.totalAllocatedElements());
             }
 
@@ -173,9 +175,9 @@ namespace TensileLite
                 // "element" for the reshape dimensions.
                 g.isSubByte     = (desc.elementBytes() < 1.0f);
                 g.effectiveElem = g.isSubByte ? 1.0f : desc.elementBytes();
-                g.effUnrolled   = g.isSubByte
-                                      ? multiplyElementSize(g.unrolledSize, desc.elementBytes())
-                                      : g.unrolledSize;
+                // FP4 rows are permuted as whole bytes; an odd K leaves the last high nibble zero.
+                g.effUnrolled
+                    = g.isSubByte ? CeilDivide(g.unrolledSize, size_t(2)) : g.unrolledSize;
                 g.effMiK  = g.isSubByte ? size_t(MiK * PackK * desc.elementBytes()) : MiK;
                 g.effMiKv = g.isSubByte ? size_t(MiKv * PackK * desc.elementBytes()) : MiKv;
                 g.effPackK = g.isSubByte ? size_t(1) : PackK;
@@ -214,6 +216,29 @@ namespace TensileLite
                 return g;
             }
 
+            // Preserve FP4 codes while realigning a row whose first or last nibble shares a source byte.
+            inline void copyPackedFp4Row(std::byte*       row,
+                                         const std::byte* src,
+                                         size_t           firstElement,
+                                         size_t           elements)
+            {
+                src += firstElement / 2;
+                size_t const pairs = elements / 2;
+                if(firstElement % 2)
+                {
+                    for(size_t i = 0; i < pairs; ++i)
+                        row[i] = (src[i] >> 4) | (src[i + 1] << 4);
+                    if(elements % 2)
+                        row[pairs] = src[pairs] >> 4;
+                }
+                else
+                {
+                    std::memcpy(row, src, pairs);
+                    if(elements % 2)
+                        row[pairs] = src[pairs] & std::byte{0x0f};
+                }
+            }
+
             // Stages `src` (the descriptor's tensor, host memory) into the swizzled layout.
             inline std::vector<std::byte> stageSwizzledTensor(const TensorDescriptor&     desc,
                                                               const void*                 src,
@@ -234,13 +259,27 @@ namespace TensileLite
                     multiplyElementSize(g.totalNative, desc.elementBytes()));
                 const size_t           rowBytes = g.effUnrolled * bytes;
                 std::vector<std::byte> compact;
-                if(g.srcLd != g.unrolledSize)
+                bool const             stridedRows = g.srcLd != g.unrolledSize;
+                bool const             packedRows
+                    = g.isSubByte && (g.unrolledSize % 2 || (g.numBatch > 1 && g.batchStride % 2));
+                if(stridedRows || packedRows)
                     compact.resize(transform.naturalElementCount());
                 for(size_t b = 0; b < g.numBatch; ++b)
                 {
-                    const auto offset = multiplyElementSize(b * g.batchStride, desc.elementBytes());
-                    auto*      input  = static_cast<const std::byte*>(src) + offset;
-                    if(!compact.empty())
+                    auto const firstElement = b * g.batchStride;
+                    // The strided kernel scales the full batch element offset to bytes, rounding down.
+                    auto const  offset = multiplyElementSize(firstElement, desc.elementBytes());
+                    auto const* input  = static_cast<const std::byte*>(src) + offset;
+                    if(packedRows && (g.unrolledSize % 2 || firstElement % 2))
+                    {
+                        for(size_t row = 0; row < g.tiledSize; ++row)
+                            copyPackedFp4Row(compact.data() + row * rowBytes,
+                                             static_cast<const std::byte*>(src),
+                                             firstElement + row * g.srcLd,
+                                             g.unrolledSize);
+                        input = compact.data();
+                    }
+                    else if(stridedRows)
                     {
                         const auto stride = multiplyElementSize(g.srcLd, desc.elementBytes());
                         for(size_t row = 0; row < g.tiledSize; ++row)

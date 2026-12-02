@@ -2918,6 +2918,79 @@ TEST(SwizzledStaging, SubByteElementsStageAsBytes)
     EXPECT_EQ(std::memcmp(a.data(), b.data(), a.size()), 0);
 }
 
+TEST_F(DataInitializationPackedBatches, SwizzleRealignsSourceNibblesAtKernelByteOffsets)
+{
+    using TensileLite::Client::BoundsCheckMode;
+    for(auto [k, rows, batches, stride] : {std::array<size_t, 4>{96, 16, 3, 4097},
+                                           std::array<size_t, 4>{63, 16, 3, 2049},
+                                           std::array<size_t, 4>{63, 15, 4, 2049}})
+        for(auto mode :
+            {BoundsCheckMode::Disable, BoundsCheckMode::NaN, BoundsCheckMode::GuardPageBack})
+        {
+            SCOPED_TRACE(::testing::Message() << "K " << k << " batches " << batches << " stride "
+                                              << stride << " bounds " << mode);
+            auto args = packedBatchArgs(batches);
+            setOption(args, "batch-mode", 0);
+            setOption(args, "swizzle-tensor-a", true);
+            setOption(args, "init-a", InitMode::Random);
+            setOption(args, "bounds-check", mode);
+            setOption(
+                args, "problem-size", std::vector<std::vector<size_t>>{{rows, 16, batches, k}});
+            setOption(args, "a-strides", std::vector<std::vector<size_t>>{{1, k, stride}});
+            for(auto name : {"b-type", "compute-input-type-B"})
+                setOption(args, name, rocisa::DataType::Float8);
+            TensileLite::Client::ClientProblemFactory factory(args);
+            UploadCacheProbe                          init(args, factory);
+            auto*                                     problem = factory.problems()[0].get();
+            auto const& gemm = dynamic_cast<ContractionProblemGemm const&>(*problem);
+            init.preProblem(problem);
+            init.prepareCPUInputs(problem);
+            auto& unit = init.pristine(ContractionProblemGemm::TENSOR::A, gemm.a());
+            EXPECT_EQ(unit.maxElements % 2, 0u);
+            auto const* source = static_cast<uint8_t const*>(unit.cpuInput.valid.get());
+            for(bool subtile : {false, true})
+            {
+                SCOPED_TRACE(subtile);
+                ContractionSolution solution;
+                solution.sizeMapping.useSubtileImpl = subtile;
+                init.preSolution(&solution);
+                auto gpu = std::dynamic_pointer_cast<TensileLite::ContractionInputs>(
+                    init.prepareGPUInputs(problem));
+                ASSERT_TRUE(gpu);
+                EXPECT_EQ(gpu->batchA, nullptr);
+                // The kernel right-shifts (batch * stride) to form its byte address.
+                size_t const         rowUnit    = subtile ? 32 : 64;
+                size_t const         rowBytes   = ((k + 1) / 2 + rowUnit - 1) / rowUnit * rowUnit;
+                size_t const         blockBytes = 16 * rowBytes;
+                std::vector<uint8_t> expected((batches - 1) * stride / 2 + blockBytes,
+                                              mode == BoundsCheckMode::NaN ? 0xff : 0);
+                for(size_t batch = 0; batch < batches; ++batch)
+                {
+                    auto* block = expected.data() + batch * stride / 2;
+                    std::fill_n(block, blockBytes, 0);
+                    for(size_t row = 0; row < rows; ++row)
+                        for(size_t lane = 0; lane < k; ++lane)
+                        {
+                            size_t const  index = batch * stride + row * k + lane;
+                            uint8_t const code  = (source[index / 2] >> (4 * (index % 2))) & 0xf;
+                            block[swizzledOffset(row, lane / 2, rowBytes)] |= code
+                                                                              << (4 * (lane % 2));
+                        }
+                }
+                std::vector<uint8_t> actual(expected.size());
+                ASSERT_EQ(hipMemcpy(actual.data(), gpu->a, actual.size(), hipMemcpyDeviceToHost),
+                          hipSuccess);
+                EXPECT_TRUE(actual == expected);
+                if(mode == BoundsCheckMode::GuardPageBack)
+                    EXPECT_EQ(static_cast<uint8_t const*>(gpu->a) + expected.size(),
+                              static_cast<uint8_t const*>(unit.gpuInput.current.get())
+                                  + unit.maxElements / 2);
+                init.postSolution();
+            }
+            init.postProblem();
+        }
+}
+
 TEST(SwizzledStaging, RejectsAStrideThatCannotHoldAPaddedBatch)
 {
     // One padded batch is 4096 elements, but the batches are only 2000 apart: the kernel would step

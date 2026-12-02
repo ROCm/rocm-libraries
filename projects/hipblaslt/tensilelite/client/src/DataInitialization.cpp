@@ -379,6 +379,19 @@ namespace TensileLite
             return pointers;
         }
 
+        static uint8_t* fillBadInputBuffer(void*         dst,
+                                           void const*   bad,
+                                           size_t        allocationBytes,
+                                           size_t        paddingBytes,
+                                           float         elementBytes,
+                                           hipMemcpyKind kind)
+        {
+            HIP_CHECK_EXC(hipMemcpy(dst, bad, allocationBytes, kind));
+            // Center the data on a whole element (or byte for packed operands).
+            size_t const alignment = static_cast<size_t>(std::ceil(std::max(1.0f, elementBytes)));
+            return static_cast<uint8_t*>(dst) + paddingBytes / (2 * alignment) * alignment;
+        }
+
         void* copyBadInputBuffers(const TensorDescriptor& descriptor,
                                   void*                   dst,
                                   void*                   src,
@@ -386,42 +399,63 @@ namespace TensileLite
                                   size_t                  totalElements,
                                   hipMemcpyKind           kind)
         {
-            // Fill padding and stride holes before copying the logical tensor.
-            HIP_CHECK_EXC(
-                hipMemcpy(dst,
-                          bad,
-                          multiplyElementSize(totalElements,
-                                              DataTypeInfo::Get(descriptor.dataType()).elementSize),
-                          kind));
-            ptrdiff_t dPadding = totalElements - descriptor.totalAllocatedElements();
-            dPadding           = multiplyElementSize(dPadding, descriptor.elementBytes());
-
-            // Ensure dPadding/2 is properly aligned for the element type
-            // Round dPadding to multiple of (2 * ceil(elementBytes)) to ensure:
-            // 1. dPadding is even (so dPadding/2 is a whole number)
-            // 2. dPadding/2 is aligned to element boundaries
-            float  elementBytes = descriptor.elementBytes();
-            size_t alignmentBytes
-                = 2 * static_cast<size_t>(std::ceil(std::max(1.0f, elementBytes)));
-            dPadding = (dPadding / alignmentBytes) * alignmentBytes;
-
-            void* dstOffset = (void*)((uint8_t*)dst + dPadding / 2);
-            TensileLite::hip::CopyTensorVoid(dstOffset, src, descriptor, kind);
+            float const elementBytes = descriptor.elementBytes();
+            auto*       dstOffset    = fillBadInputBuffer(
+                dst,
+                bad,
+                multiplyElementSize(totalElements, elementBytes),
+                multiplyElementSize(totalElements - descriptor.totalAllocatedElements(),
+                                    elementBytes),
+                elementBytes,
+                kind);
+            hip::CopyTensorVoid(dstOffset, src, descriptor, kind);
             return dstOffset;
         }
 
-        void* copyGuardPageBackInput(const TensorDescriptor& descriptor,
-                                     void*                   dst,
-                                     void*                   src,
-                                     size_t                  allocationElements,
-                                     hipMemcpyKind           kind)
+        static void* copyGuardPageBackInput(
+            void* dst, void const* src, size_t allocationBytes, size_t bytes, hipMemcpyKind kind)
         {
-            size_t const bytes = descriptor.totalAllocatedBytes();
-            size_t const allocationBytes
-                = multiplyElementSize(allocationElements, descriptor.elementBytes());
-            auto* dstOffset = static_cast<uint8_t*>(dst) + (allocationBytes - bytes);
-            HIP_CHECK_EXC(hipMemcpy(dstOffset, src, bytes, kind));
-            return dstOffset;
+            auto* start = static_cast<uint8_t*>(dst) + (allocationBytes - bytes);
+            HIP_CHECK_EXC(hipMemcpy(start, src, bytes, kind));
+            return start;
+        }
+
+        static void* copyGuardedSwizzledInput(detail::SwizzleStageGeometry const& g,
+                                              float                               elementBytes,
+                                              void*                               dst,
+                                              void const*                         valid,
+                                              void const*                         bad,
+                                              size_t                              allocationBytes,
+                                              BoundsCheckMode                     mode)
+        {
+            auto batchOffset
+                = [&](size_t b) { return multiplyElementSize(b * g.batchStride, elementBytes); };
+            size_t const blockBytes = multiplyElementSize(g.perBatchNative, elementBytes);
+            size_t const bytes      = batchOffset(g.numBatch - 1) + blockBytes;
+            if(mode == BoundsCheckMode::GuardPageBack)
+                return copyGuardPageBackInput(
+                    dst, valid, allocationBytes, bytes, hipMemcpyDeviceToDevice);
+
+            auto*       start  = fillBadInputBuffer(dst,
+                                             bad,
+                                             allocationBytes,
+                                             allocationBytes - bytes,
+                                             elementBytes,
+                                             hipMemcpyDeviceToDevice);
+            auto const* source = static_cast<uint8_t const*>(valid);
+            if(g.numBatch == 1 || g.batchStride == g.perBatchNative)
+                hip::CopyBuffer(start, source, bytes, hipMemcpyDeviceToDevice);
+            else
+            {
+                // Gaps remain guards. An FP4 stride can give adjacent batches different byte pitches.
+                for(size_t b = 0; b < g.numBatch; ++b)
+                {
+                    size_t const offset = batchOffset(b);
+                    hip::CopyBuffer(
+                        start + offset, source + offset, blockBytes, hipMemcpyDeviceToDevice);
+                }
+            }
+            return start;
         }
 
         void* copyInputBuffers(const TensorDescriptor& descriptor,
@@ -2320,29 +2354,33 @@ namespace TensileLite
                     auto& p    = it->second;
                     auto& from = kind == hipMemcpyDeviceToDevice ? p.gpuInput : p.cpuInput;
                     auto& to   = p.getInputByKind(kind);
-                    auto  copy = [&](TensorDescriptor const& layout) {
-                        if(m_curBoundsCheck == BoundsCheckMode::NaN)
-                            return copyBadInputBuffers(layout,
-                                                       to.current.get(),
-                                                       from.valid.get(),
-                                                       from.bad.get(),
-                                                       p.maxElements,
-                                                       kind);
-                        return copyGuardPageBackInput(
-                            layout, to.current.get(), from.valid.get(), p.maxElements, kind);
-                    };
+                    size_t const allocationBytes
+                        = multiplyElementSize(p.maxElements, desc.elementBytes());
                     if(kind == hipMemcpyDeviceToDevice && p.gpuSwizzle)
                     {
-                        // Staged batches include padded K and free dimensions; gaps between batches are guards.
                         auto const g = detail::swizzleStageGeometry(p.gpuSwizzle->descriptor,
                                                                     p.gpuSwizzle->padTo64Bytes);
-                        ptrs.push_back(copy(TensorDescriptor(desc.getName().c_str(),
-                                                             desc.dataType(),
-                                                             {g.perBatchNative, g.numBatch},
-                                                             {1, g.batchStride})));
+                        ptrs.push_back(copyGuardedSwizzledInput(g,
+                                                                desc.elementBytes(),
+                                                                to.current.get(),
+                                                                from.valid.get(),
+                                                                from.bad.get(),
+                                                                allocationBytes,
+                                                                m_curBoundsCheck));
                     }
+                    else if(m_curBoundsCheck == BoundsCheckMode::NaN)
+                        ptrs.push_back(copyBadInputBuffers(desc,
+                                                           to.current.get(),
+                                                           from.valid.get(),
+                                                           from.bad.get(),
+                                                           p.maxElements,
+                                                           kind));
                     else
-                        ptrs.push_back(copy(desc));
+                        ptrs.push_back(copyGuardPageBackInput(to.current.get(),
+                                                              from.valid.get(),
+                                                              allocationBytes,
+                                                              desc.totalAllocatedBytes(),
+                                                              kind));
                     batchPtrs.push_back(to.batch.get());
                     maxElements.push_back(p.maxElements);
                     offsets.push_back(p.groupedGemmOffsets);
@@ -2443,11 +2481,12 @@ namespace TensileLite
                     else if(m_curBoundsCheck == BoundsCheckMode::GuardPageBack)
                     {
                         auto& src = kind == hipMemcpyDeviceToDevice ? p.gpuInput : p.cpuInput;
-                        ptr       = copyGuardPageBackInput(desc,
-                                                     p.getInputByKind(kind).current.get(),
-                                                     src.valid.get(),
-                                                     p.maxElements,
-                                                     kind);
+                        ptr       = copyGuardPageBackInput(
+                            p.getInputByKind(kind).current.get(),
+                            src.valid.get(),
+                            multiplyElementSize(p.maxElements, desc.elementBytes()),
+                            desc.totalAllocatedBytes(),
+                            kind);
                     }
                     else
                     {
