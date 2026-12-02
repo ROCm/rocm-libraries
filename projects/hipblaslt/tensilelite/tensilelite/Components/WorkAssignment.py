@@ -45,9 +45,6 @@ class StaticPartition:
 
 RESERVED_MASK = 0x80000000
 
-def _mailboxLds0Token(writer):
-    return [writer.states.memTokenLdsBuffer0]
-
 def _mailboxNoopAtomicOn(kernel):
     """Whether the work-item mailbox runs the LDS no-op atomic: in a TDMStoreInst kernel with tensor loads the mailbox
     lies in TDM buffer 0, which the tile's first tensor loads write, and only DynamicWorkQueue and Hybrid kernels publish
@@ -91,7 +88,7 @@ def _emitWorkItemMailbox(writer, module, vLocalAddress, vWaveWorkItemIdx, skipLa
     storeInst = DSStoreB32(dstAddr=vgpr(vLocalAddress), src=vgpr(vWaveWorkItemIdx),
                            ds=DSModifiers(offset=0),
                            comment=keepInstrComment(writer))
-    module.add(recorderOf(writer).ldsAccess(storeInst, MAILBOX_LDS, WRITE, _mailboxLds0Token(writer)))
+    module.add(recorderOf(writer).ldsAccess(storeInst, MAILBOX_LDS, WRITE))
     if noopAtomicKernel is None:
         module.add(SWaitCnt(dscnt=0))
     module.add(skipLabel)
@@ -110,7 +107,7 @@ def _emitWorkItemMailbox(writer, module, vLocalAddress, vWaveWorkItemIdx, skipLa
     loadInst = DSLoadB32(dst=vgpr(vWaveWorkItemIdx), src=vgpr(vLocalAddress),
                          ds=DSModifiers(offset=0),
                          comment=keepInstrComment(writer))
-    module.add(recorderOf(writer).ldsAccess(loadInst, MAILBOX_LDS, READ, _mailboxLds0Token(writer)))
+    module.add(recorderOf(writer).ldsAccess(loadInst, MAILBOX_LDS, READ))
     module.add(SWaitCnt(dscnt=0))
     if sWorkItemIdx is not None:
         module.add(VReadfirstlaneB32(dst=sgpr(sWorkItemIdx), src=vgpr(vWaveWorkItemIdx),
@@ -233,7 +230,7 @@ class WorkAssignment(Component):
                            else "hand compute LDS back to persistent TDM prefetch" if tdm
                            else "Sync before persistent re-entry")
         if epilogue:
-            recorderOf(writer).barrier(barrier, [writer.states.memTokenEpilogue], EPILOGUE_LDS)
+            recorderOf(writer).barrier(barrier, storage=EPILOGUE_LDS)
         fence.add(barrier)
 
         if cluster:

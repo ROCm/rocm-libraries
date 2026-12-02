@@ -1336,10 +1336,9 @@ def _nextLine(lines, start, prefixes):
 def test_staged_tile_token():
   """The staged tile's LDS accesses carry the token of the main-loop buffer it lies over, not the epilogue's."""
   from types import SimpleNamespace
-  from tensilelite.Components.TDMStoreInst import _stagedTileToken
-  states = SimpleNamespace(memTokenLdsBuffer0=0, memTokenEpilogue=7)
-  gwb = SimpleNamespace(kernel={}, parentWriter=SimpleNamespace(states=states))
-  assert _stagedTileToken(gwb) == 0
+  from tensilelite.Components.GirFrame.Recorder import DRAIN, READ, STAGED_TILE_LDS, WRITE, LdsStorageMap
+  storages = LdsStorageMap(SimpleNamespace(memTokenLdsBuffer0=0, memTokenEpilogue=7))
+  assert [storages.only(STAGED_TILE_LDS, role) for role in (READ, WRITE, DRAIN)] == [[0], [0], [0]]
 
 
 _DATA_PARALLEL = {"StreamK": 3, "StreamKForceDPOnly": 1}
