@@ -38,7 +38,7 @@ set(_rocrand_built_dir "@ROCRAND_FORTRAN_COMPILER_DIR@")
 set(_rocrand_libdir "@PACKAGE_ROCRAND_FORTRAN_LIBDIR@")
 set(_rocrand_incdir "@PACKAGE_ROCRAND_FORTRAN_INCLUDEDIR@")
 
-set(rocrand_FORTRAN_FOUND FALSE)
+set(rocrand_Fortran_FOUND FALSE)
 
 if(NOT CMAKE_Fortran_COMPILER_LOADED)
   set(rocrand-fortran_FOUND FALSE)
@@ -154,9 +154,9 @@ endif()
 
 # The target and the .mod directory, for a project that does not want to spell
 # the target's namespace or that passes the paths to another build system.
-set(rocrand_FORTRAN_LIBRARIES roc::rocrand_fortran)
-set(rocrand_FORTRAN_INCLUDE_DIRS "${_rocrand_incdir}/${_rocrand_dir}")
+set(rocrand_Fortran_LIBRARIES roc::rocrand_fortran)
+set(rocrand_Fortran_INCLUDE_DIRS "${_rocrand_incdir}/${_rocrand_dir}")
 
-set(rocrand_FORTRAN_FOUND TRUE)
+set(rocrand_Fortran_FOUND TRUE)
 
 check_required_components(rocrand-fortran)

@@ -12,5 +12,7 @@
   `<libdir>/fortran/<compiler>` and `<includedir>/fortran/<compiler>`.
   The archive has one section per procedure: link with `-Wl,--gc-sections` to keep only the wrappers
   you call.
-  The package sets `rocrand_FORTRAN_LIBRARIES`, the target to link (`roc::rocrand_fortran`), and
-  `rocrand_FORTRAN_INCLUDE_DIRS`, the directory of its `.mod` files.
+  The package sets `rocrand_Fortran_LIBRARIES`, the target to link (`roc::rocrand_fortran`), and
+  `rocrand_Fortran_INCLUDE_DIRS`, the directory of its `.mod` files.
+  `rocrand_Fortran_FOUND` replaces the `rocrand_FORTRAN_FOUND` of the previous `rocrand-fortran`
+  package, following CMake's `<Package>_Fortran_` spelling (as in FindMPI and FindHDF5).
