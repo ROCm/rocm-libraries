@@ -790,8 +790,13 @@ def _u8(t):
 def _act_ref(conv, bias, act, tdt):
     """``round(clamp(conv_fp32 + bias, *act))``, one rounding (``bias`` None:
     the conv + clamp without bias)."""
+    import torch
+
     t = conv if bias is None else conv + bias.float()
-    return t.clamp(min=act[0], max=act[1]).to(tdt).float()
+    # min(max(t, lo), hi) with a NaN bound no bound, a NaN sum kept NaN.
+    lo, hi = (torch.tensor(a, dtype=torch.float32) for a in act)
+    r = torch.fmin(torch.fmax(t, lo), hi)
+    return torch.where(torch.isnan(t), t, r).to(tdt).float()
 
 
 def _errs(out, conv, bias, act, tdt, ref):
@@ -804,7 +809,9 @@ def _errs(out, conv, bias, act, tdt, ref):
     # torch); the errors are over the other outputs.
     nan = torch.isnan(ref)
     assert torch.isnan(out[nan]).all(), "a NaN sum lost its NaN"
-    keep = ~nan
+    inf = torch.isinf(ref)
+    assert (out[inf] == ref[inf]).all(), "an infinite sum changed"
+    keep = ~nan & ~inf
     scale = ref[keep].abs().max().clamp(min=1.0)
 
     def err(r):
@@ -855,6 +862,11 @@ def _run(spec, act=_IDENT, with_bias=True, nan=None):
         bias[1::5] = float("nan")
     elif nan == "x":
         A[0, ..., 1, 2, :] = float("nan")
+    elif nan == "inf":
+        # +inf and -inf channels side by side: no NaN slot, but a NaN sum over
+        # the slots of a lane (the NaN probe of the clamp takes its slow path).
+        bias[1::5] = float("inf")
+        bias[2::5] = float("-inf")
     D = torch.empty(p.N, *out_depth, p.Ho, p.Wo, p.K, dtype=tdt)
     conv = conv_reference(A, B, p).cpu().float()
     ref = _act_ref(conv, bias if with_bias else None, act, tdt)
@@ -1284,7 +1296,8 @@ class TestFwdBiasActGpu(unittest.TestCase):
         tol = _TOL[dtype]
         print(f"  {name} act={act} bias={with_bias}: rel err {err:.2e}")
         self.assertLess(err, tol, f"{name}: rel err {err:.3e}")
-        if no_bias is not None:
+        # (an inverted range makes the output a constant, whatever the bias)
+        if no_bias is not None and not act[0] > act[1]:
             self.assertGreater(no_bias, 3 * tol, "the bias did not change the output")
         if no_act is not None:
             self.assertGreater(no_act, 3 * tol, "the clamp did not change the output")
@@ -1331,6 +1344,23 @@ class TestFwdBiasActGpu(unittest.TestCase):
                 self._check(spec, (_IDENT, _RELU, _CLAMP), nan="bias")
             spec = _spec(_problem(), dtype=dtype, epilogue="cshuffle")
             self._check(spec, (_IDENT, _RELU6), with_bias=False, nan="x")
+
+    def test_infinite_sums(self):
+        # inf + -inf in one lane's slots is no NaN: the outputs keep the clamp.
+        for dtype in ("fp16", "bf16"):
+            for epi in ("default", "cshuffle"):
+                spec = _spec(_problem(), dtype=dtype, epilogue=epi)
+                self._check(spec, (_IDENT, _RELU, _CLAMP), nan="inf")
+        spec = _spec(_problem(), dtype="bf16", tile=(64, 64, 32, 2, 2, 32, 8))
+        self._check(spec, (_RELU,), nan="inf")
+
+    def test_odd_bounds(self):
+        # Act_hi < Act_lo is the constant Act_hi; a NaN bound is no bound.
+        nan = float("nan")
+        for dtype in ("fp16", "bf16"):
+            spec = _spec(_problem(), dtype=dtype, epilogue="cshuffle")
+            self._check(spec, ((3.5, -2.5), (nan, 3.5), (-2.5, nan)))
+            self._check(spec, ((3.5, -2.5), (nan, 3.5)), nan="bias")
 
     def test_two_stage(self):
         for dtype in ("fp16", "bf16"):
