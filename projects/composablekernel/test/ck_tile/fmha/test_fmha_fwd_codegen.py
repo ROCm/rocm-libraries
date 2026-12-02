@@ -1521,6 +1521,45 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
         self.assertEqual(actual, [self.candidate_id(dispatch, "batch", bm0=128)])
 
 
+def _gfx125_ci_fwd_filter(cmake_text):
+    """The forward instance filter BUILD_TESTING gives gfx125 at receipt 0 (the
+    string(JOIN "|" FMHA_FWD_DEFAULT_FILTER ...) block of 01_fmha's CMakeLists)."""
+    block = re.search(
+        r'string\(JOIN "\|" FMHA_FWD_DEFAULT_FILTER\s+(.*?)\)', cmake_text, re.S
+    )
+    assert block is not None
+    return "|".join(re.findall(r'"([^"]+)"', block.group(1)))
+
+
+def _ci_fp8_qscale_hdims(cmake_text):
+    """(dtype, qscale) -> head dims of the FP8 forward instances the CI filter builds."""
+    _, kernels = get_fwd_blobs(
+        ["gfx1250"],
+        _gfx125_ci_fwd_filter(cmake_text),
+        0,
+        [64, 128, 192, 256],
+        "simplified",
+    )
+    hdims = {}
+    for k in kernels:
+        if k.F_dtype in ("fp8", "fp8bf16"):
+            hdims.setdefault((k.F_dtype, k.F_pipeline.F_qscale), set()).add(k.F_hdim)
+    return hdims
+
+
+class TestGfx125CiFilter(unittest.TestCase):
+    def test_fp8_per_head_and_block_scales_tested_at_d128_only(self):
+        # CI (BUILD_TESTING) builds FP8's per-head and block descales at d128 only; no
+        # scale and per-tensor at every head dim. The user builds are not filtered.
+        hdims = _ci_fp8_qscale_hdims((_FMHA_EXAMPLE_DIR / "CMakeLists.txt").read_text())
+        for dtype in ("fp8", "fp8bf16"):
+            with self.subTest(dtype=dtype):
+                self.assertEqual(hdims[(dtype, "perhead")], {128})
+                self.assertEqual(hdims[(dtype, "blockscale")], {128})
+                self.assertEqual(hdims[(dtype, "no")], {64, 128, 192, 256})
+                self.assertEqual(hdims[(dtype, "pertensor")], {64, 128, 192, 256})
+
+
 _SUPPORTED_DISPATCH_FILTER = (
     "fmha_fwd_d*_bf16_*_nlogits*_nbias*_*lse*_ndropout*_nskip*_nqscale*_ntrload*_nsink*"
 )
