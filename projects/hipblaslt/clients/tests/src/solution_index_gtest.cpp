@@ -1,250 +1,257 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// One GEMM for each selected solution index of the built library, constructed
-// from that solution's own TensileLite record (solution_index_case.hpp).
-// Opt-in: set HIPBLASLT_SOLUTION_INDEX_RANGE=BEGIN:END (half-open) or
-// HIPBLASLT_SOLUTION_INDEX_LIST=FILE (one index per line). The library comes
-// from HIPBLASLT_TENSILE_LIBPATH, as for the runtime, and must match the device.
-// HIPBLASLT_SOLUTION_INDEX_{REDUCTION_BLOCKS,ALPHA,BETA}
-// override SolutionCaseOptions.
+// Opt-in GEMM cases for selected solution indices of a built library. Each case
+// is built from the solution's own record (solution_index_case.hpp) and runs
+// through testing_matmul with that explicit solution index.
+//
+// Select indices with exactly one of:
+//   HIPBLASLT_SOLUTION_INDEX_LIST=FILE  unique nonnegative indices separated by
+//                                       whitespace; an index the library lacks fails.
+//   HIPBLASLT_SOLUTION_INDEX_RANGE=B:E  every index of the library in [B, E).
+// HIPBLASLT_TENSILE_LIBPATH names the directory that holds the device's lazy
+// library. An invalid selection or setup error fails the single test
+// Library/SolutionIndexTest.matmul/Setup. A solution the client cannot express,
+// or whose hardware predicate rejects the device, is skipped with the reason.
+//
+// With rocjitsu's race plugin writing to file sinks under RJ_SINK_DIR, each case
+// also requires exactly one dispatch of the solution's kernel and no race reports.
 
-#include "hipblaslt_arguments.hpp"
 #include "solution_index_case.hpp"
 
 #include <gtest/gtest.h>
-#include <hip/hip_runtime.h>
+#include <hipblaslt/hipblaslt.h>
 
-#include <Tensile/ContractionSolution.hpp>
+#include <Tensile/LongPath.hpp>
 #include <Tensile/MasterSolutionLibrary.hpp>
 #include <Tensile/Tensile.hpp>
 #include <Tensile/hip/HipHardware.hpp>
 
-#include <algorithm>
+#include <charconv>
+#include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
-#include <iostream>
-#include <iterator>
 #include <memory>
+#include <optional>
+#include <ostream>
+#include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <variant>
 #include <vector>
 
-// Defined in testing_matmul.hpp, which only one translation unit may include.
-void testing_matmul(const Arguments& arg);
+// Use the same numerical validation and explicit-index path as the other matmul tests.
+void testing_matmul(Arguments const& arg);
 
 namespace
 {
     using ContractionLibrary
         = TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>;
+    using hipblaslt_client::UnsupportedSolution;
 
-    double envNumber(char const* name, double fallback)
-    {
-        char const* value = std::getenv(name);
-        return value ? std::atof(value) : fallback;
-    }
-
-    // A case this device does not run, and why.
-    struct Skip
+    struct CaseFailure
     {
         std::string reason;
     };
 
     struct SolutionCase
     {
-        int                           index = -1;
-        std::string                   kernel;
-        std::variant<Arguments, Skip> plan = Skip{};
+        int                                                       index;
+        std::string                                               kernel;
+        std::variant<Arguments, UnsupportedSolution, CaseFailure> plan;
     };
 
-    void PrintTo(SolutionCase const& c, std::ostream* os)
+    // run_solution_indices.py reads the kernel name and skip reason from the
+    // printed parameter.
+    void PrintTo(SolutionCase const& c, std::ostream* out)
     {
-        *os << "solution index " << c.index << ", kernel " << c.kernel;
-        if(auto const* skip = std::get_if<Skip>(&c.plan))
-            *os << " (" << skip->reason << ")";
+        *out << "solution index " << c.index << ", kernel " << c.kernel;
+        if(auto const* unsupported = std::get_if<UnsupportedSolution>(&c.plan))
+            *out << " (" << unsupported->reason << ")";
     }
 
-    std::shared_ptr<ContractionLibrary> loadLibrary(std::string& reason)
+    std::vector<SolutionCase> setupFailure(std::string reason)
     {
-        hipDeviceProp_t props{};
-        int             device = 0;
-        if(hipGetDevice(&device) != hipSuccess
-           || hipGetDeviceProperties(&props, device) != hipSuccess)
+        return {{-1, {}, CaseFailure{std::move(reason)}}};
+    }
+
+    std::optional<int> parseIndex(std::string_view text)
+    {
+        int         index = 0;
+        auto const* end   = text.data() + text.size();
+        auto        value = std::from_chars(text.data(), end, index);
+        if(value.ec != std::errc{} || value.ptr != end || index < 0)
+            return std::nullopt;
+        return index;
+    }
+
+    // The indices of the list file, or why it is invalid.
+    std::variant<std::vector<int>, std::string> listedIndices(char const* list)
+    {
+        std::ifstream input(TensileLite::longPathSafe(list));
+        if(!input)
+            return "cannot read index file: " + std::string(list);
+
+        std::set<int> indices;
+        for(std::string token; input >> token;)
         {
-            reason = "no device";
-            return nullptr;
+            auto index = parseIndex(token);
+            if(!index)
+                return "invalid solution index: " + token;
+            if(!indices.insert(*index).second)
+                return "duplicate solution index: " + token;
         }
-        std::string const arch      = props.gcnArchName;
-        std::string const processor = arch.substr(0, arch.find(':'));
-        char const*       env       = std::getenv("HIPBLASLT_TENSILE_LIBPATH");
-        if(!env)
+        if(!input.eof() || input.bad() || indices.empty())
+            return "index file is empty or unreadable";
+        return std::vector<int>(indices.begin(), indices.end());
+    }
+
+    // The library's indices within the half-open range, or why there are none.
+    std::variant<std::vector<int>, std::string> rangeIndices(std::string_view          range,
+                                                             ContractionLibrary const& library)
+    {
+        auto const colon = range.find(':');
+        auto const begin = parseIndex(range.substr(0, colon));
+        auto const end
+            = colon == std::string_view::npos ? std::nullopt : parseIndex(range.substr(colon + 1));
+        if(!begin || !end || *end < *begin)
+            return "invalid range " + std::string(range) + "; expected BEGIN:END";
+
+        // Parses every shard's records; no code object is loaded.
+        library.materializeAllSolutions();
+        std::vector<int> indices;
+        for(auto it = library.solutions.lower_bound(*begin);
+            it != library.solutions.end() && it->first < *end;
+            ++it)
+            indices.push_back(it->first);
+        if(indices.empty())
+            return "the library has no index in " + std::string(range);
+        return indices;
+    }
+
+    SolutionCase buildCase(int                          index,
+                           ContractionLibrary const&    library,
+                           TensileLite::Hardware const& hardware)
+    try
+    {
+        auto solution = library.resolveSolutionByIndex(index);
+        if(!solution)
+            return {index, {}, CaseFailure{"solution index is absent from the library"}};
+
+        auto const& kernel = solution->kernelName;
+        if(solution->hardwarePredicate && !(*solution->hardwarePredicate)(hardware))
         {
-            reason = "HIPBLASLT_TENSILE_LIBPATH is unset";
-            return nullptr;
+            std::ostringstream reason;
+            solution->hardwarePredicate->debugEval(hardware, reason);
+            return {index, kernel, UnsupportedSolution{"hardware predicate: " + reason.str()}};
         }
-        std::string const name = "TensileLibrary_lazy_" + processor + ".dat";
-        for(auto const& dir : {std::filesystem::path(env), std::filesystem::path(env) / processor})
-        {
-            auto const logical = dir / name;
-            if(!std::filesystem::exists(logical)
-               && !std::filesystem::exists(logical.string() + ".zlib"))
-                continue;
-            auto loaded = TensileLite::LoadLibraryFile<TensileLite::ContractionProblemGemm>(
-                logical.string());
-            auto master = std::dynamic_pointer_cast<ContractionLibrary>(loaded);
-            if(master && master->initLibraryMapping(logical.string()))
-                return master;
-        }
-        reason = "no " + name + " under " + env;
-        return nullptr;
+
+        auto result = hipblaslt_client::solutionIndexCase(*solution);
+        if(auto const* arg = std::get_if<Arguments>(&result))
+            return {index, kernel, *arg};
+        return {index, kernel, std::get<UnsupportedSolution>(std::move(result))};
+    }
+    catch(std::exception const& e)
+    {
+        return {index, {}, CaseFailure{e.what()}};
     }
 
     std::vector<SolutionCase> buildCases()
+    try
     {
+        auto const* list  = std::getenv("HIPBLASLT_SOLUTION_INDEX_LIST");
+        auto const* range = std::getenv("HIPBLASLT_SOLUTION_INDEX_RANGE");
+        if(!list && !range)
+            return {};
+        if(list && range)
+            return setupFailure(
+                "set only one of HIPBLASLT_SOLUTION_INDEX_LIST and HIPBLASLT_SOLUTION_INDEX_RANGE");
+
+        auto const* directory = std::getenv("HIPBLASLT_TENSILE_LIBPATH");
+        if(!directory || !*directory)
+            return setupFailure("set HIPBLASLT_TENSILE_LIBPATH to the device library directory");
+
+        char*                                       archName = nullptr;
+        auto const                                  status   = hipblasLtGetArchName(&archName);
+        std::unique_ptr<char, decltype(&std::free)> arch(archName, &std::free);
+        if(status != HIPBLAS_STATUS_SUCCESS || !arch || !*arch)
+            return setupFailure("cannot determine the device architecture");
+
+        auto const path = TensileLite::longPathSafe(directory)
+                          / ("TensileLibrary_lazy_" + std::string(arch.get()) + ".dat");
+        auto library = std::dynamic_pointer_cast<ContractionLibrary>(
+            TensileLite::LoadLibraryFile<TensileLite::ContractionProblemGemm>(path.string()));
+        if(!library || !library->initLibraryMapping(path.string()))
+            return setupFailure("cannot load device library: " + path.string());
+
+        auto hardware = TensileLite::hip::GetCurrentDevice();
+        if(!hardware)
+            return setupFailure("cannot determine the TensileLite hardware");
+
+        auto selected = list ? listedIndices(list) : rangeIndices(range, *library);
+        if(auto const* error = std::get_if<std::string>(&selected))
+            return setupFailure(*error);
+
         std::vector<SolutionCase> cases;
-        char const*               range = std::getenv("HIPBLASLT_SOLUTION_INDEX_RANGE");
-        char const*               list  = std::getenv("HIPBLASLT_SOLUTION_INDEX_LIST");
-        if(!range && !list)
-            return cases;
-        std::string reason;
-        auto        library  = loadLibrary(reason);
-        auto        hardware = TensileLite::hip::GetCurrentDevice();
-        if(!library || !hardware)
-        {
-            std::cerr << "Solution-index cases not generated: "
-                      << (library ? "no TensileLite hardware description" : reason) << std::endl;
-            return cases;
-        }
-        // Indices come from a half-open range or from a file with one per line.
-        std::vector<int> indices;
-        if(range)
-        {
-            int begin = 0, end = 0;
-            if(std::sscanf(range, "%d:%d", &begin, &end) != 2 || begin < 0 || end < begin)
-            {
-                std::cerr << "Invalid HIPBLASLT_SOLUTION_INDEX_RANGE " << range << std::endl;
-                return cases;
-            }
-            // Indices are contiguous. A lazy library maps the first index of each
-            // shard, so past the last of those the library ends at the first index
-            // it lacks; a range can therefore reach past the end cheaply.
-            int last
-                = library->libraryMapping.empty() ? -1 : library->libraryMapping.rbegin()->first;
-            if(!library->solutions.empty())
-                last = std::max(last, library->solutions.rbegin()->first);
-            for(int index = begin; index < end; ++index)
-            {
-                if(index > last && !library->resolveSolutionByIndex(index))
-                    break;
-                indices.push_back(index);
-            }
-        }
-        else
-        {
-            std::ifstream file(list);
-            for(int index; file >> index;)
-                indices.push_back(index);
-        }
-        hipblaslt_client::SolutionCaseOptions options;
-        options.reductionBlocks = static_cast<int64_t>(envNumber(
-            "HIPBLASLT_SOLUTION_INDEX_REDUCTION_BLOCKS", double(options.reductionBlocks)));
-        options.alpha           = envNumber("HIPBLASLT_SOLUTION_INDEX_ALPHA", options.alpha);
-        options.beta            = envNumber("HIPBLASLT_SOLUTION_INDEX_BETA", options.beta);
-        for(int index : indices)
-        {
-            // Metadata only: this reads the solution's shard, not its code object.
-            auto solution = library->resolveSolutionByIndex(index);
-            if(!solution)
-                continue;
-            // The solution's own hardware predicate decides whether this device,
-            // emulated or physical, can run it.
-            SolutionCase c;
-            c.index  = index;
-            c.kernel = solution->kernelName;
-            if(!(*solution->hardwarePredicate)(*hardware))
-            {
-                std::ostringstream why;
-                solution->hardwarePredicate->debugEval(*hardware, why);
-                c.plan = Skip{"hardware predicate rejects this device: " + why.str()};
-            }
-            else
-            {
-                auto made = hipblaslt_client::solutionIndexCase(*solution, options);
-                if(auto const* arg = std::get_if<Arguments>(&made))
-                    c.plan = *arg;
-                else
-                    c.plan = Skip{std::get<hipblaslt_client::UnsupportedSolution>(made).reason};
-            }
-            cases.push_back(std::move(c));
-        }
+        for(int index : std::get<std::vector<int>>(selected))
+            cases.push_back(buildCase(index, *library, *hardware));
         return cases;
     }
+    catch(std::exception const& e)
+    {
+        return setupFailure(e.what());
+    }
 
-    // With rocjitsu's file sinks (RJ_SINKS=file, RJ_SINK_DIR), each plugin
-    // appends to <dir>/<plugin>.log. Tests run one at a time, so the text a
-    // plugin appends during a test belongs to that test.
-    class PluginLog
+    // Checks the race plugin's output appended to its file sink during one test.
+    class RaceLog
     {
     public:
-        explicit PluginLog(char const* plugin)
+        RaceLog()
         {
-            if(char const* dir = std::getenv("RJ_SINK_DIR"))
-                path = std::filesystem::path(dir) / (std::string(plugin) + ".log");
-            start = size();
+            if(auto const* dir = std::getenv("RJ_SINK_DIR"); dir && *dir)
+            {
+                path = TensileLite::longPathSafe(dir) / "race.log";
+                std::error_code error;
+                auto const      bytes = std::filesystem::file_size(path, error);
+                if(!error)
+                    start = bytes;
+            }
         }
 
-        bool enabled() const
+        void check(std::string const& kernel) const
         {
-            return !path.empty();
-        }
+            if(path.empty())
+                return;
 
-        std::string appended() const
-        {
             std::ifstream file(path, std::ios::binary);
-            if(!file)
-                return {};
-            file.seekg(static_cast<std::streamoff>(start));
-            return std::string(std::istreambuf_iterator<char>(file), {});
+            ASSERT_TRUE(file) << "could not open " << path;
+            ASSERT_TRUE(file.seekg(static_cast<std::streamoff>(start)))
+                << "could not seek " << path;
+
+            std::string const dispatch = "Kernel dispatch: \"" + kernel + "\"";
+            std::size_t       count    = 0;
+            std::string       races;
+            for(std::string line; std::getline(file, line);)
+            {
+                if(line.find(dispatch) != std::string::npos)
+                    ++count;
+                if(line.rfind("RACE ", 0) == 0)
+                    races += line + '\n';
+            }
+            EXPECT_EQ(count, 1u) << "expected one dispatch of " << kernel;
+            EXPECT_TRUE(races.empty()) << "rocjitsu reported races:\n" << races;
         }
 
     private:
-        std::uintmax_t size() const
-        {
-            std::error_code error;
-            auto            bytes = path.empty() ? 0 : std::filesystem::file_size(path, error);
-            return error ? 0 : bytes;
-        }
-
         std::filesystem::path path;
         std::uintmax_t        start = 0;
     };
-
-    // The race plugin's log names each dispatch and reports each race on a line
-    // starting "RACE ".
-    size_t countDispatches(std::string const& log, std::string const& kernel)
-    {
-        std::string const needle = "Kernel dispatch: \"" + kernel + "\"";
-        size_t            count  = 0;
-        for(size_t at = log.find(needle); at != std::string::npos; at = log.find(needle, at + 1))
-            ++count;
-        return count;
-    }
-
-    std::string raceReports(std::string const& log)
-    {
-        std::istringstream lines(log);
-        std::string        line, reports;
-        while(std::getline(lines, line))
-            if(line.rfind("RACE ", 0) == 0)
-                reports += line + "\n";
-        return reports;
-    }
 
     class SolutionIndexTest : public ::testing::TestWithParam<SolutionCase>
     {
@@ -253,25 +260,23 @@ namespace
     TEST_P(SolutionIndexTest, matmul)
     {
         auto const& c = GetParam();
-        if(auto const* skip = std::get_if<Skip>(&c.plan))
-            GTEST_SKIP() << "index " << c.index << ": " << skip->reason;
-        auto const& arg = std::get<Arguments>(c.plan);
-        PluginLog   race("race");
-        testing_matmul(arg);
-        if(race.enabled())
-        {
-            std::string const log = race.appended();
-            EXPECT_EQ(raceReports(log), "") << "rocjitsu reported races";
-            EXPECT_EQ(countDispatches(log, c.kernel), 1u)
-                << "the selected kernel must run exactly once";
-        }
+        if(auto const* failure = std::get_if<CaseFailure>(&c.plan))
+            FAIL() << failure->reason;
+        if(auto const* unsupported = std::get_if<UnsupportedSolution>(&c.plan))
+            GTEST_SKIP() << unsupported->reason;
+
+        RaceLog log;
+        testing_matmul(std::get<Arguments>(c.plan));
+        if(!IsSkipped())
+            log.check(c.kernel);
     }
 
     INSTANTIATE_TEST_SUITE_P(Library,
                              SolutionIndexTest,
                              ::testing::ValuesIn(buildCases()),
-                             [](::testing::TestParamInfo<SolutionCase> const& info) {
-                                 return "idx" + std::to_string(info.param.index);
+                             [](auto const& info) {
+                                 auto const index = info.param.index;
+                                 return index < 0 ? "Setup" : "idx" + std::to_string(index);
                              });
     GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(SolutionIndexTest);
 }
