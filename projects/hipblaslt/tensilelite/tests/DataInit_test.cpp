@@ -19,6 +19,7 @@
 #include <Tensile/hip/HipUtils.hpp>
 #include <TensileLite/Client/hostnumerics/DataInitializationHelpers.hpp>
 #include <TensileLite/Client/hostnumerics/HostNumericsBridge.hpp>
+#include <TensileLite/Client/hostnumerics/Reference.hpp>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -1154,6 +1155,45 @@ namespace
         setOption(args, "verify-upload-skip", true);
         setOption(args, "init-beta", TensileLite::Client::InitMode::One);
         return args;
+    }
+}
+
+TEST(DataInitializationReferenceInputs, SharesOnlyUnguardedStridedHostOperands)
+{
+    using namespace TensileLite::Client;
+    int devices = 0;
+    if(hipGetDeviceCount(&devices) != hipSuccess || devices == 0)
+        GTEST_SKIP() << "DataInitialization allocates HIP buffers";
+
+    for(auto bounds : {BoundsCheckMode::Disable, BoundsCheckMode::NaN})
+    {
+        for(bool strided : {false, true})
+        {
+            auto args = makeFloatUploadArgs();
+            setOption(args, "bounds-check", bounds);
+            setOption(args, "strided-batched", strided);
+            ClientProblemFactory factory(args);
+            DataInitialization   init(args, factory);
+            const auto&          problem
+                = dynamic_cast<const ContractionProblemGemm&>(*factory.problems().front());
+            auto cpu = std::dynamic_pointer_cast<hostnumerics::CpuGemmInputs>(
+                init.prepareCPUInputs(problem));
+            ASSERT_TRUE(cpu);
+            if(bounds == BoundsCheckMode::Disable && strided)
+            {
+                EXPECT_EQ(cpu->a, cpu->storageA.data.get());
+                EXPECT_EQ(cpu->b, cpu->storageB.data.get());
+                EXPECT_GE(cpu->storageA.bytes, problem.a().totalAllocatedBytes());
+                EXPECT_GE(cpu->storageB.bytes, problem.b().totalAllocatedBytes());
+                EXPECT_EQ(cpu->storageA.type, problem.a().dataType());
+                EXPECT_EQ(cpu->storageB.type, problem.b().dataType());
+            }
+            else
+            {
+                EXPECT_FALSE(cpu->storageA.data);
+                EXPECT_FALSE(cpu->storageB.data);
+            }
+        }
     }
 }
 

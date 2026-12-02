@@ -34,8 +34,28 @@
 #include <TensileLite/Client/hostnumerics/ReferenceElements.hpp>
 
 #include <Tensile/DataTypes.hpp>
+#include <memory>
 #include <roc/hostnumerics/gemm.hpp>
 #include <span>
+
+namespace TensileLite::Client::hostnumerics
+{
+    // Ordinary CPU references can share the DataInitialization buffers behind A and B.
+    struct CpuGemmInputs : ContractionInputs
+    {
+        using ContractionInputs::ContractionInputs;
+
+        struct Allocation
+        {
+            std::shared_ptr<void> data;
+            size_t                bytes = 0;
+            rocisa::DataType      type  = rocisa::DataType::None;
+        };
+
+        Allocation storageA;
+        Allocation storageB;
+    };
+}
 
 namespace TensileLite
 {

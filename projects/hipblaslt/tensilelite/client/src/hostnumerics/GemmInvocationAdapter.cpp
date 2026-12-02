@@ -3,6 +3,7 @@
 
 #include <TensileLite/Client/hostnumerics/GemmInvocationAdapter.hpp>
 #include <TensileLite/Client/hostnumerics/HostNumericsBridge.hpp>
+#include <TensileLite/Client/hostnumerics/Reference.hpp>
 
 #include <Tensile/TensorDescriptor_fwd.hpp>
 #include <Tensile/Utils.hpp>
@@ -268,6 +269,39 @@ namespace TensileLite::Client::hostnumerics
         {
             Layout                     layout;
             std::span<const std::byte> storage;
+        };
+
+        struct OperandStorage
+        {
+            // Preflight can outlive the input descriptor. Only an executing batch retains the allocation.
+            std::weak_ptr<void> owner;
+            size_t              bytes = 0;
+
+            static OperandStorage match(const CpuGemmInputs::Allocation& allocation,
+                                        rocisa::DataType                 type,
+                                        const void*                      base,
+                                        const void* const*               batch)
+            {
+                if(batch || allocation.type != type || allocation.data.get() != base)
+                    return {};
+                return {allocation.data, allocation.bytes};
+            }
+
+            Tensor materialize(ScalarType type, const BorrowedConstTensor& source, bool share) const
+            {
+                auto       data  = share ? owner.lock() : nullptr;
+                const auto base  = reinterpret_cast<uintptr_t>(data.get());
+                const auto first = reinterpret_cast<uintptr_t>(source.storage.data());
+                if(data && first >= base && first - base <= bytes
+                   && source.storage.size() <= bytes - (first - base))
+                {
+                    auto window = std::span(static_cast<std::byte*>(data.get()), bytes)
+                                      .subspan(first - base, source.storage.size());
+                    return Tensor::shareExternalMutableBackingStorage(
+                        type, source.layout, std::move(data), window);
+                }
+                return Tensor::copyEncodedBackingStorage(type, source.layout, source.storage);
+            }
         };
 
         struct BorrowedMutableTensor
@@ -681,6 +715,15 @@ namespace TensileLite::Client::hostnumerics
                                                      ContractionInputs const&      inputs)
         {
             using detail::failure;
+
+            if(const auto* cpu = dynamic_cast<const CpuGemmInputs*>(&inputs);
+               cpu && problem.stridedBatched())
+            {
+                storageA = detail::OperandStorage::match(
+                    cpu->storageA, problem.a().dataType(), inputs.a, inputs.batchA);
+                storageB = detail::OperandStorage::match(
+                    cpu->storageB, problem.b().dataType(), inputs.b, inputs.batchB);
+            }
 
             if(batches == 0 || m == 0 || n == 0)
                 return std::nullopt;
@@ -1137,15 +1180,16 @@ namespace TensileLite::Client::hostnumerics
             return std::nullopt;
         }
 
-        detail::BatchInputs materializeBatch(size_t batch, bool referenceOutputs) const
+        detail::BatchInputs materializeBatch(size_t batch, BatchUse use) const
         {
-            const detail::BatchPlan& plan = batchPlans[batch];
-            Tensor                   currentA
-                = readA ? Tensor::copyEncodedBackingStorage(typeA, plan.a.layout, plan.a.storage)
-                        : Tensor(typeA, Layout(Shape{m, k}, {0, 0}, 0));
-            Tensor currentB
-                = readB ? Tensor::copyEncodedBackingStorage(typeB, plan.b.layout, plan.b.storage)
-                        : Tensor(typeB, Layout(Shape{k, n}, {0, 0}, 0));
+            const detail::BatchPlan& plan             = batchPlans[batch];
+            const bool               share            = use == BatchUse::Execute;
+            const bool               referenceOutputs = use != BatchUse::Freivalds;
+
+            Tensor currentA = readA ? storageA.materialize(typeA, plan.a, share)
+                                    : Tensor(typeA, Layout(Shape{m, k}, {0, 0}, 0));
+            Tensor currentB = readB ? storageB.materialize(typeB, plan.b, share)
+                                    : Tensor(typeB, Layout(Shape{k, n}, {0, 0}, 0));
             Tensor currentC = makeAddendTensor(plan.c.layout, plan.c.storage);
             Tensor currentD
                 = referenceOutputs ? makeOutputTensor(plan.d.layout) : Tensor(typeD, Shape{0});
@@ -1262,6 +1306,8 @@ namespace TensileLite::Client::hostnumerics
         std::optional<Tensor>               scaleB;
         std::optional<Tensor>               amax;
         std::optional<std::span<std::byte>> amaxDestination;
+        detail::OperandStorage              storageA;
+        detail::OperandStorage              storageB;
         bool                                readA = true;
         bool                                readB = true;
         bool                                readC = true;
@@ -1357,7 +1403,7 @@ namespace TensileLite::Client::hostnumerics
     {
         for(size_t batch = 0; batch < batchCount(); ++batch)
         {
-            auto translation = translateBatch(batch);
+            auto translation = translateBatch(batch, BatchUse::Execute);
             if(std::holds_alternative<TranslationFailure>(translation))
             {
                 const auto& failure = std::get<TranslationFailure>(translation);
@@ -1390,7 +1436,7 @@ namespace TensileLite::Client::hostnumerics
             return FreivaldsPreparationFailure{
                 VerificationStatus::Unsupported,
                 "TensileLite Freivalds does not yet verify auxiliary, amax or gradient outputs."};
-        auto translated = translateBatch(batch, false);
+        auto translated = translateBatch(batch, BatchUse::Freivalds);
         if(const auto* failure = std::get_if<TranslationFailure>(&translated))
             return FreivaldsPreparationFailure{VerificationStatus::Unsupported, failure->reason};
         const auto& numerical = std::get<TranslatedGemmBatch>(translated);
@@ -1406,11 +1452,11 @@ namespace TensileLite::Client::hostnumerics
     std::variant<TranslatedGemmBatch, TranslationFailure>
         GemmInvocationAdapter::translateBatch(size_t batch) const
     {
-        return translateBatch(batch, true);
+        return translateBatch(batch, BatchUse::Snapshot);
     }
 
     std::variant<TranslatedGemmBatch, TranslationFailure>
-        GemmInvocationAdapter::translateBatch(size_t batch, bool referenceOutputs) const
+        GemmInvocationAdapter::translateBatch(size_t batch, BatchUse use) const
     {
         using detail::failure;
         using roc::hostnumerics::ActivationApplication;
@@ -1448,15 +1494,23 @@ namespace TensileLite::Client::hostnumerics
             }
         }
 
-        const auto& plan   = m_state->batchPlans[batch];
-        const auto  source = m_state->materializeBatch(batch, referenceOutputs);
+        const auto& plan             = m_state->batchPlans[batch];
+        const auto  source           = m_state->materializeBatch(batch, use);
+        const bool  referenceOutputs = use != BatchUse::Freivalds;
 
         Tensor productOutput = source.d;
         Tensor gemmOutput(m_state->productType,
                           referenceOutputs ? Shape{m_state->m, m_state->n} : Shape{0});
 
         TranslatedGemmBatch translated(
-            source.a, source.b, source.c, gemmOutput, m_state->productType);
+            source.a,
+            source.b,
+            source.c,
+            gemmOutput,
+            m_state->productType,
+            Tensor::scalar(accumulatorType, m_state->alpha, castConversion),
+            Tensor::scalar(accumulatorType, m_state->beta, castConversion),
+            Tensor::scalar(accumulatorType, m_state->scaleC, castConversion));
         translated.copyBacks.push_back(
             {source.dDestination, productOutput, source.outputIndices, source.selectAllOutputs});
         if(m_state->amax && m_state->amaxDestination)
@@ -1501,9 +1555,6 @@ namespace TensileLite::Client::hostnumerics
                                    mxB.freeBlockSize),
                 mxB.blockSize};
         }
-        translated.alpha  = Tensor::scalar(accumulatorType, m_state->alpha, castConversion);
-        translated.beta   = Tensor::scalar(accumulatorType, m_state->beta, castConversion);
-        translated.scaleC = Tensor::scalar(accumulatorType, m_state->scaleC, castConversion);
         if(m_state->scaleAlpha)
             translated.scaleAlpha
                 = detail::broadcastVectorAsMatrix(*m_state->scaleAlpha, m_state->scaleAlphaAxis);

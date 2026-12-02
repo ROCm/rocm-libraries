@@ -30,6 +30,7 @@
 #include "Utility.hpp"
 #include <TensileLite/Client/hostnumerics/DataInitializationHelpers.hpp>
 #include <TensileLite/Client/hostnumerics/HostNumericsBridge.hpp>
+#include <TensileLite/Client/hostnumerics/Reference.hpp>
 #include <roc/hostnumerics/amd_gpu_layout/mx.hpp>
 // #include "DataInitializationTyped.hpp"
 
@@ -2936,17 +2937,38 @@ namespace TensileLite
             std::shared_ptr<ProblemInputs> result;
             if(m_groupedOffsets[0].empty())
             {
-                auto inputs = new ContractionInputs();
                 if(isGPU)
+                {
+                    auto inputs = std::make_shared<ContractionInputs>();
                     setContractionInputs(m_gpuPtrs,
                                          m_gpuBatchPtrs,
                                          m_workspacePristine.get(),
                                          m_cdata,
                                          m_maxElements,
                                          isGPU,
-                                         inputs);
+                                         inputs.get());
+                    result = std::move(inputs);
+                }
                 else
                 {
+                    auto cpu = std::make_shared<hostnumerics::CpuGemmInputs>();
+                    if(problem.stridedBatched() && m_curBoundsCheck == BoundsCheckMode::Disable)
+                    {
+                        auto allocation
+                            = [&](size_t tensor) -> hostnumerics::CpuGemmInputs::Allocation {
+                            const auto& desc     = problem.tensors()[tensor];
+                            const auto& pristine = m_vdata[tensor].pristine;
+                            auto        it       = pristine.find(desc.dataType());
+                            if(it == pristine.end())
+                                return {};
+                            const auto& unit = it->second;
+                            return {unit.cpuInput.current,
+                                    multiplyElementSize(unit.maxElements, desc.elementBytes()),
+                                    desc.dataType()};
+                        };
+                        cpu->storageA = allocation(ContractionProblemGemm::TENSOR::A);
+                        cpu->storageB = allocation(ContractionProblemGemm::TENSOR::B);
+                    }
                     auto dummyBatchPtrs = std::vector<void**>(
                         ContractionProblemGemm::TENSOR::TENSOR_COUNT, nullptr);
                     setContractionInputs(m_cpuPtrs,
@@ -2955,10 +2977,9 @@ namespace TensileLite
                                          m_cdata,
                                          m_maxElements,
                                          isGPU,
-                                         inputs);
+                                         cpu.get());
+                    result = std::move(cpu);
                 }
-                result = static_pointer_cast<ProblemInputs>(
-                    std::shared_ptr<ContractionInputs>(inputs));
             }
             else
             {

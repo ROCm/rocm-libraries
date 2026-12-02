@@ -14,6 +14,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <set>
 #include <span>
@@ -1111,18 +1112,19 @@ TEST(ReferenceStandaloneEpilogue, SamplesGradientBiasSourceA)
     problem.setBias(
         rocisa::DataType::Float, M, M, true, ContractionProblemGemm::A, /*factorDim=*/0);
 
-    std::vector<float> a{1, 2, 3, 4};
+    auto               a = std::shared_ptr<float[]>(new float[]{1, 2, 3, 4, -99, -99});
     std::vector<float> b(K * N, 1);
     std::vector<float> c(M * N, 0);
-    std::vector<float> d(M * N, -99);
     std::vector<float> bias(M, 0);
 
-    ContractionInputs inputs(a.data(), b.data(), c.data(), d.data(), 0.0f, 0.0f);
+    hostnumerics::CpuGemmInputs inputs(a.get(), b.data(), c.data(), a.get(), 0.0f, 0.0f);
+    inputs.storageA = {a, M * N * sizeof(float), rocisa::DataType::Float};
     inputs.bias = bias.data();
 
     executeReferenceGemm(
         problem, inputs, ReferenceElements::sampled(2), roc::hostnumerics::GemmBackend::Automatic);
-    EXPECT_EQ(d, (std::vector<float>{0, -99, -99, 0, -99, -99}));
+    EXPECT_EQ(std::vector<float>(a.get(), a.get() + M * N),
+              (std::vector<float>{0, 2, 3, 0, -99, -99}));
     EXPECT_EQ(bias, (std::vector<float>{4, 6}));
 }
 
@@ -1140,17 +1142,17 @@ TEST(ReferenceStandaloneEpilogue, SamplesGradientBiasSourceB)
         rocisa::DataType::Float, N, N, true, ContractionProblemGemm::B, /*factorDim=*/1);
 
     std::vector<float> a(M * K, 1);
-    std::vector<float> b{1, 2, 3, 4, 5, 6};
+    auto               b = std::shared_ptr<float[]>(new float[]{1, 2, 3, 4, 5, 6});
     std::vector<float> c(M * N, 0);
-    std::vector<float> d(M * N, -99);
     std::vector<float> bias(N, 0);
 
-    ContractionInputs inputs(a.data(), b.data(), c.data(), d.data(), 0.0f, 0.0f);
+    hostnumerics::CpuGemmInputs inputs(a.data(), b.get(), c.data(), b.get(), 0.0f, 0.0f);
+    inputs.storageB = {b, M * N * sizeof(float), rocisa::DataType::Float};
     inputs.bias = bias.data();
 
     executeReferenceGemm(
         problem, inputs, ReferenceElements::sampled(2), roc::hostnumerics::GemmBackend::Automatic);
-    EXPECT_EQ(d, (std::vector<float>{0, -99, -99, 0, -99, -99}));
+    EXPECT_EQ(std::vector<float>(b.get(), b.get() + M * N), (std::vector<float>{0, 2, 3, 0, 5, 6}));
     EXPECT_EQ(bias, (std::vector<float>{3, 7, 11}));
 }
 
@@ -1689,30 +1691,85 @@ TEST(ReferenceInvocationAdapter, RebasesOddPackedBatchStrides)
         4,
     };
     const std::vector<float> bValues{1, 2, 4, 1, 2, 4};
-    const auto               packedA = roc::hostnumerics::Tensor::copyValuesWithConversion(
-        roc::hostnumerics::ScalarType::Float4E2M1,
-        roc::hostnumerics::Shape{aValues.size()},
-        std::span<const float>(aValues),
-        truncateAndWrap);
-    const auto packedB = roc::hostnumerics::Tensor::copyValuesWithConversion(
-        roc::hostnumerics::ScalarType::Float4E2M1,
-        roc::hostnumerics::Shape{bValues.size()},
-        std::span<const float>(bValues),
-        truncateAndWrap);
+    auto                     pack = [](const std::vector<float>& values) {
+        return std::make_shared<roc::hostnumerics::Tensor>(
+            roc::hostnumerics::Tensor::copyValuesWithConversion(
+                roc::hostnumerics::ScalarType::Float4E2M1,
+                roc::hostnumerics::Shape{values.size()},
+                std::span<const float>(values),
+                truncateAndWrap));
+    };
+    auto                        packedA = pack(aValues);
+    auto                        packedB = pack(bValues);
+    auto                        bytesA  = packedA->rawEncodedBackingStorage();
+    auto                        bytesB  = packedB->rawEncodedBackingStorage();
     std::vector<float> c(M * N * batches, 0.0f);
     std::vector<float> d(M * N * batches, -99.0f);
-    ContractionInputs  inputs(packedA.rawEncodedBackingStorage().data(),
-                             packedB.rawEncodedBackingStorage().data(),
-                             c.data(),
-                             d.data(),
-                             1.0f,
-                             0.0f);
+    hostnumerics::CpuGemmInputs inputs(
+        bytesA.data(), bytesB.data(), c.data(), d.data(), 1.0f, 0.0f);
+    inputs.storageA
+        = {std::shared_ptr<void>(packedA, bytesA.data()), bytesA.size(), rocisa::DataType::Float4};
+    inputs.storageB
+        = {std::shared_ptr<void>(packedB, bytesB.data()), bytesB.size(), rocisa::DataType::Float4};
 
     executeReferenceGemm(
         problem, inputs, ReferenceElements::all(), roc::hostnumerics::GemmBackend::Automatic);
     EXPECT_EQ(d, (std::vector<float>{11, 11, 11, 18, 18, 18}));
 }
 #endif
+
+TEST(ReferenceInvocationAdapter, SynchronousCopybackCanFeedTheNextBatch)
+{
+    constexpr auto              type    = rocisa::DataType::Float;
+    auto                        problem = makePackedProblem(type, type, type, 1, 1, 1, 2);
+    auto                        a       = std::shared_ptr<float[]>(new float[]{2, 7, -99});
+    auto                        b       = std::shared_ptr<float[]>(new float[]{5, 3});
+    hostnumerics::CpuGemmInputs inputs(a.get(), b.get(), nullptr, a.get() + 1, 1.0f, 0.0f);
+    inputs.storageA = {a, 3 * sizeof(float), type};
+    inputs.storageB = {b, 2 * sizeof(float), type};
+
+    executeReferenceGemm(problem, inputs, ReferenceElements::all(), automaticExecution);
+    EXPECT_EQ(a[0], 2);
+    EXPECT_EQ(a[1], 10);
+    EXPECT_EQ(a[2], 30);
+
+    std::array<float, 2> redirectedB{3, 2};
+    inputs.b = redirectedB.data();
+    executeReferenceGemm(problem, inputs, ReferenceElements::all(), automaticExecution);
+    EXPECT_EQ(a[1], 6);
+    EXPECT_EQ(a[2], 12);
+}
+
+TEST(ReferenceInvocationAdapter, DeferredPlanOutlivesCpuOperandOwner)
+{
+    namespace hn                 = roc::hostnumerics;
+    constexpr auto      type     = rocisa::DataType::Float;
+    auto                problem  = makePackedProblem(type, type, type, 1, 1, 1);
+    auto                a        = std::make_shared<float>(2.0f);
+    auto                owner    = std::make_shared<std::shared_ptr<float>>(a);
+    std::weak_ptr<void> lifetime = owner;
+    float               b = 3, d = -99;
+    auto                translation = [&] {
+        hostnumerics::CpuGemmInputs inputs(a.get(), &b, nullptr, &d, 1.0f, 0.0f);
+        inputs.storageA = {std::shared_ptr<void>(owner, a.get()), sizeof(float), type};
+        return hostnumerics::translateGemmInvocation(problem, inputs, ReferenceElements::all());
+    }();
+    ASSERT_TRUE(std::holds_alternative<hostnumerics::GemmInvocationAdapter>(translation));
+    auto& adapter     = std::get<hostnumerics::GemmInvocationAdapter>(translation);
+    auto  certificate = adapter.prepareFreivalds(0, 0, {});
+    ASSERT_TRUE(std::holds_alternative<hn::FreivaldsPlan>(certificate));
+    owner.reset();
+    EXPECT_TRUE(lifetime.expired());
+
+    *a = 7;
+    adapter.execute(automaticExecution);
+    EXPECT_EQ(d, 21);
+    const auto observed = hn::Tensor::copyNativeValues<float>(hn::Shape{1, 1}, std::array{6.0f});
+    EXPECT_EQ(std::get<hn::FreivaldsPlan>(certificate)
+                  .check(observed, std::numeric_limits<size_t>::max(), {})
+                  .status,
+              hn::VerificationStatus::Passed);
+}
 
 TEST(ReferenceRuntimeGemm, PreservesEarlierStridedBatchOutputs)
 {
@@ -1878,16 +1935,17 @@ TEST(ReferenceInvocationAdapter, OwnsStandaloneTemporariesAcrossAdapterLifetime)
     problem.setUseE(true);
     problem.setE(rocisa::DataType::Float, problem.d().sizes(), problem.d().strides(), true);
 
-    std::vector<float> a{1, 2};
-    std::vector<float> b{3, 4};
-    std::vector<float> c(4, 0);
     std::vector<float> d(4, -99);
     std::vector<float> e(4, -99);
-    ContractionInputs  inputs(a.data(), b.data(), c.data(), d.data(), 1.0f, 0.0f);
-    inputs.e = e.data();
 
     std::optional<hostnumerics::TranslatedGemmBatch> translated;
     {
+        auto                        a = std::shared_ptr<float[]>(new float[]{1, 2});
+        auto                        b = std::shared_ptr<float[]>(new float[]{3, 4});
+        hostnumerics::CpuGemmInputs inputs(a.get(), b.get(), nullptr, d.data(), 1.0f, 0.0f);
+        inputs.storageA = {a, 2 * sizeof(float), rocisa::DataType::Float};
+        inputs.storageB = {b, 2 * sizeof(float), rocisa::DataType::Float};
+        inputs.e        = e.data();
         auto invocationTranslation
             = hostnumerics::translateGemmInvocation(problem, inputs, ReferenceElements::all());
         ASSERT_TRUE(
@@ -1899,6 +1957,7 @@ TEST(ReferenceInvocationAdapter, OwnsStandaloneTemporariesAcrossAdapterLifetime)
         ASSERT_TRUE(std::holds_alternative<hostnumerics::TranslatedGemmBatch>(batchTranslation));
         translated.emplace(
             std::move(std::get<hostnumerics::TranslatedGemmBatch>(batchTranslation)));
+        a[0] = b[0] = -99;
     }
 
     translated->runGemm(roc::hostnumerics::GemmBackend::Blocked);

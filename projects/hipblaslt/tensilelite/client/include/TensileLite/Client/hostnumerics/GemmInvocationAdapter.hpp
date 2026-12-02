@@ -78,15 +78,18 @@ namespace TensileLite::Client::hostnumerics
                                      roc::hostnumerics::Tensor     bTensor,
                                      roc::hostnumerics::Tensor     cTensor,
                                      roc::hostnumerics::Tensor     dTensor,
-                                     roc::hostnumerics::ScalarType accumulatorType)
+                                     roc::hostnumerics::ScalarType productType,
+                                     roc::hostnumerics::Tensor     alphaTensor,
+                                     roc::hostnumerics::Tensor     betaTensor,
+                                     roc::hostnumerics::Tensor     scaleCTensor)
             : a(std::move(aTensor))
             , b(std::move(bTensor))
             , c(std::move(cTensor))
             , d(std::move(dTensor))
-            , options(accumulatorType)
-            , alpha(roc::hostnumerics::Tensor::scalar(accumulatorType, 1, castConversion))
-            , beta(roc::hostnumerics::Tensor::scalar(accumulatorType, 0, castConversion))
-            , scaleC(roc::hostnumerics::Tensor::scalar(accumulatorType, 1, castConversion))
+            , options(productType)
+            , alpha(std::move(alphaTensor))
+            , beta(std::move(betaTensor))
+            , scaleC(std::move(scaleCTensor))
         {
         }
 
@@ -188,8 +191,15 @@ namespace TensileLite::Client::hostnumerics
         roc::hostnumerics::Layout outputLayout(size_t batch) const;
 
     private:
-        std::variant<TranslatedGemmBatch, TranslationFailure>
-            translateBatch(size_t batch, bool referenceOutputs) const;
+        enum class BatchUse
+        {
+            Execute,
+            Snapshot,
+            Freivalds,
+        };
+
+        std::variant<TranslatedGemmBatch, TranslationFailure> translateBatch(size_t   batch,
+                                                                             BatchUse use) const;
         struct State;
 
         explicit GemmInvocationAdapter(std::unique_ptr<const State> state);
