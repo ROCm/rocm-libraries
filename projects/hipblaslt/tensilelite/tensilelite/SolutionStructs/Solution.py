@@ -7595,7 +7595,7 @@ class Solution(collections.abc.Mapping):
 
     # Resolve paired placement before LDS occupancy, epilogue reuse and MaxLDS checks.
     if state["LDSSegmentBRotate"]:
-      _bRotReason = segBRotateReason(state, isPersistent(state))
+      _bRotReason = segBRotateReason(state)
       if _bRotReason is not None:
         reject(state, printRejectionReason, "LDSSegmentBRotate: %s" % _bRotReason)
         return
@@ -7630,6 +7630,13 @@ class Solution(collections.abc.Mapping):
       reject(state, printRejectionReason,
              "WaveTileContiguousA with LDSSegmentInterleave requires paired LDS buffers; "
              "unpaired fallback is not supported")
+      return
+    # Likewise tight B rotation, which persistent MX kernels with shadow init reach unpaired.
+    if state["LDSSegmentBRotate"] and not _segAligned \
+        and not state["LDSSegInterleaveOffsets"].get("pairedBuffers"):
+      reject(state, printRejectionReason,
+             "LDSSegmentBRotate on a tight layout requires paired LDS buffers; "
+             "persistent MX kernels need ForceDisableShadowInit")
       return
     if state["LDSSegmentInterleave"] == 0 and not state["TDMSplit"]:
       state["LDSSegInterleaveOffsets"] = {}
