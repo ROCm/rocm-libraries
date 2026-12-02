@@ -26,3 +26,12 @@ if(GPU_TARGETS MATCHES "gfx125" AND TARGET tile_gdpa_fwd_instances)
         TIMEOUT 3600)
     add_dependencies(${TEST_NAME} test_ck_tile_gdpa_fwd)
 endif()
+
+# Umbrella target to build and run all ck_tile gdpa tests
+# Usage: ninja ck_tile_gdpa_tests
+add_custom_target(ck_tile_gdpa_tests
+    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure -C ${CMAKE_CFG_INTDIR} -L "CK_TILE_GDPA_TESTS"
+    DEPENDS ${TEST_NAME}
+    USES_TERMINAL
+    COMMENT "Running all ck_tile gdpa tests..."
+)
