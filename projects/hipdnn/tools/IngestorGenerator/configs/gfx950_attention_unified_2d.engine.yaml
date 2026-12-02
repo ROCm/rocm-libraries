@@ -48,7 +48,7 @@ engine:
       - d83da43e-f23a-4216-ba8a-8c047880a8f2
     predict_engine:
       gfx950:
-      - 6c1a2295-a8d9-4a15-813c-493de7e4e9aa
+      - eee47130-6274-4c3b-a234-639819443af8
   trained_catalog_sha256:
     gfx950: 4fabc35df9a992176a08839d0176e2dc16183cd63854bc545d4f78ac8fa2a1bd
 kmd_fields:
