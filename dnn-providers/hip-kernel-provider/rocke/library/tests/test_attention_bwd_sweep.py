@@ -668,7 +668,17 @@ def test_cli_count_prints_counts_only(capsys):
     assert line.startswith(
         "count arch=gfx942 family=dense d=64 status=seeded_from_general"
     )
+    assert "engine_pin=0" in line and "seeds=4" in line
     assert line.endswith("stages=runtime,confirm")
+    assert (
+        sw.main(
+            ["--count", "--arch", "gfx942", "--family", "dense", "--d", "64"]
+            + ["--dense-engine-pin"]
+        )
+        == 0
+    )
+    pinned = capsys.readouterr().out.strip()
+    assert "engine_pin=1" in pinned and "seeds=1" in pinned
     assert (
         sw.main(["--count", "--arch", "gfx942", "--family", "unified", "--d", "64"])
         == 0
@@ -927,6 +937,101 @@ def test_dense_is_sweepable_and_seeds_from_the_general_survivors():
         cells=sw.representative_cells(_sl()),
     )  # fmt: skip
     assert len({c.r.get("g_split") for c in pre}) > 1
+
+
+PINNED = sw.Release(sw.ALL_RELEASED, engine_pin=True)
+
+
+def test_dense_engine_pin_follows_the_general_winner():
+    """The pin keeps every value the host plan reads outside the dense main
+    kernel at the general winner's, so the entry it wins is one the hipDNN
+    AOT engine can offer beside its own pick."""
+    sl = _dsl()
+    seeds = _general_seeds()
+    prior = {"general:runtime": seeds}
+    cands = sw.stage_candidates("runtime", sl, rel=PINNED, prior=prior)
+    assert cands
+    # only the winner seeds, so its runtime values are the only ones
+    assert {c.r["g_split"] for c in cands} == {seeds[0].r["g_split"]}
+    assert {c.r["lb_order"] for c in cands} == {seeds[0].r["lb_order"]}
+    # the pinned axes do not move, and no XCD hint reaches a candidate
+    for name in sw.DENSE_PINNED_AXES:
+        assert len({c.k.get(name) for c in cands}) == 1, name
+    assert not any(c.r.get("xcd_chunk") or c.r.get("num_xcds") for c in cands)
+    # the dense-only knobs the engine does not constrain still vary
+    for name in ("oob", "epilogue", "edge_tiles", "persistent"):
+        assert len({c.k.get(name) for c in cands}) >= 2, name
+
+
+def test_dense_engine_pin_is_narrower_than_the_open_lane():
+    sl, prior = _dsl(), {"general:runtime": _general_seeds()}
+    open_lane = sw.stage_candidates("runtime", sl, rel=ALL, prior=prior)
+    pinned = sw.stage_candidates("runtime", sl, rel=PINNED, prior=prior)
+    assert 0 < len(pinned) < len(open_lane)
+    assert set(sw.DENSE_PINNED_AXES) <= set(sw.DENSE_RUNTIME_AXES)
+    assert set(sw._dense_axes(True)) == set(sw.DENSE_RUNTIME_AXES) - set(
+        sw.DENSE_PINNED_AXES
+    )
+
+
+def test_dense_engine_pin_plans_what_the_engine_can_offer():
+    """The point of the pin, against the engine's own rule: every pinned
+    candidate's plan agrees with the general winner's prep launch and
+    workspace, which the open lane does not."""
+    from dataclasses import replace as _replace
+
+    from benchmarks.common.attention_bwd_rocke_arm import REQUEST_HINTS, config_policy
+    from dispatch.attention_bwd.hipdnn import dense_admissible
+    from kernels.common.attention_bwd_plan import attn_bwd_plan
+
+    arch, d = "gfx950", 128
+    gsl, dsl = _sl(arch, d), _dsl(arch, d)
+    seeds = _general_seeds(arch, d)
+    winner = seeds[0]
+    prior = {"general:runtime": seeds}
+    cells = list(sw.dense_cells(dsl, sw._census_cells(), d))[:2]
+    assert cells
+
+    def general_plan(cell):
+        cfg = winner.config()
+        req = sw.cell_request(cell)
+        hints = {h: cfg.runtime[h] for h in REQUEST_HINTS if h in cfg.runtime}
+        req = _replace(req, **hints) if hints else req
+        rt = {x: v for x, v in cfg.runtime.items() if x != "route"}
+        pol = config_policy(type(cfg)(cfg.label, cfg.knobs, rt))
+        return attn_bwd_plan(req, arch, policy=pol)
+
+    def verdicts(rel):
+        out = []
+        for c in sw.stage_candidates("runtime", dsl, rel=rel, prior=prior):
+            for cell in cells:
+                try:
+                    plan = sw.dense_plan(c, cell)
+                except ValueError:
+                    continue
+                out.append(dense_admissible(general_plan(cell), plan)[0])
+        return out
+
+    pinned = verdicts(PINNED)
+    assert pinned and set(pinned) == {"OK"}
+    # the open lane reaches configurations the engine would have to decline,
+    # which is how the first shipped dense entries became unservable
+    assert set(verdicts(ALL)) > {"OK"}
+
+
+def test_dense_engine_pin_needs_the_general_runtime_stage():
+    """Without the general winner there is nothing to pin to, and the
+    fallback seeding would vary g_split."""
+    sl = _dsl()
+    prior = {"general:codegen": [_general_seeds()[0]]}
+    with pytest.raises(ValueError, match="engine_pin needs the general runtime stage"):
+        sw.stage_candidates(
+            "runtime",
+            sl,
+            rel=PINNED,
+            prior=prior,
+            cells=sw.representative_cells(_sl()),
+        )
 
 
 def test_dense_legality_keys_and_refusals():

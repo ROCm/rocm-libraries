@@ -39,7 +39,10 @@
   candidates are the general slice's survivors on the dense route, crossed
   with the dense-only knobs; ``confirm`` judges the best one against the
   general winner per cell, and ``--emit-dense-table`` writes the dense keys
-  it wins (see the "dense family" section).
+  it wins (see the "dense family" section). ``--dense-engine-pin`` narrows
+  that to the configurations the hipDNN AOT engine can offer: the general
+  winner is the only seed, and the values its host plan reads outside the
+  dense main kernel are held at the winner's.
 * **Counts** (``--count``) and the job plan (``--count --plan``) per primary
   slice, from the validator, with the wall-budget inputs read by name from a
   private constants file (values never printed).
@@ -380,6 +383,10 @@ class Release:
 
     families: frozenset = frozenset({1})
     level: str = "production"
+    # Dense slices only: hold every value the host plan reads outside the
+    # dense main kernel at the general winner's, so a dense candidate differs
+    # from it in the main launch alone (see "dense family").
+    engine_pin: bool = False
 
     def __post_init__(self) -> None:
         if self.level not in SWEEP_LEVELS:
@@ -400,16 +407,18 @@ class Release:
         return ",".join(str(f) for f in sorted(self.families))
 
     @classmethod
-    def parse(cls, text: str | None, level: str = "production") -> "Release":
+    def parse(
+        cls, text: str | None, level: str = "production", engine_pin: bool = False
+    ) -> "Release":
         if not text:
-            return cls(level=level)
+            return cls(level=level, engine_pin=engine_pin)
         if text == "all":
-            return cls(ALL_RELEASED, level)
+            return cls(ALL_RELEASED, level, engine_pin)
         fams = frozenset(int(x) for x in text.split(",") if x.strip())
         bad = fams - set(LEVER_FAMILIES)
         if bad:
             raise ValueError(f"unknown lever families {sorted(bad)}")
-        return cls(fams, level)
+        return cls(fams, level, engine_pin)
 
 
 # --------------------------------------------------------------------------- candidates
@@ -1520,6 +1529,22 @@ DENSE_RUNTIME_AXES = (
     "persist_decode",
     "dq_mode",
 )
+# Dense axes the engine pin holds at the seed's value (``Release.engine_pin``).
+#
+# The hipDNN engine runs a dense kernel as an extra candidate of the main slot
+# it already fills with the general family's, and the slot has one prep launch
+# and one workspace for every candidate. So a dense configuration is only
+# offerable there when its host plan agrees with the general winner's
+# everywhere outside the dense main kernel. ``dq_mode`` and ``ws_layout``
+# both move it: split dQ drops the dQ zero fill from prep and ``WS_DQ`` from
+# the workspace, and the layout re-lays both workspaces. ``g_split`` moves it
+# too (through ``dkv_mode``, which adds the kv workspaces), and so does the
+# XCD hint, which no hipDNN request carries.
+#
+# Without the pin a dense slice can win on exactly those values and produce a
+# tuned entry the engine must then decline, which is what the first three
+# shipped dense entries did.
+DENSE_PINNED_AXES = ("ws_layout", "dq_mode")
 DENSE_SEEDS = KEEP["alternate"]  # general survivors seeding the dense stage
 # The dense grid remap is the plan's (xcd_chunk with the request's XCDs).
 _DENSE_ROUTE = "dense"
@@ -1528,10 +1553,13 @@ _CPU_NUM_CUS = 64
 
 
 @cache
-def _dense_axes() -> dict:
+def _dense_axes(engine_pin: bool = False) -> dict:
     from dispatch.attention_bwd.dense_tuning import DENSE_BWD_KNOB_AXES
 
-    return {a.name: a for a in DENSE_BWD_KNOB_AXES if a.name in DENSE_RUNTIME_AXES}
+    names = set(DENSE_RUNTIME_AXES)
+    if engine_pin:
+        names -= set(DENSE_PINNED_AXES)
+    return {a.name: a for a in DENSE_BWD_KNOB_AXES if a.name in names}
 
 
 def _dense_problem(c: "Candidate", body) -> tuple[str, str] | None:
@@ -1571,7 +1599,7 @@ def dense_points(c: "Candidate", rel: Release) -> list[dict]:
     first): one knob moved at a time at ``production``, crossed at ``full``
     (``persist_decode`` only with ``persistent``). Values the registry marks
     not built are never enumerated."""
-    axes = _dense_axes()
+    axes = _dense_axes(rel.engine_pin)
     cur = {n: c.k.get(n, ax.default) for n, ax in axes.items()}
 
     def vals(n):
@@ -1639,7 +1667,13 @@ def _dense_dq_points(c: "Candidate", rel: Release) -> list["Candidate"]:
 
 def _dense_xcd_values(sl: SliceKey, rel: Release) -> list[dict]:
     """Non-zero XCD chunks of the registry (built values), each with the
-    request's XCD count as a device hint (the dense ``xcd_remap`` axis)."""
+    request's XCD count as a device hint (the dense ``xcd_remap`` axis).
+
+    None under the engine pin: no hipDNN request carries an XCD hint, so a
+    winner that needs one could not be served through the engine.
+    """
+    if rel.engine_pin:
+        return []
     if not rel.has("xcd_chunk") or sl.arch not in SWEEP_NUM_XCDS:
         return []
     hint = {"num_xcds": SWEEP_NUM_XCDS[sl.arch]}
@@ -1682,7 +1716,18 @@ def dense_stage_candidates(
     first (the A/A twin), then the best dense candidate.
     """
     if stage == "runtime":
-        seeds = list(prior.get("general:runtime", ())[:DENSE_SEEDS])
+        # Under the engine pin the only seed is the general winner: it is the
+        # plan the engine itself picks, so it is the one a dense candidate has
+        # to agree with outside the main launch.
+        n_seeds = 1 if rel.engine_pin else DENSE_SEEDS
+        seeds = list(prior.get("general:runtime", ())[:n_seeds])
+        if not seeds and rel.engine_pin:
+            # the fallback below crosses the pre-runtime top with every
+            # runtime value, g_split included, so there is nothing to pin to
+            raise ValueError(
+                "engine_pin needs the general runtime stage: run the general "
+                "slice through 'runtime' before its dense slice"
+            )
         if not seeds:
             top = (
                 prior.get("general:alternate_schedule")
@@ -1701,7 +1746,10 @@ def dense_stage_candidates(
             if d is None:
                 continue
             for i, x in enumerate(_dense_dq_points(d, rel)):
-                p = {n: x.k.get(n, ax.default) for n, ax in _dense_axes().items()}
+                p = {
+                    n: x.k.get(n, ax.default)
+                    for n, ax in _dense_axes(rel.engine_pin).items()
+                }
                 if p.get("persistent"):
                     # a persistent grid is sized from the device's CU count
                     out.append(x.with_runtime(num_cus=DEVICE_NUM_CUS))
@@ -2832,8 +2880,10 @@ def _print_counts(
             )
             _stdout(
                 f"count arch={sl.arch} family=dense d={sl.head_size} "
-                f"status=seeded_from_general seeds={DENSE_SEEDS} "
+                f"status=seeded_from_general "
+                f"seeds={1 if rel.engine_pin else DENSE_SEEDS} "
                 f"dense_points={len(dense_points(seed, rel))} "
+                f"engine_pin={int(rel.engine_pin)} "
                 f"stages={','.join(DENSE_STAGES)}"
             )
             continue
@@ -2916,6 +2966,13 @@ def make_parser() -> argparse.ArgumentParser:
         help="production: legacy knobs crossed, registry knobs one at a time; "
         "full: every registered knob crossed (the per-shape dispatcher sweep)",
     )
+    ap.add_argument(
+        "--dense-engine-pin",
+        action="store_true",
+        help="dense slices: hold every value the host plan reads outside the "
+        "dense main kernel at the general winner's, so the winning entry is "
+        "one the hipDNN AOT engine can offer beside its general pick",
+    )
     ap.add_argument("--count", action="store_true")
     ap.add_argument("--plan", action="store_true")
     ap.add_argument("--constants", default=None, help="private wall-budget inputs")
@@ -2968,7 +3025,7 @@ def _guard_out(path: str) -> Path:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = make_parser().parse_args(argv)
-    rel = Release.parse(args.release, args.level)
+    rel = Release.parse(args.release, args.level, args.dense_engine_pin)
     slices = [
         s
         for s in all_primary_slices()
