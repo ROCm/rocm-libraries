@@ -862,8 +862,12 @@ hipblasStatus_t hipblasLtCreate(hipblasLtHandle_t* handle);
  * not initialized. \retval HIPBLAS_STATUS_INVALID_VALUE \p handle == NULL.
  *  \retval HIPBLAS_STATUS_INTERNAL_ERROR Freeing the handle's device memory
  * failed. A HIP error that maps to a more specific status returns that status
- * instead. Either way the handle is not destroyed, and the only valid call on
- * it is another hipblasLtDestroy().
+ * instead. With \p HIPBLASLT_LOG_LEVEL=1 the error log names the call and the
+ * HIP error.
+ *
+ *  The handle is destroyed whatever the status, so do not pass it to
+ * hipblasLtDestroy() again. Device memory that HIP refused to free, for example
+ * because a stream capture was in progress, stays allocated.
  */
 HIPBLASLT_EXPORT
 hipblasStatus_t hipblasLtDestroy(const hipblasLtHandle_t handle);

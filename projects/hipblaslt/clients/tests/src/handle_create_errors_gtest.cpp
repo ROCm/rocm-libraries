@@ -41,10 +41,10 @@ namespace hipblaslt_handle_create_errors
 namespace
 {
     // HIP refuses hipMalloc and hipFree while a stream captures in global mode,
-    // so both calls fail inside the library. A destroy that failed leaves the
-    // handle valid, and destroying it again after the capture must succeed.
-    // Direct hipMalloc and hipFree calls after the library calls decide whether
-    // this runtime refuses them, so a library that hides the failure cannot skip.
+    // so both calls fail inside the library and each function must return a
+    // status. Direct hipMalloc and hipFree calls after the library calls decide
+    // whether this runtime refuses them, so a library that hides the failure
+    // cannot skip.
     void createAndDestroyWhileCapturingAndExit()
     {
         hipblasLtHandle_t handle = nullptr;
@@ -77,20 +77,15 @@ namespace
         const bool otherLeftSet = created != HIPBLAS_STATUS_SUCCESS && other != nullptr;
         if(created == HIPBLAS_STATUS_SUCCESS)
             static_cast<void>(hipblasLtDestroy(other));
-        const auto retried
-            = destroyed == HIPBLAS_STATUS_SUCCESS ? destroyed : hipblasLtDestroy(handle);
         static_cast<void>(hipStreamDestroy(stream));
         std::fprintf(stderr,
-                     "during capture: hipblasLtCreate returned %d, hipblasLtDestroy returned %d; "
-                     "after capture: hipblasLtDestroy returned %d\n",
+                     "during capture: hipblasLtCreate returned %d, hipblasLtDestroy returned %d\n",
                      int(created),
-                     int(destroyed),
-                     int(retried));
+                     int(destroyed));
 
         if(mallocAllowed || freeAllowed)
             std::exit(kChildCaptureAllowed);
-        if(created == HIPBLAS_STATUS_SUCCESS || otherLeftSet || destroyed == HIPBLAS_STATUS_SUCCESS
-           || retried != HIPBLAS_STATUS_SUCCESS)
+        if(created == HIPBLAS_STATUS_SUCCESS || otherLeftSet || destroyed == HIPBLAS_STATUS_SUCCESS)
             std::exit(kChildFailed);
         std::exit(kChildReturnedStatus);
     }

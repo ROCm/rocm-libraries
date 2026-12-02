@@ -829,29 +829,31 @@ hipblasStatus_t hipblasLtDestroy(const hipblasLtHandle_t handle)
 try
 {
     rocblaslt::Debug::Instance().markerStart("hipblasLtDestroy");
-    // A buffer that fails to free stays with the handle, which stays valid, so the
-    // caller can call hipblasLtDestroy again.
+    // A buffer HIP refuses to free stays allocated, and the rest of the handle is
+    // destroyed anyway. A refusal during a stream capture would succeed later and
+    // other failures never would, but both return the same status, so a caller
+    // can't tell whether calling hipblasLtDestroy again is safe.
+    hipblasStatus_t freeStatus = HIPBLAS_STATUS_SUCCESS;
     if(handle != nullptr)
     {
         auto h = (rocblaslt_handle)handle;
-        for(auto [buffer, call] : {std::pair{&h->Synchronizer, "hipFree(Synchronizer)"},
-                                   std::pair{&h->StreamKFlags, "hipFree(StreamKFlags)"}})
+        for(auto [buffer, call] : {std::pair{h->Synchronizer, "hipFree(Synchronizer)"},
+                                   std::pair{h->StreamKFlags, "hipFree(StreamKFlags)"}})
         {
-            if(*buffer == nullptr)
+            if(buffer == nullptr)
                 continue;
-            if(hipError_t e = hipFree(*buffer); e != hipSuccess)
+            if(hipError_t e = hipFree(buffer); e != hipSuccess)
             {
                 const auto status = hip_error_to_hipblas_status(__func__, call, e);
-                rocblaslt::Debug::Instance().markerStop();
-                return status;
+                if(freeStatus == HIPBLAS_STATUS_SUCCESS)
+                    freeStatus = status;
             }
-            *buffer = nullptr;
         }
     }
 
     auto status = RocBlasLtStatusToHIPStatus(rocblaslt_destroy((const rocblaslt_handle)handle));
     rocblaslt::Debug::Instance().markerStop();
-    return status;
+    return freeStatus != HIPBLAS_STATUS_SUCCESS ? freeStatus : status;
 }
 catch(...)
 {
