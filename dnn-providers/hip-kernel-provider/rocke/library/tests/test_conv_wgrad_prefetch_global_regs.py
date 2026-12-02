@@ -671,7 +671,7 @@ class TestPrefetchGlobalRegsCrossEngine(unittest.TestCase):
     def test_rejects_alike(self):
         for kw in (
             dict(prefetch_addr=True),
-            dict(unroll_k=True),
+            dict(async_dma=True),
             dict(streamk="dp_sk", epilogue="default"),
             dict(tile_k=256, vector_size_a=1, vector_size_b=1),
         ):
