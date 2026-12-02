@@ -43,10 +43,6 @@ std::string blockName(const BasicBlock* block) {
     return "^" + block->getLabel();
 }
 
-std::string copiesText(size_t copies) {
-    return std::to_string(copies) + (copies == 1 ? " copy" : " copies");
-}
-
 /// "v20:35" for a run, the registers joined with '+' otherwise.
 std::string registerList(RegType regClass, std::vector<uint32_t> indexes) {
     std::sort(indexes.begin(), indexes.end());
@@ -70,14 +66,6 @@ uint32_t loopDepth(const std::vector<Loop>& loops, const BasicBlock* block) {
         if (loop.contains(block)) ++depth;
     }
     return depth;
-}
-
-/// What a copy costs each time its block runs, weighed as the bank model
-/// weighs a block in loops.
-double copyWeight(uint32_t depth) {
-    double weight = 1.0;
-    for (uint32_t level = 0; level < depth; ++level) weight *= kBankCostLoopWeight;
-    return weight;
 }
 
 /// True when \p range is live anywhere in [start, end).
@@ -412,20 +400,16 @@ std::vector<Candidate> candidatesOf(const SplitFacts& facts, const Web& web, boo
 }
 
 /// Why no copy may go at the end of \p candidate's predecessor, or empty.
-std::string legality(const SplitFacts& facts, const SplitAdvice& advice, const Candidate& candidate,
+std::string legality(const SplitFacts& facts, const Candidate& candidate,
                      const BasicBlock* narrowed) {
     const BasicBlock& predecessor = *candidate.predecessor;
-    if (advice.regClass != RegType::V && advice.regClass != RegType::S)
-        return "only VGPRs and SGPRs are split";
     if (loopDepth(facts.loops, &predecessor) > 0 && !facts.splitAll)
         return blockName(&predecessor) + " is in a loop, so the copies would run on every trip";
+    // With no block ending narrowed, EXEC is full at every block's end, where
+    // the copies go.
     if (narrowed != nullptr)
         return blockName(narrowed) +
                " ends with EXEC narrowed, so no copy can tell which lanes to move";
-    if (candidate.anchor != nullptr &&
-        issuedUnderNarrowExec(predecessor, wavefrontSizeOf(facts.function))
-            .contains(candidate.anchor))
-        return "the end of " + blockName(&predecessor) + " is under a narrowed EXEC";
     if (insideClause(predecessor, candidate.anchor))
         return "the end of " + blockName(&predecessor) + " is inside an s_clause";
     if (followsGetpc(predecessor, candidate.anchor))
@@ -522,8 +506,8 @@ std::optional<Candidate> bestMergeSplit(const SplitFacts& facts, const SplitAdvi
             if (value->hasPhysicalBinding()) candidate.indexes.push_back(value->physical().idx);
         }
         candidate.cost = static_cast<double>(candidate.units.size()) *
-                         copyWeight(loopDepth(facts.loops, candidate.predecessor));
-        candidate.refusal = legality(facts, advice, candidate, narrowed);
+                         loopNestWeight(loopDepth(facts.loops, candidate.predecessor));
+        candidate.refusal = legality(facts, candidate, narrowed);
         reaching.push_back(std::move(candidate));
     }
     if (reaching.empty()) {
@@ -641,8 +625,9 @@ std::optional<NamedSplit> namedSplitOf(const SplitFacts& facts, const SplitAdvic
             // The copies go at the loop's borders, in whatever encloses it.
             const uint32_t depth = loopDepth(facts.loops, around->headerBB);
             const size_t copies = 2 * movable.size();
-            return NamedSplit{SplitKind::Region, around->headerBB, copies,
-                              static_cast<double>(copies) * copyWeight(depth > 0 ? depth - 1 : 0)};
+            return NamedSplit{
+                SplitKind::Region, around->headerBB, copies,
+                static_cast<double>(copies) * loopNestWeight(depth > 0 ? depth - 1 : 0)};
         }
 
         const BasicBlock* where = nullptr;
@@ -660,7 +645,7 @@ std::optional<NamedSplit> namedSplitOf(const SplitFacts& facts, const SplitAdvic
             const size_t copies = 2 * movable.size();
             return NamedSplit{
                 SplitKind::Local, where, copies,
-                static_cast<double>(copies) * copyWeight(loopDepth(facts.loops, where))};
+                static_cast<double>(copies) * loopNestWeight(loopDepth(facts.loops, where))};
         }
     }
     return std::nullopt;
@@ -911,7 +896,7 @@ std::string localCopiesAt(const SplitFacts& facts, const SplitAdvice& advice,
     split.indexes.erase(std::unique(split.indexes.begin(), split.indexes.end()),
                         split.indexes.end());
     split.where = &where;
-    split.cost = static_cast<double>(split.copies) * copyWeight(loopDepth(facts.loops, &where));
+    split.cost = static_cast<double>(split.copies) * loopNestWeight(loopDepth(facts.loops, &where));
     return {};
 }
 
@@ -922,10 +907,6 @@ std::string localCopiesAt(const SplitFacts& facts, const SplitAdvice& advice,
 /// can be split.
 std::optional<LocalSplit> localSplitOf(const SplitFacts& facts, const SplitAdvice& advice,
                                        std::string& why) {
-    if (advice.regClass != RegType::V && advice.regClass != RegType::S) {
-        why = "only VGPRs and SGPRs are split";
-        return std::nullopt;
-    }
     const TupleIndex tuples(facts.constraints);
     const MergeInputs merges = mergeInputsOf(facts.function);
     for (const SplitAdvice::Base& base : advice.bases) {
@@ -951,6 +932,10 @@ std::optional<LocalSplit> localSplitOf(const SplitFacts& facts, const SplitAdvic
 }
 
 }  // namespace
+
+std::string copiesText(size_t copies) {
+    return std::to_string(copies) + (copies == 1 ? " copy" : " copies");
+}
 
 const char* splitKindName(SplitKind kind) {
     switch (kind) {
@@ -983,6 +968,10 @@ SplitPlan planSplit(const SplitFacts& facts, const SplitAdvice& advice) {
     plan.subject += ")";
     if (advice.bases.empty()) {
         plan.refusal = "no base it could take is only occupied; every one is ruled out";
+        return plan;
+    }
+    if (advice.regClass != RegType::V && advice.regClass != RegType::S) {
+        plan.refusal = "only VGPRs and SGPRs are split";
         return plan;
     }
 
@@ -1042,7 +1031,7 @@ SplitPlan planSplit(const SplitFacts& facts, const SplitAdvice& advice) {
         plan.where = deepest;
         plan.copies = reads;
         plan.cost = static_cast<double>(reads) *
-                    copyWeight(deepest != nullptr ? loopDepth(facts.loops, deepest) : 0);
+                    loopNestWeight(deepest != nullptr ? loopDepth(facts.loops, deepest) : 0);
         plan.refusal = "use splits are not built yet" + refused;
         return plan;
     }

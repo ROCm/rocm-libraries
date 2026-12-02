@@ -149,7 +149,8 @@ bool isToolOnlyKey(std::string_view key) {
            key == "dumpBlocks";
 }
 
-/// \p text as a count of at least 1, or nullopt.
+/// \p text as a whole number of at most nine digits, so it cannot wrap, or
+/// nullopt.
 std::optional<uint32_t> wholeCount(std::string_view text) {
     if (text.empty() || text.size() > 9) return std::nullopt;
     uint32_t count = 0;
@@ -260,26 +261,16 @@ std::optional<AllocationScope::HeldRange> parseHeldRange(std::string_view spec) 
     else
         return std::nullopt;
 
-    const auto digits = [](std::string_view text) -> std::optional<uint32_t> {
-        if (text.empty()) return std::nullopt;
-        uint32_t value = 0;
-        for (char c : text) {
-            if (c < '0' || c > '9') return std::nullopt;
-            value = value * 10 + static_cast<uint32_t>(c - '0');
-        }
-        return value;
-    };
-
     const std::string_view body = spec.substr(1);
     const size_t colon = body.find(':');
     if (colon == std::string_view::npos) {
-        const std::optional<uint32_t> only = digits(body);
+        const std::optional<uint32_t> only = wholeCount(body);
         if (!only.has_value()) return std::nullopt;
         return AllocationScope::HeldRange{type, *only, *only};
     }
 
-    const std::optional<uint32_t> start = digits(body.substr(0, colon));
-    const std::optional<uint32_t> end = digits(body.substr(colon + 1));
+    const std::optional<uint32_t> start = wholeCount(body.substr(0, colon));
+    const std::optional<uint32_t> end = wholeCount(body.substr(colon + 1));
     if (!start.has_value() || !end.has_value() || *end < *start) return std::nullopt;
     return AllocationScope::HeldRange{type, *start, *end};
 }

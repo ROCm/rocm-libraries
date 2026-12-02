@@ -152,7 +152,7 @@ SplitAdvice adviceFor(SSAValueID member,
     for (const auto& [base, holders] : bases) {
         SplitAdvice::Base entry{base, {}};
         for (const SSAValueID holder : holders)
-            entry.blockers.push_back({member, holder, base, {}, /*pinned=*/false});
+            entry.blockers.push_back({member, holder, base, /*pinned=*/false});
         advice.bases.push_back(std::move(entry));
     }
     return advice;

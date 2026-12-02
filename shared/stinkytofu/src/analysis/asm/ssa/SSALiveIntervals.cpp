@@ -23,6 +23,7 @@
 #include "stinkytofu/analysis/asm/ssa/SSALiveIntervals.hpp"
 
 #include <algorithm>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -491,33 +492,41 @@ SSALiveIntervals SSALiveIntervalsBuilder::build(const Function& function,
     return intervals;
 }
 
-void SSALiveIntervals::recomputePeakPressure() {
-    peakByClass_.clear();
-    if (slots_.slotCount() == 0) return;
-
-    // Peak pressure per class, in DWORDs, from the segments themselves, so no
-    // separate pressure analysis exists to disagree with them.
-    std::map<RegType, std::vector<int32_t>> deltas;
+std::vector<uint32_t> SSALiveIntervals::pressureProfile(RegType regClass) const {
+    // A difference array over the segments, then its running sum.
+    std::vector<int32_t> delta(slots_.slotCount() + 1, 0);
     for (size_t id = 1; id < byValue_.size(); ++id) {
-        const LiveRange& range = byValue_[id];
-        if (range.empty()) continue;
-        const RegType regClass = id < classByValue_.size() ? classByValue_[id] : RegType::UNKNOWN;
+        const RegType valueClass = id < classByValue_.size() ? classByValue_[id] : RegType::UNKNOWN;
+        if (valueClass != regClass) continue;
         const int32_t width = id < widthByValue_.size() ? widthByValue_[id] : 1;
-        std::vector<int32_t>& delta = deltas[regClass];
-        if (delta.empty()) delta.assign(slots_.slotCount() + 1, 0);
-        for (const LiveSegment& segment : range.segments()) {
+        for (const LiveSegment& segment : byValue_[id].segments()) {
             delta[segment.start] += width;
             delta[segment.end] -= width;
         }
     }
-    for (const auto& [regClass, delta] : deltas) {
-        int32_t live = 0;
-        int32_t peak = 0;
-        for (int32_t step : delta) {
-            live += step;
-            peak = std::max(peak, live);
-        }
-        peakByClass_[regClass] = static_cast<uint32_t>(peak);
+    std::vector<uint32_t> live(slots_.slotCount(), 0);
+    int32_t running = 0;
+    for (size_t slot = 0; slot < live.size(); ++slot) {
+        running += delta[slot];
+        live[slot] = static_cast<uint32_t>(running);
+    }
+    return live;
+}
+
+void SSALiveIntervals::recomputePeakPressure() {
+    peakByClass_.clear();
+    if (slots_.slotCount() == 0) return;
+
+    // Per class, in DWORDs, from the segments themselves, so no separate
+    // pressure analysis exists to disagree with them.
+    std::set<RegType> classes;
+    for (size_t id = 1; id < byValue_.size(); ++id) {
+        if (!byValue_[id].empty())
+            classes.insert(id < classByValue_.size() ? classByValue_[id] : RegType::UNKNOWN);
+    }
+    for (const RegType regClass : classes) {
+        const std::vector<uint32_t> live = pressureProfile(regClass);
+        peakByClass_[regClass] = live.empty() ? 0 : *std::max_element(live.begin(), live.end());
     }
 }
 

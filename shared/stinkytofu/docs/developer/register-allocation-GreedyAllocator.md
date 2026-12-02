@@ -302,7 +302,7 @@ With no evictable base the function is refused. The allocator neither splits nor
          splitting is up to split=, and spilling is not implemented; ...
 ```
 
-When `AllocationContext::splitAdvice` is set, this refusal and the capped phase's also write `SplitAdvice` for a split planner. It names the block that found no base. For every base it could take that values only occupy, the closest first, it also names which values hold them, where each first meets the block, and whether it is pinned. A base that a pinned value holds part of comes last; among the others, fewer registers blocked, fewer values holding them and fewer points shared with the block come first, then the lower base. A run that folded writes none, since its retry is the refusal returned. The design that reads it is [live-range splitting](register-allocation-live-range-splitting.md).
+When `AllocationContext::splitAdvice` is set, this refusal and the capped phase's also write `SplitAdvice` for a split planner. It names the block that found no base. For every base it could take that values only occupy, the closest first, it also names which values hold them and whether each is pinned. A base that a pinned value holds part of comes last; among the others, fewer registers blocked, fewer values holding them and fewer points shared with the block come first, then the lower base. A run that folded writes none, since its retry is the refusal returned. The design that reads it is [live-range splitting](register-allocation-live-range-splitting.md).
 
 ## 8. Why `greedy` reproduces the input
 

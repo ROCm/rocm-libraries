@@ -43,20 +43,11 @@
 #include "stinkytofu/ir/asm/ssa/StinkySSAValue.hpp"
 #include "stinkytofu/support/Casting.hpp"
 #include "stinkytofu/transforms/asm/ra/AllocatorRegistry.hpp"
+#include "stinkytofu/transforms/asm/ra/BankCostModel.hpp"
 #include "stinkytofu/transforms/asm/ra/PhysRegMatrix.hpp"
 
 namespace stinkytofu {
 namespace {
-
-/// Weight multiplier per enclosing loop level, and the level it stops growing.
-///
-/// The plan writes the priority as useCount * loopDepth / intervalLength. Read
-/// literally that zeroes every value outside a loop, so depth enters as a
-/// multiplier instead: a range in a loop body is worth an order of magnitude more
-/// per use than the same range in straight-line code, which is the usual
-/// block-frequency intuition without a frequency analysis to draw on.
-constexpr double kLoopWeight = 10.0;
-constexpr uint32_t kMaxLoopDepth = 4;
 
 /// How many times one block may be evicted before the colouring is abandoned.
 ///
@@ -121,25 +112,6 @@ class OffsetUnion {
 
 std::string valueName(SSAValueID id) {
     return "%" + std::to_string(id);
-}
-
-/// The first stretch where \p a and \p b are both live, or an empty segment
-/// when they never are.
-LiveSegment firstOverlap(const LiveRange& a, const LiveRange& b) {
-    const std::span<const LiveSegment> left = a.segments();
-    const std::span<const LiveSegment> right = b.segments();
-    size_t i = 0;
-    size_t j = 0;
-    while (i < left.size() && j < right.size()) {
-        const SlotIndex start = std::max(left[i].start, right[j].start);
-        const SlotIndex end = std::min(left[i].end, right[j].end);
-        if (start < end) return {start, end};
-        if (left[i].end < right[j].end)
-            ++i;
-        else
-            ++j;
-    }
-    return {};
 }
 
 /// How many points \p a and \p b are both live at.
@@ -696,9 +668,13 @@ class Greedy {
             for (const Member& member : block.members) {
                 const StinkySSAValue* value = arena.get(member.value);
                 const double uses = value == nullptr ? 0.0 : static_cast<double>(value->useCount());
-                double factor = 1.0;
-                const uint32_t nesting = std::min(depthOfValue[member.value], kMaxLoopDepth);
-                for (uint32_t level = 0; level < nesting; ++level) factor *= kLoopWeight;
+                // The plan writes the priority as useCount * loopDepth /
+                // intervalLength. Read literally that zeroes every value outside
+                // a loop, so depth enters as a multiplier instead: a range in a
+                // loop body is worth an order of magnitude more per use than the
+                // same range in straight-line code, the usual block-frequency
+                // intuition without a frequency analysis to draw on.
+                const double factor = loopNestWeight(depthOfValue[member.value]);
                 const LiveRange& range = rangeOf(member.value);
                 const SlotIndex length = range.length();
                 block.weight += uses * factor / static_cast<double>(std::max<SlotIndex>(1, length));
@@ -885,9 +861,7 @@ class Greedy {
                 for (const SSAValueID holder : holders) {
                     const size_t owner = blockIndexOf_[holder];
                     const bool pinned = owner != kNoBlock && blocks_[owner].pinReason != nullptr;
-                    candidate.blockers.push_back(
-                        {member.value, holder, index,
-                         firstOverlap(rangeOf(member.value), rangeOf(holder)), pinned});
+                    candidate.blockers.push_back({member.value, holder, index, pinned});
                     pinnedAny = pinnedAny || pinned;
                     shared += sharedLength(rangeOf(member.value), rangeOf(holder));
                     blocked.push_back(index);

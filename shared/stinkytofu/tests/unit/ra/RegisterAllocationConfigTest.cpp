@@ -444,4 +444,7 @@ TEST(RegisterAllocationConfigTest, ClassListsAndHeldRangesRefuseTypos) {
     EXPECT_FALSE(parseHeldRange("s9:3").has_value());
     EXPECT_FALSE(parseHeldRange("x1").has_value());
     EXPECT_FALSE(parseHeldRange("s").has_value());
+    // Too long to be a register, rather than wrapped to one.
+    EXPECT_FALSE(parseHeldRange("v4294967296").has_value());
+    EXPECT_FALSE(parseHeldRange("s0:4294967297").has_value());
 }

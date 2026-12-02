@@ -154,21 +154,12 @@ std::vector<LoopPressure> measureLoopPressure(const Function& function,
     const SSASlotIndexes& slots = intervals.slots();
     const size_t valueCount = intervals.valueCount();
 
-    // VGPR units live at each point: a difference array over the segments,
-    // then its running sum.
     std::vector<SSAValueID> vgprs;
-    std::vector<int64_t> live(slots.slotCount() + 1, 0);
     for (SSAValueID id = 1; id <= valueCount; ++id) {
         const StinkySSAValue* value = arena.get(id);
-        if (value == nullptr || value->type().regType != RegType::V) continue;
-        vgprs.push_back(id);
-        const int64_t width = std::max<int64_t>(1, value->type().dwordWidth);
-        for (const LiveSegment& segment : intervals.rangeOf(id).segments()) {
-            live[segment.start] += width;
-            live[segment.end] -= width;
-        }
+        if (value != nullptr && value->type().regType == RegType::V) vgprs.push_back(id);
     }
-    for (size_t slot = 1; slot < live.size(); ++slot) live[slot] += live[slot - 1];
+    const std::vector<uint32_t> live = intervals.pressureProfile(RegType::V);
 
     const Roles roles = matrixRoles(function, valueCount);
     const std::vector<const BasicBlock*> arguments = argumentBlocks(function, valueCount);
@@ -184,8 +175,8 @@ std::vector<LoopPressure> measureLoopPressure(const Function& function,
 
         for (const LiveSegment& block : blocks) {
             for (SlotIndex slot = block.start; slot < block.end; ++slot) {
-                if (live[slot] <= static_cast<int64_t>(entry.peak)) continue;
-                entry.peak = static_cast<uint32_t>(live[slot]);
+                if (live[slot] <= entry.peak) continue;
+                entry.peak = live[slot];
                 entry.peakSlot = slot;
             }
         }

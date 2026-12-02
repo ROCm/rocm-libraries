@@ -134,6 +134,10 @@ class SSALiveIntervals {
     /// Derived from the same segments, so no separate pressure analysis exists.
     uint32_t peakPressure(RegType regClass) const;
 
+    /// DWORDs of \p regClass live at each slot, from the same segments; the
+    /// largest is peakPressure(regClass).
+    std::vector<uint32_t> pressureProfile(RegType regClass) const;
+
     const std::map<RegType, uint32_t>& peakPressure() const {
         return peakByClass_;
     }
