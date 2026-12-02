@@ -67,6 +67,47 @@ class FilterTest(unittest.TestCase):
                 group,
             )
 
+    # Names as the 12-01 nightly printed them, one per mode process.
+    MODE_TESTS = [
+        "_/matmul_test.matmul/pre_checkin_matmul_fast_check_streamk_repeat_bf16_rbf16_rbf16"
+        "_rbf16_rf32_r_NN_1031_517_263_2_1040_1",
+        "AdaptiveSmCount_pre_checkin.StreamKOffIsUntagged",
+        "AdaptiveSmCountLongK_pre_checkin.ReselectsWithoutWorkspace",
+    ]
+
+    def test_shards_leave_out_the_mode_tests(self):
+        # Without this a mode test runs, and skips, in a shard as well as in its process.
+        for test_name in self.MODE_TESTS:
+            self.assertFalse(
+                blas.gtest_filter_selects(test_name, blas.shard_gtest_filter("")),
+                test_name,
+            )
+        self.assertTrue(
+            blas.gtest_filter_selects(
+                "AdaptiveSmCount_pre_checkin.ExplicitHint", blas.shard_gtest_filter("")
+            )
+        )
+
+    def test_shard_filter_keeps_the_user_filter(self):
+        shard_filter = blas.shard_gtest_filter("*smoke*-*bad_arg*")
+        self.assertTrue(blas.gtest_filter_selects("A.smoke_x", shard_filter))
+        self.assertFalse(blas.gtest_filter_selects("A.smoke_bad_arg", shard_filter))
+        self.assertFalse(blas.gtest_filter_selects("A.quick_x", shard_filter))
+
+    def test_each_mode_test_runs_in_exactly_one_mode_process(self):
+        for test_name in self.MODE_TESTS:
+            owners = [
+                name
+                for name, mode_filter, _ in blas.MODE_PROCESSES
+                if blas.gtest_filter_selects(test_name, mode_filter)
+            ]
+            self.assertEqual(len(owners), 1, (test_name, owners))
+
+    def test_mode_processes_match_the_report_glob(self):
+        # The report reads hipblaslt_test_shard*.log; another name would drop its results.
+        for name, _, _ in blas.MODE_PROCESSES:
+            self.assertTrue(name.startswith("hipblaslt_test_shard"), name)
+
     def test_parse_test_list(self):
         listing = "Suite.\n  one\n  two  # GetParam() = 3\nOther/Param.\n  three/0\n"
         self.assertEqual(
