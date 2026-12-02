@@ -82,9 +82,17 @@ def _baked(spec):
 
 def _runtime(built, launched, fastdiv=None, extra=None):
     """``built``'s decode fed ``launched``'s shape, as one runtime-shape binary
-    serves another launch."""
-    values = {f: getattr(launched, f) for f in _SHAPE_FIELDS}
-    values["gqa"] = launched.num_queries_per_kv
+    serves another launch. A spec that bakes the head counts (gfx942
+    ``xcd_local``) takes them from ``built``, not from the launch."""
+    bakes_heads = getattr(built, "bakes_heads", False)
+    heads = ("num_query_heads", "num_kv_heads")
+    values = {
+        f: getattr(launched, f)
+        for f in _SHAPE_FIELDS
+        if not (bakes_heads and f in heads)
+    }
+    if not bakes_heads:
+        values["gqa"] = launched.num_queries_per_kv
     values.update(extra or {})
     return DecodeShape(B_, built, values, fastdiv=fastdiv)
 
@@ -390,7 +398,12 @@ def _check_runtime_persist_decode(spec_cls, runtime_args, name, causal, window, 
         except ValueError:
             continue  # not legal for this launch (e.g. hq_minor_swz, odd NQB)
         assert launched.runtime_shape, (name, (Hq, Hkv, B, S))
-        built = built or launched
+        # A binary that bakes the head counts serves only its own head config.
+        if built is None or (
+            getattr(launched, "bakes_heads", False)
+            and (built.num_query_heads, built.num_kv_heads) != (Hq, Hkv)
+        ):
+            built = launched
         nqb = S // launched.block_m
         work = nqb * Hq * B
         dividends = []

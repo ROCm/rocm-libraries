@@ -263,7 +263,9 @@ Because of this, `o_store_width` has no effect and is rejected.
 
 A persistent decode decides which work item (one query block of one Q head in
 one batch) each persistent CTA runs in each round. `xcd_local` needs 8 XCDs, 304
-persistent CTAs (38 per XCD), Hq 32 and Hkv 8 or 16.
+persistent CTAs (38 per XCD), Hq 32 and Hkv 8 or 16. It bakes both head counts:
+the kernel name carries them, and only batch and the sequence lengths are kernel
+params.
 
 **KV heads to XCDs.** The decode relies on the hardware placing CTAs on XCDs
 round-robin. It gives every CTA only work items of its own XCD. Each XCD owns 4
@@ -463,9 +465,11 @@ Harness:
 Provenance. Every run is on a clean tree (the harness refuses a dirty tree).
 Each run records the SHA-256 of the kernel, spec, decode, dispatch and harness
 sources, and all three runs record the same hashes. LLVM flavor `llvm23`.
-The recorded hashes are of an earlier text of the kernel and spec sources. The
-current sources differ from it in text only: the gfx942 dense golden pins the
-same generated IR.
+The recorded hashes are of an earlier text of the kernel and spec sources. In
+that text the `xcd_local` kernel read the head counts as kernel params; the
+current kernel bakes them, so its name carries `hq32_kv8` or `hq32_kv16` and its
+ABI drops both head-count params. The kernel identity table below gives the
+measured kernel's name.
 
 ### Benchmark environment and provenance
 

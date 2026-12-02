@@ -364,11 +364,17 @@ class PersistXcdLocal(PersistDecode):
         qb = b.sub(b.sub(nqb, c(1)), b.lshr(rank, c(2)))
         lhq = b.mod(rank, c(4))
         hq = b.add(b.mul(owner, c(4)), lhq)
-        hkv = b.select(
-            b.cmp_eq(shape.val("num_kv_heads"), c(8)),
-            owner,
-            b.add(b.mul(owner, c(2)), b.lshr(lhq, c(1))),
-        )
+        # The spec bakes the head counts on this decode (bakes_heads), so the kv
+        # head arm is a Python branch: the IR holds only the spec's Hkv arm.
+        hkv_heads = shape.static("num_kv_heads")
+        if hkv_heads is None or shape.static("num_query_heads") is None:
+            raise ValueError(
+                f"{self.name} needs baked num_query_heads and num_kv_heads"
+            )
+        if hkv_heads == 8:
+            hkv = owner
+        else:
+            hkv = b.add(b.mul(owner, c(2)), b.lshr(lhq, c(1)))
         return Decoded(qb, hq, bt, hkv)
 
 
@@ -740,16 +746,36 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
         which drops ``sq``/``sk`` (via :meth:`_shape_name_parts`), ``hq``/``kv`` (via
         :meth:`_head_name_parts`) and ``b{batch}`` for exactly this tuple. A field
         declared here but still baked anywhere would be a cache collision serving one
-        shape's binary to another."""
+        shape's binary to another.
+
+        The ``xcd_local`` decode bakes both head counts (:attr:`bakes_heads`), so
+        they leave the tuple there."""
         if not self.runtime_shape:
             return ()
+        if self.bakes_heads:
+            return ("batch", "seqlen_q", "seqlen_kv")
         return ("batch", "seqlen_q", "seqlen_kv", "num_query_heads", "num_kv_heads")
+
+    @property
+    def bakes_heads(self) -> bool:
+        """Whether the runtime-shape body bakes ``num_query_heads`` and
+        ``num_kv_heads``: on the ``xcd_local`` decode, whose layout is defined only
+        for Hq 32 and Hkv 8 or 16. Baking them puts ``hq``/``kv`` in the kernel name
+        and cache key and emits only the decode arm of the spec's Hkv, so a binary
+        cannot be launched for other head counts."""
+        return (
+            self.runtime_shape
+            and self.persistent
+            and self.resolved_persist_decode == PersistXcdLocal.name
+        )
 
     def _shape_name_parts(self) -> tuple[str, ...]:
         return () if self.runtime_shape else super()._shape_name_parts()
 
     def _head_name_parts(self) -> tuple[str, ...]:
-        return () if self.runtime_shape else super()._head_name_parts()
+        if self.runtime_shape and not self.bakes_heads:
+            return ()
+        return super()._head_name_parts()
 
     def kernel_name(self) -> str:
         """The gfx942 kernel symbol: the shared name plus everything THIS body bakes.
@@ -1737,21 +1763,28 @@ def _build_attention_dense_single_buffer(
     if spec.runtime_shape:
         rt = {f: b.param(f, I32) for f in spec.runtime_kernarg_fields}
         batch_p, seqlen_q_p, seqlen_kv_p = rt["batch"], rt["seqlen_q"], rt["seqlen_kv"]
-        hq_p, hkv_p = rt["num_query_heads"], rt["num_kv_heads"]
-        # Uniform (SGPR) values, computed once: the token strides feed per-lane
-        # address math inside the KV loop, the GQA ratio one divide per CTA.
-        gqa_p = b.div(hq_p, hkv_p)
-        stride_q_p = b.mul(hq_p, b.const_i32(D))
-        stride_k_p = b.mul(hkv_p, b.const_i32(D))
         # The runtime shape as the work decodes read it (DecodeShape).
         shape_values = {
             "batch": batch_p,
             "seqlen_q": seqlen_q_p,
             "seqlen_kv": seqlen_kv_p,
-            "num_query_heads": hq_p,
-            "num_kv_heads": hkv_p,
-            "gqa": gqa_p,
         }
+        if spec.bakes_heads:
+            # xcd_local: the head counts are constants and stay out of
+            # shape_values, so the decode sees them baked.
+            hq_p, hkv_p, gqa_p = b.const_i32(Hq), b.const_i32(Hkv), b.const_i32(gqa)
+            stride_q_p = b.const_i32(Hq * D)
+            stride_k_p = b.const_i32(Hkv * D)
+        else:
+            hq_p, hkv_p = rt["num_query_heads"], rt["num_kv_heads"]
+            # Uniform (SGPR) values, computed once: the token strides feed per-lane
+            # address math inside the KV loop, the GQA ratio one divide per CTA.
+            gqa_p = b.div(hq_p, hkv_p)
+            stride_q_p = b.mul(hq_p, b.const_i32(D))
+            stride_k_p = b.mul(hkv_p, b.const_i32(D))
+            shape_values.update(
+                {"num_query_heads": hq_p, "num_kv_heads": hkv_p, "gqa": gqa_p}
+            )
     else:
         batch_p = seqlen_q_p = seqlen_kv_p = None
         hq_p = hkv_p = gqa_p = stride_q_p = stride_k_p = None

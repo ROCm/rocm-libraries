@@ -2743,15 +2743,17 @@ def test_qk_lookahead_non_default_scale(scale):
 @requires_gfx942_gpu
 @pytest.mark.gpu
 def test_qk_lookahead_reuses_runtime_shape_binary():
-    """One qk_lookahead launcher serves different B/S/Hkv with distinct inputs."""
+    """One qk_lookahead launcher serves different B/S with distinct inputs. Its
+    xcd_local decode bakes the head counts, so another Hkv is another binary."""
     from kernels.common.attention_dense_spec import attention_dense_cache_key
     from kernels.gfx942.attention_dense import _DENSE_LAUNCHER_CACHE
 
-    shape_rows = [(1, 512, 8), (2, 1024, 16)]
+    shape_rows = [(1, 512, 8), (2, 1024, 8)]
     specs = [_qkla_spec(batch, sq, hkv) for batch, sq, hkv in shape_rows]
     assert all(s.runtime_shape for s in specs)
     keys = [attention_dense_cache_key(s, arch="gfx942") for s in specs]
     assert keys[0] == keys[1], "same runtime-shape kernel must have one cache key"
+    assert attention_dense_cache_key(_qkla_spec(1, 512, 16), arch="gfx942") != keys[0]
     old_entry = _DENSE_LAUNCHER_CACHE.pop(keys[0], None)
     try:
         launchers = []

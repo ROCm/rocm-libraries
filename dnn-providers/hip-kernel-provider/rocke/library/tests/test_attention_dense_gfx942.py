@@ -571,6 +571,8 @@ def test_kernel_name_covers_every_baked_parameter(field):
         ok, why = supports_attention_dense(base_spec, arch="gfx942")
         assert ok, f"base {base_id} must be in scope: {why}"
         expected_runtime = _RUNTIME_PARAM_FIELDS if not base_spec.paged else set()
+        if base_spec.bakes_heads:  # xcd_local: the head counts are baked
+            expected_runtime = expected_runtime - {"num_query_heads", "num_kv_heads"}
         assert set(base_spec.runtime_param_fields) == expected_runtime, (
             f"base {base_id} declares runtime fields "
             f"{base_spec.runtime_param_fields}, expected {sorted(expected_runtime)}"
@@ -600,7 +602,11 @@ def test_kernel_name_covers_every_baked_parameter(field):
             decode_flipped = alt_spec.persistent and (
                 alt_spec.resolved_persist_decode != base_spec.resolved_persist_decode
             )
-            if runtime_field and base_spec.runtime_shape and not decode_flipped:
+            if (
+                field in base_spec.runtime_param_fields
+                and base_spec.runtime_shape
+                and not decode_flipped
+            ):
                 runtime_tried += 1
                 runtime_tried_persistent += int(alt_spec.persistent)
                 moved = [
@@ -728,7 +734,7 @@ def test_build_emits_one_symbol_across_batches(make):
 _HEAD_CONFIGS = ((128, 8), (40, 8), (28, 4), (32, 32))
 
 
-@pytest.mark.parametrize("decode", _PERSIST_DECODES)
+@pytest.mark.parametrize("decode", [d for d in _PERSIST_DECODES if d != "xcd_local"])
 def test_persistent_grid_shares_one_kernel_across_head_configs(decode):
     """The persistent work decode divides by the runtime head counts (through the
     fast-division kernargs), so every head config -- pow2 and non-pow2 GQA, MHA --
@@ -739,17 +745,14 @@ def test_persistent_grid_shares_one_kernel_across_head_configs(decode):
     head counts is the gfx950 control
     (:func:`test_ir_body_probe_detects_a_baked_shape_on_the_gfx950_control`), so the
     single-body assertion here is not vacuous. hq_minor_swz needs Hq divisible by
-    the XCD count, so it skips the configs that are not; xcd_local serves Hq 32
-    with Hkv 8 or 16 only."""
-    if decode == "xcd_local":
-        configs = [(32, 8), (32, 16)]
-    else:
-        configs = [
-            (hq, hkv)
-            for hq, hkv in _HEAD_CONFIGS
-            if decode != "hq_minor_swz" or hq % 8 == 0
-        ]
-        assert len(configs) >= 3
+    the XCD count, so it skips the configs that are not. xcd_local bakes the head
+    counts (:func:`test_xcd_local_bakes_the_head_counts`)."""
+    configs = [
+        (hq, hkv)
+        for hq, hkv in _HEAD_CONFIGS
+        if decode != "hq_minor_swz" or hq % 8 == 0
+    ]
+    assert len(configs) >= 3
     specs = [
         _persistent_spec(
             **{**_decode_kw(decode), "num_query_heads": hq, "num_kv_heads": hkv}
@@ -771,11 +774,7 @@ def test_persistent_grid_shares_one_kernel_across_head_configs(decode):
     pairs = [
         tuple(v for k, v in a.items() if k.endswith(("_magic", "_shift"))) for a in args
     ]
-    if decode == "xcd_local":
-        # Its one divisor is nqb, which the head config does not move.
-        assert len({a["num_kv_heads"] for a in args}) == len(specs)
-    else:
-        assert len(set(pairs)) == len(specs)
+    assert len(set(pairs)) == len(specs)
 
 
 def test_kernel_name_drops_heads_on_the_runtime_shape_grid():
@@ -1671,6 +1670,41 @@ def test_xcd_local_rejects_each_unsupported_layout(overrides):
     with pytest.raises(ValueError) as err:
         _spec(**kw)
     assert str(err.value) == expected
+
+
+@pytest.mark.parametrize("hkv", [8, 16])
+def test_xcd_local_bakes_the_head_counts(hkv):
+    """xcd_local is defined only for Hq 32 and Hkv 8 or 16, so its binary is
+    head-specific: the head counts leave the runtime ABI and enter the kernel name
+    and cache key. The other persistent decodes keep them runtime."""
+    spec = _spec(**{**_XCD_LOCAL_SPEC, "num_kv_heads": hkv})
+    assert spec.bakes_heads
+    assert spec.runtime_param_fields == ("batch", "seqlen_q", "seqlen_kv")
+    assert f"_hq32_kv{hkv}_" in spec.kernel_name()
+    assert "num_kv_heads" not in attention_dense_runtime_args(spec)
+    other = _spec(**{**_XCD_LOCAL_SPEC, "num_kv_heads": 24 - hkv})
+    assert attention_dense_cache_key(spec, arch="gfx942") != attention_dense_cache_key(
+        other, arch="gfx942"
+    )
+    plain = _spec(**{**_XCD_LOCAL_SPEC, "persist_decode": "bt_hkv_minor"})
+    assert not plain.bakes_heads
+    assert "num_kv_heads" in plain.runtime_param_fields
+    assert "_hq" not in plain.kernel_name()
+
+
+def test_xcd_local_ir_has_no_head_params():
+    """The baked xcd_local body declares no head-count kernarg, and the two Hkv
+    arms lower to different IR (each holds only its own kv-head mapping)."""
+    irs = {}
+    for hkv in (8, 16):
+        kd = build_attention_dense(
+            _spec(**{**_XCD_LOCAL_SPEC, "num_kv_heads": hkv}), arch="gfx942"
+        )
+        ir = _lower(kd)
+        define = next(line for line in ir.splitlines() if line.startswith("define "))
+        assert "num_query_heads" not in define and "num_kv_heads" not in define
+        irs[hkv] = ir.replace(kd.name, "KERNEL")
+    assert irs[8] != irs[16]
 
 
 def test_qk_lookahead_tile_loops_keep_one_lds_handoff_barrier():
