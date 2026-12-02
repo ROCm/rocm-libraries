@@ -707,3 +707,42 @@ def test_ld_library_path_cant_supply_the_recorded_runtimes_dependencies(tmp_path
             LD_LIBRARY_PATH=os.pathsep.join([str(tmp_path), _loaded_dirs()]),
         )
         assert r["hsa"] and all(p.startswith(core) for p in r["hsa"]), r
+
+
+def test_an_editable_install_still_reads_what_core_needs(tmp_path):
+    # pip install -e: the Python files come from the checkout, and an import hook finds _core
+    # in site-packages. The runtime check must still see _core's NEEDED entries.
+    import glob
+    import importlib.util
+
+    core = importlib.util.find_spec("hipblaslt._core").origin
+    # No recorded runtime to fall back on: only _core itself can say what it needs.
+    pkg = _package_copy(tmp_path, HIP_RUNTIME="")
+    for f in glob.glob(os.path.join(pkg, "hipblaslt", "_core*")):
+        os.remove(f)
+    fake, other = _hipblaslt_needing_another_runtime(tmp_path)
+    out = _run_child(
+        f"""
+        import importlib.abc, importlib.util, sys, warnings
+        warnings.simplefilter("ignore")
+
+        class Redirect(importlib.abc.MetaPathFinder):
+            def find_spec(self, name, path, target=None):
+                if name == "hipblaslt._core":
+                    return importlib.util.spec_from_file_location(name, {core!r})
+
+        sys.meta_path.insert(0, Redirect())
+        try:
+            import hipblaslt
+            raise SystemExit("imported")
+        except ImportError as e:
+            assert "{other}" in str(e), e
+        assert sys.modules["hipblaslt._loader"].__file__.startswith({pkg!r})
+        assert not any("libamdhip64" in l for l in open("/proc/self/maps"))
+        print("refused")
+        """,
+        PYTHONPATH=pkg,
+        HIPBLASLT_PY_LIBRARY=fake,
+        LD_LIBRARY_PATH=os.pathsep.join([str(tmp_path), _loaded_dirs()]),
+    )
+    assert out.endswith("refused")
