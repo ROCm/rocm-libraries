@@ -1526,7 +1526,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             packBIdx = packBIdx if tPB["bpe"] < 4 and not kernel["UnrollMajorLDSB"] else 0
           else:
             packAIdx = packAIdx if tPA["localReadInstruction"].blockWidth == 0.25 or self.wmmaV1VWPack(kernel, "A") else 0
-            packBIdx = packAIdx if tPB["localReadInstruction"].blockWidth == 0.25 or self.wmmaV1VWPack(kernel, "B") else 0
+            packBIdx = packBIdx if tPB["localReadInstruction"].blockWidth == 0.25 or self.wmmaV1VWPack(kernel, "B") else 0
 
           numPack = (packAIdx + packBIdx)
           iterCode.addComment0("pack scheduling: packAIdx:%u, packBIdx:%u" %(packAIdx,packBIdx))
