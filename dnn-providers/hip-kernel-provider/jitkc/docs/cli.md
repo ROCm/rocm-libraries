@@ -197,7 +197,9 @@ build/jitkc hipdnn kernels/norm/rmsnorm/rmsnorm.jitkcd.json -o out/rmsnorm-jit -
   It applies to the JIT UKDs of `--aot` too; prebuilt (`hsaco`) UKDs never carry `knobs`. Without the flag the
   output is unchanged.
 - `--arch` lists the targets; a vector ships when it is valid on at least one of them. An unknown target is an
-  error.
+  error. The KDP itself is arch-free: it carries `"arch": []` (the empty list hipDNN's loader and the hip kernel
+  provider's packer read as every arch), and a UKD that a device cannot take is declined at matching by the
+  descriptor's constraints.
 - The output directory is self-contained: it holds copies of the descriptor and kernel file and, under
   `jitkc_modules/`, every module the kernel imports, so it compiles without the source tree.
 

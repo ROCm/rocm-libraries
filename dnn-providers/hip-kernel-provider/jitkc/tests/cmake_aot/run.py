@@ -344,7 +344,13 @@ def check_vadd_jit(build, W):
     kmd = load(os.path.join(vd, "vadd.kmd.json"))
     if any(f["name"].startswith("jitkc_") for f in kmd["fields"]):
         fail("vaddjit: KMD has jitkc_* fields")
-    ukds = load(os.path.join(vd, "vadd.kdp.json"))["kernelDescriptors"]
+    kdp = load(os.path.join(vd, "vadd.kdp.json"))
+    if kdp.get("arch") != []:
+        fail(
+            "vaddjit: JIT KDP arch %r, expected [] (arch-free; the packer needs the key)"
+            % kdp.get("arch")
+        )
+    ukds = kdp["kernelDescriptors"]
     if len(ukds) != 12:
         fail("vaddjit: %d JIT UKDs, expected 12 (3 dtypes x 4 blocks)" % len(ukds))
     for u in ukds:

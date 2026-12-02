@@ -170,6 +170,13 @@ def main():
         j.get("ok") is True and j.get("archs") == ["gfx1151"],
         json.dumps(j)[:300],
     )
+    kdp_path = os.path.join(tmp, "h1", "rownorm.kdp.json")
+    kdp = json.load(open(kdp_path)) if os.path.isfile(kdp_path) else {}
+    check(
+        "hipdnn: JIT KDP arch [] (arch-free)",
+        kdp.get("arch") == [],
+        json.dumps({k: v for k, v in kdp.items() if k != "kernelDescriptors"})[:300],
+    )
     j, _ = jitkc(
         build, "hipdnn", rms, "-o", os.path.join(tmp, "h2"), "--arch", "gfx1151,gfx950"
     )

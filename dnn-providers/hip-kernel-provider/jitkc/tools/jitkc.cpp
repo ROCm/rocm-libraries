@@ -1866,7 +1866,11 @@ int runHipdnn(const Args& a,
             ukds.push_back(jitUkd(variants[idx], idFor(engine + "/" + variants[idx].tag)));
             ++nUkd;
         }
-        put(name + ".kdp.json", kdpOf(idFor(engine + "/kdp"), engine, std::move(ukds)));
+        // `arch` is written, empty: the KDP is arch-independent (hipDNN's loader reads an empty list that
+        // way), and the hip kernel provider's packer requires the key on every KDP (empty = wildcard).
+        json kdp = kdpOf(idFor(engine + "/kdp"), engine, std::move(ukds));
+        kdp["arch"] = json::array();
+        put(name + ".kdp.json", kdp);
     }
     // The generic descriptors: every run writes them, whatever the variants. They carry the manifest's mtime
     // (see where it is written).
