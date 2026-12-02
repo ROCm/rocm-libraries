@@ -58,8 +58,9 @@ from benchmarks.common.norm_bench_common import compile_candidate
 def _code_digest() -> str:
     """Digest of everything a cached artifact is built from.
 
-    The whole ``rocke`` Python source tree (builders, helpers, lowerers), the
-    lowering backend (``resolve_backend()``: the default lowers in the C++
+    The batchnorm kernel ABI string (explicitly, so a signature change can never
+    reuse an entry even if a kernel keeps its name), the whole ``rocke`` Python
+    source tree (builders, helpers, lowerers), the lowering backend (``resolve_backend()``: the default lowers in the C++
     engine, ``ROCKE_BACKEND=python`` in Python), the C++ engine binaries
     themselves and the LLVM flavor the IR is lowered for. Part of every key, so
     a change to a builder, a shared helper, the lowerer, the backend, a rebuilt
@@ -78,7 +79,12 @@ def _code_digest() -> str:
         _SOURCE_DIGEST = h.hexdigest()[:12]
     from rocke.core.backend import resolve_backend
 
-    return f"{_SOURCE_DIGEST}|{resolve_backend()}|{_engine_digest()}|{_llvm_flavor()}"
+    from rocke.dispatch.families.batchnorm import BATCHNORM_ABI_VERSION
+
+    return (
+        f"{BATCHNORM_ABI_VERSION}|{_SOURCE_DIGEST}|{resolve_backend()}"
+        f"|{_engine_digest()}|{_llvm_flavor()}"
+    )
 
 
 _ENGINE_MODULES = ("rocke_engine", "rocke_library_engine")
@@ -169,8 +175,8 @@ def cache_key(
         raw = f"{family}|dynamic|{dtype}|{arch}|{candidate_name}|{kernel_name}"
     else:
         dims_part = ",".join(f"{k}={v}" for k, v in sorted(dims.items()))
-        # The candidate name and the shape do not tell inference ``stat_form``s (or
-        # training) apart either: the spec's kernel name is part of the key here too.
+        # The candidate name and the shape do not tell inference from training
+        # apart either: the spec's kernel name is part of the key here too.
         raw = f"{family}|{dims_part}|{dtype}|{arch}|{candidate_name}|{kernel_name}"
     digest = hashlib.sha1(f"{raw}|{_code_digest()}".encode("utf-8")).hexdigest()[:24]
     return f"{family}_{digest}"
@@ -248,15 +254,14 @@ def compile_nhwc_cached(
     dtype: str,
     arch: str,
     cache_dir: str,
-    stat_form: str = "var_eps",
     out_dtype: str = "",
 ):
     """Load / build one kernel of an NHWC candidate. The key is the candidate and
-    kernel name alone (the name carries ``stat_form`` for inference): shape and
+    kernel name alone (both inference statistic forms share one kernel): shape and
     launch plan are runtime kernel arguments."""
     from rocke.helpers.compile import compile_kernel
 
-    spec = cand.spec(dtype, arch, stat_form, out_dtype)
+    spec = cand.spec(dtype, arch, out_dtype)
     kname = spec.kernel_name(kind)
     raw = f"batchnorm2d_nhwc|dynamic|{dtype}|{arch}|{cand.name}|{kname}"
     return _load_or_compile(

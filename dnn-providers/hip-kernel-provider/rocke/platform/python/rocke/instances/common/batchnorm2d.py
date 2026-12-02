@@ -17,7 +17,8 @@ optional at run time) with the usual EMA:
     running = (1 - momentum) * running + momentum * batch_stat
 
 ``training=False`` skips the reduction entirely and normalises with the
-``Mean`` and ``Var`` (or ``InvVar``, see ``stat_form``) the caller supplies --
+``Mean`` and ``VarOrInvVar`` (variance or inverse standard deviation, picked by
+the runtime ``inv_var`` flag, see ``INFER_STAT_PARAM``) the caller supplies --
 the inference path is a pure elementwise stream, no LDS, no sync.
 
 Why this is its own dispatch family and not a third ``kind`` in
@@ -114,15 +115,17 @@ from ...helpers.tensor_view import (
 
 
 DType = Literal["f16", "bf16", "f32"]
-StatForm = Literal["var_eps", "inv_var"]
-
-STAT_FORMS = ("var_eps", "inv_var")
-"""Inference statistic forms. ``var_eps``: the kernel reads the per-channel
-``Mean`` / ``Var`` and computes ``rsqrt(var + eps)`` (no ``fabs``), the form of
+INFER_STAT_PARAM = "VarOrInvVar"
+INFER_FLAG_PARAM = "inv_var"
+"""Every inference kernel takes ONE per-channel f32 statistic, ``VarOrInvVar``,
+next to ``Mean``, plus the always-present ``eps`` (f32) and a uniform runtime
+``inv_var`` (i32) kernel argument. ``inv_var == 0``: the statistic is the
+variance and the kernel computes ``rsqrt(var + eps)`` (no ``fabs``), the form of
 MIOpen's variance-taking inference and of hipDNN's variance-extended inference
-op; it takes an ``eps`` kernel argument. ``inv_var``: the kernel reads ``Mean`` /
-``InvVar`` (the inverse standard deviation, ``eps`` already folded in) and takes
-no ``eps`` argument."""
+op. ``inv_var != 0``: the statistic already is the inverse standard deviation
+(``eps`` folded in, ``eps`` unused), the form of hipDNN's main inference op. The
+choice is a per-channel select, not a branch, so one compiled kernel serves both
+forms."""
 
 
 # --------------------------------------------------------------------- #
@@ -130,8 +133,8 @@ no ``eps`` argument."""
 # --------------------------------------------------------------------- #
 #
 # All per-channel parameters and statistics are f32 whatever the dtype of the
-# activations (``Gamma`` / ``Beta`` / ``Scale`` / ``Mean`` / ``Var`` /
-# ``InvVar`` / running and saved statistics), the MIOpen / hipDNN contract.
+# activations (``Gamma`` / ``Beta`` / ``Scale`` / ``Mean`` / ``VarOrInvVar`` /
+# running and saved statistics), the MIOpen / hipDNN contract.
 #
 # Training forward kinds take RunningMeanIn / RunningVarIn (read),
 # RunningMeanOut / RunningVarOut (written) -- the In and Out buffers may
@@ -199,12 +202,17 @@ def bn_stat_ptr_params(b) -> BnStatPtrs:
     return BnStatPtrs(rm_in, rv_in, rm_out, rv_out, s_mean, s_inv)
 
 
-def bn_infer_stat_params(b, stat_form: str):
-    """``Mean`` and ``Var`` (``var_eps``) or ``InvVar`` (``inv_var``) f32 params."""
+def bn_infer_stat_params(b):
+    """``Mean`` and ``VarOrInvVar`` f32 params of an inference kernel."""
     return (
         bn_f32_param(b, "Mean"),
-        bn_f32_param(b, "Var" if stat_form == "var_eps" else "InvVar"),
+        bn_f32_param(b, INFER_STAT_PARAM),
     )
+
+
+def bn_infer_scalar_params(b):
+    """Trailing ``eps`` (f32) and ``inv_var`` (i32) params of an inference kernel."""
+    return b.param("eps", F32), b.param(INFER_FLAG_PARAM, I32)
 
 
 def bn_ptr_nonnull(b, ptr):
@@ -264,15 +272,6 @@ def bn_emit_stat_outputs(b, st: BnStatPtrs, ch, mean, var, count, eps, momentum)
         bn_save_stats(b, st, ch, mean, b.rsqrt(b.fadd(var, eps)))
 
 
-def bn_stat_form_error(training: bool, stat_form: str) -> str:
-    """Refusal text for an unusable ``stat_form``, else ``""``."""
-    if stat_form not in STAT_FORMS:
-        return f"stat_form {stat_form!r} must be one of {STAT_FORMS}"
-    if training and stat_form != "var_eps":
-        return "stat_form applies to inference only (training must keep 'var_eps')"
-    return ""
-
-
 OUT_DTYPES = ("f16", "bf16", "f32")
 
 
@@ -316,15 +315,22 @@ def bn_out_name_flag(spec, used: bool = True) -> dict:
     return {f"o{bn_out_dtype(spec)}": True} if used and bn_out_is_mixed(spec) else {}
 
 
-def bn_inv_std(b, spec, var_or_inv, eps):
+def bn_inv_flag_set(b, inv_flag):
+    """Uniform predicate: the runtime ``inv_var`` kernel argument is non-zero."""
+    return b.cmp_ne(inv_flag, b.const_i32(0))
+
+
+def bn_inv_std(b, spec, var_or_inv, eps, inv_flag=None):
     """Inverse standard deviation of a one-block / flat kernel.
 
-    Training and ``var_eps`` inference compute ``rsqrt(var + eps)``; ``inv_var``
-    inference already holds the inverse standard deviation.
+    Training computes ``rsqrt(var + eps)``; inference selects between that and
+    the statistic itself (already the inverse standard deviation) on the uniform
+    runtime ``inv_var`` flag.
     """
-    if not getattr(spec, "training", True) and spec.stat_form == "inv_var":
-        return var_or_inv
-    return b.rsqrt(b.fadd(var_or_inv, eps))
+    rs = b.rsqrt(b.fadd(var_or_inv, eps))
+    if getattr(spec, "training", True):
+        return rs
+    return b.select(bn_inv_flag_set(b, inv_flag), var_or_inv, rs)
 
 
 @dataclass(frozen=True)
@@ -341,8 +347,6 @@ class BatchNorm2DSpec:
     out_dtype: str = ""
     """Dtype of the activation-sized output stream (``Y`` forward, ``dY`` backward); empty = same as ``dtype``. Only ``f32`` with an ``f16`` / ``bf16`` ``dtype`` is a mixed spec."""
     training: bool = True
-    stat_form: StatForm = "var_eps"
-    """Inference only (``training=False``): see :data:`STAT_FORMS`."""
     channels_per_block: int = 1
     """Default-off lever: how many channels one CTA reduces, run sequentially
     (not split across threads). ``=1`` (the default) reproduces the original
@@ -430,7 +434,6 @@ class BatchNorm2DSpec:
             f"ng{self.n_groups}" if self.n_groups != 1 else "",
             flags={
                 "train": self.training,
-                "ivar": self.stat_form == "inv_var",
                 "fr": self.fast_reduce,
                 "dyn": self.dynamic,
                 **bn_out_name_flag(self),
@@ -484,9 +487,6 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
     if spec.n <= 0 or spec.c <= 0 or spec.h <= 0 or spec.w <= 0:
         return False, "n, c, h, w must all be positive"
 
-    why = bn_stat_form_error(spec.training, spec.stat_form)
-    if why:
-        return False, why
     why = bn_out_dtype_error(spec.dtype, spec.out_dtype)
     if why:
         return False, why
@@ -609,8 +609,8 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
          RunningMeanIn, RunningVarIn, RunningMeanOut, RunningVarOut,
          SavedMean, SavedInvStd (all ptr<f32>),
          N, C, H, W: i32, eps: f32, momentum: f32)``
-      inference: ``(X, Gamma, Beta, Y, Mean, Var | InvVar (ptr<f32>),
-         N, C, H, W: i32 [, eps: f32 when stat_form == "var_eps"])``
+      inference: ``(X, Gamma, Beta, Y, Mean, VarOrInvVar (ptr<f32>),
+         N, C, H, W: i32, eps: f32, inv_var: i32)``
 
     Grid layout: ``grid_x = C`` (one CTA per channel), ``block = (block_size, 1, 1)``.
     ``N``/``C``/``H``/``W`` are accepted as runtime params for ABI/manifest
@@ -664,12 +664,15 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
     if spec.training:
         stat = bn_stat_ptr_params(b)
     else:
-        MeanIn, VarIn = bn_infer_stat_params(b, spec.stat_form)
+        MeanIn, VarIn = bn_infer_stat_params(b)
     _ = b.param("N", I32)  # noqa: F841 - ABI symmetry; baked as spec.n
     _ = b.param("C", I32)  # noqa: F841 - ABI symmetry; baked as spec.c
     _ = b.param("H", I32)  # noqa: F841 - ABI symmetry; baked as spec.h
     _ = b.param("W", I32)  # noqa: F841 - ABI symmetry; baked as spec.w
-    eps = b.param("eps", F32) if spec.training or spec.stat_form == "var_eps" else None
+    if spec.training:
+        eps, inv_flag = b.param("eps", F32), None
+    else:
+        eps, inv_flag = bn_infer_scalar_params(b)
     momentum = b.param("momentum", F32) if spec.training else None
 
     tid = b.thread_id_x()
@@ -855,7 +858,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                 mean = b.global_load_f32(MeanIn, channel)
                 var = b.global_load_f32(VarIn, channel)
 
-            inv_std = bn_inv_std(b, spec, var, eps)
+            inv_std = bn_inv_std(b, spec, var, eps, inv_flag)
 
             # Gamma / Beta are per-channel scalars -- constant for the whole
             # CTA -- so load them once here, not once per swept chunk
@@ -1087,7 +1090,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                         momentum,
                     )
 
-                inv_std = bn_inv_std(b, spec, var, eps)
+                inv_std = bn_inv_std(b, spec, var, eps, inv_flag)
                 gamma_v = b.global_load_f32(Gamma, channel)
                 beta_v = b.global_load_f32(Beta, channel)
                 scale = b.fmul(inv_std, gamma_v)
@@ -1142,7 +1145,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                 # from before training support was added above.
                 mean = b.global_load_f32(MeanIn, channel)
                 var = b.global_load_f32(VarIn, channel)
-                inv_std = bn_inv_std(b, spec, var, eps)
+                inv_std = bn_inv_std(b, spec, var, eps, inv_flag)
                 gamma_v = b.global_load_f32(Gamma, channel)
                 beta_v = b.global_load_f32(Beta, channel)
                 scale = b.fmul(inv_std, gamma_v)
@@ -1257,12 +1260,15 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
     if spec.training:
         stat = bn_stat_ptr_params(b)
     else:
-        MeanIn, VarIn = bn_infer_stat_params(b, spec.stat_form)
+        MeanIn, VarIn = bn_infer_stat_params(b)
     p_n = b.param("N", I32)
     p_c = b.param("C", I32)
     p_h = b.param("H", I32)
     p_w = b.param("W", I32)
-    eps = b.param("eps", F32) if spec.training or spec.stat_form == "var_eps" else None
+    if spec.training:
+        eps, inv_flag = b.param("eps", F32), None
+    else:
+        eps, inv_flag = bn_infer_scalar_params(b)
     momentum = b.param("momentum", F32) if spec.training else None
 
     HW = b.mul(p_h, p_w)
@@ -1408,7 +1414,7 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                 mean = b.global_load_f32(MeanIn, channel)
                 var = b.global_load_f32(VarIn, channel)
 
-            inv_std = bn_inv_std(b, spec, var, eps)
+            inv_std = bn_inv_std(b, spec, var, eps, inv_flag)
             gamma_v = b.global_load_f32(Gamma, channel)
             beta_v = b.global_load_f32(Beta, channel)
             scale = b.fmul(inv_std, gamma_v)
@@ -1590,7 +1596,7 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                 mean = b.global_load_f32(MeanIn, channel)
                 var = b.global_load_f32(VarIn, channel)
 
-            inv_std = bn_inv_std(b, spec, var, eps)
+            inv_std = bn_inv_std(b, spec, var, eps, inv_flag)
             gamma_v = b.global_load_f32(Gamma, channel)
             beta_v = b.global_load_f32(Beta, channel)
             scale = b.fmul(inv_std, gamma_v)
@@ -1682,14 +1688,13 @@ def batchnorm2d_signature(spec: BatchNorm2DSpec):
         ):
             sb.ptr(nm, "f32")
     else:
-        sb.ptr("Mean", "f32").ptr(
-            "Var" if spec.stat_form == "var_eps" else "InvVar", "f32"
-        )
+        sb.ptr("Mean", "f32").ptr(INFER_STAT_PARAM, "f32")
     sb.scalar("N", "i32").scalar("C", "i32").scalar("H", "i32").scalar("W", "i32")
-    if spec.training or spec.stat_form == "var_eps":
-        sb.scalar("eps", "f32")
+    sb.scalar("eps", "f32")
     if spec.training:
         sb.scalar("momentum", "f32")
+    else:
+        sb.scalar(INFER_FLAG_PARAM, "i32")
     return sb.build()
 
 
@@ -2271,7 +2276,6 @@ class BatchNorm2DFlatInferSpec:
     name: str = "rocke_batchnorm2d_flat_infer"
     # Interface parity with BatchNorm2DSpec for the shared launch/cache code.
     training: bool = False
-    stat_form: StatForm = "var_eps"
     dynamic: bool = True
     channels_per_block: int = 1
     n_groups: int = 1
@@ -2290,7 +2294,6 @@ class BatchNorm2DFlatInferSpec:
             f"u{self.unroll}",
             flags={
                 "al": self.aligned,
-                "ivar": self.stat_form == "inv_var",
                 "dyn": True,
                 **bn_out_name_flag(self),
             },
@@ -2303,9 +2306,6 @@ def is_valid_flat_infer_spec(
     if _wave_size_error(spec):
         return False, _wave_size_error(spec)
     why = bn_out_dtype_error(spec.dtype, spec.out_dtype)
-    if why:
-        return False, why
-    why = bn_stat_form_error(False, spec.stat_form)
     if why:
         return False, why
     if spec.dtype not in ("f16", "bf16"):
@@ -2364,12 +2364,12 @@ def build_batchnorm2d_flat_infer(spec: BatchNorm2DFlatInferSpec) -> KernelDef:
     X = b.param("X", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16)
     Gamma, Beta = bn_gamma_beta_params(b)
     Y = b.param("Y", PtrType(out_ty, "global"), noalias=True, writeonly=True, align=16)
-    MeanIn, VarIn = bn_infer_stat_params(b, spec.stat_form)
+    MeanIn, VarIn = bn_infer_stat_params(b)
     p_n = b.param("N", I32)
     p_c = b.param("C", I32)
     p_h = b.param("H", I32)
     p_w = b.param("W", I32)
-    eps = b.param("eps", F32) if spec.stat_form == "var_eps" else None
+    eps, inv_flag = bn_infer_scalar_params(b)
 
     HW = b.mul(p_h, p_w)
     total = b.mul(b.mul(p_n, p_c), HW)
@@ -2391,7 +2391,7 @@ def build_batchnorm2d_flat_infer(spec: BatchNorm2DFlatInferSpec) -> KernelDef:
         var = b.global_load_f32(VarIn, ch)
         g = b.global_load_f32(Gamma, ch)
         bt = b.global_load_f32(Beta, ch)
-        sc = b.fmul(bn_inv_std(b, spec, var, eps), g)
+        sc = b.fmul(bn_inv_std(b, spec, var, eps, inv_flag), g)
         return sc, b.fsub(bt, b.fmul(mean, sc))
 
     # Phase 1: issue every group's index math, X load and parameter loads.
@@ -3522,8 +3522,6 @@ class BatchNorm2DNhwcSpec:
     wave_size: int = 64
     dynamic: bool = True
     name: str = "rocke_batchnorm2d_nhwc"
-    stat_form: StatForm = "var_eps"
-    """Inference only (``mode="infer"``): see :data:`STAT_FORMS`."""
 
     @property
     def ty(self) -> int:
@@ -3544,7 +3542,6 @@ class BatchNorm2DNhwcSpec:
             f"v{self.vec}",
             f"u{self.unroll}",
             flags={
-                "ivar": self.stat_form == "inv_var",
                 **bn_out_name_flag(
                     self, not (self.mode == "train" and kind == "reduce")
                 ),
@@ -3568,9 +3565,6 @@ def is_valid_nhwc_spec(
         return False, str(e)
     if spec.mode not in _NHWC_KINDS:
         return False, f"unknown mode {spec.mode!r}"
-    why = bn_stat_form_error(spec.mode != "infer", spec.stat_form)
-    if why:
-        return False, why
     if spec.dtype not in ("f16", "bf16", "f32"):
         return False, f"unsupported dtype {spec.dtype!r}"
     if spec.vec not in NHWC_VECS[spec.dtype]:
@@ -3881,15 +3875,15 @@ def _nhwc_x_loader(b, spec, X):
     return lambda idx: _nhwc_load(b, X, idx, spec.dtype, spec.vec)
 
 
-def _nhwc_scale_shift(b, spec, ctx, Gamma, Beta, mean, var, eps):
+def _nhwc_scale_shift(b, spec, ctx, Gamma, Beta, mean, var, eps, inv_flag=None):
     """Per-channel ``(scale, shift)`` with ``y = x * scale + shift``."""
     VEC = spec.vec
     g = _nhwc_f32_scalars(b, Gamma, ctx, VEC, spec.dtype)
     bt = _nhwc_f32_scalars(b, Beta, ctx, VEC, spec.dtype)
-    if spec.mode == "infer" and spec.stat_form == "inv_var":
-        inv = list(var)
-    else:
-        inv = [b.rsqrt(b.fadd(var[v], eps)) for v in range(VEC)]
+    inv = [b.rsqrt(b.fadd(var[v], eps)) for v in range(VEC)]
+    if spec.mode == "infer":
+        is_inv = bn_inv_flag_set(b, inv_flag)
+        inv = [b.select(is_inv, var[v], inv[v]) for v in range(VEC)]
     sc = [b.fmul(inv[v], g[v]) for v in range(VEC)]
     sh = [b.fsub(bt[v], b.fmul(mean[v], sc[v])) for v in range(VEC)]
     return sc, sh
@@ -3916,10 +3910,10 @@ def build_batchnorm2d_nhwc_infer(spec: BatchNorm2DNhwcSpec) -> KernelDef:
     X = b.param("X", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16)
     Gamma, Beta = bn_gamma_beta_params(b)
     Y = b.param("Y", PtrType(out_ty, "global"), noalias=True, writeonly=True, align=16)
-    MeanIn, VarIn = bn_infer_stat_params(b, spec.stat_form)
+    MeanIn, VarIn = bn_infer_stat_params(b)
     p_n, p_c = b.param("N", I32), b.param("C", I32)
     p_h, p_w = b.param("H", I32), b.param("W", I32)
-    eps = b.param("eps", F32) if spec.stat_form == "var_eps" else None
+    eps, inv_flag = bn_infer_scalar_params(b)
     p_rpc = b.param("RowsPerCta", I32)
     ctx = _NhwcCtx(b, spec, p_n, p_c, p_h, p_w, b.block_id_x())
     mean = [
@@ -3928,7 +3922,7 @@ def build_batchnorm2d_nhwc_infer(spec: BatchNorm2DNhwcSpec) -> KernelDef:
     var = [
         b.global_load_f32(VarIn, b.add(ctx.ch0s, b.const_i32(v))) for v in range(VEC)
     ]
-    sc, sh = _nhwc_scale_shift(b, spec, ctx, Gamma, Beta, mean, var, eps)
+    sc, sh = _nhwc_scale_shift(b, spec, ctx, Gamma, Beta, mean, var, eps, inv_flag)
     r_lo, r_hi = ctx.rows_of_split(p_rpc)
     compute, store = _nhwc_stream_y(b, spec, Y, sc, sh)
     _nhwc_apply_rows(

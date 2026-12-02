@@ -47,7 +47,7 @@ _FAMILY = "batchnorm2d"
 # mean / inverse std, backward Scale); running statistics are split into
 # In / Out buffers; running update and saved-statistic stores are optional at
 # run time through null pointers (no ``save_mean_invstd`` flag); inference
-# kernels carry ``stat_form`` (``Var`` + ``eps`` or ``InvVar``) and no
+# kernels carry ``stat_form`` (``Var`` + ``eps`` or ``InvVar``; see v5) and no
 # ``momentum`` argument.
 # v3: the training kernels that back the statistics pass of a backward launch
 # without saved statistics (one-block dynamic, dynamic split apply, NHWC,
@@ -58,7 +58,34 @@ _FAMILY = "batchnorm2d"
 # upcast contract); ``dX`` keeps the ``X`` dtype. The pointer element type is the
 # only change, a mixed kernel carries ``_of32`` in its name, and the existing
 # same-dtype kernels are unchanged.
-BATCHNORM_ABI_VERSION = "hipkg-batchnorm2d/v4"
+# v5: every inference kernel serves both statistic forms. The per-channel
+# statistic is one f32 ``VarOrInvVar`` pointer, ``eps`` is always a kernel
+# argument and a uniform runtime ``inv_var`` i32 argument (after ``eps``) says
+# whether the statistic is the inverse standard deviation (non-zero) or the
+# variance (zero, the kernel computes ``rsqrt(var + eps)``). ``stat_form`` is no
+# longer part of any kernel name or spec; it stays on the request, which picks
+# the runtime flag. The former ``var_eps`` kernels keep their geometry but
+# change signature, so their cache keys carry this version.
+BATCHNORM_ABI_VERSION = "hipkg-batchnorm2d/v5"
+STAT_FORMS = ("var_eps", "inv_var")
+"""Inference statistic forms of a request: ``var_eps`` (``VarOrInvVar`` holds
+the variance) and ``inv_var`` (it holds the inverse standard deviation)."""
+
+
+def bn_stat_form_error(training: bool, stat_form: str) -> str:
+    """Refusal text for an unusable request ``stat_form``, else ``""``."""
+    if stat_form not in STAT_FORMS:
+        return f"stat_form {stat_form!r} must be one of {STAT_FORMS}"
+    if training and stat_form != "var_eps":
+        return "stat_form applies to inference only (training must keep 'var_eps')"
+    return ""
+
+
+def infer_flag(stat_form: str) -> int:
+    """Value of the runtime ``inv_var`` kernel argument for a request ``stat_form``."""
+    return 1 if stat_form == "inv_var" else 0
+
+
 _LAYOUTS = ("nchw", "nhwc")
 
 # ``channels_per_block`` candidate axis: 1 (default, byte-identical to the
@@ -104,8 +131,9 @@ class BatchNormRequest(OperatorRequest):
     ``layout`` picks the memory order (the NCHW candidates of this module refuse
     ``"nhwc"``; the NHWC kinds are enumerated through their own candidate
     lists). ``stat_form`` is the inference statistic form (``"var_eps"`` or
-    ``"inv_var"``, see :data:`rocke.instances.common.batchnorm2d.STAT_FORMS`);
-    training requests keep ``"var_eps"``. ``running`` / ``saved`` say whether the
+    ``"inv_var"``, see :data:`STAT_FORMS`); it selects the value of the runtime
+    ``inv_var`` kernel argument (:func:`infer_flag`), not a kernel; training
+    requests keep ``"var_eps"``. ``running`` / ``saved`` say whether the
     caller passes the optional running-statistics / saved-statistics outputs of
     a training launch (the kernels test the pointers at run time, so neither
     changes the selected kernel). For a backward request ``saved`` says whether
@@ -224,9 +252,7 @@ def _request_errors(req: OperatorRequest) -> list[str]:
         errors.append(f"eps must be a positive finite number, got {req.eps!r}")
     if req.layout not in _LAYOUTS:
         errors.append(f"layout must be one of {_LAYOUTS}, got {req.layout!r}")
-    why = _bn.bn_stat_form_error(
-        bool(req.training) or bool(req.backward), req.stat_form
-    )
+    why = bn_stat_form_error(bool(req.training) or bool(req.backward), req.stat_form)
     if why:
         errors.append(why)
     for field in ("n", "c", "h", "w"):
@@ -294,7 +320,6 @@ def _make_spec(
         dtype=dtype,
         out_dtype=req.out_dtype_name,
         training=req.training,
-        stat_form=req.stat_form,
         channels_per_block=channels_per_block,
         n_groups=n_groups,
         fast_reduce=fast_reduce,
@@ -573,7 +598,6 @@ def _make_dynamic_candidate(
             dtype=dtype,
             out_dtype=req.out_dtype_name,
             training=bool(req.training),
-            stat_form=req.stat_form,
             channels_per_block=channels_per_block,
             n_groups=n_groups,
             fast_reduce=fast_reduce,
@@ -704,7 +728,6 @@ def _make_flat_infer_candidate(
             vec=vec,
             unroll=unroll,
             aligned=aligned,
-            stat_form=req.stat_form,
             dtype=_bn_dtype(req.dtype),
             out_dtype=req.out_dtype_name,
             wave_size=ArchTarget.from_gfx(req.arch).wave_size,
@@ -1237,11 +1260,9 @@ class BatchNormNhwcCandidate:
         self,
         dtype: str,
         arch: str,
-        stat_form: str = "var_eps",
         out_dtype: str = "",
     ) -> _bn.BatchNorm2DNhwcSpec:
         return _bn.BatchNorm2DNhwcSpec(
-            stat_form=stat_form,
             mode=self.mode,
             block_size=self.block_size,
             tx=self.tx,
@@ -1270,12 +1291,11 @@ class BatchNormNhwcCandidate:
         w: int,
         dtype: str,
         arch: str,
-        stat_form: str = "var_eps",
         out_dtype: str = "",
     ) -> Tuple[_bn.BatchNorm2DNhwcPlan, ...]:
         if self.f32_only and _bn_dtype(dtype) != "f32":
             return ()
-        spec = self.spec(dtype, arch, stat_form, out_dtype)
+        spec = self.spec(dtype, arch, out_dtype)
         if not _bn.is_valid_nhwc_spec(spec, arch)[0]:
             return ()
         return _bn.batchnorm2d_nhwc_plans(spec, self.variant, n, c, h, w)

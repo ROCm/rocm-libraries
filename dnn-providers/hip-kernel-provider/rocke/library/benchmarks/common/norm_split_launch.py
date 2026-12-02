@@ -39,11 +39,17 @@ def fwd_stat_values(bufs) -> dict:
 
 def infer_stat_values(bufs, stat_form: str = "var_eps", eps: float = 1e-5) -> dict:
     """Statistic arguments of an inference launch (``rm`` = mean, ``rv`` = variance
-    for ``var_eps`` or inverse standard deviation for ``inv_var``)."""
+    for ``var_eps`` or inverse standard deviation for ``inv_var``). Every inference
+    kernel takes both ``eps`` and the runtime ``inv_var`` flag."""
+    from rocke.dispatch.families.batchnorm import infer_flag
+
     p = lambda k: bufs[k].data_ptr()  # noqa: E731
-    if stat_form == "inv_var":
-        return {"Mean": p("rm"), "InvVar": p("rv")}
-    return {"Mean": p("rm"), "Var": p("rv"), "eps": eps}
+    return {
+        "Mean": p("rm"),
+        "VarOrInvVar": p("rv"),
+        "eps": eps,
+        "inv_var": infer_flag(stat_form),
+    }
 
 
 def split_plan_label(cand: Any, plan: Any) -> str:
