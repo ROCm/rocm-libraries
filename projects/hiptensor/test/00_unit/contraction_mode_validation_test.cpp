@@ -33,7 +33,9 @@
 // that the Composable Kernel contraction kernels cannot address (no M or no N mode, more modes in
 // a group than the kernels have slots for, or a complex contraction whose C is laid out
 // differently from D) are created, but hiptensorCreatePlan and hiptensorEstimateWorkspaceSize
-// return NOT_SUPPORTED for them, and the plan handle is left unchanged. No kernel is launched.
+// return NOT_SUPPORTED for them, and the plan handle is left unchanged. Creating a plan with
+// HIPTENSOR_ALGO_DEFAULT times the candidate kernels on the tiny tensors of the problem, with the
+// workspace that hiptensorEstimateWorkspaceSize reports.
 
 #include <gtest/gtest.h>
 #include <hiptensor/hiptensor.h>
@@ -167,11 +169,16 @@ namespace
                                                      HIPTENSOR_COMPUTE_DESC_32F);
         }
 
-        hiptensorStatus_t estimateWorkspace()
+        hiptensorStatus_t estimateWorkspace(uint64_t* workspaceSize = nullptr)
         {
-            uint64_t workspaceSize = 0;
-            return hiptensorEstimateWorkspaceSize(
-                mHandle, mOpDesc, mPref, HIPTENSOR_WORKSPACE_DEFAULT, &workspaceSize);
+            uint64_t size   = 0;
+            auto     status = hiptensorEstimateWorkspaceSize(
+                mHandle, mOpDesc, mPref, HIPTENSOR_WORKSPACE_DEFAULT, &size);
+            if(workspaceSize != nullptr)
+            {
+                *workspaceSize = size;
+            }
+            return status;
         }
 
         // Plan creation and the workspace estimate both refuse the operation in mOpDesc, and
@@ -181,7 +188,7 @@ namespace
             EXPECT_EQ(estimateWorkspace(), HIPTENSOR_STATUS_NOT_SUPPORTED);
 
             hiptensorPlan_t plan = kSentinelPlan;
-            EXPECT_EQ(hiptensorCreatePlan(mHandle, &plan, mOpDesc, mPref, uint64_t(1) << 30),
+            EXPECT_EQ(hiptensorCreatePlan(mHandle, &plan, mOpDesc, mPref, 0),
                       HIPTENSOR_STATUS_NOT_SUPPORTED);
             EXPECT_EQ(plan, kSentinelPlan);
             if(plan != kSentinelPlan && plan != nullptr)
@@ -190,13 +197,16 @@ namespace
             }
         }
 
-        // Plan creation and the workspace estimate both accept the operation in mOpDesc.
+        // Plan creation and the workspace estimate both accept the operation in mOpDesc. The plan
+        // is given the estimated workspace, which bounds the workspace buffer allocated while the
+        // candidate kernels are timed.
         void expectPlanCreated()
         {
-            EXPECT_EQ(estimateWorkspace(), HIPTENSOR_STATUS_SUCCESS);
+            uint64_t workspaceSize = 0;
+            ASSERT_EQ(estimateWorkspace(&workspaceSize), HIPTENSOR_STATUS_SUCCESS);
 
             hiptensorPlan_t plan = nullptr;
-            EXPECT_EQ(hiptensorCreatePlan(mHandle, &plan, mOpDesc, mPref, uint64_t(1) << 30),
+            EXPECT_EQ(hiptensorCreatePlan(mHandle, &plan, mOpDesc, mPref, workspaceSize),
                       HIPTENSOR_STATUS_SUCCESS);
             if(plan != nullptr)
             {
