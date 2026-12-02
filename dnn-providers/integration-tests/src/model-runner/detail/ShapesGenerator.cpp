@@ -95,6 +95,8 @@ struct ValueItem
     std::uint64_t minCost = 0;
     // The cost of the item's case before the shrink; 0 before the first build.
     std::int64_t rawCost = 0;
+    // The ceiling under which the item last got its case; 0 before.
+    std::uint64_t ceiling = 0;
     bool done = false;
 };
 
@@ -104,9 +106,6 @@ struct Pass
     std::string value;
     Value context;
     std::uint64_t cases = 0;
-    // The index of the context setting in the span's shape settings and of its value, or -1.
-    int contextSetting = -1;
-    std::size_t contextValue = 0;
 };
 
 // The state of the tiers that share one set of settings.
@@ -200,7 +199,9 @@ struct Span
         return state[i] == 1 && !covered[i];
     }
 
-    void cover(const std::vector<int>& indices)
+    // Marks the pairs of the case covered. A pair covered for the first time takes `limit` as
+    // the ceiling it was served under.
+    void cover(const std::vector<int>& indices, std::uint64_t limit)
     {
         for(std::size_t a = 0; a < indices.size(); ++a)
         {
@@ -211,6 +212,7 @@ struct Span
                     const std::uint64_t i = pairIndex(a, indices[a], b, indices[b]);
                     state[i] = 1;
                     covered[i] = true;
+                    ceiling[i] = ceiling[i] == 0 ? limit : ceiling[i];
                 }
             }
         }
@@ -331,7 +333,7 @@ struct Span
         }
         if(contexts.empty())
         {
-            passes.push_back({"none", "", {}, 0, -1, 0});
+            passes.push_back({"none", "", {}, 0});
             addPassItems(base, contexts, false);
             return;
         }
@@ -360,8 +362,7 @@ struct Span
                     const Value& context = values[idx(k)][i];
                     if(rank(i) == level)
                     {
-                        passes.push_back(
-                            {settingName(idx(k)), valueName(context), context, 0, k, i});
+                        passes.push_back({settingName(idx(k)), valueName(context), context, 0});
                         addPassItems(base, contexts, level > 0);
                     }
                 }
@@ -405,7 +406,7 @@ struct Span
     std::vector<std::uint64_t> minCost;
     // The cost of the pair's case before the shrink.
     std::vector<std::int64_t> rawCost;
-    // The ceiling under which the pair last got a case of its own; 0 before.
+    // The ceiling under which the pair was first covered or last got a case of its own; 0 before.
     std::vector<std::uint64_t> ceiling;
     std::vector<Pass> passes;
     std::vector<ValueItem> items;
@@ -499,22 +500,17 @@ public:
     }
 
 private:
-    // True when the cost fits the ceiling of the tier below `t`. Every cost fits below quick.
-    bool fitsBelow(std::int64_t cost, std::size_t t) const
-    {
-        return t == 0 || fits(cost, _model.costLimits[t - 1]);
-    }
-
     // Each item runs once per tier. An item with a case so far runs again only when its case
-    // before the shrink is above the ceiling of the tier below. Its new case must then be above
-    // that ceiling too.
+    // before the shrink is above the ceiling under which it got that case. Its new case must then
+    // be above that ceiling too.
     bool nextValueCase(Span& s, std::size_t t, Case& out)
     {
         const std::uint64_t limit = _model.costLimits[t];
         for(; s.itemCursor < s.items.size(); ++s.itemCursor)
         {
             ValueItem& item = s.items[s.itemCursor];
-            const bool grow = item.done && !fitsBelow(item.rawCost, t);
+            const bool grow = item.done && item.ceiling > 0 && item.ceiling < limit
+                              && !fits(item.rawCost, item.ceiling);
             if((item.done && !grow) || item.minCost > limit)
             {
                 continue;
@@ -541,21 +537,13 @@ private:
                 }
                 continue;
             }
-            if(grow && fitsBelow(cost, t))
+            if(grow && fits(cost, item.ceiling))
             {
                 continue;
             }
             item.done = true;
-            const Pass& pass = s.passes[item.pass];
-            if(pass.contextSetting >= 0 && item.setting >= 0)
-            {
-                s.ceiling[s.pairIndex(idx(pass.contextSetting),
-                                      static_cast<int>(pass.contextValue),
-                                      idx(item.setting),
-                                      static_cast<int>(item.value))]
-                    = limit;
-            }
-            s.cover(s.valueIndices(c));
+            item.ceiling = limit;
+            s.cover(s.valueIndices(c), limit);
             if(_seen.insert(caseKeyOf(_model, c)).second)
             {
                 if(!grow)
@@ -589,7 +577,7 @@ private:
     }
 
     // The first sweep covers open pairs. Above quick, a second sweep takes the covered pairs
-    // whose case before the shrink is above the ceiling of the tier below, as the value step
+    // whose case before the shrink is above the ceiling they were served under, as the value step
     // does. A pair gets at most one case of its own per tier.
     bool admits(const Span& s, std::uint64_t i, std::size_t t) const
     {
@@ -598,8 +586,9 @@ private:
         {
             return false;
         }
-        return s.sweep == 0 ? !s.covered[i]
-                            : s.covered[i] && s.ceiling[i] < limit && !fitsBelow(s.rawCost[i], t);
+        return s.sweep == 0
+                   ? !s.covered[i]
+                   : s.covered[i] && s.ceiling[i] < limit && !fits(s.rawCost[i], s.ceiling[i]);
     }
 
     bool nextPairCase(Span& s, std::size_t t, Case& out)
@@ -634,13 +623,13 @@ private:
                         s.minCost[i] = static_cast<std::uint64_t>(cost);
                         continue;
                     }
-                    if(s.sweep == 1 && fitsBelow(cost, t))
+                    if(s.sweep == 1 && fits(cost, s.ceiling[i]))
                     {
                         continue;
                     }
                     std::vector<int> indices = s.valueIndices(c);
                     s.extend(c, indices, locked, limit);
-                    s.cover(indices);
+                    s.cover(indices, limit);
                     s.covered[i] = true;
                     s.ceiling[i] = limit;
                     if(_seen.insert(caseKeyOf(_model, c)).second)

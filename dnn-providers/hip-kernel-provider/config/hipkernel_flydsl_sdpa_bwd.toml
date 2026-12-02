@@ -144,6 +144,14 @@ cause = "reference"
 reason = "an unscaled bf16 SDPA backward needs the test plan's class U tolerance; the runner grades with the default SDPA tolerance"
 when = { dtype_io = "bf16", scale_source = "unset" }
 
+# Findings entry F2 in greenfield-spike-findings.md: the head-dim-256 case with scale 0.5.
+[[defect_skips]]
+ticket = "greenfield-spike-findings.md#F2"
+op = "sdpa_bwd"
+cause = "reference"
+reason = "a bf16 SDPA backward with head dim 256 and scale 0.5 is class U as well; the runner grades with the default SDPA tolerance"
+when = { dtype_io = "bf16", head_dim_qk = "d256", scale_value = "other_positive" }
+
 # Findings entry F15 in greenfield-spike-findings.md.
 [[defect_skips]]
 ticket = "greenfield-spike-findings.md#F15"

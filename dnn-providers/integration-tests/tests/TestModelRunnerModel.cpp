@@ -1736,6 +1736,34 @@ TEST(TestModelRunnerShapesGenerator, HigherTiersGrowValuesAndPairs)
               (std::set<std::string>{"bf16+fp32", "fp16+bf16", "fp32+bf16", "fp32+fp32"}));
 }
 
+TEST(TestModelRunnerShapesGenerator, PairsThatACappedTierDidNotReachGrowInTheNextTier)
+{
+    std::string keys = SHAPE_KEYS;
+    replaceOnce(keys, "shape_contexts: [dtype_out]\n", "");
+    const mr::Model model = mr::parseModel(
+        shapesModel(keys, "{quick: 100, standard: 101, comprehensive: 300, full: 400}"), "unit");
+    mr::Case base = model.baseCase();
+    base[static_cast<std::size_t>(model.axisIndex("size_class"))]
+        = valueOf(model, "size_class", "large");
+    const ShapesRun run = runShapes(model, base);
+    ASSERT_GE(run.tierEnds.size(), 1u);
+    std::set<std::string> oneLarge;
+    for(std::size_t p = 0; p < run.cases.size(); ++p)
+    {
+        const mr::Case& c = run.cases[p];
+        EXPECT_LE(static_cast<std::uint64_t>(mr::caseCost(model, c)),
+                  model.costLimits[run.tiers[p]])
+            << p;
+        if(valueAt(model, c, "heads") == "one" && valueAt(model, c, "size_class") == "large")
+        {
+            oneLarge.insert(valueAt(model, c, "dtype") + "+" + valueAt(model, c, "dtype_out"));
+        }
+    }
+    EXPECT_EQ(
+        oneLarge,
+        (std::set<std::string>{"bf16+bf16", "bf16+fp32", "fp16+bf16", "fp32+bf16", "fp32+fp32"}));
+}
+
 namespace
 {
 
