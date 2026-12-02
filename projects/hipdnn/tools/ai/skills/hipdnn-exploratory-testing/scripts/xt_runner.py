@@ -267,19 +267,36 @@ def counted_call(ctx, share, command, *args, out="", state="submitted"):
 
 
 def prepare_call(ctx, share, head, variant):
-    """Admit, call the runner's `prepare` and record each job it newly lists; print its output."""
+    """Admit, call the runner's `prepare`, record and count each job it newly lists; print its output.
+
+    A failed `prepare` still records and counts the jobs it listed (one job when the
+    listing fails too, since the remote job may exist) before the error is re-raised.
+    """
     with ctx.lock():
         admit(ctx, share)
         before = {j for j, _ in listed_jobs(ctx)}
-        stdout = ctx.call("prepare", head, variant)
-        new = [
-            (j, s)
-            for j, s in listed_jobs(ctx)
-            if j not in before and locate_job(ctx.run, j) is None
-        ]
+        failure = None
+        try:
+            stdout = ctx.call("prepare", head, variant)
+        except RunnerFailed as err:
+            failure, stdout = err, ""
+        try:
+            new = [
+                (j, s)
+                for j, s in listed_jobs(ctx)
+                if j not in before and locate_job(ctx.run, j) is None
+            ]
+        except xs.XtError:
+            if failure is None:
+                raise
+            count_jobs(ctx, share, 1)
+            raise failure
+        default = "failed" if failure else "submitted"
         for j, s in new:
-            record_job(ctx, share, j, s or "submitted")
+            record_job(ctx, share, j, s or default)
         count_jobs(ctx, share, len(new))
+        if failure is not None:
+            raise failure
     sys.stdout.write(stdout)
 
 

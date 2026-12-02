@@ -334,6 +334,58 @@ def test_prepare_refused_past_the_share_does_not_call_the_runner(
     assert calls(fake) == []
 
 
+PREPARE_FAILS = """#!/bin/sh
+root=$(dirname "$0")
+case "$3" in
+  prepare)
+    touch "$root/prepared"
+    echo half-made > "$root/job-x"
+    echo "prepare broke" >&2
+    exit 1;;
+  list)
+    if [ -f "$root/prepared" ] && [ -f "$root/list-fails" ]; then echo "list broke" >&2; exit 1; fi
+    ls "$root" | grep '^job-' | sed 's/$/ running/';;
+  *) exit 2;;
+esac
+"""
+
+
+def failing_prepare_run(tmp_path, list_fails):
+    bad = tmp_path / "bad-runner"
+    bad.write_text(PREPARE_FAILS)
+    bad.chmod(0o755)
+    if list_fails:
+        (tmp_path / "list-fails").write_text("")
+    return fx.make_run_dir(
+        tmp_path, "cycle 1 testing wave 1", runners=(f"alpha {bad} --arch gfx942",)
+    )
+
+
+def test_a_failing_prepare_records_and_counts_the_jobs_it_listed(
+    xr, xs, tmp_path, capsys
+):
+    run = failing_prepare_run(tmp_path, list_fails=False)
+    assert prepare(xr, run) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("xt_runner.py prepare: runner alpha prepare exited 1")
+    meta = xs.parse_pin((run / "c1" / "jobs" / "job-x" / "JOB").read_text())
+    assert (meta["runner"], meta["share"], meta["state"]) == (
+        "alpha",
+        "orchestrator",
+        "running",
+    )
+    assert counters(xs, run) == (0, 1)
+
+
+def test_a_failing_prepare_with_a_failing_list_counts_one_job(xr, xs, tmp_path, capsys):
+    run = failing_prepare_run(tmp_path, list_fails=True)
+    assert prepare(xr, run) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("xt_runner.py prepare: runner alpha prepare exited 1")
+    assert counters(xs, run) == (0, 1)
+    assert list((run / "c1" / "jobs").glob("*/JOB")) == []
+
+
 def test_fetch_validates_and_copies_outcomes(xr, tmp_path, fake, capsys):
     run = make_run(tmp_path, fake)
     out = tmp_path / "evidence-out"
