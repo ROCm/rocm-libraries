@@ -21,20 +21,54 @@ engine (RFC 0021) with a shared workspace (`ws.bytes`):
 - dtype: bf16, fp16. head_size: 32, 64, 128. Layouts: BSHD, BHSD, THD. Masks: none, causal
   (top-left, bottom-right), sliding window. dQ: atomic, split (gfx950).
 
+## The dense family
+
+rocKE's dense SDPA backward is a faster path inside cells the general family already declares,
+with its shape baked into the code object: one kernel per (sequence lengths, head counts, head
+size, layout, mask). The engine offers it as an extra kernel of the `main` slot rather than a
+route of its own, so the ranker chooses between dense and general for a shape and the overlay
+can never add or remove a served cell.
+
+- **Catalog model.** Only the tuned dense keys of `DENSE_BWD_TUNED` are shipped, as exact-shape
+  kernels in `dense_{arch}` / `dense_splitdq_{arch}` packs. Every other shape stays on general.
+  A run-time-shaped dense backward (lengths and head counts as kernargs, one bucketed catalog)
+  was considered and is out of scope: it loses the compile-time band classification the dense
+  shell's speed rests on, so it is a new kernel body rather than a packaging choice. See the
+  backward design doc 8.2.
+- **What a dense row states.** `family = dense` plus the shape it was compiled for; a general
+  row states the wildcard (`0` / `""`). The shape fields are not pinned class fields, because a
+  pinned equality cannot express "any shape": `resolveCandidate` gates the shape instead.
+- **Admission.** A dense kernel is offered only where its plan reproduces the engine's own
+  (always general) pick's prep launch and workspace, since the slot shares one of each. A dense
+  configuration that wins on another `dq_mode`, `dkv_mode` or `g_split` cannot be served here,
+  which is why the sweep has an engine-pinned lane (`--dense-engine-pin`).
+- **Not offered.** Persistent dense kernels: the grid is sized from the device CU count, which
+  no hipDNN request carries (`DENSE_PERSISTENT` in `dispatch/attention_bwd/hipdnn.py`).
+- **Today the packs are empty.** No tuned dense key is admissible yet, so no dense kernel
+  ships; `hipdnn_catalog.dense_declines(arch)` gives the reason per key.
+
 ## Main-slot ranking
 
 The main slot's `sort_kernel_catalog` binds the native scorer as `default`
 (`attention_general_bwd_main.uhd.json`, symbol `hipkernel.attention_general_bwd.main_score`):
 the engine's own pick (rocKE's policy, the most specific tuned entry else the class default)
-first, then priority and id. On gfx942 and gfx950 a trained model ranks the main candidates
-instead, bound as `"gfx942": [...]`, `"gfx950": [...]` beside `default`. The models are under
+first, then priority and id. The prep slot has one candidate per graph and no ranker.
+
+**No trained model is bound today.** The main slot's KMD gained the `family` and dense shape
+fields and the `family_id` knob, which changed every arch's catalog fingerprint and took the
+knob vector from seven to eight, so the gfx942 and gfx950 models trained before that no longer
+match the catalog they were trained on. The slot ranks by its native score until they are
+retrained and bound again in `descriptor-packaging/tools/general_bwd_trained_rankers.yaml`.
+The description below is of those models, and is what a retrain reproduces.
+
+A bound model lives under
 `heuristics/0bd5a4d5-70c4-4e48-9da8-6edc0f174b06/main/sort_kernel_catalog/<arch>/`:
-`heuristic.uhd.json` in git, `model.bin` in DVC (`model.bin.dvc`, remote `ingestor`). The prep
-slot has one candidate per graph and no ranker.
+`heuristic.uhd.json` in git, `model.bin` in DVC (`model.bin.dvc`, remote `ingestor`).
 
 - Metric-less tree rankers (`tree_data`). Each model reads a subset of the main slot's knobs
   (`main_block_n`, `tuning_key_id`, `head_pack_on`, `lb_mirror_on`, `lb_interleave_on`,
-  `worklist_on`, `static_scale_id`: int restatements of the KMD's choice fields) and of the
+  `worklist_on`, `static_scale_id`, `family_id`: int restatements of the KMD's choice fields,
+  the last of them dense against general for the graph's shape) and of the
   graph features (shapes, data type, mask class, and for gfx942 the engine pick's tile and
   tuned key); the exact list is the model's `features_signature` in its `heuristic.uhd.json`
   and differs per arch. The label is `robustMeanMs` of `hipdnn_bench --sweep`, warm cache.

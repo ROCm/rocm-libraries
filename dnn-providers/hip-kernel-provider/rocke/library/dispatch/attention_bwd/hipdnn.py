@@ -213,6 +213,10 @@ DENSE_UNTUNED = "DENSE_UNTUNED"  # the shape is not a tuned dense key
 DENSE_UNPLANNABLE = "DENSE_UNPLANNABLE"  # the dense plan itself refused
 DENSE_PREP = "DENSE_PREP"  # another prep launch than the engine's pick
 DENSE_WORKSPACE = "DENSE_WORKSPACE"  # another workspace than the engine's pick
+# A persistent dense grid is sized from the device's CU count, which it takes as the
+# num_persistent kernarg. No hipDNN request carries one, so the engine never offers a
+# persistent dense kernel and its C++ half plans the non-persistent grid only.
+DENSE_PERSISTENT = "DENSE_PERSISTENT"
 
 
 @functools.cache
@@ -309,6 +313,8 @@ def engine_dense_verdict(
         return DENSE_UNPLANNABLE, str(exc), None
     if plan.route != "dense":
         raise AssertionError("the dense plan reports another route")
+    if plan.specs["dense"].persistent:
+        return DENSE_PERSISTENT, "a persistent dense grid needs a CU count", None
     code, detail = dense_admissible(general, plan)
     return (code, detail, plan) if code == "OK" else (code, detail, None)
 

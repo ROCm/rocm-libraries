@@ -736,6 +736,15 @@ struct RowKey
     bool mainWorklist = false;
     int64_t mainStaticScale = 0;
     int64_t narrowVec = 1;
+    // Which family's row to take. A dense row shares its class with the general rows, so
+    // without this the lookup would return whichever the catalog lists first. The engine's
+    // own pick is always GENERAL; only a candidate names DENSE, and it names its shape too.
+    generated::Family family = generated::Family::GENERAL;
+    int64_t seqlenQ = 0;
+    int64_t seqlenKv = 0;
+    int64_t numQueryHeads = 0;
+    int64_t numKvHeads = 0;
+    generated::Layout layout = generated::Layout::NONE;
 };
 
 inline const generated::CatalogRow* catalogRowFor(const RowKey& key, const ArchTraits& traits)
@@ -747,7 +756,10 @@ inline const generated::CatalogRow* catalogRowFor(const RowKey& key, const ArchT
            && row.mask == key.mask && row.dq == key.dq && row.headPack == key.headPack
            && row.lbMirror == key.lbMirror && row.lbInterleave == key.lbInterleave
            && row.tuningKeyId == key.tuningKeyId && row.mainWorklist == key.mainWorklist
-           && row.mainStaticScale == key.mainStaticScale && row.prepNarrowVec == key.narrowVec)
+           && row.mainStaticScale == key.mainStaticScale && row.prepNarrowVec == key.narrowVec
+           && row.family == key.family && row.seqlenQ == key.seqlenQ && row.seqlenKv == key.seqlenKv
+           && row.numQueryHeads == key.numQueryHeads && row.numKvHeads == key.numKvHeads
+           && row.layout == key.layout)
         {
             return &row;
         }
@@ -1178,8 +1190,72 @@ inline std::variant<LaunchPlan, std::string>
                       std::move(std::get<std::vector<Kernarg>>(ordered))};
 }
 
+/// The dense main kernel (`rocke.attn_dense_bwd.v1`). The dense route is the general plan
+/// with this launch swapped in: prep, the converts, the workspace and the scale multipliers
+/// are the general family's, so every value here is one the general plan already computed.
+/// The shape is a compile-time constant of the kernel, which is why no length, stride or
+/// head count is a kernarg: only the batch is. O and LSE are passed but never dereferenced.
+inline KernargValues denseMainKernargs(const PlanValues& p)
+{
+    const auto& in = *p.in;
+    KernargValues v;
+    v.pointer("Q", "q");
+    v.pointer("K", "k");
+    v.pointer("V", "v");
+    v.pointer("O", "o");
+    v.pointer("dO", "do");
+    v.pointer("LSE", "lse");
+    v.pointer("dK", p.atomicKv ? "" : "dk");
+    v.pointer("dV", p.atomicKv ? "" : "dv");
+    v.pointer("WS_LSE2", ROLE_LSE2);
+    v.pointer("WS_DSUM", ROLE_DSUM);
+    v.pointer("WS_DQ", p.workspaceRole("dq_acc", ROLE_DQ_ACC));
+    v.pointer("WS_DK", p.workspaceRole("dk_acc", ROLE_DK_ACC));
+    v.pointer("WS_DV", p.workspaceRole("dv_acc", ROLE_DV_ACC));
+    v.real("scale_log2", p.scaleLog2);
+    v.real("ds_mult", p.mults.ds);
+    v.real("dk_mult", p.mults.dk);
+    v.real("dq_mult", p.mults.dq);
+    v.integer("batch", in.b);
+    v.integer("g_split", p.gSplit);
+    v.integer("lb_order", static_cast<int64_t>(p.lbOrder));
+    // mirror pairing is not built on the dense route
+    v.integer("pair", 0);
+    v.integer("xcd_n", 0);
+    v.integer("xcd_chunk", 0);
+    // persistent dense kernels are not in the catalog (see the Python adapter's
+    // DENSE_PERSISTENT decline), so the grid is never the persistent one
+    v.integer("num_persistent", 0);
+    return v;
+}
+
+/// The dense split-dQ kernel (`rocke.attn_dense_bwd_dq.v1`), which replaces the general
+/// split-dQ launch under `dq_mode = "split"`. Its multipliers are the general dQ launch's
+/// (the dQ convert's folded into dq_mult).
+inline KernargValues denseDqKernargs(const PlanValues& p)
+{
+    const auto& in = *p.in;
+    KernargValues v;
+    v.pointer("Q", "q");
+    v.pointer("K", "k");
+    v.pointer("V", "v");
+    v.pointer("dO", "do");
+    v.pointer("dQ", "dq");
+    v.pointer("WS_LSE2", ROLE_LSE2);
+    v.pointer("WS_DSUM", ROLE_DSUM);
+    v.real("scale_log2", p.scaleLog2);
+    v.real("ds_mult", p.mults.ds);
+    v.real("dq_mult", p.mults.dq);
+    v.integer("batch", in.b);
+    v.integer("xcd_n", 0);
+    v.integer("xcd_chunk", 0);
+    return v;
+}
+
 /// The launches of a plan in order: prep, main, dq (split dQ kernel or the dQ convert), then
-/// the dK and dV converts when dK/dV accumulate atomically.
+/// the dK and dV converts when dK/dV accumulate atomically. A dense row swaps its own kernel
+/// and ABI into the main launch, and into the dq launch under split dQ; every other launch is
+/// the general family's.
 inline std::variant<std::vector<LaunchPlan>, std::string> launchesOf(const PlanValues& p)
 {
     const auto& in = *p.in;
@@ -1193,12 +1269,21 @@ inline std::variant<std::vector<LaunchPlan>, std::string> launchesOf(const PlanV
                                row.prepThreads,
                                generated::ABI_PREP,
                                prepKernargs(p)));
-    built.push_back(launchPlan(Launch::MAIN,
-                               row.mainKernel,
-                               {p.gx, p.units * p.gSplit, in.b},
-                               row.mainThreads,
-                               generated::ABI_MAIN,
-                               mainKernargs(p)));
+    const bool dense = row.family == generated::Family::DENSE;
+    // The dense grid is one CTA per (kv tile, kv head x g_split, batch): the kv-tile count
+    // is `ceil(S_kv / block_n)`, which is `p.gx` on the general route too.
+    built.push_back(dense ? launchPlan(Launch::MAIN,
+                                       row.mainKernel,
+                                       {p.gx, in.hK * p.gSplit, in.b},
+                                       row.mainThreads,
+                                       generated::ABI_DENSE,
+                                       denseMainKernargs(p))
+                          : launchPlan(Launch::MAIN,
+                                       row.mainKernel,
+                                       {p.gx, p.units * p.gSplit, in.b},
+                                       row.mainThreads,
+                                       generated::ABI_MAIN,
+                                       mainKernargs(p)));
     const auto convert = [&p, &in, &row](Launch launch, int64_t heads, int64_t sMax) {
         return launchPlan(launch,
                           row.convertKernel,
@@ -1209,8 +1294,18 @@ inline std::variant<std::vector<LaunchPlan>, std::string> launchesOf(const PlanV
     };
     if(row.dq == generated::DqMode::SPLIT)
     {
-        built.push_back(launchPlan(
-            Launch::DQ, row.dqKernel, p.dqGrid, row.dqThreads, generated::ABI_DQ, dqKernargs(p)));
+        built.push_back(dense ? launchPlan(Launch::DQ,
+                                           row.dqKernel,
+                                           p.dqGrid,
+                                           row.dqThreads,
+                                           generated::ABI_DENSE_DQ,
+                                           denseDqKernargs(p))
+                              : launchPlan(Launch::DQ,
+                                           row.dqKernel,
+                                           p.dqGrid,
+                                           row.dqThreads,
+                                           generated::ABI_DQ,
+                                           dqKernargs(p)));
     }
     else
     {
@@ -1241,6 +1336,14 @@ struct Selection
 {
     const generated::TunedKey* tuned = nullptr;
     std::optional<bool> headPack;
+    // The family and compile-time shape a candidate names. Left at the general wildcard for
+    // the engine's own pick, which is always the general family's.
+    generated::Family family = generated::Family::GENERAL;
+    int64_t seqlenQ = 0;
+    int64_t seqlenKv = 0;
+    int64_t numQueryHeads = 0;
+    int64_t numKvHeads = 0;
+    generated::Layout layout = generated::Layout::NONE;
 };
 
 /// The tuned entry of @p arch named by @p id (the catalog's `tuning_key` code), or nullptr.
@@ -1373,6 +1476,12 @@ inline std::variant<Plan, Decline>
     rowKey.mainWorklist = p.useWorklist;
     rowKey.mainStaticScale = staticScale;
     rowKey.narrowVec = narrowVec;
+    rowKey.family = selection.family;
+    rowKey.seqlenQ = selection.seqlenQ;
+    rowKey.seqlenKv = selection.seqlenKv;
+    rowKey.numQueryHeads = selection.numQueryHeads;
+    rowKey.numKvHeads = selection.numKvHeads;
+    rowKey.layout = selection.layout;
     p.row = catalogRowFor(rowKey, traits);
     if(p.row == nullptr)
     {
@@ -1693,6 +1802,13 @@ inline std::variant<Plan, Decline> resolveCandidate(const PlanInput& in,
         return unavailable(
             "engine policy: the tuned entry was tuned for another performance class (the planner "
             "builds this row)");
+    }
+    // A dense kernel bakes its shape into the code object, so it serves that shape alone.
+    if(selection.family == generated::Family::DENSE
+       && (selection.seqlenQ != in.sQ || selection.seqlenKv != in.sKv
+           || selection.numQueryHeads != in.hQ || selection.numKvHeads != in.hK))
+    {
+        return unavailable("the dense candidate was compiled for another shape");
     }
     auto result = resolvePlan(in, traits, selection);
     if(auto* decline = std::get_if<Decline>(&result))
