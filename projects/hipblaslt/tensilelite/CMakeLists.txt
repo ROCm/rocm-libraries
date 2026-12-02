@@ -105,6 +105,7 @@ set(TENSILELITE_HOST_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/Utils.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/hip/HipHardware.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/hip/HipSolutionAdapter.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/hip/HipUtils.cpp"
 )
 set(TENSILELITE_HOST_MSGPACK_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/msgpack/MessagePack.cpp"

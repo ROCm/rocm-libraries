@@ -1974,6 +1974,49 @@ TEST(DataInitializationBoundsCheck, PackedMxOperandsPreserveHostDataAndFloatOutp
     }
 }
 
+TEST(DataInitializationBoundsCheck, PackedRowsSharePartialBytesWithInputGuards)
+{
+    if(DataTypeInfo::Get(rocisa::DataType::Float4).elementSize != 0.5f
+       || DataTypeInfo::Get(rocisa::DataType::Float6).elementSize != 0.75f)
+        GTEST_SKIP() << "requires packed FP4 and FP6 storage";
+    int devices = 0;
+    if(hipGetDeviceCount(&devices) != hipSuccess || devices == 0)
+        GTEST_SKIP() << "DataInitialization allocates HIP buffers";
+
+    for(auto type : {rocisa::DataType::Float4, rocisa::DataType::Float6, rocisa::DataType::BFloat6})
+    {
+        SCOPED_TRACE(static_cast<int>(type));
+        auto args = makeMXLaunchArgs({{3, 8, 1, 64}});
+        setOption(args, "a-type", type);
+        setOption(args, "compute-input-type-A", type);
+        setOption(args, "init-a", InitMode::Zero);
+        setOption(args, "init-mx-a", InitMode::One);
+        setOption(args, "a-strides", std::vector<std::vector<size_t>>{{1, 35}});
+        setOption(args, "bounds-check", TensileLite::Client::BoundsCheckMode::NaN);
+        TensileLite::Client::ClientProblemFactory factory(args);
+        DataInitialization                        init(args, factory);
+        auto const& gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+
+        // Each row has three zero values followed by an all-ones gap.
+        const size_t         bits = type == rocisa::DataType::Float4 ? 4 : 6;
+        std::vector<uint8_t> expected(gemm.a().totalAllocatedBytes(), 0xff);
+        for(size_t row = 0; row < 64; ++row)
+            for(size_t bit = row * 35 * bits; bit < (row * 35 + 3) * bits; ++bit)
+                expected[bit / 8] &= static_cast<uint8_t>(~(1u << (bit % 8)));
+
+        auto cpu = std::dynamic_pointer_cast<TensileLite::ContractionInputs>(
+            init.prepareCPUInputs(gemm));
+        auto gpu = std::dynamic_pointer_cast<TensileLite::ContractionInputs>(
+            init.prepareGPUInputs(gemm));
+        ASSERT_TRUE(cpu && gpu);
+        EXPECT_EQ(std::memcmp(cpu->a, expected.data(), expected.size()), 0);
+        std::vector<uint8_t> actual(expected.size());
+        ASSERT_EQ(hipMemcpy(actual.data(), gpu->a, actual.size(), hipMemcpyDeviceToHost),
+                  hipSuccess);
+        EXPECT_EQ(actual, expected);
+    }
+}
+
 class DataInitializationCanonicalEpoch : public ::testing::TestWithParam<int>
 {
 };
