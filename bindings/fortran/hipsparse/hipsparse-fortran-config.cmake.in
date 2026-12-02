@@ -17,7 +17,7 @@ set(_hipsparse_built_dir "@HIPSPARSE_FORTRAN_COMPILER_DIR@")
 set(_hipsparse_libdir "@PACKAGE_HIPSPARSE_FORTRAN_LIBDIR@")
 set(_hipsparse_incdir "@PACKAGE_HIPSPARSE_FORTRAN_INCLUDEDIR@")
 
-set(hipsparse_FORTRAN_FOUND FALSE)
+set(hipsparse_Fortran_FOUND FALSE)
 
 if(NOT CMAKE_Fortran_COMPILER_LOADED)
   set(hipsparse-fortran_FOUND FALSE)
@@ -133,9 +133,9 @@ endif()
 
 # The target and the .mod directory, for a project that does not want to spell
 # the target's namespace or that passes the paths to another build system.
-set(hipsparse_FORTRAN_LIBRARIES roc::hipsparse_fortran)
-set(hipsparse_FORTRAN_INCLUDE_DIRS "${_hipsparse_incdir}/${_hipsparse_dir}")
+set(hipsparse_Fortran_LIBRARIES roc::hipsparse_fortran)
+set(hipsparse_Fortran_INCLUDE_DIRS "${_hipsparse_incdir}/${_hipsparse_dir}")
 
-set(hipsparse_FORTRAN_FOUND TRUE)
+set(hipsparse_Fortran_FOUND TRUE)
 
 check_required_components(hipsparse-fortran)
