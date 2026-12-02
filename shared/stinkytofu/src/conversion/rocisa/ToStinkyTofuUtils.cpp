@@ -1380,6 +1380,103 @@ void matrixFmtsFromText(const std::string& text, std::string& fmtA, std::string&
     fmtB = grab("matrix_b_fmt:");
 }
 
+// gfx1250 logical-IR migration (W1): the *un-gated* per-matrix input formats for a
+// f8f6f4-family WMMA, keyed on the fine-grained rocisa InstType. This is the neutral
+// "decode the two operand element types" step: it carries no arch gating, so
+// ToStinkyAsmPass can apply the gate (which rocisa mfma.hpp getArgStr bakes in via
+// fp8Fmt / variant checks) in lowering from the forwarded asmCaps + variant + toggle.
+// Non f8f6f4-family types leave both empty (the MFMAData default), so lowering emits
+// no matrix_*_fmt for them -- identical to the old matrixFmtsFromText(toString()) which
+// found nothing to parse. Pairs mirror mfma.hpp getArgStr's HasWMMA_f8f6f4 switch.
+void rawMatrixFmtsFromInstType(rocisa::InstType t, std::string& fmtA, std::string& fmtB) {
+    using IT = rocisa::InstType;
+    auto set = [&](const char* a, const char* b) {
+        fmtA = a;
+        fmtB = b;
+    };
+    switch (t) {
+        case IT::INST_F8:
+            set("MATRIX_FMT_FP8", "MATRIX_FMT_FP8");
+            break;
+        case IT::INST_BF8:
+            set("MATRIX_FMT_BF8", "MATRIX_FMT_BF8");
+            break;
+        case IT::INST_F8_BF8:
+            set("MATRIX_FMT_FP8", "MATRIX_FMT_BF8");
+            break;
+        case IT::INST_BF8_F8:
+            set("MATRIX_FMT_BF8", "MATRIX_FMT_FP8");
+            break;
+        case IT::INST_F6:
+            set("MATRIX_FMT_FP6", "MATRIX_FMT_FP6");
+            break;
+        case IT::INST_BF6:
+            set("MATRIX_FMT_BF6", "MATRIX_FMT_BF6");
+            break;
+        case IT::INST_F6_B6:
+            set("MATRIX_FMT_FP6", "MATRIX_FMT_BF6");
+            break;
+        case IT::INST_B6_F6:
+            set("MATRIX_FMT_BF6", "MATRIX_FMT_FP6");
+            break;
+        case IT::INST_F4:
+            set("MATRIX_FMT_FP4", "MATRIX_FMT_FP4");
+            break;
+        case IT::INST_F8_F4:
+            set("MATRIX_FMT_FP8", "MATRIX_FMT_FP4");
+            break;
+        case IT::INST_F4_F8:
+            set("MATRIX_FMT_FP4", "MATRIX_FMT_FP8");
+            break;
+        case IT::INST_F6_F4:
+            set("MATRIX_FMT_FP6", "MATRIX_FMT_FP4");
+            break;
+        case IT::INST_F4_F6:
+            set("MATRIX_FMT_FP4", "MATRIX_FMT_FP6");
+            break;
+        case IT::INST_F8_F6:
+            set("MATRIX_FMT_FP8", "MATRIX_FMT_FP6");
+            break;
+        case IT::INST_F6_F8:
+            set("MATRIX_FMT_FP6", "MATRIX_FMT_FP8");
+            break;
+        case IT::INST_F8_B6:
+            set("MATRIX_FMT_FP8", "MATRIX_FMT_BF6");
+            break;
+        case IT::INST_B6_F8:
+            set("MATRIX_FMT_BF6", "MATRIX_FMT_FP8");
+            break;
+        case IT::INST_B8_F4:
+            set("MATRIX_FMT_BF8", "MATRIX_FMT_FP4");
+            break;
+        case IT::INST_F4_B8:
+            set("MATRIX_FMT_FP4", "MATRIX_FMT_BF8");
+            break;
+        case IT::INST_B6_F4:
+            set("MATRIX_FMT_BF6", "MATRIX_FMT_FP4");
+            break;
+        case IT::INST_F4_B6:
+            set("MATRIX_FMT_FP4", "MATRIX_FMT_BF6");
+            break;
+        case IT::INST_B8_F6:
+            set("MATRIX_FMT_BF8", "MATRIX_FMT_FP6");
+            break;
+        case IT::INST_F6_B8:
+            set("MATRIX_FMT_FP6", "MATRIX_FMT_BF8");
+            break;
+        case IT::INST_B8_B6:
+            set("MATRIX_FMT_BF8", "MATRIX_FMT_BF6");
+            break;
+        case IT::INST_B6_B8:
+            set("MATRIX_FMT_BF6", "MATRIX_FMT_BF8");
+            break;
+        default:
+            fmtA.clear();
+            fmtB.clear();
+            break;
+    }
+}
+
 void fillLogicalOperands(LogicalInstruction* logical, const rocisa::Instruction* inst,
                          const std::map<std::string, int>& asmCaps, bool hasVgprMsb,
                          GfxArchID archId) {
@@ -1443,22 +1540,28 @@ void applyLogicalPayload(LogicalInstruction* logical, const rocisa::Instruction*
         const int n = mfma->variant.size() > 1 ? mfma->variant[1] : 0;
         const int k = mfma->variant.size() > 2 ? mfma->variant[2] : 0;
         const int blocks = mfma->variant.size() > 3 ? mfma->variant[3] : 1;
-        const bool scaled = mfma->forceScaledWMMA();
-        const bool hasF8 = asmCap(asmCaps, "HasWMMA_f8f6f4") != 0;
+        // gfx1250 logical-IR migration (W1): carry only the neutral, un-gated
+        // per-matrix input formats. The arch-dependent verdicts -- scaled
+        // (forceScaledWMMA), the trailing scale operands, neg_lo width, and whether
+        // the matrix_*_fmt modifier is emitted at all -- are no longer baked in
+        // here; ToStinkyAsmPass re-derives them from the forwarded asmCaps + variant
+        // + the gfx1250-strict toggle. So scaled/scaleOperands/negSrcs are left at
+        // their defaults (lowering ignores the stored values), and fmtA/fmtB hold the
+        // raw operand formats rather than rocisa's already-gated matrix_*_fmt text.
         std::string fmtA;
         std::string fmtB;
-        if (hasF8) matrixFmtsFromText(mfma->toString(), fmtA, fmtB);
-        const int negSrcs = mfma->neg ? (asmCap(asmCaps, "HasWMMA_V1") ? 3 : 2) : 0;
-        logical->setSpecialData(new MFMAData(mfma->typeConvert(mfma->instType),
-                                             mfma->typeConvert(mfma->accType), m, n, k, blocks,
-                                             mfma->mfma1k, mfma->neg, mfma->reuseA, mfma->reuseB,
-                                             fmtA, fmtB, scaled, scaled && hasF8, negSrcs));
+        rawMatrixFmtsFromInstType(mfma->instType, fmtA, fmtB);
+        logical->setSpecialData(new MFMAData(
+            mfma->typeConvert(mfma->instType), mfma->typeConvert(mfma->accType), m, n, k, blocks,
+            mfma->mfma1k, mfma->neg, mfma->reuseA, mfma->reuseB, fmtA, fmtB));
     } else if (const auto* mxmfma = dynamic_cast<const rocisa::MXMFMAInstruction*>(inst)) {
         const int m = mxmfma->variant.size() > 0 ? mxmfma->variant[0] : 0;
         const int n = mxmfma->variant.size() > 1 ? mxmfma->variant[1] : 0;
         const int k = mxmfma->variant.size() > 2 ? mxmfma->variant[2] : 0;
         // Per-matrix input formats (matrix_a_fmt:MATRIX_FMT_FP4 ...) are parsed
-        // back out of the printed instruction, exactly as the MFMA branch does.
+        // back out of the printed instruction. (W1 S1 moved the MFMA branch off
+        // this toString() parse to a neutral instType decode + lowering-side gating;
+        // the MXMFMA branch is the same pattern and will follow in W1 S2.)
         std::string fmtA;
         std::string fmtB;
         matrixFmtsFromText(mxmfma->toString(), fmtA, fmtB);

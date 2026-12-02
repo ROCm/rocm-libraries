@@ -115,8 +115,38 @@ std::string generateMXMFMAMnemonic(int m, int n, int k, int block, const std::st
     return "v_wmma_scale" + blockStr + "_f32_" + variantStr + "_" + instType;
 }
 
+// gfx1250 logical-IR migration (W1): forceScaledWMMA verdict, re-derived in lowering
+// from the forwarded caps instead of being baked in by the rocisa->logical converter.
+// Mirrors rocisa mfma.hpp forceScaledWMMA(): isWMMA(!HasMFMA) && getForceScaledWMMA()
+// && isLowPrecision, where isLowPrecision tests the coarse instType (f8f6f4 / f4).
+bool mfmaScaled(const MFMAData* data, const AsmCapsConfig& caps) {
+    const bool isWMMA = !caps.hasMFMA;
+    const bool isLowPrecision = (data->instType == "f8f6f4") || (data->instType == "f4");
+    return isWMMA && caps.forceScaledWMMA && isLowPrecision;
+}
+
+// gfx1250 f8f6f4-family WMMA: whether the (un-gated) per-matrix formats carried on the
+// logical MFMA should be emitted as matrix_*_fmt modifiers. Reproduces the gating that
+// rocisa mfma.hpp getArgStr bakes into its HasWMMA_f8f6f4 switch -- fp8Fmt for the pure
+// fp8/bf8 pairs, the variant[0]/[1] check for pure f4, and variant[2]>64 otherwise --
+// but from the forwarded caps + variant + the gfx1250-strict toggle. The pair/variant
+// partition is an exact restatement of that per-InstType switch.
+bool emitMatrixFmt(MatrixFmt a, MatrixFmt b, int m, int n, int k, const AsmCapsConfig& caps) {
+    if (!caps.hasWMMA_f8f6f4) return false;
+    if (a == MatrixFmt::NONE && b == MatrixFmt::NONE) return false;
+    const bool useNativeFp8 = caps.hasWMMA_V3 && (k == 128) && !caps.forceScaledWMMA;
+    const int f4_t = caps.hasWMMA_V3 ? 32 : 0;
+    const bool bothFp8Bf8 = (a == MatrixFmt::FP8 || a == MatrixFmt::BF8) &&
+                            (b == MatrixFmt::FP8 || b == MatrixFmt::BF8);
+    const bool bothFp4 = (a == MatrixFmt::FP4) && (b == MatrixFmt::FP4);
+    if (bothFp8Bf8) return (k > 64) && !useNativeFp8;
+    if (bothFp4) return (m < f4_t) && (n < f4_t);
+    return (k > 64);
+}
+
 // Helper to create assembly instruction from IR
-StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch) {
+StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch,
+                                   const AsmCapsConfig& caps) {
     const char* logicalName = irInst->getLogicalName();
 
     // Get the architecture-specific mnemonic
@@ -134,7 +164,7 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch) {
             return nullptr;
         }
         mnemonic = generateMFMAMnemonic(data->accType, data->m, data->n, data->k, data->blocks,
-                                        data->instType, data->mfma1k, arch, data->scaled);
+                                        data->instType, data->mfma1k, arch, mfmaScaled(data, caps));
     } else if (irInst->getOpcode() == logical::SMFMA) {
         const SMFMAData* data = irInst->asSMFMA();
         if (!data) {
@@ -332,7 +362,10 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch) {
     // the operand list becomes acc, a, b, acc2, 0, 0.
     if (irInst->getOpcode() == logical::MFMA) {
         const MFMAData* mfmaData = irInst->asMFMA();
-        if (mfmaData && mfmaData->scaleOperands) {
+        // scaleOperands = scaled && HasWMMA_f8f6f4 (rocisa only appends the two zero
+        // scale sources under getArgStr's HasWMMA_f8f6f4 branch). Re-derived from caps
+        // rather than read off the converter-baked MFMAData flag.
+        if (mfmaData && mfmaScaled(mfmaData, caps) && caps.hasWMMA_f8f6f4) {
             asmInst->addSrcReg(StinkyRegister(0));
             asmInst->addSrcReg(StinkyRegister(0));
         }
@@ -480,20 +513,28 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch) {
                 mod.reuseB = data->reuseB;
                 if (data->neg) {
                     // rocisa MFMAInstruction::getArgStr: HasWMMA_V1 prints
-                    // neg_lo:[1,1,1]; otherwise neg_lo:[1,1]. The adaptor stores
-                    // that width in negSrcs. Any other value keeps the 2-source form.
-                    const int nSrcs = data->negSrcs == 3 ? 3 : 2;
+                    // neg_lo:[1,1,1]; otherwise neg_lo:[1,1]. Re-derived from the
+                    // forwarded cap rather than the converter-baked negSrcs width.
+                    const int nSrcs = caps.hasWMMA_V1 ? 3 : 2;
                     mod.negBits.numSrcs = static_cast<uint8_t>(nSrcs);
                     mod.negBits.negLo = {1, 1, static_cast<uint8_t>(nSrcs == 3 ? 1 : 0)};
                 }
             }
             // gfx1250 f8f6f4-family WMMA carries per-matrix input formats
-            // (matrix_a_fmt:MATRIX_FMT_FP6 ...). Emit them via MatrixFmtModifiers.
+            // (matrix_a_fmt:MATRIX_FMT_FP6 ...). matrixAFmt/matrixBFmt now hold the
+            // raw (un-gated) operand formats; apply rocisa's getArgStr gating here so
+            // the modifier is emitted exactly when the native path would.
             if (data && (!data->matrixAFmt.empty() || !data->matrixBFmt.empty())) {
-                MatrixFmtModifiers fmts;
-                if (!data->matrixAFmt.empty()) fmts.fmtA = parseMatrixFmt(data->matrixAFmt);
-                if (!data->matrixBFmt.empty()) fmts.fmtB = parseMatrixFmt(data->matrixBFmt);
-                asmInst->addModifier<MatrixFmtModifiers>(fmts);
+                const MatrixFmt rawA =
+                    data->matrixAFmt.empty() ? MatrixFmt::NONE : parseMatrixFmt(data->matrixAFmt);
+                const MatrixFmt rawB =
+                    data->matrixBFmt.empty() ? MatrixFmt::NONE : parseMatrixFmt(data->matrixBFmt);
+                if (emitMatrixFmt(rawA, rawB, data->m, data->n, data->k, caps)) {
+                    MatrixFmtModifiers fmts;
+                    fmts.fmtA = rawA;
+                    fmts.fmtB = rawB;
+                    asmInst->addModifier<MatrixFmtModifiers>(fmts);
+                }
             }
         } else if (irInst->getOpcode() == logical::SMFMA) {
             const SMFMAData* data = irInst->asSMFMA();
@@ -564,18 +605,23 @@ class ToStinkyAsmPassImpl : public Pass {
         const GemmTileConfig& tileConfig = passCtx.getGemmTileConfig();
         GfxArchID arch = resolveArchId(tileConfig.arch, tileConfig.archName);
 
+        // gfx1250 logical-IR migration (W1): the MFMA/WMMA-family caps + strict toggle
+        // ToStinkyAsmPass needs to re-derive the MFMA mnemonic / scale-operand /
+        // matrix-fmt verdicts (forwarded from rocisa asmCaps via ModuleOptions).
+        const AsmCapsConfig& caps = passCtx.getAsmCapsConfig();
+
         // Process all basic blocks
         for (BasicBlock& bb : func) {
             // Skip filtered basic blocks
             if (!passCtx.shouldProcessBasicBlock(bb)) continue;
 
-            lowerToAsm(bb, arch);
+            lowerToAsm(bb, arch, caps);
         }
         return PreservedAnalyses::none();
     }
 
    private:
-    void lowerToAsm(BasicBlock& bb, GfxArchID arch) {
+    void lowerToAsm(BasicBlock& bb, GfxArchID arch, const AsmCapsConfig& caps) {
         // Builder used to legalize instructions that have no direct hardware
         // encoding on the target arch (e.g. ds_*_b192 on gfx1250).
         AsmIRBuilder irBuilder(bb, arch);
@@ -592,7 +638,7 @@ class ToStinkyAsmPassImpl : public Pass {
                     barrierData = *data;
 
                 // Lower to assembly
-                StinkyInstruction* asmInst = createAsmFromIR(logicalInst, arch);
+                StinkyInstruction* asmInst = createAsmFromIR(logicalInst, arch, caps);
 
                 if (asmInst) {
                     // Insert assembly instruction before the logical instruction

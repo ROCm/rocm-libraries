@@ -324,6 +324,19 @@ AsmCapsConfig capsFromOptions(std::array<int, 3> arch, const StinkyAsmModule::Mo
     }
     caps.requiresXCntForVolatileVMEM = opts.RequiresXCntForVolatileVMEM;
     caps.enableXnackReplay = opts.EnableXnackReplay;
+
+    // gfx1250 logical-IR migration (W1): the MFMA/WMMA-family caps the
+    // rocisa->logical converter used to read directly off the rocisa asmCaps map.
+    // KernelWriter forwards the same bits through ModuleOptions so ToStinkyAsmPass
+    // can re-derive the MFMA mnemonic / scale-operand / matrix-fmt verdicts.
+    caps.hasMFMA = opts.HasMFMA != 0;
+    caps.hasWMMA_V1 = opts.HasWMMA_V1 != 0;
+    caps.hasWMMA_V3 = opts.HasWMMA_V3 != 0;
+    caps.hasWMMA_f8f6f4 = opts.HasWMMA_f8f6f4 != 0;
+    // Not an isaVersion fact: the v0/strict stepping shares ISA (12,5,0) with base
+    // gfx1250, so it can only be told apart by the build arch name -- the same
+    // signal KernelWriter uses to drive rocIsa::setForceScaledWMMA.
+    caps.forceScaledWMMA = (opts.ArchName == "gfx1250-strict");
     return caps;
 }
 
