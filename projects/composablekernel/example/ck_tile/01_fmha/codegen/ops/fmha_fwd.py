@@ -706,6 +706,7 @@ def api_trait_fmt_args(arch, dtype, hdim, trait: FmhaFwdApiTrait, max_bm0: int) 
 
 
 SINK_ALIAS_DTYPES = ("fp16", "bf16")
+SINK_ALIAS_PIPELINES = ("qr_tdm", "qr_tdm_pingpong")
 SINK_ALIAS_MASKS = ("no", "s_no")
 
 
@@ -713,7 +714,7 @@ def shares_sink_twin(arch, dtype, pipeline: FmhaFwdPipeline) -> bool:
     return (
         arch.name == "gfx125"
         and dtype in SINK_ALIAS_DTYPES
-        and pipeline.tag == "qr_tdm"
+        and pipeline.tag in SINK_ALIAS_PIPELINES
         and pipeline.F_mask in SINK_ALIAS_MASKS
         and pipeline.F_sink == "f"
     )

@@ -33,6 +33,9 @@ from codegen.ops.fmha_fwd import (  # noqa: E402
     KernelComponentFactoryGfx125,
     KernelContext,
     ProblemContext,
+    SINK_ALIAS_DTYPES,
+    SINK_ALIAS_MASKS,
+    SINK_ALIAS_PIPELINES,
     api_trait_fmt_args,
     get_fwd_blobs,
     shares_sink_twin,
@@ -1614,6 +1617,43 @@ class TestGfx125V128Codegen(unittest.TestCase):
         self.assertIn("t.has_sink == false", api)
         self.assertNotIn("sink_size", api)
         self.assertNotIn("a.sink_ptr == nullptr", api)
+
+    def test_alias_slots_call_an_emitted_sink_twin_and_own_no_blob(self):
+        for tag in SINK_ALIAS_PIPELINES:
+            with self.subTest(pipeline=tag):
+                flt = f"*d128_*_{tag}_vr_*"
+                pool, kernels = get_fwd_blobs(["gfx1250"], flt, 0, [128], "simplified")
+                traits = [
+                    t
+                    for by_dtype in pool.pool.values()
+                    for by_hdim in by_dtype.values()
+                    for ts in by_hdim.values()
+                    for t in ts
+                    if t.pipeline_tag == tag
+                ]
+                aliases = [t for t in traits if t.sink_alias]
+                self.assertTrue(aliases)
+                sink_traits = [
+                    k.api_trait()
+                    for k in kernels
+                    if k.F_pipeline.tag == tag and k.F_pipeline.F_sink == "t"
+                ]
+                for t in aliases:
+                    self.assertEqual(t.sink, "f")
+                    self.assertIn(
+                        replace(t, sink="t", sink_alias=False),
+                        sink_traits,
+                        t.dtype + t.mode,
+                    )
+                nsink_blobs = [
+                    k
+                    for k in kernels
+                    if k.F_pipeline.tag == tag
+                    and k.F_pipeline.F_sink == "f"
+                    and k.F_pipeline.F_mask in SINK_ALIAS_MASKS
+                    and k.F_dtype in SINK_ALIAS_DTYPES
+                ]
+                self.assertEqual(nsink_blobs, [])
 
     def test_kernel_body_rejects_unsupported_sink_pack_before_kargs(self):
         check = "fmha_fwd_packed_gqa_sink_supported<k_>(a)"
