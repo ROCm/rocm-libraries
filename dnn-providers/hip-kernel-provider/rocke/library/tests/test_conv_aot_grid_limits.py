@@ -217,5 +217,16 @@ def test_count_jobs_counts_the_3d_copies():
         both = aj.count_jobs(
             dtype="fp32", target=target, directions=(direction,), spatial_dims=(2, 3)
         )
-        # 3-D wgrad jobs also get their uniform_k_decode twin.
-        assert both == (3 if direction == "wgrad" else 2) * flat
+        # 3-D wgrad jobs also get their uniform_k_decode twin, and the fp32
+        # register-prefetch ones a zero-halo X image copy of that.
+        halo = 0
+        if direction == "wgrad":
+            halo = sum(
+                1
+                for j in aj._spatial_jobs(
+                    "wgrad", "gfx950", "fp32", target, aj.CACHE_WGRAD_SPLIT_KS, 4, 3
+                )
+                if j.identity.x_halo_image
+            )
+            assert halo
+        assert both == (3 if direction == "wgrad" else 2) * flat + halo

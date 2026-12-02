@@ -163,6 +163,11 @@ class KernelIdentity:
     # out of the hash while False, like prefetch_addr.
     tf32_global_presplit_a: bool = False
     tf32_global_presplit_b: bool = False
+    # wgrad only (WgradConvSpec.x_halo_image): the X operand is read from a
+    # zero-halo image (the pads folded in; pre-split as well with
+    # tf32_global_presplit_b) written by the halo pre-pass, and the kernel
+    # launches on the haloed problem. Left out of the hash while False.
+    x_halo_image: bool = False
     # wgrad only (WgradConvSpec.xcd_tile_order): the XCD-contiguous tile walk.
     # Left out of the hash while False, like prefetch_addr.
     xcd_tile_order: bool = False
@@ -287,6 +292,8 @@ class KernelIdentity:
         for name in ("tf32_global_presplit_a", "tf32_global_presplit_b"):
             if not fields[name]:
                 del fields[name]
+        if not fields["x_halo_image"]:
+            del fields["x_halo_image"]
         if not fields["xcd_tile_order"]:
             del fields["xcd_tile_order"]
         if not fields["zero_flag"]:
@@ -763,7 +770,11 @@ def identity_supports_problem(
     if (
         identity.direction == "wgrad"
         and not identity.is_direct
-        and (identity.tf32_global_presplit_a or identity.tf32_global_presplit_b)
+        and (
+            identity.tf32_global_presplit_a
+            or identity.tf32_global_presplit_b
+            or identity.x_halo_image
+        )
         and hasattr(problem, "Y")
     ):
         from kernels.common.conv_implicit_gemm_wgrad import (
@@ -876,6 +887,7 @@ IDENTITY_CAPABILITY_FIELDS = (
     # wgrad TF32 global pre-split binaries are offered by filter reuse.
     "tf32_global_presplit_a",
     "tf32_global_presplit_b",
+    "x_halo_image",
 )
 
 #: Problem attributes the predicate reads when the identity is a *direct* one.

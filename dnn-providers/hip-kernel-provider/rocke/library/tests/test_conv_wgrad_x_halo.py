@@ -12,6 +12,7 @@ problem equals, bit for bit, dW of the same kernel on the plain tensor.
 from __future__ import annotations
 
 import ctypes
+import functools
 import unittest
 from dataclasses import replace
 
@@ -66,6 +67,74 @@ class TestXHaloSpec(unittest.TestCase):
         hs = halo_problem(s)
         self.assertEqual((hs.Do, hs.Ho, hs.Wo), (s.Do, s.Ho, s.Wo))
         self.assertEqual(halo_image_nbytes(_P2) % 256, 0)
+
+
+class TestXHaloAotTwins(unittest.TestCase):
+    """The AOT grid builds the halo copies on the 3-D uniform-decode kernels
+    only: fp32 register-prefetch loops at (4, 4) loads, TF32 on the X
+    pre-split twins."""
+
+    @staticmethod
+    @functools.lru_cache(maxsize=None)
+    def _jobs(dtype):
+        from kernels.conv import aot_jobs as aj
+        from rocke.core.arch import ArchTarget
+
+        t = ArchTarget.from_gfx("gfx950")
+        return aj, list(
+            aj._spatial_jobs("wgrad", "gfx950", dtype, t, aj.CACHE_WGRAD_SPLIT_KS, 4, 3)
+        )
+
+    def test_twins(self):
+        for dtype in ("fp32", "tf32"):
+            aj, jobs = self._jobs(dtype)
+            halo = [j for j in jobs if j.identity.x_halo_image]
+            self.assertTrue(halo, dtype)
+            labels = {j.identity.label() for j in jobs}
+            for j in halo[:: max(1, len(halo) // 40)]:
+                i = j.identity
+                self.assertTrue(i.is_3d and i.uniform_k_decode)
+                self.assertEqual((i.vector_size_a, i.vector_size_b), (4, 4))
+                self.assertFalse(i.tf32_global_presplit_a)
+                if dtype == "tf32":
+                    self.assertTrue(i.tf32_global_presplit_b)
+                else:
+                    self.assertTrue(i.prefetch_global_regs)
+                # next to its plain sibling
+                self.assertIn(replace(i, x_halo_image=False).label(), labels)
+                self.assertIn("-hlo-", i.label())
+                self.assertEqual(aj.job_for_identity(i).identity, i)
+                self.assertTrue(aj.spec_for_job(j, dtype).x_halo_image)
+                # valid exactly where the plain sibling is
+                sib = replace(
+                    j,
+                    identity=replace(i, x_halo_image=False),
+                    spec_kwargs={
+                        k: v for k, v in j.spec_kwargs.items() if k != "x_halo_image"
+                    },
+                )
+                self.assertEqual(
+                    aj._spec_is_valid(j, "gfx950", dtype),
+                    aj._spec_is_valid(sib, "gfx950", dtype),
+                    i.label(),
+                )
+
+    def test_hash_of_plain_identities_is_unchanged(self):
+        aj, jobs = self._jobs("fp32")
+        plain = next(j.identity for j in jobs if not j.identity.x_halo_image)
+        self.assertNotEqual(plain.stable_hash(), replace(plain, x_halo_image=True).stable_hash())
+
+    def test_offered_only_where_taps_reuse_each_element(self):
+        from kernels.conv.kernel_identity import identity_supports_problem
+
+        aj, jobs = self._jobs("fp32")
+        i = next(j.identity for j in jobs if j.identity.x_halo_image)
+        ok, why = identity_supports_problem(i, _P3W, i.llvm_flavor)
+        self.assertTrue(ok, why)
+        thin = replace(_P3W, Z=1, Y=1, X=1, pD=0, pH=0, pW=0)
+        ok, why = identity_supports_problem(i, thin, i.llvm_flavor)
+        self.assertFalse(ok)
+        self.assertIn("filter taps per input element", why)
 
 
 @unittest.skipUnless(not wc._SKIP_REASON and wc.GPU_ARCH == "gfx950", "gfx950 GPU")

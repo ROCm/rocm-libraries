@@ -6702,6 +6702,112 @@ def _tf32_presplit_launch(
     return run, ws, ws_bytes
 
 
+def _halo_pad_launch(
+    rt, compiled, KernelLauncher, LaunchConfig, arch, problem, src, nbytes, group
+):
+    """``(run, ws, ws_bytes)``: the zero-halo pre-pass of the fp32 X buffer
+    ``src`` of ``problem`` (``group`` > 0: also BF16x3 pre-split in chunks of
+    ``group``) into a fresh workspace image the wgrad ``x_halo_image`` kernel
+    reads on :func:`halo_problem`. Compiled once per (group, vec) in a run."""
+    from rocke import compile_kernel
+    from kernels.common.conv_tf32_presplit import (
+        build_conv_halo_pad,
+        halo_image_nbytes,
+        halo_pad_launch_values,
+        halo_pad_problem_grid,
+        halo_pad_signature,
+        halo_pad_spec_for,
+    )
+
+    spec = halo_pad_spec_for(problem.C, group)
+    key = ("halo_pad", spec.group, spec.vec)
+    if key not in compiled:
+        art = compile_kernel(build_conv_halo_pad(spec, arch=arch), arch=arch)
+        compiled[key] = KernelLauncher(
+            hsaco=art.hsaco,
+            kernel_name=art.kernel_name,
+            signature=halo_pad_signature(spec),
+        )
+    ws_bytes = halo_image_nbytes(problem)
+    if ws_bytes > _INT32_MAX:
+        raise ValueError(f"halo image of {ws_bytes} bytes exceeds i32")
+    ws = rt.alloc(ws_bytes)
+    run = compiled[key].bind(
+        halo_pad_launch_values(problem, src, ws, nbytes, ws_bytes),
+        config=LaunchConfig(
+            grid=halo_pad_problem_grid(problem),
+            block=(spec.block_size, 1, 1),
+            stream=0,
+        ),
+    )
+    return run, ws, ws_bytes
+
+
+def _cached_bind_halo_chunks(chunks, problem, ident, groups, flags, ptrs, sizes, rest):
+    """:func:`_cached_bind_gps` of an ``x_halo_image`` binary whose haloed X
+    image does not fit the kernels' i32 operand addressing as a whole: one
+    halo pre-pass and one launch per batch slice, the launches adding into the
+    dW the first one zeroes (so only an accumulating binary is offered)."""
+    from kernels.common.conv_tf32_presplit import halo_problem
+
+    meta, rt, launcher, case_dtype, split_k, _p, _s, arch, compiled = rest[:9]
+    KernelLauncher, LaunchConfig, live_extras = rest[9:12]
+    if not _wgrad_accumulates(ident):
+        print(
+            f"  [skip] {ident.label()}: a wgrad problem split into "
+            f"{len(chunks)} batch slices needs a kernel that accumulates into dW",
+            flush=True,
+        )
+        return None
+    a_image, b_image = sizes[0] // problem.N, sizes[1] // problem.N
+    bufs = []
+    live_extras.append({"gps_bufs": bufs})
+    runs, label = [], None
+    for n0, n in chunks:
+        pn = dc_replace(problem, N=n)
+        try:
+            run_h, ws, ws_bytes = _halo_pad_launch(
+                rt,
+                compiled,
+                KernelLauncher,
+                LaunchConfig,
+                arch,
+                pn,
+                ptrs[1] + n0 * b_image,
+                n * b_image,
+                (groups[1] or 0) if flags[1] else 0,
+            )
+        except ValueError as e:
+            print(f"  [skip] {ident.label()}: {e}", flush=True)
+            return None
+        bufs.append(ws)
+        bound = _cached_bind(
+            "wgrad",
+            halo_problem(pn),
+            ident,
+            meta,
+            rt,
+            launcher,
+            case_dtype,
+            split_k,
+            (ptrs[0] + n0 * a_image, ws, ptrs[2]),
+            (n * a_image, ws_bytes, sizes[2]),
+            *rest[7:],
+            zero_dw=n0 == 0,
+        )
+        if bound is None:
+            return None
+        runs.append((run_h, bound[0]))
+        label = bound[1]
+
+    def run(runs=tuple(runs)):
+        for pre, conv in runs:
+            pre()
+            conv()
+
+    return run, label
+
+
 def _cached_bind_gps(batch_chunks, direction, problem, ident, *rest):
     """:func:`_cached_bind_batch` of a binary that reads TF32 global pre-split
     operands (``tf32_global_presplit_{a,b}``; A / B are the kernarg slots 0 / 1:
@@ -6717,15 +6823,58 @@ def _cached_bind_gps(batch_chunks, direction, problem, ident, *rest):
     meta, rt, launcher, case_dtype, split_k, ptrs, sizes, arch, compiled = rest[:9]
     KernelLauncher, LaunchConfig, live_extras = rest[9:12]
     flags = (ident.tf32_global_presplit_a, ident.tf32_global_presplit_b)
+    halo = bool(getattr(ident, "x_halo_image", False))
     from kernels.common.conv_tf32_presplit import tf32_presplit_identity_groups
 
-    groups = tf32_presplit_identity_groups(ident)
+    groups = tf32_presplit_identity_groups(ident) if any(flags) else (None, None)
     pre, bufs, total = [], [], 0
     new_ptrs = list(ptrs)
+    new_sizes = tuple(sizes)
+    kproblem = problem
     extras = {"gps_bufs": bufs}
     live_extras.append(extras)
+    if halo:
+        # X (B) goes through the halo pre-pass (pre-splitting on the way when
+        # B is a pre-split operand); the kernel runs on the haloed problem.
+        from kernels.common.conv_tf32_presplit import halo_problem
+
+        if direction != "wgrad" or (sizes[1] // 4) % problem.C:
+            print(f"  [skip] {ident.label()}: no halo image of X", flush=True)
+            return None
+        try:
+            # The image is larger than X, so slice on its own size.
+            chunks = _batch_chunks(direction, halo_problem(problem), case_dtype)
+        except ValueError as e:
+            print(f"  [skip] {ident.label()}: {e}", flush=True)
+            return None
+        if len(chunks) > 1:
+            return _cached_bind_halo_chunks(
+                chunks, problem, ident, groups, flags, ptrs, sizes, rest
+            )
+        try:
+            run_h, ws, ws_bytes = _halo_pad_launch(
+                rt,
+                compiled,
+                KernelLauncher,
+                LaunchConfig,
+                arch,
+                problem,
+                ptrs[1],
+                sizes[1],
+                (groups[1] or 0) if flags[1] else 0,
+            )
+        except ValueError as e:
+            print(f"  [skip] {ident.label()}: {e}", flush=True)
+            return None
+        bufs.append(ws)
+        total += ws_bytes
+        extras["gps_bytes"] = total
+        pre.append(run_h)
+        new_ptrs[1] = ws
+        new_sizes = (sizes[0], ws_bytes, sizes[2])
+        kproblem = halo_problem(problem)
     for i in (0, 1):
-        if not flags[i]:
+        if not flags[i] or (halo and i == 1):
             continue
         if not groups[i] or (sizes[i] // 4) % groups[i]:
             print(
@@ -6756,7 +6905,7 @@ def _cached_bind_gps(batch_chunks, direction, problem, ident, *rest):
     bound = _cached_bind_batch(
         batch_chunks,
         direction,
-        problem,
+        kproblem,
         ident,
         meta,
         rt,
@@ -6764,7 +6913,7 @@ def _cached_bind_gps(batch_chunks, direction, problem, ident, *rest):
         case_dtype,
         split_k,
         tuple(new_ptrs),
-        sizes,
+        new_sizes,
         *rest[7:],
         _gps_done=True,
     )
@@ -6794,6 +6943,7 @@ def _cached_bind_batch(
     if not _gps_done and (
         getattr(ident, "tf32_global_presplit_a", False)
         or getattr(ident, "tf32_global_presplit_b", False)
+        or getattr(ident, "x_halo_image", False)
     ):
         return _cached_bind_gps(batch_chunks, direction, problem, ident, *rest)
     if len(batch_chunks) == 1:

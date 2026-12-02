@@ -3060,6 +3060,7 @@ def count_jobs(
             continue
         before = total
         gps_total = 0
+        halo_total = 0
         for geo in _geometries(target, mma_family, da, db, direction):
             pipeline = geo[6]
             if not _aot_pipeline(direction, pipeline):
@@ -3134,11 +3135,16 @@ def count_jobs(
                         if kouter_fp32
                         else _wgrad_prefetch_global_regs_stage
                     )
-                    total += layouts * sum(
+                    pgr_n = layouts * sum(
                         pgr_stage(geo[7], sk, ts)
                         for sk in split_ks
                         for ts in _wgrad_two_stages(sk)
                     )
+                    total += pgr_n
+                    if kouter_fp32 and target.gfx in _WGRAD_GPS_ARCHS:
+                        # The zero-halo X image twins (3-D grid only) of the
+                        # fp32 register-prefetch kernels, each counted once.
+                        halo_total += pgr_n
                 if 4 in _VECS and _wgrad_kouter_tf32_geometry(target, dtype, geo):
                     # The overlapped register-prefetch twins of the (4, 4)
                     # TF32 kernels, every stage.
@@ -3147,6 +3153,9 @@ def count_jobs(
                         # The TF32 global pre-split twins of the plain and
                         # the overlapped (4, 4) kernels (3-D grid only).
                         gps_total += layouts * stages * 2 * len(_WGRAD_GPS_TWINS)
+                        # ... and the zero-halo X image copies of the
+                        # uniform-decode twins of the X pre-split kernels.
+                        halo_total += layouts * stages * 2
                 if 4 in _VECS and _wgrad_pointwise_geometry(target, dtype, geo):
                     # The ungrouped pointwise twins of the (4, 4) default-
                     # epilogue split-K kernels, register-prefetch loop included.
@@ -3166,6 +3175,14 @@ def count_jobs(
                     # kernels, and the pointwise copies of the (4, 4) ones.
                     n_atomic = sum(1 for sk in split_ks if sk > 1)
                     total += vecs * n_atomic * layouts
+                    if (
+                        4 in _VECS
+                        and target.gfx in _WGRAD_GPS_ARCHS
+                        and _wgrad_kouter_tf32_geometry(target, dtype, geo)
+                    ):
+                        # The X pre-split copies of the (4, 4) zero_flag
+                        # kernels get zero-halo twins too (3-D grid only).
+                        halo_total += n_atomic * layouts
                     if 4 in _VECS and _wgrad_pointwise_geometry(target, dtype, geo):
                         total += (
                             sum(1 for c in _layout_caps() if c["grouped"]) * n_atomic
@@ -3278,6 +3295,7 @@ def count_jobs(
         # The 3-D wgrad grid's TF32 global pre-split twins, each with its
         # uniform_k_decode twin.
         total += gps_total * 2 * (3 in spatial_dims)
+        total += halo_total * (3 in spatial_dims)
     return total
 
 
@@ -3402,6 +3420,9 @@ def _spatial_jobs(
             twin = _wgrad_ukd_twin(lifted)
             if twin is not None:
                 yield twin
+                halo = _wgrad_halo_twin(twin, arch, dtype)
+                if halo is not None:
+                    yield halo
 
 
 def _wgrad_ukd_twin(job: BuildJob) -> Optional[BuildJob]:
@@ -3437,6 +3458,39 @@ def _wgrad_ukd_twin(job: BuildJob) -> Optional[BuildJob]:
         direction=job.direction,
         spec_kwargs=dict(job.spec_kwargs, uniform_k_decode=True, xcd_tile_order=xcd),
         caps=dict(job.caps, ukd=True),
+    )
+
+
+def _wgrad_halo_twin(job: BuildJob, arch: str, dtype: str) -> Optional[BuildJob]:
+    """The zero-halo X image copy (``WgradConvSpec.x_halo_image``) of a 3-D
+    uniform-decode wgrad job, or ``None``.
+
+    The halo pre-pass pads X once per launch so the loader drops its
+    per-element bounds masks. TF32 builds it on the X pre-split twins only (the
+    pre-pass splits on the way, one pass over the tensor either way); fp32 on
+    the register-prefetch K loop (``prefetch_global_regs``), the loop the fp32
+    winners use. Built next to the plain twin so the sweep ranks them per
+    problem; gfx950 only.
+    """
+    ident = job.identity
+    if (
+        arch not in _WGRAD_GPS_ARCHS
+        or not ident.uniform_k_decode
+        or ident.x_halo_image
+        or ident.tf32_global_presplit_a
+        or (ident.vector_size_a, ident.vector_size_b) != (4, 4)
+        or not (
+            ident.tf32_global_presplit_b
+            if dtype == "tf32"
+            else dtype == "fp32" and ident.prefetch_global_regs
+        )
+    ):
+        return None
+    return BuildJob(
+        identity=replace(ident, x_halo_image=True),
+        direction=job.direction,
+        spec_kwargs=dict(job.spec_kwargs, x_halo_image=True),
+        caps=job.caps,
     )
 
 
