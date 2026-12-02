@@ -3923,6 +3923,13 @@ static std::vector<VectorizedKVCase> VectorizedKVCases()
         With(VectorizedKV("diff_ctx129_ns3", 1, 1, {129}, 3, no_mask), diff_linear),
         With(VectorizedKV("diff_b4_ns8_swa", 4, 1, b4, 8, swa), diff_linear),
         With(VectorizedKV("diff_hk2_ns3", 2, 2, {2049, 3000}, 3, no_mask), diff_linear),
+        // splits of three to seven tiles run the wave-split loop with one trip or two a warp;
+        // with three tiles a warp has none
+        VectorizedKV("ctx192_ns1", 1, 1, {192}, 1, no_mask),
+        VectorizedKV("ctx385_ns2_swa", 2, 1, {385, 200}, 2, swa),
+        VectorizedKV("ctx448_ns1", 1, 1, {448}, 1, no_mask),
+        With(VectorizedKV("diff_ctx192_ns1", 1, 1, {192}, 1, no_mask), diff_linear),
+        With(VectorizedKV("diff_b2_ctx256_ns1_swa", 2, 1, {256, 130}, 1, swa), diff_linear),
         // head groups over one 16-row tile: several m tiles a kv head, the last one partial
         // for 34 and 40 heads; 32 splits of 20000 keys take two clusters a tile
         With(VectorizedKV("gqa32_ns3", 2, 1, {65, 3000}, 3, no_mask),

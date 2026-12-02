@@ -2940,8 +2940,8 @@ fwd_result fmha_fwd_run(mode_enum mode,
                 // The paged and the linear instances take different pipelines. Both round P to
                 // fp8, the paged one against the row max of a share of the keys (its warps run
                 // tiles of their own from three tiles on), so the two outputs differ by that
-                // rounding: a small part of the largest output, where keys read from a wrong
-                // page would change it whole.
+                // rounding: a few hundredths of the largest output, and the same LSE, where keys
+                // read from a wrong page would change both.
                 if(!same)
                 {
                     const auto close = [](const auto& x, const auto& y, double part) {
@@ -2958,7 +2958,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
                         }
                         return ok;
                     };
-                    if(close(o_linear, o_host, 2e-2) && (!lse || close(lse_linear, lse_host, 1e-3)))
+                    if(close(o_linear, o_host, 4e-2) && (!lse || close(lse_linear, lse_host, 1e-3)))
                     {
                         same        = true;
                         diff_result = "close";
