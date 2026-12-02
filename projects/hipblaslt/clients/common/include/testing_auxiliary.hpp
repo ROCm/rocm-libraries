@@ -4381,9 +4381,7 @@ inline void testing_aux_rocblaslt_rocroller_host_func(const Arguments& arg)
 // public drain API, and the happy-path NaN detection round-trip.
 inline void testing_aux_check_numerics_func(const Arguments& arg)
 {
-    // setenv/unsetenv are not thread-safe; serialize the body so concurrent
-    // RUN_TEST_ON_THREADS_STREAMS threads can't interleave env mutations with
-    // hipblasLtCreate() reads of those vars.
+    // One worker must finish creating its handle before another changes the process environment.
     static std::mutex           env_mutex;
     std::lock_guard<std::mutex> env_lock(env_mutex);
 

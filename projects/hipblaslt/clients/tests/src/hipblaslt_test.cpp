@@ -25,12 +25,20 @@
  *******************************************************************************/
 #include "hipblaslt_test.hpp"
 #include "hipblaslt/hipblaslt-ext.hpp"
+#include <gtest/gtest-spi.h>
+
+#include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <csetjmp>
 #include <csignal>
 #include <cstdlib>
 #include <exception>
+#include <future>
+#include <limits>
 #include <regex>
+#include <utility>
+#include <vector>
 #ifdef _WIN32
 #include <windows.h>
 #define strcasecmp(A, B) _stricmp(A, B)
@@ -235,37 +243,47 @@ void catch_signals_and_exceptions_as_failures(std::function<void()> test, bool s
     t_handler = old_handler;
 }
 
-void launch_test_repeatedly(std::function<void()> test, size_t numRepeats, size_t numDevices)
+void run_test_on_devices(const Arguments& arg, std::function<void(const Arguments&)> test)
 {
-    size_t devices = numDevices > 1 ? numDevices : 1;
-    size_t repeats = numRepeats > 1 ? numRepeats : 1;
-    for(size_t i = 0; i < devices; ++i)
+    const int devices   = std::max<int>(1, arg.devices);
+    int       available = 0;
+    CHECK_HIP_ERROR(hipGetDeviceCount(&available));
+    if(devices > available)
+        GTEST_SKIP() << "Requested " << devices << " HIP devices, only " << available
+                     << " available";
+    if(arg.HMM)
     {
-        CHECK_HIP_ERROR(hipSetDevice(i));
-        for(size_t j = 0; j < repeats; ++j)
+        for(int i = 0; i < devices; ++i)
         {
-            catch_signals_and_exceptions_as_failures(test, true);
+            int supported = 0;
+            CHECK_HIP_ERROR(hipDeviceGetAttribute(&supported, hipDeviceAttributeManagedMemory, i));
+            if(!supported)
+                GTEST_SKIP() << "HIP device " << i << " does not support managed memory";
         }
     }
-}
 
-void launch_test_on_threads(std::function<void()> test,
-                            size_t                numThreads,
-                            size_t                numRepeats,
-                            size_t                numDevices)
-{
-    auto promise = std::make_unique<std::promise<void>[]>(numThreads);
-    auto future  = std::make_unique<std::future<void>[]>(numThreads);
+    const auto run = [&arg, devices, test = std::move(test)] {
+        const int repeats = std::max<int>(1, arg.streams);
+        for(int i = 0; i < devices; ++i)
+        {
+            CHECK_HIP_ERROR(hipSetDevice(i));
+            for(int j = 0; j < repeats; ++j)
+                catch_signals_and_exceptions_as_failures([&] { test(arg); }, true);
+        }
+    };
+    if(!arg.threads)
+        return run();
 
-    for(size_t i = 0; i < numThreads; ++i)
-        future[i] = promise[i].get_future();
-
-    for(size_t i = 0; i < numThreads; ++i)
-        g_thread_pool.submit([=] { launch_test_repeatedly(test, numRepeats, numDevices); },
-                             std::move(promise[i]));
-
-    for(size_t i = 0; i < numThreads; ++i)
-        future[i].get(); //Wait for tasks to complete
+    std::vector<std::future<void>> workers;
+    workers.reserve(arg.threads);
+    for(int i = 0; i < arg.threads; ++i)
+    {
+        std::promise<void> done;
+        workers.push_back(done.get_future());
+        g_thread_pool.submit(run, std::move(done));
+    }
+    for(auto& worker : workers)
+        worker.get();
 }
 
 TEST(TestExecution, smoke_RepeatsOnEachWorker)
@@ -276,18 +294,50 @@ TEST(TestExecution, smoke_RepeatsOnEachWorker)
         GTEST_SKIP() << "No GPU available";
     ASSERT_EQ(status, hipSuccess);
 
-    for(size_t repeats : {0, 1, 3})
-        for(size_t threads : {0, 3})
-        {
-            SCOPED_TRACE(::testing::Message() << "repeats=" << repeats << " threads=" << threads);
-            std::atomic<size_t> calls{0};
-            auto                test = [&] { ++calls; };
-            if(threads)
-                launch_test_on_threads(test, threads, repeats, 1);
-            else
-                launch_test_repeatedly(test, repeats, 1);
-            EXPECT_EQ(calls.load(), (repeats ? repeats : 1) * (threads ? threads : 1));
-        }
+    for(int devices : {0, std::min(2, deviceCount)})
+        for(int repeats : {0, 1, 3})
+            for(int threads : {0, 3})
+            {
+                SCOPED_TRACE(::testing::Message() << "devices=" << devices << " repeats=" << repeats
+                                                  << " threads=" << threads);
+                Arguments arg{};
+                arg.devices = devices;
+                arg.threads = threads;
+                arg.streams = repeats;
+                std::atomic<int> calls[2]{};
+                run_test_on_devices(arg, [&](const Arguments&) {
+                    int device = -1;
+                    ASSERT_EQ(hipGetDevice(&device), hipSuccess);
+                    ASSERT_GE(device, 0);
+                    ASSERT_LT(device, 2);
+                    ++calls[device];
+                });
+                const int expected = std::max(1, repeats) * std::max(1, threads);
+                EXPECT_EQ(calls[0].load(), expected);
+                EXPECT_EQ(calls[1].load(), devices == 2 ? expected : 0);
+            }
+}
+
+TEST(TestExecution, smoke_TooFewDevicesSkipsBeforeLaunch)
+{
+    int        available = 0;
+    const auto status    = hipGetDeviceCount(&available);
+    if(status == hipErrorNoDevice)
+        GTEST_SKIP() << "No GPU available";
+    ASSERT_EQ(status, hipSuccess);
+    Arguments arg{};
+    if(available >= std::numeric_limits<decltype(arg.devices)>::max())
+        GTEST_SKIP() << "Every representable device count is available";
+    arg.devices = available + 1;
+
+    ::testing::TestPartResultArray results;
+    {
+        ::testing::ScopedFakeTestPartResultReporter capture(
+            ::testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &results);
+        run_test_on_devices(arg, [](const Arguments&) { ADD_FAILURE() << "Unexpected launch"; });
+    }
+    ASSERT_EQ(results.size(), 1);
+    EXPECT_EQ(results.GetTestPartResult(0).type(), ::testing::TestPartResult::kSkip);
 }
 
 // Convert stream to normalized Google Test name

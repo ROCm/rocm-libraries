@@ -1425,7 +1425,7 @@ namespace
     TEST_P(matmul_test, matmul)
     {
         SKIP_UNLESS_SELECTED_BY_FILTER();
-        RUN_TEST_ON_THREADS_STREAMS(matmul_testing{}(GetParam()));
+        run_test_on_devices(GetParam(), matmul_testing{});
     }
     INSTANTIATE_TEST_CATEGORIES(matmul_test);
 
