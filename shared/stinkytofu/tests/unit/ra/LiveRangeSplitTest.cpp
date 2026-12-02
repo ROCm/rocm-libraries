@@ -173,6 +173,13 @@ void restoreExec(BasicBlock* bb) {
     mov->addSrcReg(StinkyRegister(-1));
 }
 
+/// `s_getpc_b64 s[16:17]`, the start of a long branch.
+void getPc(BasicBlock* bb) {
+    AsmIRBuilder builder(*bb, kRaTestArch);
+    StinkyInstruction* getpc = builder.create(getMCIDByUOp(GFX::s_getpc_b64, kRaTestArch));
+    getpc->addDestReg(StinkyRegister("s", 16, 2));
+}
+
 class LiveRangeSplitTest : public ::testing::Test {
    protected:
     void SetUp() override {
@@ -801,6 +808,61 @@ TEST_F(LiveRangeSplitTest, ALocalSplitAfterASpanClosesIsPlaced) {
 
     EXPECT_TRUE(split.ready()) << describeSplitPlan(split);
     EXPECT_EQ(split.where, entry);
+}
+
+TEST_F(LiveRangeSplitTest, ALocalCopyDoesNotSeparateAnSGetpcFromTheInstructionAfterIt) {
+    // The copy of y before x would follow the s_getpc_b64 directly, where a
+    // long branch's s_add_i32 takes the PC it returns as its own address.
+    BasicBlock* entry = block("entry");
+    const StinkyInstruction* y = vMov(entry, 3);
+    getPc(entry);
+    const StinkyInstruction* x = vMov(entry, 2);
+    readLane(entry, 4, 2);
+    readLane(entry, 5, 3);
+    ASSERT_TRUE(liftForAllocation(*func));
+    AllocationSetup setup(*func);
+    const SplitPlan split = planWith(setup, adviceFor(idOf(x), {{0, {idOf(y)}}}), true);
+
+    EXPECT_FALSE(split.ready()) << describeSplitPlan(split);
+    EXPECT_TRUE(contains(split.refusal,
+                         "a copy in ^entry would separate an s_getpc_b64 from the instruction "
+                         "after it"))
+        << split.refusal;
+}
+
+TEST_F(LiveRangeSplitTest, ALocalCopyAnInstructionAfterAnSGetpcIsPlaced) {
+    // One instruction further on, the copy leaves the s_getpc_b64 and the
+    // instruction after it together.
+    BasicBlock* entry = block("entry");
+    const StinkyInstruction* y = vMov(entry, 3);
+    getPc(entry);
+    vMov(entry, 8);
+    const StinkyInstruction* x = vMov(entry, 2);
+    readLane(entry, 4, 2);
+    readLane(entry, 5, 3);
+    ASSERT_TRUE(liftForAllocation(*func));
+    AllocationSetup setup(*func);
+    const SplitPlan split = planWith(setup, adviceFor(idOf(x), {{0, {idOf(y)}}}), true);
+
+    EXPECT_TRUE(split.ready()) << describeSplitPlan(split);
+    EXPECT_EQ(split.where, entry);
+}
+
+TEST_F(LiveRangeSplitTest, AMergeSplitDoesNotSeparateAnSGetpcFromTheInstructionAfterIt) {
+    // The tie of AMergeSplitFreesTheRegisterATieTakesAway, with the entry
+    // ending in an s_getpc_b64: the copy that goes last in it would come
+    // between the s_getpc_b64 and the loop's first instruction.
+    buildLoopAfterEntry();
+    getPc(func->getEntryBlock());
+    const SplitPlan split = plan(AllocationRules({pinBelow(2)}));
+
+    ASSERT_TRUE(split.kind.has_value()) << describeSplitPlan(split);
+    EXPECT_FALSE(split.ready());
+    EXPECT_TRUE(split.mergeRefused);
+    EXPECT_TRUE(contains(split.refusal,
+                         "a merge split of v2 at the end of ^entry is refused: a copy there would "
+                         "separate an s_getpc_b64 from the instruction after it"))
+        << split.refusal;
 }
 
 TEST_F(LiveRangeSplitTest, TheNextBaseDecidesWhenTheClosestNeedsTwoKinds) {
