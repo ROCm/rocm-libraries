@@ -238,7 +238,7 @@ rocblas_status rocsolver_sytrd_hetrd_template(rocblas_handle handle,
         // main loop running backwards (for each block of columns)
         // when the unreduced part is not large enough, switch to unblocked algorithm
         j = n - k;
-        rocblas_int upkk = n - ((n - kk + k - 1) / k) * k;
+        rocblas_int upkk = n - ceildiv(n - kk, k) * k;
         while(j >= upkk)
         {
             // reduce columns j:j+k-1

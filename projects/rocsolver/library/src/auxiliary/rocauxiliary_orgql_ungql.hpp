@@ -129,7 +129,7 @@ rocblas_status rocsolver_orgql_ungql_template(rocblas_handle handle,
 
     // size of unblocked part
     I jb = ldw;
-    I kk = std::min(k, ((k - xxGQx_xxGQx2_SWITCHSIZE + jb - 1) / jb) * jb);
+    I kk = std::min(k, ceildiv(k - xxGQx_xxGQx2_SWITCHSIZE, jb) * jb);
 
     // start of first blocked block is j + n - k = n - kk
     I j = k - kk;

@@ -250,8 +250,8 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_gemm(rocblas_handle handle,
         // launch specialized kernel
         const I numWarpsX = 4;
         const I numWarpsY = 4;
-        const I blocksx = (m + (numWarpsX * 16 - 1)) / (numWarpsX * 16);
-        const I blocksy = (n + (numWarpsY * 16 - 1)) / (numWarpsY * 16);
+        const I blocksx = ceildiv(m, numWarpsX * 16);
+        const I blocksy = ceildiv(n, numWarpsY * 16);
         dim3 grid(blocksx, blocksy, batch_count);
         dim3 threads(numWarpsX * warpSize, numWarpsY, 1);
         if(pmode == rocblas_pointer_mode_device)
