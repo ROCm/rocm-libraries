@@ -75,8 +75,8 @@ foreach(_dir IN LISTS _found_includes)
 endforeach()
 if(NOT _found_header STREQUAL _version_header)
     message(FATAL_ERROR
-        "The package version comes from ${_version_header} (the first of hipblaslt_ROOT, ROCM_PATH, "
-        "ROCM_HOME and /opt/rocm that has one), but find_package(hipblaslt) found ${hipblaslt_DIR}, "
+        "The package version comes from ${_version_header} (the first of hipblaslt_ROOT, ROCM_PATH "
+        "and ROCM_HOME that's set, else /opt/rocm), but find_package(hipblaslt) found ${hipblaslt_DIR}, "
         "whose header is '${_found_header}'. Point them at one install: unset hipblaslt_DIR, or "
         "set hipblaslt_ROOT to the install you mean to test.")
 endif()

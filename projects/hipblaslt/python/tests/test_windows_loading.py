@@ -127,3 +127,52 @@ def test_a_renamed_override_is_refused_before_loading(tmp_path):
         HIPBLASLT_PY_LIBRARY=str(mangled),
     )
     assert out.endswith("refused")
+
+
+def test_a_renamed_hip_runtime_already_loaded_is_refused_before_hipblaslt_loads(
+    tmp_path,
+):
+    runtime = hipblaslt.library.hip_runtime
+    mangled = tmp_path / "amdhip64_7-1a2b3c4d.dll"
+    mangled.write_bytes(open(runtime, "rb").read())
+    out = _child(
+        f"""
+        import ctypes, os, sys, warnings
+        warnings.simplefilter("ignore")
+        os.add_dll_directory({os.path.dirname(runtime)!r})
+        ctypes.WinDLL({str(mangled)!r})
+        try:
+            import hipblaslt
+            raise SystemExit("imported")
+        except ImportError as e:
+            assert "already has the HIP runtime" in str(e), e
+        loaded = [p.lower() for p in sys.modules["hipblaslt._loader"].loaded_libraries()]
+        assert not [p for p in loaded if "libhipblaslt" in p], loaded
+        print("refused")
+        """
+    )
+    assert out.endswith("refused")
+
+
+def test_a_module_list_that_cant_be_read_warns(monkeypatch):
+    import ctypes
+    import types
+
+    class Failing:
+        restype = argtypes = None
+
+        def __call__(self, *args):
+            return 0
+
+    real = ctypes.WinDLL
+    monkeypatch.setattr(
+        ctypes,
+        "WinDLL",
+        lambda name, **kw: (
+            types.SimpleNamespace(EnumProcessModules=Failing())
+            if name == "psapi"
+            else real(name, **kw)
+        ),
+    )
+    with pytest.warns(L.HipblasLtLoadWarning, match="Can't list the process's modules"):
+        assert L.loaded_libraries() == []

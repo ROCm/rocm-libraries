@@ -390,10 +390,13 @@ def check_hip_runtime_before_load(
     wanted = [n for n in needed if _is_hip_runtime(n, platform)]
     if not wanted:
         return
+    # Windows binds an import by file name, so a renamed copy (amdhip64_7-1a2b3c4d.dll) doesn't
+    # satisfy one of amdhip64_7.dll, whatever its export name says: another would load.
     others = [
         p
         for p in loaded_hip_runtimes(loaded, platform, soname_of)
         if not _has_name(p, wanted[0], platform, soname_of)
+        or (platform == "win32" and _base(p, platform) != wanted[0].lower())
     ]
     if others:
         raise HipblasLtLoadError(
@@ -673,6 +676,12 @@ def _windows_modules() -> list[str]:
         if not psapi.EnumProcessModules(
             proc, mods, ctypes.sizeof(mods), ctypes.byref(needed)
         ):
+            warnings.warn(
+                f"Can't list the process's modules (error {ctypes.get_last_error()}), so the "
+                "import can't check which libraries the process has loaded.",
+                HipblasLtLoadWarning,
+                stacklevel=3,
+            )
             return []
         if needed.value <= ctypes.sizeof(mods):
             break
@@ -957,7 +966,10 @@ def load(
             # Torch (or something else) got here first. _core binds to that copy by name, and
             # preloading another one would put two hipBLASLt builds in the process.
             warn_if_not_the_build(already, "already loaded")
-            return LoadInfo(already, "already loaded", preloaded=False)
+            build = is_build_library(
+                Candidate(already, "already loaded"), build_library, platform
+            )
+            return LoadInfo(already, "already loaded", preloaded=False, build=build)
 
     chosen = choose_library(
         candidate_libraries(
@@ -968,7 +980,6 @@ def load(
     # The HIP runtime _core loads must be the only one, whichever hipBLASLt is used: refuse a
     # mismatch before anything new is mapped.
     needed = _dependencies(chosen.path, platform)
-    dynamic = elf_dynamic(chosen.path) if platform != "win32" else None
     check_soname(chosen.path, _soname_of(chosen.path), lib_name)
     check_file_name_on_windows(chosen.path, lib_name, platform)
     check_runtime_matches_core(chosen.path, needed, core_needed, platform)
@@ -1002,18 +1013,27 @@ def load(
             wanted,
         )
         first = [runtime] if runtime and os.path.isfile(runtime) else []
-        if environ.get("LD_LIBRARY_PATH") and dynamic and not dynamic.rpath_governs:
-            # LD_LIBRARY_PATH is searched before DT_RUNPATH, so another ROCm there would supply
-            # hipBLASLt's companions. Load them from hipBLASLt's own directory first.
-            first += dependencies_to_preload(
-                chosen.path,
-                lambda p: (elf_dynamic(p) or ElfDynamic([], False, "")).needed,
-                os.path.isfile,
-                before + first,
-                platform,
-                _soname_of,
-            )
+        order: list[str] = []
         for lib in first + [chosen.path]:
+            lib_dynamic = elf_dynamic(lib)
+            if (
+                environ.get("LD_LIBRARY_PATH")
+                and lib_dynamic
+                and not lib_dynamic.rpath_governs
+            ):
+                # LD_LIBRARY_PATH is searched before DT_RUNPATH, so another ROCm there would
+                # supply this library's dependencies (hipBLASLt's companions, or the HIP
+                # runtime's own). Load them from its own directory first.
+                order += dependencies_to_preload(
+                    lib,
+                    lambda p: (elf_dynamic(p) or ElfDynamic([], False, "")).needed,
+                    os.path.isfile,
+                    before + order,
+                    platform,
+                    _soname_of,
+                )
+            order.append(lib)
+        for lib in order:
             _preload(lib, environ)
 
     _log.info("hipBLASLt loaded from %s (%s)", chosen.path, chosen.source)

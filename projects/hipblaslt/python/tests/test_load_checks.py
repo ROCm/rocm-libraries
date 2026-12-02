@@ -590,6 +590,26 @@ def test_after_import_reports_what_core_is_bound_to(monkeypatch):
     assert (info.path, info.hip_runtime) == (loaded[0], loaded[1])
 
 
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="uses Linux library names"
+)
+def test_the_linker_check_compares_files_not_path_strings(monkeypatch, tmp_path):
+    # A framework that loaded hipBLASLt through a symlink is bound to the same file: no error,
+    # and hipblaslt.library reports the path the linker gives.
+    real = tmp_path / "libhipblaslt.so.1"
+    real.write_bytes(b"lt")
+    link = tmp_path / "libhipblaslt.so"
+    link.symlink_to(real.name)
+    monkeypatch.setattr(
+        L, "loaded_libraries", lambda: [str(real), "/r/libamdhip64.so.7"]
+    )
+    info = L.LoadInfo(str(real), "rocm-sdk", True)
+    out = L.check_after_import(
+        info, _FakeCore(str(link), "/r/libamdhip64.so.7"), platform="linux"
+    )
+    assert out.path == str(link)
+
+
 def test_core_bound_to_another_hipblaslt_raises(monkeypatch):
     loaded = ["/chosen/lib/libhipblaslt.so.1", "/r/lib/libamdhip64.so.7"]
     with pytest.raises(L.HipblasLtLoadError, match="bound to hipBLASLt from /other/"):
@@ -720,3 +740,32 @@ def test_cores_own_needs_are_read_from_the_extension():
     needed = L._core_needed("")
     assert any(n.startswith("libhipblaslt.so.") for n in needed), needed
     assert any(n.startswith("libamdhip64.so.") for n in needed), needed
+
+
+def test_without_a_readable_core_the_recorded_runtime_stands_in(monkeypatch):
+    import importlib.util
+
+    runtime = L.loaded_hip_runtimes(L.loaded_libraries(), sys.platform, L._soname_of)[0]
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+    expected = (
+        L._soname_of(runtime) if sys.platform != "win32" else os.path.basename(runtime)
+    )
+    assert L._core_needed(runtime) == [expected]
+    # With nothing recorded either, it's unknown, and the checks after import say so.
+    assert L._core_needed("") == []
+
+
+def test_a_renamed_hip_runtime_on_windows_doesnt_satisfy_the_import():
+    # Windows binds amdhip64_7.dll by file name, so a renamed copy with the right export name is
+    # a second runtime waiting to happen.
+    renamed = r"C:\other\amdhip64_7-1a2b3c4d.dll"
+    with pytest.raises(L.HipblasLtLoadError, match="already has the HIP runtime"):
+        L.check_hip_runtime_before_load(
+            ["amdhip64_7.dll"], [renamed], "win32", lambda p: "amdhip64_7.dll"
+        )
+    L.check_hip_runtime_before_load(
+        ["amdhip64_7.dll"],
+        [r"C:\rocm\bin\amdhip64_7.dll"],
+        "win32",
+        lambda p: "amdhip64_7.dll",
+    )
