@@ -467,6 +467,14 @@ protected:
         statsTensor.markHostModified();
     }
 
+    // 0xFF bytes are NaN in the FP32 D buffer and dq_acc, so a sub-buffer the engine
+    // reads before writing or zeroing poisons dQ instead of passing on a fresh allocation.
+    void prepareWorkspace(void* workspace, size_t bytes) override
+    {
+        ASSERT_EQ(hipMemsetAsync(workspace, 0xFF, bytes, this->stream()), hipSuccess);
+        ASSERT_EQ(hipStreamSynchronize(this->stream()), hipSuccess);
+    }
+
     // Grades dQ, dK and dV at a32Tolerance or, for a case that sets withA16(), at
     // a16Tolerance; a case's withAbsoluteToleranceCap() caps the absolute part.
     void runGraphTest(SdpaBwdTolerance a32Tolerance, SdpaBwdTolerance a16Tolerance)
