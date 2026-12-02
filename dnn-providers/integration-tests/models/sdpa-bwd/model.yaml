@@ -364,7 +364,7 @@ rules:
       - {q_heads: [h2, h3, h4, h5, h6, h7, h25], k_head_sharing: gqa}
       - {q_heads: [h2, h3, h5, h7, h25], v_head_sharing: gqa, k_heads_vs_v_heads: differ}
       - {k_head_sharing: gqa_r2, v_head_sharing: gqa, k_heads_vs_v_heads: differ}
-  # A K head ratio divides the Q head count.
+  # A K head ratio divides the Q head count and leaves at least 2 K heads.
   - id: MR-GQA-R2-HEADS
     requires: {when: {k_head_sharing: gqa_r2}, then: {q_heads: [h4, h6, h12, h16, h24, h32, h48, h64, h96, h128]}}
   - id: MR-GQA-R3-HEADS

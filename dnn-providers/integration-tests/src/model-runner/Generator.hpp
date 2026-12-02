@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "model-runner/Coverage.hpp"
 #include "model-runner/Model.hpp"
@@ -27,6 +28,13 @@ public:
     {
         return "";
     }
+
+    // Values that no case of the full tier can hold, one line each: setting, value, smallest
+    // cost and full ceiling. Empty for a generator without a cost limit.
+    virtual std::vector<std::string> neverFit() const
+    {
+        return {};
+    }
 };
 
 // From `base`, pairwise over common values (size classes are values too, so common means small
@@ -38,6 +46,11 @@ std::unique_ptr<CaseGenerator>
 
 // The name of the default generator.
 inline constexpr const char* SETTINGS_STEPWISE_NEAR_BASE = "settings_stepwise_near_base";
+
+// The name of the generator that changes only the shape axes and keeps every other axis at the
+// base. It first takes each shape value once per shape context value, then covers pairs of shape
+// values. Each case stays within the cost limit of its tier. The list ends when no open pair fits.
+inline constexpr const char* SHAPES_AT_BASE = "shapes_at_base";
 
 // The settings_stepwise_near_base generator. Goes through the tiers quick, standard, comprehensive
 // and full. Each tier covers the setting-value pairs of its usage limit that a case can hold, with
@@ -57,8 +70,8 @@ std::unique_ptr<CaseGenerator>
 // Random sampling with rule rejection. Case i depends only on (seed, i).
 std::unique_ptr<CaseGenerator> makeRandomGenerator(const Model& model, std::uint64_t seed);
 
-// The generator named settings_stepwise_near_base, plan or random. `maxChanges` applies to
-// settings_stepwise_near_base only. Throws std::invalid_argument for another name.
+// The generator named settings_stepwise_near_base, shapes_at_base, plan or random. `maxChanges`
+// applies to settings_stepwise_near_base only. Throws std::invalid_argument for another name.
 std::unique_ptr<CaseGenerator> makeGenerator(const std::string& name,
                                              const Model& model,
                                              const Case& base,

@@ -41,6 +41,7 @@
 #include "model-runner/Verdict.hpp"
 #include "model-runner/bench/PeakMemory.hpp"
 #include "model-runner/detail/CaseBuilder.hpp"
+#include "model-runner/detail/ShapesGenerator.hpp"
 #include "model-runner/detail/Yaml.hpp"
 
 namespace mr = hipdnn_integration_tests::model_runner;
@@ -128,8 +129,8 @@ std::optional<Options> parseOptions(int argc, char** argv)
     parser.add_argument("--list").flag().help("print the cases (name, key, values)");
     parser.add_argument("--list-file").help("write the --list rows to this file");
     parser.add_argument("--generator")
-        .help("case generator: settings_stepwise_near_base (default), plan or random; without "
-              "--tier it runs the benchmark");
+        .help("case generator: settings_stepwise_near_base (default), shapes_at_base, plan or "
+              "random; without --tier it runs the benchmark");
     parser.add_argument("--max-changes")
         .scan<'i', int>()
         .help("with settings_stepwise_near_base: most changes in a listed case, 3 or 4 (default "
@@ -152,7 +153,9 @@ std::optional<Options> parseOptions(int argc, char** argv)
     parser.add_argument("--narrow")
         .flag()
         .help("generate only cases inside the --engine envelope for the GPU of the device");
-    parser.add_argument("--report-dir").help("directory for records.jsonl and ledger-delta.json");
+    parser.add_argument("--report-dir")
+        .help("directory for records.jsonl, ledger-delta.json and, with shapes_at_base, "
+              "shapes-never-fit.txt");
 
     try
     {
@@ -248,9 +251,11 @@ std::optional<Options> parseOptions(int argc, char** argv)
     }
 
     if(!options.generator.empty() && options.generator != mr::SETTINGS_STEPWISE_NEAR_BASE
-       && options.generator != "plan" && options.generator != "random")
+       && options.generator != mr::SHAPES_AT_BASE && options.generator != "plan"
+       && options.generator != "random")
     {
-        std::cerr << "--generator must be settings_stepwise_near_base, plan or random\n";
+        std::cerr << "--generator must be settings_stepwise_near_base, shapes_at_base, plan or "
+                     "random\n";
         return std::nullopt;
     }
     if(parser.is_used("--max-changes"))
@@ -393,6 +398,11 @@ double secondsSinceStart()
 
 int runBenchmark(const Options& options)
 {
+    if(options.generator == mr::SHAPES_AT_BASE)
+    {
+        std::cerr << "the benchmark does not run the shapes_at_base generator\n";
+        return EXIT_FAILURE;
+    }
     const mr::Model model = mr::loadModel(mr::modelDirectory(options.op));
     const mr::Case base = model.baseCase();
     const mr::detail::CaseBuilder builder(model, base);
@@ -550,6 +560,11 @@ void forEachSelected(
             {
                 visit(j, c, "");
             }
+        }
+        if(!options.reportDir.empty()
+           && !mr::detail::writeNeverFitReport(options.reportDir, generator->neverFit()))
+        {
+            std::cerr << "cannot write shapes-never-fit.txt in " << options.reportDir << "\n";
         }
     }
     for(std::uint64_t j = generatedCount; j < sequence.size() && !selection.pastEnd(j); ++j)

@@ -20,6 +20,7 @@
 #include "model-runner/detail/CoverageSpace.hpp"
 #include "model-runner/detail/PocListing.hpp"
 #include "model-runner/detail/Sampler.hpp"
+#include "model-runner/detail/ShapesGenerator.hpp"
 
 namespace hipdnn_integration_tests::model_runner
 {
@@ -1370,12 +1371,17 @@ std::unique_ptr<CaseGenerator>
     {
         return makeSettingsStepwiseNearBaseGenerator(model, base, maxChanges);
     }
+    if(name == SHAPES_AT_BASE)
+    {
+        return detail::makeShapesGenerator(model, base);
+    }
     if(name == "random")
     {
         return makeRandomGenerator(model, model.seed);
     }
-    throw std::invalid_argument("unknown generator '" + name
-                                + "'; use settings_stepwise_near_base, plan or random");
+    throw std::invalid_argument(
+        "unknown generator '" + name
+        + "'; use settings_stepwise_near_base, shapes_at_base, plan or random");
 }
 
 } // namespace hipdnn_integration_tests::model_runner

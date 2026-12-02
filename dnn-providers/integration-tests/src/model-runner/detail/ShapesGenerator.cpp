@@ -1,0 +1,662 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+#include "model-runner/detail/ShapesGenerator.hpp"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <utility>
+
+#include "model-runner/CaseScope.hpp"
+#include "model-runner/detail/CaseBuilder.hpp"
+#include "model-runner/detail/CoverageSpace.hpp"
+#include "model-runner/detail/ShapesView.hpp"
+
+namespace hipdnn_integration_tests::model_runner::detail
+{
+namespace
+{
+
+constexpr std::size_t TIERS = TIER_NAMES.size();
+constexpr std::size_t LAST_TIER = TIERS - 1;
+
+using Value = std::vector<Assignment>;
+
+std::size_t idx(int i)
+{
+    return static_cast<std::size_t>(i);
+}
+
+bool fits(std::int64_t cost, std::uint64_t limit)
+{
+    return cost < 0 || static_cast<std::uint64_t>(cost) <= limit;
+}
+
+bool holds(const Case& c, const Value& value)
+{
+    return std::all_of(value.begin(), value.end(), [&](const Assignment& a) {
+        return c[idx(a.first)] == a.second;
+    });
+}
+
+Value joined(const Value& a, const Value& b)
+{
+    Value out = a;
+    out.insert(out.end(), b.begin(), b.end());
+    return out;
+}
+
+// Applies the assignments when every axis keeps its held state, every child keeps its held
+// state, and no rule that names a changed axis breaks.
+bool apply(const Model& m, Case& c, const Value& value)
+{
+    Case next = c;
+    for(const auto& [axis, v] : value)
+    {
+        const int old = c[idx(axis)];
+        if((old == INACTIVE) != (v == INACTIVE))
+        {
+            return false;
+        }
+        for(const int child : m.children[idx(axis)])
+        {
+            const std::vector<bool>& activating = m.axes[idx(child)].activatingParentValues;
+            if(v != INACTIVE && activating[idx(old)] != activating[idx(v)])
+            {
+                return false;
+            }
+        }
+        next[idx(axis)] = v;
+    }
+    for(const auto& assignment : value)
+    {
+        if(!rulesOfAxisHold(m, next, assignment.first))
+        {
+            return false;
+        }
+    }
+    c = std::move(next);
+    return true;
+}
+
+struct ValueItem
+{
+    std::size_t pass = 0;
+    // The index of the setting in the span's shape settings, or -1 for the context alone.
+    int setting = -1;
+    std::size_t value = 0;
+    // The smallest cost of the item's case after a shrink that did not fit; 0 before.
+    std::uint64_t minCost = 0;
+    bool done = false;
+};
+
+struct Pass
+{
+    std::string setting;
+    std::string value;
+    Value context;
+    std::uint64_t cases = 0;
+};
+
+// The state of the tiers that share one set of settings.
+struct Span
+{
+    Span(Model shapes, const Case& base, std::size_t first)
+        : view(std::move(shapes))
+        , builder(view, base)
+        , lastTier(first)
+    {
+        std::vector<std::size_t> counts;
+        for(std::size_t s = 0; s < view.settingAxes.size(); ++s)
+        {
+            const int axis = view.settingAxes[s][0];
+            if(std::find(view.shapeAxes.begin(), view.shapeAxes.end(), axis)
+               != view.shapeAxes.end())
+            {
+                settings.push_back(static_cast<int>(s));
+                values.push_back(settingValues(view, base, static_cast<int>(s)));
+                counts.push_back(values.back().size());
+            }
+        }
+        pairs = std::make_unique<PairSpace>(counts);
+        state.assign(pairs->size(), 0);
+        covered.assign(pairs->size(), false);
+        minCost.assign(pairs->size(), 0);
+        for(const auto& b : pairs->blocks())
+        {
+            for(std::uint64_t at = 0; at < b.size; ++at)
+            {
+                const auto v = pairs->decode(b, at);
+                const Value fixed = joined(values[b.dims[0]][v[0]], values[b.dims[1]][v[1]]);
+                Case c;
+                state[b.offset + at] = builder.buildWithRetries(fixed, BuildLimits{}, 4, c) ? 1 : 0;
+            }
+        }
+        addItems(base);
+    }
+
+    // The axis ids of the setting, joined by "+".
+    std::string settingName(std::size_t k) const
+    {
+        std::string out;
+        for(const int axis : view.settingAxes[idx(settings[k])])
+        {
+            out += (out.empty() ? "" : "+") + view.axes[idx(axis)].id;
+        }
+        return out;
+    }
+
+    std::string valueName(const Value& value) const
+    {
+        std::string out;
+        for(const auto& [axis, v] : value)
+        {
+            out += (out.empty() ? "" : "+")
+                   + (v == INACTIVE ? std::string("-") : view.axes[idx(axis)].values[idx(v)].id);
+        }
+        return out;
+    }
+
+    // The index of the value of each setting that the case holds, or -1.
+    std::vector<int> valueIndices(const Case& c) const
+    {
+        std::vector<int> out(settings.size(), -1);
+        for(std::size_t k = 0; k < settings.size(); ++k)
+        {
+            for(std::size_t i = 0; i < values[k].size() && out[k] < 0; ++i)
+            {
+                out[k] = holds(c, values[k][i]) ? static_cast<int>(i) : -1;
+            }
+        }
+        return out;
+    }
+
+    std::uint64_t pairIndex(std::size_t k1, int v1, std::size_t k2, int v2) const
+    {
+        return k1 < k2 ? pairs->index({k1, k2}, {idx(v1), idx(v2)})
+                       : pairs->index({k2, k1}, {idx(v2), idx(v1)});
+    }
+
+    bool open(std::size_t k1, int v1, std::size_t k2, int v2) const
+    {
+        const std::uint64_t i = pairIndex(k1, v1, k2, v2);
+        return state[i] == 1 && !covered[i];
+    }
+
+    void cover(const std::vector<int>& indices)
+    {
+        for(std::size_t a = 0; a < indices.size(); ++a)
+        {
+            for(std::size_t b = a + 1; b < indices.size(); ++b)
+            {
+                if(indices[a] >= 0 && indices[b] >= 0)
+                {
+                    const std::uint64_t i = pairIndex(a, indices[a], b, indices[b]);
+                    state[i] = 1;
+                    covered[i] = true;
+                }
+            }
+        }
+    }
+
+    // Axes of the assignments and every ancestor of them.
+    std::vector<bool> lockedAxes(const Value& fixed) const
+    {
+        std::vector<bool> locked(view.axes.size(), false);
+        for(const auto& assignment : fixed)
+        {
+            for(int a = assignment.first; a >= 0; a = view.axes[idx(a)].parent)
+            {
+                locked[idx(a)] = true;
+            }
+        }
+        return locked;
+    }
+
+    bool settingLocked(std::size_t k, const std::vector<bool>& locked) const
+    {
+        const std::vector<int>& members = view.settingAxes[idx(settings[k])];
+        return std::any_of(members.begin(), members.end(), [&](int a) { return locked[idx(a)]; });
+    }
+
+    // Lowers the cost with changes of the unlocked settings until it is at most `limit`.
+    std::int64_t shrink(Case& c, const std::vector<bool>& locked, std::uint64_t limit) const
+    {
+        std::int64_t cost = caseCost(view, c);
+        for(bool changed = true; changed && !fits(cost, limit);)
+        {
+            changed = false;
+            for(std::size_t k = 0; k < settings.size() && !fits(cost, limit); ++k)
+            {
+                if(settingLocked(k, locked))
+                {
+                    continue;
+                }
+                for(const Value& value : values[k])
+                {
+                    Case next = c;
+                    if(!apply(view, next, value))
+                    {
+                        continue;
+                    }
+                    const std::int64_t nextCost = caseCost(view, next);
+                    if(nextCost < cost)
+                    {
+                        c = std::move(next);
+                        cost = nextCost;
+                        changed = true;
+                        if(fits(cost, limit))
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        return cost;
+    }
+
+    // Each unlocked setting takes the value that covers the most open pairs within the limit.
+    void extend(Case& c,
+                std::vector<int>& indices,
+                const std::vector<bool>& locked,
+                std::uint64_t limit) const
+    {
+        for(std::size_t k = 0; k < settings.size(); ++k)
+        {
+            if(indices[k] < 0 || settingLocked(k, locked))
+            {
+                continue;
+            }
+            const int old = indices[k];
+            long bestGain = 0;
+            int best = old;
+            Case bestCase;
+            for(std::size_t w = 0; w < values[k].size(); ++w)
+            {
+                const int value = static_cast<int>(w);
+                long gain = 0;
+                for(std::size_t b = 0; b < settings.size(); ++b)
+                {
+                    if(b != k && indices[b] >= 0)
+                    {
+                        gain += open(k, value, b, indices[b]) ? 1 : 0;
+                        gain -= open(k, old, b, indices[b]) ? 1 : 0;
+                    }
+                }
+                if(gain <= bestGain)
+                {
+                    continue;
+                }
+                Case next = c;
+                if(apply(view, next, values[k][w]) && fits(caseCost(view, next), limit))
+                {
+                    bestGain = gain;
+                    best = value;
+                    bestCase = std::move(next);
+                }
+            }
+            if(best != old)
+            {
+                c = std::move(bestCase);
+                indices[k] = best;
+            }
+        }
+    }
+
+    void addItems(const Case& base)
+    {
+        std::vector<int> contexts;
+        for(const int s : contextSettings(view))
+        {
+            contexts.push_back(static_cast<int>(std::find(settings.begin(), settings.end(), s)
+                                                - settings.begin()));
+        }
+        if(contexts.empty())
+        {
+            passes.push_back({"none", "", {}, 0});
+            addPassItems(base, contexts, false);
+            return;
+        }
+        for(const int k : contexts)
+        {
+            const auto rank = [&](std::size_t i) {
+                if(holds(base, values[idx(k)][i]))
+                {
+                    return 0;
+                }
+                int level = 1;
+                for(const auto& [axis, v] : values[idx(k)][i])
+                {
+                    if(v != INACTIVE)
+                    {
+                        level = std::max(
+                            level, 1 + static_cast<int>(view.axes[idx(axis)].values[idx(v)].usage));
+                    }
+                }
+                return level;
+            };
+            for(int level = 0; level <= 1 + static_cast<int>(Usage::Fringe); ++level)
+            {
+                for(std::size_t i = 0; i < values[idx(k)].size(); ++i)
+                {
+                    const Value& context = values[idx(k)][i];
+                    if(rank(i) == level)
+                    {
+                        passes.push_back({settingName(idx(k)), valueName(context), context, 0});
+                        addPassItems(base, contexts, level > 0);
+                    }
+                }
+            }
+        }
+    }
+
+    void addPassItems(const Case& base, const std::vector<int>& contexts, bool alone)
+    {
+        const std::size_t pass = passes.size() - 1;
+        if(alone)
+        {
+            items.push_back({pass, -1, 0, 0, false});
+        }
+        for(std::size_t k = 0; k < settings.size(); ++k)
+        {
+            if(std::find(contexts.begin(), contexts.end(), static_cast<int>(k)) != contexts.end())
+            {
+                continue;
+            }
+            for(std::size_t i = 0; i < values[k].size(); ++i)
+            {
+                if(!holds(base, values[k][i]))
+                {
+                    items.push_back({pass, static_cast<int>(k), i, 0, false});
+                }
+            }
+        }
+    }
+
+    Model view;
+    CaseBuilder builder;
+    std::size_t lastTier;
+    std::vector<int> settings;
+    std::vector<std::vector<Value>> values;
+    std::unique_ptr<PairSpace> pairs;
+    // 1 when a case can hold the pair.
+    std::vector<std::uint8_t> state;
+    std::vector<bool> covered;
+    // The smallest cost of the pair's case after a shrink that did not fit; 0 before.
+    std::vector<std::uint64_t> minCost;
+    std::vector<Pass> passes;
+    std::vector<ValueItem> items;
+    std::size_t itemCursor = 0;
+    bool valuesReported = false;
+    std::size_t block = 0;
+    std::uint64_t local = 0;
+};
+
+class ShapesGenerator final : public CaseGenerator
+{
+public:
+    ShapesGenerator(const Model& model, const Case& base)
+        : _model(model)
+    {
+        if(model.shapeAxes.empty() || !model.cost)
+        {
+            throw std::invalid_argument(
+                "the shapes_at_base generator needs shape_axes and cost in the model");
+        }
+        for(std::size_t t = 0; t < TIERS; ++t)
+        {
+            Model tierModel = modelForTier(model, t);
+            if(!_spans.empty() && tierModel.settingAxes == _spans.back()->view.settingAxes)
+            {
+                _spans.back()->lastTier = t;
+                continue;
+            }
+            _spans.push_back(std::make_unique<Span>(shapesView(tierModel, base), base, t));
+        }
+    }
+
+    bool next(Case& out) override
+    {
+        if(_ended)
+        {
+            return false;
+        }
+        const std::size_t t = tierOf(_position);
+        if(t != _tier)
+        {
+            _tier = t;
+            while(_spans[_span]->lastTier < t)
+            {
+                ++_span;
+            }
+            Span& s = *_spans[_span];
+            s.itemCursor = 0;
+            s.block = 0;
+            s.local = 0;
+        }
+        Span& s = *_spans[_span];
+        if(!nextValueCase(s, t, out) && !nextPairCase(s, t, out))
+        {
+            for(std::size_t u = t; u < TIERS; ++u)
+            {
+                reportPairs(s, u);
+            }
+            _ended = true;
+            return false;
+        }
+        ++_position;
+        if(_position == _model.tierCounts[t])
+        {
+            reportPairs(s, t);
+        }
+        return true;
+    }
+
+    const char* phase() const override
+    {
+        return _phase;
+    }
+
+    std::vector<std::string> neverFit() const override
+    {
+        std::vector<std::string> lines;
+        for(const auto& entry : _neverFit)
+        {
+            lines.push_back(entry.first + " " + std::to_string(entry.second) + " "
+                            + std::to_string(_model.costLimits[LAST_TIER]));
+        }
+        return lines;
+    }
+
+private:
+    std::size_t tierOf(std::uint64_t position) const
+    {
+        for(std::size_t t = 0; t < TIERS; ++t)
+        {
+            if(position < _model.tierCounts[t])
+            {
+                return t;
+            }
+        }
+        return LAST_TIER;
+    }
+
+    bool nextValueCase(Span& s, std::size_t t, Case& out)
+    {
+        for(; s.itemCursor < s.items.size(); ++s.itemCursor)
+        {
+            ValueItem& item = s.items[s.itemCursor];
+            if(item.done || item.minCost > _model.costLimits[t])
+            {
+                continue;
+            }
+            const Value& context = s.passes[item.pass].context;
+            const Value fixed = item.setting < 0
+                                    ? context
+                                    : joined(context, s.values[idx(item.setting)][item.value]);
+            Case c;
+            if(!s.builder.buildWithRetries(fixed, BuildLimits{}, 4, c))
+            {
+                item.done = true;
+                continue;
+            }
+            const std::int64_t cost = s.shrink(c, s.lockedAxes(fixed), _model.costLimits[t]);
+            if(!fits(cost, _model.costLimits[t]))
+            {
+                item.minCost = static_cast<std::uint64_t>(cost);
+                if(!fits(cost, _model.costLimits[LAST_TIER]))
+                {
+                    item.done = true;
+                    recordNeverFit(s, item, cost);
+                }
+                continue;
+            }
+            item.done = true;
+            s.cover(s.valueIndices(c));
+            if(_seen.insert(caseKeyOf(_model, c)).second)
+            {
+                ++s.passes[item.pass].cases;
+                _phase = "values";
+                out = c;
+                ++s.itemCursor;
+                return true;
+            }
+        }
+        if(!s.valuesReported)
+        {
+            s.valuesReported = true;
+            std::uint64_t total = 0;
+            for(const Pass& pass : s.passes)
+            {
+                std::cerr << "shape values: context " << pass.setting
+                          << (pass.value.empty() ? "" : "=") << pass.value << " cases "
+                          << pass.cases << "\n";
+                total += pass.cases;
+            }
+            const std::uint64_t quick = _model.tierCounts[0];
+            std::cerr << "shape values: total " << total << " (quick " << quick << ": "
+                      << (total <= quick ? std::string("fits")
+                                         : "overflows by " + std::to_string(total - quick))
+                      << ")\n";
+        }
+        return false;
+    }
+
+    bool nextPairCase(Span& s, std::size_t t, Case& out)
+    {
+        const std::uint64_t limit = _model.costLimits[t];
+        const auto& blocks = s.pairs->blocks();
+        for(; s.block < blocks.size(); ++s.block, s.local = 0)
+        {
+            const auto& block = blocks[s.block];
+            for(; s.local < block.size; ++s.local)
+            {
+                const std::uint64_t i = block.offset + s.local;
+                if(s.state[i] != 1 || s.covered[i] || s.minCost[i] > limit)
+                {
+                    continue;
+                }
+                const auto v = s.pairs->decode(block, s.local);
+                const Value fixed
+                    = joined(s.values[block.dims[0]][v[0]], s.values[block.dims[1]][v[1]]);
+                Case c;
+                if(!s.builder.buildWithRetries(fixed, BuildLimits{}, 4, c))
+                {
+                    s.state[i] = 0;
+                    continue;
+                }
+                const std::vector<bool> locked = s.lockedAxes(fixed);
+                const std::int64_t cost = s.shrink(c, locked, limit);
+                if(!fits(cost, limit))
+                {
+                    s.minCost[i] = static_cast<std::uint64_t>(cost);
+                    continue;
+                }
+                std::vector<int> indices = s.valueIndices(c);
+                s.extend(c, indices, locked, limit);
+                s.cover(indices);
+                s.covered[i] = true;
+                if(_seen.insert(caseKeyOf(_model, c)).second)
+                {
+                    _phase = "pairs";
+                    out = c;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    void reportPairs(const Span& s, std::size_t t) const
+    {
+        std::uint64_t covered = 0;
+        std::uint64_t valid = 0;
+        std::uint64_t over = 0;
+        for(std::size_t i = 0; i < s.state.size(); ++i)
+        {
+            valid += s.state[i];
+            covered += s.covered[i] ? 1 : 0;
+            over += s.state[i] == 1 && !s.covered[i] && s.minCost[i] > _model.costLimits[t] ? 1 : 0;
+        }
+        std::cerr << "shape pairs: " << TIER_NAMES[t] << " covered " << covered << " of " << valid
+                  << " (" << over << " over the ceiling)\n";
+    }
+
+    void recordNeverFit(const Span& s, const ValueItem& item, std::int64_t cost)
+    {
+        const Pass& pass = s.passes[item.pass];
+        const std::size_t k = item.setting < 0 ? 0 : idx(item.setting);
+        const std::string name
+            = item.setting < 0 ? pass.setting + " " + pass.value
+                               : s.settingName(k) + " " + s.valueName(s.values[k][item.value]);
+        const auto [at, added] = _neverFit.emplace(name, cost);
+        at->second = std::min(at->second, cost);
+        if(!added)
+        {
+            return;
+        }
+        std::cerr << "shape value never fits: " << name << " smallest cost " << cost
+                  << " full ceiling " << _model.costLimits[LAST_TIER] << "\n";
+    }
+
+    const Model& _model;
+    std::vector<std::unique_ptr<Span>> _spans;
+    std::size_t _span = 0;
+    std::size_t _tier = 0;
+    std::uint64_t _position = 0;
+    bool _ended = false;
+    const char* _phase = "values";
+    std::set<std::uint64_t> _seen;
+    std::map<std::string, std::int64_t> _neverFit;
+};
+
+} // namespace
+
+std::unique_ptr<CaseGenerator> makeShapesGenerator(const Model& model, const Case& base)
+{
+    return std::make_unique<ShapesGenerator>(model, base);
+}
+
+bool writeNeverFitReport(const std::filesystem::path& dir, const std::vector<std::string>& lines)
+{
+    if(lines.empty())
+    {
+        return true;
+    }
+    std::filesystem::create_directories(dir);
+    std::ofstream file(dir / "shapes-never-fit.txt", std::ios::binary | std::ios::trunc);
+    for(const std::string& line : lines)
+    {
+        file << line << "\n";
+    }
+    return static_cast<bool>(file);
+}
+
+} // namespace hipdnn_integration_tests::model_runner::detail

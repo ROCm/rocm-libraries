@@ -24,11 +24,13 @@
 
 #include "model-runner/CaseKey.hpp"
 #include "model-runner/CaseScope.hpp"
+#include "model-runner/Envelope.hpp"
 #include "model-runner/Generator.hpp"
 #include "model-runner/Model.hpp"
 #include "model-runner/ModelLoader.hpp"
 #include "model-runner/ShapeExpr.hpp"
 #include "model-runner/Tiers.hpp"
+#include "model-runner/detail/ShapesGenerator.hpp"
 #include "model-runner/detail/ShapesView.hpp"
 
 namespace mr = hipdnn_integration_tests::model_runner;
@@ -1228,4 +1230,329 @@ TEST(TestModelRunnerShapes, GroupIsOneSettingAndOneContextOfItsValidCombinations
               (std::vector<int>{standardView.settingOfAxis[static_cast<std::size_t>(dtypeOut)]}));
     EXPECT_NE(standardView.settingOfAxis[static_cast<std::size_t>(dtype)],
               standardView.settingOfAxis[static_cast<std::size_t>(dtypeOut)]);
+}
+
+namespace
+{
+
+const char* const SHAPES_TIERS = "{quick: 8, standard: 16, comprehensive: 24, full: 400}";
+
+std::string shapesModel(const std::string& keys = SHAPE_KEYS,
+                        const std::string& tiers = SHAPES_TIERS)
+{
+    std::string text = shapeModelText(keys);
+    replaceOnce(text, std::string("tiers: ") + UNIT_TIERS, "tiers: " + tiers);
+    return text;
+}
+
+struct ShapesRun
+{
+    std::vector<mr::Case> cases;
+    std::vector<std::string> phases;
+    std::vector<std::string> neverFit;
+    std::string err;
+};
+
+ShapesRun runShapes(const mr::Model& model, const mr::Case& base)
+{
+    ShapesRun run;
+    ::testing::internal::CaptureStderr();
+    const auto generator = mr::makeGenerator(mr::SHAPES_AT_BASE, model, base);
+    mr::Case c;
+    while(run.cases.size() < 1000 && generator->next(c))
+    {
+        run.cases.push_back(c);
+        run.phases.emplace_back(generator->phase());
+    }
+    run.neverFit = generator->neverFit();
+    run.err = ::testing::internal::GetCapturedStderr();
+    return run;
+}
+
+std::size_t tierAt(const mr::Model& model, std::size_t position)
+{
+    std::size_t t = 0;
+    while(t + 1 < model.tierCounts.size() && position >= model.tierCounts[t])
+    {
+        ++t;
+    }
+    return t;
+}
+
+std::string valueAt(const mr::Model& model, const mr::Case& c, const std::string& axis)
+{
+    const auto a = static_cast<std::size_t>(model.axisIndex(axis));
+    return c[a] == mr::INACTIVE ? "-" : model.axes[a].values[static_cast<std::size_t>(c[a])].id;
+}
+
+// The first position whose case holds the value, or the case count.
+std::size_t firstWith(const mr::Model& model,
+                      const ShapesRun& run,
+                      const std::string& axis,
+                      const std::string& value)
+{
+    std::size_t p = 0;
+    while(p < run.cases.size() && valueAt(model, run.cases[p], axis) != value)
+    {
+        ++p;
+    }
+    return p;
+}
+
+mr::ForbidRule forbidRule(const mr::Model& model,
+                          const std::vector<std::pair<std::string, std::string>>& terms)
+{
+    mr::ForbidRule rule{"ENV-TEST", {}};
+    for(const auto& [axis, value] : terms)
+    {
+        const auto a = static_cast<std::size_t>(model.axisIndex(axis));
+        std::vector<bool> marked(model.axes[a].values.size(), false);
+        marked[static_cast<std::size_t>(valueOf(model, axis, value))] = true;
+        rule.terms.emplace_back(model.axisIndex(axis), marked);
+    }
+    return rule;
+}
+
+std::size_t occurrences(const std::string& text, const std::string& part)
+{
+    std::size_t n = 0;
+    for(std::size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + 1))
+    {
+        ++n;
+    }
+    return n;
+}
+
+} // namespace
+
+TEST(TestModelRunnerShapesGenerator, KeepsNonShapeAxesAtTheBaseWithinTheCeilingWithoutRepeats)
+{
+    const mr::Model model = mr::parseModel(shapesModel(), "unit");
+    for(const char* baseName : {"", "masked"})
+    {
+        SCOPED_TRACE(baseName);
+        const mr::Case base = model.baseCase(baseName);
+        const ShapesRun run = runShapes(model, base);
+        ASSERT_GT(run.cases.size(), 24u);
+        EXPECT_LT(run.cases.size(), 400u);
+        std::set<std::uint64_t> seen;
+        for(std::size_t p = 0; p < run.cases.size(); ++p)
+        {
+            const mr::Case& c = run.cases[p];
+            EXPECT_EQ(mr::firstViolatedRule(model, c), -1) << mr::caseValues(model, c);
+            for(const char* axis : {"layout", "mask", "mask_kind"})
+            {
+                const auto a = static_cast<std::size_t>(model.axisIndex(axis));
+                EXPECT_EQ(c[a], base[a]) << axis;
+            }
+            EXPECT_LE(static_cast<std::uint64_t>(mr::caseCost(model, c)),
+                      model.costLimits[tierAt(model, p)])
+                << p;
+            EXPECT_TRUE(seen.insert(mr::caseKeyOf(model, c)).second) << p;
+        }
+    }
+    const mr::Model plain = mr::parseModel(modelText(), "unit");
+    EXPECT_THROW(mr::makeGenerator(mr::SHAPES_AT_BASE, plain, plain.baseCase()),
+                 std::invalid_argument);
+}
+
+TEST(TestModelRunnerShapesGenerator, EachValueComesFirstInTheTierWhoseCeilingAdmitsIt)
+{
+    const mr::Model model = mr::parseModel(shapesModel(), "unit");
+    const ShapesRun run = runShapes(model, model.baseCase());
+    EXPECT_EQ(tierAt(model, firstWith(model, run, "heads", "few")), 0u);
+    EXPECT_EQ(tierAt(model, firstWith(model, run, "heads", "one")), 0u);
+    EXPECT_EQ(tierAt(model, firstWith(model, run, "size_class", "large")), 1u);
+    EXPECT_EQ(tierAt(model, firstWith(model, run, "size_class", "huge")), 2u);
+    EXPECT_EQ(firstWith(model, run, "heads", "lots"), run.cases.size());
+    ASSERT_GT(run.cases.size(), 24u);
+    for(std::size_t p = 0; p < 24; ++p)
+    {
+        EXPECT_EQ(run.phases[p], "values") << p;
+    }
+    EXPECT_EQ(run.phases[24], "pairs");
+    EXPECT_THAT(run.err,
+                AllOf(HasSubstr("shape values: context dtype+dtype_out=bf16+bf16 cases 4\n"),
+                      HasSubstr("shape values: context dtype+dtype_out=fp32+fp32 cases 5\n"),
+                      HasSubstr("shape values: total 24 (quick 8: overflows by 16)\n"),
+                      HasSubstr("shape pairs: quick covered "),
+                      HasSubstr("shape pairs: full covered ")));
+}
+
+TEST(TestModelRunnerShapesGenerator, ContextPassesRunInOrderBeforeThePairStep)
+{
+    std::string keys = SHAPE_KEYS;
+    replaceOnce(keys, "shape_contexts: [dtype_out]", "shape_contexts: [heads]");
+    const mr::Model model = mr::parseModel(
+        shapesModel(keys, "{quick: 100, standard: 200, comprehensive: 300, full: 400}"), "unit");
+    const ShapesRun run = runShapes(model, model.baseCase());
+    std::vector<std::string> contexts;
+    for(std::size_t p = 0; p < run.cases.size(); ++p)
+    {
+        if(run.phases[p] == "values")
+        {
+            EXPECT_EQ(contexts.size(), p);
+            contexts.push_back(valueAt(model, run.cases[p], "heads"));
+        }
+    }
+    std::vector<std::string> expected(4, "many");
+    expected.insert(expected.end(), 5, "one");
+    expected.insert(expected.end(), 5, "few");
+    EXPECT_EQ(contexts, expected);
+    EXPECT_GT(run.cases.size(), contexts.size());
+    EXPECT_THAT(run.err,
+                AllOf(HasSubstr("shape values: context heads=many cases 4\n"
+                                "shape values: context heads=one cases 5\n"
+                                "shape values: context heads=few cases 5\n"
+                                "shape values: total 14 (quick 100: fits)\n")));
+    EXPECT_EQ(occurrences(run.err, "context heads=lots"), 0u);
+}
+
+TEST(TestModelRunnerShapesGenerator, GroupContextTakesWholeValidCombinations)
+{
+    const mr::Model model = mr::parseModel(shapesModel(), "unit");
+    const ShapesRun run = runShapes(model, model.baseCase());
+    std::vector<std::string> quick;
+    std::set<std::string> all;
+    for(std::size_t p = 0; p < run.cases.size(); ++p)
+    {
+        const std::string combination = valueAt(model, run.cases[p], "dtype") + "+"
+                                        + valueAt(model, run.cases[p], "dtype_out");
+        all.insert(combination);
+        if(p < 8)
+        {
+            quick.push_back(combination);
+        }
+    }
+    using Ids = std::vector<std::string>;
+    EXPECT_EQ(quick,
+              (Ids{"bf16+bf16",
+                   "bf16+bf16",
+                   "bf16+fp32",
+                   "bf16+fp32",
+                   "bf16+fp32",
+                   "fp16+bf16",
+                   "fp16+bf16",
+                   "fp16+bf16"}));
+    EXPECT_EQ(
+        all,
+        (std::set<std::string>{"bf16+bf16", "bf16+fp32", "fp16+bf16", "fp32+bf16", "fp32+fp32"}));
+}
+
+TEST(TestModelRunnerShapesGenerator, CoversEveryValidPairAndRepeatsWithAChildShapeAxis)
+{
+    std::string childKeys = SHAPE_KEYS;
+    replaceOnce(childKeys,
+                "shape_axes: [dtype, dtype_out, heads, size_class]",
+                "shape_axes: [dtype, dtype_out, heads, size_class, mask, mask_kind]");
+    for(const std::string& keys : {std::string(SHAPE_KEYS), childKeys})
+    {
+        SCOPED_TRACE(keys);
+        const mr::Model model = mr::parseModel(shapesModel(keys), "unit");
+        const mr::Case base = model.baseCase();
+        const ShapesRun run = runShapes(model, base);
+        const ShapesRun again = runShapes(model, base);
+        ASSERT_EQ(run.cases, again.cases);
+        EXPECT_EQ(run.err, again.err);
+
+        const auto kind = static_cast<std::size_t>(model.axisIndex("mask_kind"));
+        for(const mr::Case& c : run.cases)
+        {
+            EXPECT_EQ(c[kind] != mr::INACTIVE, valueAt(model, c, "mask") == "present");
+            EXPECT_EQ(mr::firstViolatedRule(model, c), -1) << mr::caseValues(model, c);
+        }
+        const mr::Model view = mr::detail::shapesView(model, base);
+        const mr::detail::CaseBuilder builder(view, base);
+        std::vector<std::vector<std::vector<mr::detail::Assignment>>> values;
+        for(std::size_t s = 0; s < view.settingAxes.size(); ++s)
+        {
+            const int axis = view.settingAxes[s][0];
+            if(std::count(view.shapeAxes.begin(), view.shapeAxes.end(), axis) > 0)
+            {
+                values.push_back(mr::detail::settingValues(view, base, static_cast<int>(s)));
+            }
+        }
+        const auto holdsAll
+            = [](const mr::Case& c, const std::vector<mr::detail::Assignment>& assigns) {
+                  return std::all_of(assigns.begin(), assigns.end(), [&](const auto& a) {
+                      return c[static_cast<std::size_t>(a.first)] == a.second;
+                  });
+              };
+        std::size_t validPairs = 0;
+        for(std::size_t a = 0; a < values.size(); ++a)
+        {
+            for(std::size_t b = a + 1; b < values.size(); ++b)
+            {
+                for(const auto& x : values[a])
+                {
+                    for(const auto& y : values[b])
+                    {
+                        std::vector<mr::detail::Assignment> fixed = x;
+                        fixed.insert(fixed.end(), y.begin(), y.end());
+                        mr::Case probe;
+                        if(!builder.buildWithRetries(fixed, mr::detail::BuildLimits{}, 4, probe))
+                        {
+                            continue;
+                        }
+                        ++validPairs;
+                        EXPECT_TRUE(std::any_of(
+                            run.cases.begin(),
+                            run.cases.end(),
+                            [&](const mr::Case& c) { return holdsAll(c, x) && holdsAll(c, y); }))
+                            << a << " " << b;
+                    }
+                }
+            }
+        }
+        EXPECT_GT(validPairs, 30u);
+        if(keys == childKeys)
+        {
+            EXPECT_NE(firstWith(model, run, "mask_kind", "band"), run.cases.size());
+        }
+    }
+}
+
+TEST(TestModelRunnerShapesGenerator, ValueThatNeverFitsIsReportedAndWritten)
+{
+    std::string keys = SHAPE_KEYS;
+    replaceOnce(keys,
+                "limits: {quick: 32, standard: 64, comprehensive: 512, full: 2048}",
+                "limits: {quick: 32, standard: 64, comprehensive: 64, full: 100}");
+    const mr::Model model = mr::parseModel(shapesModel(keys), "unit");
+    const ShapesRun run = runShapes(model, model.baseCase());
+    EXPECT_EQ(firstWith(model, run, "size_class", "huge"), run.cases.size());
+    EXPECT_NE(firstWith(model, run, "size_class", "large"), run.cases.size());
+    EXPECT_EQ(run.neverFit, (std::vector<std::string>{"size_class huge 128 100"}));
+    EXPECT_EQ(occurrences(run.err, "shape value never fits: "), 1u);
+    EXPECT_THAT(run.err,
+                HasSubstr("shape value never fits: size_class huge smallest cost 128 full "
+                          "ceiling 100\n"));
+
+    auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectoryUnder(
+        hipdnn_data_sdk::utilities::getCurrentExecutableDirectory(), "model_runner_never_fit");
+    const std::filesystem::path dir = scratch.path() / "report";
+    ASSERT_TRUE(mr::detail::writeNeverFitReport(dir, {}));
+    EXPECT_FALSE(std::filesystem::exists(dir / "shapes-never-fit.txt"));
+    ASSERT_TRUE(mr::detail::writeNeverFitReport(dir, run.neverFit));
+    EXPECT_EQ(readBytes(dir / "shapes-never-fit.txt"), "size_class huge 128 100\n");
+}
+
+TEST(TestModelRunnerShapesGenerator, NarrowRulesRemoveTheValuesTheyForbid)
+{
+    const mr::Model model = mr::parseModel(
+        shapesModel(SHAPE_KEYS, "{quick: 8, standard: 12, comprehensive: 24, full: 400}"), "unit");
+    const mr::Case base = model.baseCase();
+    const mr::Model narrowed
+        = mr::narrowModel(model,
+                          {forbidRule(model, {{"size_class", "huge"}}),
+                           forbidRule(model, {{"heads", "one"}, {"size_class", "large"}})},
+                          base);
+    const ShapesRun run = runShapes(narrowed, base);
+    ASSERT_GT(run.cases.size(), 10u);
+    EXPECT_EQ(firstWith(model, run, "size_class", "huge"), run.cases.size());
+    EXPECT_NE(firstWith(model, run, "size_class", "large"), run.cases.size());
+    for(const mr::Case& c : run.cases)
+    {
+        EXPECT_EQ(mr::firstViolatedRule(narrowed, c), -1) << mr::caseValues(model, c);
+    }
 }

@@ -45,8 +45,11 @@ hipdnn_model_runner_tests --op sdpa_fwd --tier quick \
 
 - `--tier quick|standard|comprehensive|full` runs the cases of that tier. Each tier holds the
   cases of the tiers below it. `--increment` runs only the cases that the tier below does not hold.
-- `--generator settings_stepwise_near_base|plan|random` selects the case generator. The default
-  is `settings_stepwise_near_base`.
+- `--generator settings_stepwise_near_base|shapes_at_base|plan|random` selects the case
+  generator. The default is `settings_stepwise_near_base`. `shapes_at_base` is the shapes
+  generator. It needs `shape_axes` and `cost`. It prints `shape values:` and `shape pairs:` lines
+  on stderr, and a `shape value never fits:` line for a value that no full-tier case can hold.
+  With `--report-dir` it also writes those values to `shapes-never-fit.txt`.
 - `--list` prints the cases and runs nothing. `--list-file <path>` writes them to a file.
 - `--start S --count N` runs N positions from position S.
 - `--engine GPU_REF` runs the GPU reference as the engine under test.

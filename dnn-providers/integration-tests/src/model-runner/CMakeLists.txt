@@ -29,6 +29,7 @@ add_library(hipdnn_model_runner_core STATIC
     detail/NonFinite.cpp
     detail/PocListing.cpp
     detail/Sampler.cpp
+    detail/ShapesGenerator.cpp
     detail/ShapesView.cpp
     detail/Yaml.cpp
     ops/sdpa/Hooks.cpp
