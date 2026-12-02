@@ -744,7 +744,9 @@ def _resolve_wgrad(
 
     # The launched GEMM: a merged tile covers gm groups' channels at once.
     m, n, k = _wg_M(p) * gm, _wg_N(p) * gm, _wg_K(p)
-    cost = split_k_cost_model(arch, num_cus, num_xcds)
+    # Native fp32 MFMA inputs have their own constants; a caller that does not
+    # name the compute dtype is taken to compute in the output dtype.
+    cost = split_k_cost_model(arch, num_cus, num_xcds, compute_dtype or dtype)
     if cost is None:
         legacy = select_split_k_wgrad(
             wg_M=m,

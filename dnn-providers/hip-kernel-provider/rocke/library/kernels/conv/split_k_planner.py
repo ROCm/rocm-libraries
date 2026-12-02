@@ -57,6 +57,18 @@ ladder must beat the best ladder degree by
 :attr:`SplitKCostModel.ladder_margin`: between ladder points the model resolves
 round filling more finely than its occupancy bound supports.
 
+A kernel whose MFMA inputs are native fp32 runs its matrix pipe several times
+slower than the 16-bit rate the throughput constants were fitted on, so its
+tiles are MFMA-bound, not load-bound: time then follows ``ceil(CTAs / CUs)``
+times the K iterations of a slice almost exactly, and the degree whose CTA count
+fills the last dispatch round (the tail efficiency
+``CTAs / (CUs * ceil(CTAs / CUs))`` of the grid) wins over a lower degree that
+leaves it partly empty. Such a kernel is scored with its own constants
+(:data:`_FP32_REFINEMENTS`, selected by ``compute_dtype="fp32"`` in
+:func:`split_k_cost_model`) in the regime of a dozen slices or fewer, where the
+last dispatch round is a large share of the launch; the rounds and the tail are
+the same terms as for every other type.
+
 The model needs no compiled binary. Resident workgroups per CU are bounded by
 the wave limit (``max_waves_per_cu // waves_per_block``): register-heavy
 kernels fall short of it, but those are the big tiles that are throughput-bound
@@ -133,6 +145,17 @@ class SplitKCostModel:
             workgroup id. A grouped launch keeps the id stride between groups
             a multiple of it, so the groups' matching K-slices share a die and
             its L2 (see :func:`_degrees`).
+        mfma_slowdown: MFMA time of the kernel's operand type relative to the
+            16-bit rate ``flops_per_latency`` was fitted on (1.0 = the fitted
+            rate). A native fp32 MFMA runs several times slower, so a tile
+            that is load-bound at 16 bits is MFMA-bound at fp32 and keeps
+            gaining from more CTAs per CU where the 16-bit model sees it
+            saturated; see :data:`_FP32_REFINEMENTS`.
+        refinement: a second parameter set for the regime of few CTAs per CU,
+            where the last dispatch round is a large share of the launch (see
+            :func:`select_split_k_plan`); ``None`` for no refinement.
+        refine_max_split_k: the largest degree the refinement scores and the
+            largest base pick it is allowed to revise.
     """
 
     num_cus: int
@@ -145,6 +168,9 @@ class SplitKCostModel:
     max_split_k: int = 1024
     ladder_margin: float = 0.0
     num_xcds: int = 1
+    mfma_slowdown: float = 1.0
+    refinement: SplitKCostModel | None = None
+    refine_max_split_k: int = 1
 
 
 # Fitted by library/benchmarks/common/split_k_cost_fit.py on gfx950, in units of
@@ -172,8 +198,30 @@ _COST_MODELS: dict[str, SplitKCostModel] = {
 }
 
 
+# Refinement for a kernel whose MFMA inputs are native fp32, per arch
+# (``compute_dtype="fp32"``; TF32 and the 16-bit types keep the base model
+# alone). Fitted on measured degree curves of the fp32 split-K wgrad kernels
+# (every degree 2..64 of the cached winners over the split-K wgrad layers and
+# the picks of candidate constants) by the slowdown of the model's pick against
+# the best measured degree. ``mfma_slowdown``: the fp32 matrix rate against the
+# 16-bit rate the base model was fitted on -- a 3 x 3 layer's 64 x 64 tile is
+# MFMA-bound, so its time follows ``ceil(CTAs / CUs)`` times the K iterations
+# of a slice, and the degree whose CTA count fills the last dispatch round
+# wins. ``cta_cost``: the base fit's per-CTA cost is hidden by that longer K
+# loop. Above ``refine_max_split_k`` slices the grids are many rounds deep, the
+# tail is a few percent of the launch and the base constants stand (the
+# refinement misjudged those: the load-bound, latency-bound regime it was not
+# fitted on).
+_FP32_REFINEMENTS: dict[str, tuple[Mapping[str, float], int]] = {
+    "gfx950": ({"mfma_slowdown": 8.0, "cta_cost": 0.0065, "ladder_margin": 0.0}, 12),
+}
+
+
 def split_k_cost_model(
-    arch: str, num_cus: int | None = None, num_xcds: int | None = None
+    arch: str,
+    num_cus: int | None = None,
+    num_xcds: int | None = None,
+    compute_dtype: str | None = None,
 ) -> SplitKCostModel | None:
     """The cost model for ``arch``, or ``None`` if it has none.
 
@@ -181,18 +229,30 @@ def split_k_cost_model(
     arch built differently. The per-CU constants carry over exactly; the
     device-wide ones (atomic, fill and per-CTA costs) are kept, an
     approximation on a part with fewer XCDs.
+
+    ``compute_dtype`` is the kernel's MMA input dtype, when known: ``"fp32"``
+    adds the arch's native-fp32 refinement (:data:`_FP32_REFINEMENTS`); any other
+    value, or ``None``, the base model alone.
     """
-    cost = _COST_MODELS.get(arch.split(":", 1)[0])
-    if cost is None or (num_cus is None and num_xcds is None):
-        return cost
+    arch = arch.split(":", 1)[0]
+    cost = _COST_MODELS.get(arch)
+    if cost is None:
+        return None
     for name, v in (("num_cus", num_cus), ("num_xcds", num_xcds)):
         if v is not None and v < 1:
             raise ValueError(f"{name} must be >= 1, got {v}")
-    return replace(
-        cost,
-        num_cus=cost.num_cus if num_cus is None else num_cus,
-        num_xcds=cost.num_xcds if num_xcds is None else num_xcds,
-    )
+    if num_cus is not None or num_xcds is not None:
+        cost = replace(
+            cost,
+            num_cus=cost.num_cus if num_cus is None else num_cus,
+            num_xcds=cost.num_xcds if num_xcds is None else num_xcds,
+        )
+    if compute_dtype == "fp32" and arch in _FP32_REFINEMENTS:
+        constants, max_sk = _FP32_REFINEMENTS[arch]
+        cost = replace(
+            cost, refinement=replace(cost, **constants), refine_max_split_k=max_sk
+        )
+    return cost
 
 
 @dataclass(frozen=True)
@@ -319,7 +379,7 @@ def predict_split_k_cost(
     iters = math.ceil(k_iters / split_k)
     slots = cost.num_cus * _waves_bound_blocks_per_cu(kernel, cost)
 
-    flop_iter = 2.0 * tm * tn * tk
+    flop_iter = 2.0 * tm * tn * tk * cost.mfma_slowdown
     m_eff, n_eff = min(tm, problem.m), min(tn, problem.n)
     byte_iter = (m_eff + n_eff) * tk * problem.operand_bytes
 
@@ -417,7 +477,55 @@ def select_split_k_plan(
     max_split_k: int | None = None,
     min_split_k: int = 1,
 ) -> SplitKPlan:
-    """Cheapest (degree, reduction) under the cost model.
+    """Cheapest (degree, reduction) under the cost model, refined where the
+    model has a refinement (:attr:`SplitKCostModel.refinement`).
+
+    The base model picks first. When it picks a split of at most
+    :attr:`SplitKCostModel.refine_max_split_k` slices, the refinement rescores
+    the degrees up to that bound (never degree 1: it revises a split, not the
+    decision to split) and its pick stands. Any other pick is the base model's.
+    See :func:`_select_split_k_plan` for the candidate rules.
+    """
+    reductions = tuple(reductions)
+    plan = _select_split_k_plan(
+        problem,
+        kernel,
+        reductions,
+        cost,
+        allow_unsplit=allow_unsplit,
+        max_split_k=max_split_k,
+        min_split_k=min_split_k,
+    )
+    refine = cost.refinement
+    if refine is None or not 2 <= plan.split_k <= cost.refine_max_split_k:
+        return plan
+    bound = cost.refine_max_split_k
+    try:
+        revised = _select_split_k_plan(
+            problem,
+            kernel,
+            reductions,
+            refine,
+            allow_unsplit=False,
+            max_split_k=bound if max_split_k is None else min(max_split_k, bound),
+            min_split_k=min_split_k,
+        )
+    except ValueError:
+        return plan
+    return replace(revised, reason=f"{revised.reason}; refined from {plan.split_k}")
+
+
+def _select_split_k_plan(
+    problem: SplitKProblem,
+    kernel: SplitKKernel,
+    reductions: Iterable[SplitKReduction],
+    cost: SplitKCostModel,
+    *,
+    allow_unsplit: bool = True,
+    max_split_k: int | None = None,
+    min_split_k: int = 1,
+) -> SplitKPlan:
+    """Cheapest (degree, reduction) under one set of model constants.
 
     Candidates are degree 1 (when ``allow_unsplit``) and the degrees of
     :func:`_degrees` from 2 up to the tightest of: ``max_split_k``, the model's

@@ -88,8 +88,10 @@ def test_auto_degree_respects_floor(problem, tile, reduction):
     assert _resolve(problem, tile, compute_dtype="fp32", **kw) == _resolve(
         problem, tile, **kw
     )
-    # Where the unconstrained pick already clears the floor, it stands.
-    free = _resolve(problem, tile, **kw)
+    # Where the unconstrained pick already clears the floor, it stands. The
+    # comparison is with a kernel on the same cost constants (native fp32 MFMA
+    # inputs have their own), and no accuracy floor.
+    free = _resolve(problem, tile, compute_dtype="bf16", **kw)
     if free.split_k >= floor:
         assert (r.split_k, r.two_stage) == (free.split_k, free.two_stage)
 
