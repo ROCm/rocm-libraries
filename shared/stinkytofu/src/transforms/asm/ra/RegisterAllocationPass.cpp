@@ -1144,17 +1144,7 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
         bankRefusals.push_back(message);
     }
 
-    // Attempts that fail on one block say the same thing about it.
-    if (plans != nullptr) {
-        std::vector<SplitPlan> first;
-        for (SplitPlan& plan : *plans) {
-            if (std::none_of(first.begin(), first.end(), [&plan](const SplitPlan& kept) {
-                    return kept.subject == plan.subject;
-                }))
-                first.push_back(std::move(plan));
-        }
-        *plans = std::move(first);
-    }
+    if (plans != nullptr) *plans = onePlanPerBlock(std::move(*plans));
 
     if (bankRefusals.size() == 1) return Expected<Colouring>::Error(bankRefusals.front());
     std::string message =
@@ -1234,9 +1224,21 @@ Expected<Colouring> colourAndSplit(Function& function, const RegisterAllocationO
     for (uint32_t round = 1; round <= options.splitRounds; ++round) {
         std::vector<SplitPlan> taken;
         bool overBudget = false;
+        bool repeated = false;
         for (const SplitPlan& plan : split.plans) {
             if (!plan.ready()) {
                 split.skipped.push_back({plan, {}});
+                continue;
+            }
+            // Its copies are in the program already, and the colouring that
+            // refused had them.
+            const auto made = std::find_if(
+                split.applied.begin(), split.applied.end(),
+                [&plan](const SplitRecord::Applied& a) { return sameSplit(a.plan, plan); });
+            if (made != split.applied.end()) {
+                repeated = true;
+                split.skipped.push_back(
+                    {plan, "round " + std::to_string(made->round) + " made the same split"});
                 continue;
             }
             if (split.copies + plan.copies > options.splitCopies) {
@@ -1253,6 +1255,7 @@ Expected<Colouring> colourAndSplit(Function& function, const RegisterAllocationO
             stopped = overBudget ? "the splits left would take more than " +
                                        copiesText(options.splitCopies)
                       : !keptTooMany.empty() ? keptTooMany
+                      : repeated             ? "every split the refusals name was made already"
                                              : "no split the refusals name is built and allowed";
             break;
         }

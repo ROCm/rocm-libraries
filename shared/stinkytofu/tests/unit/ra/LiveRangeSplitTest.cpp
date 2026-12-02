@@ -1113,6 +1113,75 @@ TEST_F(LiveRangeSplitTest, InsertingAndErasingTheCopiesGivesTheProgramBack) {
     EXPECT_EQ(physicalIR(*func), before);
 }
 
+TEST_F(LiveRangeSplitTest, APlanForTheCopiesAnEarlierRoundMadeIsTheSameSplit) {
+    // The next round's plan may name the copy the first round put in front of
+    // a place; passed over, the place is the first round's.
+    BasicBlock* entry = block("entry");
+    const StinkyInstruction* y = vMov(entry, 3);
+    const StinkyInstruction* x = vMov(entry, 2);
+    readLane(entry, 4, 2);
+    readLane(entry, 5, 3);
+    ASSERT_TRUE(liftForAllocation(*func));
+    AllocationSetup setup(*func);
+    const SplitPlan first = planWith(setup, adviceFor(idOf(x), {{0, {idOf(y)}}}), true);
+    ASSERT_TRUE(first.ready()) << describeSplitPlan(first);
+    ASSERT_EQ(first.points.front().before, x);
+    func->clearAttachedSSA();
+    ASSERT_GT(insertSplitCopies(*func, {first}, /*round=*/1), 0u);
+
+    // The copy now just before x, and the read just after it.
+    const IRBase* copy = nullptr;
+    const IRBase* afterX = nullptr;
+    bool reachedX = false;
+    for (const IRBase& ir : *entry) {
+        if (reachedX) {
+            afterX = &ir;
+            break;
+        }
+        reachedX = &ir == x;
+        if (!reachedX) copy = &ir;
+    }
+    const auto* copied = dyn_cast<StinkyInstruction>(copy);
+    ASSERT_NE(copied, nullptr);
+    ASSERT_NE(copied->getModifier<SplitCopyData>(), nullptr);
+    ASSERT_NE(afterX, nullptr);
+
+    SplitPlan again = first;
+    again.points.front().before = copy;
+    EXPECT_TRUE(sameSplit(first, again));
+
+    SplitPlan otherRegister = first;
+    otherRegister.points.front().indexes = {7};
+    EXPECT_FALSE(sameSplit(first, otherRegister));
+    SplitPlan otherPlace = first;
+    otherPlace.points.front().before = afterX;
+    EXPECT_FALSE(sameSplit(first, otherPlace));
+}
+
+TEST_F(LiveRangeSplitTest, OnePlanPerBlockTakesALaterPlanOnlyWhenTheFirstCannotBeMade) {
+    BasicBlock* entry = block("entry");
+    const auto planFor = [entry](const std::string& subject, bool ready, uint32_t copies) {
+        SplitPlan plan;
+        plan.kind = SplitKind::Local;
+        plan.subject = subject;
+        plan.copies = copies;
+        if (ready)
+            plan.points.push_back({entry, nullptr, {copies}});
+        else
+            plan.refusal = "not built";
+        return plan;
+    };
+    const std::vector<SplitPlan> kept =
+        onePlanPerBlock({planFor("%1", false, 1), planFor("%2", true, 2), planFor("%1", true, 3),
+                         planFor("%1", true, 4), planFor("%2", false, 5)});
+
+    ASSERT_EQ(kept.size(), 2u);
+    EXPECT_EQ(kept[0].subject, "%1");
+    EXPECT_EQ(kept[0].copies, 3u);
+    EXPECT_EQ(kept[1].subject, "%2");
+    EXPECT_EQ(kept[1].copies, 2u);
+}
+
 TEST_F(LiveRangeSplitTest, AColouringThatKeepsTheRegisterLeavesNoCopy) {
     // Coloured as the producer had it, the copy reads and writes one register
     // and runs for nothing, so it is erased after destruction.
