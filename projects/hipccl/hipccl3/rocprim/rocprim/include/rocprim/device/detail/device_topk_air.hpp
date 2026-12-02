@@ -434,6 +434,27 @@ struct device_topk_air_impl
         }
     }
 
+    // Called by one thread per block after the block's histogram is merged and synced.
+    // Counts this block as finished and returns whether it is the last block of the grid.
+    // "agent" is the HSA name for one GPU device, so these fences are device scope: they
+    // order memory between all blocks on the GPU (like __threadfence()), but not the host.
+    ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE static bool
+        signal_block_finished(storage_type* p_global_storage)
+    {
+        // Release this block's histogram (and all blocks counted before it).
+        __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
+        const auto local_num_finished_blocks
+            = ::rocprim::detail::atomic_add(&p_global_storage->num_finished_blocks, 1);
+        const bool is_last_block = local_num_finished_blocks == (gridDim.x - 1);
+        if(is_last_block)
+        {
+            // Acquire all earlier blocks' histograms. Only the last block reads them, so the
+            // other blocks skip the cache invalidation.
+            __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
+        }
+        return is_last_block;
+    }
+
     /// \brief Extracts digit values for radix-based sorting or partitioning.
     /// For radix-based sorting or partitioning, digits are extracted from the most
     /// significant bit to the least significant bit. For signed or floating-point
@@ -1025,18 +1046,10 @@ struct device_topk_air_impl
         ::rocprim::syncthreads();
 
         merge_histogram(p_global_storage->histogram, storage.block_local_histogram, thread_id);
-        // Make sure this block has completed writing data into global histogram
+        // The atomic adds above are relaxed. syncthreads() makes every wave's adds happen before
+        // thread 0's device-scope release below, which publishes them for the whole block.
+        // A release per wave would also be correct, but on gfx942 each one is an L2 writeback.
         ::rocprim::syncthreads();
-
-        // Above this line, there are atomic writes to global memory.
-        // Below this line, there are direct loads from global memory.
-        // This fence is needed to ensure the correct visibility for subsequent loads
-        // from global memory, so that we read the correct values.
-        // Because direct loads from global memory go through the cache, this fence
-        // acts as a cache invalidation.
-        // I'm not sure why this works without the fence on other architectures, but on
-        // gfx950 this is strictly required. It may have a more strict caching strategy.
-        ::rocprim::detail::atomic_fence_acquire_order_only();
 
         // Temporary fix for `__syncthreads_or`, which doesn't work when compiling with "-O0"
         // So we use shared memory for broadcasting
@@ -1046,9 +1059,7 @@ struct device_topk_air_impl
             bool is_last_block = false;
             if(thread_id == 0)
             {
-                const auto local_num_finished_blocks
-                    = ::rocprim::detail::atomic_add(&p_global_storage->num_finished_blocks, 1);
-                is_last_block = local_num_finished_blocks == (gridDim.x - 1);
+                is_last_block = signal_block_finished(p_global_storage);
             }
             // By using __syncthreads_or, all threads will communicate with each other
             // and do "OR" operation for all values.
@@ -1056,9 +1067,7 @@ struct device_topk_air_impl
 #else
             if(thread_id == 0)
             {
-                const auto local_num_finished_blocks
-                    = ::rocprim::detail::atomic_add(&p_global_storage->num_finished_blocks, 1);
-                storage.union_data.is_last_block = local_num_finished_blocks == (gridDim.x - 1);
+                storage.union_data.is_last_block = signal_block_finished(p_global_storage);
             }
             ::rocprim::syncthreads();
             const auto x = storage.union_data.is_last_block;
@@ -1074,12 +1083,16 @@ struct device_topk_air_impl
         // Filter
         if(syncdevice_and_is_last_block())
         {
+            // Only the last block gets here, so this per-wave acquire is cheap. It makes the
+            // global histogram (and adaptive_buf_outpos) visible to every wave without relying
+            // on __syncthreads_or() to carry thread 0's acquire to the other waves.
+            __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
+
             // Setup the buffer size of next iteration if needed
             if constexpr(Adaptive && Iteration >= 1)
             {
                 if(thread_id == 0)
                 {
-                    // Direct load of `p_global_storage->adaptive_buf_outpos` is ensured by the fence.
                     // Direct store of `p_global_storage->adaptive_buf_size` doesn't need to be ensured
                     // by a fence since, we don't read it later in this kernel.
                     p_global_storage->adaptive_buf_size = p_global_storage->adaptive_buf_outpos;
@@ -1088,8 +1101,6 @@ struct device_topk_air_impl
 
             histogram_t<bins_per_thread> thread_bins;
             // Load data into register
-            // `block_load_direct_blocked` calls direct loads from the `p_global_storage->histogram`
-            // A fence is added to ensure that the cache is refreshed
             block_load_direct_blocked(thread_id,
                                       p_global_storage->histogram,
                                       thread_bins,
