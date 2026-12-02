@@ -2037,6 +2037,7 @@ rocblas_trsm_small_right_device(rocblas_fill      uplo,
 
     for(; batch < batch_count; batch += c_YZ_grid_launch_limit)
     {
+        rocblas_batch_loop_barrier(batch);
 
         auto A = load_ptr_batch(Aa, batch, offset_A, stride_A);
         auto B = load_ptr_batch(Ba, batch, offset_B, stride_B);
@@ -2455,6 +2456,8 @@ rocblas_trsm_small_left_device(rocblas_fill      uplo,
 
     for(; batch < batch_count; batch += c_YZ_grid_launch_limit)
     {
+        rocblas_batch_loop_barrier(batch);
+
         auto A = load_ptr_batch(Aa, batch, offset_A, stride_A);
         auto B = load_ptr_batch(Ba, batch, offset_B, stride_B);
 
@@ -3179,6 +3182,8 @@ ROCBLAS_KERNEL_NO_BOUNDS rocblas_trsm_block_backward_substitution(rocblas_operat
 
     for(; batch < batch_count; batch += c_YZ_grid_launch_limit)
     {
+        rocblas_batch_loop_barrier(batch);
+
         auto A = load_ptr_batch(Aa, batch, offset_A, stride_A);
         auto B = load_ptr_batch(Ba, batch, offset_B, stride_B);
 
@@ -3215,7 +3220,12 @@ ROCBLAS_KERNEL_NO_BOUNDS rocblas_trsm_block_backward_substitution(rocblas_operat
             lda_trans          = 1;
         }
 
-        if(offY < n && tx < m)
+        // A wave with no element of B skips the solve. When the block runs another batch after
+        // this one, that wave still has to reach the solve's barriers, so that it does not start
+        // the next batch while the other waves are still reading shared memory.
+        const bool active      = offY < n && tx < m;
+        const bool wave_active = __any(active);
+        if(active)
         {
             T valB = alpha * B[offY * size_t(ldb_norm) + tx * size_t(ldb_trans)];
             for(int64_t i = m - 1; i > 0; i--)
@@ -3258,6 +3268,14 @@ ROCBLAS_KERNEL_NO_BOUNDS rocblas_trsm_block_backward_substitution(rocblas_operat
             // store back to mem
             B[offY * size_t(ldb_norm) + tx * size_t(ldb_trans)] = valB;
         }
+        else if(!wave_active && batch + c_YZ_grid_launch_limit < batch_count)
+        {
+            for(int64_t i = 1; i < m; i++)
+            {
+                __syncthreads();
+                __syncthreads();
+            }
+        }
     }
 }
 
@@ -3286,8 +3304,6 @@ ROCBLAS_KERNEL_NO_BOUNDS rocblas_trsm_block_forward_substitution(rocblas_operati
     const bool CONJ  = transA == rocblas_operation_conjugate_transpose;
     auto       alpha = load_scalar(alpha_dev_host);
 
-    int64_t       lda_norm  = TRANSA ? 1 : lda;
-    int64_t       lda_trans = TRANSA ? lda : 1;
     const int64_t ldb_norm  = TRANSB ? 1 : ldb;
     const int64_t ldb_trans = TRANSB ? ldb : 1;
 
@@ -3295,8 +3311,13 @@ ROCBLAS_KERNEL_NO_BOUNDS rocblas_trsm_block_forward_substitution(rocblas_operati
 
     for(; batch < batch_count; batch += c_YZ_grid_launch_limit)
     {
+        rocblas_batch_loop_barrier(batch);
+
         auto A = load_ptr_batch(Aa, batch, offset_A, stride_A);
         auto B = load_ptr_batch(Ba, batch, offset_B, stride_B);
+
+        int64_t lda_norm  = TRANSA ? 1 : lda;
+        int64_t lda_trans = TRANSA ? lda : 1;
 
         const int     tx   = threadIdx.x;
         const int     ty   = threadIdx.y;
@@ -3324,7 +3345,12 @@ ROCBLAS_KERNEL_NO_BOUNDS rocblas_trsm_block_forward_substitution(rocblas_operati
             lda_trans          = 1;
         }
 
-        if(offY < n && tx < m)
+        // A wave with no element of B skips the solve. When the block runs another batch after
+        // this one, that wave still has to reach the solve's barriers, so that it does not start
+        // the next batch while the other waves are still reading shared memory.
+        const bool active      = offY < n && tx < m;
+        const bool wave_active = __any(active);
+        if(active)
         {
             T   valB  = alpha * B[offY * size_t(ldb_norm) + tx * size_t(ldb_trans)];
             int sAoff = 1;
@@ -3363,6 +3389,14 @@ ROCBLAS_KERNEL_NO_BOUNDS rocblas_trsm_block_forward_substitution(rocblas_operati
 
             // store back to mem
             B[offY * size_t(ldb_norm) + tx * size_t(ldb_trans)] = valB;
+        }
+        else if(!wave_active && batch + c_YZ_grid_launch_limit < batch_count)
+        {
+            for(int64_t i = 1; i < m; i++)
+            {
+                __syncthreads();
+                __syncthreads();
+            }
         }
     }
 }
