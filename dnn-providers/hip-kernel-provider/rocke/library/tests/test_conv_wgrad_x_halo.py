@@ -36,6 +36,9 @@ _P3 = ConvProblem(
     sD=1, pD=1, dD=1, pH=1, pW=1,
 )  # fmt: skip
 _P3W = replace(_P3, Wi=40)
+# ragged reduction (N * Do * Ho * Wo is not a multiple of tile_k)
+_P3R = replace(_P3, N=1, Di=3, Hi=5, Wi=19)
+_P3RW = replace(_P3, N=1, Di=3, Hi=5, Wi=37)
 _P2 = ConvProblem(N=2, Hi=6, Wi=18, C=32, K=32, Y=3, X=3, pH=1, pW=1)
 
 
@@ -72,7 +75,7 @@ class TestXHaloSpec(unittest.TestCase):
 class TestXHaloAotTwins(unittest.TestCase):
     """The AOT grid builds the halo copies on the 3-D uniform-decode kernels
     only: fp32 register-prefetch loops at (4, 4) loads, TF32 on the X
-    pre-split twins."""
+    pre-split twins (X alone and X with dY)."""
 
     @staticmethod
     @functools.lru_cache(maxsize=None)
@@ -95,7 +98,6 @@ class TestXHaloAotTwins(unittest.TestCase):
                 i = j.identity
                 self.assertTrue(i.is_3d and i.uniform_k_decode)
                 self.assertEqual((i.vector_size_a, i.vector_size_b), (4, 4))
-                self.assertFalse(i.tf32_global_presplit_a)
                 if dtype == "tf32":
                     self.assertTrue(i.tf32_global_presplit_b)
                 else:
@@ -217,6 +219,9 @@ class TestXHaloGpu(unittest.TestCase):
             (_P2, "fp32", dict(prefetch_addr=True)),
             (replace(_P3, sD=2, sH=2, sW=2, Di=7, Hi=7, Wi=37), "fp32",
              dict(prefetch_addr=True)),
+            (_P3R, "fp32", dict(split_k=3, two_stage=True, prefetch_addr=True)),
+            (_P3R, "fp32", dict(ov)),
+            (_P3RW, "tf32", dict(ov, split_k=2, tile_k=32, atom=(32, 16))),
             (_P3W, "tf32", dict(prefetch_addr=True, tile_k=32, atom=(32, 16))),
             (_P3W, "tf32", dict(ov, xcd_tile_order=True, tile_k=32, atom=(32, 16))),
         )  # fmt: skip

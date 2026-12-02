@@ -3154,8 +3154,8 @@ def count_jobs(
                         # the overlapped (4, 4) kernels (3-D grid only).
                         gps_total += layouts * stages * 2 * len(_WGRAD_GPS_TWINS)
                         # ... and the zero-halo X image copies of the
-                        # uniform-decode twins of the X pre-split kernels.
-                        halo_total += layouts * stages * 2
+                        # uniform-decode twins of those.
+                        halo_total += layouts * stages * 2 * len(_WGRAD_GPS_TWINS)
                 if 4 in _VECS and _wgrad_pointwise_geometry(target, dtype, geo):
                     # The ungrouped pointwise twins of the (4, 4) default-
                     # epilogue split-K kernels, register-prefetch loop included.
@@ -3182,7 +3182,7 @@ def count_jobs(
                     ):
                         # The X pre-split copies of the (4, 4) zero_flag
                         # kernels get zero-halo twins too (3-D grid only).
-                        halo_total += n_atomic * layouts
+                        halo_total += n_atomic * layouts * len(_WGRAD_GPS_TWINS)
                     if 4 in _VECS and _wgrad_pointwise_geometry(target, dtype, geo):
                         total += (
                             sum(1 for c in _layout_caps() if c["grouped"]) * n_atomic
@@ -3477,7 +3477,6 @@ def _wgrad_halo_twin(job: BuildJob, arch: str, dtype: str) -> Optional[BuildJob]
         arch not in _WGRAD_GPS_ARCHS
         or not ident.uniform_k_decode
         or ident.x_halo_image
-        or ident.tf32_global_presplit_a
         or (ident.vector_size_a, ident.vector_size_b) != (4, 4)
         or not (
             ident.tf32_global_presplit_b

@@ -6752,10 +6752,11 @@ def _cached_bind_halo_chunks(chunks, problem, ident, groups, flags, ptrs, sizes,
 
     meta, rt, launcher, case_dtype, split_k, _p, _s, arch, compiled = rest[:9]
     KernelLauncher, LaunchConfig, live_extras = rest[9:12]
-    if not _wgrad_accumulates(ident):
+    if not _wgrad_accumulates(ident) or flags[0]:
         print(
             f"  [skip] {ident.label()}: a wgrad problem split into "
-            f"{len(chunks)} batch slices needs a kernel that accumulates into dW",
+            f"{len(chunks)} batch slices needs a kernel that accumulates into dW "
+            f"and reads dY as is",
             flush=True,
         )
         return None
