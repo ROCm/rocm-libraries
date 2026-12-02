@@ -388,6 +388,7 @@ A merge split moves the refused block's own input, so it is tried against every 
 | no block of the function ends with EXEC narrowed | `^B ends with EXEC narrowed, so no copy can tell which lanes to move` |
 | the copy point is not inside an exec-masked span | `the end of ^B is under a narrowed EXEC` |
 | the copy point is not inside an `s_clause` | `the end of ^B is inside an s_clause` |
+| the copy point does not directly follow an `s_getpc_b64` | `a copy there would separate an s_getpc_b64 from the instruction after it` |
 | every unit has the producer's register recorded | `%N has no register recorded` |
 | every unit has arrived: its definition is not a memory read that completes later (`isDSAccess`, `isGlobalMemLoad`, `isGlobalMemAtomic`, `isReturningAtomic`, `isVmemTex`), unless a read of it comes first in the block or in a block that dominates it | `%N may still be arriving from memory (ds_load_b32) at the end of ^B` |
 
@@ -436,10 +437,11 @@ The middle piece of `x` takes another base, the copy after it may bring `x` back
 | a piece of the block has a base to go to | `while %B holds v<r>, every other base is held too` |
 | no block of the function ends with EXEC narrowed | `^B ends with EXEC narrowed, so no copy can tell which lanes to move` |
 | no copy is under a narrowed EXEC, or inside an `s_clause` | `a copy in ^B would be under a narrowed EXEC`, `a copy in ^B would be inside an s_clause` |
+| no copy directly follows an `s_getpc_b64` | `a copy in ^B would separate an s_getpc_b64 from the instruction after it` |
 | no copied value is pinned, and each has the producer's register recorded | `%N cannot move`, `%N has no register recorded` |
 | each copied value has arrived, as for a merge split; a merge has arrived when every definition that reaches it, through other merges too, is not a memory read (`holdsNoLoad`) | `%N may still be arriving from memory (ds_load_b32) where a copy in ^B would read it`, `%N is a merge whose inputs may still be arriving where a copy in ^B would read it` |
 
-A loop body is allowed: under `split=all` the copies of a local split in the main loop run on every trip, as its cost says.
+A loop body is allowed: under `split=all` the copies of a local split in the main loop run on every trip, as its cost says. The test `allocation_split_getpc_test.stir` shows an SGPR local split whose copy goes before a long branch's `s_getpc_b64`, after the split that would have put it between the `s_getpc_b64` and the `s_add_i32` is refused.
 
 ### 3.5. The copies
 
@@ -688,6 +690,7 @@ These rules hold for every kind. Merge and local splits enforce the ones marked 
 | only of a value that has arrived (section 3.4) | nothing waits for the copy | yes |
 | at a block's top: after labels and pseudo instructions | a label stays first | not used: a local split whose meeting starts at a block's top is refused |
 | never inside the instructions an `s_clause` covers | a VALU in a clause changes what the clause covers | yes |
+| never directly after an `s_getpc_b64` | the instruction after it takes the PC it returns as its own address: a long branch's `s_add_i32 sX, label, 4` counts the offset to its label from there | yes |
 | never on a loop backedge; inside a loop body only for a kind that allows it, and only on request | the copy would run on every iteration | yes: merge and local splits enter loop bodies only under `split=all` |
 | at a block's end only in a block outside every loop body | it runs once each time that block runs, whichever edge follows, so a critical edge costs no more than any other | yes, for merge splits, unless `split=all` asks |
 | all of a tuple's units at one point, one `v_mov_b32` per unit for now | a later use reads the run as consecutive registers; `AsmMovePropagationPass` matches only 32-bit moves | yes |
@@ -737,7 +740,7 @@ A split that colours a kernel but buys no wave is not worth its VALU slots under
 
 - **The kind itself.** A small function the greedy refuses, or colours above a step, colours after one round, and is verified and destroyed with its copies where the plan put them.
 - **Cleanup.** A split the colouring does not need leaves no copy behind.
-- **Safety.** No copy lands inside an exec-masked span, in a function with an open span, inside an `s_clause`, or on a backedge, and none reads a value a load is still filling.
+- **Safety.** No copy lands inside an exec-masked span, in a function with an open span, inside an `s_clause`, between an `s_getpc_b64` and the instruction after it, or on a backedge, and none reads a value a load is still filling.
 - **Termination.** A kernel splitting cannot help stops after `splitRounds`, with the input restored and the first refusal.
 - **Determinism.** The same input gives the same copies, also with the tests shuffled.
 - **Only at a refusal.** The asm is identical on the A/B corpus, and every kernel that colours is unchanged. A kernel's configuration defaults to `split=all`, so a kind built under `all` reaches every kernel that opts into allocation as soon as it lands.

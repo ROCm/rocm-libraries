@@ -160,6 +160,21 @@ bool insideClause(const BasicBlock& block, const StinkyInstruction* anchor) {
     return false;
 }
 
+/// True when a copy before \p anchor, or at the end of \p block when it is
+/// null, would directly follow an s_getpc_b64. The instruction after one takes
+/// the PC it returns as its own address: a long branch's
+/// `s_add_i32 sX, label, 4` counts the offset to its label from there.
+bool followsGetpc(const BasicBlock& block, const StinkyInstruction* anchor) {
+    const StinkyInstruction* previous = nullptr;
+    for (const IRBase& ir : block) {
+        const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+        if (inst == nullptr || isPseudoInst(inst)) continue;
+        if (inst == anchor) break;
+        previous = inst;
+    }
+    return previous != nullptr && previous->getUnifiedOpcode() == GFX::s_getpc_b64;
+}
+
 /// Whether \p def's results can still be on their way when a later instruction
 /// reads the register: a memory read, whose data comes back after it issues.
 bool arrivesLater(const StinkyInstruction& def) {
@@ -413,6 +428,8 @@ std::string legality(const SplitFacts& facts, const SplitAdvice& advice, const C
         return "the end of " + blockName(&predecessor) + " is under a narrowed EXEC";
     if (insideClause(predecessor, candidate.anchor))
         return "the end of " + blockName(&predecessor) + " is inside an s_clause";
+    if (followsGetpc(predecessor, candidate.anchor))
+        return "a copy there would separate an s_getpc_b64 from the instruction after it";
     const SSAArena& arena = facts.function.ssaArena();
     for (const SSAValueID unit : candidate.units) {
         const StinkySSAValue* value = arena.get(unit);
@@ -856,6 +873,9 @@ std::string localCopiesAt(const SplitFacts& facts, const SplitAdvice& advice,
             return "a copy in " + blockName(&where) + " would be under a narrowed EXEC";
         if (insideClause(where, anchor))
             return "a copy in " + blockName(&where) + " would be inside an s_clause";
+        if (followsGetpc(where, anchor))
+            return "a copy in " + blockName(&where) +
+                   " would separate an s_getpc_b64 from the instruction after it";
         std::vector<uint32_t> indexes;
         for (const SSAValueID id : point.values) {
             const StinkySSAValue* value = arena.get(id);

@@ -1,0 +1,79 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --LiftAsmRegistersToSSAPass=classes=s --RegisterAllocationPass=allocator=greedy-compact,classes=s,pinReg=s0:19+s23:105,split=all,apply,report --remarks --print-output 2>&1
+#
+# split=all: an SGPR local split keeps its copy out of a long branch.
+#
+# s_getpc_b64 returns the address of the instruction after it, and a long
+# branch's `s_add_i32 sX, label, 4` counts the offset to its label from there,
+# so nothing may come between the two. pinReg leaves s20-s22, s21 and s22 hold
+# live-ins until just before the long branch, and x, made in s20, is read after
+# it, so the greedy refuses. The split that would put a copy between the
+# s_getpc_b64 and the s_add_i32 is refused; the one planned instead copies x
+# into s21 before the s_getpc_b64, and the kernel colours.
+#
+# CHECK: split[rounds=1 copies=1 kept=1 merge=0 local=1]
+# CHECK-NEXT: round 1: {{%[0-9]+}} (1 unit): local split of s20 in ^entry, 1 copy, cost 1; kept 1
+# CHECK: coloured {{[0-9]+}} value(s) with greedy-compact, after 1 round(s) of splitting
+# CHECK-LABEL: ^entry:
+# CHECK: s21 = "st.s_mov_b32"(s20)
+# CHECK-NEXT: s[16:17] = "st.s_getpc_b64"()
+# CHECK-NEXT: s20 = "st.s_add_i32"(label_target, 4)
+# CHECK: s31 = "st.s_add_u32"(s21, 0)
+st.func @allocation_split_getpc() {
+^entry:
+  s20 = "st.s_mov_b32"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  s30 = "st.s_add_u32"(s21, s22)
+  s[16:17] = "st.s_getpc_b64"()
+  s21 = "st.s_add_i32"("label_target", 4)
+  s16 = "st.s_add_u32"(s16, s21)
+  s17 = "st.s_addc_u32"(s17, 0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  s31 = "st.s_add_u32"(s20, 0)
+  "st.s_setpc_b64"(s[16:17])
+}
