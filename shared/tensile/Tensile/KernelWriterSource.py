@@ -846,9 +846,9 @@ class KernelWriterSource(KernelWriter):
     kStr = ""
 
     # The host folds grids with more than 65535 work-groups in Y or Z into a
-    # smaller Y/Z grid (gfx12 has only 16 bits for these work-group ids and
-    # silently drops the work-groups beyond), so the work-group ids in Y and Z
-    # are recovered from their serial index.
+    # smaller Y/Z grid (gfx12 has only 16 bits for these work-group ids; the
+    # work-groups beyond run with a wrapped id and redo the first ones), so the
+    # work-group ids in Y and Z are recovered from their serial index.
     kStr += "  unsigned int wgSerialYZ = %s(2) * %s(1) + %s(1);%s" \
         % (self.getGroupIdStr, self.getNumGroupsStr, self.getGroupIdStr, self.endLine)
     kStr += "  if (wgSerialYZ >= numWorkGroups1 * numWorkGroups2) return;%s" % self.endLine

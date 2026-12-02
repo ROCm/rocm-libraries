@@ -756,9 +756,10 @@ namespace Tensile
 
         if(isSourceKernel())
         {
-            // gfx12 has only 16 bits for the work-group id in Y and Z and silently drops the
-            // work-groups beyond. Source kernels recover their Y/Z work-group ids from the serial
-            // index over Y and Z, so fold larger grids into Y/Z grids that fit on every GPU.
+            // gfx12 has only 16 bits for the work-group id in Y and Z; the work-groups beyond run
+            // with a wrapped id and redo the first ones. Source kernels recover their Y/Z work-group
+            // ids from the serial index over Y and Z, so fold larger grids into Y/Z grids that fit
+            // on every GPU.
             constexpr uint64_t maxWorkGroupsYZ = std::numeric_limits<uint16_t>::max();
 
             rv.args.append<uint32_t>("numWorkGroups1", rv.numWorkGroups.y);
@@ -777,7 +778,7 @@ namespace Tensile
         else
         {
             // Assembly kernels read the Y/Z work-group ids from 16-bit fields on gfx12 and do not
-            // support folded grids; fail instead of silently skipping work-groups.
+            // support folded grids; fail instead of launching work-groups with wrapped ids.
             AMDGPU const* pAMDGPU = dynamic_cast<AMDGPU const*>(&hardware);
             if(pAMDGPU != nullptr && static_cast<int>(pAMDGPU->processor) / 100 == 12)
             {

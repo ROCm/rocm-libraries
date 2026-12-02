@@ -3815,7 +3815,7 @@ Tests:
   os_flags: LINUX
 
 # gfx12 has only 16 bits for the work-group id in grid Y. With M = K = 8, N = 4400000 the
-# Tensile grid needs N / MT1 > 65535 work-groups in Y, which gfx12 never ran unless folded.
+# Tensile grid needs N / MT1 > 65535 work-groups in Y, which gfx12 runs with wrapped ids unless folded.
 - name: gemm_grid_y_16bit
   category: pre_checkin
   function:
