@@ -256,7 +256,7 @@ void init_bench_input(const Tparams&                            params,
         for(auto& buf : host_buffers)
             ptrs.push_back(buf.data());
 
-        init_local_input<Tparams, hostbuf>(0, params, bricks, elem_size, ptrs);
+        init_local_input<hostbuf>(0, params, bricks, elem_size, ptrs);
         copy_host_input_to_dev(host_buffers, buffers);
     }
     else
@@ -266,7 +266,7 @@ void init_bench_input(const Tparams&                            params,
         for(auto& buf : buffers)
             ptrs.push_back(buf.data());
 
-        init_local_input<Tparams, gpubuf>(0, params, bricks, elem_size, ptrs);
+        init_local_input<gpubuf>(0, params, bricks, elem_size, ptrs);
     }
 }
 
