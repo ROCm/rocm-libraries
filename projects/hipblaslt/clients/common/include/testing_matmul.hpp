@@ -65,6 +65,7 @@
 #include "utility.hpp"
 #include "w4a16_datagen.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -81,6 +82,7 @@
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 
@@ -1258,6 +1260,31 @@ inline bool integer_exact_mx_element_type(hipDataType t)
     return t == HIP_R_8F_E4M3 || t == HIP_R_8F_E5M2 || t == HIP_R_6F_E2M3 || t == HIP_R_6F_E3M2;
 }
 
+inline std::string mx_initialization_unsupported_reason(hipblaslt_initialization init,
+                                                        hipDataType              elementType)
+{
+    using Init = hipblaslt_initialization;
+    static constexpr std::array modes{Init::hpl,
+                                      Init::trig_float,
+                                      Init::uniform_01,
+                                      Init::zero,
+                                      Init::norm_dist,
+                                      Init::rand_int,
+                                      Init::uniform_low_precision,
+                                      Init::maf1_0,
+                                      Init::maf2_0,
+                                      Init::maf2_0_unit_scale};
+    if(std::find(modes.begin(), modes.end(), init) != modes.end()
+       || (init == Init::integer_exact && integer_exact_mx_element_type(elementType)))
+        return {};
+
+    std::string reason = "Initialization of microscaling data only allows ";
+    for(auto mode : modes)
+        reason.append(hipblaslt_initialization2string(mode)).append(", ");
+    return reason + "or integer_exact with fp8 or fp6 elements, not "
+           + hipblaslt_initialization2string(init);
+}
+
 // Returns why fast_check cannot verify this configuration, or an empty string when it can.
 inline std::string fast_check_unsupported_reason(const Arguments&     arg,
                                                  hipblasLtBatchMode_t batchMode,
@@ -2212,12 +2239,7 @@ void testing_matmul(const Arguments& arg)
         const std::string reason = partitioned_unsupported_reason(arg, arg.a_type, arg.b_type, arg.c_type);
         if(!reason.empty())
         {
-#ifdef GOOGLE_TEST
-            GTEST_SKIP() << reason;
-#else
-            hipblaslt_cout << "Skipping partitions: " << reason << std::endl;
-            return;
-#endif
+            HIPBLASLT_SKIP("Skipping partitions: " << reason);
         }
     }
 
@@ -3333,12 +3355,7 @@ void testing_matmul_with_bias(const Arguments& arg,
 
     if(arg.uniform_check_inject && arg.uniform_check == hipblaslt_uniform_check::none)
     {
-#ifdef GOOGLE_TEST
-        FAIL() << "uniform_check_inject requires uniform_check";
-#else
-        hipblaslt_cerr << "uniform_check_inject requires uniform_check" << std::endl;
-        return;
-#endif
+        HIPBLASLT_FAIL("uniform_check_inject requires uniform_check");
     }
 
     // The self-test counts the allclose failures that check() reports per solution: unit_check
@@ -4315,26 +4332,9 @@ void testing_matmul_with_bias(const Arguments& arg,
         else if(isBlockScaling(arg.scaleA))
         {
 #if HIPBLASLT_ENABLE_MXDATAGENERATOR
-            if(arg.initialization != hipblaslt_initialization::hpl
-               && arg.initialization != hipblaslt_initialization::trig_float
-               && arg.initialization != hipblaslt_initialization::uniform_01
-               && arg.initialization != hipblaslt_initialization::zero
-               && arg.initialization != hipblaslt_initialization::norm_dist
-               && arg.initialization != hipblaslt_initialization::rand_int
-               && arg.initialization != hipblaslt_initialization::uniform_low_precision
-               && arg.initialization != hipblaslt_initialization::maf1_0
-               && arg.initialization != hipblaslt_initialization::maf2_0
-               && arg.initialization != hipblaslt_initialization::maf2_0_unit_scale
-               && !(arg.initialization == hipblaslt_initialization::integer_exact
-                    && integer_exact_mx_element_type(TiA)))
-            {
-                HIPBLASLT_SKIP(
-                    "Initialization of microscaling data only allows hpl, trig_float, "
-                    "uniform_01, zero, norm_dist, rand_int, uniform_low_precision, "
-                    "maf1_0, maf2_0, maf2_0_unit_scale, "
-                    "or integer_exact with fp8 or fp6 elements, not "
-                    << hipblaslt_initialization2string(arg.initialization));
-            }
+            if(auto reason = mx_initialization_unsupported_reason(arg.initialization, TiA);
+               !reason.empty())
+                HIPBLASLT_SKIP(reason);
             if(arg.algo_method == 1)
             {
                 HIPBLASLT_SKIP("MX data types do not support algorithm \"all\"");
@@ -4446,26 +4446,9 @@ void testing_matmul_with_bias(const Arguments& arg,
         {
 #if HIPBLASLT_ENABLE_MXDATAGENERATOR
             // MX B always goes through mxDataGenerator (mirrors the A side above).
-            if(arg.initialization != hipblaslt_initialization::hpl
-               && arg.initialization != hipblaslt_initialization::trig_float
-               && arg.initialization != hipblaslt_initialization::uniform_01
-               && arg.initialization != hipblaslt_initialization::zero
-               && arg.initialization != hipblaslt_initialization::norm_dist
-               && arg.initialization != hipblaslt_initialization::rand_int
-               && arg.initialization != hipblaslt_initialization::uniform_low_precision
-               && arg.initialization != hipblaslt_initialization::maf1_0
-               && arg.initialization != hipblaslt_initialization::maf2_0
-               && arg.initialization != hipblaslt_initialization::maf2_0_unit_scale
-               && !(arg.initialization == hipblaslt_initialization::integer_exact
-                    && integer_exact_mx_element_type(TiB)))
-            {
-                HIPBLASLT_SKIP(
-                    "Initialization of microscaling data only allows hpl, trig_float, "
-                    "uniform_01, zero, norm_dist, rand_int, uniform_low_precision, "
-                    "maf1_0, maf2_0, maf2_0_unit_scale, "
-                    "or integer_exact with fp8 or fp6 elements, not "
-                    << hipblaslt_initialization2string(arg.initialization));
-            }
+            if(auto reason = mx_initialization_unsupported_reason(arg.initialization, TiB);
+               !reason.empty())
+                HIPBLASLT_SKIP(reason);
             if(arg.algo_method == 1)
             {
                 HIPBLASLT_SKIP("MX data types do not support algorithm \"all\"");
@@ -7570,11 +7553,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                 msg << " in GEMM " << failedGemm;
             msg << " at " << (ucCols ? "column " : "row ") << h.first_pos()
                 << (ucCols ? ", row " : ", column ") << h.first_line();
-#ifdef GOOGLE_TEST
-            ADD_FAILURE() << msg.str();
-#else
-            hipblaslt_cerr << msg.str() << std::endl;
-#endif
+            HIPBLASLT_REPORT_FAILURE(msg.str());
             if(ucUso)
                 hipblaslt_bench_options::verification_failures()++;
         }
