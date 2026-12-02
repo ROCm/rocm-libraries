@@ -844,7 +844,7 @@ class TestGenerateLogic:
                    return_value=(mock_ps, [sol_a])), \
              patch("tensilelite.LibraryIO.createLibraryLogic",
                    return_value={"mock": "data"}), \
-             patch("tensilelite.LibraryIO.writeYAML") as mock_write:
+             patch("tensilelite.LibraryIO.writeLogicYAML") as mock_write:
             generateLogic(
                 config,
                 benchmark_path,
@@ -856,7 +856,7 @@ class TestGenerateLogic:
                 isaInfoMap={},
             )
 
-        # writeYAML should have been called once
+        # writeLogicYAML should have been called once
         assert mock_write.call_count >= 1
 
     def test_generatelogic_json_format(self, tmp_path):
