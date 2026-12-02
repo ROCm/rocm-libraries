@@ -4,6 +4,7 @@
 #define ROCKE_GFX950_ATTENTION_DENSE_GRID_HPP
 
 #include "attention_dense_internal.hpp"
+#include "rocke/instance_attention_dropout_internal.h"
 
 namespace rocke_dense_gfx950::grid
 {
@@ -42,6 +43,9 @@ struct Grid
     V qb, hq, bt, hkv, seg, q_tok0, q_base, k_base;
     V q_seq0, kv_seq1, seqlen_q_b, seqlen_kv_b;
     std::array<V, 3> workspace;
+    rocke_dropout_state_t drop{};
+    rocke_dropout_mask_state_t dmask{};
+    V drop_row[2]{}, dmask_row = nullptr;
 
     // Staged K/V, lane-local Q fragments, and loop bounds.
     V K_lds, V_lds, k_lane_grp, k_sub_col, k_rsrc, v_rsrc;
@@ -60,6 +64,7 @@ struct Grid
     void do_kbound_mask(Scores&, V tile_idx);
     std::tuple<V, V, V> softmax_max(const Scores&, V m);
     Packs relayout_p(const Scores&);
+    void with_dropout(Scores&, V tile_idx);
     void do_pv(Acc&, const Packs&, V vbuf);
     void rescale_o(Acc&, V alpha);
     std::pair<Scores, V> pv_fused_exp(Acc&, const Packs&, V vbuf, const Scores&, V m);

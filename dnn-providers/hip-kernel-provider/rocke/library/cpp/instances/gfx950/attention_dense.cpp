@@ -41,16 +41,6 @@ rocke_kernel_def_t* rocke_gfx950_build_attention_dense_new(
         if(!rocke_gfx950_supports_attention_dense(spec, arch, reason, sizeof(reason)))
             rocke_i_set_err(
                 b, ROCKE_ERR_VALUE, "unsupported gfx950 attention_dense spec: %s", reason);
-        // The spec admits dropout (the Python kernel builds it), but the native body has
-        // no dropout yet: refuse instead of building a kernel that skips it.
-        if(spec != nullptr && (spec->dropout || spec->dropout_mask))
-        {
-            rocke_i_set_err(b,
-                            ROCKE_ERR_NOTIMPL,
-                            "gfx950 dense: the native builder does not build %s",
-                            spec->dropout ? "dropout" : "dropout_mask");
-            return nullptr;
-        }
         char name[ROCKE_ATTENTION_DENSE_NAME_CAP];
         const auto status = rocke_gfx950_attention_dense_kernel_name(spec, name, sizeof(name));
         if(status != ROCKE_OK)
