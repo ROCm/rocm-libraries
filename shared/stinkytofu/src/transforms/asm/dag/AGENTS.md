@@ -54,6 +54,11 @@ Consequences:
   `maxParentWmmaIdx + 1` and the separation that does not fit is added to the before
   group's threshold. A barrier that is in both the after and before maps is still averaged
   no earlier than `depThreshold`.
+- The same overlap means the region is short of WMMAs. After the before barrier's wait,
+  spreading that stage's ds loads (L5) outranks refilling the WMMA queue (L4): the wait
+  does not reset the queue, so no refill goes ahead of them. This holds only when the
+  planned layout happened, the after barriers and their tensor_loads issued in front of
+  the wait (`waitDrainsWmmaQueue()`).
 
 ## Rules
 
@@ -132,6 +137,11 @@ Each concern has one model. Query it; do not build a second copy beside it.
 - The scoreboard counts instructions, not cycles. Do not convert its answer to cycles with
   an ad-hoc factor. If a rule needs cycles, that is a separate design discussion.
 - A rule that disagrees with a model fixes the model, not a local exception.
+- One known exception, by policy: a barrier wait normally takes the WMMA queue as empty
+  (the stall in front of it is not simulated), but the overlap before wait above keeps the
+  queue, so the model does not show a stall there. It serves the priority chain, not a
+  hardware claim. `waitDrainsWmmaQueue()` is the only place that decides it; do not add a
+  wait to it without the same reason.
 
 ### 5. Plans move with dependencies
 
