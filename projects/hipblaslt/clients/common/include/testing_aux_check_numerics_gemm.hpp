@@ -298,7 +298,7 @@ inline void testing_aux_check_numerics_gemm(const Arguments& arg)
     // scan must not report it as its own launch failure, which fails a correct
     // matmul with HIPBLAS_STATUS_INTERNAL_ERROR.
     reset_env();
-    setenv("HIPBLASLT_CHECK_NUMERICS", "2", 1);
+    hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", "2", 1);
     run_scenario(/*total=*/3,
                  /*inject_at=*/kNoInjection,
                  &reported,

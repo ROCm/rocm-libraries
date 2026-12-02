@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include "client_process.hpp"
 #include "fast_check.hpp"
 #include "hipBuffer.hpp"
 #include "hipblaslt_test.hpp"
@@ -21,10 +22,6 @@
 #include <sstream>
 #include <string>
 #include <vector>
-
-#ifndef _WIN32
-#include <unistd.h>
-#endif
 
 namespace
 {
@@ -316,7 +313,7 @@ namespace
         {
             static int count = 0;
             dir              = std::filesystem::temp_directory_path()
-                  / ("hipblaslt_host_memory_" + std::to_string(getpid()) + "_"
+                  / ("hipblaslt_host_memory_" + std::to_string(hipblaslt_clients::processId()) + "_"
                      + std::to_string(count++));
             std::filesystem::create_directories(dir / "cgroup");
             sources.meminfo     = (dir / "meminfo").string();
