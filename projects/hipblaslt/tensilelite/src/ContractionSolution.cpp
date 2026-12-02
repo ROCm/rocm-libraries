@@ -2552,9 +2552,11 @@ namespace TensileLite
         uint32_t autoGsuVal = calculateAutoGSU(problem, &hardware);
         uint32_t gsu = problem.getParams().gsu() > 0 ? problem.getParams().gsu() : autoGsuVal;
         // Runtime-effective accumulation mode; AdaptiveGemmGSUA can downgrade this from
-        // the solution's compiled sizeMapping.globalAccumulation (e.g. MBSK -> MultipleBuffer
-        // for small/low-tile problems).
-        size_t adaptiveGlobalAccumulation = problem.getAccumulation(hardware, sizeMapping, gsu);
+        // the kernel's compiled customKernel.globalAccumulation (e.g. MBSK -> MultipleBuffer
+        // for small/low-tile problems). Every accumulation decision below, and the
+        // output-conversion launch in solve(), follow this value so they agree.
+        size_t adaptiveGlobalAccumulation
+            = problem.getAccumulation(hardware, sizeMapping, customKernel.globalAccumulation, gsu);
 
         rv.workGroupSize.x = customKernel.threads.x;
         rv.workGroupSize.y = customKernel.threads.y;
@@ -2703,7 +2705,7 @@ namespace TensileLite
         // in singleCallArgs on develop).  Outside those modes the regular
         // tensor strides apply.
         bool gsuWSStride
-            = gsu > 1 && customKernel.globalAccumulation != 3 && !sizeMapping.isStreamK();
+            = gsu > 1 && adaptiveGlobalAccumulation != 3 && !sizeMapping.isStreamK();
         bool skWSStride
             = sizeMapping.isStreamK() && launch.reduction == origami::reduction_t::parallel;
         bool useWSStride = gsuWSStride || skWSStride;
@@ -3073,11 +3075,11 @@ namespace TensileLite
                     bool useWsC = false;
                     if(gsu > 1 && !sizeMapping.isStreamK())
                     {
-                        bool singleWSD = (customKernel.globalAccumulation == 1
+                        bool singleWSD = (adaptiveGlobalAccumulation == 1
                             && (problemType.computeType != problemType.dType
                                 || problemType.activationType != ActivationType::None));
-                        if((singleWSD || customKernel.globalAccumulation == 2)
-                            && customKernel.globalAccumulation != 3)
+                        if((singleWSD || adaptiveGlobalAccumulation == 2)
+                            && adaptiveGlobalAccumulation != 3)
                             useWsC = true;
                     }
                     if(sizeMapping.isStreamK()
@@ -3097,11 +3099,11 @@ namespace TensileLite
                     bool useWsD = false;
                     if(gsu > 1 && !sizeMapping.isStreamK())
                     {
-                        bool singleWSD = (customKernel.globalAccumulation == 1
+                        bool singleWSD = (adaptiveGlobalAccumulation == 1
                             && (problemType.computeType != problemType.dType
                                 || problemType.activationType != ActivationType::None));
-                        if(singleWSD || customKernel.globalAccumulation == 2
-                           || customKernel.globalAccumulation == 3)
+                        if(singleWSD || adaptiveGlobalAccumulation == 2
+                           || adaptiveGlobalAccumulation == 3)
                             useWsD = true;
                     }
                     if(sizeMapping.isStreamK()
