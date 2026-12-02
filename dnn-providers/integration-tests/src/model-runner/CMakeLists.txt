@@ -57,6 +57,10 @@ add_library(hipdnn_model_runner_exec STATIC
     ${_it_src}/harness/input-init/ResampleBackwardInputs.cpp
     ${_it_src}/harness/input-init/SdpaBackwardInputs.cpp
 )
+if(USE_ROCRAND)
+    set_source_files_properties(${_it_src}/harness/input-init/FillInputs.cpp
+        PROPERTIES COMPILE_DEFINITIONS USE_ROCRAND)
+endif()
 target_include_directories(hipdnn_model_runner_exec PUBLIC ${_it_src})
 target_include_directories(hipdnn_model_runner_exec SYSTEM PRIVATE ${_it_src}/third-party/tomlplusplus)
 target_link_libraries(hipdnn_model_runner_exec
@@ -68,6 +72,7 @@ target_link_libraries(hipdnn_model_runner_exec
         hipdnn_plugin_sdk
         GTest::gtest
         Threads::Threads
+        $<$<BOOL:${USE_ROCRAND}>:roc::rocrand>
 )
 target_compile_options(hipdnn_model_runner_exec PRIVATE ${INTEGRATION_TESTS_WARNING_COMPILE_OPTIONS})
 
