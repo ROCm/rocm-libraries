@@ -1615,6 +1615,37 @@ class TestGfx125V128Codegen(unittest.TestCase):
         self.assertNotIn("sink_size", api)
         self.assertNotIn("a.sink_ptr == nullptr", api)
 
+    def test_kernel_body_rejects_unsupported_sink_pack_before_kargs(self):
+        check = "fmha_fwd_packed_gqa_sink_supported<k_>(a)"
+        picks = [
+            (
+                "gfx1250",
+                "*_fp16_batch_*_qr_tdm_vr_*_nmask_*_sink",
+                "ck_tile::FmhaFwdKernel",
+            ),
+            (
+                "gfx1250",
+                "*_fp16_group_*_qr_tdm_vr_*_nmask_*_nsink",
+                "ck_tile::FmhaFwdKernel",
+            ),
+            ("gfx950", "*v3*", "ck_tile::FmhaFwdV3Kernel"),
+        ]
+        for target, flt, kernel_name in picks:
+            with self.subTest(target=target, filter=flt):
+                _, kernels = get_fwd_blobs([target], flt, 0, [-1], "simplified")
+                self.assertTrue(kernels)
+                body = kernels[0].render()
+                self.assertIn(kernel_name, body)
+                self.assertIn("a.sink_pack_seqlen_q != 0 && !" + check, body)
+                self.assertIn("sink_pack_seqlen_q is not supported", body)
+                for later in (
+                    "*a.selected_kernel_name",
+                    "create_kargs_and_grids",
+                    "IsSupportedArgument",
+                    "launch_kernel",
+                ):
+                    self.assertLess(body.index(check), body.index(later), later)
+
     def test_fp16_bf16_d128_sched_emission(self):
         for dtype in ("fp16", "bf16"):
             for receipt, count in ((0, 8), (100, 4), (200, 4), (600, 8)):

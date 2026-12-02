@@ -1143,4 +1143,108 @@ INSTANTIATE_TEST_SUITE_P(
                                                                          : "NonnegativeV");
     });
 
+// A nonzero sink_pack_seqlen_q is rejected by every kernel that cannot read it, before launch.
+struct PackedSinkCall
+{
+    bool group;
+    mask_enum mask;
+    int pack; // fmha_fwd_args::sink_pack_seqlen_q
+};
+
+// One D64 Q head and one K head of 128 query rows over 512 keys, a finite sink buffer, data zero.
+float RunPackedSink(const PackedSinkCall& call, std::string& kernel)
+{
+    constexpr int kSeqQ = 128, kSeqK = 512, kDim = 64;
+    ck_tile::DeviceMem q(kSeqQ * kDim * sizeof(Data)), k(kSeqK * kDim * sizeof(Data)),
+        v(kSeqK * kDim * sizeof(Data)), o(kSeqQ * kDim * sizeof(Data)), sink(8 * sizeof(float));
+    for(auto* buffer : {&q, &k, &v, &o, &sink})
+        buffer->SetZero();
+    const std::vector<int32_t> q_starts{0, kSeqQ}, k_starts{0, kSeqK};
+    ck_tile::DeviceMem q_starts_device(sizeof(int32_t) * 2), k_starts_device(sizeof(int32_t) * 2);
+    q_starts_device.ToDevice(q_starts.data());
+    k_starts_device.ToDevice(k_starts.data());
+
+    fmha_fwd_args args{};
+    std::string selected;
+    args.selected_kernel_name = &selected;
+    args.q_ptr                = q.GetDeviceBuffer();
+    args.k_ptr                = k.GetDeviceBuffer();
+    args.v_ptr                = v.GetDeviceBuffer();
+    args.o_ptr                = o.GetDeviceBuffer();
+    args.sink_ptr             = sink.GetDeviceBuffer();
+    args.sink_pack_seqlen_q   = call.pack;
+    args.batch                = 1;
+    args.nhead_q              = 1;
+    args.nhead_k              = 1;
+    args.hdim_q               = kDim;
+    args.hdim_v               = kDim;
+    args.seqlen_q             = kSeqQ;
+    args.seqlen_k             = kSeqK;
+    args.max_seqlen_q         = kSeqQ;
+    args.scale_s              = 0.125f;
+    args.stride_q = args.stride_k = args.stride_v = args.stride_o = kDim;
+    args.nhead_stride_q                                           = kSeqQ * kDim;
+    args.nhead_stride_k = args.nhead_stride_v = kSeqK * kDim;
+    args.nhead_stride_o                       = kSeqQ * kDim;
+    args.batch_stride_q                       = kSeqQ * kDim;
+    args.batch_stride_k = args.batch_stride_v = kSeqK * kDim;
+    args.batch_stride_o                       = kSeqQ * kDim;
+    args.mask_type                            = static_cast<int>(call.mask);
+    args.window_size_left                     = -1;
+    args.window_size_right                    = call.mask == mask_enum::no_mask ? -1 : 0;
+    if(call.group)
+    {
+        args.seqstart_q_ptr = q_starts_device.GetDeviceBuffer();
+        args.seqstart_k_ptr = k_starts_device.GetDeviceBuffer();
+    }
+    fmha_fwd_traits traits{};
+    traits.hdim_q        = kDim;
+    traits.hdim_v        = kDim;
+    traits.data_type     = kDataType;
+    traits.is_group_mode = call.group;
+    traits.is_v_rowmajor = true;
+    traits.mask_type     = call.mask;
+    traits.bias_type     = bias_enum::no_bias;
+    traits.qscale_type   = quant_scale_enum::no_scale;
+    const ck_tile::stream_config stream{nullptr, false, 1, 0, 1};
+    const float result = fmha_fwd(traits, args, stream);
+    EXPECT_EQ(hipGetLastError(), hipSuccess);
+    EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
+    kernel = selected;
+    return result;
+}
+
+class PackedSinkArgument : public ck_tile::test::Gfx125FmhaTest
+{
+};
+
+TEST_F(PackedSinkArgument, UnsupportedKernelsRejectNonzeroPack)
+{
+    std::string kernel;
+    // Each unsupported shape runs with no pack (control) and is rejected before launch with one.
+    for(const auto& base : {PackedSinkCall{true, mask_enum::no_mask, 0},
+                            PackedSinkCall{false, mask_enum::mask_top_left, 0}})
+    {
+        ASSERT_GE(RunPackedSink(base, kernel), 0) << "control group=" << base.group;
+        EXPECT_FALSE(kernel.empty());
+        auto packed = base;
+        packed.pack = 64;
+        EXPECT_LT(RunPackedSink(packed, kernel), 0) << "group=" << base.group;
+        EXPECT_TRUE(kernel.empty()) << kernel;
+    }
+}
+
+TEST_F(PackedSinkArgument, DenseBatchAcceptsOnlyADivisorOfSeqlenQ)
+{
+    std::string kernel;
+    // 128 rows = 2 packed heads of 64: the sink twin of qr_tdm reads one sink per head.
+    ASSERT_GE(RunPackedSink({false, mask_enum::no_mask, 64}, kernel), 0);
+    ASSERT_GE(kernel.size(), 5u);
+    EXPECT_EQ(kernel.substr(kernel.size() - 5), "_sink") << kernel;
+    EXPECT_LT(RunPackedSink({false, mask_enum::no_mask, 3}, kernel), 0);
+    EXPECT_TRUE(kernel.empty()) << kernel;
+    EXPECT_LT(RunPackedSink({false, mask_enum::no_mask, -64}, kernel), 0);
+    EXPECT_TRUE(kernel.empty()) << kernel;
+}
+
 } // namespace

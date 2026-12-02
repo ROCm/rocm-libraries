@@ -179,6 +179,11 @@ template<>
 float fmha_fwd_<trait, {F_arch.tag}>(const ck_tile::stream_config& s, fmha_fwd_args a)
 {{
     using k_ = fmha_kernel;
+    if(a.sink_pack_seqlen_q != 0 && !fmha_fwd_packed_gqa_sink_supported<k_>(a))
+    {{
+        ck_tile::CK_TILE_ERROR("sink_pack_seqlen_q is not supported by this kernel!");
+        return -1;
+    }}
 {F_occupancy_contract}    if(a.selected_kernel_name != nullptr)
         *a.selected_kernel_name = "{F_kname}";
     if(s.log_level_ > 0)
