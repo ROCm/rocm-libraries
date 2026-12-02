@@ -29,8 +29,8 @@
 // analysed mat_info, clear and copy of a mat_info whose data is shared, and the zero
 // pivots reported along the way. Every byte of the buffer is set to 0xff before every
 // call. Only the public API is used, so the tests keep holding when the way the analysis
-// data is stored or shared changes. The value type is double throughout: the sharing
-// does not depend on it.
+// data is stored or shared changes. The value type is double, as the sharing does not
+// depend on it, except where the conjugation of conjugate_transpose needs complex values.
 //
 // The expectations pin what the library returns today, including values the
 // documentation leaves open (such as the zero pivot of csrsv right after an analysis;
@@ -369,22 +369,8 @@ namespace
         // `keep_original` is set, kept in `original`.
         rocsparse_status replace_info_by_copy(bool keep_original)
         {
-            rocsparse_mat_info copy   = nullptr;
-            rocsparse_status   status = rocsparse_create_mat_info(&copy);
-            if(status != rocsparse_status_success)
-                return status;
-            status = rocsparse_copy_mat_info(copy, info);
-            if(status != rocsparse_status_success)
-            {
-                (void)rocsparse_destroy_mat_info(copy);
-                return status;
-            }
-            if(keep_original)
-                original = info;
-            else
-                status = rocsparse_destroy_mat_info(info);
-            info = copy;
-            return status;
+            return triangular_scenarios::replace_info_by_copy(info,
+                                                              keep_original ? &original : nullptr);
         }
 
         int32_t csrsv_pivot(rocsparse_mat_descr descr)
@@ -698,6 +684,10 @@ namespace
                              tolerance<double>(max_row_length(a)));
                 check(p.csrsm_pivot(), is(no_pivot), "csrsm_zero_pivot after the solve");
             }
+            else
+            {
+                EXPECT_EQ(out.x, right_hand_side(a.n, nrhs));
+            }
         }
     }
 
@@ -788,9 +778,14 @@ TEST_F(PrecondTriangularScenarios, csrsv_structural_pivot)
                               rocsparse_status_success);
                     check(p.csrsv_pivot(descr), is(want), "csrsv_zero_pivot after the analysis");
 
-                    device_vector<double> x(right_hand_side(a.n)), y(a.n);
+                    const auto            b = right_hand_side(a.n);
+                    device_vector<double> x(b), y(sentinel(a.n));
                     ASSERT_EQ(p.sv_solve(descr, x, y), rocsparse_status_success);
                     check(p.csrsv_pivot(descr), is(want), "csrsv_zero_pivot after the solve");
+                    if(fill == rocsparse_fill_mode_lower && diag == rocsparse_diag_type_unit)
+                        expect_close(to_host(y),
+                                     host_lower_solve(a, b, 1, diag),
+                                     tolerance<double>(max_row_length(a)));
                 }
             }
         }
@@ -822,17 +817,25 @@ TEST_F(PrecondTriangularScenarios, csrsv_numerical_pivot)
                           rocsparse_status_success);
                 check(p.csrsv_pivot(descr), is(no_pivot), "csrsv_zero_pivot after the analysis");
 
-                device_vector<double> x(right_hand_side(clean.n)), y(clean.n);
+                const bool            lower = (fill == rocsparse_fill_mode_lower);
+                const auto            b     = right_hand_side(clean.n);
+                const auto            tol   = tolerance<double>(max_row_length(clean));
+                device_vector<double> x(b), y(sentinel(clean.n));
                 ASSERT_EQ(p.sv_solve(descr, x, y), rocsparse_status_success);
                 check(p.csrsv_pivot(descr),
                       is(diag == rocsparse_diag_type_non_unit ? r : no_pivot),
                       "csrsv_zero_pivot after the solve");
+                if(lower && diag == rocsparse_diag_type_unit)
+                    expect_close(to_host(y), host_lower_solve(clean, b, 1, diag), tol);
 
                 ASSERT_NO_FATAL_FAILURE(p.set_values());
-                ASSERT_EQ(p.sv_solve(descr, x, y), rocsparse_status_success);
+                device_vector<double> z(sentinel(clean.n));
+                ASSERT_EQ(p.sv_solve(descr, x, z), rocsparse_status_success);
                 check(p.csrsv_pivot(descr),
                       is(no_pivot),
                       "csrsv_zero_pivot after the solve with the restored values");
+                if(lower)
+                    expect_close(to_host(z), host_lower_solve(clean, b, 1, diag), tol);
             }
         }
     }
@@ -1197,10 +1200,12 @@ TEST_F(PrecondTriangularScenarios, csrsm_clear_needs_a_new_analysis)
         ASSERT_EQ(out.solve, rocsparse_status_success);
         ASSERT_EQ(rocsparse_csrsm_clear(handle, p.info), rocsparse_status_success);
 
-        device_vector<double> dB(right_hand_side(a.n));
+        const auto            b = right_hand_side(a.n);
+        device_vector<double> dB(b);
         check(csrsm_solve(p, 1, dB),
               is(rocsparse_status_invalid_pointer),
               "csrsm_solve after csrsm_clear");
+        EXPECT_EQ(to_host(dB), b);
         check(p.csrsm_pivot(), is(no_pivot), "csrsm_zero_pivot after csrsm_clear");
     }
 }
@@ -1314,7 +1319,8 @@ TEST_F(PrecondTriangularScenarios, copy_has_its_own_tolerance)
 // It stops with an internal error at the first analysis of another size instead. Here
 // that is the only analysis of the source, rejected before anything is copied, so the
 // destination still solves with its own analysis; the page says nothing about the
-// destination of a failed copy, so that is today's value.
+// destination of a failed copy, so that is today's value. A copy rejected at a later
+// analysis leaves the earlier ones copied (copy_mat_info_rejected_at_a_later_analysis).
 TEST_F(PrecondTriangularScenarios, copy_mat_info_status)
 {
     triangular_problem small(handle, make_grid_matrix<double>(3, true), rocsparse_index_base_zero);
@@ -1348,6 +1354,59 @@ TEST_F(PrecondTriangularScenarios, copy_mat_info_status)
     expect_close(to_host(y),
                  host_lower_solve(small.a, b, 1, rocsparse_diag_type_unit),
                  tolerance<double>(max_row_length(small.a)));
+}
+
+namespace
+{
+    // The structural zero of the source of the copies below.
+    constexpr int32_t half_copy_pivot = 4;
+
+    // A csrsv and a csrilu0 analysis of the source, which has 16 rows and no diagonal entry
+    // in row half_copy_pivot, and a csrilu0 analysis of the destination, which has 9 rows.
+    // copy_mat_info from the source into the destination copies the csrsv analysis (the
+    // destination has none), then stops at the csrilu0 analysis, of another size.
+    void analyse_for_a_half_copy(triangular_problem& dest, triangular_problem& src)
+    {
+        ASSERT_NO_FATAL_FAILURE(dest.init());
+        ASSERT_NO_FATAL_FAILURE(src.init());
+        ASSERT_EQ(src.sv_analysis(src.A, rocsparse_analysis_policy_force),
+                  rocsparse_status_success);
+        ASSERT_EQ(src.ilu0_analysis(rocsparse_analysis_policy_force), rocsparse_status_success);
+        ASSERT_EQ(dest.ilu0_analysis(rocsparse_analysis_policy_force), rocsparse_status_success);
+    }
+
+    csr_matrix<double> half_copy_source()
+    {
+        return without_diagonal(make_grid_matrix<double>(4, true), half_copy_pivot);
+    }
+}
+
+// copy_mat_info copies the analyses in turn and stops at the first one of another size,
+// leaving those before it copied: the destination holds the csrsv analysis of the larger
+// source next to its own csrilu0 analysis, and csrsv_zero_pivot reports the structural
+// zero of the source. The page says nothing about the destination of a failed copy, so
+// these are today's values; DISABLED_csrsv_solve_after_a_copy_rejected_at_a_later_analysis
+// asserts a destination left as it was.
+TEST_F(PrecondTriangularScenarios, copy_mat_info_rejected_at_a_later_analysis)
+{
+    triangular_problem dest(handle, make_grid_matrix<double>(3, true), rocsparse_index_base_zero);
+    triangular_problem src(handle, half_copy_source(), rocsparse_index_base_zero);
+    ASSERT_NO_FATAL_FAILURE(analyse_for_a_half_copy(dest, src));
+    check(dest.csrsv_pivot(dest.A),
+          is(no_pivot),
+          "csrsv_zero_pivot of the destination before the copy");
+
+    check(rocsparse_copy_mat_info(dest.info, src.info),
+          known_defect(rocsparse_status_internal_error,
+                       rocsparse_status_success,
+                       "a copy into a mat_info analysed for another size fails"),
+          "copy_mat_info into a mat_info analysed for another matrix");
+    check(dest.csrsv_pivot(dest.A),
+          is(half_copy_pivot),
+          "csrsv_zero_pivot of the destination after the failed copy");
+    check(dest.csrilu0_pivot(),
+          is(no_pivot),
+          "csrilu0_zero_pivot of the destination after the failed copy");
 }
 
 // destroy_mat_info of a null pointer returns early with success, a no-op as free is; the
@@ -1799,6 +1858,7 @@ TEST_F(PrecondTriangularScenarios, csrilu0_numeric_boost)
     const auto   a         = from_dense({{-1e-3, 1}, {1, 4}});
     const double boost_tol = 1e-2;
     const double boost_val = 2.0;
+    const auto   tol       = tolerance<double>(max_row_length(a));
     for(const auto base : bases)
     {
         SCOPED_TRACE(name(base));
@@ -1809,12 +1869,14 @@ TEST_F(PrecondTriangularScenarios, csrilu0_numeric_boost)
                   rocsparse_status_success);
         ASSERT_EQ(p.ilu0(), rocsparse_status_success);
         check(p.values()[0], is(-2.0), "the boosted pivot");
+        expect_close(p.values(), host_ilu0(a, boost_tol, boost_val), tol);
 
         ASSERT_NO_FATAL_FAILURE(p.set_values());
         ASSERT_EQ(rocsparse_dcsrilu0_numeric_boost(handle, p.info, 0, &boost_tol, &boost_val),
                   rocsparse_status_success);
         ASSERT_EQ(p.ilu0(), rocsparse_status_success);
         check(p.values()[0], is(-1e-3), "the pivot with the boost disabled");
+        expect_close(p.values(), host_ilu0(a), tol);
     }
 }
 
@@ -1956,8 +2018,9 @@ TEST_F(PrecondTriangularScenarios, csrsv_empty_matrix_without_a_handle)
 }
 
 // The csrsv page contradicts itself: it defines op(A) = A^H for conjugate_transpose and
-// lists not_implemented for it. csrsv implements it and solves with A^H (with double
-// values, the solve with the transpose); the page needs reconciling with the routine.
+// lists not_implemented for it. csrsv implements it and solves with A^H; the page needs
+// reconciling with the routine. With double values this is the solve with the transpose,
+// csrsv_conjugate_transpose_of_complex_values checks the conjugation.
 TEST_F(PrecondTriangularScenarios, csrsv_conjugate_transpose)
 {
     triangular_problem p(handle, make_grid_matrix<double>(3, true), rocsparse_index_base_zero);
@@ -1980,7 +2043,8 @@ TEST_F(PrecondTriangularScenarios, csrsv_conjugate_transpose)
 }
 
 // The same for trans_A and for trans_B of csrsm: its page defines A^H, B^H and X^H and
-// lists not_implemented for them, and csrsm solves with them.
+// lists not_implemented for them, and csrsm solves with them. With double values these
+// are the transposes; the conjugation of csrsm is left to the complex YAML tests.
 TEST_F(PrecondTriangularScenarios, csrsm_conjugate_transpose)
 {
     const int32_t nrhs     = 2;
@@ -2010,6 +2074,111 @@ TEST_F(PrecondTriangularScenarios, csrsm_conjugate_transpose)
                                             p.a.n,
                                             nrhs);
         expect_close(to_host(B), want, tolerance<double>(max_row_length(p.a)));
+    }
+}
+
+// With complex values csrsv solves with A^H, conjugating the transposed values, also
+// when the analysis of conjugate_transpose reuses the one of transpose (the two
+// operations share one analysis on the mat_info).
+TEST_F(PrecondTriangularScenarios, csrsv_conjugate_transpose_of_complex_values)
+{
+    using T    = rocsparse_double_complex;
+    using cplx = std::complex<double>;
+    // A lower triangle with complex entries off the diagonal.
+    const int32_t              n    = 3;
+    const std::vector<int32_t> ptr  = {0, 1, 3, 6};
+    const std::vector<int32_t> ind  = {0, 0, 1, 0, 1, 2};
+    const std::vector<cplx>    val  = {{2, 0}, {1, 2}, {3, 0}, {0.5, -1}, {2, 1}, {4, 0}};
+    const std::vector<cplx>    b    = {{1, 1}, {2, -1}, {0.5, 0.5}};
+    const rocsparse_int        nnz  = static_cast<rocsparse_int>(ind.size());
+    const auto                 to_T = [](const std::vector<cplx>& v) {
+        std::vector<T> t;
+        for(const auto& c : v)
+            t.push_back(from_cd<T>(c));
+        return t;
+    };
+    // The solve with A^T, or A^H when `conjugate` is set.
+    const auto host_solve = [&](bool conjugate) {
+        std::vector<cplx> x = b;
+        for(int32_t i = n - 1; i >= 0; --i)
+        {
+            for(int32_t p = ptr[i]; p < ptr[i + 1]; ++p)
+                if(ind[p] == i)
+                    x[i] /= conjugate ? std::conj(val[p]) : val[p];
+            for(int32_t p = ptr[i]; p < ptr[i + 1]; ++p)
+                if(ind[p] < i)
+                    x[ind[p]] -= (conjugate ? std::conj(val[p]) : val[p]) * x[i];
+        }
+        return to_T(x);
+    };
+
+    device_vector<rocsparse_int> row(as_rocsparse_int(ptr)), col(as_rocsparse_int(ind));
+    device_vector<T>             dval(to_T(val)), x(to_T(b));
+    const T                      one = from_cd<T>(cplx(1, 0));
+    const auto                   tol = tolerance<T>(n);
+    for(const bool after_transpose : {false, true})
+    {
+        SCOPED_TRACE(after_transpose ? "after an analysis of transpose" : "own analysis");
+        descr_info di;
+        ASSERT_EQ(rocsparse_set_mat_fill_mode(di.descr, rocsparse_fill_mode_lower),
+                  rocsparse_status_success);
+        size_t size = 0;
+        for(const auto op : {rocsparse_operation_transpose, conj_transpose})
+        {
+            size_t s = 0;
+            ASSERT_EQ(rocsparse_zcsrsv_buffer_size(
+                          handle, op, n, nnz, di.descr, dval, row, col, di.info, &s),
+                      rocsparse_status_success);
+            size = std::max(size, s);
+        }
+        device_vector<char> buffer(std::vector<char>(size, static_cast<char>(0xff)));
+        const auto analyse = [&](rocsparse_operation op, rocsparse_analysis_policy policy) {
+            return rocsparse_zcsrsv_analysis(handle,
+                                             op,
+                                             n,
+                                             nnz,
+                                             di.descr,
+                                             dval,
+                                             row,
+                                             col,
+                                             di.info,
+                                             policy,
+                                             rocsparse_solve_policy_auto,
+                                             buffer.ptr);
+        };
+        const auto solve = [&](rocsparse_operation op, device_vector<T>& y) {
+            return rocsparse_zcsrsv_solve(handle,
+                                          op,
+                                          n,
+                                          nnz,
+                                          &one,
+                                          di.descr,
+                                          dval,
+                                          row,
+                                          col,
+                                          di.info,
+                                          x,
+                                          y,
+                                          rocsparse_solve_policy_auto,
+                                          buffer.ptr);
+        };
+
+        if(after_transpose)
+        {
+            ASSERT_EQ(analyse(rocsparse_operation_transpose, rocsparse_analysis_policy_force),
+                      rocsparse_status_success);
+            device_vector<T> y(std::vector<T>(n, from_cd<T>(cplx(7, 0))));
+            ASSERT_EQ(solve(rocsparse_operation_transpose, y), rocsparse_status_success);
+            expect_close(to_host(y), host_solve(false), tol);
+        }
+        check(analyse(conj_transpose,
+                      after_transpose ? rocsparse_analysis_policy_reuse
+                                      : rocsparse_analysis_policy_force),
+              is(rocsparse_status_success),
+              "csrsv_analysis");
+        device_vector<T> y(std::vector<T>(n, from_cd<T>(cplx(7, 0))));
+        check(solve(conj_transpose, y), is(rocsparse_status_success), "csrsv_solve");
+        expect_close(to_host(y), host_solve(true), tol);
     }
 }
 
@@ -2223,11 +2392,13 @@ TEST_F(PrecondTriangularScenarios, DISABLED_csrsm_without_an_analysis)
 {
     triangular_problem p(handle, make_grid_matrix<double>(4, true), rocsparse_index_base_zero);
     ASSERT_NO_FATAL_FAILURE(p.init());
-    device_vector<double> dB(right_hand_side(p.a.n, 2));
+    const auto            b = right_hand_side(p.a.n, 2);
+    device_vector<double> dB(b);
     ASSERT_NO_FATAL_FAILURE(reserve_csrsm(p, 2, dB));
     check(csrsm_solve(p, 2, dB),
           is(rocsparse_status_invalid_pointer),
           "csrsm_solve with two right-hand sides without an analysis");
+    EXPECT_EQ(to_host(dB), b);
 }
 
 TEST_F(PrecondTriangularScenarios, DISABLED_csrsm_after_csrsm_clear)
@@ -2238,10 +2409,12 @@ TEST_F(PrecondTriangularScenarios, DISABLED_csrsm_after_csrsm_clear)
     ASSERT_NO_FATAL_FAILURE(run_csrsm(p, 2, rocsparse_analysis_policy_force, out));
     ASSERT_EQ(out.solve, rocsparse_status_success);
     ASSERT_EQ(rocsparse_csrsm_clear(handle, p.info), rocsparse_status_success);
-    device_vector<double> dB(right_hand_side(p.a.n, 2));
+    const auto            b = right_hand_side(p.a.n, 2);
+    device_vector<double> dB(b);
     check(csrsm_solve(p, 2, dB),
           is(rocsparse_status_invalid_pointer),
           "csrsm_solve with two right-hand sides after csrsm_clear");
+    EXPECT_EQ(to_host(dB), b);
 }
 
 // After csrilu0_clear, csrilu0 dereferences the analysis it no longer has (csric0
@@ -2347,6 +2520,26 @@ TEST_F(PrecondTriangularScenarios, DISABLED_csrilu0_on_a_copy_after_destroying_t
     ASSERT_EQ(p.ilu0(), rocsparse_status_success);
     expect_close(p.values(), lu, tolerance<double>(max_row_length(a)));
     check(p.csrilu0_singular_pivot(), is(no_pivot), "csrilu0_singular_pivot of the copy");
+}
+
+// After a copy rejected at a later analysis (copy_mat_info_rejected_at_a_later_analysis)
+// the solve on the destination runs the csrsv analysis of the larger source on the
+// arrays of the destination and reads past them. The page says nothing about the
+// destination of a failed copy; the expectation is a destination left as it was, whose
+// solve without a csrsv analysis returns rocsparse_status_invalid_pointer and leaves y
+// alone (solve_needs_the_analysis_of_its_triangle).
+TEST_F(PrecondTriangularScenarios, DISABLED_csrsv_solve_after_a_copy_rejected_at_a_later_analysis)
+{
+    triangular_problem dest(handle, make_grid_matrix<double>(3, true), rocsparse_index_base_zero);
+    triangular_problem src(handle, half_copy_source(), rocsparse_index_base_zero);
+    ASSERT_NO_FATAL_FAILURE(analyse_for_a_half_copy(dest, src));
+    ASSERT_EQ(rocsparse_copy_mat_info(dest.info, src.info), rocsparse_status_internal_error)
+        << "this test covers the destination of a failed copy";
+    device_vector<double> x(right_hand_side(dest.a.n)), y(sentinel(dest.a.n));
+    check(dest.sv_solve(dest.A, x, y),
+          is(rocsparse_status_invalid_pointer),
+          "csrsv_solve on the destination of the failed copy");
+    EXPECT_EQ(to_host(y), sentinel(dest.a.n));
 }
 
 // With m == 0 csrsv_buffer_size writes the size before checking the pointer, and a null

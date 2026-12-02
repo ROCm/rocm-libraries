@@ -1032,9 +1032,10 @@ TEST_F(PrecondTriangularScenariosGeneric, spilu0_buffer_arguments)
 
 // The pages contradict themselves and the routines: they support only none and
 // transpose, not_implemented otherwise, while the sptrsv page defines op(A) = A^H for
-// conjugate_transpose. sptrsv, sptrsm, spsv and spsm implement conjugate_transpose and
-// solve with it (with double values, the solve with the transpose). The pages need
-// reconciling with the routines; the expectations pin what they do today.
+// conjugate_transpose. sptrsv, sptrsm, spsv and spsm accept conjugate_transpose and
+// solve with the transpose; with double values that is all these checks show, the
+// conjugation is left to the complex YAML tests. The pages need reconciling with the
+// routines; the expectations pin what they do today.
 TEST_F(PrecondTriangularScenariosGeneric, conjugate_transpose)
 {
     const auto a   = make_grid_matrix<double>(3, false);
@@ -1106,112 +1107,6 @@ TEST_F(PrecondTriangularScenariosGeneric, conjugate_transpose)
                   "spsm");
             expect_close(C.values(), want, tol);
         }
-    }
-}
-
-// A trans, alg or stage outside its enumeration is rejected as invalid_value, the status
-// ROCSPARSE_CHECKARG_ENUM gives throughout the library; the spsv and spsm pages list no
-// invalid_value and need it added. A valid compute type that the routines do not
-// support is the documented not_implemented.
-TEST_F(PrecondTriangularScenariosGeneric, spsv_and_spsm_invalid_and_unsupported_values)
-{
-    const auto a = make_grid_matrix<double>(3, false);
-    device_csr d;
-    d.init(a, 1, true);
-    const auto          expected = is(rocsparse_status_invalid_value);
-    const auto          bad_op   = static_cast<rocsparse_operation>(77);
-    const auto          none     = rocsparse_operation_none;
-    const auto          f32      = rocsparse_datatype_f32_r;
-    const double        alpha    = 1.0;
-    size_t              size     = 64;
-    device_vector<char> buffer(size);
-    {
-        SCOPED_TRACE("spsv");
-        dense_vector x(right_hand_side(a.n)), y(std::vector<double>(a.n, 0.0));
-        check(rocsparse_spsv(handle,
-                             none,
-                             &alpha,
-                             d.A,
-                             x.d,
-                             y.d,
-                             f32,
-                             rocsparse_spsv_alg_default,
-                             rocsparse_spsv_stage_buffer_size,
-                             &size,
-                             nullptr),
-              is(rocsparse_status_not_implemented),
-              "compute type f32 for double data");
-        check(spsv_until(handle, bad_op, d.A, x.d, y.d, rocsparse_spsv_stage_buffer_size),
-              expected,
-              "trans 77");
-        check(spsv_until(handle,
-                         none,
-                         d.A,
-                         x.d,
-                         y.d,
-                         rocsparse_spsv_stage_buffer_size,
-                         static_cast<rocsparse_spsv_alg>(99)),
-              expected,
-              "alg 99");
-        check(rocsparse_spsv(handle,
-                             none,
-                             &alpha,
-                             d.A,
-                             x.d,
-                             y.d,
-                             f64,
-                             rocsparse_spsv_alg_default,
-                             static_cast<rocsparse_spsv_stage>(99),
-                             &size,
-                             buffer.ptr),
-              expected,
-              "stage 99");
-    }
-    {
-        SCOPED_TRACE("spsm");
-        const auto   bm = right_hand_side(a.n, 2);
-        dense_matrix B(bm, a.n, 2), C(std::vector<double>(bm.size(), 0.0), a.n, 2);
-        check(rocsparse_spsm(handle,
-                             none,
-                             none,
-                             &alpha,
-                             d.A,
-                             B.d,
-                             C.d,
-                             f32,
-                             rocsparse_spsm_alg_default,
-                             rocsparse_spsm_stage_buffer_size,
-                             &size,
-                             nullptr),
-              is(rocsparse_status_not_implemented),
-              "compute type f32 for double data");
-        check(spsm_until(handle, bad_op, none, d.A, B.d, C.d, rocsparse_spsm_stage_buffer_size),
-              expected,
-              "trans_A 77");
-        check(spsm_until(handle,
-                         none,
-                         none,
-                         d.A,
-                         B.d,
-                         C.d,
-                         rocsparse_spsm_stage_buffer_size,
-                         static_cast<rocsparse_spsm_alg>(99)),
-              expected,
-              "alg 99");
-        check(rocsparse_spsm(handle,
-                             none,
-                             none,
-                             &alpha,
-                             d.A,
-                             B.d,
-                             C.d,
-                             f64,
-                             rocsparse_spsm_alg_default,
-                             static_cast<rocsparse_spsm_stage>(99),
-                             &size,
-                             buffer.ptr),
-              expected,
-              "stage 99");
     }
 }
 

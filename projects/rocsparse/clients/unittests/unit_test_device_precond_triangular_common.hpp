@@ -390,4 +390,33 @@ namespace triangular_scenarios
         ADD_FAILURE() << "zero pivot query returned " << describe(status);
         return invalid_report;
     }
+
+    // Replaces `info` by a copy of it. The original is destroyed or, when `original` is
+    // given, kept there in place of what it held.
+    inline rocsparse_status replace_info_by_copy(rocsparse_mat_info& info,
+                                                 rocsparse_mat_info* original = nullptr)
+    {
+        rocsparse_mat_info copy   = nullptr;
+        rocsparse_status   status = rocsparse_create_mat_info(&copy);
+        if(status != rocsparse_status_success)
+            return status;
+        status = rocsparse_copy_mat_info(copy, info);
+        if(status != rocsparse_status_success)
+        {
+            (void)rocsparse_destroy_mat_info(copy);
+            return status;
+        }
+        if(original != nullptr)
+        {
+            if(*original != nullptr)
+                status = rocsparse_destroy_mat_info(*original);
+            *original = info;
+        }
+        else
+        {
+            status = rocsparse_destroy_mat_info(info);
+        }
+        info = copy;
+        return status;
+    }
 }

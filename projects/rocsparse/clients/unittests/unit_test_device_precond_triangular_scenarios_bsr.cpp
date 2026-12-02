@@ -455,19 +455,7 @@ namespace
         // Replaces the mat_info by a copy of it and destroys the original.
         rocsparse_status replace_info_by_copy()
         {
-            rocsparse_mat_info copy   = nullptr;
-            rocsparse_status   status = rocsparse_create_mat_info(&copy);
-            if(status != rocsparse_status_success)
-                return status;
-            status = rocsparse_copy_mat_info(copy, info);
-            if(status != rocsparse_status_success)
-            {
-                (void)rocsparse_destroy_mat_info(copy);
-                return status;
-            }
-            status = rocsparse_destroy_mat_info(info);
-            info   = copy;
-            return status;
+            return triangular_scenarios::replace_info_by_copy(info);
         }
 
         int32_t bsrsv_pivot()
@@ -830,7 +818,8 @@ TEST_F(PrecondTriangularScenariosBsr, reused_analysis_loses_the_structural_pivot
 }
 
 // A unit diagonal solve of bsrsm after a reused analysis resets a zero pivot that was
-// never allocated.
+// never allocated. The reset fails before X is written, so the failed solve leaves X
+// alone.
 TEST_F(PrecondTriangularScenariosBsr, bsrsm_unit_solve_after_a_reused_analysis)
 {
     block_problem p(handle, test_matrix(), rocsparse_index_base_zero);
@@ -838,17 +827,24 @@ TEST_F(PrecondTriangularScenariosBsr, bsrsm_unit_solve_after_a_reused_analysis)
     ASSERT_EQ(p.sv_analysis(p.L, rocsparse_analysis_policy_force), rocsparse_status_success);
     ASSERT_EQ(p.sm_analysis(p.L, rocsparse_analysis_policy_reuse), rocsparse_status_success);
     const auto            b = right_hand_side(p.n(), block_problem::nrhs);
-    device_vector<double> B(b), X(b.size());
-    check(p.sm_solve(p.L, B, X),
+    device_vector<double>  B(b), X(sentinel(b.size()));
+    const rocsparse_status solved = p.sm_solve(p.L, B, X);
+    // The hipMemcpyAsync of the reset pivot into the unallocated position fails and
+    // leaves its HIP error behind, which the next rocsparse_create_handle would return.
+    // Remove this once the solve succeeds.
+    (void)hipGetLastError();
+    check(solved,
           known_defect(rocsparse_status_internal_error,
                        rocsparse_status_success,
                        "the reused analysis does not give bsrsm a zero pivot, which the unit "
                        "diagonal solve resets"),
           "bsrsm_solve with L after reusing the analysis of bsrsv");
-    // The hipMemcpyAsync of the reset pivot into the unallocated position fails and
-    // leaves its HIP error behind, which the next rocsparse_create_handle would return.
-    // Remove this once the solve succeeds.
-    (void)hipGetLastError();
+    if(solved == rocsparse_status_success)
+        expect_close(to_host(X),
+                     host_lower_solve(p.scalar, b, block_problem::nrhs, rocsparse_diag_type_unit),
+                     tolerance<double>(max_row_length(p.scalar)));
+    else
+        EXPECT_EQ(to_host(X), sentinel(b.size()));
 }
 
 // ---------------------------------------------------------------------------
@@ -1343,34 +1339,40 @@ TEST_F(PrecondTriangularScenariosBsr, clear_resets_the_pivot)
 TEST_F(PrecondTriangularScenariosBsr, factorization_zero_pivots)
 {
     const int32_t row = 2;
-    for(const auto r : factorizations)
+    for(const auto base : bases)
     {
-        SCOPED_TRACE(name(r));
-        block_problem p(handle, without_block(test_matrix(), row, row), rocsparse_index_base_zero);
-        ASSERT_NO_FATAL_FAILURE(p.init());
-        ASSERT_EQ(analyse(p, r, rocsparse_analysis_policy_force), rocsparse_status_success);
-        check(factorization_pivot(p, r), is(row), "zero pivot after the analysis");
-    }
-    {
-        SCOPED_TRACE("bsrilu0 of an invertible block with a zero leading entry");
-        block_problem p(handle, one_block(2, {0, 1, 1, 0}), rocsparse_index_base_zero);
-        ASSERT_NO_FATAL_FAILURE(p.init());
-        ASSERT_EQ(p.ilu0_analysis(rocsparse_analysis_policy_force), rocsparse_status_success);
-        ASSERT_EQ(p.ilu0(), rocsparse_status_success);
-        check(p.bsrilu0_pivot(), is(0), "bsrilu0_zero_pivot");
-    }
-    {
-        SCOPED_TRACE("bsric0 of a block that is not positive definite");
-        block_problem p(handle, one_block(2, {-4, 0, 0, 1}), rocsparse_index_base_zero);
-        ASSERT_NO_FATAL_FAILURE(p.init());
-        ASSERT_EQ(p.ic0_analysis(rocsparse_analysis_policy_force), rocsparse_status_success);
-        ASSERT_EQ(p.ic0(), rocsparse_status_success);
-        check(p.bsric0_pivot(),
-              known_defect(no_pivot,
-                           0,
-                           "bsric0 takes the square root of the modulus of the pivot, so it "
-                           "only reports a pivot that is exactly zero"),
-              "bsric0_zero_pivot");
+        for(const auto r : factorizations)
+        {
+            SCOPED_TRACE(::testing::Message() << name(r) << ", " << name(base));
+            block_problem p(handle, without_block(test_matrix(), row, row), base);
+            ASSERT_NO_FATAL_FAILURE(p.init());
+            ASSERT_EQ(analyse(p, r, rocsparse_analysis_policy_force), rocsparse_status_success);
+            check(factorization_pivot(p, r), is(row), "zero pivot after the analysis");
+        }
+        {
+            SCOPED_TRACE(::testing::Message()
+                         << "bsrilu0 of an invertible block with a zero leading entry, "
+                         << name(base));
+            block_problem p(handle, one_block(2, {0, 1, 1, 0}), base);
+            ASSERT_NO_FATAL_FAILURE(p.init());
+            ASSERT_EQ(p.ilu0_analysis(rocsparse_analysis_policy_force), rocsparse_status_success);
+            ASSERT_EQ(p.ilu0(), rocsparse_status_success);
+            check(p.bsrilu0_pivot(), is(0), "bsrilu0_zero_pivot");
+        }
+        {
+            SCOPED_TRACE(::testing::Message()
+                         << "bsric0 of a block that is not positive definite, " << name(base));
+            block_problem p(handle, one_block(2, {-4, 0, 0, 1}), base);
+            ASSERT_NO_FATAL_FAILURE(p.init());
+            ASSERT_EQ(p.ic0_analysis(rocsparse_analysis_policy_force), rocsparse_status_success);
+            ASSERT_EQ(p.ic0(), rocsparse_status_success);
+            check(p.bsric0_pivot(),
+                  known_defect(no_pivot,
+                               0,
+                               "bsric0 takes the square root of the modulus of the pivot, so it "
+                               "only reports a pivot that is exactly zero"),
+                  "bsric0_zero_pivot");
+        }
     }
 }
 
@@ -1383,27 +1385,31 @@ TEST_F(PrecondTriangularScenariosBsr, factorization_pivot_of_older_values)
     // The second pivot of the singular block cancels exactly.
     const auto singular = one_block(2, {1, 1, 1, 1});
     const auto regular  = one_block(2, {2, 1, 1, 2});
-    for(const auto r : factorizations)
+    for(const auto base : bases)
     {
-        SCOPED_TRACE(name(r));
-        block_problem p(handle, singular, rocsparse_index_base_zero);
-        ASSERT_NO_FATAL_FAILURE(p.init());
-        ASSERT_EQ(analyse(p, r, rocsparse_analysis_policy_force), rocsparse_status_success);
-        ASSERT_EQ(factorize(p, r), rocsparse_status_success);
-        check(factorization_pivot(p, r), is(0), "zero pivot of the singular values");
+        for(const auto r : factorizations)
+        {
+            SCOPED_TRACE(::testing::Message() << name(r) << ", " << name(base));
+            block_problem p(handle, singular, base);
+            ASSERT_NO_FATAL_FAILURE(p.init());
+            ASSERT_EQ(analyse(p, r, rocsparse_analysis_policy_force), rocsparse_status_success);
+            ASSERT_EQ(factorize(p, r), rocsparse_status_success);
+            check(factorization_pivot(p, r), is(0), "zero pivot of the singular values");
 
-        ASSERT_NO_FATAL_FAILURE(p.set_values(&regular.val));
-        ASSERT_EQ(factorize(p, r), rocsparse_status_success);
-        check(factorization_pivot(p, r),
-              is(no_pivot),
-              "zero pivot after the factorization of regular values");
+            ASSERT_NO_FATAL_FAILURE(p.set_values(&regular.val));
+            ASSERT_EQ(factorize(p, r), rocsparse_status_success);
+            check(factorization_pivot(p, r),
+                  is(no_pivot),
+                  "zero pivot after the factorization of regular values");
 
-        ASSERT_NO_FATAL_FAILURE(p.set_values());
-        ASSERT_EQ(factorize(p, r), rocsparse_status_success);
-        ASSERT_NO_FATAL_FAILURE(p.set_values(&regular.val));
-        ASSERT_EQ(analyse(p, r, rocsparse_analysis_policy_force), rocsparse_status_success);
-        check(
-            factorization_pivot(p, r), is(0), "zero pivot after a new analysis of regular values");
+            ASSERT_NO_FATAL_FAILURE(p.set_values());
+            ASSERT_EQ(factorize(p, r), rocsparse_status_success);
+            ASSERT_NO_FATAL_FAILURE(p.set_values(&regular.val));
+            ASSERT_EQ(analyse(p, r, rocsparse_analysis_policy_force), rocsparse_status_success);
+            check(factorization_pivot(p, r),
+                  is(0),
+                  "zero pivot after a new analysis of regular values");
+        }
     }
 }
 
@@ -1421,14 +1427,17 @@ TEST_F(PrecondTriangularScenariosBsr, bsrilu0_numeric_boost)
     ASSERT_EQ(p.ilu0_analysis(rocsparse_analysis_policy_force), rocsparse_status_success);
     ASSERT_EQ(rocsparse_dbsrilu0_numeric_boost(handle, p.info, 1, &boost_tol, &boost_val),
               rocsparse_status_success);
+    const auto tol = tolerance<double>(max_row_length(p.scalar));
     ASSERT_EQ(p.ilu0(), rocsparse_status_success);
     check(p.values()[0], is(-2.0), "the boosted pivot");
+    expect_close(p.scalar_values(), host_ilu0(p.scalar, boost_tol, boost_val), tol);
 
     ASSERT_NO_FATAL_FAILURE(p.set_values());
     ASSERT_EQ(rocsparse_dbsrilu0_numeric_boost(handle, p.info, 0, &boost_tol, &boost_val),
               rocsparse_status_success);
     ASSERT_EQ(p.ilu0(), rocsparse_status_success);
     check(p.values()[0], is(-1e-3), "the pivot with the boost disabled");
+    expect_close(p.scalar_values(), host_ilu0(p.scalar), tol);
 }
 
 // ---------------------------------------------------------------------------
@@ -1739,10 +1748,12 @@ TEST_F(PrecondTriangularScenariosBsr, DISABLED_bsrsm_without_an_analysis)
     block_problem p(handle, test_matrix(), rocsparse_index_base_zero);
     ASSERT_NO_FATAL_FAILURE(p.init());
     const auto            b = right_hand_side(p.n(), block_problem::nrhs);
-    device_vector<double> B(b), X(b.size());
+    device_vector<double> B(b), X(sentinel(b.size()));
     check(p.sm_solve(p.A, B, X),
           is(rocsparse_status_invalid_pointer),
           "bsrsm_solve without an analysis");
+    EXPECT_EQ(to_host(B), b);
+    EXPECT_EQ(to_host(X), sentinel(b.size()));
 }
 
 TEST_F(PrecondTriangularScenariosBsr, DISABLED_bsrsm_after_bsrsm_clear)
@@ -1753,10 +1764,12 @@ TEST_F(PrecondTriangularScenariosBsr, DISABLED_bsrsm_after_bsrsm_clear)
     ASSERT_NO_FATAL_FAILURE(check_compute(p, routine::bsrsm));
     ASSERT_EQ(rocsparse_bsrsm_clear(handle, p.info), rocsparse_status_success);
     const auto            b = right_hand_side(p.n(), block_problem::nrhs);
-    device_vector<double> B(b), X(b.size());
+    device_vector<double> B(b), X(sentinel(b.size()));
     check(p.sm_solve(p.A, B, X),
           is(rocsparse_status_invalid_pointer),
           "bsrsm_solve after bsrsm_clear");
+    EXPECT_EQ(to_host(B), b);
+    EXPECT_EQ(to_host(X), sentinel(b.size()));
 }
 
 namespace
