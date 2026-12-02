@@ -393,8 +393,7 @@ const std::array<SinkCase, 10> kSinkCases{{
             .sink_logit = true}},
     // sq > sk cases: previously i_y < x_total wrongly blocked sink for all rows
     // at or past seqlen_k, which meant sink was never active in bottom-right mode.
-    {"BottomRightSqGtSk",
-     Config{.sq = 256, .sk = 128, .sink = 1, .bottom_right = true}},
+    {"BottomRightSqGtSk", Config{.sq = 256, .sk = 128, .sink = 1, .bottom_right = true}},
     {"TopLeftSqGtSk", Config{.sq = 256, .sk = 128, .left = 1, .sink = 1}},
 }};
 // Host-only unit tests for IsOutOfSinkBound. No GPU needed; exercises the
