@@ -72,8 +72,6 @@ struct SplitAdvice {
         /// The value holding the register.
         SSAValueID value = kInvalidSSAValueID;
         uint32_t index = 0;
-        /// Where the two first meet.
-        LiveSegment overlap;
         /// Pinned or held, so no split moves it.
         bool pinned = false;
     };

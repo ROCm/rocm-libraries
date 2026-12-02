@@ -73,31 +73,10 @@ const BasicBlock* findBlockByLabel(const Function& function, std::string label) 
 }
 
 /// Peak simultaneously live DWORDs in \p regClass over slots [0, \p cut).
-uint32_t peakPressureUpTo(const Function& function, const SSALiveIntervals& intervals,
-                          const AllocationConstraints& constraints, RegType regClass,
-                          SlotIndex cut) {
-    if (cut == 0) return 0;
-    std::vector<int32_t> delta(cut + 1, 0);
-    for (size_t id = 1; id <= intervals.valueCount(); ++id) {
-        if (constraints.classOf(static_cast<SSAValueID>(id)) != regClass) continue;
-        const StinkySSAValue* value = function.ssaArena().get(static_cast<SSAValueID>(id));
-        const uint32_t width =
-            (value == nullptr || value->type().dwordWidth == 0) ? 1u : value->type().dwordWidth;
-        const LiveRange& range = intervals.rangeOf(static_cast<SSAValueID>(id));
-        for (const LiveSegment& segment : range.segments()) {
-            if (segment.start >= cut) continue;
-            delta[segment.start] += static_cast<int32_t>(width);
-            const SlotIndex end = std::min(segment.end, cut);
-            delta[end] -= static_cast<int32_t>(width);
-        }
-    }
-    int32_t live = 0;
-    int32_t peak = 0;
-    for (SlotIndex slot = 0; slot < cut; ++slot) {
-        live += delta[slot];
-        peak = std::max(peak, live);
-    }
-    return static_cast<uint32_t>(peak);
+uint32_t peakPressureUpTo(const SSALiveIntervals& intervals, RegType regClass, SlotIndex cut) {
+    const std::vector<uint32_t> live = intervals.pressureProfile(regClass);
+    const auto end = live.begin() + std::min<size_t>(cut, live.size());
+    return end == live.begin() ? 0 : *std::max_element(live.begin(), end);
 }
 
 /// Highest index \p result hands out in \p regClass, or 0 when it uses none.
@@ -311,8 +290,7 @@ std::string shadowReport(const Function& function, const AllocationResult& colou
         text += " " + regTypeToString(regClass) + "[peak=" + std::to_string(peak) +
                 " highest=" + std::to_string(was) + "->" + std::to_string(now);
         if (const std::optional<SlotIndex> cut = scope.regionCut()) {
-            text += " regionPeak=" + std::to_string(peakPressureUpTo(function, intervals,
-                                                                     constraints, regClass, *cut));
+            text += " regionPeak=" + std::to_string(peakPressureUpTo(intervals, regClass, *cut));
         }
         // Occupancy is a VGPR question on this target, and it moves in granule
         // steps, so a lower index need not buy a wave.
@@ -1200,12 +1178,6 @@ struct SplitRecord {
     /// split=all, an applied colouring and no region bound.
     bool edits = false;
 };
-
-/// "1 copy", "3 copies".
-std::string copiesText(size_t copies) {
-    return std::to_string(copies) + (copies == 1 ? " copy" : " copies");
-}
-
 /// Colour \p function as colourOnce does and, under split=merges when nothing
 /// colours it, split and colour again for up to splitRounds rounds.
 ///

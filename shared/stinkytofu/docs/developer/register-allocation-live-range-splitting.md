@@ -317,7 +317,6 @@ struct SplitAdvice {
         SSAValueID member;    // the refused block's value it meets
         SSAValueID value;     // the value holding the register
         uint32_t index;       // the register
-        LiveSegment overlap;  // where the two first meet
         bool pinned;          // pinned or held, so no split moves it
     };
     struct Base {
@@ -376,7 +375,7 @@ A merge split moves the refused block's own input, so it is tried against every 
 3. **Keep a candidate** only when both hold:
    - cutting its edge separates the inputs from the merge, since an input tied to it another way, by a rule's tie or another edge, stays in the web;
    - some base is freed: every blocker there meets only members that leave the web with the copied inputs, and none is live where the copies go.
-4. **Price it:** `cost = copies × 10^depth(predecessor)`, the bank model's weight per enclosing loop (`kBankCostLoopWeight`).
+4. **Price it:** `cost = copies × 10^depth(predecessor)`, the bank model's weight per enclosing loop (`loopNestWeight`: `kBankCostLoopWeight` per loop, up to `kBankCostMaxLoopDepth`, four).
 5. **Choose:** one that no rule refuses first, then the cheapest, then the lowest value ID, then the earliest definition.
 
 **The rules a merge split must pass**
@@ -385,8 +384,7 @@ A merge split moves the refused block's own input, so it is tried against every 
 | --- | --- |
 | the class is VGPR or SGPR | `only VGPRs and SGPRs are split` |
 | the predecessor is in no loop body, unless `split=all` asks | `^B is in a loop, so the copies would run on every trip` |
-| no block of the function ends with EXEC narrowed | `^B ends with EXEC narrowed, so no copy can tell which lanes to move` |
-| the copy point is not inside an exec-masked span | `the end of ^B is under a narrowed EXEC` |
+| no block of the function ends with EXEC narrowed, so EXEC is full at every block's end, where the copy goes | `^B ends with EXEC narrowed, so no copy can tell which lanes to move` |
 | the copy point is not inside an `s_clause` | `the end of ^B is inside an s_clause` |
 | the copy point does not directly follow an `s_getpc_b64` | `a copy there would separate an s_getpc_b64 from the instruction after it` |
 | every unit has the producer's register recorded | `%N has no register recorded` |
@@ -706,7 +704,7 @@ The full cost the design calls for:
 cost(plan) = Σ over its copies:  units × 10^depth(block) × (1 + msb(copy))
 ```
 
-- `10^depth` is `kBankCostLoopWeight` per enclosing loop, the weight the bank model gives a block inside loops. This part is built.
+- `10^depth` is `kBankCostLoopWeight` per enclosing loop, up to four, the weight the bank model gives a block inside loops (`loopNestWeight`). This part is built.
 - `msb(copy)` is 1 when the copy reads and writes different 256-register banks, so it may need an `s_set_vgpr_msb` of its own. `BankCostModel` can predict it. Not built.
 - A copy right before the instruction that reads it adds a VALU dependency the passes after allocation may wait on. Between two equally cheap points, the planner should take the one farther from the reader. Not built: a merge split has one point, and a local split's copies go at the borders of its meetings.
 

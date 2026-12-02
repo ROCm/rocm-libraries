@@ -40,6 +40,9 @@ enum class SplitKind : uint8_t { Merge, Region, Local, Use };
 /// "merge", "region", "local" or "use".
 STINKYTOFU_EXPORT const char* splitKindName(SplitKind kind);
 
+/// "1 copy", "3 copies".
+STINKYTOFU_EXPORT std::string copiesText(size_t copies);
+
 /// Where split copies go, and what they copy.
 struct SplitPoint {
     const BasicBlock* block = nullptr;
