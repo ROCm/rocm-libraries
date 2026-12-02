@@ -1160,13 +1160,18 @@ INSTANTIATE_TEST_SUITE_P(
     IntegrationGpuDeterministicUnaryActivationFp16,
     testing::ValuesIn(test_activation_common::createFwdActivationSmokeCases()));
 
+namespace
+{
+
 // Kept out of createFwdActivationSmokeCases(), which also drives the fused convolution tests.
-inline std::vector<test_activation_common::ActivTestCase> createAbsIdentityCases()
+std::vector<test_activation_common::ActivTestCase> createAbsIdentityCases()
 {
     using hipdnn_flatbuffers_sdk::data_objects::PointwiseMode;
     return {test_activation_common::ActivTestCase(PointwiseMode::ABS),
             test_activation_common::ActivTestCase(PointwiseMode::IDENTITY)};
 }
+
+} // namespace
 
 INSTANTIATE_TEST_SUITE_P(SmokeAbsIdentity,
                          IntegrationGpuDeterministicUnaryActivationFp32,

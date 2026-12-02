@@ -634,7 +634,7 @@ TEST_F(TestMiopenUnaryActivationPlanBuilder, BuildPlanSucceedsForAbsAndIdentityR
     {
         for(const auto dataType : {DataType::FLOAT, DataType::HALF})
         {
-            auto builder
+            const auto builder
                 = createPointwiseGraph(PointwiseGraphSpec::unary(mode,
                                                                  {2, 3, 4, 4},
                                                                  std::vector<int64_t>{48, 1, 12, 3},
