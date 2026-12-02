@@ -382,3 +382,20 @@ def test_host_lookups_do_not_inherit_an_emitter_through_a_shared_name(
         "}\n"
     )
     assert ceo.scan([tmp_path]) == {}
+
+
+def test_a_forwarder_to_a_like_named_function_elsewhere_emits(tmp_path, monkeypatch):
+    monkeypatch.setattr(ceo, "KNOWN_SITES", {})
+    (tmp_path / "common.cpp").write_text(
+        "V oob_sel(B* b, V ok, V off) { return rocke_b_select(b, ok, off); }\n"
+    )
+    (tmp_path / "fwd.cpp").write_text(
+        "V oob_sel(E& e, V ok, V off) { return rocke_wino::oob_sel(e.b, ok, off); }\n"
+        "void f(E& e) { x = pick(oob_sel(e, p, q), oob_sel(e, r, s)); }\n"
+    )
+    found = ceo.scan([tmp_path])
+    assert [[s.callee for s in sites] for sites in found.values()] == [["pick"]]
+    (tmp_path / "common.cpp").write_text(
+        "V oob_sel(B* b, V ok, V off) { return ok; }\n"
+    )
+    assert ceo.scan([tmp_path]) == {}

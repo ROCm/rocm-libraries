@@ -232,21 +232,6 @@ def named_lambdas(text: str) -> dict[str, str]:
     return found
 
 
-def _derive(callees: dict[str, set[str]], emitting: set[str]) -> frozenset[str]:
-    """emitting, grown to a fixed point over callees."""
-    emitting = set(emitting)
-    emitting |= {name for name, calls in callees.items() if _calls_an_op(calls)}
-    while True:
-        more = {
-            name
-            for name, calls in callees.items()
-            if name not in emitting and calls & emitting
-        }
-        if not more:
-            return frozenset(emitting)
-        emitting |= more
-
-
 def function_bodies(text: str) -> Iterable[tuple[str, str]]:
     """(name, body) of every function and member function defined in text.
 
@@ -275,8 +260,10 @@ def _resolve(
     """(names that emit in some file, names that emit in each file).
 
     files holds each file's _definitions. A call to a name a file defines is
-    resolved to that file's definitions; any other call to every definition,
-    and to outer, which adds names that count as emitting."""
+    resolved to that file's definitions, except a call from a function to its
+    own name, which is a forwarder to a like-named function elsewhere; any other
+    call is resolved to every definition, and to outer, which adds names that
+    count as emitting."""
     local: list[set[str]] = [set() for _ in files]
     anywhere = set(outer)
     changed = True
@@ -287,7 +274,8 @@ def _resolve(
                 if name in emitting:
                     continue
                 if _calls_an_op(calls) or any(
-                    (c in emitting) if c in defs else (c in anywhere) for c in calls
+                    (c in emitting) if c in defs and c != name else (c in anywhere)
+                    for c in calls
                 ):
                     emitting.add(name)
                     anywhere.add(name)
@@ -316,8 +304,8 @@ def _with_local_lambdas(text: str, emitters: frozenset[str]) -> frozenset[str]:
     }
     if not callees:
         return emitters
-    outer = set(emitters) - callees.keys()
-    return frozenset(_derive(callees, outer))
+    anywhere, (emitting,) = _resolve([callees], emitters)
+    return _seen_from(callees, emitting, anywhere)
 
 
 def _arguments(src: str, open_paren: int) -> list[str]:
