@@ -1810,6 +1810,14 @@ def main() -> int:
         help="--run-from-cache only: run just the cached kernels whose labels the file "
         "lists (a label without its fwd-/dgrad-/wgrad- prefix names every direction)",
     )
+    parser.add_argument(
+        "--depth-fold",
+        action="store_true",
+        help="--run-from-cache only: run a pointwise 3-D problem as the 2-D "
+        "problem of height D * H (fold_depth), on the cached 2-D kernels, "
+        "instead of on the 3-D ones. Off by default: the 3-D kernels win some "
+        "directions, so the sweep runs both and keeps the faster.",
+    )
     args = parser.parse_args()
     conv_fill.set_mode(args.fill)
     if args.skip_measured and not args.run_from_cache:
@@ -4995,7 +5003,9 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
             # The problem the kernels launch on (fwd and dgrad run width-folded, as
             # the dispatcher launches it); the tensors, the reference and the
             # FLOP count stay the case's own -- the fold keeps every byte.
-            run_problem = _launch_problem(direction, problem)
+            run_problem = _launch_problem(
+                direction, problem, depth_fold=args.depth_fold
+            )
             try:
                 batch_chunks = _batch_chunks(direction, run_problem, case_dtype)
             except ValueError as e:
@@ -5500,22 +5510,22 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
     return overall_rc
 
 
-def _launch_problem(direction, problem):
+def _launch_problem(direction, problem, *, depth_fold=False):
     """The problem the cached kernels of ``direction`` launch on for ``problem``.
 
-    A pointwise 3-D problem runs as the 2-D problem of height D * H, in every
-    direction. A forward or dgrad pass whose width folds into its channels runs folded
+    A forward or dgrad pass whose width folds into its channels runs folded
     (:func:`kernels.common.conv_implicit_gemm_dgrad.fold_width`) -- the same
     bytes in all three tensors, fewer and wider sub-GEMMs (dgrad) or
     vector-wide patch rows (fwd) -- exactly as ``dispatch.grouped_convolution``
-    launches it, so what is benchmarked here is what dispatch runs. Every
-    other problem (and wgrad) launches as it is.
+    launches it, so what is benchmarked here is what dispatch runs. With
+    ``depth_fold`` a pointwise 3-D problem runs as the 2-D problem of height
+    ``D * H`` in every direction (:func:`fold_depth`). Every other problem
+    (and wgrad's width) launches as it is.
     """
     from kernels.common.conv_implicit_gemm_dgrad import fold_depth, fold_width
 
-    # A pointwise 3-D problem is the 2-D problem of height D * H in every
-    # direction (fold_depth); the width fold is for fwd and dgrad only.
-    problem = fold_depth(problem)
+    if depth_fold:
+        problem = fold_depth(problem)
     if direction not in ("fwd", "dgrad"):
         return problem
     return fold_width(problem)

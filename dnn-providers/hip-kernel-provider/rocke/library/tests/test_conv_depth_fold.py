@@ -85,6 +85,23 @@ class DepthFoldShape(unittest.TestCase):
             self.assertIs(fold_depth(p), p, kw)
 
 
+class DepthFoldLaunchProblem(unittest.TestCase):
+    """The benchmark launches the fold only when asked to."""
+
+    def test_launch_problem_folds_on_request(self):
+        from benchmarks.common.benchmark_implicit_gemm_conv import _launch_problem
+        from kernels.common.conv_implicit_gemm_dgrad import fold_depth
+
+        p = _problem()
+        for direction in ("fwd", "dgrad", "wgrad"):
+            self.assertIs(_launch_problem(direction, p), p)
+            self.assertEqual(
+                _launch_problem(direction, p, depth_fold=True), fold_depth(p)
+            )
+        deep = _problem(Z=3, pD=1, Y=3, X=3, pH=1, pW=1)
+        self.assertIs(_launch_problem("fwd", deep, depth_fold=True), deep)
+
+
 @unittest.skipUnless(_HAS_TORCH, "torch is optional")
 class DepthFoldNumbers(unittest.TestCase):
     """The folded 2-D convolution is the 3-D reference, element for element."""
