@@ -1157,6 +1157,40 @@ namespace
     }
 }
 
+TEST(DataInitializationGroupedInputs, RepeatedPreparationReturnsOneExtentPerTensor)
+{
+    int devices = 0;
+    if(hipGetDeviceCount(&devices) != hipSuccess || devices == 0)
+        GTEST_SKIP() << "DataInitialization allocates HIP buffers";
+    auto args = makeFloatUploadArgs();
+    setOption(args, "grouped-gemm", true);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    DataInitialization                        init(args, factory);
+    ASSERT_EQ(factory.problems().size(), 1u);
+    auto const& group = dynamic_cast<TensileLite::ContractionProblemGroupedGemm const&>(
+        *factory.problems().front());
+    ASSERT_EQ(group.gemms.size(), 2u);
+    auto check = [&](std::shared_ptr<TensileLite::ProblemInputs> const& prepared) {
+        auto inputs = std::dynamic_pointer_cast<TensileLite::ContractionGroupedInputs>(prepared);
+        ASSERT_TRUE(inputs);
+        ASSERT_EQ(inputs->grouped.size(), group.gemms.size());
+        for(size_t i = 0; i < group.gemms.size(); ++i)
+        {
+            auto const& extents = inputs->grouped[i].maxElements;
+            auto const& tensors = group.gemms[i].tensors();
+            ASSERT_EQ(extents.size(), tensors.size());
+            for(auto t : {ContractionProblemGemm::TENSOR::A,
+                          ContractionProblemGemm::TENSOR::B,
+                          ContractionProblemGemm::TENSOR::C,
+                          ContractionProblemGemm::TENSOR::D})
+                EXPECT_EQ(extents[t], tensors[t].totalAllocatedElements());
+        }
+    };
+    check(init.prepareCPUInputs(group));
+    check(init.prepareGPUInputs(group));
+    check(init.prepareCPUInputs(group));
+}
+
 // =============================================================================
 //   Section 3b - prepareCPUInputs / prepareGPUInputs copy the current problem's extent
 //

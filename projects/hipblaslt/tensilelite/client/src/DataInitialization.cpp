@@ -2301,6 +2301,7 @@ namespace TensileLite
             ptrs.clear();
             batchPtrs.clear();
             maxElements.clear();
+            offsets.clear();
             if(m_curBoundsCheck == BoundsCheckMode::NaN
                || m_curBoundsCheck == BoundsCheckMode::GuardPageBack)
             {
