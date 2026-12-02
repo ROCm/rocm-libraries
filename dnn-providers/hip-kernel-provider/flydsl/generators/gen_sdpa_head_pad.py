@@ -86,9 +86,9 @@ _EXPECTED_SIGNATURE = (
     ("by_value", 8, 104),
 )
 
-# One thread per destination 16-bit unit, `block_threads` to a workgroup: a grid of
-# cdiv(seq_len * dst_units, block_threads) by batch * heads workgroups.
-_GRID_RULE = "row_units_over_block_threads_by_planes"
+# One thread per chunk of 8 destination 16-bit units, `block_threads` to a workgroup: a grid
+# of cdiv(seq_len * cdiv(dst_units, 8), block_threads) by heads by batch workgroups.
+_GRID_RULE = "row_chunks_over_block_threads_by_heads_by_batch"
 
 
 def _build_one(kernel_module, instance: Instance, dump_dir: Path) -> bytes:

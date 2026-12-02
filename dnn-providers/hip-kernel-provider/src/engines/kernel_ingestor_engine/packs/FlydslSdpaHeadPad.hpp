@@ -16,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -118,11 +119,14 @@ inline constexpr size_t HEAD_PAD_BUFFER_ALIGN = 256;
 inline constexpr int64_t HEAD_PAD_DECLARED_ALIGNMENT = 16;
 /// The alignment the LSE scratch declares: one float per element, from a 256-byte-aligned base.
 inline constexpr int64_t HEAD_PAD_STATS_DECLARED_ALIGNMENT = 4;
-/// The largest y extent of a launch grid, hipDeviceProp_t::maxGridSize[1] on every device
-/// tried. Each copy launches one grid row per (batch, head) plane, and on gfx1201 the planes
-/// past 65535 are never copied. The same bound as GRID_YZ_LIMIT in FlydslSdpaAiwNative.cpp,
-/// which states it for the AIW kernel's own grid.
-inline constexpr int64_t HEAD_PAD_GRID_Y_LIMIT = 65535;
+/// The largest y and z extent of a launch grid, hipDeviceProp_t::maxGridSize[1] and [2] on every
+/// device tried. Each copy launches `(grid_x, heads, batch)` workgroups, so the batch and the
+/// head count each fit an axis on their own; on gfx1201 the workgroups past 65535 on an axis are
+/// never run. The same bound as GRID_YZ_LIMIT in FlydslSdpaAiwNative.cpp, which states it for
+/// the AIW kernel's own grid.
+inline constexpr int64_t HEAD_PAD_GRID_YZ_LIMIT = 65535;
+/// The 16-bit units one copy thread moves: the kernel's CHUNK.
+inline constexpr int64_t HEAD_PAD_CHUNK = 8;
 /// The copy's `compact` argument: the side of a rebased operand's copy that is the workspace's
 /// dense run at `b * S + s` (the source when copying out, the destination when copying in).
 inline constexpr int32_t HEAD_PAD_COMPACT_SOURCE = 1;
@@ -272,7 +276,9 @@ inline std::optional<int64_t> headPadOperandLengths(const HeadPadLengths& length
  * @brief Whether the copy can read (or, for O, write) @p tensor: a rank-4 device tensor in a
  *        dtype the objects take, head-dim stride 1, every other axis of more than one element at
  *        a positive stride, the offset of its last element within int64; packed, with offsets
- *        that count tokens (its multiplier its sequence stride, as the engines require).
+ *        that count tokens (its multiplier its sequence stride, as the engines require) and a
+ *        positive sequence stride even for one token. A packed tensor's batch stride is not
+ *        read: its sequences start at their table entries.
  */
 inline bool headPadCopyable(const data_objects::TensorAttributes& tensor)
 {
@@ -294,6 +300,10 @@ inline bool headPadCopyable(const data_objects::TensorAttributes& tensor)
         if(extent <= 0)
         {
             return false;
+        }
+        if(packed && axis == BATCH_AXIS)
+        {
+            continue;
         }
         if(extent == 1 && (!packed || axis != SEQ_AXIS))
         {
@@ -328,8 +338,10 @@ struct HeadPadTable
 /**
  * @brief Whether the LSE @p stats of a graph with query @p q can be held as a scratch tensor and
  *        copied out through Q's own table: a FLOAT `[B, H, Sq, 1]` device tensor packed through
- *        Q's table (isPackedThrough()), every axis of more than one element at a positive
- *        stride, its elements distinct since the copy out writes each once.
+ *        Q's table (isPackedStatsThrough(): token-major or head-major `(H, T)`), its head and
+ *        sequence axes at a positive stride (the sequence one even for a single row) and its
+ *        elements within a plane distinct, since the copy out writes each once. Its batch
+ *        stride is not read: a packed sequence starts at its table entry.
  */
 inline bool headPadStatsCopyable(const data_objects::TensorAttributes& stats,
                                  const data_objects::TensorAttributes& q)
@@ -346,14 +358,22 @@ inline bool headPadStatsCopyable(const data_objects::TensorAttributes& stats,
     }
     for(const uint32_t axis : {BATCH_AXIS, HEAD_AXIS, SEQ_AXIS})
     {
-        if(dims->Get(axis) != q.dims()->Get(axis)
-           || (dims->Get(axis) > 1 && strides->Get(axis) <= 0))
+        if(dims->Get(axis) != q.dims()->Get(axis))
+        {
+            return false;
+        }
+        if(axis == BATCH_AXIS)
+        {
+            continue;
+        }
+        if(strides->Get(axis) <= 0 && (axis == SEQ_AXIS || dims->Get(axis) > 1))
         {
             return false;
         }
     }
-    return dims->Get(HEAD_DIM_AXIS) == 1 && isPackedThrough(stats, *q.ragged_offset_tensor_uid())
-           && elementsDoNotOverlap(stats);
+    return dims->Get(HEAD_DIM_AXIS) == 1
+           && isPackedStatsThrough(stats, *q.ragged_offset_tensor_uid())
+           && elementsDoNotOverlap(stats, isRaggedTensor(stats));
 }
 
 /// The padded graph's serialized bytes and the graph over them. Built in place and never moved:
@@ -398,16 +418,22 @@ struct HeadPadGraph
 /**
  * @brief The padded graph for @p context (the file comment), or nullptr when an operand cannot
  *        be copied: Q, K, V and O each headPadCopyable, and O's elements distinct, since the copy
- *        back writes each once. Also nullptr unless K has Q's head dim and O has V's, for a
+ *        back writes each once. Also nullptr when an output uid aliases an input, a table or
+ *        another output (hasAliasedOutputUid()), when K lacks Q's head dim or O lacks V's, for a
  *        packed graph the kernels' binding declines on the graph as given (headPadLengths()),
  *        when one packed tensor is both a query-side and a key-side operand whose lengths differ
  *        (headPadOperandLengths()), when a rebased operand's token count passes an int32, and
- *        when a copy has more (batch, head) planes than HEAD_PAD_GRID_Y_LIMIT, one grid row each.
+ *        when a copy's batch or head count passes HEAD_PAD_GRID_YZ_LIMIT, one grid axis each.
+ *
+ * @param declineLog When not null, set to the grid-limit decline's message when that is the
+ *        cause (formatted whether or not INFO logging is on, so a caller that caches the null
+ *        result can repeat it); the message is logged here as well.
  */
-inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext& context)
+inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext& context,
+                                                             std::string* declineLog = nullptr)
 {
     const auto* attributes = sdpaNode(context);
-    if(attributes == nullptr)
+    if(attributes == nullptr || hasAliasedOutputUid(context, *attributes))
     {
         return nullptr;
     }
@@ -423,7 +449,8 @@ inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext&
             return nullptr;
         }
     }
-    if(!elementsDoNotOverlap(*findTensor(context, oUid)))
+    if(!elementsDoNotOverlap(*findTensor(context, oUid),
+                             isRaggedTensor(*findTensor(context, oUid))))
     {
         return nullptr;
     }
@@ -454,22 +481,26 @@ inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext&
         }
     }
 
-    // Every copy launches batch * heads planes down grid y: Q, K, V and O each, and the LSE's
-    // copy out (a rebased Q's batch and heads) no more than Q's.
+    // Every copy launches heads workgroups down grid y and batch down grid z: Q, K, V and O
+    // each, and the LSE's copy out (a rebased Q's batch and heads) no more than Q's.
     for(const int64_t uid : {qUid, kUid, vUid, oUid})
     {
         const auto& tensor = *findTensor(context, uid);
         const int64_t batch = tensor.dims()->Get(BATCH_AXIS);
         const int64_t heads = tensor.dims()->Get(HEAD_AXIS);
-        const auto planes = checkedProduct({batch, heads});
-        if(!planes.has_value() || *planes > HEAD_PAD_GRID_Y_LIMIT)
+        if(batch > HEAD_PAD_GRID_YZ_LIMIT || heads > HEAD_PAD_GRID_YZ_LIMIT)
         {
             const sdpa_graph::DeclinedBy declined{"flydsl_sdpa", "head pad"};
-            HIPDNN_PLUGIN_LOG_INFO(declined << "the padding copy of tensor uid " << uid << " has "
-                                            << batch << " x " << heads
-                                            << " (batch x heads) planes, past the launch grid's "
-                                               "limit of "
-                                            << HEAD_PAD_GRID_Y_LIMIT);
+            std::ostringstream message;
+            message << declined << "the padding copy of tensor uid " << uid << " has batch "
+                    << batch << " and " << heads
+                    << " heads, past the launch grid's per-axis limit of "
+                    << HEAD_PAD_GRID_YZ_LIMIT;
+            if(declineLog != nullptr)
+            {
+                *declineLog = message.str();
+            }
+            HIPDNN_PLUGIN_LOG_INFO(message.str());
             return nullptr;
         }
     }
@@ -600,17 +631,23 @@ inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext&
 }
 
 /**
- * @brief buildHeadPadGraph(), remembered for the last graph this thread padded: a match calls
- *        the kernel matcher once per candidate object, each with the same graph. Keyed by the
- *        graph's serialized bytes, so a different graph at the same address is never served
- *        another's padding; a graph without bytes is padded every time.
+ * @brief buildHeadPadGraph(), remembered for the last graph this thread padded, a declined one
+ *        included: a match calls the kernel matcher once per candidate object, each with the
+ *        same graph. Keyed by the graph's serialized bytes, so a different graph at the same
+ *        address is never served another's padding; a graph without bytes is padded every time.
+ *
+ * A miss logs the decline once, in buildHeadPadGraph(). A hit on a declined graph repeats the
+ * logged message from the entry (kept whether or not INFO logging was on when it was built), so
+ * each call that declines for a grid limit logs once, and a decline without a message logs none.
  */
 inline std::shared_ptr<const HeadPadGraph> headPadGraph(const MatchContext& context)
 {
     struct Entry
     {
+        bool valid = false;
         std::vector<uint8_t> key;
         std::shared_ptr<const HeadPadGraph> padded;
+        std::string declineLog;
     };
     thread_local Entry s_last;
     const auto view = context.graph.bytes();
@@ -618,14 +655,21 @@ inline std::shared_ptr<const HeadPadGraph> headPadGraph(const MatchContext& cont
     {
         return buildHeadPadGraph(context);
     }
-    if(s_last.padded != nullptr && s_last.key.size() == view.size
+    if(s_last.valid && s_last.key.size() == view.size
        && std::memcmp(s_last.key.data(), view.data, view.size) == 0)
     {
+        if(s_last.padded == nullptr && !s_last.declineLog.empty())
+        {
+            HIPDNN_PLUGIN_LOG_INFO(s_last.declineLog);
+        }
         return s_last.padded;
     }
-    auto padded = buildHeadPadGraph(context);
+    s_last.valid = false;
+    s_last.declineLog.clear();
+    auto padded = buildHeadPadGraph(context, &s_last.declineLog);
     s_last.key.assign(view.data, view.data + view.size);
     s_last.padded = padded;
+    s_last.valid = true;
     return padded;
 }
 
@@ -739,10 +783,10 @@ struct HeadPadOperand
     HeadPadLayout padded;
     size_t offset = 0;
     size_t bytes = 0;
-    /// The copy's grid: one thread per destination unit of a (batch, head) plane's rows, and
-    /// one grid row per plane.
+    /// The copy's grid: one thread per 8-unit chunk (HEAD_PAD_CHUNK) of a (batch, head) plane's
+    /// destination rows, `grid_x` workgroups of them, then one workgroup row per head and one
+    /// layer per batch (headPadCopyGrid()).
     int64_t planeThreads = 0;
-    int64_t planes = 0;
     /// The copy's `compact` argument: HEAD_PAD_COMPACT_SOURCE or _DESTINATION for the
     /// workspace side of a rebased operand, else 0.
     int32_t compact = 0;
@@ -766,6 +810,13 @@ struct HeadPadPlan
     size_t innerBytes = 0;
     size_t totalBytes = 0;
 };
+
+/// The threads a copy of @p sequence rows of @p units destination units takes per (batch, head)
+/// plane, one per chunk of HEAD_PAD_CHUNK units in a row, or nullopt past int64.
+inline std::optional<int64_t> headPadPlaneThreads(int64_t sequence, int64_t units)
+{
+    return checkedProduct({sequence, (units + HEAD_PAD_CHUNK - 1) / HEAD_PAD_CHUNK});
+}
 
 inline size_t headPadAlignUp(size_t bytes)
 {
@@ -828,8 +879,11 @@ inline HeadPadPlan
             width = std::max(widthQk, widthV);
         }
         const bool packed = tensor.ragged_offset_tensor_uid().has_value();
+        // A packed operand's batch stride is not read: its sequences start at their table
+        // entries, whatever the stride holds.
         const auto stride = [&](uint32_t axis) {
-            return dims->Get(axis) == 1 && (!packed || axis != SEQ_AXIS)
+            return (packed && axis == BATCH_AXIS)
+                           || (dims->Get(axis) == 1 && (!packed || axis != SEQ_AXIS))
                        ? int64_t{0}
                        : strides->Get(axis) * units;
         };
@@ -842,11 +896,15 @@ inline HeadPadPlan
         const int64_t heads = dims->Get(HEAD_AXIS);
         const int64_t sequence = dims->Get(SEQ_AXIS);
         const auto elements = checkedProduct({dims->Get(BATCH_AXIS), sequence, heads, width});
-        const auto planeThreads = checkedProduct({sequence, width * units});
-        const auto planes = checkedProduct({dims->Get(BATCH_AXIS), heads});
+        const auto paddedUnits = checkedProduct({width, units});
+        std::optional<int64_t> planeThreads;
+        if(paddedUnits.has_value() && *paddedUnits <= INT32_LIMIT - (HEAD_PAD_CHUNK - 1))
+        {
+            planeThreads = headPadPlaneThreads(sequence, *paddedUnits);
+        }
         const auto layout = headPadLayout(heads, sequence, width);
-        if(!elements.has_value() || !planeThreads.has_value() || !planes.has_value()
-           || *planeThreads > INT32_LIMIT || *planes > HEAD_PAD_GRID_Y_LIMIT
+        if(!elements.has_value() || !planeThreads.has_value() || *planeThreads > INT32_LIMIT
+           || dims->Get(BATCH_AXIS) > HEAD_PAD_GRID_YZ_LIMIT || heads > HEAD_PAD_GRID_YZ_LIMIT
            || *elements > std::numeric_limits<int64_t>::max() / (2 * units))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -857,7 +915,7 @@ inline HeadPadPlan
         result.heads = static_cast<int32_t>(heads);
         result.sequence = static_cast<int32_t>(sequence);
         result.units = static_cast<int32_t>(dims->Get(HEAD_DIM_AXIS) * units);
-        result.paddedUnits = static_cast<int32_t>(width * units);
+        result.paddedUnits = static_cast<int32_t>(*paddedUnits);
         result.strideBatch = stride(BATCH_AXIS);
         result.strideHead = stride(HEAD_AXIS);
         result.strideSequence = stride(SEQ_AXIS);
@@ -865,7 +923,6 @@ inline HeadPadPlan
             = HeadPadLayout{layout.batch * units, layout.head * units, layout.sequence * units};
         result.bytes = static_cast<size_t>(*elements * 2 * units);
         result.planeThreads = *planeThreads;
-        result.planes = *planes;
         return result;
     };
     std::vector<bool> claimed(padded.tables.size(), false);
@@ -904,8 +961,7 @@ inline HeadPadPlan
         plan.output.compact = HEAD_PAD_COMPACT_SOURCE;
     }
     // Only O's own columns are copied back.
-    plan.output.planeThreads
-        = plan.output.planeThreads / plan.output.paddedUnits * plan.output.units;
+    plan.output.planeThreads = headPadPlaneThreads(plan.output.sequence, plan.output.units).value();
     offset = headPadAlignUp(offset + plan.output.bytes);
 
     // The LSE of a rebased Q: a scratch tensor of one float per (token, head), token-major at
@@ -920,20 +976,21 @@ inline HeadPadPlan
         const int64_t heads = dims->Get(HEAD_AXIS);
         const int64_t sequence = dims->Get(SEQ_AXIS);
         const auto elements = checkedProduct({batch, sequence, heads});
-        const auto planeThreads = checkedProduct({sequence, STATS_UNITS});
-        const auto planes = checkedProduct({batch, heads});
-        if(!elements.has_value() || !planeThreads.has_value() || !planes.has_value()
-           || *planeThreads > INT32_LIMIT || *planes > HEAD_PAD_GRID_Y_LIMIT
+        const auto planeThreads = headPadPlaneThreads(sequence, STATS_UNITS);
+        if(!elements.has_value() || !planeThreads.has_value() || *planeThreads > INT32_LIMIT
+           || batch > HEAD_PAD_GRID_YZ_LIMIT || heads > HEAD_PAD_GRID_YZ_LIMIT
            || *elements > std::numeric_limits<int64_t>::max() / (2 * STATS_UNITS))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                 "flydsl_sdpa head pad: the LSE is too large for the padding copy");
         }
-        // The LSE is packed: its sequence stride is real, every other axis of one has none.
+        // The LSE is packed: its batch stride is not read, its sequence stride is real, every
+        // other axis of one has none.
         const auto stride = [&](uint32_t axis) {
-            return dims->Get(axis) == 1 && axis != SEQ_AXIS ? int64_t{0}
-                                                            : strides->Get(axis) * STATS_UNITS;
+            return axis == BATCH_AXIS || (dims->Get(axis) == 1 && axis != SEQ_AXIS)
+                       ? int64_t{0}
+                       : strides->Get(axis) * STATS_UNITS;
         };
         HeadPadOperand stats;
         stats.uid = padded.scratchStats;
@@ -952,7 +1009,6 @@ inline HeadPadPlan
         stats.offset = offset;
         stats.bytes = static_cast<size_t>(*elements * 2 * STATS_UNITS);
         stats.planeThreads = *planeThreads;
-        stats.planes = *planes;
         stats.compact = HEAD_PAD_COMPACT_SOURCE;
         offset = headPadAlignUp(offset + stats.bytes);
         plan.stats = stats;
@@ -976,6 +1032,22 @@ inline HeadPadPlan
     plan.innerOffset = offset;
     plan.totalBytes = plan.innerOffset + innerBytes;
     return plan;
+}
+
+/// A copy's launch grid in workgroups.
+struct HeadPadGrid
+{
+    int64_t x = 0;
+    int64_t y = 0;
+    int64_t z = 0;
+};
+
+/// The grid of @p operand's copy at @p threads per workgroup: `(grid_x, heads, batch)`, the
+/// workgroups of one plane's threads down x, a head per y and a batch per z.
+inline HeadPadGrid headPadCopyGrid(const HeadPadOperand& operand, int64_t threads)
+{
+    return HeadPadGrid{
+        (operand.planeThreads + threads - 1) / threads, operand.heads, operand.batch};
 }
 
 /// The engine's prepared dispatch for a padded graph, with the copies around it.
@@ -1079,8 +1151,8 @@ public:
         }
         std::vector<IngestorKernelCode> copies;
         const auto addCopy = [&](const HeadPadOperand& operand) {
-            const int64_t gridX = (operand.planeThreads + threads - 1) / threads;
-            if(!launchAxisFits(gridX, threads))
+            const auto grid = headPadCopyGrid(operand, threads);
+            if(!launchAxisFits(grid.x, threads))
             {
                 throw hipdnn_plugin_sdk::HipdnnPluginException(
                     HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -1088,8 +1160,9 @@ public:
             }
             auto code = buildIngestorKernelCode(_kpackLoader, context, helper, headPadSignature());
             code.setBlockSize(static_cast<unsigned int>(threads), 1, 1);
-            code.setGridSize(
-                static_cast<unsigned int>(gridX), static_cast<unsigned int>(operand.planes), 1);
+            code.setGridSize(static_cast<unsigned int>(grid.x),
+                             static_cast<unsigned int>(grid.y),
+                             static_cast<unsigned int>(grid.z));
             copies.push_back(std::move(code));
         };
         for(const auto& input : plan.inputs)

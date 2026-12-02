@@ -38,19 +38,21 @@ the workspace sets bit 1 and the copy back sets bit 0, so the workspace holds ea
 ``b * seq_len`` whatever the packed tensor's origins are.
 
 ``TABLE_OUT`` (an int32 ``[B + 1]`` array, or null) receives the compact token table
-``[0, seq_len, 2 * seq_len, ..., B * seq_len]``: the workgroup at grid position (0, 0) writes it
+``[0, seq_len, 2 * seq_len, ..., B * seq_len]``: the workgroup at grid position (0, 0, 0) writes it
 and no other workgroup does, and a null pointer writes nothing, so exactly one launch of those
 that share a table is given the pointer.
 
 One thread per 8 destination units (a chunk): a grid of ``cdiv(S * cdiv(dst_units, 8),
-BLOCK_THREADS)`` by ``B * H`` workgroups, each row of the grid one (batch, head) plane, so
-those two must each fit an int32 (the native checks). A chunk is read as one 16-byte vector
-when the source's rows are 16-byte aligned and the chunk lies inside ``copy_units`` (the padded
-copy, when unpadding), and otherwise as eight 16-bit loads, each at its own address -- a unit
-past ``copy_units`` reads the row's last copied unit instead and is replaced by 0 -- so a source
-at any 2-byte alignment is read in place and nothing past a row's ``copy_units`` is read. It is
-written as one 16-byte vector when the destination's rows are 16-byte aligned (the padded copy,
-when padding) and unit by unit otherwise, each unit below ``dst_units`` once.
+BLOCK_THREADS)`` by ``H`` by ``B`` workgroups, ``(grid_x, heads, batch)``, each (y, z) one
+(batch, head) plane (``h = block_idx.y``, ``b = block_idx.z``), so ``B`` and ``H`` must each
+fit a grid axis (65535, checked by the native). A chunk is read as one 16-byte vector when it
+lies inside ``copy_units`` (the padded copy, when unpadding), and otherwise as eight 16-bit
+loads, each at its own address -- a unit past ``copy_units`` reads the row's last copied unit
+instead and is replaced by 0 -- so nothing past a row's ``copy_units`` is read. The 16-byte
+vector loads and stores carry no alignment check: a row at any 2-byte alignment (an odd head
+dim, a packed row at an odd element offset) is accessed with the hardware's unaligned vector
+access. A chunk is written as one 16-byte vector when it lies inside ``dst_units`` and unit
+by unit otherwise, each unit below ``dst_units`` once.
 
 Arguments, in order: ``SRC``, ``DST``, ``ROW_OFF``, ``LEN``, ``TABLE_OUT`` (pointers),
 ``batch``, ``heads``, ``seq_len``, ``copy_units``, ``dst_units``, ``compact`` (Int32), the
@@ -193,9 +195,11 @@ def build_sdpa_head_pad_module(block_threads=256):
         dst_ss: fx.Int64,
     ):
         # The compact token table, when a pointer is given: written by the workgroup at grid
-        # position (0, 0), its threads striding over the B + 1 entries.
-        at_origin = (fx.Int32(gpu.block_idx.x) == fx.Int32(0)) & (
-            fx.Int32(gpu.block_idx.y) == fx.Int32(0)
+        # position (0, 0, 0), its threads striding over the B + 1 entries.
+        at_origin = (
+            (fx.Int32(gpu.block_idx.x) == fx.Int32(0))
+            & (fx.Int32(gpu.block_idx.y) == fx.Int32(0))
+            & (fx.Int32(gpu.block_idx.z) == fx.Int32(0))
         )
         writes_table = at_origin & (fx.Int64(fx.ptrtoint(TABLE_OUT)) != fx.Int64(0))
         if writes_table:
@@ -207,13 +211,11 @@ def build_sdpa_head_pad_module(block_threads=256):
             ):
                 position = fx.Int32(entry)
                 fx.ptr_store(position * fx.Int32(seq_len), table + fx.Int64(position))
-        # One (batch, head) plane per workgroup row of the grid, so its indices are the
-        # workgroup's own (scalar); within it, one thread per (sequence row, 8-unit chunk),
-        # divided by the chunks per row in 32 bits.
-        plane = fx.Int32(gpu.block_idx.y)
-        b32 = plane // fx.Int32(heads)
-        b = fx.Int64(b32)
-        h = fx.Int64(plane - b32 * fx.Int32(heads))
+        # One (batch, head) plane per (y, z) of the grid, so its indices are the workgroup's
+        # own (scalar); within it, one thread per (sequence row, 8-unit chunk), divided by
+        # the chunks per row in 32 bits.
+        h = fx.Int64(fx.Int32(gpu.block_idx.y))
+        b = fx.Int64(fx.Int32(gpu.block_idx.z))
         chunks = (fx.Int32(dst_units) + fx.Int32(CHUNK - 1)) // fx.Int32(CHUNK)
         t = fx.Int32(gpu.block_idx.x) * fx.Int32(BLOCK_THREADS) + fx.Int32(
             gpu.thread_idx.x
@@ -268,7 +270,8 @@ def build_sdpa_head_pad_module(block_threads=256):
     ):
         chunks = (fx.Uint64(dst_units) + CHUNK - 1) // CHUNK
         grid_x = (fx.Uint64(seq_len) * chunks + BLOCK_THREADS - 1) // BLOCK_THREADS
-        grid_y = fx.Uint64(batch) * fx.Uint64(heads)
+        grid_y = fx.Uint64(heads)
+        grid_z = fx.Uint64(batch)
         launcher = sdpa_head_pad_kernel(
             SRC,
             DST,
@@ -289,7 +292,7 @@ def build_sdpa_head_pad_module(block_threads=256):
             dst_ss,
         )
         launcher.launch(
-            grid=(grid_x, grid_y, 1), block=(BLOCK_THREADS, 1, 1), stream=stream
+            grid=(grid_x, grid_y, grid_z), block=(BLOCK_THREADS, 1, 1), stream=stream
         )
 
     launch_sdpa_head_pad.block_size = BLOCK_THREADS
