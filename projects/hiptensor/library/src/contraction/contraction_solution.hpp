@@ -195,7 +195,8 @@ namespace hiptensor
     };
 
     // Workspace in bytes that the solution's kernel needs for the problem, or std::nullopt if
-    // the kernel cannot run the problem.
+    // the kernel cannot run the problem. No kernel can run a problem whose output has no mode
+    // of A or no mode of B that is not a mode of A.
     std::optional<std::size_t> runnableWorkspaceSize(ContractionSolution const& solution,
                                                      ContractionProblem const&  problem);
 

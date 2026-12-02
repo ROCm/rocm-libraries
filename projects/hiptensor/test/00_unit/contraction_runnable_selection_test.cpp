@@ -32,6 +32,8 @@
 //  - TrinarySelectionTest: the selected kernel runs both steps of a trinary contraction whose
 //    first step (T = A * B, with T contiguous along a mode of A) only some of the kernels that
 //    can run the second step can run.
+//  - ModeGroupSelectionTest: no kernel can run a contraction (or trinary step) whose output has
+//    no mode of A or no mode of B alone, so plan creation returns NOT_SUPPORTED.
 //  - ActorCriticRowMajorTablesTest: the tables for row-major strides name a kernel that reads A
 //    in vectors along the contracted mode, which cannot run the column-major problems below; a
 //    kernel that can is selected instead. These cases need HIPTENSOR_DEFAULT_STRIDES_COL_MAJOR=OFF
@@ -46,6 +48,7 @@
 #include <hiptensor/hiptensor.h>
 
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -114,7 +117,8 @@ namespace
     };
 
     // A kernel that cannot run the problems whose output carries refusedMode (0: runs every
-    // problem) and needs workspaceBytes of workspace for the others.
+    // problem) and needs workspaceBytes of workspace for the others. Records the calls of
+    // makeArgs and the f32 alpha and beta (std::nullopt for a null pointer) of the last one.
     class MockSolution : public ContractionSolution
     {
     public:
@@ -126,10 +130,10 @@ namespace
         {
         }
 
-        ContractionArgs makeArgs(void const*,
+        ContractionArgs makeArgs(void const* alpha,
                                  void const*,
                                  void const*,
-                                 void const*,
+                                 void const* beta,
                                  void const*,
                                  void*,
                                  std::vector<std::size_t>,
@@ -147,6 +151,10 @@ namespace
                                  ContractionUnaryOps const&,
                                  void*) const override
         {
+            calls++;
+            lastAlpha = readScalar(alpha);
+            lastBeta  = readScalar(beta);
+
             ContractionArgs args;
             for(auto mode : e_ms_ns_modes)
             {
@@ -160,7 +168,23 @@ namespace
             return args;
         }
 
+        mutable int                  calls = 0;
+        mutable std::optional<float> lastAlpha;
+        mutable std::optional<float> lastBeta;
+
     private:
+        // MockParams gives the f32 compute type.
+        static std::optional<float> readScalar(void const* scalar)
+        {
+            if(scalar == nullptr)
+            {
+                return std::nullopt;
+            }
+            float value;
+            std::memcpy(&value, scalar, sizeof(value));
+            return value;
+        }
+
         int32_t     mRefusedMode;
         std::size_t mWorkspaceBytes;
     };
@@ -189,6 +213,13 @@ namespace
 
     ContractionProblem const problemMN = problemWithOutput({'m', 'n'});
     ContractionProblem const problemMJ = problemWithOutput({'m', 'j'});
+
+    // E[n] = A[k] * B[n,k]: no mode of A in the output.
+    ContractionProblem const problemWithoutM
+        = {{4}, {1}, {'k'}, {4, 4}, {1, 4}, {'n', 'k'}, {}, {}, {}, {4}, {1}, {'n'}, {}};
+    // E[m] = A[m,k] * B[k]: no mode of B alone in the output.
+    ContractionProblem const problemWithoutN
+        = {{4, 4}, {1, 4}, {'m', 'k'}, {4}, {1}, {'k'}, {}, {}, {}, {4}, {1}, {'m'}, {}};
 } // namespace
 
 TEST(RunnableSolutionsTest, KeepsTheCandidatesThatCanRunTheProblemInOrder)
@@ -245,6 +276,46 @@ TEST(RunnableSolutionsTest, NotSupportedWhenNoCandidateCanRunTheProblems)
     EXPECT_EQ(hiptensor::keepRunnableSolutions(candidates, {problemMN, problemMJ}, workspaceLimit),
               HIPTENSOR_STATUS_NOT_SUPPORTED);
     EXPECT_TRUE(candidates.empty());
+}
+
+// The kernels read alpha and beta when their arguments are built, so they are given in the
+// kernel's compute type.
+TEST(RunnableSolutionsTest, ChecksTheKernelWithScalarsInItsComputeType)
+{
+    MockSolution solution(0, 0);
+    ASSERT_TRUE(hiptensor::runnableWorkspaceSize(solution, problemMN).has_value());
+    EXPECT_EQ(solution.calls, 1);
+    EXPECT_EQ(solution.lastAlpha, std::optional<float>(1.0f));
+    EXPECT_EQ(solution.lastBeta, std::optional<float>(1.0f));
+}
+
+// The kernels need a mode of A and a mode of B alone in the output; their arguments are not
+// built for a problem without one, for a contraction or either step of a trinary contraction.
+TEST(RunnableSolutionsTest, NoKernelCanRunAProblemWithoutModeMOrN)
+{
+    MockSolution solution(0, 0);
+    EXPECT_FALSE(hiptensor::runnableWorkspaceSize(solution, problemWithoutM).has_value());
+    EXPECT_FALSE(hiptensor::runnableWorkspaceSize(solution, problemWithoutN).has_value());
+
+    std::vector<ContractionSolution*> candidates = {&solution};
+    EXPECT_EQ(hiptensor::keepRunnableSolutions(candidates, {problemWithoutM}, workspaceLimit),
+              HIPTENSOR_STATUS_NOT_SUPPORTED);
+    EXPECT_TRUE(candidates.empty());
+
+    candidates = {&solution};
+    EXPECT_EQ(
+        hiptensor::keepRunnableSolutions(candidates, {problemWithoutM, problemMN}, workspaceLimit),
+        HIPTENSOR_STATUS_NOT_SUPPORTED);
+    EXPECT_TRUE(candidates.empty());
+
+    candidates = {&solution};
+    EXPECT_EQ(
+        hiptensor::keepRunnableSolutions(candidates, {problemMN, problemWithoutN}, workspaceLimit),
+        HIPTENSOR_STATUS_NOT_SUPPORTED);
+    EXPECT_TRUE(candidates.empty());
+
+    // Only the check of problemMN in the last call built arguments.
+    EXPECT_EQ(solution.calls, 1);
 }
 
 // ---- Plans and runs through the public API ----
@@ -551,6 +622,119 @@ namespace
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
         expectMatches(devE.read(), expected.data);
     }
+
+    // Expects hiptensorCreatePlan to return NOT_SUPPORTED for the operation with algo and to
+    // leave the plan handle unchanged. The workspace is not estimated: the limit is fixed.
+    void expectPlanNotSupported(ApiObjects&                    api,
+                                hiptensorOperationDescriptor_t op,
+                                hiptensorAlgo_t                algo)
+    {
+        PlanPreference pref;
+        ASSERT_EQ(
+            hiptensorCreatePlanPreference(api.handle, &pref.pref, algo, HIPTENSOR_JIT_MODE_NONE),
+            HIPTENSOR_STATUS_SUCCESS);
+
+        char                  sentinelStorage = 0;
+        hiptensorPlan_t const sentinelPlan    = reinterpret_cast<hiptensorPlan_t>(&sentinelStorage);
+        hiptensorPlan_t       plan            = sentinelPlan;
+        auto status = hiptensorCreatePlan(api.handle, &plan, op, pref.pref, uint64_t{1} << 20);
+        if(status == HIPTENSOR_STATUS_SUCCESS)
+        {
+            api.plans.push_back(plan);
+        }
+        EXPECT_EQ(status, HIPTENSOR_STATUS_NOT_SUPPORTED);
+        EXPECT_EQ(plan, sentinelPlan);
+    }
+
+    // Plans D = A * B with algo and expects NOT_SUPPORTED.
+    void expectContractionNotSupported(Tensor const&   a,
+                                       Tensor const&   b,
+                                       Tensor const&   d,
+                                       hiptensorAlgo_t algo)
+    {
+        hiptensor_test::ScopedBackend backend("ck");
+        ApiObjects                    api;
+
+        hiptensorOperationDescriptor_t op     = nullptr;
+        auto                           status = hiptensorCreateContraction(api.handle,
+                                                 &op,
+                                                 descriptor(api, a),
+                                                 a.modes.data(),
+                                                 HIPTENSOR_OP_IDENTITY,
+                                                 descriptor(api, b),
+                                                 b.modes.data(),
+                                                 HIPTENSOR_OP_IDENTITY,
+                                                 nullptr,
+                                                 nullptr,
+                                                 HIPTENSOR_OP_IDENTITY,
+                                                 descriptor(api, d),
+                                                 d.modes.data(),
+                                                 HIPTENSOR_COMPUTE_DESC_32F);
+        api.keep(op);
+        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH || status == HIPTENSOR_STATUS_NOT_SUPPORTED)
+        {
+            GTEST_SKIP() << "This contraction is not supported on this device";
+        }
+        ASSERT_EQ(status, HIPTENSOR_STATUS_SUCCESS);
+        expectPlanNotSupported(api, op, algo);
+    }
+
+    // D[n] = sum_k A[k] * B[n,k]: no mode of A in the output.
+    void expectWithoutModeOfANotSupported(hiptensorAlgo_t algo)
+    {
+        expectContractionNotSupported(makeTensor({'k'}, {8}, 1),
+                                      makeTensor({'n', 'k'}, {32, 8}, 2),
+                                      makeTensor({'n'}, {32}, 0),
+                                      algo);
+    }
+
+    // D[m] = sum_k A[m,k] * B[k]: no mode of B alone in the output.
+    void expectWithoutModeOfBNotSupported(hiptensorAlgo_t algo)
+    {
+        expectContractionNotSupported(makeTensor({'m', 'k'}, {32, 8}, 1),
+                                      makeTensor({'k'}, {8}, 2),
+                                      makeTensor({'m'}, {32}, 0),
+                                      algo);
+    }
+
+    // E[m,n] = sum_k A[k] * B[k,m] * C[n]. Step 2, T[m] * C[n] -> E[m,n], has modes M and N,
+    // but step 1, A[k] * B[k,m] -> T[m], has no mode of A in its output.
+    void expectTrinaryStep1WithoutModeOfANotSupported(hiptensorAlgo_t algo)
+    {
+        auto a = makeTensor({'k'}, {8}, 1);
+        auto b = makeTensor({'k', 'm'}, {8, 32}, 2);
+        auto c = makeTensor({'n'}, {32}, 3);
+        auto e = makeTensor({'m', 'n'}, {32, 32}, 0);
+
+        hiptensor_test::ScopedBackend backend("ck");
+        ApiObjects                    api;
+
+        hiptensorOperationDescriptor_t op     = nullptr;
+        auto                           status = hiptensorCreateContractionTrinary(api.handle,
+                                                        &op,
+                                                        descriptor(api, a),
+                                                        a.modes.data(),
+                                                        HIPTENSOR_OP_IDENTITY,
+                                                        descriptor(api, b),
+                                                        b.modes.data(),
+                                                        HIPTENSOR_OP_IDENTITY,
+                                                        descriptor(api, c),
+                                                        c.modes.data(),
+                                                        HIPTENSOR_OP_IDENTITY,
+                                                        nullptr,
+                                                        nullptr,
+                                                        HIPTENSOR_OP_IDENTITY,
+                                                        descriptor(api, e),
+                                                        e.modes.data(),
+                                                        HIPTENSOR_COMPUTE_DESC_32F);
+        api.keep(op);
+        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH || status == HIPTENSOR_STATUS_NOT_SUPPORTED)
+        {
+            GTEST_SKIP() << "This contraction is not supported on this device";
+        }
+        ASSERT_EQ(status, HIPTENSOR_STATUS_SUCCESS);
+        expectPlanNotSupported(api, op, algo);
+    }
 } // namespace
 
 // D[m,n] = A[m] * B[n] contracts no mode. The actor-critic table has no kernel for an A with a
@@ -581,6 +765,36 @@ TEST(TrinarySelectionTest, SelectedKernelRunsBothStepsDefault)
 TEST(TrinarySelectionTest, SelectedKernelRunsBothStepsActorCritic)
 {
     planRunAndCheckTrinary(HIPTENSOR_ALGO_ACTOR_CRITIC);
+}
+
+TEST(ModeGroupSelectionTest, WithoutModeOfANotSupportedDefault)
+{
+    expectWithoutModeOfANotSupported(HIPTENSOR_ALGO_DEFAULT);
+}
+
+TEST(ModeGroupSelectionTest, WithoutModeOfANotSupportedActorCritic)
+{
+    expectWithoutModeOfANotSupported(HIPTENSOR_ALGO_ACTOR_CRITIC);
+}
+
+TEST(ModeGroupSelectionTest, WithoutModeOfBNotSupportedDefault)
+{
+    expectWithoutModeOfBNotSupported(HIPTENSOR_ALGO_DEFAULT);
+}
+
+TEST(ModeGroupSelectionTest, WithoutModeOfBNotSupportedActorCritic)
+{
+    expectWithoutModeOfBNotSupported(HIPTENSOR_ALGO_ACTOR_CRITIC);
+}
+
+TEST(ModeGroupSelectionTest, TrinaryStep1WithoutModeOfANotSupportedDefault)
+{
+    expectTrinaryStep1WithoutModeOfANotSupported(HIPTENSOR_ALGO_DEFAULT);
+}
+
+TEST(ModeGroupSelectionTest, TrinaryStep1WithoutModeOfANotSupportedActorCritic)
+{
+    expectTrinaryStep1WithoutModeOfANotSupported(HIPTENSOR_ALGO_ACTOR_CRITIC);
 }
 
 TEST(ActorCriticRowMajorTablesTest, TableKernelThatCannotRunTheProblemIsReplaced)
