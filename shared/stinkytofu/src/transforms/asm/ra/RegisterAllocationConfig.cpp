@@ -54,6 +54,17 @@ std::string_view trimmed(std::string_view text) {
     return text.substr(first, last - first + 1);
 }
 
+/// The words of a value joined with '+', blanks around each word dropped as
+/// around every other word, and empty words with them.
+std::vector<std::string> plusList(std::string_view value) {
+    std::vector<std::string> words;
+    for (const std::string& item : splitList(value, '+')) {
+        const std::string_view word = trimmed(item);
+        if (!word.empty()) words.emplace_back(word);
+    }
+    return words;
+}
+
 std::optional<Mode> modeNamed(std::string_view word) {
     if (word == "off" || word == "0") return Mode::Off;
     if (word == "shadow" || word == "1") return Mode::Shadow;
@@ -359,7 +370,7 @@ Expected<RegisterAllocationConfig> parseRegisterAllocationConfig(
                 options.scalarsAlone = false;
             }
         } else if (key == "allocator") {
-            const std::vector<std::string> chain = splitList(value, '+');
+            const std::vector<std::string> chain = plusList(value);
             if (chain.empty()) return badValue("an allocator name, or several joined with '+'");
             if (std::optional<std::string> problem = unregisteredAllocator(chain))
                 return Result::Error(*problem);
@@ -417,7 +428,7 @@ Expected<RegisterAllocationConfig> parseRegisterAllocationConfig(
             if (!count.has_value()) return badValue("a whole number from 0");
             options.splitLoopCopies = *count;
         } else if (key == "rules" || key == "noRule") {
-            const std::vector<std::string> names = splitList(value, '+');
+            const std::vector<std::string> names = plusList(value);
             if (names.empty()) return badValue("rule names joined with '+'");
             for (const std::string& name : names) {
                 if (key == "noRule")
@@ -428,7 +439,7 @@ Expected<RegisterAllocationConfig> parseRegisterAllocationConfig(
                     options.rules.activate.push_back(name);
             }
         } else if (key == "pinReg") {
-            const std::vector<std::string> ranges = splitList(value, '+');
+            const std::vector<std::string> ranges = plusList(value);
             if (ranges.empty()) return badValue("registers such as s0 or s0:19, joined with '+'");
             for (const std::string& spec : ranges) {
                 const std::optional<AllocationScope::HeldRange> range = parseHeldRange(spec);

@@ -1044,7 +1044,8 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
                                                               placedBy(request->rules, placement));
             }
             MatrixNote note;
-            if (options.matrix != Matrix::Pin) {
+            // A run that colours no VGPR places no matrix operand.
+            if (options.matrix != Matrix::Pin && options.allocate.contains(RegType::V)) {
                 note.placement = std::string(options.matrix == Matrix::Auto ? "auto " : "") +
                                  matrixPlacementName(placement);
                 if (!placementRefusals.empty())
@@ -1112,7 +1113,14 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
                         occupancyNote.clear();
                         result = colourWith(*runs[index], *allocator, bank, note, report, nullptr);
                     }
-                    if (result.hasError()) return Expected<Colouring>::Error(result.getError());
+                    // As under occupancy=first, a colouring that cannot be
+                    // applied is its allocator's refusal.
+                    if (result.hasError()) {
+                        PASS_DEBUG(std::cerr << "RegisterAllocation: " << result.getError()
+                                             << "\n");
+                        refusals.push_back(result.getError());
+                        continue;
+                    }
                 }
                 Colouring colouring{
                     std::move(*result), winner,
@@ -1364,9 +1372,11 @@ Expected<Colouring> colourFunction(Function& function, const RegisterAllocationO
         // Give back the lift the pass was handed.
         function.clearAttachedSSA();
         lift.classes = handed;
-        (void)liftAsmRegistersToAttachedSSA(function, lift);
-        return Expected<Colouring>::Error(together.getError() + "\n  SGPRs alone: " +
-                                          nested(withoutFunctionName(function, alone.getError())));
+        Expected<LiftAttachedSSAResult> restored = liftAsmRegistersToAttachedSSA(function, lift);
+        std::string message = together.getError() + "\n  SGPRs alone: " +
+                              nested(withoutFunctionName(function, alone.getError()));
+        if (restored.hasError()) message += "; lifting it again failed: " + restored.getError();
+        return Expected<Colouring>::Error(message);
     }
     alone->refusedTogether = together.getError();
     return alone;

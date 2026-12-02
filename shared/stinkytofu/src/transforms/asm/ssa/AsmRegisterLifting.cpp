@@ -40,6 +40,7 @@
 #include "stinkytofu/ir/asm/ssa/StinkyOpOperand.hpp"
 #include "stinkytofu/ir/asm/ssa/StinkySSAValue.hpp"
 #include "stinkytofu/support/Casting.hpp"
+#include "stinkytofu/transforms/asm/LegalizationUtils.hpp"
 #include "stinkytofu/transforms/asm/ssa/LiftAsmRegistersToSSAPass.hpp"
 
 namespace stinkytofu {
@@ -665,6 +666,17 @@ Expected<LiftAttachedSSAResult> Lifter::run() {
     if (function_.empty()) {
         stamp();
         return counts();
+    }
+
+    // A destination an instruction also reads is one of its sources, as the
+    // lowerings leave it. Raw asm and .stir input need not list it, and lifted
+    // without it the value the instruction keeps would have no reader, so an
+    // allocator could give its register away.
+    for (BasicBlock& bb : function_) {
+        for (IRBase& ir : bb) {
+            if (auto* instruction = dyn_cast<StinkyInstruction>(&ir))
+                legalizeReadWriteSources(instruction);
+        }
     }
 
     indexInstructions();
