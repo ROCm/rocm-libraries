@@ -96,12 +96,7 @@ size_t mxScaleBytes(MxScaleFormat format, int64_t mn, int64_t kBlocks)
     }
 }
 
-MxScalePrep::MxScalePrep(
-    MxOrder sourceOrder, MxOrder operandOrder, MxScaleFormat format, int64_t mn, int64_t kBlocks)
-    : _format(format)
-    , _sourceOrder(sourceOrder)
-    , _mn(mn)
-    , _kBlocks(kBlocks)
+void checkMxScalePrepInputs(MxOrder operandOrder, MxScaleFormat format, int64_t mn, int64_t kBlocks)
 {
     PLUGIN_THROW_IF_TRUE(mn <= 0 || kBlocks <= 0,
                          HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -110,6 +105,16 @@ MxScalePrep::MxScalePrep(
                          HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                          std::string("MX scale prep: the ") + toString(format)
                              + " scale format needs a K-contiguous operand");
+}
+
+MxScalePrep::MxScalePrep(
+    MxOrder sourceOrder, MxOrder operandOrder, MxScaleFormat format, int64_t mn, int64_t kBlocks)
+    : _format(format)
+    , _sourceOrder(sourceOrder)
+    , _mn(mn)
+    , _kBlocks(kBlocks)
+{
+    checkMxScalePrepInputs(operandOrder, format, mn, kBlocks);
 
     switch(format)
     {

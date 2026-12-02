@@ -64,7 +64,8 @@ std::optional<MxScaleFormat>
 //    FP4_E2M1 or both FP8_E4M3, the only pairs hipBLASLt runs on its gfx950 Tensile
 //    MX kernels, and both packed K-contiguous (hipBLAS TN), the only operands the
 //    relayout kernel swizzles scales for. createMxMatmulPlan() falls back to NATURAL
-//    when that plan cannot be built. hipBLASLt runs these pre-swizzled requests on
+//    when no usable Tensile kernel is found (see resolveMxPlanScaleFormat()); a relayout
+//    kernel compile failure propagates. hipBLASLt runs these pre-swizzled requests on
 //    Tensile even with HIPBLASLT_USE_ROCROLLER=1 (it checks them before that
 //    variable), so the variable does not move these graphs to rocRoller.
 //  - NATURAL (rocRoller) otherwise.
@@ -185,10 +186,27 @@ private:
     static constexpr float BETA = 0.f;
 };
 
-// Builds the MX plan for `scaleFormat`; the constructor runs
-// hipblasLtMatmulAlgoGetHeuristic. When SWIZZLED_GFX950 has no usable Tensile
-// kernel (no algorithm, or the kernel guard declines the one selected), the plan
-// falls back to rocRoller (NATURAL). Other formats have no fallback and throw.
+// The checks the plan constructor makes before it compiles anything:
+// hipblasLtMatmulAlgoGetHeuristic finds an algorithm for `params`, the #14286 guard
+// accepts its kernel, and both scales can be prepared in the format that kernel
+// reads. Throws HipdnnPluginException when one fails.
+void checkMxKernel(const HipdnnEnginePluginHandle& handle, const MxMatmulParams& params);
+
+// The scale format to build the plan in: `scaleFormat` when checkMxKernel() accepts
+// it. SWIZZLED_GFX950 without a usable Tensile kernel falls back to rocRoller
+// (NATURAL); other formats have no fallback and throw. Compiles nothing.
+MxScaleFormat resolveMxPlanScaleFormat(
+    const HipdnnEnginePluginHandle& handle,
+    const hipdnn_flatbuffers_sdk::data_objects::BlockScaleDequantizeAttributes& deqAttrA,
+    const hipdnn_flatbuffers_sdk::data_objects::BlockScaleDequantizeAttributes& deqAttrB,
+    const hipdnn_flatbuffers_sdk::data_objects::MatmulAttributes& matmulAttr,
+    const std::unordered_map<int64_t,
+                             const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
+        tensorMap,
+    MxScaleFormat scaleFormat);
+
+// Builds the plan in resolveMxPlanScaleFormat()'s format. A relayout kernel compile
+// failure propagates; it does not fall back.
 std::unique_ptr<MxMatmulPlan> createMxMatmulPlan(
     const HipdnnEnginePluginHandle& handle,
     const hipdnn_flatbuffers_sdk::data_objects::BlockScaleDequantizeAttributes& deqAttrA,

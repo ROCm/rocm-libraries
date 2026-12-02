@@ -316,8 +316,13 @@ MxScaleFormat MxMatmulParams::scaleFormat() const
     return _scaleFormat;
 }
 
-MxMatmulPlan::MxMatmulPlan(const HipdnnEnginePluginHandle& handle, MxMatmulParams&& params)
-    : _params(std::move(params))
+namespace
+{
+
+// hipblasLtMatmulAlgoGetHeuristic's algorithm for `params`; throws when hipBLASLt
+// has none.
+hipblasLtMatmulHeuristicResult_t findMxAlgorithm(const HipdnnEnginePluginHandle& handle,
+                                                 const MxMatmulParams& params)
 {
     // Same max workspace approach as MatmulPlan: 128 MB to allow hipBLASLt to
     // find the most performant MX GEMM algorithm.
@@ -342,11 +347,11 @@ MxMatmulPlan::MxMatmulPlan(const HipdnnEnginePluginHandle& handle, MxMatmulParam
     std::array<hipblasLtMatmulHeuristicResult_t, REQUEST_SOLUTIONS> heuristicResult{};
     int returnedAlgoCount = 0;
     THROW_ON_HIPBLASLT_FAILURE(hipblasLtMatmulAlgoGetHeuristic(handle.hipblasltHandle,
-                                                               _params.desc().matmulDesc(),
-                                                               _params.a().matrixLayout(),
-                                                               _params.b().matrixLayout(),
-                                                               _params.c().matrixLayout(),
-                                                               _params.c().matrixLayout(),
+                                                               params.desc().matmulDesc(),
+                                                               params.a().matrixLayout(),
+                                                               params.b().matrixLayout(),
+                                                               params.c().matrixLayout(),
+                                                               params.c().matrixLayout(),
                                                                pref.get(),
                                                                REQUEST_SOLUTIONS,
                                                                heuristicResult.data(),
@@ -355,8 +360,15 @@ MxMatmulPlan::MxMatmulPlan(const HipdnnEnginePluginHandle& handle, MxMatmulParam
     PLUGIN_THROW_IF_FALSE(returnedAlgoCount > 0,
                           HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
                           "hipBLASLt has not found MX GEMM algorithm!");
+    return heuristicResult[0];
+}
 
-    _heuristicResult = heuristicResult[0];
+} // namespace
+
+MxMatmulPlan::MxMatmulPlan(const HipdnnEnginePluginHandle& handle, MxMatmulParams&& params)
+    : _params(std::move(params))
+{
+    _heuristicResult = findMxAlgorithm(handle, _params);
     _workspaceSize = _heuristicResult.workspaceSize;
 
 #if WORKAROUND_ISSUE_14286
@@ -489,7 +501,22 @@ void MxMatmulPlan::execute(const HipdnnEnginePluginHandle& handle,
                                                handle.getStream()));
 }
 
-std::unique_ptr<MxMatmulPlan> createMxMatmulPlan(
+void checkMxKernel(const HipdnnEnginePluginHandle& handle, const MxMatmulParams& params)
+{
+    [[maybe_unused]] const auto heuristicResult = findMxAlgorithm(handle, params);
+#if WORKAROUND_ISSUE_14286
+    const auto scaleFormat
+        = scaleFormatForKernel(handle, heuristicResult.algo, params.scaleFormat());
+#else
+    const auto scaleFormat = params.scaleFormat();
+#endif
+    for(const auto* scale : {&params.aScale(), &params.bScale()})
+    {
+        checkMxScalePrepInputs(scale->operandOrder, scaleFormat, scale->mn, scale->kBlocks);
+    }
+}
+
+MxScaleFormat resolveMxPlanScaleFormat(
     const HipdnnEnginePluginHandle& handle,
     const hipdnn_flatbuffers_sdk::data_objects::BlockScaleDequantizeAttributes& deqAttrA,
     const hipdnn_flatbuffers_sdk::data_objects::BlockScaleDequantizeAttributes& deqAttrB,
@@ -501,8 +528,9 @@ std::unique_ptr<MxMatmulPlan> createMxMatmulPlan(
 {
     try
     {
-        return std::make_unique<MxMatmulPlan>(
-            handle, MxMatmulParams(deqAttrA, deqAttrB, matmulAttr, tensorMap, scaleFormat));
+        checkMxKernel(handle,
+                      MxMatmulParams(deqAttrA, deqAttrB, matmulAttr, tensorMap, scaleFormat));
+        return scaleFormat;
     }
     catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
     {
@@ -512,10 +540,29 @@ std::unique_ptr<MxMatmulPlan> createMxMatmulPlan(
         }
         HIPDNN_PLUGIN_LOG_INFO("MX matmul: no usable Tensile kernel (" << e.what()
                                                                        << "); using rocRoller");
-        return std::make_unique<MxMatmulPlan>(
+        checkMxKernel(
             handle,
             MxMatmulParams(deqAttrA, deqAttrB, matmulAttr, tensorMap, MxScaleFormat::NATURAL));
+        return MxScaleFormat::NATURAL;
     }
+}
+
+std::unique_ptr<MxMatmulPlan> createMxMatmulPlan(
+    const HipdnnEnginePluginHandle& handle,
+    const hipdnn_flatbuffers_sdk::data_objects::BlockScaleDequantizeAttributes& deqAttrA,
+    const hipdnn_flatbuffers_sdk::data_objects::BlockScaleDequantizeAttributes& deqAttrB,
+    const hipdnn_flatbuffers_sdk::data_objects::MatmulAttributes& matmulAttr,
+    const std::unordered_map<int64_t,
+                             const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
+        tensorMap,
+    MxScaleFormat scaleFormat)
+{
+    // The plan is built outside resolveMxPlanScaleFormat()'s fallback, so a relayout
+    // compile failure propagates.
+    const auto planScaleFormat
+        = resolveMxPlanScaleFormat(handle, deqAttrA, deqAttrB, matmulAttr, tensorMap, scaleFormat);
+    return std::make_unique<MxMatmulPlan>(
+        handle, MxMatmulParams(deqAttrA, deqAttrB, matmulAttr, tensorMap, planScaleFormat));
 }
 
 } // namespace hipblaslt_plugin

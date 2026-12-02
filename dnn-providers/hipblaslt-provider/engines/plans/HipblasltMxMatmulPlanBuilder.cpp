@@ -495,8 +495,8 @@ MxScaleFormat resolveScaleFormat(const HipdnnEnginePluginHandle& handle,
 /// Run every applicability check in order. Plugin-specific limitations, compute
 /// types, and shape consistency are validated first; hipBLASLt's own MX
 /// constraints are checked last. The current GPU's ability to run
-/// the MX GEMM is the authoritative gate and is enforced later when the plan
-/// constructor calls hipblasLtMatmulAlgoGetHeuristic.
+/// the MX GEMM is the authoritative gate and is enforced later when
+/// checkMxKernel() calls hipblasLtMatmulAlgoGetHeuristic.
 void checkConstraints(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& graph,
                       const BlockScaleDequantizeAttributes& deqAttrA,
                       const BlockScaleDequantizeAttributes& deqAttrB,
@@ -567,11 +567,21 @@ bool HipblasltMxMatmulPlanBuilder::isApplicable(
         REJECT_IF_WORKAROUND_ISSUE_9962(handle);
 
         // The scale format depends on the device and the MX input types and layouts,
-        // so it is resolved (and the plan, which queries hipBLASLt, built) only after
-        // the graph-only checks above.
-        // No algorithm -> makeMxPlan throws -> the graph is reported unsupported
-        // here rather than failing later in buildPlan()/execute().
-        static_cast<void>(makeMxPlan(handle, opGraph));
+        // so it is resolved (and the kernel, which queries hipBLASLt, checked) only
+        // after the graph-only checks above.
+        // No usable kernel -> resolveMxPlanScaleFormat throws -> the graph is reported
+        // unsupported here rather than failing later in buildPlan()/execute(). No plan
+        // is built here, so nothing is compiled: a relayout compile failure must reach
+        // getWorkspaceSize() and buildPlan() as an error, not "not applicable".
+        const auto& tensorMap = opGraph.getTensorMap();
+        const auto tXA = hipblaslt_utils::findTensorAttributes(tensorMap, deqAttrA.x_tensor_uid());
+        const auto tXB = hipblaslt_utils::findTensorAttributes(tensorMap, deqAttrB.x_tensor_uid());
+        static_cast<void>(resolveMxPlanScaleFormat(handle,
+                                                   deqAttrA,
+                                                   deqAttrB,
+                                                   matmulAttr,
+                                                   tensorMap,
+                                                   resolveScaleFormat(handle, tXA, tXB)));
         return true;
     }
     catch(const std::exception& e)

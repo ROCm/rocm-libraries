@@ -56,6 +56,15 @@ hipblasLtMatmulMatrixScale_t scaleModeFor(MxScaleFormat format);
 // multiple of 4 K blocks for SWIZZLED_GFX1250.
 size_t mxScaleBytes(MxScaleFormat format, int64_t mn, int64_t kBlocks);
 
+// The checks MxScalePrep makes before it prepares anything: mn and kBlocks are
+// positive, and a swizzled format has a K-contiguous operand. Throws
+// HipdnnPluginException (BAD_PARAM). Plan selection runs it before the relayout
+// kernel is compiled.
+void checkMxScalePrepInputs(MxOrder operandOrder,
+                            MxScaleFormat format,
+                            int64_t mn,
+                            int64_t kBlocks);
+
 // Turns one user block-scale tensor (UE8M0 bytes, one per 32-element K block,
 // mn x kBlocks, densely packed in either order) into the layout hipBLASLt reads for a
 // scale format:
