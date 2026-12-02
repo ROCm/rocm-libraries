@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,6 +16,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
+#include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
 
 #include "tests/engines/kernel_ingestor_engine/packs/AttentionDenseTestArch.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/AttentionDenseTestGraphs.hpp"
@@ -38,6 +40,7 @@ namespace
 {
 
 using namespace attention_dense_graphs;
+using attention_dropout::DropoutForm;
 
 /// The kernel's 32-bit offset limit: K/V bytes and Q/O elements must stay below it.
 constexpr int64_t OFFSET_LIMIT = int64_t{1} << 31;
@@ -456,6 +459,82 @@ TEST_P(TestAttentionDenseMatch, DeclinesMixedOperandDataTypes)
     auto fp16 = baseGraph();
     fp16.dataType = data_objects::DataType::HALF;
     EXPECT_TRUE(matchGraph(arch(), fp16).has_value());
+}
+
+// =============================================================================
+// Dropout. The admission rules are TestAttentionDropout.cpp's; here, that each form the
+// packs launch is served, and that a candidate pairs only with a graph of its own form,
+// since the form decides the kernel's arguments.
+// =============================================================================
+
+namespace
+{
+
+/// The bound DropoutForm: 0 none, 1 Philox, 2 explicit mask.
+std::optional<int64_t> boundDropoutForm(const AttentionDenseTestArch& arch, const GraphSpec& spec)
+{
+    const auto bound = matchGraph(arch, spec);
+    if(!bound.has_value())
+    {
+        return std::nullopt;
+    }
+    return hipdnn_plugin_sdk::ingestor::tryGetBoundInt(
+        *bound, std::string(arch.tokenPrefix) + ".dropout.form");
+}
+
+} // namespace
+
+TEST_P(TestAttentionDenseMatch, ServesEachDropoutFormWithACandidateOfThatForm)
+{
+    const std::vector<std::pair<const char*, GraphSpec>> graphs{
+        {"philox, device seed and offset", withPhiloxDropout(baseGraph())},
+        {"philox, seed and offset by value", withPhiloxDropout(baseGraph(), /*byValue=*/true)},
+        {"explicit mask", withMaskDropout(baseGraph())}};
+    for(const auto& [what, spec] : graphs)
+    {
+        SCOPED_TRACE(what);
+        const auto form = spec.dropoutMaskUid.has_value() ? DropoutForm::MASK : DropoutForm::PHILOX;
+        EXPECT_EQ(boundDropoutForm(arch(), spec), static_cast<int64_t>(form));
+        EXPECT_TRUE(matchesKernel(arch(), spec, withDropoutForm(makeKernel(arch(), spec), form)));
+    }
+    EXPECT_EQ(boundDropoutForm(arch(), baseGraph()), int64_t{0});
+}
+
+TEST_P(TestAttentionDenseMatch, PairsACandidateOnlyWithAGraphOfItsDropoutForm)
+{
+    const auto plain = baseGraph();
+    const auto philox = withPhiloxDropout(baseGraph());
+    const auto mask = withMaskDropout(baseGraph());
+    const auto kernel = makeKernel(arch(), plain);
+    EXPECT_FALSE(matchesKernel(arch(), plain, withDropoutForm(kernel, DropoutForm::PHILOX)));
+    EXPECT_FALSE(matchesKernel(arch(), plain, withDropoutForm(kernel, DropoutForm::MASK)));
+    EXPECT_FALSE(matchesKernel(arch(), philox, kernel));
+    EXPECT_FALSE(matchesKernel(arch(), mask, kernel));
+    EXPECT_FALSE(matchesKernel(arch(), philox, withDropoutForm(kernel, DropoutForm::MASK)));
+    EXPECT_FALSE(matchesKernel(arch(), mask, withDropoutForm(kernel, DropoutForm::PHILOX)));
+
+    // rocKE builds no kernel with both forms, nor a field outside 0/1.
+    auto both = withDropoutForm(withDropoutForm(kernel, DropoutForm::PHILOX), DropoutForm::MASK);
+    EXPECT_FALSE(matchesKernel(arch(), philox, both));
+    auto malformed = kernel;
+    malformed.metadata[std::string("dropout")] = int64_t{2};
+    EXPECT_FALSE(matchesKernel(arch(), plain, malformed));
+    EXPECT_FALSE(matchesKernel(arch(), philox, malformed));
+}
+
+/// Stats beside dropout is served exactly where stats is (gfx942); gfx950 declines the
+/// stats output, not the dropout.
+TEST_P(TestAttentionDenseMatch, ServesDropoutWithStatsWhereStatsIsServed)
+{
+    const auto spec = withStats(withPhiloxDropout(baseGraph()));
+    if(arch().bindsStats)
+    {
+        EXPECT_EQ(boundDropoutForm(arch(), spec), static_cast<int64_t>(DropoutForm::PHILOX));
+    }
+    else
+    {
+        EXPECT_EQ(loggedDecline(arch(), spec).cause, "stats");
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(,

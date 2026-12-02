@@ -25,6 +25,7 @@
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
 
 #include "engines/asm_sdpa_engine/plans/SdpaPlanUtils.hpp"
+#include "engines/kernel_ingestor_engine/packs/AttentionDropout.hpp"
 #include "engines/kernel_ingestor_engine/packs/PackFeatures.hpp"
 #include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
 #include "engines/kernel_ingestor_engine/packs/UnifiedAttentionGeometry.hpp"
@@ -42,8 +43,10 @@
  *   (engine rules)    GQA group, head size, seqlen_q, and anything else the engine adds
  *   matchAttributes() whole paged-KV blocks, 32-bit addressing, the mask, every optional
  *                     attribute the kernels cannot honour, the stats output (matchStats(), for
- *                     an arch that ships LSE-on kernels; any other declines it) and the scale
- *   bindGraph()       the bound tokens, with the engine's catalog mask key and stats uid
+ *                     an arch that ships LSE-on kernels; any other declines it), the dropout
+ *                     (for an engine that serves it) and the scale
+ *   bindGraph()       the bound tokens, with the engine's catalog mask key, stats uid and
+ *                     dropout
  *
  * A matcher fix is one edit here; decline lines name their engine through DeclinedBy.
  */
@@ -367,6 +370,8 @@ struct MatchedAttributes
     float scale = 0.0F;
     /// The stats output's uid, or NO_STATS. Only an LSE-on kernel serves a graph with one.
     int64_t stats = NO_STATS;
+    /// Form NONE unless the engine serves dropout and the graph asks for it.
+    attention_dropout::AttentionDropout dropout{};
 };
 
 /**
@@ -431,14 +436,16 @@ inline std::optional<int64_t> matchStats(const MatchContext& context,
  * @brief Whole paged-KV blocks, 32-bit addressing, the mask, every optional attribute these
  *        kernels cannot honour, the stats output and the scale. Logs each decline under
  *        @p engine; the block sizes, the 32-bit bound and whether the arch serves a stats
- *        output at all (UnifiedAttentionArchTraits::servesStats) are @p traits'.
+ *        output at all (UnifiedAttentionArchTraits::servesStats) are @p traits'. Only an
+ *        engine whose kernels are built with dropout (@p servesDropout) admits it.
  */
 inline std::optional<MatchedAttributes>
     matchAttributes(const MatchContext& context,
                     const data_objects::SdpaAttributes& attributes,
                     const SdpaShape& problem,
                     std::string_view engine,
-                    const UnifiedAttentionArchTraits& traits)
+                    const UnifiedAttentionArchTraits& traits,
+                    bool servesDropout = false)
 {
     // The identity cache is cut into whole blocks: a Skv the smallest block does not divide
     // is not a whole number of blocks at any block size, so no candidate can serve it.
@@ -517,11 +524,17 @@ inline std::optional<MatchedAttributes>
                                   "cu_seq_len_q/cu_seq_len_kv tensors) are not supported");
         return std::nullopt;
     }
-    // Dropout.
-    if(attributes.seed_tensor_uid().has_value() || attributes.offset_tensor_uid().has_value()
-       || attributes.dropout_mask_tensor_uid().has_value()
-       || attributes.dropout_scale_tensor_uid().has_value()
-       || attributes.dropout_probability().has_value())
+    // Dropout. A probability of 0 is no dropout on every engine. The declared extents the
+    // Philox counters take are the graph's dims: ragged and varlen graphs declined above. The
+    // RNG dump it may name is an output these kernels do not write; the stats checks below
+    // decline it.
+    const auto dropout = attention_dropout::admitDropout(context, attributes, problem);
+    if(!dropout.served())
+    {
+        HIPDNN_PLUGIN_LOG_INFO((DeclinedBy{engine, "dropout"}) << dropout.declineReason);
+        return std::nullopt;
+    }
+    if(!servesDropout && dropout.dropout.form != attention_dropout::DropoutForm::NONE)
     {
         HIPDNN_PLUGIN_LOG_INFO((DeclinedBy{engine, "dropout"}) << "dropout is not supported");
         return std::nullopt;
@@ -639,7 +652,7 @@ inline std::optional<MatchedAttributes>
         return std::nullopt;
     }
 
-    return MatchedAttributes{*mask, scale, statsUid};
+    return MatchedAttributes{*mask, scale, statsUid, dropout.dropout};
 }
 
 /// An engine's bound-token names: each engine prefixes its own, so two engines' bindings
@@ -661,6 +674,17 @@ struct BoundTokenNames
     /// emit_lse.
     std::string_view stats;
     std::string_view dispatchLabel;
+    /// The dropout form (a DropoutForm value), bound for every graph of an engine that serves
+    /// dropout: kernelMatches pairs it with the candidate's form. Empty for an engine that
+    /// declines dropout, which binds none of these.
+    std::string_view dropoutForm;
+    /// PHILOX: the probability's f32 bits and the seed and offset uids.
+    std::string_view dropoutProbabilityBits;
+    std::string_view dropoutSeed;
+    std::string_view dropoutOffset;
+    /// MASK: the mask and scale uids.
+    std::string_view dropoutMask;
+    std::string_view dropoutScale;
 };
 
 /// The bound tokens of a matched graph. @p maskKey is the catalog mask kind that serves the
@@ -670,7 +694,8 @@ inline BoundTokens bindGraph(const data_objects::SdpaAttributes& attributes,
                              MaskType maskKey,
                              float scale,
                              int64_t stats,
-                             const BoundTokenNames& names)
+                             const BoundTokenNames& names,
+                             const attention_dropout::AttentionDropout& dropout = {})
 {
     BoundTokens bound;
     bound[std::string(names.q)] = attributes.q_tensor_uid();
@@ -687,6 +712,24 @@ inline BoundTokens bindGraph(const data_objects::SdpaAttributes& attributes,
     std::memcpy(&scaleBits, &scale, sizeof(scale));
     bound[std::string(names.scaleBits)] = static_cast<int64_t>(scaleBits);
     bound[std::string(names.stats)] = stats;
+    if(names.dropoutForm.empty())
+    {
+        return bound;
+    }
+    bound[std::string(names.dropoutForm)] = static_cast<int64_t>(dropout.form);
+    if(dropout.form == attention_dropout::DropoutForm::PHILOX)
+    {
+        int32_t probabilityBits = 0;
+        std::memcpy(&probabilityBits, &dropout.probability, sizeof(dropout.probability));
+        bound[std::string(names.dropoutProbabilityBits)] = static_cast<int64_t>(probabilityBits);
+        bound[std::string(names.dropoutSeed)] = dropout.seed;
+        bound[std::string(names.dropoutOffset)] = dropout.offset;
+    }
+    else if(dropout.form == attention_dropout::DropoutForm::MASK)
+    {
+        bound[std::string(names.dropoutMask)] = dropout.mask;
+        bound[std::string(names.dropoutScale)] = dropout.scale;
+    }
     return bound;
 }
 
@@ -702,6 +745,7 @@ struct UnifiedAttentionBinding
     float scale = 0.0F;
     /// The stats output's uid, or NO_STATS.
     int64_t stats = NO_STATS;
+    attention_dropout::AttentionDropout dropout{};
 };
 
 /// Re-reads the bindings bindGraph() established. Throws if one is missing.
@@ -730,6 +774,35 @@ inline UnifiedAttentionBinding readBinding(const BoundTokens& bound, const Bound
 
     const auto scaleBits = static_cast<int32_t>(read(names.scaleBits));
     std::memcpy(&binding.scale, &scaleBits, sizeof(binding.scale));
+
+    if(names.dropoutForm.empty())
+    {
+        return binding;
+    }
+    auto& dropout = binding.dropout;
+    const int64_t form = read(names.dropoutForm);
+    if(form == static_cast<int64_t>(attention_dropout::DropoutForm::PHILOX))
+    {
+        dropout.form = attention_dropout::DropoutForm::PHILOX;
+        const auto probabilityBits = static_cast<int32_t>(read(names.dropoutProbabilityBits));
+        std::memcpy(&dropout.probability, &probabilityBits, sizeof(dropout.probability));
+        dropout.seed = read(names.dropoutSeed);
+        dropout.offset = read(names.dropoutOffset);
+    }
+    else if(form == static_cast<int64_t>(attention_dropout::DropoutForm::MASK))
+    {
+        dropout.form = attention_dropout::DropoutForm::MASK;
+        dropout.mask = read(names.dropoutMask);
+        dropout.scale = read(names.dropoutScale);
+    }
+    else if(form != static_cast<int64_t>(attention_dropout::DropoutForm::NONE))
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+            std::string(names.dispatchLabel) + " dispatch reads bound token '"
+                + std::string(names.dropoutForm) + "' = " + std::to_string(form)
+                + ", which names no dropout form");
+    }
     return binding;
 }
 

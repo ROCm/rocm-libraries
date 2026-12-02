@@ -14,11 +14,16 @@ kernel takes. RockeKernelSignatures.hpp reads the table; the provider's
 signature and dispatch tests check each pack's C++ list against it.
 
 * unified 2D (gfx942, gfx950), without and with LSE:
-  ``kernels.common.attention_unified.tiled_2d_signature``;
+  ``kernels.common.attention_unified.tiled_2d_signature``; each again with
+  dropout (``.dropout``, ``.dropout_mask``), with LSE only on gfx950, the one
+  arch whose unified 2D pack serves stats;
 * unified 3D segment and reduce: ``tiled_3d_signatures``, strided K/V on
   gfx942 (the only layout that pack launches), paged on gfx950;
 * dense: each arch's ``attention_dense_signature`` for the runtime-shape grid
-  form, without and with LSE, and on gfx942 for each persistent work decode.
+  form, without and with LSE, and on gfx942 for each persistent work decode;
+  each again with dropout (``.dropout``: Philox, ``.dropout_mask``: explicit
+  mask), with LSE only on gfx942, the one arch whose dense pack serves stats,
+  and on the persistent grid in the Philox form only.
 
 A signature does not depend on the dtype, head size or problem shape, only on
 the form, so one representative spec stands for each form.
@@ -32,6 +37,7 @@ hand, from the provider root:
 """
 
 import dataclasses
+import itertools
 
 from kernels.common.attention_unified import tiled_2d_signature, tiled_3d_signatures
 from kernels.gfx942.attention_dense import Gfx942AttentionDenseSpec
@@ -60,6 +66,11 @@ DENSE_SHAPE = {
 }
 
 
+# The spec fields (and tiled_2d_signature keywords) that build a dropout
+# kernel, each a form of its own.
+DROPOUT_FORMS = ("dropout", "dropout_mask")
+
+
 def kernarg(parameter: dict) -> tuple[str, int, str]:
     """(kind, width, name) of one signature parameter."""
     name, parameter_type = parameter["name"], parameter["type"]
@@ -73,9 +84,17 @@ def kernarg(parameter: dict) -> tuple[str, int, str]:
 
 
 def unified_signatures():
-    for arch in ("gfx942", "gfx950"):
+    for arch, dropout_lse in (("gfx942", False), ("gfx950", True)):
         yield f"{arch}.unified_2d", tiled_2d_signature(arch, "bf16")
         yield f"{arch}.unified_2d.lse", tiled_2d_signature(arch, "bf16", emit_lse=True)
+        for form in DROPOUT_FORMS:
+            yield f"{arch}.unified_2d.{form}", tiled_2d_signature(
+                arch, "bf16", **{form: True}
+            )
+            if dropout_lse:
+                yield f"{arch}.unified_2d.{form}.lse", tiled_2d_signature(
+                    arch, "bf16", emit_lse=True, **{form: True}
+                )
     for arch, strided_kv in (("gfx942", True), ("gfx950", False)):
         segment, reduce = tiled_3d_signatures(arch, "bf16", strided_kv=strided_kv)
         yield f"{arch}.unified_3d.segment", segment
@@ -83,9 +102,10 @@ def unified_signatures():
 
 
 def dense_signatures():
-    for arch, spec_class, signature in (
-        ("gfx942", Gfx942AttentionDenseSpec, gfx942_dense_signature),
-        ("gfx950", Gfx950AttentionDenseSpec, gfx950_dense_signature),
+    # gfx950's dense pack declines stats, so no gfx950 LSE form carries dropout.
+    for arch, spec_class, signature, dropout_lse in (
+        ("gfx942", Gfx942AttentionDenseSpec, gfx942_dense_signature, True),
+        ("gfx950", Gfx950AttentionDenseSpec, gfx950_dense_signature, False),
     ):
         grid = spec_class(**DENSE_SHAPE)
         assert (
@@ -93,13 +113,21 @@ def dense_signatures():
         ), f"the {arch} dense grid form is no longer runtime-shape"
         yield f"{arch}.dense", signature(grid)
         yield f"{arch}.dense.lse", signature(dataclasses.replace(grid, emit_lse=True))
+        for form in DROPOUT_FORMS:
+            drop = dataclasses.replace(grid, **{form: True})
+            yield f"{arch}.dense.{form}", signature(drop)
+            if dropout_lse:
+                yield f"{arch}.dense.{form}.lse", signature(
+                    dataclasses.replace(drop, emit_lse=True)
+                )
     grid = Gfx942AttentionDenseSpec(**DENSE_SHAPE)
     for decode in sorted(
         Gfx942AttentionDenseSpec.supported_persist_decodes() - {"auto"}
     ):
         persistent = dataclasses.replace(grid, persistent=True, persist_decode=decode)
-        for suffix, emit_lse in (("", False), (".lse", True)):
-            spec = dataclasses.replace(persistent, emit_lse=emit_lse)
+        for dropout, emit_lse in itertools.product((False, True), (False, True)):
+            spec = dataclasses.replace(persistent, dropout=dropout, emit_lse=emit_lse)
+            suffix = (".dropout" if dropout else "") + (".lse" if emit_lse else "")
             yield f"gfx942.dense.persistent.{decode}{suffix}", gfx942_dense_signature(
                 spec
             )

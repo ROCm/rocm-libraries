@@ -66,6 +66,17 @@ inline constexpr std::string_view SLIDING_WINDOW_TOKEN
     = "gfx950_attention_unified_2d.sliding_window";
 inline constexpr std::string_view SCALE_BITS_TOKEN = "gfx950_attention_unified_2d.scale_bits";
 inline constexpr std::string_view STATS_TOKEN = "gfx950_attention_unified_2d.stats.uid";
+inline constexpr std::string_view DROPOUT_FORM_TOKEN = "gfx950_attention_unified_2d.dropout.form";
+inline constexpr std::string_view DROPOUT_PROBABILITY_BITS_TOKEN
+    = "gfx950_attention_unified_2d.dropout.probability_bits";
+inline constexpr std::string_view DROPOUT_SEED_TOKEN
+    = "gfx950_attention_unified_2d.dropout.seed.uid";
+inline constexpr std::string_view DROPOUT_OFFSET_TOKEN
+    = "gfx950_attention_unified_2d.dropout.offset.uid";
+inline constexpr std::string_view DROPOUT_MASK_TOKEN
+    = "gfx950_attention_unified_2d.dropout.mask.uid";
+inline constexpr std::string_view DROPOUT_SCALE_TOKEN
+    = "gfx950_attention_unified_2d.dropout.scale.uid";
 
 using namespace unified_attention;
 

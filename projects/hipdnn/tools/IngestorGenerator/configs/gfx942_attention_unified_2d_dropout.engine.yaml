@@ -1,0 +1,372 @@
+# Engine manifest of the dropout satellite of hipkernel:Gfx942AttentionUnified2D.
+#
+# A satellite bundle (IngestorGenerator README, "More than one bundle for one engine"): the
+# home's engine block and KMD verbatim (generate.py refuses a difference), its own KDP of
+# kernels built with dropout on P, in both forms: Philox (spec dropout, kernel name token
+# _dropout) and an explicit mask (dropout_mask, _dropout_mask). The home writes no LSE, so
+# neither does the satellite.
+#
+# Cells: the home cells (head size, GQA ratio, dtype, mask) that rocKE's default dispatch
+# reaches for the prefill shape corpus with dropout on, 9 per form, each at the home's
+# default geometry for its head size (D64: transposed 32x32x8, 4 warps x 32 rows, 4-page KV
+# tile; D128: transposed 32x32x8, 2 warps x 32 rows, 2-page KV tile). The form is a request
+# field of the cells (dropout_p or dropout_mask), so each kernel is what that geometry's
+# candidate picks for the home cell's request with dropout on. As in the home, the head
+# pair only builds the request: a kernel serves any head pair of its ratio.
+#
+#     python tools/registry_enumerator.py --manifest configs/gfx942_attention_unified_2d_dropout.engine.yaml --out <scratch>/config.yaml
+#     python generate.py --config configs/gfx942_attention_unified_2d_dropout.yaml --manifest configs/gfx942_attention_unified_2d_dropout.engine.yaml --output-dir <scratch> --engine-ids-from <home bundle> --strict
+
+dialect: packaged
+authored_subpath: rocKE/gfx942_attention_unified_2d_dropout
+engine:
+  name: hipkernel:Gfx942AttentionUnified2D
+  slug: gfx942_attention_unified_2d
+  census_name_symbol: GFX942_ATTENTION_UNIFIED_2D_ENGINE_NAME
+  sdk_version: 1.0.0
+  numerical_notes: []
+  knobs:
+  - tile_size
+  - num_warps
+  - block_m_per_warp
+  - use_mfma_32x32x8
+  - use_transposed_qk_32x32
+  - use_k_sliced_ring
+  - use_q_direct_global
+  - use_conflict_free_v_store
+  - use_transposed_mask_limit
+  - use_transposed_invariant_hoist
+  heuristic: native
+kmd_fields:
+- name: dtype
+  type: string
+- name: head_size
+  type: int
+  default_value: 128
+# The GQA ratio (num_query_heads / num_kv_heads) the kernel bakes. The head counts are
+# kernel arguments, so the matcher compares only the graph's ratio with this.
+- name: num_queries_per_kv
+  type: int
+  default_value: 1
+# The paged-KV block the identity block table is cut at. The graph's K/V are contiguous,
+# so any block size that divides Skv addresses the same bytes.
+- name: block_size
+  type: int
+  default_value: 16
+# The mask kind, in hipDNN's / rocKE's AttentionMaskType numbering: 0 NO_MASK, 1
+# TOP_LEFT_CAUSAL, 2 BOTTOM_RIGHT_CAUSAL. hkp_pack observes it from the compiled spec
+# through the bound accessor UnifiedAttention2DTiledSpec.mask_type().
+- name: mask_type
+  type: int
+  default_value: 2
+# Always 0: no window kernels ship. Kept so the matcher compares it with the graph's
+# left bound.
+- name: sliding_window
+  type: int
+  default_value: 0
+# Geometry, also public engine knobs: the KV tile, the CTA and the MFMA codepath
+# (narrow 16x16, or transposed 32x32x8, which sets both flags). The defaults are the
+# D128 cells' default kernel.
+- name: tile_size
+  type: int
+  default_value: 32
+- name: num_warps
+  type: int
+  default_value: 2
+- name: block_m_per_warp
+  type: int
+  default_value: 32
+- name: use_mfma_32x32x8
+  type: int
+  default_value: 1
+- name: use_transposed_qk_32x32
+  type: int
+  default_value: 1
+# The codegen stack, also public engine knobs. A geometry's default kernel leaves all five
+# off except the 8-warp x 32-row one, which fits the LDS only with direct-Q and conflict-free
+# V stores. A production kernel (see the header) turns on the mask limit and invariant
+# hoist (the 4-flag mask stack moves together, so these two stand for it), conflict-free V
+# stores, the K ring where rocKE uses it and direct-global Q at D64.
+- name: use_k_sliced_ring
+  type: int
+  default_value: 0
+- name: use_q_direct_global
+  type: int
+  default_value: 0
+- name: use_conflict_free_v_store
+  type: int
+  default_value: 0
+- name: use_transposed_mask_limit
+  type: int
+  default_value: 0
+- name: use_transposed_invariant_hoist
+  type: int
+  default_value: 0
+# 1 for a kernel built with dropout on P, in Philox form (dropout) or reading an explicit
+# mask (dropout_mask); those kernels live in the satellite bundle
+# gfx942_attention_unified_2d_dropout. A kernel that omits the field was built without it (builder_default).
+- name: dropout
+  type: int
+  default_value: 0
+  builder_default: true
+- name: dropout_mask
+  type: int
+  default_value: 0
+  builder_default: true
+specialization:
+  metadata_fields:
+  - dtype
+  - head_size
+  - num_queries_per_kv
+  - block_size
+  - mask_type
+  - sliding_window
+  - tile_size
+  - num_warps
+  - block_m_per_warp
+  - use_mfma_32x32x8
+  - use_transposed_qk_32x32
+  - use_k_sliced_ring
+  - use_q_direct_global
+  - use_conflict_free_v_store
+  - use_transposed_mask_limit
+  - use_transposed_invariant_hoist
+  - dropout
+  - dropout_mask
+  matcher_only_fields: []
+  vocabulary:
+    dtype:
+      bf16: BF16
+      fp16: FP16
+  bindings:
+    dtype:
+      field: dtype
+    head_size:
+      field: head_size
+    num_queries_per_kv:
+      method: resolved_num_queries_per_kv
+    block_size:
+      field: block_size
+    mask_type:
+      method: mask_type
+    sliding_window:
+      field: sliding_window
+    tile_size:
+      field: tile_size
+    num_warps:
+      field: num_warps
+    block_m_per_warp:
+      field: block_m_per_warp
+    use_mfma_32x32x8:
+      field: use_mfma_32x32x8
+    use_transposed_qk_32x32:
+      field: use_transposed_qk_32x32
+    use_k_sliced_ring:
+      field: use_k_sliced_ring
+    use_q_direct_global:
+      field: use_q_direct_global
+    use_conflict_free_v_store:
+      field: use_conflict_free_v_store
+    use_transposed_mask_limit:
+      field: use_transposed_mask_limit
+    use_transposed_invariant_hoist:
+      field: use_transposed_invariant_hoist
+    dropout:
+      field: dropout
+    dropout_mask:
+      field: dropout_mask
+kernel_source_kind: rocke
+workspace_policy: derived
+
+pack: gfx942_attention_unified_2d_dropout
+arch: gfx942
+provider_root: dnn-providers/hip-kernel-provider
+source: kernels/gfx942/attention_tiled_2d.py
+builder: build_unified_attention_2d_tiled
+kernel_name_template: attention_unified_2d.{dtype}_d{head_size}_g{num_queries_per_kv}_m{mask_type}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32x8}{use_transposed_qk_32x32}_f{use_k_sliced_ring}{use_q_direct_global}{use_conflict_free_v_store}{use_transposed_mask_limit}{use_transposed_invariant_hoist}_dropout.gfx942
+
+# The registry space the kernels are drawn from: each head size's default geometry (the
+# home's first section for it) at the home's canonical request, only the cells the corpus
+# hits. dropout_p 0.1 stands for any probability: it only turns the Philox form on. One
+# section per form and head size, since the name tokens are per section and the pins per
+# head size. neutral_fields as in the home: the head counts and batch are kernel arguments.
+enumerate:
+  candidates: dispatch.attention:attention_candidates
+  request: dispatch.attention.common:AttentionRequest
+  sweep_level: production
+  cell_keyed_by: [num_queries_per_kv]
+  # Philox form, D128 cells.
+  pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw2_mw32_t2xb_llvm}
+  fixed: {arch: gfx942, kv_block_size: 16, batch: 4, seqlen_q: 512, seqlen_k: 512}
+  cells:
+    - fields: [hdim_q, hdim_v, nhead_q, nhead_k, dtype, mask_type, dropout_p, dropout_mask]
+      values:
+        - [128, 128, 8, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+        - [128, 128, 32, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+        - [128, 128, 64, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+        - [128, 128, 128, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+        - [128, 128, 8, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+        - [128, 128, 32, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+        - [128, 128, 64, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+        - [128, 128, 128, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+  space: slice
+  free_fields: []
+  spec_fields: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
+  neutral_fields: [num_seqs, num_query_heads, num_kv_heads]
+  max_kernels: 8
+  also:
+  # Philox form, D64 cells.
+  - kernel_name_template: attention_unified_2d.{dtype}_d{head_size}_g{num_queries_per_kv}_m{mask_type}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32x8}{use_transposed_qk_32x32}_f{use_k_sliced_ring}{use_q_direct_global}{use_conflict_free_v_store}{use_transposed_mask_limit}{use_transposed_invariant_hoist}_dropout.gfx942
+    pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw4_mw32_t4xb_llvm}
+    fixed: {arch: gfx942, kv_block_size: 16, batch: 4, seqlen_q: 512, seqlen_k: 512}
+    cells:
+      - fields: [hdim_q, hdim_v, nhead_q, nhead_k, dtype, mask_type, dropout_p, dropout_mask]
+        values:
+          - [64, 64, 64, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+    space: slice
+    free_fields: []
+    spec_fields: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
+    neutral_fields: [num_seqs, num_query_heads, num_kv_heads]
+    max_kernels: 1
+  # Explicit-mask form, D128 cells.
+  - kernel_name_template: attention_unified_2d.{dtype}_d{head_size}_g{num_queries_per_kv}_m{mask_type}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32x8}{use_transposed_qk_32x32}_f{use_k_sliced_ring}{use_q_direct_global}{use_conflict_free_v_store}{use_transposed_mask_limit}{use_transposed_invariant_hoist}_dropout_mask.gfx942
+    pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw2_mw32_t2xb_llvm}
+    fixed: {arch: gfx942, kv_block_size: 16, batch: 4, seqlen_q: 512, seqlen_k: 512}
+    cells:
+      - fields: [hdim_q, hdim_v, nhead_q, nhead_k, dtype, mask_type, dropout_p, dropout_mask]
+        values:
+          - [128, 128, 8, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+          - [128, 128, 32, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+          - [128, 128, 64, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+          - [128, 128, 128, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+          - [128, 128, 8, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+          - [128, 128, 32, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+          - [128, 128, 64, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+          - [128, 128, 128, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+    space: slice
+    free_fields: []
+    spec_fields: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
+    neutral_fields: [num_seqs, num_query_heads, num_kv_heads]
+    max_kernels: 8
+  # Explicit-mask form, D64 cells.
+  - kernel_name_template: attention_unified_2d.{dtype}_d{head_size}_g{num_queries_per_kv}_m{mask_type}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32x8}{use_transposed_qk_32x32}_f{use_k_sliced_ring}{use_q_direct_global}{use_conflict_free_v_store}{use_transposed_mask_limit}{use_transposed_invariant_hoist}_dropout_mask.gfx942
+    pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw4_mw32_t4xb_llvm}
+    fixed: {arch: gfx942, kv_block_size: 16, batch: 4, seqlen_q: 512, seqlen_k: 512}
+    cells:
+      - fields: [hdim_q, hdim_v, nhead_q, nhead_k, dtype, mask_type, dropout_p, dropout_mask]
+        values:
+          - [64, 64, 64, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+    space: slice
+    free_fields: []
+    spec_fields: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
+    neutral_fields: [num_seqs, num_query_heads, num_kv_heads]
+    max_kernels: 1
+
+reduction:
+  fields:
+    # Spec fields and the ratio property the cells are keyed by. The mask is constant
+    # (bottom-right causal) until the gfx942 body gains other bands.
+    feature: [dtype, head_size, num_queries_per_kv, sliding_window, block_size, dropout, dropout_mask]
+    # The geometry: constant within a section, so variant reduction compares sections.
+    performance:
+      - {name: tile_size}
+      - {name: num_warps}
+      - {name: block_m_per_warp}
+      - {name: use_mfma_32x32x8}
+      - {name: use_transposed_qk_32x32}
+      - {name: use_k_sliced_ring}
+      - {name: use_q_direct_global}
+      - {name: use_conflict_free_v_store}
+      - {name: use_transposed_mask_limit}
+      - {name: use_transposed_invariant_hoist}
+    # num_seqs is neutral (above), so it never varies; listed to state that it is not a
+    # kernel axis. The rest are the codegen flag stacks and the occupancy hint the
+    # production sweep varies inside one geometry, held at the registry default. The five
+    # performance stack fields above are held by enumerate.hold_fields in every section but
+    # the production ones, which pin them with spec_overrides.
+    ignored: [num_seqs, waves_per_eu, use_conflict_free_v_store_split, use_conflict_free_v, use_mfma_32x32, use_register_pv, use_transposed_scalar_state, use_transposed_mask_once, use_transposed_half_local_pv, use_mfma32_skip_legacy_qreg, use_grouped_kv2_softmax, use_fast_paged_kv_desc, use_early_v_schedule, use_agpr_alloc_zero, use_k_single_buffer, ring_depth, k_slice_hd, use_k_sliced_ldsseq, use_iglp_opt, use_qk_pv_sched_group_barrier, use_v_hbm_direct, use_global_load_lds_k, kv_cache_policy, use_q_major_grid, use_causal_mask_phase_split]
+  aot_budget_per_arch: 1000
+
+# How owner benchmark rows become hipDNN graphs (tools/ground_truth.py graphs).
+ground_truth:
+  graph_template: templates/attention_sdpa_fwd.graph.json
+  value_map:
+    dtype: {bf16: bfloat16, fp16: half}
+    mask_type:
+      BOTTOM_RIGHT_CAUSAL: {/nodes/sdpa_node/attributes/causal_mask_bottom_right: true}
+
+# Launch-surface audit (`tools/launch_surface.py --check <this file>`).
+launch_surface:
+  - name: grid
+    python_source: dispatch/attention/common.py:launch_grid
+    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified2DGeometry.hpp
+    kmd_fields: [num_warps, block_m_per_warp, num_queries_per_kv]
+    guard: >
+      gfx942Unified2DLaunchGeometry() throws HipdnnPluginException for non-positive
+      dimensions, num_queries_per_kv outside 1..16 or a non-dividing GQA ratio. Grid is
+      (Hkv, total_q // block_q + batch, 1) with block_q = block_m / (Hq / Hkv), Hq and
+      Hkv the graph's.
+    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx942AttentionUnified2DGeometry.cpp
+
+  - name: block
+    python_source: dispatch/attention/common.py:launch_block
+    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified2DGeometry.hpp
+    kmd_fields: [num_warps]
+    guard: >
+      64 * num_warps threads; num_warps outside {1, 2, 4, 8} throws.
+    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx942AttentionUnified2DGeometry.cpp
+
+  - name: workspace
+    python_source: kernels/common/attention_unified.py:tiled_2d_signature
+    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified2DGeometry.hpp
+    kmd_fields: [block_size]
+    guard: >
+      gfx942Unified2DWorkspaceLayout() lays out the identity block_tables
+      [B, Skv / block_size], seq_lens [B] and query_start_len [B + 1] (int32, each 256-byte
+      aligned) the kernel reads as paged-KV metadata; it throws for a Skv that block_size
+      does not divide.
+    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx942AttentionUnified2DGeometry.cpp
+
+  - name: matcher
+    python_source: kernels/gfx942/attention_tiled_2d.py:supports_tiled_2d
+    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified2DNative.cpp
+    kmd_fields: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist]
+    guard: >
+      kernelMatches() returns false (no panic) if dtype, head_size, the GQA ratio,
+      mask_type or sliding_window disagrees with the graph, Skv is not a multiple of
+      block_size, or the candidate's geometry is one gfx942 does not build; a record
+      without one of the five codegen stack fields, or with a value outside 0/1, is
+      declined too. graph_match leaves the single-token decode cells the split-KV gfx942
+      engine serves to it. score() follows rocKE's route: where rocKE builds its light
+      narrow geometry (1 < seqlen_q <= 768, bf16 at every ratio, fp16 GQA) and the cell
+      ships narrow kernels, the one nearest that geometry ranks first; otherwise rocKE's
+      production stack for the cell, then the cell's default geometry, then ascending
+      (tile_size, num_warps, block_m_per_warp, the MFMA flags, the codegen stack).
+    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx942AttentionUnified2DMatchers.cpp
+
+  - name: kernargs
+    python_source: kernels/common/attention_unified.py:tiled_2d_signature
+    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified2DNative.cpp
+    kmd_fields: [dtype]
+    guard: >
+      gfx942Unified2DKernelSignature() is the 21-argument form (10 pointers, 5 f32, then
+      num_seqs, block_table_stride, qq_bias_stride0, num_query_heads, num_kv_heads,
+      sliding_window as i32). Validated at prepare() time by
+      buildIngestorKernelCode(..., expectedSignature); names are load-bearing.
+    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx942AttentionUnified2DSignature.cpp
+
+  # A dropout kernel's form and its launch block (dispatch.dropout.v1 / .dropout_mask.v1).
+  - name: dropout
+    python_source: kernels/common/attention_unified.py:tiled_2d_signature
+    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/AttentionDropout.hpp
+    kmd_fields: [dropout, dropout_mask]
+    guard: >
+      candidateDropoutForm() reads dropout and dropout_mask as 0 or 1 (absent is 0, the
+      KMD default) and answers nullopt for any other value or for both set, which
+      kernelMatches() declines; the gfx942 candidate parse also declines a dropout form on
+      the non-transposed 32x32x8 body. kernelMatches() admits a candidate only when its form
+      is the one the graph's dropout attributes ask for (admitDropout: probability, seed
+      and offset for Philox; the mask and scale tensors for the explicit mask), and a graph
+      without dropout only a candidate with neither field set. The dropout block is
+      appended after the 21 arguments; the plan is saved under the form's contract.
+    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx942AttentionUnified2DMatchers.cpp

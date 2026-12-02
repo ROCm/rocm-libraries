@@ -1113,11 +1113,13 @@ TEST(TestGfx950AttentionDenseGraphMatch, AcceptsExplicitlyDisabledStats)
     EXPECT_TRUE(matchGraph(spec).has_value());
 }
 
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesDropout)
+// Dropout is served (TestAttentionDenseMatchers.cpp); a probability with no seed and offset
+// to draw the mask from is not.
+TEST(TestGfx950AttentionDenseGraphMatch, DeclinesADropoutProbabilityWithoutASeedAndOffset)
 {
     GraphSpec spec;
     spec.dropoutProbability = 0.1F;
-    EXPECT_FALSE(matchGraph(spec).has_value());
+    EXPECT_EQ(loggedDecline(GFX950_ATTENTION_DENSE, spec).cause, "dropout");
 }
 
 TEST(TestGfx950AttentionDenseGraphMatch, DeclinesFp8Descale)

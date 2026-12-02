@@ -27,6 +27,7 @@
 
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
+#include "engines/kernel_ingestor_engine/packs/AttentionDropout.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/SdpaLayoutTestSupport.hpp"
 
 /**
@@ -57,6 +58,11 @@ inline constexpr int64_t EXTRA_UID = 99;
 inline constexpr int64_t STATS_UID = 66;
 /// The RFC-0014 offsets tensor a ragged operand names.
 inline constexpr int64_t RAGGED_OFFSET_UID = 55;
+/// The tensors BasicGraphSpec::dropout adds.
+inline constexpr int64_t DROPOUT_SEED_UID = 71;
+inline constexpr int64_t DROPOUT_OFFSET_UID = 72;
+inline constexpr int64_t DROPOUT_MASK_UID = 73;
+inline constexpr int64_t DROPOUT_SCALE_UID = 74;
 
 /// The mask kinds in the catalog's `mask_type` numbering.
 inline constexpr int64_t NO_MASK = 0;
@@ -115,6 +121,13 @@ struct BasicGraphSpec
     bool statsTokenMajor = false;
     data_objects::DataType statsDataType = data_objects::DataType::FLOAT;
     std::optional<int64_t> statsHeads;
+
+    /// PHILOX: dropoutProbability with an INT64 seed and offset, on the device or given by
+    /// value (dropoutByValue). MASK: a FLOAT [B, 1, Sq, Skv] mask with its scale given by
+    /// value.
+    attention_dropout::DropoutForm dropout = attention_dropout::DropoutForm::NONE;
+    float dropoutProbability = 0.2F;
+    bool dropoutByValue = false;
 
     /// Operand uid (Q/K/V/O) that carries a ragged offsets tensor, if any.
     std::optional<int64_t> raggedOperand;
@@ -204,6 +217,35 @@ flatbuffers::FlatBufferBuilder buildSdpaGraph(const Spec& spec)
     tensors.push_back(tensorFor(K_UID, spec.kDataType.value_or(spec.dataType), kStrides, kDims));
     tensors.push_back(tensorFor(V_UID, spec.dataType, vStrides, vDims));
     tensors.push_back(tensorFor(O_UID, spec.dataType, oStrides, oDims));
+    const auto scalarTensor = [&](int64_t uid, data_objects::DataType dataType, bool byValue) {
+        const std::vector<int64_t> one{1, 1, 1, 1};
+        return data_objects::CreateTensorAttributesDirect(builder,
+                                                          uid,
+                                                          nullptr,
+                                                          dataType,
+                                                          &one,
+                                                          &one,
+                                                          false,
+                                                          data_objects::TensorValue::NONE,
+                                                          0,
+                                                          byValue);
+    };
+    if(spec.dropout == attention_dropout::DropoutForm::PHILOX)
+    {
+        tensors.push_back(
+            scalarTensor(DROPOUT_SEED_UID, data_objects::DataType::INT64, spec.dropoutByValue));
+        tensors.push_back(
+            scalarTensor(DROPOUT_OFFSET_UID, data_objects::DataType::INT64, spec.dropoutByValue));
+    }
+    else if(spec.dropout == attention_dropout::DropoutForm::MASK)
+    {
+        const std::vector<int64_t> maskDims{spec.batch, 1, spec.seqLenQ, spec.seqLenKv};
+        const std::vector<int64_t> maskStrides{
+            spec.seqLenQ * spec.seqLenKv, spec.seqLenQ * spec.seqLenKv, spec.seqLenKv, 1};
+        tensors.push_back(
+            tensorFor(DROPOUT_MASK_UID, data_objects::DataType::FLOAT, maskStrides, maskDims));
+        tensors.push_back(scalarTensor(DROPOUT_SCALE_UID, data_objects::DataType::FLOAT, true));
+    }
     if(spec.raggedOperand.has_value())
     {
         const std::vector<int64_t> offsetDims{spec.batch + 1, 1, 1, 1};
@@ -241,6 +283,17 @@ flatbuffers::FlatBufferBuilder buildSdpaGraph(const Spec& spec)
         {
             attributesBuilder.add_generate_stats(true);
             attributesBuilder.add_stats_tensor_uid(STATS_UID);
+        }
+        if(spec.dropout == attention_dropout::DropoutForm::PHILOX)
+        {
+            attributesBuilder.add_dropout_probability(spec.dropoutProbability);
+            attributesBuilder.add_seed_tensor_uid(DROPOUT_SEED_UID);
+            attributesBuilder.add_offset_tensor_uid(DROPOUT_OFFSET_UID);
+        }
+        else if(spec.dropout == attention_dropout::DropoutForm::MASK)
+        {
+            attributesBuilder.add_dropout_mask_tensor_uid(DROPOUT_MASK_UID);
+            attributesBuilder.add_dropout_scale_tensor_uid(DROPOUT_SCALE_UID);
         }
         if(spec.extra)
         {
@@ -327,6 +380,23 @@ private:
     hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper _graph;
     DeviceProperties _properties;
 };
+
+/// @p kernel as a dropout catalog records it: `dropout: 1` for PHILOX, `dropout_mask: 1` for
+/// MASK. A plain catalog records neither, which reads as 0.
+inline hipdnn_plugin_sdk::ingestor::KernelDefinition
+    withDropoutForm(hipdnn_plugin_sdk::ingestor::KernelDefinition kernel,
+                    attention_dropout::DropoutForm form)
+{
+    if(form == attention_dropout::DropoutForm::PHILOX)
+    {
+        kernel.metadata[std::string("dropout")] = int64_t{1};
+    }
+    else if(form == attention_dropout::DropoutForm::MASK)
+    {
+        kernel.metadata[std::string("dropout_mask")] = int64_t{1};
+    }
+    return kernel;
+}
 
 /// A descriptor id ending in @p lastByte, ordered by the byte.
 inline hipdnn_plugin_sdk::ingestor::DescriptorId idEndingIn(unsigned lastByte)
