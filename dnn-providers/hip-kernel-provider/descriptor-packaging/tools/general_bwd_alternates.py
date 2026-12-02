@@ -130,6 +130,34 @@ def _declined_reason(req, arch: str, row: C.CatalogRow, pick_fields: dict):
     return None
 
 
+_FAMILY_ID = {name: i for i, name in enumerate(H.FAMILIES)}
+
+
+def _dense_alternate(req, arch: str, pick_prep, pick_record, out, declined) -> None:
+    """Append the graph's dense candidate, if the engine offers one.
+
+    A request has at most one dense key, so at most one dense row. The verdict is the
+    engine's own (:func:`H.engine_dense_verdict`): eligibility, the tuned dense table, then
+    the prep-and-workspace rule. A key the engine declines is recorded with its reason, so
+    the C++ replay can check the engine does not admit it either.
+    """
+    code, detail, plan = H.engine_dense_verdict(req, arch)
+    if code in (H.DENSE_INELIGIBLE, H.DENSE_UNTUNED):
+        return  # not a dense shape at all: there is no row to speak of
+    entry = {
+        "family": _FAMILY_ID[H.DENSE_FAMILY],
+        "tuning_key": H.tuning_key_id(arch, None if plan is None else H.plan_table_key(plan)),
+        "head_pack": 0,  # the dense body never packs heads
+    }
+    if plan is None:
+        declined.append({**entry, "reason": f"{code}: {detail}"})
+        return
+    record = H.plan_record(plan, arch)
+    if _prep_launch(record) != pick_prep or record["workspace"] != pick_record["workspace"]:
+        raise AssertionError("an admitted dense plan disagrees with the pick it stands in for")
+    out.append({**entry, "launches": _main_launches(record)})
+
+
 def alternates_of(req, arch: str, pick) -> tuple[list[dict], list[dict]]:
     """``(alternates, declined)`` main kernels of the engine's ``pick`` for ``req`` (see
     module doc)."""
@@ -139,6 +167,10 @@ def alternates_of(req, arch: str, pick) -> tuple[list[dict], list[dict]]:
     pick_prep = _prep_launch(pick_record)
     out, declined = [], []
     for row in C.catalog_rows(arch):
+        # The dense rows are planned by their own family below: the forced policy here is the
+        # general planner, which cannot build one.
+        if row.family != H.GENERAL_FAMILY:
+            continue
         if any(getattr(row, name) != pick_fields[name] for name in PINNED):
             continue
         if (row.tuning_key_id, row.head_pack) == pick_key:
@@ -170,6 +202,7 @@ def alternates_of(req, arch: str, pick) -> tuple[list[dict], list[dict]]:
         if reason is not None:
             declined.append(
                 {
+                    "family": _FAMILY_ID[H.GENERAL_FAMILY],
                     "tuning_key": row.tuning_key_id,
                     "head_pack": int(row.head_pack),
                     "reason": reason,
@@ -178,13 +211,16 @@ def alternates_of(req, arch: str, pick) -> tuple[list[dict], list[dict]]:
             continue
         out.append(
             {
+                "family": _FAMILY_ID[H.GENERAL_FAMILY],
                 "tuning_key": row.tuning_key_id,
                 "head_pack": int(row.head_pack),
                 "launches": mains,
             }
         )
-    out.sort(key=lambda a: (a["tuning_key"], a["head_pack"]))
-    declined.sort(key=lambda a: (a["tuning_key"], a["head_pack"]))
+    _dense_alternate(req, arch, pick_prep, pick_record, out, declined)
+    key = lambda a: (a["family"], a["tuning_key"], a["head_pack"])  # noqa: E731
+    out.sort(key=key)
+    declined.sort(key=key)
     return out, declined
 
 
