@@ -21,8 +21,8 @@
 namespace cudnn_frontend = hipdnn_frontend::compatibility::cudnn_frontend;
 
 static_assert(std::is_move_constructible_v<cudnn_frontend::graph::Graph>);
-// Upstream's Graph is copyable and samples rely on it; see the aliasing-copy
-// tests below for what a copy actually shares.
+// Upstream's Graph is copyable and samples rely on it; see the copy tests below
+// for what a copy shares.
 static_assert(std::is_copy_constructible_v<cudnn_frontend::graph::Graph>);
 static_assert(std::is_copy_assignable_v<cudnn_frontend::graph::Graph>);
 static_assert(std::is_same_v<cudnn_frontend::graph::TensorAttributes,
@@ -92,12 +92,12 @@ TEST(TestCudnnShimGraph, ScalarTensorFactoriesCompileAndValidateRuntimeParams)
 TEST(TestCudnnShimGraph, TensorLikeAndQueryByUid)
 {
     fe::graph::Graph graph;
-    auto tensor = graph.tensor(fe::graph::Tensor_attributes{}
-                                   .set_dim({2, 3})
-                                   .set_stride({3, 1})
-                                   .set_data_type(fe::DataType_t::FLOAT)
-                                   .set_uid(7));
-    auto tensorLike = graph.tensor_like(tensor, "copy");
+    const auto tensor = graph.tensor(fe::graph::Tensor_attributes{}
+                                         .set_dim({2, 3})
+                                         .set_stride({3, 1})
+                                         .set_data_type(fe::DataType_t::FLOAT)
+                                         .set_uid(7));
+    const auto tensorLike = graph.tensor_like(tensor, "copy");
     tensorLike->set_uid(8);
 
     fe::graph::Tensor_attributes queried;
@@ -154,12 +154,12 @@ TEST(TestCudnnShimGraph, RequiredGraphSurfaceCompiles)
             .is_bad());
     EXPECT_TRUE(graph.execute(nullptr, sortedUserPtrs, 0, nullptr).is_bad());
 
-    auto tensor = graph.tensor(fe::graph::Tensor_attributes{}
-                                   .set_dim({1})
-                                   .set_stride({1})
-                                   .set_data_type(fe::DataType_t::FLOAT)
-                                   .set_uid(10));
-    auto tensorLike = graph.tensor_like(tensor);
+    const auto tensor = graph.tensor(fe::graph::Tensor_attributes{}
+                                         .set_dim({1})
+                                         .set_stride({1})
+                                         .set_data_type(fe::DataType_t::FLOAT)
+                                         .set_uid(10));
+    const auto tensorLike = graph.tensor_like(tensor);
     tensorLike->set_uid(11);
     fe::graph::Tensor_attributes queried;
     EXPECT_TRUE(graph.query_tensor_attributes_of_uid(10, queried).is_good());
@@ -319,9 +319,9 @@ TEST(TestCudnnShimGraph, PrintOnGraphWithoutBackendDescriptorYieldsEmptyObject)
 TEST(TestCudnnShimGraph, ConstSerializeDoesNotLowerTheNativeGraph)
 {
     fe::graph::Graph graph;
-    auto a = hipdnn_shim_test::makeTensor(graph, {2, 3}, {3, 1}, 1);
-    auto b = hipdnn_shim_test::makeTensor(graph, {2, 3}, {3, 1}, 2);
-    auto c = graph.pointwise(
+    const auto a = hipdnn_shim_test::makeTensor(graph, {2, 3}, {3, 1}, 1);
+    const auto b = hipdnn_shim_test::makeTensor(graph, {2, 3}, {3, 1}, 2);
+    const auto c = graph.pointwise(
         a, b, fe::graph::Pointwise_attributes{}.set_mode(fe::PointwiseMode_t::ADD));
     ASSERT_NE(c, nullptr);
     c->set_output(true).set_uid(3);
@@ -387,13 +387,13 @@ TEST(TestCudnnShimGraph, PopulatedShapeOverridesAreRefusedNotIgnored)
 // a tuple, which copy-constructs it. This is the whole reason Graph is copyable.
 TEST(TestCudnnShimGraph, CopiesOutOfABuilderIntoATuple)
 {
-    auto build = [] {
+    const auto build = [] {
         fe::graph::Graph graph;
-        auto tensor = graph.tensor(fe::graph::Tensor_attributes{}
-                                       .set_dim({1, 2})
-                                       .set_stride({2, 1})
-                                       .set_data_type(fe::DataType_t::FLOAT)
-                                       .set_uid(1));
+        const auto tensor = graph.tensor(fe::graph::Tensor_attributes{}
+                                             .set_dim({1, 2})
+                                             .set_stride({2, 1})
+                                             .set_data_type(fe::DataType_t::FLOAT)
+                                             .set_uid(1));
         return std::make_tuple(graph, tensor);
     };
 
@@ -404,19 +404,12 @@ TEST(TestCudnnShimGraph, CopiesOutOfABuilderIntoATuple)
     EXPECT_EQ(tensor->get_uid(), 1);
 }
 
-// A copy shares the native graph rather than duplicating it. Observable once both
-// sides already hold native state: a node added through the copy is validated by
-// the original. Matches upstream, whose copy shares its nodes and backend
-// descriptors through shared_ptr.
-//
-// Wrapper-side scalars are NOT shared. A copy of a node-less graph still reports
-// Empty after the copy adds its first node, so this test seeds a node before
-// copying. That asymmetry is the documented caveat on Graph's copy constructor,
-// not an accident.
-TEST(TestCudnnShimGraph, CopyOfANativeGraphSharesLaterNodes)
+// As in cuDNN FE, a copy shares the nodes and tensors it was made from, but a node added
+// through the copy is not in the original.
+TEST(TestCudnnShimGraph, NodesAddedToACopyAreNotInTheOriginal)
 {
     constexpr int64_t N = 4;
-    auto squareTensor = [](fe::graph::Graph& g, int64_t uid) {
+    const auto squareTensor = [](fe::graph::Graph& g, int64_t uid) {
         return g.tensor(fe::graph::Tensor_attributes{}
                             .set_dim({N, N, N, N})
                             .set_stride({N * N * N, N * N, N, 1})
@@ -425,24 +418,24 @@ TEST(TestCudnnShimGraph, CopyOfANativeGraphSharesLaterNodes)
 
     fe::graph::Graph original;
     original.set_io_data_type(fe::DataType_t::HALF).set_compute_data_type(fe::DataType_t::FLOAT);
-    auto a = squareTensor(original, 1);
-    auto b = squareTensor(original, 2);
+    const auto a = squareTensor(original, 1);
+    const auto b = squareTensor(original, 2);
     original.pointwise(a, b, fe::graph::Pointwise_attributes{}.set_mode(fe::PointwiseMode_t::ADD))
         ->set_output(true)
         .set_uid(3);
     ASSERT_TRUE(original.validate().is_good());
 
-    fe::graph::Graph copy = original; // NOLINT(performance-unnecessary-copy-initialization)
+    fe::graph::Graph copy = original;
 
     // A second output node whose dims cannot be inferred: invalid on whichever
     // graph owns it.
-    auto c = squareTensor(copy, 4);
+    const auto c = squareTensor(copy, 4);
     copy.pointwise(a, c, fe::graph::Pointwise_attributes{}.set_mode(fe::PointwiseMode_t::ADD))
         ->set_output(true)
         .set_uid(5);
 
-    // The original now sees it, which is only possible if the native graph is shared.
-    EXPECT_TRUE(original.validate().is_bad());
+    EXPECT_TRUE(copy.validate().is_bad());
+    EXPECT_TRUE(original.validate().is_good());
 }
 
 // Gaps intentionally not tested host-only (documented, not faked):

@@ -325,7 +325,18 @@ the space lives in `matmul_gtest.yaml` and `hipblaslt_common.yaml`. Coverage inc
 datatypes and epilogues, grouped GEMM, matrix transform, auxiliary and descriptor APIs, extension
 operations such as layernorm and amax, ULP-level numerical checks, and Stream-K.
 
-Each case validates against a CPU reference computation with tolerance checks, so a failure means a
+`ClientScheduling` and `BenchScheduling` in `clients/tests/src/matmul_gtest.cpp` check
+the effective SM-count and scheduling requests on single and grouped C++ problems.
+The benchmark tests check both rotating-buffer instances with sizes-and-strides and
+descriptor setup through heuristic, all-algorithm and explicit-index selection,
+stopping before launch so devices without a matching grouped kernel still check
+forwarding. The API tests cover mode validation, descriptor inheritance, preference
+precedence and initialization after replacing a problem. On gfx950, `ClientSchedulingHybrid` also
+requires a supported BF16 Hybrid kernel and checks the packed scheduling-mode bit
+after successful calls to both initialization overloads. Their `smoke_` names include
+them in the quick shared CI lane.
+
+Each YAML case validates against a CPU reference computation with tolerance checks, so a failure means a
 real numerical disagreement rather than a crash only.
 
 **What requires GPU hardware:** effectively all of the above.
@@ -358,35 +369,56 @@ total, and it reserves nothing against other test processes on the same host.
 Before allocating, every `hipblaslt-test` matmul case estimates the device and host memory it
 needs, including the CPU reference's float or double copies of A and B, and skips with both amounts
 when either does not fit. A case that runs out anyway, at a pinned host allocation or a device
-allocation, also skips. Every such skip begins "Not enough memory:", and the end of the run lists
+allocation, also stops. Every such stop begins "Not enough memory:", and the end of the run lists
 them under `[ MEMORY   ]`. On Linux the run's last lines also give the process's peak resident
-memory, pinned host buffers included, under `[ PEAK RSS ]`. Two environment variables help a
-large-memory lane:
+memory, pinned host buffers included, under `[ PEAK RSS ]`.
 
-- `HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP=1` turns those skips into failures, so a run can require
-  that every case ran.
+A stop by the preflight is a skip, because the preflight measured the host and the case does not
+fit. A stop at an allocation, after the preflight let the case run, fails a smoke, quick or
+pre_checkin test and skips any other. The quick and standard tiers run those three categories on
+every CI host, so a failed allocation there points at a client bug, a low estimate, or another
+process taking the memory, rather than a shortage the preflight could see. Two environment
+variables control these checks:
+
+- `HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP` uses the defaults above when unset or empty. `0` makes
+  every memory stop a skip. Any other nonempty value makes every one a failure, so a large-memory
+  run can require that every case ran.
 - `HIPBLASLT_TEST_CHECK_MEMORY_ESTIMATE=1` (Linux) compares each estimate of 256 MiB or more with
   the rise in the process's peak resident memory, and fails a case that used more than its
   estimate plus 10% and 256 MiB. The first case in a process is left out, because it also loads
   the kernel library. `MatmulMemory_pre_checkin` in `matmul_gtest.cpp` runs this check on two
   shapes, pinning up to about 1.9 GiB for about 3 s.
 
-All tiers exclude `*known_bug*`. Multi-GPU coverage is narrow: the `*multi_gpu*` cases are built
-only with the fused GEMM plus all-to-all feature (`HIPBLASLT_ENABLE_GEMM_A2A_FUSION`, off by
-default), and they run on a two-GPU gfx950 node in Math CI's `precheckin` on pull requests.
+All tiers exclude `*known_bug*`. Multi-GPU coverage is narrow: the `*multi_gpu*` cases run on a
+gfx950 node with two HIP devices in Math CI's `precheckin` on pull requests. They are the fused
+GEMM plus all-to-all cases, built only with `HIPBLASLT_ENABLE_GEMM_A2A_FUSION` (off by default),
+and the experimental `PartitionedGemm` cases (`partitioned_gemm_ext_*_multi_gpu`). Those use the
+two partitions of a GPU in DPX mode if there is one, and otherwise two devices that can reach each
+other's memory; the first of them prints which pair it uses.
+
+`PartitionedGemm` is supported on gfx1250 only, and CI has no two gfx1250 partitions. Its tests
+also run on gfx950: they set `HIPBLASLT_PARTITIONED_GEMM_UNSUPPORTED_GFX950`, an internal switch
+that makes a `PartitionedGemm` created while it is set accept gfx950 devices, and restore its
+previous value after each test. `NotSupportedOnOtherArchitectures` runs with the switch off, so gfx950 also checks
+the refusal. Set it by hand to run `hipblaslt-bench --partitions` or the
+`sample_hipblaslt_gemm_partitioned_ext` sample on gfx950.
 
 **How the tiers are applied in CI.** TheRock's test lane runs hipBLASLt through the CTest presets
 built from this file ([TheRock#5230](https://github.com/ROCm/TheRock/pull/5230)), so the tiers above
 are what CI actually runs. A pull request to this repository gets the `standard` tier in Multi-Arch
-CI, because TheRock treats any rocm-libraries change as a submodule change, except on gfx950, where
-a pull request that touches hipBLASLt gets the `quick` tier; scheduled nightly runs get
-`comprehensive`. The hipBLASLt ASAN lane drives `hipblaslt-test` directly through
-[`test/therock/test_hipblaslt.py`](../../test/therock/test_hipblaslt.py) with these filters:
+CI, because TheRock treats any rocm-libraries change as a submodule change. On gfx950, hipBLASLt
+tests run only for a pull request that touches `projects/hipblaslt/`, and they get the same tier as
+gfx94X. Scheduled nightly runs get `comprehensive`. The hipBLASLt ASAN lane drives
+`hipblaslt-test` directly through [`test/therock/test_hipblaslt.py`](../../test/therock/test_hipblaslt.py)
+with these filters:
 
 | ASAN tier | GTest filter |
 | --- | --- |
-| `quick` (pull requests) | `*smoke*-*HipBufferTransferMemoryMode.*/Managed` |
+| `quick` (pull requests and pushes to `develop`) | `*smoke*-*HipBufferTransferMemoryMode.*/Managed` |
 | `standard` (nightly) | `*smoke*:*quick*:*pre_checkin*-*known_bug*:*HipBufferTransferMemoryMode.*/Managed` |
+
+The dedicated HOST_ASAN jobs run with `DEBUG_CLR_DEV_SIGNALS=0` to work around
+[ROCM-34728](https://amd-hub.atlassian.net/browse/ROCM-34728).
 
 Both tiers temporarily exclude the two managed-memory buffer cases for the ASAN allocator
 failure tracked in ROCM-34263 and [rocm-systems #15163](https://github.com/ROCm/rocm-systems/issues/15163).
@@ -674,7 +706,7 @@ the C++ build and test.
 | CPU reference GEMM (`cpu-gemm-driver`, TensileLite C++ gtests) | Yes, in the selected standard tier | Component team | TheRock's TensileLite job runs the installed CTest suite and reports through `Multi-Arch CI Summary`. Math CI separately runs the build-tree cases for C++ coverage. AMAX-D uses thread limits 1, 3 and 8; see [CPU reference GEMM tests](tensilelite/TESTING.md#cpu-reference-gemm-tests) |
 | Integration / smoke tests (client GTest) | Yes | Component team | Validate behavior across key scenarios |
 | Characterization goldens | Yes, when `tensilelite/` is touched | Component team | Asserted by the gating `preliminary` job and by the TensileLite coverage lane. Review every golden diff; never bulk-regenerate |
-| AddressSanitizer build and tests | **No** | Component team | The hipBLASLt ASAN lane runs quick tests for relevant PRs and pushes to `develop`, standard tests nightly, and the selected test type manually, but its summary check is not required. Keep it green anyway |
+| AddressSanitizer build and tests | **No** | Component team | See [Sanitizer Coverage](#sanitizer-coverage) for the hipBLASLt ASAN lane's schedule and draft opt-in |
 | Code coverage floor and ratchet (TensileLite) | Yes, when `tensilelite/` is touched | Component team / CI | Enforced by the `Component CI: TensileLite coverage` lane, which rolls up to the required `Component CI Summary`. Floors move up only, on the honor system |
 | Formatting and lint (`pre-commit`) | Yes | CI / DevOps | Maintain hooks |
 | Sensitive-word scan (the Math CI job named `static-analysis`) | Yes | CI / DevOps | Gating, but it is a disclosure gate rather than code analysis |
@@ -701,8 +733,8 @@ tracked as a gap.
 **Trusted gate.** A failure here is a real problem with the change.
 
 - Build on both platforms, which includes the `TensileLogic --check-all` library logic validation
-- Client GTest `standard` tier on gfx94X-dcgpu (Linux) and gfx110X (Windows), and `quick` tier on
-  gfx950-dcgpu (Linux), through Multi-Arch CI
+- Client GTest `standard` tier on gfx94X-dcgpu and gfx950-dcgpu (Linux) and gfx110X (Windows),
+  through Multi-Arch CI; gfx950 only for pull requests that touch `projects/hipblaslt/`
 - The Math CI client suite on gfx90a, gfx942, gfx950 and gfx12, plus the multi-GPU cases on two
   gfx950 GPUs
 - The Math CI sensitive-word scan, the job named `static-analysis`
@@ -716,9 +748,8 @@ tracked as a gap.
 
 **Informational.** Worth reading, cannot block a merge.
 
-- The hipBLASLt ASAN lane runs host-only ASAN quick tests on relevant pull requests and pushes
-  to `develop`, standard tests nightly, and the selected test type manually. Multi-Arch CI ASAN
-  (host-only ASAN on gfx94X and gfx950) runs on every pull request. Neither is a required check
+- The hipBLASLt ASAN and TheRock Multi-Arch CI ASAN lanes. See
+  [Sanitizer Coverage](#sanitizer-coverage) for triggers and draft opt-in.
 - The characterization-versus-unit coverage summary card
 - The `tensilelite-unit-codecov` and `codecov` checks and the codecov reports
 - Planned in [TheRock#9914](https://github.com/ROCm/TheRock/pull/9914): the rocjitsu race checks
@@ -910,7 +941,7 @@ the set of architectures the library supports or builds for.
 | Configuration | Validation level | Frequency | Notes |
 | --- | --- | --- | --- |
 | Linux, gfx90a / gfx942 / gfx950 / gfx12 | Client test suite | PR, via Math CI `precheckin` | Broadest per-PR hardware coverage. Also compiles for gfx1250 |
-| Linux, two gfx950 GPUs | Multi-GPU cases (`*multi_gpu*`) | PR, via Math CI `precheckin` | Fused GEMM plus all-to-all build only. Skipped on `develop` runs |
+| Linux, two gfx950 HIP devices | Multi-GPU cases (`*multi_gpu*`) | PR, via Math CI `precheckin` | Built with fused GEMM plus all-to-all. Runs those cases and the `PartitionedGemm` cases across the two devices. Skipped on `develop` runs |
 | Linux, gfx90a / gfx942 / gfx950 / gfx12 | TensileLite's whole unit and characterization tree, then the `common` GEMM-selection suite | PR, via Math CI `preliminary` | Skipped unless `tensilelite/` changed, and the second stage needs the first to pass. See [tensilelite/TESTING.md#pre-submit--ci-gates](tensilelite/TESTING.md#pre-submit--ci-gates) |
 | Linux, gfx94X-dcgpu | Full | PR (`standard`), nightly (`comprehensive`), via TheRock Multi-Arch CI | Primary GitHub Actions test target. 6 shards |
 | Linux, gfx950-dcgpu | Full | PR (`standard`), nightly (`comprehensive`), via TheRock Multi-Arch CI | On the pull-request path since the TheRock pin of 2026-10-02. Also covered per PR by Math CI |
@@ -920,7 +951,7 @@ the set of architectures the library supports or builds for.
 | Windows, gfx1151 | Partial | Nightly | Forced to the quick tier regardless of requested tier, for memory reasons |
 | Linux, gfx950 (MI350) | Benchmarks only | Nightly, in the rocPTS lane outside this repository | Non-gating, and not surfaced on a pull request. See [Performance and Benchmarking Testing](#performance-and-benchmarking-testing) |
 | Linux, gfx103X / gfx120X | Partial | Nightly, in TheRock's own nightly | |
-| Linux, gfx1250-strict | Client test suite and TensileLite common tests | Eligible PRs, nightly on develop, and manual dispatch | The [gfx1250 workflow](../../.github/workflows/gfx1250_hipblaslt_tensilelite_test.yml) (`gfx1250 HW hipBLASLt + TensileLite Tests`) checks non-draft PRs with an accepted organization label and relevant file changes. It verifies strict mode before testing. The client suite runs as 4 shards, then the large-memory cases one group per process; a large case that skips for lack of memory fails the job (`HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP=1`). The job summary lists each process's peak memory and every test that stopped for memory. See [Scoping test cases to architectures](#scoping-test-cases-to-architectures) |
+| Linux, gfx1250-strict | Client test suite and TensileLite common tests | Eligible PRs, nightly on develop, and manual dispatch | The [gfx1250 workflow](../../.github/workflows/gfx1250_hipblaslt_tensilelite_test.yml) (`gfx1250 HW hipBLASLt + TensileLite Tests`) checks non-draft PRs with an accepted organization label and relevant file changes. It skips PRs that change only docs, and skips the TensileLite tests when only `projects/hipblaslt/library/` or `projects/hipblaslt/clients/` change. It verifies strict mode before testing. The client suite runs as 4 shards, then the large-memory cases one group per process; a large case that skips for lack of memory fails the job (`HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP=1`). The job summary lists each process's peak memory and every test that stopped for memory. See [Scoping test cases to architectures](#scoping-test-cases-to-architectures) |
 
 ### Scoping test cases to architectures
 
@@ -956,8 +987,9 @@ For gfx1250:
 
 **Explicitly not tested**, so that nothing is assumed at release time:
 
-- **Multi-GPU, beyond one feature.** The only multi-GPU tests cover fused GEMM plus all-to-all, on
-  two gfx950 GPUs, in Math CI on pull requests.
+- **Multi-GPU, beyond two features.** The only multi-GPU tests cover fused GEMM plus all-to-all
+  and `PartitionedGemm`, on two gfx950 HIP devices, in Math CI on pull requests. No CI lane runs
+  `PartitionedGemm` on a gfx1250 in DPX mode, its target configuration.
 - **Windows beyond gfx110X and gfx1151.** No other Windows architecture runs hipBLASLt tests.
 - **HMM / managed memory**, except in the `full` tier, which requires a capable host and does not run
   in PR or nightly CI.
@@ -969,26 +1001,27 @@ hipBLASLt has a dedicated per-PR sanitizer lane, which is unusual among ROCm com
 of the stronger parts of its story. Its weakness is that no sanitizer lane is a required check, so a
 red sanitizer run does not block a merge.
 
-**What runs.** The `hipBLASLt ASAN CI` workflow
-([`.github/workflows/hipblaslt-asan-ci.yml`](../../.github/workflows/hipblaslt-asan-ci.yml)) triggers
-on pull requests and pushes to `develop` touching either library, either test driver, the
-suppression file, the workflow, or the shared CI environment,
-nightly at 07:00 UTC, and on manual dispatch.
-It builds through TheRock using its `linux-release-host-asan` preset directly for host-only
-ASAN, runs quick tests for relevant PRs and pushes to `develop`, and runs standard tests
-nightly on gfx942 and gfx950. Both architectures test hipBLASLt and hipSPARSELt.
-Manual dispatch accepts the test type as a workflow input.
-The selected type is passed to the test runners for every architecture.
-Each architecture has one build and each library has a separate
-GPU job. Separately, `TheRock Multi-Arch CI ASAN` runs on every pull
-request to this repository with host-only ASAN, and builds full ASAN for its nightly and
-manually dispatched runs.
+**What runs.** The `hipBLASLt ASAN CI` workflow runs quick tests for pull requests and pushes to
+`develop` that touch either library, either test driver, the suppression file, the workflow, or
+the shared CI environment. It runs standard tests nightly at 07:00 UTC and uses the selected
+test type for manual runs. The workflow uses TheRock's `linux-release-host-asan` preset. Each
+architecture (gfx942 and gfx950) has one build and a separate GPU test job for each library.
+[hipBLASLt ASAN workflow](../../.github/workflows/hipblaslt-asan-ci.yml)
+
+Draft PRs skip the dedicated lane's build and tests unless they carry `ci:run-on-draft`.
+After adding the label to a draft, push to start the lane. Marking a PR ready for review
+also starts a run.
+
+TheRock Multi-Arch CI ASAN also starts when a label is added. On PRs, `ci:host-asan` selects
+host-only ASAN and `ci:asan` selects full ASAN. Drafts also require `ci:run-on-draft`.
+Nightly and manual runs use full ASAN by default.
+[Multi-Arch ASAN workflow](../../.github/workflows/therock-multi-arch-ci-asan.yml)
 
 | Sanitizer | What it catches | Where it runs | Gating |
 | --- | --- | --- | --- |
-| **HOST_ASAN** (host-side AddressSanitizer) | Host-side heap and stack overflows, use-after-free, and leaks (via LeakSanitizer) in the library and client code | `hipBLASLt ASAN CI` on gfx942/gfx950: quick tests on relevant PRs and pushes to `develop`; standard tests nightly; manually selected test type | No. `hipBLASLt ASAN CI Summary` is not a required check |
-| **HOST_ASAN** | Same as the first row | Every PR, via Multi-Arch CI ASAN, gfx94X and gfx950 | No. `Multi-Arch CI ASAN Summary` is not a required check |
-| **Full ASAN** (host plus device instrumentation) | Adds device-side memory errors in kernels | Nightly Multi-Arch ASAN and manual dispatch, gfx94X and gfx950 | No |
+| **HOST_ASAN** (host-side AddressSanitizer) | Host-side heap and stack overflows, use-after-free, and leaks (via LeakSanitizer) in the library and client code | `hipBLASLt ASAN CI` on gfx942/gfx950. Quick tests on matching non-draft or opted-in draft PRs and matching pushes to `develop`. Standard tests nightly. Selected test type on manual dispatch | No. `hipBLASLt ASAN CI Summary` is informational |
+| **HOST_ASAN** | Same as the first row | Multi-Arch CI ASAN on eligible PRs labeled `ci:host-asan` | No. `Multi-Arch CI ASAN Summary` is informational |
+| **Full ASAN** (host plus device instrumentation) | Adds device-side memory errors in kernels | Multi-Arch CI ASAN on eligible PRs labeled `ci:asan`, in nightly runs, and on manual dispatch | No |
 | **rocjitsu race detector** (CPU emulation) | GPU kernel races within one workgroup: register or LDS reads before the required `s_waitcnt` or `s_barrier`. Not races between workgroups through global memory | Pull requests: not running yet; two small GEMMs on gfx942 and gfx950 are planned in [TheRock#9914](https://github.com/ROCm/TheRock/pull/9914), after the integration and repository revision updates. Nightly: Multi-Arch sidecar, 100 fixed-seed GEMMs per emulated target (currently gfx950); see [Nightly Validation](#nightly-validation) | No |
 | **TSAN** | Host-side data races between threads | **Nowhere yet.** hipBLASLt has the build option and TheRock defines a `tsan` variant, but TSAN builds across ROCm are still being made to work ([TheRock#8485](https://github.com/ROCm/TheRock/pull/8485)) | No |
 
@@ -1020,11 +1053,8 @@ potentially for nightly testing, is a separate follow-up; the hang investigation
 in [rocm-libraries #12727](https://github.com/ROCm/rocm-libraries/issues/12727) and
 [TheRock-Infra #978](https://github.com/ROCm/TheRock-Infra/issues/978).
 
-**Explicitly not covered:** thread safety (no TSAN lane yet, despite the build option existing);
-undefined behavior (no UBSAN); device-side memory errors on any per-PR lane; and, in the
-hipBLASLt ASAN lane, tests outside the quick tier on PRs or the standard tier on
-nightly runs. Manual coverage depends on the selected test type.
-None of these lanes can block a merge today.
+**Coverage limits.** Thread safety and undefined behavior are outside the current sanitizer
+coverage. Device-side memory checking requires the full ASAN lane.
 
 ## Static Analysis
 
@@ -1775,7 +1805,8 @@ cadence, and pull requests get a performance number.
   worst failure mode a math library has.
 - **Test the public API itself** (AIHPBLAS-3579): compile the public headers from a C translation
   unit and with more than one toolchain, and check public macro and type names.
-- **Widen multi-GPU coverage** (AIHPBLAS-4625) beyond its one feature, fused GEMM plus all-to-all.
+- **Widen multi-GPU coverage** (AIHPBLAS-4625) beyond fused GEMM plus all-to-all and
+  `PartitionedGemm` on two gfx950 HIP devices, for example to a gfx1250 in DPX mode.
 - **Create a host-only link target for library internals** (AIHPBLAS-5033), resolving the
   include-path collision, so C++ unit tests can reach validation, enum and string mapping,
   tuning-override parsing, and workspace-sizing logic without linking the whole shared library.
@@ -1894,6 +1925,7 @@ collected under the umbrella epic AIHPBLAS-5028.
 | What Math CI runs, and which of its jobs gate, is not visible from this repository | Medium | Medium | This document, which is a snapshot and will drift. The gap closes as hipBLASLt's testing moves to TheRock CI | ROCM-31467 |
 | The list of checks required to merge is maintained by hand in `docs/gardening.md`, and it has drifted from the repository ruleset | Medium | Medium | Anyone can read the ruleset with `gh api` (see [Validation Gates and Ownership](#validation-gates-and-ownership)) | [#12996](https://github.com/ROCm/rocm-libraries/issues/12996) |
 | No sanitizer lane is a required check, so an ASAN failure does not block a merge | Medium | High if hit | The ASAN lanes run on every hipBLASLt pull request, and reviewers can see their results | AIHPBLAS-1079 |
+| A memory stop is a skip, and the job stays green, when the preflight finds that a case does not fit, and when an allocation fails in a nightly, stress or HMM test, except in gfx1250-strict's large-memory groups. An estimate that is too high, or a client bug that fakes a shortage in one of those tests, shows up only as a longer `[ MEMORY   ]` list. In [#15973](https://github.com/ROCm/rocm-libraries/pull/15973)'s CI, such a bug skipped 161 grouped GEMM cases on gfx94X. On TheRock's Linux gfx1151 runners, which have under 5 GiB of host memory free, the preflight skips three pre_checkin cases on every run | Low | High if hit: the CPU check of those cases is lost without a failure | An allocation that fails after the preflight fails every smoke, quick and pre_checkin test, which the pull request tiers run. A host buffer counts as short of memory only when its allocation failed. `MatmulMemory_pre_checkin.host_estimate_matches_what_a_unit_check_case_uses` checks the estimate on two shapes | AIHPBLAS-5352, [#16017](https://github.com/ROCm/rocm-libraries/issues/16017) |
 
 ### Known bugs and flaky tests
 
@@ -1917,7 +1949,7 @@ collected under the umbrella epic AIHPBLAS-5028.
 | Address, index, and launch-size arithmetic past 32-bit thresholds is not tested systematically. Several defects of this kind returned success with wrong or partly unwritten output | Medium | High | Targeted large-size regression tests for individual past defects | AIHPBLAS-4988 |
 | Nothing tests the public API itself: no test compiles the public headers from a C translation unit or with more than one toolchain, or checks public macro and type names, so several API breaks were found by users first | Medium | Medium | The client suite exercises the API through C++ only | AIHPBLAS-3579 |
 | No CI lane runs TSAN yet, and there is no UBSAN at all | Low | High if hit | None. Thread-safety bugs would be found downstream | AIHPBLAS-5035 |
-| Multi-GPU tests cover one feature, fused GEMM plus all-to-all, on two gfx950 GPUs | Low | High if hit | Math CI's `precheckin` runs the `*multi_gpu*` cases on pull requests | AIHPBLAS-4625 |
+| Multi-GPU tests cover two features, fused GEMM plus all-to-all and `PartitionedGemm`, on two gfx950 HIP devices; none runs on a gfx1250 in DPX mode | Low | High if hit | Math CI's `precheckin` runs the `*multi_gpu*` cases on pull requests | AIHPBLAS-4625 |
 | Three parallel enum-to-string tables can drift | Low | Medium | None automated | AIHPBLAS-3558 |
 
 ## Owners and Review Cadence
