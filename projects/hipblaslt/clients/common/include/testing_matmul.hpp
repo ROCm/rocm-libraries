@@ -4580,11 +4580,11 @@ void testing_matmul_with_bias(const Arguments&                                  
         heuristicTuningIndex.clear();
         if(partitioned)
         {
-            using X = PartitionedExtras;
+            using X           = PartitionedExtras;
             auto partEpilogue = hipblaslt::client::makeExtEpilogue(
                 arg, firstProblem, firstPreparedProblem.epilogue);
-            PartitionedExtras           extras;
-            auto                        put = [&](int t, std::vector<HipDeviceBuffer>& v) {
+            PartitionedExtras extras;
+            auto              put = [&](int t, std::vector<HipDeviceBuffer>& v) {
                 if(!v.empty())
                 {
                     extras.ptr[t]   = v[0].buf();
