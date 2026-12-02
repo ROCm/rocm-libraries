@@ -730,7 +730,10 @@ _FWD_SPLIT_K_MFMA_PIPELINES = ("mem", "compv3", "compv4")
 
 
 def fwd_split_k_reduce_reason(
-    dtype_d: Optional[str], cluster: bool = False, family: str = "mma"
+    dtype_d: Optional[str],
+    cluster: bool = False,
+    family: str = "mma",
+    gfx: Optional[str] = None,
 ) -> Optional[str]:
     """Why the split-K slabs cannot be folded into ``dtype_d``, or ``None``.
 
@@ -740,10 +743,14 @@ def fwd_split_k_reduce_reason(
     (``cluster``) folds in Stage 1 with the same fp32-to-output cast, so it
     takes the same outputs. An fp32 output (plain fp32 or TF32 compute over
     fp32 storage) is admitted on the MFMA two-stage form only: the cluster
-    fold and the WMMA (``family`` ``"wmma"``) fp32 paths are not validated.
+    fold and the WMMA (``family`` ``"wmma"``) fp32 paths are not validated,
+    and neither is an fp32 output on any MFMA target but gfx950 (``gfx``, when
+    known): there Stage 2's own fp16 / bf16 output rule stands.
     """
     try:
         FwdSplitKReduceSpec(dtype_d=dtype_d).validate()
+        if dtype_d == "fp32" and family != "wmma" and gfx not in (None, "gfx950"):
+            raise ValueError(f"dtype_d must be fp16 or bf16 (got {dtype_d})")
     except ValueError as exc:
         if cluster:
             return f"split-K forward folds through the cluster: {exc}"
@@ -783,7 +790,10 @@ def fwd_split_k_reason(
         )
     if spec.split_k > 1:
         _why = fwd_split_k_reduce_reason(
-            spec.data.dtype_d, cluster=bool(spec.split_k_cluster), family=family
+            spec.data.dtype_d,
+            cluster=bool(spec.split_k_cluster),
+            family=family,
+            gfx=None if target is None else target.gfx,
         )
         if _why is not None:
             return _why

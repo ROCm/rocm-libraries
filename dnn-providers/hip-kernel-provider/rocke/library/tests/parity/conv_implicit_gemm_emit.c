@@ -767,9 +767,9 @@ static int make_cfg_mfma_gate(int idx, rocke_implicit_gemm_conv_spec_t* spec, co
     }
 }
 
-/* fp32 output under the two-stage split: Stage 2 casts to fp16 / bf16 only,
- * on every family, and the cluster form folds the slabs with the same cast,
- * so both engines reject either. Keep in lockstep with
+/* fp32 output under the two-stage split: admitted on gfx950 MFMA only (config
+ * 82); the gfx942 config 83, the WMMA config 84 and the cluster form 85 are
+ * rejected by both engines. Keep in lockstep with
  * _tf32_split_k_spec() in conv_implicit_gemm_emit.py.
  *   82: config 54 (gfx950 TF32 16x16x32, mem/cshuffle) with split_k=2
  *   83: config 56 (gfx942 TF32 16x16x8, compv3/cshuffle) with split_k=2

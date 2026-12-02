@@ -612,7 +612,15 @@ bool rocke_conv_fwd_split_k_available(const rocke_implicit_gemm_conv_spec_t* s,
         rocke_fwd_split_k_reduce_spec_t r = rocke_fwd_split_k_reduce_spec_default();
         char why[256] = {0};
         r.dtype_d = s->dtype_d;
-        if(!rocke_fwd_split_k_reduce_is_valid_spec(&r, why, sizeof(why)))
+        const bool fp32_d = s->dtype_d != NULL && strcmp(s->dtype_d, "fp32") == 0;
+        /* An fp32 output is validated on gfx950 only: on any other MFMA
+         * target Stage 2's fp16 / bf16 output rule stands. Python:
+         * fwd_split_k_reduce_reason(gfx=...). */
+        const bool fp32_other_mfma = fp32_d && !(family != NULL && strcmp(family, "wmma") == 0)
+                                     && arch != NULL && strcmp(arch, "gfx950") != 0;
+        if(fp32_other_mfma)
+            snprintf(why, sizeof(why), "dtype_d must be fp16 or bf16 (got fp32)");
+        if(fp32_other_mfma || !rocke_fwd_split_k_reduce_is_valid_spec(&r, why, sizeof(why)))
         {
             ROCKE_SPEC_FAIL(reason,
                             reason_cap,

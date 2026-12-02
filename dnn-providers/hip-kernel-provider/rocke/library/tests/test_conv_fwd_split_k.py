@@ -151,6 +151,21 @@ class TestSplitKGate(unittest.TestCase):
                 ok, why = is_valid_spec(make(split_k=split_k), "gfx950")
                 self.assertTrue(ok, why)
 
+    def test_fp32_output_two_stage_is_gfx950_only_on_mfma(self):
+        # An fp32 split output is validated on gfx950; the gfx942 native-TF32
+        # split stays on Stage 2's fp16 / bf16 rule.
+        spec = _tf32_spec(split_k=2, warp_tile_k=8, tile_k=16)
+        self.assertEqual(
+            is_valid_spec(spec, "gfx942"),
+            (
+                False,
+                "split-K forward reduces through Stage 2: dtype_d must be fp16 "
+                "or bf16 (got fp32)",
+            ),
+        )
+        ok, why = is_valid_spec(_tf32_spec(warp_tile_k=8, tile_k=16), "gfx942")
+        self.assertTrue(ok, why)
+
     def test_fp32_output_two_stage_is_rejected_on_wmma(self):
         # The WMMA fp32 split is not validated: fp32 storage stays unsplit
         # there; the unsplit kernel is unaffected.
