@@ -59,9 +59,19 @@ option(HIPKERNELPROVIDER_GENERATE_SERIALIZE_HEADERS
        ${_hkp_generate_serialize_default}
 )
 
-# Gates the generic kernel ingestor. The ingestor engine compiles its kernel
-# through the HIP kernel engine's compiler, so it only builds alongside that engine.
-option(HIPDNN_ENABLE_KERNEL_INGESTOR "Enable the generic kernel ingestor" OFF)
+# Gates the generic kernel ingestor. ON by default, as in hipDNN (ALMIOPEN-3077). It compiles
+# embedded-source kernels through the shared compilation::HiprtcKernelCompiler. With it ON,
+# configure needs a concrete gfx architecture to pack for in GPU_TARGETS (find_package(hip)
+# sets it when it detects a local GPU), the rocm-kpack package, and rocm_kpack's Python packer
+# with msgpack and zstandard (cmake/KpackPython.cmake). -DHIPDNN_ENABLE_KERNEL_INGESTOR=OFF
+# builds without all three.
+#
+# The HIP MLOps operations (resample, layernorm, RMSnorm and batchnorm) are served only by the
+# ingestor's engines, one per primary operation (hipkernel:ResampleFwd ...
+# hipkernel:BatchnormBackward, from descriptors/HipMlops/): with the ingestor OFF the provider
+# serves none of them. The hand-written HIP_MLOPS_ENGINE that served them was removed in
+# ALMIOPEN-3078.
+option(HIPDNN_ENABLE_KERNEL_INGESTOR "Enable the generic kernel ingestor" ON)
 
 # A second kernel set for the ingestor, independent of rocKE: prebuilt FlyDSL
 # AOT objects, fetched with `dvc pull` (flydsl/README.md), packed and staged by
@@ -72,7 +82,26 @@ option(HIPDNN_ENABLE_KERNEL_INGESTOR "Enable the generic kernel ingestor" OFF)
 option(HIPKERNELPROVIDER_ENABLE_FLYDSL
        "Pack the prebuilt FlyDSL kernels for the kernel ingestor" OFF)
 option(ENABLE_ASM_SDPA_ENGINE "Build the ASM SDPA engine" ON)
-option(ENABLE_HIP_MLOPS_ENGINE "Build the HIP kernel engine" ON)
+
+# ENABLE_HIP_MLOPS_ENGINE and HIPKERNELPROVIDER_MLOPS_ENABLE_INGESTOR chose between the
+# hand-written HIP_MLOPS_ENGINE and the ingestor's engines until ALMIOPEN-3078 removed the
+# former. A value passed on the command line, or cached by an older build directory, no longer
+# selects anything: say so once and drop it, with the defaults ALMIOPEN-3077 recorded for them.
+foreach(_hkp_removed_option IN ITEMS ENABLE_HIP_MLOPS_ENGINE HIPKERNELPROVIDER_MLOPS_ENABLE_INGESTOR)
+    if(DEFINED CACHE{${_hkp_removed_option}})
+        message(WARNING
+                "${_hkp_removed_option} was removed: the HIP MLOps operations are served by the "
+                "kernel ingestor's engines whenever HIPDNN_ENABLE_KERNEL_INGESTOR is ON, and by "
+                "no engine when it is OFF. The setting is ignored and dropped from the cache.")
+        unset(${_hkp_removed_option} CACHE)
+    endif()
+    unset(_HKP_MLOPS_DEFAULT_${_hkp_removed_option} CACHE)
+endforeach()
+if(HIPDNN_ENABLE_KERNEL_INGESTOR)
+    message(STATUS "HIP MLOps operations served by the kernel ingestor's engines")
+else()
+    message(STATUS "HIP MLOps operations not served: HIPDNN_ENABLE_KERNEL_INGESTOR is OFF")
+endif()
 
 option(BUILD_ADDRESS_SANITIZER "Build with Address Sanitizer enabled" OFF)
 option(ENABLE_CLANG_FORMAT "Enable Clang-Format checks" ON)
@@ -244,12 +273,6 @@ else()
     message(STATUS "HIP Flash2 SDPA engine disabled")
 endif()
 
-if(ENABLE_HIP_MLOPS_ENGINE)
-    message(STATUS "HIP kernel engine enabled")
-else()
-    message(STATUS "HIP kernel engine disabled")
-endif()
-
 list(
     PREPEND
     HIPDNN_WARNING_COMPILE_OPTIONS
@@ -292,6 +315,18 @@ if(NOT TARGET hipdnn_plugin_sdk)
     # Drop a stale cached table path so an older SDK Config cannot be answered by it.
     unset(HIPDNN_PLUGIN_SDK_GPU_GENERIC_TARGETS_JSON CACHE)
     find_package(hipdnn_plugin_sdk CONFIG REQUIRED)
+    # The ingestor's SDK headers are installed only by a hipDNN built with it, so a hipDNN
+    # installed before the ingestor became the default fails here rather than mid-build.
+    if(HIPDNN_ENABLE_KERNEL_INGESTOR
+       AND DEFINED HIPDNN_PLUGIN_SDK_ENABLE_KERNEL_INGESTOR
+       AND NOT HIPDNN_PLUGIN_SDK_ENABLE_KERNEL_INGESTOR)
+        message(FATAL_ERROR
+                "HIPDNN_ENABLE_KERNEL_INGESTOR is ON (the default), but the hipdnn_plugin_sdk "
+                "in ${hipdnn_plugin_sdk_DIR} was built without the kernel ingestor and installs "
+                "none of its headers. Build against a hipDNN configured with "
+                "HIPDNN_ENABLE_KERNEL_INGESTOR=ON (its default), or configure with "
+                "-DHIPDNN_ENABLE_KERNEL_INGESTOR=OFF.")
+    endif()
 endif()
 
 # Explicit paths: in a superbuild the root puts cmake/modules first on CMAKE_MODULE_PATH, so a
@@ -537,9 +572,8 @@ endif()
 # cross-directory support, so this project's 3.25.2 floor requires it run
 # where the tests were add_test()'d).
 if(HIPKERNELPROVIDER_ENABLE_TESTS)
-    set(HIPKERNELPROVIDER_GTEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/HIP_MLOPS_ENGINE_test_categories.yaml")
-    set(HIPKERNELPROVIDER_CTEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/HIP_MLOPS_ENGINE_test_categories_external.yaml")
-    set(HIPKERNELPROVIDER_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/HIP_MLOPS_ENGINE_test_categories_integration.yaml")
+    set(HIPKERNELPROVIDER_GTEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/HIP_KERNEL_PROVIDER_test_categories.yaml")
+    set(HIPKERNELPROVIDER_CTEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/HIP_KERNEL_PROVIDER_test_categories_external.yaml")
     set(HIPKERNELPROVIDER_ASM_SDPA_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/ASM_SDPA_ENGINE_test_categories_integration.yaml")
     set(HIPKERNELPROVIDER_GFX950_ATTENTION_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/hipkernel_Gfx950Attention_test_categories_integration.yaml")
     set(HIPKERNELPROVIDER_FLYDSL_SDPA_BWD_SPLIT_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/hipkernel_flydsl_sdpa_bwd_split_test_categories_integration.yaml")
@@ -556,7 +590,6 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     set(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED FALSE)
     if(EXISTS "${HIPKERNELPROVIDER_GTEST_CATEGORIES_YAML}"
        AND EXISTS "${HIPKERNELPROVIDER_CTEST_CATEGORIES_YAML}"
-       AND EXISTS "${HIPKERNELPROVIDER_INTEGRATION_CATEGORIES_YAML}"
        AND EXISTS "${HIPKERNELPROVIDER_ASM_SDPA_INTEGRATION_CATEGORIES_YAML}"
        AND EXISTS "${HIPKERNELPROVIDER_GFX950_ATTENTION_INTEGRATION_CATEGORIES_YAML}"
        AND EXISTS "${HIPKERNELPROVIDER_FLYDSL_SDPA_BWD_SPLIT_INTEGRATION_CATEGORIES_YAML}"
@@ -573,7 +606,6 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         set(DNN_PROVIDER_CTEST_CATEGORIES_YAML "${HIPKERNELPROVIDER_CTEST_CATEGORIES_YAML}")
         set(DNN_PROVIDER_TEST_CATEGORY_YAMLS
             "${HIPKERNELPROVIDER_GTEST_CATEGORIES_YAML}"
-            "${HIPKERNELPROVIDER_INTEGRATION_CATEGORIES_YAML}"
             "${HIPKERNELPROVIDER_ASM_SDPA_INTEGRATION_CATEGORIES_YAML}"
             "${HIPKERNELPROVIDER_GFX950_ATTENTION_INTEGRATION_CATEGORIES_YAML}"
             "${HIPKERNELPROVIDER_FLYDSL_SDPA_BWD_SPLIT_INTEGRATION_CATEGORIES_YAML}"
@@ -741,8 +773,16 @@ set(HIPKERNELPROVIDER_FLYDSL_ACTIVE FALSE CACHE INTERNAL
     "The FlyDSL engines and tests are compiled (the production root has FlyDSL content)")
 
 if(HIPDNN_ENABLE_KERNEL_INGESTOR)
+    # Not REQUIRED: a build that gets the ingestor by default is told how to do without it.
     if(NOT TARGET rocm::rocm_kpack)
-        find_package(rocm-kpack CONFIG REQUIRED)
+        find_package(rocm-kpack CONFIG)
+        if(NOT rocm-kpack_FOUND)
+            message(FATAL_ERROR
+                    "HIPDNN_ENABLE_KERNEL_INGESTOR is ON (the default) and needs the rocm-kpack "
+                    "package (rocm::rocm_kpack), but find_package(rocm-kpack) found none. Add "
+                    "the ROCm install that ships it to CMAKE_PREFIX_PATH or set rocm-kpack_DIR, "
+                    "or configure with -DHIPDNN_ENABLE_KERNEL_INGESTOR=OFF.")
+        endif()
     endif()
 
     # The descriptor packer rides the ingestor gate, not the rocKE gate: it packs

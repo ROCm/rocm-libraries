@@ -66,7 +66,8 @@ from .Components.TDMFuse import tdmWavePartition
 from .SolutionStructs import Solution, isPackedIndex
 from .SolutionStructs.Problem import isFusedA2A
 from .SolutionStructs.Utilities import getMiInputType, isSubtileIterateMode
-from .SolutionStructs.segment_interleave import wave_tile_span
+from .SolutionStructs.segment_interleave import num_components as segNumComponents, \
+  read_immediate_component_reach as segReadImmediateReach
 from .AsmMemoryInstruction import MemoryInstruction
 from .Activation import ActivationModule
 from .Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
@@ -5522,6 +5523,21 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   ##############################################################################
   # Kernel Body - Subtiled version
   ##############################################################################
+  def scalarPrefetchEnable(self, kernel):
+    """gfx1250: s_prefetch_inst[_pc_rel] is a no-op unless MODE.SCALAR_PREFETCH_EN (hwreg 1, bit 24)
+    is set, so set it whenever software instruction prefetch is enabled for this kernel."""
+    module = Module("ScalarPrefetchEnable")
+    if self.states.version == (12, 5, 0):
+      swpRelEn, swpAbsEn = resolveSwInstructionPrefetch(
+          kernel.get("SwInstructionPrefetch", SW_INSTRUCTION_PREFETCH_AUTO),
+          True,
+          bool(isPersistent(kernel)),
+          kernel["ProblemType"]["DataType"].isDouble())
+      if swpRelEn or swpAbsEn:
+        module.add(SSetRegIMM32B32(dst=HWRegContainer(reg="1", value=[24, 1]), src=1,
+                                   comment="enable SCALAR_PREFETCH_EN for s_prefetch_inst"))
+    return module
+
   def kernelBodySubtile(self, kernel, tensorParametersA, tensorParametersB):
     # Store tensor params so emitter can access them for TDM descriptor reprogramming
     self.tPA = tensorParametersA
@@ -5550,6 +5566,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     module = Module("body")
     module.add(Label("ASM_Start", "Main body of the asm kernel"))
+    module.add(self.scalarPrefetchEnable(kernel))
     module.add(self.defineAndResources(kernel, tensorParametersA, tensorParametersB, tPM))
 
     # Initialize stream-k loop
@@ -7005,6 +7022,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     module = Module("body")
     module.add(Label("ASM_Start", "Main body of the asm kernel"))
+    module.add(self.scalarPrefetchEnable(kernel))
     module.add(self.defineAndResources(kernel, tensorParametersA, tensorParametersB, tPM))
     module.add(self.disableWmmaArbStall(kernel))
 
@@ -9360,22 +9378,22 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           maxOffsetMXSB += kernel["LdsOffsetA_Blk"]
           maxOffsetMetadata += kernel["LdsOffsetA_Blk"]
 
-        # Split interleave relocates B's component 1 into a separate segment (offset >= 64K), so a
-        # narrow B needs an extra LocalReadAddr register to reach it. bcontig keeps B contiguous and
-        # A's segment jump lives in the base-register value (reg+0, small immediates), so neither A
-        # nor B needs a forced extra register there -- the baseline reach reservation already covers it.
-        if kernel.get("LDSSegmentInterleave") == 1 and not kernel["LDSSegInterleaveOffsets"].get("bBaseline", False):
-          numComp = kernel["NumWaves"] // 2
-          # Only [2,2] VWB=WaveTileB/2 (1 wave/comp) needs an extra LocalReadAddr reg: it reaches comp1 via the
-          # read offset, which must span the far segment. [1,4] puts the jump in the address reg instead.
-          wavesPerCompB = kernel["MIWaveGroup"][1] // numComp
-          compColsB = kernel["MacroTile1"] // numComp
-          segILWaveSpansCompB = wave_tile_span(kernel, "B") >= compColsB
-          if wavesPerCompB == 1 and not segILWaveSpansCompB:
-            segOffsets = kernel["LDSSegInterleaveOffsets"]
-            readStride = segOffsets.get("readStrideBytesB", segOffsets["writeStrideBytes"])
-            reachB = (numComp - 1) * readStride + maxOffsetB // numComp
-            maxOffsetB = max(maxOffsetB, reachB)
+        # Split interleave relocates component 1 into a separate segment (offset >= 64K). An operand
+        # whose vIdx groups reach it through the read immediate ([2,2] VWB=WaveTileB/2, [1,1] A and B)
+        # needs extra LocalReadAddr registers. Where the jump lives in the base-register value (one
+        # wave per component, or bcontig) the baseline reach reservation already covers it.
+        if kernel.get("LDSSegmentInterleave") == 1:
+          numComp = segNumComponents(kernel)
+          segOffsets = kernel["LDSSegInterleaveOffsets"]
+          for tc in ("A", "B"):
+            lastComp = segReadImmediateReach(kernel, tc)
+            if lastComp == 0:
+              continue
+            readStride = segOffsets.get("readStrideBytes" + tc, segOffsets["writeStrideBytes"])
+            if tc == "A":
+              maxOffsetA = max(maxOffsetA, lastComp * readStride + maxOffsetA // numComp)
+            else:
+              maxOffsetB = max(maxOffsetB, lastComp * readStride + maxOffsetB // numComp)
 
         numVgprMultiplierA = maxOffsetA // maxLDSConstOffset + 1
         # maxOffsetB is an extent (last byte is maxOffsetB-1), so an exact multiple of the reach needs no extra register.

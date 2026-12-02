@@ -992,9 +992,7 @@ RocblasltContractionProblem construct_rocblaslt_problem(rocblaslt_handle        
     return problem;
 }
 
-#ifdef __cplusplus
 extern "C" {
-#endif
 
 /********************************************************************************
  * \brief Create an emulation descriptor (internal rocblaslt implementation).
@@ -3572,10 +3570,7 @@ rocblaslt_status
     }
     return rocblaslt_status_success;
 }
-
-#ifdef __cplusplus
 }
-#endif
 
 void rocblaslt_init_gemmData(rocblaslt_handle       handle,
                              rocblaslt::RocGemmType gemmType,

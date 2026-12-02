@@ -733,6 +733,8 @@ def test_a_bench_that_names_no_graph_key_cannot_collect(world, caplog, monkeypat
 )
 def test_what_cannot_be_one_model_is_refused(world, change, message):
     """A collection under another binding is refused when converted into the dataset."""
+    # The dataset is stored as Parquet.
+    pytest.importorskip("pyarrow")
     from uhd_gen.dataset import store
 
     first = _collect(world, "first", device="board-a")
@@ -1044,6 +1046,8 @@ def test_a_run_can_train_on_some_contributions_of_a_dataset(world, evaluator):
 
 def test_training_reads_the_stored_table_and_a_subset_computes_the_same(tmp_path):
     """load_dataset's rows from training.parquet equal those computed from the history."""
+    # The stored training table is Parquet.
+    pytest.importorskip("pyarrow")
     from uhd_gen import generate
     from uhd_gen.dataset import store
 
@@ -1112,6 +1116,8 @@ def test_training_reads_the_stored_table_and_a_subset_computes_the_same(tmp_path
 def test_a_training_table_the_manifest_does_not_describe_is_not_read(tmp_path):
     """A write interrupted after training.parquet but before the manifest leaves a table the
     manifest does not describe; training recomputes rather than trusting it."""
+    # The stored training table is Parquet.
+    pytest.importorskip("pyarrow")
     import pandas as pd
     from uhd_gen import generate
     from uhd_gen.dataset import store
