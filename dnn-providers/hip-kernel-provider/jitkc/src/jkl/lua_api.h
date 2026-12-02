@@ -92,6 +92,7 @@ struct lua_Debug
     unsigned char nparams = 0;
     char isvararg = 0;
     char istailcall = 0;
+    // NOLINTNEXTLINE(modernize-avoid-c-arrays): the API's field; the front end reads it as a C string
     char short_src[LUA_IDSIZE] = {};
     size_t i_ci = 0; // the frame (private)
 };
@@ -107,7 +108,7 @@ struct luaL_Reg
 lua_State* lua_newstate(lua_Alloc f, void* ud);
 void lua_close(lua_State* l);
 lua_Alloc lua_getallocf(lua_State* l, void** ud);
-void lua_sethook(lua_State* l, lua_Hook f, int mask, int count);
+void lua_sethook(lua_State* l, lua_Hook f, int eventMask, int instructions);
 
 // ---- stack
 int lua_absindex(lua_State* l, int idx);

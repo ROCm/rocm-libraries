@@ -16,7 +16,8 @@ code:
   end)
 ```
 
-- Header: `key: value` lines and `#` comments before `code:`. `language` defaults to `lua` (the only one).
+- Header: `key: value` lines and `#` comments before `code:`. `language` defaults to `lua` (the only one): jkl,
+  jitkc's kernel language, a source-compatible subset of Lua 5.4 (`jkl.md`).
   Other keys are kept but unused today; `kernel:` is documentation.
 - `code:` must be alone on its line (`code: |` is accepted). Everything after it is code; the common
   indentation is removed, so indent the block under `code:`.

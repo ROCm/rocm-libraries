@@ -11,6 +11,10 @@ descriptor defaults and knob vectors from a gate corpus (tools/frontend_gate.py 
 cases and the scripts in tests/jkl/cases/.
 
   differential.py MOCK_JKL MOCK_ORACLE [--corpus corpus.jsonl] [--per-desc N] [-j N] [--show N]
+  differential.py MOCK_JKL --expected tests/jkl/cases/semantics.expected      # the cases against stored outputs
+  differential.py MOCK_JKL MOCK_ORACLE --cases-only --write-expected FILE     # store the oracle's outputs
+
+The stored outputs (semantics.expected, written from the oracle) keep the cases checkable without Lua in the tree.
 """
 import argparse
 import concurrent.futures as cf
@@ -103,7 +107,14 @@ def main():
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("jkl")
-    ap.add_argument("oracle")
+    ap.add_argument("oracle", nargs="?")
+    ap.add_argument(
+        "--expected",
+        help="compare the cases with these stored outputs instead of an oracle",
+    )
+    ap.add_argument(
+        "--write-expected", help="write the oracle's outputs of the cases to this file"
+    )
     ap.add_argument("--corpus")
     ap.add_argument("--per-desc", type=int, default=40)
     ap.add_argument("-j", type=int, default=2)
@@ -204,9 +215,29 @@ def main():
                 )
             )
 
-    def one(c):
-        return c, run(a.jkl, c[3]), run(a.oracle, c[3])
+    stored = None
+    if a.expected:
+        stored = json.load(open(a.expected))
+        cases = [c for c in cases if c[0].startswith("cases/")]
+        missing = sorted(set(c[0] for c in cases) - set(stored))
+        if missing:
+            print("no stored output for: " + ", ".join(missing))
+            return 1
 
+    def one(c):
+        if a.write_expected:
+            return c, "", run(a.oracle, c[3])
+        ref = stored[c[0]] if stored is not None else run(a.oracle, c[3])
+        return c, run(a.jkl, c[3]), ref
+
+    if a.write_expected:
+        with cf.ThreadPoolExecutor(a.j) as ex:
+            out = {
+                c[0]: oo for c, _, oo in ex.map(one, cases) if c[0].startswith("cases/")
+            }
+        json.dump(out, open(a.write_expected, "w"), indent=0, sort_keys=True)
+        print("wrote %d outputs to %s" % (len(out), a.write_expected))
+        return 0
     diffs = []
     same = 0
     with cf.ThreadPoolExecutor(a.j) as ex:

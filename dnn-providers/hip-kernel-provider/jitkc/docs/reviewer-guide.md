@@ -9,7 +9,8 @@ jitkc is hipDNN's internal just-in-time (JIT) kernel compiler. It takes two inpu
 
 - a **descriptor** (`.jitkcd.json`): the kernel's contract. It declares the parameters, the knobs and their legal
   values, constraints, applicability, launch geometry and fusion hooks.
-- a **kernel source file** (`.jitkc`): a Lua `code:` section that builds the kernel at compile time.
+- a **kernel source file** (`.jitkc`): a `code:` section in jkl, jitkc's Lua-inspired kernel language
+  ([kb/language/jkl.md](../kb/language/jkl.md)), that builds the kernel at compile time.
 
 Given knob values, a target such as `gfx942`, and optionally a fusion request, jitkc produces an AMD code object
 (HSACO) and the metadata needed to launch it. The same inputs always produce the same bytes.
@@ -23,7 +24,7 @@ configured with `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON`, which is off by default.
 
 | Part | Where | What it does |
 |---|---|---|
-| Compiler core | `src/` | Lua front end, BIR (jitkc's intermediate representation), fusion, code generation through the LLVM C API, the final link through comgr |
+| Compiler core | `src/` | The front end and its kernel-language interpreter (`src/jkl`, or the vendored Lua with `JITKC_FRONTEND=lua`), BIR (jitkc's intermediate representation), fusion, code generation through the LLVM C API, the final link through comgr |
 | C API | `include/jitkc/jitkc.h` | The public interface: load, check, compile, cache, pack arguments, launch. Links no LLVM |
 | Compile worker | `jitkc-worker` (`tools/jitkc_worker.cpp`) | A sandboxed, supervised process that runs every compile, so a compiler crash or hang never takes down the host |
 | Command line | `jitkc` (`tools/jitkc.cpp`) | Compiles to files, checks knobs, enumerates variants; `jitkc hipdnn` writes hipDNN descriptor files, for JIT or prebuilt (`--aot`) |
@@ -96,8 +97,11 @@ GPU tests compile for and run on `JITKC_TEST_TARGET` (default `gfx1151`). Set it
 
 - **GPU validation.** The branch tip has not yet been validated on gfx950, gfx942 and gfx1151 (AOT objects, JIT
   fallback, the provider's jitkc lanes). It is a landing gate in the [plan](wip/plan.md).
-- **The kernel language.** Kernel sources run in a vendored Lua 5.4.7, which may need third-party approval.
-  Whether to keep or replace it is an [open decision](wip/open-decisions.md#the-kernel-language-and-embedded-lua).
+- **The kernel language.** Kernel sources are written in jkl, a source-compatible subset of Lua 5.4
+  ([kb/language/jkl.md](../kb/language/jkl.md)). jitkc's own interpreter (`src/jkl`, `-DJITKC_FRONTEND=jkl`) and the
+  vendored Lua 5.4.7 (`third_party/lua`, `-DJITKC_FRONTEND=lua`, which may need third-party approval) both run it,
+  with identical output (`tools/frontend_gate.py`). Removing the vendored Lua is the remaining step of the
+  [open decision](wip/open-decisions.md#the-kernel-language-and-embedded-lua).
 - **Bundle files and the descriptor loader.** A prebuilt catalog ships its jitkc descriptor and
   `jitkc_modules/digests.json` beside the hipDNN descriptors; hipDNN's loader logs one warning for each per catalog
   load, because neither is a hipDNN descriptor type.

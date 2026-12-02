@@ -16,7 +16,7 @@ namespace jitkc::jkl
 namespace
 {
 
-constexpr std::array<const char*, static_cast<size_t>(Event::COUNT_)> EVENT_NAMES
+constexpr std::array<const char*, static_cast<size_t>(Event::COUNT)> EVENT_NAMES
     = {"__index", "__newindex", "__add",  "__sub",       "__mul",    "__mod",  "__pow",
        "__div",   "__idiv",     "__band", "__bor",       "__bxor",   "__shl",  "__shr",
        "__unm",   "__bnot",     "__lt",   "__le",        "__concat", "__call", "__eq",
@@ -313,7 +313,7 @@ void State::destroy(Obj* o) noexcept
     case Tag::CLOSURE:
     {
         auto* c = static_cast<Closure*>(o);
-        std::vector<Cell*> ups = std::move(c->up);
+        const std::vector<Cell*> ups = std::move(c->up);
         Chunk* ck = c->chunk;
         c->~Closure();
         for(Cell* u : ups)
@@ -609,7 +609,7 @@ void State::enterCLevel()
     }
 }
 
-std::string State::where(int level)
+std::string State::where(int level) const
 {
     size_t i = 0;
     if(frameAt(level, i))
@@ -745,9 +745,9 @@ void State::moveResults(size_t dst, size_t first, int nresults)
     else
     {
         stack.resize(dst + static_cast<size_t>(nresults));
-        for(size_t i = n; i < static_cast<size_t>(nresults); ++i)
+        for(auto i = static_cast<ptrdiff_t>(n); i < nresults; ++i)
         {
-            stack[dst + i] = Value();
+            stack[dst + static_cast<size_t>(i)] = Value();
         }
     }
 }
@@ -836,7 +836,7 @@ void State::runLua(size_t funcIdx, int nresults, const CallSite* site)
                 s = Value::object(newCell(std::move(s)));
             }
         }
-        Flow fl = exec(p->body, f);
+        const Flow fl = exec(p->body, f);
         size_t first = stack.size();
         if(fl == Flow::TAIL)
         {
@@ -861,7 +861,7 @@ void State::runLua(size_t funcIdx, int nresults, const CallSite* site)
             callNoCount(cf, MULTRET, &ts); // a host function runs above this frame
             first = cf;
         }
-        else if(fl == Flow::RETURN)
+        if(fl == Flow::RETURN)
         {
             first = _retFirst;
         }
@@ -908,7 +908,7 @@ int State::load(std::string_view src, const std::string& chunkName)
     try
     {
         Chunk* ck = newChunk();
-        Value hold = Value::object(ck);
+        const Value hold = Value::object(ck); // keeps the chunk alive while it parses
         parseChunk(this, ck, src, chunkName);
         Value f = newClosure(ck->main, ck);
         f.closure()->up.push_back(newCell(globals));
@@ -1337,7 +1337,7 @@ Value State::length(const Value& v, const Expr* name)
     {
         return Value::integer(static_cast<int64_t>(v.str()->len));
     }
-    Value tm = metaField(v, Event::LEN);
+    const Value tm = metaField(v, Event::LEN);
     if(!tm.isNil())
     {
         return callMeta(tm, v, v, Event::LEN);
@@ -1520,8 +1520,8 @@ Value State::makeTable(const Expr* e, Frame& f)
         }
         if(it.key != nullptr)
         {
-            Value k = eval(it.key, f);
-            Value v = eval(it.val, f);
+            const Value k = eval(it.key, f);
+            const Value v = eval(it.val, f);
             setLine(f, it.line);
             rawSet(t, k, v);
         }
@@ -1667,31 +1667,31 @@ Value State::eval(const Expr* e, Frame& f)
         return makeTable(e, f);
     case EK::ARITH:
     {
-        Value a = eval(e->a, f);
-        Value b = eval(e->b, f);
+        const Value a = eval(e->a, f);
+        const Value b = eval(e->b, f);
         setLine(f, e->line);
         return arith(e->op, a, b, e->a, e->b);
     }
     case EK::CMP:
     {
-        Value a = eval(e->a, f);
-        Value b = eval(e->b, f);
+        const Value a = eval(e->a, f);
+        const Value b = eval(e->b, f);
         setLine(f, e->line);
         return Value::boolean(compare(e->op, a, b));
     }
     case EK::AND:
     {
-        Value a = eval(e->a, f);
+        const Value a = eval(e->a, f);
         return a.truthy() ? eval(e->b, f) : a;
     }
     case EK::OR:
     {
-        Value a = eval(e->a, f);
+        const Value a = eval(e->a, f);
         return a.truthy() ? a : eval(e->b, f);
     }
     case EK::UNARY:
     {
-        Value a = eval(e->a, f);
+        const Value a = eval(e->a, f);
         setLine(f, e->line);
         return unary(e->op, a, e->a);
     }
@@ -1712,8 +1712,8 @@ Value State::eval(const Expr* e, Frame& f)
         return f.cl->up[static_cast<size_t>(e->up)]->v;
     case EK::INDEX:
     {
-        Value o = eval(e->a, f);
-        Value k = eval(e->b, f);
+        const Value o = eval(e->a, f);
+        const Value k = eval(e->b, f);
         setLine(f, e->line);
         return index(o, k, e->a);
     }
@@ -1802,9 +1802,9 @@ void State::pushAdjusted(const std::vector<Expr*>& exprs, size_t want, Frame& f)
 
 State::Flow State::execNumFor(const Stat* s, Frame& f)
 {
-    Value init = eval(s->exprs[0], f);
-    Value limit = eval(s->exprs[1], f);
-    Value stepv = s->exprs.size() > 2 ? eval(s->exprs[2], f) : Value::integer(1);
+    const Value init = eval(s->exprs[0], f);
+    const Value limit = eval(s->exprs[1], f);
+    const Value stepv = s->exprs.size() > 2 ? eval(s->exprs[2], f) : Value::integer(1);
     setLine(f, s->line2);
     const LocalVar* var = s->vars[0];
     const auto forError = [&](const Value& o, const char* what) {
@@ -1927,8 +1927,8 @@ State::Flow State::execGenFor(const Stat* s, Frame& f)
 {
     const size_t top0 = stack.size();
     pushAdjusted(s->exprs, 3, f);
-    Value fn = stack[top0];
-    Value st = stack[top0 + 1];
+    const Value fn = stack[top0];
+    const Value st = stack[top0 + 1];
     Value ctl = stack[top0 + 2];
     stack.resize(top0);
     const size_t nv = s->vars.size();
@@ -2109,7 +2109,7 @@ bool State::frameAt(int level, size_t& ciIndex) const
     return true;
 }
 
-State::FrameInfo State::functionInfo(const Value& f) const
+State::FrameInfo State::functionInfo(const Value& f)
 {
     FrameInfo fi;
     if(f.tag() == Tag::CLOSURE)
@@ -2142,7 +2142,7 @@ State::FrameInfo State::frameInfo(size_t ciIndex) const
     return fi;
 }
 
-std::string State::globalFuncName(const Value& f)
+std::string State::globalFuncName(const Value& f) const
 {
     if(!loaded.isTable())
     {

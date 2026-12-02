@@ -232,8 +232,15 @@ public:
     // Identity of a reference value (for raw equality and table keys).
     const void* identity() const
     {
-        return isObj() ? static_cast<const void*>(_u.o)
-                       : (_tag == Tag::HOSTFN ? reinterpret_cast<const void*>(_u.f) : _u.p);
+        if(isObj())
+        {
+            return _u.o;
+        }
+        if(_tag == Tag::HOSTFN)
+        {
+            return reinterpret_cast<const void*>(_u.f);
+        }
+        return _u.p;
     }
 
 private:

@@ -5,6 +5,8 @@
 // deterministic).
 #include "jkl/lua_api.h"
 
+#include <array>
+
 #include "jkl/number.h"
 
 #include <cmath>
@@ -266,16 +268,19 @@ int mathAtan(lua_State* l)
 // NOLINTBEGIN(readability-identifier-naming)
 int luaopen_math(lua_State* l)
 {
-    static const luaL_Reg FUNCS[]
-        = {{"abs", mathAbs},           {"ceil", mathCeil},         {"floor", mathFloor},
-           {"fmod", mathFmod},         {"modf", mathModf},         {"max", mathMax},
-           {"min", mathMin},           {"tointeger", mathToint},   {"type", mathType},
-           {"ult", mathUlt},           {"log", mathLog},           {"exp", mathUnary<cexp>},
-           {"sqrt", mathUnary<csqrt>}, {"sin", mathUnary<csin>},   {"cos", mathUnary<ccos>},
-           {"tan", mathUnary<ctan>},   {"asin", mathUnary<casin>}, {"acos", mathUnary<cacos>},
-           {"atan", mathAtan},         {nullptr, nullptr}};
+    static const auto FUNCS = std::to_array<luaL_Reg>(
+        {{.name = "abs", .func = mathAbs},           {.name = "ceil", .func = mathCeil},
+         {.name = "floor", .func = mathFloor},       {.name = "fmod", .func = mathFmod},
+         {.name = "modf", .func = mathModf},         {.name = "max", .func = mathMax},
+         {.name = "min", .func = mathMin},           {.name = "tointeger", .func = mathToint},
+         {.name = "type", .func = mathType},         {.name = "ult", .func = mathUlt},
+         {.name = "log", .func = mathLog},           {.name = "exp", .func = mathUnary<cexp>},
+         {.name = "sqrt", .func = mathUnary<csqrt>}, {.name = "sin", .func = mathUnary<csin>},
+         {.name = "cos", .func = mathUnary<ccos>},   {.name = "tan", .func = mathUnary<ctan>},
+         {.name = "asin", .func = mathUnary<casin>}, {.name = "acos", .func = mathUnary<cacos>},
+         {.name = "atan", .func = mathAtan},         {.name = nullptr, .func = nullptr}});
     lua_createtable(l, 0, 24);
-    luaL_setfuncs(l, FUNCS, 0);
+    luaL_setfuncs(l, FUNCS.data(), 0);
     lua_pushnumber(l, std::numbers::pi);
     lua_setfield(l, -2, "pi");
     lua_pushnumber(l, HUGE_VAL);

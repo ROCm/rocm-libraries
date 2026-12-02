@@ -142,15 +142,15 @@ void hookTrampoline(State* s, void* /*ar*/)
 }
 } // namespace
 
-void lua_sethook(lua_State* l, lua_Hook f, int mask, int count)
+void lua_sethook(lua_State* l, lua_Hook f, int eventMask, int instructions)
 {
-    if(f == nullptr || (mask & LUA_MASKCOUNT) == 0 || count <= 0)
+    if(f == nullptr || (eventMask & LUA_MASKCOUNT) == 0 || instructions <= 0)
     {
         l->setHook(nullptr, 0);
         return;
     }
     l->setHookTarget(reinterpret_cast<State::GenericFn>(f));
-    l->setHook(&hookTrampoline, count);
+    l->setHook(&hookTrampoline, instructions);
 }
 
 // ================================================================ stack
@@ -817,7 +817,7 @@ int lua_getinfo(lua_State* l, const char* what, lua_Debug* ar)
     {
         fn = at(l, -1);
         lua_pop(l, 1);
-        fi = l->functionInfo(fn);
+        fi = State::functionInfo(fn);
         ++what;
     }
     else

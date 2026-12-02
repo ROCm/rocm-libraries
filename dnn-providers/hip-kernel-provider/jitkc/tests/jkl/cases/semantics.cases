@@ -151,6 +151,17 @@ for i = 3, 1.5, -1 do s[#s + 1] = i end
 for i = 1, math.huge do if i > 3 then break end s[#s + 1] = i end
 for i = "2", 3 do s[#s + 1] = i end
 print(table.concat(s, " "))
+-- @@ int_floor_div
+print(-7 // 2, 7 // -2, -7 // -2, -6 // 3, 7 // 2, -7 % 2, 7 % -2, -7 % -2, 6 % -3, math.maxinteger // -1, 1 // math.mininteger)
+-- @@ for_steps
+local s = {}
+for i = 1, 10, 3 do s[#s + 1] = i end
+for i = 10, 1, -4 do s[#s + 1] = i end
+for i = 0, 100, 25 do s[#s + 1] = i end
+for i = -5, -20, -7 do s[#s + 1] = i end
+for i = 1, 2, math.maxinteger do s[#s + 1] = i end
+for i = 0.5, 2, 0.75 do s[#s + 1] = i end
+print(table.concat(s, " "))
 -- @@ idiv_zero
 print(1 // 0)
 -- @@ mod_zero

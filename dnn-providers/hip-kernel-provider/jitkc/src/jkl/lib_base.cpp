@@ -5,6 +5,8 @@
 // collectgarbage, warn, _VERSION (kernel code has no protected calls, no code loading and no collector control).
 #include "jkl/lua_api.h"
 
+#include <array>
+
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -99,7 +101,7 @@ int basePairs(lua_State* l)
 
 int ipairsAux(lua_State* l)
 {
-    const lua_Integer i
+    const auto i
         = static_cast<lua_Integer>(static_cast<lua_Unsigned>(luaL_checkinteger(l, 2)) + 1U);
     lua_pushinteger(l, i);
     return lua_geti(l, 1, i) == LUA_TNIL ? 1 : 2;
@@ -253,7 +255,7 @@ int baseTonumber(lua_State* l)
         luaL_checktype(l, 1, LUA_TSTRING);
         size_t len = 0;
         const char* s = lua_tolstring(l, 1, &len);
-        if(!(2 <= base && base <= 36))
+        if(base < 2 || base > 36)
         {
             luaL_argerror(l, 2, "base out of range");
         }
@@ -292,24 +294,25 @@ int baseType(lua_State* l)
 int luaopen_base(lua_State* l)
 {
     lua_pushglobaltable(l);
-    static const luaL_Reg FUNCS[] = {{"assert", baseAssert},
-                                     {"error", baseError},
-                                     {"getmetatable", baseGetmetatable},
-                                     {"ipairs", baseIpairs},
-                                     {"next", baseNext},
-                                     {"pairs", basePairs},
-                                     {"print", basePrint},
-                                     {"rawequal", baseRawequal},
-                                     {"rawlen", baseRawlen},
-                                     {"rawget", baseRawget},
-                                     {"rawset", baseRawset},
-                                     {"select", baseSelect},
-                                     {"setmetatable", baseSetmetatable},
-                                     {"tonumber", baseTonumber},
-                                     {"tostring", baseTostring},
-                                     {"type", baseType},
-                                     {nullptr, nullptr}};
-    luaL_setfuncs(l, FUNCS, 0);
+    static const auto FUNCS
+        = std::to_array<luaL_Reg>({{.name = "assert", .func = baseAssert},
+                                   {.name = "error", .func = baseError},
+                                   {.name = "getmetatable", .func = baseGetmetatable},
+                                   {.name = "ipairs", .func = baseIpairs},
+                                   {.name = "next", .func = baseNext},
+                                   {.name = "pairs", .func = basePairs},
+                                   {.name = "print", .func = basePrint},
+                                   {.name = "rawequal", .func = baseRawequal},
+                                   {.name = "rawlen", .func = baseRawlen},
+                                   {.name = "rawget", .func = baseRawget},
+                                   {.name = "rawset", .func = baseRawset},
+                                   {.name = "select", .func = baseSelect},
+                                   {.name = "setmetatable", .func = baseSetmetatable},
+                                   {.name = "tonumber", .func = baseTonumber},
+                                   {.name = "tostring", .func = baseTostring},
+                                   {.name = "type", .func = baseType},
+                                   {.name = nullptr, .func = nullptr}});
+    luaL_setfuncs(l, FUNCS.data(), 0);
     lua_pushvalue(l, -1);
     lua_setfield(l, -2, "_G");
     return 1;

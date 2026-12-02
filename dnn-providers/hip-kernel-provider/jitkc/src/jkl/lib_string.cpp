@@ -16,6 +16,7 @@
 #include <cstring>
 #include <limits>
 #include <string>
+#include <utility>
 
 namespace
 {
@@ -40,7 +41,7 @@ lua_Integer posRelat(lua_Integer pos, size_t len)
 lua_Integer endPos(lua_State* l, int arg, lua_Integer def, size_t len)
 {
     const lua_Integer pos = luaL_optinteger(l, arg, def);
-    if(pos > static_cast<lua_Integer>(len))
+    if(std::cmp_greater(pos, len))
     {
         return static_cast<lua_Integer>(len);
     }
@@ -178,7 +179,7 @@ int strChar(lua_State* l)
     for(int i = 1; i <= n; ++i)
     {
         const lua_Integer c = luaL_checkinteger(l, i);
-        if(static_cast<lua_Unsigned>(c) > 255U)
+        if(c < 0 || c > 255)
         {
             luaL_argerror(l, i, "value out of range");
         }
@@ -357,8 +358,15 @@ int strFormat(lua_State* l)
         case 'X':
         {
             const lua_Integer n = luaL_checkinteger(l, arg);
-            const char* flags
-                = (conv == 'd' || conv == 'i') ? "-+0 " : (conv == 'u' ? "-0" : "-#0");
+            const char* flags = "-#0"; // o, x, X
+            if(conv == 'd' || conv == 'i')
+            {
+                flags = "-+0 ";
+            }
+            else if(conv == 'u')
+            {
+                flags = "-0";
+            }
             checkFormat(l, form, flags, true);
             form.insert(form.size() - 1, "ll");
             std::snprintf(buf.data(), buf.size(), form.c_str(), static_cast<long long>(n));
@@ -521,29 +529,29 @@ int arithUnm(lua_State* l)
 // NOLINTBEGIN(readability-identifier-naming)
 int luaopen_string(lua_State* l)
 {
-    static const luaL_Reg FUNCS[] = {{"byte", strByte},
-                                     {"char", strChar},
-                                     {"format", strFormat},
-                                     {"len", strLen},
-                                     {"lower", strLower},
-                                     {"rep", strRep},
-                                     {"reverse", strReverse},
-                                     {"sub", strSub},
-                                     {"upper", strUpper},
-                                     {nullptr, nullptr}};
-    static const luaL_Reg META[] = {{"__add", arithAdd},
-                                    {"__sub", arithSub},
-                                    {"__mul", arithMul},
-                                    {"__mod", arithMod},
-                                    {"__pow", arithPow},
-                                    {"__div", arithDiv},
-                                    {"__idiv", arithIdiv},
-                                    {"__unm", arithUnm},
-                                    {nullptr, nullptr}};
+    static const auto FUNCS = std::to_array<luaL_Reg>({{.name = "byte", .func = strByte},
+                                                       {.name = "char", .func = strChar},
+                                                       {.name = "format", .func = strFormat},
+                                                       {.name = "len", .func = strLen},
+                                                       {.name = "lower", .func = strLower},
+                                                       {.name = "rep", .func = strRep},
+                                                       {.name = "reverse", .func = strReverse},
+                                                       {.name = "sub", .func = strSub},
+                                                       {.name = "upper", .func = strUpper},
+                                                       {.name = nullptr, .func = nullptr}});
+    static const auto META = std::to_array<luaL_Reg>({{.name = "__add", .func = arithAdd},
+                                                      {.name = "__sub", .func = arithSub},
+                                                      {.name = "__mul", .func = arithMul},
+                                                      {.name = "__mod", .func = arithMod},
+                                                      {.name = "__pow", .func = arithPow},
+                                                      {.name = "__div", .func = arithDiv},
+                                                      {.name = "__idiv", .func = arithIdiv},
+                                                      {.name = "__unm", .func = arithUnm},
+                                                      {.name = nullptr, .func = nullptr}});
     lua_createtable(l, 0, 9);
-    luaL_setfuncs(l, FUNCS, 0);
+    luaL_setfuncs(l, FUNCS.data(), 0);
     lua_createtable(l, 0, 9);
-    luaL_setfuncs(l, META, 0);
+    luaL_setfuncs(l, META.data(), 0);
     lua_pushvalue(l, -2);
     lua_setfield(l, -2, "__index");
     lua_pushstring(l, "");

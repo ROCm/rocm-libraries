@@ -21,6 +21,8 @@
 #include "jkl/interp.h"
 
 #include <algorithm>
+#include <ranges>
+#include <utility>
 
 namespace jitkc::jkl
 {
@@ -32,11 +34,7 @@ constexpr int MAX_VARS = 200;
 constexpr int MAX_UPVALS = 255;
 constexpr int UNARY_PRIORITY = 12;
 
-struct BinPrio
-{
-    int left;
-    int right;
-};
+using BinPrio = std::pair<int, int>; // left and right priority
 
 class Parser
 {
@@ -253,27 +251,18 @@ private:
     }
 
     // Resolves `name` in function `fs`: a local (returns it), an upvalue (sets up), or nothing.
-    LocalVar* findLocal(FuncState* fs, const std::string& name)
+    static LocalVar* findLocal(FuncState* fs, const std::string& name)
     {
-        for(auto it = fs->actives.rbegin(); it != fs->actives.rend(); ++it)
-        {
-            if((*it)->name == name)
-            {
-                return *it;
-            }
-        }
-        return nullptr;
+        const auto innermostFirst = fs->actives | std::views::reverse;
+        const auto it = std::ranges::find_if(innermostFirst,
+                                             [&](const LocalVar* v) { return v->name == name; });
+        return it == innermostFirst.end() ? nullptr : *it;
     }
-    int findUpval(FuncState* fs, const std::string& name)
+    static int findUpval(FuncState* fs, const std::string& name)
     {
-        for(size_t i = 0; i < fs->f->ups.size(); ++i)
-        {
-            if(fs->f->ups[i].name == name)
-            {
-                return static_cast<int>(i);
-            }
-        }
-        return -1;
+        const auto& ups = fs->f->ups;
+        const auto it = std::ranges::find_if(ups, [&](const UpDesc& u) { return u.name == name; });
+        return it == ups.end() ? -1 : static_cast<int>(it - ups.begin());
     }
     int newUpval(FuncState* fs, UpDesc d)
     {
@@ -638,7 +627,7 @@ private:
         s->line2 = _lx.lastLine(); // the loop's preparation
         BlockCnt bl;
         enterBlock(bl, false);
-        std::vector<LocalVar*> vs(s->vars.begin(), s->vars.begin() + nvars);
+        const std::vector<LocalVar*> vs(s->vars.begin(), s->vars.begin() + nvars);
         activate(vs);
         s->blocks.push_back(parseBlockBody());
         leaveBlock();
@@ -1161,12 +1150,12 @@ private:
         }
         Op op{};
         BinPrio p{};
-        while(binaryOp(_lx.t().tok, op, p) && p.left > limit)
+        while(binaryOp(_lx.t().tok, op, p) && p.first > limit)
         {
             const int line = _lx.line();
             _lx.next();
             discharge(v); // the left operand is needed at the operator
-            Expr* v2 = subExpr(p.right);
+            Expr* v2 = subExpr(p.second);
             discharge(v2);
             Expr* e = nullptr;
             switch(op)

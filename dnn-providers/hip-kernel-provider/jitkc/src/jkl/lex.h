@@ -12,10 +12,10 @@ namespace jitkc::jkl
 {
 
 // Token codes: single characters are their own code (< 256); the rest follow.
+constexpr int TK_FIRST = 257;
 enum Tok : int
 {
-    TK_FIRST = 257,
-    TK_AND = TK_FIRST,
+    TK_AND = 257,
     TK_BREAK,
     TK_DO,
     TK_ELSE,

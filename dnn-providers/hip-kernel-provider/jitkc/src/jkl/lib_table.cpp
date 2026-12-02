@@ -1,15 +1,13 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 // jkl table library: concat, insert, move, pack, remove, sort (sort_lua_derived.cpp), unpack.
+#include "jkl/lib.h"
 #include "jkl/lua_api.h"
+
+#include <array>
 
 #include <climits>
 #include <string>
-
-namespace jitkc::jkl
-{
-int tableSort(lua_State* l); // sort_lua_derived.cpp
-} // namespace jitkc::jkl
 
 namespace
 {
@@ -73,7 +71,7 @@ int tblConcat(lua_State* l)
 
 int tblInsert(lua_State* l)
 {
-    const lua_Integer e
+    const auto e
         = static_cast<lua_Integer>(static_cast<lua_Unsigned>(tableLen(l, 1, true, true)) + 1U);
     lua_Integer pos = 0;
     switch(lua_gettop(l))
@@ -131,7 +129,7 @@ int tblMove(lua_State* l)
     luaL_checktype(l, tt, LUA_TTABLE);
     if(e >= f)
     {
-        if(!(f > 0 || e < LLONG_MAX + f))
+        if(f <= 0 && e >= LLONG_MAX + f)
         {
             luaL_argerror(l, 3, "too many elements to move");
         }
@@ -183,8 +181,8 @@ int tblUnpack(lua_State* l)
     {
         return 0;
     }
-    lua_Unsigned n = static_cast<lua_Unsigned>(e) - static_cast<lua_Unsigned>(i);
-    if(n >= static_cast<unsigned int>(INT_MAX) || lua_checkstack(l, static_cast<int>(++n)) == 0)
+    const lua_Unsigned n = static_cast<lua_Unsigned>(e) - static_cast<lua_Unsigned>(i) + 1U;
+    if(n > static_cast<unsigned int>(INT_MAX) || lua_checkstack(l, static_cast<int>(n)) == 0)
     {
         return luaL_error(l, "too many results to unpack");
     }
@@ -201,16 +199,17 @@ int tblUnpack(lua_State* l)
 // NOLINTBEGIN(readability-identifier-naming)
 int luaopen_table(lua_State* l)
 {
-    static const luaL_Reg FUNCS[] = {{"concat", tblConcat},
-                                     {"insert", tblInsert},
-                                     {"pack", tblPack},
-                                     {"unpack", tblUnpack},
-                                     {"remove", tblRemove},
-                                     {"move", tblMove},
-                                     {"sort", jitkc::jkl::tableSort},
-                                     {nullptr, nullptr}};
+    static const auto FUNCS
+        = std::to_array<luaL_Reg>({{.name = "concat", .func = tblConcat},
+                                   {.name = "insert", .func = tblInsert},
+                                   {.name = "pack", .func = tblPack},
+                                   {.name = "unpack", .func = tblUnpack},
+                                   {.name = "remove", .func = tblRemove},
+                                   {.name = "move", .func = tblMove},
+                                   {.name = "sort", .func = jitkc::jkl::tableSort},
+                                   {.name = nullptr, .func = nullptr}});
     lua_createtable(l, 0, 7);
-    luaL_setfuncs(l, FUNCS, 0);
+    luaL_setfuncs(l, FUNCS.data(), 0);
     return 1;
 }
 // NOLINTEND(readability-identifier-naming)

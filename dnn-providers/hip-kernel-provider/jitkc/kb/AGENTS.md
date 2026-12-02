@@ -23,6 +23,7 @@ appends journal entries as it works and promotes findings at the end (`policy/no
 | Emit hipDNN descriptors (`jitkc hipdnn`) | `language/descriptor.md` (§hipdnn, §jitkc) |
 | Use or write a module (`jitkc.import`, jitkc-std in `B/std/`) | `language/modules.md` → the module's file header |
 | A Lua error you do not understand | `language/pitfalls.md` → `language/reference.md` |
+| Which Lua features kernel code may use (jkl, the kernel language), or change the interpreter | `language/jkl.md` |
 | Run, check or time one variant (no harness) | `policy/testing.md` → the descriptor's `op` and `B/ops/<name>.json` (add the operation if the library lacks it) |
 | Pick a tolerance, or compare against another variant / an earlier object | `policy/tolerances.md` → `policy/testing.md` (a kernel's own rows and budgets: its `<kernel>.test.json`) |
 | Will this LDS access pattern conflict? | `tools/jitkc_lds.py` → `gpu/<target>.md` (§LDS banks) |

@@ -91,7 +91,7 @@ enum class Event : uint8_t
     NAME,
     METATABLE,
     PAIRS,
-    COUNT_
+    COUNT
 };
 
 class State
@@ -168,7 +168,7 @@ public:
     [[noreturn]] void throwValue(Value err);
     // A runtime error: "src:line: msg" when a language function is running.
     [[noreturn]] void runError(const std::string& msg);
-    std::string where(int level); // "src:line: " of the function at `level`, or ""
+    std::string where(int level) const; // "src:line: " of the function at `level`, or ""
     void enterCLevel();
     void leaveCLevel()
     {
@@ -218,14 +218,14 @@ public:
         bool hasName = false;
         bool tail = false;
     };
-    FrameInfo functionInfo(const Value& f) const; // "S" information of a function
+    static FrameInfo functionInfo(const Value& f); // "S" information of a function
     // Frame at `level` (0 = the running function; the host's frame is not a level). False if none.
     bool frameAt(int level, size_t& ciIndex) const;
     FrameInfo frameInfo(size_t ciIndex) const;
     // Traceback text from `level` on (luaL_traceback's format).
     std::string traceback(const std::string* msg, int level);
     // A name for a function from the loaded modules ("print", "string.sub"), or empty.
-    std::string globalFuncName(const Value& f);
+    std::string globalFuncName(const Value& f) const;
 
     // ---- hooks and budgets
     void setHook(HookFn f, int count)
@@ -333,7 +333,7 @@ private:
     bool _closing = false;
     Value _err;
     Value _memMsg;
-    std::array<Value, static_cast<size_t>(Event::COUNT_)> _events;
+    std::array<Value, static_cast<size_t>(Event::COUNT)> _events;
     HookFn _hook = nullptr;
     GenericFn _hookTarget = nullptr;
     int _hookCount = 0;

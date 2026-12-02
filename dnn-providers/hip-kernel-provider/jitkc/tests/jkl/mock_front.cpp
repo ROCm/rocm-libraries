@@ -77,7 +77,9 @@ std::string kernelLocation(lua_State* l)
         }
         else if(isKernel)
         {
-            return here + " via " + inner;
+            here += " via ";
+            here += inner;
+            return here;
         }
     }
     return inner;
@@ -125,7 +127,7 @@ std::string describe(lua_State* l, int i)
     {
         std::string s = "{";
         const int t = lua_absindex(l, i);
-        const lua_Integer n = static_cast<lua_Integer>(lua_rawlen(l, t));
+        const auto n = static_cast<lua_Integer>(lua_rawlen(l, t));
         for(lua_Integer k = 1; k <= n && k <= 8; ++k)
         {
             lua_rawgeti(l, t, k);
@@ -159,14 +161,14 @@ void record(lua_State* l, const std::string& what, int first, int last)
 
 // ---- device values
 
-template <size_t I>
+template <size_t Idx>
 int binop(lua_State* l);
 const std::array<const char*, 12> BINOPS
     = {"add", "sub", "mul", "div", "mod", "idiv", "band", "bor", "bxor", "shl", "shr", "unm"};
-template <size_t I>
+template <size_t Idx>
 int binop(lua_State* l)
 {
-    record(l, BINOPS[I], 1, 2);
+    record(l, BINOPS[Idx], 1, 2);
     const int id = pushValue(l);
     gen(l)->out += "  -> %" + std::to_string(id) + "\n";
     return 1;
@@ -194,31 +196,31 @@ int leMeta(lua_State* l)
 const std::array<const char*, 22> METHODS = {
     "type", "cast", "ucast", "bitcast", "trunc", "at", "gep", "load", "store", "extract", "insert",
     "lt",   "le",   "gt",    "ge",      "eq",    "ne", "ult", "ule",  "ugt",   "uge",     "get"};
-template <size_t I>
+template <size_t Idx>
 int method(lua_State* l)
 {
     if(luaL_testudata(l, 1, VALUE_MT) == nullptr)
     {
         return luaL_error(
-            l, "%s: expected a device value, got %s", METHODS[I], luaL_typename(l, 1));
+            l, "%s: expected a device value, got %s", METHODS[Idx], luaL_typename(l, 1));
     }
-    record(l, std::string(":") + METHODS[I], 1, lua_gettop(l));
-    if(std::strcmp(METHODS[I], "type") == 0)
+    record(l, std::string(":") + METHODS[Idx], 1, lua_gettop(l));
+    if(std::strcmp(METHODS[Idx], "type") == 0)
     {
         lua_pushstring(l, "i32");
         return 1;
     }
-    if(std::strcmp(METHODS[I], "store") == 0)
+    if(std::strcmp(METHODS[Idx], "store") == 0)
     {
         return 0;
     }
     pushValue(l);
     return 1;
 }
-template <size_t... I>
-void registerMethods(lua_State* l, std::index_sequence<I...>)
+template <size_t... Idx>
+void registerMethods(lua_State* l, std::index_sequence<Idx...> /*indices*/)
 {
-    ((lua_pushcfunction(l, method<I>), lua_setfield(l, -2, METHODS[I])), ...);
+    ((lua_pushcfunction(l, method<Idx>), lua_setfield(l, -2, METHODS[Idx])), ...);
 }
 
 int valueIndex(lua_State* l)
@@ -388,7 +390,7 @@ int bEpilogue(lua_State* l)
 
 std::string readFile(const std::string& p)
 {
-    std::ifstream f(p, std::ios::binary);
+    const std::ifstream f(p, std::ios::binary);
     std::stringstream ss;
     ss << f.rdbuf();
     return ss.str();
@@ -423,7 +425,7 @@ int bImport(lua_State* l)
     }
     // std.a.b -> <std>/a/b.lua; x.y -> <root>/x/y.lua
     std::string rel = name;
-    bool isStd = rel.rfind("std.", 0) == 0;
+    const bool isStd = rel.starts_with("std.");
     if(isStd)
     {
         rel = rel.substr(4);
@@ -444,7 +446,7 @@ int bImport(lua_State* l)
         {
             continue;
         }
-        std::ifstream f(g->roots[r] + "/" + rel);
+        const std::ifstream f(g->roots[r] + "/" + rel);
         if(f.good())
         {
             text = readFile(g->roots[r] + "/" + rel);
@@ -517,17 +519,17 @@ const std::array<const char*, 66> GENERIC = {"const",       "thread_id",
                                              "eq",          "ne",
                                              "udiv",        "urem",
                                              "ushr",        "note"};
-template <size_t I>
+template <size_t Idx>
 int generic(lua_State* l)
 {
-    record(l, GENERIC[I], 1, lua_gettop(l));
+    record(l, GENERIC[Idx], 1, lua_gettop(l));
     pushValue(l);
     return 1;
 }
-template <size_t... I>
-void registerGeneric(lua_State* l, std::index_sequence<I...>)
+template <size_t... Idx>
+void registerGeneric(lua_State* l, std::index_sequence<Idx...> /*indices*/)
 {
-    ((lua_pushcfunction(l, generic<I>), lua_setfield(l, -2, GENERIC[I])), ...);
+    ((lua_pushcfunction(l, generic<Idx>), lua_setfield(l, -2, GENERIC[Idx])), ...);
 }
 
 int lPrint(lua_State* l)
@@ -663,7 +665,7 @@ int main(int argc, char** argv)
     }
     g.roots.push_back(stdDir);
     g.roots.insert(g.roots.end(), roots.begin(), roots.end());
-    std::string text = readFile(file);
+    const std::string text = readFile(file);
     std::string code = text;
     int firstLine = 1;
     if(file.size() > 6 && file.substr(file.size() - 6) == ".jitkc")
@@ -676,7 +678,7 @@ int main(int argc, char** argv)
             const size_t e = text.find('\n', pos);
             const std::string ln
                 = text.substr(pos, e == std::string::npos ? std::string::npos : e - pos);
-            if(ln.rfind("code:", 0) == 0)
+            if(ln.starts_with("code:"))
             {
                 code = e == std::string::npos ? "" : text.substr(e + 1);
                 firstLine = line + 1;

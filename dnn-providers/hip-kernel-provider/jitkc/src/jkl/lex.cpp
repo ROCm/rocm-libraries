@@ -50,7 +50,7 @@ std::string utf8Encode(unsigned long x)
 {
     if(x < 0x80)
     {
-        return std::string(1, static_cast<char>(x));
+        return {static_cast<char>(x)};
     }
     std::array<char, 8> buf{};
     int n = 0;
@@ -254,7 +254,7 @@ unsigned long Lexer::readUtf8Esc()
     size_t drop = 4; // '\', 'u', '{' and the first digit
     saveAdvance(); // 'u'
     escCheck(cur() == '{', "missing '{' in \\u{xxxx}");
-    unsigned long r = static_cast<unsigned long>(hexDigitAt()); // at least one digit
+    auto r = static_cast<unsigned long>(hexDigitAt()); // at least one digit
     for(;;)
     {
         saveAdvance();
