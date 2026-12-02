@@ -1119,7 +1119,7 @@ TEST(ReferenceStandaloneEpilogue, SamplesGradientBiasSourceA)
 
     hostnumerics::CpuGemmInputs inputs(a.get(), b.data(), c.data(), a.get(), 0.0f, 0.0f);
     inputs.storageA = {a, M * N * sizeof(float), rocisa::DataType::Float};
-    inputs.bias = bias.data();
+    inputs.bias     = bias.data();
 
     executeReferenceGemm(
         problem, inputs, ReferenceElements::sampled(2), roc::hostnumerics::GemmBackend::Automatic);
@@ -1148,7 +1148,7 @@ TEST(ReferenceStandaloneEpilogue, SamplesGradientBiasSourceB)
 
     hostnumerics::CpuGemmInputs inputs(a.data(), b.get(), c.data(), b.get(), 0.0f, 0.0f);
     inputs.storageB = {b, M * N * sizeof(float), rocisa::DataType::Float};
-    inputs.bias = bias.data();
+    inputs.bias     = bias.data();
 
     executeReferenceGemm(
         problem, inputs, ReferenceElements::sampled(2), roc::hostnumerics::GemmBackend::Automatic);
@@ -1703,8 +1703,8 @@ TEST(ReferenceInvocationAdapter, RebasesOddPackedBatchStrides)
     auto                        packedB = pack(bValues);
     auto                        bytesA  = packedA->rawEncodedBackingStorage();
     auto                        bytesB  = packedB->rawEncodedBackingStorage();
-    std::vector<float> c(M * N * batches, 0.0f);
-    std::vector<float> d(M * N * batches, -99.0f);
+    std::vector<float>          c(M * N * batches, 0.0f);
+    std::vector<float>          d(M * N * batches, -99.0f);
     hostnumerics::CpuGemmInputs inputs(
         bytesA.data(), bytesB.data(), c.data(), d.data(), 1.0f, 0.0f);
     inputs.storageA
