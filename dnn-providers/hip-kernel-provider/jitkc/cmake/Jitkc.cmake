@@ -3,7 +3,7 @@
 # Build-time AOT for jitkc kernels (part of the jitkc CMake package: find_package(jitkc) includes it).
 #
 #   jitkc_add_aot_catalog(NAME <target> DESCRIPTOR <path.jitkcd.json> ARCHS <arch>... OUTPUT_DIR <dir>
-#                       [MANIFEST <file>] [AOT_SELECT all|defaults] [ARTIFACT_FIELDS ON|OFF] [VERIFY]
+#                       [MANIFEST <file>] [AOT_SELECT all|defaults|none] [ARTIFACT_FIELDS ON|OFF] [VERIFY]
 #                       [TEST_NAME <ctest name>] [DEPENDS <target or file>...] [JITKC <path or target>]
 #                       [CACHE_DIR <dir>])
 #
@@ -11,7 +11,9 @@
 # are `{"kind": "hsaco", "file", "symbol"}` naming content-keyed `<kernel>-<key>.co` files beside it -- the
 # form HKP's packer packs into the per-arch kpack.
 # - AOT_SELECT (default all): `defaults` compiles only the vectors whose tuning knobs are at their defaults;
-#   the rest ship as JIT UKDs in `<kernel>.kdp.json`.
+#   the rest ship as JIT UKDs in `<kernel>.kdp.json`. `none` compiles nothing: `jitkc hipdnn` without `--aot`
+#   writes every shipped vector as a JIT UKD in `<kernel>.kdp.json`, with the descriptor bundle, for an engine
+#   that compiles at plan build only. It takes neither ARTIFACT_FIELDS nor VERIFY (both describe AOT objects).
 # - ARTIFACT_FIELDS (default ON): the AOT UKDs carry the KMD fields jitkc_artifact and jitkc_descriptor, the
 #   descriptor bundle ships beside them, and every arch must be a processor (no -generic target). OFF leaves
 #   the fields out.
@@ -38,6 +40,12 @@ function(jitkc_add_aot_catalog)
                         "ARCHS;DEPENDS" ${ARGN})
   _jitkc_aot_check_args()
   _jitkc_aot_select_args(select_args fields_arg)
+  set(aot_arg --aot)
+  set(mode AOT)
+  if(JITKC_AOT_SELECT STREQUAL "none")
+    set(aot_arg)
+    set(mode JIT)
+  endif()
   get_filename_component(desc "${JITKC_DESCRIPTOR}" ABSOLUTE)
   file(READ "${desc}" desc_json)
   string(JSON kernel_name GET "${desc_json}" name)
@@ -52,13 +60,13 @@ function(jitkc_add_aot_catalog)
   add_custom_command(
     OUTPUT "${manifest}"
     BYPRODUCTS ${byproducts}
-    COMMAND "${jitkc_cmd}" hipdnn "${desc}" -o "${out}" --arch "${archs}" --aot ${select_args} ${manifest_arg}
+    COMMAND "${jitkc_cmd}" hipdnn "${desc}" -o "${out}" --arch "${archs}" ${aot_arg} ${select_args} ${manifest_arg}
             ${verify_arg} --depfile "${depfile}" ${cache_args}
     DEPENDS "${desc}" ${jitkc_dep} ${JITKC_DEPENDS}
     DEPFILE "${depfile}"
-    COMMENT "jitkc AOT: ${kernel_name} for ${archs}"
+    COMMENT "jitkc ${mode}: ${kernel_name} for ${archs}"
     VERBATIM)
-  add_custom_target(${JITKC_NAME} ALL DEPENDS "${manifest}" COMMENT "jitkc AOT catalog ${JITKC_NAME}")
+  add_custom_target(${JITKC_NAME} ALL DEPENDS "${manifest}" COMMENT "jitkc ${mode} catalog ${JITKC_NAME}")
   set_target_properties(${JITKC_NAME} PROPERTIES JITKC_AOT_DIR "${out}" JITKC_AOT_MANIFEST "${manifest}")
   if(JITKC_VERIFY)
     _jitkc_aot_verify_test("${jitkc_cmd}" "${desc}" "${out}" "${archs}" "${select_args};${manifest_arg}")
@@ -68,8 +76,8 @@ function(jitkc_add_aot_catalog)
 endfunction()
 
 # _jitkc_aot_check_args(): fails configure on a missing required argument, an unknown argument, or an
-# AOT_SELECT other than all/defaults or ARTIFACT_FIELDS other than ON/OFF. Reads the caller's parsed JITKC_*
-# variables.
+# AOT_SELECT other than all/defaults/none, ARTIFACT_FIELDS other than ON/OFF, or AOT_SELECT none with
+# ARTIFACT_FIELDS or VERIFY. Reads the caller's parsed JITKC_* variables.
 function(_jitkc_aot_check_args)
   foreach(req NAME DESCRIPTOR OUTPUT_DIR ARCHS)
     if(NOT JITKC_${req})
@@ -79,20 +87,32 @@ function(_jitkc_aot_check_args)
   if(JITKC_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR "jitkc_add_aot_catalog: unknown arguments: ${JITKC_UNPARSED_ARGUMENTS}")
   endif()
-  if(DEFINED JITKC_AOT_SELECT AND NOT JITKC_AOT_SELECT MATCHES "^(all|defaults)$")
-    message(FATAL_ERROR "jitkc_add_aot_catalog: AOT_SELECT must be all or defaults, not '${JITKC_AOT_SELECT}'")
+  if(DEFINED JITKC_AOT_SELECT AND NOT JITKC_AOT_SELECT MATCHES "^(all|defaults|none)$")
+    message(FATAL_ERROR
+            "jitkc_add_aot_catalog: AOT_SELECT must be all, defaults or none, not '${JITKC_AOT_SELECT}'")
   endif()
   if(DEFINED JITKC_ARTIFACT_FIELDS AND NOT JITKC_ARTIFACT_FIELDS MATCHES "^(ON|OFF)$")
     message(FATAL_ERROR "jitkc_add_aot_catalog: ARTIFACT_FIELDS must be ON or OFF, not '${JITKC_ARTIFACT_FIELDS}'")
+  endif()
+  if(JITKC_AOT_SELECT STREQUAL "none" AND (DEFINED JITKC_ARTIFACT_FIELDS OR JITKC_VERIFY))
+    message(FATAL_ERROR
+            "jitkc_add_aot_catalog: AOT_SELECT none compiles no object, so it takes neither ARTIFACT_FIELDS "
+            "nor VERIFY")
   endif()
 endfunction()
 
 # _jitkc_aot_select_args(<out select args> <out fields arg>): the --aot-select and --[no-]artifact-fields
 # arguments from AOT_SELECT (default all) and ARTIFACT_FIELDS (default ON). The select args include the fields arg.
+# AOT_SELECT none gives neither (a JIT-only run passes no --aot either: see jitkc_add_aot_catalog).
 function(_jitkc_aot_select_args out_select out_fields)
   set(select all)
   if(DEFINED JITKC_AOT_SELECT)
     set(select ${JITKC_AOT_SELECT})
+  endif()
+  if(select STREQUAL "none")
+    set(${out_select} "" PARENT_SCOPE)
+    set(${out_fields} "" PARENT_SCOPE)
+    return()
   endif()
   set(fields --artifact-fields)
   if(JITKC_ARTIFACT_FIELDS STREQUAL "OFF")

@@ -9,7 +9,8 @@
   byte-identical across a clean rebuild;
 - the emitted JSON: per-arch KDPs of hsaco UKDs with jitkc_artifact / jitkc_descriptor (rownorm), the JIT KDP of
   --aot-select defaults (vadd), the KMD fields, the bundle, the external manifest and its object sha256 map, no
-  build path in any descriptor;
+  build path in any descriptor; AOT_SELECT none (vaddjit): one JIT KDP of every vector, the bundle, no object,
+  and the configure errors for AOT_SELECT none with VERIFY or ARTIFACT_FIELDS;
 - the jitkc_aot_verify_* ctests pass; --verify-only passes on fresh output, writes nothing, and fails on a
   tampered object, a stray object, metadata that is not a subset of artifact.knobs, an input changed with the
   object unchanged, a bundled module removed, and two UKDs of one KDP with the same metadata tuple;
@@ -325,6 +326,67 @@ def check_vadd(build, W):
             fail("vadd: JIT KDP written without the bundled %s" % f)
     check_no_build_paths(vd, W)
     print("vadd: 2 x 3 AOT UKDs, 9 JIT UKDs")
+
+
+def check_vadd_jit(build, W):
+    """AOT_SELECT none: `jitkc hipdnn` without --aot, every shipped vector a JIT UKD, nothing compiled."""
+    vd = os.path.join(build, "aot", "vaddjit")
+    names = sorted(os.listdir(vd))
+    if any(n.endswith(".co") for n in names) or any(
+        re.match(r"vadd\..+\.kdp\.json$", n) for n in names
+    ):
+        fail("vaddjit: AOT output in a JIT-only catalog: %s" % names)
+    if "vadd.manifest.json" in names:
+        fail("vaddjit: manifest inside the descriptor tree")
+    man = load(os.path.join(build, "stamps", "vaddjit.manifest.json"))
+    if man.get("aot") or man.get("objects"):
+        fail("vaddjit: manifest records AOT objects: %s" % man)
+    kmd = load(os.path.join(vd, "vadd.kmd.json"))
+    if any(f["name"].startswith("jitkc_") for f in kmd["fields"]):
+        fail("vaddjit: KMD has jitkc_* fields")
+    ukds = load(os.path.join(vd, "vadd.kdp.json"))["kernelDescriptors"]
+    if len(ukds) != 12:
+        fail("vaddjit: %d JIT UKDs, expected 12 (3 dtypes x 4 blocks)" % len(ukds))
+    for u in ukds:
+        if u["kernel_source"] != {"kind": "jitkc", "descriptor": "vadd.jitkcd.json"}:
+            fail("vaddjit %s: %s" % (u["name"], u))
+    for f in ("vadd.jitkcd.json", "vadd.jitkc"):
+        if not os.path.isfile(os.path.join(vd, f)):
+            fail("vaddjit: no bundled %s" % f)
+    check_no_build_paths(vd, W)
+    print("vaddjit: 12 JIT UKDs, no object")
+
+
+def check_jit_only_options(W, K, cmake_gen):
+    """AOT_SELECT none takes neither VERIFY nor ARTIFACT_FIELDS: each is a configure error."""
+    for case, extra in (("verify", "VERIFY"), ("fields", "ARTIFACT_FIELDS OFF")):
+        src = os.path.join(W, "jit_options", case)
+        os.makedirs(src, exist_ok=True)
+        with open(os.path.join(src, "CMakeLists.txt"), "w", encoding="utf-8") as f:
+            f.write(
+                "cmake_minimum_required(VERSION 3.25)\n"
+                "project(jit_options LANGUAGES NONE)\n"
+                "include(%s)\n"
+                "jitkc_add_aot_catalog(NAME c DESCRIPTOR %s ARCHS gfx1151 OUTPUT_DIR out "
+                "AOT_SELECT none %s JITKC jitkc)\n"
+                % (
+                    os.path.join(B, "cmake", "Jitkc.cmake").replace(os.sep, "/"),
+                    os.path.join(K, "vadd", "vadd.jitkcd.json").replace(os.sep, "/"),
+                    extra,
+                )
+            )
+        p = subprocess.run(
+            ["cmake", "-S", src, "-B", os.path.join(src, "build"), *cmake_gen],
+            capture_output=True,
+            text=True,
+        )
+        # CMake wraps a message across lines: compare with the whitespace folded.
+        said = " ".join((p.stdout + p.stderr).split())
+        if p.returncode == 0 or "takes neither ARTIFACT_FIELDS nor VERIFY" not in said:
+            fail(
+                "AOT_SELECT none with %s configured:\n%s" % (extra, p.stdout + p.stderr)
+            )
+    print("AOT_SELECT none: VERIFY and ARTIFACT_FIELDS rejected at configure")
 
 
 def check_verify(jitkc, build, K, W):
@@ -965,7 +1027,7 @@ def main():
         else tempfile.mkdtemp(prefix="jitkc-cmake-aot-")
     )
     os.makedirs(W, exist_ok=True)
-    for d in ("kernel_copies", "build", "build2", "verify", "reject"):
+    for d in ("kernel_copies", "build", "build2", "verify", "reject", "jit_options"):
         shutil.rmtree(os.path.join(W, d), ignore_errors=True)
     K = os.path.join(W, "kernel_copies")
     for k in ("rownorm", "vadd"):
@@ -1013,6 +1075,8 @@ def main():
     print("== first build")
     out = run(ninja + [build])
     print("\n".join(l for l in out.splitlines() if "jitkc AOT" in l))
+    if "jitkc JIT: vadd for gfx1151,gfx942" not in out:
+        fail("the JIT-only catalog (AOT_SELECT none) did not run:\n" + out)
     print("== second build (expect no work)")
     out = run(ninja + [build])
     print(out.strip())
@@ -1108,6 +1172,8 @@ def main():
     print("== emitted descriptors")
     check_rownorm(build, K, W)
     check_vadd(build, W)
+    check_vadd_jit(build, W)
+    check_jit_only_options(W, K, cmake_gen)
 
     print("== jitkc_aot_verify_* ctests")
     ctest = shutil.which("ctest")

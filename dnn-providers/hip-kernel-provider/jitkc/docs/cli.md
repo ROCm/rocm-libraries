@@ -311,7 +311,7 @@ jitkc_add_aot_catalog(NAME rmsnorm_aot
 | `ARCHS` | Targets to compile for. `JITKC_TARGETS` lists every target `jitkc` knows |
 | `OUTPUT_DIR` | Where to write; relative paths are under the current binary directory |
 | `MANIFEST` | Optional: passed as `--manifest`; relative paths are under the current binary directory. Default: in `OUTPUT_DIR` |
-| `AOT_SELECT` | Optional: `all` (default) or `defaults`, passed as `--aot-select` |
+| `AOT_SELECT` | Optional: `all` (default) or `defaults`, passed as `--aot-select`; or `none`, which runs `jitkc hipdnn` without `--aot`: every shipped variant becomes a JIT UKD in `<kernel>.kdp.json`, with the descriptor bundle, and nothing is compiled. `none` takes neither `ARTIFACT_FIELDS` nor `VERIFY` (a configure error) |
 | `ARTIFACT_FIELDS` | Optional: `ON` (default) or `OFF`, passed as `--artifact-fields` or `--no-artifact-fields`. Any other value is a configure error |
 | `VERIFY` | Optional: run `--verify` in the build step, and register a CTest (labels `nogpu;jitkc`) that runs `--verify-only` |
 | `TEST_NAME` | Optional: the name of that CTest. Default: `jitkc_aot_verify_<NAME>` |

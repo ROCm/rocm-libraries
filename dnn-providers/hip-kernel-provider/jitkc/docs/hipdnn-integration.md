@@ -64,7 +64,10 @@ the jitkc descriptor.
 
 ## Compiling at plan build (JIT)
 
-With JIT descriptor files, the provider compiles each variant when hipDNN builds a plan that uses it:
+With JIT descriptor files, the provider compiles each variant when hipDNN builds a plan that uses it. An engine
+that ships no prebuilt object still gets its descriptor files from the build, never from the repository:
+`jitkc_add_aot_catalog(... AOT_SELECT none)` runs `jitkc hipdnn` without `--aot` at build time
+([prebuilt catalogs in CMake](cli.md#prebuilt-catalogs-in-cmake)).
 
 1. **Matching.** For a candidate UKD, the provider checks the knob vector's constraints, the parameters' facts
    and the descriptor's applicability for the graph's problem and the device, through the C API, without
