@@ -63,7 +63,7 @@ struct Options
     std::string listFile;
     mr::Selection selection;
     std::string generator;
-    // Largest number of changes in the G-POC list.
+    // Largest number of changes in a listed settings_stepwise_near_base case.
     int maxChanges = 3;
     std::set<std::uint64_t> checkpoints;
     mr::ExecutorOptions executor;
@@ -128,10 +128,12 @@ std::optional<Options> parseOptions(int argc, char** argv)
     parser.add_argument("--list").flag().help("print the cases (name, key, values)");
     parser.add_argument("--list-file").help("write the --list rows to this file");
     parser.add_argument("--generator")
-        .help("case generator: plan, poc or random; without --tier it runs the benchmark");
+        .help("case generator: settings_stepwise_near_base (default), plan or random; without "
+              "--tier it runs the benchmark");
     parser.add_argument("--max-changes")
         .scan<'i', int>()
-        .help("with --generator poc: most changes in a listed case, 3 or 4 (default 3)");
+        .help("with settings_stepwise_near_base: most changes in a listed case, 3 or 4 (default "
+              "3)");
     parser.add_argument("--checkpoints")
         .help("comma-separated case counts at which the benchmark prints an MRBENCH line");
     parser.add_argument("--engine").help("engine under test, or GPU_REF for the GPU reference");
@@ -245,18 +247,21 @@ std::optional<Options> parseOptions(int argc, char** argv)
         }
     }
 
-    if(!options.generator.empty() && options.generator != "plan" && options.generator != "poc"
-       && options.generator != "random")
+    if(!options.generator.empty() && options.generator != mr::SETTINGS_STEPWISE_NEAR_BASE
+       && options.generator != "plan" && options.generator != "random")
     {
-        std::cerr << "--generator must be plan, poc or random\n";
+        std::cerr << "--generator must be settings_stepwise_near_base, plan or random\n";
         return std::nullopt;
     }
     if(parser.is_used("--max-changes"))
     {
         options.maxChanges = parser.get<int>("--max-changes");
-        if(options.generator != "poc" || (options.maxChanges != 3 && options.maxChanges != 4))
+        const bool stepwise
+            = options.generator.empty() || options.generator == mr::SETTINGS_STEPWISE_NEAR_BASE;
+        if(!stepwise || (options.maxChanges != 3 && options.maxChanges != 4))
         {
-            std::cerr << "--max-changes needs --generator poc and must be 3 or 4\n";
+            std::cerr << "--max-changes needs the settings_stepwise_near_base generator and must "
+                         "be 3 or 4\n";
             return std::nullopt;
         }
     }
@@ -366,8 +371,7 @@ std::optional<Options> parseOptions(int argc, char** argv)
     }
     if(options.generator.empty())
     {
-        std::cerr << "--tier needs --generator plan, poc or random\n";
-        return std::nullopt;
+        options.generator = mr::SETTINGS_STEPWISE_NEAR_BASE;
     }
     if(!options.checkpoints.empty())
     {
@@ -399,9 +403,9 @@ int runBenchmark(const Options& options)
     {
         generator = mr::makePlanGenerator(model, base, validPairs);
     }
-    else if(options.generator == "poc")
+    else if(options.generator == mr::SETTINGS_STEPWISE_NEAR_BASE)
     {
-        generator = mr::makePocGenerator(model, base, options.maxChanges);
+        generator = mr::makeSettingsStepwiseNearBaseGenerator(model, base, options.maxChanges);
     }
     else
     {
@@ -409,13 +413,14 @@ int runBenchmark(const Options& options)
     }
     std::fprintf(stderr,
                  "MRBENCH-SETUP gen=%s wall_s=%.3f axes=%zu rules=%zu settings=%zu "
-                 "pairs_valid=%llu\n",
+                 "pairs_valid=%llu shape_tier_pairs_valid=%llu\n",
                  options.generator.c_str(),
                  secondsSinceStart(),
                  model.axes.size(),
                  model.rules.size(),
                  model.settingAxes.size(),
-                 static_cast<unsigned long long>(validPairs.validCount()));
+                 static_cast<unsigned long long>(validPairs.validCount()),
+                 static_cast<unsigned long long>(validPairs.shapeTierValidCount()));
 
     std::ofstream listFile;
     if(!options.listFile.empty())
@@ -438,12 +443,15 @@ int runBenchmark(const Options& options)
     auto report = [&](const char* extra) {
         std::fprintf(stderr,
                      "MRBENCH gen=%s n=%llu wall_s=%.3f pairs_covered=%llu pairs_total=%llu "
+                     "shape_tier_pairs_covered=%llu shape_tier_pairs_total=%llu "
                      "within3_share=%.4f vmhwm_kb=%llu%s\n",
                      options.generator.c_str(),
                      static_cast<unsigned long long>(n),
                      secondsSinceStart(),
                      static_cast<unsigned long long>(coverage.coveredCount()),
                      static_cast<unsigned long long>(coverage.validCount()),
+                     static_cast<unsigned long long>(coverage.shapeTierCoveredCount()),
+                     static_cast<unsigned long long>(coverage.shapeTierValidCount()),
                      n == 0 ? 0.0 : static_cast<double>(within3) / static_cast<double>(n),
                      static_cast<unsigned long long>(mr::bench::peakResidentKb()),
                      extra);

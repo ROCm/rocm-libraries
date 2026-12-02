@@ -89,7 +89,7 @@ TEST(TestModelRunnerGraph, QuickCasesOfEveryModelConvertToFlatbufferGraphs)
         const mr::Model model = mr::loadModel(dir);
         const mr::GraphTemplate tmpl = mr::GraphTemplate::load(dir / "graph.template.json");
         const mr::OpHooks* hooks = mr::findOpHooks(model.operation);
-        for(const char* name : {"plan", "poc", "random"})
+        for(const char* name : {"settings_stepwise_near_base", "plan", "random"})
         {
             SCOPED_TRACE(std::string(op) + " " + name);
             auto generator = mr::makeGenerator(name, model, model.baseCase());

@@ -1,0 +1,9 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# The GPU reference as the engine under test. The file only narrows a --narrow run; the verdict
+# uses no envelope.
+engine: GPU_REF
+use: narrow_only
+gpus: [gfx942, gfx950]
+rules: []

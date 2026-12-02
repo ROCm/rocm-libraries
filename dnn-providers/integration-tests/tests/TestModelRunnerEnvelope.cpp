@@ -30,7 +30,7 @@ using ::testing::HasSubstr;
 namespace
 {
 
-const char* const GENERATORS[] = {"plan", "poc", "random"};
+const char* const GENERATORS[] = {"settings_stepwise_near_base", "plan", "random"};
 
 // `extraDtype` adds one value to the dtype axis. `rules` replaces the rules section. `sizes` adds
 // sections such as size_classes.
@@ -71,7 +71,7 @@ variables:
 tensors:
   - {id: Q, uid: 0, dims: ["2", H, "8", "16"], strides: "strides(perm, 0, 1)", dtype: dtype}
 tiers: {quick: 10, standard: 20, comprehensive: 30, full: 40}
-generation: {seed: 7, generator_version: 3}
+generation: {seed: 7, generator_version: 4}
 )MODEL";
 }
 
@@ -163,7 +163,7 @@ std::vector<mr::Case>
 
 std::vector<mr::Case> allPocCases(const mr::Model& model)
 {
-    auto generator = mr::makePocGenerator(model, model.baseCase());
+    auto generator = mr::makeSettingsStepwiseNearBaseGenerator(model, model.baseCase());
     std::vector<mr::Case> out;
     mr::Case c;
     while(generator->next(c))
@@ -472,6 +472,11 @@ TEST(TestModelRunnerEnvelope, NarrowOnlyEnvelopeNarrowsGenerationButClaimsNoCase
         = mr::verdictOf(declinedOutcome(), verdictContext(claimed, inside, true));
     EXPECT_EQ(pinDecline.verdict, "FAIL");
     EXPECT_EQ(pinDecline.cause, "pin_declined");
+    mr::VerdictContext ledgerContext = verdictContext(claimed, inside);
+    ledgerContext.inLedger = true;
+    const mr::VerdictResult ledgerDecline = mr::verdictOf(declinedOutcome(), ledgerContext);
+    EXPECT_EQ(ledgerDecline.verdict, "FAIL");
+    EXPECT_EQ(ledgerDecline.cause, "ledger_declined");
 }
 
 TEST(TestModelRunnerEnvelope, NarrowAndClaimEnvelopeHoldsTheVerdictToItsRules)

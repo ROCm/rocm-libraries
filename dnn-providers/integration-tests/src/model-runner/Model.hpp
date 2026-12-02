@@ -145,8 +145,9 @@ struct Model
     std::vector<AxisGroup> groups;
     // The axis that the size classes form; -1 when the model has no size classes.
     int sizeClassAxis = -1;
-    // Size class axis values of the shape tiers S, H, M and L, in that order. Only G-POC puts a
-    // shape tier in a case. Empty when the model has no shape tiers.
+    // Size class axis values of the shape tiers S, H, M and L, in that order. Only the
+    // settings_stepwise_near_base generator puts a shape tier in a case. Empty when the model has
+    // no shape tiers.
     std::vector<int> shapeTiers;
     std::vector<Variable> variables;
     std::vector<TensorDef> tensors;

@@ -322,8 +322,8 @@ size_classes:
     - {id: medium, usage: rare, values: {B_many: "3", H_many: "16", S_many: "257", S_short: "129"}}
     - {id: large, usage: fringe, values: {B_many: "4", H_many: "32", S_many: "1024", S_short: "384"}}
 
-# Shape tiers. Only G-POC uses them: its rows hold the base size class, and each case takes one
-# shape tier. S is small, H puts odd sizes at tile edges, M has Llama 3 8B heads, L is longer.
+# Shape tiers. Only the settings_stepwise_near_base generator uses them: its rows hold the base
+# size class, and each case takes one shape tier. S is small, H puts odd sizes at tile edges, M has Llama 3 8B heads, L is longer.
 shape_tiers:
   - {id: S, values: {B_many: "2", H_many: "8", S_many: "64", S_short: "32"}}
   - {id: H, values: {B_many: "3", H_many: "8", S_many: "127", S_short: "65"}}
@@ -602,4 +602,4 @@ tiers:
 
 generation:
   seed: 0
-  generator_version: 3
+  generator_version: 4

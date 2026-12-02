@@ -24,7 +24,8 @@ struct BuildLimits
 };
 
 // Builds a valid case from the base: applies fixed assignments, makes child axes consistent
-// with their parents, and changes other axes until no rule is broken.
+// with their parents, and changes other axes until no rule is broken. A parent of a fixed child
+// keeps every value that holds the child, so a rule can still move it within that set.
 class CaseBuilder
 {
 public:
@@ -54,8 +55,15 @@ public:
     }
 
 private:
-    bool assign(Case& c, std::vector<bool>& locked, int axis, int value, Usage maxUsage) const;
+    struct Constraints;
+
+    bool constrain(const std::vector<Assignment>& fixed,
+                   Usage maxUsage,
+                   Constraints& constraints,
+                   Case& c) const;
+    bool settle(Case& c, const Constraints& constraints, Usage maxUsage) const;
     int pickValue(int axis, Usage maxUsage, const std::vector<bool>* allowed) const;
+    int pickWithFallback(int axis, Usage maxUsage, const std::vector<bool>* allowed) const;
 
     const Model& _model;
     Case _base;

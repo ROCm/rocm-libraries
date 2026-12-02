@@ -478,16 +478,19 @@ if(HIPDNNINTEGRATIONTESTS_ENABLE_MODEL_RUNNER)
     foreach(_mr_tier quick standard comprehensive full)
         hipdnn_add_model_runner_test(OP _selftest TIER ${_mr_tier})
     endforeach()
-    # The poc generator gives fewer cases than the full tier asks for. The run reports the
-    # shortfall and exits 0.
-    foreach(_mr_check exit_code reported)
-        add_test(NAME hipdnn_model_runner_selftest_poc_shortfall_${_mr_check}
-            COMMAND hipdnn_model_runner_tests --op _selftest --tier full --generator poc --list)
-        set_tests_properties(hipdnn_model_runner_selftest_poc_shortfall_${_mr_check} PROPERTIES
-            LABELS "model_runner;_selftest")
+    # The settings_stepwise_near_base generator gives fewer cases than the full tier asks for.
+    # The run reports the shortfall, lists the pins and exits 0.
+    foreach(_mr_check exit_code reported pin_listed)
+        set(_mr_name hipdnn_model_runner_selftest_shortfall_${_mr_check}_full)
+        add_test(NAME ${_mr_name}
+            COMMAND hipdnn_model_runner_tests --op _selftest --tier full
+                    --generator settings_stepwise_near_base --list)
+        _hipdnn_model_runner_label_test(${_mr_name} "model_runner;_selftest" _mr_labels)
     endforeach()
-    set_tests_properties(hipdnn_model_runner_selftest_poc_shortfall_reported PROPERTIES
-        PASS_REGULAR_EXPRESSION "shortfall: generator poc gives 49 cases")
+    set_tests_properties(hipdnn_model_runner_selftest_shortfall_reported_full PROPERTIES
+        PASS_REGULAR_EXPRESSION "shortfall: generator settings_stepwise_near_base gives 49 cases")
+    set_tests_properties(hipdnn_model_runner_selftest_shortfall_pin_listed_full PROPERTIES
+        PASS_REGULAR_EXPRESSION " pin=selftest-after-shortfall")
     # Self-check: the GPU reference as the engine under test, against the CPU reference.
     foreach(_mr_op sdpa_fwd pointwise conv_fwd sdpa_bwd)
         foreach(_mr_tier quick standard)
@@ -497,6 +500,16 @@ if(HIPDNNINTEGRATIONTESTS_ENABLE_MODEL_RUNNER)
                 EXTRA_ARGS --oracle cpu)
         endforeach()
     endforeach()
+    # GPU_REF has a narrow_only pointwise envelope: --narrow narrows the run, and the verdict
+    # uses no envelope.
+    add_test(NAME hipdnn_model_runner_pointwise_GPU_REF_narrow_only
+        COMMAND hipdnn_model_runner_tests --op pointwise --tier quick --count 2 --engine GPU_REF
+                --test-config "${CMAKE_CURRENT_SOURCE_DIR}/config/GPU_REF.toml" --oracle cpu
+                --narrow)
+    set_tests_properties(hipdnn_model_runner_pointwise_GPU_REF_narrow_only PROPERTIES
+        LABELS "model_runner;pointwise;GPU_REF"
+        SKIP_RETURN_CODE 77
+        PASS_REGULAR_EXPRESSION " envelope=none narrow")
 endif()
 
 target_include_directories(${INTEGRATION_TESTS_EXE} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

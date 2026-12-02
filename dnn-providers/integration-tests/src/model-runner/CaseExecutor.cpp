@@ -12,6 +12,7 @@
 
 #include <hip/hip_runtime.h>
 #include <hipdnn_backend.h>
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_frontend/Graph.hpp>
 #include <hipdnn_test_sdk/utilities/RaggedLengthUids.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
@@ -108,6 +109,9 @@ struct CaseExecutor::State
     ReferenceExecutorPool pool;
     itb::FrontendGraphEngineRunner runner;
     std::string arch;
+    // Fills large floating-point inputs with rocRAND on the device. Null fills every input on
+    // the host.
+    std::unique_ptr<DeviceInputFiller> deviceFiller;
 
     explicit State(GraphTemplate tmpl)
         : graphTemplate(std::move(tmpl))
@@ -169,6 +173,12 @@ CaseExecutor::CaseExecutor(const Model& model,
         s.engine = *found;
     }
     s.arch = currentGpuArch();
+    const std::string hostInputFill
+        = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_HOST_INPUT_FILL");
+    if(hostInputFill.empty() || hostInputFill == "0")
+    {
+        s.deviceFiller = std::make_unique<DeviceInputFiller>();
+    }
 }
 
 CaseExecutor::~CaseExecutor()
@@ -352,8 +362,8 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
             leafUids.push_back(uid);
             inputs[uid] = hipdnn_test_sdk::detail::createTensorFromAttribute(*attrs);
         }
-        const FillResult filled
-            = fillInputs(wrapper.getGraph(), inputs, leafUids, fills, s.pool, nullptr, {});
+        const FillResult filled = fillInputs(
+            wrapper.getGraph(), inputs, leafUids, fills, s.pool, s.deviceFiller.get(), {});
         if(!filled.filled)
         {
             throw std::runtime_error("input fill: " + filled.reason);

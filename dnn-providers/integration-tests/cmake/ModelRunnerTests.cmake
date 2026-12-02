@@ -75,16 +75,17 @@ function(_hipdnn_model_runner_stage_install test_name install_bin install_args l
 endfunction()
 
 # ~~~
-# hipdnn_add_model_runner_test(OP <op> TIER <tier> [GENERATOR <plan|poc|random>]
+# hipdnn_add_model_runner_test(OP <op> TIER <tier>
+#                              [GENERATOR <settings_stepwise_near_base|plan|random>]
 #                              [ENGINE <name> [PLUGIN_TARGET <target>] [TEST_CONFIG <toml>]
 #                               [INSTALL_SUBDIR <subdir>] [CONFIG_INSTALL_DIR <dir>]
 #                               [EXTRA_ARGS <arg>...]])
 #
 # Adds a CTest that runs `--op <op> --tier <tier> --increment --generator <generator>` (default
-# generator: plan). Without ENGINE the test lists the cases (--list). With ENGINE the test runs
-# the cases against the engine. PLUGIN_TARGET gives --test-article, TEST_CONFIG gives
-# --test-config, and EXTRA_ARGS follow them. test_categories_model_runner.yaml gives the tier
-# labels. The other labels are model_runner, <op> and, with ENGINE, the engine name with each
+# generator: settings_stepwise_near_base). Without ENGINE the test lists the cases (--list).
+# With ENGINE the test runs the cases against the engine. PLUGIN_TARGET gives --test-article,
+# TEST_CONFIG gives --test-config, and EXTRA_ARGS follow them. test_categories_model_runner.yaml
+# gives the tier labels. The other labels are model_runner, <op> and, with ENGINE, the engine name with each
 # character outside [A-Za-z0-9_.-] changed to '_'. The install-tree entry has the same labels.
 # It goes to bin/<INSTALL_SUBDIR>/ (default hipdnn_integration_tests_ctest). The TOML is
 # installed next to it, or to CONFIG_INSTALL_DIR (relative to the install prefix) when given.
@@ -98,7 +99,7 @@ function(hipdnn_add_model_runner_test)
                             "comprehensive or full) are required")
     endif()
     if(NOT ARG_GENERATOR)
-        set(ARG_GENERATOR plan)
+        set(ARG_GENERATOR settings_stepwise_near_base)
     endif()
     if(NOT ARG_INSTALL_SUBDIR)
         set(ARG_INSTALL_SUBDIR "${HIPDNN_MODEL_RUNNER_INSTALL_SUBDIR}")

@@ -318,9 +318,9 @@ schema_exclusions:
   - {field: TensorAttributes.ragged_offset_multiplier, category: not_applicable, reason: "ragged tensors are an SDPA feature"}
   - {field: DataType.UNSET, category: not_applicable, reason: "not a data type"}
   - {field: DataType.DOUBLE, category: reference_unsupported, reference: [gpu], reason: "the GPU reference has no fp64 pointwise plan"}
-  - {field: DataType.UINT8, category: not_applicable, reason: "no pointwise engine or reference defines it"}
+  - {field: DataType.UINT8, category: not_applicable, reason: "not a pointwise data type in hipDNN"}
   - {field: DataType.INT32, category: blocked_by_framework, needs: "int32 tensors and an integer fill for cmp_gt and binary_select", reason: "the GPU reference has int32 cmp_gt and binary_select only"}
-  - {field: DataType.INT8, category: not_applicable, reason: "no pointwise engine or reference defines it"}
+  - {field: DataType.INT8, category: not_applicable, reason: "not a pointwise data type in hipDNN"}
   - {field: DataType.FP8_E4M3, category: reference_unsupported, reference: [gpu], reason: "the GPU reference has no FP8 pointwise plan"}
   - {field: DataType.FP8_E5M2, category: reference_unsupported, reference: [gpu], reason: "the GPU reference has no FP8 pointwise plan"}
   - {field: DataType.FP8_E8M0, category: not_applicable, reason: "a block-scale storage format, not a pointwise data type"}
@@ -328,7 +328,7 @@ schema_exclusions:
   - {field: DataType.FP6_E2M3, category: not_applicable, reason: "a block-scale storage format, not a pointwise data type"}
   - {field: DataType.FP6_E3M2, category: not_applicable, reason: "a block-scale storage format, not a pointwise data type"}
   - {field: DataType.INT4, category: not_applicable, reason: "a block-scale storage format, not a pointwise data type"}
-  - {field: DataType.INT64, category: not_applicable, reason: "no pointwise engine or reference defines it"}
+  - {field: DataType.INT64, category: not_applicable, reason: "not a pointwise data type in hipDNN"}
   - {field: DataType.FP8_E4M3_FNUZ, category: reference_unsupported, reference: [gpu], reason: "the GPU reference has no FP8 pointwise plan"}
   - {field: DataType.FP8_E5M2_FNUZ, category: reference_unsupported, reference: [gpu], reason: "the GPU reference has no FP8 pointwise plan"}
 
@@ -340,4 +340,4 @@ tiers:
 
 generation:
   seed: 0
-  generator_version: 3
+  generator_version: 4

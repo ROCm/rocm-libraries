@@ -57,7 +57,7 @@ SchemaExclusion readSchemaExclusion(const YamlNode& entry, const std::string& wh
     {
         exclusion.category = ExclusionCategory::BlockedByFramework;
         exclusion.needs = entry.at("needs", entryWhere).asScalar(entryWhere + ".needs");
-        if(exclusion.needs.empty())
+        if(exclusion.needs.find_first_not_of(" \t\r\n") == std::string::npos)
         {
             throw std::runtime_error(entryWhere + ": needs must not be empty");
         }

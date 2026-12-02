@@ -26,20 +26,24 @@ leaves out on purpose, each with a category and a reason. See [Schema coverage](
 ## Running
 
 ```
-hipdnn_model_runner_tests --op sdpa_fwd --tier quick --generator plan \
+hipdnn_model_runner_tests --op sdpa_fwd --tier quick \
     --engine ASM_SDPA_ENGINE --test-article <plugin> --test-config <engine TOML> \
     --report-dir <dir>
 ```
 
 - `--tier quick|standard|comprehensive|full` runs the cases of that tier. Each tier holds the
   cases of the tiers below it. `--increment` runs only the cases that the tier below does not hold.
-- `--generator plan|poc|random` selects the case generator.
+- `--generator settings_stepwise_near_base|plan|random` selects the case generator. The default
+  is `settings_stepwise_near_base`.
 - `--list` prints the cases and runs nothing. `--list-file <path>` writes them to a file.
 - `--start S --count N` runs N positions from position S.
 - `--engine GPU_REF` runs the GPU reference as the engine under test.
 - `--oracle gpu|cpu` selects the reference that gives the expected values. The default is gpu.
   With cpu, a case with more tensor elements than `--cpu-oracle-max-elements` is not checked.
 - `--data-seed N` changes the input data. The default is 0.
+- A floating-point input with 16384 or more elements is filled on the GPU with rocRAND, as in the
+  bundle runner. Other inputs are filled on the host. `HIPDNN_TEST_HOST_INPUT_FILL=1` fills every
+  input on the host.
 - `--no-validate` does not call `validate()` after `from_binary()`.
 - `GTEST_TOTAL_SHARDS` and `GTEST_SHARD_INDEX` split a run. Shard k runs the positions i with
   i mod N = k.

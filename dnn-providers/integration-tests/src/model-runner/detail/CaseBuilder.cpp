@@ -48,53 +48,132 @@ int CaseBuilder::pickValue(int axis, Usage maxUsage, const std::vector<bool>* al
     return INACTIVE;
 }
 
-bool CaseBuilder::assign(
-    Case& c, std::vector<bool>& locked, int axis, int value, Usage maxUsage) const
+struct CaseBuilder::Constraints
 {
-    const auto a = idx(axis);
-    if(locked[a])
-    {
-        return c[a] == value;
-    }
-    if(value != INACTIVE && _model.dead[a][idx(value)])
-    {
-        return false;
-    }
-    c[a] = value;
-    locked[a] = true;
+    // The values each axis may hold.
+    std::vector<std::vector<bool>> allowed;
+    // The caller fixed the axis, so a repair does not change it.
+    std::vector<bool> pinned;
+    // The axis must hold a value.
+    std::vector<bool> active;
+    // The axis must be absent.
+    std::vector<bool> absent;
+};
 
-    const int parent = _model.axes[a].parent;
-    if(parent < 0)
+int CaseBuilder::pickWithFallback(int axis, Usage maxUsage, const std::vector<bool>* allowed) const
+{
+    const int v = pickValue(axis, maxUsage, allowed);
+    return v != INACTIVE ? v : pickValue(axis, Usage::Fringe, allowed);
+}
+
+bool CaseBuilder::constrain(const std::vector<Assignment>& fixed,
+                            Usage maxUsage,
+                            Constraints& constraints,
+                            Case& c) const
+{
+    for(const auto& [axis, value] : fixed)
     {
-        return value != INACTIVE;
+        const auto a = idx(axis);
+        if(constraints.pinned[a] && c[a] != value)
+        {
+            return false;
+        }
+        constraints.pinned[a] = true;
+        c[a] = value;
+        const int parent = _model.axes[a].parent;
+        if(value == INACTIVE)
+        {
+            constraints.absent[a] = true;
+            if(parent >= 0)
+            {
+                const std::vector<bool>& holds = _model.axes[a].activatingParentValues;
+                std::vector<bool>& set = constraints.allowed[idx(parent)];
+                for(std::size_t v = 0; v < set.size(); ++v)
+                {
+                    set[v] = set[v] && !holds[v];
+                }
+            }
+            continue;
+        }
+        if(_model.dead[a][idx(value)] || !constraints.allowed[a][idx(value)])
+        {
+            return false;
+        }
+        constraints.active[a] = true;
+        std::fill(constraints.allowed[a].begin(), constraints.allowed[a].end(), false);
+        constraints.allowed[a][idx(value)] = true;
+        // Each ancestor keeps only the values that hold the axis below it.
+        for(int child = axis, p = parent; p >= 0; child = p, p = _model.axes[idx(p)].parent)
+        {
+            constraints.active[idx(p)] = true;
+            const std::vector<bool>& holds = _model.axes[idx(child)].activatingParentValues;
+            std::vector<bool>& set = constraints.allowed[idx(p)];
+            bool any = false;
+            for(std::size_t v = 0; v < set.size(); ++v)
+            {
+                set[v] = set[v] && holds[v];
+                any = any || set[v];
+            }
+            if(!any)
+            {
+                return false;
+            }
+        }
     }
-    const auto p = idx(parent);
-    const std::vector<bool>& activating = _model.axes[a].activatingParentValues;
-    const bool parentActivates = c[p] != INACTIVE && activating[idx(c[p])];
-    const bool wantActive = value != INACTIVE;
-    if(c[p] == INACTIVE && !wantActive)
+    // Moves each constrained axis onto an allowed value: the base value, else the first one.
+    for(const int axis : _model.topoOrder)
     {
-        return true;
+        const auto a = idx(axis);
+        const bool needed = constraints.active[a] || (c[a] != INACTIVE && !constraints.absent[a]);
+        if(needed && (c[a] == INACTIVE || !constraints.allowed[a][idx(c[a])]))
+        {
+            const int v = pickWithFallback(axis, maxUsage, &constraints.allowed[a]);
+            if(v == INACTIVE)
+            {
+                return false;
+            }
+            c[a] = v;
+        }
     }
-    if(parentActivates == wantActive)
+    return true;
+}
+
+bool CaseBuilder::settle(Case& c, const Constraints& constraints, Usage maxUsage) const
+{
+    for(const int axis : _model.topoOrder)
     {
-        return assign(c, locked, parent, c[p], maxUsage);
+        const auto a = idx(axis);
+        const int parent = _model.axes[a].parent;
+        const bool active = parent < 0
+                            || (c[idx(parent)] != INACTIVE
+                                && _model.axes[a].activatingParentValues[idx(c[idx(parent)])]);
+        if(active && constraints.absent[a])
+        {
+            return false;
+        }
+        if(active && c[a] == INACTIVE)
+        {
+            const int v = pickWithFallback(axis, maxUsage, &constraints.allowed[a]);
+            if(v == INACTIVE)
+            {
+                return false;
+            }
+            c[a] = v;
+        }
+        else if(!active && c[a] != INACTIVE)
+        {
+            if(constraints.active[a])
+            {
+                return false;
+            }
+            c[a] = INACTIVE;
+        }
+        else if(active && !constraints.allowed[a][idx(c[a])])
+        {
+            return false;
+        }
     }
-    if(locked[p])
-    {
-        return false;
-    }
-    std::vector<bool> mask(activating.size());
-    for(std::size_t v = 0; v < mask.size(); ++v)
-    {
-        mask[v] = wantActive ? activating[v] : !activating[v];
-    }
-    int w = pickValue(parent, maxUsage, &mask);
-    if(w == INACTIVE)
-    {
-        w = pickValue(parent, Usage::Fringe, &mask);
-    }
-    return w != INACTIVE && assign(c, locked, parent, w, maxUsage);
+    return true;
 }
 
 bool CaseBuilder::normalize(Case& c, const std::vector<bool>& locked, Usage maxUsage) const
@@ -137,15 +216,18 @@ bool CaseBuilder::build(const std::vector<Assignment>& fixed,
                         Case& out) const
 {
     Case c = _base;
-    std::vector<bool> locked(_model.axes.size(), false);
-    for(const auto& [axis, value] : fixed)
+    const std::size_t n = _model.axes.size();
+    Constraints constraints;
+    constraints.allowed.reserve(n);
+    for(const Axis& ax : _model.axes)
     {
-        if(!assign(c, locked, axis, value, limits.maxUsage))
-        {
-            return false;
-        }
+        constraints.allowed.emplace_back(ax.values.size(), true);
     }
-    if(!normalize(c, locked, limits.maxUsage))
+    constraints.pinned.assign(n, false);
+    constraints.active.assign(n, false);
+    constraints.absent.assign(n, false);
+    if(!constrain(fixed, limits.maxUsage, constraints, c)
+       || !settle(c, constraints, limits.maxUsage))
     {
         return false;
     }
@@ -166,7 +248,7 @@ bool CaseBuilder::build(const std::vector<Assignment>& fixed,
             const Axis& ax = _model.axes[idx(axis)];
             const int baseValue = _base[idx(axis)];
             auto ok = [&](std::size_t v) {
-                return keep[v] && !_model.dead[idx(axis)][v]
+                return keep[v] && constraints.allowed[idx(axis)][v] && !_model.dead[idx(axis)][v]
                        && ax.values[v].usage <= limits.maxUsage
                        && static_cast<int>(v) != c[idx(axis)];
             };
@@ -184,7 +266,7 @@ bool CaseBuilder::build(const std::vector<Assignment>& fixed,
         };
         for(const auto& [axis, forbidden] : rule.terms)
         {
-            if(!locked[idx(axis)])
+            if(!constraints.pinned[idx(axis)])
             {
                 std::vector<bool> keep(forbidden.size());
                 for(std::size_t v = 0; v < keep.size(); ++v)
@@ -194,7 +276,7 @@ bool CaseBuilder::build(const std::vector<Assignment>& fixed,
                 addValues(axis, keep);
             }
             const int parent = _model.axes[idx(axis)].parent;
-            if(parent >= 0 && !locked[idx(parent)])
+            if(parent >= 0 && !constraints.pinned[idx(parent)])
             {
                 const std::vector<bool>& activating = _model.axes[idx(axis)].activatingParentValues;
                 std::vector<bool> keep(activating.size());
@@ -225,7 +307,7 @@ bool CaseBuilder::build(const std::vector<Assignment>& fixed,
         {
             Case trial = c;
             trial[idx(axis)] = value;
-            if(!normalize(trial, locked, limits.maxUsage) || ruleMatches(rule, trial))
+            if(!settle(trial, constraints, limits.maxUsage) || ruleMatches(rule, trial))
             {
                 continue;
             }

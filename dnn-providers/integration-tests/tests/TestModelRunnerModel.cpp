@@ -38,7 +38,7 @@ using ::testing::HasSubstr;
 namespace
 {
 
-const char* const GENERATORS[] = {"plan", "poc", "random"};
+const char* const GENERATORS[] = {"settings_stepwise_near_base", "plan", "random"};
 
 // Rules, a child axis, a group, size classes, a named base, variables, tensors and bindings.
 std::string modelText(const std::string& tiers
@@ -99,7 +99,7 @@ bindings:
   rows: "S * H"
 tiers: )MODEL"
            + tiers + R"MODEL(
-generation: {seed: 7, generator_version: 3}
+generation: {seed: 7, generator_version: 4}
 )MODEL";
 }
 
@@ -306,6 +306,10 @@ TEST(TestModelRunnerModel, SchemaExclusionRejectsAMissingOrUnknownCategoryOrDeta
     EXPECT_THAT(errorOf(withEntry(
                     R"({field: Tensor.alignment, category: blocked_by_framework, reason: "r"})")),
                 HasSubstr("missing key 'needs'"));
+    EXPECT_THAT(
+        errorOf(withEntry(
+            R"({field: Tensor.alignment, category: blocked_by_framework, needs: "  ", reason: "r"})")),
+        HasSubstr("needs must not be empty"));
 }
 
 TEST(TestModelRunnerModel, DimsByAxisValueAndFills)
@@ -438,7 +442,7 @@ TEST(TestModelRunnerGenerators, StartAndCountSliceTheLongerList)
 TEST(TestModelRunnerGenerators, NamedBaseChangesTheListBase)
 {
     const mr::Model model = mr::parseModel(modelText(), "unit");
-    for(const char* name : {"plan", "poc"})
+    for(const char* name : {"settings_stepwise_near_base", "plan"})
     {
         SCOPED_TRACE(name);
         auto plain = mr::makeGenerator(name, model, model.baseCase());
@@ -471,7 +475,7 @@ struct PocItem
 
 std::vector<PocItem> pocStream(const mr::Model& model, int maxChanges)
 {
-    auto generator = mr::makePocGenerator(model, model.baseCase(), maxChanges);
+    auto generator = mr::makeSettingsStepwiseNearBaseGenerator(model, model.baseCase(), maxChanges);
     std::vector<PocItem> out;
     mr::Case c;
     while(generator->next(c))
@@ -706,7 +710,7 @@ TEST(TestModelRunnerPoc, FirstRowStartsFromTheValueWithTheMostOpenPairs)
     // row starts from size_class=small and its first partner, the base data types. The row keeps
     // mask=absent, because a change of mask would change which axes are held.
     const mr::Model model = mr::parseModel(modelText(), "unit");
-    auto generator = mr::makePocGenerator(model, model.baseCase(), 3);
+    auto generator = mr::makeSettingsStepwiseNearBaseGenerator(model, model.baseCase(), 3);
     mr::Case c;
     ASSERT_TRUE(generator->next(c));
     const int mask = model.axisIndex("mask");
@@ -815,7 +819,9 @@ TEST(TestModelRunnerPoc, QuickOnlyGroupIsOneSettingInQuickAndSeparateSettingsLat
     EXPECT_EQ(first.back().phase, "listing");
 }
 
-TEST(TestModelRunnerInstalledModels, PocNaturalTierSizesFitTheTierCounts)
+// The tier counts are fixed. A tier runs exactly its count of generated positions. The rows of a
+// tier past its count run in the next tier. A generator that ends early is a shortfall.
+TEST(TestModelRunnerInstalledModels, PocTiersRunTheirFixedCountsAndReportOverflow)
 {
     for(const char* op : {"_selftest", "sdpa_fwd", "pointwise", "conv_fwd", "sdpa_bwd"})
     {
@@ -828,16 +834,15 @@ TEST(TestModelRunnerInstalledModels, PocNaturalTierSizesFitTheTierCounts)
         }
         for(const std::string& base : bases)
         {
-            auto generator = mr::makePocGenerator(model, model.baseCase(base), 3);
+            auto generator
+                = mr::makeSettingsStepwiseNearBaseGenerator(model, model.baseCase(base), 3);
             std::array<std::uint64_t, 4> ends{};
+            std::uint64_t produced = 0;
             mr::Case c;
-            while(generator->next(c))
+            while(produced < model.tierCounts.back() && generator->next(c))
             {
+                ++produced;
                 const std::size_t tier = tierOfPhase(generator->phase());
-                if(tier == mr::TIER_NAMES.size())
-                {
-                    break;
-                }
                 for(std::size_t t = tier; t < ends.size(); ++t)
                 {
                     ++ends[t];
@@ -846,14 +851,22 @@ TEST(TestModelRunnerInstalledModels, PocNaturalTierSizesFitTheTierCounts)
             std::cout << "POC-NATURAL op=" << op << " base=" << (base.empty() ? "plain" : base);
             for(std::size_t t = 0; t < ends.size(); ++t)
             {
-                std::cout << " " << mr::TIER_NAMES[t] << "=" << ends[t] << "/"
-                          << model.tierCounts[t];
+                const std::uint64_t count = model.tierCounts[t];
+                std::cout << " " << mr::TIER_NAMES[t] << "=" << ends[t] << "/" << count;
+                if(ends[t] > count)
+                {
+                    std::cout << "(overflow " << ends[t] - count << ")";
+                }
+                if(produced < count)
+                {
+                    std::cout << "(shortfall " << count - produced << ")";
+                }
+                const mr::RunSequence sequence(
+                    model, {}, mr::TIER_NAMES[t], false, mr::Selection{});
+                EXPECT_EQ(sequence.generated().begin, 0u) << base << " " << mr::TIER_NAMES[t];
+                EXPECT_EQ(sequence.generated().end, count) << base << " " << mr::TIER_NAMES[t];
             }
             std::cout << "\n";
-            for(std::size_t t = 0; t < ends.size(); ++t)
-            {
-                EXPECT_LE(ends[t], model.tierCounts[t]) << base << " " << mr::TIER_NAMES[t];
-            }
         }
     }
 }

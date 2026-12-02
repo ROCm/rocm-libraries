@@ -431,7 +431,7 @@ public:
     {
         if(maxChanges < 1)
         {
-            throw std::invalid_argument("G-POC needs at least 1 change");
+            throw std::invalid_argument("settings_stepwise_near_base needs at least 1 change");
         }
         if(!_m.shapeTiers.empty())
         {
@@ -1254,8 +1254,8 @@ private:
     std::size_t _listShape = 0;
 };
 
-// Runs each span of tiers that has the same settings on its own G-POC. Each G-POC takes the rows
-// of the one before it.
+// Runs each span of tiers that has the same settings on its own settings_stepwise_near_base
+// generator. Each one takes the rows of the one before it.
 class TieredPocGenerator final : public CaseGenerator
 {
 public:
@@ -1329,7 +1329,7 @@ std::unique_ptr<CaseGenerator>
 }
 
 std::unique_ptr<CaseGenerator>
-    makePocGenerator(const Model& model, const Case& base, int maxChanges)
+    makeSettingsStepwiseNearBaseGenerator(const Model& model, const Case& base, int maxChanges)
 {
     std::vector<std::unique_ptr<Model>> models;
     std::vector<std::size_t> lastTiers;
@@ -1366,15 +1366,16 @@ std::unique_ptr<CaseGenerator>
         const detail::CaseBuilder builder(model, base);
         return makePlanGenerator(model, base, PairCoverage(model, builder));
     }
-    if(name == "poc")
+    if(name == SETTINGS_STEPWISE_NEAR_BASE)
     {
-        return makePocGenerator(model, base, maxChanges);
+        return makeSettingsStepwiseNearBaseGenerator(model, base, maxChanges);
     }
     if(name == "random")
     {
         return makeRandomGenerator(model, model.seed);
     }
-    throw std::invalid_argument("unknown generator '" + name + "'; use plan, poc or random");
+    throw std::invalid_argument("unknown generator '" + name
+                                + "'; use settings_stepwise_near_base, plan or random");
 }
 
 } // namespace hipdnn_integration_tests::model_runner
