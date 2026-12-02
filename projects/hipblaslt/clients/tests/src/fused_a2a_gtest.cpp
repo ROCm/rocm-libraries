@@ -150,6 +150,15 @@ namespace
                   HIPBLAS_STATUS_INVALID_VALUE);
     }
 
+    TEST_F(FusedA2ABuilder_pre_checkin, AddRefusesTheGateStage)
+    {
+        // The gate is in the extension API only; the C API says so instead of ignoring it.
+        EXPECT_EQ(hipblasLtFusionAddEpilogue(fused, HIPBLASLT_FUSEABLE_EPILOGUE_GATE_MUL),
+                  HIPBLAS_STATUS_NOT_SUPPORTED);
+        // The refused stage leaves no trace: all-to-all still composes.
+        EXPECT_EQ(addA2A(), HIPBLAS_STATUS_SUCCESS);
+    }
+
     TEST_F(FusedA2ABuilder_pre_checkin, AddAcceptsAllToAll)
     {
         EXPECT_EQ(addA2A(), HIPBLAS_STATUS_SUCCESS);

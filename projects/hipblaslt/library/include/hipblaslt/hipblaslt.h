@@ -180,6 +180,7 @@ typedef enum {
  *  ``hipblasLtFuseablePrologue_t``.
  */
 typedef enum {
+  HIPBLASLT_FUSEABLE_EPILOGUE_GATE_MUL = 6, /**<Gated linear unit family: multiply the result, after the activation, by a gate tensor of D's shape (``D = gate * x``). Not supported through the C API in this release: ``hipblasLtFusionAddEpilogue`` returns ``HIPBLAS_STATUS_NOT_SUPPORTED``. The gate is available through ``hipblaslt_ext::GemmEpilogue::setGateMode``.*/
   HIPBLASLT_FUSEABLE_EPILOGUE_A2A_PREFIX = 7, /**<Collective family: redistribute a leading run of D's free-0 (feature) positions across the ranks of the registered device communicator, from the GEMM's own store path. Single stage; not chainable. The ``PREFIX`` suffix names the dispatch criterion - the exported region is the positional run ``[0, AM)`` given by ``HIPBLASLT_FUSION_A2A_EXTENT``.*/
 } hipblasLtFuseableEpilogue_t;
 
@@ -1353,6 +1354,8 @@ hipblasStatus_t hipblasLtFusionCreate(hipblasLtFusionDescriptor_t* desc);
  *                                       is already present, it does not compose with the
  *                                       stages already on the descriptor, or the descriptor
  *                                       holds prologue stages.
+ *  \retval HIPBLAS_STATUS_NOT_SUPPORTED \p epilogue is ``HIPBLASLT_FUSEABLE_EPILOGUE_GATE_MUL``,
+ *                                       which the C API does not support yet.
  */
 HIPBLASLT_EXPORT
 hipblasStatus_t hipblasLtFusionAddEpilogue(hipblasLtFusionDescriptor_t desc,

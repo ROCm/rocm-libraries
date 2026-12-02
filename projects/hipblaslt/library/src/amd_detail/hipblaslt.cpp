@@ -395,6 +395,8 @@ namespace
         {
         case HIPBLASLT_FUSEABLE_EPILOGUE_A2A_PREFIX:
             return true;
+        case HIPBLASLT_FUSEABLE_EPILOGUE_GATE_MUL: // named, but refused before this check
+            return false;
         }
         return false;
     }
@@ -1133,7 +1135,18 @@ try
     rocblaslt::Debug::Instance().markerStart("hipblasLtFusionAddEpilogue");
     hipblasStatus_t status = HIPBLAS_STATUS_SUCCESS;
 
-    if(desc == nullptr || !fused_epilogue_stage_recognized(epilogue))
+    if(desc == nullptr)
+    {
+        status = HIPBLAS_STATUS_INVALID_VALUE;
+    }
+    else if(epilogue == HIPBLASLT_FUSEABLE_EPILOGUE_GATE_MUL)
+    {
+        // The gate is delivered per group through the extension API's host-argument path; the
+        // grouped C API's device record has no gate field.
+        log_error(__func__, "the gate epilogue is not supported through the C API");
+        status = HIPBLAS_STATUS_NOT_SUPPORTED;
+    }
+    else if(!fused_epilogue_stage_recognized(epilogue))
     {
         status = HIPBLAS_STATUS_INVALID_VALUE;
     }

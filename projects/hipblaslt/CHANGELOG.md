@@ -15,7 +15,8 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
   one gfx1250 bf16 grouped kernel enables it, and `samples/32_hipblaslt_groupedgemm_gate_ext`
   computes `D_g = silu(A_g * B_g) * G_g` for every group in one launch.
   The gate is not available through the C API yet: `hipblasLtMatmul` and the grouped matmul never
-  select a gate kernel, and there is no gate fused-epilogue stage.
+  select a gate kernel, and `hipblasLtFusionAddEpilogue` with the new
+  `HIPBLASLT_FUSEABLE_EPILOGUE_GATE_MUL` stage returns `HIPBLAS_STATUS_NOT_SUPPORTED`.
 * `hipblaslt-bench --partitions N --split_dim M|N|B`, which runs `testing_matmul` through the
   experimental `PartitionedGemm` (see Experimental) with the same data, reference and verification,
   and `samples/31_hipblaslt_gemm_partitioned_ext`.
