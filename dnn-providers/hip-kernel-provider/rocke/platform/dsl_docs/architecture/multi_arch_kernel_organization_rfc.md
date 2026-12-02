@@ -21,7 +21,7 @@ arch-named directories.
 This RFC proposes five changes:
 
 1. **Split every kernel family into five layers.** The layers are hardware
-   facts, strategies, skeletons, tuning tables, and dispatch. Only hardware facts
+   facts, atoms, pipelines, tuning tables, and dispatch. Only hardware facts
    and tuning tables name a gfx target.
 2. **Organize directories by family first.** Arch-divergent code is a leaf
    inside the family, not a top-level directory.
@@ -137,7 +137,7 @@ repeats this work.
 - **G3.** A builder selects its mechanisms from `ArchTarget` facts. It raises a
   structured error before IR construction when no mechanism fits.
 - **G4.** Lint tests enforce the rules, not review alone.
-- **G5.** The C++ engine mirrors the layout one-to-one. One strategy is one file
+- **G5.** The C++ engine mirrors the layout one-to-one. One atom is one file
   in each engine.
 
 ### 2.2 Non-goals
@@ -147,7 +147,7 @@ repeats this work.
 - **N2.** This RFC does not change the dispatch registry model. Dispatch keeps
   explicit gfx lists (§9.2).
 - **N3.** This RFC does not require one builder for all arches. A family can keep
-  several skeletons when the algorithms differ.
+  several pipelines when the algorithms differ.
 - **N4.** This RFC does not change byte-identity rules. Every migration step must
   keep the IR bytes, or re-bless the goldens in the same change.
 
@@ -158,50 +158,86 @@ repeats this work.
 | Layer | Contents | Names a gfx target? |
 |---|---|---|
 | **1. Hardware facts** | `ArchTarget`, `arch_specs.json` | Yes. The only source of hardware facts. |
-| **2. Strategies** | Replaceable mechanisms: global-to-LDS copy, LDS swizzle, MMA atom choice, epilogue, schedule | No. Each strategy declares `supported(target, spec)`. |
-| **3. Skeletons** | The K-loop structure. A skeleton composes strategies. | No. |
+| **2. Atoms** | Replaceable mechanisms: global-to-LDS copy, LDS swizzle, MMA atom choice, epilogue, schedule | No. Each atom declares `supported(target, spec)`. |
+| **3. Pipelines** | The K-loop structure. A pipeline composes atoms. | No. |
 | **4. Tuning tables** | Per-arch rules that map a problem to knob values | Yes. Data only. |
 | **5. Dispatch** | Candidates and their verified coverage | Yes, as an explicit coverage list. |
 
 ### 3.1 Layer 1: hardware facts
 
 `ArchTarget` stays the single source. This RFC adds feature bits for every
-mechanism that a strategy checks (§7). A strategy reads a feature bit. It never
+mechanism that an atom checks (§7). An atom reads a feature bit. It never
 reads a gfx name.
 
-### 3.2 Layer 2: strategies
+### 3.2 Layer 2: atoms
 
-A strategy is the smallest unit that differs between arches. Examples from the
+An atom is the smallest unit that differs between arches. Examples from the
 tiling GEMM:
 
-| Concern | Strategies |
+| Concern | Atoms |
 |---|---|
 | Global-to-LDS copy | `register_staged`, `async_lds` (width from `async_lds_max_dwords`), `tdm` |
 | LDS layout | `swizzle_xor` (formula from the LDS bank model), `padded` |
-| MMA atom | `atom_select` (reads `ArchTarget.mma`) |
+| MMA atom | `MfmaAtom`, `WmmaAtom`, chosen by `select_mma_atom` (reads `ArchTarget.mma`) |
 | Epilogue | `direct_store`, `permlane_wide_store`, `lds_staged_store` |
 | Schedule | `plr`, `sched_group`, `none` |
 
-Strategies live in `helpers/` (shared by families) or in
-`kernels/<family>/strategies/` (used by one family).
+Atoms live in `helpers/` (shared by families) or in
+`kernels/<family>/atoms/` (used by one family).
 
-### 3.3 Layer 3: skeletons
+#### 3.2.1 The MMA atom is one kind of atom
 
-A skeleton owns the control flow: prologue, steady-state loop, drain, and
-epilogue call. It asks each strategy to emit its part. It contains no
+The rocKE code used the word "atom" before this RFC. It meant one matrix
+instruction, for example `mfma_f32_16x16x16_f16`. This RFC uses "atom" for every
+layer 2 mechanism. The MMA atom is one kind of atom. The copy, the LDS layout,
+the epilogue, and the schedule are the other kinds.
+
+The old and new meanings collide. A reader cannot tell if `atom_k` is the K size
+of an instruction or a field of a layer 2 atom. These rules remove the collision:
+
+1. **Bare `atom` means any layer 2 atom.** The word has no instruction meaning.
+2. **Write "MMA atom" in prose.** Write `mma_atom` in a variable name and
+   `MmaAtom` in a class name. `MfmaAtom` and `WmmaAtom` are kinds of MMA atom.
+3. **Every other kind has its own prefix.** Use `copy_atom`, `lds_atom`,
+   `epilogue_atom`, and `schedule_atom`.
+4. **A name that holds an MMA fact must say `mma`.** `atom_k` becomes
+   `mma_atom_k`. `k_atoms` becomes `k_mma_atoms`. `m_in_atom` becomes
+   `m_in_mma_atom`.
+5. **The module `helpers/atoms.py` becomes `helpers/mma_atoms.py`.** The name
+   `atoms` is for the directory that holds all kinds (§4).
+6. **The word `atomic` is a different word.** Rule R7 (§8) ignores it.
+
+Examples of the rename:
+
+| Current name | New name |
+|---|---|
+| `helpers/atoms.py` | `helpers/mma_atoms.py` |
+| `atom_select` (RFC draft) | `select_mma_atom` |
+| `select_bwd_atom`, `bwd_atoms`, `wide_k_atom_available` | `select_bwd_mma_atom`, `bwd_mma_atoms`, `wide_k_mma_atom_available` |
+| `AtomFacts`, `atom_facts` | `MmaAtomFacts`, `mma_atom_facts` |
+| `mfma_atom_for_dtype` | no change (already names the kind) |
+| `MfmaAtom`, `WmmaAtom`, `rocke_mfma_atom_t` | no change (already name the kind) |
+
+The migration (§10, Phase 0, Phase 1, and Phase 3) applies these rules to all current code
+and docs.
+
+### 3.3 Layer 3: pipelines
+
+A pipeline owns the control flow: prologue, steady-state loop, drain, and
+epilogue call. It asks each atom to emit its part. It contains no
 `if arch == ...`.
 
-**Fork the skeleton, share the strategies.** Write a second skeleton only when
+**Fork the pipeline, share the atoms.** Write a second pipeline only when
 the loop structure differs. Examples are warp specialization, stream-K, or a
 different number of pipeline stages in flight. A change of instruction is a new
-strategy, not a new skeleton.
+atom, not a new pipeline.
 
 ### 3.4 Layer 4: tuning tables
 
 A tuning table maps (problem shape, dtype, layout) to knob values for one arch.
-It is data. It contains no IR construction. A table can name strategies, for
+It is data. It contains no IR construction. A table can name atoms, for
 example `"epilogue": "permlane_wide_store"`. The builder still checks
-`supported()` for each named strategy.
+`supported()` for each named atom.
 
 ### 3.5 Layer 5: dispatch
 
@@ -218,7 +254,7 @@ coverage record, not a hardware fact (§9.2).
 ```text
 platform/python/rocke/
   core/arch/                      # Layer 1 (exists). Add feature bits (§7).
-  helpers/                        # Strategies shared by two or more families.
+  helpers/                        # Atoms shared by two or more families.
     g2l/        register_staged.py  async_lds.py  tdm.py
     lds/        swizzle.py
     epilogue/   direct_store.py  permlane_wide_store.py  lds_staged_store.py
@@ -228,11 +264,11 @@ platform/python/rocke/
     gemm/
       __init__.py                 # Public surface: specs and build_* functions.
       spec.py                     # GemmSpec. No arch fields except `arch`.
-      skeleton.py                 # Default skeleton.
-      skeletons/                  # Extra skeletons, named by algorithm.
+      pipeline.py                 # Default pipeline.
+      pipelines/                  # Extra pipelines, named by algorithm.
         async_lds_plr.py
         warp_specialized.py
-      strategies/                 # Strategies only GEMM uses.
+      atoms/                 # Atoms only GEMM uses.
       policy.py                   # Validity rules over ArchTarget facts.
       tuning/
         gfx942.py  gfx950.py  gfx1151.py  gfx1201.py  gfx1250.py
@@ -246,8 +282,8 @@ platform/python/rocke/
 ### 4.2 Platform C++
 
 `platform/cpp/kernels/<family>/` mirrors the Python tree file for file:
-`spec.cpp`, `skeleton.cpp`, `skeletons/*.cpp`, `strategies/*.cpp`,
-`tuning/<gfx>.cpp`. `platform/cpp/helpers/` mirrors shared strategies.
+`spec.cpp`, `pipeline.cpp`, `pipelines/*.cpp`, `atoms/*.cpp`,
+`tuning/<gfx>.cpp`. `platform/cpp/helpers/` mirrors shared atoms.
 
 ### 4.3 Library
 
@@ -268,15 +304,15 @@ harnesses, keep only the spec or feature demo per arch.
 
 - **Reading.** One directory holds every variant of a family. A reviewer sees all
   arch behavior in one place.
-- **Changing.** A fix to a shared strategy shows up once. In an arch-first tree,
+- **Changing.** A fix to a shared atom shows up once. In an arch-first tree,
   the same fix must be found and applied in each arch copy.
 - **Adding an arch.** A new target is a new tuning file and, if needed, a new
-  strategy. No new directory tree appears.
+  atom. No new directory tree appears.
 - **Ownership.** `CODEOWNERS` can assign a family to one team.
 
 ---
 
-## 5. Strategy contract
+## 5. Atom contract
 
 ### 5.1 Interface
 
@@ -293,39 +329,39 @@ class Support:
     reason: str = ""
 
 
-class Strategy(Protocol):
+class Atom(Protocol):
     name: ClassVar[str]
 
     def supported(self, target: ArchTarget, spec: "GemmSpec") -> Support:
-        """Return whether this strategy can build `spec` on `target`."""
+        """Return whether this atom can build `spec` on `target`."""
 
     def resources(self, target: ArchTarget, spec: "GemmSpec") -> "Resources":
         """Return LDS bytes, VGPR estimate, and wait-counter use."""
 ```
 
 Each concern adds its own emit methods. For example, a global-to-LDS copy
-strategy adds `emit_issue(b, ctx, slab)` and `emit_wait(b, ctx, keep)`.
+atom adds `emit_issue(b, ctx, slab)` and `emit_wait(b, ctx, keep)`.
 
 ### 5.2 Selection
 
 ```python
 def select(
-    candidates: tuple[Strategy, ...],
+    candidates: tuple[Atom, ...],
     target: ArchTarget,
     spec: "GemmSpec",
     pinned: str | None = None,
-) -> Strategy:
-    """Return the pinned strategy, or the first supported one in order."""
+) -> Atom:
+    """Return the pinned atom, or the first supported one in order."""
 ```
 
 - **Order.** The family lists candidates from most to least preferred.
-- **Pin.** A tuning table or a spec knob can pin a strategy by name. A pinned
-  strategy that is not supported raises an error. The builder does not fall back
+- **Pin.** A tuning table or a spec knob can pin an atom by name. A pinned
+  atom that is not supported raises an error. The builder does not fall back
   silently.
 - **Error.** When no candidate is supported, `select()` raises an error that
   lists each candidate and its `reason`. No IR is built.
 
-### 5.3 Skeleton use
+### 5.3 Pipeline use
 
 ```python
 def build_gemm(spec: GemmSpec, arch: str) -> KernelDef:
@@ -399,8 +435,8 @@ These bits already exist and stay: `wave_size`, `lds_capacity_bytes`,
 ### 7.1 Catalog completeness
 
 `attention_arch.py` uses `has_ds_read_tr` as a proxy for wide-K MFMA because the
-gfx950 catalog lists the `32x32x16` bf16 atom as absent. Fix the catalog row.
-Then delete the proxy. A strategy must read the fact it needs, not a correlated
+gfx950 catalog lists the `32x32x16` bf16 MMA atom as absent. Fix the catalog row.
+Then delete the proxy. An atom must read the fact it needs, not a correlated
 fact.
 
 ### 7.2 Build-time op check
@@ -424,9 +460,10 @@ model is `library/tests/test_library_layering.py`. Each test has a
 | **R1** | No gfx string literal. | `core/arch/`, `*/tuning/`, `dispatch/` coverage tuples, tests, docstrings |
 | **R2** | No default value for a parameter named `arch` or `target`. | None |
 | **R3** | No comparison of an arch value against a string (`==`, `in`, `startswith`). | `core/arch/` |
-| **R4** | Every class in a `strategies/` directory implements `supported()`. | None |
+| **R4** | Every class in a `atoms/` directory implements `supported()`. | None |
 | **R5** | `tuning/` modules import only `tuning_table` and the standard library. | None |
 | **R6** | `kernels/<family>/` imports no other `kernels/<family2>/`. Shared code goes to `helpers/`. | None |
+| **R7** | An identifier with the segment `atom` or `atoms` must also have the segment `mma`, `mfma`, `wmma`, `copy`, `lds`, `epilogue`, or `schedule`. The segment test ignores `atomic`. | `atoms/` directories, where a class implements the contract in §5 |
 
 ### 8.1 Compile matrix
 
@@ -443,8 +480,8 @@ failure in CI. Numeric gates stay on real hardware, per `adding_an_arch.md` §5.
 | Topic | Hybrid layout | This RFC |
 |---|---|---|
 | Lower stack | Polymorphic, no gfx directories | Same |
-| Shared algorithm | `instances/common/` | `kernels/<family>/skeleton.py` |
-| Divergent algorithm | `instances/<gfx>/` | `kernels/<family>/skeletons/<feature>.py` |
+| Shared algorithm | `instances/common/` | `kernels/<family>/pipeline.py` |
+| Divergent algorithm | `instances/<gfx>/` | `kernels/<family>/pipelines/<feature>.py` |
 | Variant name | gfx target | Hardware feature |
 | Tuning | Not specified | `kernels/<family>/tuning/<gfx>.py` |
 | Enforcement | Review rules | Lint tests R1 to R6 |
@@ -457,20 +494,20 @@ extends it to all kernel code and enforces it.
 Dispatch requires explicit gfx lists, never a `cdna` or `rdna` label. This RFC
 keeps that rule. The two mechanisms answer different questions:
 
-- **Strategy selection** answers "can this target run this mechanism?" A
+- **Atom selection** answers "can this target run this mechanism?" A
   hardware fact answers it. A new target with the feature gets the mechanism.
 - **Dispatch coverage** answers "did this candidate pass its numeric gate on this
   target?" Only a test run answers it. A new target joins the list after it
   passes.
 
-The rule "silo when the builder differs" maps to skeletons. A dispatch lane
-`dispatch/gemm/<gfx>.py` exists only when a skeleton is used on one target only.
+The rule "silo when the builder differs" maps to pipelines. A dispatch lane
+`dispatch/gemm/<gfx>.py` exists only when a pipeline is used on one target only.
 
 ### 9.3 `adding_an_arch.md`
 
 Section 3 ("Kernels") changes. For a portable family, the new arch needs a tuning
-file. For a divergent family, the new arch needs a new strategy, and a new
-skeleton only if the loop structure differs.
+file. For a divergent family, the new arch needs a new atom, and a new
+pipeline only if the loop structure differs.
 
 ---
 
@@ -482,15 +519,16 @@ flavor, or re-blesses the goldens in the same PR with a reason.
 ### Phase 0: rules and inventory
 
 1. Merge this RFC.
-2. Add lint tests R1 to R6 with the current violations in `KNOWN_VIOLATIONS`.
+2. Add lint tests R1 to R7 with the current violations in `KNOWN_VIOLATIONS`.
+   R7 lists every bare `atom` identifier (§3.2.1).
 3. Add the compile matrix job for GEMM.
 
 ### Phase 1: GEMM pilot
 
 1. Add the feature bits in §7 to both engines.
 2. Fix the gfx950 `32x32x16` bf16 catalog row.
-3. Create `kernels/gemm/` with `spec.py`, `skeleton.py`, and `tuning_table.py`.
-4. Extract strategies from `helpers/tiling/kernels/tiling_gemm_general.py`:
+3. Create `kernels/gemm/` with `spec.py`, `pipeline.py`, and `tuning_table.py`.
+4. Extract atoms from `helpers/tiling/kernels/tiling_gemm_general.py`:
    - `register_staged` from `build_general_gemm`;
    - `async_lds` from `build_dma_gemm`, with the width from
      `async_lds_max_dwords`;
@@ -501,33 +539,43 @@ flavor, or re-blesses the goldens in the same PR with a reason.
    - `plr` from the `plr2` and `plr3` schedules.
 5. Move `select_config()` from both tiling GEMM files to
    `kernels/gemm/tuning/gfx950.py`.
-6. Keep the f8 "f16 view" reuse. It is a skeleton-level composition and needs no
-   separate f8 skeleton.
+6. Keep the f8 "f16 view" reuse. It is a pipeline-level composition and needs no
+   separate f8 pipeline.
 7. Remove `arch="gfx950"` defaults from the moved code.
+8. Apply §3.2.1 to the files that Phase 1 touches. Rename `helpers/atoms.py` to
+   `helpers/mma_atoms.py`. Keep `helpers/atoms.py` as a re-export for one release.
 
 **Exit test.** Add `kernels/gemm/tuning/gfx942.py` and change no other file.
 The gfx942 build must select `async_lds` at 1 dword or `register_staged`, the
-`16x16x16` atom, and `direct_store`. It must pass the gfx942 numeric gate. If a
-skeleton edit is necessary, the strategy boundaries are wrong. Fix the boundaries
+`16x16x16` MMA atom, and `direct_store`. It must pass the gfx942 numeric gate. If a
+pipeline edit is necessary, the atom boundaries are wrong. Fix the boundaries
 before Phase 2.
 
 ### Phase 2: merge the WMMA GEMM copies
 
-1. Move `instances/gfx{1151,1201,1250}/wmma_gemm.py` onto the GEMM skeleton as
-   strategies and tuning tables.
-2. Add the planned dispatch lanes only for skeletons that stay target-specific.
+1. Move `instances/gfx{1151,1201,1250}/wmma_gemm.py` onto the GEMM pipeline as
+   atoms and tuning tables.
+2. Add the planned dispatch lanes only for pipelines that stay target-specific.
 
 ### Phase 3: other families
 
 Migrate in this order: conv (one builder already), MoE, attention. Attention is
-last because it has the most arch-divergent skeletons and the largest test
+last because it has the most arch-divergent pipelines and the largest test
 surface.
+
+Apply §3.2.1 to each family in the same change that migrates the family. Rename
+every bare `atom` identifier that holds an MMA fact. Update the docs of the family
+in the same change. The commands in Appendix A list the current bare names.
+A rename must keep the IR bytes. If an identifier appears in emitted text, such
+as `rocke_mfma_atom_t`, re-bless the goldens in the same change (N4).
 
 ### Phase 4: remove the old paths
 
 1. Remove the `instances/` re-exports after one release with deprecation
    warnings.
 2. Empty every `KNOWN_VIOLATIONS` list that a phase touched.
+3. Remove the `helpers/atoms.py` re-export. R7 must have an empty
+   `KNOWN_VIOLATIONS` list.
 
 ---
 
@@ -547,16 +595,16 @@ copy. A new arch starts as a copy of the closest arch. **Rejected.**
 
 **Cost.** Divergent algorithms need flags inside the loop. The builder becomes
 hard to read, and a change for one arch risks every arch. **Rejected** as a
-rule. A family uses one skeleton when the algorithms agree, and more when they do
+rule. A family uses one pipeline when the algorithms agree, and more when they do
 not.
 
 ### 11.3 Compile-time traits in the style of C++ template libraries
 
 **Benefit.** A familiar pattern from CK Tile.
 
-**Cost.** rocKE builds IR at run time in Python and C++. Run-time strategy objects
+**Cost.** rocKE builds IR at run time in Python and C++. Run-time atom objects
 give the same separation without template machinery, and both engines can
-mirror them one-to-one. **Rejected** for rocKE. The strategy split in §3 follows
+mirror them one-to-one. **Rejected** for rocKE. The atom split in §3 follows
 the same idea.
 
 ---
@@ -565,8 +613,8 @@ the same idea.
 
 | Risk | Mitigation |
 |---|---|
-| Strategy interfaces grow flags to cover every arch. | Fork the skeleton instead (§3.3). Review any interface change that adds a parameter used by one strategy only. |
-| Byte-identity breaks during extraction. | Extract one strategy per PR. Run `tools/check_byte_identity.py` at every flavor. |
+| Atom interfaces grow flags to cover every arch. | Fork the pipeline instead (§3.3). Review any interface change that adds a parameter used by one atom only. |
+| Byte-identity breaks during extraction. | Extract one atom per PR. Run `tools/check_byte_identity.py` at every flavor. |
 | C++ mirror lags the Python tree. | `test_cpp_engine_lowers_every_arch_python_wires` and the byte-identity gate fail on a missing mirror. Add a file-list parity test for `kernels/<family>/`. |
 | Tuning tables go stale on a new toolchain. | R-T3 builds every table entry. The sweep scripts named in R-T2 regenerate the tables. |
 | Import paths change for callers. | Keep `rocke.instances` re-exports through Phase 4. |
@@ -578,7 +626,7 @@ the same idea.
 1. **Package name.** `kernels/` is also the name of the library package. Use
    `rocke.kernels` in the platform tree, or a different name such as
    `rocke.families`?
-2. **Shared strategy threshold.** Move a strategy to `helpers/` at the second user,
+2. **Shared atom threshold.** Move an atom to `helpers/` at the second user,
    or at the third?
 3. **Tuning table form.** Python modules (shown) or JSON files? Python allows
    callables in `when`. JSON is easier for the C++ engine to read at build time.
@@ -609,4 +657,20 @@ done
 git ls-files | grep -iE 'gemm' \
   | grep -vE '/tests?/|\.md$|_goldens|\.json$|\.ll$' \
   | sed -E 's#/[^/]+$##' | sort | uniq -c | sort -rn
+```
+
+Bare `atom` inventory (§3.2.1). The word-boundary pattern skips `atomic`.
+
+```bash
+# Files that contain the word atom or atoms.
+git ls-files '*.py' '*.cpp' '*.h' '*.hpp' | xargs grep -lE '\batoms?\b' | wc -l
+git ls-files '*.md' | xargs grep -lE '\batoms?\b' | wc -l
+
+# Compound identifiers such as atom_k, k_atoms, m_in_atom.
+git ls-files '*.py' '*.cpp' '*.h' '*.hpp' \
+  | xargs grep -ohE '\b[A-Za-z0-9_]*_atoms?(_[A-Za-z0-9_]+)?\b|\batoms?_[A-Za-z0-9_]+\b' \
+  | sort | uniq -c | sort -rn
+
+# Importers of the module that §3.2.1 renames.
+git ls-files | xargs grep -lE 'helpers(\.|/)atoms|from \.atoms|import atoms'
 ```

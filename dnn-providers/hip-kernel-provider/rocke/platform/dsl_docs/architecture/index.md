@@ -39,8 +39,11 @@ builders are cataloged separately in [`../instances/index.md`](../instances/inde
 - [`adding_an_arch.md`](adding_an_arch.md) — route map for enabling a new gfx
   target: which files it touches, in what order, and which gates prove it.
 - [`multi_arch_kernel_organization_rfc.md`](multi_arch_kernel_organization_rfc.md)
-  — proposed family-first layout, strategy/skeleton/tuning split, and lint
+  — proposed family-first layout, atom/pipeline/tuning split, and lint
   rules for multi-arch kernels; GEMM is the pilot.
+- [`tiling_multi_arch_substrate_design.md`](tiling_multi_arch_substrate_design.md)
+  — proposed layers for `helpers/tiling` as a multi-arch, multi-dtype tiling
+  substrate: byte views, K-pack, movers, `TilePipeline`, and the migration plan.
 
 ## Code-generation controls
 
