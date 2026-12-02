@@ -3641,7 +3641,7 @@ TEST_CASE("GEMM: gfx1151 PGR 1 overlaps loads and compute", "[gemm][gfx1151]") {
   REQUIRE(tile(arch_t::gfx1150, 1) > 1.2 * tile(arch_t::gfx1150, 2));
 }
 
-TEST_CASE("GEMM: gfx1150 charges DRAM channel camping by row stride", "[gemm][camping]") {
+TEST_CASE("GEMM: gfx115x charges DRAM channel camping by row stride", "[gemm][camping]") {
   using arch_t       = origami::hardware_t::architecture_t;
   const auto gfx1150 = origami::hardware_t::get_hardware_for_arch(
       arch_t::gfx1150, 16, 65536, 512 * 1024, 2 << 20, 2900000);
@@ -3743,9 +3743,55 @@ TEST_CASE("GEMM: gfx1150 charges DRAM channel camping by row stride", "[gemm][ca
         problem, gfx1150, config, origami::gemm::context_t(problem, gfx1150, config));
   };
   REQUIRE(w4(3072) == w4(0));
-  // Architectures without a channel model are unchanged.
+  // gfx1151: 16 channels wrapping at 4 KiB.  Rows 8 KiB apart all hit one channel, 6 KiB apart
+  // two; a padded stride spreads them over all 16.
   const auto gfx1151 = origami::hardware_t::get_hardware_for_arch(
       arch_t::gfx1151, 40, 65536, 512 * 1024, 2 << 20, 2900000);
-  REQUIRE(gfx1151.dram_channels() == 0);
-  REQUIRE(mem(gfx1151, 256, 96, 1536, 1536) == mem(gfx1151, 256, 96, 0, 0));
+  REQUIRE(gfx1151.dram_channels() == 16);
+  REQUIRE(gfx1151.dram_interleave_bytes() == 256);
+  auto mem51 = [&](size_t lda) {
+    auto problem = make_problem(2560, 1024, 4096);
+    problem.lda  = lda;
+    problem.ldb  = 4160;
+    auto config  = make_config(128, 96, 64, 16, 16, 16, false, 8, 2, 0, 0, 0);
+    return origami::gemm::compute_memory_latency(
+        problem, gfx1151, config, origami::gemm::context_t(problem, gfx1151, config));
+  };
+  const double g51_pad = mem51(4160);
+  REQUIRE(mem51(4096) > mem51(2048 + 1024));  // 8 KiB stride: 1 channel; 6 KiB: 2 channels
+  REQUIRE(mem51(2048 + 1024) > g51_pad);
+  // A 16-row tile of 128 B rows is 2 KiB, but the tiles next to it in M load the following rows
+  // at the same time: padded, the run reaches all 16 channels; a stride of 512 mod 4096 B only 8.
+  {
+    auto small = [&](size_t lda) {
+      auto problem = make_problem(2560, 1024, 4096);
+      problem.lda  = lda;
+      problem.ldb  = 4160;
+      auto config  = make_config(16, 64, 64, 16, 16, 16, false, 4, 2, 0, 0, 0);  // A: 16 rows x 128 B
+      return origami::gemm::compute_memory_latency(
+          problem, gfx1151, config, origami::gemm::context_t(problem, gfx1151, config));
+    };
+    REQUIRE(small(4160) == small(0));
+    REQUIRE(small(2304) > small(0));
+    REQUIRE(small(4096) > small(2304));
+  }
+  // A problem 3 rows tall (384 B, two blocks' worth) is not charged at a padded stride; at
+  // 8 KiB all its rows share one channel.
+  {
+    auto few = [&](size_t lda) {
+      auto problem = make_problem(3, 1024, 4096);
+      problem.lda  = lda;
+      problem.ldb  = 4160;
+      auto config  = make_config(16, 64, 64, 16, 16, 16, false, 4, 2, 0, 0, 0);
+      return origami::gemm::compute_memory_latency(
+          problem, gfx1151, config, origami::gemm::context_t(problem, gfx1151, config));
+    };
+    REQUIRE(few(4160) == few(0));
+    REQUIRE(few(4096) > few(0));
+  }
+  // Architectures without a known channel layout are unchanged.
+  const auto gfx1152 = origami::hardware_t::get_hardware_for_arch(
+      arch_t::gfx1152, 8, 65536, 512 * 1024, 2 << 20, 2900000);
+  REQUIRE(gfx1152.dram_channels() == 0);
+  REQUIRE(mem(gfx1152, 256, 96, 1536, 1536) == mem(gfx1152, 256, 96, 0, 0));
 }
