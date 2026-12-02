@@ -1,6 +1,6 @@
 .. meta::
-  :description: Build MIOpen with hipDNN forwarding support, turn it on and off, choose which convolution functions are forwarded, and diagnose forwarded calls that fail
-  :keywords: MIOpen, ROCm, API, documentation, hipDNN, forwarding, convolution
+  :description: Build MIOpen with hipDNN forwarding support, turn it on and off, choose which functions are forwarded, and diagnose forwarded calls that fail
+  :keywords: MIOpen, ROCm, API, documentation, hipDNN, forwarding, convolution, batch normalization, pooling
 
 ********************************************************************
 Use hipDNN forwarding in MIOpen
@@ -8,7 +8,7 @@ Use hipDNN forwarding in MIOpen
 
 `hipDNN <https://rocm.docs.amd.com/projects/hipdnn/en/latest/>`_ is a separate ROCm library that
 runs deep learning operations. *Forwarding* means that MIOpen passes a call to one of its
-convolution functions to hipDNN instead of running it itself. Your program still calls the MIOpen
+convolution, batch normalization and pooling functions to hipDNN instead of running it itself. Your program still calls the MIOpen
 API and links against ``libMIOpen.so``; MIOpen picks the route once per function.
 
 With forwarding, you can run an existing application on hipDNN without changing or recompiling it.
@@ -206,7 +206,12 @@ What changes when a call is forwarded
   MIOpen, and the workspace you size with them is the one hipDNN fills. A forwarded
   ``miopenPoolingForward`` with ``do_backward`` set writes max-pool indices into that workspace
   at the width of the descriptor's index type, so a later ``miopenPoolingBackward`` reads them,
-  whichever of the two MIOpen runs. These pooling calls are declined as well:
+  whichever of the two MIOpen runs. The one exception is a window with no maximum (every element
+  NaN, ``-inf`` or ``-FLT_MAX``): MIOpen stores index 0 for it and hipDNN stores all ones, which
+  no image position equals, and in half precision the value differs as well (``-65504`` in
+  MIOpen, ``-inf`` in hipDNN). MIOpen never compares the workspace size you pass. A forwarded
+  ``miopenPoolingForward`` returns ``miopenStatusBadParm`` when the workspace is smaller than the
+  index it must hold; it does not allocate one. These pooling calls are declined as well:
 
   * max pooling with an index in mask mode (the default for 2D pooling); call
     ``miopenSetPoolingWorkSpaceIndexMode`` with ``miopenPoolingWorkspaceIndexImage``
@@ -217,6 +222,10 @@ What changes when a call is forwarded
     ``miopenIndexUint32``
   * tensors that are not packed NCHW, NHWC, NCDHW or NDHWC, or ``y`` of another shape than the one
     ``miopenGetPoolingNdForwardOutputDim`` returns
+  * ``x`` and ``y`` (``dx`` and ``dy``) in different layouts
+  * ``miopenPoolingBackward`` with ``x``, ``dy`` and ``dx`` in more than one data type, or ``dx``
+    not shaped like ``x`` or ``dy`` not shaped like ``y``
+  * a ``miopenIndexUint32`` index on an image of more than 2^31-1 positions
   * a window larger than the padded input, and max pooling with a pad of the window or more
   * a workspace, ``x``, ``y``, ``dy`` or ``dx`` pointer that isn't a multiple of 16 bytes, such
     as a workspace cut from the middle of a larger buffer

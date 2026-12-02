@@ -257,9 +257,10 @@ miopenStatus_t CheckRank(const PoolProblem& problem)
     return RecordFailure(miopenStatusUnknownError, "Unsupported pooling dimension");
 }
 
-// MIOpen reads the window, pads and strides as long as the tensors' spatial
-// rank, so a descriptor of another rank makes it read out of bounds. There is no
-// status to match.
+// MIOpen does not check the descriptor's rank. A descriptor with fewer dimensions than the
+// tensors' spatial rank makes it read out of bounds, and a larger one is read in bounds with
+// its leading entries used as the spatial ones, so MIOpen serves a call that means something
+// else. The wrapper declines both with BadParm, after the index checks MIOpen does run.
 miopenStatus_t CheckDescriptorRank(const PoolProblem& problem)
 {
     const size_t spatial = problem.window.size();
@@ -600,10 +601,10 @@ miopenStatus_t PoolingForward(miopenHandle_t handle,
         return status;
     if(const miopenStatus_t status = CheckRank(problem); status != miopenStatusSuccess)
         return status;
-    if(const miopenStatus_t status = CheckDescriptorRank(problem); status != miopenStatusSuccess)
-        return status;
     if(const miopenStatus_t status = CheckForwardIndex(problem, workSpace);
        status != miopenStatusSuccess)
+        return status;
+    if(const miopenStatus_t status = CheckDescriptorRank(problem); status != miopenStatusSuccess)
         return status;
     if(const miopenStatus_t status = CheckSolverExists(problem); status != miopenStatusSuccess)
         return status;
@@ -673,6 +674,10 @@ miopenStatus_t PoolingBackward(miopenHandle_t handle,
         return status;
     if(const miopenStatus_t status = CheckSolverExists(problem); status != miopenStatusSuccess)
         return status;
+    // The solver MIOpen picks names the index type in its build parameters for every mode, and
+    // that lookup throws for a type MIOpen does not define.
+    if(IndexBytes(problem.indexType) == 0)
+        return RecordFailure(miopenStatusUnknownError, "not belong to any case");
     if(const miopenStatus_t status = CheckArguments(problem, dy, dx, workSpace);
        status != miopenStatusSuccess)
         return status;
