@@ -94,7 +94,8 @@ from ..Components.CustomSchedule import hasCustomSchedule
 from ..Component import TensorDataMover
 from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreRejectReason, tdmStoreVectorRejectReason
 from ..Components.TensorDataMover import TensorDataMoverLoad
-from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, roundupRatio, pvar
+from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, roundupRatio, pvar, \
+                       ldsXorSwzKeyPeriod
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
                                  validateSubtileGRKPartition)
@@ -1872,6 +1873,41 @@ class Solution(collections.abc.Mapping):
     return True
 
 
+  @staticmethod
+  def ldsXorSwzLayoutSupported(state, printRejectionReason: bool) -> bool:
+    """Reject LdsXorSwizzle configs whose LDS addressing the swizzled layout cannot express.
+
+    Read bases are XOR-ed once from a LocalReadAddr whose chunk bits are 0 and LDS immediates
+    must leave the chunk and key bits unchanged (KernelWriterAssembly/LocalRead assert this).
+    """
+    if len(state["ProblemType"]["IndicesSummation"]) > 1:
+      # After the tail loop, closeLoop rewinds only LocalReadAddr+0 by a byte offset ("remove lro
+      # damage"); the next outer summation iteration would read through broken bases. Persistent
+      # kernels take the same path but rebuild all bases per tile.
+      reject(state, printRejectionReason, "LdsXorSwizzle: more than one summation index unsupported")
+      return False
+    if state["LocalSplitU"] > 1:
+      # The LSU K offset lands in the chunk bits of LocalReadAddr before the bases are XOR-ed.
+      reject(state, printRejectionReason, "LdsXorSwizzle: LocalSplitU>1 unsupported")
+      return False
+    if state["PrefetchLocalRead"] >= 2:
+      # Reads prefetched across a loop iteration use immediates past the LDS row.
+      reject(state, printRejectionReason, "LdsXorSwizzle: PrefetchLocalRead>=2 unsupported")
+      return False
+    for tc in ("A", "B"):
+      period = ldsXorSwzKeyPeriod(state["_LdsXorSwzRowBytes%s" % tc])
+      # TLU=0: coalesced loads step along K inside one row, perpendicular loads step LSP rows.
+      if state["NumLoadsCoalesced%s" % tc] != 1:
+        reject(state, printRejectionReason, "LdsXorSwizzle: requires NumLoadsCoalesced%s=1" % tc)
+        return False
+      if state["NumLoadsPerpendicular%s" % tc] > 1 and \
+          (state["LSP%s" % tc] * state["_LdsXorSwzRowBytes%s" % tc]) % period != 0:
+        reject(state, printRejectionReason,
+               "LdsXorSwizzle: LDS write stride LSP%s(%u) rows x %u B is not a multiple of the key period %u B"
+               % (tc, state["LSP%s" % tc], state["_LdsXorSwzRowBytes%s" % tc], period))
+        return False
+    return True
+
   ##############################################
   # check and calculate Wave Separate Global Read
   @staticmethod
@@ -3503,6 +3539,15 @@ class Solution(collections.abc.Mapping):
     state.setdefault("_inputVWA_was_auto", state["VectorWidthA"] == -1)
     state.setdefault("_inputVWB_was_auto", state["VectorWidthB"] == -1)
 
+    # LdsXorSwizzle derives its read key from the lane's LDS row, which VectorWidth>1 interleaves.
+    if state["LdsXorSwizzle"]:
+      for tc in ("A", "B"):
+        if state["VectorWidth%s"%tc] == -1:
+          state["VectorWidth%s"%tc] = 1
+        elif state["VectorWidth%s"%tc] != 1:
+          reject(state, printRejectionReason, "LdsXorSwizzle requires VectorWidth%s=1"%tc)
+          return
+
     if state["VectorWidthA"] == -1:
       if state["EnableMatrixInstruction"]:
         regPerElem = state["ProblemType"]["MacDataTypeA"].numRegisters()
@@ -4767,6 +4812,40 @@ class Solution(collections.abc.Mapping):
             reject(state, printRejectionReason,
                    f"fp6 MacDataType{tc}: LdsPad{tc} and LdsBlockSizePerPad{tc} must be 0")
             return
+
+      # LdsXorSwizzle is implemented for the gfx11 WMMA UnrollMajorLDS bf16/fp16 path only.
+      # Runs here because the LDS row geometry needs _DepthUA/B, and LdsPad is resolved below.
+      if state["LdsXorSwizzle"]:
+        if not state["EnableMatrixInstruction"] or not isaInfoMap[isa].asmCaps["HasWMMA_V1"]:
+          reject(state, printRejectionReason, "LdsXorSwizzle: only gfx11 WMMA_V1 supported"); return
+        # Every operand and LDS element type: mixed inputs (e.g. F8 A with ConvertAfterDS) change bpeDS.
+        if any(state["ProblemType"][t].toChar() not in ('B', 'H') for t in \
+            ("DataType", "DataTypeA", "DataTypeB", "MacDataTypeA", "MacDataTypeB")):
+          reject(state, printRejectionReason, "LdsXorSwizzle: bf16/fp16 only"); return
+        # TransposeLDS=0 makes the LDS MT-major even for TLU=0; the row geometry needs unroll-major.
+        if state["ProblemType"]["TLUA"] or state["ProblemType"]["TLUB"] \
+            or not state["UnrollMajorLDSA"] or not state["UnrollMajorLDSB"]:
+          reject(state, printRejectionReason, "LdsXorSwizzle: requires UnrollMajorLDS (TLU=0 both)"); return
+        if state["ProblemType"]["Sparse"] or state["DirectToVgprA"] or state["DirectToVgprB"] \
+            or state["DirectToLdsA"] or state["DirectToLdsB"]:
+          reject(state, printRejectionReason, "LdsXorSwizzle: Sparse/DTV/DTL not supported"); return
+        if state["MatrixInstK"] != 16:
+          reject(state, printRejectionReason, "LdsXorSwizzle: MatrixInstK must be 16"); return
+        for tc in ("A", "B"):
+          # The swizzle replaces padding: an unset (-1) LdsPad means 0 here.
+          if state["LdsPad%s" % tc] == -1:
+            state["LdsPad%s" % tc] = 0
+          if state["LdsPad%s" % tc] != 0:
+            reject(state, printRejectionReason, "LdsXorSwizzle: replaces padding, requires LdsPad%s=0" % tc); return
+          # LDS row bytes as laid out by lwaFirstOffset: _DepthU x bytes per LDS element (bpeDS).
+          ldsType = "DataType%s" % tc if state["ConvertAfterDS"] else "MacDataType%s" % tc
+          rowBytes = int(state["_DepthU%s" % tc] * state["ProblemType"][ldsType].numBytes())
+          # The read key is derived from Serial%16 (the lane's row in a 16-row WMMA tile).
+          if rowBytes not in (32, 64, 128, 256):
+            # Depends on DepthU only: let the DepthU=-1 search try the next candidate.
+            state["ValidDepthU"] = False
+            reject(state, printRejectionReason, "LdsXorSwizzle: needs an LDS row (_DepthU%s*bpeDS) of 32..256 B" % tc); return
+          state["_LdsXorSwzRowBytes%s" % tc] = rowBytes
 
       iterModeMask = state["TDMIterateMode"]
       autoTdmIterateMode = iterModeMask == -1
@@ -7633,6 +7712,15 @@ class Solution(collections.abc.Mapping):
       return
     if state["LDSSegmentInterleave"] == 0 and not state["TDMSplit"]:
       state["LDSSegInterleaveOffsets"] = {}
+
+    # Runs once 1LDSBuffer and StoreSwapAddr (incl. the paired interleave layout) are final.
+    # Neither the NumLdsBlk>=3 buffer switch (IncLdsBufSwitch) nor the register-based
+    # StoreSwapAddr swap updates the swizzled read bases; only the immediate/XOR swap does.
+    if state["LdsXorSwizzle"] and (numLdsBlk >= 3 or state["StoreSwapAddr"]):
+      reject(state, printRejectionReason, "LdsXorSwizzle: NumLdsBlk>=3 (IncLdsBufSwitch) or StoreSwapAddr unsupported")
+      return
+    if state["LdsXorSwizzle"] and not Solution.ldsXorSwzLayoutSupported(state, printRejectionReason):
+      return
 
     # lds size is the greater of the two
     ldsNumBytes = max(ldsNumBytesAB, ldsNumBytesReduction, ldsNumBytesOccupancy)
