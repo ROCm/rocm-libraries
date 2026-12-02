@@ -220,16 +220,6 @@ namespace TensileLite
         throw std::runtime_error("Invalid WorkAssignment");
     }
 
-    inline TileProcessingStrategy parseTileProcessingStrategy(std::string const& name)
-    {
-        for(auto strategy : {TileProcessingStrategy::None,
-                             TileProcessingStrategy::DataParallel,
-                             TileProcessingStrategy::StreamK})
-            if(name == toString(strategy))
-                return strategy;
-        throw std::runtime_error("Invalid TileProcessingStrategy");
-    }
-
     inline StreamK::WorkAssignment parseWorkAssignment(std::string const& name)
     {
         for(auto assignment : {StreamK::WorkAssignment::StaticGrid,

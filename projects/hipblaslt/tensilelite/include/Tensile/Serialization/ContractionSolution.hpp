@@ -160,7 +160,7 @@ namespace TensileLite
                 {
                     // Validate names before ignoring inactive assignments or
                     // replacing selectors with their legacy equivalents.
-                    auto parsedStrategy = parseTileProcessingStrategy(strategy);
+                    auto parsedStrategy = enumFromString<TileProcessingStrategy>(strategy);
                     auto parsedAssignment = parseWorkAssignment(assignment);
                     // Prebuilt compatibility boundary: preserve names and ABI metadata.
                     bool hasLegacy = iot::hasKey(io, "streamK") || iot::hasKey(io, "streamKForceDPOnly");

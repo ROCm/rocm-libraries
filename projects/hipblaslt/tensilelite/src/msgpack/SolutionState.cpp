@@ -616,7 +616,7 @@ namespace TensileLite
             ExecutionPolicy policy;
             try
             {
-                policy.strategy = parseTileProcessingStrategy(selectors.strategy);
+                policy.strategy = enumFromString<TileProcessingStrategy>(selectors.strategy);
             }
             catch(std::runtime_error const&)
             {

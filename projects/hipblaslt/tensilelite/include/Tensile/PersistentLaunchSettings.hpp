@@ -3,10 +3,12 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <optional>
-#include <stdexcept>
+#include <string_view>
 
+#include <Tensile/EnumStrings.hpp>
 #include <Tensile/StreamK.hpp>
 
 #include <origami/types.hpp>
@@ -14,18 +16,28 @@
 namespace TensileLite
 {
     // None selects ordinary GEMM; DataParallel and StreamK use persistent workgroups.
-    enum class TileProcessingStrategy { None, DataParallel, StreamK };
-
-    inline char const* toString(TileProcessingStrategy strategy)
+    enum class TileProcessingStrategy
     {
-        switch(strategy)
-        {
-        case TileProcessingStrategy::None: return "None";
-        case TileProcessingStrategy::DataParallel: return "DataParallel";
-        case TileProcessingStrategy::StreamK: return "StreamK";
-        }
-        throw std::runtime_error("Invalid TileProcessingStrategy");
-    }
+        None,
+        DataParallel,
+        StreamK,
+        Count,
+    };
+
+    template <>
+    struct EnumStringTraits<TileProcessingStrategy>
+    {
+        static constexpr std::string_view typeName = "TileProcessingStrategy";
+        static constexpr auto entries = std::to_array<EnumStringEntry<TileProcessingStrategy>>(
+            {
+                {TileProcessingStrategy::None, "None"},
+                {TileProcessingStrategy::DataParallel, "DataParallel"},
+                {TileProcessingStrategy::StreamK, "StreamK"},
+            });
+    };
+
+    static_assert(EnumStrings<TileProcessingStrategy>::size()
+                  == static_cast<std::size_t>(TileProcessingStrategy::Count));
 
     struct PersistentLaunchSettings
     {
