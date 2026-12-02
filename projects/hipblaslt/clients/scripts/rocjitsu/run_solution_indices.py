@@ -51,6 +51,9 @@ TARGET_DEVICES = {
 TEST = r"Library/SolutionIndexTest\.matmul/idx(\d+)"
 RUN = re.compile(rf"^\[ RUN      \] {TEST}$", re.M)
 END = re.compile(rf"^\[ +(OK|FAILED|SKIPPED) +\] {TEST}.*\(\d+ ms\)$", re.M)
+# The case's parameter, "solution index N, kernel K" with an optional
+# " (reason)", in the gtest report and on the first line of its log output.
+KERNEL = re.compile(r"kernel (\S+?)(?: \(|$)", re.M)
 
 
 def device_configs(args):
@@ -175,20 +178,28 @@ def run_once(args, config_path, out, indices):
                     outcomes[index] = {"outcome": "FAILED", "detail": detail}
                 else:
                     outcomes[index] = {"outcome": "PASSED", "detail": ""}
-                kernel = re.search(r"kernel (\S+?)(?: \(|$)", param)
+                kernel = KERNEL.search(param)
                 if kernel:
                     outcomes[index]["kernel"] = kernel[1]
         return outcomes, None
-    # No report: keep the verdicts gtest printed and blame the case left running.
-    outcomes = {
-        int(index): {"outcome": {"OK": "PASSED"}.get(status, status), "detail": "from log"}
-        for status, index in END.findall(text)
-    }
-    started = [int(i) for i in RUN.findall(text)]
-    running = next((i for i in reversed(started) if i not in outcomes), None)
-    if running is not None:
-        kind = "TIMEOUT" if code == "timeout" else "CRASHED"
-        outcomes[running] = {"outcome": kind, "detail": f"process ended ({code}) in this case"}
+    # No report: take each case that ended from its part of the log, and blame
+    # the case left running.
+    outcomes = {}
+    for block in re.split(r"(?m)^(?=\[ RUN      \] )", text):
+        run, end = RUN.search(block), END.search(block)
+        if not run:
+            continue
+        index = int(run[1])
+        if end:
+            outcome = {"OK": "PASSED"}.get(end[1], end[1])
+            detail = "" if outcome == "PASSED" else block
+        else:
+            outcome = "TIMEOUT" if code == "timeout" else "CRASHED"
+            detail = f"process ended ({code}) in this case"
+        outcomes[index] = {"outcome": outcome, "detail": detail}
+        kernel = KERNEL.search(block)
+        if kernel:
+            outcomes[index]["kernel"] = kernel[1]
     return outcomes, code
 
 
