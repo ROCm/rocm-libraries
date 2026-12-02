@@ -267,6 +267,20 @@ class DepthFoldKernelBuild(unittest.TestCase):
             build_conv_dgrad_depth_fold(DgradDepthFoldSpec(kind="other"))
 
 
+def _gpu_skip() -> str:
+    """Why the helper-kernel launches cannot run here, or ``""``."""
+    if not _HAS_TORCH:
+        return "torch is optional"
+    from rocke.runtime.hip_module import get_device_arch
+
+    try:
+        arch = get_device_arch(0)
+    except Exception as exc:  # noqa: BLE001 -- no device or runtime
+        return f"no GPU ({exc})"
+    return "" if arch == "gfx950" else f"needs gfx950 (got {arch!r})"
+
+
+@unittest.skipIf(_gpu_skip(), _gpu_skip())
 class GpuNumericsTest(unittest.TestCase):
     def _launch(self, spec, grid, names, values, src, out_elems):
         from rocke import compile_kernel
