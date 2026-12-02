@@ -417,6 +417,10 @@ bool profile_grouped_conv_bwd_weight_impl(int do_verification,
                 }
                 valid_instances++;
 
+                // Clear the output so an instance that does not write it cannot pass by reusing
+                // the result of a previous instance
+                wei_device_buf.SetZero();
+
                 std::string op_name = op_ptr->GetTypeString();
 
                 auto invoker_ptr = op_ptr->MakeInvokerPointer();

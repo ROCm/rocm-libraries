@@ -670,6 +670,9 @@ struct wmma_type<WmmaInstr::wmma_f32_16x16x4_f32_gfx12,
 #if defined(__gfx125__)
             intrin_wmma_f32_16x16x4_f32<MPerWmma, NPerWmma>::Run(a, b, reg_c);
 #else
+#if defined(__HIP_DEVICE_COMPILE__)
+            static_assert(sizeof(FloatA) == 0, "FP32 WMMA is only supported on gfx125x");
+#endif
             ignore = a;
             ignore = b;
             ignore = reg_c;

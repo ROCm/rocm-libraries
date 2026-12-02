@@ -322,9 +322,6 @@ void add_device_grouped_conv2d_fwd_wmma_cshufflev3_nhwgc_gkyxc_nhwgk_f32_instanc
 
 #endif
 
-#ifdef CK_ENABLE_FP16
-#endif
-
 } // namespace instance
 } // namespace device
 } // namespace tensor_operation

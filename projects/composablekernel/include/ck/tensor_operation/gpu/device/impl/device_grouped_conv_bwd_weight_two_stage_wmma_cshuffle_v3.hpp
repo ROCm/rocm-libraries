@@ -1187,32 +1187,10 @@ struct DeviceGroupedConvBwdWeightTwoStage_Wmma_CShuffleV3
             return false;
         }
 
-        // FP32 not supported on RDNA
-        if constexpr(sizeof(ComputeTypeA) == 4 && sizeof(ComputeTypeB) == 4)
+        // FP32 not supported on gfx11, gfx117, gfx120
+        if(!GridwiseGemm::CheckValidityFP32Inst())
         {
-            if(ck::is_gfx125_supported())
-            {
-                if constexpr(KPerBlock % 4 != 0)
-                {
-                    if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
-                    {
-                        std::cout << "KPerBlock must be a multiple of 4 for 32bit types "
-                                     "GEMM on gfx125x. KPerBlock: "
-                                  << KPerBlock << " " << __FILE__ << ":" << __LINE__
-                                  << ", in function: " << __func__ << std::endl;
-                    }
-                    return false;
-                }
-            }
-            else
-            {
-                if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
-                {
-                    std::cout << "FP32 not supported on RDNA!" << " In " << __FILE__ << ":"
-                              << __LINE__ << ", in function: " << __func__ << std::endl;
-                }
-                return false;
-            }
+            return false;
         }
 
         const index_t GemmM = arg.a_grid_desc_k0_m_k1_.GetLength(I1);

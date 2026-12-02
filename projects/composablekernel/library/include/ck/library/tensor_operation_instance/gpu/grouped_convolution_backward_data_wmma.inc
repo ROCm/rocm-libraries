@@ -422,9 +422,6 @@ void add_device_grouped_conv2d_bwd_data_wmma_v3_nhwgk_gkyxc_nhwgc_f32_instances_
 
 #endif
 
-#ifdef CK_ENABLE_FP16
-#endif
-
 } // namespace instance
 } // namespace device
 } // namespace tensor_operation

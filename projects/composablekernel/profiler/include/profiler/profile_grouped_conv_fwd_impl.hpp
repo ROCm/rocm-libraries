@@ -342,6 +342,10 @@ bool profile_grouped_conv_fwd_impl(int do_verification,
             std::string op_name = op_ptr->GetTypeString();
             valid_instances++;
 
+            // Clear the output so an instance that does not write it cannot pass by reusing the
+            // result of a previous instance
+            out_device_buf.SetZero();
+
             auto invoker_ptr = op_ptr->MakeInvokerPointer();
 
             // Run first instance twice to get proper time

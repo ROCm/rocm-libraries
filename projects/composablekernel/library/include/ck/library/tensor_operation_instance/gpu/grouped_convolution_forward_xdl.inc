@@ -1016,15 +1016,6 @@ void add_device_grouped_conv2d_fwd_wavelet_xdl_nhwgc_gkyxc_nhwgk_f32_instances_p
                                                                 PassThrough,
                                                                 PassThrough>>>& instances);
 
-#endif
-
-#ifdef CK_ENABLE_FP16
-#endif
-
-#ifdef CK_ENABLE_FP32
-#endif
-
-#ifdef CK_ENABLE_FP32
 void add_device_grouped_conv2d_fwd_xdl_cshuffle_nhwgc_gkyxc_nhwgk_f32_instances_part1(
     std::vector<std::unique_ptr<DeviceGroupedConvFwdMultipleABD<2,
                                                                 NHWGC,

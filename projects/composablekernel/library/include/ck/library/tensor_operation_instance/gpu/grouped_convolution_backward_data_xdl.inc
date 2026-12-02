@@ -1067,9 +1067,6 @@ void add_device_grouped_conv2d_bwd_data_xdl_cshuffle_v1_nhwgk_gkyxc_nhwgc_f32_in
 
 #endif
 
-#ifdef CK_ENABLE_FP32
-#endif
-
 } // namespace instance
 } // namespace device
 } // namespace tensor_operation

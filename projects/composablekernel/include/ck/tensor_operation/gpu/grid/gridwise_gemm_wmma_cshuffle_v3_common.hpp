@@ -911,6 +911,38 @@ struct GridwiseGemm_wmma_cshuffle_v3_base
         }
     }
 
+    __host__ static constexpr bool CheckValidityFP32Inst()
+    {
+        if constexpr(sizeof(ComputeTypeA) == 4 && sizeof(ComputeTypeB) == 4)
+        {
+            if(is_gfx125_supported())
+            {
+                if constexpr(KPerBlock % 4 != 0)
+                {
+                    if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
+                    {
+                        std::cout << "KPerBlock must be a multiple of 4 for 32bit types "
+                                     "GEMM on gfx125x. KPerBlock: "
+                                  << KPerBlock << " " << __FILE__ << ":" << __LINE__
+                                  << ", in function: " << __func__ << std::endl;
+                    }
+                    return false;
+                }
+            }
+            else
+            {
+                if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
+                {
+                    std::cout << "FP32 WMMA requires gfx125x. KPerBlock: " << KPerBlock << " "
+                              << __FILE__ << ":" << __LINE__ << ", in function: " << __func__
+                              << std::endl;
+                }
+                return false;
+            }
+        }
+        return true;
+    }
+
     // block_id to matrix tile idx (m0, n0) mapping are controlled by {M01, N01}
     template <typename Argument>
     __host__ static constexpr bool CheckValidity(const Argument& karg,
@@ -995,32 +1027,11 @@ struct GridwiseGemm_wmma_cshuffle_v3_base
                 }
             }
         }
-        else if constexpr(sizeof(ComputeTypeA) == 4 && sizeof(ComputeTypeB) == 4)
+
+        // FP32 not supported on gfx11, gfx117, gfx120
+        if(!CheckValidityFP32Inst())
         {
-            if(is_gfx125_supported())
-            {
-                if constexpr(KPerBlock % 4 != 0)
-                {
-                    if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
-                    {
-                        std::cout << "KPerBlock must be a multiple of 4 for 32bit types "
-                                     "GEMM on gfx125x. KPerBlock: "
-                                  << KPerBlock << " " << __FILE__ << ":" << __LINE__
-                                  << ", in function: " << __func__ << std::endl;
-                    }
-                    return false;
-                }
-            }
-            else
-            {
-                if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
-                {
-                    std::cout << "FP32 WMMA requires gfx125x. KPerBlock: "
-                              << KPerBlock << " " << __FILE__ << ":" << __LINE__
-                              << ", in function: " << __func__ << std::endl;
-                }
-                return false;
-            }
+            return false;
         }
 
         if constexpr(!(GemmSpec == tensor_operation::device::GemmSpecialization::MPadding ||
