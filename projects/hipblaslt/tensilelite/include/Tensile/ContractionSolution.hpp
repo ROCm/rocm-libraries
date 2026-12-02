@@ -30,6 +30,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iosfwd>
 #include <limits>
 #include <map>
@@ -1255,6 +1256,12 @@ namespace TensileLite
         WorkspaceRouting workspaceRouting(size_t                          resolvedAccumulation,
                                           size_t                          gsu,
                                           PersistentLaunchSettings const& launch) const;
+
+        dim3 getGridSize(dim3 const&                       tiles,
+                         uint32_t                          gsu,
+                         int                               computeUnits,
+                         size_t                            persistentGrid,
+                         std::function<uint32_t()> const& rocRollerStreamKGrid) const;
 
         void validateStreamKClusterDescriptor() const;
 

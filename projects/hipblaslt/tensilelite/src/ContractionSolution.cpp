@@ -2584,6 +2584,55 @@ namespace TensileLite
         return routing;
     }
 
+    dim3 ContractionSolution::getGridSize(
+        dim3 const&                       tiles,
+        uint32_t                          gsu,
+        int                               computeUnits,
+        size_t                            persistentGrid,
+        std::function<uint32_t()> const& rocRollerStreamKGrid) const
+    {
+        dim3                 gridSize;
+        CustomGridSize const modes[3]
+            = {customKernel.grid.x, customKernel.grid.y, customKernel.grid.z};
+        size_t* const dims[3] = {&gridSize.x, &gridSize.y, &gridSize.z};
+        for(int i = 0; i < 3; i++)
+        {
+            switch(modes[i])
+            {
+            case CustomGridSize::One: *dims[i] = 1; break;
+            case CustomGridSize::TilesX: *dims[i] = tiles.x; break;
+            case CustomGridSize::TilesY: *dims[i] = tiles.y; break;
+            case CustomGridSize::Batch: *dims[i] = tiles.z; break;
+            case CustomGridSize::TilesXY: *dims[i] = tiles.x * tiles.y; break;
+            case CustomGridSize::TilesXYBatch: *dims[i] = tiles.x * tiles.y * tiles.z; break;
+            case CustomGridSize::TilesXYBatchGSU:
+                *dims[i] = tiles.x * tiles.y * tiles.z * (gsu > 0 ? gsu : 1);
+                break;
+            case CustomGridSize::TilesYGSU: *dims[i] = tiles.y * (gsu > 0 ? gsu : 1); break;
+            case CustomGridSize::PersistentWithBatch:
+            case CustomGridSize::StreamKWithBatch:
+                // generateCustomCall is only used for handwritten/external
+                // custom kernels; Tensile-generated kernels are routed to
+                // generateSingleCall in solve().  For a batched handwritten
+                // Stream-K custom kernel, the grid is per-batch and must be
+                // expanded by the batch tile count.
+                *dims[i] = persistentGrid * tiles.z;
+                break;
+            case CustomGridSize::PersistentNoBatch:
+            case CustomGridSize::PersistentGrid:
+            case CustomGridSize::StreamKNoBatch: *dims[i] = persistentGrid; break;
+            case CustomGridSize::ComputeUnits: *dims[i] = static_cast<size_t>(computeUnits); break;
+            case CustomGridSize::RocRollerStreamKGrid:
+                *dims[i] = static_cast<size_t>(rocRollerStreamKGrid());
+                break;
+            default:
+                throw std::runtime_error(
+                    concatenate("Invalid CustomGridSize value: ", static_cast<int>(modes[i])));
+            }
+        }
+        return gridSize;
+    }
+
     template <bool T_Debug>
     KernelInvocation ContractionSolution::generateCustomCall(Problem const&                  problem,
                                                              ContractionInputs const&        inputs,
@@ -2650,62 +2699,7 @@ namespace TensileLite
             std::cout << "Tiles: " << tiles.x << ", " << tiles.y << ", " << tiles.z << std::endl;
         }
 
-        auto assignGridSize = [&](size_t& dim, CustomGridSize size) {
-            switch(size)
-            {
-                case CustomGridSize::One:
-                    dim = 1;
-                    break;
-                case CustomGridSize::TilesX:
-                    dim = tiles.x;
-                    break;
-                case CustomGridSize::TilesY:
-                    dim = tiles.y;
-                    break;
-                case CustomGridSize::Batch:
-                    dim = tiles.z;
-                    break;
-                case CustomGridSize::TilesXY:
-                    dim = tiles.x * tiles.y;
-                    break;
-                case CustomGridSize::TilesXYBatch:
-                    dim = tiles.x * tiles.y * tiles.z;
-                    break;
-                case CustomGridSize::TilesXYBatchGSU:
-                    dim = tiles.x * tiles.y * tiles.z * (gsu > 0 ? gsu : 1);
-                    break;
-                case CustomGridSize::TilesYGSU:
-                    dim = tiles.y * (gsu > 0 ? gsu : 1);
-                    break;
-                case CustomGridSize::PersistentWithBatch:
-                case CustomGridSize::StreamKWithBatch:
-                    // generateCustomCall is only used for handwritten/external
-                    // custom kernels; Tensile-generated kernels are routed to
-                    // generateSingleCall in solve().  For a batched handwritten
-                    // Stream-K custom kernel, launch.grid is per-batch and must be
-                    // expanded by the batch tile count.
-                    dim = launch.grid * tiles.z;
-                    break;
-                case CustomGridSize::PersistentNoBatch:
-                case CustomGridSize::PersistentGrid:
-                case CustomGridSize::StreamKNoBatch:
-                    dim = launch.grid;
-                    break;
-                case CustomGridSize::ComputeUnits:
-                    dim = static_cast<size_t>(computeUnits);
-                    break;
-                case CustomGridSize::RocRollerStreamKGrid:
-                    dim = static_cast<size_t>(rrSKGrid());
-                    break;
-                default:
-                    throw std::runtime_error(concatenate("Invalid CustomGridSize value: ", static_cast<int>(size)));
-                    break;
-            }
-        };
-
-        assignGridSize(rv.numWorkGroups.x, customKernel.grid.x);
-        assignGridSize(rv.numWorkGroups.y, customKernel.grid.y);
-        assignGridSize(rv.numWorkGroups.z, customKernel.grid.z);
+        rv.numWorkGroups = getGridSize(tiles, gsu, computeUnits, launch.grid, rrSKGrid);
 
         // A split-K kernel reduces into D only once every GSU slice of a tile has
         // arrived, so a grid sized from tile counts alone would return success with
