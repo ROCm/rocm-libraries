@@ -49,6 +49,8 @@ class MxPipelineExtension:
     dispatcher_only: bool = False
     #: fit_to_problem changes the tuning per problem (the sweep fits each config to it).
     shape_traits: bool = False
+    #: The tuning keys fit_to_problem sets; a fitted sweep must not set them.
+    shape_keys: Tuple[str, ...] = ()
 
     def normalize_tuning(self, tuning: Optional[Dict]) -> Dict[str, object]:
         """The full tuning (defaults filled in); unknown keys raise ValueError."""
@@ -122,6 +124,7 @@ class TdmScheduledExtension(MxPipelineExtension):
     tuning_keys = (*mx_tdm_scheduled.TUNING_DEFAULTS, *mx_tdm_scheduled.SHAPE_DEFAULTS)
     dispatcher_only = True
     shape_traits = True
+    shape_keys = tuple(mx_tdm_scheduled.SHAPE_DEFAULTS)
 
     def normalize_tuning(self, tuning):
         return mx_tdm_scheduled.normalize_tuning(tuning)

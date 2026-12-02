@@ -569,10 +569,13 @@ class TestDispatcher(unittest.TestCase):
         path = _MX / "configs" / "comp_tdm_scheduled_tuning_gfx1250.json"
         sections = json.loads(path.read_text())["pipeline_tuning_config"]
         self.assertEqual(set(sections), {"comp_tdm_scheduled"})
+        # Every tuning knob; the shape traits are fitted per problem.
         self.assertEqual(
-            set(sections["comp_tdm_scheduled"]),
-            {*sched.TUNING_DEFAULTS, *sched.SHAPE_DEFAULTS},
+            set(sections["comp_tdm_scheduled"]), set(sched.TUNING_DEFAULTS)
         )
+        for case in ("tuning", "maf", "medium", "mab"):
+            path_of_case = _MX / "configs" / f"comp_tdm_scheduled_{case}_gfx1250.json"
+            self.assertEqual(shape_fit.sweep_shape_keys(path_of_case), [], case)
         cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp4")
         self.assertTrue(cfgs)
         self.assertEqual({c.pipeline for c in cfgs}, {"comp_tdm_scheduled"})

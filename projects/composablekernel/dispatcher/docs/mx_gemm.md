@@ -142,8 +142,9 @@ The sweep driver sets the shape traits from each problem (`specialize_configs` a
 `tail_steps` to the problem's, and turns on the edge and wide traits the problem needs.
 Problems that need the same traits share one kernel, and each problem runs only its own
 kernels. Configs of other pipelines are not touched: they are built and run on every
-problem as before. `--no-shape-specialize` runs every kernel on every problem with the
-configured traits.
+problem as before. A sweep JSON therefore sets no shape trait: the driver rejects a
+`pipeline_tuning_config` section that sets one. `--no-shape-specialize` turns fitting off,
+takes the traits from the sweep JSON, and runs every kernel on every problem.
 
 In the dispatcher, put the keys at the top level of the configuration, or in
 `MxGemmKernelConfig(tuning={...})`:
@@ -171,8 +172,8 @@ pipeline, and invalid combinations are dropped by the policy's rules
 Only `comp_tdm_scheduled` takes a tuning: a section for another pipeline, or the old
 flat `tuning_config` section, is an error, and other pipelines reject tuning keys.
 
-`mx_gemm/configs/comp_tdm_scheduled_tuning_gfx1250.json` lists every key above, so a
-sweep is a matter of editing its values. To run it on your own shapes, copy
+`mx_gemm/configs/comp_tdm_scheduled_tuning_gfx1250.json` lists every tuning knob above,
+so a sweep is a matter of editing its values. To run it on your own shapes, copy
 `mx_gemm/configs/comp_tdm_scheduled_problems.json`, edit the M, N and K, and pass it to
 the sweep driver (see [Sweep a Tile Engine configuration](#sweep-a-tile-engine-configuration)):
 

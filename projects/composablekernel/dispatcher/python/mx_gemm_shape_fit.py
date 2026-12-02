@@ -11,12 +11,14 @@ time (comp_tdm_scheduled: the edge and wide traits and tail_steps), so a sweep f
 config to each problem:
 
   has_shape_traits(cfg)                 : whether cfg's pipeline has them
+  sweep_shape_keys(config_path)         : the shape keys a sweep JSON sets (fitting sets them)
   fit_to_problem(cfg, M, N, K)          : the config that runs one problem
   specialize_configs(configs, problems) : the unique configs and the ones each problem runs
 """
 
 import json
 from dataclasses import replace
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from mx_gemm_utils import MxGemmKernelConfig, mx_pipeline_extension
@@ -25,6 +27,19 @@ from mx_gemm_utils import MxGemmKernelConfig, mx_pipeline_extension
 def has_shape_traits(cfg: MxGemmKernelConfig) -> bool:
     extension = mx_pipeline_extension(cfg.pipeline)
     return extension is not None and extension.shape_traits
+
+
+def sweep_shape_keys(config_path) -> List[str]:
+    """The "<pipeline>.<key>" entries of a sweep JSON's pipeline_tuning_config that fitting
+    sets per problem (the extension's shape_keys)."""
+    sections = json.loads(Path(config_path).read_text()).get("pipeline_tuning_config")
+    found = []
+    for pipeline, section in (sections or {}).items():
+        extension = mx_pipeline_extension(pipeline)
+        if extension is None or not isinstance(section, dict):
+            continue
+        found += [f"{pipeline}.{k}" for k in section if k in extension.shape_keys]
+    return found
 
 
 def fit_to_problem(

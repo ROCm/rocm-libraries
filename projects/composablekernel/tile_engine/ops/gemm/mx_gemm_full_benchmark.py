@@ -41,7 +41,11 @@ _CONFIG_DIR = _THIS_DIR / "mx_gemm" / "configs"
 
 import gemm_full_benchmark as gfb  # noqa: E402  (also sets up sys.path)
 from dispatcher_common import normalize_arch  # noqa: E402
-from mx_gemm_shape_fit import has_shape_traits, specialize_configs  # noqa: E402
+from mx_gemm_shape_fit import (  # noqa: E402
+    has_shape_traits,
+    specialize_configs,
+    sweep_shape_keys,
+)
 from mx_gemm_utils import (  # noqa: E402
     _get_arch,
     expand_mx_sweep,
@@ -167,6 +171,14 @@ def main():
 
     arch = normalize_arch(args.arch) if args.arch else _get_arch()
     config_paths = resolve_configs(args.configs, arch)
+    if not args.no_shape_specialize:
+        for cfg_path in config_paths:
+            keys = sweep_shape_keys(cfg_path)
+            if keys:
+                parser.error(
+                    f"{cfg_path}: {', '.join(keys)} are set per problem by fitting; "
+                    "remove them or pass --no-shape-specialize"
+                )
     devices = gfb.resolve_devices(args.devices)
     if not args.compile_only and not devices:
         parser.error("No GPUs detected; set --devices explicitly or use --compile-only")

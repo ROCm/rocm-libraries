@@ -25,13 +25,7 @@
             "gl2_prefetch_distance": {"values": [4, 2, 0]},
             "prefetch_lds_read": {"values": [true, false]},
             "split_b_lds_read": {"values": [true, false]},
-            "interleave_lds_regions": {"values": [true, false]},
-            "edge_m": {"values": [true]},
-            "edge_n": {"values": [true]},
-            "wide_a": {"values": [false]},
-            "wide_b": {"values": [false]},
-            "wide_d": {"values": [false]},
-            "tail_steps": {"values": [0]}
+            "interleave_lds_regions": {"values": [true, false]}
         }
     },
     "k_block_per_cu": 1
