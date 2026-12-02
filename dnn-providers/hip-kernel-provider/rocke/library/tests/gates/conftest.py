@@ -45,15 +45,14 @@ def _unanswered_query(
 
 
 def _comgr_targets() -> frozenset[str] | None:
-    """The processors (``gfx950``, ...) the loaded COMGR has an ISA for (None:
-    it cannot be asked)."""
-    from rocke.runtime import comgr
+    """The processors the loaded COMGR has an ISA for (None: it cannot be asked)."""
+    from rocke.runtime.comgr import ComgrError
+    from rocke.tests.comgr import comgr_targets
 
     try:
-        isas = comgr.supported_isas()
-    except comgr.ComgrError:
+        return comgr_targets()
+    except ComgrError:
         return None
-    return frozenset(name.split("--")[-1].split(":")[0] for name in isas)
 
 
 # What the preflight does about a broken toolchain: fail the gate.

@@ -152,8 +152,8 @@ __all__ = [
     "QuarantinedTest",
     "held_out_test_count",
     "measured_budget_kernels",
+    "measured_budget",
     "measured_scratch_allowance",
-    "measured_sgpr_spill_allowance",
     "python_files_under_test_roots",
     "quarantine_entries",
     "quarantined_test",
@@ -1615,6 +1615,8 @@ _COMPILER_20 = "ROCm 7.1 (AMD clang 20.0.0git, roc-7.1.0 25425)"
 _LLVM_24_CI_COMMIT = "1c9b04d70bd8"
 _LLVM_24_THEROCK_38FAAE6_COMMIT = "d196b6e0be62"
 _LLVM_24_ROCM_INSTALL_COMMIT = "d6f6cb691863"
+# The LLVM 24 build of the ROCm 10.2 release (the 10.1 release ships the one above).
+_LLVM_24_ROCM_10_2_COMMIT = "bdc35841c97f"
 _COMPILER_24 = f"AMD clang 24.0.0git (llvm-project {_LLVM_24_CI_COMMIT})"
 _LLVM_20 = Compilers(llvm_major=20)
 _LLVM_24 = Compilers(llvm_major=24)
@@ -1622,6 +1624,7 @@ _LLVM_24 = Compilers(llvm_major=24)
 _LLVM_24_THEROCK_38FAAE6 = Compilers(
     llvm_major=24, llvm_commits=(_LLVM_24_THEROCK_38FAAE6_COMMIT,)
 )
+_BWD_ACCESS = "library/tests/test_attention_bwd_access.py"
 _DENSE_BWD_IR = "library/tests/test_attention_dense_bwd_ir.py"
 _BWD_MIRROR = "library/tests/test_attention_bwd_mirror.py"
 _BWD_DQ = "library/tests/test_attention_bwd_dq.py"
@@ -1812,17 +1815,6 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
             36,
         ),
     ),
-    *_measured_sgpr_spills(
-        _BWD_MIRROR,
-        _LLVM_24_THEROCK_38FAAE6,
-        "gfx942 fp16 band mirror-pairing main kernels of the default "
-        "configuration (d32, d64): CI's LLVM 24 build (llvm-project "
-        f"{_LLVM_24_THEROCK_38FAAE6_COMMIT}) spills this many SGPRs at 106 "
-        "SGPRs, with no scratch",
-        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_104442001d", 1),
-        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_c261cca1bd", 1),
-        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_d8d6de58be", 3),
-    ),
     *_measured(
         _BWD_DQ,
         _LLVM_24_THEROCK_38FAAE6,
@@ -1847,6 +1839,74 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
         f"gfx950 fp16 d64 band main kernel on a ring schedule: {_BWD_SAMPLED_GATE}",
         ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_e090c50c61", 16),
     ),
+    *_measured_sgpr_spills(
+        _BWD_ACCESS,
+        Compilers(llvm_major=24, llvm_commits=(_LLVM_24_ROCM_INSTALL_COMMIT,)),
+        "gfx942 d64 band main kernels with the new access values (slice sinks, slab carry): the ROCm 10.1 release's LLVM 24 builds spill up to this many SGPRs, with "
+        "no scratch",
+        ("rocke_attn_bwd_main_bf16_d64_thd_atomic_band_sv8_507520fcc7", 1),
+    ),
+    *_measured_sgpr_spills(
+        _BWD_ACCESS,
+        Compilers(
+            llvm_major=24,
+            llvm_commits=(
+                _LLVM_24_ROCM_INSTALL_COMMIT,
+                _LLVM_24_ROCM_10_2_COMMIT,
+            ),
+        ),
+        "gfx942 d64 band main kernels with the new access values (slice sinks, slab carry): the ROCm 10.1 release's and the ROCm 10.2 release's LLVM 24 builds spill up to this many SGPRs, with "
+        "no scratch",
+        ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_507520fcc7", 5),
+        ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_6f852f38e2", 5),
+        ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_c1c3e0a155", 5),
+        ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_f0472d6de6", 5),
+        ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_f33e88f6fe", 3),
+        ("rocke_attn_bwd_main_bf16_d64_batched_direct_band_sv8_b53f69bd0c", 5),
+        ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_507520fcc7", 3),
+        ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_6f852f38e2", 3),
+        ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_c1c3e0a155", 3),
+        ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_f0472d6de6", 3),
+        ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_f33e88f6fe", 3),
+        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_b53f69bd0c", 5),
+    ),
+    *_measured_sgpr_spills(
+        _BWD_MIRROR,
+        Compilers(
+            llvm_major=24,
+            llvm_commits=(
+                _LLVM_24_ROCM_INSTALL_COMMIT,
+                _LLVM_24_ROCM_10_2_COMMIT,
+            ),
+        ),
+        "gfx942 fp16 band mirror-pairing main kernels of the default configuration (d32, d64): the ROCm 10.1 release's and the ROCm 10.2 release's LLVM 24 builds spill up to this many SGPRs, with "
+        "no scratch",
+        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_5ba4b1ae75", 2),
+    ),
+    *_measured_sgpr_spills(
+        _BWD_MIRROR,
+        Compilers(
+            llvm_major=24,
+            llvm_commits=(
+                _LLVM_24_THEROCK_38FAAE6_COMMIT,
+                _LLVM_24_ROCM_INSTALL_COMMIT,
+                _LLVM_24_ROCM_10_2_COMMIT,
+            ),
+        ),
+        "gfx942 fp16 band mirror-pairing main kernels of the default configuration (d32, d64): CI's (TheRock 38faae63e02b), the ROCm 10.1 release's and the ROCm 10.2 release's LLVM 24 builds spill up to this many SGPRs, with "
+        "no scratch",
+        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_104442001d", 1),
+        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_c261cca1bd", 1),
+        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_d8d6de58be", 5),
+    ),
+    *_measured_sgpr_spills(
+        _BWD_MIRROR,
+        Compilers(llvm_major=24, llvm_commits=(_LLVM_24_ROCM_INSTALL_COMMIT,)),
+        "gfx942 fp16 band mirror kernel's one-tile twin of the default configuration "
+        "(d64, edge tiles): the ROCm 10.1 release's LLVM 24 build spills up to this "
+        "many SGPRs, with no scratch",
+        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_e14da34697", 1),
+    ),
 )
 
 
@@ -1858,42 +1918,31 @@ def measured_budget_kernels(path: str) -> frozenset[str]:
     )
 
 
+def measured_budget(
+    path: str, kernel_name: str, build: CompilerBuild
+) -> MeasuredBudget | None:
+    """The measured budget the test file ``path`` holds for ``kernel_name`` on
+    the compiler ``build`` (``rocke.tests.comgr.loaded_compiler_build()``), or
+    None when it holds none for that compiler."""
+    return next(
+        (
+            budget
+            for budget in MEASURED_BUDGETS
+            if budget.path == path
+            and budget.kernel_name == kernel_name
+            and budget.compilers.include(build)
+        ),
+        None,
+    )
+
+
 def measured_scratch_allowance(
     path: str, kernel_name: str, build: CompilerBuild
 ) -> int:
     """The scratch bytes the test file ``path`` allows ``kernel_name`` when
-    built by ``build`` (``rocke.tests.comgr.loaded_compiler_build()``): its
-    measured budget when ``build`` is one of the compilers it was measured on,
-    else 0."""
-    return next(
-        (
-            budget.scratch_bytes
-            for budget in MEASURED_BUDGETS
-            if budget.path == path
-            and budget.kernel_name == kernel_name
-            and budget.compilers.include(build)
-        ),
-        0,
-    )
-
-
-def measured_sgpr_spill_allowance(
-    path: str, kernel_name: str, build: CompilerBuild
-) -> int:
-    """The spilled SGPRs the test file ``path`` allows ``kernel_name`` when
-    built by ``build`` (``rocke.tests.comgr.loaded_compiler_build()``): its
-    measured count when ``build`` is one of the compilers it was measured on,
-    else 0."""
-    return next(
-        (
-            budget.sgpr_spills
-            for budget in MEASURED_BUDGETS
-            if budget.path == path
-            and budget.kernel_name == kernel_name
-            and budget.compilers.include(build)
-        ),
-        0,
-    )
+    built by ``build``: its measured budget's (:func:`measured_budget`), else 0."""
+    budget = measured_budget(path, kernel_name, build)
+    return budget.scratch_bytes if budget is not None else 0
 
 
 _DGRAD_CORRECTNESS = (

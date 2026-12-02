@@ -101,19 +101,15 @@ def distinct_configs(arch: str) -> list:
     return out
 
 
-# The archs whose backward tuning tables ship (dispatch/attention_bwd/<arch>_tuning.py).
-_TUNED_ARCHS = ("gfx942", "gfx950")
-
-
 @functools.lru_cache(maxsize=None)
 def _shipped_knob_values() -> frozenset:
     """Every ``(knob, value)`` pair the shipped backward tuning tables set, on
-    the general and dense routes of every tuned arch."""
-    import importlib
+    the general and dense routes of every tuned arch (the dispatch's
+    ``ARCH_TUNING``)."""
+    from dispatch.attention_bwd.routing import ARCH_TUNING
 
     pairs = set()
-    for arch in _TUNED_ARCHS:
-        mod = importlib.import_module(f"dispatch.attention_bwd.{arch}_tuning")
+    for mod in ARCH_TUNING.values():
         for table in (mod.GENERAL_TUNED_TABLE, mod.DENSE_TUNED):
             for knobs in table.values():
                 pairs.update((k, repr(v)) for k, v in knobs.items())

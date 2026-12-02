@@ -1071,17 +1071,17 @@ def test_the_registry_allows_a_measured_budget_on_its_compilers_only():
     assert measured_budget_kernels(other_file) == frozenset()
 
 
-def test_sgpr_spills_are_allowed_apart_from_scratch(monkeypatch):
+def test_one_lookup_returns_a_kernels_budget_on_its_compilers(monkeypatch):
     import rocke.tests.pending_lanes as lanes
 
     sgpr_only = _measured_budget(scratch_bytes=0, sgpr_spills=3)
     monkeypatch.setattr(lanes, "MEASURED_BUDGETS", (sgpr_only,))
     on, off = CompilerBuild(24, None), CompilerBuild(23, None)
     path, name = sgpr_only.path, sgpr_only.kernel_name
-    assert lanes.measured_sgpr_spill_allowance(path, name, on) == 3
+    assert lanes.measured_budget(path, name, on) is sgpr_only
     assert lanes.measured_scratch_allowance(path, name, on) == 0
-    assert lanes.measured_sgpr_spill_allowance(path, name, off) == 0
-    assert lanes.measured_sgpr_spill_allowance(path, "rocke_other", on) == 0
+    assert lanes.measured_budget(path, name, off) is None
+    assert lanes.measured_budget(path, "rocke_other", on) is None
 
 
 def test_a_measured_budget_needs_a_positive_size_and_its_recorded_reason():

@@ -524,14 +524,15 @@ def test_registry_allowances_drop_only_the_measured_failures(monkeypatch):
     compiler is allowed ``scratch`` and ``vgpr_spill``, one whose spilled SGPRs
     are within its measured count ``sgpr_spill``; more than measured, another
     kernel, or any other failure stays."""
+    from types import SimpleNamespace
+
     import rocke.tests.pending_lanes as lanes
 
-    monkeypatch.setattr(
-        lanes, "measured_scratch_allowance", lambda p, k, b: 64 if k == "a" else 0
-    )
-    monkeypatch.setattr(
-        lanes, "measured_sgpr_spill_allowance", lambda p, k, b: 2 if k == "b" else 0
-    )
+    budgets = {
+        "a": SimpleNamespace(scratch_bytes=64, sgpr_spills=0),
+        "b": SimpleNamespace(scratch_bytes=0, sgpr_spills=2),
+    }
+    monkeypatch.setattr(lanes, "measured_budget", lambda p, k, b: budgets.get(k))
     path = "library/tests/test_x.py"
     blob = _elf(META, _kd(128), "k0")
     g = res.evaluate_resource_gate(

@@ -744,16 +744,12 @@ def loaded_compiler() -> str | None:
 
 
 def current_flavor() -> str:
-    """The measured LLVM flavor of the loaded compiler, for the record
-    (``unknown`` when its LLVM major is unknown or has no measured flavor)."""
-    try:
-        from rocke.core.llvm_profile import measured_flavor_for_llvm
-        from rocke.tests.comgr import loaded_compiler_build
+    """The LLVM flavor the lowering here uses, for the record
+    (``kernels.common.attention_bwd_cache.compile_flavor``: ``ROCKE_LLVM_FLAVOR``,
+    else the measured flavor of the loaded compiler)."""
+    from kernels.common.attention_bwd_cache import compile_flavor
 
-        major = loaded_compiler_build().llvm_major
-        return (measured_flavor_for_llvm(major) if major else None) or "unknown"
-    except Exception:  # noqa: BLE001
-        return "unknown"
+    return compile_flavor()
 
 
 def require_gate_tools(arch: str) -> None:
@@ -777,18 +773,15 @@ def gate_allowances(path: str, resources: "KernelResources") -> frozenset[str]:
     measured bytes for it, ``sgpr_spill`` when its spilled SGPRs are within the
     measured count (``rocke.tests.pending_lanes``)."""
     from rocke.tests.comgr import loaded_compiler_build
-    from rocke.tests.pending_lanes import (
-        measured_scratch_allowance,
-        measured_sgpr_spill_allowance,
-    )
+    from rocke.tests.pending_lanes import measured_budget
 
-    build = loaded_compiler_build()
-    name = resources.name
+    budget = measured_budget(path, resources.name, loaded_compiler_build())
     out = set()
-    if 0 < resources.scratch_bytes <= measured_scratch_allowance(path, name, build):
-        out |= {"scratch", "vgpr_spill"}
-    if 0 < resources.sgpr_spill <= measured_sgpr_spill_allowance(path, name, build):
-        out.add("sgpr_spill")
+    if budget is not None:
+        if 0 < resources.scratch_bytes <= budget.scratch_bytes:
+            out |= {"scratch", "vgpr_spill"}
+        if 0 < resources.sgpr_spill <= budget.sgpr_spills:
+            out.add("sgpr_spill")
     return frozenset(out)
 
 

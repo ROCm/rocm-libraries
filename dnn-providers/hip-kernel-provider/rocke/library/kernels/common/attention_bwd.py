@@ -1777,10 +1777,17 @@ def check_counted_sync(spec, arch: str) -> None:
 
 # Verdicts of the static rules per (spec, arch): they read only the spec and
 # constant tables, and the planners validate one spec many times. A refusal is
-# kept too and raised again. The recorded resource refusals are looked up on
-# every call, so a test that replaces resource_refusal sees its own.
+# kept as its message, never as the exception object, and each later call raises
+# a new ValueError. The recorded resource refusals are looked up on every call,
+# so a test that replaces resource_refusal sees its own.
 _VERDICTS: dict = {}
 _VERDICTS_MAX = 4096
+
+
+def _remember(key: tuple, verdict: tuple) -> None:
+    if len(_VERDICTS) >= _VERDICTS_MAX:
+        _VERDICTS.clear()
+    _VERDICTS[key] = verdict
 
 
 def validate_attn_bwd_spec(
@@ -1810,13 +1817,12 @@ def validate_attn_bwd_spec(
             try:
                 verdict = (True, _static_attn_bwd_spec(spec, arch))
             except ValueError as exc:
-                verdict = (False, exc)
-            if len(_VERDICTS) >= _VERDICTS_MAX:
-                _VERDICTS.clear()
-            _VERDICTS[(spec, arch)] = verdict
+                _remember((spec, arch), (False, exc.args))
+                raise
+            _remember((spec, arch), verdict)
         ok, s = verdict
         if not ok:
-            raise s.with_traceback(None)
+            raise ValueError(*s) from None
     refused = resource_refusal(s, arch) if main_kernel_refusals else None
     if refused is not None:
         raise ValueError(
