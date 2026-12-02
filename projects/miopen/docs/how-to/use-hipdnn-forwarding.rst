@@ -201,8 +201,9 @@ What changes when a call is forwarded
   ``hipMalloc`` and keeps it until ``miopenDestroy``. That memory doesn't come from the allocator
   set with ``miopenSetAllocator``, and it doesn't work with HIP stream capture.
 * **Device.** A forwarded call runs on the GPU the handle was created on, as MIOpen's own calls
-  do, whichever GPU is current when you make the call. A handle that uses a stream runs on that
-  stream's GPU.
+  do, whichever GPU is current when you make the call. This holds for a handle with no stream or
+  on the default stream (``hipStreamLegacy`` or ``hipStreamPerThread``). A handle with any other
+  stream runs on that stream's GPU.
 
 .. _hipdnn-forwarding-tell-apart:
 
