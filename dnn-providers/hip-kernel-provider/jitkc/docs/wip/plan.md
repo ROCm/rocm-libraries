@@ -44,6 +44,44 @@ is in [status](status.md); open questions are in [open decisions](open-decisions
 7. **The landing PR,** as one body of work.
    - **Gate:** items 1 to 6 are closed, the branch is merged with `develop`, and the PR is reviewed and merged.
 
+## Landing and release readiness
+
+These items take jitkc from a flag-off landing to a default-on part of ROCm. Which of them the MVP needs is being
+decided; because the MVP lands with `HIPKERNELPROVIDER_ENABLE_JITKC` off, the ones that only matter with the flag
+on can follow it.
+
+1. **Deep review before landing.** The landing branch goes through `hipdnn-deep-review` rounds.
+   - **Gate:** no blocking or important finding is open.
+2. **TheRock multi-arch dry runs.** TheRock's multi-arch CI builds the branch, first with jitkc off, then on.
+   - **Gate (off):** the build and its packages are unchanged from `develop`. **Gate (on):** the multi-arch build
+     passes and each architecture's AOT catalog builds.
+3. **Packages.** The Linux and Windows wheels, and the tar.gz, deb and rpm packages.
+   - **Gate (off):** their content matches `develop`. **Gate (on):** each installs and runs a jitkc engine from
+     the installed tree.
+4. **Windows build and install in TheRock.** Today the Windows lane builds with jitkc off.
+   - **Gate:** TheRock's Windows build installs hipDNN with jitkc on; the full suite on Windows is phase 10 below.
+5. **Install layout.** jitkc's parts sit beside the hip kernel provider and are found as its peers, never
+   preloaded: `jitkc-worker` beside the plugin (installed there today), the jitkc client in or beside the
+   plugin, the standard library under the install prefix.
+   - **Gate:** an installed tree, with no build or source tree and no `LD_LIBRARY_PATH` or `LD_PRELOAD`, compiles
+     and runs a JIT kernel.
+6. **Conv engines with jitkc off.** Landing jitkc changes nothing for the existing convolution engines.
+   - **Gate:** hipDNN's convolution test bundles give the same results as on `develop` with the flag off.
+7. **Hermetic dependencies.** Every build dependency comes from the ROCm SDK or is declared to DevOps: the LLVM
+   shared library (`libLLVM.so`, or `LLVM-C.dll` on Windows), `amd_comgr` and `nlohmann_json`. jitkc vendors no
+   third-party runtime.
+   - **Gate:** TheRock's hermetic build with jitkc on finds every dependency in its own SDK.
+8. **Licensing, READMEs and docs.** `THIRD_PARTY_LICENSES.md` covers every derived file (today only
+   `src/jkl/sort_lua_derived.cpp`, from Lua's `ltablib.c`, MIT); the README and docs match the landing tip.
+   - **Gate:** the licence review and the doc review are signed off.
+9. **Hardening and testing.** Signing of the shipped binaries (the plugin, `jitkc-worker`, the CLI), an ASAN
+   lane, test projects arranged as hipDNN's are, and device tests on every architecture the multi-arch build
+   targets.
+   - **Gate:** the ASAN lane is clean; the signed binaries load; the device tests pass on every target in the
+     multi-arch set.
+10. **Default on.** jitkc turns on by default, either everywhere or in rocm-libraries builds only.
+    - **Gate:** items 2 to 9 are closed for the chosen scope, and the owning teams decide.
+
 ## Next: the new convolutions on jitkc
 
 The conv port lands separately, after the MVP, from the trial branch above.
