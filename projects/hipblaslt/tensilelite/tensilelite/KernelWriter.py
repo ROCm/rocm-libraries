@@ -901,9 +901,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
   def wmmaV1VWPack(self, kernel, tc):
     """gfx11 WMMA v1: an M-major 16-bit operand with VectorWidth > 1 is read from LDS as M-pairs and
-    must be repacked into K-pairs (v_perm_b32) like on the ECC-half path."""
-    if self.states.archCaps["HasEccHalf"] or not self.states.asmCaps["HasWMMA_V1"]:
-      return False
+    must be repacked into K-pairs (v_perm_b32) like on the ECC-half path.
+    Only called on the WMMA v1 path (HasWMMA_V1 and not HasEccHalf)."""
     lrvwTile = self.states.lrvwTileA if tc == "A" else self.states.lrvwTileB
     return lrvwTile > 1 and not kernel["UnrollMajorLDS%s" % tc] and not kernel["ConvertAfterDS"] \
       and kernel["ProblemType"]["MacDataType%s" % tc].numBytes() == 2
