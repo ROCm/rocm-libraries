@@ -48,8 +48,8 @@ document such as this one).
 | rocKE code generation | LLVM flavor `llvm22`; comgr from ROCm 7.2 (`libamd_comgr.so`, the one in the PyTorch wheel) |
 | HIP runtime | 7.2.53211 |
 | competitor | PyTorch `2.13.0+rocm7.2`, `torch.nn.functional.scaled_dot_product_attention` backward, default backend selection (bench arm `default`) |
-| gfx1201 device | one Radeon RX 9070-class card, 32 CUs reported, both slices |
-| gfx1151 device | Strix Halo APUs: `d=64` timed on a node reporting 16 CUs, `d=128` on one reporting 20 CUs (§3) |
+| gfx1201 device | one gfx1201 card, 32 CUs reported, both slices |
+| gfx1151 device | two gfx1151 nodes: `d=64` timed on a node reporting 16 CUs, `d=128` on one reporting 20 CUs (§4) |
 | cells | dense, non-THD census cohort cells: 23 at `d=64`, 55 at `d=128`, per arch |
 | harness | `attention_bwd_bench.py`, shipped + 2 finalists + PyTorch, each rocKE arm with an `#aa` twin |
 
@@ -97,8 +97,8 @@ not covered at all (the census has no `d=32` cell on any arch).
 ## 4. Caveats
 
 * **Two gfx1151 nodes.** The gfx1151 `d=64` cells were timed on a node
-  reporting 16 CUs and the `d=128` cells on one reporting 20 CUs (different
-  Strix Halo parts). Every measured cell falls in the same tuning key at
+  reporting 16 CUs and the `d=128` cells on one reporting 20 CUs (two
+  different gfx1151 parts). Every measured cell falls in the same tuning key at
   either count (all `over`), so the shipped keys do not depend on which node
   was used, but the `d=64` ratios are from the smaller part.
 * **One route, not two.** RDNA has no dense family, so there is no second

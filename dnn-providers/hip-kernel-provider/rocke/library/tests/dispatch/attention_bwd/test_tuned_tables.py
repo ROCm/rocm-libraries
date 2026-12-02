@@ -363,12 +363,12 @@ def _norm_knobs(knobs):
 def test_every_rdna_entry_ships_its_named_finalists_knobs(arch):
     """The manifest carries the sweep record of every finalist it names; the
     record hashes to the finalist's id (the sweep's own
-    :meth:`Candidate.key`), and the knobs it hands the plan
-    (``tuning_knobs`` without the unset ones, plus its runtime values -- what
-    the judge wrote as the entry) are exactly the shipped entry's. A shipped
+    :meth:`Candidate.key`), and its table value
+    (:func:`~benchmarks.common.attention_bwd_sweep.general_tuned_value`) is
+    exactly the shipped entry's. A shipped
     entry whose knobs are edited, or a manifest that names another
     finalist, fails here."""
-    from benchmarks.common.attention_bwd_sweep import Candidate
+    from benchmarks.common.attention_bwd_sweep import Candidate, general_tuned_value
 
     manifest = json.loads(_MANIFEST_PATH.read_text())[arch]
     table = routing.ARCH_TUNING[arch].GENERAL_TUNED_TABLE
@@ -379,9 +379,7 @@ def test_every_rdna_entry_ships_its_named_finalists_knobs(arch):
         cand = Candidate.from_record(rec)
         assert cand.slice.arch == arch
         assert cand.key()[:20] == fid
-        knobs = {k: v for k, v in cand.tuning_knobs().items() if v is not None}
-        knobs.update(cand.r)
-        expected[fid] = _norm_knobs(knobs)
+        expected[fid] = _norm_knobs(general_tuned_value(cand))
     for e in manifest["entries"]:
         key = tuple(e["key"])
         assert _norm_knobs(table[key]) == expected[e["finalist"]], key

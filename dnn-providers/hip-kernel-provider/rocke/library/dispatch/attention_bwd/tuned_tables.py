@@ -72,8 +72,9 @@ Regeneration (on a device of the arch; results outside the source tree):
    :func:`~benchmarks.common.attention_bwd_rdna_entry_rule.load_cell_verdicts`;
    keys from the cells' requests with the device's ``num_cus``) and apply
    :func:`~benchmarks.common.attention_bwd_rdna_entry_rule.select_rdna_general_entries`;
-   write each winning finalist's knobs (its ``tuning_knobs()`` without the
-   unset ones, plus its runtime values) as ``{"entries": [{"key", "knobs"}]}``;
+   write each winning finalist's
+   :func:`~benchmarks.common.attention_bwd_sweep.general_tuned_value` as
+   ``{"entries": [{"key", "knobs"}]}``;
 5. ``<gfx>_tuning.general_entries(doc)`` checks every entry; the checked
    mapping replaces the module's ``GENERAL_TUNED_TABLE``;
 6. record each entry's qualifying verdict (finalist id, cells checked,
