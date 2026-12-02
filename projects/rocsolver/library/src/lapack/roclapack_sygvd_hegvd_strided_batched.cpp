@@ -109,12 +109,9 @@ try
             size_splits, size_tau, size_pivots_workArr, size_Aband, size_he2hb_work, size_V_hb2st,
             size_tau_hb2st, size_iinfo);
 
+    if(batch_count_arg <= 0)
     {
-        bool const has_work = (n >= 1) && (batch_count_arg >= 1);
-        if(!has_work)
-        {
-            return (rocblas_status_success);
-        }
+        return (rocblas_status_success);
     }
 
     // memory workspace allocation
