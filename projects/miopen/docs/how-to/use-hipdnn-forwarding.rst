@@ -1,6 +1,6 @@
 .. meta::
-  :description: Build MIOpen with hipDNN forwarding support, turn it on and off, choose which convolution functions are forwarded, and diagnose forwarded calls that fail
-  :keywords: MIOpen, ROCm, API, documentation, hipDNN, forwarding, convolution
+  :description: Build MIOpen with hipDNN forwarding support, turn it on and off, choose which convolution and batch normalization functions are forwarded, and diagnose forwarded calls that fail
+  :keywords: MIOpen, ROCm, API, documentation, hipDNN, forwarding, convolution, batch normalization
 
 ********************************************************************
 Use hipDNN forwarding in MIOpen
@@ -8,8 +8,9 @@ Use hipDNN forwarding in MIOpen
 
 `hipDNN <https://rocm.docs.amd.com/projects/hipdnn/en/latest/>`_ is a separate ROCm library that
 runs deep learning operations. *Forwarding* means that MIOpen passes a call to one of its
-convolution functions to hipDNN instead of running it itself. Your program still calls the MIOpen
-API and links against ``libMIOpen.so``; MIOpen picks the route once per function.
+convolution or batch normalization functions to hipDNN instead of running it itself. Your program
+still calls the MIOpen API and links against ``libMIOpen.so``; MIOpen picks the route once per
+function.
 
 With forwarding, you can run an existing application on hipDNN without changing or recompiling it.
 You can also keep selected functions in MIOpen, so you can try hipDNN one function at a time and go
@@ -73,14 +74,29 @@ Keep in mind:
 Forwarded functions
 ===================
 
-When forwarding is on, MIOpen passes these functions to hipDNN:
+When forwarding is on, MIOpen passes these functions to hipDNN.
+
+Convolution:
 
 * ``miopenConvolutionForward``
 * ``miopenConvolutionBackwardData``
 * ``miopenConvolutionBackwardWeights``
 * ``miopenConvolutionBiasActivationForward``
 
-All other MIOpen functions always run in MIOpen.
+Batch normalization (see :ref:`hipdnn-forwarding-batchnorm`):
+
+* ``miopenBatchNormalizationForwardTraining``, ``miopenBatchNormalizationForwardTraining_V2`` and
+  ``miopenBatchNormalizationForwardTraining_V3``
+* ``miopenBatchNormForwardTrainingActivation`` and ``miopenBatchNormForwardTrainingActivation_V2``
+* ``miopenBatchNormalizationForwardInference`` and ``miopenBatchNormalizationForwardInference_V2``
+* ``miopenBatchNormalizationForwardInferenceInvVariance``
+* ``miopenBatchNormForwardInferenceActivation`` and
+  ``miopenBatchNormForwardInferenceActivationInvVariance``
+* ``miopenBatchNormalizationBackward`` and ``miopenBatchNormalizationBackward_V2``
+* ``miopenBatchNormBackwardActivation``
+
+All other MIOpen functions always run in MIOpen. That includes ``miopenDeriveBNTensorDescriptor``,
+which only fills in a descriptor, and the batch normalization operators of fusion plans.
 
 .. _hipdnn-forwarding-build:
 
@@ -157,6 +173,11 @@ To keep some functions in MIOpen while the rest are forwarded, list them in
 
 Names are case-sensitive. MIOpen warns about, and ignores, any name that isn't a forwarded function.
 
+Each name keeps only that function in MIOpen. For example,
+``MIOPEN_DISABLE_HIPDNN_FOR=miopenBatchNormalizationForwardTraining`` doesn't keep
+``miopenBatchNormalizationForwardTraining_V2`` or ``miopenBatchNormForwardTrainingActivation`` in
+MIOpen. To keep every batch normalization training function in MIOpen, list all five.
+
 Turn forwarding off
 ===================
 
@@ -183,7 +204,7 @@ What changes when a call is forwarded
 * **hipDNN must load.** If hipDNN can't be loaded, every forwarded call fails with
   ``miopenStatusInternalError``. MIOpen prints the reason once, unless ``MIOPEN_LOG_LEVEL`` hides
   errors.
-* **Some calls are declined.** MIOpen doesn't pass these calls to hipDNN, so they fail:
+* **Some calls are declined.** MIOpen doesn't pass these convolution calls to hipDNN, so they fail:
 
   * grouped or transposed convolution
   * vectorized tensor layouts
@@ -195,11 +216,85 @@ What changes when a call is forwarded
   * ``alpha`` other than 1 or ``beta`` other than 0
 
   ``miopenConvolutionBiasActivationForward`` also fails for ``alpha1`` other than 1, ``alpha2``
-  other than 0, and any activation other than ReLU.
+  other than 0, and any activation other than ReLU. For the batch normalization calls that are
+  declined, see :ref:`hipdnn-forwarding-batchnorm`.
 * **The algorithm argument is ignored.** hipDNN picks its own algorithm.
-* **Workspace.** If the workspace you pass is too small for hipDNN, MIOpen allocates its own with
-  ``hipMalloc`` and keeps it until ``miopenDestroy``. That memory doesn't come from the allocator
-  set with ``miopenSetAllocator``, and it doesn't work with HIP stream capture.
+* **Workspace.** When hipDNN needs device memory, MIOpen gives it a buffer that MIOpen allocates
+  with ``hipMalloc`` and keeps until ``miopenDestroy``. For convolution, this happens when the
+  workspace you pass is too small. The batch normalization functions have no workspace argument,
+  so every forwarded batch normalization call that needs memory uses this buffer. That memory
+  doesn't come from the allocator set with ``miopenSetAllocator``, and it doesn't work with HIP
+  stream capture.
+* **Kernel time.** hipDNN runs a forwarded call's kernels on a MIOpen handle of its own. With
+  profiling on, ``miopenGetKernelTime`` on your handle doesn't include them: it returns 0, or the
+  time of an earlier call that ran in MIOpen. To time a function, add it to
+  ``MIOPEN_DISABLE_HIPDNN_FOR``.
+
+.. _hipdnn-forwarding-batchnorm:
+
+Batch normalization
+===================
+
+Where MIOpen rejects a batch normalization call, the forwarded call returns the same status, and a
+forwarded call that runs gives MIOpen's results to rounding, not bit for bit. ``alpha``, ``beta``,
+``dscale`` and ``dbias`` must not be null: MIOpen doesn't check them, and a forwarded call returns
+``miopenStatusBadParm``.
+
+hipDNN runs some calls differently from MIOpen, without changing the result:
+
+* Per-activation mode runs as spatial batch normalization over every element of a sample.
+* Backward without the saved mean and inverse variance first computes them.
+* Inference without the estimated mean and variance runs training, as MIOpen does. It is declined
+  wherever training is.
+
+The calls in this table return ``miopenStatusUnsupportedOp`` instead of running. To run one of
+these functions in MIOpen, add it to ``MIOPEN_DISABLE_HIPDNN_FOR``.
+
+.. list-table::
+    :header-rows: 1
+    :widths: 50,50
+
+    * - **Declined call**
+      - **Reason**
+
+    * - Per-activation mode (``miopenBNPerActivation``) with any activation other than
+        ``miopenActivationPASTHRU``
+      - MIOpen's per-activation kernels ignore the activation
+        (`#15445 <https://github.com/ROCm/rocm-libraries/issues/15445>`_), so there is no result to
+        match.
+
+    * - Tensors that are not packed, or ``y``, ``dy`` or ``dx`` in a different shape or layout
+        from ``x``
+      - hipDNN's batch normalization needs packed data tensors in one shape and layout.
+
+    * - ``scale``, ``bias`` or the statistics not shaped ``{1, C, 1, ...}``, or
+        ``{1, C, H, W, ...}`` in per-activation mode
+      - hipDNN keeps one value per channel.
+
+    * - Dimensions or strides above ``INT_MAX``, or a vectorized tensor layout
+      - hipDNN can't describe these tensors.
+
+    * - Training, backward, or inference without estimates, on a handle whose tuning policy
+        (``miopenSetTuningPolicy``) is ``miopenTuningPolicySearchDbUpdate`` or
+        ``miopenTuningPolicyDbClean``
+      - hipDNN runs batch normalization on a MIOpen handle of its own, and can set its tuning policy
+        only to ``miopenTuningPolicyNone`` or ``miopenTuningPolicySearch``.
+        ``miopenTuningPolicyDbUpdate`` changes nothing for batch normalization, so it runs as
+        ``miopenTuningPolicyNone``.
+
+    * - The same calls under ``miopenTuningPolicySearch`` while ``MIOPEN_FIND_ENFORCE`` is
+        ``DB_UPDATE``, ``SEARCH_DB_UPDATE`` or ``DB_CLEAN``, or under
+        ``miopenTuningPolicyDbUpdate`` while it is ``SEARCH``, ``SEARCH_DB_UPDATE``, ``DB_CLEAN``
+        or a value MIOpen can't parse
+      - MIOpen lets the handle's tuning policy win over ``MIOPEN_FIND_ENFORCE``. The handle hipDNN
+        uses lets the variable win, so the call would run with different tuning.
+
+    * - The same calls under ``miopenTuningPolicySearch``, when no hipDNN engine can tune the
+        problem
+      - Any other engine would run the problem untuned.
+
+Inference with the estimates and per-activation mode have nothing to tune, so the tuning policy
+doesn't affect them, as in MIOpen.
 
 .. _hipdnn-forwarding-tell-apart:
 
