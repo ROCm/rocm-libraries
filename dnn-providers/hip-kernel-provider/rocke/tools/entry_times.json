@@ -1,6 +1,10 @@
 {
   "linux": {
     "sources": {
+      "Linux gfx950 installed provider without pybind (Slurm 68574368), unsharded dense builder tests": [
+        "rocke_gfx950_attention_dense_builder_host",
+        "rocke_library_gfx950_dense_builder_pytest"
+      ],
       "Linux gfx942 CI test job run in emulation of the quick re-tier (174732ee65a), 2026-11-26: three runs of the four standard shards, and two runs of the quick shard, one with pytest --durations=0 --durations-min=0": [
         "rocke_conv_gpu_gfx950_pytest",
         "rocke_sdpa_gpu_gfx1151_pytest"
@@ -181,6 +185,7 @@
       "rocke_gfx1250_wmma_ops": 0.01,
       "rocke_gfx12_wmma_ops": 0.1,
       "rocke_gfx942_attention_tiled_2d_hbm_knobs": 0.04,
+      "rocke_gfx950_attention_dense_builder_host": 0.0,
       "rocke_gfx950_f8f6f4_mfma_ops": 0.64,
       "rocke_global_access_alignment": 0.01,
       "rocke_global_load_index_width": 0.01,
@@ -209,6 +214,7 @@
       "rocke_library_dsa_pytest": 3.0,
       "rocke_library_engine_parity_pytest": 43.72,
       "rocke_library_gdn_pytest": 77.22,
+      "rocke_library_gfx950_dense_builder_pytest": 6.27,
       "rocke_library_gpu_pytest": 549.13,
       "rocke_library_host_pytest": 5.8,
       "rocke_library_mla_pytest": 17.59,
@@ -941,6 +947,10 @@
         "rocke_workgroup_size",
         "rocke_xf32_bf16x3_lowering",
         "rocke_yield_rules"
+      ],
+      "Windows x64 installed host tests without pybind (Clang 22.1.8, Python 3.14), unsharded, 2026-11-28": [
+        "rocke_gfx950_attention_dense_builder_host",
+        "rocke_library_gfx950_dense_builder_pytest"
       ]
     },
     "seconds": {
@@ -982,6 +992,7 @@
       "rocke_gfx1250_wmma_ops": 0.09,
       "rocke_gfx12_wmma_ops": 0.19,
       "rocke_gfx942_attention_tiled_2d_hbm_knobs": 0.15,
+      "rocke_gfx950_attention_dense_builder_host": 0.15,
       "rocke_gfx950_f8f6f4_mfma_ops": 0.63,
       "rocke_global_access_alignment": 0.12,
       "rocke_global_load_index_width": 0.11,
@@ -1002,6 +1013,7 @@
       "rocke_library_conv_pytest": 127.08,
       "rocke_library_conv_tf32_pytest": 147.96,
       "rocke_library_dsa_pytest": 3.42,
+      "rocke_library_gfx950_dense_builder_pytest": 28.83,
       "rocke_library_gpu_pytest": 141.35,
       "rocke_library_host_pytest": 7.69,
       "rocke_library_mla_pytest": 18.64,
