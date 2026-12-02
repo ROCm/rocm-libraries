@@ -12,9 +12,12 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "TestHelpers.hpp"
 #include "stinkytofu/analysis/AnalysisRegistration.hpp"
+#include "stinkytofu/bindings/python/Module.hpp"
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/hardware/ArchHelper.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmDirectives.hpp"
@@ -421,4 +424,136 @@ TEST_F(SwInstructionPrefetchRelDynamicPassTest,
         /*allowSwPrefetchInsertion=*/true);
     EXPECT_GE(inserted, 1);
     EXPECT_EQ(countPrefetchInstPcRel(*bb), inserted);
+}
+
+// ---- entry window / minimum spacing -------------------------------------------------------------
+
+namespace {
+/// Real instructions of \p bb in order (labels skipped), as (mnemonic, first src literal or 0).
+std::vector<std::pair<std::string, int>> realInsts(const BasicBlock& bb) {
+    std::vector<std::pair<std::string, int>> out;
+    for (auto it = bb.begin(); it != bb.end(); ++it) {
+        const IRBase* n = it.getNodePtr();
+        if (n->getType() != IRBase::IRType::StinkyTofu) continue;
+        const StinkyInstruction& inst = *cast<StinkyInstruction>(n);
+        if (inst.getUnifiedOpcode() == GFX::LABEL) continue;
+        const char* m = inst.getHwInstDesc() ? inst.getHwInstDesc()->mnemonic : nullptr;
+        if (m == nullptr) continue;
+        int lit = 0;
+        if (std::strcmp(m, "s_prefetch_inst_pc_rel") == 0) lit = inst.getSrcReg(0).literalInt;
+        out.emplace_back(m, lit);
+    }
+    return out;
+}
+
+// klength operands of the s_prefetch_inst_pc_rel hints in layout order (klength = lines - 1).
+std::vector<int> prefetchKlengths(const BasicBlock& bb) {
+    std::vector<int> out;
+    for (auto it = bb.begin(); it != bb.end(); ++it) {
+        const IRBase* n = it.getNodePtr();
+        if (n->getType() != IRBase::IRType::StinkyTofu) continue;
+        const StinkyInstruction& inst = *cast<StinkyInstruction>(n);
+        const char* m = inst.getHwInstDesc() ? inst.getHwInstDesc()->mnemonic : nullptr;
+        if (m != nullptr && std::strcmp(m, "s_prefetch_inst_pc_rel") == 0)
+            out.push_back(inst.getSrcReg(2).literalInt);
+    }
+    return out;
+}
+
+int runRelDynamic(Function& func, const GemmTileConfig& cfg, int entryWindow, int minSpacing) {
+    PassManager pm;
+    registerAllAnalyses(pm.getAnalysisManager());
+    pm.setGemmTileConfig(cfg);
+    pm.addPass(createSwInstructionPrefetchRelDynamicPass(std::string{}, true, entryWindow, minSpacing));
+    pm.run(func);
+    int c = 0;
+    for (BasicBlock& b : func) c += countPrefetchInstPcRel(b);
+    return c;
+}
+}  // namespace
+
+// A kernel larger than the 255-line CP preload gets 8 hints, each targeting kernel byte 4096*k:
+// koffset = 4096*k - (own PC); the last one is 31 lines (255 = 7 * 32 + 31, klength = lines - 1).
+TEST_F(SwInstructionPrefetchRelDynamicPassTest, EntryWindow_LargeKernel_Covers255Lines) {
+    createVAddInBlock(bb, arch, 0, 1, 2);
+    appendAlignDirective(bb, 40000);
+
+    runRelDynamic(*func, gemmConfig, 32640, 0);
+    const auto insts = realInsts(*bb);
+    ASSERT_GE(insts.size(), 8u);
+    for (int k = 0; k < 8; ++k) {
+        EXPECT_EQ(insts[k].first, "s_prefetch_inst_pc_rel");
+        EXPECT_EQ(insts[k].second, 4096 * k - 8 * k) << "hint " << k;  // 8-byte hints
+    }
+    const auto kl = prefetchKlengths(*bb);
+    ASSERT_GE(kl.size(), 8u);
+    for (int k = 0; k < 7; ++k) EXPECT_EQ(kl[k], 31) << "hint " << k;
+    EXPECT_EQ(kl[7], 30);
+}
+
+TEST_F(SwInstructionPrefetchRelDynamicPassTest, EntryWindow_GoesBeforeFirstInstruction) {
+    createVAddInBlock(bb, arch, 0, 1, 2);
+    appendAlignDirective(bb, 12000);
+    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192, 0), 2);
+    const auto insts = realInsts(*bb);
+    ASSERT_GE(insts.size(), 2u);
+    EXPECT_EQ(insts[0].first, "s_prefetch_inst_pc_rel");
+    EXPECT_EQ(insts[0].second, 0);
+    EXPECT_EQ(insts[1].first, "s_prefetch_inst_pc_rel");
+    EXPECT_EQ(insts[1].second, 4096 - 8);
+    EXPECT_EQ(prefetchKlengths(*bb), (std::vector<int>{31, 31}));
+}
+
+// The window never reaches past the end of the kernel: like the CP preload
+// (.amdhsa_inst_pref_size = min(bytes / 128, 255)) it covers floor(bytes / 128) lines at most.
+TEST_F(SwInstructionPrefetchRelDynamicPassTest, EntryWindow_SmallKernel_IsClampedToTheKernel) {
+    createVAddInBlock(bb, arch, 0, 1, 2);
+    appendAlignDirective(bb, 1000);  // 7 whole 128 B lines
+    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 32640, 0), 1);
+    EXPECT_EQ(prefetchKlengths(*bb), std::vector<int>{6});
+}
+
+TEST_F(SwInstructionPrefetchRelDynamicPassTest, EntryWindow_KernelSmallerThanOneLine_HasNoHints) {
+    for (int i = 0; i < 10; ++i) createVAddInBlock(bb, arch, 0, 1, 2);  // < 128 B
+    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 32640, 0), 0);
+}
+
+TEST_F(SwInstructionPrefetchRelDynamicPassTest, EntryWindow_ZeroIsOff) {
+    for (int i = 0; i < 10; ++i) createVAddInBlock(bb, arch, 0, 1, 2);
+    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 0, 0), 0);
+}
+
+// Both are on by default: the entry window covers the CP preload window and the spacing is 2 KiB.
+TEST(SwInstructionPrefetchRelDynamicDefaults, ModuleOptionsTurnBothOn) {
+    const StinkyAsmModule::ModuleOptions opts{};
+    EXPECT_EQ(opts.SwInstructionPrefetchEntryWindowBytes, kSwPrefetchFirstGlobalByte);
+    EXPECT_EQ(opts.SwInstructionPrefetchMinSpacingBytes, 2048);
+}
+
+// Block-dense code past P(0): the per-BB grid puts one hint at every block start. With a minimum
+// spacing, hints closer than that to the previous one are dropped.
+TEST_F(SwInstructionPrefetchRelDynamicPassTest, MinSpacing_DropsHintsAtCloseBlockStarts) {
+    auto build = [&](Function& f) {
+        BasicBlock* e = f.createBasicBlock("entry");
+        createVAddInBlock(e, arch, 0, 1, 2);
+        appendAlignDirective(e, 32632);
+        createVAddInBlock(e, arch, 0, 1, 2);
+        for (int b = 0; b < 12; ++b) {
+            BasicBlock* x = f.createBasicBlock("blk" + std::to_string(b));
+            for (int i = 0; i < 64; ++i) createVAddInBlock(x, arch, 0, 1, 2);  // 256 B per block
+        }
+    };
+    Function plain("sw_prefetch_spacing_plain");
+    setFunctionArch(plain, arch);
+    build(plain);
+    const int without = runRelDynamic(plain, gemmConfig, 0, 0);
+
+    Function spaced("sw_prefetch_spacing_on");
+    setFunctionArch(spaced, arch);
+    build(spaced);
+    const int with = runRelDynamic(spaced, gemmConfig, 0, 2048);
+
+    EXPECT_GT(without, 6) << "expected one hint per block start without spacing";
+    EXPECT_LT(with, without);
+    EXPECT_GE(with, 1);
 }
