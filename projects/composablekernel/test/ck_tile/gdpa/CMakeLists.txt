@@ -12,3 +12,13 @@ add_test(
 )
 set_tests_properties(test_ck_tile_gdpa_fwd_codegen PROPERTIES
     LABELS "${TEST_NAME};CK_TILE_GDPA_TESTS")
+
+# gdpa_fwd against the CPU reference, on gfx125x (the only targets with GDPA instances)
+if(GPU_TARGETS MATCHES "gfx125" AND TARGET tile_gdpa_fwd_instances)
+    add_gtest_executable(test_ck_tile_gdpa_fwd test_gdpa_fwd.cpp)
+    target_link_libraries(test_ck_tile_gdpa_fwd PRIVATE tile_gdpa_fwd_instances)
+    get_test_property(test_ck_tile_gdpa_fwd LABELS GDPA_COMMON_LABELS)
+    set_tests_properties(test_ck_tile_gdpa_fwd PROPERTIES
+        LABELS "${GDPA_COMMON_LABELS};${TEST_NAME};CK_TILE_GDPA_TESTS"
+        TIMEOUT 3600)
+endif()

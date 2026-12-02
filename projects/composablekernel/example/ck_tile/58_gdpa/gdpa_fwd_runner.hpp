@@ -43,7 +43,8 @@ struct gdpa_fwd_run_config
     int warmup       = 5;
     int repeat       = 20;
     bool print_kname = false;
-    int log_level    = 0;
+    std::string* selected_kernel = nullptr; // set to the selected instance's name
+    int log_level                = 0;
 };
 
 // The relative L2 error the reference allows: P rounded to the input type, its products summed
@@ -180,6 +181,8 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
     std::cout << std::fixed << std::setprecision(4) << ", " << ave_time << " ms, "
               << std::setprecision(2) << (ave_time > 0 ? flop / 1e9 / ave_time : 0.0) << " TFlops, "
               << (ave_time > 0 ? bytes / 1e6 / ave_time : 0.0) << " GB/s" << std::flush;
+    if(c.selected_kernel != nullptr)
+        *c.selected_kernel = kname;
     if(c.print_kname)
         std::cout << ", " << kname << std::flush;
 
