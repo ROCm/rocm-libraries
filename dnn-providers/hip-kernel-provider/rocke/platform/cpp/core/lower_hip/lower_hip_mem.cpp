@@ -1705,7 +1705,7 @@ static rocke_status_t _op_tile_buffer_store_vN_f32(rocke_h_lowerer_t* lw, const 
 {
     rocke_value_t *rsrc, *voffset, *soffset, *val;
     const char *vname, *b_suffix, *tmp;
-    int64_t dwords;
+    int64_t dwords, cp;
     if(!rocke_h_live(lw))
         return lw->status;
     if(op->num_operands < 4)
@@ -1715,27 +1715,29 @@ static rocke_status_t _op_tile_buffer_store_vN_f32(rocke_h_lowerer_t* lw, const 
     soffset = op->operands[2];
     val = op->operands[3];
     dwords = mem_attr_int(op, "dwords", 0);
+    cp = mem_attr_int(op, "cachepolicy", 0);
     vname = rocke_h_name(lw, val);
     tmp = rocke_arena_printf(&lw->b->arena, "_ub32_%s", vname);
     if(dwords == 1)
     {
         rocke_h_emitf(lw,
                       "unsigned int %s = 0; __builtin_memcpy(&%s, &%s, 4); "
-                      "__builtin_amdgcn_raw_buffer_store_b32(%s, %s, %s, %s, 0);",
+                      "__builtin_amdgcn_raw_buffer_store_b32(%s, %s, %s, %s, %lld);",
                       tmp,
                       tmp,
                       vname,
                       tmp,
                       rocke_h_name(lw, rsrc),
                       rocke_h_name(lw, voffset),
-                      rocke_h_name(lw, soffset));
+                      rocke_h_name(lw, soffset),
+                      (long long)cp);
     }
     else if(dwords == 2 || dwords == 4)
     {
         b_suffix = (dwords == 2) ? "_b64" : "_b128";
         rocke_h_emitf(lw,
                       "i32x%lld %s; __builtin_memcpy(&%s, &%s, %lld); "
-                      "__builtin_amdgcn_raw_buffer_store%s(%s, %s, %s, %s, 0);",
+                      "__builtin_amdgcn_raw_buffer_store%s(%s, %s, %s, %s, %lld);",
                       (long long)dwords,
                       tmp,
                       tmp,
@@ -1745,7 +1747,8 @@ static rocke_status_t _op_tile_buffer_store_vN_f32(rocke_h_lowerer_t* lw, const 
                       tmp,
                       rocke_h_name(lw, rsrc),
                       rocke_h_name(lw, voffset),
-                      rocke_h_name(lw, soffset));
+                      rocke_h_name(lw, soffset),
+                      (long long)cp);
     }
     else
     {

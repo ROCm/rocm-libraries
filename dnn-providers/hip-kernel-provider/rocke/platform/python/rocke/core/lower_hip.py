@@ -1564,13 +1564,14 @@ class _Lowerer:
     def _op_tile_buffer_store_vN_f32(self, op: Op) -> None:
         rsrc, voffset, soffset, val = op.operands
         dwords = int(op.attrs["dwords"])
+        cp = int(op.attrs.get("cachepolicy", 0))
         tmp = f"_ub32_{_name(val).lstrip('%')}"
         if dwords == 1:
             self._emit(
                 f"unsigned int {tmp} = 0; "
                 f"__builtin_memcpy(&{tmp}, &{_name(val)}, 4); "
                 f"__builtin_amdgcn_raw_buffer_store_b32({tmp}, "
-                f"{_name(rsrc)}, {_name(voffset)}, {_name(soffset)}, 0);"
+                f"{_name(rsrc)}, {_name(voffset)}, {_name(soffset)}, {cp});"
             )
         else:
             b_suffix = {2: "_b64", 4: "_b128"}[dwords]
@@ -1578,7 +1579,7 @@ class _Lowerer:
                 f"i32x{dwords} {tmp}; "
                 f"__builtin_memcpy(&{tmp}, &{_name(val)}, {dwords * 4}); "
                 f"__builtin_amdgcn_raw_buffer_store{b_suffix}({tmp}, "
-                f"{_name(rsrc)}, {_name(voffset)}, {_name(soffset)}, 0);"
+                f"{_name(rsrc)}, {_name(voffset)}, {_name(soffset)}, {cp});"
             )
 
     def _op_tile_async_buffer_load_lds_addr(self, op: Op) -> None:
