@@ -25,6 +25,7 @@
 #include <hipdnn_tools/CliNumbers.hpp>
 
 #include <hipdnn_frontend.hpp>
+#include <hipdnn_frontend/version.h>
 #include <sstream>
 
 #include <hipdnn_backend.h>
@@ -676,14 +677,19 @@ nlohmann::json deliveredAnchoredShare(const std::vector<hipdnn_corpus_gen::PoolE
 /// Why no draw of @p tally's archetype was admitted. Each refused point kept is classed: a
 /// graph that does not build, one over the --max-bytes ceiling, or one the engine or a --keep
 /// clause declined. Each class present is counted, with an example, since one point does not
-/// tell a size ceiling from an engine that declines the archetype's other sizes too.
+/// tell a size ceiling from an engine that declines the archetype's other sizes too. With
+/// @p kept (a --keep clause narrowed the combinations), an archetype given no points or only
+/// points that break the constraints may simply fit none of the combinations left.
 std::string whyNeverAdmitted(const hipdnn_corpus_gen::ArchetypeTally& tally,
                              const hipdnn_corpus_gen::OperationMetadata& metadata,
-                             int64_t maxBytes)
+                             int64_t maxBytes,
+                             bool kept)
 {
+    const std::string keepNote
+        = kept ? " (--keep may have left out every combination it fits)" : "";
     if(tally.drawn == 0)
     {
-        return "no explored combination it fits was given points";
+        return "no explored combination it fits was given points" + keepNote;
     }
     const auto constraintRefusals
         = tally.refusedByConstraints > 0
@@ -692,7 +698,7 @@ std::string whyNeverAdmitted(const hipdnn_corpus_gen::ArchetypeTally& tally,
     if(tally.refused.empty())
     {
         // Neither admitted, held nor refused by the oracle: every draw broke a constraint.
-        return "every draw broke a declared constraint";
+        return "every draw broke a declared constraint" + keepNote;
     }
     struct Class
     {
@@ -958,7 +964,8 @@ nlohmann::json reportSearchAccount(const hipdnn_corpus_gen::ProblemCorpus& corpu
 /// source already holds is in the corpus under that source.
 void warnNeverAdmitted(const hipdnn_corpus_gen::ProblemCorpus& corpus,
                        const hipdnn_corpus_gen::OperationMetadata& metadata,
-                       int64_t maxBytes)
+                       int64_t maxBytes,
+                       bool kept)
 {
     if(metadata.mixture.isExplorationOnly())
     {
@@ -969,18 +976,21 @@ void warnNeverAdmitted(const hipdnn_corpus_gen::ProblemCorpus& corpus,
         if(tally.admitted == 0 && tally.held == 0)
         {
             std::cerr << "\n  WARNING: archetype " << tally.name << " was never admitted ("
-                      << tally.drawn << " drawn): " << whyNeverAdmitted(tally, metadata, maxBytes);
+                      << tally.drawn
+                      << " drawn): " << whyNeverAdmitted(tally, metadata, maxBytes, kept);
         }
     }
 }
 
 /// What the exploration of @p corpus reached, on stderr: the distinct feasible points and the
 /// cells the corpus spreads them over, the declared constraints' verdicts where they refused
-/// any or admitted none, what a bound left unexplored, and the archetypes never admitted.
+/// any or admitted none, what a bound left unexplored, and the archetypes never admitted
+/// (@p kept: a --keep clause narrowed the combinations).
 void reportExploration(const hipdnn_corpus_gen::ProblemCorpus& corpus,
                        const hipdnn_corpus_gen::OperationMetadata& metadata,
                        bool searched,
-                       int64_t maxBytes)
+                       int64_t maxBytes,
+                       bool kept)
 {
     for(const auto& combination : corpus.combinations)
     {
@@ -1001,7 +1011,7 @@ void reportExploration(const hipdnn_corpus_gen::ProblemCorpus& corpus,
     {
         std::cerr << "\n  " << skipped;
     }
-    warnNeverAdmitted(corpus, metadata, maxBytes);
+    warnNeverAdmitted(corpus, metadata, maxBytes, kept);
 }
 
 /// One graph of each admitted archetype is kept through the cut, as the served edges are: an
@@ -1844,7 +1854,8 @@ int runGenerator(const std::vector<std::string>& args)
             std::cerr << " (" << result.buildFailures
                       << " failed to build: " << result.firstBuildError << ")";
         }
-        reportExploration(result.corpus, metadata, searched, options.maxBytes);
+        reportExploration(
+            result.corpus, metadata, searched, options.maxBytes, !options.keep.empty());
         // Sweep shortfalls are reported only if the corpus ends up short after selection.
         for(const auto& reason : result.corpus.shortfall)
         {
@@ -2179,6 +2190,7 @@ int runGenerator(const std::vector<std::string>& args)
         // Written even when empty, so the run's inputs are still recorded.
         hipdnn_corpus_gen::ManifestContext manifest;
         manifest.seed = options.exploration.seed;
+        manifest.toolVersion = HIPDNN_FRONTEND_VERSION_STRING;
         // What was asked for; never filled, so the gap to the row count is the shortfall.
         manifest.requested = requested;
         manifest.allocation = allocationTotals;

@@ -144,6 +144,10 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
                 # size, refused by the oracle and never admitted, and the run
                 # says why; the square benchmark fits and is.
                 "each_archetype_is_accounted_for|--without-engine,--operations,${_operations_dir},--operation,matmul,--count,100|0|100|||reports.anchored_share.matmul.archetypes.gpt3_175b_projection.admitted=0,reports.anchored_share.matmul.archetypes.gpt3_175b_projection.refused_by_oracle>=1,reports.anchored_share.matmul.archetypes.gpt3_175b_projection.refused_by_constraints=0,reports.anchored_share.matmul.archetypes.gpt3_175b_projection.held=0,reports.anchored_share.matmul.archetypes.square_benchmark.admitted>=1|||archetype gpt3_175b_projection was never admitted .[0-9]+ drawn.: of [0-9]+ refused points kept. [0-9]+ over --max-bytes"
+                # A --keep can leave out every combination an archetype fits: kept to 2-D, the
+                # 3-D convolution archetypes are never admitted, and the reason says the keep
+                # may be why.
+                "keep_leaves_out_an_archetype|--without-engine,--operations,${_operations_dir},--operation,conv_fwd,--keep,q.spatial=2d,--keep,q.dtype=fp32,--count,20|0|20|||reports.anchored_share.conv_fwd.archetypes.video_3x3x3.admitted=0|||archetype video_3x3x3 was never admitted .[0-9]+ drawn.: every draw broke a declared constraint .--keep may have left out every combination it fits."
                 # An archetype whose draws the recorded shapes already hold is
                 # in the corpus under them: counted held, not admitted. The
                 # search starts from the recorded shapes as well as its

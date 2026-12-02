@@ -72,10 +72,16 @@ when the engine is meant to serve those workloads.
 
 corpus_gen's `WARNING: archetype <name> was never admitted (N drawn): ...` is expected when
 the reason it gives is `--max-bytes`: the archetype's graphs are past the byte limit at every
-declared size (matmul's `gpt3_175b_projection`, `sdpa_bwd`'s `gpt3_175b_prefill` and
-`long_context`, and both SDPA declarations' `video_dit_full_attention` at the default 256 MiB).
-Report it when the reason is the engine declining an archetype it is meant to
-serve.
+declared size (matmul's `gpt3_175b_projection`, `sdpa_bwd`'s `gpt3_175b_prefill`, and both
+SDPA declarations' `video_dit_full_attention` at the default 256 MiB). `sdpa_bwd`'s
+`long_context` has one size under that limit (batch 1, 32 heads, 8 KV heads, 8192 tokens,
+head_dim 64: about 161 MiB in fp16), which only some combinations hold, so whether it is
+admitted depends on the combinations a run draws (`--seed`, `--keep`); its warning is expected
+too. With `--keep`, the reasons `no explored combination it fits was given points` and
+`every draw broke a declared constraint` are expected as well (the run says `--keep` may have
+left them out): the kept combinations can exclude every one the archetype fits, as
+`--keep q.value_head_dim=same` does the MLA archetypes. Report the warning when the reason is
+the engine declining an archetype it is meant to serve.
 
 ## Silent failures: green runs with useless results
 
