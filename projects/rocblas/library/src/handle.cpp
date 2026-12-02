@@ -101,7 +101,13 @@ _rocblas_handle::_rocblas_handle()
     // size if set, else the architecture default.
     rocblas_status status = allocate_default_managed_device_memory(this, true);
     if(status != rocblas_status_success)
+    {
+        // The destructor does not run when a constructor throws. If a failed free left the
+        // priming allocation behind, make one best-effort attempt to release it.
+        // The original failure is what gets reported, so ignore this result.
+        (void)free_existing_device_memory(this);
         throw status;
+    }
 
     // Initialize logging
     init_logging();
@@ -660,11 +666,14 @@ static rocblas_status allocate_default_managed_device_memory(rocblas_handle hand
         return rocblas_internal_convert_hip_to_rocblas_status(hipStatus);
     }
 
-    hipStatus             = (hipFreeAsync)(handle->device_memory, handle->stream);
-    handle->device_memory = nullptr;
+    // Keep the pointer until the free succeeds. If it fails, the allocation is still live and
+    // the pointer is the only reference to it, so leave it for free_existing_device_memory()
+    // and the destructor to retry. The size stays 0 so nothing allocates from it meanwhile.
+    hipStatus = (hipFreeAsync)(handle->device_memory, handle->stream);
     if(hipStatus != hipSuccess)
         return rocblas_internal_convert_hip_to_rocblas_status(hipStatus);
 
+    handle->device_memory      = nullptr;
     handle->device_memory_size = size;
     return rocblas_status_success;
 }
