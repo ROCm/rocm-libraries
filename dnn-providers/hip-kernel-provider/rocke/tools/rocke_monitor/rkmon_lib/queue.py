@@ -73,7 +73,7 @@ def hot_paths(cfg: dict, key: str) -> list[str]:
     p = (cfg.get("hot_spots") or {}).get(key)
     if not p:
         return []
-    return paths.with_folder(
+    return registry.with_folder(
         p if isinstance(p, list) else [p], paths.repository_folder(cfg)
     )
 

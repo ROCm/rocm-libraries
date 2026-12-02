@@ -21,6 +21,7 @@ from rkmon_lib import (  # noqa: E402
     peer_carry,
     peer_checks,
     pr_lines,
+    registry,
     review,
     tree_checks,
 )
@@ -973,12 +974,12 @@ class TestFramework(unittest.TestCase):
 
     def test_values_resolve_the_watched_folder(self):
         self.assertEqual(
-            paths.with_folder(
+            registry.with_folder(
                 {"a": ["<ROCKE_PATH>/x.py", 3], "b": {"c": "<ROCKE_PATH>"}}, "k/rk"
             ),
             {"a": ["k/rk/x.py", 3], "b": {"c": "k/rk"}},
         )
-        self.assertEqual(paths.with_folder(None, "k"), None)
+        self.assertEqual(registry.with_folder(None, "k"), None)
 
     def test_the_tool_runs_a_tree_check_on_the_merge_it_is_given(self):
         with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as out:

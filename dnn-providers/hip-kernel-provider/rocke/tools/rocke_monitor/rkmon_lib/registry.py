@@ -1402,6 +1402,22 @@ def value(data, name: str, blank: tuple = ()):
     return v
 
 
+FOLDER = "<ROCKE_PATH>"  # in a repository value, stands for the watched folder
+
+
+def with_folder(value, K: str):
+    """VALUE (a string, or a list or mapping of them, nested) with each string's FOLDER put as the watched folder K: how
+    a repository default names a path under that folder wherever it sits in the repository.
+    """
+    if isinstance(value, str):
+        return value.replace(FOLDER, K)
+    if isinstance(value, list):
+        return [with_folder(x, K) for x in value]
+    if isinstance(value, dict):
+        return {k: with_folder(x, K) for k, x in value.items()}
+    return value
+
+
 def number(data, name: str, kind=int, blank: tuple = BLANK):
     """`value` as a number of KIND (int or float): a value that is no number takes NAME's default too."""
     try:

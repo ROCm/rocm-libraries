@@ -16,7 +16,7 @@ form of the check that is often fine as it stands), its text saying why, and "mo
 item's text that names what can change while the PR does not (a place in the base's tree, a count of other files),
 which the carry of a merge-only head leaves out (peer_carry). VALUES are the repository's values the check reads (KEYS,
 the package keys of the section tree_checks), each string's `<ROCKE_PATH>` standing for the watched folder
-(paths.with_folder). A check that cannot read what it needs raises prtree.NotRun.
+(registry.with_folder). A check that cannot read what it needs raises prtree.NotRun.
 A check's lead items fail nothing; a check whose items are all leads passes, and its status line counts them
 (peer_checks.verdict). Each runs at lower priority (NICE), TIME_LIMIT_S seconds at most.
 """
@@ -32,9 +32,9 @@ from . import (
     ctest_entries,
     gitops,
     parallels,
-    paths,
     prtree,
     references,
+    registry,
     surface,
     untested,
 )
@@ -163,7 +163,7 @@ def _run(fn):
 
     @functools.wraps(fn)
     def line_check(c):
-        return fn(trees(c), paths.with_folder(c.v, c.K))
+        return fn(trees(c), registry.with_folder(c.v, c.K))
 
     return line_check
 
