@@ -379,8 +379,8 @@ BenchmarkProblems:
         - ProblemSizes:
           - Exact: [1025, 1023, 2, 128, 1040, 1040, 128, 128]
   ########################################
-  # Non-atomic StreamK 3: the final stores of the tiles go through the TDM block and the partial
-  # tiles keep buffer_store. K=256 gives whole tiles, and with K=1600 tiles are completed by the fixup.
+  # Non-atomic StreamK 3: the final stores of the tiles go through the TDM block, and so do the
+  # partial tiles. K=256 gives whole tiles, and with K=1600 tiles are completed by the fixup.
   ########################################
   -
     - *problem_type_bf16
@@ -588,3 +588,181 @@ BenchmarkProblems:
           - Exact: [512, 264, 1, 256]
           - Exact: [520, 256, 1, 256]
           - Exact: [520, 264, 1, 256]
+  ########################################
+  # The workspace writes TDMStoreInst also stores through the TDM block. A workspace holds fp32
+  # partials and its stores carry no beta*C, so beta 0 changes nothing in them;
+  # tdm_store_beta_gfx1250.yaml runs the group that loads C into the staged tile in a kernel with a
+  # TDM workspace store.
+  #
+  # GSU MultipleBuffer at GlobalSplitU=-1: the GSU>1 pass stages each workgroup's tile of its fp32
+  # slice in LDS and stores it with one tensor_store_from_lds per wave, the GSU == 1 pass of the same
+  # kernel stores D through the block, and the PostGSU kernel reduces the slices with buffer_store.
+  # With SourceSwap the store vector width is VectorWidthA, which -1 resolves from MIWaveTile0, so
+  # MIWaveTile0 1, 2, 4 and 8 stage the slice in 4-, 8-, 16- and 32-byte fp32 vectors, the last as
+  # two 16-byte DS stores. K=128 runs GSU 1 and the K=512 sizes on few tiles GSU > 1, with NonEdge,
+  # M-edge (M % 8 of 7), N-edge-only and corner (M % 8 of 6) workgroups.
+  ########################################
+  -
+    - *problem_type_bf16
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 1, 2, 2, 2]
+          - [16, 16, 32, 1, 1, 2, 2, 2, 2]
+          - [16, 16, 32, 1, 1, 4, 2, 2, 2]
+          - [16, 16, 32, 1, 1, 8, 2, 2, 2]
+        - WavefrontSize: [32]
+        - DepthU: [64]
+        - PrefetchGlobalRead: [2]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - SourceSwap: [True]
+        - VectorWidthA: [-1]
+        - StoreVectorWidth: [-1]
+        - GlobalSplitU: [-1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - TDMStoreInst: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 64, 1, 512]
+          - Exact: [255, 64, 1, 512]
+          - Exact: [256, 61, 1, 512]
+          - Exact: [254, 61, 1, 512]
+          - Exact: [511, 509, 2, 128, 520, 520, 128, 128]
+  ########################################
+  # GSU MultipleBuffer at GlobalSplitU=-1 without SourceSwap: the staged D tile and the staged
+  # workspace tile each take the pad of one rule for their own elements, 8 bytes per column at the
+  # even VectorWidthB of this tile, which is 4 bf16 and 2 fp32 elements, so the GSU == 1 and GSU>1
+  # passes of one kernel stage at different pitches. K=128 runs GSU 1 and the single-tile K=512
+  # sizes, which end in M and N edges, GSU > 1.
+  ########################################
+  -
+    - *problem_type_bf16
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 8, 8, 2, 2]
+        - WavefrontSize: [32]
+        - DepthU: [64]
+        - PrefetchGlobalRead: [2]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - StoreVectorWidth: [-1]
+        - GlobalSplitU: [-1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - TDMStoreInst: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [511, 509, 2, 128, 520, 520, 128, 128]
+          - Exact: [256, 253, 1, 512]
+          - Exact: [254, 253, 1, 512]
+          - Exact: [255, 253, 1, 512]
+  ########################################
+  # Non-atomic StreamK 3 with TDM loads: each wave stages its part of a partial tile in LDS and stores
+  # it with one 2D tensor_store_from_lds, the parallel-reduction copy stores its tile through the TDM
+  # block and relies on the barrier of the tile handoff, and the final store of each tile goes through
+  # the block as well. MIWaveTile0 1, 2, 4 and 8 with SourceSwap stage the partial tile in 4-, 8-,
+  # 16- and 32-byte fp32 vectors. K=256 gives whole tiles, K=1600 tiles completed by the fixup from
+  # partial tiles, and K=16384 on few tiles is where the runtime may pick the parallel reduction,
+  # after which the PostGSU kernel writes D.
+  ########################################
+  -
+    - *problem_type_bf16
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 1, 2, 2, 2]
+          - [16, 16, 32, 1, 1, 2, 2, 2, 2]
+          - [16, 16, 32, 1, 1, 4, 2, 2, 2]
+          - [16, 16, 32, 1, 1, 8, 2, 2, 2]
+        - WavefrontSize: [32]
+        - DepthU: [64]
+        - PrefetchGlobalRead: [1]
+        - PrefetchLocalRead: [1]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - SourceSwap: [True]
+        - VectorWidthA: [-1]
+        - StoreVectorWidth: [-1]
+        - WorkGroupMapping: [8]
+        - StreamK: [3]
+        - TDMStoreInst: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [505, 509, 2, 256, 520, 520, 256, 256]
+          - Exact: [505, 509, 2, 1600, 520, 520, 1600, 1600]
+          - Exact: [256, 256, 1, 16384]
+  ########################################
+  # Non-atomic StreamK 3 without TDM loads (TDMInst 0): the StaticGrid tile handoff ends without a
+  # barrier, so the copy's flush fences the staged tile with its own, and the partial-tile setup has
+  # no tensor_load_to_lds to drain. StreamK 4 and 5 without TDM loads run in the earlier group that
+  # covers their tile handoffs. K=1600 completes tiles by the fixup, and K=16384 on few tiles is where
+  # the runtime may pick the parallel reduction.
+  ########################################
+  -
+    - *problem_type_bf16
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 4, 4, 2, 2]
+        - WavefrontSize: [32]
+        - DepthU: [64]
+        - PrefetchGlobalRead: [1]
+        - PrefetchLocalRead: [1]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [0]
+        - StoreVectorWidth: [-1]
+        - WorkGroupMapping: [8]
+        - StreamK: [3]
+        - TDMStoreInst: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [505, 509, 2, 1600, 520, 520, 1600, 1600]
+          - Exact: [255, 253, 2, 1600, 272, 272, 1600, 1600]
+          - Exact: [256, 256, 1, 16384]
+  ########################################
+  # GSU MultipleBuffer at GlobalSplitU=-1 without SourceSwap at an odd column spacing: the 16 lanes of
+  # a half-wave stage 16 columns of the fp32 slice, VectorWidthB columns apart, and VectorWidthB -1
+  # resolves from MIWaveTile1 to 1, where the 16-byte staging stores take a pad of 16 bytes per
+  # column, whose rows lie outside the tensor. K=128 runs GSU 1 and the K=512 sizes on few tiles
+  # GSU > 1, with M-edge, N-edge and corner workgroups.
+  ########################################
+  -
+    - *problem_type_bf16
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:   # [MI_M, MI_N, MI_K, numBlks, Blkm, WaveTile0, WaveTile1, WaveGroup0, WaveGroup1]
+          - [16, 16, 32, 1, 1, 8, 1, 2, 2]   # VectorWidthB 1: 16 bytes per column
+        - WavefrontSize: [32]
+        - DepthU: [64]
+        - PrefetchGlobalRead: [2]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - SourceSwap: [False]
+        - VectorWidthA: [1]
+        - StoreVectorWidth: [-1]
+        - GlobalSplitU: [-1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - TDMStoreInst: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 64, 1, 512]
+          - Exact: [255, 64, 1, 512]
+          - Exact: [256, 61, 1, 512]
+          - Exact: [255, 61, 2, 512, 264, 264, 512, 512]
+          - Exact: [511, 509, 2, 128, 520, 520, 128, 128]
