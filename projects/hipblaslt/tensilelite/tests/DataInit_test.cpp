@@ -35,6 +35,7 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <roc/hostnumerics/amd_gpu_layout/mx.hpp>
 #include <roc/hostnumerics/validation.hpp>
 #include <span>
 #include <sstream>
@@ -1700,6 +1701,31 @@ namespace
         solution.sizeMapping.matrixInstruction = {16, 16, miK, 1};
     }
 
+    // The canonical buffer follows the operand descriptor. The gfx950 kernel reads
+    // [free, K block] scales in 32 x 8 tiles, with zero in every padding byte.
+    std::vector<uint8_t> expectedGfx950Scales(std::vector<uint8_t> const& canonical,
+                                              TensorDescriptor const&     descriptor,
+                                              bool                        kFast,
+                                              size_t                      freeSize,
+                                              size_t                      kBlocks)
+    {
+        using roc::hostnumerics::amd_gpu_layout::MxScaleStoragePlan;
+        auto const           plan    = MxScaleStoragePlan::tile32x8({freeSize, kBlocks});
+        size_t const         batches = descriptor.sizes().at(2);
+        std::vector<uint8_t> expected(batches * plan.physicalByteCount(), 0);
+        for(size_t batch = 0; batch < batches; ++batch)
+            for(size_t mn = 0; mn < freeSize; ++mn)
+                for(size_t kb = 0; kb < kBlocks; ++kb)
+                {
+                    size_t const source
+                        = kFast ? descriptor.index(kb, mn, batch) : descriptor.index(mn, kb, batch);
+                    size_t const destination = batch * plan.physicalByteCount()
+                                               + plan.transform().physicalIndex(mn * kBlocks + kb);
+                    expected.at(destination) = canonical.at(source);
+                }
+        return expected;
+    }
+
     std::vector<uint8_t> deviceMXScaleA(std::shared_ptr<TensileLite::ProblemInputs> const& inputs,
                                         ContractionProblemGemm const&                      problem)
     {
@@ -1785,7 +1811,15 @@ TEST(DataInitializationInputEpoch, NonMXGeneratorWriterAdvancesOnlyOnDescriptorM
     EXPECT_EQ(dataInit.inputEpoch(), after);
 }
 
-class DataInitializationMXUploadTest : public ::testing::TestWithParam<int>
+struct MXUploadCase
+{
+    rocisa::DataType type;
+    bool             kFastA;
+    bool             testPadding;
+};
+
+class DataInitializationMXUploadTest
+    : public ::testing::TestWithParam<std::tuple<int, MXUploadCase>>
 {
 };
 
@@ -1794,11 +1828,32 @@ TEST_P(DataInitializationMXUploadTest, CanonicalAndSwizzledTransitionsReplaceWho
     int deviceCount = 0;
     if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
         GTEST_SKIP() << "No HIP device";
-    auto args = makeMXLaunchArgs({{128, 128, 1, 512}, {256, 256, 1, 512}});
-    setOption(args, "mx-data-generator", GetParam());
+    auto const [generator, test]           = GetParam();
+    auto const [type, kFastA, testPadding] = test;
+    // The aligned control uses a single batch. The other shapes pad both free
+    // dimensions and end partway through the tenth K block.
+    auto args = testPadding ? makeMXLaunchArgs({{48, 66, 2, 300}, {160, 160, 2, 512}})
+                            : makeMXLaunchArgs({{128, 128, 1, 512}, {256, 256, 1, 512}});
+    setOption(args,
+              "problem-identifier",
+              std::string(kFastA ? "Contraction_l_Alik_Bjlk_Cijk_Dijk"
+                                 : "Contraction_l_Ailk_Bljk_Cijk_Dijk"));
+    for(auto option : {"type", "a-type", "b-type", "compute-input-type-A", "compute-input-type-B"})
+        setOption(args, option, type);
+    if(testPadding)
+        for(auto option : {"a-strides", "b-strides"})
+            setOption(args, option, std::vector<std::vector<size_t>>{{1, 320}, {}});
+    setOption(args, "mx-data-generator", generator);
     setOption(args, "verify-upload-skip", true);
     TensileLite::Client::ClientProblemFactory factory(args);
-    MXReuseProbe                              init(args, factory);
+    // Use the gfx950 descriptor padding on every HIP device.
+    for(auto const& item : factory.problems())
+    {
+        auto& p = dynamic_cast<ContractionProblemGemm&>(*item);
+        p.setMXScaleA(rocisa::DataType::E8, 32, {}, true);
+        p.setMXScaleB(rocisa::DataType::E8, 32, {}, true);
+    }
+    MXReuseProbe init(args, factory);
     init.useGfx950ScaleLayout(); // host transform only; no architecture-specific kernel is launched
     auto*       problem = factory.problems()[0].get();
     auto const& gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
@@ -1856,14 +1911,34 @@ TEST_P(DataInitializationMXUploadTest, CanonicalAndSwizzledTransitionsReplaceWho
     auto const swizzled = run(swizzle);
     EXPECT_EQ(run(swizzle), swizzled);
     auto const unpermuted = run(canonical);
-    ASSERT_NE(unpermuted, swizzled) << "scale layouts must differ for the invalidation test";
+    for(size_t operand = 0; operand < 2; ++operand)
+    {
+        bool const isA = operand == 0;
+        SCOPED_TRACE(isA ? "MXSA" : "MXSB");
+        auto const&  desc    = isA ? gemm.mxsa() : gemm.mxsb();
+        size_t const free    = isA ? gemm.freeSizeA(0) : gemm.freeSizeB(0);
+        size_t const block   = isA ? gemm.mxBlockA() : gemm.mxBlockB();
+        size_t const kBlocks = TensileLite::CeilDivide(gemm.boundSize(0), block);
+        auto         expected
+            = expectedGfx950Scales(unpermuted[operand], desc, isA == kFastA, free, kBlocks);
+        EXPECT_EQ(swizzled[operand], expected);
+        EXPECT_NE(swizzled[operand], unpermuted[operand]);
+    }
     EXPECT_EQ(run(canonical), unpermuted); // canonical upload cache hit
     EXPECT_EQ(run(swizzle), swizzled); // canonical tag must be invalidated
     EXPECT_EQ(run(canonical), unpermuted); // swizzled bytes must be replaced
     init.postProblem();
 }
 
-INSTANTIATE_TEST_SUITE_P(GeneratorModes, DataInitializationMXUploadTest, ::testing::Values(0, 1));
+INSTANTIATE_TEST_SUITE_P(
+    GeneratorModes,
+    DataInitializationMXUploadTest,
+    ::testing::Combine(::testing::Values(0, 1),
+                       ::testing::Values(MXUploadCase{rocisa::DataType::Float8, false, false},
+                                         MXUploadCase{rocisa::DataType::Float4, false, true},
+                                         MXUploadCase{rocisa::DataType::Float4, true, true},
+                                         MXUploadCase{rocisa::DataType::Float8, false, true},
+                                         MXUploadCase{rocisa::DataType::Float8, true, true})));
 
 // From the second problem on, preSolution re-initializes the MX inputs before
 // prepareGPUInputs runs. With validation off, the non-MX tensors must still be
