@@ -41,7 +41,8 @@ def al():
 
 @pytest.fixture(scope="module")
 def sc(al):
-    return al.xt_scope
+    """The module that writes `scope/digest.md` (xt_state)."""
+    return al.xt_state
 
 
 @pytest.fixture(scope="module")
@@ -116,6 +117,17 @@ def call(al, capsys, *argv):
     return rc, cap.out, cap.err
 
 
+def release(al, run):
+    """Return every `testing` lane to `idle`, as the orchestrator does once testers return."""
+    path = run / "STATE.tsv"
+    if path.exists():
+        st = state(al.xt_state, run)
+        for r in st.rows:
+            if r["state"] == "testing":
+                r["state"], r["agent"], r["deadline"] = "idle", "", ""
+        path.write_text(al.xt_state.write_state(st))
+
+
 def init(al, capsys, run, briefs, *extra):
     rc, out, err = call(al, capsys, "init", run, "--briefs", briefs, *extra)
     assert rc == 0, err
@@ -123,6 +135,7 @@ def init(al, capsys, run, briefs, *extra):
 
 
 def wave(al, capsys, run, briefs, *extra):
+    release(al, run)
     rc, out, err = call(al, capsys, "wave", run, "--briefs", briefs, *extra)
     assert rc == 0, err
     allocs = [ln.split()[1:] for ln in out.splitlines() if ln.startswith("alloc:")]
@@ -414,8 +427,8 @@ def test_closed_lane_is_skipped_and_partial_without_open_cell_is_open(
     assert sorted(a[2] for a in allocs) == ["W2", "W3", "W4"]
     st = state(xs, run)
     assert st.row("W1")["state"] == "closed" and st.row("W1")["waves"] == 0
-    assert st.row("W2")["state"] == "idle" and st.row("W2")["open"] == 0
-    assert st.row("W3")["state"] == "idle" and st.row("W3")["open"] == 1
+    assert st.row("W2")["state"] == "testing" and st.row("W2")["open"] == 0
+    assert st.row("W3")["state"] == "testing" and st.row("W3")["open"] == 1
 
 
 def test_lane_reopened_by_coverage_leaves_closed_state(al, sc, xs, tmp_path, capsys):
@@ -431,7 +444,7 @@ def test_lane_reopened_by_coverage_leaves_closed_state(al, sc, xs, tmp_path, cap
     (run / "lanes" / "W1" / "COVERAGE.md").write_text(COVERAGE["open"])
     allocs, _ = wave(al, capsys, run, briefs)
     assert allocs == [["white-box", "rotation", "W1"]]
-    assert state(xs, run).row("W1")["state"] == "idle"
+    assert state(xs, run).row("W1")["state"] == "testing"
 
 
 def test_overrun_lane_is_not_allocated(al, sc, xs, tmp_path, capsys):
@@ -526,3 +539,155 @@ def test_bad_pin_share(al, sc, tmp_path, capsys):
     init(al, capsys, run, briefs)
     rc, _, err = call(al, capsys, "wave", run, "--briefs", briefs)
     assert rc == 1 and err.startswith("xt_allocate.py wave: PIN.md: bad focus-share")
+
+
+# lane state, expand and wave numbering
+
+DEADLINE = "2026-01-01T10:00:00Z"
+
+
+def lane_state(al, capsys, run, lane_id, new_state, *extra):
+    return call(al, capsys, "lane-state", run, lane_id, new_state, *extra)
+
+
+def test_wave_marks_allocated_lanes_testing_without_an_agent(
+    al, sc, xs, tmp_path, capsys
+):
+    lanes = [
+        lane("W1", "white-box", 1, "high", 9),
+        lane("W2", "white-box", 2, "none", 0),
+    ]
+    run, briefs = make_run(tmp_path, sc, lanes, black_box=0, white_box=1)
+    init(al, capsys, run, briefs)
+    allocs, _ = wave(al, capsys, run, briefs)
+    picked = allocs[0][2]
+    row = state(xs, run).row(picked)
+    assert (row["state"], row["agent"], row["deadline"]) == ("testing", "", "")
+    other = state(xs, run).row("W1" if picked == "W2" else "W2")
+    assert other["state"] == "idle"
+    rc, out, err = call(al, capsys, "wave", run, "--briefs", briefs)
+    assert rc == 1 and out == ""
+    assert (
+        err
+        == f"xt_allocate.py wave: lane(s) still testing: {picked}; return them first\n"
+    )
+
+
+def test_lane_state_records_testing_and_returns_the_lane_to_idle(
+    al, sc, xs, tmp_path, capsys
+):
+    run, briefs = make_run(
+        tmp_path, sc, [lane("W1", "white-box", 1, "high", 9)], black_box=0, white_box=1
+    )
+    init(al, capsys, run, briefs)
+    wave(al, capsys, run, briefs)
+    rc, out, err = lane_state(
+        al, capsys, run, "W1", "testing", "--agent", "agent-7", "--deadline", DEADLINE
+    )
+    assert (rc, out) == (0, "lane: W1 testing\n"), err
+    row = state(xs, run).row("W1")
+    assert (row["state"], row["agent"], row["deadline"]) == (
+        "testing",
+        "agent-7",
+        DEADLINE,
+    )
+    rc, out, err = lane_state(al, capsys, run, "W1", "idle")
+    assert (rc, out) == (0, "lane: W1 idle\n"), err
+    row = state(xs, run).row("W1")
+    assert (row["state"], row["agent"], row["deadline"]) == ("idle", "", "")
+    assert row["last_wave"] == 1 and row["waves"] == 1  # allocation survives the return
+
+
+def test_lane_state_overrun_keeps_the_agent_until_the_lane_is_reset(
+    al, sc, xs, tmp_path, capsys
+):
+    run, briefs = make_run(
+        tmp_path, sc, [lane("W1", "white-box", 1, "high", 9)], black_box=0, white_box=1
+    )
+    init(al, capsys, run, briefs)
+    wave(al, capsys, run, briefs)
+    lane_state(
+        al, capsys, run, "W1", "testing", "--agent", "a1", "--deadline", DEADLINE
+    )
+    assert lane_state(al, capsys, run, "W1", "overrun")[0] == 0
+    assert state(xs, run).row("W1")["agent"] == "a1"
+    rc, _, err = lane_state(
+        al, capsys, run, "W1", "testing", "--agent", "a2", "--deadline", DEADLINE
+    )
+    assert rc == 1 and err == (
+        "xt_allocate.py lane-state: lane W1 is overrun; it cannot become testing\n"
+    )
+    assert lane_state(al, capsys, run, "W1", "idle")[0] == 0
+    assert state(xs, run).row("W1")["agent"] == ""
+
+
+def test_lane_state_errors(al, sc, xs, tmp_path, capsys):
+    run, briefs = make_run(
+        tmp_path, sc, [lane("W1", "white-box", 1, "high", 9)], black_box=0, white_box=1
+    )
+    init(al, capsys, run, briefs)
+    rc, _, err = lane_state(al, capsys, run, "W9", "idle")
+    assert (
+        rc == 1
+        and err == "xt_allocate.py lane-state: STATE.tsv has no row for lane W9\n"
+    )
+    rc, _, err = lane_state(al, capsys, run, "W1", "testing", "--agent", "a1")
+    assert rc == 1 and "needs --agent and --deadline" in err
+    rc, _, err = lane_state(
+        al, capsys, run, "W1", "testing", "--agent", "a1", "--deadline", "soon"
+    )
+    assert rc == 1 and "bad UTC time" in err
+    rc, _, err = lane_state(al, capsys, run, "W1", "idle", "--agent", "a1")
+    assert rc == 1 and "takes no --agent or --deadline" in err
+    assert state(xs, run).row("W1")["state"] == "idle"
+
+
+def test_add_lane_has_tier_none_quota_zero_and_leaves_other_rows_alone(
+    al, sc, xs, tmp_path, capsys
+):
+    lanes = [
+        lane("W1", "white-box", 1, "high", 90),
+        lane("W2", "white-box", 2, "med", 50),
+        lane("W3", "white-box", 3, "none", 0, cov="open"),
+    ]
+    run, briefs = make_run(
+        tmp_path, sc, lanes, black_box=0, white_box=2, lanes_pin="W1,W2"
+    )
+    init(al, capsys, run, briefs)
+    before = state(xs, run)
+    rc, _, err = call(al, capsys, "add-lane", run, "W3", "--briefs", briefs)
+    assert rc == 1 and "not in the run's lane set" in err
+    pin = run / "PIN.md"
+    pin.write_text(pin.read_text().replace("lanes: W1,W2", "lanes: W1,W2,W3"))
+    rc, out, err = call(al, capsys, "add-lane", run, "W3", "--briefs", briefs)
+    assert (rc, out) == (0, "lane: W3 white-box none quota 0\n"), err
+    after = state(xs, run)
+    assert after.rows[:2] == before.rows
+    new = after.row("W3")
+    assert (new["tier"], new["quota_left"], new["score"], new["state"]) == (
+        "none",
+        0,
+        0,
+        "idle",
+    )
+    assert new["open"] == 1  # counts come from its COVERAGE.md
+    rc, _, err = call(al, capsys, "add-lane", run, "W3", "--briefs", briefs)
+    assert rc == 1 and "already has a row" in err
+    allocs, _ = wave(al, capsys, run, briefs)
+    assert allocs == [["white-box", "focus", "W1"], ["white-box", "rotation", "W3"]]
+
+
+def test_waves_are_numbered_across_the_whole_run(al, sc, xs, tmp_path, capsys):
+    """Cycle 2's first wave is wave 3 when cycle 1 worked two: `--wave 1` is refused."""
+    run, briefs = make_run(
+        tmp_path, sc, [lane("W1", "white-box", 1, "high", 9)], black_box=0, white_box=1
+    )
+    init(al, capsys, run, briefs)
+    wave(al, capsys, run, briefs)
+    wave(al, capsys, run, briefs)
+    rc, out, err = call(al, capsys, "wave", run, "--briefs", briefs, "--wave", "1")
+    assert (rc, out) == (1, "")
+    assert err == "xt_allocate.py wave: wave 1 is already allocated (last wave is 2)\n"
+    _, out = wave(al, capsys, run, briefs, "--wave", "3")
+    assert "wave: 3" in out
+    assert state(xs, run).row("W1")["last_wave"] == 3

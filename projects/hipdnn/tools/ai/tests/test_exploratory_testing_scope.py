@@ -14,6 +14,8 @@ _spec = importlib.util.spec_from_file_location("xt_fixtures", _FX)
 fx = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fx)
 
+XS = fx.load_xt("xt_state")
+
 
 @pytest.fixture(scope="module")
 def sc():
@@ -226,7 +228,7 @@ def run_main(sc, capsys, *argv):
 
 
 def digest_rows(sc, path):
-    return {r["lane"]: r for r in sc.parse_digest(Path(path).read_text())}
+    return {r["lane"]: r for r in XS.parse_digest(Path(path).read_text())}
 
 
 def test_score_ancestor_since(sc, repo, briefs, tmp_path, capsys):
@@ -356,9 +358,9 @@ def test_digest_roundtrip(sc):
         {"lane": "A1", "kind": "black-box", "tier": "high", "score": 12, "commits": 2, "prs": "#4,#9"},
         {"lane": "C1", "kind": "white-box", "tier": "none", "score": 0, "commits": 0, "prs": ""},
     ]  # fmt: skip
-    text = sc.write_digest(rows, "a" * 40, "b" * 40, "a note")
+    text = XS.write_digest(rows, "a" * 40, "b" * 40, "a note")
     assert "window: bbbbbbbbbbbb..aaaaaaaaaaaa" in text
-    back = sc.parse_digest(text)
+    back = XS.parse_digest(text)
     assert [(r["lane"], r["tier"], r["score"], r["prs"]) for r in back] == [
         ("A1", "high", 12, "#4,#9"),
         ("C1", "none", 0, ""),
@@ -372,7 +374,7 @@ def test_adjust_command(sc, tmp_path, capsys):
         {"lane": "C1", "kind": "white-box", "tier": "high", "score": 9, "commits": 1, "prs": ""},
     ]  # fmt: skip
     digest = tmp_path / "digest.md"
-    digest.write_text(sc.write_digest(rows))
+    digest.write_text(XS.write_digest(rows))
     focus = tmp_path / "focus.md"
     focus.write_text(
         "## A1\nadjust: +1 public entry point reworked\n- item one\n"
@@ -395,7 +397,7 @@ def test_adjust_command(sc, tmp_path, capsys):
 def test_adjust_rejects_lane_outside_digest(sc, tmp_path, capsys):
     digest = tmp_path / "digest.md"
     digest.write_text(
-        sc.write_digest(
+        XS.write_digest(
             [{"lane": "A1", "kind": "black-box", "tier": "low", "score": 1, "commits": 0, "prs": ""}]
         )
     )  # fmt: skip
@@ -447,3 +449,40 @@ def test_hazard_lane_uses_repo_operation_support(sc, repo, tmp_path, capsys):
     )  # fmt: skip
     assert rc == 0, err
     assert "lane: F-X white-box high 10" in out
+
+
+# merge-focus
+
+
+def test_merge_focus_joins_the_group_files(sc, tmp_path, capsys):
+    scope = tmp_path / "scope"
+    scope.mkdir()
+    (scope / "focus-API.md").write_text("## A1\nadjust: +1 reworked\n- item a\n")
+    (scope / "focus-Code.md").write_text("## C1\nadjust: 0\n- knob\n- other\n")
+    rc, out, err = run_main(sc, capsys, "merge-focus", scope)
+    assert (rc, out) == (0, "merged: 2 files, 2 lanes\n"), err
+    merged = XS.parse_focus((scope / "focus.md").read_text())
+    assert list(merged) == ["A1", "C1"]
+    assert (merged["A1"].adjust, merged["A1"].items) == (1, ["item a"])
+    assert merged["C1"].items == ["knob", "other"]
+    # idempotent: focus.md is not itself an input
+    rc, out2, _ = run_main(sc, capsys, "merge-focus", scope)
+    assert (rc, out2) == (0, out)
+
+
+def test_merge_focus_rejects_a_lane_in_two_files_and_an_empty_directory(
+    sc, tmp_path, capsys
+):
+    scope = tmp_path / "scope"
+    scope.mkdir()
+    rc, out, err = run_main(sc, capsys, "merge-focus", scope)
+    assert (rc, out) == (1, "")
+    assert err.startswith("xt_scope.py merge-focus: no focus-<group>.md file in")
+    (scope / "focus-API.md").write_text("## A1\nadjust: 0\n")
+    (scope / "focus-Ops.md").write_text("## A1\nadjust: 0\n- x\n")
+    rc, out, err = run_main(sc, capsys, "merge-focus", scope)
+    assert (rc, out) == (1, "")
+    assert (
+        err == "xt_scope.py merge-focus: lane A1 appears in more than one focus file\n"
+    )
+    assert not (scope / "focus.md").exists()

@@ -7,6 +7,10 @@ Usage: xt_allocate.py init <run dir> --briefs DIR [--digest F] [--focus F] [--fo
                           [--repo R] [--hazard-dir D] [--operation-support F]
        xt_allocate.py wave <run dir> --briefs DIR [--wave K] [--dry-run]
                           [--repo R] [--hazard-dir D] [--operation-support F]
+       xt_allocate.py add-lane <run dir> <lane> --briefs DIR
+                          [--repo R] [--hazard-dir D] [--operation-support F]
+       xt_allocate.py lane-state <run dir> <lane> testing --agent ID --deadline UTC
+       xt_allocate.py lane-state <run dir> <lane> idle|overrun
 
 `init` writes one `STATE.tsv` row per lane of the run's lane set (`lanes:` in `PIN.md`,
 else every non-optional brief) from `scope/digest.md`, moving each tier by the lane's
@@ -24,11 +28,20 @@ else every non-optional brief) from `scope/digest.md`, moving each tier by the l
      tier, fewest waves worked, `risk:`;
   5. `overrun` lanes and closed lanes are skipped. A lane is open unless `COVERAGE.md` is
      `enumeration: complete` with no open cell.
-Every allocated lane gets `waves + 1`, `last_wave` and one quota wave; the credit lines are
-written back to `STATE.tsv`. Lane state (`testing`, `agent`, `deadline`) is the
-orchestrator's. Stdout is `key: value` lines; errors are `xt_allocate.py <cmd>: <msg>`.
+Every allocated lane gets `waves + 1`, `last_wave`, one quota wave and the state `testing`
+with an empty `agent` (allocated, tester not yet recorded); the credit lines are written
+back to `STATE.tsv`. Waves are numbered across the whole run: the next wave is one more than
+the largest `last_wave`, and `--wave` must exceed it. `wave` refuses while a lane is still
+`testing`.
 
-Importable: shrink_slots, plan_wave, refresh_rows, build_rows.
+`lane-state` is the orchestrator's record of a lane: `testing` takes the tester's agent id
+and its deadline (`testing` -> `testing` re-records after a respawn); `idle` (the tester
+returned or the lane was reset) clears both; `overrun` keeps them. `add-lane` adds a lane
+of the run's lane set (`lanes:` in `PIN.md`) that has no row, for a run expanded after
+`init`: tier `none`, quota 0, existing rows untouched, so it gets rotation slots only.
+Stdout is `key: value` lines; errors are `xt_allocate.py <cmd>: <msg>`.
+
+Importable: shrink_slots, plan_wave, refresh_rows, build_rows, new_row.
 """
 
 import argparse
@@ -128,6 +141,27 @@ def refresh_rows(rows, run_dir):
     return is_open
 
 
+def new_row(lane, kind, tier, score):
+    """A zero-count STATE.tsv row; `quota_left` follows the tier."""
+    return {
+        "lane": lane,
+        "kind": kind,
+        "tier": tier,
+        "score": score,
+        "quota_left": xt_scope.quota(tier),
+        "focus_open": 0,
+        "open": 0,
+        "closed": 0,
+        "known": 0,
+        "na": 0,
+        "waves": 0,
+        "last_wave": 0,
+        "state": "idle",
+        "agent": "",
+        "deadline": "",
+    }
+
+
 def build_rows(digest_rows, focus, briefs, lane_ids):
     """STATE.tsv rows (zero counts) for `lane_ids`, tiers adjusted by `focus`."""
     by_lane = {r["lane"]: r for r in digest_rows}
@@ -135,30 +169,15 @@ def build_rows(digest_rows, focus, briefs, lane_ids):
     if missing:
         raise XtError(f"digest.md has no row for lane(s) {', '.join(missing)}")
     final = xt_scope.adjusted_tiers([by_lane[lane] for lane in lane_ids], focus)
-    rows = []
-    for lane in lane_ids:
-        d = by_lane[lane]
-        tier = final[lane][2]
-        rows.append(
-            {
-                "lane": lane,
-                "kind": xt_state.lane_kind(briefs[lane]["kind"]),
-                "tier": tier,
-                "score": d["score"],
-                "quota_left": xt_scope.quota(tier),
-                "focus_open": 0,
-                "open": 0,
-                "closed": 0,
-                "known": 0,
-                "na": 0,
-                "waves": 0,
-                "last_wave": 0,
-                "state": "idle",
-                "agent": "",
-                "deadline": "",
-            }
+    return [
+        new_row(
+            lane,
+            xt_state.lane_kind(briefs[lane]["kind"]),
+            final[lane][2],
+            by_lane[lane]["score"],
         )
-    return rows
+        for lane in lane_ids
+    ]
 
 
 # commands
@@ -181,7 +200,7 @@ def cmd_init(a):
     state_path = run / "STATE.tsv"
     if state_path.exists() and not a.force:
         raise XtError(f"{state_path} exists (use --force to rewrite it)")
-    digest = xt_scope.parse_digest(
+    digest = xt_state.parse_digest(
         xt_state.read_text(a.digest or run / "scope" / "digest.md", "digest.md")
     )
     focus_path = Path(a.focus) if a.focus else run / "scope" / "focus.md"
@@ -222,6 +241,9 @@ def cmd_wave(a):
     wave = a.wave if a.wave is not None else last + 1
     if wave <= last:
         raise XtError(f"wave {wave} is already allocated (last wave is {last})")
+    busy = [r["lane"] for r in state.rows if r["state"] == "testing"]
+    if busy:
+        raise XtError(f"lane(s) still testing: {' '.join(busy)}; return them first")
     is_open = refresh_rows(rows, run)
     for r in rows:
         r["risk"], r["is_open"] = briefs[r["lane"]]["risk"], is_open[r["lane"]]
@@ -239,6 +261,7 @@ def cmd_wave(a):
         r["waves"] += 1
         r["last_wave"] = wave
         r["quota_left"] = max(r["quota_left"] - 1, 0)
+        r["state"], r["agent"], r["deadline"] = "testing", "", ""
     for r in rows:
         r.pop("risk"), r.pop("is_open")
     state.credit.update(credit)
@@ -251,6 +274,57 @@ def cmd_wave(a):
         print(f"credit: {kind} {credit[kind]}")
     for kind, role, lane in picks:
         print(f"alloc: {kind} {role} {lane}")
+
+
+_LANE_STATE_FROM = {
+    "testing": ("idle", "testing"),
+    "idle": ("idle", "testing", "overrun"),
+    "overrun": ("testing", "overrun"),
+}
+
+
+def cmd_lane_state(a):
+    """Record a lane as `testing` (agent, deadline), `idle` (returned or reset) or `overrun`."""
+    path = Path(a.run_dir) / "STATE.tsv"
+    state = xt_state.parse_state(xt_state.read_text(path, "STATE.tsv"))
+    row = state.row(a.lane)
+    if row is None:
+        raise XtError(f"STATE.tsv has no row for lane {a.lane}")
+    if row["state"] not in _LANE_STATE_FROM[a.state]:
+        raise XtError(f"lane {a.lane} is {row['state']}; it cannot become {a.state}")
+    if a.state == "testing":
+        if not (a.agent and a.deadline):
+            raise XtError("`testing` needs --agent and --deadline")
+        xt_state.parse_time(a.deadline)
+        row.update(state="testing", agent=a.agent, deadline=a.deadline)
+    else:
+        if a.agent or a.deadline:
+            raise XtError(f"`{a.state}` takes no --agent or --deadline")
+        row["state"] = a.state
+        if a.state == "idle":
+            row["agent"] = row["deadline"] = ""
+    xt_state.atomic_write(path, xt_state.write_state(state))
+    print(f"lane: {a.lane} {a.state}")
+
+
+def cmd_add_lane(a):
+    """Add a STATE.tsv row (tier `none`, quota 0) for a lane added to the run."""
+    run, _, briefs, ids = _context(a)
+    if a.lane not in ids:
+        raise XtError(
+            f"{a.lane} is not in the run's lane set; add it to `lanes:` in PIN.md first"
+        )
+    path = run / "STATE.tsv"
+    state = xt_state.parse_state(xt_state.read_text(path, "STATE.tsv"))
+    if state.row(a.lane):
+        raise XtError(f"STATE.tsv already has a row for lane {a.lane}")
+    kind = xt_state.lane_kind(briefs[a.lane]["kind"])
+    row = new_row(a.lane, kind, "none", 0)
+    refresh_rows([row], run)
+    state.rows.append(row)
+    state.credit.setdefault(kind, Fraction(0))
+    xt_state.atomic_write(path, xt_state.write_state(state))
+    print(f"lane: {a.lane} {kind} none quota 0")
 
 
 def main(argv=None):
@@ -275,6 +349,17 @@ def main(argv=None):
     s.add_argument("--wave", type=int)
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_wave)
+    s = sub.add_parser("add-lane", help=cmd_add_lane.__doc__)
+    common(s)
+    s.add_argument("lane")
+    s.set_defaults(fn=cmd_add_lane)
+    s = sub.add_parser("lane-state", help=cmd_lane_state.__doc__)
+    s.add_argument("run_dir")
+    s.add_argument("lane")
+    s.add_argument("state", choices=tuple(_LANE_STATE_FROM))
+    s.add_argument("--agent")
+    s.add_argument("--deadline")
+    s.set_defaults(fn=cmd_lane_state)
     args = p.parse_args(argv)
     try:
         args.fn(args)

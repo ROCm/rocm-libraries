@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """Envelope-counted wrapper over the runners registered in a run's `PIN.md`.
 
-Usage: xt_runner.py describe <run dir> <runner>
+Usage: xt_runner.py describe <run dir> <runner> [--record]
        xt_runner.py prepare  <run dir> <runner> --share tester|orchestrator <head> <variant>
        xt_runner.py submit   <run dir> <runner> --share tester|orchestrator -- <install-id> <out-dir>
                              <lane-dir>[:<filter>]... [--env K=V]... [--timeout S]
@@ -17,16 +17,29 @@ A runner is registered in `PIN.md` as `<name> <executable> [fixed args...]` and 
 argv without a shell: `<executable> [fixed args...] <command> ...`, with the run id in the
 environment variable `XT_RUN_ID`. Output of the runner passes through on stdout.
 
+`describe --record` stores the runner's `describe` output as its `describe:` line in
+`PIN.md` (`<name> key=value ...`), replacing an earlier line of that runner; the other
+keys of `PIN.md` keep their values and are rewritten in canonical order.
+
 `prepare` and `submit` take the runner's lock (`c<N>/jobs/.lock-<runner>`) and hold it while
-they check the cycle envelope, call the runner and write the counters, so concurrent callers
-never exceed a share. A runner with an envelope row is refused once the chosen share is spent
-(failed jobs count), and at the row's jobs-at-once limit, where the refusal also prints
-`retry-after: <UTC>` on stdout. A runner without a row is allowed only when its `describe`
-line in `PIN.md` says `approval=none`; its jobs are recorded but not counted.
+they check the cycle envelope and call the runner. The counters are then added under the
+run-wide envelope lock (`c<N>/jobs/.lock-envelope`), which re-reads `c<N>/ENVELOPE.md`, so
+runners never overwrite each other's counters. A runner with an envelope row is refused once
+the chosen share is spent, and at the row's jobs-at-once limit, where the refusal also
+prints `retry-after: <UTC>` on stdout. Failed jobs count, and so does a `submit` on which
+the runner exits non-zero (the remote job may exist). A runner without a row is allowed only
+when its `describe` line in `PIN.md` says `approval=none`; its jobs are recorded but not
+counted.
+
+Jobs belong to the run, not to a cycle: a job is recorded under the `c<N>/jobs/` of the
+cycle that submitted it and found there from every later cycle (`status`, `fetch`, jobs
+at once). Only the envelope of the current cycle is counted.
 
 Writes only `c<N>/ENVELOPE.md` counters and `c<N>/jobs/<job>/`: `JOB` (key: value lines
 `runner`, `share`, `state`, `submitted`, `out`) and, after `fetch`, a copy of `outcomes.tsv`.
-`prepare` calls the runner's `list` before and after the runner's `prepare` and records each job that newly appears (state from `list`) as `jobs/<job>/`, counting one per job; a `prepare` that adds no job records and counts nothing.
+`prepare` calls the runner's `list` before and after the runner's `prepare` and records each
+job that newly appears (state from `list`) as `jobs/<job>/`, counting one per job; a
+`prepare` that adds no job records and counts nothing.
 """
 
 import argparse
@@ -48,6 +61,38 @@ LIVE_STATES = ("submitted", "queued", "running")
 RETRY_AFTER = datetime.timedelta(minutes=5)
 
 
+class RunnerFailed(xs.XtError):
+    """The runner exited non-zero."""
+
+
+def cycle_dirs(run):
+    """The run's `c<N>` directories, oldest first."""
+    found = [
+        (int(p.name[1:]), p)
+        for p in Path(run).glob("c[0-9]*")
+        if p.is_dir() and p.name[1:].isdigit()
+    ]
+    return [p for _, p in sorted(found)]
+
+
+def locate_job(run, job):
+    """The `c<N>/jobs/<job>` directory in any cycle of the run, or None."""
+    if not job or "/" in job or job.startswith("."):
+        return None
+    return next((d for c in cycle_dirs(run) if (d := c / "jobs" / job).is_dir()), None)
+
+
+@contextlib.contextmanager
+def _flock(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
 class Context:
     """The run directory, pinned runner and cycle a command acts on."""
 
@@ -59,7 +104,7 @@ class Context:
             raise xs.XtError(f"runner {name!r} is not registered in PIN.md")
         self.name = name
         self.argv = registered[name].argv
-        self.approval = xs._describe_map(pin).get(name, {}).get("approval", "per-cycle")
+        self.approval = xs.describe_map(pin).get(name, {}).get("approval", "per-cycle")
         self.run_id = pin.get("run") or self.run.name
         if cycle is None:
             status = xs.parse_status(xs.read_text(self.run / "STATUS", "STATUS"))
@@ -73,7 +118,7 @@ class Context:
         self.envelope = self.cdir / "ENVELOPE.md"
 
     def call(self, command, *args):
-        """Run the runner with `command`; stdout on success, XtError on a non-zero exit."""
+        """Run the runner with `command`; stdout on success, RunnerFailed on a non-zero exit."""
         env = dict(os.environ, XT_RUN_ID=self.run_id)
         try:
             r = subprocess.run(
@@ -84,42 +129,39 @@ class Context:
                 f"runner {self.name}: cannot run {self.argv[0]}: {e.strerror}"
             ) from e
         if r.returncode != 0:
-            raise xs.XtError(
+            raise RunnerFailed(
                 f"runner {self.name} {command} exited {r.returncode}: {r.stderr.strip() or r.stdout.strip()}"
             )
         return r.stdout
 
-    @contextlib.contextmanager
     def lock(self):
-        self.jobs.mkdir(parents=True, exist_ok=True)
-        with open(self.jobs / f".lock-{self.name}", "w") as f:
-            fcntl.flock(f, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
+        """This runner's lock, held across the envelope check and the runner call."""
+        return _flock(self.jobs / f".lock-{self.name}")
 
-    def job_file(self, job):
-        return self.jobs / job / "JOB"
+    def envelope_lock(self):
+        """The run-wide lock for read-modify-write of this cycle's `ENVELOPE.md`."""
+        return _flock(self.jobs / ".lock-envelope")
+
+    def job_dir(self, job):
+        """The directory of a recorded job (any cycle); a new job goes under this cycle."""
+        return locate_job(self.run, job) or self.jobs / job
 
     def read_job(self, job):
-        return xs.parse_pin(xs.read_text(self.job_file(job), f"job {job}"))
+        return xs.parse_pin(xs.read_text(self.job_dir(job) / "JOB", f"job {job}"))
 
     def write_job(self, job, meta):
-        xs.atomic_write(self.job_file(job), xs.write_pin(meta))
+        xs.atomic_write(self.job_dir(job) / "JOB", xs.write_pin(meta))
 
     def own_jobs(self):
-        """(job id, JOB meta) of this runner's recorded jobs."""
+        """(job id, JOB meta) of this runner's recorded jobs in every cycle."""
         out = []
-        for d in (
-            sorted(p for p in self.jobs.iterdir() if p.is_dir())
-            if self.jobs.is_dir()
-            else []
-        ):
-            if (d / "JOB").exists():
-                meta = self.read_job(d.name)
-                if meta.get("runner") == self.name:
-                    out.append((d.name, meta))
+        for cdir in cycle_dirs(self.run):
+            jobs = cdir / "jobs"
+            for d in sorted(jobs.iterdir()) if jobs.is_dir() else []:
+                if (d / "JOB").is_file():
+                    meta = self.read_job(d.name)
+                    if meta.get("runner") == self.name:
+                        out.append((d.name, meta))
         return out
 
     def envelope_row(self):
@@ -130,10 +172,11 @@ class Context:
 
 
 def job_name(text):
-    job = text.strip().splitlines()[0].split()[0] if text.strip() else ""
-    if not job or "/" in job or job.startswith("."):
-        raise xs.XtError(f"runner printed no usable job id: {text.strip()!r}")
-    return job
+    """The job id a runner's `submit` printed (first token of its first line)."""
+    rows = xs.parse_runner_list(text.strip().split("\n", 1)[0])
+    if not rows:
+        raise xs.XtError("runner printed no job id")
+    return rows[0][0]
 
 
 def refresh_live(ctx):
@@ -154,14 +197,14 @@ def refresh_live(ctx):
 
 
 def admit(ctx, share):
-    """Check the envelope under the lock; return (row, rows) to count the new job against."""
-    row, rows = ctx.envelope_row()
+    """Check the envelope under the runner lock; raise when the job may not be submitted."""
+    row, _ = ctx.envelope_row()
     if row is None:
         if ctx.approval != "none":
             raise xs.XtError(
                 f"runner {ctx.name} needs an approved envelope row in c{ctx.cycle}/ENVELOPE.md"
             )
-        return None, rows
+        return
     col = SHARES[share]
     if row[f"{col}_used"] >= row[f"{col}_share"]:
         raise xs.XtError(
@@ -175,7 +218,6 @@ def admit(ctx, share):
             f"refused: {ctx.name} has {live} jobs at once (limit {row['at_once']}); "
             f"retry after {(ctx.now + RETRY_AFTER).strftime(xs.TIME_FMT)}"
         )
-    return row, rows
 
 
 def record_job(ctx, share, job, state, out=""):
@@ -191,55 +233,70 @@ def record_job(ctx, share, job, state, out=""):
     )
 
 
-def count_jobs(ctx, share, row, rows, n):
-    if row is not None and n:
-        row[f"{SHARES[share]}_used"] += n
-        xs.atomic_write(ctx.envelope, xs.write_envelope(rows))
+def count_jobs(ctx, share, n):
+    """Add `n` to this runner's used counter of `share`; a runner without a row counts nothing."""
+    if n <= 0:
+        return
+    with ctx.envelope_lock():
+        row, rows = ctx.envelope_row()
+        if row is not None:
+            row[f"{SHARES[share]}_used"] += n
+            xs.atomic_write(ctx.envelope, xs.write_envelope(rows))
 
 
 def listed_jobs(ctx):
     """(job id, state or '') of each line of the runner's `list`."""
-    out = []
-    for line in ctx.call("list").splitlines():
-        parts = line.split()
-        if parts:
-            out.append((job_name(parts[0]), parts[1] if len(parts) > 1 else ""))
-    return out
+    return xs.parse_runner_list(ctx.call("list"))
 
 
 def counted_call(ctx, share, command, *args, out="", state="submitted"):
     """Admit, call the runner, record the job and count it; print the runner's output."""
     with ctx.lock():
-        row, rows = admit(ctx, share)
-        stdout = ctx.call(command, *args)
+        admit(ctx, share)
+        try:
+            stdout = ctx.call(command, *args)
+        except RunnerFailed:
+            count_jobs(ctx, share, 1)
+            raise
         job = job_name(stdout)
-        if ctx.job_file(job).exists():
-            raise xs.XtError(f"job {job} is already recorded in c{ctx.cycle}/jobs")
+        if locate_job(ctx.run, job):
+            raise xs.XtError(f"job {job} is already recorded in {ctx.run.name}")
         record_job(ctx, share, job, state, out)
-        count_jobs(ctx, share, row, rows, 1)
+        count_jobs(ctx, share, 1)
     sys.stdout.write(stdout)
 
 
 def prepare_call(ctx, share, head, variant):
     """Admit, call the runner's `prepare` and record each job it newly lists; print its output."""
     with ctx.lock():
-        row, rows = admit(ctx, share)
+        admit(ctx, share)
         before = {j for j, _ in listed_jobs(ctx)}
         stdout = ctx.call("prepare", head, variant)
         new = [
             (j, s)
             for j, s in listed_jobs(ctx)
-            if j not in before and not ctx.job_file(j).exists()
+            if j not in before and locate_job(ctx.run, j) is None
         ]
         for j, s in new:
             record_job(ctx, share, j, s or "submitted")
-        count_jobs(ctx, share, row, rows, len(new))
+        count_jobs(ctx, share, len(new))
     sys.stdout.write(stdout)
 
 
 def cmd_describe(a):
-    """Print the runner's `describe` output."""
-    sys.stdout.write(Context(a.run_dir, a.runner, a.cycle, a.now).call("describe"))
+    """Print the runner's `describe` output; --record stores it in PIN.md."""
+    ctx = Context(a.run_dir, a.runner, a.cycle, a.now)
+    text = ctx.call("describe")
+    if not a.record:
+        sys.stdout.write(text)
+        return
+    path = ctx.run / "PIN.md"
+    pin = xs.parse_pin(xs.read_text(path, "PIN.md"))
+    line = xs.describe_line(ctx.name, text)
+    kept = [d for d in pin.get("describe", []) if d.partition(" ")[0] != ctx.name]
+    pin["describe"] = kept + [line]
+    xs.atomic_write(path, xs.write_pin(pin))
+    print(f"describe: {line}")
 
 
 def cmd_prepare(a):
@@ -275,7 +332,7 @@ def cmd_fetch(a):
     if out is not None and out.exists():
         text = xs.read_text(out, "outcomes.tsv")
         rows = xs.parse_outcomes(text)
-        xs.atomic_write(ctx.jobs / a.job / "outcomes.tsv", text)
+        xs.atomic_write(ctx.job_dir(a.job) / "outcomes.tsv", text)
         print(f"outcomes: {len(rows)}")
     meta["state"] = "fetched"
     ctx.write_job(a.job, meta)
@@ -310,8 +367,9 @@ def main(argv=None):
             help="UTC time override (or XT_NOW)",
         )
         s.set_defaults(fn=fn)
+        return s
 
-    add("describe", cmd_describe)
+    add("describe", cmd_describe).add_argument("--record", action="store_true")
     add("prepare", cmd_prepare, "head", "variant", share=True)
     add("submit", cmd_submit, share=True)
     add("status", cmd_status, "job")

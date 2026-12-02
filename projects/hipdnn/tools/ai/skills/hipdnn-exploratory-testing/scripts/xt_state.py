@@ -13,15 +13,18 @@ functions over text unless noted:
 
   tables      parse_table, write_table, parse_tsv, write_tsv, atomic_write
   STATUS      parse_status, format_status, Status
-  PIN.md      parse_pin, write_pin, parse_lanes, resolve_lane_set, parse_runner
+  PIN.md      parse_pin, write_pin, parse_lanes, resolve_lane_set, parse_runner,
+              describe_map, parse_describe, describe_line
   STATE.tsv   parse_state, write_state, State, lane_kind
   COVERAGE.md parse_coverage, write_coverage, parse_cell, format_cell, cell_closed,
               row_closed, coverage_counts, lane_closed, missing_sections
   carry-over  carry_over, seed_focus, strip_focus
   focus.md    parse_focus, write_focus
+  scope       parse_digest, write_digest
   ledger etc. parse_ledger, write_ledger, parse_arches, parse_decisions,
               decision_answered, parse_queue, parse_envelope, write_envelope,
-              parse_progress, write_progress, parse_outcomes, split_test, draft_matches
+              parse_progress, write_progress, parse_outcomes, split_test, draft_matches,
+              parse_runner_list; column lists RUNS_COLS (RUNS.tsv), CANDIDATE_COLS
   lane brief  parse_lane_brief -> LaneBrief(frontmatter, sections)
   resume      resume(run_dir, live, now) -> dict
 
@@ -187,24 +190,10 @@ def _int(value, what):
 # STATUS
 
 SETUP_PHASES = (
-    "host-check",
-    "pin",
-    "awaiting-envelope",
-    "install",
-    "prepare",
-    "smoke",
-    "scope",
-    "regress",
+    "host-check pin awaiting-envelope install prepare smoke scope regress".split()
 )
 CYCLE_PHASES = (
-    "awaiting-envelope",
-    "prepare",
-    "smoke",
-    "testing",
-    "gating",
-    "triage",
-    "awaiting-user",
-    "closed",
+    "awaiting-envelope prepare smoke testing gating triage awaiting-user closed".split()
 )
 WAVE_PHASES = ("testing", "gating", "triage")
 
@@ -239,32 +228,10 @@ def format_status(st):
 # PIN.md
 
 PIN_KEYS = (
-    "run",
-    "head",
-    "since",
-    "window-start",
-    "window-note",
-    "black-box",
-    "white-box",
-    "agents",
-    "cores",
-    "cycle-time",
-    "wave-time",
-    "grace",
-    "focus-share",
-    "lanes",
-    "install",
-    "install-flags",
-    "therock-revision",
-    "runners",
-    "describe",
-    "known",
-    "hazard-knowledge",
-    "contract-knowledge",
-    "evidence",
-    "scratch",
-    "terms",
-)
+    "run head since window-start window-note black-box white-box agents cores cycle-time "
+    "wave-time grace focus-share lanes install install-flags therock-revision runners "
+    "describe known hazard-knowledge contract-knowledge evidence scratch terms"
+).split()
 PIN_REPEATED = ("runners", "describe", "known")
 
 
@@ -332,12 +299,30 @@ def parse_runner(value):
     return Runner(parts[0], parts[1:])
 
 
-def _describe_map(pin):
+def describe_map(pin):
+    """PIN.md `describe:` lines (`<runner> k=v ...`) -> {runner: {key: value}}."""
     out = {}
     for ln in pin.get("describe", []):
         name, _, rest = ln.partition(" ")
         out[name] = dict(kv.split("=", 1) for kv in rest.split() if "=" in kv)
     return out
+
+
+def _colon(line):
+    return line.partition(":")
+
+
+def describe_line(name, text):
+    """The PIN.md `describe:` value `<runner> k=v ...` for a runner's `describe` output.
+
+    Each `key: value` line becomes `key=value`; whitespace inside a value becomes `,`
+    (`limits: jobs-at-once=2 walltime=1h` -> `limits=jobs-at-once=2,walltime=1h`).
+    """
+    kv = [
+        (k.strip().lower(), ",".join(v.split()))
+        for k, _, v in map(_colon, text.splitlines())
+    ]
+    return " ".join([name] + [f"{k}={v}" for k, v in kv if k and v])
 
 
 # STATE.tsv
@@ -349,13 +334,7 @@ STATE_INTS = "score quota_left focus_open open closed known na waves last_wave".
 KINDS = ("black-box", "white-box")
 TIERS = ("high", "med", "low", "none")
 LANE_STATES = ("idle", "testing", "overrun", "closed")
-BRIEF_KINDS = (
-    "black-box-api",
-    "black-box-ops",
-    "white-box",
-    "white-box-fuzz",
-    "optional",
-)
+BRIEF_KINDS = "black-box-api black-box-ops white-box white-box-fuzz optional".split()
 
 
 def lane_kind(brief_kind):
@@ -673,9 +652,35 @@ def write_focus(focus):
     return "\n".join(out)
 
 
+# scope/digest.md
+DIGEST_COLS = "lane kind tier score commits prs".split()
+
+
+def write_digest(rows, head="", start="", note=""):
+    """`rows` dicts keyed by DIGEST_COLS -> `scope/digest.md` text."""
+    lines = ["# Scope digest", ""]
+    if head:
+        lines.append(f"window: {start[:12] or 'none'}..{head[:12]}")
+    if note:
+        lines.append(f"note: {note}")
+    return "\n".join(lines) + "\n\n" + write_table(DIGEST_COLS, rows)
+
+
+def parse_digest(text):
+    rows = parse_table(text, DIGEST_COLS, "digest.md")
+    for r in rows:
+        if r["tier"] not in TIERS:
+            raise XtError(f"digest.md {r['lane']}: tier {r['tier']!r} not in {TIERS}")
+        if r["kind"] not in KINDS:
+            raise XtError(f"digest.md {r['lane']}: kind {r['kind']!r}")
+        r["score"] = _int(r["score"], f"digest.md {r['lane']} score")
+    return rows
+
+
 # LEDGER.md, DECISIONS.md, DEVICE-QUEUE.md, ENVELOPE.md, gate progress, outcomes
 
 LEDGER_COLS = "id title severity reachable lane status arches introduced window test known-ref".split()
+KNOWN_BLACKBOX_COLS = [c for c in LEDGER_COLS if c not in ("introduced", "window")]
 DECISION_COLS = "id question ruling grounding lanes".split()
 QUEUE_COLS = "request lane test arch variant runner status job".split()
 ENVELOPE_COLS = "runner approved walltime at_once tester_share orch_share tester_used orch_used".split()
@@ -684,6 +689,8 @@ PROGRESS_COLS = "draft runner variant state job updated".split()
 PROGRESS_STATES = ("queued", "running", "done", "reconciled")
 OUTCOME_COLS = "test head arch variant outcome seconds log".split()
 OUTCOMES = ("PASS", "FAIL", "SKIP", "ERROR")
+RUNS_COLS = "run head since window_start date cycles lanes_worked findings".split()
+CANDIDATE_COLS = "lane entry_point observation arch".split()
 
 
 def parse_ledger(text):
@@ -779,15 +786,29 @@ def draft_matches(draft, name):
     """True when the outcome test `name` (without its lane) belongs to the draft `draft`.
 
     A draft is either the gtest suite `<draft>` (outcome names `<draft>.<Case>`, any number of
-    cases) or the pytest function `test_<draft>` (outcome names `test_<draft>` or
-    `test_<draft>[<id>]`). A name that only shares the prefix (`<draft>2.x`, `test_<draft>x`)
+    cases, including the listing failure `<draft>.listing`) or the pytest function
+    `test_<draft>` (outcome names `test_<draft>`, `test_<draft>[<id>]`, and the collection
+    failure `test_<draft>.collect`). `build`, the row of a lane that failed to build, belongs to
+    every draft of the lane. A name that only shares the prefix (`<draft>2.x`, `test_<draft>x`)
     does not match. Probe names (`probe:<name>` cells) are not drafts and join by equality.
     """
     return (
-        name.startswith(draft + ".")
-        or name == "test_" + draft
+        name == "build"
+        or name.startswith(draft + ".")
+        or name in ("test_" + draft, f"test_{draft}.collect")
         or name.startswith("test_" + draft + "[")
     )
+
+
+def parse_runner_list(text):
+    """A runner's `list` (or `submit`) output, `<job> [<state> [<name>]]` per line -> [(job, state)]."""
+    out = []
+    for ln in filter(str.strip, text.splitlines()):
+        job, _, rest = ln.strip().partition(" ")
+        if "/" in job or job.startswith("."):
+            raise XtError(f"runner printed no usable job id: {ln.strip()!r}")
+        out.append((job, rest.split()[0] if rest.strip() else ""))
+    return out
 
 
 # Lane brief
@@ -967,38 +988,27 @@ def parse_lane_brief(path, hazard_dir=None, operation_support=None):
 
 # resume
 
+ACTION_NAMES = {"awaiting-user": "ask-user", "closed": "none"}  # phase -> action
 ACTIONS = {
-    "host-check": (
-        "host-check",
-        "verify the host provides subagents and agent cancel; stop the run if not",
-    ),
-    "pin": (
-        "pin",
-        "pin head, create the run files, copy harness-common, then set STATUS to cycle 0 awaiting-envelope",
-    ),
-    "install": (
-        "install",
-        "build or verify the install at head, then set STATUS to cycle 0 prepare",
-    ),
-    "prepare": ("prepare", "run `prepare` on each runner, then set STATUS to smoke"),
-    "smoke": ("smoke", "run the smoke lane on each runner; a failure stops the run"),
-    "scope": (
-        "scope",
-        "run xt_scope.py when since is set, scouts write focus.md, seed-focus; then STATUS regress",
-    ),
-    "regress": (
-        "regress",
-        "re-run carried probe tests and ledger tests per runner, then STATUS cycle 1 testing wave 1",
-    ),
-    "triage": (
-        "triage",
-        "run triage for newly confirmed findings; then set STATUS to testing of the next wave or awaiting-user",
-    ),
-    "awaiting-user": (
-        "ask-user",
-        "present c<N>/REPORT.md; the user chooses continue, expand or stop",
-    ),
-    "closed": ("none", "run is closed"),
+    "host-check": "verify the host provides subagents and agent cancel; stop the run if not",
+    "pin": "pin head, create the run files, copy harness-common and SMOKE, then set STATUS to cycle 0 awaiting-envelope",
+    "install": "build or verify the install at head, then set STATUS to cycle 0 prepare",
+    "prepare": "run `prepare` on each runner, then set STATUS to smoke",
+    "smoke": "run the smoke lane on each runner; a failure stops the run",
+    "scope": "run xt_scope.py when since is set, scouts write scope/focus-<group>.md, merge them with xt_scope.py merge-focus, seed-focus; then STATUS regress",
+    "regress": "re-run carried probe tests and ledger tests per runner, then STATUS cycle 1 testing wave 1",
+    "triage": "run triage for newly confirmed findings; then set STATUS to testing wave {wave} (waves count across the run) or awaiting-user",
+    "ask-user": "present c<N>/REPORT.md; the user chooses continue, expand or stop",
+    "none": "run is closed",
+    "request-envelope": "ask the user to approve c{cyc} envelope for: {missing}",
+    "advance": "envelope in place; set STATUS to cycle {cyc} {nxt}",
+    "handle-overrun": "cancel each lane's agent if live, reset the lane to its checkpoint, mark it idle; then repeat this phase",
+    "continue-gate": "{open} gate rows not reconciled; resume them, then reconcile list vs jobs/",
+    "finish-gate": "reconcile runner lists, rewrite known-blackbox.md, set STATUS to triage",
+    "spawn-testers": "wave {wave} is allocated; spawn testers for {lanes} and record each with xt_allocate.py lane-state",
+    "wait-testers": "testers are live within their deadline",
+    "begin-gate": "wave {wave} is worked; set STATUS to gating wave {wave}",
+    "allocate": "run xt_allocate.py wave --wave {wave}, then spawn testers",
 }
 
 
@@ -1007,20 +1017,45 @@ def _read_optional(path, parse):
 
 
 def _needs_envelope(pin):
-    runners = [parse_runner(r).name for r in pin.get("runners", [])]
-    described = _describe_map(pin)
+    described = describe_map(pin)
     return [
         n
-        for n in runners
+        for n in (parse_runner(r).name for r in pin.get("runners", []))
         if described.get(n, {}).get("approval", "per-cycle") == "per-cycle"
     ]
+
+
+def _overruns(rows, phase, live, now, grace):
+    """`<lane> <reason>` for each lane the orchestrator must reset."""
+    out = []
+    for r in rows:
+        if r["state"] == "overrun":
+            reason = "marked"
+        elif r["state"] != "testing":
+            continue
+        elif not r["agent"]:
+            reason = "no-agent" if phase == "gating" else ""
+        elif r["agent"] not in live:
+            reason = "agent-not-live"
+        elif r["deadline"] and now > parse_time(r["deadline"]) + grace:
+            reason = "past-deadline"
+        else:
+            reason = ""
+        if reason:
+            out.append(f"{r['lane']} {reason}")
+    return out
+
+
+def _act(out, action, **kw):
+    out["action"], out["detail"] = action, ACTIONS[action].format(**kw)
 
 
 def resume(run_dir, live=(), now=None):
     """Next action for the run in `run_dir`; `live` are the agent ids the host reports live.
 
     Returns a dict: run, status, action, detail, overrun (list of "lane reason"),
-    queue_open, gate_open.
+    queue_open, gate_open. A `testing` lane without an agent id is allocated but not yet
+    recorded (`spawn-testers`). Waves count across the whole run.
     """
     d = Path(run_dir)
     now = now or datetime.datetime.now(datetime.timezone.utc)
@@ -1031,6 +1066,9 @@ def resume(run_dir, live=(), now=None):
     cyc = max(st.cycle, 1)
     queue = _read_optional(d / "DEVICE-QUEUE.md", parse_queue) or []
     gate = _read_optional(d / f"c{cyc}" / "gate" / "progress.tsv", parse_progress) or []
+    state = _read_optional(d / "STATE.tsv", parse_state)
+    rows = state.rows if state else []
+    last_wave = max((r["last_wave"] for r in rows), default=0)
     out = {
         "run": d.name,
         "status": format_status(st).strip(),
@@ -1038,74 +1076,41 @@ def resume(run_dir, live=(), now=None):
         "gate_open": sum(1 for g in gate if g["state"] != "reconciled"),
         "overrun": [],
     }
-    state = _read_optional(d / "STATE.tsv", parse_state)
     if st.phase in ("testing", "gating"):
         if state is None:
             raise XtError(f"STATE.tsv missing in phase {st.phase}")
         grace = parse_duration(pin.get("grace", "15 min"))
-        liveset = set(live)
-        for r in state.rows:
-            if r["state"] == "overrun":
-                out["overrun"].append(f"{r['lane']} marked")
-            elif r["state"] == "testing":
-                if r["agent"] not in liveset:
-                    out["overrun"].append(f"{r['lane']} agent-not-live")
-                elif r["deadline"] and now > parse_time(r["deadline"]) + grace:
-                    out["overrun"].append(f"{r['lane']} past-deadline")
+        out["overrun"] = _overruns(rows, st.phase, set(live), now, grace)
     if st.phase == "awaiting-envelope":
         env = _read_optional(d / f"c{cyc}" / "ENVELOPE.md", parse_envelope) or []
         missing = [
             n for n in _needs_envelope(pin) if n not in {e["runner"] for e in env}
         ]
+        nxt = f"prepare if expand added runners, else testing wave {last_wave + 1}"
         if missing:
-            out["action"], out["detail"] = (
-                "request-envelope",
-                f"ask the user to approve c{cyc} envelope for: {' '.join(missing)}",
-            )
+            _act(out, "request-envelope", cyc=cyc, missing=" ".join(missing))
         else:
-            nxt = (
-                "install"
-                if st.cycle == 0
-                else "prepare if expand added runners, else testing wave 1"
-            )
-            out["action"], out["detail"] = (
-                "advance",
-                f"envelope in place; set STATUS to cycle {st.cycle} {nxt}",
-            )
-    elif st.phase == "testing" or st.phase == "gating":
+            _act(out, "advance", cyc=st.cycle, nxt="install" if st.cycle == 0 else nxt)
+    elif st.phase in ("testing", "gating"):
+        lanes = " ".join(
+            r["lane"] for r in rows if r["state"] == "testing" and not r["agent"]
+        )
         if out["overrun"]:
-            out["action"] = "handle-overrun"
-            out["detail"] = (
-                "cancel each lane's agent if live, reset the lane to its checkpoint, mark it idle; then repeat this phase"
-            )
+            _act(out, "handle-overrun")
+        elif st.phase == "gating" and out["gate_open"]:
+            _act(out, "continue-gate", open=out["gate_open"])
         elif st.phase == "gating":
-            if out["gate_open"]:
-                out["action"] = "continue-gate"
-                out["detail"] = (
-                    f"{out['gate_open']} gate rows not reconciled; resume them, then reconcile list vs jobs/"
-                )
-            else:
-                out["action"], out["detail"] = (
-                    "finish-gate",
-                    "reconcile runner lists, rewrite known-blackbox.md, set STATUS to triage",
-                )
-        elif any(r["state"] == "testing" for r in state.rows):
-            out["action"], out["detail"] = (
-                "wait-testers",
-                "testers are live within their deadline",
-            )
-        elif any(r["last_wave"] == st.wave for r in state.rows):
-            out["action"], out["detail"] = (
-                "begin-gate",
-                f"wave {st.wave} is worked; set STATUS to gating wave {st.wave}",
-            )
+            _act(out, "finish-gate")
+        elif lanes:
+            _act(out, "spawn-testers", wave=st.wave, lanes=lanes)
+        elif any(r["state"] == "testing" for r in rows):
+            _act(out, "wait-testers")
+        elif last_wave >= st.wave:
+            _act(out, "begin-gate", wave=st.wave)
         else:
-            out["action"], out["detail"] = (
-                "allocate",
-                f"run xt_allocate.py for wave {st.wave}, then spawn testers",
-            )
+            _act(out, "allocate", wave=st.wave)
     else:
-        out["action"], out["detail"] = ACTIONS[st.phase]
+        _act(out, ACTION_NAMES.get(st.phase, st.phase), wave=st.wave + 1)
     return out
 
 

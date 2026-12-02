@@ -7,6 +7,7 @@ Usage: xt_scope.py score --repo R --briefs DIR --head H --digest OUT
                          [--since S] [--lanes SPEC] [--pin PIN.md]
                          [--hazard-dir D] [--operation-support F]
        xt_scope.py adjust --digest scope/digest.md --focus scope/focus.md
+       xt_scope.py merge-focus <scope dir>
 
 `score` runs `git diff --numstat` over the window and writes `scope/digest.md`
 (table `lane kind tier score commits prs`, one row per lane of the run's lane set). A lane's score
@@ -19,12 +20,14 @@ count; public-surface files count three times. Tiers rank within each kind: lane
 The lane set comes from `--lanes` (write `--lanes=-A1` for an exclusion; or the `lanes:` line of `--pin`): bare ids are exactly the
 lane set, `-<id>` removes a lane from the default set (every non-optional lane brief).
 `adjust` prints each lane's script tier moved by the lane's `adjust:` line in `focus.md`
-(one tier, clamped) as a table on stdout.
+(one tier, clamped) as a table on stdout. Each scout writes `scope/focus-<group>.md`;
+`merge-focus` joins every such file of the scope directory into `scope/focus.md` and fails
+when a lane appears in two files. The digest format is parsed and written by `xt_state.py`.
 
 Stdout is machine-readable `key: value` lines; errors are `xt_scope.py <cmd>: <msg>` on
 stderr, exit 1. Importable: glob_regex, file_weight, score_lanes, assign_tiers, quota,
 adjust_tier, window_start, read_numstat, read_log, lane_commits, load_briefs,
-default_lane_set, write_digest, parse_digest.
+default_lane_set, merge_focus.
 """
 
 import argparse
@@ -83,7 +86,6 @@ SURFACE_GLOBS = (
 SURFACE_WEIGHT = 3
 QUOTA = {"high": 3, "med": 2, "low": 1, "none": 0}
 TIERS = xt_state.TIERS
-DIGEST_COLS = "lane kind tier score commits prs".split()
 OPERATION_SUPPORT = "projects/hipdnn/docs/OperationSupport.md"
 
 
@@ -314,31 +316,18 @@ def sources_from(pin, repo=None, hazard_dir=None, operation_support=None):
     return hazard_dir, operation_support
 
 
-# digest
-
-
-def write_digest(rows, head="", start="", note=""):
-    """`rows` dicts keyed by DIGEST_COLS -> `scope/digest.md` text."""
-    head_lines = ["# Scope digest", ""]
-    if head:
-        head_lines.append(f"window: {start[:12] or 'none'}..{head[:12]}")
-    if note:
-        head_lines.append(f"note: {note}")
-    return "\n".join(head_lines) + "\n\n" + xt_state.write_table(DIGEST_COLS, rows)
-
-
-def parse_digest(text):
-    rows = xt_state.parse_table(text, DIGEST_COLS, "digest.md")
-    for r in rows:
-        if r["tier"] not in TIERS:
-            raise XtError(f"digest.md {r['lane']}: tier {r['tier']!r} not in {TIERS}")
-        if r["kind"] not in xt_state.KINDS:
-            raise XtError(f"digest.md {r['lane']}: kind {r['kind']!r}")
-        try:
-            r["score"] = int(r["score"])
-        except ValueError as e:
-            raise XtError(f"digest.md {r['lane']}: bad score {r['score']!r}") from e
-    return rows
+# focus
+def merge_focus(paths):
+    """{lane: Focus} from several `focus-<group>.md` files; a lane may appear in only one."""
+    merged = {}
+    for path in paths:
+        for lane, f in xt_state.parse_focus(
+            xt_state.read_text(path, "focus file")
+        ).items():
+            if lane in merged:
+                raise XtError(f"lane {lane} appears in more than one focus file")
+            merged[lane] = f
+    return merged
 
 
 # commands
@@ -381,7 +370,7 @@ def cmd_score(a):
         }
         for lane in ids
     ]
-    xt_state.atomic_write(a.digest, write_digest(rows, head_sha, start, note))
+    xt_state.atomic_write(a.digest, xt_state.write_digest(rows, head_sha, start, note))
     print(f"head: {head_sha}")
     print(f"window-start: {start}")
     print(f"window-note: {note}")
@@ -412,10 +401,21 @@ def adjusted_tiers(rows, focus):
 
 def cmd_adjust(a):
     """Print each lane's tier after the `focus.md` adjustment."""
-    rows = parse_digest(xt_state.read_text(a.digest, "digest.md"))
+    rows = xt_state.parse_digest(xt_state.read_text(a.digest, "digest.md"))
     focus = xt_state.parse_focus(xt_state.read_text(a.focus, "focus.md"))
     for lane, (script, adj, final, reason) in adjusted_tiers(rows, focus).items():
         print(f"{lane}\t{script}\t{adj:+d}\t{final}\t{reason or '-'}")
+
+
+def cmd_merge_focus(a):
+    """Merge `scope/focus-<group>.md` files into `scope/focus.md`."""
+    scope = Path(a.scope_dir)
+    paths = sorted(scope.glob("focus-*.md"))
+    if not paths:
+        raise XtError(f"no focus-<group>.md file in {scope}")
+    merged = merge_focus(paths)
+    xt_state.atomic_write(scope / "focus.md", xt_state.write_focus(merged))
+    print(f"merged: {len(paths)} files, {len(merged)} lanes")
 
 
 def main(argv=None):
@@ -436,6 +436,9 @@ def main(argv=None):
     s.add_argument("--digest", required=True)
     s.add_argument("--focus", required=True)
     s.set_defaults(fn=cmd_adjust)
+    s = sub.add_parser("merge-focus", help=cmd_merge_focus.__doc__)
+    s.add_argument("scope_dir")
+    s.set_defaults(fn=cmd_merge_focus)
     args = p.parse_args(argv)
     try:
         args.fn(args)

@@ -90,9 +90,10 @@ def add_entry(
 
 
 def outcome_name(test):
-    """`<lane>/<draft>` is the draft's single gtest case; a name with `.` or `test_` is kept."""
+    """`<lane>/<draft>` is the draft's single gtest case; `.`, `test_` and `build` names are kept."""
     lane, _, name = test.partition("/")
-    return test if "." in name or name.startswith("test_") else f"{lane}/{name}.Case"
+    keep = "." in name or name.startswith("test_") or name == "build"
+    return test if keep else f"{lane}/{name}.Case"
 
 
 def outcomes(tmp_path, rows, name="outcomes.tsv"):
@@ -368,7 +369,7 @@ def test_runs_append_writes_header_once(xl, xs, tmp_path):
             )
             == 0
         )
-    rows = xs.parse_tsv(runs.read_text(), xl.RUNS_COLS)
+    rows = xs.parse_tsv(runs.read_text(), xs.RUNS_COLS)
     assert [r["run"] for r in rows] == ["r1", "r2"]
     assert rows[0]["since"] == "" and rows[0]["date"] == "2026-01-01"
     assert runs.read_text().count("run\thead") == 1
@@ -463,4 +464,92 @@ def test_suite_named_outcomes_move_entry_to_fixed_then_open(xl, xs, tmp_path, re
         tmp_path, [("A1/Issue_A1_01_x.Engine_a", "gfx942", "FAIL")], "o2.tsv"
     )
     update(xl, ledger, failing, c3, r)
+    assert row(xs, ledger)["status"] == "OPEN"
+
+
+# two runners, one head: the summary does not depend on the order of the updates
+def test_summary_stays_open_when_the_other_runner_passes_in_either_order(
+    xl, xs, tmp_path
+):
+    fail_942 = outcomes(tmp_path, [("A1/Issue_A1_01_x", "gfx942", "FAIL")], "r942.tsv")
+    pass_950 = outcomes(tmp_path, [("A1/Issue_A1_01_x", "gfx950", "PASS")], "r950.tsv")
+    results = []
+    for n, order in enumerate(((fail_942, pass_950), (pass_950, fail_942))):
+        ledger = tmp_path / f"LEDGER{n}.md"
+        add_entry(xl, ledger, arches=("gfx942", "gfx950"))
+        for out in order:
+            assert update(xl, ledger, out, H1) == 0
+        results.append((row(xs, ledger)["status"], row(xs, ledger)["arches"]))
+    h = H1[:12]
+    assert results == [("OPEN", f"gfx942:OPEN@{h},gfx950:PASS@{h}")] * 2
+
+
+def test_a_pass_on_another_arch_keeps_an_arch_open_at_this_head(xl, xs, tmp_path):
+    """The entry lists only the failing arch; a later runner's PASS elsewhere changes nothing."""
+    ledger = tmp_path / "LEDGER.md"
+    add_entry(xl, ledger, arches=("gfx942",))
+    update(xl, ledger, outcomes(tmp_path, [("A1/Issue_A1_01_x", "gfx942", "FAIL")]), H1)
+    other = outcomes(tmp_path, [("A1/Issue_A1_01_x", "gfx950", "PASS")], "o2.tsv")
+    assert update(xl, ledger, other, H1) == 0
+    r = row(xs, ledger)
+    assert (r["status"], r["arches"]) == ("OPEN", f"gfx942:OPEN@{H1[:12]}")
+
+
+# ERROR rows that are not test cases join the draft's entry
+@pytest.mark.parametrize(
+    "name",
+    ["Issue_A1_01_x.listing", "test_Issue_A1_01_x.collect", "build"],
+)
+def test_listing_collect_and_build_errors_make_the_arch_not_run(xl, xs, tmp_path, name):
+    ledger = tmp_path / "LEDGER.md"
+    add_entry(xl, ledger)
+    out = outcomes(tmp_path, [(f"A1/{name}", "gfx942", "ERROR")])
+    assert update(xl, ledger, out, H1) == 0
+    r = row(xs, ledger)
+    assert r["status"] == "UNCONFIRMED"
+    assert r["arches"] == f"gfx942:NOT-RUN error@{H1[:12]}"
+
+
+def test_a_build_error_reaches_every_draft_of_its_lane_only(xl, xs, tmp_path):
+    ledger = tmp_path / "LEDGER.md"
+    add_entry(xl, ledger, lane="A1", test="Issue_A1_01_x")
+    add_entry(xl, ledger, lane="A1", test="Issue_A1_02_y")
+    add_entry(xl, ledger, lane="A2", test="Issue_A2_01_z")
+    out = outcomes(tmp_path, [("A1/build", "gfx942", "ERROR")])
+    assert update(xl, ledger, out, H1) == 0
+    rows = xs.parse_ledger(ledger.read_text())
+    assert [r["status"] for r in rows] == ["UNCONFIRMED", "UNCONFIRMED", "OPEN"]
+
+
+def test_a_build_error_on_a_fixed_entry_records_the_arch_and_keeps_fixed(
+    xl, xs, tmp_path, repo
+):
+    r, _, c2, c3, _ = repo
+    ledger = tmp_path / "LEDGER.md"
+    add_entry(xl, ledger)
+    update(
+        xl, ledger, outcomes(tmp_path, [("A1/Issue_A1_01_x", "gfx942", "PASS")]), c2, r
+    )
+    out = outcomes(tmp_path, [("A1/build", "gfx942", "ERROR")], "o2.tsv")
+    assert update(xl, ledger, out, c3, r) == 0
+    got = row(xs, ledger)
+    assert got["status"] == f"FIXED@{c2[:12]}"
+    assert got["arches"] == f"gfx942:NOT-RUN error@{c3[:12]}"
+
+
+def test_a_build_error_beats_a_pass_of_the_same_arch_but_not_a_fail(xl, xs, tmp_path):
+    ledger = tmp_path / "LEDGER.md"
+    add_entry(xl, ledger)
+    out = outcomes(
+        tmp_path,
+        [("A1/build", "gfx942", "ERROR"), ("A1/Issue_A1_01_x", "gfx942", "PASS")],
+    )
+    update(xl, ledger, out, H1)
+    assert row(xs, ledger)["arches"] == f"gfx942:NOT-RUN error@{H1[:12]}"
+    out = outcomes(
+        tmp_path,
+        [("A1/build", "gfx942", "ERROR"), ("A1/Issue_A1_01_x", "gfx942", "FAIL")],
+        "o2.tsv",
+    )
+    update(xl, ledger, out, H2)
     assert row(xs, ledger)["status"] == "OPEN"

@@ -4,9 +4,11 @@
 """Checks and bookkeeping for the gate after each wave of an exploratory-testing run.
 
 Usage: xt_gate.py coverage   <run dir> <lane> [LANE OPTIONS]
-       xt_gate.py checkpoint <run dir> <lane> [LANE OPTIONS] [--cycle N]
+       xt_gate.py checkpoint <run dir> <lane> [LANE OPTIONS]
        xt_gate.py drafts     <run dir> <lane>
-       xt_gate.py dispose    <run dir> <lane> <draft> --outcome pass|duplicate|bad-assertion
+       xt_gate.py verdict    <lane> <draft> <outcomes.tsv>
+       xt_gate.py dispose    <run dir> <lane> <draft>
+                             --outcome pass|duplicate|bad-assertion|error|skip
                              [--arch A] [--ref R] [--entry-point E --observation O] [--note N]
        xt_gate.py progress   <run dir> <draft> <runner> <variant> <state> [--job J] [--cycle N]
        xt_gate.py reconcile  <run dir> <runner> [--cycle N]
@@ -16,17 +18,27 @@ Every command also takes [--now UTC] (or `XT_NOW`).
   coverage    `enumeration: complete` must name every checklist section of the lane brief
               (`<lanes-dir>/<lane>.md`, default `lanes/` of the skill); prints a summary line.
   checkpoint  `coverage`, plus: NOTES.md exists, every `issue:<draft>` cell has its draft and
-              test, every `pending:<job>` cell has a job in `c<N>/jobs/`. Prints `ok` or fails.
+              test, every `pending:<job>` cell has a job in the `c<N>/jobs/` of any cycle.
+              Prints `ok` or fails.
   drafts      Prints `<draft>\\tready|not-ready\\t<reason>`; a draft is ready only when a cell
-              says `issue:<draft>` and both `drafts/<draft>.md` and its test exist.
+              says `issue:<draft>` and both `drafts/<draft>.md` and its test exist. The test is
+              `drafts/<draft>.cpp` (gtest suite) or `drafts/test_<draft>.py` (pytest function).
+  verdict     Prints `<arch>\\t<outcome>` per arch for a draft, combined over its outcome rows
+              (`FAIL`, then `ERROR`, then `PASS`, then `SKIP`): its cases, a listing or collection
+              failure, and the lane's `build` row. Prints `none` when no row belongs to it.
   dispose     Resolves an unpromoted draft: `pass` -> the draft's cells `open` on `--arch` and a
               `CANDIDATES.md` row; `duplicate` -> `known:<ref>`; `bad-assertion` -> `open` and a
-              line in NOTES.md.
-  progress    Upserts a `c<N>/gate/progress.tsv` row (key: draft, runner, variant).
-  reconcile   Compares the runner's `list` with `c<N>/jobs/`; prints `unlisted: <job>` for a job
-              submitted outside `xt_runner.py` and fails, `unreported: <job>` for a recorded job
-              the runner no longer lists. Without an unlisted job, the runner's `done` progress
-              rows become `reconciled`.
+              line in NOTES.md; `skip` (every case skipped) -> as `pass`, the row marked `not
+              confirmed`; `error` -> the first time only reports `pending` (the draft keeps its
+              `issue:` cell and is retried at the next gate), the second time as `skip`. The
+              attempts of a draft are the most `progress.tsv` rows one (runner, variant) holds
+              for it across all cycles.
+  progress    Updates the newest `c<N>/gate/progress.tsv` row of (draft, runner, variant); a
+              `queued` state after that row is `reconciled` appends a new row (a retry).
+  reconcile   Compares the runner's `list` with the jobs recorded in every cycle; prints
+              `unlisted: <job>` for a job submitted outside `xt_runner.py` and fails,
+              `unreported: <job>` for a recorded job the runner no longer lists. Without an
+              unlisted job, the runner's `done` progress rows of this cycle become `reconciled`.
 
 Formats are in `report.md`; parsing lives in `xt_state.py`.
 """
@@ -38,12 +50,14 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import xt_ledger as xl  # noqa: E402
 import xt_runner as xr  # noqa: E402
 import xt_state as xs  # noqa: E402
 
 SCRIPT = "xt_gate.py"
-CANDIDATE_COLS = "lane entry_point observation arch".split()
-OUTCOMES = ("pass", "duplicate", "bad-assertion")
+OUTCOMES = ("pass", "duplicate", "bad-assertion", "error", "skip")
+CANDIDATE_OUTCOMES = ("pass", "error", "skip")
+ATTEMPTS = 2  # a draft that only errors is tried this many times
 DEFAULT_LANES_DIR = Path(__file__).resolve().parent.parent / "lanes"
 
 
@@ -96,18 +110,16 @@ def issue_cells(cov):
 
 
 def draft_test(drafts_dir, draft):
-    """The test file beside the draft, or None.
+    """The test file of the draft, or None.
 
-    A gtest draft is `<draft>.cpp` (any extension except `.md`, or the bare name); a pytest
-    draft is `test_<draft>.py`, the name pytest collects.
+    A gtest draft is `<draft>.cpp` (the suite `<draft>`); a pytest draft is
+    `test_<draft>.py` (the function `test_<draft>`). Nothing else beside the draft counts.
     """
     return next(
         (
             p
-            for p in sorted(drafts_dir.glob("*"))
-            if p.name == draft
-            or (p.stem == draft and p.suffix != ".md")
-            or p.name == f"test_{draft}.py"
+            for n in (f"{draft}.cpp", f"test_{draft}.py")
+            if (p := drafts_dir / n).is_file()
         ),
         None,
     )
@@ -123,11 +135,24 @@ def draft_status(drafts_dir, issues):
         elif draft not in names:
             reason = f"draft file {draft}.md is missing"
         elif draft_test(drafts_dir, draft) is None:
-            reason = f"test {draft} is missing"
+            reason = f"test {draft}.cpp or test_{draft}.py is missing"
         else:
             reason = ""
         out.append((draft, reason))
     return out
+
+
+def attempts(run, draft):
+    """How often the draft was submitted: most progress rows one (runner, variant) has, any cycle."""
+    counts = {}
+    for cdir in xr.cycle_dirs(run):
+        path = cdir / "gate" / "progress.tsv"
+        if path.exists():
+            for r in xs.parse_progress(xs.read_text(path, "progress.tsv")):
+                if r["draft"] == draft:
+                    key = (r["runner"], r["variant"])
+                    counts[key] = counts.get(key, 0) + 1
+    return max(counts.values(), default=0)
 
 
 # Subcommands
@@ -154,17 +179,13 @@ def cmd_checkpoint(a):
     for draft, reason in draft_status(drafts, issues):
         if draft in issues and reason:
             problems.append(f"issue:{draft}: {reason}")
-    jobs = run / f"c{cycle_of(run, a.cycle)}" / "jobs"
     for row in cov.rows:
         for cell in row.cells():
             for arch, state in cell.items():
-                if (
-                    state.startswith("pending:")
-                    and not (jobs / state[len("pending:") :]).is_dir()
+                if state.startswith("pending:") and not xr.locate_job(
+                    run, state[len("pending:") :]
                 ):
-                    problems.append(
-                        f"{row.item} {arch}: {state} has no job in {jobs.parent.name}/jobs"
-                    )
+                    problems.append(f"{row.item} {arch}: {state} has no job in the run")
     if problems:
         raise xs.XtError("; ".join(problems))
     print("ok")
@@ -178,15 +199,55 @@ def cmd_drafts(a):
         print(f"{draft}\t{'not-ready' if reason else 'ready'}\t{reason or '-'}")
 
 
+def cmd_verdict(a):
+    """Print a draft's combined outcome per arch from an `outcomes.tsv`."""
+    outcomes = xs.parse_outcomes(xs.read_text(a.outcomes, "outcomes.tsv"))
+    per_arch = xl.draft_outcomes(outcomes, a.lane, a.draft)
+    for arch, outcome in sorted(per_arch.items()):
+        print(f"{arch}\t{outcome}")
+    if not per_arch:
+        print("none")
+
+
+def add_candidate(run, lane, entry_point, observation, arch):
+    path = run / "CANDIDATES.md"
+    rows = (
+        xs.parse_table(
+            xs.read_text(path, "CANDIDATES.md"), xs.CANDIDATE_COLS, "CANDIDATES.md"
+        )
+        if path.exists()
+        else []
+    )
+    rows.append(
+        {
+            "lane": lane,
+            "entry_point": entry_point,
+            "observation": observation,
+            "arch": arch,
+        }
+    )
+    xs.atomic_write(path, xs.write_table(xs.CANDIDATE_COLS, rows))
+
+
 def cmd_dispose(a):
-    """Resolve an unpromoted draft (device PASS, duplicate, or bad assertion)."""
+    """Resolve an unpromoted draft (device PASS, duplicate, bad assertion, skip or error)."""
     run = Path(a.run_dir)
-    if a.outcome == "pass" and not (a.arch and a.entry_point and a.observation):
-        raise xs.XtError("`pass` needs --arch, --entry-point and --observation")
+    if a.outcome in CANDIDATE_OUTCOMES and not (
+        a.arch and a.entry_point and a.observation
+    ):
+        raise xs.XtError(f"`{a.outcome}` needs --arch, --entry-point and --observation")
     if a.outcome == "duplicate" and not a.ref:
         raise xs.XtError("`duplicate` needs --ref")
     if a.outcome == "bad-assertion" and not a.note:
         raise xs.XtError("`bad-assertion` needs --note")
+    if a.outcome == "error":
+        tried = attempts(run, a.draft)
+        if tried < ATTEMPTS:
+            print(
+                f"pending: {a.draft} attempt {tried} of {ATTEMPTS}; "
+                "it keeps its issue cell and is submitted again at the next gate"
+            )
+            return
     cov_path, notes_path, _ = lane_paths(run, a.lane)
     cov = xs.parse_coverage(xs.read_text(cov_path, "COVERAGE.md"))
     new_state = f"known:{a.ref}" if a.outcome == "duplicate" else "open"
@@ -203,24 +264,11 @@ def cmd_dispose(a):
             + (f" on {a.arch}" if a.arch else "")
         )
     xs.atomic_write(cov_path, xs.write_coverage(cov))
-    if a.outcome == "pass":
-        cand = run / "CANDIDATES.md"
-        rows = (
-            xs.parse_table(
-                xs.read_text(cand, "CANDIDATES.md"), CANDIDATE_COLS, "CANDIDATES.md"
-            )
-            if cand.exists()
-            else []
+    if a.outcome in CANDIDATE_OUTCOMES:
+        observation = (
+            a.observation if a.outcome == "pass" else f"not confirmed: {a.observation}"
         )
-        rows.append(
-            {
-                "lane": a.lane,
-                "entry_point": a.entry_point,
-                "observation": a.observation,
-                "arch": a.arch,
-            }
-        )
-        xs.atomic_write(cand, xs.write_table(CANDIDATE_COLS, rows))
+        add_candidate(run, a.lane, a.entry_point, observation, a.arch)
     elif a.outcome == "bad-assertion":
         stamp = now_of(a.now).strftime(xs.TIME_FMT)
         old = notes_path.read_text(encoding="utf-8") if notes_path.exists() else ""
@@ -232,7 +280,7 @@ def cmd_dispose(a):
 
 
 def cmd_progress(a):
-    """Upsert one row of the cycle's gate progress."""
+    """Update one row of the cycle's gate progress (a retry appends a new row)."""
     if a.state not in xs.PROGRESS_STATES:
         raise xs.XtError(
             f"state {a.state!r} is not one of {' '.join(xs.PROGRESS_STATES)}"
@@ -243,15 +291,12 @@ def cmd_progress(a):
     rows = (
         xs.parse_progress(xs.read_text(path, "progress.tsv")) if path.exists() else []
     )
+    key = (a.draft, a.runner, a.variant)
     row = next(
-        (
-            r
-            for r in rows
-            if (r["draft"], r["runner"], r["variant"]) == (a.draft, a.runner, a.variant)
-        ),
+        (r for r in reversed(rows) if (r["draft"], r["runner"], r["variant"]) == key),
         None,
     )
-    if row is None:
+    if row is None or (row["state"] == "reconciled" and a.state == "queued"):
         row = {"draft": a.draft, "runner": a.runner, "variant": a.variant, "job": ""}
         rows.append(row)
     row["state"] = a.state
@@ -261,9 +306,9 @@ def cmd_progress(a):
 
 
 def cmd_reconcile(a):
-    """Reconcile the runner's `list` with the recorded jobs of the cycle."""
+    """Reconcile the runner's `list` with the jobs recorded in every cycle."""
     ctx = xr.Context(a.run_dir, a.runner, a.cycle, a.now)
-    listed = [ln.split()[0] for ln in ctx.call("list").splitlines() if ln.strip()]
+    listed = [job for job, _ in xr.listed_jobs(ctx)]
     recorded = {job for job, _ in ctx.own_jobs()}
     unlisted = [j for j in listed if j not in recorded]
     for j in unlisted:
@@ -289,9 +334,10 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    def add(name, fn, *positional, lane_options=False, cycle=False):
+    def add(name, fn, *positional, lane_options=False, cycle=False, run=True):
         s = sub.add_parser(name, help=fn.__doc__)
-        s.add_argument("run_dir")
+        if run:
+            s.add_argument("run_dir")
         for q in positional:
             s.add_argument(q)
         if lane_options:
@@ -309,8 +355,9 @@ def main(argv=None):
         return s
 
     add("coverage", cmd_coverage, "lane", lane_options=True)
-    add("checkpoint", cmd_checkpoint, "lane", lane_options=True, cycle=True)
+    add("checkpoint", cmd_checkpoint, "lane", lane_options=True)
     add("drafts", cmd_drafts, "lane")
+    add("verdict", cmd_verdict, "lane", "draft", "outcomes", run=False)
     s = add("dispose", cmd_dispose, "lane", "draft")
     s.add_argument("--outcome", required=True, choices=OUTCOMES)
     s.add_argument("--arch")

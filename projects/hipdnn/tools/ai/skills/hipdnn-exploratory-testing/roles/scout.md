@@ -9,11 +9,12 @@ Fuzz (the F lanes and T1), so at most four run.
 - `scope/digest.md`: per lane, tier, score, commits and pull requests in the window.
 - The window `window-start..head` in `PIN.md`; the commits and pull-request text in it (read-only).
 - The briefs of the group's lanes and, from the newest earlier run, their `COVERAGE.md`.
-- [../policy.md](../policy.md) and [../report.md](../report.md) (format of `scope/focus.md`).
+- [../policy.md](../policy.md) and [../report.md](../report.md) (format of `scope/focus-<group>.md`).
 
 ## Output
 
-Write the `## <lane>` section of each lane in your group in `scope/focus.md`, and nothing else:
+Write one file, `scope/focus-<group>.md`, with `<group>` one of `API`, `Ops`, `Code` or `Fuzz`: a `## <lane>` section for each
+lane in your group, and nothing else. The orchestrator merges the group files into `scope/focus.md`.
 
 ```
 ## <lane>
@@ -37,5 +38,5 @@ adjust: +1|0|-1 <reason>
 ## Rules
 
 - Read-only on the repository and on GitHub. No test runs, no builds, no runner calls.
-- Do not edit another group's sections or any other run file.
+- Write only your own `scope/focus-<group>.md`; do not touch another group's file, `scope/focus.md` or any other run file.
 - Return a short note: the lanes moved, why in one line each, and the number of items per lane.

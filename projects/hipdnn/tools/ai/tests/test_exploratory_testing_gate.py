@@ -163,7 +163,10 @@ def test_checkpoint_ok_and_each_failure(xg, xs, env, capsys):
     assert "issue:Issue_A1_01_x: draft file Issue_A1_01_x.md is missing" in err
     draft(run, "Issue_A1_01_x", test=False)
     assert gate(xg, *base) == 1
-    assert "test Issue_A1_01_x is missing" in capsys.readouterr().err
+    assert (
+        "test Issue_A1_01_x.cpp or test_Issue_A1_01_x.py is missing"
+        in capsys.readouterr().err
+    )
     draft(run, "Issue_A1_01_x")
     assert gate(xg, *base) == 0
     assert capsys.readouterr().out == "ok\n"
@@ -202,7 +205,11 @@ def test_draft_is_ready_only_with_issue_cell_draft_and_test(xg, env, capsys):
     got = [ln.split("\t") for ln in capsys.readouterr().out.splitlines()]
     assert got == [
         ["Issue_A1_01_ready", "ready", "-"],
-        ["Issue_A1_02_notest", "not-ready", "test Issue_A1_02_notest is missing"],
+        [
+            "Issue_A1_02_notest",
+            "not-ready",
+            "test Issue_A1_02_notest.cpp or test_Issue_A1_02_notest.py is missing",
+        ],
         [
             "Issue_A1_03_unmarked",
             "not-ready",
@@ -244,7 +251,7 @@ def test_dispose_pass_opens_the_arch_and_adds_a_candidate(xg, xs, env):
     assert gate(xg, *args) == 0
     cov = xs.parse_coverage((run / "lanes" / "A1" / "COVERAGE.md").read_text())
     assert cov.rows[0].expected == {"gfx942": "open", "gfx950": "issue:D1"}
-    rows = xs.parse_table((run / "CANDIDATES.md").read_text(), xg.CANDIDATE_COLS)
+    rows = xs.parse_table((run / "CANDIDATES.md").read_text(), xs.CANDIDATE_COLS)
     assert rows == [
         {
             "lane": "A1",
@@ -272,7 +279,7 @@ def test_dispose_pass_opens_the_arch_and_adds_a_candidate(xg, xs, env):
         == 0
     )
     assert (
-        len(xs.parse_table((run / "CANDIDATES.md").read_text(), xg.CANDIDATE_COLS)) == 2
+        len(xs.parse_table((run / "CANDIDATES.md").read_text(), xs.CANDIDATE_COLS)) == 2
     )
 
 
@@ -434,12 +441,210 @@ def test_errors_use_the_script_cmd_msg_format(xg, tmp_path, capsys):
     assert err.startswith("xt_gate.py drafts: ") and err.count("\n") == 1
 
 
-def test_pytest_draft_file_is_the_draft_test(xg, env):
+def test_only_real_test_files_are_the_draft_test(xg, env):
+    """`<draft>.cpp` (gtest suite) and `test_<draft>.py` (pytest function) only."""
     run, _ = env
     d = run / "lanes" / "A1" / "drafts"
     assert xg.draft_test(d, "Issue_A1_01_x") is None
     (d / "helper.py").write_text("")
     (d / "test_Issue_A1_01_xy.py").write_text("")
+    for stray in ("Issue_A1_01_x.py", "Issue_A1_01_x.txt", "Issue_A1_01_x", "x.cpp"):
+        (d / stray).write_text("")
     assert xg.draft_test(d, "Issue_A1_01_x") is None
     (d / "test_Issue_A1_01_x.py").write_text("")
     assert xg.draft_test(d, "Issue_A1_01_x").name == "test_Issue_A1_01_x.py"
+    (d / "Issue_A1_01_x.cpp").write_text("")
+    assert xg.draft_test(d, "Issue_A1_01_x").name == "Issue_A1_01_x.cpp"
+
+
+def test_a_stray_file_does_not_make_a_draft_ready(xg, env, capsys):
+    run, _ = env
+    write_cov(run, full_rows(a="gfx942=issue:Issue_A1_01_x"))
+    draft(run, "Issue_A1_01_x", test=False)
+    (run / "lanes" / "A1" / "drafts" / "Issue_A1_01_x.py").write_text("")
+    assert gate(xg, "drafts", run, "A1") == 0
+    assert capsys.readouterr().out.split("\t")[1] == "not-ready"
+
+
+def test_checkpoint_finds_a_pending_job_of_an_earlier_cycle(xg, env, capsys):
+    run, lanes = env
+    draft(run, "Issue_A1_01_x")  # NOTES.md
+    write_cov(run, full_rows(a="gfx942=pending:job-9"))
+    (run / "c1" / "jobs" / "job-9").mkdir(parents=True)
+    (run / "STATUS").write_text("cycle 2 gating wave 3\n")
+    assert gate(xg, "checkpoint", run, "A1", "--lanes-dir", lanes) == 0
+    assert capsys.readouterr().out == "ok\n"
+    write_cov(run, full_rows(a="gfx942=pending:job-8"))
+    assert gate(xg, "checkpoint", run, "A1", "--lanes-dir", lanes) == 1
+    assert "pending:job-8 has no job" in capsys.readouterr().err
+
+
+# verdict
+OUTCOME_ROWS = [
+    ("A1/D1.CaseA", "gfx942", "PASS"),
+    ("A1/D1.CaseB", "gfx942", "SKIP"),
+    ("A1/D1.listing", "gfx950", "ERROR"),
+    ("A1/D12.CaseA", "gfx950", "FAIL"),  # another draft
+    ("A1/test_D3.collect", "gfx942", "ERROR"),
+    ("A1/build", "gfx908", "ERROR"),  # the lane did not build there
+    ("B1/build", "gfx942", "ERROR"),  # another lane
+]
+
+
+def write_outcomes(path, rows=OUTCOME_ROWS):
+    path.write_text(
+        "".join(f"{t}\thead\t{a}\tdefault\t{o}\t0.1\tlog\n" for t, a, o in rows)
+    )
+    return path
+
+
+def test_verdict_joins_listing_collect_and_build_rows_to_the_draft(
+    xg, tmp_path, capsys
+):
+    out = write_outcomes(tmp_path / "outcomes.tsv")
+    expected = {
+        "D1": "gfx908\tERROR\ngfx942\tPASS\ngfx950\tERROR\n",
+        "D3": "gfx908\tERROR\ngfx942\tERROR\n",
+        "D12": "gfx908\tERROR\ngfx950\tFAIL\n",
+    }
+    for draft_name, want in expected.items():
+        assert gate(xg, "verdict", "A1", draft_name, out) == 0
+        assert capsys.readouterr().out == want, draft_name
+    assert gate(xg, "verdict", "C1", "D1", out) == 0
+    assert capsys.readouterr().out == "none\n"
+
+
+# ERROR and SKIP dispositions
+def queue(xg, run, draft_name, state, *extra):
+    argv = ["progress", run, draft_name, "alpha", "default", state, *extra]
+    assert gate(xg, *argv, "--now", NOW) == 0
+
+
+def dispose_args(run, outcome, draft_name="D1", arch="gfx942"):
+    return [
+        "dispose",
+        run,
+        "A1",
+        draft_name,
+        "--outcome",
+        outcome,
+        "--arch",
+        arch,
+        "--entry-point",
+        "Graph::build",
+        "--observation",
+        "no result",
+    ]
+
+
+def test_progress_retry_after_reconciled_appends_a_row_and_counts_an_attempt(
+    xg, xs, env
+):
+    run, _ = env
+    path = run / "c1" / "gate" / "progress.tsv"
+    queue(xg, run, "D1", "queued")
+    queue(xg, run, "D1", "running", "--job", "j1")
+    queue(xg, run, "D1", "done")
+    assert xg.attempts(run, "D1") == 1
+    queue(xg, run, "D1", "reconciled")
+    queue(xg, run, "D1", "queued")  # the retry at the next gate
+    rows = xs.parse_progress(path.read_text())
+    assert [(r["state"], r["job"]) for r in rows] == [
+        ("reconciled", "j1"),
+        ("queued", ""),
+    ]
+    assert xg.attempts(run, "D1") == 2
+    queue(xg, run, "D1", "running", "--job", "j2")  # updates the newest row only
+    rows = xs.parse_progress(path.read_text())
+    assert [(r["state"], r["job"]) for r in rows] == [
+        ("reconciled", "j1"),
+        ("running", "j2"),
+    ]
+
+
+def test_attempts_count_across_cycles_per_runner_and_variant(xg, env):
+    run, _ = env
+    queue(xg, run, "D1", "queued", "--cycle", "1")
+    assert (
+        gate(xg, "progress", run, "D1", "beta", "default", "queued", "--cycle", "1")
+        == 0
+    )
+    assert xg.attempts(run, "D1") == 1  # two runners, one attempt
+    queue(xg, run, "D1", "queued", "--cycle", "2")
+    assert xg.attempts(run, "D1") == 2
+    assert xg.attempts(run, "D2") == 0
+
+
+def test_a_first_error_keeps_the_draft_pending_for_one_retry(xg, xs, env, capsys):
+    run, _ = env
+    write_cov(run, [("a", "A1.1", "gfx942=issue:D1", "gfx942=open", "gfx942=open")])
+    queue(xg, run, "D1", "queued")
+    capsys.readouterr()
+    assert gate(xg, *dispose_args(run, "error")) == 0
+    assert capsys.readouterr().out.startswith("pending: D1 attempt 1 of 2")
+    cov = xs.parse_coverage((run / "lanes" / "A1" / "COVERAGE.md").read_text())
+    assert cov.rows[0].expected == {"gfx942": "issue:D1"}
+    assert not (run / "CANDIDATES.md").exists()
+
+
+def test_a_second_error_adds_a_not_confirmed_candidate_and_reopens_the_cell(
+    xg, xs, env, capsys
+):
+    run, _ = env
+    write_cov(run, [("a", "A1.1", "gfx942=issue:D1", "gfx942=open", "gfx942=open")])
+    queue(xg, run, "D1", "queued", "--cycle", "1")
+    queue(xg, run, "D1", "queued", "--cycle", "2")  # the retry, a cycle later
+    capsys.readouterr()
+    assert gate(xg, *dispose_args(run, "error")) == 0
+    assert capsys.readouterr().out == "error: 1 cell(s) of D1\n"
+    cov = xs.parse_coverage((run / "lanes" / "A1" / "COVERAGE.md").read_text())
+    assert cov.rows[0].expected == {"gfx942": "open"}
+    rows = xs.parse_table((run / "CANDIDATES.md").read_text(), xs.CANDIDATE_COLS)
+    assert rows == [
+        {
+            "lane": "A1",
+            "entry_point": "Graph::build",
+            "observation": "not confirmed: no result",
+            "arch": "gfx942",
+        }
+    ]
+
+
+def test_all_skip_adds_a_candidate_at_once_without_a_retry(xg, xs, env, capsys):
+    run, _ = env
+    write_cov(run, [("a", "A1.1", "gfx942=issue:D1", "gfx942=open", "gfx942=open")])
+    assert gate(xg, *dispose_args(run, "skip")) == 0
+    assert capsys.readouterr().out == "skip: 1 cell(s) of D1\n"
+    cov = xs.parse_coverage((run / "lanes" / "A1" / "COVERAGE.md").read_text())
+    assert cov.rows[0].expected == {"gfx942": "open"}
+    rows = xs.parse_table((run / "CANDIDATES.md").read_text(), xs.CANDIDATE_COLS)
+    assert [r["observation"] for r in rows] == ["not confirmed: no result"]
+
+
+@pytest.mark.parametrize("outcome", ["skip", "error"])
+def test_skip_and_error_need_the_candidate_arguments(xg, env, capsys, outcome):
+    run, _ = env
+    write_cov(run, [("a", "A1.1", "gfx942=issue:D1", "gfx942=open", "gfx942=open")])
+    assert gate(xg, "dispose", run, "A1", "D1", "--outcome", outcome) == 1
+    assert capsys.readouterr().err == (
+        f"xt_gate.py dispose: `{outcome}` needs --arch, --entry-point and --observation\n"
+    )
+
+
+# reconcile across cycles
+def test_reconcile_sees_jobs_recorded_in_earlier_cycles(xg, tmp_path, listing, capsys):
+    run = fx.make_run_dir(
+        tmp_path,
+        "cycle 2 gating wave 3",
+        runners=(f"alpha {listing} --arch gfx942",),
+    )
+    for cycle, job in ((1, "prep-1"), (1, "j1"), (2, "j2")):
+        d = run / f"c{cycle}" / "jobs" / job
+        d.mkdir(parents=True)
+        (d / "JOB").write_text("runner: alpha\nstate: done\n")
+    (listing.parent / "listing").write_text("prep-1 done\nj1 running\nj2 done\n")
+    assert gate(xg, "reconcile", run, "alpha", "--now", NOW) == 0
+    assert capsys.readouterr().out == "ok\n"
+    (listing.parent / "listing").write_text("prep-1\nj1\nj2\nj7\n")
+    assert gate(xg, "reconcile", run, "alpha") == 1
+    assert capsys.readouterr().out == "unlisted: j7\n"

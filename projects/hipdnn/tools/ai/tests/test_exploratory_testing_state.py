@@ -669,7 +669,140 @@ def test_atomic_write_replaces_file(xt, tmp_path):
         ("test_Issue_A1_01_x_more", False),
         ("xtest_Issue_A1_01_x", False),
         ("Alpha.One", False),
+        (
+            "Issue_A1_01_x.listing",
+            True,
+        ),  # gtest listing failure of the draft's executable
+        ("test_Issue_A1_01_x.collect", True),  # pytest collection failure of its file
+        ("build", True),  # the lane did not build
+        ("Issue_A1_01_x2.listing", False),
+        ("test_Issue_A1_01_xy.collect", False),
+        ("other.collect", False),
     ],
 )
 def test_draft_matches_suite_or_test_function(xt, name, expected):
     assert xt.draft_matches("Issue_A1_01_x", name) is expected
+
+
+# ---- run-wide waves, allocation vs recording, tester return -----------------------------
+
+
+def resume_of(xt, tmp_path, name, status, rows, live=(), now="2026-01-01T09:30:00Z"):
+    run = fx.make_run_dir(tmp_path / name, status, state_rows=rows)
+    return xt.resume(run, live=live, now=xt.parse_time(now))
+
+
+def test_resume_advance_names_the_next_wave_of_the_whole_run(xt, tmp_path):
+    rows = [
+        ("A1", "black-box", "idle", "", "", 2),
+        ("A2", "black-box", "idle", "", "", 1),
+    ]
+    r = resume_of(xt, tmp_path, "c2", "cycle 2 awaiting-envelope", rows)
+    assert r["action"] == "advance"
+    assert "testing wave 3" in r["detail"] and "wave 1" not in r["detail"]
+    r = resume_of(xt, tmp_path, "c0", "cycle 0 awaiting-envelope", rows)
+    assert r["detail"].endswith("cycle 0 install")
+
+
+def test_resume_allocates_the_first_wave_of_a_later_cycle(xt, tmp_path):
+    """Cycle 1 worked waves 1 and 2; cycle 2 starts at wave 3 and nothing is begun yet."""
+    rows = [("A1", "black-box", "idle", "", "", 2)]
+    r = resume_of(xt, tmp_path, "alloc", "cycle 2 testing wave 3", rows)
+    assert r["action"] == "allocate" and "--wave 3" in r["detail"]
+    r = resume_of(xt, tmp_path, "done", "cycle 2 testing wave 2", rows)
+    assert r["action"] == "begin-gate"
+
+
+def test_resume_triage_names_the_next_wave(xt, tmp_path):
+    rows = [("A1", "black-box", "idle", "", "", 3)]
+    r = resume_of(xt, tmp_path, "t", "cycle 2 triage wave 3", rows)
+    assert r["action"] == "triage" and "testing wave 4" in r["detail"]
+
+
+def test_resume_tells_allocated_from_recorded_from_returned(xt, tmp_path):
+    """allocate -> record -> tester returns, with a crash possible between any two."""
+    deadline = "2026-01-01T10:00:00Z"
+    allocated = [
+        ("A1", "black-box", "testing", "", "", 3),
+        ("A2", "black-box", "idle", "", "", 2),
+    ]
+    r = resume_of(xt, tmp_path, "alloc", "cycle 2 testing wave 3", allocated)
+    assert r["action"] == "spawn-testers" and r["overrun"] == []
+    assert (
+        "A1" in r["detail"] and "A2" not in r["detail"] and "lane-state" in r["detail"]
+    )
+    recorded = [("A1", "black-box", "testing", "ag1", deadline, 3), allocated[1]]
+    r = resume_of(xt, tmp_path, "rec", "cycle 2 testing wave 3", recorded, live=["ag1"])
+    assert r["action"] == "wait-testers" and r["overrun"] == []
+    half = [
+        ("A1", "black-box", "testing", "ag1", deadline, 3),
+        ("A2", "black-box", "testing", "", "", 3),
+    ]
+    r = resume_of(xt, tmp_path, "half", "cycle 2 testing wave 3", half, live=["ag1"])
+    assert (
+        r["action"] == "spawn-testers"
+        and "A2" in r["detail"]
+        and "A1" not in r["detail"]
+    )
+    returned = [("A1", "black-box", "idle", "", "", 3), allocated[1]]
+    r = resume_of(xt, tmp_path, "back", "cycle 2 testing wave 3", returned)
+    assert r["action"] == "begin-gate" and r["overrun"] == []
+
+
+def test_a_testing_lane_without_an_agent_is_an_overrun_once_gating(xt, tmp_path):
+    rows = [("A1", "black-box", "testing", "", "", 3)]
+    r = resume_of(xt, tmp_path, "g", "cycle 2 gating wave 3", rows)
+    assert r["action"] == "handle-overrun" and r["overrun"] == ["A1 no-agent"]
+
+
+# ---- runner output and the digest -----------------------------------------------------------
+
+
+def test_describe_line_from_runner_output(xt):
+    text = (
+        "arch: gfx942\nvariants: default,asan,tsan\napproval: per-cycle\n"
+        "limits: jobs-at-once=2 walltime=04:00:00\nlatency: async\nnoise\n\nempty:\n"
+    )
+    line = xt.describe_line("alpha", text)
+    assert line == (
+        "alpha arch=gfx942 variants=default,asan,tsan approval=per-cycle "
+        "limits=jobs-at-once=2,walltime=04:00:00 latency=async"
+    )
+    pin = xt.parse_pin(f"describe: {line}\n")
+    got = xt.describe_map(pin)["alpha"]
+    assert got["approval"] == "per-cycle" and got["arch"] == "gfx942"
+    assert got["limits"] == "jobs-at-once=2,walltime=04:00:00"
+
+
+def test_parse_runner_list(xt):
+    text = "j1\nj2 running name-x\n\n  j3 done\n"
+    assert xt.parse_runner_list(text) == [("j1", ""), ("j2", "running"), ("j3", "done")]
+    assert xt.parse_runner_list("") == []
+    for bad in ("../x", ".hidden", "a/b running"):
+        with pytest.raises(xt.XtError, match="no usable job id"):
+            xt.parse_runner_list(bad)
+
+
+def test_digest_parse_rejects_bad_values(xt):
+    row = {
+        "lane": "A1",
+        "kind": "black-box",
+        "tier": "high",
+        "score": 3,
+        "commits": 1,
+        "prs": "",
+    }
+    assert xt.parse_digest(xt.write_digest([row]))[0]["score"] == 3
+    for field, value in (("tier", "top"), ("kind", "grey-box"), ("score", "many")):
+        text = xt.write_digest([{**row, field: value}])
+        with pytest.raises(xt.XtError, match="digest.md A1"):
+            xt.parse_digest(text)
+
+
+def test_runs_and_candidates_columns(xt):
+    assert xt.RUNS_COLS[0] == "run" and xt.CANDIDATE_COLS == [
+        "lane",
+        "entry_point",
+        "observation",
+        "arch",
+    ]

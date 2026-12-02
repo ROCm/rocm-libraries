@@ -1,6 +1,6 @@
 # Formats and rules
 
-Every file a run reads or writes, and the rules that bind them. `scripts/xt_state.py` parses and writes all of them; no other script defines a parser. State lives in files only, so a new session can resume any run.
+Every file a run reads or writes, and the rules that bind them. `scripts/xt_state.py` parses and writes all of them, the runner's `describe`, `list` and `submit` output and the `JOB` record included, and holds the column lists of every table and TSV file; no other script defines a parser or a column list. State lives in files only, so a new session can resume any run.
 
 ## Layout
 
@@ -8,10 +8,12 @@ Every file a run reads or writes, and the rules that bind them. `scripts/xt_stat
 $EVIDENCE/
   LEDGER.md, issues/XT-NNN.md, DECISIONS.md, RUNS.tsv      global, across runs
   runs/<YYYYMMDD>-<head12>-<n>/                            one run; n counts runs at that head and day
-    PIN.md, STATUS, STATE.tsv, scope/, CANDIDATES.md, DEVICE-QUEUE.md, known-blackbox.md
+    PIN.md, STATUS, STATE.tsv, CANDIDATES.md, DEVICE-QUEUE.md, known-blackbox.md
+    scope/           digest.md, focus-<group>.md (one per scout), focus.md (merged)
     harness-common/                                        copy of harness/common/, made at pin
     lanes/<lane>/    COVERAGE.md, NOTES.md, harness project, drafts/
-    c<N>/            ENVELOPE.md, REPORT.md, gate/progress.tsv, jobs/<job>/
+    lanes/SMOKE/                                           copy of harness/SMOKE, made at pin; the smoke lane
+    c<N>/            ENVELOPE.md, REPORT.md, gate/progress.tsv, jobs/<job>/, out/
 ```
 
 `YYYYMMDD` in a run id is the run date.
@@ -48,14 +50,17 @@ One line, `cycle <N> <phase> [wave <k>]`. Setup is cycle 0 and runs these phases
 
 A cycle `N >= 1` runs `awaiting-envelope`, `prepare` and `smoke` (only for runners added by expand), then per wave `testing`, `gating` and `triage` (each carries `wave <k>`), then `awaiting-user`. `closed` ends the run. `awaiting-envelope`, `prepare` and `smoke` are valid in any cycle. Every phase is idempotent: resume repeats the interrupted one.
 
+**Waves are numbered across the whole run.** `wave <k>` in `STATUS` and `--wave` of `xt_allocate.py wave` are the same run-wide number: a new cycle continues where the last one ended, so when cycle 1 worked waves 1 and 2, cycle 2 starts at `testing wave 3`. The allocator refuses a wave that is not above every `last_wave`, and `resume` prints the next number.
+
 ## STATE.tsv
 
 Columns: `lane kind tier score quota_left focus_open open closed known na waves last_wave state agent deadline`.
 
 - `kind` is `black-box` or `white-box`. Lane-brief kinds map to it: `black-box-api` and `black-box-ops` to `black-box`; `white-box`, `white-box-fuzz` and `optional` to `white-box`. Tiers, slots and credit use only these two kinds.
 - `tier` is `high`, `med`, `low` or `none`; `score` is the weighted changed-line count.
-- `open closed known na focus_open` are the `COVERAGE.md` counts below. `waves` counts waves worked, rotation included; `last_wave` is the wave of the lane's latest allocation (0 for none).
-- `state` is `idle`, `testing`, `overrun` or `closed`. `agent` and `deadline` are set while `testing`.
+- `open closed known na focus_open` are the `COVERAGE.md` counts below. `waves` counts waves worked, rotation included; `last_wave` is the run-wide number of the lane's latest allocation (0 for none).
+- `state` is `idle`, `testing`, `overrun` or `closed`. `xt_allocate.py wave` sets every lane it allocates `testing` with an empty `agent`: allocated, tester not yet recorded. `xt_allocate.py lane-state` then records the tester (`agent` and `deadline`, still `testing`), returns the lane to `idle` when the tester returns (clearing both), or marks it `overrun`.
+- A lane added after `init` (expand) gets its row from `xt_allocate.py add-lane`: tier `none`, `score` 0, quota 0, so it receives rotation slots only; the rows of every other lane are untouched.
 - A trailing `# credit <kind> <value>` line per kind holds the focus credit, a number or fraction (`4/3`).
 
 Rotation gives wave slots, after focus slots, to lanes not given a focus slot this wave, lowest tier first, then fewest waves worked, then `risk`.
@@ -125,6 +130,8 @@ enumeration: partial
 
 `scope/focus.md`: one `## <lane>` section per lane, holding `adjust: +1|0|-1 <reason>` (a reason is required unless `0`) and one `- <item>` line per focus row. Black-box lanes list public-surface names only; the change itself is never described.
 
+Each scout writes `scope/focus-<group>.md` (`focus-API.md`, `focus-Ops.md`, `focus-Code.md`, `focus-Fuzz.md`) in that format, for the lanes of its group only. `xt_scope.py merge-focus` joins the files into `scope/focus.md` and rejects a lane that appears in two of them; the other scripts read `focus.md` only.
+
 ## Ledger and records
 
 `LEDGER.md` is a table with columns `id title severity reachable lane status arches introduced window test known-ref`.
@@ -132,12 +139,13 @@ enumeration: partial
 - `id` is `XT-NNN`; ids continue across runs.
 - `status` is the summary: `OPEN`, `FIXED@<head>`, `UNCONFIRMED`, `PENDING-DEVICE` or `UNVERIFIED`.
 - `arches` holds per-arch states as `<arch>:<state>@<head12>` joined by `,`. Per-arch states are `OPEN`, `PASS` and `NOT-RUN <reason>` (no `,` in the reason).
+- `reachable` is `yes` when a public surface reproduces the finding and `no` otherwise.
 - `introduced` is `<sha> (#<PR>)` or `unknown: <reason>`; `window` is `inside`, `outside` or `n/a` (`n/a` in a general sweep).
 - `test` is the draft's `Issue_<lane>_<nn>_<slug>` name. That name links a draft to its `XT-NNN` entry. A draft is either one gtest suite of that name (any number of cases, for example one per forced engine) or one pytest function `test_<name>`; outcome rows join to it as described under `outcomes.tsv`.
 
 Outcome rules. Per arch, `FAIL` gives `OPEN`, `PASS` gives `PASS`, and `SKIP` or `ERROR` gives `NOT-RUN <reason>`, each stamped with the head it ran at. The summary is:
 
-- `OPEN` when any arch is `OPEN` in the newest run;
+- `OPEN` when any arch is `OPEN` at the head being updated, including an arch another runner's run left `OPEN` at that head: updates from several runners at one head give the same result in any order;
 - `FIXED@<head>` when every arch that was ever `OPEN` is `PASS` at that head;
 - `UNCONFIRMED` when no arch fails but a previously failing arch was not run in the newest run;
 - `PENDING-DEVICE` or `UNVERIFIED` before any device result.
@@ -149,25 +157,32 @@ Outcome rules. Per arch, `FAIL` gives `OPEN`, `PASS` gives `PASS`, and `SKIP` or
 | `issues/XT-NNN.md` | Sections: summary, entry point, reproduction, expected vs observed with the reference, severity reason, test, evidence, dedup check, introduced |
 | `DECISIONS.md` | Table `id question ruling grounding lanes`. A decision is answered when its id has a non-empty ruling |
 | `RUNS.tsv` | Header `run head since window_start date cycles lanes_worked findings`; one row per closed run; a record only |
-| `CANDIDATES.md` | Table `lane entry_point observation arch`. Rows name the public entry point and the observation only, never commits, PRs or change details |
-| `known-blackbox.md` | `LEDGER.md` without the `introduced` and `window` columns; rewritten after each gate |
+| `CANDIDATES.md` | Table `lane entry_point observation arch`. Rows name the public entry point and the observation only, never commits, PRs or change details. A row the gate could not confirm starts its observation with `not confirmed:` |
+| `c<N>/jobs/<job>/JOB` | `key: value` lines in the `PIN.md` format: `runner`, `share` (`tester` or `orchestrator`), `state`, `submitted` (UTC), `out` (the out directory of the submit). `xt_runner.py fetch` adds a copy of `outcomes.tsv` beside it |
+| `known-blackbox.md` | `LEDGER.md` without the `introduced` and `window` columns; written at pin (from the earlier ledger) and after `regress`, so it exists before wave 1, and rewritten after each gate |
 | `DEVICE-QUEUE.md` | Table `request lane test arch variant runner status job`. A row is open until its `status` is `done` |
 | `lanes/<lane>/NOTES.md` | One line per probe, `- <UTC> <item>: <result>`; a `## Decisions needed` section holds `- <id>: <question>` |
 | `lanes/<lane>/drafts/` | `<draft>.md`, a draft finding in the `issues/` section layout, beside the test: `<draft>.cpp` (gtest suite `<draft>`) or `test_<draft>.py` (function `test_<draft>`), plus any helper modules; `build-lane.sh` builds and stages them with the lane |
 
 ## Gate
 
-A draft that is not promoted is resolved:
+A draft that is not promoted is resolved from its combined outcome per arch (`xt_gate.py verdict`):
 
 - device `PASS`: a `CANDIDATES.md` row, and the cell `open` on that arch;
 - duplicate of a known source: the cell `known:<ref>`;
-- bad assertion: the cell `open`, with the reviewer's note in `NOTES.md`.
+- bad assertion: the cell `open`, with the reviewer's note in `NOTES.md`;
+- `ERROR` (no `FAIL`): the draft stays `PENDING-DEVICE`, its `issue:` cell untouched, for exactly one retry at the next gate. A second `ERROR` gives a `CANDIDATES.md` row marked `not confirmed:` and the cell `open`;
+- every case `SKIP`: the same row and cell at once, without a retry.
+
+**Attempts.** The attempts of a draft are counted from the `c<N>/gate/progress.tsv` files of all cycles. A `queued` update of a (draft, runner, variant) whose newest row is `reconciled` appends a new row, so each submission of the draft to a runner and variant is one row, and the attempts are the largest number of rows one (runner, variant) holds. `xt_gate.py dispose --outcome error` reports `pending` while the attempts are fewer than two.
 
 Only `FAIL` results are promoted. After each gate `xt_ledger.py` rewrites `known-blackbox.md`.
 
-`c<N>/gate/progress.tsv` has the columns `draft runner variant state job updated`; `state` is `queued`, `running`, `done` or `reconciled`.
+`c<N>/gate/progress.tsv` has the columns `draft runner variant state job updated`; `state` is `queued`, `running`, `done` or `reconciled`. An update changes the newest row of its (draft, runner, variant); a retry appends a row (above).
 
-`c<N>/ENVELOPE.md` is a table `runner approved walltime at_once tester_share orch_share tester_used orch_used`: the approved job count (`tester_share + orch_share`), walltime per job, jobs at once, and the used counters per share. Failed jobs count. Setup jobs count against the orchestrator share of cycle 1.
+`c<N>/ENVELOPE.md` is a table `runner approved walltime at_once tester_share orch_share tester_used orch_used`: the approved job count (`tester_share + orch_share`), walltime per job, jobs at once, and the used counters per share. Failed jobs count, and so does a `submit` on which the runner exits non-zero (the remote job may exist). Counters are added under one run-wide lock that re-reads the file, so runners never overwrite each other's counts. Setup jobs count against the orchestrator share of cycle 1.
+
+Jobs belong to the run, not to a cycle: a job is recorded under the `c<N>/jobs/` of the cycle that submitted it and found there from every later cycle by `status`, `fetch`, the jobs-at-once count, `reconcile` and `pending:<job>` checks. Only the current cycle's envelope is counted.
 
 ## Runners and harness
 
@@ -175,7 +190,7 @@ A runner implements these commands:
 
 | Command | Contract |
 |---|---|
-| `describe` | Prints `arch`, `variants` (`default`, `asan`, `tsan`), `approval: none\|per-cycle`, `limits` (jobs at once, per-job walltime), `latency` (`sync`\|`async`) |
+| `describe` | Prints `arch`, `variants` (`default`, `asan`, `tsan`), `approval: none\|per-cycle`, `limits` (jobs at once, per-job walltime), `latency` (`sync`\|`async`) as `key: value` lines. `xt_runner.py describe <run-dir> <runner> --record` stores them as the runner's `describe: <name> key=value ...` line in `PIN.md` (whitespace inside a value becomes `,`) |
 | `prepare <head> <variant>` | Makes an install of `head` for its arch and variant; idempotent; prints the install id `<head12>-<variant>` |
 | `submit <install-id> <out-dir> <lane-dir>[:<filter>]... [--env K=V]... [--timeout S]` | Builds each lane directory against the install, runs the selected tests one process each with fresh `HIPDNN_CACHE_DIR`, `MIOPEN_USER_DB_PATH` and `MIOPEN_CUSTOM_CACHE_DIR`, applies the per-test timeout (default 60 s; a timeout is `ERROR timeout`), prints a job id |
 | `status <id>` | `queued`, `running`, `done` or `failed` |
@@ -191,7 +206,11 @@ A runner that needs approval runs only inside the cycle's envelope. Testers call
 
 A runner may meet the `submit` contract differently.
 
-**`outcomes.tsv`** has no header row and seven tab-separated columns: `test head arch variant outcome seconds log`. `test` is `<lane>/<name>`, where `<name>` is `Suite.Case` for a gtest and the function name, with any `[<id>]` parameter suffix, for a pytest; `outcome` is `PASS`, `FAIL`, `SKIP` (engine absent on that arch) or `ERROR` (harness or device fault). The join key is `(lane, name)`, with `lane` taken from the `outcomes.tsv` prefix. A probe cell `probe:<name>` joins on the full outcome name, `<name>` exactly. A ledger `test` (draft `D`) joins every row of its lane whose name is `D.<Case>` (gtest suite `D`), `test_D` or `test_D[<id>]` (pytest function `test_D`); a name that only shares the prefix (`D2.x`, `test_Dx`) does not match. The matching rows of one arch combine as `FAIL`, then `ERROR`, then `PASS`, then `SKIP`.
+**`outcomes.tsv`** has no header row and seven tab-separated columns: `test head arch variant outcome seconds log`. `test` is `<lane>/<name>`, where `<name>` is `Suite.Case` for a gtest and the function name, with any `[<id>]` parameter suffix, for a pytest; `outcome` is `PASS`, `FAIL`, `SKIP` (engine absent on that arch) or `ERROR` (harness or device fault).
+
+Faults that precede any test case are rows of their own, all `ERROR`: a gtest executable whose listing failed is `<lane>/<D>.listing` for the executable `draft_<D>` and `<lane>/<exe>.listing` for any other executable; a pytest file that failed to collect is `<lane>/<file-stem>.collect`; a lane that failed to build is `<lane>/build`, written by the runner. pytest exit codes 2, 3 and 4, errors in fixture setup or teardown, and exit code 5 (nothing collected) are `ERROR`, not `FAIL`.
+
+The join key is `(lane, name)`, with `lane` taken from the `outcomes.tsv` prefix. A probe cell `probe:<name>` joins on the full outcome name, `<name>` exactly; a `<lane>/build` `ERROR` is also an `ERROR` of every carried probe of that lane. A ledger `test` (draft `D`) joins every row of its lane whose name is `D.<Case>` (gtest suite `D`, `D.listing` included), `test_D`, `test_D[<id>]` or `test_D.collect` (pytest function `test_D`), and `build`; a name that only shares the prefix (`D2.x`, `test_Dx`) does not match. The matching rows of one arch combine as `FAIL`, then `ERROR`, then `PASS`, then `SKIP`. The matcher is `xt_state.draft_matches`; a `.listing`, `.collect` or `build` `ERROR` therefore gives `NOT-RUN error`, like any other `ERROR`.
 
 ## Cycle REPORT.md
 
@@ -207,6 +226,6 @@ A runner may meet the `submit` contract differently.
 
 `xt_state.py resume <run-dir> [--live <agent-id>]...` reads `STATUS`, `PIN.md`, `STATE.tsv`, `c<N>/ENVELOPE.md`, `DEVICE-QUEUE.md` and `c<N>/gate/progress.tsv` and prints `key: value` lines: `run`, `status`, `action`, `detail`, `queue_open`, `gate_open`, and one `overrun: <lane> <reason>` line per overrun lane.
 
-The orchestrator records each tester's agent id in the `agent` column of `STATE.tsv`. At resume it asks the host which agents are still live and passes those ids with `--live`. A `testing` lane is an overrun when its agent is absent from `--live` (`agent-not-live`) or `deadline + grace` has passed (`past-deadline`); a lane already `overrun` is reported too. The action `handle-overrun` comes first: cancel the agent if live, reset the lane to its checkpoint, mark it `idle`, repeat the phase.
+The orchestrator records each tester's agent id in the `agent` column of `STATE.tsv` with `xt_allocate.py lane-state`. A `testing` lane with no agent id is allocated but not yet recorded: the action is `spawn-testers`. At resume it asks the host which agents are still live and passes those ids with `--live`. A `testing` lane is an overrun when its agent is absent from `--live` (`agent-not-live`) or `deadline + grace` has passed (`past-deadline`); in `gating` a `testing` lane with no agent is an overrun too (`no-agent`); a lane already `overrun` is reported too. The action `handle-overrun` comes first: cancel the agent if live, reset the lane to its checkpoint, mark it `idle`, repeat the phase.
 
-Actions: `host-check`, `pin`, `request-envelope` or `advance` (`awaiting-envelope`), `install`, `prepare`, `smoke`, `scope`, `regress`, `allocate`, `wait-testers` or `begin-gate` (`testing`), `continue-gate` or `finish-gate` (`gating`), `triage`, `ask-user` (`awaiting-user`), `none` (`closed`).
+Actions: `host-check`, `pin`, `request-envelope` or `advance` (`awaiting-envelope`; `advance` names the next run-wide wave), `install`, `prepare`, `smoke`, `scope`, `regress`, `allocate` (names the wave), `spawn-testers`, `wait-testers` or `begin-gate` (`testing`), `continue-gate` or `finish-gate` (`gating`), `triage` (names the next wave), `ask-user` (`awaiting-user`), `none` (`closed`).

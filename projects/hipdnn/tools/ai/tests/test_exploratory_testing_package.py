@@ -202,3 +202,46 @@ def test_runbook_subcommands_are_in_script_help():
         out = help_text(script)
         for command in commands:
             assert re.search(rf"\b{re.escape(command)}\b", out), (script, command)
+
+
+def test_runbook_uses_the_subcommands_that_keep_state_consistent():
+    found = runbook_commands()
+    assert {"wave", "lane-state", "add-lane"} <= found["xt_allocate.py"]
+    assert "merge-focus" in found["xt_scope.py"]
+    assert {"verdict", "dispose", "progress", "reconcile"} <= found["xt_gate.py"]
+    assert "known-blackbox" in found["xt_ledger.py"]
+    text = (SKILL / "RUNBOOK.md").read_text(encoding="utf-8")
+    for needle in (
+        "describe <run-dir> <runner> --record",
+        "<run-dir>/lanes/SMOKE",
+        "lane-state <run-dir> <lane> idle",
+        "lane-state <run-dir> <lane> testing --agent",
+        "--arch <arch>",
+    ):
+        assert needle in text, needle
+    assert "build-lane.sh" not in text  # the runner builds the smoke lane
+
+
+def test_scouts_write_one_focus_file_per_group():
+    scout = (SKILL / "roles" / "scout.md").read_text(encoding="utf-8")
+    assert "scope/focus-<group>.md" in scout
+    for group in ("API", "Ops", "Code", "Fuzz"):
+        assert f"focus-{group}.md" in (SKILL / "RUNBOOK.md").read_text(encoding="utf-8")
+
+
+def test_every_table_column_list_lives_in_xt_state():
+    """`report.md` says no other script defines a parser or a column list."""
+    pattern = re.compile(r"_COLS\s*=")
+    offenders = [
+        p.name
+        for p in SCRIPTS.glob("xt_*.py")
+        if p.name != "xt_state.py" and pattern.search(p.read_text(encoding="utf-8"))
+    ]
+    assert not offenders, offenders
+    parsers = re.compile(r"^def (parse|write)_[a-z_]+\(", re.M)
+    offenders = [
+        p.name
+        for p in SCRIPTS.glob("xt_*.py")
+        if p.name != "xt_state.py" and parsers.search(p.read_text(encoding="utf-8"))
+    ]
+    assert not offenders, offenders

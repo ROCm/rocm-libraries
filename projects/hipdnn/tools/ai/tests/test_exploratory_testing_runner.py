@@ -9,8 +9,11 @@ scheduler or device is involved.
 import importlib.util
 import json
 import multiprocessing
+import os
 import stat
+import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -361,7 +364,10 @@ def test_unregistered_runner_and_bad_arguments_use_the_error_format(
     assert capsys.readouterr().err.startswith("xt_runner.py status: ")
 
 
-def test_runner_failure_is_reported_and_not_counted(xr, xs, tmp_path, capsys):
+def test_a_failing_submit_is_reported_and_counts_against_the_share(
+    xr, xs, tmp_path, capsys
+):
+    """The remote job may exist even though the runner exited non-zero."""
     bad = tmp_path / "bad-runner"
     bad.write_text("#!/bin/sh\necho boom >&2\nexit 3\n")
     bad.chmod(0o755)
@@ -369,7 +375,8 @@ def test_runner_failure_is_reported_and_not_counted(xr, xs, tmp_path, capsys):
     assert submit(xr, run) == 1
     err = capsys.readouterr().err
     assert err.startswith("xt_runner.py submit: runner alpha submit exited 3: boom")
-    assert counters(xs, run) == (0, 0)
+    assert counters(xs, run) == (1, 0)
+    assert list((run / "c1" / "jobs").glob("*/JOB")) == []  # no job id to record
 
 
 def _submit_in_child(xr, run, barrier, results):
@@ -394,3 +401,201 @@ def test_two_processes_never_exceed_the_share(xr, xs, tmp_path, fake):
     assert codes == [0, 0, 1, 1]
     assert counters(xs, run) == (2, 0)
     assert len([d for d in (run / "c1" / "jobs").iterdir() if d.is_dir()]) == 2
+
+
+# two runners
+SLOW_RUNNER = f"""#!{sys.executable}
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parent
+args = sys.argv[1:]
+arch, cmd = args[1], args[2]
+if cmd == "submit":
+    if arch == "gfx942":  # this runner stays inside `submit` until released
+        (root / "started").write_text("x")
+        (root / "go").read_text()
+    print("job-" + arch)
+elif cmd == "list":
+    pass
+else:
+    sys.exit(2)
+"""
+
+
+def _read_fifo(path, box):
+    box.append(Path(path).read_text())
+
+
+def test_two_runners_never_overwrite_each_others_envelope_counters(xr, xs, tmp_path):
+    """Runner alpha is inside its runner call while runner beta submits and counts."""
+    exe = tmp_path / "slow-runner"
+    exe.write_text(SLOW_RUNNER, encoding="utf-8")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    os.mkfifo(tmp_path / "started")
+    os.mkfifo(tmp_path / "go")
+    run = fx.make_run_dir(
+        tmp_path,
+        "cycle 1 testing wave 1",
+        runners=(f"alpha {exe} --arch gfx942", f"beta {exe} --arch gfx950"),
+    )
+
+    def submit_argv(runner):
+        return [
+            "submit", str(run), runner, "--share", "tester", "--now", NOW,
+            "--", "inst", str(run / "c1" / "out"), "lane-a",
+        ]  # fmt: skip
+
+    slow = subprocess.Popen(
+        [sys.executable, str(fx.SCRIPTS / "xt_runner.py"), *submit_argv("alpha")],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        box = []
+        reader = threading.Thread(target=_read_fifo, args=(tmp_path / "started", box))
+        reader.daemon = True
+        reader.start()
+        reader.join(60)
+        assert not reader.is_alive(), "alpha never reached its runner call"
+        assert xr.main(submit_argv("beta")) == 0  # completes while alpha is blocked
+        (tmp_path / "go").write_text("x")  # release alpha
+        out, err = slow.communicate(timeout=60)
+    finally:
+        slow.kill()
+    assert slow.returncode == 0, err
+    rows = {
+        r["runner"]: r
+        for r in xs.parse_envelope((run / "c1" / "ENVELOPE.md").read_text())
+    }
+    assert (rows["alpha"]["tester_used"], rows["beta"]["tester_used"]) == (1, 1)
+    assert (rows["alpha"]["orch_used"], rows["beta"]["orch_used"]) == (0, 0)
+    assert {p.parent.name for p in (run / "c1" / "jobs").glob("*/JOB")} == {
+        "job-gfx942",
+        "job-gfx950",
+    }
+
+
+# two cycles
+def start_cycle_2(xs, run, at_once=2):
+    (run / "STATUS").write_text("cycle 2 testing wave 3\n", encoding="utf-8")
+    (run / "c2").mkdir()
+    (run / "c2" / "ENVELOPE.md").write_text(
+        xs.write_envelope(
+            [
+                dict(
+                    runner="alpha",
+                    approved=8,
+                    walltime="1h",
+                    at_once=at_once,
+                    tester_share=4,
+                    orch_share=4,
+                    tester_used=0,
+                    orch_used=0,
+                )
+            ]
+        ),  # fmt: skip
+        encoding="utf-8",
+    )
+
+
+def counters_of(xs, run, cycle):
+    row = xs.parse_envelope((run / f"c{cycle}" / "ENVELOPE.md").read_text())[0]
+    return row["tester_used"], row["orch_used"]
+
+
+def finish_fake_job(fake, job):
+    p = fake.parent / "jobs" / job
+    p.write_text(json.dumps({**json.loads(p.read_text()), "state": "done"}))
+
+
+def test_a_job_still_running_from_the_previous_cycle_counts_as_live(
+    xr, xs, tmp_path, fake, capsys
+):
+    run = make_run(tmp_path, fake, at_once=1)
+    assert submit(xr, run) == 0
+    (job,) = [p.parent.name for p in (run / "c1" / "jobs").glob("*/JOB")]
+    start_cycle_2(xs, run, at_once=1)
+    capsys.readouterr()
+    assert submit(xr, run, out=run / "c2" / "out") == 1
+    cap = capsys.readouterr()
+    assert "retry-after: " in cap.out
+    assert "refused: alpha has 1 jobs at once (limit 1)" in cap.err
+    assert counters_of(xs, run, 2) == (0, 0)
+    finish_fake_job(fake, job)
+    assert submit(xr, run, out=run / "c2" / "out") == 0
+    assert counters_of(xs, run, 2) == (1, 0)  # only the current cycle's envelope
+    assert counters_of(xs, run, 1) == (1, 0)
+    assert "state: done" in (run / "c1" / "jobs" / job / "JOB").read_text()
+    assert len(list((run / "c2" / "jobs").glob("*/JOB"))) == 1
+
+
+def test_status_and_fetch_find_a_job_of_an_earlier_cycle(
+    xr, xs, tmp_path, fake, capsys
+):
+    run = make_run(tmp_path, fake)
+    assert submit(xr, run) == 0
+    (job,) = [p.parent.name for p in (run / "c1" / "jobs").glob("*/JOB")]
+    start_cycle_2(xs, run)
+    finish_fake_job(fake, job)
+    capsys.readouterr()
+    assert xr.main(["status", str(run), "alpha", job]) == 0
+    assert capsys.readouterr().out == "done\n"
+    assert xr.main(["fetch", str(run), "alpha", job]) == 0
+    assert "outcomes: 1" in capsys.readouterr().out
+    assert (run / "c1" / "jobs" / job / "outcomes.tsv").is_file()
+    assert not (run / "c2" / "jobs").exists() or not list(
+        (run / "c2" / "jobs").glob("*/")
+    )
+    assert "state: fetched" in (run / "c1" / "jobs" / job / "JOB").read_text()
+
+
+def test_a_job_id_recorded_in_an_earlier_cycle_is_not_recorded_again(
+    xr, xs, tmp_path, capsys
+):
+    same = tmp_path / "same-runner"
+    same.write_text('#!/bin/sh\n[ "$1" = submit ] && echo job-1\nexit 0\n')
+    same.chmod(0o755)
+    run = fx.make_run_dir(
+        tmp_path, "cycle 1 testing wave 1", runners=(f"alpha {same}",)
+    )
+    assert submit(xr, run) == 0
+    start_cycle_2(xs, run)
+    capsys.readouterr()
+    assert submit(xr, run, out=run / "c2" / "out") == 1
+    assert "job job-1 is already recorded" in capsys.readouterr().err
+
+
+def test_prepare_in_a_later_cycle_does_not_record_earlier_jobs(
+    xr, xs, tmp_path, fake, capsys
+):
+    run = make_run(tmp_path, fake)
+    assert prepare(xr, run) == 0
+    assert counters(xs, run) == (0, 1)
+    start_cycle_2(xs, run)
+    assert prepare(xr, run) == 0  # same install: the runner adds no job
+    assert counters_of(xs, run, 2) == (0, 0)
+    assert not (run / "c2" / "jobs").exists() or not list(
+        (run / "c2" / "jobs").glob("*/JOB")
+    )
+
+
+# describe --record
+def test_describe_record_replaces_the_runners_describe_line(
+    xr, xs, tmp_path, fake, capsys
+):
+    run = make_run(tmp_path, fake, approval="none")
+    assert (
+        xs.describe_map(xs.parse_pin((run / "PIN.md").read_text()))["alpha"]["approval"]
+        == "none"
+    )
+    capsys.readouterr()
+    assert xr.main(["describe", str(run), "alpha", "--record"]) == 0
+    assert capsys.readouterr().out == "describe: alpha arch=gfx942 approval=per-cycle\n"
+    pin = xs.parse_pin((run / "PIN.md").read_text())
+    assert pin["describe"] == ["alpha arch=gfx942 approval=per-cycle"]
+    assert pin["head"] == "0123456789abcdef" and pin["grace"] == "15 min"
+    assert pin["runners"] == [f"alpha {fake} --arch gfx942"]
+    assert xr.main(["describe", str(run), "alpha"]) == 0
+    assert capsys.readouterr().out == "arch: gfx942\napproval: per-cycle\n"

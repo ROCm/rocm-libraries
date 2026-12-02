@@ -17,14 +17,15 @@ Formats and the outcome rules are in `report.md`; parsing lives in `xt_state.py`
 
 `update` joins `outcomes.tsv` rows to a ledger entry: `lane` is the prefix of the row's test and
 the ledger holds the draft name in `test`. A row belongs to the draft when its name is a case of
-the gtest suite `<draft>` or the pytest function `test_<draft>` (`xt_state.draft_matches`). Per
-arch, the matching outcomes of one update combine as `FAIL`, then `ERROR`, then `PASS`, then
-`SKIP`. A `FAIL`
+the gtest suite `<draft>` or the pytest function `test_<draft>`, a listing or collection failure
+of either (`<draft>.listing`, `test_<draft>.collect`) or the lane's `build` row
+(`xt_state.draft_matches`). Per arch, the matching outcomes of one update combine as `FAIL`, then
+`ERROR`, then `PASS`, then `SKIP`. A `FAIL`
 adds or sets the arch `OPEN`; `PASS`, `SKIP` and `ERROR` update only arches the entry
 already lists (it lists the arches where it failed). An entry's summary status:
 
   prior `FIXED@f`         stays, unless a `FAIL` arrives at a head descending from `f`
-  any `FAIL` this update  `OPEN`
+  any `FAIL` this update, or an arch `OPEN` at this head   `OPEN` (any order of updates)
   every arch `PASS` at this head   `FIXED@<head12>`
   otherwise               `UNCONFIRMED` (an arch not run, skipped, errored, or `PASS` at an older head)
 
@@ -43,8 +44,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import xt_state as xs  # noqa: E402
 
 SCRIPT = "xt_ledger.py"
-RUNS_COLS = "run head since window_start date cycles lanes_worked findings".split()
-KNOWN_BLACKBOX_COLS = [c for c in xs.LEDGER_COLS if c not in ("introduced", "window")]
 INITIAL_STATUS = ("PENDING-DEVICE", "UNVERIFIED")
 ID_RE = re.compile(r"XT-(\d+)")
 # Combining order of several outcomes for one arch in one update.
@@ -129,6 +128,20 @@ def combine(outcomes):
             return o
 
 
+def draft_outcomes(outcomes, lane, draft):
+    """{arch: combined outcome} of the `outcomes` rows that belong to `draft` of `lane`.
+
+    The rows are the draft's cases, its listing or collection failure and the lane's
+    `build` row (`xt_state.draft_matches`).
+    """
+    per_arch = {}
+    for o in outcomes:
+        o_lane, name = xs.split_test(o["test"])
+        if o_lane == lane and xs.draft_matches(draft, name):
+            per_arch.setdefault(o["arch"], set()).add(o["outcome"])
+    return {arch: combine(outs) for arch, outs in per_arch.items()}
+
+
 def apply_arch(states, arch, outcome, head):
     """New per-arch list after one arch's combined outcome at `head` (12 chars)."""
     by = {s.arch: s for s in states}
@@ -150,7 +163,7 @@ def summarize(prior_status, states, failed, head, repo):
         if failed and descends(repo, m.group(1), head):
             return "OPEN"
         return prior_status
-    if failed:
+    if failed or any(s.state == "OPEN" and s.head == head for s in states):
         return "OPEN"
     if not states:
         return prior_status
@@ -162,19 +175,14 @@ def summarize(prior_status, states, failed, head, repo):
 def update_ledger(rows, outcomes, head, repo):
     """Apply `outcomes` (parsed outcomes.tsv) to ledger `rows` in place; list changed entries."""
     h = head12(head)
-    split = [(xs.split_test(o["test"]), o) for o in outcomes]
     changed = []
     for row in rows:
-        per_arch = {}
-        for (lane, name), o in split:
-            if lane == row["lane"] and xs.draft_matches(row["test"], name):
-                per_arch.setdefault(o["arch"], set()).add(o["outcome"])
+        per_arch = draft_outcomes(outcomes, row["lane"], row["test"])
         if not per_arch:
             continue
         states = xs.parse_arches(row["arches"])
         failed = set()
-        for arch, outs in sorted(per_arch.items()):
-            outcome = combine(outs)
+        for arch, outcome in sorted(per_arch.items()):
             if outcome == "FAIL":
                 failed.add(arch)
             states = apply_arch(states, arch, outcome, h)
@@ -234,14 +242,16 @@ def cmd_update(a):
 
 def cmd_known_blackbox(a):
     """Write the ledger without its `introduced` and `window` columns."""
-    xs.atomic_write(a.out, xs.write_table(KNOWN_BLACKBOX_COLS, _ledger_rows(a.ledger)))
+    xs.atomic_write(
+        a.out, xs.write_table(xs.KNOWN_BLACKBOX_COLS, _ledger_rows(a.ledger))
+    )
 
 
 def cmd_runs_append(a):
     """Append one closed run to RUNS.tsv (header written when the file is new)."""
     path = Path(a.runs)
     rows = (
-        xs.parse_tsv(xs.read_text(path, "RUNS.tsv"), RUNS_COLS, "RUNS.tsv")
+        xs.parse_tsv(xs.read_text(path, "RUNS.tsv"), xs.RUNS_COLS, "RUNS.tsv")
         if path.exists()
         else []
     )
@@ -257,7 +267,7 @@ def cmd_runs_append(a):
             "findings": a.findings,
         }
     )
-    xs.atomic_write(path, xs.write_tsv(RUNS_COLS, rows))
+    xs.atomic_write(path, xs.write_tsv(xs.RUNS_COLS, rows))
 
 
 def main(argv=None):
