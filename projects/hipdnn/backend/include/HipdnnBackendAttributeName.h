@@ -1178,7 +1178,8 @@ typedef enum
      * @brief Logical FLOPs the custom op declares (int64_t, optional, positive)
      *
      * Lets UHD heuristics count the work of an opaque op (RFC 0019 section 6.8). Unset, the
-     * node's work is unknown and the graph publishes no `graph.flops`.
+     * node's work is unknown and the graph publishes no `graph.flops`. Introduced in
+     * hipdnn_backend 0.5.0.
      */
     HIPDNN_ATTR_OPERATION_CUSTOM_OP_DECLARED_FLOPS_EXT = 3005,
 
