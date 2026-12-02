@@ -1015,8 +1015,7 @@ struct GridwiseGemm_wmma_cshuffle_v3_base
             {
                 if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
                 {
-                    std::cout << "KPerBlock must be a multiple of 16 for 8bit types "
-                                 "GEMM on gfx12x. KPerBlock: "
+                    std::cout << "FP32 WMMA requires gfx125x. KPerBlock: "
                               << KPerBlock << " " << __FILE__ << ":" << __LINE__
                               << ", in function: " << __func__ << std::endl;
                 }
