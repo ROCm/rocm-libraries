@@ -296,6 +296,9 @@ struct Welford
 template <typename T, unsigned int WaveCount = config::lds_gcn_size>
 __forceinline__ __device__ void reduce_welford(Welford<T>& stats, unsigned int lid)
 {
+    static_assert(WaveCount > 0 && (WaveCount & (WaveCount - 1)) == 0,
+                  "WaveCount must be a power of two");
+
     __shared__ Welford<T> waves[WaveCount];
 
 #pragma unroll
@@ -333,12 +336,16 @@ template <unsigned int XSize, unsigned int BlockSize, typename T>
 __forceinline__ __device__ void
     reduce_welford_2d(Welford<T>& stats, unsigned int xlid, unsigned int yzlid)
 {
+    constexpr unsigned int yzSize = BlockSize / XSize;
+    static_assert(XSize > 0 && BlockSize % XSize == 0 && yzSize > 0 && (yzSize & (yzSize - 1)) == 0,
+                  "BlockSize / XSize must be a power of two");
+
     __shared__ Welford<T> partials[BlockSize];
     const unsigned int lid = xlid + yzlid * XSize;
     partials[lid] = stats;
     __syncthreads();
 
-    for(unsigned int red = (BlockSize / XSize) >> 1; red > 0; red >>= 1)
+    for(unsigned int red = yzSize >> 1; red > 0; red >>= 1)
     {
         if(yzlid < red)
         {

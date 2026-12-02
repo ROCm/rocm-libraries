@@ -100,32 +100,13 @@ struct BatchNormFwdTrainSpatialImpl<0>
 
         if(lid < segment)
         {
-            unsigned int batch = 0;
-            for(; batch + 3 < batchLoopm; batch += 4)
-            {
-                const unsigned int b0 = batch * segiSpatial + lidiSpatial;
-                const unsigned int b1 = (batch + 1) * segiSpatial + lidiSpatial;
-                const unsigned int b2 = (batch + 2) * segiSpatial + lidiSpatial;
-                const unsigned int b3 = (batch + 3) * segiSpatial + lidiSpatial;
-                batchvalues[batch] = in[b0 * hip_plugin_bn_config::batch_size + channelSpatialId];
-                batchvalues[batch + 1]
-                    = in[b1 * hip_plugin_bn_config::batch_size + channelSpatialId];
-                batchvalues[batch + 2]
-                    = in[b2 * hip_plugin_bn_config::batch_size + channelSpatialId];
-                batchvalues[batch + 3]
-                    = in[b3 * hip_plugin_bn_config::batch_size + channelSpatialId];
-                stats.add4(batchvalues[batch],
-                           batchvalues[batch + 1],
-                           batchvalues[batch + 2],
-                           batchvalues[batch + 3]);
-            }
-            for(; batch < batchLoopm; ++batch)
-            {
-                batchId = batch * segiSpatial + lidiSpatial;
-                index = batchId * hip_plugin_bn_config::batch_size + channelSpatialId;
-                batchvalues[batch] = *(in + index);
-                stats.add(batchvalues[batch]);
-            }
+            accumulate_welford_strided<true>(in,
+                                             lidiSpatial * hip_plugin_bn_config::batch_size
+                                                 + channelSpatialId,
+                                             segiSpatial * hip_plugin_bn_config::batch_size,
+                                             batchLoopm,
+                                             batchvalues,
+                                             stats);
             batchId = snSpatial + lidiSpatial;
             index = batchId * hip_plugin_bn_config::batch_size + channelSpatialId;
             if(index < hip_plugin_bn_config::tensor_size)
@@ -511,34 +492,14 @@ struct BatchNormFwdTrainSpatialImpl<3>
 
         if(lid < hip_plugin_bn_config::spatial_size)
         {
-            unsigned int batch = 0;
-            for(; batch + 3 < hip_plugin_bn_config::batches; batch += 4)
-            {
-                const unsigned int base
-                    = batch * hip_plugin_bn_config::batch_size + channelIdx + lid;
-                const auto v0 = in[base];
-                const auto v1 = in[base + hip_plugin_bn_config::batch_size];
-                const auto v2 = in[base + 2 * hip_plugin_bn_config::batch_size];
-                const auto v3 = in[base + 3 * hip_plugin_bn_config::batch_size];
-                stats.add4(v0, v1, v2, v3);
-                if constexpr(hip_plugin_bn_config::batches < hip_plugin_bn_config::max_batches)
-                {
-                    minibatch[batch] = v0;
-                    minibatch[batch + 1] = v1;
-                    minibatch[batch + 2] = v2;
-                    minibatch[batch + 3] = v3;
-                }
-            }
-            for(; batch < hip_plugin_bn_config::batches; ++batch)
-            {
-                index = batch * hip_plugin_bn_config::batch_size + channelIdx + lid;
-                const auto value = in[index];
-                stats.add(value);
-                if constexpr(hip_plugin_bn_config::batches < hip_plugin_bn_config::max_batches)
-                {
-                    minibatch[batch] = value;
-                }
-            }
+            accumulate_welford_strided
+                < hip_plugin_bn_config::batches<hip_plugin_bn_config::max_batches>(
+                    in,
+                    channelIdx + lid,
+                    hip_plugin_bn_config::batch_size,
+                    hip_plugin_bn_config::batches,
+                    minibatch,
+                    stats);
         }
         reduction::reduce_welford(stats, lid);
         mean = stats.mean;

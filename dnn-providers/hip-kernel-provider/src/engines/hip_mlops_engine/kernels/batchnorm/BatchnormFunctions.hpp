@@ -308,6 +308,42 @@ __forceinline__ __device__ void storeToStash(FpPrecType_C value,
     }
 }
 
+template <bool CacheValues, typename InputType, typename CacheType, typename ComputeType>
+__forceinline__ __device__ void accumulate_welford_strided(const InputType* __restrict in,
+                                                           unsigned int base,
+                                                           unsigned int stride,
+                                                           unsigned int count,
+                                                           CacheType* __restrict cache,
+                                                           reduction::Welford<ComputeType>& stats)
+{
+    unsigned int batch = 0;
+    for(; batch + 3 < count; batch += 4)
+    {
+        const unsigned int offset = base + batch * stride;
+        const auto v0 = cast<CacheType>(in[offset]);
+        const auto v1 = cast<CacheType>(in[offset + stride]);
+        const auto v2 = cast<CacheType>(in[offset + 2 * stride]);
+        const auto v3 = cast<CacheType>(in[offset + 3 * stride]);
+        stats.add4(v0, v1, v2, v3);
+        if constexpr(CacheValues)
+        {
+            cache[batch] = v0;
+            cache[batch + 1] = v1;
+            cache[batch + 2] = v2;
+            cache[batch + 3] = v3;
+        }
+    }
+    for(; batch < count; ++batch)
+    {
+        const auto value = cast<CacheType>(in[base + batch * stride]);
+        stats.add(value);
+        if constexpr(CacheValues)
+        {
+            cache[batch] = value;
+        }
+    }
+}
+
 #if(HIP_PLUGIN_BN_VARIANT == 2)
 namespace detail
 {
