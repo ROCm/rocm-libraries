@@ -233,8 +233,8 @@ class TestShapeTuning(unittest.TestCase):
         self.assertTrue(fits([2, 4]))
         self.assertFalse(fits([4, 2]))
         self.assertFalse(fits([4, 4]))
-        # A tile the spec rejects whatever the shape keeps its tuning: the build reports it.
-        self.assertTrue(fits([4, 4], split_b_lds_read=True, prefetch_lds_read=False))
+        # An instance the spec rejects whatever the shape is dropped.
+        self.assertFalse(fits([2, 2], split_b_lds_read=True, prefetch_lds_read=False))
 
     def test_specialize(self):
         base = _kernel_config()

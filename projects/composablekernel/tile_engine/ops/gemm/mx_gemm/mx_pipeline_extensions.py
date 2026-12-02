@@ -178,20 +178,21 @@ class TdmScheduledExtension(MxPipelineExtension):
         return mx_tdm_scheduled.instance_name_suffix(spec, tuning)
 
     def fit_to_problem(self, tile_config, tuning, a_dtype, M, N, K):
-        """None if the instance cannot run the problem (tile_k > K, or a rule of
-        GetUnsupportedReason that needs M, N and K, e.g. a cluster that does not divide
-        the tile grid), else the tuning with the problem's shape traits
-        (mx_tdm_scheduled.shape_tuning). A tile the spec rejects, which the build reports,
-        keeps its tuning."""
+        """None if the instance cannot run the problem (a tile or a compile-time rule the
+        spec rejects whatever the shape, tile_k > K, or a rule of GetUnsupportedReason that
+        needs M, N and K, e.g. a cluster that does not divide the tile grid), else the tuning
+        with the problem's shape traits (mx_tdm_scheduled.shape_tuning)."""
         try:
             spec = mx_tdm_scheduled.spec_from_tile(
                 tile_config, tuning, a_dtype, M=M, N=N, K=K
             )
         except ValueError:
-            return tuning
+            return None
+        if spec.validate(check_shape=False) != "ok":
+            return None
         fitted = mx_tdm_scheduled.shape_tuning(spec, tuning)
-        if fitted is None or spec.validate(check_shape=False) != "ok":
-            return fitted
+        if fitted is None:
+            return None
         shaped = mx_tdm_scheduled.spec_from_tile(
             tile_config, fitted, a_dtype, M=M, N=N, K=K
         )
