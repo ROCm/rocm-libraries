@@ -17,8 +17,8 @@
  *   _issue_v_load_runtime, _issue_k, _issue_v), the transposed-V store path
  *   (_issue_v_transposed, _cfvst_load_v_regs, _load_token_row_pair,
  *   _cfvst_block_coords, _cfvst_store_v_regs, _issue_v_transposed_store), the
- *   fp8 K/V cache loaders (_issue_kv_fp8_async_load, _dequant_fp8_lds_to_bf16,
- *   _issue_fp8_dequant_loads, _issue_k_fp8_mfma_async, _issue_v_fp8_mfma_async,
+ *   fp8 K/V cache loaders (_issue_kv_fp8_async_load, _issue_fp8_dequant_loads,
+ *   _issue_k_fp8_mfma_async, _issue_v_fp8_mfma_async,
  *   _issue_v_fp8_mfma_stripe, _read_k8_mfma_operand), the KV-loop body
  *   (_emit_kv_body) with its inner QK/PV closures (_kslot,
  *   _apply_transposed_pv_regs, _strided_v_b_operand), and the epilogue.
@@ -618,11 +618,6 @@ void rocke_gfx942_attn2d_issue_v_transposed_store(rocke_gfx942_attn2d_build_ctx_
 /* ----- fp8 K/V cache loaders (lines 2905-3346) ----- */
 void rocke_gfx942_attn2d_issue_kv_fp8_async_load(rocke_gfx942_attn2d_build_ctx_t* ctx,
                                                  rocke_value_t* kv_tile_idx,
-                                                 rocke_value_t* buf_idx);
-void rocke_gfx942_attn2d_dequant_fp8_lds_to_bf16(rocke_gfx942_attn2d_build_ctx_t* ctx,
-                                                 rocke_value_t* src,
-                                                 rocke_value_t* dst,
-                                                 rocke_value_t* scale,
                                                  rocke_value_t* buf_idx);
 /* Python _issue_fp8_dequant_loads(kv_tile_idx, buf_idx, lds_token). is_v selects
  * the "V" slab (value src + v_scale + V_lds); false selects "K". */

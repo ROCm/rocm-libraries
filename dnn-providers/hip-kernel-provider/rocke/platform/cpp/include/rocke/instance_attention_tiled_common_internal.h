@@ -164,14 +164,6 @@ void rocke_attn_tiled_fp8_issue_dequant_loads(const rocke_attn_tiled_fp8_kv_load
 void rocke_attn_tiled_fp8_issue_v_mfma_stripe(const rocke_attn_tiled_fp8_kv_loader_t* ld,
                                               rocke_value_t* kv_tile_idx);
 
-/* dequant_fp8_lds_to_bf16: LDS->LDS dequant fp8 -> f32 * scale -> working
- * dtype, from ``src`` slab ``buf_idx`` to ``dst`` slab 0. No caller today. */
-void rocke_attn_tiled_fp8_dequant_lds_to_bf16(const rocke_attn_tiled_fp8_kv_loader_t* ld,
-                                              rocke_value_t* src,
-                                              rocke_value_t* dst,
-                                              rocke_value_t* scale,
-                                              rocke_value_t* buf_idx);
-
 /* --------------------------------------- tiled 3D K/V LDS swizzle (KvLdsSwizzle) *
  *
  * Optional 16-byte-chunk XOR swizzle of the tiled 3D K/V LDS rows. With

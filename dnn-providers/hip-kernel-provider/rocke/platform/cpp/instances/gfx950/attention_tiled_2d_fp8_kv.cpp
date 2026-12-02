@@ -9,8 +9,6 @@
  *   The fp8 K/V async loaders + dequant chain:
  *     _issue_kv_fp8_async_load  (Py1798) -> rocke_gfx950_attn2d_issue_kv_fp8_async_load
  *         raw fp8 bytes -> fp8 staging LDS (K_fp8_lds / V_fp8_lds).
- *     _dequant_fp8_lds_to_bf16  (Py1870) -> rocke_gfx950_attn2d_dequant_fp8_lds_to_bf16
- *         LDS->LDS: fp8 -> f32 * scale -> working dtype.
  *     _issue_fp8_dequant_loads  (Py1928) -> rocke_gfx950_attn2d_issue_fp8_dequant_loads
  *         sync per-thread global fp8 load + packed-cvt dequant + LDS store
  *         (round-1 fallback).
@@ -288,28 +286,6 @@ void rocke_gfx950_attn2d_issue_kv_fp8_async_load(rocke_gfx950_attn2d_build_ctx_t
         rocke_b_async_buffer_load_lds_addr(
             b, ctx->k_rsrc, lds_dst, voff, zero_soff, dma.dwords, ctx->kv_cache_aux);
     }
-}
-
-/* ===================================================================== *
- *  _dequant_fp8_lds_to_bf16  (Python lines 1870-1906)
- *
- *  LDS->LDS dequant: fp8 -> f32 * scale -> working dtype. Each thread reads 8
- *  fp8 from ``src`` (fp8 LDS slab) at [buf_idx, row, col], applies
- *  cvt_fp8_to_f32 * scale -> cast to ctx->dtype, and writes 8 working-dtype
- *  elements to ``dst`` at [bf16_buf(=0), row, col].
- *
- *  Header signature: (ctx, src, dst, scale, buf_idx). The Python ``bf16_buf``
- *  destination selector is always 0 on this path (the FP8 path single-buffers
- *  the working-dtype K_lds), so it is pinned to const_i32(0) here.
- * ===================================================================== */
-void rocke_gfx950_attn2d_dequant_fp8_lds_to_bf16(rocke_gfx950_attn2d_build_ctx_t* ctx,
-                                                 rocke_value_t* src,
-                                                 rocke_value_t* dst,
-                                                 rocke_value_t* scale,
-                                                 rocke_value_t* buf_idx)
-{
-    rocke_attn_tiled_fp8_kv_loader_t ld = rocke_gfx950_attn2d_fp8_kv_loader(ctx);
-    rocke_attn_tiled_fp8_dequant_lds_to_bf16(&ld, src, dst, scale, buf_idx);
 }
 
 /* ===================================================================== *

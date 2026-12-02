@@ -48,7 +48,6 @@ from kernels.common._attention_tiled_shared import (
     Fp8KvSyncLoader,
     Tiled2DSpecMixin,
     TiledLaneMap,
-    dequant_fp8_lds_to_bf16,
     fast_paged_kv_blocks,
     mfma_32x32_c_col,
     mfma_32x32_c_row,
@@ -3276,12 +3275,11 @@ def build_unified_attention_2d_tiled(
     #      this is the same capped 1-dword (4 bytes/lane) width as the bf16
     #      path (CDNA3 load-to-LDS limit); each lane moves 4 fp8 elements
     #      vs 2 bf16 halves, so fp8 needs half the bf16 call count.
-    #   2. `_dequant_fp8_lds_to_bf16` runs in the kv loop, after the
-    #      ``s_waitcnt vmcnt=0; s_barrier`` that publishes the fp8
-    #      bytes. Each thread reads 8 fp8 from the fp8 slab, applies
-    #      ``cvt_fp8_to_f32 * scale -> bf16``, writes 8 bf16 to the
-    #      regular K_lds / V_lds slab. The dequant is LDS-to-LDS so it
-    #      runs at LDS throughput (no HBM stall).
+    #   2. An LDS->LDS dequant (fp8 slab -> K_lds / V_lds) was meant to
+    #      follow the ``s_waitcnt vmcnt=0; s_barrier`` that publishes
+    #      the fp8 bytes. It never gained a caller and was removed
+    #      (AICK-2946); the kv loop uses the sync loader below or the
+    #      native fp8-MFMA loaders.
     #
     # This replaces the round-1 sync path (`_issue_fp8_dequant_loads`)
     # which issued `global_load_vN(FP8, n=8)` per chunk and blocked the
@@ -3382,30 +3380,14 @@ def build_unified_attention_2d_tiled(
                     coherency=kv_cache_aux,
                 )
 
-        # The dequant step distributes T*HD elements across THREADS in
-        # 8-element chunks (matches the existing fp8_chunks_per_thread
-        # layout). Each thread reads 8 fp8 from K_fp8_lds, applies the
-        # dequant chain, and writes 8 bf16 to K_lds. The K_lds layout is
-        # exactly what the bf16 async DMA produces, so the rest of the
-        # kernel (Q gather, QK MFMA, PV MFMA) is identical to bf16.
-        fp8_dequant_elems_per_chunk = 8
-        fp8_dequant_total_chunks = (T * HD) // fp8_dequant_elems_per_chunk
+        # Admission check kept from the removed LDS->LDS dequant step:
+        # T*HD must split into 8-element chunks evenly across THREADS.
+        # Stricter than the async loader's own check when it picks a
+        # 1-dword payload, so dropping it could admit new specs.
+        fp8_dequant_total_chunks = (T * HD) // 8
         assert fp8_dequant_total_chunks % THREADS == 0, (
             f"fp8 dequant: total chunks {fp8_dequant_total_chunks} must be "
             f"divisible by THREADS={THREADS}"
-        )
-        fp8_dequant_chunks_per_thread = fp8_dequant_total_chunks // THREADS
-        fp8_cols_per_row = HD // fp8_dequant_elems_per_chunk
-
-        _dequant_fp8_lds_to_bf16 = functools.partial(
-            dequant_fp8_lds_to_bf16,
-            b,
-            tid=tid,
-            threads=THREADS,
-            dtype=dtype,
-            elems_per_chunk=fp8_dequant_elems_per_chunk,
-            chunks_per_thread=fp8_dequant_chunks_per_thread,
-            cols_per_row=fp8_cols_per_row,
         )
 
     # ---------------- FP8 K/V cache: sync dequant loader (round 1, kept as fallback) ----------------

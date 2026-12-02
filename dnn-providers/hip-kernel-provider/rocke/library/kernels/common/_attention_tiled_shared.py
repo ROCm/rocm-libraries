@@ -35,7 +35,6 @@ __all__ = [
     "TiledDtypeIrMixin",
     "TiledGqaMixin",
     "TiledLaneMap",
-    "dequant_fp8_lds_to_bf16",
     "fast_paged_kv_blocks",
     "load_page_id_window",
     "mfma_16x16_c_row",
@@ -600,57 +599,6 @@ def fast_paged_kv_blocks(
         for blk in range(2)
     )
     return block0, block1
-
-
-def dequant_fp8_lds_to_bf16(
-    b: IRBuilder,
-    buf_idx: Value,
-    scale: Value,
-    fp8_lds,
-    bf16_lds,
-    bf16_buf: Value,
-    *,
-    tid: Value,
-    threads: int,
-    dtype: Type,
-    elems_per_chunk: int,
-    chunks_per_thread: int,
-    cols_per_row: int,
-) -> None:
-    """LDS->LDS dequant: fp8 -> f32 * scale -> bf16.
-
-    `buf_idx` selects the fp8 source buffer (for K, the active
-    double-buffer slot; for V, always 0).
-    `bf16_buf` selects the bf16 destination buffer (for K, always
-    0 since FP8 path single-buffers the bf16 K_lds; for V, 0).
-    """
-    for c in range(chunks_per_thread):
-        chunk_id = b.add(b.mul(b.const_i32(c), b.const_i32(threads)), tid)
-        row = b.div(chunk_id, b.const_i32(cols_per_row))
-        col = b.mul(
-            b.mod(chunk_id, b.const_i32(cols_per_row)),
-            b.const_i32(elems_per_chunk),
-        )
-        fp8_vec = b.smem_load_vN(
-            fp8_lds,
-            buf_idx,
-            row,
-            col,
-            dtype=FP8E4M3,
-            n=elems_per_chunk,
-        )
-        dequanted = []
-        for i in range(elems_per_chunk):
-            fp8_v = b.vec_extract(fp8_vec, i)
-            f32_v = b.fmul(b.cvt_fp8_to_f32(fp8_v), scale)
-            dequanted.append(b.cast_f32_to(f32_v, dtype))
-        packed = b.vec_pack(dequanted, dtype)
-        b.smem_store_vN(
-            bf16_lds,
-            [bf16_buf, row, col],
-            packed,
-            elems_per_chunk,
-        )
 
 
 def load_page_id_window(

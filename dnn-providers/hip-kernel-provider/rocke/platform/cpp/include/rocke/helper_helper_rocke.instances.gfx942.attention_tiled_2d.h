@@ -16,11 +16,9 @@
  *   (config constants derived in build_*)       rocke_unified_attention_2d_tiled_config_from_spec
  *   build_unified_attention_2d_tiled            rocke_build_unified_attention_2d_tiled_scalar
  *
- * The two ``_mfma_32x32_c_*`` helpers reproduce the Python builder-call
- * sequence byte-faithfully (same ops, same order, same operands), routing the
- * 32x32x16 C-warp ``TileDistribution.calculate_x`` through
- * rocke_tile_distribution_calculate_x exactly as the Python drives
- * ``_C32_DIST.calculate_x``.
+ * The 32x32x16 C-layout helpers this header used to declare are now the
+ * arch-neutral ``rocke__mfma_32x32_c_row`` / ``rocke__mfma_32x32_c_col`` (and
+ * their ``C32_DIST`` cache) in rocke/instance_attention_tiled_common_internal.h.
  *
  * ``rocke_attention_tiled_2d_spec_t`` is a structural mirror of the Python
  * dataclass: every field carries its Python default (materialised by

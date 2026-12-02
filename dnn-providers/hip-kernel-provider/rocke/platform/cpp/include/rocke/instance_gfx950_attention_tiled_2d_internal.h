@@ -25,8 +25,8 @@
  *     fast paged-KV:   _fast_paged_kv_blocks (1550), _fast_paged_kv_voff (1573)
  *     K/V loaders:     _issue_k_load_runtime (1631), _issue_v_load_runtime (1691),
  *                      _issue_k (2184), _issue_v (2204), _read_k8_mfma_operand
- *     fp8 K/V cache:   _issue_kv_fp8_async_load (1798), _dequant_fp8_lds_to_bf16 (1870),
- *                      _issue_fp8_dequant_loads (1928), _issue_k_fp8_mfma_async (2050),
+ *     fp8 K/V cache:   _issue_kv_fp8_async_load (1798), _issue_fp8_dequant_loads (1928),
+ *                      _issue_k_fp8_mfma_async (2050),
  *                      _issue_v_fp8_mfma_async (2106), _issue_v_fp8_mfma_stripe (2143)
  *     KV-loop body:    _emit_kv_body (2494) with inner _apply_transposed_pv_regs (3234)
  *
@@ -546,11 +546,6 @@ rocke_value_t* rocke_gfx950_attn2d_read_k8_mfma_operand(rocke_gfx950_attn2d_buil
 void rocke_gfx950_attn2d_emit_fp8_async_preloop_setup(rocke_gfx950_attn2d_build_ctx_t* ctx);
 void rocke_gfx950_attn2d_issue_kv_fp8_async_load(rocke_gfx950_attn2d_build_ctx_t* ctx,
                                                  rocke_value_t* kv_tile_idx,
-                                                 rocke_value_t* buf_idx);
-void rocke_gfx950_attn2d_dequant_fp8_lds_to_bf16(rocke_gfx950_attn2d_build_ctx_t* ctx,
-                                                 rocke_value_t* src,
-                                                 rocke_value_t* dst,
-                                                 rocke_value_t* scale,
                                                  rocke_value_t* buf_idx);
 /* Python _issue_fp8_dequant_loads(kv_tile_idx, buf_idx, lds_token). is_v selects
  * the "V" slab (value src + v_scale + V_lds); false selects "K". */
