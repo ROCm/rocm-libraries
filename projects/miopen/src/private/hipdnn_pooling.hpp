@@ -81,9 +81,9 @@ namespace hipdnn {
 //     fails with "No engine configurations available" and the call is declined.
 //     An engine that took INT8 would serve it with no change here.
 //   - the image has more positions than the index type holds: 255 or more for
-//     Uint8, over INT32_MAX for Uint32. MIOpen refuses the forward call itself
-//     when the index cannot count the positions, so this reaches only backward
-//     and Uint32.
+//     Uint8, over INT32_MAX for Uint32. MIOpen refuses a forward call whose index type
+//     cannot count the positions, so for Uint8 this decline is reached on backward only,
+//     where MIOpen checks nothing.
 // - A pointer that is not 16-byte aligned: x, y, dy or dx, or the workspace of a
 //   call that uses it. MIOpen takes any pointer, so a workspace cut from the
 //   middle of a larger buffer is served natively. hipDNN's backend refuses a
