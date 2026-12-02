@@ -12,4 +12,5 @@
 set(STINKYTOFU_ALL_ARCHS
     Gfx1250
     Gfx1250v0
+    Gfx1251
 )

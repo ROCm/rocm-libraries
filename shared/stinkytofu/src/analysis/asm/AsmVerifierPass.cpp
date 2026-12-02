@@ -108,6 +108,8 @@ static bool canUseLessOperand(const StinkyInstruction* inst) {
     if (inst->getUnifiedOpcode() == GFX::tensor_store_from_lds) return true;
     if (inst->getUnifiedOpcode() == GFX::s_delay_alu) return true;
     if (inst->getUnifiedOpcode() == GFX::s_wait_alu) return true;
+    if (inst->getUnifiedOpcode() == GFX::v_nop) return true;
+    if (inst->getUnifiedOpcode() == GFX::s_wait_alu) return true;
     return false;
 }
 

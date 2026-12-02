@@ -82,6 +82,38 @@ class PackData_F16(PackData):
                             comment="Pack with neighbor"))
         return module
 
+class PackData_F16C(PackData):
+    kernel = {"ProblemType": {"ComputeDataType": DataType(DataTypeEnum.ComplexFloat),
+                              "DestDataType": DataType(DataTypeEnum.ComplexHalf)}}
+
+    def __call__(self, gwvw, destIdx, elementSumIdx, inputPrefix="", prefixOffset=0):
+        module = Module("PackData F16C")
+        for vi in range(gwvw):
+            # The indices here are logical complex values. Each source uses
+            # two physical f32 VGPRs; each packed output uses one dword.
+            srcReal = formatting(2 * (elementSumIdx + vi), inputPrefix, prefixOffset)
+            srcImag = formatting(2 * (elementSumIdx + vi) + 1, inputPrefix, prefixOffset)
+            module.add(VCvtPkF32toF16(dst=vgpr(2 * destIdx + vi),
+                                      src0=vgpr(srcReal), src1=vgpr(srcImag),
+                                      comment="pack complex fp16 real low, imag high"))
+        return module
+
+
+class PackData_BF16C(PackData):
+    kernel = {"ProblemType": {"ComputeDataType": DataType(DataTypeEnum.ComplexFloat),
+                              "DestDataType": DataType(DataTypeEnum.ComplexBFloat16)}}
+
+    def __call__(self, gwvw, destIdx, elementSumIdx, inputPrefix="", prefixOffset=0):
+        module = Module("PackData BF16C")
+        for vi in range(gwvw):
+            srcReal = formatting(2 * (elementSumIdx + vi), inputPrefix, prefixOffset)
+            srcImag = formatting(2 * (elementSumIdx + vi) + 1, inputPrefix, prefixOffset)
+            module.add(VCvtPkF32toBF16(dst=vgpr(2 * destIdx + vi),
+                                       src0=vgpr(srcReal), src1=vgpr(srcImag),
+                                       comment="pack complex bf16 real low, imag high"))
+        return module
+
+
 class PackData_BF16(PackData):
     kernel = {"ProblemType": {"ComputeDataType": DataType(DataTypeEnum.Float), "DestDataType": DataType(DataTypeEnum.BFloat16)}}
     def __call__(self, gwvw, destIdx, elementSumIdx, bf16CVTVgprStruct, tmpS01, laneSGPRC, tmpVgpr=None, inputPrefix="", prefixOffset=0):

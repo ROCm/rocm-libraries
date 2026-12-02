@@ -363,6 +363,19 @@ namespace TensileLite
             }
         };
 
+        template <typename T>
+        struct Transform<ComplexLowPrecision<T>>
+        {
+            inline static ComplexLowPrecision<T> Input(ComplexLowPrecision<T> val, bool conj)
+            {
+                if(!conj)
+                    return val;
+                // Conjugation is done in complex f32 after unpacking both components.
+                return ComplexLowPrecision<T>(
+                    std::conj(static_cast<std::complex<float>>(val)));
+            }
+        };
+
         template <typename Accumulator,
                   typename MathOpAccum = Accumulator,
                   typename TypeL,
@@ -645,6 +658,8 @@ namespace TensileLite
             case rocisa::DataType::XFloat32:
             case rocisa::DataType::ComplexFloat:
             case rocisa::DataType::ComplexDouble:
+            case rocisa::DataType::ComplexHalf:
+            case rocisa::DataType::ComplexBFloat16:
             case rocisa::DataType::Int8x4:
             case rocisa::DataType::Count:
             case rocisa::DataType::Float8BFloat8:
@@ -759,6 +774,8 @@ namespace TensileLite
             case rocisa::DataType::XFloat32:
             case rocisa::DataType::ComplexFloat:
             case rocisa::DataType::ComplexDouble:
+            case rocisa::DataType::ComplexHalf:
+            case rocisa::DataType::ComplexBFloat16:
             case rocisa::DataType::Int8x4:
             case rocisa::DataType::Int64:
             case rocisa::DataType::Count:
@@ -808,6 +825,8 @@ namespace TensileLite
                 break;
             case rocisa::DataType::ComplexFloat:
             case rocisa::DataType::ComplexDouble:
+            case rocisa::DataType::ComplexHalf:
+            case rocisa::DataType::ComplexBFloat16:
                 break;
             case rocisa::DataType::Int8x4:
             {
@@ -3047,6 +3066,18 @@ namespace TensileLite
                 return ReferenceSolution<TypedGemm_Z_Z_Z>::SolveCPU(
                     problem, inputs, elementsToValidate);
             }
+            case TypedGemm_CH_CH_C::TypeId():
+                return ReferenceSolution<TypedGemm_CH_CH_C, std::complex<float>>::SolveCPU(
+                    problem, inputs, elementsToValidate);
+            case TypedGemm_CH_C_C::TypeId():
+                return ReferenceSolution<TypedGemm_CH_C_C, std::complex<float>>::SolveCPU(
+                    problem, inputs, elementsToValidate);
+            case TypedGemm_CBF_CBF_C::TypeId():
+                return ReferenceSolution<TypedGemm_CBF_CBF_C, std::complex<float>>::SolveCPU(
+                    problem, inputs, elementsToValidate);
+            case TypedGemm_CBF_C_C::TypeId():
+                return ReferenceSolution<TypedGemm_CBF_C_C, std::complex<float>>::SolveCPU(
+                    problem, inputs, elementsToValidate);
             case TypedGemm_H_H_H::TypeId():
             {
                 if(isHPA)

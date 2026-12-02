@@ -46,6 +46,21 @@ class HwInstDescTest : public ::testing::Test {
     }
 };
 
+class HwInstDescGfx1251Test : public ::testing::Test {
+   protected:
+    GfxArchID arch;
+
+    void SetUp() override {
+        arch = getGfxArchID(12, 5, 1);
+    }
+
+    const HwInstDesc* getDescByMnemonic1251(const std::string& mnemonic) {
+        uint16_t isaOp = getMnemonicToIsaOpcode(mnemonic, arch);
+        if (isaOp == GFX::INVALID) return nullptr;
+        return getMCIDByIsaOp(isaOp, arch);
+    }
+};
+
 // ---------------------------------------------------------------------------
 // VOP2: v_add_f32 — basic vector ALU, 32-bit encoding, promotable to VOP3
 // ---------------------------------------------------------------------------
@@ -328,6 +343,16 @@ TEST_F(HwInstDescTest, WMMA_XDL_F32_16x16x32_F16) {
 // ---------------------------------------------------------------------------
 TEST_F(HwInstDescTest, WMMA_NonXDL_F32_16x16x4_F32) {
     auto* desc = getDescByMnemonic("v_wmma_f32_16x16x4_f32");
+    ASSERT_NE(desc, nullptr);
+    EXPECT_TRUE(desc->has(IF_WMMA));
+    EXPECT_FALSE(desc->has(IF_WMMA_XDL));
+}
+
+// ---------------------------------------------------------------------------
+// gfx1251 FP64 WMMA: v_wmma_f64_16x16x4_f64 (not present on gfx1250)
+// ---------------------------------------------------------------------------
+TEST_F(HwInstDescGfx1251Test, WMMA_F64_16x16x4_F64) {
+    auto* desc = getDescByMnemonic1251("v_wmma_f64_16x16x4_f64");
     ASSERT_NE(desc, nullptr);
     EXPECT_TRUE(desc->has(IF_WMMA));
     EXPECT_FALSE(desc->has(IF_WMMA_XDL));

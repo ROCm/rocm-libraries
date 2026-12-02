@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -1699,6 +1700,97 @@ TEST(LogicalToAsmComprehensive, MfmaInstructionLowering) {
                   << archTest.archName << " Summary: " << passedTests << "/" << totalTests
                   << " MFMA lowering tests passed\n";
     }
+}
+
+/**
+ * MFMA negate modifiers: MFMAData.neg sets the A/B bits, MFMAData.negAcc sets
+ * only the accumulator bit. The two are exclusive (see MfmaNegAccRejected).
+ */
+TEST(LogicalToAsmComprehensive, MfmaNegateModifierLowering) {
+    struct NegTestCase {
+        bool neg;
+        bool negAcc;
+        std::array<uint8_t, 3> expectedNegLo;
+        uint8_t expectedNumSrcs;
+    };
+
+    std::vector<NegTestCase> testCases = {
+        {false, false, {0, 0, 0}, 0},
+        {true, false, {1, 1, 0}, 2},
+        {false, true, {0, 0, 1}, 3},
+    };
+
+    for (const auto& testCase : testCases) {
+        SCOPED_TRACE("neg=" + std::to_string(testCase.neg) +
+                     " negAcc=" + std::to_string(testCase.negAcc));
+
+        Function func("kernel");
+        BasicBlock* bb = func.createBasicBlock("test");
+
+        PassManager pm;
+        GemmTileConfig config;
+        config.arch = {12, 5, 0};
+        pm.setGemmTileConfig(config);
+
+        LogicalInstruction* mfmaInst = MFMA("bf16", "f32", 16, 16, 32, 1, false,
+                                            vgpr(0),   // acc
+                                            vgpr(4),   // a
+                                            vgpr(8));  // b
+        ASSERT_NE(mfmaInst->asMFMA(), nullptr);
+        mfmaInst->asMFMA()->neg = testCase.neg;
+        mfmaInst->asMFMA()->negAcc = testCase.negAcc;
+
+        bb->appendIR(static_cast<IRBase*>(mfmaInst));
+
+        pm.addPass(createCompositeInstructionLoweringPass());
+        pm.addPass(createToStinkyAsmPass());
+        pm.run(func);
+
+        std::vector<StinkyInstruction*> lowered;
+        for (BasicBlock& block : func)
+            for (IRBase& ir : block)
+                if (auto* inst = dyn_cast<StinkyInstruction>(&ir)) lowered.push_back(inst);
+
+        ASSERT_EQ(lowered.size(), size_t{1});
+        ASSERT_NE(lowered[0]->getHwInstDesc(), nullptr);
+        EXPECT_EQ(std::string(lowered[0]->getHwInstDesc()->mnemonic), "v_wmma_f32_16x16x32_bf16");
+
+        const MFMAModifiers* mod = lowered[0]->getModifier<MFMAModifiers>();
+        ASSERT_NE(mod, nullptr);
+        EXPECT_EQ(mod->negBits.numSrcs, testCase.expectedNumSrcs);
+        EXPECT_EQ(mod->negBits.negLo, testCase.expectedNegLo);
+        EXPECT_FALSE(mod->negBits.hasNegHi());
+    }
+}
+
+/**
+ * negAcc is refused together with neg and on an accumulator other than f16,
+ * bf16 or f32; the lowering aborts instead of dropping one of the two.
+ */
+TEST(LogicalToAsmComprehensiveDeathTest, MfmaNegAccRejected) {
+    auto lower = [](const std::string& instType, const std::string& accType, int k, bool neg) {
+        Function func("kernel");
+        BasicBlock* bb = func.createBasicBlock("test");
+
+        PassManager pm;
+        GemmTileConfig config;
+        config.arch = {12, 5, 0};
+        pm.setGemmTileConfig(config);
+
+        LogicalInstruction* mfmaInst =
+            MFMA(instType, accType, 16, 16, k, 1, false, vgpr(0), vgpr(4), vgpr(8));
+        mfmaInst->asMFMA()->neg = neg;
+        mfmaInst->asMFMA()->negAcc = true;
+        bb->appendIR(static_cast<IRBase*>(mfmaInst));
+
+        pm.addPass(createCompositeInstructionLoweringPass());
+        pm.addPass(createToStinkyAsmPass());
+        pm.run(func);
+    };
+
+    EXPECT_DEATH(lower("bf16", "f32", 32, true), "negAcc cannot be combined with neg");
+    EXPECT_DEATH(lower("iu8", "i32", 64, false),
+                 "negAcc needs a WMMA with an f16, bf16 or f32 accumulator");
 }
 
 // ==============================================================================
