@@ -47,6 +47,19 @@ public:
     {
         return {};
     }
+
+    // True when the generator has a walk. Walk case k sits at position counts[full] + k.
+    virtual bool walks() const
+    {
+        return false;
+    }
+
+    // Writes walk case k to `out`. Call it only after next() ends the list. Returns false when
+    // the generator finds no walk case k.
+    virtual bool walkCase(std::uint64_t /*k*/, Case& /*out*/)
+    {
+        return false;
+    }
 };
 
 // From `base`, pairwise over common values (size classes are values too, so common means small
@@ -64,7 +77,10 @@ inline constexpr const char* SETTINGS_STEPWISE_NEAR_BASE = "settings_stepwise_ne
 // values. Each case stays within the cost limit of its tier. Each tier above quick runs both
 // steps again under its larger limit. A value or pair that had to shrink to fit the tier below
 // then gets a larger case. A tier ends when no other case fits, and the next tier starts at once.
-// The list ends with the full tier.
+// The list ends with the full tier. No tier holds a walk case. The walk starts at the full tier's
+// count. Walk case k depends only on the model's seed, k and the keys of the list. Each walk case
+// takes one value per shape setting, drawn uniformly. It stays within the full tier's cost limit,
+// and its key is not in the list. The walk is robustness fuzzing, not production coverage.
 inline constexpr const char* SHAPES_AT_BASE = "shapes_at_base";
 
 // The settings_stepwise_near_base generator. Goes through the tiers quick, standard, comprehensive
@@ -102,8 +118,10 @@ std::uint64_t tierStart(CaseGenerator& generator, const TierCounts& counts, std:
 // run stops after range.end - range.begin cases, when `visit` returns false, or when the
 // generator ends. A range that ends at or before counts[tier] also stops at the end of the tier.
 // Writes a shortfall line to `err` for a tier that the generator ends early and for a generator
-// that ends before the run does. With a non-empty `reportDir`, then writes the generator's
-// never-fit values there (writeNeverFitReport).
+// that ends before the run does, unless the generator has a walk. The walk continues at position
+// counts[full] when the range reaches it. Positions between the end of the list and the walk hold
+// no case. The walk does not build the cases before index `firstSelected`. With a non-empty
+// `reportDir`, then writes the generator's never-fit values there (writeNeverFitReport).
 void forEachGenerated(CaseGenerator& generator,
                       const std::string& name,
                       const TierCounts& counts,
@@ -111,6 +129,7 @@ void forEachGenerated(CaseGenerator& generator,
                       const PositionRange& range,
                       const std::filesystem::path& reportDir,
                       std::ostream& err,
-                      const std::function<bool(std::uint64_t, const Case&)>& visit);
+                      const std::function<bool(std::uint64_t, const Case&)>& visit,
+                      std::uint64_t firstSelected = 0);
 
 } // namespace hipdnn_integration_tests::model_runner

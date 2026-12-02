@@ -60,6 +60,10 @@ hipdnn_model_runner_tests --op sdpa_fwd --tier quick \
   the same model and base ends the tier at the same position. `--increment` starts at that
   position. In an `--increment` run, position 0 is that first case, and the pins come after the
   tier's count.
+- `shapes_at_base` has a seeded walk after its list. No tier holds walk cases. Walk positions
+  start at the full tier's count. Run them with `--tier full --start S --count N`. The model's
+  seed selects the walk. The walk is robustness fuzzing over the model's values, not production
+  coverage.
 - `--list` prints the cases and runs nothing. `--list-file <path>` writes them to a file.
 - `--start S --count N` runs N positions from position S.
 - `--engine GPU_REF` runs the GPU reference as the engine under test.

@@ -1788,6 +1788,163 @@ TEST(TestModelRunnerShapesGenerator, PairsThatACappedTierDidNotReachGrowInTheNex
 namespace
 {
 
+// The cases of a full-tier run of the shapes generator over positions [0, end), from position
+// `start` on, with the generator's phase. `err` holds std::cerr and the runner's lines.
+struct WalkRun
+{
+    std::map<std::uint64_t, mr::Case> cases;
+    std::map<std::uint64_t, std::string> phases;
+    std::string err;
+};
+
+WalkRun walkRun(const mr::Model& model,
+                const mr::Case& base,
+                std::uint64_t start,
+                std::uint64_t end,
+                std::uint64_t firstSelected)
+{
+    WalkRun run;
+    std::ostringstream err;
+    ::testing::internal::CaptureStderr();
+    const auto generator = mr::makeGenerator(mr::SHAPES_AT_BASE, model, base);
+    mr::forEachGenerated(
+        *generator,
+        "unit",
+        model.tierCounts,
+        3,
+        mr::PositionRange{0, end},
+        {},
+        err,
+        [&](std::uint64_t j, const mr::Case& c) {
+            if(j >= start)
+            {
+                run.cases[j] = c;
+                run.phases[j] = generator->phase();
+            }
+            return true;
+        },
+        firstSelected);
+    run.err = ::testing::internal::GetCapturedStderr() + err.str();
+    return run;
+}
+
+} // namespace
+
+TEST(TestModelRunnerShapesGenerator, RangePastTheFullCountReachesTheWalkAtTheFullCount)
+{
+    const mr::Model model = mr::parseModel(shapesModel(), "unit");
+    const mr::Case base = model.baseCase();
+    const ShapesRun list = runShapes(model, base);
+    const std::uint64_t full = model.tierCounts[3];
+    ASSERT_LT(list.cases.size(), full);
+
+    const WalkRun run = walkRun(model, base, 0, full + 20, 0);
+    EXPECT_EQ(run.cases.size(), list.cases.size() + 20);
+    for(std::size_t p = 0; p < list.cases.size(); ++p)
+    {
+        ASSERT_EQ(run.cases.count(p), 1u) << p;
+        EXPECT_EQ(run.cases.at(p), list.cases[p]) << p;
+        EXPECT_NE(run.phases.at(p), "walk") << p;
+    }
+    for(std::uint64_t k = 0; k < 20; ++k)
+    {
+        ASSERT_EQ(run.phases.count(full + k), 1u) << k;
+        EXPECT_EQ(run.phases.at(full + k), "walk") << k;
+    }
+    EXPECT_EQ(occurrences(run.err,
+                          "shape walk: positions from 400 (robustness fuzzing, not production "
+                          "coverage)\n"),
+              1u);
+    EXPECT_EQ(occurrences(run.err, "cases; the run needs"), 0u);
+
+    const WalkRun tier = walkRun(model, base, 0, full, 0);
+    EXPECT_EQ(tier.cases.size(), list.cases.size());
+    EXPECT_EQ(occurrences(tier.err, "shape walk"), 0u);
+    EXPECT_EQ(occurrences(tier.err, "cases; the run needs 400\n"), 1u);
+}
+
+TEST(TestModelRunnerShapesGenerator, EveryWalkCaseFitsTheFullCeilingAtTheBaseWithANewKey)
+{
+    std::string keys = SHAPE_KEYS;
+    replaceOnce(keys, "comprehensive: 512, full: 2048", "comprehensive: 128, full: 256");
+    const mr::Model model = mr::parseModel(shapesModel(keys), "unit");
+    for(const char* baseName : {"", "masked"})
+    {
+        SCOPED_TRACE(baseName);
+        const mr::Case base = model.baseCase(baseName);
+        std::set<std::uint64_t> listed;
+        for(const mr::Case& c : runShapes(model, base).cases)
+        {
+            listed.insert(mr::caseKeyOf(model, c));
+        }
+        const WalkRun run = walkRun(model, base, 400, 700, 0);
+        ASSERT_EQ(run.cases.size(), 300u) << run.err;
+        for(const auto& [p, c] : run.cases)
+        {
+            EXPECT_EQ(mr::firstViolatedRule(model, c), -1) << mr::caseValues(model, c);
+            EXPECT_LE(mr::caseCost(model, c), 256) << p;
+            for(const char* axis : {"layout", "mask", "mask_kind"})
+            {
+                const auto a = static_cast<std::size_t>(model.axisIndex(axis));
+                EXPECT_EQ(c[a], base[a]) << axis;
+            }
+            EXPECT_EQ(listed.count(mr::caseKeyOf(model, c)), 0u) << p;
+        }
+    }
+}
+
+TEST(TestModelRunnerShapesGenerator, WalkCaseIsTheSameWhenTheRunSkipsTheEarlierOnes)
+{
+    const mr::Model model = mr::parseModel(shapesModel(), "unit");
+    const mr::Case base = model.baseCase();
+    const std::uint64_t full = model.tierCounts[3];
+    const WalkRun all = walkRun(model, base, full, full + 10500, 0);
+    ASSERT_EQ(all.cases.size(), 10500u);
+    for(const std::uint64_t first : {full, full + 3, full + 10001, full + 10495})
+    {
+        SCOPED_TRACE(first);
+        const WalkRun skipped = walkRun(model, base, first, first + 5, first);
+        ASSERT_EQ(skipped.cases.size(), 5u);
+        EXPECT_EQ(skipped.cases.begin()->first, first);
+        for(const auto& [p, c] : skipped.cases)
+        {
+            EXPECT_EQ(c, all.cases.at(p)) << p;
+        }
+    }
+}
+
+TEST(TestModelRunnerShapesGenerator, TheSeedSelectsTheWalk)
+{
+    const mr::Model seven = mr::parseModel(shapesModel(), "unit");
+    std::string text = shapesModel();
+    replaceOnce(text, "{seed: 7,", "{seed: 8,");
+    const mr::Model eight = mr::parseModel(text, "unit");
+    const WalkRun first = walkRun(seven, seven.baseCase(), 400, 450, 0);
+    const WalkRun again = walkRun(seven, seven.baseCase(), 400, 450, 0);
+    const WalkRun other = walkRun(eight, eight.baseCase(), 400, 450, 0);
+    ASSERT_EQ(first.cases.size(), 50u);
+    EXPECT_EQ(first.cases, again.cases);
+    EXPECT_NE(first.cases, other.cases);
+}
+
+TEST(TestModelRunnerShapesGenerator, WalkEndsWhenTheListHoldsEveryCase)
+{
+    const mr::Model model = mr::parseModel(
+        shapesModel("shape_axes: [heads, size_class]\n"
+                    "cost: {expression: \"S * H\", limits: {quick: 32, standard: 64, "
+                    "comprehensive: 512, full: 2048}}\n"),
+        "unit");
+    const mr::Case base = model.baseCase();
+    EXPECT_EQ(runShapes(model, base).cases.size(), 9u);
+    const WalkRun run = walkRun(model, base, 400, 405, 0);
+    EXPECT_TRUE(run.cases.empty());
+    EXPECT_EQ(occurrences(run.err, "shape walk: no case at walk index 0 after 1000000 draws\n"),
+              1u);
+}
+
+namespace
+{
+
 // Gives position p as the case {p}. Ends the tiers in `ends` after the given count of their own
 // cases, and ends the list after `total` cases.
 class TierEndingGenerator final : public mr::CaseGenerator

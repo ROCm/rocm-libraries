@@ -1413,7 +1413,8 @@ void forEachGenerated(CaseGenerator& generator,
                       const PositionRange& range,
                       const std::filesystem::path& reportDir,
                       std::ostream& err,
-                      const std::function<bool(std::uint64_t, const Case&)>& visit)
+                      const std::function<bool(std::uint64_t, const Case&)>& visit,
+                      std::uint64_t firstSelected)
 {
     const std::uint64_t count = range.end - range.begin;
     const bool pastTier = range.end > counts[tier];
@@ -1432,6 +1433,18 @@ void forEachGenerated(CaseGenerator& generator,
                     << " at position " << p << " with " << used << " of its " << share
                     << " cases\n";
                 continue;
+            }
+            const std::uint64_t walkStart = counts.back();
+            if(range.end > walkStart && generator.walks())
+            {
+                for(j = std::max({j, walkStart - range.begin, firstSelected}); j < count; ++j)
+                {
+                    if(!generator.walkCase(range.begin + j - walkStart, c) || !visit(j, c))
+                    {
+                        break;
+                    }
+                }
+                break;
             }
             err << "shortfall: generator " << name << " gives " << p << " cases; the run needs "
                 << range.end << "\n";

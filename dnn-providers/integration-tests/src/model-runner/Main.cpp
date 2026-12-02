@@ -545,24 +545,26 @@ void forEachSelected(
     {
         const std::unique_ptr<mr::CaseGenerator> generator
             = mr::makeGenerator(options.generator, model, base, options.maxChanges);
-        mr::forEachGenerated(*generator,
-                             options.generator,
-                             model.tierCounts,
-                             tierIndexOf(options.tier),
-                             generated,
-                             options.reportDir,
-                             std::cerr,
-                             [&](std::uint64_t j, const mr::Case& c) {
-                                 if(selection.pastEnd(j))
-                                 {
-                                     return false;
-                                 }
-                                 if(selection.selects(j))
-                                 {
-                                     visit(j, c, "");
-                                 }
-                                 return true;
-                             });
+        mr::forEachGenerated(
+            *generator,
+            options.generator,
+            model.tierCounts,
+            tierIndexOf(options.tier),
+            generated,
+            options.reportDir,
+            std::cerr,
+            [&](std::uint64_t j, const mr::Case& c) {
+                if(selection.pastEnd(j))
+                {
+                    return false;
+                }
+                if(selection.selects(j))
+                {
+                    visit(j, c, "");
+                }
+                return true;
+            },
+            selection.start);
     }
     for(std::uint64_t j = generatedCount; j < sequence.size() && !selection.pastEnd(j); ++j)
     {

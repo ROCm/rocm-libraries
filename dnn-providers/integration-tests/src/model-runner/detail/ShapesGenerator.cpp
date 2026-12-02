@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "model-runner/CaseScope.hpp"
+#include "model-runner/SplitMix64.hpp"
 #include "model-runner/detail/CaseBuilder.hpp"
 #include "model-runner/detail/CoverageSpace.hpp"
 #include "model-runner/detail/ShapesView.hpp"
@@ -25,6 +26,7 @@ namespace
 
 constexpr std::size_t TIERS = TIER_NAMES.size();
 constexpr std::size_t LAST_TIER = TIERS - 1;
+constexpr std::uint64_t WALK_ATTEMPTS = 1000000;
 
 using Value = std::vector<Assignment>;
 
@@ -323,6 +325,44 @@ struct Span
         }
     }
 
+    // One value of each setting, drawn uniformly. A one-axis child setting whose parent value
+    // does not hold it is left out.
+    Value walkDraw(SplitMix64& rng) const
+    {
+        Case drawn = builder.base();
+        std::vector<const Value*> picked;
+        for(const std::vector<Value>& options : values)
+        {
+            if(options.empty())
+            {
+                continue;
+            }
+            const Value& value = options[rng.below(options.size())];
+            for(const auto& [axis, v] : value)
+            {
+                drawn[idx(axis)] = v;
+            }
+            picked.push_back(&value);
+        }
+        Value fixed;
+        for(const Value* value : picked)
+        {
+            if(value->size() == 1)
+            {
+                const Axis& axis = view.axes[idx(value->front().first)];
+                if(axis.parent >= 0
+                   && (drawn[idx(axis.parent)] == INACTIVE
+                       || !axis.activatingParentValues[idx(drawn[idx(axis.parent)])]))
+                {
+                    drawn[idx(value->front().first)] = INACTIVE;
+                    continue;
+                }
+            }
+            fixed.insert(fixed.end(), value->begin(), value->end());
+        }
+        return fixed;
+    }
+
     void addItems(const Case& base)
     {
         std::vector<int> contexts;
@@ -497,6 +537,41 @@ public:
                             + std::to_string(_model.costLimits[LAST_TIER]));
         }
         return lines;
+    }
+
+    bool walks() const override
+    {
+        return true;
+    }
+
+    // Draws until a case is valid, fits the full ceiling and has a key that the list does not
+    // hold.
+    bool walkCase(std::uint64_t k, Case& out) override
+    {
+        if(!_walkReported)
+        {
+            _walkReported = true;
+            std::cerr << "shape walk: positions from " << _model.tierCounts[LAST_TIER]
+                      << " (robustness fuzzing, not production coverage)\n";
+        }
+        const Span& s = *_spans.back();
+        const std::uint64_t limit = _model.costLimits[LAST_TIER];
+        const std::uint64_t stream = splitMix64(_model.seed + splitMix64(k));
+        for(std::uint64_t a = 0; a < WALK_ATTEMPTS; ++a)
+        {
+            SplitMix64 rng(splitMix64(stream + a));
+            Case c;
+            if(s.builder.buildWithRetries(s.walkDraw(rng), BuildLimits{}, 4, c)
+               && fits(caseCost(s.view, c), limit) && _seen.count(caseKeyOf(_model, c)) == 0)
+            {
+                _phase = "walk";
+                out = std::move(c);
+                return true;
+            }
+        }
+        std::cerr << "shape walk: no case at walk index " << k << " after " << WALK_ATTEMPTS
+                  << " draws\n";
+        return false;
     }
 
 private:
@@ -687,6 +762,7 @@ private:
     const char* _phase = "values";
     std::set<std::uint64_t> _seen;
     std::map<std::string, std::int64_t> _neverFit;
+    bool _walkReported = false;
 };
 
 } // namespace
