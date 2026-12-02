@@ -1,21 +1,22 @@
 # Oracle-free attention tests
 
 This suite launches the shipped dense attention kernels and checks them without
-a complete attention oracle. It has two lanes:
+a complete attention oracle. It has three lanes:
 
 | Lane | Checks | Verdict |
 |---|---|---|
 | Uniform probabilities ([Exposures](#exposures) to [Scope](#scope)) | masked attention on zero Q | every stored bit equals a closed form |
 | [Key-permutation relation](#key-permutation-relation) | unmasked attention on nonuniform scores | two launches agree within a derived bound |
+| [Coordinate codeword](README_codeword.md) | where masked attention on zero Q reads V and stores its output | every stored bit equals a closed form, and the guards on both sides of the output are unchanged |
 
 The uniform-probability lane sets Q to zero. Zero Q makes every legal score
 equal, so the softmax row for query `q` is uniform over its legal key set
 `A(q)`. Each expected output follows from legal-key arithmetic alone, rounded
 correctly into the subject dtype.
 
-A separate check on the same zero-Q launches, which tests where the kernel
-writes its output and that it writes nothing outside it, is described in
-[README_codeword.md](README_codeword.md).
+The coordinate-codeword lane also sets Q to zero. It tests where the kernel
+writes its output and that it leaves the guards around it unchanged, and is
+described in [README_codeword.md](README_codeword.md).
 
 ## Exposures
 

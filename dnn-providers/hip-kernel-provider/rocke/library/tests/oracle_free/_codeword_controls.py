@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import copy
 import importlib
-import math
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -47,7 +46,12 @@ from ._codeword_subject import (
     resolve_codeword_subject,
     run_codeword_case,
 )
-from ._dense_subject import DENSE_SUBJECTS, ResolvedDenseSubject, dense_runner_launch
+from ._dense_subject import (
+    DENSE_SUBJECTS,
+    ResolvedDenseSubject,
+    dense_runner_launch,
+    softmax_scale,
+)
 
 # One control per seam of the kill matrix. Every control but the last is emitted.
 CODEWORD_SUBJECT_CONTROLS = (
@@ -323,9 +327,7 @@ def run_row_bound_bypass(
         "out": layout.new_buffer(),
     }
     shipped_predicate = runner.supports_attention_dense
-    shipped_launch = dense_runner_launch(
-        arch, spec, scale=1.0 / math.sqrt(case.head_dim)
-    )
+    shipped_launch = dense_runner_launch(arch, spec, scale=softmax_scale(case))
 
     def launch(**buffers) -> None:
         runner.supports_attention_dense = lambda _spec, *, arch: shipped_predicate(
