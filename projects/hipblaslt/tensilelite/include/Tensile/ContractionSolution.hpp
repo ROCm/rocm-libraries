@@ -421,6 +421,17 @@ namespace TensileLite
     };
 
     /**
+     * Which of a launch's C and D operands go through the workspace, and whether
+     * its C/D strides are the packed workspace strides.
+     */
+    struct WorkspaceRouting
+    {
+        bool useWsC      = false;
+        bool useWsD      = false;
+        bool useWsStride = false;
+    };
+
+    /**
      * Thrown when a launch requests uniform summation order but the resolved
      * kernel configuration is not row-uniform. A distinct type so the rocblaslt
      * host layer can map it to rocblaslt_status_invalid_value; a generic
@@ -1167,6 +1178,10 @@ namespace TensileLite
                                                    Hardware const* hardware) const;
 
     private:
+        WorkspaceRouting workspaceRouting(size_t                          resolvedGlobalAccumulation,
+                                          size_t                          gsu,
+                                          PersistentLaunchSettings const& launch) const;
+
         void validateStreamKClusterDescriptor() const;
 
         [[nodiscard]] StreamK::ArgumentSlots
