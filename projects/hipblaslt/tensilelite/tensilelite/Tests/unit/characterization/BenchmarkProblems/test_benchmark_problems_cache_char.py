@@ -56,8 +56,7 @@ def test_cache_data_matches_false():
     assert M._cacheDataMatches(other, step) is False
 
 
-def test_contiguous_a_default_separates_legacy_cache():
-    from copy import deepcopy
+def test_internal_contiguous_a_is_not_a_benchmark_parameter():
     from tensilelite.BenchmarkStructs import BenchmarkProcess
 
     step = BenchmarkProcess(
@@ -66,11 +65,8 @@ def test_contiguous_a_default_separates_legacy_cache():
          "BenchmarkFinalParameters": [{"ProblemSizes": [{"Exact": [16, 16, 16]}]}]},
         False, gfxName="gfx1250",
     )[0]
-    assert step.constantParams["WaveTileContiguousA"] is False
-    legacy = deepcopy(step)
-    del legacy.constantParams["WaveTileContiguousA"]
-    assert M._computeCacheKey(step, ["gfx1250"]) != M._computeCacheKey(legacy, ["gfx1250"])
-    assert M._cacheDataMatches(_cache_dict(legacy), step) is False
+    assert "WaveTileContiguousA" not in step.constantParams
+    assert "_WaveTileContiguousA" not in step.constantParams
     assert M._cacheDataMatches(_cache_dict(step), step) is True
 
 

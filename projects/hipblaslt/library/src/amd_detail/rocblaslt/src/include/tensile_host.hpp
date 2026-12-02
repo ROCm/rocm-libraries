@@ -373,7 +373,8 @@ int tuningLastLaunchedIndexForTest();
  * enumeration, 3 throws after the first measured candidate, 4 stops the search
  * after the first measured candidate the way an expiring budget does, 5 makes
  * a configured budget read as already spent, 6 makes the device refuse the
- * scratch allocation; 0 restores normal behaviour.
+ * scratch allocation, 7 fails seeding the rotation blocks, 8 fails timing the
+ * instruction cache flush; 0 restores normal behaviour.
  */
 void tuningInjectFailureForTest(int stage);
 
@@ -415,10 +416,8 @@ size_t adaptiveReselectionCount(std::shared_ptr<void> gemmData);
 
 TensileLite::ContractionProblemGemm* ExtractProblemGemm(std::shared_ptr<void>);
 
-// Push the GemmPreference-supplied StreamK tile scheduling mode onto every
-// contraction problem currently carried by gemmData. Defined in
-// tensile_host.cpp because gemmData's concrete type
-// (TensileDataGemm / TensileDataGroupedGemm) only exists there.
+// Apply a C++ instance or preference scheduling mode to every contraction problem.
+// A negative mode leaves the existing problem setting unchanged.
 void applyStreamKTileSchedulingMode(std::shared_ptr<void>  gemmData,
                                 rocblaslt::RocGemmType gemmType,
                                 int32_t                mode);
