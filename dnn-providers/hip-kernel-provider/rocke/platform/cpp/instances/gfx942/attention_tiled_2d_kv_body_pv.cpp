@@ -599,9 +599,9 @@ void rocke_gfx942_attn2d_emit_pv_bucket(rocke_gfx942_attn2d_build_ctx_t* ctx,
                 rocke_value_t* acc32 = rocke_b_vec_pack(B, scaled, REGS_PER_LANE, F32);
                 for(int k = 0; k < ctx->T / 16; ++k)
                 {
-                    rocke_value_t* p_off32 = rocke_b_const_i32(B, k * 16);
-                    p_off32 = rocke_b_add(
-                        B, p_off32, rocke_b_mul(B, lane_half32, rocke_b_const_i32(B, 8)));
+                    rocke_value_t* p_off_base = rocke_b_const_i32(B, k * 16);
+                    rocke_value_t* p_off32 = rocke_b_add(
+                        B, p_off_base, rocke_b_mul(B, lane_half32, rocke_b_const_i32(B, 8)));
                     rocke_value_t* p_row32 = rocke_b_add(B, ctx->wave_row_base, lane_col32);
                     rocke_value_t* pidx[2] = {p_row32, p_off32};
                     rocke_value_t* A_p32 = rocke_b_smem_load_vN(B, ctx->P_lds, pidx, 2, DT, 8);

@@ -331,3 +331,54 @@ def test_a_local_lambda_that_emits_still_counts():
         "}\n"
     )
     assert _callees(src) == ["g"]
+
+
+def test_a_function_defined_in_the_file_shadows_a_like_named_one_elsewhere(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(ceo, "KNOWN_SITES", {})
+    (tmp_path / "global.cpp").write_text(
+        "V lane(E& e) { return rocke_b_const_i32(e.b, 1); }\n"
+    )
+    (tmp_path / "local.cpp").write_text(
+        "int lane(int n) { return n; }\n"
+        "void f(B* b) { x = scaled(b, lane(1), lane(2)); }\n"
+    )
+    assert ceo.scan([tmp_path]) == {}
+    (tmp_path / "local.cpp").write_text(
+        "void f(B* b) { x = scaled(b, lane(1), lane(2)); }\n"
+    )
+    found = ceo.scan([tmp_path])
+    assert [[s.callee for s in sites] for sites in found.values()] == [["scaled"]]
+
+
+def test_a_function_defined_in_the_file_that_emits_still_counts(tmp_path, monkeypatch):
+    monkeypatch.setattr(ceo, "KNOWN_SITES", {})
+    (tmp_path / "global.cpp").write_text("int lane(int n) { return n; }\n")
+    (tmp_path / "local.cpp").write_text(
+        "V lane(B* b) { return rocke_b_const_i32(b, 1); }\n"
+        "void f(B* b) { x = scaled(b, lane(b), lane(b)); }\n"
+    )
+    found = ceo.scan([tmp_path])
+    assert [[s.callee for s in sites] for sites in found.values()] == [["scaled"]]
+
+
+def test_host_lookups_do_not_inherit_an_emitter_through_a_shared_name(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(ceo, "KNOWN_SITES", {})
+    (tmp_path / "conv.hpp").write_text(
+        "V eq(B* b, V x, V y) { return rocke_b_cmp_eq(b, x, y); }\n"
+    )
+    (tmp_path / "sched.cpp").write_text(
+        "bool eq(const char* a, const char* b) { return a == b; }\n"
+        "struct G { int at(const char* k) const { return eq(k, name) ? 1 : 0; } };\n"
+    )
+    (tmp_path / "driver.cpp").write_text(
+        "int ival(const M& f, const char* k) { return atoi(f.at(k).c_str()); }\n"
+        "void run(const M& m, const M& f) {\n"
+        '    g(m.at("a"), m.at("b"));\n'
+        '    h(ival(f, "x"), ival(f, "y"));\n'
+        "}\n"
+    )
+    assert ceo.scan([tmp_path]) == {}

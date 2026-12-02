@@ -20,17 +20,21 @@
 # type and info helpers in NON_OP, or a function whose body emits. The second
 # set is derived from every function and member function defined in the scanned
 # trees, to a fixed point: a body that calls an emitting function emits too.
-# A lambda bound to a name (auto f = [&](...) { ... };) emits the same way, but
-# only within its own file, since its name is local: there it also shadows a
-# function of the same name defined elsewhere, so a lambda that emits nothing
-# is not mistaken for a like-named emitter in another file. A lambda body inside an
+# A function defined in a file is resolved there first: a call in that file to
+# a name the file defines uses the file's own definition, so a member such as
+# Ev::at that emits nothing is not mistaken for a like-named emitter elsewhere,
+# and a call to a name the file only declares uses every definition in the
+# trees. A lambda bound to a name (auto f = [&](...) { ... };) emits the same
+# way, but only within its own file, since its name is local, and shadows a
+# function of the same name defined elsewhere. A lambda body inside an
 # argument does not count, since it runs when the callee calls it, not while
 # the arguments are evaluated, unless the argument calls it on the spot
 # ([&] { ... }()).
 #
 # This is a lexical scan, not a C++ parser: comments, string literals and
-# preprocessor lines are ignored, functions are matched by name across files,
-# and an emitting call hidden behind a macro is not seen.
+# preprocessor lines are ignored, a call is matched to a function by name only
+# (a member call x.f(...) to the file's own f, if it defines one, whatever the
+# type of x), and an emitting call hidden behind a macro is not seen.
 #
 # It scans platform/cpp/, platform/tests/instances/parity/, library/cpp/ and
 # library/tests/parity/ (plus any --also directories) and fails on any site not
@@ -257,13 +261,51 @@ def _calls_an_op(names: Iterable[str]) -> bool:
     return any(n.startswith("rocke_b_") and n not in NON_OP for n in names)
 
 
+def _definitions(text: str) -> dict[str, set[str]]:
+    """{name: names called} of every function defined in text (stripped)."""
+    defs: dict[str, set[str]] = {}
+    for name, body in function_bodies(text):
+        defs.setdefault(name, set()).update(_CALL.findall(body))
+    return defs
+
+
+def _resolve(
+    files: list[dict[str, set[str]]], outer: frozenset[str] = frozenset()
+) -> tuple[frozenset[str], list[set[str]]]:
+    """(names that emit in some file, names that emit in each file).
+
+    files holds each file's _definitions. A call to a name a file defines is
+    resolved to that file's definitions; any other call to every definition,
+    and to outer, which adds names that count as emitting."""
+    local: list[set[str]] = [set() for _ in files]
+    anywhere = set(outer)
+    changed = True
+    while changed:
+        changed = False
+        for defs, emitting in zip(files, local):
+            for name, calls in defs.items():
+                if name in emitting:
+                    continue
+                if _calls_an_op(calls) or any(
+                    (c in emitting) if c in defs else (c in anywhere) for c in calls
+                ):
+                    emitting.add(name)
+                    anywhere.add(name)
+                    changed = True
+    return frozenset(anywhere), local
+
+
+def _seen_from(
+    defs: dict[str, set[str]], emitting: set[str], anywhere: frozenset[str]
+) -> frozenset[str]:
+    """Names that count as emitting in a file: its own definitions decide for
+    the names it defines."""
+    return frozenset((anywhere - defs.keys()) | emitting)
+
+
 def emitting_functions(texts: Iterable[str]) -> frozenset[str]:
     """Names of the functions in texts (stripped sources) whose bodies emit."""
-    callees: dict[str, set[str]] = {}
-    for text in texts:
-        for name, body in function_bodies(text):
-            callees.setdefault(name, set()).update(_CALL.findall(body))
-    return _derive(callees, set())
+    return _resolve([_definitions(t) for t in texts])[0]
 
 
 def _with_local_lambdas(text: str, emitters: frozenset[str]) -> frozenset[str]:
@@ -319,7 +361,9 @@ def find_sites(src: str, emitters: frozenset[str] = frozenset()) -> list[Site]:
     emitters adds functions to count as emitting; by default only rocke_b_*
     calls (and functions defined in src) do."""
     text = strip_source(src)
-    return _sites(text, emitters | emitting_functions([text]))
+    defs = _definitions(text)
+    anywhere, (emitting,) = _resolve([defs], frozenset(emitters))
+    return _sites(text, _seen_from(defs, emitting, anywhere))
 
 
 def _display(path: Path) -> str:
@@ -342,10 +386,11 @@ def scan(roots: Iterable[Path]) -> dict[str, list[Site]]:
     texts = {
         p: strip_source(p.read_text(encoding="utf-8", errors="replace")) for p in paths
     }
-    emitters = emitting_functions(texts.values())
+    defs = {path: _definitions(text) for path, text in texts.items()}
+    anywhere, emitting = _resolve(list(defs.values()))
     found = {}
-    for path, text in texts.items():
-        sites = _sites(text, emitters)
+    for (path, text), file_emitting in zip(texts.items(), emitting):
+        sites = _sites(text, _seen_from(defs[path], file_emitting, anywhere))
         if sites:
             found[_display(path)] = sites
     return found
