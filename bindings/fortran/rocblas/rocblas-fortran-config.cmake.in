@@ -38,7 +38,7 @@ set(_rocblas_built_dir "@ROCBLAS_FORTRAN_COMPILER_DIR@")
 set(_rocblas_libdir "@PACKAGE_ROCBLAS_FORTRAN_LIBDIR@")
 set(_rocblas_incdir "@PACKAGE_ROCBLAS_FORTRAN_INCLUDEDIR@")
 
-set(rocblas_FORTRAN_FOUND FALSE)
+set(rocblas_Fortran_FOUND FALSE)
 
 if(NOT CMAKE_Fortran_COMPILER_LOADED)
   set(rocblas-fortran_FOUND FALSE)
@@ -154,9 +154,9 @@ endif()
 
 # The target and the .mod directory, for a project that does not want to spell
 # the target's namespace or that passes the paths to another build system.
-set(rocblas_FORTRAN_LIBRARIES roc::rocblas_fortran)
-set(rocblas_FORTRAN_INCLUDE_DIRS "${_rocblas_incdir}/${_rocblas_dir}")
+set(rocblas_Fortran_LIBRARIES roc::rocblas_fortran)
+set(rocblas_Fortran_INCLUDE_DIRS "${_rocblas_incdir}/${_rocblas_dir}")
 
-set(rocblas_FORTRAN_FOUND TRUE)
+set(rocblas_Fortran_FOUND TRUE)
 
 check_required_components(rocblas-fortran)
