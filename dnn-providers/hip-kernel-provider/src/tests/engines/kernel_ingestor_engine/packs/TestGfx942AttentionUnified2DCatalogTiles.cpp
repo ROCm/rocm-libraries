@@ -247,8 +247,8 @@ std::optional<HeadCell> headCell(const ingestor::KernelDescriptor& kernel)
 
 /// The decode boundary between the two gfx942 unified engines: Unified2D declines every decode
 /// graph whose GQA group the Unified3d catalog ships (gfx942Unified3dServesGqaRatio: 1, 2, 4, 8
-/// and 16) and leaves it to Unified3d, so every such cell the 2D catalog ships must have a
-/// Unified3d kernel with the same head_size, ratio and dtype. A reduction that dropped the 3D
+/// and 16) and leaves it to Unified3d, so every such bias-free cell the 2D catalog ships must
+/// have a Unified3d kernel with the same head_size, ratio and dtype; biased decode stays here. A reduction that dropped the 3D
 /// cell would otherwise leave those decode graphs with no unified engine at all.
 TEST(TestGfx942AttentionUnified2DDecodeHandoff, EveryDecodeCellHandedToUnified3dHasAUnified3dKernel)
 {
@@ -273,8 +273,10 @@ TEST(TestGfx942AttentionUnified2DDecodeHandoff, EveryDecodeCellHandedToUnified3d
             const auto cell = headCell(kernel);
             ASSERT_TRUE(cell.has_value())
                 << "Unified2D kernel '" << kernel.name << "' does not carry its cell";
-            // The same rule Unified2D's graph match applies before declining decode.
-            if(!gfx942Unified3dServesGqaRatio(std::get<1>(*cell)))
+            // The same rules Unified2D's graph match applies before declining decode: a
+            // group Unified3d serves, and no attn_mask (biased decode stays on Unified2D,
+            // keepsBiasedDecode, since Unified3d ships no bias kernel).
+            if(!gfx942Unified3dServesGqaRatio(std::get<1>(*cell)) || std::get<3>(*cell) != 0)
             {
                 continue;
             }
