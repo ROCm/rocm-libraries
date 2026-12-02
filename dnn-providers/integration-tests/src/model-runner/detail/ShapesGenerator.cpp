@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <numeric>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -278,10 +279,14 @@ struct Span
     }
 
     // Each unlocked setting takes the value that covers the most open pairs within the limit.
+    // Among values with equal gains, the first in an order drawn from the seed, the position and
+    // the setting wins.
     void extend(Case& c,
                 std::vector<int>& indices,
                 const std::vector<bool>& locked,
-                std::uint64_t limit) const
+                std::uint64_t limit,
+                std::uint64_t seed,
+                std::uint64_t position) const
     {
         for(std::size_t k = 0; k < settings.size(); ++k)
         {
@@ -293,7 +298,14 @@ struct Span
             long bestGain = 0;
             int best = old;
             Case bestCase;
-            for(std::size_t w = 0; w < values[k].size(); ++w)
+            std::vector<std::size_t> order(values[k].size());
+            std::iota(order.begin(), order.end(), std::size_t{0});
+            SplitMix64 rng(splitMix64(splitMix64(seed + splitMix64(position)) + k));
+            for(std::size_t i = order.size(); i > 1; --i)
+            {
+                std::swap(order[i - 1], order[rng.below(i)]);
+            }
+            for(const std::size_t w : order)
             {
                 const int value = static_cast<int>(w);
                 long gain = 0;
@@ -461,8 +473,9 @@ struct Span
 class ShapesGenerator final : public CaseGenerator
 {
 public:
-    ShapesGenerator(const Model& model, const Case& base)
+    ShapesGenerator(const Model& model, const Case& base, std::uint64_t seed)
         : _model(model)
+        , _seed(seed)
         , _cursor(model.tierCounts)
     {
         if(model.shapeAxes.empty() || !model.cost)
@@ -511,6 +524,7 @@ public:
             _ended = !_tierEnded;
             return false;
         }
+        ++_position;
         if(_cursor.advance())
         {
             reportPairs(s, t);
@@ -548,15 +562,9 @@ public:
     // hold.
     bool walkCase(std::uint64_t k, Case& out) override
     {
-        if(!_walkReported)
-        {
-            _walkReported = true;
-            std::cerr << "shape walk: positions from " << _model.tierCounts[LAST_TIER]
-                      << " (robustness fuzzing, not production coverage)\n";
-        }
         const Span& s = *_spans.back();
         const std::uint64_t limit = _model.costLimits[LAST_TIER];
-        const std::uint64_t stream = splitMix64(_model.seed + splitMix64(k));
+        const std::uint64_t stream = splitMix64(_seed + splitMix64(k));
         for(std::uint64_t a = 0; a < WALK_ATTEMPTS; ++a)
         {
             SplitMix64 rng(splitMix64(stream + a));
@@ -703,7 +711,7 @@ private:
                         continue;
                     }
                     std::vector<int> indices = s.valueIndices(c);
-                    s.extend(c, indices, locked, limit);
+                    s.extend(c, indices, locked, limit, _seed, _position);
                     s.cover(indices, limit);
                     s.covered[i] = true;
                     s.ceiling[i] = limit;
@@ -752,6 +760,7 @@ private:
     }
 
     const Model& _model;
+    std::uint64_t _seed;
     std::vector<std::unique_ptr<Span>> _spans;
     std::size_t _span = 0;
     TierCursor _cursor;
@@ -762,14 +771,16 @@ private:
     const char* _phase = "values";
     std::set<std::uint64_t> _seen;
     std::map<std::string, std::int64_t> _neverFit;
-    bool _walkReported = false;
+    // The number of cases that next() has given.
+    std::uint64_t _position = 0;
 };
 
 } // namespace
 
-std::unique_ptr<CaseGenerator> makeShapesGenerator(const Model& model, const Case& base)
+std::unique_ptr<CaseGenerator>
+    makeShapesGenerator(const Model& model, const Case& base, std::uint64_t seed)
 {
-    return std::make_unique<ShapesGenerator>(model, base);
+    return std::make_unique<ShapesGenerator>(model, base, seed);
 }
 
 bool writeNeverFitReport(const std::filesystem::path& dir, const std::vector<std::string>& lines)

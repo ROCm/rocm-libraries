@@ -52,8 +52,9 @@ repeating it.
   - `shapes_at_base` — keeps every non-shape axis at the base and varies only the shape axes,
     under the tier's cost cap. The model needs `shape_axes` and a `cost:` block in `model.yaml`;
     of the shipped models, only `sdpa_bwd` has one. No tier holds its seeded walk: walk positions
-    start at the full tier's count and run with `--tier full --start`/`--count`, and the model's
-    seed selects the walk. The walk is robustness fuzzing, not production coverage.
+    start at the full tier's count and run with `--tier full --start`/`--count`. The seed selects
+    the walk and breaks ties in the pair step. It is the model's seed, or `--seed N` on a tier run.
+    The walk is robustness fuzzing, not production coverage.
   - `plan` — a pairwise/n-wise coverage sweep from the base.
   - `random` — rejection-sampled random cases; case `i` depends only on `(seed, i)`.
 - **Seeds** — two unrelated kinds. `model.yaml` sets a fixed generation seed that drives the

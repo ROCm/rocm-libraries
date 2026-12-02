@@ -72,6 +72,8 @@ struct Options
     std::string reportDir;
     bool fuzz = false;
     std::uint64_t seed = 0;
+    // The --seed of a shapes_at_base tier run.
+    std::optional<std::uint64_t> shapesSeed;
     std::string statePath;
     bool resume = false;
     mr::ShardSpec split;
@@ -106,7 +108,9 @@ std::optional<Options> parseOptions(int argc, char** argv)
     parser.add_argument("--op").required().help("operation model to use, for example _selftest");
     parser.add_argument("--tier").help("quick, standard, comprehensive or full");
     parser.add_argument("--fuzz").flag().help("run fuzz cases: case i comes from (model, seed, i)");
-    parser.add_argument("--seed").scan<'u', std::uint64_t>().help("fuzz seed");
+    parser.add_argument("--seed").scan<'u', std::uint64_t>().help(
+        "fuzz seed; with --tier and --generator shapes_at_base, the shapes seed (default: the "
+        "model's seed)");
     parser.add_argument("--data-mode")
         .default_value(std::string("normal"))
         .help("fuzz input data: normal or nan-inf");
@@ -285,16 +289,23 @@ std::optional<Options> parseOptions(int argc, char** argv)
         std::cerr << "--narrow needs --tier and --engine and does not take --fuzz or --list\n";
         return std::nullopt;
     }
-    const bool fuzzOnlyUsed = parser.is_used("--seed") || parser.is_used("--data-mode")
-                              || parser.is_used("--nan-inf-one-element")
-                              || parser.is_used("--state") || options.resume
-                              || parser.is_used("--split");
+    const bool shapesSeed = parser.is_used("--seed") && !options.fuzz && !options.tier.empty()
+                            && options.generator == mr::SHAPES_AT_BASE;
+    if(shapesSeed)
+    {
+        options.shapesSeed = parser.get<std::uint64_t>("--seed");
+    }
+    const bool fuzzOnlyUsed
+        = (parser.is_used("--seed") && !shapesSeed) || parser.is_used("--data-mode")
+          || parser.is_used("--nan-inf-one-element") || parser.is_used("--state") || options.resume
+          || parser.is_used("--split");
     if(!options.fuzz)
     {
         if(fuzzOnlyUsed)
         {
             std::cerr << "--seed, --data-mode, --nan-inf-one-element, --state, --resume and "
-                         "--split need --fuzz\n";
+                         "--split need --fuzz; --seed also works with --tier and --generator "
+                         "shapes_at_base\n";
             return std::nullopt;
         }
     }
@@ -543,8 +554,8 @@ void forEachSelected(
     const std::uint64_t generatedCount = generated.end - generated.begin;
     if(selection.start < generatedCount)
     {
-        const std::unique_ptr<mr::CaseGenerator> generator
-            = mr::makeGenerator(options.generator, model, base, options.maxChanges);
+        const std::unique_ptr<mr::CaseGenerator> generator = mr::makeGenerator(
+            options.generator, model, base, options.maxChanges, options.shapesSeed);
         mr::forEachGenerated(
             *generator,
             options.generator,
@@ -949,7 +960,7 @@ std::uint64_t silentTierStart(const Options& options,
         }
     } silence;
     const std::unique_ptr<mr::CaseGenerator> generator
-        = mr::makeGenerator(options.generator, model, base, options.maxChanges);
+        = mr::makeGenerator(options.generator, model, base, options.maxChanges, options.shapesSeed);
     return mr::tierStart(*generator, model.tierCounts, tier);
 }
 
@@ -971,6 +982,11 @@ int run(const Options& options)
     const mr::Case base = loaded.baseCase(config.base());
     const mr::Model model
         = options.narrow ? narrowedModel(options, loaded, dir, base, pins) : loaded;
+    if(options.generator == mr::SHAPES_AT_BASE)
+    {
+        std::cerr << "shapes seed: " << options.shapesSeed.value_or(model.seed) << " ("
+                  << (options.shapesSeed ? "command line" : "model") << ")\n";
+    }
     mr::Selection selection = options.selection;
     selection.shard = mr::shardFromEnvironment();
     const std::size_t tier = tierIndexOf(options.tier);

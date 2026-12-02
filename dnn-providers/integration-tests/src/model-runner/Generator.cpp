@@ -1360,8 +1360,11 @@ std::unique_ptr<CaseGenerator> makeRandomGenerator(const Model& model, std::uint
     return std::make_unique<RandomGenerator>(model, seed);
 }
 
-std::unique_ptr<CaseGenerator>
-    makeGenerator(const std::string& name, const Model& model, const Case& base, int maxChanges)
+std::unique_ptr<CaseGenerator> makeGenerator(const std::string& name,
+                                             const Model& model,
+                                             const Case& base,
+                                             int maxChanges,
+                                             std::optional<std::uint64_t> seed)
 {
     if(name == "plan")
     {
@@ -1374,7 +1377,7 @@ std::unique_ptr<CaseGenerator>
     }
     if(name == SHAPES_AT_BASE)
     {
-        return detail::makeShapesGenerator(model, base);
+        return detail::makeShapesGenerator(model, base, seed.value_or(model.seed));
     }
     if(name == "random")
     {
@@ -1437,6 +1440,10 @@ void forEachGenerated(CaseGenerator& generator,
             const std::uint64_t walkStart = counts.back();
             if(range.end > walkStart && generator.walks())
             {
+                err << "shape walk: positions from " << walkStart - range.begin
+                    << " (robustness fuzzing, not production coverage); the list ends before "
+                       "position "
+                    << p - range.begin << "\n";
                 for(j = std::max({j, walkStart - range.begin, firstSelected}); j < count; ++j)
                 {
                     if(!generator.walkCase(range.begin + j - walkStart, c) || !visit(j, c))

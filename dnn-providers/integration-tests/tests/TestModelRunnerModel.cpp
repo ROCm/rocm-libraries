@@ -14,6 +14,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -1270,11 +1271,13 @@ struct ShapesRun
     std::string err;
 };
 
-ShapesRun runShapes(const mr::Model& model, const mr::Case& base)
+ShapesRun runShapes(const mr::Model& model,
+                    const mr::Case& base,
+                    std::optional<std::uint64_t> seed = std::nullopt)
 {
     ShapesRun run;
     ::testing::internal::CaptureStderr();
-    const auto generator = mr::makeGenerator(mr::SHAPES_AT_BASE, model, base);
+    const auto generator = mr::makeGenerator(mr::SHAPES_AT_BASE, model, base, 3, seed);
     mr::TierCursor cursor(model.tierCounts);
     mr::Case c;
     while(run.cases.size() < 1000)
@@ -1801,18 +1804,20 @@ WalkRun walkRun(const mr::Model& model,
                 const mr::Case& base,
                 std::uint64_t start,
                 std::uint64_t end,
-                std::uint64_t firstSelected)
+                std::uint64_t firstSelected,
+                std::optional<std::uint64_t> seed = std::nullopt,
+                std::uint64_t begin = 0)
 {
     WalkRun run;
     std::ostringstream err;
     ::testing::internal::CaptureStderr();
-    const auto generator = mr::makeGenerator(mr::SHAPES_AT_BASE, model, base);
+    const auto generator = mr::makeGenerator(mr::SHAPES_AT_BASE, model, base, 3, seed);
     mr::forEachGenerated(
         *generator,
         "unit",
         model.tierCounts,
         3,
-        mr::PositionRange{0, end},
+        mr::PositionRange{begin, end},
         {},
         err,
         [&](std::uint64_t j, const mr::Case& c) {
@@ -1851,9 +1856,11 @@ TEST(TestModelRunnerShapesGenerator, RangePastTheFullCountReachesTheWalkAtTheFul
         ASSERT_EQ(run.phases.count(full + k), 1u) << k;
         EXPECT_EQ(run.phases.at(full + k), "walk") << k;
     }
+    const std::string end = std::to_string(list.cases.size());
     EXPECT_EQ(occurrences(run.err,
                           "shape walk: positions from 400 (robustness fuzzing, not production "
-                          "coverage)\n"),
+                          "coverage); the list ends before position "
+                              + end + "\n"),
               1u);
     EXPECT_EQ(occurrences(run.err, "cases; the run needs"), 0u);
 
@@ -1861,6 +1868,21 @@ TEST(TestModelRunnerShapesGenerator, RangePastTheFullCountReachesTheWalkAtTheFul
     EXPECT_EQ(tier.cases.size(), list.cases.size());
     EXPECT_EQ(occurrences(tier.err, "shape walk"), 0u);
     EXPECT_EQ(occurrences(tier.err, "cases; the run needs 400\n"), 1u);
+
+    const auto fullStart = static_cast<std::uint64_t>(
+        std::count_if(list.tiers.begin(), list.tiers.end(), [](std::size_t t) { return t < 3; }));
+    ASSERT_GT(fullStart, 0u);
+    const WalkRun increment = walkRun(model, base, 0, full + 20, 0, std::nullopt, fullStart);
+    const std::uint64_t walkAt = full - fullStart;
+    EXPECT_EQ(occurrences(increment.err,
+                          "shape walk: positions from " + std::to_string(walkAt)
+                              + " (robustness fuzzing, not production coverage); the list ends "
+                                "before position "
+                              + std::to_string(list.cases.size() - fullStart) + "\n"),
+              1u);
+    ASSERT_EQ(increment.phases.count(walkAt), 1u);
+    EXPECT_EQ(increment.phases.at(walkAt), "walk");
+    EXPECT_EQ(increment.cases.at(walkAt), run.cases.at(full));
 }
 
 TEST(TestModelRunnerShapesGenerator, EveryWalkCaseFitsTheFullCeilingAtTheBaseWithANewKey)
@@ -1940,6 +1962,287 @@ TEST(TestModelRunnerShapesGenerator, WalkEndsWhenTheListHoldsEveryCase)
     EXPECT_TRUE(run.cases.empty());
     EXPECT_EQ(occurrences(run.err, "shape walk: no case at walk index 0 after 1000000 draws\n"),
               1u);
+}
+
+TEST(TestModelRunnerShapesGenerator, WalkLeavesOutAChildWhoseParentValueDoesNotActivateIt)
+{
+    std::string keys = SHAPE_KEYS;
+    replaceOnce(keys,
+                "shape_axes: [dtype, dtype_out, heads, size_class]",
+                "shape_axes: [dtype, dtype_out, heads, size_class, mask, mask_kind]");
+    const mr::Model model = mr::parseModel(shapesModel(keys), "unit");
+    const mr::Case base = model.baseCase();
+    const WalkRun run = walkRun(model, base, 400, 600, 0);
+    ASSERT_EQ(run.cases.size(), 200u);
+    const auto kind = static_cast<std::size_t>(model.axisIndex("mask_kind"));
+    std::size_t absent = 0;
+    for(const auto& [p, c] : run.cases)
+    {
+        const bool present = valueAt(model, c, "mask") == "present";
+        EXPECT_EQ(c[kind] != mr::INACTIVE, present) << p;
+        absent += present ? 0 : 1;
+    }
+    EXPECT_GT(absent, 0u);
+    EXPECT_LT(absent, run.cases.size());
+}
+
+namespace
+{
+
+using SettingValue = std::vector<mr::detail::Assignment>;
+
+// The values of each shape setting of the quick tier's shapes view, in the generator's order.
+std::vector<std::vector<SettingValue>> shapeSettingValues(const mr::Model& model,
+                                                          const mr::Case& base)
+{
+    const mr::Model view = mr::detail::shapesView(mr::modelForTier(model, 0), base);
+    std::vector<std::vector<SettingValue>> out;
+    for(std::size_t s = 0; s < view.settingAxes.size(); ++s)
+    {
+        if(std::count(view.shapeAxes.begin(), view.shapeAxes.end(), view.settingAxes[s][0]) > 0)
+        {
+            out.push_back(mr::detail::settingValues(view, base, static_cast<int>(s)));
+        }
+    }
+    return out;
+}
+
+bool holdsValue(const mr::Case& c, const SettingValue& value)
+{
+    return std::all_of(value.begin(), value.end(), [&](const mr::detail::Assignment& a) {
+        return c[static_cast<std::size_t>(a.first)] == a.second;
+    });
+}
+
+// The index of the value of each setting that the case holds, or -1.
+std::vector<int> heldValues(const std::vector<std::vector<SettingValue>>& values, const mr::Case& c)
+{
+    std::vector<int> out(values.size(), -1);
+    for(std::size_t k = 0; k < values.size(); ++k)
+    {
+        for(std::size_t i = 0; i < values[k].size() && out[k] < 0; ++i)
+        {
+            out[k] = holdsValue(c, values[k][i]) ? static_cast<int>(i) : -1;
+        }
+    }
+    return out;
+}
+
+// A pair of setting values as {setting a, setting b, value of a, value of b} with a < b. The
+// order of the set is the order in which the generator takes pairs.
+using SettingPair = std::array<int, 4>;
+
+SettingPair settingPair(int a, int va, int b, int vb)
+{
+    return a < b ? SettingPair{a, b, va, vb} : SettingPair{b, a, vb, va};
+}
+
+std::set<SettingPair> pairsOf(const std::vector<int>& held)
+{
+    std::set<SettingPair> out;
+    for(std::size_t a = 0; a < held.size(); ++a)
+    {
+        for(std::size_t b = a + 1; b < held.size(); ++b)
+        {
+            if(held[a] >= 0 && held[b] >= 0)
+            {
+                out.insert(settingPair(static_cast<int>(a), held[a], static_cast<int>(b), held[b]));
+            }
+        }
+    }
+    return out;
+}
+
+// The pairs of setting values that a case of the quick tier's shapes view can hold.
+std::set<SettingPair> validPairs(const mr::Model& model,
+                                 const mr::Case& base,
+                                 const std::vector<std::vector<SettingValue>>& values)
+{
+    const mr::Model view = mr::detail::shapesView(mr::modelForTier(model, 0), base);
+    const mr::detail::CaseBuilder builder(view, base);
+    std::set<SettingPair> out;
+    for(std::size_t a = 0; a < values.size(); ++a)
+    {
+        for(std::size_t b = a + 1; b < values.size(); ++b)
+        {
+            for(std::size_t x = 0; x < values[a].size(); ++x)
+            {
+                for(std::size_t y = 0; y < values[b].size(); ++y)
+                {
+                    SettingValue fixed = values[a][x];
+                    fixed.insert(fixed.end(), values[b][y].begin(), values[b][y].end());
+                    mr::Case probe;
+                    if(builder.buildWithRetries(fixed, mr::detail::BuildLimits{}, 4, probe))
+                    {
+                        out.insert(settingPair(static_cast<int>(a),
+                                               static_cast<int>(x),
+                                               static_cast<int>(b),
+                                               static_cast<int>(y)));
+                    }
+                }
+            }
+        }
+    }
+    return out;
+}
+
+// The unit shapes model with the mask axes as shape axes and ceilings that every case fits.
+std::string wideShapesModel()
+{
+    return shapesModel("shape_axes: [dtype, dtype_out, heads, size_class, mask, mask_kind]\n"
+                       "shape_contexts: [dtype_out]\n"
+                       "cost: {expression: \"S * H\", limits: {quick: 1000000, standard: 2000000, "
+                       "comprehensive: 3000000, full: 4000000}}\n");
+}
+
+std::vector<mr::Case> casesOfPhase(const ShapesRun& run, const std::string& phase)
+{
+    std::vector<mr::Case> out;
+    for(std::size_t p = 0; p < run.cases.size(); ++p)
+    {
+        if(run.phases[p] == phase)
+        {
+            out.push_back(run.cases[p]);
+        }
+    }
+    return out;
+}
+
+} // namespace
+
+TEST(TestModelRunnerShapesGenerator, TwoSeedsGiveDifferentPairCasesThatCoverEveryValidPair)
+{
+    const mr::Model model = mr::parseModel(wideShapesModel(), "unit");
+    const mr::Case base = model.baseCase();
+    const auto values = shapeSettingValues(model, base);
+    const std::set<SettingPair> valid = validPairs(model, base, values);
+    EXPECT_GT(valid.size(), 30u);
+    std::map<std::uint64_t, std::vector<mr::Case>> pairCases;
+    for(const std::uint64_t seed : {7U, 8U})
+    {
+        SCOPED_TRACE(seed);
+        const ShapesRun run = runShapes(model, base, seed);
+        std::set<SettingPair> covered;
+        for(const mr::Case& c : run.cases)
+        {
+            const std::set<SettingPair> pairs = pairsOf(heldValues(values, c));
+            covered.insert(pairs.begin(), pairs.end());
+        }
+        for(const SettingPair& pair : valid)
+        {
+            EXPECT_EQ(covered.count(pair), 1u) << pair[0] << " " << pair[1];
+        }
+        pairCases[seed] = casesOfPhase(run, "pairs");
+        EXPECT_FALSE(pairCases[seed].empty());
+    }
+    EXPECT_NE(pairCases[7], pairCases[8]);
+}
+
+TEST(TestModelRunnerShapesGenerator, ValueStepIsTheSameForEverySeed)
+{
+    const mr::Model model = mr::parseModel(shapesModel(), "unit");
+    const mr::Case base = model.baseCase();
+    const auto valueStep = [&](std::uint64_t seed) {
+        const ShapesRun run = runShapes(model, base, seed);
+        const auto end = std::find(run.phases.begin(), run.phases.end(), "pairs");
+        EXPECT_NE(end, run.phases.end());
+        return std::vector<mr::Case>(run.cases.begin(),
+                                     run.cases.begin() + (end - run.phases.begin()));
+    };
+    const std::vector<mr::Case> first = valueStep(0);
+    EXPECT_GT(first.size(), 5u);
+    for(const std::uint64_t seed : {7U, 8U, 12345U})
+    {
+        EXPECT_EQ(valueStep(seed), first) << seed;
+    }
+}
+
+TEST(TestModelRunnerShapesGenerator, EachPairStepChoiceCoversTheMostOpenPairs)
+{
+    const mr::Model model = mr::parseModel(
+        shapesModel("shape_axes: [dtype, dtype_out, heads, size_class]\n"
+                    "cost: {expression: \"S * H\", limits: {quick: 1000000, standard: 2000000, "
+                    "comprehensive: 3000000, full: 4000000}}\n"),
+        "unit");
+    const mr::Case base = model.baseCase();
+    const auto values = shapeSettingValues(model, base);
+    ASSERT_EQ(values.size(), 3u);
+    const std::set<SettingPair> valid = validPairs(model, base, values);
+    for(const std::uint64_t seed : {7U, 8U})
+    {
+        SCOPED_TRACE(seed);
+        const ShapesRun run = runShapes(model, base, seed);
+        std::set<SettingPair> covered;
+        std::size_t checked = 0;
+        for(std::size_t p = 0; p < run.cases.size(); ++p)
+        {
+            const mr::Case& c = run.cases[p];
+            const std::vector<int> held = heldValues(values, c);
+            if(run.phases[p] == "pairs")
+            {
+                // The pair step takes the first valid pair that no earlier case covers. With three
+                // settings, it extends the one setting outside that pair.
+                const auto first = std::find_if(valid.begin(), valid.end(), [&](const auto& q) {
+                    return covered.count(q) == 0;
+                });
+                ASSERT_NE(first, valid.end()) << p;
+                const SettingPair pair = *first;
+                ASSERT_EQ(held[static_cast<std::size_t>(pair[0])], pair[2]) << p;
+                ASSERT_EQ(held[static_cast<std::size_t>(pair[1])], pair[3]) << p;
+                const int k = 3 - pair[0] - pair[1];
+                const auto open = [&](int w) {
+                    int n = 0;
+                    for(int b = 0; b < 3; ++b)
+                    {
+                        const SettingPair q
+                            = settingPair(k, w, b, held[static_cast<std::size_t>(b)]);
+                        n += b != k && valid.count(q) == 1 && covered.count(q) == 0 ? 1 : 0;
+                    }
+                    return n;
+                };
+                const int taken = open(held[static_cast<std::size_t>(k)]);
+                for(std::size_t w = 0; w < values[static_cast<std::size_t>(k)].size(); ++w)
+                {
+                    mr::Case other = c;
+                    for(const auto& [axis, v] : values[static_cast<std::size_t>(k)][w])
+                    {
+                        other[static_cast<std::size_t>(axis)] = v;
+                    }
+                    if(mr::firstViolatedRule(model, other) == -1)
+                    {
+                        EXPECT_GE(taken, open(static_cast<int>(w))) << p << " value " << w;
+                    }
+                }
+                ++checked;
+            }
+            const std::set<SettingPair> pairs = pairsOf(held);
+            covered.insert(pairs.begin(), pairs.end());
+        }
+        EXPECT_GT(checked, 5u);
+    }
+}
+
+TEST(TestModelRunnerShapesGenerator, AnExplicitSeedReplacesTheModelSeed)
+{
+    const mr::Model wideSeven = mr::parseModel(wideShapesModel(), "unit");
+    std::string wideText = wideShapesModel();
+    replaceOnce(wideText, "{seed: 7,", "{seed: 8,");
+    const mr::Model wideEight = mr::parseModel(wideText, "unit");
+    const mr::Case wideBase = wideSeven.baseCase();
+    const ShapesRun given = runShapes(wideSeven, wideBase, 8U);
+    EXPECT_EQ(given.cases, runShapes(wideEight, wideBase).cases);
+    EXPECT_NE(given.cases, runShapes(wideSeven, wideBase).cases);
+    EXPECT_EQ(runShapes(wideSeven, wideBase, 7U).cases, runShapes(wideSeven, wideBase).cases);
+
+    const mr::Model seven = mr::parseModel(shapesModel(), "unit");
+    std::string text = shapesModel();
+    replaceOnce(text, "{seed: 7,", "{seed: 8,");
+    const mr::Model eight = mr::parseModel(text, "unit");
+    const mr::Case base = seven.baseCase();
+    const WalkRun walk = walkRun(seven, base, 400, 430, 0, 8U);
+    ASSERT_EQ(walk.cases.size(), 30u);
+    EXPECT_EQ(walk.cases, walkRun(eight, base, 400, 430, 0).cases);
+    EXPECT_NE(walk.cases, walkRun(seven, base, 400, 430, 0).cases);
 }
 
 namespace

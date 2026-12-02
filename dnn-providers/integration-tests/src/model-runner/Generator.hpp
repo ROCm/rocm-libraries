@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <vector>
@@ -48,7 +49,8 @@ public:
         return {};
     }
 
-    // True when the generator has a walk. Walk case k sits at position counts[full] + k.
+    // True when the generator has a walk. Walk case k sits at position counts[full] + k, counted
+    // from position 0.
     virtual bool walks() const
     {
         return false;
@@ -74,11 +76,12 @@ inline constexpr const char* SETTINGS_STEPWISE_NEAR_BASE = "settings_stepwise_ne
 
 // The name of the generator that changes only the shape axes and keeps every other axis at the
 // base. It first takes each shape value once per shape context value, then covers pairs of shape
-// values. Each case stays within the cost limit of its tier. Each tier above quick runs both
-// steps again under its larger limit. A value or pair that had to shrink to fit the tier below
+// values. The seed breaks ties between values that cover equal numbers of open pairs. Each case
+// stays within the cost limit of its tier. Each tier above quick runs both steps again under its
+// larger limit. A value or pair that had to shrink to fit the tier below
 // then gets a larger case. A tier ends when no other case fits, and the next tier starts at once.
 // The list ends with the full tier. No tier holds a walk case. The walk starts at the full tier's
-// count. Walk case k depends only on the model's seed, k and the keys of the list. Each walk case
+// count. Walk case k depends only on the seed, k and the keys of the list. Each walk case
 // takes one value per shape setting, drawn uniformly. It stays within the full tier's cost limit,
 // and its key is not in the list. The walk is robustness fuzzing, not production coverage.
 inline constexpr const char* SHAPES_AT_BASE = "shapes_at_base";
@@ -102,11 +105,13 @@ std::unique_ptr<CaseGenerator>
 std::unique_ptr<CaseGenerator> makeRandomGenerator(const Model& model, std::uint64_t seed);
 
 // The generator named settings_stepwise_near_base, shapes_at_base, plan or random. `maxChanges`
-// applies to settings_stepwise_near_base only. Throws std::invalid_argument for another name.
+// applies to settings_stepwise_near_base only. `seed` applies to shapes_at_base only. Without
+// `seed`, shapes_at_base uses the model's seed. Throws std::invalid_argument for another name.
 std::unique_ptr<CaseGenerator> makeGenerator(const std::string& name,
                                              const Model& model,
                                              const Case& base,
-                                             int maxChanges = 3);
+                                             int maxChanges = 3,
+                                             std::optional<std::uint64_t> seed = std::nullopt);
 
 // The position where tier `tier` of `counts` starts when `generator` runs from position 0. Gives
 // counts[tier - 1] when the generator ends before the tier starts.
@@ -118,10 +123,12 @@ std::uint64_t tierStart(CaseGenerator& generator, const TierCounts& counts, std:
 // run stops after range.end - range.begin cases, when `visit` returns false, or when the
 // generator ends. A range that ends at or before counts[tier] also stops at the end of the tier.
 // Writes a shortfall line to `err` for a tier that the generator ends early and for a generator
-// that ends before the run does, unless the generator has a walk. The walk continues at position
+// that ends before the run does, unless the run reaches the walk. The walk continues at position
 // counts[full] when the range reaches it. Positions between the end of the list and the walk hold
-// no case. The walk does not build the cases before index `firstSelected`. With a non-empty
-// `reportDir`, then writes the generator's never-fit values there (writeNeverFitReport).
+// no case. A run that reaches the walk writes one line to `err` with the run positions where the
+// list ends and the walk starts. The walk does not build the cases before index `firstSelected`.
+// With a non-empty `reportDir`, then writes the generator's never-fit values there
+// (writeNeverFitReport).
 void forEachGenerated(CaseGenerator& generator,
                       const std::string& name,
                       const TierCounts& counts,
