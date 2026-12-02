@@ -108,6 +108,10 @@ direction:
 - **Excluding a shim-surface test means narrowing the parity filter,** not calling
   `add_gtest_negative_filter`. That function feeds the shard filter, which the parity entries
   do not use, so disabling a shim test through it looks like it worked and changes nothing.
+- **`GPU_HipdnnShimConvDevice_FP32` needs two GPUs.** With fewer it skips in both replays, and
+  the comparison counts that as agreement, so a green parity entry on a one-GPU runner says
+  nothing about it. Run it by hand on a two-GPU machine after changing how a forwarded call
+  picks its device.
 
 To qualify, a shim-surface test must:
 1. Reach compute only through a public `miopen.h` entry point — never through

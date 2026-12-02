@@ -385,20 +385,14 @@ TEST(GPU_HipdnnShimConvBwdWeightsApi_FP32, BackwardWeightsMatchesCpuReference)
     CheckMatchesCpuBackwardWeights(x, dw, dy);
 }
 
-// A handle made without a stream runs its work on the device that was current when it was
-// created, whichever device the caller has current by the time of the call. MIOpen switches back
-// to that device before each launch, so the forwarded path must too: otherwise the kernel
-// launches on the caller's device and faults on buffers that live on the handle's.
-TEST(GPU_HipdnnShimConvDevice_FP32, NullStreamHandleRunsOnCreationDevice)
-{
-    int device_count = 0;
-    ASSERT_EQ(hipGetDeviceCount(&device_count), hipSuccess);
-    if(device_count < 2)
-        GTEST_SKIP() << "needs two devices";
-    int creation_device = 0;
-    ASSERT_EQ(hipGetDevice(&creation_device), hipSuccess);
-    const int other_device = (creation_device + 1) % device_count;
+namespace {
 
+// Creates a handle with no stream while `creation_device` is current, then runs a forwarded
+// convolution with another device current and checks the result against the CPU reference. The
+// handle's device is read after the create call, because in a BUILD_DEV build miopenCreate picks
+// a device and a stream of its own; only the null-stream create keeps the device asked for.
+void ConvolutionFromOtherDevice(bool create_with_stream, int creation_device, int device_count)
+{
     auto x = MakeInput();
     auto w = MakeWeights();
     OwnedConvDescriptor conv;
@@ -406,6 +400,16 @@ TEST(GPU_HipdnnShimConvDevice_FP32, NullStreamHandleRunsOnCreationDevice)
     std::vector<std::size_t> out_lengths;
     ASSERT_NO_FATAL_FAILURE(OutputLengths(conv.handle, x, w, out_lengths));
     tensor<float> y{out_lengths};
+
+    ASSERT_EQ(hipSetDevice(creation_device), hipSuccess);
+    Owned<miopenHandle_t, miopenDestroy> owned_handle;
+    ASSERT_EQ(create_with_stream ? miopenCreateWithStream(&owned_handle.handle, nullptr)
+                                 : miopenCreate(&owned_handle.handle),
+              miopenStatusSuccess);
+    miopenHandle_t handle = owned_handle.handle;
+    int handle_device     = 0;
+    ASSERT_EQ(hipGetDevice(&handle_device), hipSuccess);
+    const int other_device = (handle_device + 1) % device_count;
 
     const auto upload = [](OwnedDeviceBuffer& buffer, const tensor<float>& source) {
         const auto bytes = source.data.size() * sizeof(float);
@@ -419,10 +423,6 @@ TEST(GPU_HipdnnShimConvDevice_FP32, NullStreamHandleRunsOnCreationDevice)
     ASSERT_NO_FATAL_FAILURE(upload(x_dev, x));
     ASSERT_NO_FATAL_FAILURE(upload(w_dev, w));
     ASSERT_NO_FATAL_FAILURE(upload(y_dev, y));
-
-    Owned<miopenHandle_t, miopenDestroy> owned_handle;
-    ASSERT_EQ(miopenCreate(&owned_handle.handle), miopenStatusSuccess);
-    miopenHandle_t handle = owned_handle.handle;
 
     std::size_t workspace_size = 0;
     ASSERT_EQ(miopenConvolutionForwardGetWorkSpaceSize(
@@ -451,8 +451,8 @@ TEST(GPU_HipdnnShimConvDevice_FP32, NullStreamHandleRunsOnCreationDevice)
     ASSERT_GT(returned_algo_count, 0);
     ASSERT_EQ(hipMemset(y_dev.handle, 0, y.data.size() * sizeof(float)), hipSuccess);
 
-    // Declared after everything that must be destroyed on the creation device, so it runs first.
-    const CurrentDeviceRestorer restore{creation_device};
+    // Declared after everything that must be destroyed on the handle's device, so it runs first.
+    const CurrentDeviceRestorer restore{handle_device};
     ASSERT_EQ(hipSetDevice(other_device), hipSuccess);
     const miopenStatus_t status = miopenConvolutionForward(handle,
                                                            &kOne,
@@ -468,7 +468,7 @@ TEST(GPU_HipdnnShimConvDevice_FP32, NullStreamHandleRunsOnCreationDevice)
                                                            workspace.ptr(),
                                                            workspace.size());
     ASSERT_EQ(status, miopenStatusSuccess) << miopenGetErrorString(status);
-    ASSERT_EQ(hipSetDevice(creation_device), hipSuccess);
+    ASSERT_EQ(hipSetDevice(handle_device), hipSuccess);
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
 
     ASSERT_EQ(
@@ -476,6 +476,36 @@ TEST(GPU_HipdnnShimConvDevice_FP32, NullStreamHandleRunsOnCreationDevice)
             y.data.data(), y_dev.handle, y.data.size() * sizeof(float), hipMemcpyDeviceToHost),
         hipSuccess);
     CheckMatchesCpuReference(x, w, y);
+}
+
+} // namespace
+
+// A handle with no stream runs its work on the device that was current when it was created,
+// whichever device the caller has current by the time of the call. MIOpen switches back to that
+// device before each launch, so the forwarded path must too: otherwise the kernel launches on the
+// caller's device and faults on buffers that live on the handle's. Both create calls and both
+// devices as the creation device are covered, so a missing record, or one fixed to a single
+// device, fails.
+TEST(GPU_HipdnnShimConvDevice_FP32, NullStreamHandleRunsOnCreationDevice)
+{
+    int device_count = 0;
+    ASSERT_EQ(hipGetDeviceCount(&device_count), hipSuccess);
+    if(device_count < 2)
+        GTEST_SKIP() << "needs two devices";
+    int start_device = 0;
+    ASSERT_EQ(hipGetDevice(&start_device), hipSuccess);
+    const CurrentDeviceRestorer restore_start{start_device};
+
+    for(const bool create_with_stream : {false, true})
+    {
+        for(const int creation_device : {0, 1})
+        {
+            SCOPED_TRACE("miopenCreate" + std::string(create_with_stream ? "WithStream" : "") +
+                         " on device " + std::to_string(creation_device));
+            ASSERT_NO_FATAL_FAILURE(
+                ConvolutionFromOtherDevice(create_with_stream, creation_device, device_count));
+        }
+    }
 }
 
 // Forwarded calls on one handle that pass no workspace share the handle's buffer. The gate holds
