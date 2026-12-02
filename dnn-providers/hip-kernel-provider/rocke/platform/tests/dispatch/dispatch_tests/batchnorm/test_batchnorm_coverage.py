@@ -84,6 +84,48 @@ class TestRequestAndWaveGuards(unittest.TestCase):
         self.assertTrue(plans)
 
 
+class TestTrainingRows(unittest.TestCase):
+    """Training with one sample per channel (N * H * W == 1) is refused at the dispatch
+    entry points; inference and backward (also without saved statistics) are not, and the
+    candidates themselves still admit it (the statistics pass of a backward without saved
+    statistics is a training kernel over such a tensor)."""
+
+    def test_training_forward_refuses_one_row(self):
+        for dtype in ("fp16", "bf16", "fp32"):
+            for layout in ("nchw", "nhwc"):
+                req = _req(1, 8, 1, 1, training=True, dtype=dtype, layout=layout)
+                errs = dsp.batchnorm_request_errors(req)
+                self.assertTrue(any("N * spatial > 1" in e for e in errs), errs)
+        self.assertTrue(dsp.bn_train_rows_error(1))
+        self.assertEqual(dsp.bn_train_rows_error(2), "")
+
+    def test_entry_points_refuse_one_row(self):
+        req = _req(1, 8, 1, 1, training=True)
+        with self.assertRaises(ValueError) as cm:
+            dsp.dispatch_batchnorm(req)
+        self.assertIn("N * spatial > 1", str(cm.exception))
+        self.assertEqual(dsp.dispatch_batchnorm_all(req), ())
+        self.assertEqual(dsp.batchnorm_sweep_space(req), ())
+        self.assertEqual(dsp.dynamic_batchnorm_candidates_for(req), ())
+
+    def test_two_rows_infer_and_backward_pass(self):
+        self.assertEqual(dsp.batchnorm_request_errors(_req(2, 8, 1, 1)), [])
+        self.assertEqual(
+            dsp.batchnorm_request_errors(_req(1, 8, 1, 1, training=False)), []
+        )
+        for saved in (True, False):
+            req = _req(1, 8, 1, 1, training=True, backward=True, saved=saved)
+            self.assertEqual(dsp.batchnorm_request_errors(req), [])
+        self.assertTrue(dsp.dispatch_batchnorm_all(_req(1, 8, 1, 1, training=False)))
+
+    def test_candidates_admit_one_row_training(self):
+        # the statistics twin of a no-saved backward runs the training kernel at M == 1
+        req = _req(1, 8, 1, 1, training=True)
+        self.assertTrue(
+            any(c.admits(req)[0] for c in dsp.dynamic_batchnorm_candidates())
+        )
+
+
 class TestParamDtypes(unittest.TestCase):
     """Every per-channel parameter and statistic is f32 whatever the I/O dtype, in
     every kind, so a forward launch feeds backward directly and no kind needs a
@@ -305,11 +347,13 @@ class TestKernelNameUniqueness(unittest.TestCase):
 
     def test_nhwc_never_collides(self):
         seen = {}
-        for dtype in ("f16", "bf16"):
+        for dtype in ("f16", "bf16", "f32"):
             for mode in ("infer", "train", "bwd"):
                 for sf in ("var_eps", "inv_var") if mode == "infer" else ("var_eps",):
                     for cand in dsp.dynamic_batchnorm_nhwc_candidates(mode):
                         spec = cand.spec(dtype, ARCH, sf)
+                        if not bn.is_valid_nhwc_spec(spec, ARCH)[0]:
+                            continue
                         for kind in cand.kinds:
                             self._record(seen, kind, spec.kernel_name(kind), spec)
 
@@ -386,25 +430,26 @@ class TestShippedSets(unittest.TestCase):
                     ok, why = bn.is_valid_mcw_spec(cand.spec(dtype, ARCH), ARCH)
                     self.assertTrue(ok, f"{cand.name} {dtype}: {why}")
 
-    def test_nhwc_shipped_set_has_68_kernels(self):
+    def test_nhwc_shipped_set_has_114_kernels(self):
         kernels = 0
         for mode in ("infer", "train", "bwd"):
             cands = dsp.dynamic_batchnorm_nhwc_candidates(mode)
             self.assertEqual(len({c.name for c in cands}), len(cands))
             kernels += sum(len(c.kinds) for c in cands)
-        self.assertEqual(kernels, 68)
+        # 68 (16-bit shipped set) + vec=1 + f32-only infer + fused geometries
+        self.assertEqual(kernels, 114)
         self.assertEqual(
             [
                 len(dsp.dynamic_batchnorm_nhwc_candidates(m))
                 for m in ("infer", "train", "bwd")
             ],
-            [12, 14, 14],
+            [22, 26, 26],
         )
 
     def test_nhwc_shipped_geometries_are_valid(self):
         for mode in ("infer", "train", "bwd"):
             for cand in dsp.dynamic_batchnorm_nhwc_candidates(mode):
-                for dtype in ("f16", "bf16"):
+                for dtype in ("f16", "bf16") + (("f32",) if cand.f32_only else ()):
                     ok, why = bn.is_valid_nhwc_spec(cand.spec(dtype, ARCH), ARCH)
                     self.assertTrue(ok, f"{cand.name} {dtype}: {why}")
 
@@ -677,7 +722,11 @@ class TestNhwc(unittest.TestCase):
     def test_spec_validity(self):
         S = bn.BatchNorm2DNhwcSpec
         self.assertTrue(bn.is_valid_nhwc_spec(S(), ARCH)[0])
-        self.assertFalse(bn.is_valid_nhwc_spec(S(dtype="f32"), ARCH)[0])
+        self.assertTrue(bn.is_valid_nhwc_spec(S(dtype="f32", vec=4), ARCH)[0])
+        self.assertTrue(bn.is_valid_nhwc_spec(S(dtype="f32", vec=1, tx=1), ARCH)[0])
+        self.assertFalse(bn.is_valid_nhwc_spec(S(dtype="f32", vec=8), ARCH)[0])
+        self.assertTrue(bn.is_valid_nhwc_spec(S(vec=1), ARCH)[0])
+        self.assertFalse(bn.is_valid_nhwc_spec(S(dtype="f64"), ARCH)[0])
         self.assertFalse(bn.is_valid_nhwc_spec(S(tx=6), ARCH)[0])
         self.assertFalse(bn.is_valid_nhwc_spec(S(mode="bogus"), ARCH)[0])
         self.assertFalse(bn.is_valid_nhwc_spec(S(vec=3), ARCH)[0])
@@ -708,6 +757,13 @@ class TestNhwc(unittest.TestCase):
         self.assertEqual(
             bn.batchnorm2d_nhwc_plans(spec, "fused", 32, 8, 4, 4), ()
         )  # C not admitted
+        # A fused plan: >= 4 tiles, or few enough rows; a large few-tile tensor has none.
+        self.assertTrue(bn.batchnorm2d_nhwc_plans(spec, "fused", 4, 64, 4, 4))
+        self.assertEqual(bn.batchnorm2d_nhwc_plans(spec, "fused", 32, 64, 16, 16), ())
+        big = bn.BatchNorm2DNhwcSpec(mode="train", tx=4, vec=1)
+        self.assertEqual(
+            len(bn.batchnorm2d_nhwc_plans(big, "fused", 32, 64, 16, 16)), 1
+        )  # 16 tiles
 
     def test_inference_has_no_split_variant(self):
         spec = bn.BatchNorm2DNhwcSpec(mode="infer")
@@ -718,13 +774,42 @@ class TestNhwc(unittest.TestCase):
         for mode in ("infer", "train", "bwd"):
             cands = dsp.dynamic_batchnorm_nhwc_candidates(mode)
             big = sum(len(c.plans(32, 256, 28, 28, "f16", ARCH)) for c in cands)
-            small = sum(len(c.plans(1, 4, 2, 2, "f16", ARCH)) for c in cands)
             self.assertGreater(big, 0, mode)
-            self.assertEqual(small, 0, mode)
-            # f32 NHWC is not part of the family
-            self.assertEqual(
-                sum(len(c.plans(32, 256, 28, 28, "f32", ARCH)) for c in cands), 0
+            # f32 NHWC is served too (vec <= 4)
+            self.assertGreater(
+                sum(len(c.plans(32, 256, 28, 28, "f32", ARCH)) for c in cands), 0, mode
             )
+            # Only vec=1 geometries admit C = 4 with a one-channel-wide tile.
+            for c in cands:
+                if c.vec > 1:
+                    self.assertEqual(c.plans(1, 4, 2, 2, "f16", ARCH), (), c.name)
+            self.assertGreater(
+                sum(len(c.plans(1, 4, 2, 2, "f16", ARCH)) for c in cands), 0, mode
+            )
+
+    def test_odd_channels_and_tiny_rows_have_plans(self):
+        for mode in ("infer", "train", "bwd"):
+            cands = dsp.dynamic_batchnorm_nhwc_candidates(mode)
+            for dtype in ("f16", "bf16", "f32"):
+                for n, c, h, w in (
+                    (2, 3, 1, 1),
+                    (1, 1, 1, 1),
+                    (2, 5, 1, 1),
+                    (1, 7, 3, 3),
+                    (3, 17, 2, 2),
+                    (1, 512, 1, 2),
+                    (8, 3, 56, 56),
+                    (2, 1, 64, 64),
+                    (4, 5, 112, 112),
+                ):
+                    got = sum(len(cd.plans(n, c, h, w, dtype, ARCH)) for cd in cands)
+                    self.assertGreater(got, 0, (mode, dtype, n, c, h, w))
+
+    def test_f32_only_candidates_refuse_16_bit(self):
+        for cand in dsp.dynamic_batchnorm_nhwc_candidates("infer"):
+            if cand.f32_only:
+                self.assertEqual(cand.plans(32, 256, 28, 28, "f16", ARCH), ())
+                self.assertTrue(cand.plans(32, 256, 28, 28, "f32", ARCH))
 
     def test_kernel_names_per_kind(self):
         spec = bn.BatchNorm2DNhwcSpec(mode="train")
@@ -1144,7 +1229,11 @@ class TestBwdRecompute(unittest.TestCase):
                     self.assertEqual(rp.stats_launches, len(cand.kinds))
                     self.assertEqual(
                         rp.scratch_floats,
-                        bn.batchnorm2d_nhwc_workspace_floats(256, plan),
+                        (
+                            bn.batchnorm2d_nhwc_workspace_floats(256, plan)
+                            if cand.variant == "split"
+                            else 0
+                        ),
                     )
         self.assertGreater(seen, 0)
 
@@ -1338,7 +1427,9 @@ class TestMixedOutDtype(unittest.TestCase):
         spec kind with the given ``out_dtype`` ("" = same as ``dtype``)."""
         kw = dict(dtype=dtype, out_dtype=out)
         nhwc = lambda mode: bn.BatchNorm2DNhwcSpec(mode=mode, **kw)  # noqa: E731
-        mcw = lambda mode: bn.BatchNorm2DMcwSpec(mode=mode, vec=2, npw=8, **kw)  # noqa: E731
+        mcw = lambda mode: bn.BatchNorm2DMcwSpec(
+            mode=mode, vec=2, npw=8, **kw
+        )  # noqa: E731
         yield "dyn_train", [
             bn.build_batchnorm2d(
                 bn.BatchNorm2DSpec(n=1, c=1, h=1, w=1, dynamic=True, **kw)

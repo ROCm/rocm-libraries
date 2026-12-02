@@ -197,6 +197,18 @@ def _bn_out(dtype: str, out_dtype: str) -> str:
     return "" if out == _bn_dtype(dtype) else out
 
 
+def bn_train_rows_error(rows: int) -> str:
+    """Why a training forward launch over ``rows = N * spatial`` is refused ("" = ok).
+
+    One sample per channel has no batch variance (the hipDNN / MIOpen contract
+    requires ``N * spatial > 1`` for training). Inference and backward launches
+    have no such limit: the kernels clamp the Bessel factor ``M / max(M - 1, 1)``
+    and ``M == 1`` gives zero variance / the plain statistics."""
+    if int(rows) < 2:
+        return "training batchnorm needs N * spatial > 1 (one sample per channel has no batch variance)"
+    return ""
+
+
 def _request_errors(req: OperatorRequest) -> list[str]:
     if not isinstance(req, BatchNormRequest):
         return [f"expected BatchNormRequest, got {type(req).__name__}"]
@@ -234,6 +246,24 @@ def _request_errors(req: OperatorRequest) -> list[str]:
         ArchTarget.from_gfx(req.arch)
     except KeyError as e:
         errors.append(str(e))
+    return errors
+
+
+def batchnorm_request_errors(req: OperatorRequest) -> list[str]:
+    """Entry-point validation of a request: :func:`_request_errors` plus the
+    training row-count rule (:func:`bn_train_rows_error`). The kernels and
+    candidates themselves accept ``N * spatial == 1`` (the statistics pass of a
+    backward without saved statistics is a training kernel over such a tensor)."""
+    errors = _request_errors(req)
+    if (
+        not errors
+        and isinstance(req, BatchNormRequest)
+        and req.training
+        and not req.backward
+    ):
+        why = bn_train_rows_error(int(req.n) * int(req.h) * int(req.w))
+        if why:
+            errors.append(why)
     return errors
 
 
@@ -425,20 +455,20 @@ def registered_batchnorm_combos(
     Probes opt-in variants and expands each candidate's ``sweep_space``.
     Production :func:`dispatch_batchnorm` is unchanged.
     """
-    if _request_errors(req):
+    if batchnorm_request_errors(req):
         return ()
     return BATCHNORM_REGISTRY.combos(req)
 
 
 def batchnorm_sweep_space(req: OperatorRequest) -> Sequence[object]:
-    if _request_errors(req):
+    if batchnorm_request_errors(req):
         return ()
     return BATCHNORM_REGISTRY.sweep_space(req)
 
 
 def dispatch_batchnorm_all(req: BatchNormRequest) -> Tuple[DispatchResult, ...]:
     """Every eligible batchnorm2d kernel for ``req``, including opt-in variants."""
-    if _request_errors(req):
+    if batchnorm_request_errors(req):
         return ()
     return BATCHNORM_REGISTRY.dispatch_all(req, kernel_id=_kernel_id)
 
@@ -649,7 +679,7 @@ def dynamic_batchnorm_candidates_for(
     """
     if not ENABLE_DYNAMIC_BATCHNORM_DISPATCH:
         return ()
-    if _request_errors(req):
+    if batchnorm_request_errors(req):
         return ()
     return tuple(c for c in dynamic_batchnorm_candidates() if c.admits(req)[0])
 
@@ -768,6 +798,9 @@ def dispatch_batchnorm(
     req: BatchNormRequest, *, ranker: Ranker | None = None
 ) -> DispatchResult:
     """Select a registered batchnorm2d candidate for ``req``."""
+    errors = batchnorm_request_errors(req)
+    if errors:
+        raise ValueError("; ".join(errors))
     candidate = BATCHNORM_REGISTRY.select(req, ranker=ranker or _default_ranker)
     spec = candidate.select_spec(req)
     kid = _kernel_id(req, candidate, spec)
@@ -1107,6 +1140,69 @@ _NHWC_GEOMS = {
         (1024, 8, 2, 8),
     ),
 }
+# Additions for the odd-channel / small-tensor / fp32 cases, appended after the
+# shipped geometries above (same ``(block, tx, vec, unroll)`` tuples):
+#   * ``vec=1`` geometries (any C, e.g. 1, 3, 5, 17: ``tx`` sets the channel
+#     tile, ``tx = 1`` serves C = 1);
+#   * f32-only 16-byte / 8-byte-per-thread infer geometries (the 8-element
+#     vectors of the 16-bit set do not exist for f32);
+#   * fused (single launch) geometries: the only plans of tensors with fewer
+#     rows than a split launch needs CTAs for (tiny N * H * W).
+_NHWC_VEC1_GEOMS = {
+    "infer": (
+        (256, 1, 1, 4),
+        (256, 2, 1, 4),
+        (256, 4, 1, 4),
+        (256, 16, 1, 4),
+        (256, 64, 1, 2),
+    ),
+    "train": (
+        (256, 1, 1, 4),
+        (256, 4, 1, 4),
+        (256, 16, 1, 4),
+        (1024, 16, 1, 4),
+        (256, 1, 1, 1),
+        (256, 4, 1, 1),
+    ),
+    "bwd": (
+        (256, 1, 1, 4),
+        (256, 4, 1, 4),
+        (256, 16, 1, 4),
+        (1024, 16, 1, 4),
+        (256, 1, 1, 1),
+        (256, 4, 1, 1),
+    ),
+}
+_NHWC_F32_GEOMS = {
+    "infer": (
+        (256, 8, 4, 4),
+        (256, 16, 4, 2),
+        (256, 32, 4, 4),
+        (256, 16, 4, 8),
+        (256, 32, 2, 4),
+    ),
+    "train": (),
+    "bwd": (),
+}
+_NHWC_FUSED_GEOMS = {
+    "infer": (),
+    "train": (
+        (256, 1, 1, 4),
+        (256, 4, 1, 4),
+        (256, 16, 1, 4),
+        (256, 4, 4, 4),
+        (256, 16, 4, 4),
+        (256, 8, 8, 4),
+    ),
+    "bwd": (
+        (256, 1, 1, 4),
+        (256, 4, 1, 4),
+        (256, 16, 1, 4),
+        (256, 4, 4, 4),
+        (256, 16, 4, 4),
+        (256, 8, 8, 4),
+    ),
+}
 _NHWC_VARIANTS = {"infer": ("infer",), "train": ("split",), "bwd": ("split",)}
 _NHWC_KINDS = {"infer": ("infer",), "fused": ("fused",), "split": ("reduce", "apply")}
 
@@ -1119,6 +1215,8 @@ class BatchNormNhwcCandidate:
     tx: int
     vec: int
     unroll: int = 4
+    f32_only: bool = False
+    """A geometry that exists for f32 ``X`` only (no 16-bit instance)."""
 
     @property
     def spec_id(self) -> str:
@@ -1175,6 +1273,8 @@ class BatchNormNhwcCandidate:
         stat_form: str = "var_eps",
         out_dtype: str = "",
     ) -> Tuple[_bn.BatchNorm2DNhwcPlan, ...]:
+        if self.f32_only and _bn_dtype(dtype) != "f32":
+            return ()
         spec = self.spec(dtype, arch, stat_form, out_dtype)
         if not _bn.is_valid_nhwc_spec(spec, arch)[0]:
             return ()
@@ -1183,10 +1283,21 @@ class BatchNormNhwcCandidate:
 
 def dynamic_batchnorm_nhwc_candidates(mode: str) -> Tuple[BatchNormNhwcCandidate, ...]:
     """Every NHWC candidate of ``mode`` (``"infer"`` / ``"train"`` / ``"bwd"``), unfiltered."""
-    return tuple(
-        BatchNormNhwcCandidate(mode, var, bs, tx, v, u)
-        for var in _NHWC_VARIANTS[mode]
-        for bs, tx, v, u in _NHWC_GEOMS[mode]
+    return (
+        tuple(
+            BatchNormNhwcCandidate(mode, var, bs, tx, v, u)
+            for var in _NHWC_VARIANTS[mode]
+            for bs, tx, v, u in _NHWC_GEOMS[mode] + _NHWC_VEC1_GEOMS[mode]
+        )
+        + tuple(
+            BatchNormNhwcCandidate(mode, var, bs, tx, v, u, True)
+            for var in _NHWC_VARIANTS[mode]
+            for bs, tx, v, u in _NHWC_F32_GEOMS[mode]
+        )
+        + tuple(
+            BatchNormNhwcCandidate(mode, "fused", bs, tx, v, u)
+            for bs, tx, v, u in _NHWC_FUSED_GEOMS[mode]
+        )
     )
 
 

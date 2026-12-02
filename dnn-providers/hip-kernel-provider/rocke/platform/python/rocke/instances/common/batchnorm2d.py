@@ -3501,6 +3501,12 @@ _NHWC_KINDS = {
 }
 
 
+# Elements per thread along the channel axis, by x dtype: 16 bytes at most
+# (``vec=1`` serves any C, e.g. C = 1, 3, 5, 17; wider vectors need
+# ``C % vec == 0``).
+NHWC_VECS = {"f16": (1, 2, 4, 8), "bf16": (1, 2, 4, 8), "f32": (1, 2, 4)}
+
+
 @dataclass(frozen=True)
 class BatchNorm2DNhwcSpec:
     """One dynamic NHWC instance (all of N / C / H / W are runtime)."""
@@ -3565,10 +3571,10 @@ def is_valid_nhwc_spec(
     why = bn_stat_form_error(spec.mode != "infer", spec.stat_form)
     if why:
         return False, why
-    if spec.dtype not in ("f16", "bf16"):
+    if spec.dtype not in ("f16", "bf16", "f32"):
         return False, f"unsupported dtype {spec.dtype!r}"
-    if spec.vec not in (2, 4, 8):
-        return False, "vec must be 2, 4 or 8"
+    if spec.vec not in NHWC_VECS[spec.dtype]:
+        return False, f"vec must be one of {NHWC_VECS[spec.dtype]} for {spec.dtype}"
     if spec.unroll not in (1, 2, 4, 8, 16):
         return False, "unroll must be 1/2/4/8/16"
     if spec.tx <= 0 or spec.tx & (spec.tx - 1) or spec.block_size % spec.tx != 0:
@@ -3618,6 +3624,10 @@ class BatchNorm2DNhwcPlan:
 NHWC_MAX_SPLITS = 1024
 NHWC_MIN_SPLIT_CTAS = 128
 NHWC_MIN_FUSED_TILES = 4
+NHWC_FUSED_SMALL_ROWS = 4096
+"""A fused (single-CTA-per-tile) plan is also offered, whatever the tile count,
+when ``N * H * W`` is at most this many rows: such tensors have no split plan
+with enough CTAs, and one pass over a few rows is cheap."""
 NHWC_FINE_RPC = (
     True  # also try rows-per-CTA at 1.25x, 1.5x and 1.75x of each power-of-two step
 )
@@ -3648,7 +3658,9 @@ def batchnorm2d_nhwc_plans(
     rows = int(n) * int(h) * int(w)
     tiles = -(-int(c) // spec.tile_channels)
     if variant == "fused":
-        if spec.mode == "infer" or tiles < NHWC_MIN_FUSED_TILES:
+        if spec.mode == "infer" or (
+            tiles < NHWC_MIN_FUSED_TILES and rows > NHWC_FUSED_SMALL_ROWS
+        ):
             return ()
         return (BatchNorm2DNhwcPlan(rows_per_cta=rows, splits=1, tiles=tiles),)
     if variant == "split" and spec.mode == "infer":
@@ -3671,6 +3683,11 @@ def batchnorm2d_nhwc_plans(
             if splits == 1:
                 break
         rpc *= 2
+    if not out and variant == "split" and -(-rows // base) >= 2:
+        # Too few channel tiles for the CTA floor (small C, e.g. C = 1 / 3 with a
+        # large N * H * W): the finest split is better than no plan.
+        rpc = base * max(1, -(-rows // (NHWC_MAX_SPLITS * base)))
+        out.append(BatchNorm2DNhwcPlan(rpc, -(-rows // rpc), tiles))
     return tuple(out)
 
 
@@ -3714,6 +3731,21 @@ class _NhwcCtx:
             b.cmp_eq(self.split, b.const_i32(0)), b.cmp_eq(self.ty, b.const_i32(0))
         )
         return b.land(o, self.ch_ok)
+
+
+def _nhwc_load(b, ptr, idx, dtype, n):
+    """``n`` consecutive elements as f32 scalars (``n == 1``: one scalar load)."""
+    if n == 1:
+        return [load_scalar_as_f32(b, ptr, idx, dtype=dtype)]
+    return load_vec_as_f32(b, ptr, idx, dtype=dtype, n=n)
+
+
+def _nhwc_store(b, ptr, idx, ys, dtype, n):
+    """Store ``n`` f32 scalars converted to ``dtype`` (``n == 1``: scalar store)."""
+    if n == 1:
+        store_scalar_from_f32(b, ptr, idx, ys[0], dtype=dtype)
+    else:
+        store_vec(b, ptr, idx, pack_f32_to(b, ys, dtype=dtype), n=n)
 
 
 def _nhwc_row_index(b, ctx, r, r_last):
@@ -3793,9 +3825,12 @@ def _nhwc_store_partials(b, spec, ctx, Workspace, acc, p_c):
                 b.mul(b.add(b.mul(ctx.split, b.const_i32(2)), b.const_i32(k)), p_c),
                 ctx.ch0,
             )
-            b.global_store_vN(
-                Workspace, idx, b.vec_pack(acc[k * VEC : (k + 1) * VEC], F32), VEC
-            )
+            if VEC == 1:
+                b.global_store(Workspace, idx, acc[k])
+            else:
+                b.global_store_vN(
+                    Workspace, idx, b.vec_pack(acc[k * VEC : (k + 1) * VEC], F32), VEC
+                )
 
 
 def _nhwc_merge_partials(b, spec, ctx, Workspace, p_c, p_splits):
@@ -3809,6 +3844,9 @@ def _nhwc_merge_partials(b, spec, ctx, Workspace, p_c, p_splits):
             idx = b.add(
                 b.mul(b.add(b.mul(s_iv, b.const_i32(2)), b.const_i32(k)), p_c), ctx.ch0s
             )
+            if VEC == 1:
+                out.append(b.fadd(acc[k], b.global_load_f32(Workspace, idx)))
+                continue
             vals = load_vec(b, Workspace, idx, dtype="f32", n=VEC)
             for v in range(VEC):
                 out.append(b.fadd(acc[k * VEC + v], b.vec_extract(vals, v)))
@@ -3840,7 +3878,7 @@ def _nhwc_f32_scalars(b, ptr, ctx, VEC, dtype):
 
 
 def _nhwc_x_loader(b, spec, X):
-    return lambda idx: load_vec_as_f32(b, X, idx, dtype=spec.dtype, n=spec.vec)
+    return lambda idx: _nhwc_load(b, X, idx, spec.dtype, spec.vec)
 
 
 def _nhwc_scale_shift(b, spec, ctx, Gamma, Beta, mean, var, eps):
@@ -3860,9 +3898,9 @@ def _nhwc_scale_shift(b, spec, ctx, Gamma, Beta, mean, var, eps):
 def _nhwc_stream_y(b, spec, Y, sc, sh):
     VEC = spec.vec
     compute = lambda xs: [b.fma(xs[v], sc[v], sh[v]) for v in range(VEC)]  # noqa: E731
-    store = lambda idx, ys: store_vec(
-        b, Y, idx, pack_f32_to(b, ys, dtype=bn_out_dtype(spec)), n=VEC
-    )  # noqa: E731
+    store = lambda idx, ys: _nhwc_store(  # noqa: E731
+        b, Y, idx, ys, bn_out_dtype(spec), VEC
+    )
     return compute, store
 
 
@@ -3904,7 +3942,7 @@ def build_batchnorm2d_nhwc_infer(spec: BatchNorm2DNhwcSpec) -> KernelDef:
 
 def _nhwc_train_shift(b, spec, ctx, X):
     """Channel shift = first sample of the channel (row 0)."""
-    return load_vec_as_f32(b, X, ctx.ch0s, dtype=spec.dtype, n=spec.vec)
+    return _nhwc_load(b, X, ctx.ch0s, spec.dtype, spec.vec)
 
 
 def _nhwc_train_acc(b, spec, X, shift):
@@ -4124,8 +4162,8 @@ def build_batchnorm2d_nhwc_bwd(spec: BatchNorm2DNhwcSpec, kind: str) -> KernelDe
 
         def load_rows(idx):
             return (
-                load_vec_as_f32(b, X, idx, dtype=spec.dtype, n=VEC),
-                load_vec_as_f32(b, dY, idx, dtype=out_dt, n=VEC),
+                _nhwc_load(b, X, idx, spec.dtype, VEC),
+                _nhwc_load(b, dY, idx, out_dt, VEC),
             )
 
         def accumulate(acc, loaded, valid):
@@ -4163,8 +4201,8 @@ def build_batchnorm2d_nhwc_bwd(spec: BatchNorm2DNhwcSpec, kind: str) -> KernelDe
 
     def load_rows2(idx):
         return (
-            load_vec_as_f32(b, X, idx, dtype=spec.dtype, n=VEC),
-            load_vec_as_f32(b, dY, idx, dtype=out_dt, n=VEC),
+            _nhwc_load(b, X, idx, spec.dtype, VEC),
+            _nhwc_load(b, dY, idx, out_dt, VEC),
         )
 
     def compute(loaded):
@@ -4179,9 +4217,9 @@ def build_batchnorm2d_nhwc_bwd(spec: BatchNorm2DNhwcSpec, kind: str) -> KernelDe
             )
         return out
 
-    store = lambda idx, ys: store_vec(
-        b, P["dX"], idx, pack_f32_to(b, ys, dtype=spec.dtype), n=VEC
-    )  # noqa: E731
+    store = lambda idx, ys: _nhwc_store(  # noqa: E731
+        b, P["dX"], idx, ys, spec.dtype, VEC
+    )
     _nhwc_apply_rows(b, spec, ctx, r_lo, r_hi, load_rows2, compute, store)
     return b.kernel
 

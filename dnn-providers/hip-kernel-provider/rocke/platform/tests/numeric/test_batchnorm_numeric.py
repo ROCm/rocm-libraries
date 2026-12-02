@@ -639,9 +639,10 @@ def _nhwc_runs(arch, mode, dtype, stat_form="var_eps", out=None):
         ("bwd", "var_eps"),
     ),
 )
-@pytest.mark.parametrize("dtype", ("f16", "bf16"))  # no f32 NHWC kernels
+@pytest.mark.parametrize("dtype", ("f16", "bf16", "f32"))
 @OUTS
 def test_nhwc(arch, mode, stat_form, dtype, out):
+    _skip_unmixable(dtype, out)
     runs = list(_nhwc_runs(arch, mode, dtype, stat_form, out))
     if not runs:
         pytest.skip("no shipped NHWC geometry admits the shape")
