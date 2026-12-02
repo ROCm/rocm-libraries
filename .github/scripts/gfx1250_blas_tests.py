@@ -89,8 +89,9 @@ STREAMK_DEADLOCK_ENV = {"TENSILE_PERSISTENT_FIXED_GRID": "360"}
 #   clients/common/include/testing_matmul.hpp).
 # - Adaptive sm_count tests (clients/tests/src/adaptive_sm_count_gtest.cpp): the ones that
 #   need the adaptive mode on, then the ones that need a forced hint with probes. FORCE is a
-#   CU count: the cotenant case skips above 3/4 of the GPU's CUs, and 32 stays under that.
-#   ProbeCountsExactlyTheCusACotenantLeaves stays skipped: it is manual and needs an idle GPU.
+#   CU count; any value works for these tests. The two AdaptiveSmCountCotenant tests stay
+#   out: a cotenant test that held every CU once hung a gfx1250 CI GPU (that test was
+#   removed), and these hold a quarter of the CUs and have not been checked on gfx1250.
 MODE_PROCESSES = [
     (
         "hipblaslt_test_shard_streamk_selection",
@@ -115,8 +116,7 @@ MODE_PROCESSES = [
         ":AdaptiveSmCount_pre_checkin.UniformSummationOrderReselects"
         ":AdaptiveSmCount_pre_checkin.LaunchSwapsToTheSolutionPickedAtTheLaunchHint"
         ":AdaptiveSmCountLongK_pre_checkin.ReselectsWithoutWorkspace"
-        ":AdaptiveSmCount_pre_checkin.ProbeProducesAReading"
-        ":AdaptiveSmCountCotenant_pre_checkin.ProbeCountsAtMostTheCusACotenantLeaves",
+        ":AdaptiveSmCount_pre_checkin.ProbeProducesAReading",
         {
             "HIPBLASLT_ADAPTIVE_SM_COUNT_FORCE": "32",
             "HIPBLASLT_ADAPTIVE_SM_COUNT_FORCE_PROBE": "1",
