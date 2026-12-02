@@ -42,6 +42,8 @@ out = gdpa_infer(q, k, v, cu_seqlens_q=None, cu_seqlens_k=None, max_seqlen_q=Non
 `max_seqlen_k` also selects the kernel: up to 384 keys a batch on a grid that fills the GPU
 twice over, the one that keeps a batch's K and V in LDS (see the example's README). The
 functions work under `torch.compile` (custom op `ck_tile_gdpa::_gdpa_varlen_forward`).
+Unlike `ck_tile_fmha`'s varlen forward, the call is not split into groups of heads to fit K
+and V in the last-level cache: every call runs one kernel over all heads.
 
 ## Tests
 
