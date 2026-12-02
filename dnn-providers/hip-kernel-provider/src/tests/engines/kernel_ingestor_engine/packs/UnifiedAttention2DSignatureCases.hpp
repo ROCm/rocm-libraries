@@ -278,6 +278,49 @@ void refusesEachBiasSlotRenamedOrItsStridesExchanged()
     }
 }
 
+// =============================================================================
+// The bias kernel that also writes the LSE: the bias ABI, then lse_ptr
+// =============================================================================
+//
+// A `BiasLseArch` supplies the same two functions over a graph with an attn_mask and the
+// stats output, and a kernel with use_additive_bias 1 and emit_lse 1.
+
+/// @p abi with the four bias params and then lse_ptr, the order rocKE declares them in.
+inline std::vector<KernelArgument> withAdditiveBiasAndLse(std::vector<KernelArgument> abi)
+{
+    abi = withAdditiveBias(std::move(abi));
+    abi.push_back(KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "lse_ptr"});
+    return abi;
+}
+
+template <typename BiasLseArch>
+void acceptsTheBiasLseAbiThePythonDeclares()
+{
+    const auto abi = withAdditiveBiasAndLse(BiasLseArch::pythonAbi());
+    ASSERT_EQ(abi.size(), BIAS_ARGUMENT_COUNT + 1);
+    const std::string failure = BiasLseArch::prepareFailureFor(abi);
+    ASSERT_FALSE(failure.empty()) << "the archive named by the fixture does not exist, so "
+                                     "prepare() cannot have succeeded";
+    EXPECT_EQ(failure.find(MISMATCH_MARKER), std::string::npos)
+        << "the pack refused the bias+LSE argument list the rocKE builder declares: " << failure;
+}
+
+/// lse_ptr before the attn_mask, or either tail alone, would hand the kernel the wrong buffers:
+/// each is refused.
+template <typename BiasLseArch>
+void refusesTheBiasLseTailOutOfOrderOrIncomplete()
+{
+    auto lseFirst = BiasLseArch::pythonAbi();
+    lseFirst.push_back(KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "lse_ptr"});
+    lseFirst = withAdditiveBias(std::move(lseFirst));
+    expectRefused<BiasLseArch>(lseFirst, "lse_ptr ahead of the attn_mask");
+    expectRefused<BiasLseArch>(withAdditiveBias(BiasLseArch::pythonAbi()),
+                               "a bias+LSE kernel ends with lse_ptr");
+    auto lseOnly = BiasLseArch::pythonAbi();
+    lseOnly.push_back(KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "lse_ptr"});
+    expectRefused<BiasLseArch>(lseOnly, "a bias+LSE kernel has the attn_mask slots");
+}
+
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing::unified2d_signature
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR

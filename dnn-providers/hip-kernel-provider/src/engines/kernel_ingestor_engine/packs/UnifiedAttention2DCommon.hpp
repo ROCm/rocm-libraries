@@ -736,6 +736,17 @@ public:
         {
             const auto bias = hipdnn_plugin_sdk::findDeviceBuffer(
                 binding.bias->uid, deviceBuffers, numDeviceBuffers);
+            if(binding.stats != NO_STATS)
+            {
+                const auto stats = hipdnn_plugin_sdk::findDeviceBuffer(
+                    binding.stats, deviceBuffers, numDeviceBuffers);
+                launchWith(bias.ptr,
+                           binding.bias->strides[0],
+                           binding.bias->strides[1],
+                           binding.bias->strides[2],
+                           stats.ptr);
+                return;
+            }
             launchWith(bias.ptr,
                        binding.bias->strides[0],
                        binding.bias->strides[1],

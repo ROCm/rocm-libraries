@@ -873,18 +873,33 @@ TEST(TestGfx950AttentionUnified2DMatchers, DeclinesAnAttnMaskTheKernelCannotRead
     expectEveryCaseDeclines(cases);
 }
 
-/// No bias kernel writes the LSE: a graph asking for both is declined, though each alone is
-/// served.
-TEST(TestGfx950AttentionUnified2DMatchers, DeclinesAnAttnMaskWithTheStatsOutput)
+/// A graph with an attn_mask and the stats output is served by the bias kernel that also
+/// writes the LSE, and by no other: each baked kernarg tail serves one graph shape.
+TEST(TestGfx950AttentionUnified2DMatchers, PairsTheBiasLseKernelWithTheAttnMaskStatsGraph)
 {
     GraphSpec both = withBias(GraphSpec{});
     both.stats = true;
-    EXPECT_FALSE(graphMatches(both));
+    EXPECT_TRUE(graphMatches(both));
 
     GraphSpec stats;
     stats.stats = true;
-    EXPECT_TRUE(graphMatches(stats));
-    EXPECT_TRUE(graphMatches(withBias(GraphSpec{})));
+    const GraphSpec bias = withBias(GraphSpec{});
+
+    KernelSpec biasLse;
+    biasLse.useAdditiveBias = 1;
+    biasLse.emitLse = 1;
+    KernelSpec biasOnly;
+    biasOnly.useAdditiveBias = 1;
+    KernelSpec lseOnly;
+    lseOnly.emitLse = 1;
+
+    EXPECT_TRUE(matchesKernel(both, biasLse));
+    EXPECT_FALSE(matchesKernel(both, biasOnly));
+    EXPECT_FALSE(matchesKernel(both, lseOnly));
+    EXPECT_FALSE(matchesKernel(both, KernelSpec{}));
+    EXPECT_FALSE(matchesKernel(stats, biasLse));
+    EXPECT_FALSE(matchesKernel(bias, biasLse));
+    EXPECT_FALSE(matchesKernel(GraphSpec{}, biasLse));
 }
 
 /// The kernel addresses the bias with 32-bit element offsets: the last element a launch
@@ -914,8 +929,8 @@ TEST(TestGfx950AttentionUnified2DMatchers, PairsTheBiasKernelWithTheAttnMaskGrap
     EXPECT_TRUE(matchesKernel(bias, transposed));
 }
 
-/// use_additive_bias reads as 0 when a record omits it; a value other than 0 or 1, or a bias
-/// record that also writes the LSE (rocKE builds none), is malformed.
+/// use_additive_bias reads as 0 when a record omits it; a value other than 0 or 1 is
+/// malformed.
 TEST(TestGfx950AttentionUnified2DMatchers, DeclinesARecordWithAnInvalidUseAdditiveBias)
 {
     auto kernel = makeKernel(KernelSpec{});
@@ -927,14 +942,6 @@ TEST(TestGfx950AttentionUnified2DMatchers, DeclinesARecordWithAnInvalidUseAdditi
     two.useAdditiveBias = 2;
     EXPECT_FALSE(matchesKernel(GraphSpec{}, two));
     EXPECT_FALSE(matchesKernel(withBias(GraphSpec{}), two));
-
-    KernelSpec withLse;
-    withLse.useAdditiveBias = 1;
-    withLse.emitLse = 1;
-    GraphSpec stats;
-    stats.stats = true;
-    EXPECT_FALSE(matchesKernel(stats, withLse));
-    EXPECT_FALSE(matchesKernel(withBias(GraphSpec{}), withLse));
 }
 
 TEST(TestGfx950AttentionUnified2DMatchers, ComputeDataTypeMustBeServedByFloatAccumulation)

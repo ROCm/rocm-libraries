@@ -526,6 +526,30 @@ TEST(TestGfx950AttentionUnified2DDispatch, RefusesToPrepareAnAttnMaskPastThirtyT
               std::string::npos);
 }
 
+/// A graph with an attn_mask and the stats output reaches the loader with the bias kernel that
+/// writes the LSE, and is refused with either twin that has only one of the two.
+TEST(TestGfx950AttentionUnified2DDispatch, PreparesTheBiasLseKernelOnlyForAnAttnMaskStatsGraph)
+{
+    GraphSpec spec = withBias(GraphSpec{});
+    spec.stats = true;
+    const Graph graph(spec);
+    const auto bindings = bindingsFor(graph);
+
+    KernelSpec biasLse;
+    biasLse.useAdditiveBias = 1;
+    biasLse.emitLse = 1;
+    const std::string reached = prepareFailure(
+        graph,
+        bindings,
+        makeKpackKernel(biasLse, unified2d_signature::withAdditiveBiasAndLse(pythonAbi())));
+    ASSERT_FALSE(reached.empty());
+    EXPECT_NE(reached.find("does not exist"), std::string::npos) << reached;
+
+    EXPECT_NE(prepareFailure(graph, bindings, biasKpackKernel())
+                  .find("writes no stats, but the graph asks for them"),
+              std::string::npos);
+}
+
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR

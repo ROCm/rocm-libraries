@@ -82,6 +82,7 @@ constexpr int64_t Q_UID = 1;
 constexpr int64_t K_UID = 2;
 constexpr int64_t V_UID = 3;
 constexpr int64_t O_UID = 4;
+constexpr int64_t STATS_UID = 5;
 constexpr int64_t BIAS_UID = 6;
 
 /// The masks both engines serve, spelled as diagonal bounds. mask_type numbering is
@@ -130,6 +131,9 @@ struct GraphShape
     int64_t seqQ;
     int64_t seqKv;
     Bias bias = Bias::NONE;
+    /// The stats output (generate_stats): a packed head-major [B, Hq, Sq, 1] FLOAT tensor,
+    /// served by the cell's LSE-on kernel.
+    bool withStats = false;
 };
 
 /// One forced knob value, as a (KMD field = knob id, value) pair.
@@ -343,6 +347,30 @@ std::vector<KnobCase> knobCases2D()
                      {DataType::BFLOAT16, 128, 64, 8, Mask::TOP_LEFT, 2, 384, 512, Bias::FULL},
                      {},
                      knobsOf(NARROW_4X16)});
+    // The bias+LSE class: an attn_mask and the stats output together are served by the cell's
+    // bias kernel that also writes the LSE head-major; O and the LSE are both graded.
+    std::size_t statsLayout = 0;
+    for(const auto dataType : {DataType::BFLOAT16, DataType::HALF})
+    {
+        for(const auto mask : {Mask::NO_MASK, Mask::BOTTOM_RIGHT})
+        {
+            const auto bias = BIAS_LAYOUTS[statsLayout % std::size(BIAS_LAYOUTS)];
+            const auto& h = HEADS_2D[statsLayout++ % std::size(HEADS_2D)];
+            cases.push_back(
+                {std::string("Unified2D_") + NARROW_4X16.name + "_" + dtypeName(dataType) + "_"
+                     + maskName(mask) + biasName(bias) + "_Stats",
+                 ENGINE_2D,
+                 {dataType, h.headSize, h.queryHeads, h.kvHeads, mask, 2, 96, 256, bias, true},
+                 knobsOf(NARROW_4X16),
+                 knobsOf(NARROW_4X16)});
+        }
+    }
+    cases.push_back(
+        {"Unified2D_Cold_BiasWithStatsSelectsTheBiasLseKernel",
+         ENGINE_2D,
+         {DataType::BFLOAT16, 128, 64, 8, Mask::TOP_LEFT, 2, 384, 512, Bias::PER_HEAD, true},
+         {},
+         knobsOf(NARROW_4X16)});
     cases.push_back({"Unified2D_Cold_SelectsTheBaselineGeometry",
                      ENGINE_2D,
                      {DataType::BFLOAT16, 128, 8, 2, Mask::TOP_LEFT, 3, 512, 512},
@@ -407,6 +435,27 @@ std::vector<KnobCase> knobCases3D()
     cases.push_back({"Unified3D_Cold_NoMaskDecodeWithBias",
                      ENGINE_3D,
                      {DataType::BFLOAT16, 128, 8, 2, Mask::NO_MASK, 4, 1, 768, Bias::PER_HEAD},
+                     {},
+                     {}});
+    // The bias+LSE class: the segment adds the attn_mask and the reduce writes the LSE.
+    std::size_t statsLayout = 0;
+    for(const auto dataType : {DataType::BFLOAT16, DataType::HALF})
+    {
+        const auto mask = dataType == DataType::BFLOAT16 ? Mask::TOP_LEFT : Mask::BOTTOM_RIGHT;
+        const auto bias = BIAS_LAYOUTS[statsLayout % std::size(BIAS_LAYOUTS)];
+        const auto& h = HEADS_3D[statsLayout++ % std::size(HEADS_3D)];
+        const Knobs knobs{{"num_segments", DEFAULT_SEGMENTS_3D}};
+        cases.push_back(
+            {"Unified3D_Seg16_" + dtypeName(dataType) + "_" + maskName(mask) + biasName(bias)
+                 + "_Stats",
+             ENGINE_3D,
+             {dataType, h.headSize, h.queryHeads, h.kvHeads, mask, 3, 1, 1024, bias, true},
+             knobs,
+             knobs});
+    }
+    cases.push_back({"Unified3D_Cold_NoMaskDecodeWithBiasAndStats",
+                     ENGINE_3D,
+                     {DataType::HALF, 128, 8, 2, Mask::NO_MASK, 4, 1, 768, Bias::KEY_ROW, true},
                      {},
                      {}});
     cases.push_back({"Unified3D_NoMaskDecodeIsTheBottomRightKernel",
@@ -479,6 +528,8 @@ struct SdpaGraph
 {
     std::shared_ptr<Graph> graph;
     std::shared_ptr<TensorAttributes> output;
+    /// Null unless the shape asks for the stats output.
+    std::shared_ptr<TensorAttributes> stats;
 };
 
 /// A single SDPA-forward node with BSHD Q/K/V/O and the softmax scale 1/sqrt(D). O is laid
@@ -525,6 +576,10 @@ SdpaGraph buildSdpaGraph(const std::string& name, const GraphShape& shape)
             .set_data_type(DataType::FLOAT);
         attributes.set_bias(bias);
     }
+    if(shape.withStats)
+    {
+        attributes.set_generate_stats(true);
+    }
 
     auto outputs = graph->sdpa(q, k, v, attributes);
     auto o = outputs[0];
@@ -535,7 +590,18 @@ SdpaGraph buildSdpaGraph(const std::string& name, const GraphShape& shape)
         .set_dim({shape.batch, shape.queryHeads, shape.seqQ, shape.headSize})
         .set_stride(bshdStrides(shape.queryHeads, shape.seqQ, shape.headSize));
 
-    return {graph, o};
+    std::shared_ptr<TensorAttributes> stats;
+    if(shape.withStats)
+    {
+        stats = outputs[1];
+        stats->set_uid(STATS_UID)
+            .set_name("Stats")
+            .set_output(true)
+            .set_data_type(DataType::FLOAT)
+            .set_dim({shape.batch, shape.queryHeads, shape.seqQ, 1})
+            .set_stride({shape.queryHeads * shape.seqQ, shape.seqQ, 1, 1});
+    }
+    return {graph, o, stats};
 }
 
 /// The forward SDPA tolerance the engines' SdpaFwd bundles are graded at (neither TOML
@@ -641,9 +707,9 @@ std::vector<std::string> kernelIdsFor(const KnobCase& knobCase)
         {"num_kv_heads", knobCase.shape.kvHeads},
         {"mask_type", catalogMaskType(knobCase)},
         {"sliding_window", int64_t{0}},
-        // These graphs ask for no stats, so each cell's LSE-on twin, which shares its
-        // geometry and knobs, is not one of their kernels (kernelMatches declines it).
-        {"emit_lse", int64_t{0}},
+        // A cell's LSE-on twin shares its geometry and knobs, so the stats output alone tells
+        // them apart (kernelMatches pairs emit_lse with it).
+        {"emit_lse", int64_t{knobCase.shape.withStats ? 1 : 0}},
         // A graph with an attn_mask is served by its cell's bias kernel only.
         {"use_additive_bias", int64_t{knobCase.shape.bias == Bias::NONE ? 0 : 1}},
     };
@@ -936,6 +1002,13 @@ TEST_P(IntegrationGpuGfx950AttentionUnifiedKnobs, SelectsTheExpectedKernelAndMat
     GraphVerificationContext context(*sdpa.graph);
     const float tolerance = sdpaForwardTolerance(testCase.shape.dataType);
     registerValidator(context, sdpa.output, tolerance, tolerance);
+    ASSERT_EQ(sdpa.stats != nullptr, testCase.shape.withStats);
+    if(sdpa.stats != nullptr)
+    {
+        // The LSE is FLOAT; graded at the FLOAT SDPA forward tolerance.
+        constexpr float LSE_TOLERANCE = hipdnn_test_sdk::utilities::sdpa::getToleranceFwd<float>();
+        registerValidator(context, sdpa.stats, LSE_TOLERANCE, LSE_TOLERANCE);
+    }
     verifyBuiltGraph(context, /*seed=*/0);
 }
 

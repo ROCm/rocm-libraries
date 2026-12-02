@@ -599,14 +599,6 @@ inline std::optional<MatchedAttributes>
                                   "generate_stats) are not supported");
         return std::nullopt;
     }
-    // No bias kernel also writes the LSE.
-    if(bias.has_value() && statsUid != NO_STATS)
-    {
-        HIPDNN_PLUGIN_LOG_INFO((DeclinedBy{engine, "attn_mask"})
-                               << "an attn_mask together with the stats output is not "
-                                  "supported; no bias kernel writes the LSE");
-        return std::nullopt;
-    }
     // ALiBi slopes and padding masks.
     if(attributes.alibi_mask())
     {

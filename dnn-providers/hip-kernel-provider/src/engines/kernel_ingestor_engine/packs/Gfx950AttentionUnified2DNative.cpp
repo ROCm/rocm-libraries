@@ -196,10 +196,8 @@ std::optional<AttentionUnified2DCandidate> candidateFor(const KernelDefinition& 
     {
         return std::nullopt;
     }
-    // rocKE builds no bias kernel on the non-transposed 32x32 path, nor one that also writes
-    // the LSE into this catalog.
-    if(useAdditiveBias != 0
-       && ((*useMfma32x32 != 0 && *useTransposedQk32x32 == 0) || *emitLse != 0))
+    // rocKE builds no bias kernel on the non-transposed 32x32 path.
+    if(useAdditiveBias != 0 && *useMfma32x32 != 0 && *useTransposedQk32x32 == 0)
     {
         return std::nullopt;
     }

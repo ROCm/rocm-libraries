@@ -76,6 +76,34 @@ struct BiasSignatureArch
     }
 };
 
+/// SignatureArch over a graph with an attn_mask and the stats output, and the bias kernel
+/// that also writes the LSE.
+struct BiasLseSignatureArch
+{
+    static std::vector<KernelArgument> pythonAbi()
+    {
+        return unified2d::pythonAbi();
+    }
+
+    static std::string prepareFailureFor(const std::vector<KernelArgument>& recorded)
+    {
+        using namespace unified2d;
+        GraphSpec graphSpec = withBias(GraphSpec{});
+        graphSpec.stats = true;
+        const Graph graph(graphSpec);
+        const auto bound = matchGraph(graph);
+        EXPECT_TRUE(bound.has_value()) << "graph_match declined the bias+stats fixture graph";
+        if(!bound.has_value())
+        {
+            return {};
+        }
+        KernelSpec spec;
+        spec.useAdditiveBias = 1;
+        spec.emitLse = 1;
+        return prepareFailure(graph, *bound, makeKpackKernel(spec, recorded));
+    }
+};
+
 } // namespace
 
 namespace signature = unified2d_signature;
@@ -148,6 +176,16 @@ TEST(TestGfx950AttentionUnified2DSignature, RefusesTheBiasArgumentsOnTheWrongKer
 TEST(TestGfx950AttentionUnified2DSignature, RefusesEachBiasSlotRenamedOrItsStridesExchanged)
 {
     signature::refusesEachBiasSlotRenamedOrItsStridesExchanged<BiasSignatureArch>();
+}
+
+TEST(TestGfx950AttentionUnified2DSignature, AcceptsTheBiasLseAbiThePythonDeclares)
+{
+    signature::acceptsTheBiasLseAbiThePythonDeclares<BiasLseSignatureArch>();
+}
+
+TEST(TestGfx950AttentionUnified2DSignature, RefusesTheBiasLseTailOutOfOrderOrIncomplete)
+{
+    signature::refusesTheBiasLseTailOutOfOrderOrIncomplete<BiasLseSignatureArch>();
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing

@@ -344,8 +344,7 @@ std::optional<AttentionUnified3DCandidate> candidateFor(const KernelDefinition& 
         return std::nullopt;
     }
     const int64_t useAdditiveBias = integerMetadata(kernel, USE_ADDITIVE_BIAS_FIELD).value_or(0);
-    if((*emitLse != 0 && *emitLse != 1) || useAdditiveBias < 0 || useAdditiveBias > 1
-       || (useAdditiveBias != 0 && *emitLse != 0))
+    if((*emitLse != 0 && *emitLse != 1) || useAdditiveBias < 0 || useAdditiveBias > 1)
     {
         return std::nullopt;
     }

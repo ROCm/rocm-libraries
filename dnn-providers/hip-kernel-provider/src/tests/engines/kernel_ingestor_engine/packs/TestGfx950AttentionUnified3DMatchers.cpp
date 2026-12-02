@@ -325,13 +325,13 @@ TEST(TestGfx950AttentionUnified3DMatchers, DeclinesAnAttnMaskTheKernelCannotRead
     expectEveryCaseDeclines(cases);
 }
 
-/// No bias kernel writes the LSE: a graph asking for both is declined, though each alone is
-/// served.
-TEST(TestGfx950AttentionUnified3DMatchers, DeclinesAnAttnMaskWithTheStatsOutput)
+/// A graph with an attn_mask and the stats output matches, as each alone does: the bias
+/// segment and the LSE-on reduce are separate launches of one kernel.
+TEST(TestGfx950AttentionUnified3DMatchers, MatchesAnAttnMaskWithTheStatsOutput)
 {
     GraphSpec both = withBias(GraphSpec{});
     both.stats = true;
-    EXPECT_FALSE(matchGraph(both).has_value());
+    EXPECT_TRUE(matchGraph(both).has_value());
 
     GraphSpec stats;
     stats.stats = true;
@@ -577,8 +577,35 @@ TEST(TestGfx950AttentionUnified3DMatchers, PairsTheBiasKernelWithTheAttnMaskGrap
     EXPECT_FALSE(matchesKernel(GraphSpec{}, biasKernel));
 }
 
-/// use_additive_bias reads as 0 when a record omits it; a value other than 0 or 1, or a bias
-/// record that also writes the LSE (rocKE builds none), is malformed.
+/// A graph with an attn_mask and the stats output is served by the bias kernel whose reduce
+/// also writes the LSE, and by no other.
+TEST(TestGfx950AttentionUnified3DMatchers, PairsTheBiasLseKernelWithTheAttnMaskStatsGraph)
+{
+    GraphSpec both = withBias(GraphSpec{});
+    both.stats = true;
+    GraphSpec stats;
+    stats.stats = true;
+    const GraphSpec bias = withBias(GraphSpec{});
+
+    KernelSpec biasLse;
+    biasLse.useAdditiveBias = 1;
+    biasLse.emitLse = 1;
+    KernelSpec biasOnly;
+    biasOnly.useAdditiveBias = 1;
+    KernelSpec lseOnly;
+    lseOnly.emitLse = 1;
+
+    EXPECT_TRUE(matchesKernel(both, biasLse));
+    EXPECT_FALSE(matchesKernel(both, biasOnly));
+    EXPECT_FALSE(matchesKernel(both, lseOnly));
+    EXPECT_FALSE(matchesKernel(both, KernelSpec{}));
+    EXPECT_FALSE(matchesKernel(stats, biasLse));
+    EXPECT_FALSE(matchesKernel(bias, biasLse));
+    EXPECT_FALSE(matchesKernel(GraphSpec{}, biasLse));
+}
+
+/// use_additive_bias reads as 0 when a record omits it; a value other than 0 or 1 is
+/// malformed.
 TEST(TestGfx950AttentionUnified3DMatchers, DeclinesARecordWithAnInvalidUseAdditiveBias)
 {
     auto kernel = makeKernel(KernelSpec{});
@@ -589,14 +616,6 @@ TEST(TestGfx950AttentionUnified3DMatchers, DeclinesARecordWithAnInvalidUseAdditi
     KernelSpec two;
     two.useAdditiveBias = 2;
     EXPECT_FALSE(matchesKernel(withBias(GraphSpec{}), two));
-
-    KernelSpec withLse;
-    withLse.useAdditiveBias = 1;
-    withLse.emitLse = 1;
-    GraphSpec stats;
-    stats.stats = true;
-    EXPECT_FALSE(matchesKernel(stats, withLse));
-    EXPECT_FALSE(matchesKernel(withBias(GraphSpec{}), withLse));
 }
 
 TEST(TestGfx950AttentionUnified3DMatchers, ComputeDataTypeMustBeServedByFloatAccumulation)

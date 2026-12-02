@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -65,6 +66,33 @@ void expectRefused(const std::vector<KernelArgument>& segment,
     ASSERT_FALSE(failure.empty()) << what << ": prepare() did not fail at all";
     EXPECT_NE(failure.find(MISMATCH_MARKER), std::string::npos)
         << what << ", but the failure was: " << failure;
+}
+
+/// prepare()'s failure over the graph with an attn_mask and the stats output and the bias
+/// kernel whose reduce also writes the LSE.
+std::string biasLseFailureFor(const std::vector<KernelArgument>& segment,
+                              const std::vector<KernelArgument>& reduce)
+{
+    GraphSpec graphSpec = withBias(GraphSpec{});
+    graphSpec.stats = true;
+    const Graph graph(graphSpec);
+    const auto bound = matchGraph(graph);
+    EXPECT_TRUE(bound.has_value()) << "graph_match declined the bias+stats fixture graph";
+    if(!bound.has_value())
+    {
+        return {};
+    }
+    KernelSpec spec;
+    spec.useAdditiveBias = 1;
+    spec.emitLse = 1;
+    return prepareFailure(graph, *bound, makeKpackKernel(spec, segment, reduce));
+}
+
+/// The LSE-on reduce's list: the plain one, then lse_ptr.
+std::vector<KernelArgument> withLse(std::vector<KernelArgument> reduce)
+{
+    reduce.push_back(KernelArgument{"global_buffer", 8, 0, "lse_ptr"});
+    return reduce;
 }
 
 std::vector<KernelArgument>
@@ -201,6 +229,30 @@ TEST(TestGfx950AttentionUnified3DSignature, RefusesExchangedBiasStrides)
     expectRefused(
         swapped(segment, batch + 1, batch + 2), pythonReduceAbi(), "head/sq stride", true);
     expectRefused(swapped(segment, batch, batch + 2), pythonReduceAbi(), "batch/sq stride", true);
+}
+
+/// The bias kernel that also writes the LSE: the bias segment and the LSE-on reduce, each
+/// list its own; either one without its tail is refused.
+TEST(TestGfx950AttentionUnified3DSignature, AcceptsTheBiasLseAbisThePythonDeclares)
+{
+    const std::string accepted
+        = biasLseFailureFor(withAdditiveBias(pythonSegmentAbi()), withLse(pythonReduceAbi()));
+    ASSERT_FALSE(accepted.empty());
+    EXPECT_EQ(accepted.find(MISMATCH_MARKER), std::string::npos)
+        << "the pack refused the bias+LSE lists the rocKE builders declare: " << accepted;
+
+    for(const auto& [segment, reduce, what] :
+        {std::tuple{pythonSegmentAbi(), withLse(pythonReduceAbi()), "segment without the bias"},
+         std::tuple{withAdditiveBias(pythonSegmentAbi()), pythonReduceAbi(), "reduce without lse"},
+         std::tuple{withLse(withAdditiveBias(pythonSegmentAbi())),
+                    pythonReduceAbi(),
+                    "lse_ptr on the segment"}})
+    {
+        const std::string failure = biasLseFailureFor(segment, reduce);
+        ASSERT_FALSE(failure.empty()) << what << ": prepare() did not fail at all";
+        EXPECT_NE(failure.find(MISMATCH_MARKER), std::string::npos)
+            << what << ", but the failure was: " << failure;
+    }
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing
