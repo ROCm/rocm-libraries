@@ -174,17 +174,19 @@ def test_path_gate_requires_use_subtile_impl():
     (True, True, False),    # TT
 ])
 def test_path_gate_is_restricted_to_tn(transA, transB, expected):
-    """This does not decide whether non-TN gets the fused store. It already does.
+    """This is not where non-TN fp4 loses the fused store, and fp8 loses it earlier.
 
-    The store is built from ``PostLoopStoreInNll`` itself, which
-    ``assignPostLoopStoreInNll`` resolves with no transpose term at all, so
-    NT/NN/TT carry the fused store on both fp4 and fp8. What this gate scopes,
-    through ``plsinStoreScope``, is only the permlane16 paired store and its
-    two helpers; non-TN keeps develop's ds_bpermute path for those.
-
-    TN here is therefore parity with fp4 rather than a restriction on fp8:
+    What this gate scopes, through ``plsinStoreScope``, is only the permlane16
+    paired store and its two helpers. Non-TN fp4 keeps develop's ds_bpermute
+    path for those and still takes the fused store itself, which is built from
+    ``PostLoopStoreInNll`` and carries no transpose term for fp4.
     ``isMxf4SubtilePath`` scopes fp4's permlane16 the same way, and non-TN
     permlane16 has been measured on neither type.
+
+    fp8 never reaches this gate off TN: ``assignPostLoopStoreInNll`` holds
+    non-TN fp8 off the fused store altogether, because every MX-scaled fp8
+    solution in the shipped logic is TN. See
+    ``test_assign_post_loop_store_in_nll``.
     """
     assert isPlsinSubtilePath(kern(transA=transA, transB=transB)) is expected
 

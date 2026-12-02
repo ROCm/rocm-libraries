@@ -2513,35 +2513,42 @@ class Solution(collections.abc.Mapping):
                         or (not pairedStoreAvailable)
                         or (not streamKAtomicFree)
                         or (not barrierFreeStore))
-      # fp8 operand fragments are twice fp4's for the same MI shape, so the
-      # headroom the fused store needs is not the same for the two. At DepthU
-      # 128 it fits everywhere measured. At DepthU 256 the deeper unroll fails
-      # in two independent ways, which is why this is held on the depth rather
-      # than fitted to the geometries that fail:
+      # The fused store is held off MX-scaled fp8 at PrefetchGlobalRead 1. What
+      # it is really held off is the multi-DU unroll, and PGR is how that is
+      # asked: a multi-DU kernel is rejected outright at PGR2
+      # (assignProblemIndependentDerivedParameters: "Multi-DU ... is
+      # incompatible with PrefetchGlobalRead=2"), so PGR2 is single-DU by
+      # construction and PGR1 is where multi-DU lives.
       #
-      #   Registers. Four of the shipped geometries -- MT128x160 (MIWaveTile
-      #   [2,10]), MT192x192 ([6,6]), MT128x256 ([8,4]) and MT160x128 ([10,2])
-      #   -- need 264 VGPRs against the 256 cap, and judgeRegisterBudget
-      #   refuses a PLSIN kernel outright rather than emit it as a dropped
-      #   shell, so the library build fails. Reproduced by emitting the shipped
-      #   Origami MXFP8 logic entries with this hold removed; the synthetic
-      #   equivalents of those tiles fit, so the entry's own parameters are
-      #   part of the result.
+      # Multi-DU splits the unroll: a data tensor's per-uid depth (_DepthUA/B)
+      # is half the loop DepthU, so one loop iteration stages its operands in
+      # two chunks. 48 of the 56 shipped DepthU-256 geometries are multi-DU,
+      # and with this hold removed 16 of the 91 fused DepthU-256 solutions
+      # offered for an MXFP8 problem failed verification, while every fused
+      # DepthU-128 solution and every unfused DepthU-256 solution was clean.
+      # Four of the multi-DU geometries also need 264 VGPRs against the 256 cap,
+      # which judgeRegisterBudget refuses outright rather than emitting as a
+      # dropped shell, so fusing them fails the library build.
       #
-      #   Results. With the hold removed and the library built, 16 of the 91
-      #   fused DepthU-256 solutions offered for 1664x6912x256 fail
-      #   verification, returning NaN. On the same problem every fused
-      #   DepthU-128 solution and every unfused DepthU-256 solution is clean,
-      #   so it is the fused store at the deeper unroll that is wrong, not the
-      #   depth. Until that is understood, no DepthU-256 geometry is safe to
-      #   fuse on the strength of fitting.
+      # Held on PGR rather than on DepthU because depth is not what breaks.
+      # Rebuilding the eight shipped DepthU-256 geometries that are single-DU at
+      # PGR2 -- the only way past the multi-DU rejection -- gives 16 fused
+      # DepthU-256 kernels that verify clean across four MXFP8 shapes, 900
+      # solution checks with no failure and the same norm error as every
+      # unfused solution beside them. So a DepthU-256 fp8 kernel tuned at PGR2
+      # may fuse, while a DepthU-128 one is never held by this: DepthU 128
+      # cannot be PGR1 for MX-scaled fp8 at all, because without the PGR2
+      # dual-period scale split a scale local read covers two K-tiles and
+      # derivation then demands DepthU % (2 * MatrixInstK) == 0.
       #
-      # DepthU is read with a default because the gate also runs on solutions
-      # that do not carry one -- pre-tuned logic entries, and the sparse states
-      # the arm tests drive it with. An unknown depth is not a reason to hold:
-      # the hold applies where the deeper unroll is known to be in play.
+      # Every shipped MXFP8 entry answers as it did to the depth hold this
+      # replaces -- DepthU 128 at PGR2 fuses, DepthU 256 at PGR1 does not -- so
+      # the library's fused set does not move.
+      #
+      # Read with a default, as DepthU was: the gate also runs on sparse states,
+      # and an unknown PGR is not a reason to hold.
       fp8In = plsinFp8Operand(state)
-      fp8DepthFits = (not fp8In) or state.get("DepthU", 0) <= 128
+      fp8PgrFits = (not fp8In) or state.get("PrefetchGlobalRead", 2) >= 2
       # gfx950 holds one 131072-register unified VGPR file per CU, so an
       # N-thread workgroup is allowed 131072/N registers per thread: 512 at four
       # waves, which is above the 256 architectural cap and so never binds, and
@@ -2560,12 +2567,38 @@ class Solution(collections.abc.Mapping):
       registerFail = ((not spillFree)
                       or (not storeFitsVgpr)
                       or (not mxBlockScaleSgprFits)
-                      or (not fp8DepthFits)
                       or (not fp8WaveFits))
+      # Every MX-block-scaled fp8 solution in the shipped logic is TN (A
+      # transposed, B not): the three MXFP8 output types contribute 669 entries
+      # and not one is NN, NT or TT, so no library kernel loses the fused store
+      # to this hold and no non-TN fp8 kernel exists to have run it. fp4 is a
+      # different matter -- it ships at all four layouts and 534 of its non-TN
+      # solutions fuse today -- so the hold is fp8-only, and fp4's answer does
+      # not move at any layout.
+      #
+      # The emit side already treats the layouts differently: non-TN reaches the
+      # subtile path through a separate strided-K pointer update, and
+      # isPlsinSubtilePath keeps the permlane16 paired store TN-only for both
+      # types. So a non-TN fp8 kernel would take the fused store through a
+      # combination that nothing has exercised, which is not worth opening for
+      # a kernel nobody tunes.
+      #
+      # Layout is read tolerantly, as DepthU is above: a state that does not say
+      # which layout it is is not held. Only a layout that is known and is not
+      # TN holds.
+      try:
+        pt = state["ProblemType"]
+        layoutIsNonTn = not (bool(pt["TransposeA"]) and not bool(pt["TransposeB"]))
+      except (KeyError, TypeError):
+        layoutIsNonTn = False
+      fp8TnOnly = (not fp8In) or (not layoutIsNonTn)
+      # Neither of the two groups above: for both of these the store can be
+      # emitted and it fits. At PGR1 it is wrong; off TN it has never been run.
+      resultFail = (not fp8PgrFits) or (not fp8TnOnly)
       # Schedule feasibility is not decided here: LogicalScheduler works from exact
       # producer/consumer ranges, and a schedule with no safe group falls back
       # without extracting terminal MFMAs.
-      if structuralFail or registerFail:
+      if structuralFail or registerFail or resultFail:
         state["PostLoopStoreInNll"] = False
 
     # PLSIN fuses the D store into the No-Load Loop, so it needs a structural NLL
