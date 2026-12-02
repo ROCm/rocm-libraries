@@ -4,6 +4,7 @@
 import os
 import sys
 import tempfile
+from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -249,6 +250,25 @@ class TestLoadData:
             "SolutionNameMin",
         ]
         assert keys[4:] == sorted(keys[4:])
+
+    def test_drops_kern_args_version(self, list_logic: list[Any]) -> None:
+        """List-to-dict conversion drops ``InternalSupportParams.KernArgsVersion``.
+
+        Args:
+            list_logic: Legacy list-format logic fixture.
+
+        Returns:
+            None.
+
+        Raises:
+            AssertionError: If ``KernArgsVersion`` survives or other keys change.
+        """
+        data = deepcopy(list_logic)
+        data[5][0]["InternalSupportParams"] = {"b": 2, "KernArgsVersion": 99, "a": 1}
+        out = convertToDict(data, "fixture.yaml")
+        isp = out["Solutions"][0]["InternalSupportParams"]
+        assert isp == {"a": 1, "b": 2}
+        assert list(isp) == ["a", "b"]
 
 
 class TestNormalizeDictLibraryLayout:
@@ -939,6 +959,78 @@ class TestReNameSolutions:
 class TestAvoidRegressions:
     """End-to-end tests for ``avoidRegressions`` file merge."""
 
+    @pytest.mark.parametrize("real_rename", [False, True], ids=["patched-rename", "real-rename"])
+    def test_merged_file_uses_library_logic_layout(
+        self, dict_logic: dict[str, Any], tmp_path: Path, real_rename: bool
+    ) -> None:
+        """A base file with keys out of order is written in the LibraryLogic layout.
+
+        ``InternalSupportParams.KernArgsVersion`` is a layout concern only for
+        the LibraryLogic writer, so the merge keeps it. With ``real_rename``,
+        ``reNameSolutions`` rebuilds every solution as in a real merge; only the
+        name lookups are patched, because the fixture's ``ProblemType`` is too
+        small to name a kernel.
+
+        Args:
+            dict_logic: Dict-format logic fixture.
+            tmp_path: Pytest temporary-directory fixture.
+            real_rename: Run the real ``reNameSolutions`` instead of patching it out.
+
+        Returns:
+            None.
+
+        Raises:
+            AssertionError: If the merged file is not in the expected layout.
+        """
+        base = deepcopy(dict_logic)
+        for sol in base["Solutions"]:
+            sol["InternalSupportParams"] = {"b": 1, "KernArgsVersion": 2, "a": 0}
+        base["Solutions"] = [dict(reversed(list(s.items()))) for s in base["Solutions"]]
+        base = dict(reversed(list(base.items())))
+        base["ProblemType"] = dict(reversed(list(base["ProblemType"].items())))
+
+        orig_dir, inc_dir, out_dir = (tmp_path / d for d in ("orig", "inc", "out"))
+        for d, logic in ((orig_dir, base), (inc_dir, deepcopy(dict_logic))):
+            d.mkdir()
+            LibraryIO.writeYAML(
+                str(d / "logic.yaml"),
+                logic,
+                explicit_start=False,
+                explicit_end=False,
+                sort_keys=False,
+            )
+
+        with ExitStack() as stack:
+            stack.enter_context(patch("tensilelite.merge_library.compareProblemType"))
+            stack.enter_context(patch("tensilelite.merge_library.compareDestFolderToYaml"))
+            if real_rename:
+                for name, prefix in (("getSolutionNameMin", "sol"), ("getKernelNameMin", "kern")):
+                    stack.enter_context(
+                        patch(
+                            f"tensilelite.merge_library.{name}",
+                            side_effect=lambda s, splitGSU, p=prefix: f"{p}{s['SolutionIndex']}",
+                        )
+                    )
+            else:
+                stack.enter_context(patch("tensilelite.merge_library.reNameSolutions"))
+            avoidRegressions(str(orig_dir), str(inc_dir), str(out_dir), forceMerge=True)
+
+        merged = LibraryIO.readYAML(str(out_dir / "logic.yaml"))
+        if real_rename:
+            assert [s["SolutionNameMin"] for s in merged["Solutions"]] == [
+                f"sol{s['SolutionIndex']}" for s in merged["Solutions"]
+            ]
+        laid_out = LibraryIO.layoutLogicDict(merged)
+        assert list(merged) == list(laid_out)
+        assert list(merged)[0] == "MinimumRequiredVersion"
+        assert list(merged["ProblemType"]) == sorted(merged["ProblemType"])
+        for sol, expected in zip(merged["Solutions"], laid_out["Solutions"]):
+            assert list(sol) == list(expected)
+            assert list(sol)[0] == "SolutionIndex"
+            isp = sol["InternalSupportParams"]
+            assert {k: isp[k] for k in ("KernArgsVersion", "a", "b")} == {"KernArgsVersion": 2, "a": 0, "b": 1}
+            assert list(isp) == sorted(isp)
+
     def test_merge_matching_basenames_and_copy_extra(
         self, dict_logic: dict[str, Any]
     ) -> None:
@@ -987,6 +1079,60 @@ class TestAvoidRegressions:
             assert isinstance(merged, dict)
             assert merged["ExactLogic"][0][1][1] == 0.95
             assert os.path.isfile(os.path.join(out_dir, extra_name))
+
+    def test_incremental_only_copies_companion_csv_xz(
+        self, dict_logic: dict[str, Any]
+    ) -> None:
+        """Incremental-only YAML with a companion .csv.xz copies both files."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orig_dir = os.path.join(tmpdir, "orig")
+            inc_dir = os.path.join(tmpdir, "inc")
+            out_dir = os.path.join(tmpdir, "out")
+            os.makedirs(orig_dir)
+            os.makedirs(inc_dir)
+
+            inc_name = "mesh_logic.yaml"
+            inc_path = os.path.join(inc_dir, inc_name)
+            logic = deepcopy(dict_logic)
+            LibraryIO.writeYAML(
+                inc_path,
+                logic,
+                explicit_start=False,
+                explicit_end=False,
+                sort_keys=False,
+            )
+            companion = inc_path + ".csv.xz"
+            Path(companion).write_bytes(b"fake csv.xz content")
+
+            with patch("tensilelite.merge_library.compareProblemType"), patch(
+                "tensilelite.merge_library.compareDestFolderToYaml"
+            ), patch("tensilelite.merge_library.reNameSolutions"):
+                avoidRegressions(orig_dir, inc_dir, out_dir, forceMerge=True)
+
+            assert os.path.isfile(os.path.join(out_dir, inc_name))
+            assert os.path.isfile(os.path.join(out_dir, inc_name + ".csv.xz"))
+
+    def test_incremental_only_meshbased_without_companion_exits(self) -> None:
+        """Incremental-only MeshBased YAML without companion .csv.xz exits."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orig_dir = os.path.join(tmpdir, "orig")
+            inc_dir = os.path.join(tmpdir, "inc")
+            out_dir = os.path.join(tmpdir, "out")
+            os.makedirs(orig_dir)
+            os.makedirs(inc_dir)
+
+            inc_name = "mesh_logic.yaml"
+            inc_path = os.path.join(inc_dir, inc_name)
+            LibraryIO.writeYAML(
+                inc_path,
+                {"LibraryType": "MeshBased", "Solutions": [], "ExactLogic": []},
+                explicit_start=False,
+                explicit_end=False,
+                sort_keys=False,
+            )
+
+            with pytest.raises(SystemExit):
+                avoidRegressions(orig_dir, inc_dir, out_dir, forceMerge=True)
 
 
 @pytest.mark.unit

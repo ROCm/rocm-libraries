@@ -33,6 +33,7 @@
 #include "hipblaslt/hipblaslt.h"
 
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace hipblaslt_ext
@@ -40,6 +41,10 @@ namespace hipblaslt_ext
     class GemmInstance;
     class Gemm;
     class GroupedGemm;
+    namespace detail
+    {
+        struct GemmInputsAccess;
+    }
 
     using HipBufferDeleter = hipError_t (*)(void*);
     using HipBufferPtr     = std::unique_ptr<void, HipBufferDeleter>;
@@ -380,6 +385,7 @@ namespace hipblaslt_ext
     private:
         friend Gemm;
         friend GroupedGemm;
+        friend detail::GemmInputsAccess; // library-internal fields without a public setter
         class GemmInputsImpl;
         std::unique_ptr<GemmInputsImpl> pimpl;
     };
@@ -643,6 +649,11 @@ namespace hipblaslt_ext
         size_t  m_workspace_bytes        = 0;
         int32_t m_streamk_tile_scheduling_mode = HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF;
         int32_t m_uniform_summation_order = -1;
+        /* Emulation workspace required by fp64EmulatedGemm for this problem.
+         * Set by setProblem(); augmented into algoGetHeuristic / isAlgoSupported
+         * results so callers allocate the right workspace without internal
+         * per-call hipMalloc.                                                  */
+        size_t  m_emul_workspace_bytes   = 0;
     };
 
     /*! \ingroup types_module
