@@ -1,5 +1,5 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
-# SPDX-License-Identifier:  MIT
+# SPDX-License-Identifier: MIT
 
 target_sources(hipblaslt-test
     PRIVATE
@@ -24,6 +24,7 @@ target_sources(hipblaslt-test
         ${CMAKE_CURRENT_SOURCE_DIR}/math_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/scale_buffer_size_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/auxiliary_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_numerics_flag_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/heuristic_workspace_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/grouped_matmul_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/data_type_names_gtest.cpp
@@ -53,13 +54,32 @@ target_sources(hipblaslt-test
         ${CMAKE_CURRENT_SOURCE_DIR}/arguments_a2a_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/unit_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/algo_errors_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/null_algo_matmul_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/row_order_matmul_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/fast_check_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/relaunch_compare_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/host_memory_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/maf_init_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/uniform_check_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/w4a16_layout_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/fp_emulation_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/fp6_tile128x4_args_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/handwritten_algo_reuse_gtest.cpp
+)
+
+# fp_emulation_gtest.cpp needs the rocblaslt-private emulation.hpp
+# (and its rocblaslt.h dependency).  Scope those include dirs to this one source:
+# rocblaslt/src/include also contains a utility.hpp that would otherwise shadow
+# clients/common/include/utility.hpp for every other test source.
+#
+# hipblaslt-test is defined in clients/CMakeLists.txt, so the source-file
+# property must be set in that target's directory scope - hence TARGET_DIRECTORY
+# (a plain set_source_files_properties here would be silently ignored).
+set_source_files_properties(
+    ${CMAKE_CURRENT_SOURCE_DIR}/fp_emulation_gtest.cpp
+    TARGET_DIRECTORY hipblaslt-test
+    PROPERTIES INCLUDE_DIRECTORIES
+        "${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/include;${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/src/include;${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/src/fp_emulation/include"
 )
 
 if(NOT WIN32)
