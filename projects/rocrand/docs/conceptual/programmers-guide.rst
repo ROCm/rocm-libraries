@@ -217,7 +217,7 @@ requested distribution. Using a separate output buffer for each stream doesn't p
 If one of the streams is the default (``NULL``) stream and the other was created without the
 ``hipStreamNonBlocking`` flag, HIP orders work on them implicitly and the synchronization isn't needed.
 This doesn't apply to streams created with ``hipStreamNonBlocking``, or when the default stream is
-per-thread (for example, ``hipStreamPerThread`` or compiling with ``-fgpu-default-stream=per-thread``).
+per-thread (for example, when compiling with ``-fgpu-default-stream=per-thread``).
 
 .. note::
 

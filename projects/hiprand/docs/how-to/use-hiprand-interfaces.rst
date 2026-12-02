@@ -49,8 +49,7 @@ This applies to both the rocRAND and the cuRAND backends.
 If one of the streams is the default (``NULL``) stream and the other was created without the
 ``hipStreamNonBlocking`` flag, the runtime orders work on them implicitly and the synchronization
 isn't needed. This doesn't apply to streams created with ``hipStreamNonBlocking``, or when the
-default stream is per-thread (for example, when using ``hipStreamPerThread`` or compiling with
-per-thread default stream semantics).
+default stream is per-thread (for example, when compiling with per-thread default stream semantics).
 
 .. note::
 
@@ -58,12 +57,12 @@ per-thread default stream semantics).
    stream: call ``hipEventRecord(event, old_stream)`` and then ``hipStreamWaitEvent(new_stream, event, 0)``
    before the next generator call on the new stream.
 
-Switching streams has the same requirement as graph launches. The same applies to a HIP graph that
-contains generator calls captured from a stream: each launch runs on the stream passed to
-``hipGraphLaunch`` and uses the generator's internal state. Order each launch with all other work
-that uses the same generator, including generator calls on the generator's current stream and other
-launches of this graph or of other graphs that use the generator. For example, launch them all on
-the same stream, or order the streams with ``hipStreamSynchronize`` or an event.
+Graph launches have the same requirement. Each launch of a HIP graph that contains generator calls
+captured from a stream runs on the stream passed to ``hipGraphLaunch`` and uses the generator's
+internal state. Order each launch with all other work that uses the same generator, including
+generator calls on the generator's current stream and other launches of this graph or of other
+graphs that use the generator. For example, launch them all on the same stream, or order the
+streams with ``hipStreamSynchronize`` or an event.
 
 Device API
 ===============================
