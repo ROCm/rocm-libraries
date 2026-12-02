@@ -34,6 +34,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -260,6 +261,9 @@ namespace
     TEST_P(SolutionIndexTest, matmul)
     {
         auto const& c = GetParam();
+        // Names the kernel in the log, which is all that remains when a crash
+        // prevents gtest from writing its report.
+        std::cout << ::testing::PrintToString(c) << std::endl;
         if(auto const* failure = std::get_if<CaseFailure>(&c.plan))
             FAIL() << failure->reason;
         if(auto const* unsupported = std::get_if<UnsupportedSolution>(&c.plan))
