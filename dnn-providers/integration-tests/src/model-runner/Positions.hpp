@@ -25,9 +25,9 @@ struct PositionRange
     std::uint64_t end = 0;
 };
 
-// The tier of each generated position, from position 0. Tier t holds at most
-// counts[t] - counts[t - 1] positions of its own. A generator can end a tier sooner. The next tier
-// then starts at the next position. Positions past the full tier belong to the full tier.
+// The tier of each generated position, from position 0. Tier t ends at position counts[t] at the
+// latest. A generator can end a tier sooner. The next tier then starts at the next position and
+// also ends at its count. Positions past the full tier belong to the full tier.
 class TierCursor
 {
 public:
@@ -44,7 +44,7 @@ public:
         return _used;
     }
 
-    // The most positions that the current tier can hold.
+    // The most positions that the current tier can hold: its count minus the positions before it.
     std::uint64_t share() const;
 
     // Counts one position of the current tier. Returns true when the position fills the tier.
@@ -58,11 +58,16 @@ private:
 
     TierCounts _counts;
     std::size_t _tier = 0;
+    std::uint64_t _start = 0;
     std::uint64_t _used = 0;
 };
 
-// The positions of `tier`. With `increment`, only the positions that the tier below lacks.
-// Throws std::invalid_argument for an unknown tier name.
+// The positions of `tier`. With `increment`, only the positions from `start`, the position where
+// the tier starts at run time. Throws std::invalid_argument for an unknown tier name.
+PositionRange
+    tierRange(const TierCounts& counts, std::string_view tier, bool increment, std::uint64_t start);
+
+// As above, for a run where each tier below `tier` holds its full count.
 PositionRange tierRange(const TierCounts& counts, std::string_view tier, bool increment);
 
 struct ShardSpec

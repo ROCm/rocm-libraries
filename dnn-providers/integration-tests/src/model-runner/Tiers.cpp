@@ -146,8 +146,10 @@ RunSequence::RunSequence(const Model& model,
                          const std::vector<Pin>& pins,
                          std::string_view tier,
                          bool increment,
-                         const Selection& selection)
-    : _generated(tierRange(model.tierCounts, tier, increment))
+                         const Selection& selection,
+                         std::optional<std::uint64_t> start)
+    : _generated(start ? tierRange(model.tierCounts, tier, increment, *start)
+                       : tierRange(model.tierCounts, tier, increment))
 {
     const std::uint64_t generatedCount = _generated.end - _generated.begin;
     if(selection.count && selection.start + *selection.count > generatedCount)

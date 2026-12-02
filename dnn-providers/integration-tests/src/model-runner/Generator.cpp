@@ -1385,6 +1385,27 @@ std::unique_ptr<CaseGenerator>
         + "'; use settings_stepwise_near_base, shapes_at_base, plan or random");
 }
 
+std::uint64_t tierStart(CaseGenerator& generator, const TierCounts& counts, std::size_t tier)
+{
+    TierCursor cursor(counts);
+    Case c;
+    std::uint64_t p = 0;
+    while(cursor.tier() < tier)
+    {
+        if(generator.next(c))
+        {
+            cursor.advance();
+            ++p;
+            continue;
+        }
+        if(!generator.tierEnded() || !cursor.endTier())
+        {
+            return counts[tier - 1];
+        }
+    }
+    return p;
+}
+
 void forEachGenerated(CaseGenerator& generator,
                       const std::string& name,
                       const TierCounts& counts,
@@ -1395,8 +1416,7 @@ void forEachGenerated(CaseGenerator& generator,
                       const std::function<bool(std::uint64_t, const Case&)>& visit)
 {
     const std::uint64_t count = range.end - range.begin;
-    const std::uint64_t own = counts[tier] - (range.begin > 0 ? counts[tier - 1] : 0);
-    const bool pastTier = count > own;
+    const bool pastTier = range.end > counts[tier];
     TierCursor cursor(counts);
     Case c;
     for(std::uint64_t p = 0, j = 0; j < count && (pastTier || cursor.tier() <= tier);)

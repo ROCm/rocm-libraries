@@ -48,15 +48,17 @@ void checkFingerprint(const Model& model, const std::filesystem::path& dir);
 class RunSequence
 {
 public:
-    // Generated positions of the tier (with `increment`, only those the tier below lacks), then
-    // the pins of the tier and the tiers below it (with `increment`, only the tier's own pins).
-    // When `selection` reaches past the generated block, the sequence is generated positions
-    // only, long enough for the selection.
+    // Generated positions of the tier (with `increment`, only those from `start`, the position
+    // where the tier starts at run time), then the pins of the tier and the tiers below it (with
+    // `increment`, only the tier's own pins). Without `start`, the tier starts at the count of the
+    // tier below. When `selection` reaches past the generated block, the sequence is generated
+    // positions only, long enough for the selection.
     RunSequence(const Model& model,
                 const std::vector<Pin>& pins,
                 std::string_view tier,
                 bool increment,
-                const Selection& selection);
+                const Selection& selection,
+                std::optional<std::uint64_t> start = std::nullopt);
 
     std::uint64_t size() const
     {

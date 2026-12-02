@@ -114,8 +114,8 @@ std::optional<Options> parseOptions(int argc, char** argv)
         .flag()
         .help("with --data-mode nan-inf, also write one NaN or infinity to each one-element input");
     parser.add_argument("--state").help(
-        "fuzz progress file (default mr-fuzz-<op>-s<seed>-<k>of<n>.state in the current "
-        "directory)");
+        "fuzz progress file (default mr-fuzz-<op>-<engine>-<data mode>-s<seed>-<k>of<n>.state in "
+        "the current directory)");
     parser.add_argument("--resume")
         .flag()
         .help("continue the fuzz run of the --state file at its next position");
@@ -930,6 +930,27 @@ mr::Model narrowedModel(const Options& options,
     return narrowed;
 }
 
+// The run-time start of `tier`. The generator's stderr lines are dropped, because the run that
+// follows prints them again.
+std::uint64_t silentTierStart(const Options& options,
+                              const mr::Model& model,
+                              const mr::Case& base,
+                              std::size_t tier)
+{
+    struct Silence
+    {
+        std::ostringstream sink;
+        std::streambuf* saved = std::cerr.rdbuf(sink.rdbuf());
+        ~Silence()
+        {
+            std::cerr.rdbuf(saved);
+        }
+    } silence;
+    const std::unique_ptr<mr::CaseGenerator> generator
+        = mr::makeGenerator(options.generator, model, base, options.maxChanges);
+    return mr::tierStart(*generator, model.tierCounts, tier);
+}
+
 int run(const Options& options)
 {
     if(options.fuzz)
@@ -950,7 +971,13 @@ int run(const Options& options)
         = options.narrow ? narrowedModel(options, loaded, dir, base, pins) : loaded;
     mr::Selection selection = options.selection;
     selection.shard = mr::shardFromEnvironment();
-    const mr::RunSequence sequence(model, pins, options.tier, options.increment, selection);
+    const std::size_t tier = tierIndexOf(options.tier);
+    std::optional<std::uint64_t> start;
+    if(options.increment && tier < mr::TIER_NAMES.size())
+    {
+        start = silentTierStart(options, model, base, tier);
+    }
+    const mr::RunSequence sequence(model, pins, options.tier, options.increment, selection, start);
 
     if(options.list)
     {

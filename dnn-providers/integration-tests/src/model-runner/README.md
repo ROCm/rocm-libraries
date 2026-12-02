@@ -39,11 +39,12 @@ repeating it.
   reference doc) — not for an envelope whose `use` is `narrow_only`, which only drives `--narrow`.
 - **Tier** — `quick`, `standard`, `comprehensive` or `full`. One `model.yaml` per op holds a
   `tiers:` map with each tier's fixed case-count cap, and, for a model with cost-limited axes
-  (shapes), an optional `cost:` block with a per-tier cost cap. A tier normally runs up to its
-  count cap, but the `shapes_at_base` generator can end a tier early at run time, before the cap,
-  when no further case fits the tier's cost limit — the next tier then starts at the next
-  position, and the run reports a shortfall. `--increment` runs only the cases a tier adds over
-  the tier below it.
+  (shapes), an optional `cost:` block with a per-tier cost cap. A tier's count cap includes the
+  cases of the tiers below it. A tier normally runs up to its count cap, but the `shapes_at_base`
+  generator can end a tier early at run time, before the cap, when no further case fits the
+  tier's cost limit — the next tier then starts at the next position and continues to its own
+  cap, and the run reports a shortfall. `--increment` runs only the cases a tier adds over the
+  tier below it.
 - **Generator** — the algorithm that turns a position `i` into a case, chosen with
   `--generator <name>`. Four are available:
   - `settings_stepwise_near_base` (the default) — grows outward from the base, one tier at a time,

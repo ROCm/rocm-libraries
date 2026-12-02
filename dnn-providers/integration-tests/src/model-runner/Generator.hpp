@@ -92,11 +92,15 @@ std::unique_ptr<CaseGenerator> makeGenerator(const std::string& name,
                                              const Case& base,
                                              int maxChanges = 3);
 
+// The position where tier `tier` of `counts` starts when `generator` runs from position 0. Gives
+// counts[tier - 1] when the generator ends before the tier starts.
+std::uint64_t tierStart(CaseGenerator& generator, const TierCounts& counts, std::size_t tier);
+
 // Runs `generator` from position 0 and calls `visit` with each case of `range` and its index j
 // in the range. `range` holds positions of tier `tier` of `counts`, as tierRange gives them. A
-// range that starts after position 0 starts where the tier starts at run time. The run stops
-// after range.end - range.begin cases, when `visit` returns false, or when the generator ends.
-// A range that fits in the tier's positions also stops at the end of the tier.
+// range that starts after position 0 starts where the tier starts at run time (tierStart). The
+// run stops after range.end - range.begin cases, when `visit` returns false, or when the
+// generator ends. A range that ends at or before counts[tier] also stops at the end of the tier.
 // Writes a shortfall line to `err` for a tier that the generator ends early and for a generator
 // that ends before the run does. With a non-empty `reportDir`, then writes the generator's
 // never-fit values there (writeNeverFitReport).

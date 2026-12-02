@@ -53,11 +53,13 @@ hipdnn_model_runner_tests --op sdpa_fwd --tier quick \
   the file. With `--report-dir` it also writes those values to `shapes-never-fit.txt`. A run with
   `--start` and `--count` stops the generator at its last position, so it reports only the values
   found up to there.
-- A tier adds at most its count minus the count of the tier below. `shapes_at_base` ends a tier
-  sooner when no other case fits the tier's cost limit. The next tier then starts at the next
-  position, and the runner prints a `shortfall:` line for the tier. The end comes from the
-  generator at run time, so every run of the same model and base ends the tier at the same
-  position. `--increment` starts at that position.
+- A tier holds at most its count of cases, and that count includes the cases of the tiers below
+  it. `shapes_at_base` ends a tier sooner when no other case fits the tier's cost limit. The next
+  tier then starts at the next position and continues to its own count. The runner prints a
+  `shortfall:` line for the tier. The end comes from the generator at run time, so every run of
+  the same model and base ends the tier at the same position. `--increment` starts at that
+  position. In an `--increment` run, position 0 is that first case, and the pins come after the
+  tier's count.
 - `--list` prints the cases and runs nothing. `--list-file <path>` writes them to a file.
 - `--start S --count N` runs N positions from position S.
 - `--engine GPU_REF` runs the GPU reference as the engine under test.

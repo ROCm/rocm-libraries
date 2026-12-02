@@ -3,6 +3,7 @@
 
 #include "model-runner/Positions.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
@@ -43,8 +44,7 @@ TierCursor::TierCursor(const TierCounts& counts)
 
 std::uint64_t TierCursor::share() const
 {
-    const std::uint64_t below = _tier == 0 ? 0 : _counts[_tier - 1];
-    return _counts[_tier] > below ? _counts[_tier] - below : 0;
+    return _counts[_tier] > _start ? _counts[_tier] - _start : 0;
 }
 
 bool TierCursor::advance()
@@ -61,6 +61,7 @@ bool TierCursor::endTier()
     {
         return false;
     }
+    _start += _used;
     ++_tier;
     _used = 0;
     skipFilledTiers();
@@ -71,22 +72,36 @@ void TierCursor::skipFilledTiers()
 {
     while(_tier + 1 < _counts.size() && _used >= share())
     {
+        _start += _used;
         ++_tier;
         _used = 0;
     }
 }
 
-PositionRange tierRange(const TierCounts& counts, std::string_view tier, bool increment)
+PositionRange
+    tierRange(const TierCounts& counts, std::string_view tier, bool increment, std::uint64_t start)
 {
     for(std::size_t t = 0; t < TIER_NAMES.size(); ++t)
     {
         if(TIER_NAMES[t] == tier)
         {
-            const std::uint64_t begin = (increment && t > 0) ? counts[t - 1] : 0;
+            const std::uint64_t begin = (increment && t > 0) ? std::min(start, counts[t]) : 0;
             return {begin, counts[t]};
         }
     }
     throw std::invalid_argument("unknown tier '" + std::string(tier) + "'");
+}
+
+PositionRange tierRange(const TierCounts& counts, std::string_view tier, bool increment)
+{
+    for(std::size_t t = 1; t < TIER_NAMES.size(); ++t)
+    {
+        if(TIER_NAMES[t] == tier)
+        {
+            return tierRange(counts, tier, increment, counts[t - 1]);
+        }
+    }
+    return tierRange(counts, tier, increment, 0);
 }
 
 ShardSpec shardFromEnvironment()

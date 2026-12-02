@@ -418,6 +418,10 @@ TEST(TestModelRunnerGenerators, TiersArePrefixesAndCountChangesMoveOnlyCutPoints
     const mr::RunSequence moved(recounted, {}, "standard", true, all);
     EXPECT_EQ(moved.generated().begin, 5u);
     EXPECT_EQ(moved.generated().end, 25u);
+    const mr::RunSequence early(model, {}, "standard", true, all, 7);
+    EXPECT_EQ(early.generated().begin, 7u);
+    EXPECT_EQ(early.generated().end, 20u);
+    EXPECT_EQ(*early.generatedPosition(0), 7u);
 }
 
 TEST(TestModelRunnerGenerators, StartAndCountSliceTheLongerList)
@@ -884,6 +888,11 @@ pins:
               (std::vector<std::string>{"P1"}));
     EXPECT_EQ(pinIds(mr::RunSequence(model, pins, "full", true, all)),
               (std::vector<std::string>{}));
+    const std::uint64_t standardCount = model.tierCounts[1];
+    const mr::RunSequence early(model, pins, "standard", true, all, 2);
+    EXPECT_EQ(early.size(), standardCount - 2 + 1);
+    EXPECT_FALSE(early.generatedPosition(standardCount - 2));
+    EXPECT_EQ(pins[early.pinIndex(standardCount - 2)].id, "P1");
     EXPECT_THROW(
         mr::parsePins(
             model,
@@ -1307,6 +1316,7 @@ ListedRun listTier(mr::CaseGenerator& generator,
                    const mr::Model& model,
                    std::size_t tier,
                    bool increment,
+                   std::uint64_t start,
                    const std::filesystem::path& reportDir = {})
 {
     ListedRun run;
@@ -1315,7 +1325,7 @@ ListedRun listTier(mr::CaseGenerator& generator,
                          "unit",
                          model.tierCounts,
                          tier,
-                         mr::tierRange(model.tierCounts, mr::TIER_NAMES[tier], increment),
+                         mr::tierRange(model.tierCounts, mr::TIER_NAMES[tier], increment, start),
                          reportDir,
                          err,
                          [&](std::uint64_t j, const mr::Case& c) {
@@ -1587,7 +1597,7 @@ TEST(TestModelRunnerShapesGenerator, ValueThatNeverFitsIsReportedAndWritten)
     const std::filesystem::path runDir = scratch.path() / "run";
     const auto generator = mr::makeGenerator(mr::SHAPES_AT_BASE, model, model.baseCase());
     ::testing::internal::CaptureStderr();
-    const ListedRun listed = listTier(*generator, model, 3, false, runDir);
+    const ListedRun listed = listTier(*generator, model, 3, false, 0, runDir);
     ::testing::internal::GetCapturedStderr();
     EXPECT_EQ(listed.cases, run.cases);
     EXPECT_EQ(readBytes(runDir / "shapes-never-fit.txt"), "size_class huge 128 100\n");
@@ -1678,12 +1688,15 @@ TEST(TestModelRunnerShapesGenerator, TiersEndAtRunTimeAndEveryRunSharesThePrefix
         const std::size_t upTo
             = below + static_cast<std::size_t>(std::count(run.tiers.begin(), run.tiers.end(), t));
         const auto generator = mr::makeGenerator(mr::SHAPES_AT_BASE, model, base);
-        const ListedRun all = listTier(*generator, model, t, false);
+        const ListedRun all = listTier(*generator, model, t, false, 0);
         const auto first = run.cases.begin();
         EXPECT_EQ(all.cases,
                   std::vector<mr::Case>(first, first + static_cast<std::ptrdiff_t>(upTo)));
+        const auto counter = mr::makeGenerator(mr::SHAPES_AT_BASE, model, base);
+        const std::uint64_t start = mr::tierStart(*counter, model.tierCounts, t);
+        EXPECT_EQ(start, below);
         const auto again = mr::makeGenerator(mr::SHAPES_AT_BASE, model, base);
-        const ListedRun increment = listTier(*again, model, t, true);
+        const ListedRun increment = listTier(*again, model, t, true, start);
         EXPECT_EQ(increment.cases,
                   std::vector<mr::Case>(first + static_cast<std::ptrdiff_t>(t == 0 ? 0 : below),
                                         first + static_cast<std::ptrdiff_t>(upTo)));
@@ -1740,12 +1753,20 @@ TEST(TestModelRunnerShapesGenerator, PairsThatACappedTierDidNotReachGrowInTheNex
 {
     std::string keys = SHAPE_KEYS;
     replaceOnce(keys, "shape_contexts: [dtype_out]\n", "");
+    const mr::Model probe = mr::parseModel(
+        shapesModel(keys, "{quick: 100, standard: 400, comprehensive: 400, full: 400}"), "unit");
+    mr::Case base = probe.baseCase();
+    base[static_cast<std::size_t>(probe.axisIndex("size_class"))]
+        = valueOf(probe, "size_class", "large");
+    const ShapesRun first = runShapes(probe, base);
+    const auto quick = std::count(first.tiers.begin(), first.tiers.end(), std::size_t{0});
     const mr::Model model = mr::parseModel(
-        shapesModel(keys, "{quick: 100, standard: 101, comprehensive: 300, full: 400}"), "unit");
-    mr::Case base = model.baseCase();
-    base[static_cast<std::size_t>(model.axisIndex("size_class"))]
-        = valueOf(model, "size_class", "large");
+        shapesModel(keys,
+                    "{quick: " + std::to_string(quick) + ", standard: " + std::to_string(quick + 1)
+                        + ", comprehensive: 300, full: 400}"),
+        "unit");
     const ShapesRun run = runShapes(model, base);
+    EXPECT_EQ(std::count(run.tiers.begin(), run.tiers.end(), std::size_t{1}), 1);
     ASSERT_GE(run.tierEnds.size(), 1u);
     std::set<std::string> oneLarge;
     for(std::size_t p = 0; p < run.cases.size(); ++p)
@@ -1831,11 +1852,12 @@ PositionRun runPositions(mr::CaseGenerator& generator,
                          const mr::TierCounts& counts,
                          std::size_t tier,
                          bool increment,
+                         std::uint64_t start,
                          std::uint64_t extra = 0,
                          const std::filesystem::path& reportDir = {})
 {
     PositionRun out;
-    mr::PositionRange range = mr::tierRange(counts, mr::TIER_NAMES[tier], increment);
+    mr::PositionRange range = mr::tierRange(counts, mr::TIER_NAMES[tier], increment, start);
     range.end += extra;
     std::ostringstream err;
     mr::forEachGenerated(generator,
@@ -1866,7 +1888,7 @@ std::vector<int> numbers(int first, int last)
 
 } // namespace
 
-TEST(TestModelRunnerTierCursor, EachTierEndsAtItsOwnCountOrWhenEnded)
+TEST(TestModelRunnerTierCursor, EachTierEndsAtItsCountOrWhenEnded)
 {
     mr::TierCursor cursor({3, 5, 5, 9});
     std::vector<std::size_t> tiers;
@@ -1886,12 +1908,28 @@ TEST(TestModelRunnerTierCursor, EachTierEndsAtItsOwnCountOrWhenEnded)
     EXPECT_TRUE(early.endTier());
     EXPECT_EQ(early.tier(), 1u);
     EXPECT_EQ(early.used(), 0u);
-    EXPECT_EQ(early.share(), 2u);
+    EXPECT_EQ(early.share(), 4u);
+    early.advance();
+    EXPECT_TRUE(early.endTier());
+    EXPECT_EQ(early.tier(), 2u);
+    EXPECT_EQ(early.share(), 3u);
     EXPECT_TRUE(early.endTier());
     EXPECT_EQ(early.tier(), 3u);
-    EXPECT_EQ(early.share(), 4u);
+    EXPECT_EQ(early.share(), 7u);
     EXPECT_FALSE(early.endTier());
     EXPECT_EQ(early.tier(), 3u);
+
+    mr::TierCursor fills({3, 5, 5, 9});
+    fills.advance();
+    EXPECT_TRUE(fills.endTier());
+    std::vector<bool> standard;
+    for(int p = 0; p < 4; ++p)
+    {
+        standard.push_back(fills.advance());
+    }
+    EXPECT_EQ(standard, (std::vector<bool>{false, false, false, true}));
+    EXPECT_EQ(fills.tier(), 3u);
+    EXPECT_EQ(fills.share(), 4u);
 }
 
 TEST(TestModelRunnerGeneratedRun, RunsFollowTheTierEndsOfTheGenerator)
@@ -1900,8 +1938,10 @@ TEST(TestModelRunnerGeneratedRun, RunsFollowTheTierEndsOfTheGenerator)
     {
         SCOPED_TRACE("a generator that ends no tier");
         const auto run = [&](std::size_t tier, bool increment, std::uint64_t extra = 0) {
+            TierEndingGenerator counter(counts, {}, 100);
+            const std::uint64_t start = mr::tierStart(counter, counts, tier);
             TierEndingGenerator generator(counts, {}, 100);
-            return runPositions(generator, counts, tier, increment, extra);
+            return runPositions(generator, counts, tier, increment, start, extra);
         };
         EXPECT_EQ(run(0, false).values, numbers(0, 3));
         EXPECT_EQ(run(1, false).values, numbers(0, 6));
@@ -1912,40 +1952,64 @@ TEST(TestModelRunnerGeneratedRun, RunsFollowTheTierEndsOfTheGenerator)
         EXPECT_EQ(run(2, true, 3).values, numbers(6, 13));
         EXPECT_EQ(run(1, false).err, "");
         TierEndingGenerator shortList(counts, {}, 4);
-        const PositionRun cut = runPositions(shortList, counts, 1, false);
+        const PositionRun cut = runPositions(shortList, counts, 1, false, 0);
         EXPECT_EQ(cut.values, numbers(0, 4));
         EXPECT_EQ(cut.err, "shortfall: generator unit gives 4 cases; the run needs 6\n");
+        TierEndingGenerator shortStart(counts, {}, 4);
+        EXPECT_EQ(mr::tierStart(shortStart, counts, 3), 10u);
+    }
+    {
+        SCOPED_TRACE("a generator that ends quick after 2 cases");
+        const auto run = [&](std::size_t tier, bool increment, std::uint64_t extra = 0) {
+            TierEndingGenerator counter(counts, {{0, 2}}, 100);
+            const std::uint64_t start = mr::tierStart(counter, counts, tier);
+            TierEndingGenerator generator(counts, {{0, 2}}, 100);
+            return runPositions(generator, counts, tier, increment, start, extra);
+        };
+        const std::string quickEnd
+            = "shortfall: generator unit ends tier quick at position 2 with 2 of its 3 cases\n";
+        EXPECT_EQ(run(0, false).values, numbers(0, 2));
+        EXPECT_EQ(run(1, false).values, numbers(0, 6));
+        EXPECT_EQ(run(1, false).err, quickEnd);
+        EXPECT_EQ(run(1, true).values, numbers(2, 6));
+        EXPECT_EQ(run(1, true).indices, (std::vector<std::uint64_t>{0, 1, 2, 3}));
+        EXPECT_EQ(run(2, true).values, numbers(6, 10));
+        EXPECT_EQ(run(3, false).values, numbers(0, 15));
     }
     {
         SCOPED_TRACE("a generator that ends quick after 2 cases and standard after 1");
         const auto run = [&](std::size_t tier, bool increment, std::uint64_t extra = 0) {
+            TierEndingGenerator counter(counts, {{0, 2}, {1, 1}}, 100);
+            const std::uint64_t start = mr::tierStart(counter, counts, tier);
             TierEndingGenerator generator(counts, {{0, 2}, {1, 1}}, 100);
-            return runPositions(generator, counts, tier, increment, extra);
+            return runPositions(generator, counts, tier, increment, start, extra);
         };
         const std::string quickEnd
             = "shortfall: generator unit ends tier quick at position 2 with 2 of its 3 cases\n";
         const std::string standardEnd
-            = "shortfall: generator unit ends tier standard at position 3 with 1 of its 3 cases\n";
+            = "shortfall: generator unit ends tier standard at position 3 with 1 of its 4 cases\n";
         EXPECT_EQ(run(0, false).values, numbers(0, 2));
         EXPECT_EQ(run(0, false).err, quickEnd);
         EXPECT_EQ(run(1, false).values, numbers(0, 3));
         EXPECT_EQ(run(1, false).err, quickEnd + standardEnd);
         EXPECT_EQ(run(1, true).values, numbers(2, 3));
         EXPECT_EQ(run(1, true).indices, (std::vector<std::uint64_t>{0}));
-        EXPECT_EQ(run(2, true).values, numbers(3, 7));
-        EXPECT_EQ(run(3, false).values, numbers(0, 12));
-        EXPECT_EQ(run(3, true).values, numbers(7, 12));
+        EXPECT_EQ(run(2, false).values, numbers(0, 10));
+        EXPECT_EQ(run(2, true).values, numbers(3, 10));
+        EXPECT_EQ(run(3, false).values, numbers(0, 15));
+        EXPECT_EQ(run(3, true).values, numbers(10, 15));
         EXPECT_EQ(run(0, false, 2).values, numbers(0, 5));
+        EXPECT_EQ(run(1, true, 2).values, numbers(2, 8));
     }
     {
         SCOPED_TRACE("never-fit lines go to the report directory");
         auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectoryUnder(
             hipdnn_data_sdk::utilities::getCurrentExecutableDirectory(), "model_runner_generated");
         TierEndingGenerator withLines(counts, {}, 100, {"heads lots 7 9"});
-        runPositions(withLines, counts, 0, false, 0, scratch.path() / "lines");
+        runPositions(withLines, counts, 0, false, 0, 0, scratch.path() / "lines");
         EXPECT_EQ(readBytes(scratch.path() / "lines" / "shapes-never-fit.txt"), "heads lots 7 9\n");
         TierEndingGenerator noLines(counts, {}, 100);
-        runPositions(noLines, counts, 0, false, 0, scratch.path() / "none");
+        runPositions(noLines, counts, 0, false, 0, 0, scratch.path() / "none");
         EXPECT_FALSE(std::filesystem::exists(scratch.path() / "none" / "shapes-never-fit.txt"));
     }
 }
