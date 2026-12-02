@@ -16,6 +16,3 @@
 ['remote "dnn-benchmarking"']
     url = s3://therock-dvc/dnn-benchmarking
     allow_anonymous_login = true
-['remote "sparse-matrices"']
-    url = s3://therock-dvc/rocm-libraries/sparse/matrices
-    allow_anonymous_login = true
