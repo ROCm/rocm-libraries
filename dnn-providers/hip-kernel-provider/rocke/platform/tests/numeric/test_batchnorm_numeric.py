@@ -96,7 +96,8 @@ class _Fwd:
     Gamma / beta / statistics are f32 whatever ``dtype``.  Training options:
     ``running`` (pass the running-statistics outputs, else null), ``saved`` (pass
     the saved mean / inverse std, else null), ``alias`` (running Out == In, else
-    separate Out buffers primed with a sentinel).  Inference: ``stat_form``."""
+    separate Out buffers primed with a sentinel).  Inference: ``stat_form`` (the
+    runtime ``inv_var`` flag of the one inference kernel)."""
 
     def __init__(
         self, shape, dtype, training, layout="NCHW", seed=0xBA7C,
@@ -160,9 +161,9 @@ class _Fwd:
         }  # fmt: skip
         if not self.training:
             v["Mean"] = p("rm")
-            v["Var" if self.stat_form == "var_eps" else "InvVar"] = p("rv")
-            if self.stat_form == "var_eps":
-                v["eps"] = EPS
+            v["VarOrInvVar"] = p("rv")
+            v["eps"] = EPS
+            v["inv_var"] = 1 if self.stat_form == "inv_var" else 0
             return v
         saved = self.saved if with_saved is None else with_saved
         out_m = p("rm_out") if "rm_out" in self.bufs else p("rm")
@@ -308,7 +309,7 @@ def test_dynamic_forward(arch, dtype, mode, variant, out):
         pytest.skip("fast_reduce is training-only")
     spec = bn.BatchNorm2DSpec(
         n=ng, c=cpb, h=1, w=1, block_size=bs, vec=vec, dtype=dtype, training=training,
-        out_dtype=out or "", stat_form=stat_form, channels_per_block=cpb, n_groups=ng,
+        out_dtype=out or "", channels_per_block=cpb, n_groups=ng,
         fast_reduce=fr, wave_size=_wave(arch), dynamic=True,
     )  # fmt: skip
     ok, why = bn.is_valid_spec(spec, arch)
@@ -344,7 +345,7 @@ def test_flat_inference(arch, dtype, geom, stat_form, out):
     bs, vec, unroll, aligned = geom
     spec = bn.BatchNorm2DFlatInferSpec(
         block_size=bs, vec=vec, unroll=unroll, aligned=aligned, dtype=dtype,
-        wave_size=_wave(arch), stat_form=stat_form, out_dtype=out or "",
+        wave_size=_wave(arch), out_dtype=out or "",
     )  # fmt: skip
     assert bn.is_valid_flat_infer_spec(spec, arch)[0]
     shape = (3, 8, 8, 8) if aligned else (3, 8, 3, 5)
@@ -617,13 +618,13 @@ def test_split_backward_without_saved_stats(arch, dtype, eps, out):
 _NHWC_SHAPE = (32, 64, 16, 16)  # N, C, H, W (memory order N, H, W, C)
 
 
-def _nhwc_runs(arch, mode, dtype, stat_form="var_eps", out=None):
+def _nhwc_runs(arch, mode, dtype, out=None):
     """Yield ``(candidate, plan, spec)`` of the first shipped geometries admitting the shape."""
     n, c, h, w = _NHWC_SHAPE
     got = 0
     for cand in dispatch_bn.dynamic_batchnorm_nhwc_candidates(mode):
-        spec = cand.spec(dtype, arch, stat_form, out or "")
-        for plan in cand.plans(n, c, h, w, dtype, arch, stat_form, out or "")[:2]:
+        spec = cand.spec(dtype, arch, out or "")
+        for plan in cand.plans(n, c, h, w, dtype, arch, out or "")[:2]:
             yield cand, plan, spec
             got += 1
         if got >= 6:
@@ -643,7 +644,7 @@ def _nhwc_runs(arch, mode, dtype, stat_form="var_eps", out=None):
 @OUTS
 def test_nhwc(arch, mode, stat_form, dtype, out):
     _skip_unmixable(dtype, out)
-    runs = list(_nhwc_runs(arch, mode, dtype, stat_form, out))
+    runs = list(_nhwc_runs(arch, mode, dtype, out))
     if not runs:
         pytest.skip("no shipped NHWC geometry admits the shape")
     for cand, plan, spec in runs:

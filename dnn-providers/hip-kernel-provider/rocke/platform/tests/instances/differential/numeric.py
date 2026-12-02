@@ -1681,7 +1681,7 @@ def run_batchnorm_config(cfg: BatchNormCfg, arch: str = "gfx950") -> NumericResu
             }
         )
     else:
-        values.update({"Mean": RunningMean, "Var": RunningVar})
+        values.update({"Mean": RunningMean, "VarOrInvVar": RunningVar, "inv_var": 0})
 
     try:
         launcher = KernelLauncher(

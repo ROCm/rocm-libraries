@@ -19,10 +19,8 @@ _COMMON = dict(
 )
 
 
-def _spec(training, stat_form="var_eps"):
-    return BatchNorm2DSpec(
-        n=1, c=1, h=1, w=1, dynamic=True, training=training, stat_form=stat_form
-    )
+def _spec(training):
+    return BatchNorm2DSpec(n=1, c=1, h=1, w=1, dynamic=True, training=training)
 
 
 def test_train_and_infer_binaries_get_distinct_keys():
@@ -32,19 +30,36 @@ def test_train_and_infer_binaries_get_distinct_keys():
     assert train != infer
 
 
-def test_inference_stat_forms_get_distinct_keys():
-    # var_eps and inv_var inference are different ABIs behind one candidate name
-    a = cache_key(**_COMMON, kernel_name=_spec(False, "var_eps").kernel_name())
-    b = cache_key(**_COMMON, kernel_name=_spec(False, "inv_var").kernel_name())
-    assert a != b
+def test_abi_version_is_part_of_every_key(monkeypatch):
+    # inference kernels keep their names and geometry across an ABI change (the
+    # var_eps kernels of ABI v4 became the single flag-driven kernels of v5), so
+    # the kernel name alone cannot keep an old entry from serving the new signature
+    from benchmarks.common import norm_kernel_cache as nkc
+    from rocke.dispatch.families import batchnorm as dsp
+
+    kn = _spec(False).kernel_name()
+    static = {**_COMMON, "dynamic": False, "dims": {"n": 2, "c": 4, "h": 3, "w": 3}}
+    hashed = lambda: nkc._hashed_path(
+        "d", "batchnorm2d_nhwc_", f"nhwc|{kn}"
+    )  # noqa: E731
+    now = (
+        cache_key(**_COMMON, kernel_name=kn),
+        cache_key(**static, kernel_name=kn),
+        hashed(),
+    )
+    monkeypatch.setattr(dsp, "BATCHNORM_ABI_VERSION", "hipkg-batchnorm2d/v4")
+    old = (
+        cache_key(**_COMMON, kernel_name=kn),
+        cache_key(**static, kernel_name=kn),
+        hashed(),
+    )
+    assert all(a != b for a, b in zip(now, old))
+    assert dsp.BATCHNORM_ABI_VERSION != "hipkg-batchnorm2d/v5"
 
 
-def test_static_inference_stat_forms_get_distinct_keys():
-    # shape-specialised kernels: the dims are in the key, the stat_form must be too
-    common = {**_COMMON, "dynamic": False, "dims": {"n": 2, "c": 4, "h": 3, "w": 3}}
-    a = cache_key(**common, kernel_name=_spec(False, "var_eps").kernel_name())
-    b = cache_key(**common, kernel_name=_spec(False, "inv_var").kernel_name())
-    assert a != b
+def test_inference_kernel_name_does_not_carry_the_stat_form():
+    # both statistic forms run the one kernel: nothing in the name distinguishes them
+    assert "ivar" not in _spec(False).kernel_name()
 
 
 def test_compile_candidate_cached_keys_train_and_infer_apart(tmp_path, monkeypatch):
