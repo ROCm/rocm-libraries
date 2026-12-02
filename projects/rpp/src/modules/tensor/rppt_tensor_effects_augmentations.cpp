@@ -30,7 +30,9 @@ SOFTWARE.
 #include "fog_mask.hpp"
 #include "host_tensor_executors.hpp"
 #include "kernel_dims.hpp"
+#include "posterize_op.hpp"
 #include "rpp_cpu_random.hpp"
+#include "rpp_dispatch.hpp"
 #include "rppdefs.h"
 #include "rppt_validate.hpp"
 
@@ -1946,80 +1948,28 @@ RppStatus rppt_posterize(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPt
                          RpptDescPtr dstDescPtr, Rpp8u* posterizeLevelBits,
                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                          RppBackend executionBackend) {
-    if (!src_dst_channels_match(srcDescPtr, dstDescPtr)) return RPP_ERROR_INVALID_DST_CHANNELS;
-    if ((srcDescPtr->layout != RpptLayout::NCHW) && (srcDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_SRC_LAYOUT;
-    if ((dstDescPtr->layout != RpptLayout::NCHW) && (dstDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_DST_LAYOUT;
-    for (int i = 0; i < srcDescPtr->n; i++)
-        if (posterizeLevelBits[i] > 8) return RPP_ERROR_INVALID_ARGUMENTS;
-
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
-
-        if (((srcDescPtr->dataType == RpptDataType::U8) &&
-             (dstDescPtr->dataType == RpptDataType::U8)) ||
-            ((srcDescPtr->dataType == RpptDataType::I8) &&
-             (dstDescPtr->dataType == RpptDataType::I8))) {
-            return posterize_char_host_tensor(
-                static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                posterizeLevelBits, roiTensorPtrSrc, roiType, layoutParams, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                   (dstDescPtr->dataType == RpptDataType::F32)) {
-            return posterize_f32_f32_host_tensor(
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, posterizeLevelBits, roiTensorPtrSrc, roiType, layoutParams, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                   (dstDescPtr->dataType == RpptDataType::F16)) {
-            return posterize_f16_f16_host_tensor(
-                reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, posterizeLevelBits, roiTensorPtrSrc, roiType, layoutParams, handle);
-        } else
-            return RPP_ERROR_NOT_IMPLEMENTED;
-
-        return RPP_SUCCESS;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        if (((srcDescPtr->dataType == RpptDataType::U8) &&
-             (dstDescPtr->dataType == RpptDataType::U8)) ||
-            ((srcDescPtr->dataType == RpptDataType::I8) &&
-             (dstDescPtr->dataType == RpptDataType::I8))) {
-            return hip_exec_posterize_tensor(
-                static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                posterizeLevelBits, roiTensorPtrSrc, roiType, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                   (dstDescPtr->dataType == RpptDataType::F32)) {
-            return hip_exec_posterize_tensor(
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, posterizeLevelBits, roiTensorPtrSrc, roiType, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                   (dstDescPtr->dataType == RpptDataType::F16)) {
-            return hip_exec_posterize_tensor(
-                reinterpret_cast<half*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<half*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, posterizeLevelBits, roiTensorPtrSrc, roiType, handle);
-        } else
-            return RPP_ERROR_NOT_IMPLEMENTED;
-
-        return RPP_SUCCESS;
-    }
-#endif
-
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    RPP_RETURN_IF_ERROR(rpp::validate_image_descs<rpp::PosterizeSpec>(srcDescPtr, dstDescPtr,
+                                                                      handle.GetBatchSize()));
+    for (Rpp32u i = 0; i < srcDescPtr->n; i++)
+        if (posterizeLevelBits[i] > 8) return RPP_ERROR_INVALID_ARGUMENTS;
+    return rpp::dispatch_dtype(srcDescPtr->dataType, [&](auto tag) {
+        using T = typename decltype(tag)::type;
+        T* src = rpp::tensor_ptr<T>(srcPtr, srcDescPtr);
+        T* dst = rpp::tensor_ptr<T>(dstPtr, dstDescPtr);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                return posterize_host_tensor(src, srcDescPtr, dst, dstDescPtr, posterizeLevelBits,
+                                             roiTensorPtrSrc, roiType, handle);
+            },
+            [&] {
+                return RPP_HIP_CALL(hip_exec_posterize_tensor(
+                    reinterpret_cast<rpp::hip_type_t<T>*>(src), srcDescPtr,
+                    reinterpret_cast<rpp::hip_type_t<T>*>(dst), dstDescPtr, posterizeLevelBits,
+                    roiTensorPtrSrc, roiType, handle));
+            });
+    });
 }
 
 /******************** solarize ********************/

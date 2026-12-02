@@ -998,20 +998,12 @@ RppStatus rain_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* d
 
 // -------------------- posterize --------------------
 
-RppStatus posterize_char_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp8u* posterizeLevelBits,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus posterize_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                        RpptDescPtr dstDescPtr, Rpp8u* posterizeLevelBits,
-                                        RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                        RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus posterize_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                        RpptDescPtr dstDescPtr, Rpp8u* posterizeLevelBits,
-                                        RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                        RppLayoutParams layoutParams, rpp::Handle& handle);
+// T is Rpp8u, Rpp16f, Rpp32f or Rpp8s.
+template <typename T>
+RppStatus posterize_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
+                                RpptDescPtr dstDescPtr, Rpp8u* posterizeLevelBits,
+                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                rpp::Handle& handle);
 
 // -------------------- snow --------------------
 

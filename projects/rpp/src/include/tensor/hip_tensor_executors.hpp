@@ -499,6 +499,7 @@ RppStatus hip_exec_water_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
 
 // -------------------- posterize --------------------
 
+// T is Rpp8u, half, Rpp32f or Rpp8s.
 template <typename T>
 RppStatus hip_exec_posterize_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                     RpptDescPtr dstDescPtr, Rpp8u* posterizeLevelBits,
