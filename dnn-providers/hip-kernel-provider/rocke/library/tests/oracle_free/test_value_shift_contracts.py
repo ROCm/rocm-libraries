@@ -12,24 +12,20 @@ relation compares two subject outputs.
 
 from __future__ import annotations
 
-import ast
 import hashlib
-import importlib.util
 import math
 import re
 import statistics
-import struct
 from collections.abc import Callable
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import cache
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from rocke.core.llvm_profile import LLVM_FLAVORS
-from rocke.numeric.bf16 import bf16_to_f32, f32_to_bf16
+from rocke.numeric.bf16 import f32_to_bf16
 
 from ._analytical import _FORMAT, UniformCase, decode_bits, encode_bits
 from ._dense_subject import (
@@ -90,7 +86,13 @@ from ._value_shift_path import (
     unmasked_path_violations,
     verified_key_tiles,
 )
-from .test_contracts import _dotted_name, _fake_tuning_spec
+from .test_permutation_contracts import (
+    _code_object,
+    _replace_once,
+    _round_to,
+    _substitute_once,
+    _unmasked_tuning_spec,
+)
 from .test_value_shift_dense import _not_rejected
 
 _LOG2E = 1.4426950408889634
@@ -493,13 +495,6 @@ def test_rounding_radius_is_half_the_gap_away_from_zero(dtype: str) -> None:
     assert _min_exponent(dtype) == {"fp16": -14, "bf16": -126}[dtype]
     one = encode_bits(np.array([1.0], dtype=np.float32), dtype)
     assert rounding_radius(one, dtype)[0] == 2.0 ** -(fraction_bits + 1)
-
-
-def _round_to(values: np.ndarray, dtype: str) -> np.ndarray:
-    """Round FP32 values to the subject dtype (nearest-even), back in FP32."""
-    if dtype == "fp16":
-        return values.astype(np.float16).astype(np.float32)
-    return bf16_to_f32(f32_to_bf16(values)).reshape(values.shape).astype(np.float32)
 
 
 def _store(values: np.ndarray, dtype: str) -> np.ndarray:
@@ -1763,23 +1758,6 @@ def _gate_refuses(edited: str, spec, match: str) -> None:
     assert REDERIVE in message and match in message, message
 
 
-def _replace_once(old: str, new: str) -> Callable[[str], str]:
-    def edit(ir: str) -> str:
-        assert old in ir, f"edit target {old!r} not in the lowered IR"
-        return ir.replace(old, new, 1)
-
-    return edit
-
-
-def _substitute_once(pattern: str, replacement: str) -> Callable[[str], str]:
-    def edit(ir: str) -> str:
-        edited, count = re.subn(pattern, replacement, ir, count=1)
-        assert count == 1, f"edit pattern {pattern!r} not in the lowered IR"
-        return edited
-
-    return edit
-
-
 @pytest.mark.parametrize(
     "edit,match",
     [
@@ -2178,34 +2156,6 @@ def test_path_checks_read_every_compiler_lane(
 _MODELED_MODE = 0x00AF0310
 
 
-def _code_object(name: str, word: int) -> bytes:
-    """A minimal ELF64 object with one 64-byte kernel descriptor ``<name>.kd``
-    whose ``compute_pgm_rsrc1`` is ``word``."""
-    strings = b"\0" + f"{name}.kd".encode() + b"\0"
-    descriptor = bytes(48) + struct.pack("<I", word) + bytes(12)
-    symbols = bytes(24) + struct.pack("<IBBHQQ", 1, 0x11, 0, 1, 0x1000, 64)
-    data_at = 64
-    symbols_at = data_at + len(descriptor)
-    strings_at = symbols_at + len(symbols)
-
-    def section(kind: int, address: int, offset: int, size: int, link=0, entry=0):
-        return struct.pack(
-            "<IIQQQQIIQQ", 0, kind, 0, address, offset, size, link, 0, 1, entry
-        )
-
-    sections = (
-        bytes(64)
-        + section(1, 0x1000, data_at, len(descriptor))
-        + section(2, 0, symbols_at, len(symbols), link=3, entry=24)
-        + section(3, 0, strings_at, len(strings))
-    )
-    header = bytearray(64)
-    header[:6] = b"\x7fELF\x02\x01"
-    struct.pack_into("<Q", header, 0x28, strings_at + len(strings))
-    struct.pack_into("<HH", header, 0x3A, 64, 4)
-    return bytes(header) + descriptor + symbols + strings + sections
-
-
 def test_fp_mode_is_read_from_the_kernel_descriptor() -> None:
     """The tolerance assumes round-to-nearest-even with subnormals kept, for
     FP32 and for the 16-bit conversions. The mode is a property of the code
@@ -2256,45 +2206,9 @@ def test_compiled_subject_must_be_the_resolved_kernel(monkeypatch) -> None:
         compile_as("another_kernel")
 
 
-def _compile_calls(path: Path, function: str) -> list[str]:
-    """Source of every ``compile_kernel`` call in one module-level function."""
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    (definition,) = (
-        node
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == function
-    )
-    return [
-        ast.unparse(node)
-        for node in ast.walk(definition)
-        if isinstance(node, ast.Call) and _dotted_name(node.func) == "compile_kernel"
-    ]
-
-
-@pytest.mark.parametrize("arch", sorted(DENSE_SUBJECTS))
-def test_subject_compile_call_is_the_launchers(arch: str) -> None:
-    """``compile_dense_subject`` repeats the compile call of the launcher whose
-    kernel it checks. If one of the two changed alone, the lane would check one
-    artifact and launch another, and nothing else would fail."""
-    adapter = _compile_calls(
-        Path(__file__).with_name("_dense_subject.py"), "compile_dense_subject"
-    )
-    runner = importlib.util.find_spec(DENSE_SUBJECTS[arch].runner_module)
-    launcher = _compile_calls(Path(runner.origin), "run_attention_dense_torch")
-    assert len(adapter) == 1 and len(launcher) == 1, (adapter, launcher)
-    assert (
-        adapter[0].replace("runner.build_attention_dense(", "build_attention_dense(")
-        == launcher[0]
-    )
-
-
 # ---------------------------------------------------------------------------
 # Subject scope
 # ---------------------------------------------------------------------------
-
-
-def _unmasked_tuning_spec(**overrides):
-    return _fake_tuning_spec(**{"causal": False, "sliding_window": 0, **overrides})
 
 
 def test_subject_accepts_only_an_unmasked_spec_for_an_unmasked_case() -> None:
