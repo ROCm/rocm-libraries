@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <exception>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -70,6 +71,13 @@ int64_t flattenedBatchStride(
         extentInside *= dims[i];
     }
     return flattened;
+}
+
+// The bias pointer hipBLASLt gets for the algorithm search, before the real one is
+// known at execute time. warmUpCodeLoad() puts it back after its GEMM.
+void* dummyBiasPointer()
+{
+    return reinterpret_cast<void*>(0x1);
 }
 } // namespace
 
@@ -312,7 +320,7 @@ void MatmulParams::setEpilogue(
 
         // hipBLASLt requires initialized bias pointer in matmul descriptor for algorithm search.
         // Since the pointer is unknown on this stage, we initialize it by dummy pointer to update it in execution stage.
-        void* dummyBiasPtr = reinterpret_cast<void*>(0x1);
+        void* dummyBiasPtr = dummyBiasPointer();
         THROW_ON_HIPBLASLT_FAILURE(
             hipblasLtMatmulDescSetAttribute(_matmulDesc.matmulDesc(),
                                             HIPBLASLT_MATMUL_DESC_BIAS_POINTER,
@@ -394,6 +402,70 @@ MatmulPlan::MatmulPlan(const HipdnnEnginePluginHandle& handle, MatmulParams&& pa
 namespace
 {
 
+std::optional<size_t> checkedMul(size_t a, size_t b)
+{
+    if(a != 0 && b > std::numeric_limits<size_t>::max() / a)
+    {
+        return std::nullopt;
+    }
+    return a * b;
+}
+
+std::optional<size_t> checkedAdd(size_t a, size_t b)
+{
+    if(b > std::numeric_limits<size_t>::max() - a)
+    {
+        return std::nullopt;
+    }
+    return a + b;
+}
+
+} // namespace
+
+std::optional<size_t> addressedElementCount(
+    uint64_t rows, uint64_t cols, int64_t ld, int64_t batchCount, int64_t batchStride)
+{
+    if(ld < 0 || batchStride < 0)
+    {
+        return std::nullopt;
+    }
+    if(rows == 0 || cols == 0)
+    {
+        return size_t{0};
+    }
+
+    // The last column starts at (cols - 1) * ld and holds rows elements; a padded ld
+    // reserves ld * cols. A short or zero ld makes the columns overlap, so there the
+    // end of the last column is the larger term and the exact one.
+    const auto lastColumnStart = checkedMul(static_cast<size_t>(cols - 1), static_cast<size_t>(ld));
+    const auto paddedColumns = checkedMul(static_cast<size_t>(ld), static_cast<size_t>(cols));
+    if(!lastColumnStart.has_value() || !paddedColumns.has_value())
+    {
+        return std::nullopt;
+    }
+    const auto lastColumnEnd = checkedAdd(*lastColumnStart, static_cast<size_t>(rows));
+    if(!lastColumnEnd.has_value())
+    {
+        return std::nullopt;
+    }
+    const auto perMatrix = std::max(*lastColumnEnd, *paddedColumns);
+    if(batchCount <= 1)
+    {
+        return perMatrix;
+    }
+
+    const auto lastBatchStart
+        = checkedMul(static_cast<size_t>(batchCount - 1), static_cast<size_t>(batchStride));
+    if(!lastBatchStart.has_value())
+    {
+        return std::nullopt;
+    }
+    return checkedAdd(*lastBatchStart, perMatrix);
+}
+
+namespace
+{
+
 // Only the types dnn-providers/hipblaslt-provider/docs/OperationSupport.md lists for
 // Matmul: FP32/FP16/BF16 operands, FP32 or the output type for bias. Throws rather
 // than guess on anything else -- an unhandled type must not silently undersize a
@@ -424,28 +496,25 @@ T matrixLayoutAttribute(hipblasLtMatrixLayout_t layout, hipblasLtMatrixLayoutAtt
     return value;
 }
 
-// Every element hipblasLtMatmul can address in this (strided-batch) layout: each of
-// batchCount instances gets max(ld*cols, the batch stride) elements reserved, so a
-// stride that is larger than one matrix's own footprint -- or a batch count of 1,
-// where the stride is unset -- never leaves a gap unaccounted for.
-size_t matrixElementSpan(hipblasLtMatrixLayout_t layout)
+// Bytes of the elements hipblasLtMatmul can address in the layout, or std::nullopt when
+// the count does not fit in size_t.
+std::optional<size_t> layoutByteSize(hipblasLtMatrixLayout_t layout)
 {
+    const auto rows = matrixLayoutAttribute<uint64_t>(layout, HIPBLASLT_MATRIX_LAYOUT_ROWS);
     const auto cols = matrixLayoutAttribute<uint64_t>(layout, HIPBLASLT_MATRIX_LAYOUT_COLS);
     const auto ld = matrixLayoutAttribute<int64_t>(layout, HIPBLASLT_MATRIX_LAYOUT_LD);
     const auto batchCount
         = matrixLayoutAttribute<int32_t>(layout, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT);
     const auto batchStride
         = matrixLayoutAttribute<int64_t>(layout, HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET);
-
-    const auto oneMatrix = static_cast<size_t>(ld) * static_cast<size_t>(cols);
-    const auto perBatch = std::max<size_t>(oneMatrix, static_cast<size_t>(batchStride));
-    return perBatch * static_cast<size_t>(std::max<int32_t>(batchCount, 1));
-}
-
-size_t matrixByteSize(hipblasLtMatrixLayout_t layout)
-{
     const auto type = matrixLayoutAttribute<uint32_t>(layout, HIPBLASLT_MATRIX_LAYOUT_TYPE);
-    return matrixElementSpan(layout) * hipDataTypeByteSize(static_cast<hipDataType>(type));
+
+    const auto elements = addressedElementCount(rows, cols, ld, batchCount, batchStride);
+    if(!elements.has_value())
+    {
+        return std::nullopt;
+    }
+    return checkedMul(*elements, hipDataTypeByteSize(static_cast<hipDataType>(type)));
 }
 
 // hipMalloc()s a scratch device buffer of `bytes` (or stays empty for 0) and
@@ -489,71 +558,138 @@ private:
     void* _ptr = nullptr;
 };
 
+// Puts the plan's dummy bias pointer back on the descriptor when it goes out of scope,
+// so the descriptor never keeps a pointer to a scratch bias buffer that is freed.
+class BiasPointerReset
+{
+public:
+    explicit BiasPointerReset(hipblasLtMatmulDesc_t desc)
+        : _desc(desc)
+    {
+    }
+    ~BiasPointerReset()
+    {
+        void* dummyPtr = dummyBiasPointer();
+        LOG_ON_HIPBLASLT_FAILURE(
+            hipblasLtMatmulDescSetAttribute(_desc,
+                                            HIPBLASLT_MATMUL_DESC_BIAS_POINTER,
+                                            static_cast<const void*>(&dummyPtr),
+                                            sizeof(dummyPtr)));
+    }
+    BiasPointerReset(const BiasPointerReset&) = delete;
+    BiasPointerReset& operator=(const BiasPointerReset&) = delete;
+    BiasPointerReset(BiasPointerReset&&) = delete;
+    BiasPointerReset& operator=(BiasPointerReset&&) = delete;
+
+private:
+    hipblasLtMatmulDesc_t _desc;
+};
+
 } // namespace
 
 void MatmulPlan::warmUpCodeLoad(const HipdnnEnginePluginHandle& handle) const
 {
-    const ScratchDeviceBuffer aBuf(matrixByteSize(_params.a().matrixLayout()));
-    const ScratchDeviceBuffer bBuf(matrixByteSize(_params.b().matrixLayout()));
-    // BETA is 0, so C's prior content is never read for anything this result keeps:
-    // scratch, uninitialized memory in is as good as zero for a run whose output is
-    // discarded.
-    const ScratchDeviceBuffer cBuf(matrixByteSize(_params.c().matrixLayout()));
-    const ScratchDeviceBuffer workspaceBuf(_workspaceSize);
-
-    // The bias pointer the heuristic search set is a dummy (0x1): a real matmul call
-    // dereferences it, so it needs a real buffer here, sized to the output's row
-    // count (already the validated bias length) and the bias data type the epilogue
-    // already recorded on the descriptor.
-    std::optional<ScratchDeviceBuffer> biasBuf;
-    if(_params.biasUid().has_value())
+    try
     {
-        uint32_t biasTypeRaw = 0;
-        size_t written = 0;
-        THROW_ON_HIPBLASLT_FAILURE(
-            hipblasLtMatmulDescGetAttribute(_params.desc().matmulDesc(),
-                                            HIPBLASLT_MATMUL_DESC_BIAS_DATA_TYPE,
-                                            &biasTypeRaw,
-                                            sizeof(biasTypeRaw),
-                                            &written));
-        const auto rows = matrixLayoutAttribute<uint64_t>(_params.c().matrixLayout(),
-                                                          HIPBLASLT_MATRIX_LAYOUT_ROWS);
-        biasBuf.emplace(static_cast<size_t>(rows)
-                        * hipDataTypeByteSize(static_cast<hipDataType>(biasTypeRaw)));
-        void* biasPtr = biasBuf->ptr();
-        THROW_ON_HIPBLASLT_FAILURE(
-            hipblasLtMatmulDescSetAttribute(_params.desc().matmulDesc(),
-                                            HIPBLASLT_MATMUL_DESC_BIAS_POINTER,
-                                            static_cast<const void*>(&biasPtr),
-                                            sizeof(biasPtr)));
+        const auto aBytes = layoutByteSize(_params.a().matrixLayout());
+        const auto bBytes = layoutByteSize(_params.b().matrixLayout());
+        const auto cBytes = layoutByteSize(_params.c().matrixLayout());
+        // hipblasLtMatmul takes a null operand pointer as an error, so an operand with
+        // no addressable element, or one whose size does not fit, skips the warm-up.
+        if(!aBytes.has_value() || !bBytes.has_value() || !cBytes.has_value() || *aBytes == 0
+           || *bBytes == 0 || *cBytes == 0)
+        {
+            HIPDNN_PLUGIN_LOG_INFO("warmUpCodeLoad skipped: an operand has no addressable size");
+            return;
+        }
+
+        const ScratchDeviceBuffer aBuf(*aBytes);
+        const ScratchDeviceBuffer bBuf(*bBytes);
+        // BETA is 0, so C's prior content is never read for anything this result keeps:
+        // scratch, uninitialized memory in is as good as zero for a run whose output is
+        // discarded.
+        const ScratchDeviceBuffer cBuf(*cBytes);
+        const ScratchDeviceBuffer workspaceBuf(_workspaceSize);
+
+        // The bias pointer the heuristic search set is a dummy: a real matmul call
+        // dereferences it, so it needs a real buffer here, sized to the output's row
+        // count (already the validated bias length) and the bias data type the
+        // epilogue already recorded on the descriptor. The plan's descriptor gets the
+        // dummy back before the scratch buffer frees.
+        std::optional<ScratchDeviceBuffer> biasBuf;
+        std::optional<BiasPointerReset> biasPointerReset;
+        if(_params.biasUid().has_value())
+        {
+            uint32_t biasTypeRaw = 0;
+            size_t written = 0;
+            THROW_ON_HIPBLASLT_FAILURE(
+                hipblasLtMatmulDescGetAttribute(_params.desc().matmulDesc(),
+                                                HIPBLASLT_MATMUL_DESC_BIAS_DATA_TYPE,
+                                                &biasTypeRaw,
+                                                sizeof(biasTypeRaw),
+                                                &written));
+            const auto rows = matrixLayoutAttribute<uint64_t>(_params.c().matrixLayout(),
+                                                              HIPBLASLT_MATRIX_LAYOUT_ROWS);
+            const auto biasBytes
+                = checkedMul(static_cast<size_t>(rows),
+                             hipDataTypeByteSize(static_cast<hipDataType>(biasTypeRaw)));
+            if(!biasBytes.has_value() || *biasBytes == 0)
+            {
+                HIPDNN_PLUGIN_LOG_INFO("warmUpCodeLoad skipped: the bias has no addressable size");
+                return;
+            }
+            biasBuf.emplace(*biasBytes);
+            biasPointerReset.emplace(_params.desc().matmulDesc());
+            void* biasPtr = biasBuf->ptr();
+            THROW_ON_HIPBLASLT_FAILURE(
+                hipblasLtMatmulDescSetAttribute(_params.desc().matmulDesc(),
+                                                HIPBLASLT_MATMUL_DESC_BIAS_POINTER,
+                                                static_cast<const void*>(&biasPtr),
+                                                sizeof(biasPtr)));
+        }
+
+        THROW_ON_HIPBLASLT_FAILURE(hipblasLtMatmul(handle.hipblasltHandle,
+                                                   _params.desc().matmulDesc(),
+                                                   &ALPHA,
+                                                   bBuf.ptr(),
+                                                   _params.b().matrixLayout(),
+                                                   aBuf.ptr(),
+                                                   _params.a().matrixLayout(),
+                                                   &BETA,
+                                                   cBuf.ptr(),
+                                                   _params.c().matrixLayout(),
+                                                   cBuf.ptr(),
+                                                   _params.c().matrixLayout(),
+                                                   &_heuristicResult.algo,
+                                                   workspaceBuf.ptr(),
+                                                   _workspaceSize,
+                                                   handle.getStream()));
+
+        // The scratch buffers are about to free; the matmul above must have finished
+        // using them first. hipBLASLt loads a code object only when a GEMM launches, so
+        // this warm-up is what makes a plan build allocate scratch and synchronize the
+        // device: a plan build on another thread can invalidate a Global-mode stream
+        // capture. The cost is one GEMM on the operand footprint, and a failure of any
+        // step is logged below and never fails the build.
+        if(const auto status = hipStreamSynchronize(handle.getStream()); status != hipSuccess)
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                "warmUpCodeLoad: hipStreamSynchronize failed: "
+                    + std::string(hipGetErrorString(status)));
+        }
     }
-
-    THROW_ON_HIPBLASLT_FAILURE(hipblasLtMatmul(handle.hipblasltHandle,
-                                               _params.desc().matmulDesc(),
-                                               &ALPHA,
-                                               bBuf.ptr(),
-                                               _params.b().matrixLayout(),
-                                               aBuf.ptr(),
-                                               _params.a().matrixLayout(),
-                                               &BETA,
-                                               cBuf.ptr(),
-                                               _params.c().matrixLayout(),
-                                               cBuf.ptr(),
-                                               _params.c().matrixLayout(),
-                                               &_heuristicResult.algo,
-                                               workspaceBuf.ptr(),
-                                               _workspaceSize,
-                                               handle.getStream()));
-    // The scratch buffers are about to free; the matmul above must have finished
-    // using them first. build() may synchronize; execute() alone may not.
-    if(const auto status = hipStreamSynchronize(handle.getStream()); status != hipSuccess)
+    catch(const std::exception& e)
     {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-            "warmUpCodeLoad: hipStreamSynchronize failed: "
-                + std::string(hipGetErrorString(status)));
+        HIPDNN_PLUGIN_LOG_WARN(
+            "warmUpCodeLoad failed, the code object loads on the first execute: " << e.what());
+    }
+    catch(...)
+    {
+        HIPDNN_PLUGIN_LOG_WARN("warmUpCodeLoad failed, the code object loads on the first execute");
     }
 }
+
 size_t MatmulPlan::getWorkspaceSize([[maybe_unused]] const HipdnnEnginePluginHandle& handle) const
 {
     return _workspaceSize;
