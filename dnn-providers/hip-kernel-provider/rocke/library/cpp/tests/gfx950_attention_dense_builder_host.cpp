@@ -132,6 +132,21 @@ int main()
                 ROCKE_ERR_VALUE,
                 "unsupported gfx950 attention_dense spec: kv_segments"))
         return 1;
+    Spec dropout = grid;
+    dropout.dropout = true;
+    Spec dropout_mask = persistent;
+    dropout_mask.dropout_mask = true;
+    if(!refused(b,
+                &dropout,
+                nullptr,
+                ROCKE_ERR_NOTIMPL,
+                "gfx950 dense: the native builder does not build dropout")
+       || !refused(b,
+                   &dropout_mask,
+                   "gfx950",
+                   ROCKE_ERR_NOTIMPL,
+                   "gfx950 dense: the native builder does not build dropout_mask"))
+        return 1;
 
     for(const Spec* seed : {&grid, &persistent})
     {
