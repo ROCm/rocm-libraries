@@ -4,7 +4,9 @@
 #include "stinkytofu/transforms/asm/WmmaInPlaceAccumulationCheckPass.hpp"
 
 #include <algorithm>
+#include <array>
 #include <iostream>
+#include <map>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -27,10 +29,10 @@ using namespace stinkytofu;
 // type allows the same one under InPlaceRule.
 //
 // Back to back: no WMMA issues between the two, and the earlier one may still be in
-// the matrix pipe when the later one issues. WMMAs run one at a time, and up to
-// queueDepth-1 earlier WMMAs may be queued ahead of the earlier one, so it drains
-// within its own latency, theirs, and a writeback cycle. The instructions in between
-// take at least their issue cycles, the fastest a single wave gets there.
+// the matrix pipe when the later one issues. WMMAs run one at a time, so the earlier
+// one drains within its own latency, a writeback cycle, and whatever is left of the
+// up to queueDepth-1 WMMAs still queued ahead of it when it issues. Instructions take
+// at least their issue cycles, the fastest a single wave gets anywhere.
 //
 // Non-XDL WMMAs (FP32 input, gfx12-era 16x16x16) follow the same rules, but the rule
 // is unconfirmed for them, so they only warn.
@@ -155,11 +157,13 @@ struct Neighbors {
     bool open = false;
 };
 
-// An in-place chain ending at one WMMA, oldest first. `continued`: it goes on in another
-// block, where its pairing cannot be followed.
-struct Chain {
-    std::vector<const StinkyInstruction*> wmmas;
+// Where a WMMA sits in its in-place chain: its position counted from the chain's head in
+// the block, the WMMAs right before it (newest first), and `continued` when the chain goes
+// on in another block, where its pairing cannot be followed.
+struct ChainPos {
+    size_t pos = 0;
     bool continued = false;
+    std::array<const StinkyInstruction*, 3> before{};
 };
 
 // Null reason: allowed. Unconfirmed: a paired chain from another block, which the check
@@ -179,14 +183,16 @@ class InPlaceChecker {
    public:
     explicit InPlaceChecker(Function& func) : func_(func) {
         int maxDepth = 1;
+        int maxLatency = 1;
         for (BasicBlock& bb : func)
             for (IRBase& node : bb) {
                 auto* inst = dyn_cast<StinkyInstruction>(&node);
                 if (!inst || isPseudoInst(inst) || !isAnyWmma(*inst)) continue;
-                maxLatency_ = std::max(maxLatency_, latency(*inst));
+                blockOf_[inst] = &bb;
+                maxLatency = std::max(maxLatency, latency(*inst));
                 maxDepth = std::max(maxDepth, queueDepth(*inst));
             }
-        window_ = maxDepth * maxLatency_ + kWritebackCycles;
+        window_ = maxDepth * maxLatency + kWritebackCycles;
     }
 
     void run() {
@@ -200,18 +206,21 @@ class InPlaceChecker {
     }
 
    private:
-    // Cycles from `wmma`'s issue until it leaves the matrix pipe, at most. Queued WMMAs past
-    // the block top count at the longest latency in the function.
+    // Cycles from `wmma`'s issue until it leaves the matrix pipe, at most.
     int drainCycles(const StinkyInstruction& wmma) const {
-        int cycles = latency(wmma) + kWritebackCycles;
-        int ahead = queueDepth(wmma) - 1;
-        for (IRBase* node = wmma.getPrev(); node && ahead > 0; node = node->getPrev()) {
-            auto* inst = dyn_cast<StinkyInstruction>(node);
-            if (!inst || isPseudoInst(inst) || !isAnyWmma(*inst)) continue;
-            cycles += latency(*inst);
-            --ahead;
-        }
-        return cycles + ahead * maxLatency_;
+        return busyCycles(wmma, queueDepth(wmma) - 1) + kWritebackCycles;
+    }
+
+    // Cycles from `wmma`'s issue until the matrix pipe is free behind it, at most: WMMAs run
+    // one at a time, and up to `ahead` earlier WMMAs can still be queued in front of it.
+    int busyCycles(const StinkyInstruction& wmma, int ahead) const {
+        if (ahead == 0) return latency(wmma);
+        const auto key = std::make_pair(&wmma, ahead);
+        if (auto it = busyCache_.find(key); it != busyCache_.end()) return it->second;
+        int backlog = 0;
+        for (const Neighbor& n : neighbors(*blockOf_.at(&wmma), wmma, /*forward=*/false).found)
+            backlog = std::max(backlog, busyCycles(*n.wmma, ahead - 1) - n.cycles);
+        return busyCache_[key] = latency(wmma) + backlog;
     }
 
     bool backToBack(const StinkyInstruction& earlier, int cycles) const {
@@ -268,24 +277,42 @@ class InPlaceChecker {
         }
     }
 
-    Chain chainEndingAt(BasicBlock& bb, const StinkyInstruction& last) const {
-        Chain chain{{&last}};
-        for (bool linked = true; linked;) {
-            linked = false;
-            const StinkyInstruction& head = *chain.wmmas.back();
-            for (const Neighbor& n : neighbors(bb, head, /*forward=*/false).found) {
-                if (!continuesChain(*n.wmma, head, n.cycles)) continue;
-                if (n.inBlock) {
-                    chain.wmmas.push_back(n.wmma);
-                    linked = true;
-                } else {
-                    chain.continued = true;
-                }
+    // The previous WMMA in `wmma`'s chain when it is in the same block; `continued` when the
+    // chain comes from another block instead.
+    std::pair<const StinkyInstruction*, bool> chainLink(const StinkyInstruction& wmma) const {
+        for (const Neighbor& n : neighbors(*blockOf_.at(&wmma), wmma, /*forward=*/false).found) {
+            if (!continuesChain(*n.wmma, wmma, n.cycles)) continue;
+            if (n.inBlock) return {n.wmma, false};
+            return {nullptr, true};
+        }
+        return {nullptr, false};
+    }
+
+    // Walks back only to the chain head or a WMMA already placed, then fills in forward.
+    const ChainPos& chainPos(const StinkyInstruction& wmma) const {
+        if (auto it = chainCache_.find(&wmma); it != chainCache_.end()) return it->second;
+        const auto after = [](const ChainPos& p, const StinkyInstruction* inst) {
+            return ChainPos{p.pos + 1, p.continued, {inst, p.before[0], p.before[1]}};
+        };
+        std::vector<const StinkyInstruction*> unplaced{&wmma};
+        ChainPos pos;
+        for (;;) {
+            const auto [prev, continued] = chainLink(*unplaced.back());
+            if (!prev) {
+                pos.continued = continued;
                 break;
             }
+            if (auto it = chainCache_.find(prev); it != chainCache_.end()) {
+                pos = after(it->second, prev);
+                break;
+            }
+            unplaced.push_back(prev);
         }
-        std::reverse(chain.wmmas.begin(), chain.wmmas.end());
-        return chain;
+        for (auto it = unplaced.rbegin(); it != unplaced.rend(); ++it) {
+            chainCache_[*it] = pos;
+            pos = after(pos, *it);
+        }
+        return chainCache_.at(&wmma);
     }
 
     // Every path from `wmma` reaches a next WMMA that continues its chain.
@@ -305,15 +332,14 @@ class InPlaceChecker {
                           const StinkyInstruction& wmma) const {
         static constexpr const char* kDifferentAB =
             "needs different A and B from its pair and the previous pair";
-        const Chain chain = chainEndingAt(bb, wmma);
-        const auto& w = chain.wmmas;
-        const size_t pos = w.size() - 1;
-        if (!differentAB(prev, wmma) || (pos >= 2 && !differentAB(*w[pos - 2], wmma)))
+        const ChainPos& chain = chainPos(wmma);
+        const size_t pos = chain.pos;
+        if (!differentAB(prev, wmma) || (pos >= 2 && !differentAB(*chain.before[1], wmma)))
             return {kDifferentAB};
         if (chain.continued)
             return {"the pairs continue from another block and cannot be checked", false};
         if (pos % 2 == 1) {
-            if (pos >= 3 && !differentAB(*w[pos - 3], wmma)) return {kDifferentAB};
+            if (pos >= 3 && !differentAB(*chain.before[2], wmma)) return {kDifferentAB};
             return {};
         }
         return pairedWithNext(bb, wmma) ? Verdict{} : Verdict{"must be paired with the next WMMA"};
@@ -388,8 +414,11 @@ class InPlaceChecker {
     }
 
     Function& func_;
-    int maxLatency_ = 1;
+    std::unordered_map<const StinkyInstruction*, BasicBlock*> blockOf_;
+    // No WMMA past it can still be in the pipe.
     int window_ = 0;
+    mutable std::map<std::pair<const StinkyInstruction*, int>, int> busyCache_;
+    mutable std::unordered_map<const StinkyInstruction*, ChainPos> chainCache_;
 };
 
 class WmmaInPlaceAccumulationCheckPass : public StinkyInstPass {
