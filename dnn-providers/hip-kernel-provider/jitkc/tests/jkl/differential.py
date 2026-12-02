@@ -25,6 +25,7 @@ import random
 import re
 import subprocess
 import sys
+import shutil
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -110,6 +111,14 @@ def run(exe, args):
 
 
 def main():
+    tmp = tempfile.mkdtemp(prefix="jkl-diff-")
+    try:
+        return compare(tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def compare(tmp):
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -154,7 +163,6 @@ def main():
                 (os.path.relpath(dp, ROOT), t, kv, case_args(dp, desc, kv, facts[t]))
             )
     # scripts: *.lua, and *.cases files of snippets ("-- @@ name" starts one)
-    tmp = tempfile.mkdtemp(prefix="jkl-diff-")
     cdir = os.path.join(HERE, "cases")
     if os.path.isdir(cdir) and (not a.only or a.cases_only):
         for f in sorted(os.listdir(cdir)):
