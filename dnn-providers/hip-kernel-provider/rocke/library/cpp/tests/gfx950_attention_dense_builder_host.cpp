@@ -10,6 +10,7 @@
 #include <cstring>
 #include <latch>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <thread>
 
@@ -85,6 +86,19 @@ bool scheduled_as(std::string_view ir, bool persistent)
     return ir.find("mfma_f32_32x32x16_bf16") != ir.npos && first != ir.npos
            && (ir.find(id, first + id.size()) == ir.npos) == persistent;
 }
+// The keep test reads the threshold; the mask tile loads from the mask row.
+bool applies_dropout(std::string_view ir, bool mask)
+{
+    if(!mask)
+        return ir.find("%dropout_threshold ) { pred") != ir.npos;
+    const auto row = ir.find(" = tile.global_ptr_add ( %dropout_mask,");
+    if(row == ir.npos)
+        return false;
+    const auto name = ir.rfind('%', row);
+    const std::string load
+        = "global_load_vN ( " + std::string(ir.substr(name, ir.find(' ', name) - name)) + ",";
+    return ir.find(load, row) != ir.npos;
+}
 } // namespace
 
 int main()
@@ -132,6 +146,32 @@ int main()
                 ROCKE_ERR_VALUE,
                 "unsupported gfx950 attention_dense spec: kv_segments"))
         return 1;
+    Spec dropout = grid;
+    dropout.dropout = true;
+    Spec dropout_mask = persistent;
+    dropout_mask.dropout_mask = true;
+    Spec split_dropout = dropout;
+    split_dropout.kv_segments = 2;
+    if(!refused(b,
+                &split_dropout,
+                nullptr,
+                ROCKE_ERR_VALUE,
+                "unsupported gfx950 attention_dense spec: invalid Gfx950AttentionDenseSpec: "
+                "dropout is not supported with kv_segments > 1"))
+        return 1;
+    for(const Spec* spec : {&dropout, &dropout_mask})
+    {
+        const bool mask = spec->dropout_mask;
+        auto* built = rocke_gfx950_build_attention_dense_new(&b, spec, "gfx950");
+        const auto ir = snapshot(b, built, mask ? "dropout_mask" : "dropout");
+        rocke_ir_builder_free(&b);
+        if(!ir || !applies_dropout(ir.get(), mask))
+        {
+            std::fprintf(
+                stderr, "%s IR does not apply dropout to P\n", mask ? "dropout_mask" : "dropout");
+            return 1;
+        }
+    }
 
     for(const Spec* seed : {&grid, &persistent})
     {

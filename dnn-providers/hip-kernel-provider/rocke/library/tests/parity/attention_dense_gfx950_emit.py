@@ -136,6 +136,22 @@ _CONFIGS = (
     # BN256 fills all eight score subtiles and all sixteen P packs in each body.
     dict(head_size=64, block_m=256, block_n=256),  # 81: ordinary
     dict(head_size=64, block_m=256, block_n=256, **_PERSIST),  # 82: persistent
+    # ---- dropout on P: Philox (dropout) and the explicit mask (dropout_mask) ----
+    dict(dropout=True),  # 83: runtime-shape cohort
+    dict(dropout_mask=True),  # 84
+    dict(dropout=True, emit_lse=True),  # 85
+    # 86
+    dict(dropout_mask=True, emit_lse=True, seqlen_q=500, seqlen_kv=500, ragged=True),
+    dict(dropout=True, **_PAGED),  # 87
+    # 88: varlen dropout needs tile-multiple lengths (here 512).
+    dict(dropout=True, varlen=True, batch=2),
+    dict(dropout=True, head_size=64, dtype="fp16", causal=False),  # 89
+    dict(dropout=True, head_size=64, block_m=256, block_n=256),  # 90: all subtiles
+    dict(dropout=True, exp_per_pv_step=2, pv_loop_order="k_major"),  # 91
+    dict(dropout=True, **_PERSIST),  # 92
+    dict(dropout_mask=True, emit_lse=True, **_PERSIST),  # 93
+    dict(dropout=True, seqlen_q=500, seqlen_kv=500, ragged=True, **_PERSIST),  # 94
+    dict(dropout=True, **_WIDE),  # 95
 )
 
 

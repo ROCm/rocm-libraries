@@ -110,6 +110,7 @@ void Grid::run_loops(V& m, V& l, Acc& o_acc, Packs& p_prev)
             l_new = DENSE_OP(fadd, DENSE_OP(fmul, l_i, alpha), l_tile);
             rescale_o(o_acc, alpha);
         }
+        with_dropout(p_vals, j);
         Packs p_packs = relayout_p(p_vals);
         rocke_b_s_barrier_bare(b);
         load_tile(pbuf, DENSE_OP(add, j, c(1)));
