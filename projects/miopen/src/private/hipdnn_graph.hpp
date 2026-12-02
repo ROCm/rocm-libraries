@@ -54,7 +54,8 @@ void ReleaseHandle(miopenHandle_t handle) noexcept;
 
 // Records the current device as the device of a handle that was just created, so forwarded
 // calls run there whichever device the caller has current, as MIOpen's own calls do. Called
-// by the miopenCreate stubs on success; ReleaseHandle forgets it.
+// by the miopenCreate stubs on success; does nothing unless forwarding is enabled.
+// ReleaseHandle forgets it.
 void RecordHandleDevice(miopenHandle_t handle) noexcept;
 
 // Replacement text for miopenGetErrorString when the last wrapped call on this

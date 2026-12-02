@@ -517,6 +517,10 @@ bool IsAvailable()
 
 void RecordHandleDevice(miopenHandle_t handle) noexcept
 {
+    // Only forwarded calls read the record, so a process that does not forward builds no map
+    // and takes no lock here.
+    if(GetForwardingMode() != ForwardingMode::Enabled)
+        return;
     int device = 0;
     if(hipGetDevice(&device) != hipSuccess)
         return;
@@ -540,6 +544,7 @@ void ReleaseHandle(miopenHandle_t handle) noexcept
             PlanCache().EraseIf([handle](const PlanKey& key) { return key.handle == handle; });
         }
 
+        if(GetForwardingMode() == ForwardingMode::Enabled)
         {
             const std::lock_guard<std::mutex> lock(HandleDeviceMutex());
             HandleDevices().erase(handle);
