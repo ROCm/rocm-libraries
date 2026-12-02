@@ -2440,8 +2440,9 @@ data (DT-2, split engine; cuDNN documents its SDPA backward for FP16 and BF16 on
 mask, bias or dBias with `padding_mask`, ragged bias or dBias, a dropout mask tensor, a
 device scale tensor (SC-2) and a window with bottom-right alignment under `padding_mask`
 (MW-13) are graphs cuDNN serves. cuDNN rejects a bottom-right causal mask with a bias, so
-that decline is no gap. No other hipDNN engine serves SDPA backward on gfx950, gfx11 or gfx12
-(asm_sdpa's backward builder is gfx942 only).
+that decline is no gap. No other hipDNN engine serves SDPA backward on gfx11 or gfx12; on
+gfx950 asm_sdpa's backward builder serves some dense head dims but declines ALiBi, bias,
+dBias, `padding_mask` and dropout.
 
 The engines differ on those head dims. The gfx950 split engine serves every head dim up to 512 (a dim that is not a multiple of 8 only with a padded pitch, LY-3, DT-8). The merged engine serves Dqk = Dv at 64 to 256 in steps of 32, or both dims up to 32, and nothing above 256. The gfx11 split engine serves up to 256; the gfx12 split engine serves up to 512 (§9.4).
 
