@@ -63,9 +63,10 @@ tile was dissected show the matrix unit still mostly idle and the waves
 spending a large share of their cycles in `s_waitcnt`: the loop is bound by
 the L2 traffic of the im2col reads (each X element is loaded once per filter
 tap), not by issue slots. A carried row decode across K steps (the other
-planned lever) would take a further, smaller slice of the scalar work; it was
-not built because the measured headroom is a few percent of an already
-latency-bound loop.
+planned lever) would take a further slice of the scalar work; it was not built
+because a probe build bounds its value: with the per-tile decode replaced by
+two multiplies (wrong results, same load footprint) the kernel ran no faster
+than the halo kernel within run-to-run noise.
 
 ## Finding 2: TF32 gains, fp32 mostly does not
 
