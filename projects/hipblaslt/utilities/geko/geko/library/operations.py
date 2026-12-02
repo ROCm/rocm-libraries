@@ -58,7 +58,11 @@ from geko.concurrency.runner import Runner, Worker
 from geko.library import Library, LibraryCollection
 from geko.constants import GEMM_LOG_FIELDS, INDEX_TYPE_MAP
 from geko.library import _bank
-from geko.library.uid_uniqueness import assign_fresh_solution_uids, claim_unique_solution_uids
+from geko.library.uid_uniqueness import (
+    assign_fresh_solution_uids,
+    claim_unique_solution_uids,
+    require_solution_id_gen,
+)
 
 logger = logging.getLogger("GEKO")
 
@@ -777,6 +781,7 @@ def prune_library(
         FileNotFoundError: If hipBLASLt path or log file doesn't exist.
         TypeError: If base_lib is not of type 'Library'.
         ValueError: If base_lib does not have any sizes.
+        ImportError: If ``tensilelite`` is not installed. Checked before any benchmark.
 
     Note:
         - If clustering is not enabled, only one GPU will be used.
@@ -797,6 +802,8 @@ def prune_library(
 
     if base_lib.sizes is None:
         raise ValueError(f"Only libraries with size-solution mappings are supported (equality or gridbased library logic)")
+
+    require_solution_id_gen()
 
     logger.info(f"Working on library '{base_lib.name}'")
 

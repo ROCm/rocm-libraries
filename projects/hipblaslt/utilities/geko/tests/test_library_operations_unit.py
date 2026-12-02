@@ -6,6 +6,7 @@ from __future__ import annotations
 import sys
 import types
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
@@ -693,6 +694,32 @@ def test_prune_library_requires_sizes(tmp_path: Path) -> None:
     lib.data[7] = None
     with pytest.raises(ValueError, match="size-solution mappings"):
         operations.prune_library(hip, base_lib=lib)
+
+
+def test_prune_library_rejects_a_missing_codec_before_benchmarks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A missing tensilelite package fails before clustering and benchmarks.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the import error is not raised or clustering ran.
+    """
+    hip = tmp_path / "hip"
+    hip.mkdir()
+    remove_codec(monkeypatch)
+    cluster = MagicMock()
+    monkeypatch.setattr(operations._bank, "cluster_solutions", cluster)
+
+    with pytest.raises(ImportError, match="needs the tensilelite package"):
+        operations.prune_library(hip, base_lib=_make_min_library(), workdir=tmp_path / "w")
+    cluster.assert_not_called()
 
 
 def test_prune_library_raises_on_cluster_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
