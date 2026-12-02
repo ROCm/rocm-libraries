@@ -81,7 +81,11 @@ This table lists all operations supported in hipDNN:
      - Cross-correlation only², explicit ``dw`` dimensions⁶, applicability limits⁹
    * - Pointwise Activation (standalone)
      - ``FP16``, ``FP32``
-     - Any dimension order; rank 1-4
+     - NCHW, NHWC
+     - Single-node graph
+   * - Pointwise Unary Elementwise (standalone)
+     - ``FP16``, ``FP32``
+     - Any dense dimension order; rank 1-4
      - Single-node graph
    * - Pointwise Binary Elementwise (standalone)
      - ``FP16``, ``FP32``
@@ -162,8 +166,8 @@ Operation notes
 
 - **Activation Functions (fused)**: Supports ReLU, Clipped ReLU (with configurable upper clip), and CLAMP (with a configurable lower clip and an optional upper clip; a batchnorm fusion needs the upper clip, see ReLU Parameters). Leaky ReLU (non-zero ``relu_lower_clip_slope``), Sigmoid and Tanh are not supported when fused onto a producer op; use a standalone activation node for those.
 - **Standalone Activation**: A single-node pointwise graph supports ReLU, Clipped ReLU (configurable upper clip), CLAMP (configurable lower clip and optional upper clip), Leaky ReLU (configurable negative slope), Sigmoid and Tanh.
-  Abs and Identity are also supported standalone, with narrower requirements: ``x`` and ``y`` are both FP16 or both FP32 with FP32 compute, identical dims and the same dense dimension order with positive strides, and at most ``INT32_MAX`` elements.
   Standalone ELU and Softplus forward are not supported: MIOpen produces incorrect results for negative inputs.
+- **Standalone Unary Elementwise**: A single-node pointwise graph supports ABS and IDENTITY. ``x`` and ``y`` are both FP16 or both FP32 with FP32 compute, have rank 1-4 and identical dims, share one dense dimension order with positive strides, and hold at most ``INT32_MAX`` elements.
 - **ReLU Parameters**: An unset ``relu_lower_clip`` is treated as 0, an unset ``relu_upper_clip`` as no upper bound, and an unset ``relu_lower_clip_slope`` or a slope of exactly 0 as no leaky slope, so equivalent encodings select the same MIOpen activation. A non-zero ``relu_lower_clip`` without an upper clip runs as CLAMP with the float maximum as its upper bound, as the hipDNN reference does, in a standalone activation and in a convolution + (bias) + activation fusion. A batchnorm fusion (training, inference and backward) declines it because of `MIOpen issue 16803 <https://github.com/ROCm/rocm-libraries/issues/16803>`_: MIOpen reuses a cached fused batchnorm kernel without comparing the activation clips, so a later graph can run with an earlier graph's clips. Leaky ReLU with a non-zero ``relu_lower_clip`` is not supported.
 - ⁷ **Standalone Binary Elementwise**: A single-node pointwise graph supports ADD, SUB, MUL, MAX and MIN across ranks 3-5, with packed channels-first strides and ``FP16``/``FP32`` datatypes only. ``in_0`` must be the full-shape operand; only ``in_1`` may broadcast per-axis at matching rank, and all three tensors must share one datatype. In-place execution (``out_0`` aliasing an input) isn't supported.
 - ⁸ **Standalone Reduction**: A single-node reduction graph supports ADD, MUL, MIN, MAX, AMAX, AVG, NORM1 and NORM2 with an ``FP32`` compute type. Input and output share one datatype and one rank (1-5), and each output dimension is either 1 (reduced) or equal to the input dimension, with at least one dimension reduced. MUL_NO_ZEROS, ``BFP16``, deterministic reduction (``is_deterministic``) and in-place execution aren't supported; reduction is only available through the default (non-deterministic) engine.
