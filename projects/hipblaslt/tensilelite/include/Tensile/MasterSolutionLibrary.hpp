@@ -635,6 +635,12 @@ namespace TensileLite
             return solution;
         }
 
+        /// Finds a shipped solution by SolutionUID through this arch's UID map.
+        /// Registered local kernels and JIT kernels are not in the map, so they
+        /// are never returned; a local kernel that reuses a shipped UID resolves
+        /// to the shipped solution. Returns null when the UID is unknown and
+        /// when the map is absent or failed to load; uidMappingStatus() tells
+        /// those apart. A failed load is not retried for the life of the process.
         std::shared_ptr<MySolution> getSolutionByUid(MyProblem const& problem,
                                                      Hardware const&  hardware,
                                                      uint64_t         uid) const
@@ -646,6 +652,8 @@ namespace TensileLite
             return getSolutionByIndex(problem, hardware, it->second);
         }
 
+        /// As above, for a caller without a problem, like
+        /// getSolutionByIndex(hardware, index).
         std::shared_ptr<MySolution> getSolutionByUid(Hardware const& hardware,
                                                      uint64_t        uid) const
         {

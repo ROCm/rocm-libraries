@@ -1008,8 +1008,8 @@ class TestRunCLIEntryPoint:
         _, info_map = _make_isa_info_map("gfx942")
         base_args = _make_run_arguments(logic_dir, output_dir)
 
-        solution_direct = SimpleNamespace(solutionUid=111, index=7)
-        solution_lazy = SimpleNamespace(solutionUid=lazy_uid, index=9)
+        solution_direct = SimpleNamespace(solutionUid=111, index=7, srcName="direct.yaml")
+        solution_lazy = SimpleNamespace(solutionUid=lazy_uid, index=9, srcName="lazy.yaml")
         lazy_library = SimpleNamespace(
             solutions={1: solution_lazy},
             applyNaming=lambda splitGSU: None,
@@ -1057,7 +1057,12 @@ class TestRunCLIEntryPoint:
              patch.object(M.LibraryIO, "write", side_effect=_spy_write), \
              patch.object(M.shutil, "rmtree"):
             if lazy_uid in (111, 0):
-                with pytest.raises(ValueError, match="SolutionUID"):
+                expected = {
+                    111: r"^gfx942: duplicate SolutionUID 0u1n in direct\.yaml and lazy\.yaml "
+                    r"\(library indices 7 and 9\)$",
+                    0: r"^lazy\.yaml: zero SolutionUID \(gfx942 library index 9\)$",
+                }[lazy_uid]
+                with pytest.raises(ValueError, match=expected):
                     M.main()
                 assert not writes
                 return
@@ -1065,6 +1070,7 @@ class TestRunCLIEntryPoint:
 
         uid_writes = [item for item in writes if "UidMapping" in item[0]]
         assert uid_writes, f"Expected UidMapping file write; got: {writes}"
-        _, uid_mapping_payload, uid_mapping_format = uid_writes[0]
+        uid_mapping_path, uid_mapping_payload, uid_mapping_format = uid_writes[0]
+        assert Path(uid_mapping_path).name == "TensileLiteLibrary_lazy_gfx942_UidMapping"
         assert uid_mapping_format == "msgpack"
         assert uid_mapping_payload == {111: 7, 222: 9}
