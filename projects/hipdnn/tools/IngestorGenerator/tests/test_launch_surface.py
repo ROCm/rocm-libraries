@@ -764,9 +764,13 @@ class TestAgainstTheGfx950Manifest:
 
 
 # #15024 made the unified 2D kernel's cu_q search trip count a runtime argument and
-# removed binary_search_iters, which this manifest's 'capacity' surface still names.
+# removed binary_search_iters, which this manifest's 'capacity' surface still names; its
+# dropout satellite repeats the home's surfaces.
 _LAUNCH_SURFACE_STALE = {
     "gfx950_attention_unified_2d": (
+        "'capacity' surface names binary_search_iters, removed from rocKE by #15024"
+    ),
+    "gfx950_attention_unified_2d_dropout": (
         "'capacity' surface names binary_search_iters, removed from rocKE by #15024"
     ),
 }

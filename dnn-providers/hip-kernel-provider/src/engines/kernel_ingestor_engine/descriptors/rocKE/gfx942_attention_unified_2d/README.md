@@ -26,6 +26,8 @@ plan's workspace (`packs/Gfx942AttentionUnified2DGeometry.hpp`).
 - dtype: bf16, fp16. head_size: 64, 128. GQA ratio: 1, 2, 4, 8, 16.
 - mask: bottom-right causal (KMD `mask_type` 2), the only band the gfx942 tiled 2D body
   computes.
+- Dropout (`dropout`, `dropout_mask`): the 18 kernels live in the satellite bundle
+  `../gfx942_attention_unified_2d_dropout/` (same engine and KMD, KDP of its own).
 - Geometries (llvm backend, `block_size` 16), one registry candidate each, five per head size
   in the full space; the first of each is its cells' default:
   - D64: transposed 32x32x8 MFMA 4 warps x 32 rows KV tile 64; transposed 8 warps x 32 rows
@@ -48,7 +50,7 @@ plan's workspace (`packs/Gfx942AttentionUnified2DGeometry.hpp`).
 | File | In | Notes |
 |---|---|---|
 | `artifacts/gfx942_attention_unified_2d.kdp.json` | DVC | 0.07 MB, the 50 variants. Pointer: `artifacts.dvc` (one artifact for the folder) |
-| `gfx942_attention_unified_2d.kmd.json` | git | variant fields |
+| `gfx942_attention_unified_2d.kmd.json` | git | variant fields (`dropout`, `dropout_mask`: the satellite's) |
 | `gfx942_attention_unified_2d.udd.json` | git | dispatch symbol |
 | `gfx942_attention_unified_2d.ued.json` | git | engine, knobs `tile_size`, `num_warps`, `block_m_per_warp`, `use_mfma_32x32x8`, `use_transposed_qk_32x32`, `use_k_sliced_ring`, `use_q_direct_global`, `use_conflict_free_v_store`, `use_transposed_mask_limit`, `use_transposed_invariant_hoist` |
 | `gfx942_attention_unified_2d.uhd.json` | git | native selector |

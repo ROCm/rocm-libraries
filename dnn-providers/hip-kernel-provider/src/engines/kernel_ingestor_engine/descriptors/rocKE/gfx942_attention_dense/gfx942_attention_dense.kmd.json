@@ -139,6 +139,16 @@
     {
       "name": "use_exp2_fast",
       "type": "int"
+    },
+    {
+      "name": "dropout",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "dropout_mask",
+      "type": "int",
+      "default_value": 0
     }
   ]
 }

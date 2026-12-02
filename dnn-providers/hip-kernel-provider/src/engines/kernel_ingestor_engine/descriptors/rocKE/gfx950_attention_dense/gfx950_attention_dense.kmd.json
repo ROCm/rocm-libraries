@@ -51,6 +51,16 @@
       "name": "block_n",
       "type": "int",
       "default_value": 64
+    },
+    {
+      "name": "dropout",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "dropout_mask",
+      "type": "int",
+      "default_value": 0
     }
   ]
 }
