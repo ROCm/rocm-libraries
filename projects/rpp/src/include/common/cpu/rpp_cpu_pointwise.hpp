@@ -59,6 +59,12 @@ inline vfloat8 operator-(vfloat8 a, float b) {
 inline vfloat8 operator*(vfloat8 a, float b) {
     return a * vfloat8{_mm256_set1_ps(b)};
 }
+inline vfloat8 vfloor(vfloat8 a) {
+    return {_mm256_floor_ps(a.v)};
+}
+inline vfloat8 vmin(vfloat8 a, float hi) {
+    return {_mm256_min_ps(a.v, _mm256_set1_ps(hi))};
+}
 
 // Per-dtype HOST loads and stores. Vector loads widen to f32 in the working range (I8 shifted
 // into the U8 range); vector stores narrow back with rounding and saturation.
