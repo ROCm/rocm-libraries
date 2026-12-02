@@ -180,10 +180,10 @@ void Tensor::copyLogicalElementsFrom(const Tensor& source) const {
         throw std::runtime_error("Tensor copy requires matching scalar types.");
     if (shape() != source.shape())
         throw std::runtime_error("Tensor copy requires matching shapes.");
-    if (rawEncodedBackingStorage().data() == source.rawEncodedBackingStorage().data() &&
-        layout() == source.layout())
+    const bool sameLayout = layout() == source.layout();
+    if (sameLayout && rawEncodedBackingStorage().data() == source.rawEncodedBackingStorage().data())
         return;
-    if (!detail::hasProvablyDistinctElementOffsets(layout()))
+    if (!sameLayout && !detail::hasProvablyDistinctElementOffsets(layout()))
         throw std::runtime_error("Tensor copy requires non-overlapping destination elements.");
     if (detail::byteRangesOverlap(rawEncodedBackingStorage(), source.rawEncodedBackingStorage())) {
         Tensor staged(source.type(), source.layout());

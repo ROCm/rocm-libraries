@@ -288,6 +288,8 @@ class Tensor {
     Tensor copySelectedElements(std::span<const size_t> linearIndices,
                                 const Permutation& indexOrder) const;
 
+    // Matching layouts map repeated destination offsets to the same source value.
+    // A different destination layout must have provably distinct element offsets.
     void copyLogicalElementsFrom(const Tensor& source) const;
 
     Tensor reshapeSharingStorage(Shape shape) const;
