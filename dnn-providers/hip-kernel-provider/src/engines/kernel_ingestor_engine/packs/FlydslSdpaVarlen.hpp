@@ -302,6 +302,29 @@ inline bool isPackedThrough(const data_objects::TensorAttributes& tensor, int64_
 }
 
 /**
+ * @brief Whether @p tensor, the LSE / stats, is packed through the table @p offsetUid in either
+ *        token-major or head-major `(H, T)` layout.
+ *
+ * Its ragged offset is @p offsetUid and its `ragged_offset_multiplier` is its own (positive)
+ * sequence stride, as for isPackedThrough. Unlike isPackedThrough, the sequence stride need not
+ * cover one token's span: a head-major `(H, T)` packing has a sequence stride of 1 and a head
+ * stride of at least the token count.
+ */
+inline bool isPackedStatsThrough(const data_objects::TensorAttributes& tensor, int64_t offsetUid)
+{
+    const auto* dims = tensor.dims();
+    const auto* strides = tensor.strides();
+    if(!tensor.ragged_offset_tensor_uid().has_value()
+       || *tensor.ragged_offset_tensor_uid() != offsetUid || dims == nullptr || strides == nullptr
+       || dims->size() != SDPA_RANK || strides->size() != SDPA_RANK)
+    {
+        return false;
+    }
+    const int64_t sequenceStride = strides->Get(SEQ_AXIS);
+    return sequenceStride > 0 && tensor.ragged_offset_multiplier() == sequenceStride;
+}
+
+/**
  * @brief Packed (THD) sequences, or nullopt for a packing the kernels do not read.
  *
  * Served: compact THD, the form hipDNN's ragged reference runs -- Q and O packed through one
