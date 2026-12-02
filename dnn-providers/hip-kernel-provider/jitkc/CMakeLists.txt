@@ -23,7 +23,7 @@ set(JITKC_LUA_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lua" CACHE PAT
 # The implementation of the kernel language (kb/language/jkl.md): jkl, jitkc's own interpreter (src/jkl), or
 # the vendored Lua 5.4.7. Both run the same front end (src/front/lua_front.cpp) and give identical output
 # (tools/frontend_gate.py).
-set(JITKC_FRONTEND "lua" CACHE STRING "Kernel language implementation: jkl (src/jkl) or lua (third_party/lua)")
+set(JITKC_FRONTEND "jkl" CACHE STRING "Kernel language implementation: jkl (src/jkl) or lua (third_party/lua)")
 set_property(CACHE JITKC_FRONTEND PROPERTY STRINGS jkl lua)
 if(NOT JITKC_FRONTEND MATCHES "^(jkl|lua)$")
   message(FATAL_ERROR "JITKC_FRONTEND must be jkl or lua, got '${JITKC_FRONTEND}'")

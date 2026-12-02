@@ -25,9 +25,9 @@ vendored interpreter may need DevOps third-party approval.
   immediates; no Python in the compile path; source readable by people and agents.
 - **Open:** whether the choice must be made, and any replacement done, before jitkc lands (an MVP item in the
   [plan](plan.md)).
-- **Recommendation:** option 2 (jkl) once its identity gates pass: make `jkl` the default, then remove
-  `third_party/lua`, the `lua` choice of `JITKC_FRONTEND` and the differential test that uses it (the semantic cases
-  keep Lua's recorded outputs).
+- **Recommendation:** option 2 (jkl). Its identity gates pass and it is the default (`JITKC_FRONTEND=jkl`). Next:
+  remove `third_party/lua`, the `lua` choice of `JITKC_FRONTEND` and the differential test that uses it (the semantic
+  cases keep Lua's recorded outputs).
 
 ## Descriptor v1
 

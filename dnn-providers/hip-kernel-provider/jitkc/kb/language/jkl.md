@@ -12,8 +12,8 @@ Two implementations run the language, chosen at build time with `JITKC_FRONTEND`
 
 | `JITKC_FRONTEND` | Implementation |
 |---|---|
-| `jkl` | jitkc's own interpreter (`src/jkl`, about 9,000 lines of C++20, no dependencies) |
-| `lua` (default today) | the vendored Lua 5.4.7 (`third_party/lua`) |
+| `jkl` (default) | jitkc's own interpreter (`src/jkl`, about 9,000 lines of C++20, no dependencies) |
+| `lua` | the vendored Lua 5.4.7 (`third_party/lua`), kept as the reference until it is removed |
 
 Both run the same front end (`lua_front.cpp`). They give the same BIR, the same source locations, the same
 diagnostics, the same code objects and the same content keys for every kernel source in the tree, on every target.

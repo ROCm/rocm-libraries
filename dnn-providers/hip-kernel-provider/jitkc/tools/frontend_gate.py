@@ -12,9 +12,9 @@ JITKC_FRONTEND=jkl) must turn every kernel source in the tree into the same outp
 BUILD is a jitkc build directory (it holds `jitkc` and `jitkc-worker`). OUT_DIR holds the corpus and one directory per
 run; RUN names a run (e.g. lua, lua2, jkl).
 
-- corpus: every descriptor under kernels/, ported/, tests/, examples/ and kb/gpu/probes, on every target in the target
-  table, with: the descriptor defaults; every valid knob vector (`jitkc enumerate`) when the knob space has at most
-  --enum-max vectors, else --sample seeded random vectors from the knob domains (invalid ones are part of the corpus:
+- corpus: every descriptor under the jitkc root (the kernel trees, tests, examples, KB probes; not build trees or
+  third_party), on every target in the target table, with: the descriptor defaults; every valid knob vector
+  (`jitkc enumerate`) when the knob space has at most --enum-max vectors, else --sample seeded random vectors from the knob domains (invalid ones are part of the corpus:
   their diagnostics compare too); a fusion request beside the descriptor (*.fusion.json), on the defaults; every
   catalog vector (the descriptor's "catalog" file, per arch). Plus the cases under tests/robust/regressions (and any
   --cases DIR in that format), materialized under OUT_DIR/cases/. Writes OUT_DIR/corpus.jsonl.
@@ -46,14 +46,10 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-DESC_ROOTS = [
-    "kernels",
-    "ported",
-    "tests",
-    "examples",
-    os.path.join("kb", "gpu", "probes"),
-]
+# Not searched for descriptors: build trees, vendored code, module bundles, caches.
+SKIP_DIRS = ("third_party", "jitkc_modules", "__pycache__")
 ADDR = re.compile(r"0x[0-9a-fA-F]{6,}")
+PID = re.compile(r"\b(worker|pid) [0-9]+")
 
 
 def targets():
@@ -77,12 +73,15 @@ def jitkc_bin(build):
 
 
 def descriptors():
+    """Every descriptor under the jitkc root (the kernel trees included), outside build trees and vendored code."""
     out = []
-    for r in DESC_ROOTS:
-        for dp, _, fs in os.walk(os.path.join(ROOT, r)):
-            for f in fs:
-                if f.endswith(".jitkcd.json"):
-                    out.append(os.path.relpath(os.path.join(dp, f), ROOT))
+    for dp, dirs, fs in os.walk(ROOT):
+        dirs[:] = [
+            d for d in dirs if not (d.startswith((".", "build")) or d in SKIP_DIRS)
+        ]
+        for f in fs:
+            if f.endswith(".jitkcd.json"):
+                out.append(os.path.relpath(os.path.join(dp, f), ROOT))
     return sorted(out)
 
 
@@ -91,7 +90,8 @@ def sha(text):
 
 
 def mask(text):
-    return ADDR.sub("0x?", text)
+    """Addresses and process ids differ between runs."""
+    return PID.sub(r"\1 ?", ADDR.sub("0x?", text))
 
 
 # ---------------------------------------------------------------- corpus

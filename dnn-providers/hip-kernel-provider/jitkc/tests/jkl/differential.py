@@ -29,13 +29,8 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-DESC_ROOTS = [
-    "kernels",
-    "ported",
-    "tests",
-    "examples",
-    os.path.join("kb", "gpu", "probes"),
-]
+# Not searched for descriptors: build trees, vendored code, module bundles, caches.
+SKIP_DIRS = ("third_party", "jitkc_modules", "__pycache__")
 
 
 def target_facts():
@@ -60,10 +55,13 @@ def target_facts():
 
 
 def descriptors():
+    """Every descriptor under the jitkc root (the kernel trees included), outside build trees and vendored code."""
     out = []
-    for r in DESC_ROOTS:
-        for dp, _, fs in os.walk(os.path.join(ROOT, r)):
-            out += [os.path.join(dp, f) for f in fs if f.endswith(".jitkcd.json")]
+    for dp, dirs, fs in os.walk(ROOT):
+        dirs[:] = [
+            d for d in dirs if not (d.startswith((".", "build")) or d in SKIP_DIRS)
+        ]
+        out += [os.path.join(dp, f) for f in fs if f.endswith(".jitkcd.json")]
     return sorted(out)
 
 
@@ -235,7 +233,9 @@ def main():
             out = {
                 c[0]: oo for c, _, oo in ex.map(one, cases) if c[0].startswith("cases/")
             }
-        json.dump(out, open(a.write_expected, "w"), indent=0, sort_keys=True)
+        with open(a.write_expected, "w") as fo:
+            json.dump(out, fo, indent=0, sort_keys=True)
+            fo.write("\n")
         print("wrote %d outputs to %s" % (len(out), a.write_expected))
         return 0
     diffs = []
