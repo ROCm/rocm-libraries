@@ -1,0 +1,66 @@
+{
+  "_comment": "MX FP8, 256x2048x2048: the current comp_tdm_v3 loop with small tiles and workgroup clusters (64x32 with a 512-deep K tile at 2x4, 64x64 at 2x2 / 2x4).",
+  "default_defines": [
+    "-DCK_EX55_WMMA_K16=1",
+    "-DCK_EX55_MX_SCALE_WIDE=1",
+    "-DCK_EX55_A_ROW_PREFETCH=1"
+  ],
+  "variants": [
+    {
+      "name": "cur",
+      "defines": []
+    }
+  ],
+  "arms": [
+    {
+      "tile": "64x32x512",
+      "warps": "2x2",
+      "wt": 16,
+      "cluster": "2x4",
+      "shapes": [
+        [
+          256,
+          2048,
+          2048
+        ]
+      ]
+    },
+    {
+      "tile": "64x64x256",
+      "warps": "2x2",
+      "wt": 16,
+      "cluster": "2x4",
+      "shapes": [
+        [
+          256,
+          2048,
+          2048
+        ]
+      ]
+    },
+    {
+      "tile": "64x64x256",
+      "warps": "2x2",
+      "wt": 16,
+      "cluster": "2x2",
+      "shapes": [
+        [
+          256,
+          2048,
+          2048
+        ]
+      ]
+    }
+  ],
+  "shapes": [
+    [
+      256,
+      2048,
+      2048
+    ]
+  ],
+  "c_dtype": "bf16",
+  "rounds": 5,
+  "warmup": 50,
+  "repeat": 100
+}
