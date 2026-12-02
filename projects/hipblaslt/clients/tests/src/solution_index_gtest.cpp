@@ -151,16 +151,11 @@ namespace
             for(int index; file >> index;)
                 indices.push_back(index);
         }
-        hipDeviceProp_t     props{};
-        int                 device = 0;
-        SolutionCaseOptions options;
+        hipblaslt_client::SolutionCaseOptions options;
         options.reductionBlocks = static_cast<int64_t>(envNumber(
             "HIPBLASLT_SOLUTION_INDEX_REDUCTION_BLOCKS", double(options.reductionBlocks)));
         options.alpha           = envNumber("HIPBLASLT_SOLUTION_INDEX_ALPHA", options.alpha);
         options.beta            = envNumber("HIPBLASLT_SOLUTION_INDEX_BETA", options.beta);
-        options.gfx1250         = hipGetDevice(&device) == hipSuccess
-                          && hipGetDeviceProperties(&props, device) == hipSuccess
-                          && std::string(props.gcnArchName).rfind("gfx1250", 0) == 0;
         for(int index : indices)
         {
             // Metadata only: this reads the solution's shard, not its code object.
@@ -180,11 +175,11 @@ namespace
             }
             else
             {
-                auto made = solutionIndexCase(index, *solution, options);
+                auto made = hipblaslt_client::solutionIndexCase(*solution, options);
                 if(auto const* arg = std::get_if<Arguments>(&made))
                     c.plan = *arg;
                 else
-                    c.plan = Skip{std::get<UnsupportedSolution>(made).reason};
+                    c.plan = Skip{std::get<hipblaslt_client::UnsupportedSolution>(made).reason};
             }
             cases.push_back(std::move(c));
         }
