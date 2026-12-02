@@ -415,8 +415,9 @@ public:
     }
 
 private:
-    // These members don't change after init(), so they can be used by update_discrete_distribution,
-    // which can run later on a HIP runtime thread via System::launch_host_func.
+    // These members (the pointers, not the table contents they point to) don't change after
+    // init(), so they can be used by update_discrete_distribution, which can run later on
+    // a HIP runtime thread via System::launch_host_func.
     std::mutex                       m_mutex;
     double*                          m_probability  = nullptr;
     unsigned int*                    m_alias        = nullptr;
