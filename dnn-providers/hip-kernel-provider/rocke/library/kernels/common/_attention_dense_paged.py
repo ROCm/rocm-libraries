@@ -363,8 +363,7 @@ def validate_paged_launch(
 
 
 def check_paged_metadata(name: str, t, device) -> None:
-    """Structural rules of one int32 metadata tensor; the dense binding also
-    applies them to a ``cu_seqlens_q`` it drops before the runner."""
+    """Structural rules of one int32 metadata tensor."""
     if str(t.dtype) != "torch.int32":
         raise ValueError(f"paged {name} dtype must be int32, got {t.dtype}")
     if not t.is_cuda:

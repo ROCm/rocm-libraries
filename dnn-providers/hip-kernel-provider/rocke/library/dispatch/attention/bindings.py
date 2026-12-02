@@ -368,26 +368,6 @@ def _resolve_fp8_scale(name: str, kwargs: Mapping[str, Any], label: str) -> floa
     return require_fp8_kv_scale(name, kwargs.get(name), label)
 
 
-def _check_single_sequence_cu_seqlens_q(
-    cu_seqlens_q, seqlen_q: int, kv_device, *, values: bool
-):
-    # Dropped before the runner, so it gets the runner's metadata rules here: a
-    # caller's malformed tensor must not pass silently on one sequence only.
-    from kernels.common._attention_dense_paged import check_paged_metadata
-
-    if _shape(cu_seqlens_q, "cu_seqlens_q") != (2,):
-        raise ValueError(
-            "cu_seqlens_q for one packed paged sequence must have shape (2,), got "
-            f"{_shape(cu_seqlens_q, 'cu_seqlens_q')}"
-        )
-    check_paged_metadata("cu_seqlens_q", cu_seqlens_q, kv_device)
-    if values and [int(v) for v in cu_seqlens_q.tolist()] != [0, seqlen_q]:
-        raise ValueError(
-            f"cu_seqlens_q for one packed paged sequence must be [0, {seqlen_q}], "
-            f"got {cu_seqlens_q.tolist()}"
-        )
-
-
 def _one_sequence_cu_seqlens_q(q):
     """``cu_seqlens_q`` of one packed sequence ``q`` [total_q, Hq, D], on its device."""
     import torch
@@ -404,11 +384,10 @@ def bind_dense_attention_torch(
     An ``emit_lse`` spec also needs ``tensors["lse"]``: a caller-owned FP32
     buffer the kernel fills in place (the runner validates it). An additive-bias
     spec needs ``tensors["attn_bias"]``, the fp32 ``[B|1, Hq|1, Sq|1, Skv]`` bias
-    (the runner derives its strides). A paged spec takes
+    (the runner derives its strides). A paged spec (varlen) takes
     ``q``/``out`` packed ``[total_q, Hq, D]`` plus ``cu_seqlens_q`` as the unified
     binding does (optional for one sequence, which also accepts
-    ``[1, Sq, Hq, D]``; for one sequence on the varlen body it is then built once,
-    at bind time, on the Q device).
+    ``[1, Sq, Hq, D]``; it is then built once, at bind time, on the Q device).
     ``unsafe_skip_paged_value_validation=True`` skips the runner's synchronized
     block-table/length value checks (graph capture, hot paths), as for the
     unified binding; the structural checks stay. Only for
@@ -437,18 +416,14 @@ def bind_dense_attention_torch(
         from kernels.common.attention_dense_spec import require_ocp_fp8_kv
 
         require_ocp_fp8_kv((name, tensors[name]) for name in ("k", "v"))
+    if spec.paged and not spec.varlen:
+        raise ValueError(
+            "the dense binding takes paged specs on the varlen body only; launch a "
+            "single-sequence paged spec with run_attention_dense_torch"
+        )
     q, out = tensors["q"], tensors["out"]
-    packed_single = spec.paged and not spec.varlen and len(_shape(q, "q")) == 3
-    if packed_single:
-        # One packed sequence is the single-sequence kernel's [1, Sq, Hq, D].
-        if _shape(q, "q")[0] != spec.seqlen_q or _shape(out, "out") != _shape(q, "q"):
-            raise ValueError(
-                f"packed paged q/out {_shape(q, 'q')}/{_shape(out, 'out')} must "
-                f"hold seqlen_q={spec.seqlen_q} tokens"
-            )
-        q, out = q.unsqueeze(0), out.unsqueeze(0)
-    # One sequence on the varlen body (keys ending inside a KV tile): its
-    # [1, Sq, Hq, D] form is the packed layout, and its offsets are known here.
+    # One paged sequence: its [1, Sq, Hq, D] form is the packed layout, and its
+    # offsets are known here.
     one_seq_cu_q = None
     if spec.paged and spec.varlen and spec.batch == 1:
         if len(_shape(q, "q")) == 4:
@@ -492,15 +467,6 @@ def bind_dense_attention_torch(
         }
         if optional["cu_seqlens_q"] is None:
             optional["cu_seqlens_q"] = one_seq_cu_q
-        if packed_single and optional["cu_seqlens_q"] is not None:
-            # Unified-style callers pass cu_seqlens_q also for one sequence; the
-            # single-sequence kernel takes none, so check it and drop it.
-            _check_single_sequence_cu_seqlens_q(
-                optional.pop("cu_seqlens_q"),
-                spec.seqlen_q,
-                tensors["k"].device,
-                values=not unsafe_skip,
-            )
         accepted = _DENSE_OPTIONAL_INPUTS[str(request.arch)]
         for name, value in optional.items():
             if value is None:

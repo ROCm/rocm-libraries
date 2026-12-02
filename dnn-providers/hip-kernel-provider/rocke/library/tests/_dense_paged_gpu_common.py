@@ -33,8 +33,9 @@ _OUT_GUARD_ROWS = 256
 
 @dataclass(frozen=True)
 class PagedCase:
-    """One packed paged launch: per-sequence KV and query lengths, the mask, and
-    the forced i64 page base."""
+    """One packed paged launch: per-sequence KV and query lengths, the mask, the
+    forced i64 page base, and request maxima above the lengths (0: the lengths'
+    own maxima)."""
 
     kv_lens: tuple[int, ...]
     q_lens: tuple[int, ...]
@@ -43,6 +44,9 @@ class PagedCase:
     block_size: int
     bottom_right: bool = False
     i64: bool = False
+    window: int = 0
+    max_q: int = 0
+    max_kv: int = 0
 
 
 CASES = {
@@ -59,6 +63,24 @@ CASES = {
     # a KV tile, a two-page one, an empty one and a tile-aligned one.
     "i64_page_base": PagedCase(
         (1000, 17, 0, 512), (1000, 17, 0, 512), "bf16", 64, 64, i64=True
+    ),
+    # One sequence whose seqused_k is below max_seqlen_k, query lengths on whole Q
+    # tiles (so only the key count tells the varlen body from the single-sequence
+    # one); the keys past it are NaN, so any read of them shows. No keys at all
+    # (O = 0, SEM-010):
+    "one_seq_no_keys": PagedCase((0,), (256,), "fp16", 128, 16, max_kv=512),
+    # Keys ending inside a KV tile and a page:
+    "one_seq_kv_inside_tile": PagedCase((200,), (512,), "bf16", 128, 16, max_kv=512),
+    # More queries than keys, top-left:
+    "one_seq_more_queries": PagedCase((100,), (512,), "fp16", 64, 16, max_kv=1024),
+    # A window whose last query rows see no key:
+    "one_seq_window_keyless_rows": PagedCase(
+        (100,), (512,), "fp16", 128, 16, window=128, max_kv=1024
+    ),
+    # Bottom-right at equal maxima: the diagonal follows the sequence's own
+    # lengths, not the maxima.
+    "one_seq_bottom_right_equal_maxima": PagedCase(
+        (491,), (100,), "bf16", 64, 16, bottom_right=True, max_q=1024, max_kv=1024
     ),
 }
 
@@ -90,7 +112,8 @@ def paged_inputs(case: PagedCase, *, seed: int = 0) -> PagedInputs:
     phys = 1 + rng.permutation(num_blocks - 1)[: sum(pages)]
     k_cache = np.full((num_blocks, bs, HKV, d), np.nan, np.float32)
     v_cache = np.full_like(k_cache, np.nan)
-    table = np.full((len(case.kv_lens), max(1, max(pages))), _PAD_ID, np.int32)
+    width = max(1, *pages, -(-case.max_kv // bs))
+    table = np.full((len(case.kv_lens), width), _PAD_ID, np.int32)
     first = 0
     for b, n in enumerate(case.kv_lens):
         ids = phys[first : first + pages[b]]
@@ -115,12 +138,13 @@ def paged_request(case: PagedCase, arch: str):
         batch=len(case.kv_lens),
         nhead_q=HQ,
         nhead_k=HKV,
-        seqlen_q=max(case.q_lens),
-        seqlen_k=max(case.kv_lens),
+        seqlen_q=max(case.max_q, *case.q_lens),
+        seqlen_k=max(case.max_kv, *case.kv_lens),
         hdim_q=case.d,
         hdim_v=case.d,
         arch=arch,
         mask_type=2 if case.bottom_right else 1,
+        sliding_window=case.window,
         dtype=case.dtype,
         layout="paged",
         kv_block_size=case.block_size,
@@ -211,13 +235,21 @@ def gathered_kv(inputs: PagedInputs):
     return np.concatenate(ks), np.concatenate(vs)
 
 
-def reference(case: PagedCase, inputs: PagedInputs, scale: float) -> np.ndarray:
-    """float64 ``O [total_q, Hq, D]`` per sequence under the case's mask, each
-    sequence with its own lengths."""
+def reference(
+    case: PagedCase, inputs: PagedInputs, scale: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """float64 ``(O [total_q, Hq, D], LSE [total_q, Hq])`` per sequence under the
+    case's mask, each sequence with its own lengths; LSE is -inf on a row that
+    sees no key."""
     k, v = gathered_kv(inputs)
     kv_offsets = np.concatenate([[0], np.cumsum(inputs.kv_lens)])
-    band = {"causal_bottom_right": True} if case.bottom_right else {"causal": True}
-    o, _ = sdpa_reference(
+    if case.window:
+        band = {"left_bound": case.window - 1, "right_bound": 0}
+    elif case.bottom_right:
+        band = {"causal_bottom_right": True}
+    else:
+        band = {"causal": True}
+    return sdpa_reference(
         inputs.q,
         k,
         v,
@@ -226,13 +258,12 @@ def reference(case: PagedCase, inputs: PagedInputs, scale: float) -> np.ndarray:
         kv_offsets=kv_offsets,
         **band,
     )
-    return o
 
 
 def run_case(case_name: str, kernel_module, arch: str, spec_id: str) -> None:
     """Build, launch and check one :data:`CASES` entry: no store past the packed
-    output, every row finite, rows of a sequence without keys exactly zero, the
-    rest within the dtype's tolerance of the reference."""
+    output, every row finite, rows that see no key exactly zero, the rest within
+    the dtype's tolerance of the reference."""
     case = CASES[case_name]
     inputs = paged_inputs(case)
     spec = dispatched_spec(case, arch, spec_id, inputs.k_cache.shape[0])
@@ -241,14 +272,14 @@ def run_case(case_name: str, kernel_module, arch: str, spec_id: str) -> None:
     total = inputs.q.shape[0]
     assert np.isnan(got[total:]).all(), "store past the packed output"
     got = got[:total]
-    ref = reference(case, inputs, scale)
+    ref, lse = reference(case, inputs, scale)
+    keyless = np.isneginf(lse)
     cu = inputs.cu_seqlens_q
     for b, (n, m) in enumerate(zip(case.kv_lens, case.q_lens)):
         rows = slice(int(cu[b]), int(cu[b + 1]))
         name = f"{case_name} seq{b} q{m} kv{n}"
         assert np.isfinite(got[rows]).all(), f"{name}: NaN (unwritten row or bad read)"
-        if n == 0:
-            assert not got[rows].any(), f"{name}: a row without keys is not zero"
-            continue
-        err = max_abs(got[rows], ref[rows]) if m else 0.0
+        empty = keyless[rows]
+        assert not got[rows][empty].any(), f"{name}: a row without keys is not zero"
+        err = max_abs(got[rows][~empty], ref[rows][~empty]) if (~empty).any() else 0.0
         assert err < tolerance(case.dtype), f"{name}: max_abs={err:.3e}"

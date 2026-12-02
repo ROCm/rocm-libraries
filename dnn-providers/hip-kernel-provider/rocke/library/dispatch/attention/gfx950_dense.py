@@ -37,7 +37,6 @@ from .dense_rules import (
     dense_kv_segments,
     dense_paged_fields,
     dense_paged_tile_fits,
-    dense_paged_varlen,
     dense_wave_segments,
 )
 
@@ -110,14 +109,14 @@ GFX950_DENSE_VARIANTS: Tuple[Gfx950DenseVariant, ...] = (
         DENSE_PERSIST_ALGORITHM,
         persistent=True,
         wide_lds_dma=False,
-        features=_FEATURES | {"layout_paged"},
+        features=_FEATURES,
     ),
     Gfx950DenseVariant(
         "persist_widedma",
         DENSE_PERSIST_ALGORITHM,
         persistent=True,
         wide_lds_dma=True,
-        features=_FEATURES | {"layout_paged"},
+        features=_FEATURES,
     ),
 )
 GFX950_DENSE_VARIANT_BY_NAME = {v.candidate_name: v for v in GFX950_DENSE_VARIANTS}
@@ -149,12 +148,12 @@ def _dense_band(
     top-left diagonal; only the plain causal mask has a shifted (bottom-right)
     variant, so a window or lookahead at bottom-right alignment with
     ``seqlen_q != seqlen_k`` is rejected here instead of being computed top-left.
-    ``per_sequence`` (several packed sequences) makes ``seqlen_q`` / ``seqlen_k``
-    maxima: equal maxima then say nothing about each sequence's lengths, so plain
-    causal keeps the requested alignment and the body shifts each diagonal at run
-    time. A window or lookahead keeps it too, whatever the maxima (folding it
-    top-left would be wrong for any sequence with ``q_len < kv_len``), and the spec
-    refuses the shifted band.
+    ``per_sequence`` (packed paged sequences, one or more) makes ``seqlen_q`` /
+    ``seqlen_k`` maxima: equal maxima then say nothing about each sequence's
+    lengths, so plain causal keeps the requested alignment and the body shifts
+    each diagonal at run time. A window or lookahead keeps it too, whatever the
+    maxima (folding it top-left would be wrong for any sequence with
+    ``q_len < kv_len``), and the spec refuses the shifted band.
     """
     band = normalize_band(req, uniform_lengths=True)
     sq, sk = int(req.seqlen_q), int(req.seqlen_k)
@@ -200,24 +199,13 @@ def _default_block_m(req: AttentionRequest, variant: Gfx950DenseVariant) -> int:
 
 
 def _derived(base, knobs: Mapping[str, object]) -> Mapping[str, object]:
-    """``ragged`` and paged ``varlen`` for the tile the knobs choose: lengths that
-    are not tile multiples take the on-chip ragged path, or the paged varlen body
-    where the tail needs it."""
+    """``ragged`` for the tile the knobs choose: lengths that are not tile
+    multiples take the on-chip ragged path, except on the varlen body (paged),
+    which bounds each sequence's tails itself."""
     block_m = int(knobs.get("block_m", base.block_m))
     block_n = int(knobs.get("block_n", base.block_n))
-    sq, sk = int(base.seqlen_q), int(base.seqlen_kv)
-    ragged = _is_ragged(sq, sk, block_m, block_n)
-    varlen = base.varlen
-    if base.paged:
-        # The ragged body refuses a sliding window; the paged varlen body takes it.
-        varlen = dense_paged_varlen(
-            int(base.batch),
-            sk,
-            block_n,
-            bottom_right=bool(base.causal_bottom_right),
-            ragged_tail=int(base.sliding_window) > 0 and ragged,
-        )
-    return {"ragged": ragged and not varlen, "varlen": varlen}
+    ragged = _is_ragged(int(base.seqlen_q), int(base.seqlen_kv), block_m, block_n)
+    return {"ragged": ragged and not base.varlen}
 
 
 def _base_spec(req: AttentionRequest, variant: Gfx950DenseVariant):
@@ -270,18 +258,10 @@ def _base_spec(req: AttentionRequest, variant: Gfx950DenseVariant):
     bm = int(geometry["block_m"]) if window_tile else _default_block_m(req, variant)
     paged = dense_paged_fields(req)
     causal, right_bound, moving_bottom_right = _dense_band(
-        req, per_sequence=bool(paged) and int(req.batch) > 1
+        req, per_sequence=bool(paged)
     )
-    if paged and dense_paged_varlen(
-        int(req.batch),
-        sk,
-        bn,
-        bottom_right=moving_bottom_right,
-        ragged_tail=window > 0 and _is_ragged(sq, sk, bm, bn),
-    ):
-        paged["varlen"] = True
     # Paged varlen handles each sequence's tails itself; its lengths are maxima.
-    ragged = _is_ragged(sq, sk, bm, bn) and not paged.get("varlen")
+    ragged = _is_ragged(sq, sk, bm, bn) and not paged
     kv_segments = 1
     if (
         moving_bottom_right
@@ -407,19 +387,11 @@ def dense_auto_order(req: AttentionRequest) -> Tuple[str, ...]:
 
 
 def dense_paged_auto_order(req: AttentionRequest) -> Tuple[str, ...]:
-    """:func:`dense_auto_order` with the body that measures faster on paged K/V
-    moved to the front. Sinks keep wide DMA out: that pair is tested but not
-    measured.
-    """
-    order = dense_auto_order(req)
-    if int(req.hdim_q) == 64:
-        first = "persist"
-    elif int(req.hdim_q) == 128 and int(req.sliding_window) and not req.use_sinks:
-        first = "persist_widedma"
-    else:
-        return order
-    name = _NAME_BY_VARIANT_ID[first]
-    return (name, *(n for n in order if n != name)) if order else order
+    """:func:`dense_auto_order` for paged K/V: the grid body only, since every
+    paged spec is varlen (see ``dense_paged_fields``) and the persistent bodies
+    have no varlen path."""
+    grid = _NAME_BY_VARIANT_ID["grid"]
+    return tuple(name for name in dense_auto_order(req) if name == grid)
 
 
 def _supports(spec, *, arch):

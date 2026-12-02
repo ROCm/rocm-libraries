@@ -5,7 +5,6 @@
 only)."""
 
 import dataclasses
-from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -63,29 +62,23 @@ def test_paged_request_builds_a_paged_spec(arch, spec_id, overrides):
     spec = dispatch_attention(pinned(req, spec_id)).spec.kernel_spec
     assert spec.paged and spec.block_size == _BS
     assert spec.num_kv_blocks == _SQ // _BS  # the smallest cache, until binding
-    # gfx942 defaults windowed D128 paged requests to the persistent grid.
-    windowed_d128 = req.sliding_window > 256 and req.hdim_q == 128
-    assert spec.persistent == (arch == "gfx942" and windowed_d128)
-    assert not spec.varlen  # whole KV tiles keep the single-sequence kernel
-
-
-@pytest.mark.parametrize("window", [0, 1024], ids=["plain_causal", "swa"])
-def test_wide_dma_takes_one_paged_sequence_with_tile_sized_pages(window):
-    req = _request("gfx950", kv_block_size=64, sliding_window=window)
-    spec = tuning_spec_with_knobs(req, "gfx950_dense_persist_widedma", {}).kernel_spec
-    assert spec.paged and spec.wide_lds_dma and spec.block_size == spec.block_n
+    # The lengths are maxima: only the varlen body bounds a sequence by its
+    # kv_lens, and it has no persistent form.
+    assert spec.varlen and not spec.persistent and not spec.ragged
 
 
 @pytest.mark.parametrize(
-    "overrides,error",
+    "overrides",
     [
-        (dict(), "block_size >= block_n"),  # pages smaller than the KV tile
-        (dict(kv_block_size=64, batch=3), "varlen|single-sequence"),
+        dict(kv_block_size=64),
+        dict(kv_block_size=64, sliding_window=0),
+        dict(kv_block_size=64, batch=3),
+        dict(),  # pages smaller than the KV tile
     ],
-    ids=["small_pages", "multi_seq"],
+    ids=["one_seq_swa", "one_seq_causal", "multi_seq", "small_pages"],
 )
-def test_wide_dma_declines_other_paged_requests(overrides, error):
-    with pytest.raises(ValueError, match=error):
+def test_wide_dma_refuses_paged_requests(overrides):
+    with pytest.raises(ValueError, match="layout_paged"):
         tuning_spec_with_knobs(
             _request("gfx950", **overrides), "gfx950_dense_persist_widedma", {}
         )
@@ -104,28 +97,22 @@ _PINNED_PERSISTENT = pytest.mark.parametrize(
 @_PINNED_PERSISTENT
 @pytest.mark.parametrize(
     "overrides",
-    [dict(), dict(sliding_window=0), dict(hdim_q=64, hdim_v=64)],
-    ids=["swa", "plain_causal", "d64"],
+    [dict(), dict(sliding_window=0), dict(hdim_q=64, hdim_v=64), dict(batch=3)],
+    ids=["swa", "plain_causal", "d64", "multi_seq"],
 )
-def test_pinned_persistent_takes_one_paged_sequence(arch, spec_id, knobs, overrides):
-    req = _request(arch, **overrides)
-    spec = tuning_spec_with_knobs(req, spec_id, knobs).kernel_spec
-    assert spec.paged and spec.persistent and not spec.varlen
-    assert spec.runtime_shape  # the cache bound is the num_kv_blocks kernarg
-
-
-@_PINNED_PERSISTENT
-def test_pinned_persistent_refuses_paged_varlen(arch, spec_id, knobs):
-    """Several sequences need the varlen body, which has no persistent form."""
-    with pytest.raises(ValueError, match="varlen"):
-        tuning_spec_with_knobs(_request(arch, batch=3), spec_id, knobs)
+def test_pinned_persistent_refuses_paged_requests(arch, spec_id, knobs, overrides):
+    """Every paged spec is varlen, one sequence included: the single-sequence
+    persistent bodies would read keys past ``kv_lens[0]``. The gfx950 persistent
+    candidates do not declare paged K/V; the gfx942 knob meets the spec's refusal."""
+    with pytest.raises(ValueError, match="varlen|layout_paged"):
+        tuning_spec_with_knobs(_request(arch, **overrides), spec_id, knobs)
 
 
 @pytest.mark.parametrize("arch,spec_id", _CASES)
 @pytest.mark.parametrize(
     "overrides,error",
     [
-        (dict(mask_type=0, sliding_window=0), "causal-only"),
+        (dict(mask_type=0, sliding_window=0), "causal"),
         (dict(kv_block_size=8), "must be >= 16"),
     ],
     ids=["non_causal", "page_8"],
@@ -212,7 +199,9 @@ def test_bottom_right_paged_request_takes_the_per_sequence_shift(
 
 
 @pytest.mark.parametrize(
-    "batch,sq", [(3, _SQ), (1, 512)], ids=["multi_seq_equal_maxima", "one_seq"]
+    "batch,sq",
+    [(3, _SQ), (1, 512), (1, _SQ)],
+    ids=["multi_seq_equal_maxima", "one_seq", "one_seq_equal_maxima"],
 )
 def test_gfx942_declines_a_bottom_right_paged_window(batch, sq):
     """The gfx942 window is anchored on the top-left diagonal; equal maxima do not
@@ -220,19 +209,6 @@ def test_gfx942_declines_a_bottom_right_paged_window(batch, sq):
     req = _request("gfx942", batch=batch, seqlen_q=sq, mask_type=2, sliding_window=1024)
     with pytest.raises(ValueError, match="causal_bottom_right"):
         dispatch_attention(pinned(req, "gfx942_dense"))
-
-
-@pytest.mark.parametrize("arch,spec_id", _CASES)
-@pytest.mark.parametrize("seqlen", [_SQ, 1000], ids=["aligned", "ragged"])
-def test_one_sequence_equal_lengths_bottom_right_window_is_served(
-    arch, spec_id, seqlen
-):
-    """One sequence's request lengths are its own, so equal ones make the
-    bottom-right window the top-left one."""
-    req = _request(arch, mask_type=2, seqlen_q=seqlen, seqlen_k=seqlen)
-    spec = dispatch_attention(pinned(req, spec_id)).spec.kernel_spec
-    assert spec.paged and spec.sliding_window == 1024
-    assert not spec.causal_bottom_right
 
 
 @pytest.mark.parametrize("arch,spec_id", _GFX950_CASES)
@@ -244,63 +220,51 @@ def test_one_sequence_equal_lengths_bottom_right_window_is_served(
     ],
     ids=["swa", "lookahead"],
 )
-def test_gfx950_declines_equal_maxima_bottom_right_band(arch, spec_id, mask):
-    """The body anchors a window or lookahead top-left; over several sequences
-    equal maxima do not make that the bottom-right band."""
-    req = _request(arch, batch=3, **mask)
+@pytest.mark.parametrize(
+    "batch,seqlen",
+    [(3, _SQ), (1, _SQ), (1, 1000)],
+    ids=["multi_seq", "one_seq", "one_seq_ragged"],
+)
+def test_gfx950_declines_equal_maxima_bottom_right_band(
+    arch, spec_id, mask, batch, seqlen
+):
+    """The body anchors a window or lookahead top-left; equal maxima do not make
+    that the bottom-right band, one sequence included (its keys are
+    ``kv_lens[0]``)."""
+    req = _request(arch, batch=batch, seqlen_q=seqlen, seqlen_k=seqlen, **mask)
     with pytest.raises(ValueError, match="causal_bottom_right"):
         dispatch_attention(pinned(req, spec_id))
 
 
-@pytest.mark.parametrize("arch,spec_id", _CASES)
-def test_one_sequence_ending_inside_a_kv_tile_takes_the_varlen_body(arch, spec_id):
-    """The single-sequence kernel would read the padded keys of the partial last
-    KV tile from stale page rows; the varlen body zeroes them."""
-    req = _request(arch, seqlen_q=1000, seqlen_k=1000)
-    spec = dispatch_attention(pinned(req, spec_id)).spec.kernel_spec
-    assert spec.paged and spec.varlen and not spec.ragged
-    assert spec.batch == 1 and spec.seqlen_kv % spec.block_n
-
-
 @pytest.mark.parametrize(
-    "arch,spec_id,seqlen,tile,varlen",
+    "arch,spec_id,seqlen,tile",
     [
-        # Whole KV tiles at the default block_n, a partial last one at 128.
-        ("gfx950", "gfx950_dense_grid", 1088, (256, 128), True),
-        # A partial last KV tile at the default block_n, whole ones at 32.
-        ("gfx950", "gfx950_dense_grid", 1056, (256, 32), False),
-        # Whole Q tiles at the default block_m, a partial last one at 512.
-        ("gfx942", "gfx942_dense", 1280, (512, 64), True),
+        ("gfx950", "gfx950_dense_grid", 1088, (256, 128)),
+        ("gfx950", "gfx950_dense_grid", 1056, (256, 32)),
+        ("gfx942", "gfx942_dense", 1280, (512, 64)),
     ],
-    ids=["gfx950_partial_kv", "gfx950_whole_kv", "gfx942_partial_q"],
+    ids=["gfx950_partial_kv", "gfx950_partial_q", "gfx942_partial_q"],
 )
-def test_swept_tile_picks_the_body_for_its_own_tails(
-    arch, spec_id, seqlen, tile, varlen
-):
-    """A swept tile gets the body its own tails need, as if it were the default."""
+def test_swept_tile_keeps_the_varlen_body(arch, spec_id, seqlen, tile):
+    """A swept tile whose tails would take the ragged path on contiguous K/V
+    stays on the varlen body."""
     req = _request(
         arch, seqlen_q=seqlen, seqlen_k=seqlen, sliding_window=0, hdim_q=64, hdim_v=64
     )
-    default = dispatch_attention(pinned(req, spec_id)).spec.kernel_spec
-    assert default.varlen is not varlen
     knobs = dict(zip(("block_m", "block_n"), tile))
     spec = tuning_spec_with_knobs(req, spec_id, knobs).kernel_spec
-    assert spec.varlen is varlen
+    assert spec.varlen and not spec.ragged
     assert (spec.block_m, spec.block_n) == tile
 
 
 @pytest.mark.parametrize("arch,spec_id", _CASES)
 @pytest.mark.parametrize("window", [0, 1024], ids=["causal", "swa"])
-def test_paged_ragged_query_tail_follows_the_contiguous_kernel(arch, spec_id, window):
-    req = _request(arch, seqlen_q=1088, seqlen_k=1088, sliding_window=window)
+@pytest.mark.parametrize("seqlen", [1000, 1088])
+def test_paged_ragged_tails_take_the_varlen_body(arch, spec_id, window, seqlen):
+    req = _request(arch, seqlen_q=seqlen, seqlen_k=seqlen, sliding_window=window)
     spec = dispatch_attention(pinned(req, spec_id)).spec.kernel_spec
-    assert spec.paged
-    # gfx942 has no ragged body and gfx950's refuses a window: the varlen body
-    # takes those.
-    if arch == "gfx942" or window:
-        assert spec.varlen and not spec.ragged
-    else:
-        assert spec.ragged and not spec.varlen
+    assert spec.paged and spec.varlen and not spec.ragged
+    assert spec.batch == 1
 
 
 _SMALL = dict(seqlen_q=512, seqlen_k=512, nhead_q=8, nhead_k=2, num_cus=256)
@@ -380,7 +344,7 @@ def test_binding_retargets_the_cache_and_forwards_the_block_table(arch, spec_id)
     ad = importlib.import_module(f"kernels.{arch}.attention_dense")
     result = dispatch_attention(pinned(_request(arch), spec_id))
     num_kv_blocks = 4 * (_SQ // _BS)
-    q = SimpleNamespace(shape=(1, _SQ, _HQ, _D))
+    q = CacheStandIn((_SQ, _HQ, _D))
     cache = CacheStandIn((num_kv_blocks, _BS, _HKV, _D))
     tensors = {
         "q": q,
@@ -389,6 +353,7 @@ def test_binding_retargets_the_cache_and_forwards_the_block_table(arch, spec_id)
         "out": q,
         "block_tables": I32DeviceTensor([list(range(_SQ // _BS))]),
         "kv_lens": I32DeviceTensor([_SQ]),
+        "cu_seqlens_q": I32DeviceTensor([0, _SQ]),
     }
     seen = {}
     real_run = ad.run_attention_dense_torch
@@ -431,11 +396,27 @@ def test_launch_refuses_unknown_keywords(arch, spec_id):
     """A bind-only option passed to launch() is refused, not dropped."""
     result = dispatch_attention(pinned(_request(arch), spec_id))
     cache = CacheStandIn((_SQ // _BS, _BS, _HKV, _D))
-    q = SimpleNamespace(shape=(1, _SQ, _HQ, _D))
-    launch = result.bind_torch({"q": q, "k": cache, "v": cache, "out": q}).launch
+    q = CacheStandIn((_SQ, _HQ, _D))
+    cu = I32DeviceTensor([0, _SQ])
+    tensors = {"q": q, "k": cache, "v": cache, "out": q, "cu_seqlens_q": cu}
+    launch = result.bind_torch(tensors).launch
     for kw in ({"unsafe_skip_paged_value_validation": True}, {"softmax_scale": 0.5}):
         with pytest.raises(TypeError, match=next(iter(kw))):
             launch(**kw)
+
+
+@pytest.mark.parametrize("arch,spec_id", _CASES)
+def test_binding_refuses_a_single_sequence_paged_spec(arch, spec_id):
+    result = dispatch_attention(pinned(_request(arch), spec_id))
+    single = dataclasses.replace(
+        result.spec,
+        kernel_spec=dataclasses.replace(result.spec.kernel_spec, varlen=False),
+    )
+    cache = CacheStandIn((_SQ // _BS, _BS, _HKV, _D))
+    q = CacheStandIn((_SQ, _HQ, _D))
+    bound = dataclasses.replace(result, spec=single)
+    with pytest.raises(ValueError, match="varlen body only"):
+        bound.bind_torch({"q": q, "k": cache, "v": cache, "out": q})
 
 
 @pytest.mark.parametrize("arch,spec_id", _CASES)
@@ -500,52 +481,6 @@ def test_binding_forwards_packed_queries_and_cu_seqlens_q(arch, spec_id):
 
 
 @pytest.mark.parametrize("arch,spec_id", _CASES)
-def test_binding_views_one_packed_sequence_as_the_single_sequence_layout(arch, spec_id):
-    result = dispatch_attention(pinned(_request(arch), spec_id))
-    packed = CacheStandIn((_SQ, _HQ, _D))
-    tensors = {
-        "q": packed,
-        "k": CacheStandIn((_SQ // _BS, _BS, _HKV, _D)),
-        "v": CacheStandIn((_SQ // _BS, _BS, _HKV, _D)),
-        "out": packed,
-        "block_tables": I32DeviceTensor([list(range(_SQ // _BS))]),
-        "kv_lens": I32DeviceTensor([_SQ]),
-    }
-    seen = _bind_until_compile(arch, result, tensors)
-    assert not seen["spec"].varlen
-    assert seen["q"].shape == seen["out"].shape == (1, _SQ, _HQ, _D)
-    # Unified-style callers also pass cu_seqlens_q for one sequence.
-    tensors["cu_seqlens_q"] = I32DeviceTensor([0, _SQ])
-    seen = _bind_until_compile(arch, result, tensors)
-    assert "cu_seqlens_q" not in seen
-    tensors["cu_seqlens_q"] = I32DeviceTensor([0, _SQ - 64])
-    with pytest.raises(ValueError, match=r"must be \[0, "):
-        result.bind_torch(tensors).launch()
-    seen = _bind_until_compile(
-        arch, result, tensors, unsafe_skip_paged_value_validation=True
-    )
-    assert "cu_seqlens_q" not in seen
-    tensors["cu_seqlens_q"] = I32DeviceTensor([0, _SQ, _SQ])
-    with pytest.raises(ValueError, match=r"shape \(2,\)"):
-        result.bind_torch(tensors).launch()
-    # The runner's metadata rules hold although the tensor is dropped, also
-    # without value validation.
-    for bad, error in (
-        (I32DeviceTensor([0, _SQ], dtype="torch.int64"), "dtype must be int32"),
-        (I32DeviceTensor([0, _SQ], is_cuda=False), "must be a GPU tensor"),
-        (I32DeviceTensor([0, _SQ], device="cuda:1"), "on the K/V device"),
-        (I32DeviceTensor([0, _SQ], inner_stride=2), "innermost stride"),
-    ):
-        tensors["cu_seqlens_q"] = bad
-        with pytest.raises(ValueError, match=error):
-            result.bind_torch(tensors, unsafe_skip_paged_value_validation=True).launch()
-    del tensors["cu_seqlens_q"]
-    tensors["q"] = tensors["out"] = CacheStandIn((_SQ - 64, _HQ, _D))
-    with pytest.raises(ValueError, match="seqlen_q"):
-        result.bind_torch(tensors)
-
-
-@pytest.mark.parametrize("arch,spec_id", _CASES)
 @pytest.mark.parametrize(
     "out_shape",
     [(_SQ - 64, _HQ, _D), (_SQ, _HQ // 2, _D)],
@@ -563,9 +498,11 @@ def test_binding_refuses_an_out_that_differs_from_the_packed_q(
         "out": CacheStandIn(out_shape),
         "block_tables": I32DeviceTensor([list(range(_SQ // _BS))]),
         "kv_lens": I32DeviceTensor([_SQ]),
+        "cu_seqlens_q": I32DeviceTensor([0, _SQ]),
     }
-    with pytest.raises(ValueError, match="packed paged q/out"):
-        result.bind_torch(tensors)
+    for skip in (False, True):  # a structural check
+        with pytest.raises(ValueError, match="out shape"):
+            result.bind_torch(tensors, unsafe_skip_paged_value_validation=skip).launch()
 
 
 @pytest.mark.parametrize("arch,spec_id", _CASES)
@@ -651,12 +588,12 @@ def test_forced_i64_survives_retargeting_to_a_small_cache(arch, spec_id):
 
 
 @pytest.mark.parametrize("arch,spec_id", _CASES)
-@pytest.mark.parametrize("packed_layout", [False, True], ids=["single", "packed"])
-def test_binding_a_cache_past_the_i32_range(arch, spec_id, packed_layout):
+@pytest.mark.parametrize("multi_seq", [False, True], ids=["one_seq", "multi_seq"])
+def test_binding_a_cache_past_the_i32_range(arch, spec_id, multi_seq):
     """Binding switches the spec to i64 K/V addressing, which the arch's runner
-    accepts (it gets as far as the compile), for one sequence and packed ones."""
-    lens = [1000, 17, 512] if packed_layout else [_SQ]
-    if packed_layout:
+    accepts (it gets as far as the compile), for one sequence and several."""
+    lens = [1000, 17, 512] if multi_seq else [_SQ]
+    if multi_seq:
         req = _request(arch, batch=3, seqlen_q=max(lens), seqlen_k=max(lens))
     else:
         req = _request(arch)
@@ -669,12 +606,11 @@ def test_binding_a_cache_past_the_i32_range(arch, spec_id, packed_layout):
         pages = -(-n // _BS)
         table.append(list(range(top - pages, top)) + [0x7FFF_FFFF] * (width - pages))
         top -= pages
-    q = (
-        CacheStandIn((sum(lens), _HQ, _D))
-        if packed_layout
-        else SimpleNamespace(shape=(1, _SQ, _HQ, _D))
-    )
+    q = CacheStandIn((sum(lens), _HQ, _D))
     cache = CacheStandIn((num_kv_blocks, _BS, _HKV, _D))
+    cu = [0]
+    for n in lens:
+        cu.append(cu[-1] + n)
     tensors = {
         "q": q,
         "k": cache,
@@ -682,19 +618,16 @@ def test_binding_a_cache_past_the_i32_range(arch, spec_id, packed_layout):
         "out": q,
         "block_tables": I32DeviceTensor(table),
         "kv_lens": I32DeviceTensor(lens),
+        "cu_seqlens_q": I32DeviceTensor(cu),
     }
-    if packed_layout:
-        cu = [0, lens[0], lens[0] + lens[1], sum(lens)]
-        tensors["cu_seqlens_q"] = I32DeviceTensor(cu)
     seen = _bind_until_compile(arch, result, tensors)
     bound = result.spec.with_num_kv_blocks(num_kv_blocks)
     assert seen["spec"] == bound.kernel_spec
     assert seen["spec"].use_i64_kv_addr
     assert seen["spec"].num_kv_blocks == num_kv_blocks
     assert bound.tuning_id == result.spec.tuning_id
-    if packed_layout:
-        assert seen["spec"].varlen
-        assert seen["q"] is q and seen["cu_seqlens_q"] is tensors["cu_seqlens_q"]
+    assert seen["spec"].varlen
+    assert seen["q"] is q and seen["cu_seqlens_q"] is tensors["cu_seqlens_q"]
 
 
 @pytest.mark.parametrize("arch,spec_id", _CASES)

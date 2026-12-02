@@ -255,23 +255,14 @@ def resolve_dense_num_persistent(
         ) from None
 
 
-def dense_paged_varlen(
-    batch: int, seqlen_kv: int, block_n: int, *, bottom_right: bool, ragged_tail: bool
-) -> bool:
-    """Whether a paged problem needs the packed varlen body on KV tile ``block_n``.
-
-    Several sequences need it for their own lengths and page rows. So does one
-    sequence whose keys end inside a KV tile: the single-sequence body would read
-    that tile's padded keys from stale page rows, the varlen body zeroes them.
-    Only the varlen body shifts the diagonal of a paged cache (``bottom_right``).
-    ``ragged_tail`` is a ragged tile that the arch's other bodies cannot take.
-    """
-    return bottom_right or batch > 1 or seqlen_kv % block_n != 0 or ragged_tail
-
-
 def dense_paged_fields(req) -> dict:
     """Paged-KV spec fields of a ``layout="paged"`` request; empty for any other
-    request. ``varlen`` depends on the tile: :func:`dense_paged_varlen`.
+    request.
+
+    Every paged spec takes the packed varlen body, one sequence included: the
+    request's lengths are maxima, and only that body bounds each sequence by its
+    runtime key count (``kv_lens``, hipDNN's ``seqused_k``). The single-sequence
+    bodies visit all ``seqlen_kv`` keys, so they stay explicit-spec only.
 
     The block count is known only from the cache tensor, so this is the smallest
     cache that holds the request; binding retargets it from ``k.shape[0]``
@@ -291,6 +282,7 @@ def dense_paged_fields(req) -> dict:
     pages_per_seq = -(-int(req.seqlen_k) // block_size)
     fields = {
         "paged": True,
+        "varlen": True,
         "block_size": block_size,
         "num_kv_blocks": int(req.batch) * pages_per_seq,
     }
@@ -426,8 +418,8 @@ class DenseSpace(WavesPerEuSpace):
     supports: DenseSupports = None
     recorded_fields: frozenset = frozenset()
     # Problem fields that also depend on knobs, recomputed on every build:
-    # ``derived(base, knobs) -> {field: value}`` (``ragged`` and paged ``varlen``
-    # follow the swept tile).
+    # ``derived(base, knobs) -> {field: value}`` (``ragged`` follows the swept
+    # tile).
     derived: Optional[
         Callable[[object, Mapping[str, object]], Mapping[str, object]]
     ] = None

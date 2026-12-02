@@ -109,7 +109,10 @@ and takes the dense tensor ABI (`q`/`k`/`v`/`out`, BSHD or BHSD). A `layout="pag
 request with more than one query row takes the first dense body of
 `_DENSE_PAGED_AUTO_ORDER` in `__init__.py` (gfx950:
 `gfx950_dense.dense_paged_auto_order`) that admits it, else the unified route,
-as does an unspecified layout.
+as does an unspecified layout. The unified candidates refuse a paged request
+whose mask their kernels would compute differently from the one requested
+(`unified_band_refusal`), on every arch and when pinned too, so such a request
+raises `ValueError` instead of falling back.
 
 The dense kernels take the Q/K/V/O strides at launch: twelve trailing `i32`
 kernel arguments (a batch, head and token element stride per tensor; the
@@ -181,12 +184,14 @@ ragged path, so where the 256×64 tile would be ragged its default starts at
 problem.
 
 A `layout="paged"` request reaches the non-persistent dense body on both arches
-(`layout_paged`: the gfx950 grid variants and the gfx942 candidate, which picks
-its grid or persistent body at its default spec). One paged sequence also runs on the persistent body
-when pinned (`gfx950_dense_persist`, or the gfx942 `persistent` knob); the gfx950
-wide-DMA body (`gfx950_dense_persist_widedma`) takes it only with pages of at least
-one KV tile, and several sequences need the varlen body, which has no persistent
-form. It takes the same tile as a contiguous request where
+(`layout_paged`: the gfx950 grid variants and the gfx942 candidate) and builds a
+varlen spec, one sequence included: the request's lengths are maxima, and only
+the varlen body bounds each sequence by its runtime key count (`kv_lens`,
+hipDNN's `seqused_k`). The persistent bodies have no varlen form, so a pinned
+persistent candidate (`gfx950_dense_persist`, `gfx950_dense_persist_widedma`, the
+gfx942 `persistent` knob) refuses paged requests. The single-sequence paged
+bodies (grid and persistent) remain for an explicit kernel spec
+(`run_attention_dense_torch`); they visit all `seqlen_kv` keys. A paged spec takes the same tile as a contiguous request where
 its pages fit that tile (whole pages per KV tile, each wave's rows in one page),
 else the default 256×64 tile. Binding sets `num_kv_blocks` (the cache extent, a
 kernarg on the runtime-shape path) from `k.shape[0]`; `block_tables` and `kv_lens` come
@@ -197,24 +202,18 @@ limit: a paged K/V is bounded by its cache, not by its logical extent, but the
 request's Q extent must still stay below 2 GiB (below).
 
 `q`/`out` may be packed `[total_q, Hq, D]` with `cu_seqlens_q`, as for the
-unified path. A request with `batch > 1` builds a varlen spec: its lengths are
-the maxima, and top-left takes any per-sequence query and KV lengths (each
+unified path. Top-left takes any per-sequence query and KV lengths (each
 sequence's diagonal starts at its first key). Plain causal at bottom-right
 alignment (`mask_type` 2, or `diagonal_alignment` 1) needs `q_len <= kv_len`
 (prefix caching, chunked prefill) on both arches, whose varlen bodies shift each
 sequence's diagonal by its own `kv_len - q_len`;
-dispatch keeps that body even at equal maxima, since the sequences may still
-differ, and takes it for one sequence with `seqlen_q < seqlen_k` too. That body
-anchors a window or lookahead top-left, so bottom-right with either is declined
-for several sequences even at equal maxima. gfx942 serves bottom-right only
+dispatch keeps the shift even at equal maxima, since a sequence's own lengths
+may still differ. That body anchors a window or lookahead top-left, so
+bottom-right with either is declined even at equal maxima, one sequence
+included. gfx942 serves bottom-right only
 through `mask_type` 2 (its dense candidate refuses cross-length `mask_type` 0
-requests). One sequence takes the varlen body too when the single-sequence body cannot bound its tails:
-keys ending inside a KV tile (that body would read the padded keys from stale
-page rows, the varlen body zeroes them), or queries ending inside a Q tile where
-the single-sequence body has no ragged form (gfx942; gfx950 with a sliding
-window). For one sequence `cu_seqlens_q` is optional, and `[1, Sq, Hq, D]` is
-accepted as well; the binding builds `cu_seqlens_q` when the varlen body needs
-it. Selection checks the Q extent from the spec maxima (`batch` × the longest
+requests). For one sequence `cu_seqlens_q` is optional, and `[1, Sq, Hq, D]` is
+accepted as well; the binding then builds `cu_seqlens_q`. Selection checks the Q extent from the spec maxima (`batch` × the longest
 length), since the request carries no packed size, so a batch with one long
 sequence can be refused although its packed Q is small.
 
@@ -222,10 +221,10 @@ As for the unified path, the structural checks always run, and
 `unsafe_skip_paged_value_validation=True` skips only the runner's synchronized
 value checks. It is only for trusted callers that guarantee the dense kernel's
 contract themselves: block ids in `[0, num_kv_blocks)` over each sequence's
-first `ceil(kv_len / block_size)` table columns, and `kv_lens[0] == seqlen_kv` on the single-sequence body
-(it does not mask keys past `kv_lens`), or `cu_seqlens_q` spanning the packed Q in
-order with `q_len <= seqlen_q` and `kv_len <= seqlen_kv` per sequence on the varlen
-body (bottom-right also `q_len <= kv_len`). The cohort is the kernel's own
+first `ceil(kv_len / block_size)` table columns, and `cu_seqlens_q` spanning the
+packed Q in order with `q_len <= seqlen_q` and `kv_len <= seqlen_kv` per sequence
+(bottom-right also `q_len <= kv_len`). An explicit single-sequence spec needs
+`kv_lens[0] == seqlen_kv` instead (that body does not mask keys past `kv_lens`). The cohort is the kernel's own
 `supports_attention_dense`.
 
 Unified variant names are `attention_{arch}_u{path}_{variant_id}`, for example

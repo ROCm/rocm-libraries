@@ -85,113 +85,51 @@ def test_gfx950_dense_layout_picks_default_body(overrides, candidate):
     assert pinned.spec.kernel_spec == result.spec.kernel_spec
 
 
+_D64 = {"hdim_q": 64, "hdim_v": 64}
+_SMALL = {"seqlen_q": 512, "seqlen_k": 512}
+
+
+# The classes the persistent and wide-DMA bodies win on contiguous K/V.
 @pytest.mark.parametrize(
-    "overrides, candidate",
+    "arch, overrides",
     [
-        # Each body's own admission sends what it refuses down the order.
-        ({}, "attention_gfx950_dense_persist_widedma"),
-        # Wide DMA needs a page per KV tile at least.
-        ({"kv_block_size": 16}, "attention_gfx950_dense_persist"),
-        ({"sliding_window": 1024}, "attention_gfx950_dense_persist_widedma"),
-        (
-            {"seqlen_q": 512, "seqlen_k": 512, "sliding_window": 128},
-            "attention_gfx950_dense_persist_widedma",
-        ),
-        (
-            {"sliding_window": 1024, "kv_block_size": 16},
-            "attention_gfx950_dense_persist",
-        ),
-        ({"sliding_window": 1024, "use_sinks": True}, "attention_gfx950_dense_persist"),
-        ({"sliding_window": 1024, "batch": 4}, "attention_gfx950_dense_grid"),
-        (
-            {"seqlen_q": 512, "seqlen_k": 512, "hdim_q": 64, "hdim_v": 64},
-            "attention_gfx950_dense_persist",
-        ),
-        (
-            {
-                "seqlen_q": 512,
-                "seqlen_k": 512,
-                "hdim_q": 64,
-                "hdim_v": 64,
-                "sliding_window": 128,
-                "kv_block_size": 16,
-            },
-            "attention_gfx950_dense_persist",
-        ),
-        (
-            {"seqlen_q": 512, "seqlen_k": 512, "hdim_q": 64, "hdim_v": 64, "batch": 4},
-            "attention_gfx950_dense_grid",
-        ),
-        # The moving bottom-right diagonal runs only on the grid body.
-        (
-            {
-                "seqlen_q": 512,
-                "seqlen_k": 8192,
-                "hdim_q": 64,
-                "hdim_v": 64,
-                "mask_type": 2,
-            },
-            "attention_gfx950_dense_grid",
-        ),
-        # Sinks rule out wide DMA, as for contiguous K/V.
-        ({"use_sinks": True}, "attention_gfx950_dense_persist"),
-        # The persistent bodies take one sequence.
-        ({"batch": 4}, "attention_gfx950_dense_grid"),
-        ({"batch": 4, "use_sinks": True}, "attention_gfx950_dense_grid"),
-        ({"seqlen_q": 512, "seqlen_k": 512}, "attention_gfx950_dense_persist_widedma"),
-        (
-            {"seqlen_q": 512, "seqlen_k": 512, "kv_block_size": 16},
-            "attention_gfx950_dense_grid",
-        ),
+        ("gfx950", {}),
+        ("gfx950", {"kv_block_size": 16}),
+        ("gfx950", {"sliding_window": 1024}),
+        ("gfx950", {**_SMALL, "sliding_window": 128}),
+        ("gfx950", {"sliding_window": 1024, "use_sinks": True}),
+        ("gfx950", {"use_sinks": True}),
+        ("gfx950", _SMALL),
+        ("gfx950", {**_SMALL, **_D64}),
+        ("gfx950", {**_SMALL, **_D64, "sliding_window": 128, "kv_block_size": 16}),
+        ("gfx950", {"seqlen_q": 512, "seqlen_k": 8192, **_D64, "mask_type": 2}),
+        ("gfx950", {"batch": 4}),
+        ("gfx942", {}),
+        ("gfx942", {"dtype": "fp16", "sliding_window": 4096}),
+        ("gfx942", {"use_sinks": True}),
+        ("gfx942", {"sliding_window": 128}),
+        ("gfx942", _D64),
+        ("gfx942", {"seqlen_q": 4000, "seqlen_k": 4000}),
+        ("gfx942", {"batch": 4, "sliding_window": 1024}),
     ],
 )
-def test_gfx950_paged_layout_picks_default_body(overrides, candidate):
-    req = _request("gfx950", layout="paged", **overrides)
+def test_paged_layout_picks_the_varlen_grid(arch, overrides):
+    """Unpinned paged requests, one sequence included, run the varlen grid body
+    (``dense_paged_fields``)."""
+    req = _request(arch, layout="paged", **overrides)
     result = dispatch_attention(req)
-    assert result.candidate.name == candidate
+    spec = result.spec.kernel_spec
     assert result.spec.path == "dense"
+    assert result.candidate.name == f"attention_{arch}_dense" + (
+        "_grid" if arch == "gfx950" else ""
+    )
+    assert spec.paged and spec.varlen and not spec.persistent
     pinned = dispatch_attention(
         dataclasses.replace(
             req, algorithm=result.candidate.algorithm, spec_id=result.candidate.spec_id
         )
     )
-    assert pinned.spec.kernel_spec == result.spec.kernel_spec
-
-
-@pytest.mark.parametrize(
-    "overrides, persistent",
-    [
-        ({}, True),
-        # Plain causal fp16 runs faster on the grid, windowed fp16 does not;
-        # narrow windows keep their grid geometry.
-        ({"dtype": "fp16"}, False),
-        ({"dtype": "fp16", "sliding_window": 4096}, True),
-        # Sinks leave the choice as it is without them.
-        ({"use_sinks": True}, True),
-        ({"use_sinks": True, "dtype": "fp16"}, False),
-        ({"use_sinks": True, "batch": 4}, False),
-        ({"dtype": "fp16", "sliding_window": 256}, False),
-        ({"sliding_window": 128}, False),
-        ({"hdim_q": 64, "hdim_v": 64}, False),
-        # The persistent body takes one sequence on whole KV tiles.
-        ({"batch": 4}, False),
-        ({"seqlen_q": 4000, "seqlen_k": 4000}, False),
-        ({"batch": 4, "sliding_window": 1024, "hdim_q": 64, "hdim_v": 64}, False),
-        ({"batch": 4, "sliding_window": 1024}, False),
-        ({"batch": 4, "sliding_window": 1024, "use_sinks": True}, False),
-    ],
-)
-def test_gfx942_paged_layout_picks_default_body(overrides, persistent):
-    req = _request("gfx942", layout="paged", **overrides)
-    result = dispatch_attention(req)
-    assert result.candidate.name == "attention_gfx942_dense"
-    assert ("_persist" in result.spec.kernel_name()) == persistent
-    pinned = dispatch_attention(
-        dataclasses.replace(
-            req, algorithm=result.candidate.algorithm, spec_id=result.candidate.spec_id
-        )
-    )
-    assert pinned.spec.kernel_spec == result.spec.kernel_spec
+    assert pinned.spec.kernel_spec == spec
 
 
 def test_gfx942_dense_layout_picks_dense():

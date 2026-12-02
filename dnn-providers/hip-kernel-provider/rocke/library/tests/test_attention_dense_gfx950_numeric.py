@@ -115,6 +115,10 @@ def _spec(
     asserts BOTH bodies at one fixed Sq, and the persistent row runs wide
     DMA on aligned causal D128 without sinks/SWA (``TestWideDmaFeatures``
     covers the other masks).
+
+    With ``kv_block_size`` and one top-left sequence it is the single-sequence paged
+    body, which dispatch does not build (``dense_paged_fields``): the contiguous
+    spec plus the page fields.
     """
     # Imported lazily: keeps module import (and hence CPU collection of this
     # gpu-marked file) independent of the dispatch package.
@@ -133,7 +137,8 @@ def _spec(
         mask_type = 1
     else:
         mask_type = 0
-    return attention_tuning_spec(
+    single_paged = bool(kv_block_size) and batch == 1 and not causal_bottom_right
+    spec = attention_tuning_spec(
         AttentionRequest(
             batch=batch,
             nhead_q=hq,
@@ -149,7 +154,7 @@ def _spec(
             sliding_window=sliding_window,
             **(
                 {"layout": "paged", "kv_block_size": kv_block_size}
-                if kv_block_size
+                if kv_block_size and not single_paged
                 else {}
             ),
             use_fp8=use_fp8,
@@ -157,6 +162,14 @@ def _spec(
         ),
         spec_id,
     ).kernel_spec
+    if not single_paged:
+        return spec
+    return dataclasses.replace(
+        spec,
+        paged=True,
+        block_size=kv_block_size,
+        num_kv_blocks=-(-spec.seqlen_kv // kv_block_size),
+    )
 
 
 def _launcher_for(spec):
@@ -2574,21 +2587,16 @@ class TestDensePagedNumeric:
 
     @requires_gfx950_gpu
     @pytest.mark.gpu
-    @pytest.mark.parametrize(
-        "window, d, block_size, candidate",
-        [
-            # Below the work count, where the contiguous order keeps the grid.
-            (0, 64, 16, "attention_gfx950_dense_persist"),
-            (128, 128, 64, "attention_gfx950_dense_persist_widedma"),
-        ],
-    )
-    def test_auto_routed_paged(self, window, d, block_size, candidate):
-        """The bodies the gfx950 paged auto order puts first, through dispatch,
-        bind and launch of an unpinned request."""
+    @pytest.mark.parametrize("window, d, block_size", [(0, 64, 16), (128, 128, 64)])
+    def test_auto_routed_paged(self, window, d, block_size):
+        """An unpinned one-sequence paged request through dispatch, bind and
+        launch: the varlen grid body (classes the persistent bodies win on
+        contiguous K/V)."""
         result, q, k, v, out = run_dispatched_paged(
             "gfx950", None, window=window, sq=512, d=d, block_size=block_size
         )
-        assert result.candidate.name == candidate
+        assert result.candidate.name == "attention_gfx950_dense_grid"
+        assert result.spec.kernel_spec.varlen
         assert torch.isfinite(out).all()
         scale = 1.0 / math.sqrt(d)
         ref = _standard_reference(q, k, v, scale, sliding_window=window)

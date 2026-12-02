@@ -175,6 +175,10 @@ def _spec(
 
     ``block_m`` pins the query-tile height knob; ``None`` leaves the tile (and with it
     ``block_n``) to dispatch, which picks it from the shape and the window.
+
+    With ``kv_block_size`` and one top-left sequence it is the single-sequence paged
+    body, which dispatch does not build (``dense_paged_fields``): the dispatched
+    spec with ``varlen`` off.
     """
     # Imported lazily, mirroring the golden sibling: keeps module import (and hence
     # CPU collection of this gpu-marked file) independent of the dispatch package.
@@ -183,6 +187,9 @@ def _spec(
     knobs = (
         {"persistent": True, "kv_segments": 1} if persistent else {"persistent": False}
     )
+    single_paged = bool(kv_block_size) and batch == 1 and not bottom_right
+    if single_paged:
+        knobs = {"persistent": False}  # the varlen spec refuses the persistent knob
     if block_m is not None:
         knobs["block_m"] = block_m
     spec = tuning_spec_with_knobs(
@@ -208,6 +215,13 @@ def _spec(
         "gfx942_dense",
         knobs,
     ).kernel_spec
+    if single_paged:
+        spec = dataclasses.replace(
+            spec,
+            varlen=False,
+            persistent=persistent,
+            **({"kv_segments": 1} if persistent else {}),
+        )
     if persist_decode == "auto":
         return spec
     return dataclasses.replace(spec, persist_decode=persist_decode)
@@ -2696,8 +2710,8 @@ def test_cfvst_kdb_vpf_pipeline_reuses_runtime_shape_binary():
 
 
 def _paged_varlen_spec(lens, block_size, d, dtype, num_kv_blocks, window=0):
-    """The shipped spec of a paged request for ``lens`` (dispatch picks varlen for
-    several sequences or a partial last KV tile), on a cache of ``num_kv_blocks``."""
+    """The shipped (varlen) spec of a paged request for ``lens``, on a cache of
+    ``num_kv_blocks``."""
     from dispatch.attention import AttentionRequest, tuning_spec_with_knobs
 
     longest = max(lens)
@@ -2742,9 +2756,10 @@ class TestDensePagedVarlenNumeric(PagedVarlenNumeric):
 
     @staticmethod
     def single_spec(n, num_kv_blocks, block_size, d):
+        # Dispatch builds varlen for every paged spec; the single-sequence body
+        # is the same spec with varlen off.
         spec = _paged_varlen_spec([n], block_size, d, "fp16", num_kv_blocks)
-        assert not spec.varlen
-        return spec
+        return dataclasses.replace(spec, varlen=False)
 
     @staticmethod
     def launcher_cache_and_key():

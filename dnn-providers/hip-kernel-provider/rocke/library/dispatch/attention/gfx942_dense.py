@@ -26,12 +26,10 @@ kernel's own ``supports_attention_dense``.
 
 from __future__ import annotations
 
-from typing import Mapping
-
 from rocke.dispatch.core import CandidateRegistry, KernelCandidate
 
 from .candidate import make_dense_candidate
-from .dense_rules import dense_paged_fields, dense_paged_tile_fits, dense_paged_varlen
+from .dense_rules import dense_paged_fields, dense_paged_tile_fits
 from .common import (
     Alignment,
     AttentionMaskType,
@@ -139,24 +137,6 @@ def _narrow_window_geometry(head_size, dtype):
     if dtype == "bf16":
         return 64, _DENSE_BLOCK_N, False
     return 128, _DENSE_BLOCK_N, False
-
-
-def _derived(base, knobs: Mapping[str, object]) -> Mapping[str, object]:
-    """Paged ``varlen`` for the tile the knobs choose. No ragged body on gfx942:
-    the paged varlen body bounds a partial Q tile."""
-    if not base.paged:
-        return {}
-    block_m = int(knobs.get("block_m", base.block_m))
-    block_n = int(knobs.get("block_n", base.block_n))
-    return {
-        "varlen": dense_paged_varlen(
-            int(base.batch),
-            int(base.seqlen_kv),
-            block_n,
-            bottom_right=bool(base.causal_bottom_right),
-            ragged_tail=int(base.seqlen_q) % block_m != 0,
-        )
-    }
 
 
 # Additive-bias geometry (see :func:`_bias_geometry_spec`).
@@ -271,21 +251,13 @@ def tuned_base_spec(req: AttentionRequest):
         return _bias_geometry_spec(req)
     head_size = int(req.hdim_q)
     # The persistent grid measured ahead at D128 for every batch and mask; at
-    # D64 the non-persistent grid did. Paged K/V: see _paged_persistent.
+    # D64 the non-persistent grid did. Paged K/V takes the grid: the persistent
+    # body has no varlen path (see dense_paged_fields).
     paged = dense_paged_fields(req)
     block_m = _default_block_m(req)
-    spec = None
-    if paged and _paged_persistent(req):
-        try:
-            spec = _make_spec(req, block_m, _DENSE_BLOCK_N, persistent=True)
-        except ValueError:
-            # No varlen path on the persistent body (several sequences, a
-            # partial query tile): the grid serves those.
-            pass
-    if spec is None:
-        spec = _make_spec(
-            req, block_m, _DENSE_BLOCK_N, persistent=head_size == 128 and not paged
-        )
+    spec = _make_spec(
+        req, block_m, _DENSE_BLOCK_N, persistent=head_size == 128 and not paged
+    )
     # Not with a bias: the segment store returns before the bias epilogue.
     if spec.causal_bottom_right and not spec.use_additive_bias:
         from kernels.common.attention_dense_kv_split import (
@@ -405,18 +377,12 @@ def _make_spec(
     # bottom-right window) reaches ``supports_attention_dense`` and is rejected
     # there instead of running top-left.
     bottom_right = "causal_bottom_right" in req.features()
-    if paged and int(req.batch) > 1 and mask_type != AttentionMaskType.NO_MASK:
-        # Several sequences: the lengths are maxima, and equal ones do not make
-        # each q_len == kv_len, so the requested alignment stands; the varlen body
-        # shifts each sequence's diagonal at run time.
+    if paged and mask_type != AttentionMaskType.NO_MASK:
+        # Paged lengths are maxima, and equal ones do not make each q_len ==
+        # kv_len, so the requested alignment stands; the varlen body shifts each
+        # sequence's diagonal at run time.
         bottom_right = requested_alignment(req) is Alignment.BOTTOM_RIGHT
-    if paged and dense_paged_varlen(
-        int(req.batch), sk, bn, bottom_right=bottom_right, ragged_tail=sq % bm != 0
-    ):
-        paged["varlen"] = True
-    ragged = (
-        (sq == sk) and ((sq % bm != 0) or (sk % bn != 0)) and not paged.get("varlen")
-    )
+    ragged = (sq == sk) and ((sq % bm != 0) or (sk % bn != 0)) and not paged
     if bottom_right and mask_type == AttentionMaskType.NO_MASK:
         # The band normalizer maps a cross-length NO_MASK request on this arch to
         # the bottom-right causal band; the dense body serves only explicit
@@ -458,23 +424,6 @@ def _make_spec(
         use_additive_bias=req.use_attn_bias,
         **paged,
     )
-
-
-def _paged_persistent(req: AttentionRequest) -> bool:
-    """Whether a D128 paged request defaults to the persistent grid.
-
-    Paged K/V moves the D128 trade-off: the persistent grid stays ahead for
-    bf16 and under sliding windows, while plain causal fp16 runs faster on the
-    one-CTA-per-block grid. Only the top-left diagonal was measured there, and
-    narrow windows keep their own grid geometry. Varlen problems fall back to
-    the grid in :func:`tuned_base_spec`.
-    """
-    if int(req.hdim_q) != 128 or int(req.mask_type) != 1:
-        return False
-    window = int(req.sliding_window)
-    if window:
-        return window > _NARROW_WINDOW
-    return req.dtype.lower() == "bf16"
 
 
 def _supports(spec, *, arch):
@@ -530,7 +479,6 @@ def _make_gfx942_attention_dense_candidate() -> KernelCandidate:
         recorded=frozenset(
             {"persistent", "waves_per_eu", "block_m", "block_n", "window_wave_skip"}
         ),
-        derived=_derived,
     )
 
 
