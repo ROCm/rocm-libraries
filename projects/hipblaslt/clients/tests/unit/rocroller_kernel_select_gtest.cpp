@@ -342,12 +342,13 @@ TEST(HostUnitRocRollerKernelSelect, smoke_FourGiBOperandExceedsTheBuffer)
         HIP_R_4F_E2M1, HIP_R_4F_E2M1, HIP_R_16F, HIP_R_16F, 1, 1, size_t(1) << 32));
     EXPECT_TRUE(rocRollerOperandExceeds4GiB(
         HIP_R_4F_E2M1, HIP_R_4F_E2M1, HIP_R_16F, HIP_R_16F, 1, 1, size_t(1) << 33));
-    // FP6 rounds up to a byte. 5726623060 elements is 4 GiB - 1 byte; the next
-    // element is 4 GiB.
+    // FP6 is 6 bits, four values in 3 bytes. 5726623060 values are 4 GiB - 1
+    // byte. The next multiple of 4, 5726623064, is 4 GiB + 2 bytes. A count
+    // that is not a multiple of 4 is not a packed FP6 buffer.
     EXPECT_FALSE(rocRollerOperandExceeds4GiB(
         HIP_R_6F_E2M3, HIP_R_6F_E2M3, HIP_R_16F, HIP_R_16F, 1, 1, 5726623060u));
     EXPECT_TRUE(rocRollerOperandExceeds4GiB(
-        HIP_R_6F_E2M3, HIP_R_6F_E2M3, HIP_R_16F, HIP_R_16F, 1, 1, 5726623061u));
+        HIP_R_6F_E2M3, HIP_R_6F_E2M3, HIP_R_16F, HIP_R_16F, 1, 1, size_t(5726623064ull)));
 }
 
 TEST(HostUnitRocRollerKernelSelect, smoke_KernelFieldsReadTheSolution)

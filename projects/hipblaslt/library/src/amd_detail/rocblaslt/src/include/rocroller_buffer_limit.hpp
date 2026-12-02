@@ -10,9 +10,13 @@
 #include <cstddef>
 
 // RocRollerGemmKernel::exceedsBufferAddressingLimit: one buffer descriptor
-// per tensor, whose 32-bit byte count wraps at 4 GiB. Bits per element match
-// DataTypeInfo for the types rocRoller is handed; an unknown type is 0 bits
-// and does not trip the limit.
+// per tensor, whose 32-bit byte count wraps at 4 GiB. The widths are
+// rocRoller DataTypeInfo::elementBits. This header is built into the OFF
+// library, which does not link rocRoller, so they are written out. FP6 and
+// BF6 are 6 bits: four values in 3 bytes. An unknown type is 0 bits and does
+// not trip the limit. The byte count is (elements * bits) / 8, the same
+// division rocRoller's ToBytes uses for the descriptor. That division is
+// exact when elements * bits is a multiple of 8, which a GEMM extent is.
 inline bool rocRollerOperandExceeds4GiB(hipDataType typeA,
                                         hipDataType typeB,
                                         hipDataType typeC,
@@ -44,7 +48,7 @@ inline bool rocRollerOperandExceeds4GiB(hipDataType typeA,
             return 0;
         }
     };
-    auto bytesOf = [&](size_t elems, hipDataType type) { return (elems * bits(type) + 7u) / 8u; };
+    auto bytesOf = [&](size_t elems, hipDataType type) { return (elems * bits(type)) / 8u; };
     return bytesOf(m * k, typeA) >= maxBufferBytes || bytesOf(k * n, typeB) >= maxBufferBytes
            || bytesOf(m * n, typeC) >= maxBufferBytes || bytesOf(m * n, typeD) >= maxBufferBytes;
 }
