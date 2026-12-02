@@ -1,7 +1,7 @@
 {
   "version": "1.2",
-  "id": "b4eb4964-56f1-4d04-9fa4-1a618888003e",
-  "name": "hipkernel:Gfx942AttentionDense (gfx942, 100 contribution(s))",
+  "id": "03a98599-4874-4542-9d72-81634df96741",
+  "name": "hipkernel:Gfx942AttentionDense (gfx942, 132 contribution(s))",
   "adapter": "tree_data",
   "features_signature": [
     "$gfx942_attention_dense.causal",
@@ -163,6 +163,6 @@
   },
   "tree_data": {
     "artifact": "model.bin",
-    "hash": "5e86f09126b9b94cc92b7ca55786ec94454e75a9c5b3a3e5da174778a6205c87"
+    "hash": "266be33625a2560cebf092cb748b7ab520d4d681e6d3b5697cda9843027c6767"
   }
 }
