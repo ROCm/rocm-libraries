@@ -1098,6 +1098,51 @@ std::string describeSplitPlan(const SplitPlan& plan) {
     return text;
 }
 
+std::vector<SplitPlan> onePlanPerBlock(std::vector<SplitPlan> plans) {
+    std::vector<SplitPlan> kept;
+    for (SplitPlan& plan : plans) {
+        const auto same = std::find_if(kept.begin(), kept.end(), [&plan](const SplitPlan& first) {
+            return first.subject == plan.subject;
+        });
+        if (same == kept.end())
+            kept.push_back(std::move(plan));
+        else if (!same->ready() && plan.ready())
+            *same = std::move(plan);
+    }
+    return kept;
+}
+
+namespace {
+
+/// Where a copy before \p before goes once the split copies already in front
+/// of it are passed over; null for the end of \p block.
+const IRBase* pastSplitCopies(const BasicBlock& block, const IRBase* before) {
+    bool reached = false;
+    for (const IRBase& ir : block) {
+        reached = reached || &ir == before;
+        if (!reached) continue;
+        const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+        if (inst == nullptr || inst->getModifier<SplitCopyData>() == nullptr) return &ir;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+bool sameSplit(const SplitPlan& a, const SplitPlan& b) {
+    if (a.kind != b.kind || a.regClass != b.regClass || a.points.size() != b.points.size())
+        return false;
+    for (size_t i = 0; i < a.points.size(); ++i) {
+        const SplitPoint& left = a.points[i];
+        const SplitPoint& right = b.points[i];
+        if (left.block != right.block || left.indexes != right.indexes) return false;
+        if (pastSplitCopies(*left.block, left.before) !=
+            pastSplitCopies(*right.block, right.before))
+            return false;
+    }
+    return true;
+}
+
 size_t insertSplitCopies(Function& function, const std::vector<SplitPlan>& plans, uint32_t round) {
     const std::array<int, 3> triple = function.getGemmTileConfig().arch;
     const GfxArchID arch =

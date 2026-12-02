@@ -104,6 +104,18 @@ STINKYTOFU_EXPORT SplitPlan planSplit(const SplitFacts& facts, const SplitAdvice
 /// One line for a report or remark: what \p plan would split, how, and why not.
 STINKYTOFU_EXPORT std::string describeSplitPlan(const SplitPlan& plan);
 
+/// The first plan \p plans has for each failed block, in order, or a later one
+/// for that block when only the later one is ready: attempts that fail on one
+/// block say the same thing about it, except that one may reach a split the
+/// others cannot make.
+STINKYTOFU_EXPORT std::vector<SplitPlan> onePlanPerBlock(std::vector<SplitPlan> plans);
+
+/// True when \p a and \p b insert the same copies: the same kind and class,
+/// and at each point the same block, registers and place, with the split
+/// copies already at a place passed over. A plan that asks again for the copies
+/// an earlier round made is the same split as that round's.
+STINKYTOFU_EXPORT bool sameSplit(const SplitPlan& a, const SplitPlan& b);
+
 /// Insert the copies of every ready plan in \p plans: for each unit, an
 /// identity move in the producer's numbering, `v_mov_b32 vR, vR` or
 /// `s_mov_b32 sR, sR`, marked with SplitCopyData for \p round and the plan's
