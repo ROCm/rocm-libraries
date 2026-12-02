@@ -234,6 +234,57 @@ def bwd_kernel_dk_dv(
 
 
 @triton.jit
+def bwd_kernel_dk_dv_padded_direct_d111(
+    Q, K, V, sm_scale, DO, DK, DV, L, Delta,
+    stride_qz, stride_qh, stride_qm,
+    stride_kz, stride_kh, stride_km,
+    stride_vz, stride_vh, stride_vm,
+    stride_doz, stride_doh, stride_dom,
+    stride_dkz, stride_dkh, stride_dkm,
+    stride_dvz, stride_dvh, stride_dvm,
+    Hq, Hkv, Sq, Sk, Dq, Dv,
+    HEAD_DIM_MAX: tl.constexpr, CAUSAL_TYPE: tl.constexpr, BLOCK: tl.constexpr,
+    QLengths, KvLengths,
+):
+    tl.static_assert(HEAD_DIM_MAX == 128 and CAUSAL_TYPE == 0 and BLOCK == 32)
+    b = tl.program_id(2)
+    h = tl.program_id(1)
+    n0 = tl.program_id(0) * 32
+    n = n0 + tl.arange(0, 32)
+    d = tl.arange(0, 128)
+    q_len = _sequence_length(QLengths, b, 2048)
+    kv_len = _sequence_length(KvLengths, b, 2048)
+    base = (b * 2048 * 8 + h) * 111
+    koff = base + n[:, None] * 888 + d[None, :]
+    kmask = (n[:, None] < kv_len) & (d[None, :] < 111)
+    dk = tl.full((32, 128), 0, tl.float32)
+    dv = tl.full((32, 128), 0, tl.float32)
+    if n0 < kv_len and q_len > 0:
+        k = tl.load(K + koff, kmask, 0)
+        v = tl.load(V + koff, kmask, 0)
+        qk_scale = sm_scale * 1.4426950408889634
+        for start in range(0, q_len, 32):
+            m = start + tl.arange(0, 32)
+            qoff = base + m[:, None] * 888 + d[None, :]
+            active_q = m < q_len
+            qmask = active_q[:, None] & (d[None, :] < 111)
+            q = tl.load(Q + qoff, qmask, 0)
+            do = tl.load(DO + qoff, qmask, 0)
+            statoff = (b * 8 + h) * 2048 + m
+            l = tl.load(L + statoff, active_q, float("inf"))
+            delta = tl.load(Delta + statoff, active_q, 0)
+            logits = tl.dot(k, tl.trans(q), input_precision="ieee") * qk_scale
+            live = (n[:, None] < kv_len) & active_q[None, :] & (l[None, :] < float("inf"))
+            p = tl.where(live, tl.exp2(logits - l[None, :]), 0.0)
+            dp = tl.dot(v, tl.trans(do), input_precision="ieee")
+            ds = tl.where(live, p * (dp - delta[None, :]), 0.0)
+            dk = _gradient_dot(ds, q, live, dk)
+            dv = _gradient_dot(p, do, live, dv)
+    tl.store(DK + koff, tl.where(n[:, None] < kv_len, dk * sm_scale, 0.0), d[None, :] < 111)
+    tl.store(DV + koff, tl.where(n[:, None] < kv_len, dv, 0.0), d[None, :] < 111)
+
+
+@triton.jit
 def _compact_fp32_p_ds(q, k, v, do, l, delta, qk_scale):
     logits = tl.dot(q, tl.trans(k), input_precision="ieee") * qk_scale
     active = tl.broadcast_to(l[:, None] != float("inf"), logits.shape)
@@ -321,6 +372,59 @@ def bwd_kernel_dq_compact_fp32(
 ):
     tl.static_assert(HEAD_DIM_MAX == 128 and CAUSAL_TYPE == 0 and BLOCK == 32)
     _compact_fp32_dq(Q, K, V, DO, DQ, L, Delta, sm_scale)
+
+
+@triton.jit
+def bwd_kernel_dq_padded_direct_d111(
+    Q, K, V, sm_scale, DO, DQ, L, Delta,
+    stride_qz, stride_qh, stride_qm,
+    stride_kz, stride_kh, stride_km,
+    stride_vz, stride_vh, stride_vm,
+    stride_doz, stride_doh, stride_dom,
+    stride_dqz, stride_dqh, stride_dqm,
+    Hq, Hkv, Sq, Sk, Dq, Dv,
+    HEAD_DIM_MAX: tl.constexpr, CAUSAL_TYPE: tl.constexpr, BLOCK: tl.constexpr,
+    QLengths, KvLengths,
+):
+    # Exact packed B4/H8/S2048/D111 padded BF16 cohort. This is the
+    # validated C1 direct reduction: M64/N32, no partial-gradient workspace.
+    # The padded prep supplies packed base-2 L and Delta.
+    tl.static_assert(HEAD_DIM_MAX == 128 and CAUSAL_TYPE == 0 and BLOCK == 64)
+    b = tl.program_id(2)
+    h = tl.program_id(1)
+    m0 = tl.program_id(0) * 64
+    q_len = _sequence_length(QLengths, b, 2048)
+    kv_len = _sequence_length(KvLengths, b, 2048)
+    m = m0 + tl.arange(0, 64)
+    d = tl.arange(0, 128)
+    base = (b * 2048 * 8 + h) * 111
+    qoff = base + m[:, None] * (8 * 111) + d[None, :]
+    qmask = (m[:, None] < q_len) & (d[None, :] < 111)
+    q = tl.load(Q + qoff, qmask, 0)
+    do = tl.load(DO + qoff, qmask, 0)
+    statoff = (b * 8 + h) * 2048 + m
+    l = tl.load(L + statoff, m < q_len, float("inf"))
+    delta = tl.load(Delta + statoff, m < q_len, 0)
+    dq = tl.full((64, 128), 0, tl.float32)
+    kv_end = tl.where(m0 < q_len, kv_len, 0)
+    for start in range(0, kv_end, 32):
+        n = start + tl.arange(0, 32)
+        koff = base + n[:, None] * (8 * 111) + d[None, :]
+        kmask = (n[:, None] < kv_len) & (d[None, :] < 111)
+        k = tl.load(K + koff, kmask, 0)
+        v = tl.load(V + koff, kmask, 0)
+        logits = tl.dot(q, tl.trans(k), input_precision="ieee") * (
+            sm_scale * 1.4426950408889634
+        )
+        live = (l[:, None] < float("inf")) & (m[:, None] < q_len) & (
+            n[None, :] < kv_len
+        )
+        p = tl.where(live, tl.exp2(logits - l[:, None]), 0.0)
+        dp = tl.dot(do, tl.trans(v), input_precision="ieee")
+        ds = tl.where(live, p * (dp - delta[:, None]), 0.0)
+        dq = _gradient_dot(ds, k, live, dq)
+    # C1 overwrites every physical query row, including zeroed padding.
+    tl.store(DQ + qoff, tl.where(m[:, None] < q_len, dq * sm_scale, 0), d[None, :] < 111)
 
 
 @triton.jit

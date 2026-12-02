@@ -329,6 +329,15 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
     const sdk::MatchContext context{graph, device, properties};
     const auto& node = graph.getNodeWrapper(0);
     if(node.attributesType() == fb::NodeAttributes::SdpaBackwardAttributes
+       && available(grouped) != ids.end() && shortMhaBackwardWorkspace(context))
+    {
+        for(const auto other : {aotBwdDecode, aotBwd, flyBwd})
+        {
+            prefer(grouped, other);
+        }
+        return;
+    }
+    if(node.attributesType() == fb::NodeAttributes::SdpaBackwardAttributes
        && available(grouped) != ids.end()
        && node.attributesAs<fb::SdpaBackwardAttributes>().padding_mask())
     {

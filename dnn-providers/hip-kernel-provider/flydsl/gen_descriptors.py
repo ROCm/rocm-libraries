@@ -834,10 +834,12 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
                 )
                 if (source_role, dtype) in by_key
             }
-            if op == "sdpa_bwd_dkdv" and knobs.get("gfx1250_long_causal_bshd") == 2:
-                merge = by_key.get(("c2_merge", record["dtype"]))
+            split_policy = knobs.get("gfx1250_long_causal_bshd")
+            if op == "sdpa_bwd_dkdv" and split_policy in (2, 6, 7):
+                count = {2: 2, 6: 3, 7: 4}[split_policy]
+                merge = by_key.get((f"c{count}_merge", record["dtype"]))
                 if merge is None or not backward:
-                    raise HkpPackError(f"{path}: missing concrete C2 merge object")
+                    raise HkpPackError(f"{path}: missing concrete C{count} merge object")
                 row_companions["merge"] = merge
             # A dQ or merged row that stores dB through a reduce names its symbol; the reduce is a standalone companion object (gfx11) or a
             # second kernel of the row's own object (gfx950; a gfx942/gfx90a ``ship: combined`` fp32 row, beside 16-bit rows whose reduce is

@@ -58,6 +58,11 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/TestSerializableSourceKind.cpp
 )
 
+if(HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS)
+    target_sources(hip_kernel_provider_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1250ShortMhaBackward.cpp)
+endif()
+
 # The gfx942 unified 3D host tests check the engine's C++ restatements of rocKE rules
 # (admission, split rule, kernel arguments) against tables rocKE itself
 # answers. Each table is generated here, in the build tree, from the rocKE source tree and

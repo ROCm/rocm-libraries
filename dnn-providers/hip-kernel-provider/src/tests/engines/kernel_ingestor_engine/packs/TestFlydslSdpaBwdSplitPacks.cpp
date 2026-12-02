@@ -265,7 +265,7 @@ const SplitContent GFX942_CONTENT{
     "fmha_bwd_tailzero_gfx950_kernel_0"};
 
 const SplitContent GFX1250_CONTENT{
-    {{{"prep", 36, 12, 12, 12}, {"dkdv", 209, 73, 68, 68}, {"dq", 207, 71, 68, 68}}},
+    {{{"prep", 36, 12, 12, 12}, {"dkdv", 211, 75, 68, 68}, {"dq", 207, 71, 68, 68}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
     {"bk"},
@@ -570,7 +570,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     SCOPED_TRACE(kernel.name);
                     EXPECT_EQ(kernel.arch, (std::vector<std::string>{"gfx1250"}));
                     const auto guarded = guardedSchedule(kernel);
-                    ASSERT_TRUE(guarded >= 0 && guarded <= 5);
+                    ASSERT_TRUE(guarded >= 0 && guarded <= 7);
                     EXPECT_EQ(integer("head_dim_v"), guarded == 5 ? 128 : headDim);
                     EXPECT_EQ(integer("padded"), guarded == 0 || guarded == 5 ? 1 : 0);
                     EXPECT_EQ(integer("hints"), 1);
@@ -583,7 +583,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                         {
                             EXPECT_EQ(integer("causal"), 1);
                         }
-                        if(guarded >= 4)
+                        if(guarded == 4 || guarded == 5)
                         {
                             EXPECT_EQ(slotName, guarded == 4 ? "dq" : "dkdv");
                             EXPECT_EQ(integer("block_threads"), 128);
@@ -632,7 +632,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     // gfx1250 entry points. The companion symbols are checked separately.
                     ASSERT_TRUE(slotName != "dq" || kernel.sources.count(DQ_LAUNCH) == 1)
                         << kernel.name;
-                    if(guarded == 2)
+                    if(guarded == 2 || guarded == 6 || guarded == 7)
                     {
                         ASSERT_EQ(kernel.sources.count("producer"), 1U);
                         ASSERT_EQ(kernel.sources.count("merge"), 1U);
@@ -668,7 +668,8 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     }
                     if(slotName == "dkdv")
                     {
-                        if(concrete && guardedSchedule(kernel) == 2)
+                        const auto policy = guardedSchedule(kernel);
+                        if(concrete && (policy == 2 || policy == 6 || policy == 7))
                         {
                             EXPECT_EQ(packDispatch, "hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch");
                             EXPECT_EQ(kernel.sources.size(), 2U);
@@ -868,7 +869,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
         }
         if(concrete)
         {
-            EXPECT_EQ(guardedRows, slotName == "prep" ? 0U : slotName == "dkdv" ? 5U : 3U);
+            EXPECT_EQ(guardedRows, slotName == "prep" ? 0U : slotName == "dkdv" ? 7U : 3U);
         }
         EXPECT_EQ(kernels, expected.rows);
         EXPECT_EQ(kernelCount(slot), expected.rows);
@@ -1067,7 +1068,8 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
                 }
                 if(slotName == "dkdv")
                 {
-                    if(guardedSchedule(kernel) == 2)
+                    const auto policy = guardedSchedule(kernel);
+                    if(policy == 2 || policy == 6 || policy == 7)
                     {
                         ASSERT_EQ(kernel.sources.count("producer"), 1U) << kernel.name;
                         ASSERT_EQ(kernel.sources.count("merge"), 1U) << kernel.name;

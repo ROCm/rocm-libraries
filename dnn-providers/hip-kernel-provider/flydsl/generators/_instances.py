@@ -7436,6 +7436,11 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
                 long_row, priority=long_row.priority + 2,
                 knobs=long_row.knobs | {"gfx1250_long_causal_bshd": 2},
             ))
+            for policy in (6, 7):
+                instances.append(replace(
+                    long_row, priority=long_row.priority + policy - 3,
+                    knobs=long_row.knobs | {"gfx1250_long_causal_bshd": policy},
+                ))
         if kind == "dq":
             instances.append(replace(
                 long_row, priority=long_row.priority + 2,

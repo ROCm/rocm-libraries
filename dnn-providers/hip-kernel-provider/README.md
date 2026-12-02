@@ -135,6 +135,11 @@ off and does not require DVC artifacts for these two engines.
   causal mask. It reads both device lengths, saved O, and FP32 LSE, and
   overwrites all inactive gradients with exact zeros. Other padded shapes
   keep their existing engine order.
+  Plain BF16 D64 MHA at B1/H4,8,16,32 and Sq=Skv=16 uses a preferred
+  single-launch, zero-workspace wave32 WMMA route: separate CTAs own dQ
+  and dK/dV. All data operands must be packed BSHD and FP32 LSE must be
+  contiguous BHSD. Mixed layouts, masks, dropout, and scale tensors decline
+  this short route without changing the existing fallbacks.
 
 Both honor `global.workspace_size_limit` with an internal 16 MiB ceiling.
 Default ordering prefers qualified fast routes and leaves the general
@@ -252,6 +257,12 @@ auditing it. Ordinary generation omits this candidate and preserves the
 incumbent catalog order. Qualification must check the selected kernel ID,
 natural Stats, every gradient, eager/captured replay, workspace and fallback
 on the actual clean-install provider, not only a private code-object replay.
+
+For padded BF16 D111 qualification, add `--include-padded-direct-d111` to
+both generation and `--check`. It emits the packed B4/H8, Sq=Sk=2048,
+unmasked direct row without changing ordinary generation. The source-built
+triplet passed GPU gradient checks but did not beat the retained package;
+do not include the option in the default payload.
 
 The optional `hipkernel:aotriton_sdpa_bwd_gfx1250_decode` pack accelerates
 measured unmasked, packed BSHD BF16 shapes with batch 1, one query token,

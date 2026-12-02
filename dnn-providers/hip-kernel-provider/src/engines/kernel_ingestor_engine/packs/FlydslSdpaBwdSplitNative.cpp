@@ -1038,9 +1038,20 @@ bool matchesLocalSchedule(const MatchContext& context,
 
 constexpr size_t C2_WORKSPACE_CEILING = 33 * 1024 * 1024;
 
-size_t c2PartialBytes(int64_t length)
+unsigned int gradientSplits(int64_t policy)
 {
-    return static_cast<size_t>(length) * 4 * 128 * 2 * 2 * sizeof(float);
+    switch(policy)
+    {
+    case 2: return 2;
+    case 6: return 3;
+    case 7: return 4;
+    default: return 0;
+    }
+}
+
+size_t c2PartialBytes(int64_t length, unsigned int splits = 2)
+{
+    return static_cast<size_t>(length) * 4 * 128 * splits * 2 * sizeof(float);
 }
 
 size_t c2SharedBytes(int64_t length, int64_t heads)
@@ -1240,6 +1251,23 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
                 return false;
             }
             break;
+        case 6:
+        case 7:
+        {
+            const auto length = facts->seqLenQ;
+            const auto heads = facts->numHeads;
+            // Keep these new producers on the measured cap crossover shapes.
+            const bool qualified = (length == 2048 && heads == 32)
+                                   || (*policy == 6 && ((length == 2593 && heads == 36)
+                                                        || (length == 2113 && heads == 28)));
+            if(SLOT != Slot::DKDV || !qualified || !matchesLongCausalBshd(context, *facts, true)
+               || c2SharedBytes(length, heads) + c2PartialBytes(length, gradientSplits(*policy))
+                      > C2_WORKSPACE_CEILING)
+            {
+                return false;
+            }
+            break;
+        }
         case 4:
             if(SLOT != Slot::DQ || facts->numHeads == 48
                || !(facts->seqLenQ == 32768
@@ -2181,7 +2209,9 @@ struct C2Layout
     size_t bytes;
 };
 
-C2Layout c2Layout(const bwd::SdpaBwdProblem& problem, const native::WorkspaceLayout& shared)
+C2Layout c2Layout(const bwd::SdpaBwdProblem& problem,
+                  const native::WorkspaceLayout& shared,
+                  unsigned int splits)
 {
     const auto length = problem.seqLenKv;
     if(length < 2048 || length > 4096 || problem.seqLenQ != length || problem.batch != 1
@@ -2189,11 +2219,11 @@ C2Layout c2Layout(const bwd::SdpaBwdProblem& problem, const native::WorkspaceLay
        || problem.numKvHeads != 4
        || problem.headDimQk != 128 || problem.headDimV != 128 || shared.reduces
        || shared.scratchOffset != c2SharedBytes(length, problem.numHeads)
-       || shared.scratchOffset + c2PartialBytes(length) > C2_WORKSPACE_CEILING)
+       || splits == 0 || shared.scratchOffset + c2PartialBytes(length, splits) > C2_WORKSPACE_CEILING)
     {
         native::failBadParam(ERROR_SCOPE, "C2 shape or workspace outside contract");
     }
-    const auto bytes = c2PartialBytes(length);
+    const auto bytes = c2PartialBytes(length, splits);
     return {shared.scratchOffset, shared.scratchOffset + bytes / 2, bytes};
 }
 
@@ -2235,12 +2265,14 @@ public:
     /// The scratch of this slot only; the shared region is the graph match's `ws.bytes`.
     size_t workspaceBytes(const MatchContext& context,
                           const BoundTokens& /*bound*/,
-                          const KernelDefinition& /*kernel*/) const override
+                          const KernelDefinition& kernel) const override
     {
         if constexpr(C2)
         {
             const auto problem = problemOf(context);
-            return c2Layout(problem, native::workspaceLayout(problem, requestFor(problem))).bytes;
+            const auto policy = flydsl_sdpa::integerMetadata(kernel, "gfx1250_long_causal_bshd");
+            return c2Layout(problem, native::workspaceLayout(problem, requestFor(problem)),
+                            gradientSplits(policy.value_or(0))).bytes;
         }
         if constexpr(SLOT == Slot::DQ)
         {
@@ -2258,18 +2290,16 @@ public:
         auto plan = planFor(SLOT, context, bound, kernel);
         if constexpr(C2)
         {
-            const auto facts = readFacts(bound);
             const auto row = readRow(kernel, SLOT);
-            const auto policy = kernel.metadata.find("gfx1250_long_causal_bshd");
-            if(!facts || !matchesLongCausalBshd(context, *facts, true) || !row
-               || policy == kernel.metadata.end() || std::get_if<int64_t>(&policy->second) == nullptr
-               || std::get<int64_t>(policy->second) != 2
+            const auto policy = flydsl_sdpa::integerMetadata(kernel, "gfx1250_long_causal_bshd");
+            const auto splits = gradientSplits(policy.value_or(0));
+            if(!flydslSdpaBwdSplitKernelMatches<SLOT>(context, bound, kernel) || !row || splits == 0
                || row->blockQ != 32 || row->blockKv != 64 || plan.blockThreads != 256
                || plan.grid.z != 1 || plan.u2)
             {
                 native::failBadParam(ERROR_SCOPE, "C2 invocation outside contract");
             }
-            const auto layout = c2Layout(plan.problem, plan.workspace);
+            const auto layout = c2Layout(plan.problem, plan.workspace, splits);
             plan.c2PartK = layout.partK;
             plan.c2PartV = layout.partV;
             plan.c2Bytes = layout.bytes;
@@ -2278,7 +2308,7 @@ public:
                 _kernelCompiler, _kpackLoader, context, launchKernelDefinition(kernel, "producer"),
                 options, native::signatureOf<C2ProducerArgs>());
             producer.setBlockSize(256, 1, 1);
-            producer.setGridSize(plan.grid.x, plan.grid.y, 2);
+            producer.setGridSize(plan.grid.x, plan.grid.y, splits);
             auto merge = buildIngestorKernelCode(
                 _kernelCompiler, _kpackLoader, context, launchKernelDefinition(kernel, "merge"),
                 options, native::signatureOf<C2MergeArgs>());

@@ -1,7 +1,7 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Compile or audit the dense and padded AOTriton gfx1250 backward pack offline."""
+"""Compile/audit dense and padded backward, including exact BF16 D111 direct dQ."""
 
 from __future__ import annotations
 
@@ -45,6 +45,8 @@ class Variant:
     causal_type: int
     short_dense: bool = False
     padded: bool = False
+    # Exact packed B4/H8/S2048/D111 padded BF16 M64/N32 direct dQ.
+    padded_direct_d111: bool = False
     compact_fp32: bool = False
     # Exact packed BSHD S512 cohorts: 1 = H8/D128, 2 = H16/D32.
     compact_fp32_case: int = 0
@@ -63,6 +65,8 @@ class Variant:
         return 16 if wide else 32
 
     def stage_block(self, stage: str) -> int:
+        if self.padded_direct_d111 and stage == "dq":
+            return 64
         if self.long_dense:
             if stage == "prep":
                 return 128
@@ -77,6 +81,8 @@ class Variant:
         return 64 if self.short_dense and stage == "dq" else self.block
 
     def options(self, stage: str) -> dict[str, int]:
+        if self.padded_direct_d111 and stage == "dkdv":
+            return OPTIONS | {"waves_per_eu": 0}
         if self.long_dense and not self.causal_type and stage == "dkdv":
             return OPTIONS | {"waves_per_eu": 1}
         return OPTIONS
@@ -84,6 +90,8 @@ class Variant:
     @property
     def name(self) -> str:
         stem = f"attn_bwd_{self.dtype}_d{self.head_dim_max}_c{self.causal_type}"
+        if self.padded_direct_d111:
+            return stem + "_padded_direct_d111"
         if self.short_dense:
             return stem + "_short_dense"
         if self.rect_q:
@@ -98,6 +106,8 @@ class Variant:
 
     def filename(self, stage: str) -> str:
         # Preprocessing is identical for all three causal modes.
+        if self.padded_direct_d111 and stage == "prep":
+            return replace(self, padded_direct_d111=False).filename(stage)
         if stage == "prep" and self.long_dense and (self.long_dense != 1 or self.causal_type):
             return replace(self, long_dense=1, causal_type=0).filename(stage)
         stem = (
@@ -110,6 +120,8 @@ class Variant:
         return f"{stem}_{stage}.hsaco"
 
     def symbol(self, stage: str) -> str:
+        if self.padded_direct_d111 and stage != "prep":
+            return SYMBOLS[stage] + "_padded_direct_d111"
         if self.long_dense and stage == "prep":
             return "bwd_preprocess_long_dense"
         if stage != "prep":
@@ -120,7 +132,7 @@ class Variant:
         return SYMBOLS[stage]
 
 
-def variants(include_long_dense: bool = False) -> list[Variant]:
+def variants(include_long_dense: bool = False, include_padded_direct_d111: bool = False) -> list[Variant]:
     lowp = ("bf16", "fp16")
     widths = (32, 64, 128, 256)
     dense = [Variant(*args) for args in product((*lowp, "fp32"), widths, range(3))]
@@ -140,7 +152,8 @@ def variants(include_long_dense: bool = False) -> list[Variant]:
             Variant("bf16", 256, 2, long_dense=2),
             *(Variant("bf16", 128, 0, long_dense=k) for k in (4, 5)),
         ] if include_long_dense else []
-    )
+    ) + ([Variant("bf16", 128, 0, padded=True, padded_direct_d111=True)]
+         if include_padded_direct_d111 else [])
 
 
 def _params(row: Variant, stage: str) -> dict[str, str]:
@@ -286,7 +299,7 @@ def _input_digest() -> str:
     return digest.hexdigest()
 
 
-def _source_provenance(include_long_dense: bool = False) -> dict:
+def _source_provenance(include_long_dense: bool = False, include_padded_direct_d111: bool = False) -> dict:
     return {
         "aotriton_commit": "ebcd732348ed216d98e71a18c0ae341c7742a935",
         "triton_version": common.TRITON_VERSION,
@@ -302,14 +315,18 @@ def _source_provenance(include_long_dense: bool = False) -> dict:
             if include_long_dense
             else {}
         ),
+        **({"padded_direct_d111_compile_options": {
+            stage: Variant("bf16", 128, 0, padded=True, padded_direct_d111=True).options(stage)
+            for stage in SYMBOLS
+        }} if include_padded_direct_d111 else {}),
         "disable_line_info": True,
         "inputs_sha256": _input_digest(),
     }
 
 
-def _provenance(include_long_dense: bool = False) -> dict:
+def _provenance(include_long_dense: bool = False, include_padded_direct_d111: bool = False) -> dict:
     info = common._provenance()
-    return _source_provenance(include_long_dense) | {
+    return _source_provenance(include_long_dense, include_padded_direct_d111) | {
         key: info[key]
         for key in ("amd_codegen_revision", "triton_distribution_record_sha256")
     }
@@ -354,6 +371,13 @@ def _compile(job: tuple[Variant, str]) -> tuple[bytes, dict]:
             f"{row.filename(stage)}: Python entrypoint does not agree with the native ABI"
         )
     attrs = {}
+    if row.padded_direct_d111 and stage != "prep":
+        # Match the validated direct prototype's FP32 statistics alignment.
+        attrs = {
+            (i,): [("tt.divisibility", 16)]
+            for i, name in enumerate(signature)
+            if name in ("L", "Delta")
+        }
     if row.long_dense:
         # Native dispatch verifies every operand base. Gradient matching also
         # proves packed BSHD row pitches; O/Stats retain their prep strides.
@@ -425,6 +449,11 @@ def _documents(rows: list[Variant], objects: dict[str, dict]) -> dict:
                     "block_n": row.stage_block("dkdv"),
                     "block_size": THREADS,
                     **(
+                        {"padded_direct_d111": 1}
+                        if row.padded_direct_d111
+                        else {}
+                    ),
+                    **(
                         {"compact_fp32_case": row.compact_fp32_case}
                         if row.compact_fp32_case
                         else {}
@@ -440,7 +469,8 @@ def _documents(rows: list[Variant], objects: dict[str, dict]) -> dict:
                     },
                 },
                 "priority": 512 - row.head_dim_max
-                + int(bool(row.short_dense or row.compact_fp32 or row.compact_fp32_case or row.long_dense))
+                + int(bool(row.short_dense or row.compact_fp32 or row.compact_fp32_case
+                           or row.long_dense or row.padded_direct_d111))
                 + int(bool(row.rect_q)),
             }
         )
@@ -465,6 +495,7 @@ def _documents(rows: list[Variant], objects: dict[str, dict]) -> dict:
                             "compact_fp32_case",
                             "long_dense",
                             "prep_rows",
+                            "padded_direct_d111",
                         ],
                         "bindings": {},
                         "vocabulary": {},
@@ -476,9 +507,10 @@ def _documents(rows: list[Variant], objects: dict[str, dict]) -> dict:
     }
 
 
-def generate(root: Path, jobs: int, include_long_dense: bool = False) -> None:
-    toolchain = _provenance(include_long_dense)
-    rows = variants(include_long_dense)
+def generate(root: Path, jobs: int, include_long_dense: bool = False,
+             include_padded_direct_d111: bool = False) -> None:
+    toolchain = _provenance(include_long_dense, include_padded_direct_d111)
+    rows = variants(include_long_dense, include_padded_direct_d111)
     output = root / OP / ARCH
     if output.exists():
         raise GenerationError(
@@ -517,7 +549,7 @@ def generate(root: Path, jobs: int, include_long_dense: bool = False) -> None:
     print(f"wrote {len(objects)} verified code objects and {common.KDP} to {output}")
 
 
-def check(root: Path, include_long_dense: bool = False) -> None:
+def check(root: Path, include_long_dense: bool = False, include_padded_direct_d111: bool = False) -> None:
     output = root / OP / ARCH
     manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
     if (manifest.get("manifest_version"), manifest.get("arch"), manifest.get("op")) != (
@@ -527,7 +559,8 @@ def check(root: Path, include_long_dense: bool = False) -> None:
     ):
         raise GenerationError(f"{output}: incorrect manifest identity")
     toolchain = manifest["toolchain"]
-    if any(toolchain.get(k) != v for k, v in _source_provenance(include_long_dense).items()):
+    if any(toolchain.get(k) != v for k, v in
+           _source_provenance(include_long_dense, include_padded_direct_d111).items()):
         raise GenerationError(
             f"{output}: stale or inconsistent source/compiler provenance"
         )
@@ -535,7 +568,7 @@ def check(root: Path, include_long_dense: bool = False) -> None:
         r"[0-9a-f]{64}", toolchain.get("triton_distribution_record_sha256", "")
     ):
         raise GenerationError(f"{output}: missing wheel/codegen provenance")
-    rows = variants(include_long_dense)
+    rows = variants(include_long_dense, include_padded_direct_d111)
     jobs = _jobs(rows)
     records = manifest["objects"]
     if [row.filename(stage) for row, stage in jobs] != [
@@ -586,6 +619,11 @@ def main() -> int:
         action="store_true",
         help="include the narrow BF16 D128 B1 MHA candidate for private qualification",
     )
+    parser.add_argument(
+        "--include-padded-direct-d111",
+        action="store_true",
+        help="include the exact padded D111 candidate in a qualification pack",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--list", action="store_true", help="list variant names without Triton"
@@ -601,24 +639,25 @@ def main() -> int:
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
+    cohort = (args.include_long_dense, args.include_padded_direct_d111)
     try:
         if args.list:
-            print("\n".join(row.name for row in variants(args.include_long_dense)))
+            print("\n".join(row.name for row in variants(*cohort)))
         elif args.check:
-            check(args.out_dir, args.include_long_dense)
+            check(args.out_dir, *cohort)
         elif args.probe:
             row = next(
-                (r for r in variants(args.include_long_dense) if r.name == args.probe), None
+                (r for r in variants(*cohort) if r.name == args.probe), None
             )
             if row is None:
                 parser.error(f"unknown variant {args.probe!r}; use --list")
-            _provenance(args.include_long_dense)
+            _provenance(*cohort)
             print(
                 common._dump({stage: _compile((row, stage))[1] for stage in SYMBOLS}),
                 end="",
             )
         else:
-            generate(args.out_dir, args.jobs, args.include_long_dense)
+            generate(args.out_dir, args.jobs, *cohort)
     except (
         GenerationError,
         common.HkpPackError,

@@ -48,6 +48,8 @@ _SYMBOLS = {
     "tailzero": "fmha_bwd_tailzero_gfx11_kernel_0",
     "c2_producer": "fmha_bwd_dkdv_c2_gfx1250_kernel_0",
     "c2_merge": "fmha_bwd_c2_merge_gfx1250",
+    "c3_merge": "fmha_bwd_c2_merge_gfx1250",
+    "c4_merge": "fmha_bwd_c2_merge_gfx1250",
 }
 _FP32_SYMBOLS = {
     "prep": "fmha_bwd_prep_f32_gfx11_kernel_0",
@@ -86,7 +88,7 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
     rows = []
     for instance in instances_for(op, env.TARGET):
         policy = instance.knobs.get("gfx1250_long_causal_bshd", 0)
-        guarded = policy in (1, 2, 3, 4)
+        guarded = policy in (1, 2, 3, 4, 6, 7)
         lookup = replace(instance, knobs=instance.knobs | {"padded": 1}) if guarded else instance
         spec = pins[_functional_key(lookup, min(instance.knobs["head_dim"], 256))]
         if guarded:
@@ -132,7 +134,7 @@ def cohort_digest(op: str) -> str:
 
 def companion_specs(op: str) -> tuple[str, ...]:
     if op == "sdpa_bwd_dkdv":
-        return ("c2_merge,bf16;arch=gfx1250",)
+        return tuple(f"c{count}_merge,bf16;arch=gfx1250" for count in (2, 3, 4))
     if op != "sdpa_bwd_dq":
         return ()
     return tuple(
@@ -147,7 +149,7 @@ def _expected_arguments(kind: str) -> tuple[tuple, int, list[dict]]:
         signature, _, args = _expected_arguments("dkdv")
         extra = (("global_buffer", 8, 440), ("global_buffer", 8, 448))
         return signature + extra, 456, args + arg_records(("part_k", "part_v"), extra)
-    if kind == "c2_merge":
+    if kind in ("c2_merge", "c3_merge", "c4_merge"):
         names = ("partK", "partV", "dk", "dv", "batchK", "headK", "rowK",
                  "batchV", "headV", "rowV", "scale", "length")
         signature = tuple(("global_buffer" if i < 4 else "by_value", 8, i * 8)
@@ -160,7 +162,7 @@ def _expected_arguments(kind: str) -> tuple[tuple, int, list[dict]]:
 
 
 def _threads(kind: str, knobs: dict) -> int:
-    if kind == "c2_merge":
+    if kind in ("c2_merge", "c3_merge", "c4_merge"):
         return 128
     if kind == "c2_producer":
         return 256
@@ -178,7 +180,7 @@ def verify_record(
     kind: str, record: dict, blob: bytes, described: dict, where: str
 ) -> None:
     """Check every slot or companion against the native dispatch wire contract."""
-    if kind == "dkdv" and record.get("knobs", {}).get("gfx1250_long_causal_bshd") == 2:
+    if kind == "dkdv" and record.get("knobs", {}).get("gfx1250_long_causal_bshd") in (2, 6, 7):
         kind = "c2_producer"
     verify_target(blob, described, where)
     signature, size, args = _expected_arguments(kind)
@@ -338,7 +340,9 @@ def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *,
     elif policy == 5:
         launch = builder(meta, knobs, runtime_axes=(), native_k32=True)
     elif split_kv:
-        launch = builder(meta, knobs, runtime_axes=(), split_kv=True)
+        # Keep the legacy C2 call intact; C3/C4 use the identical producer ABI.
+        split_options = {"split_count": policy - 3} if policy in (6, 7) else {}
+        launch = builder(meta, knobs, runtime_axes=(), split_kv=True, **split_options)
     else:
         launch = builder(meta, knobs, runtime_axes=())
     hints = abi._hints_of(mod, spec)
@@ -348,7 +352,7 @@ def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *,
     return launch, hints, knobs
 
 
-def _compile_c2_merge() -> tuple[bytes, dict]:
+def _compile_c2_merge(kind: str) -> tuple[bytes, dict]:
     sdk = Path(os.environ["ROCM_PATH"])
     src = env.KERNELS_SRC_DIR / "kernels/attention_bwd_gfx1250/c2_merge.hip"
     with tempfile.TemporaryDirectory(prefix="flydsl-c2-merge-") as scratch:
@@ -356,18 +360,19 @@ def _compile_c2_merge() -> tuple[bytes, dict]:
         obj = Path(scratch) / "merge.hsaco"
         subprocess.run([str(sdk / "llvm/bin/clang++"), "-x", "hip", "--cuda-device-only",
                         "--offload-arch=gfx1250", "-O3", "-fno-fast-math", "-ffp-contract=off",
-                        f"--rocm-path={sdk}", str(src), "-o", str(bundle)], check=True)
+                        f"--rocm-path={sdk}", f"-DHIPDNN_BWD_GRADIENT_SPLITS={kind[1]}",
+                        str(src), "-o", str(bundle)], check=True)
         subprocess.run([str(sdk / "llvm/bin/clang-offload-bundler"), "--type=o",
                         f"--input={bundle}", "--targets=hipv4-amdgcn-amd-amdhsa--gfx1250",
                         f"--output={obj}", "--unbundle"], check=True)
         blob = obj.read_bytes()
     _, size, args = _expected_arguments("c2_merge")
     symbol = _SYMBOLS["c2_merge"]
-    record = dict(spec=companion_specs("sdpa_bwd_dkdv")[0], dtype="bf16",
-                  file="sdpa_bwd_dkdv_c2_merge.hsaco", symbol=symbol, args=args,
+    record = dict(spec=f"{kind},bf16;arch=gfx1250", dtype="bf16",
+                  file=f"sdpa_bwd_dkdv_{kind}.hsaco", symbol=symbol, args=args,
                   kernarg_segment_size=size, block=[128, 1, 1], sha256=sha256(blob),
                   bytes=len(blob), **verify_launch(blob, symbol, 128, str(src)))
-    verify_record("c2_merge", record, blob, describe(blob, str(src)), str(src))
+    verify_record(kind, record, blob, describe(blob, str(src)), str(src))
     return blob, record
 
 
@@ -377,16 +382,16 @@ def _compile(task: tuple) -> tuple[bytes, dict]:
     from flydsl.compiler.kernel_function import CompilationContext
 
     kind, dtype, instance, spec = task
-    if kind == "c2_merge":
-        return _compile_c2_merge()
+    if kind in ("c2_merge", "c3_merge", "c4_merge"):
+        return _compile_c2_merge(kind)
     policy = instance.knobs.get("gfx1250_long_causal_bshd", 0) if instance else 0
-    split_kv = policy == 2
+    split_kv = policy in (2, 6, 7)
     label = instance.name if instance else f"{kind},{dtype};arch={env.TARGET}"
     try:
         tile = instance.knobs["head_dim"] if instance is not None else None
         launch, hints, tuning = _launcher(
             kind, dtype, spec, tile=tile,
-            transpose_load=policy in (1, 2, 3, 4),
+            transpose_load=policy in (1, 2, 3, 4, 6, 7),
             split_kv=split_kv, policy=policy,
         )
         jit = launch if isinstance(launch, JitFunction) else abi._single_jit(launch)

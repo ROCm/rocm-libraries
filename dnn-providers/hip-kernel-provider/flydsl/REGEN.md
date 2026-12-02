@@ -711,6 +711,11 @@ keep their existing schedule for policy `gfx1250_long_causal_bshd=1`.
 Policy 2 is the two-launch C2 row, restricted to B1, Hkv=Hv=4,
 Hq=24–40 in multiples of four, and square S2048–4096, subject to the
 33 MiB total cap. Policy 3 emits the scoped unsplit fallback and dQ.
+Policies 6 and 7 generate C3 and C4 producer/merge pairs. Both serve
+B1/H32/Hkv4 at S2048. C3 additionally serves H36/Hkv4 at S2593
+and H28/Hkv4 at S2113 under the same packed top-left contract.
+At S2048 the cap can select C4, C3, C2, then unsplit;
+each split uses disjoint FP32 planes and a fixed-order merge.
 
 Policy 4 selects the four-wave M64/N32 dQ with native K32 score contractions
 and two TDM staging slots. It serves the policy-1 contract at S32768

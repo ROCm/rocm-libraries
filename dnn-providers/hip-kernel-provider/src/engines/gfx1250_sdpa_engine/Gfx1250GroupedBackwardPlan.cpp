@@ -882,6 +882,10 @@ private:
 
 std::optional<BackwardPreview> previewBackward(const MatchContext& context, size_t cap)
 {
+    if(shortMhaBackwardWorkspace(context))
+    {
+        return BackwardPreview{BackwardTier::ShortMha, 0};
+    }
     if(const auto problem = matchSingleVisible(context))
     {
         return BackwardPreview{problem->g.paddedMha ? BackwardTier::PaddedSingleVisibleKey
@@ -906,6 +910,10 @@ std::optional<BackwardPreview> previewBackward(const MatchContext& context, size
 
 std::unique_ptr<Plan> makeBackwardPlan(const MatchContext& context, size_t cap)
 {
+    if(auto plan = makeShortMhaBackwardPlan(context))
+    {
+        return plan;
+    }
     if(auto problem = matchSingleVisible(context))
     {
         const device::ScopedDevice bind(context.deviceId);

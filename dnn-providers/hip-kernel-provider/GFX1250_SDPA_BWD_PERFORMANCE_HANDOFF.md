@@ -262,6 +262,17 @@ M64/N32 dQ passed poisoned eager/replay and zero-tail checks, and measured
 See `d111-active-direct/seed{4,5,6}.json`. This is a qualified experiment
 on one graph, not an installed-provider dispatch change.
 
+**Prototype integration smoke:** `bwd-integrated-c234-final` uses
+source-generated rows and the provider's actual workspace knob. At S2048,
+the exact C4 cap and one-byte-below boundaries selected C4, C3, C2, and
+unsplit in order on two seeds; C4 reached 1.74× stock. The S2113/H28 and
+S2593/H36 holdouts selected C3 at 1.57–1.58× and 1.79× stock. Native short
+MHA passed eight installed cases (H4/8/16/32, two seeds) at zero workspace
+with saved-state gradient checks and poisoned replay. The hosted D111 port
+is available via `--include-padded-direct-d111`, but its three-seed
+integrated result was 0.90–0.99× stock so it does not replace the default.
+The 518-graph headline above predates these integrations.
+
 ## 1. Where the gap actually is
 
 All ratios below are stock/provider; larger is better. They are geometric means of **per-graph ratios**, not ratios of aggregate times. Compare each direction to its own stock run. Retained evidence root: `R=$HOME/gpu3-cutover/gfx1250-sdpa-tuning/results`.

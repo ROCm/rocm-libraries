@@ -362,6 +362,25 @@ bool shortDenseShape(const Problem& problem)
            && packed(p.dQ) && packed(p.dK) && packed(p.dV);
 }
 
+bool paddedDirectD111Shape(const Problem& problem)
+{
+    const auto& p = problem.bwd;
+    if(!p.paddingMask || p.dtype != DataType::BFLOAT16 || problem.causalType != 0
+       || p.batch != 4 || p.numHeads != 8 || p.numKvHeads != 8 || p.numVHeads != 8
+       || p.seqLenQ != 2048 || p.seqLenKv != 2048 || p.headDimQk != 111 || p.headDimV != 111)
+    {
+        return false;
+    }
+    // The direct dQ source uses the validated packed BSHD offsets. Retain
+    // the exact fixture layouts for the shared padded prep and dK/dV too.
+    const auto packed = [](const bwd::Strides& s) {
+        return s.batch == 1818624 && s.head == 111 && s.seq == 888;
+    };
+    return packed(p.q) && packed(p.k) && packed(p.v) && packed(p.o) && packed(p.dO)
+           && packed(p.dQ) && packed(p.dK) && packed(p.dV)
+           && p.stats.batch == 16384 && p.stats.head == 2048 && p.stats.seq == 1;
+}
+
 constexpr int64_t RECT_Q985_MODE = 4;
 constexpr int64_t RECT_Q1024_MODE = 5;
 
@@ -543,6 +562,23 @@ std::optional<SharedBytes>
         compactCase = *value;
     }
 
+    static const std::string s_paddedDirectField = "padded_direct_d111";
+    const auto direct = kernel.metadata.find(s_paddedDirectField);
+    bool paddedDirect = false;
+    if(direct != kernel.metadata.end())
+    {
+        const auto* value = std::get_if<int64_t>(&direct->second);
+        if(value == nullptr || (*value != 0 && *value != 1))
+        {
+            return std::nullopt;
+        }
+        paddedDirect = *value == 1;
+    }
+    if(paddedDirect
+       && (longDense || compactCase != 0 || *blockM != 64 || !paddedDirectD111Shape(problem)))
+    {
+        return std::nullopt;
+    }
     if(longDense)
     {
         if(compactCase != 0 || *blockM != longQTile || !longDenseShape(problem, *mode))
@@ -557,7 +593,7 @@ std::optional<SharedBytes>
             return std::nullopt;
         }
     }
-    else if(*blockM != tile && !(*blockM == 64 && shortDenseShape(problem))
+    else if(!paddedDirect && *blockM != tile && !(*blockM == 64 && shortDenseShape(problem))
             && !(*blockM == 32 && compactFp32Shape(problem)))
     {
         return std::nullopt;
@@ -1403,8 +1439,9 @@ bool shouldPreferDenseAotritonBwd(const MatchContext& context)
                                && p.headDimQk == 256 && p.numHeads == 32 && p.numKvHeads == 2
                                && s == 1024 && p.seqLenKv == 131072 && longDenseShape(*problem, 2);
     const auto rectMode = rectangularLongMode(*problem);
+    const bool directD111 = paddedDirectD111Shape(*problem);
     if(!shortDense && !longDense && !longGqa && !wideBatch && !causal128 && !causal256
-       && !bottomRight256 && rectMode == 0)
+       && !bottomRight256 && !directD111 && rectMode == 0)
     {
         return false;
     }
@@ -1412,6 +1449,7 @@ bool shouldPreferDenseAotritonBwd(const MatchContext& context)
         = rectMode == RECT_Q985_MODE ? "attn_bwd_bf16_d128_c0_rect_q985_kv62208"
           : rectMode == RECT_Q1024_MODE ? "attn_bwd_bf16_d128_c0_rect_q1024_kv62208"
           : shortDense ? "attn_bwd_bf16_d64_c0_short_dense"
+          : directD111 ? "attn_bwd_bf16_d128_c0_padded_direct_d111"
           : longDense ? "attn_bwd_bf16_d128_c0_long_dense"
           : longGqa ? "attn_bwd_bf16_d128_c0_long_gqa"
           : wideBatch ? "attn_bwd_bf16_d128_c0_long_wide_batch"
@@ -1437,7 +1475,8 @@ bool shouldPreferDenseAotritonBwd(const MatchContext& context)
             {
                 if(kernel.name == preferredName
                    && (shortDense ? intMetadataEquals(kernel, "block_m", 64)
-                                  : intMetadataEquals(kernel, "long_dense", preferredMode))
+                       : directD111 ? intMetadataEquals(kernel, "padded_direct_d111", 1)
+                                    : intMetadataEquals(kernel, "long_dense", preferredMode))
                    && matchKernel(context, *problem, kernel).has_value())
                 {
                     return true;
