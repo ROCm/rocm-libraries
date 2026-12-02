@@ -18,7 +18,7 @@ local v = jitkc.epilogue("c", d:extract(r), {m = row, n = col})         -- on th
 ```
 
 - `coords` must give every coordinate the descriptor lists for that hook (missing one is an error).
-  Lua numbers are accepted and become `i32`.
+  jkl numbers are accepted and become `i32`.
 - `valid` (optional `i1`): where false, the hook returns the **input value unchanged** (`select(valid, f(v), v)`)
   and tensor operands read element 0 instead of an unchecked address. It does not zero anything:
   make padded/out-of-tile values zero yourself before the hook (conv does `select(ok, xv, 0)`), and the hook

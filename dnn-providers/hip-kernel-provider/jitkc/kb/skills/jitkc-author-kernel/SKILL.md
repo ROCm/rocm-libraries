@@ -1,6 +1,6 @@
 ---
 name: jitkc-author-kernel
-description: Write a new jitkc kernel - a descriptor (.jitkcd.json) with params, knobs, constraints, applicability, launch and fusion hooks, a Lua kernel file (.jitkc), and a GPU correctness test against a CPU reference. Use when asked to add, create or write a jitkc kernel or operation.
+description: Write a new jitkc kernel - a descriptor (.jitkcd.json) with params, knobs, constraints, applicability, launch and fusion hooks, a jkl kernel file (.jitkc), and a GPU correctness test against a CPU reference. Use when asked to add, create or write a jitkc kernel or operation.
 ---
 
 # Author a jitkc kernel
@@ -73,7 +73,7 @@ kernels in `B/kernels/` are optional extra examples.
    `nice -n 10 ninja -C $BUILD -j1 jitkc_test_<name>`. Give the test an env-driven timing mode (sizes, knob JSON) so the
    optimize skill can reuse it as the timing harness.
 6. **Run**: `flock /tmp/jitkc-gpu.lock $BUILD/jitkc_test_<name> B/kernels gfx1151` (small correctness runs < 2 s may skip the lock).
-7. If the language blocked you, prefer a small additive `jitkc.*` function in `src/front/lua_front.cpp` (then update
+7. If the language blocked you, prefer a small additive `jitkc.*` function in `src/front/jkl_front.cpp` (then update
    `kb/language/reference.md` and run `python3 B/kb/tools/check_reference.py`); one-off instructions go through
    `jitkc.intrinsic`.
 

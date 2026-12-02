@@ -17,11 +17,10 @@ the [design](design.md).
 | [`tests/`](#tests) | The compiler and standard-library tests, with their own test kernels in `tests/kernels/` |
 | [`examples/`](#examples) | Example kernels and small programs that use the C API |
 | [`cmake/`](#cmake) | The CMake package (`find_package(jitkc)`), its functions, test registration and the library's export list |
-| [`third_party/`](#third_party) | Vendored Lua 5.4 (with `JITKC_FRONTEND=lua`) |
 | [`kernels/`](#kernels) | A separate kernel tree: native kernels by operation family |
 | [`ported/`](#ported) | A separate, temporary kernel tree: kernels brought in from other projects |
 
-The first ten are jitkc: the compiler, the standard library, the knowledge base and the operation library, with
+The first nine are jitkc: the compiler, the standard library, the knowledge base and the operation library, with
 their tools, tests and examples. `kernels/` and `ported/` are kernel trees built against jitkc through its CMake package, as a
 tree in another repository would be ([design §3](design.md#3-separate-parts-and-kernels-outside-them)). Nothing in
 the first ten refers to them, and jitkc builds and passes its tests without them.
@@ -47,8 +46,8 @@ kernel file (.jitkc) ──────────────┘    ▲
 |---|---|---|
 | `desc/` | Parses and validates descriptors; the one expression language used for constraints, applicability, parameter facts and launch formulas; the target table | `descriptor.{h,cpp}`, `expr.{h,cpp}` |
 | `ir/` | BIR, jitkc's kernel intermediate representation: typed SSA values in structured regions, one kernel per module, with a verifier, a printer for the readable text form, and the size limits that bound compile time | `ir.{h,cpp}` |
-| `front/` | The front end. It runs a kernel file's `code:` section in a sandboxed interpreter state that sees the descriptor's parameters, the knob values, the target facts and the `jitkc` builder, and builds BIR. Language control flow runs at compile time; device control flow is built with `jitkc.if_` and `jitkc.for_` | `lua_front.cpp` |
-| `jkl/` | jkl, the kernel language's interpreter ([kb/language/jkl.md](../kb/language/jkl.md)): lexer, parser, evaluator, the base / table / string / math libraries, and the embedding API the front end calls | `parse.cpp`, `interp.cpp`, `capi.cpp`, `lua_api.h` |
+| `front/` | The front end. It runs a kernel file's `code:` section in a sandboxed interpreter state that sees the descriptor's parameters, the knob values, the target facts and the `jitkc` builder, and builds BIR. Language control flow runs at compile time; device control flow is built with `jitkc.if_` and `jitkc.for_` | `jkl_front.cpp` |
+| `jkl/` | jkl, the kernel language's interpreter ([kb/language/jkl.md](../kb/language/jkl.md)): lexer, parser, evaluator, the base / table / string / math libraries, and the embedding API the front end calls | `parse.cpp`, `interp.cpp`, `capi.cpp`, `api.h` |
 | `core/` | The compile pipeline: resolving knobs, the fusion request and imported modules; the content key; generation (front end to verified BIR); the fusion emitter that fills every hook; the per-target table of allowed intrinsics | `compiler.{h,cpp}`, `generate.cpp`, `fusion.{h,cpp}`, `modules.{h,cpp}`, `intrinsics.{h,cpp}` |
 | `codegen/` | BIR to LLVM IR through the LLVM C API, optimization and object emission; the final link through comgr, with comgr's environment pinned; the toolchain identity in the content key; reading the code object's metadata note without LLVM | `llvm_emit.cpp`, `backend.{h,cpp}`, `toolchain.{h,cpp}`, `amdgpu_metadata.{h,cpp}` |
 | `runtime/` | The HIP runtime, loaded on the first launch (`dlopen` / `LoadLibrary`), never linked: the entry points `jitkcLaunch` and `jitkcArtifactPrepare` call | `hip_runtime.{h,cpp}` |
@@ -63,11 +62,11 @@ The sources build into two static libraries, and the split is what keeps LLVM ou
 
 | Library | Contents | Links LLVM? | Linked into |
 |---|---|---|---|
-| `jitkc_client` | The C API, the worker client and pool, descriptor parsing and expressions, BIR types, fusion requests, module resolution, the content key, launch helpers and `jitkcLaunch` (HIP loaded at run time), the in-process caches | **No** (no LLVM, comgr, Lua or HIP) | `libjitkc` (the shared library), and any host that embeds the C API, such as hipDNN's kernel provider |
-| `jitkc_compiler` | The front end (with `jitkc_jkl`, or Lua), generation, the intrinsic table and all of `codegen/` | **Yes** (the LLVM C API and comgr, both shared libraries) | `jitkc-worker`, `jitkc`, and test and parity tools |
+| `jitkc_client` | The C API, the worker client and pool, descriptor parsing and expressions, BIR types, fusion requests, module resolution, the content key, launch helpers and `jitkcLaunch` (HIP loaded at run time), the in-process caches | **No** (no LLVM, comgr or HIP) | `libjitkc` (the shared library), and any host that embeds the C API, such as hipDNN's kernel provider |
+| `jitkc_compiler` | The front end (with `jitkc_jkl`), generation, the intrinsic table and all of `codegen/` | **Yes** (the LLVM C API and comgr, both shared libraries) | `jitkc-worker`, `jitkc`, and test and parity tools |
 
 `libjitkc` is `jitkc_client` as a shared library. A test (`jitkc_client_no_llvm`) checks that it needs
-no LLVM, comgr or Lua symbols and links no GPU runtime. Every compile requested through it runs in `jitkc-worker`.
+no LLVM or comgr symbols and links no GPU runtime. Every compile requested through it runs in `jitkc-worker`.
 
 Code generation uses only LLVM's C API, and comgr only for the final link
 ([design](design.md#4-code-generation-through-the-llvm-c-api)). A test (`jitkc_worker_linkage`) checks that
@@ -98,7 +97,7 @@ with the knowledge-base tools and policy files they read) and take a build direc
 
 ## `std/`
 
-The standard library, written in the kernel language (Lua modules that call the `jitkc` builder). Kernels
+The standard library, written in the kernel language (jkl modules that call the `jitkc` builder). Kernels
 import modules with `jitkc.import("std.<name>")`. There are 35 modules, 34 of them in five layers, from target atoms (L0)
 to complete blocks (L4); [design §13](design.md#13-the-standard-library-is-layered-and-reuse-is-measured)
 describes the layering and its rules.
@@ -241,13 +240,6 @@ with HIP, and saves and reloads an artifact. The [C API guide](c-api.md) walks t
 
 The jitkc build defines the same targets (as aliases), variables and functions, so a kernel tree added with
 `add_subdirectory` sees exactly what `find_package(jitkc)` gives it.
-
-## `third_party/`
-
-`third_party/lua/` is Lua 5.4.7, vendored unmodified (`*.c` and `*.h` only; see `VENDORED.txt`). With
-`-DJITKC_FRONTEND=lua` it runs kernel code instead of jkl: it is compiled as C++, so a Lua error unwinds as a C++
-exception, and it is linked only into the compiler library. The tests also build it into
-`jitkc_jkl_mock_oracle`, the reference that `jitkc_jkl_differential` compares jkl with.
 
 ## Build outputs
 

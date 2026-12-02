@@ -5,7 +5,7 @@
 
 Every `jitkc.*` function, value method and `target.*` fact registered in jkl_front.cpp must appear in
 reference.md (as `jitkc.<name>`, `:<name>(` / `v:<name>` or a target fact name). Exit 1 and list the
-missing names otherwise. Run after any change to the Lua API:
+missing names otherwise. Run after any change to the `jitkc` builder API:
 
   python3 kb/tools/check_reference.py            # from the jitkc root
 """

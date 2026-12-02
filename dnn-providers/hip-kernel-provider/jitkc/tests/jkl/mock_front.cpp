@@ -885,7 +885,7 @@ int main(int argc, char** argv)
     std::string err;
     if(jklL_loadbuffer(l, padded.data(), padded.size(), chunk.c_str()) != JKL_OK)
     {
-        err = "lua: " + errText();
+        err = "jkl: " + errText();
     }
     else if(jkl_pcall(l, 0, 0, -2) != JKL_OK)
     {

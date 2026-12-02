@@ -91,7 +91,7 @@ All under [`dnn-providers/hip-kernel-provider/jitkc/kb/skills/`](dnn-providers/h
 
 | Skill | Use it when |
 | --- | --- |
-| `jitkc-author-kernel` | Adding, creating or writing a jitkc kernel or operation: descriptor, Lua kernel file and GPU correctness test. |
+| `jitkc-author-kernel` | Adding, creating or writing a jitkc kernel or operation: descriptor, jkl kernel file and GPU correctness test. |
 | `jitkc-inspect` | Reading what jitkc built for a kernel (BIR, LLVM IR, ISA, resources) to answer codegen questions without a GPU. |
 | `jitkc-optimize-kernel` | Optimizing, speeding up or tuning a jitkc kernel in bounded, recorded rounds. |
 | `jitkc-port-kernel` | Porting, translating or re-implementing an existing GPU kernel (HIP C++, FlyDSL, another DSL) in jitkc. |

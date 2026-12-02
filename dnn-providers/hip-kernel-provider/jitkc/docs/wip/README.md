@@ -23,7 +23,7 @@ direction before the design settles.
 |---|---|
 | [Plan](plan.md) | **Start here.** See the goal, the MVP that lands jitkc in rocm-libraries, the new convolutions that follow it, and the longer-term phases, each with its gate |
 | [Status](status.md) | See what works today, and what is not yet validated |
-| [Open decisions](open-decisions.md) | Find each open decision, including the kernel language (embedded Lua), with its options and the current recommendation |
+| [Open decisions](open-decisions.md) | Find each open decision, with its options and the current recommendation |
 | [Requirements](requirements.md) | Review what jitkc must and should do as it grows: platform, targets, safety, interface, fusion, coverage and authoring |
 | [Testing strategy](testing-strategy.md) | Review how the compiler, standard library, kernels and integrations are tested, the smoke, wide and full tiers, and the testing work still needed |
 | [Standard library design](std-library-design.md) | Understand the purpose, structure and rules of the standard library (`std/`), and its plan |

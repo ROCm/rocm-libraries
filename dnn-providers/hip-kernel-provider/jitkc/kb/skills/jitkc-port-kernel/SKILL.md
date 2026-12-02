@@ -1,6 +1,6 @@
 ---
 name: jitkc-port-kernel
-description: Port an existing GPU kernel (HIP C++, a FlyDSL kernel, another DSL's kernel) to a jitkc descriptor + Lua kernel file, keeping its numerics and matching or beating its speed. Use when asked to port, translate, re-implement or bring over a kernel into jitkc.
+description: Port an existing GPU kernel (HIP C++, a FlyDSL kernel, another DSL's kernel) to a jitkc descriptor + jkl kernel file, keeping its numerics and matching or beating its speed. Use when asked to port, translate, re-implement or bring over a kernel into jitkc.
 ---
 
 # Port a kernel to jitkc
@@ -34,17 +34,17 @@ journal any finding the port produced (for example where it beat or lost to the 
 
 | Original construct | jitkc |
 |---|---|
-| `threadIdx/blockIdx/blockDim` | `jitkc.thread_id`, `jitkc.block_id`, `jitkc.block_size` (Lua integer) |
+| `threadIdx/blockIdx/blockDim` | `jitkc.thread_id`, `jitkc.block_id`, `jitkc.block_size` (jkl integer) |
 | `if (cond)` on device values | `jitkc.if_(cond, fn)`; values used after it go through `jitkc.var` |
 | runtime loops | `jitkc.for_(lo, hi, step, fn)`; loop-carried values as `jitkc.var` |
-| `#pragma unroll` / constexpr loops / static_for | Lua `for` (compile-time unrolled) |
+| `#pragma unroll` / constexpr loops / static_for | jkl `for` (compile-time unrolled) |
 | `__shared__ T s[N]` | `local s = jitkc.lds("T", N)` at the top level |
 | `__syncthreads()` | `jitkc.barrier()`; use `jitkc.barrier("lds")` when only LDS is ordered |
 | vector types (`half8`, `float4`) | `p:load(i, "vec<f16,8>")`, `v:extract`, `jitkc.vec`, `jitkc.splat` |
 | builtins / intrinsics (`__builtin_amdgcn_wmma_*`, `__shfl_xor`, `readfirstlane`, `sched_barrier`) | `jitkc.intrinsic("llvm.amdgcn....", T, args...)`; DPP/permlane by their LLVM names |
 | atomics | `jitkc.atomic_add(p:at(i), v)` (relaxed, agent scope) |
 | templates over dtype | `semantic` knob `dtype` + `${dtype}` in param types |
-| DSL helper abstractions (tiles, atoms, swizzles) | small Lua helper functions in the kernel file; keep index math explicit and commented |
+| DSL helper abstractions (tiles, atoms, swizzles) | small jkl helper functions in the kernel file; keep index math explicit and commented |
 | FlyDSL layout algebra | write the resulting index expressions; comment the layout they implement |
 
 Unsupported today (work around or stop): unsigned integer ops, pointer reinterpretation, dynamic LDS, values

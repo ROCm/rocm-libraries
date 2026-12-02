@@ -1,6 +1,6 @@
 # Modules (`jitkc.import`) and jitkc-std
 
-Source: `src/core/modules.{h,cpp}` (resolution, key), `src/front/lua_front.cpp` (`b_import`), `std/*.lua`
+Source: `src/core/modules.{h,cpp}` (resolution, key), `src/front/jkl_front.cpp` (`b_import`), `std/*.lua`
 (the standard library). Regression checks: `tests/diagnostics/check_diagnostics.py` §8 (`mod.jitkc`, CPU);
 `jitkc_test_std tests/std gfx1151` (GPU: the std.shuffle / std.buffer / swizzled std.lds helpers no shipped
 kernel uses).
@@ -13,7 +13,7 @@ code:
   local W = wmma.atom(knob.dtype)
 ```
 
-- A module is a Lua file that **returns a table**. It runs at compile time, like kernel code, and builds
+- A module is a jkl file that **returns a table**. It runs at compile time, like kernel code, and builds
   device code only when the kernel calls its functions.
 - `jitkc.import` takes a **string literal**. The compiler scans the kernel (and every module it finds) for
   `jitkc.import("...")` literals **before** running the kernel, reads those files, and hashes their text
@@ -40,7 +40,7 @@ code:
   edits need no rebuild; a release build never does. Without it, **edit std then rebuild** (only the
   generated table and the link run), or pass `--std-dir B/std`.
 - **Version pin:** descriptor `"std": "1"` names the std major the kernel is written against. A kernel that
-  imports std (transitively) against another major fails closed (`unsupported`, before any Lua runs); without
+  imports std (transitively) against another major fails closed (`unsupported`, before any jkl runs); without
   the field it compiles against the current major with a metadata warning. `std/VERSION` (and
   `std.version`'s `VERSION_STRING`) is the library semver.
 - Extra roots: descriptor `"module_paths": ["../common"]`; C API `jitkcContextOptions_t.modulePaths` /
@@ -50,7 +50,7 @@ code:
 
 ## Key, metadata, diagnostics
 
-- Artifact key = build id, LLVM version, descriptor, kernel text, **every resolved module's name and Lua
+- Artifact key = build id, LLVM version, descriptor, kernel text, **every resolved module's name and jkl
   token stream** (comments and layout dropped: editing a module's header or comments does not re-key AOT
   artifacts; any token edit does), the names that resolved to nothing, the **std version** (when std is
   used), knobs, target, fusion request. The kernel file itself enters raw (its lines are what diagnostics
@@ -58,7 +58,7 @@ code:
 - Artifact metadata `"modules"`: `{name, file, path, digest}` (digest of the exact text) for each module the
   kernel names (transitively; a superset of what one knob vector runs); `"std_version"` when std is used.
 - Locations: an error raised in a module names the module file and line (`std/wmma.lua:75: ...`, or
-  `diagmod/good.lua:5` for a module under an extra root), and the Lua traceback continues to the kernel
+  `diagmod/good.lua:5` for a module under an extra root), and the jkl traceback continues to the kernel
   line. IR ops built inside a module record `kernel.jitkc:<line> via std/x.lua:<line>`, so verifier errors
   name both: `mod.jitkc:18: value %8 (defined at mod.jitkc:17 via diagmod/good.lua:10) is used by ...`.
 - `jitkc.require` inside a module rejects the compile as `unsupported`, like in a kernel.
@@ -67,7 +67,7 @@ code:
 
 - Document the API at the top of the file: a usage snippet, the hardware facts (with their labels), and
   each option's trade-off.
-- Functions take device values and Lua numbers, return device values; never cache a device value in a
+- Functions take device values and jkl numbers, return device values; never cache a device value in a
   module table across calls (a value made inside one `jitkc.for_` body is invalid after it; a loop helper
   that carries state takes and returns it, and passes it to `jitkc.for_` as iter_args). Make per-lane
   constants in a constructor the kernel calls at top level (`wmma.lanes(tid)`).
@@ -95,7 +95,7 @@ jitkc-std 1.1.0. Generated from the module headers by `kb/tools/std_index.py --w
 | `std.mma` | L0 | one matrix-multiply atom contract over every target family (L0). | `check(A,who)`<br>`family()`<br>`:lanes(tid)`<br>`:zero_acc()`<br>`:operand(v)`<br>`:mma(a,b,c)`<br>`:k0()`<br>`:lane_offset()`<br>`:a_coord(_,e)`<br>`:b_coord(_,e)`<br>`:c_coord()`<br>`:c_row(_,_,base)`<br>`:c_col(_,base)`<br>`atom(p)`<br>`publish(A,key)` | 2 | per family above; an unknown family is an error, gfx1250 declines. |
 | `std.shuffle` | L0 | cross-lane data movement with named patterns instead of magic constants. | `permlanex16(x,sel,opts)`<br>`xor16(x,opts)`<br>`perm(a,b,sel)`<br>`half_selectors(ln)`<br>`pack2(p0,p1,dtype,rounding)`<br>`dpp(x,ctrl,opts)`<br>`swizzle(x,pattern)`<br>`from_lane(x,src)`<br>`permlane32_swap(x,y,opts)`<br>`xor32(x,how)`<br>`ballot(pred)`<br>`none(pred)`<br>`readfirstlane(x)`<br>`reduce(x,op,lanes)`<br>`tree(vals,op2,op3)`<br>`fold(vals,op,init)` | 1 | as listed above. VERIFIED(hw) gfx1151; wave64 parts (swizzle, bpermute, ballot.i64) |
 | `std.target` | L0 | per-architecture facts derived from the compiler's target table, in one place. | `facts()`<br>`require(cond,why)`<br>`status(module)` | 1 | the 17 rows of the compiler's target table; an unknown target is an error. |
-| `std.types` | L0 | compile-time helpers for jitkc type strings (pure Lua, emit no device code). | `parts(t)`<br>`elem(t)`<br>`lanes(t)`<br>`vec(e,n)`<br>`bits(t)`<br>`bytes(t)`<br>`is_float(t)`<br>`const(v,x)`<br>`mangle(t)` | 1 | all. Do not use for: device values' contents (this module only reads type strings). |
+| `std.types` | L0 | compile-time helpers for jitkc type strings (pure jkl, emit no device code). | `parts(t)`<br>`elem(t)`<br>`lanes(t)`<br>`vec(e,n)`<br>`bits(t)`<br>`bytes(t)`<br>`is_float(t)`<br>`const(v,x)`<br>`mangle(t)` | 1 | all. Do not use for: device values' contents (this module only reads type strings). |
 | `std.version` | L0 | the jitkc-std library version, and a fail-closed major pin a kernel can declare today. | `pin(major)`<br>`at_least(major,minor)` | 1 | all (no device code). |
 | `std.wmma` | L0 | wave32 WMMA atoms (16x16x16) for RDNA3/3.5 (gfx11) and RDNA4 (gfx12). | `family()`<br>`atom(ab,acc)`<br>`lanes(tid)`<br>`:a_coord(ln,e)`<br>`:b_coord(ln,e)`<br>`:c_coord(ln,r)`<br>`:lanes(tid)`<br>`:lanes_static(lane)`<br>`:zero_acc()`<br>`:zero()`<br>`:operand(v)`<br>`:mma(a,b,c)`<br>`:k0(ln)`<br>`:lane_offset(ln,ld)`<br>`:load(ptr,off,align)`<br>`:c_row(ln,r,base)`<br>`:c_col(ln,base)`<br>`:acc_to_b(vals,how,ln)` | 2 | gfx11 (RDNA3/3.5) VERIFIED(hw) gfx1151; gfx12 VERIFIED(hw) gfx1201; every other |
 | `std.copy` | L1 | cooperative global -> LDS tile copies, split into stages (issue / commit) so a pipeline | `plan(p)`<br>`:issue(row0,col0,buf)`<br>`:lds_type()`<br>`:commit(buf,regs,dummy)` | 2 | "regs" all (VERIFIED(hw) gfx1151 through gemm_wmma_lds' identical plan; gfx942 / gfx950 |

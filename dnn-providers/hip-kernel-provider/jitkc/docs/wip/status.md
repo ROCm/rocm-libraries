@@ -10,8 +10,8 @@ behind it are in the [design](../design.md).
 - **Inputs and outputs** are as the [project README](../../README.md) describes: a descriptor, a kernel source,
   knob values, a target and an optional fusion request go in; a code object, launch metadata and a content key
   come out.
-- **Front end.** The `code:` section runs in a sandboxed, embedded Lua 5.4.7 (vendored under `third_party/lua`)
-  with compile-time budgets and an operation cap. It builds BIR, jitkc's typed intermediate representation,
+- **Front end.** The `code:` section is jkl, a source-compatible subset of Lua 5.4, run by jitkc's own sandboxed
+  interpreter (`src/jkl`) with compile-time budgets and an operation cap. It builds BIR, jitkc's typed intermediate representation,
   which is verified before code generation.
 - **Code generation** uses the LLVM C API only, linked dynamically; the final link goes through comgr (cache off,
   environment pinned). Kernels contain no LLVM IR text. A compile that sets LLVM options ends its worker, so

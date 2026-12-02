@@ -59,12 +59,12 @@ option values name the mechanism (for example `"bpermute"`), never the project a
 
 ## The block and hook model
 
-- **Values are plain compile-time Lua values over device values.** Views carry a pointer, extents,
+- **Values are plain compile-time jkl values over device values.** Views carry a pointer, extents,
   strides and bounds. Fragments carry a matrix atom, a role and a layout. Kernels pass these between
   blocks directly, in registers, with no memory round trip unless a conversion needs one.
 - **Layouts are values, not inferred.** Every layout change is a named call (for example
   `frag.convert`). A mismatch is a compile-time error naming both sides, never a silent LDS round trip.
-- **Compile-time quantities stay compile-time.** Offsets and shapes known at compile time remain Lua
+- **Compile-time quantities stay compile-time.** Offsets and shapes known at compile time remain jkl
   numbers, so they fold into instruction immediates.
 - **The kernel owns LDS and phase boundaries.** A block that needs LDS reports its needs (`lds_need`), the
   kernel builds an arena at top level, and passes regions in. Each module documents its barrier contract:
@@ -97,7 +97,7 @@ option values name the mechanism (for example `"bpermute"`), never the project a
 **The rule:** an unused module, option or block emits nothing, and using a block produces the same code
 object as the equivalent hand-written code.
 
-- Lua runs at compile time, so a library call disappears: it emits exactly the operations hand-written
+- jkl runs at compile time, so a library call disappears: it emits exactly the operations hand-written
   code would. The only way a library call can change the binary is the order or shape of what it emits.
   That makes cost testable by comparing bytes.
 - **Every refactor that moves kernel code into the library is checked for byte identity** over the

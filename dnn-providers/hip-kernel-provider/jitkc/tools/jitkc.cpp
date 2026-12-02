@@ -13,7 +13,7 @@
 //   jitkc bir     <desc.jitkcd.json> --target T [--knobs ...] [--std-dir D]  -> BIR text (front end only, no LLVM)
 //                [--batch [--emit bir]]: knob JSON lines on stdin -> "<fnv1a64>" / "FAIL <status>" lines
 //                [--fusion FILE] [--locations]: with a fusion request; BIR with source locations, exact float
-//                   constants and the artifact notes (tools/frontend_gate.py)
+//                   constants and the artifact notes
 //   jitkc hipdnn  <desc.jitkcd.json> -o DIR [--arch gfx950,gfx1151]   (default: gfx1151)
 //                -> hipDNN RFC 0017 descriptor set (UED, KMD, UMD, UHD, UDD, KDP with one
 //                   `jitkc` UKD per knob vector valid on at least one listed arch) plus
@@ -2310,7 +2310,7 @@ int runCli(int argc, char** argv)
             return std::string(b.data());
         };
         // --fusion applies to the front end too; --locations adds source locations, exact float constants
-        // and the artifact notes to the BIR text (tools/frontend_gate.py compares it across front ends).
+        // and the artifact notes to the BIR text, so two builds' front-end output can be compared exactly.
         std::string birFusion;
         jitkcCompileOptions_t birOpts{
             .structSize = sizeof(jitkcCompileOptions_t), .emit = 0, .fusionJson = nullptr};

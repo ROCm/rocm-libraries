@@ -305,6 +305,11 @@ Python. They call `jitkc` or the C API; nothing in `jitkc`, `libjitkc` or `jitkc
 
 **Rule:** no component of the compile path may depend on Python.
 
+The kernel language follows the same rule. Kernel code is jkl, a source-compatible subset of Lua 5.4
+([kb/language/jkl.md](../kb/language/jkl.md)), and jitkc's own interpreter (`src/jkl`) runs it, so the compile path
+carries no third-party language runtime. jkl leaves out what a compile-time generator does not need (code loading,
+coroutines, I/O, string patterns) and is deterministic where Lua is not (`pairs` order, `table.sort` pivots).
+
 ## 13. The standard library is layered, and reuse is measured
 
 The standard library (`std/`) holds the building blocks that kernels share. It is organized in five layers,
@@ -378,8 +383,6 @@ when the code and the knowledge base disagree.
 
 These questions are still open; [open decisions](wip/open-decisions.md) has the options:
 
-- **The kernel language:** keep the embedded Lua, or replace it, and whether that must happen before jitkc
-  lands.
 - **Low-precision formats** (fp8, fp6, fp4, MX scaling, int4): how they enter the type system and the
   standard library.
 - **The next version of the descriptor format:**

@@ -1,26 +1,15 @@
 # jkl: the kernel language and its interpreter
 
-Source: `src/jkl/` (the interpreter), `src/front/lua_front.cpp` (the `jitkc` builder functions, shared by both
-implementations), `tests/jkl/` (its tests), the adoption gate (the identity gate).
+Source: `src/jkl/` (the interpreter), `src/front/jkl_front.cpp` (the `jitkc` builder functions), `tests/jkl/` (its
+tests).
 
 A kernel file's `code:` section, the jitkc-std modules in `std/` and the test kernels are written in **jkl**, jitkc's
-kernel language. jkl is a Lua-inspired language: a source-compatible subset of Lua 5.4. Every kernel, module and
-test in the tree runs unchanged under it. If you know Lua 5.4, you know jkl: write kernel code as you would write
-Lua, without the features listed under [What jkl leaves out](#what-jkl-leaves-out).
+kernel language. jkl is a source-compatible subset of Lua 5.4: if you know Lua 5.4, you know jkl. Write kernel code
+as you would write Lua, without the features listed under [What jkl leaves out](#what-jkl-leaves-out).
 
-Two implementations run the language, chosen at build time with `JITKC_FRONTEND`:
-
-| `JITKC_FRONTEND` | Implementation |
-|---|---|
-| `jkl` (default) | jitkc's own interpreter (`src/jkl`, about 9,000 lines of C++20, no dependencies) |
-| `lua` | the vendored Lua 5.4.7 (`third_party/lua`), kept as the reference until it is removed |
-
-Both run the same front end (`lua_front.cpp`). They give the same BIR, the same source locations, the same
-diagnostics, the same code objects and the same content keys for every kernel source in the tree, on every target.
-the adoption gate checks this; see [Evidence](#evidence).
-
-A kernel file still says `language: jkl`. That header value names the kernel language for both implementations,
-and it is part of each kernel's content key, so changing it would re-key every artifact.
+jitkc's own interpreter runs it (`src/jkl`, about 9,000 lines of C++20, no dependencies). A kernel file declares
+`language: jkl` (the default); the header value is part of each kernel's content key. Any other value is an error,
+and `language: lua` gets a diagnostic that asks for `language: jkl`.
 
 ## What jitkc code uses
 
@@ -77,8 +66,7 @@ meaning, including the details kernel output depends on:
   - `string`: `byte`, `char`, `format`, `len`, `lower`, `rep`, `reverse`, `sub`, `upper`, also as methods (`s:sub(2)`).
   - `math`: `abs`, `acos`, `asin`, `atan`, `ceil`, `cos`, `exp`, `floor`, `fmod`, `huge`, `log`, `max`,
     `maxinteger`, `min`, `mininteger`, `modf`, `pi`, `sin`, `sqrt`, `tan`, `tointeger`, `type`, `ult`.
-  - `jitkc`, `knob`, `target` and the descriptor's params are the front end's, the same for both implementations
-    (`reference.md`).
+  - `jitkc`, `knob`, `target` and the descriptor's params are the front end's (`reference.md`).
 
 There is no syntax or semantic mapping between Lua and jkl: a construct jkl has means what it means in Lua 5.4.
 
@@ -89,46 +77,42 @@ There is no syntax or semantic mapping between Lua and jkl: a construct jkl has 
 | `goto` and labels | unused; unstructured jumps make generator code harder to read | a syntax error: `'goto' is not part of jkl`, `labels ('::name::') are not part of jkl` |
 | `<const>` and `<close>` local attributes | unused | a syntax error: `local attributes ('<const>', '<close>') are not part of jkl` |
 | `pcall`, `xpcall` | kernel errors are diagnostics, never caught and retried | the globals are nil |
-| `load`, `loadfile`, `dofile`, `require`, binary chunks | kernels never load code; modules come from the host's snapshot (`jitkc.import`) | the globals are nil (they were removed from Lua's sandbox too) |
-| coroutines, `io`, `os`, `debug`, `package`, `utf8` | no use in a compile-time generator; no file, clock or environment access | not defined (none was in Lua's sandbox) |
+| `load`, `loadfile`, `dofile`, `require`, binary chunks | kernels never load code; modules come from the host's snapshot (`jitkc.import`) | the globals are nil |
+| coroutines, `io`, `os`, `debug`, `package`, `utf8` | no use in a compile-time generator; no file, clock or environment access | not defined |
 | `collectgarbage`, `warn`, `_VERSION` | no collector control; no warnings channel | not defined |
-| string patterns (`find`, `match`, `gmatch`, `gsub`) | backtracking runs unbounded inside one call | jitkc's error, as before: `string pattern functions ... are not available in kernel code` |
+| string patterns (`find`, `match`, `gmatch`, `gsub`) | backtracking runs unbounded inside one call | an error: `string pattern functions ... are not available in kernel code` |
 | `string.pack`, `unpack`, `packsize`, `dump` | unused | not defined |
-| `math.random`, `randomseed` | kernel code is deterministic | not defined (jitkc removed them from Lua too) |
+| `math.random`, `randomseed` | kernel code is deterministic | not defined |
 | `__gc`, `__close`, `__mode` | no finalizers or weak tables: a compile is one short run | ignored |
 
-## Where jkl and the vendored Lua can differ
+## Differences from Lua 5.4
 
-None of these reaches a kernel in the tree: the gates show identical output for all of them. They are listed so that
-nobody depends on them.
+No kernel or std path in the tree depends on any of these. They are listed so that nobody starts to.
 
-- **Lua's own nondeterminism.** Lua seeds its string hash per state (address and clock), so some of its output
-  varies from run to run; jkl's does not.
-  - `pairs` visits keys in hash order in Lua (pitfall 25). jkl visits the array part in index order, then the other
-    keys in the order they were added (a key removed and added again may move to the end). The same program always
-    gives the same order.
+- **Determinism.** Lua 5.4 seeds its string hash per state (address and clock), so some of its output varies from
+  run to run; jkl's does not.
+  - `pairs`: Lua visits keys in hash order. jkl visits the array part in index order, then the other keys in the
+    order they were added (a key removed and added again may move to the end). The same program always gives the
+    same order (pitfall 25).
   - A host function reachable under several names (jitkc registers one stub as `string.find`, `match`, `gmatch`
-    and `gsub`): Lua's traceback and argument errors pick one name at random, jkl the first registered
+    and `gsub`): Lua's traceback and argument errors pick one name at random; jkl uses the first registered
     (`string.find`). The regression case `hang-lua-pattern` prints that name.
-  - `table.sort` randomizes the pivot of a large unbalanced partition in Lua (clock and time); jkl keeps the middle
-    element, so its order is deterministic. Without that randomization jkl sorts exactly as Lua does, ties included.
+  - `table.sort`: Lua randomizes the pivot of a large unbalanced partition (clock and time); jkl keeps the middle
+    element. Apart from that, jkl sorts exactly as Lua does, ties included.
 - **`#` of a table that is not a sequence** (`t[1], t[2], t[4]` set, `t[3]` nil). Lua defines the result as any
   border, and its choice depends on how it sized the table's array part; jkl returns the border at the end of its
   array part (`2` here, where Lua gives `4`). No kernel or std path takes the length of a non-sequence (measured on
   every descriptor's paths).
 - **Budgets.** The step budget (50 million, deterministic) counts operations: statements, calls, operators, index
-  operations and loop iterations, not Lua VM instructions, so a straight-line kernel spends a similar number of
-  steps. An endless loop stops with the same message at a possibly different line.
+  operations and loop iterations, not VM instructions.
 - **Depth limits.** Language function calls nest at most 1,000 deep (`stack overflow`; Lua allows several hundred
   thousand). Host-call nesting (metamethods, `jitkc` bodies, imports) and syntax nesting stop at 200, as in Lua
   (`C stack overflow`).
 - **Memory.** Objects are reference-counted and freed when unreachable (a reference cycle lives until the compile
-  ends); every allocation goes through the front end's budgeted allocator, with the same 256 MB cap. The bytes used
-  differ in detail from Lua's collector, so a program near the cap may stop at a different point with the same
-  message.
+  ends); every allocation goes through the front end's budgeted allocator (256 MB cap).
 - **Register limit.** Lua rejects an expression or function that needs more than 255 registers; jkl has no
   registers. It keeps Lua's limits of 200 locals and 255 upvalues per function.
-- **Addresses.** `tostring` of a table or function shows an address in both, and it differs between runs.
+- **Addresses.** `tostring` of a table or function shows an address, as in Lua; it differs between runs.
 
 ## The sandbox and limits
 
@@ -140,7 +124,7 @@ nobody depends on them.
 | Deterministic operation cap | the front end's count hook, called every 1,000 steps (50 million) |
 | Bounded native calls | no pattern matching; `string.rep` and `table.unpack` check their sizes before they allocate |
 | Content keys over token streams | unchanged: the key hashes the kernel text and each module's token stream (`modules.md`) |
-| `file:line` on every IR op | each operation records the line Lua attributes to it (below), so locations match |
+| `file:line` on every IR op | each operation records the line Lua 5.4 attributes to it (below) |
 | Errors unwind C++ frames | errors are C++ exceptions, so the builder's locals are destroyed |
 | Several compiles at once | a state shares nothing with another; the API's few statics are thread-local |
 
@@ -158,7 +142,7 @@ Every BIR op and diagnostic names the line that ran, so jkl records, for each op
   of the statement's expressions;
 - `t[k] = v`: the line of the last token of the assigned expressions; `function t.f()` at the `function` line.
 
-A multi-line expression therefore puts each op on the line of its operator, as before.
+A multi-line expression therefore puts each op on the line of its operator.
 
 ## Pitfalls
 
@@ -169,20 +153,21 @@ removes one hazard outright, the varying `pairs` order (pitfall 25), without cha
 
 ## Evidence
 
-the adoption gate builds a corpus from the tree: every descriptor under `kernels/`, `ported/`, `tests/`,
-`examples/` and `kb/gpu/probes` on every target in the target table, with its defaults, its catalog vectors, its
-fusion requests and up to 2,000 enumerated or sampled knob vectors per target, plus the cases in
-`tests/robust/regressions`. Gate A compares `jitkc bir --locations` (the BIR text with every op's location, the
-exact float constants and the artifact notes, or the diagnostic with its traceback) between the two builds; Gate B
-compiles a subset and compares the code-object bytes, the launch metadata and the content key.
+jkl's output matches Lua 5.4.7's for every kernel source in the tree. The comparison corpus held every descriptor
+under `kernels/`, `ported/`, `tests/`, `examples/` and `kb/gpu/probes` on all 26 targets in the target table, with
+its defaults, its catalog vectors, its fusion requests and up to 2,000 enumerated or sampled knob vectors per
+target, plus the cases in `tests/robust/regressions`: 324,807 front-end runs. For all of them the BIR text with
+every op's location, the exact float constants and the artifact notes, or the diagnostic with its traceback, is
+identical to what the same front end gave on Lua 5.4.7, except the randomly chosen stub name above. On 47,180
+compiles of that corpus the code-object bytes, the launch metadata and the content keys are identical too, with the
+same single exception.
 
 The tests in `tests/jkl` run in CTest (`-L nogpu`):
 
 | Test | Checks |
 |---|---|
-| `jitkc_jkl_semantics` | 213 cases (`tests/jkl/cases/semantics.cases`: errors and their names, tracebacks, lines of multi-line expressions, numbers, strings, metamethods, closures, sort ties, syntax errors, budgets) against the outputs Lua 5.4.7 gave (`semantics.expected`) |
+| `jitkc_jkl_semantics` | 213 cases (`tests/jkl/cases/semantics.cases`: errors and their names, tracebacks, lines of multi-line expressions, numbers, strings, metamethods, closures, sort ties, syntax errors, budgets) against their recorded outputs (`semantics.expected`, which match Lua 5.4.7's) |
 | `jitkc_jkl_unit` | memory accounting and the cap, a close that frees everything (cycles included), the step budget, the recursion and nesting limits, the iteration order, states on several threads, recovery after errors |
-| `jitkc_jkl_differential` | while the vendored Lua is in the tree: every kernel and std path of every descriptor on every target, and the cases, through `tests/jkl/mock_front.cpp` (the front end's sandbox with recording stand-ins for the builder) built against jkl and against Lua |
 
 `tests/jkl/mutation_check.py` mutates the interpreter in the places that must match Lua exactly (floor division,
 number text, constructor lengths, operand and store order, sort ties, every line rule, value names, tail calls,
@@ -198,14 +183,16 @@ error levels, loop counts, closures per iteration, the memory budget) and checks
 | `src/jkl/table.cpp`, `number.cpp` | tables (array part and insertion-ordered hash part); number conversions and arithmetic |
 | `src/jkl/lib_*.cpp` | the base, table, string and math libraries |
 | `src/jkl/sort_lua_derived.cpp` | `table.sort`, adapted from Lua 5.4.7 (MIT; `THIRD_PARTY_LICENSES.md`) for its exact order of equal elements |
-| `src/jkl/lua_api.h`, `capi.cpp` | the embedding API: the stack interface `lua_front.cpp` uses, with the names and behavior of the Lua C API functions it calls |
+| `src/jkl/api.h`, `capi.cpp` | the embedding API: the stack interface `jkl_front.cpp` uses (`jkl_*` functions shaped like the Lua C API's) |
 
 jkl is jitkc's own code, written from the Lua 5.4 reference manual and Lua's observed behavior; only
 `sort_lua_derived.cpp` is derived from Lua's source.
 
 ## Changing the language
 
-- A new `jitkc` function or method: `lua_front.cpp` as before (`reference.md`); both implementations get it.
-- A language or library change: add a case to `tests/jkl/cases/semantics.cases` and regenerate
-  `semantics.expected` with the Lua oracle (`tests/jkl/differential.py MOCK_JKL MOCK_ORACLE --cases-only
-  --write-expected ...`) while Lua is in the tree; run the adoption gate on the corpus before merging.
+- A new `jitkc` function or method: `jkl_front.cpp` (`reference.md`).
+- A language or library change: add a case to `tests/jkl/cases/semantics.cases` whose expected output is Lua
+  5.4's, and record it with `tests/jkl/differential.py MOCK MOCK --cases-only --write-expected FILE`.
+- Any interpreter change: compare the mock front end (`jitkc_jkl_mock_front`) built before and after the change on
+  every kernel source in the tree (`tests/jkl/differential.py MOCK_NEW MOCK_OLD`), and run
+  `tests/jkl/mutation_check.py`.

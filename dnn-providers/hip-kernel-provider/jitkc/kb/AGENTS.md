@@ -22,14 +22,14 @@ appends journal entries as it works and promotes findings at the end (`policy/no
 | Call a kernel from C++ (tests, hosts): compile, bind args, launch | `language/c-api.md` |
 | Emit hipDNN descriptors (`jitkc hipdnn`) | `language/descriptor.md` (§hipdnn, §jitkc) |
 | Use or write a module (`jitkc.import`, jitkc-std in `B/std/`) | `language/modules.md` → the module's file header |
-| A Lua error you do not understand | `language/pitfalls.md` → `language/reference.md` |
-| Which Lua features kernel code may use (jkl, the kernel language), or change the interpreter | `language/jkl.md` |
+| A jkl error you do not understand | `language/pitfalls.md` → `language/reference.md` |
+| Which language features kernel code may use (jkl, the kernel language), or change the interpreter | `language/jkl.md` |
 | Run, check or time one variant (no harness) | `policy/testing.md` → the descriptor's `op` and `B/ops/<name>.json` (add the operation if the library lacks it) |
 | Pick a tolerance, or compare against another variant / an earlier object | `policy/tolerances.md` → `policy/testing.md` (a kernel's own rows and budgets: its `<kernel>.test.json`) |
 | Will this LDS access pattern conflict? | `tools/jitkc_lds.py` → `gpu/<target>.md` (§LDS banks) |
 | A hardware fact (lanes, LDS, occupancy, caches, WMMA/MFMA, power and clocks) | `gpu/gfx1151.md`, `gpu/gfx942.md`, `gpu/gfx950.md`, `gpu/cdna-common.md` (MFMA latency and hazards, buffer limits, LLC policy, LDS swizzle rules shared by gfx942 and gfx950), `gpu/matrix-instructions.md`, `gpu/cdna-profiling.md` |
 | Verify a hardware fact | `gpu/probes/README.md` |
-| Change the `jitkc` Lua API | `B/src/front/lua_front.cpp`, then update `language/reference.md` and run `python3 kb/tools/check_reference.py` |
+| Change the `jitkc` builder API | `B/src/front/jkl_front.cpp`, then update `language/reference.md` and run `python3 kb/tools/check_reference.py` |
 
 ## Tools (artifact-level; never in the compile path)
 

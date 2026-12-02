@@ -14,7 +14,7 @@ $BUILD/jitkc compile B/kernels/<family>/<algorithm>/<k>.jitkcd.json --target gfx
     --emit bir,llvm,isa -o /tmp/jitkc-<you>-<k>
 ```
 
-Outputs: `.bir` (what the Lua generator built), `.ll` (after LLVM -O3), `.s` (gfx disassembly with metadata),
+Outputs: `.bir` (what the jkl generator built), `.ll` (after LLVM -O3), `.s` (gfx disassembly with metadata),
 `.json` (artifact metadata: `resources`, kernarg offsets, launch, key), `.co`.
 
 ## 2. Read in this order
@@ -32,7 +32,7 @@ Outputs: `.bir` (what the Lua generator built), `.ll` (after LLVM -O3), `.s` (gf
 3. **The loop itself** in the `.s`: find the label `isa_stats` reports and read the body. Check the order of
    global loads, WMMAs, LDS stores, waits and the barrier against the intended pipeline.
 4. **BIR** when the ISA surprises you: it shows exactly which ops the generator emitted (an extra load, an
-   unexpected cast, a value recomputed per iteration). Lua control flow does not appear in BIR; only `if`/`for`.
+   unexpected cast, a value recomputed per iteration). jkl control flow does not appear in BIR; only `if`/`for`.
 5. **LLVM IR** to see what LLVM simplified or failed to: vectorized loads/stores, hoisting, `select` vs branches,
    alignment on loads (`align 16`).
 

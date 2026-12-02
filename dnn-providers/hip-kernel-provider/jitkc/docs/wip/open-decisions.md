@@ -6,29 +6,6 @@ Each entry gives the question, the options and the current recommendation. A rec
 not a decision. When a decision is made, it moves to the [design](../design.md) and leaves this page. The
 [plan](plan.md) says when each one is needed.
 
-## The kernel language and embedded Lua
-
-A kernel's `code:` section is written in jkl, a source-compatible subset of Lua 5.4 ([jkl.md](../../kb/language/jkl.md)).
-Two implementations run it: jitkc's own interpreter (`src/jkl`, `-DJITKC_FRONTEND=jkl`, no dependencies) and an
-embedded, sandboxed Lua 5.4.7, vendored under `third_party/lua` (MIT licence, `-DJITKC_FRONTEND=lua`). Landing a
-vendored interpreter may need DevOps third-party approval.
-
-- **Options under research:**
-  1. keep Lua, with the third-party approval;
-  2. a custom minimal language for the `code:` section: done as jkl, source-compatible with the existing kernels and
-     std, with identical BIR, diagnostics, code objects and content keys on the tree's corpus
-     (`tools/frontend_gate.py`);
-  3. kernel builders written as C or C++ generators against the same builder API;
-  4. HIP source compiled through hipRTC.
-- **What any option must keep:** the descriptor, artifact and C API contracts, which do not depend on the
-  language; deterministic, content-keyed compiles in the worker; compile-time evaluation that folds into
-  immediates; no Python in the compile path; source readable by people and agents.
-- **Open:** whether the choice must be made, and any replacement done, before jitkc lands (an MVP item in the
-  [plan](plan.md)).
-- **Recommendation:** option 2 (jkl). Its identity gates pass and it is the default (`JITKC_FRONTEND=jkl`). Next:
-  remove `third_party/lua`, the `lua` choice of `JITKC_FRONTEND` and the differential test that uses it (the semantic
-  cases keep Lua's recorded outputs).
-
 ## Descriptor v1
 
 The descriptor is `jitkc.descriptor/v0`. It already has tensor views on pointer parameters (`tensor`), derived

@@ -34,11 +34,8 @@ is in [status](status.md); open questions are in [open decisions](open-decisions
      matching the reference.
 4. **Reviewer guide.** [`docs/reviewer-guide.md`](../reviewer-guide.md) exists.
    - **Gate:** it matches the landing tip: parts, provider files, reading order and known gaps.
-5. **The Lua dependency.** The kernel language runs on a vendored Lua 5.4.7, which may need DevOps third-party
-   approval. Options under research: keep Lua; a custom minimal language; C or C++ generators; HIP through
-   hipRTC. See [open decisions](open-decisions.md#the-kernel-language-and-embedded-lua).
-   - **Open:** whether replacing Lua must happen before landing, pending the research.
-   - **Gate:** a recorded decision; if Lua stays, the third-party approval is granted.
+5. **The kernel language.** Done: kernel code is jkl, run by jitkc's own interpreter (`src/jkl`), with no third-party
+   language runtime ([jkl.md](../../kb/language/jkl.md)).
 6. **Conv trial port (input to the MVP).** Before the MVP lands, the new convolutions are ported on a branch off
    this one, as a test that jitkc provides everything those kernels need. Findings feed fixes into the MVP
    branch.
