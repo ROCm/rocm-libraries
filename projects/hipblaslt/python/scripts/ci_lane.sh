@@ -12,7 +12,7 @@
 #     bash projects/hipblaslt/python/scripts/ci_lane.sh
 #
 # Usage: ci_lane.sh [venv|rocm|build|test|clean]...
-#   venv   create a fresh venv with pytest
+#   venv   create a fresh venv with pytest, and the tools the CMake tests configure with
 #   rocm   install the pinned nightly (and the device wheel) into it
 #   build  compile the bindings against that ROCm and install them (about a minute)
 #   test   run the bindings' tests (only the CPU ones when no device wheel is named)
@@ -97,7 +97,7 @@ step_venv() {
     run mkdir -p "${work_dir}"
     run "${python}" -m venv "${venv}"
     venv_tool python -m pip install --upgrade pip
-    venv_tool python -m pip install pytest
+    venv_tool python -m pip install pytest cmake ninja "nanobind>=2.0,!=3.0.0"
 }
 
 step_rocm() {
