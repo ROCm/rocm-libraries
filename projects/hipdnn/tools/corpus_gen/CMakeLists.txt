@@ -168,15 +168,15 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
                 # than 2048 keys, then more queries).
                 "regime_not_reached|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--regime-quota,cross_long_gqa=1,--regime-quota,decode_short_mha=3,--sweep-share,0,--seed,1,--budget,100|3|3|||reports.regime_quota.sdpa_fwd.cross_long_gqa.saturated=OFF,reports.regime_quota.sdpa_fwd.cross_long_gqa.delivered=0,reports.regime_quota.sdpa_fwd.decode_short_mha.delivered=3"
                 # --focus-queries is split evenly over the regimes still to search, and what one
-                # leaves unspent is carried to the next. At this seed, of 1500, cross_short_mha
-                # fills its quota with 457 of its 500; decode_short_gqa is given half of the 1043
-                # left, more than a third of the whole, and spends it; prefill_long_mha gets the
-                # rest. Without the split decode_short_gqa fills its quota on more than 800 and
-                # leaves prefill_long_mha under 200; without the carry it gets 500.
-                "focus_queries_split_and_carried|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--sweep-share,0,--regime-quota,cross_short_mha=2,--regime-quota,decode_short_gqa=2,--regime-quota,prefill_long_mha=2,--focus-queries,1500|0|6|||reports.regime_quota.sdpa_fwd.cross_short_mha.focus_queries<=500,reports.regime_quota.sdpa_fwd.decode_short_gqa.focus_queries>=510,reports.regime_quota.sdpa_fwd.decode_short_gqa.focus_queries<=522,reports.regime_quota.sdpa_fwd.decode_short_gqa.focus_query_limit_reached=ON,reports.regime_quota.sdpa_fwd.prefill_long_mha.focus_queries>=500,reports.regime_quota.sdpa_fwd.prefill_long_mha.focus_queries<=522,reports.regime_quota.sdpa_fwd.prefill_long_mha.focus_query_limit_reached=ON"
-                # One query over two regimes: the first's share rounds to none, so it is short
-                # without asking the engine (a limit of 0 would be no limit), and says so.
-                "focus_queries_too_few_for_a_share|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,2,--count,5,--regime-quota,cross_long_gqa=1,--regime-quota,cross_long_mha=1,--focus-queries,1|3|5|||reports.regime_quota.sdpa_fwd.cross_long_gqa.focus_queries=0,reports.regime_quota.sdpa_fwd.cross_long_gqa.focus_query_limit_reached=ON,reports.regime_quota.sdpa_fwd.cross_long_mha.focus_queries<=1|||cross_long_gqa: 0 of 1 .focused search spent its share of --focus-queries .0 engine queries"
+                # leaves unspent is carried to the next: of 6000, deep_k fills its quota with 2457
+                # of its 3000, and regular, which could spend any number, is given the 3543 left.
+                # Without the carry regular gets 3000. matmul's focused searches take a fraction
+                # of a second where sdpa_fwd's take most of one each.
+                "focus_queries_split_and_carried|--without-engine,--operations,${_operations_dir},--operation,matmul,--sweep-share,0,--regime-quota,deep_k=1,--regime-quota,regular=100,--focus-queries,6000|3|21|||reports.regime_quota.matmul.deep_k.delivered=1,reports.regime_quota.matmul.deep_k.focus_queries<=3000,reports.regime_quota.matmul.regular.focus_queries>=3500,reports.regime_quota.matmul.regular.focus_query_limit_reached=ON"
+                # One query over two short regimes: the first's share rounds to none, so it is
+                # short without asking the engine (a limit of 0 would be no limit), says so, and
+                # the second gets the query. Without the split the first would take it.
+                "focus_queries_too_few_for_a_share|--without-engine,--operations,${_operations_dir},--operation,matmul,--count,5,--regime-quota,deep_k=500,--regime-quota,skinny=500,--focus-queries,1|3|149|||reports.regime_quota.matmul.deep_k.focus_queries=0,reports.regime_quota.matmul.deep_k.focus_query_limit_reached=ON,reports.regime_quota.matmul.skinny.focus_queries=1|||deep_k: [0-9]+ of 500 .focused search spent its share of --focus-queries .0 engine queries"
                 # A regime floor on a declaration that spells no regime asks for nothing: the run
                 # is the one without the floor.
                 "regime_floor_without_labels|--without-engine,--operations,${_unlabelled_operations_dir},--operation,pointwise,--per-combination,2,--count,10,--regime-floor,1|0|10"
