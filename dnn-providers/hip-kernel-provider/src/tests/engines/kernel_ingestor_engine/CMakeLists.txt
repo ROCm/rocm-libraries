@@ -186,11 +186,18 @@ target_sources(hip_kernel_provider_census_tests PRIVATE
 # (an engine family that is off) instead of passing silently over them. Each records
 # whether a bound model is trained (any adapter but native): a native estimate is compiled
 # code with no selector revision to hold it to.
-file(GLOB_RECURSE _hkp_source_ueds CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../../engines/kernel_ingestor_engine/descriptors/*.ued.json")
+# CONFIGURE_DEPENDS re-globs only for files added or removed, so every file read below is a
+# configure dependency too: a UED that starts binding a trained L1, or a UHD whose adapter
+# changes, regenerates the table rather than leaving the census skipping a stale "native".
+# The root is normalized because the packaging probe lists the same files as configure
+# dependencies, and Ninja rejects one file listed twice under two spellings.
+cmake_path(SET _hkp_descriptor_root NORMALIZE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../engines/kernel_ingestor_engine/descriptors")
+file(GLOB_RECURSE _hkp_source_ueds CONFIGURE_DEPENDS "${_hkp_descriptor_root}/*.ued.json")
 set(_hkp_l1_bindings "")
 set(_hkp_l1_binding_count 0)
 foreach(_hkp_ued IN LISTS _hkp_source_ueds)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_hkp_ued}")
     file(READ "${_hkp_ued}" _hkp_ued_text)
     string(JSON _hkp_l1_keys ERROR_VARIABLE _hkp_no_l1 LENGTH "${_hkp_ued_text}" predict_engine)
     if(_hkp_no_l1 OR _hkp_l1_keys EQUAL 0)
@@ -203,6 +210,7 @@ foreach(_hkp_ued IN LISTS _hkp_source_ueds)
     file(GLOB_RECURSE _hkp_uhds CONFIGURE_DEPENDS "${_hkp_bundle}/*.uhd.json")
     set(_hkp_native_ids "")
     foreach(_hkp_uhd IN LISTS _hkp_uhds)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_hkp_uhd}")
         file(READ "${_hkp_uhd}" _hkp_uhd_text)
         string(JSON _hkp_uhd_id ERROR_VARIABLE _hkp_no_id GET "${_hkp_uhd_text}" id)
         string(JSON _hkp_adapter ERROR_VARIABLE _hkp_no_adapter GET "${_hkp_uhd_text}" adapter)
@@ -222,13 +230,16 @@ foreach(_hkp_ued IN LISTS _hkp_source_ueds)
             string(JSON _hkp_ids GET "${_hkp_ued_text}" predict_engine "${_hkp_key}")
         else()
             string(JSON _hkp_id_count LENGTH "${_hkp_ued_text}" predict_engine "${_hkp_key}")
-            math(EXPR _hkp_id_last "${_hkp_id_count} - 1")
-            # cmake-lint: disable=E1120
-            foreach(_hkp_id_index RANGE ${_hkp_id_last})
-                string(JSON _hkp_id GET "${_hkp_ued_text}" predict_engine "${_hkp_key}"
-                       ${_hkp_id_index})
-                list(APPEND _hkp_ids "${_hkp_id}")
-            endforeach()
+            # An empty list binds nothing, and RANGE -1 is a configure error.
+            if(_hkp_id_count GREATER 0)
+                math(EXPR _hkp_id_last "${_hkp_id_count} - 1")
+                # cmake-lint: disable=E1120
+                foreach(_hkp_id_index RANGE ${_hkp_id_last})
+                    string(JSON _hkp_id GET "${_hkp_ued_text}" predict_engine "${_hkp_key}"
+                           ${_hkp_id_index})
+                    list(APPEND _hkp_ids "${_hkp_id}")
+                endforeach()
+            endif()
         endif()
         # Trained unless every bound id names a native UHD of the bundle.
         set(_hkp_trained false)

@@ -1537,6 +1537,46 @@ function(hkp_product_ships_engine_for_arch out_var engine arch)
 endfunction()
 
 # ---------------------------------------------------------------------------
+# hkp_product_shard_arches(<out>)
+#   The architectures the `product` pack target is wired for that it stages a shard for,
+#   in wiring order: those whose shard ships at least one engine. The packer stages no
+#   directory for an architecture no enabled engine ships for, so a census reading whatever
+#   the shard holds, rather than one bundle's inventory, registers at these: an entry for
+#   any other architecture fails its preflight before a case runs. Empty when `product` is
+#   not wired.
+#
+#   Arch-aware like hkp_product_ships_engine_for_arch(), and like it a probe that could not
+#   answer reads as HIPKERNELPROVIDER_ENABLE_ROCKE, here for every wired architecture.
+# ---------------------------------------------------------------------------
+function(hkp_product_shard_arches out_var)
+    set(${out_var} "" PARENT_SCOPE)
+
+    get_property(_labels GLOBAL PROPERTY HKP_PACK_LABELS)
+    if(NOT "product" IN_LIST _labels)
+        return()
+    endif()
+
+    get_property(_wired GLOBAL PROPERTY HKP_PACK_ARCHES_product)
+    get_property(_probe_ok GLOBAL PROPERTY HKP_PACK_PROBE_OK_product)
+    if(NOT _probe_ok)
+        if(HIPKERNELPROVIDER_ENABLE_ROCKE)
+            set(${out_var} "${_wired}" PARENT_SCOPE)
+        endif()
+        return()
+    endif()
+
+    get_property(_shipped GLOBAL PROPERTY HKP_PACK_SHIPPED_ENGINES_product)
+    set(_arches "")
+    foreach(_arch IN LISTS _wired)
+        _hkp_shipped_engines_for_arch(_engines "${_shipped}" "${_arch}")
+        if(_engines)
+            list(APPEND _arches "${_arch}")
+        endif()
+    endforeach()
+    set(${out_var} "${_arches}" PARENT_SCOPE)
+endfunction()
+
+# ---------------------------------------------------------------------------
 # hkp_gfx950_attention_dense_available(<out>)
 #   hkp_product_ships_engine_for_arch() for hipkernel:Gfx950AttentionDense on gfx950.
 # ---------------------------------------------------------------------------

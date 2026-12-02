@@ -6,6 +6,7 @@
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -29,6 +30,13 @@
 // that includes this header (src/tests/CMakeLists.txt).
 #ifndef HKP_REQUIRE_DVC_DESCRIPTORS
 #error "add the including file to the HKP_REQUIRE_DVC_DESCRIPTORS list in src/tests/CMakeLists.txt"
+#endif
+
+// Where the selector documents are written, set on both test binaries by
+// src/tests/CMakeLists.txt.
+#ifndef HKP_SELECTOR_DUMP_DIR
+#error \
+    "define HKP_SELECTOR_DUMP_DIR on the test binary that includes this header (src/tests/CMakeLists.txt)"
 #endif
 
 /**
@@ -212,16 +220,180 @@ inline const hipdnn_plugin_sdk::ingestor::HeuristicDescriptor*
     return model;
 }
 
+/// Where this build writes @p set's selector document (HKP_SELECTOR_DUMP_DIR, the directory
+/// the ASM SDPA engine's dump is written to): `<engine>.<census arch>.selector.json`, with
+/// every character a file name cannot hold replaced. A shard's selector is its own
+/// architecture's (its packs are that architecture's), so the census architecture names it.
+inline std::filesystem::path selectorDumpPath(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set)
+{
+    std::string name = set.engine.name;
+    std::replace_if(
+        name.begin(),
+        name.end(),
+        [](unsigned char character) {
+            return std::isalnum(character) == 0 && character != '_' && character != '-';
+        },
+        '_');
+    const auto arch = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_EXPECTED_ARCH");
+    if(!arch.empty())
+    {
+        name += "." + arch;
+    }
+    return std::filesystem::path(HKP_SELECTOR_DUMP_DIR) / (name + ".selector.json");
+}
+
+/// Writes @p set's selector document (engineSelectorDocument) to selectorDumpPath() and
+/// returns where, or why it could not. Written whether or not the revision matches, so the
+/// documents of two builds (a branch and its base, say) can be compared.
+inline std::string writeSelectorDump(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set)
+{
+    const auto path = selectorDumpPath(set);
+    std::error_code error;
+    std::filesystem::create_directories(path.parent_path(), error);
+    std::ofstream out(path);
+    out << hipdnn_plugin_sdk::ingestor::engineSelectorDocument(set).dump(2) << "\n";
+    out.close();
+    return out ? path.generic_string()
+               : "<not written: " + path.generic_string() + " could not be opened>";
+}
+
+namespace detail
+{
+
+/// @p dependencies (a `umd` or `kmds` array of {id, revision}) in id order, so a model that
+/// recorded them in another order compares equal.
+inline nlohmann::json sortedById(nlohmann::json dependencies)
+{
+    if(dependencies.is_array())
+    {
+        std::sort(dependencies.begin(), dependencies.end(), [](const auto& lhs, const auto& rhs) {
+            return lhs.value("id", "") < rhs.value("id", "");
+        });
+    }
+    return dependencies;
+}
+
+/// One line per descriptor dependency (UED, KMD or KMDs, UMDs) that @p model was trained
+/// against and this build no longer has, or one line saying none moved.
+inline std::string
+    describeMovedDescriptors(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set,
+                             const hipdnn_plugin_sdk::ingestor::HeuristicDescriptor& model)
+{
+    const auto current = hipdnn_plugin_sdk::ingestor::enginePredictionProvenance(set);
+    const auto& recorded = model.trainedAgainstJson;
+    std::string moved;
+    for(const char* key : {"ued", "kmd", "kmds", "umd"})
+    {
+        const auto was = recorded.is_object() && recorded.contains(key)
+                             ? sortedById(recorded.at(key))
+                             : nlohmann::json();
+        const auto now = current.contains(key) ? sortedById(current.at(key)) : nlohmann::json();
+        if(was != now)
+        {
+            moved += std::string("\n    - the ") + key + " it was trained against was "
+                     + (was.is_null() ? "<not recorded>" : was.dump()) + "; this build has "
+                     + (now.is_null() ? "<none>" : now.dump());
+        }
+    }
+    if(moved.empty())
+    {
+        return "\n    - the UED, KMD and matcher (UMD) descriptors it was trained against are "
+               "unchanged (ids and revisions), so what moved is in the packs, the L2 rankers, "
+               "the knobs or the native symbols";
+    }
+    return moved;
+}
+
+/// One line on whether the code objects themselves changed since @p model was measured.
+inline std::string
+    describeCodeObjectChange(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set,
+                             const hipdnn_plugin_sdk::ingestor::HeuristicDescriptor& model)
+{
+    const auto codegen = hipdnn_plugin_sdk::ingestor::engineCodegenRevision(set);
+    if(model.trainedAgainstCodegenRevision.empty())
+    {
+        return "\n    - the model records no codegen_revision, so whether the code objects "
+               "themselves changed cannot be told from it (this build's is "
+               + codegen + ")";
+    }
+    if(model.trainedAgainstCodegenRevision == codegen)
+    {
+        return "\n    - the code objects are byte-identical to the ones it was measured on "
+               "(codegen_revision "
+               + codegen
+               + "): no kernel was rebuilt, added or replaced, so the change is in kernel "
+                 "priorities, metadata, symbols, TOC keys or source files, the L2 rankers, the "
+                 "knobs, or the matcher, dispatch and graph-match symbols. If it leaves what "
+                 "the model measured unchanged, the model can be restamped";
+    }
+    return "\n    - the code objects changed too (codegen_revision "
+           + model.trainedAgainstCodegenRevision + " when measured, " + codegen
+           + " now): a kernel was rebuilt, added or replaced, so restamping is sound only if "
+             "no kernel's performance changed";
+}
+
+} // namespace detail
+
+/// The failure message for an L1 whose recorded selector revision this build no longer
+/// computes: which model, both revisions, what the model's own provenance shows moved, where
+/// this build's selector document is, and the two ways to fix it.
+inline std::string
+    describeRevisionMismatch(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set,
+                             const hipdnn_plugin_sdk::ingestor::HeuristicDescriptor& model,
+                             const std::string& metric,
+                             const std::string& archKey,
+                             const std::string& computed,
+                             const std::string& dump)
+{
+    std::ostringstream message;
+    message
+        << "engine '" << set.engine.name << "': its " << archKey << " " << metric
+        << " L1 predict_engine model " << hipdnn_flatbuffers_sdk::utilities::formatUuid(model.id)
+        << " (" << model.baseDir.string()
+        << ") records another selector revision than this build computes, so GenericEngine "
+           "refuses it at runtime (PredictionStatus::UNAVAILABLE), logs one line and ranks the "
+           "engine as if no model shipped.\n"
+        << "  recorded trained_against.selector_revision: " << model.trainedAgainstSelectorRevision
+        << "\n  this build computes:                         " << computed
+        << "\n  What the model's provenance shows:" << detail::describeMovedDescriptors(set, model)
+        << detail::describeCodeObjectChange(set, model)
+        << "\n  This build's selector document, every input of the revision by name: " << dump
+        << "\n    Run this census on the commit the model was trained at (or on this branch's "
+           "base) and compare the two documents to see exactly which inputs moved: a kernel's "
+           "priority, arch, symbol, TOC key, source file, code identity or sha256 and metadata; "
+           "a ranker's id, model_hash or features_hash; the knobs; the matcher, dispatch and "
+           "graph-match symbols.\n"
+        << "  Fix it in this change, one of:\n"
+        << "    - Retrain: the kernels or rankers now perform differently from what the model "
+           "measured. Measure the engine at this revision and generate a new L1 with the UHD "
+           "pipeline, then install it with `uhd_gen promote` (procedure: "
+           "projects/hipdnn/tools/ai/skills/hipdnn-uhd). A retrained L2 moves this revision "
+           "too, so retrain the L1 after the L2s.\n"
+        << "    - Restamp: the change leaves what the model measured valid (a renamed symbol or "
+           "TOC key, a moved source file, metadata no kernel reads). Rewrite the model's "
+           "trained_against.selector_revision with this engine's restamp tool, which knows "
+           "which of the engine's revision inputs leave its measurements valid. An engine with "
+           "no restamp tool (a new one, say) needs one written for it first; editing the "
+           "revision by hand skips that judgement.";
+    return message.str();
+}
+
 /// The L1 predict_engine model @p set's UED binds under @p archKey, checked the way every
 /// ModelBinding census checks it: with none bound, none loaded; with one bound and the packed
 /// tree obliging it to load (packedTreeObligesLoad), one for @p metric survived the loader's
 /// pre-flight, its model file is present, and it records the selector revision this build
 /// computes. The engine selector's revision digests every launch's code identity and the L2
 /// rankers, so a kernel or catalog change or a retrained L2 makes GenericEngine refuse the L1
-/// (PredictionStatus::UNAVAILABLE) with nothing but a log line; this fails the build instead.
+/// (PredictionStatus::UNAVAILABLE) with nothing but a log line; this fails the build instead,
+/// naming what moved and how to fix it (describeRevisionMismatch). It also writes the
+/// selector document (writeSelectorDump) for every revision it compares.
 /// A compiler that only rebuilt the code objects moves the codegen revision, which the engine
 /// warns about and still binds; this prints a note so the team can decide when to retrain.
-inline void
+///
+/// Returns whether a loaded model's revision was compared, so a census can count what it
+/// actually checked; false when none is bound, none had to load, or the comparison was
+/// skipped for an un-pulled L2.
+inline bool
     expectBoundPredictorMatchesThisBuild(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set,
                                          const std::string& metric,
                                          const std::string& archKey)
@@ -234,17 +406,20 @@ inline void
         // hold it to the revision this build computes.
         EXPECT_EQ(findModel(set.enginePredictionsByMetric, metric, archKey), nullptr)
             << "the UED binds no " << archKey << " predict_engine model, yet one loaded";
-        return;
+        return false;
     }
     if(!packedTreeObligesLoad(ids, ROLE))
     {
-        return;
+        return false;
     }
 
     const auto* model = findModel(set.enginePredictionsByMetric, metric, archKey);
-    ASSERT_NE(model, nullptr) << "no " << metric << " predict_engine model under " << archKey
-                              << " survived the loader's pre-flight; the engine reports no "
-                                 "prediction";
+    if(model == nullptr)
+    {
+        ADD_FAILURE() << "no " << metric << " predict_engine model under " << archKey
+                      << " survived the loader's pre-flight; the engine reports no prediction";
+        return false;
+    }
     expectModelArtifactPresent(*model, ROLE);
 
     // The revision digests the L2 too. With a bound L2 left out of the pack as un-pulled
@@ -260,16 +435,18 @@ inline void
             std::cout << "[  NOTE    ] the L2 sort_kernel_catalog model " << ranker
                       << " was not pulled, so this build's selector revision cannot match the "
                          "L1's and the engine runs with the L1 off too\n";
-            return;
+            return false;
         }
     }
 
     // The same call makeEngine() makes, on the same loaded set.
-    EXPECT_EQ(model->trainedAgainstSelectorRevision,
-              hipdnn_plugin_sdk::ingestor::engineSelectorRevision(set))
-        << "GenericEngine refuses this model and reports no prediction: the shipped UHD was "
-           "trained against another selector revision than this build computes. Retrain the "
-           "L1 against this build, or find what changed the kernels.";
+    const auto revision = hipdnn_plugin_sdk::ingestor::engineSelectorRevision(set);
+    const auto dump = writeSelectorDump(set);
+    if(model->trainedAgainstSelectorRevision != revision)
+    {
+        ADD_FAILURE() << describeRevisionMismatch(set, *model, metric, archKey, revision, dump);
+        return true;
+    }
 
     const auto codegenRevision = hipdnn_plugin_sdk::ingestor::engineCodegenRevision(set);
     if(!model->trainedAgainstCodegenRevision.empty()
@@ -281,6 +458,7 @@ inline void
                   << "); the engine still binds it and warns. Retrain it when the compiler "
                      "change matters.\n";
     }
+    return true;
 }
 
 /// Every code object in @p set's packs carries the packager's compiler-independent identity,

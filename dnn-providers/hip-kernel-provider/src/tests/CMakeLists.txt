@@ -237,7 +237,10 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # would only invite a census case to start depending on one.
     target_compile_definitions(hip_kernel_provider_census_tests PRIVATE
         HIPKERNELPROVIDER_DESCRIPTOR_SUBDIR="${HIPKERNELPROVIDER_DESCRIPTOR_SUBDIR}"
-        HIPKERNELPROVIDER_TEST_SET_UNIT_RELDIR="${HIPKERNELPROVIDER_TEST_DESCRIPTOR_RELDIR}/${HIPKERNELPROVIDER_TEST_SET_UNIT}")
+        HIPKERNELPROVIDER_TEST_SET_UNIT_RELDIR="${HIPKERNELPROVIDER_TEST_DESCRIPTOR_RELDIR}/${HIPKERNELPROVIDER_TEST_SET_UNIT}"
+        # The ModelBinding and engine-predictor census suites write each engine's selector
+        # document here, beside the ASM SDPA engine's, and name it in their failure message.
+        HKP_SELECTOR_DUMP_DIR="${CMAKE_BINARY_DIR}/selector_revisions")
 
     # The kpack adapter's tests. Gated with the sources they exercise, and kept together
     # here -- including the dispatch ones, which sit under engines/ -- so they sit between
@@ -732,18 +735,28 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         endif()
     endif()
 
-    # Every engine-prediction (L1) model the product shard ships, whatever its engine family:
-    # each must load and record the selector revision this build computes, or GenericEngine
-    # refuses it at runtime with one log line and ranks the engine without an estimate. One
-    # entry per architecture the product pack is wired for; a shard that binds none has
-    # nothing to refuse, and engines this build does not pack are named, not checked.
-    hkp_register_census_tests(
-        TARGET hip_kernel_provider_census_tests
-        PACK_NAME product
-        SUITES TestShippedEnginePredictors
-        EXPECTED_CASES
-            EveryEnginePredictorThisShardShipsMatchesThisBuild
-    )
+    # Every engine-prediction (L1) model the product shard ships, for every kernel-ingestor
+    # engine whatever its family: each must load and record the selector revision this build
+    # computes, or GenericEngine refuses it at runtime with one log line and ranks the engine
+    # without an estimate. One entry per architecture the product pack stages a shard for
+    # (an architecture no enabled engine ships for has none to read); a shard that binds no
+    # L1 has nothing to refuse, and engines this build does not pack are named, not checked.
+    # The ASM SDPA engine's L1s are not descriptor sets: TestAsmSdpaEngine checks theirs.
+    hkp_product_shard_arches(_hkp_product_shard_arches)
+    if(_hkp_product_shard_arches)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${_hkp_product_shard_arches}
+            SUITES TestShippedEnginePredictors
+            EXPECTED_CASES
+                EveryEnginePredictorThisShardShipsMatchesThisBuild
+        )
+    else()
+        message(STATUS
+            "hkp: the product pack stages no shard in this configuration, so "
+            "TestShippedEnginePredictors is not registered.")
+    endif()
 
     # The cases every generated Test<Engine>Packs suite below registers, shared by the
     # attention and RDNA calls.

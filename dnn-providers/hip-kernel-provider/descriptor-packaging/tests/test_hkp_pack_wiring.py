@@ -533,6 +533,39 @@ endif()
     assert evaluate({}, "FALSE") == ("TRUE" if enable_rocke == "ON" else "FALSE")
 
 
+@pytest.mark.parametrize("enable_rocke", ["ON", "OFF"])
+def test_the_product_shard_arches_are_the_wired_ones_the_pack_ships_an_engine_for(
+    consumer, enable_rocke
+):
+    """The product pack is wired for gfx1201, gfx1100 and gfx1030 but ships no engine for
+    gfx1030, so gfx1030 gets no shard and only the other two are answered, in wiring order.
+    A probe that could not answer reads as HIPKERNELPROVIDER_ENABLE_ROCKE for every wired
+    architecture, and an unwired product root answers none."""
+
+    def answer(shipped, probe_ok, labels="product"):
+        return f"""set(HIPKERNELPROVIDER_ENABLE_ROCKE {enable_rocke})
+set_property(GLOBAL PROPERTY HKP_PACK_LABELS {labels})
+set_property(GLOBAL PROPERTY HKP_PACK_ARCHES_product "gfx1201;gfx1100;gfx1030")
+set_property(GLOBAL PROPERTY HKP_PACK_PROBE_OK_product {probe_ok})
+set_property(GLOBAL PROPERTY HKP_PACK_SHIPPED_ENGINES_product
+    "{_cmake_string(json.dumps(shipped))}")
+hkp_product_shard_arches(_arches)
+{_report("arches", "${_arches}")}
+"""
+
+    def evaluate(shipped, probe_ok, labels="product"):
+        consumer._write(answer(shipped, probe_ok, labels))
+        return _reported(consumer.configure(), "arches")
+
+    shipped = {"gfx1201": ["x:A"], "gfx1100": ["x:A", "x:B"], "gfx1030": []}
+    assert evaluate(shipped, "TRUE") == "gfx1201;gfx1100"
+    assert evaluate({"gfx1030": []}, "TRUE") == ""
+    assert evaluate({}, "FALSE") == (
+        "gfx1201;gfx1100;gfx1030" if enable_rocke == "ON" else ""
+    )
+    assert evaluate(shipped, "TRUE", labels="other") == ""
+
+
 def test_a_probe_failure_prints_the_packers_reason_and_wires_the_root(consumer):
     """A root the packer cannot load is still wired, so the pack reports the
     problem, and configure says why the probe could not answer."""

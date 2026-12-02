@@ -20,16 +20,23 @@
 
 /**
  * @file TestShippedEnginePredictors.cpp
- * @brief Census of every engine-prediction (L1) model the shard ships, whatever the engine
- *        family: each one bound for the census architecture, or under `default`, loads and
- *        records the selector revision this build computes for its engine.
+ * @brief Census of every engine-prediction (L1) model the shard ships, for every
+ *        kernel-ingestor engine whatever its family: each one bound for the census
+ *        architecture, or under `default`, loads and records the selector revision this build
+ *        computes for its engine.
  *
  * GenericEngine refuses an L1 trained against another selector revision (PredictionStatus::
  * UNAVAILABLE) with one log line, and selection then ranks the engine as if no model
  * shipped. The revision digests every ranker, pack kernel and native symbol, so a retrained
  * L2, a recompiled code object or a source change does this silently. This suite fails the
  * build instead, for every engine the build packs: FlyDSL, rocKE when it is enabled, and
- * any family added later, with no list to keep in step.
+ * any family added later, with no list to keep in step. A change to an engine that moves its
+ * revision must therefore retrain or restamp that engine's L1s in the same change; the
+ * failure names the model, what its provenance shows moved, this build's selector document
+ * and both fixes (ModelBindingTestSupport.hpp, describeRevisionMismatch).
+ *
+ * The ASM SDPA engine's L1s are not descriptor sets; TestAsmSdpaEngine holds them to its own
+ * revision.
  *
  * Engines whose source tree binds L1 models but which this build does not pack (rocKE with
  * HIPKERNELPROVIDER_ENABLE_ROCKE off, for one) cannot be checked here. They are listed as a
@@ -91,7 +98,7 @@ TEST(TestShippedEnginePredictors, EveryEnginePredictorThisShardShipsMatchesThisB
     ASSERT_FALSE(arch.empty()) << "a census entry names its architecture";
 
     std::set<std::string> packed;
-    size_t checked = 0;
+    size_t compared = 0;
     for(const auto& set : discoverDescriptorSets())
     {
         packed.insert(set.engine.name);
@@ -110,11 +117,10 @@ TEST(TestShippedEnginePredictors, EveryEnginePredictorThisShardShipsMatchesThisB
             SCOPED_TRACE("engine '" + set.engine.name + "', predict_engine under " + archKey);
             for(const auto& metric : loadedMetrics(set, archKey))
             {
-                expectBoundPredictorMatchesThisBuild(set, metric, archKey);
-            }
-            if(!boundIds(set.engine.predictEngine, archKey).empty())
-            {
-                ++checked;
+                if(expectBoundPredictorMatchesThisBuild(set, metric, archKey))
+                {
+                    ++compared;
+                }
             }
         }
     }
@@ -130,8 +136,9 @@ TEST(TestShippedEnginePredictors, EveryEnginePredictorThisShardShipsMatchesThisB
                          "does not check it\n";
         }
     }
-    std::cout << "[  NOTE    ] checked " << checked
-              << " (engine, architecture key) trained L1 binding(s) on " << arch << "\n";
+    std::cout << "[  NOTE    ] compared the selector revision of " << compared
+              << " trained L1 model(s) on " << arch << "; selector documents are in "
+              << HKP_SELECTOR_DUMP_DIR << "\n";
 }
 
 } // namespace
