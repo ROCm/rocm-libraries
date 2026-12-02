@@ -326,7 +326,6 @@ struct streamk_hybrid_defaults_t {
   static constexpr size_t MIN_TILES_FOR_DYNAMIC                 = 480;
   static constexpr int MAX_OCCUPANCY_FOR_UNCONDITIONAL_DYNAMIC  = 3;
   static constexpr double TILES_PER_CU_THRESHOLD_HIGH_OCCUPANCY = 8.41;
-  static constexpr size_t DYNAMIC_MAX_WGS_PER_CU                = 3;
 };
 
 /**
