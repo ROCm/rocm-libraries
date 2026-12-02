@@ -239,7 +239,12 @@ jobs:
             libgtest-dev \
             libgmock-dev \
             libzstd-dev \
-            liblzma-dev
+            liblzma-dev \
+            locales
+          # A locale with a comma decimal point, for hipBLASLt's
+          # TuningStore.NumericLocaleDoesNotChangeReadTiming (it tries de_DE.UTF-8 and skips
+          # when none is installed).
+          locale-gen de_DE.UTF-8 >/dev/null
           # --clear: a venv left by an earlier job (e.g. one killed before the final
           # chown, so the runner couldn't empty RUNNER_TEMP) is emptied, not reused.
           python3 -m venv --clear "$RUNNER_TEMP/venv"
