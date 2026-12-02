@@ -2369,7 +2369,9 @@ namespace TensileLite
                                                 inputs.gateResidual,
                                                 gateIndex,
                                                 aConjugate);
-                                        current = epilogueMulAdd(gateVal, current, gateVal);
+                                        current = problem.gateMulOnly()
+                                                      ? gateVal * current
+                                                      : epilogueMulAdd(gateVal, current, gateVal);
                                     }
                                     curBatchD[idxD] = current;
                                 }
@@ -2907,7 +2909,8 @@ namespace TensileLite
                                                inputs.gateResidual,
                                                gateIndex,
                                                aConjugate);
-                    resultD = epilogueMulAdd(gateVal, resultD, gateVal);
+                    resultD = problem.gateMulOnly() ? gateVal * resultD
+                                                    : epilogueMulAdd(gateVal, resultD, gateVal);
                 }
 
                 dPtr[dIndex] = SaturateCast<typename Inputs::DType>(resultD);
