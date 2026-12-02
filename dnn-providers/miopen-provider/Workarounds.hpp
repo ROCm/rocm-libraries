@@ -56,6 +56,19 @@
 // MiopenUnaryActivationChecks.cpp remain the guards for ActivFwdSolver0.
 // `git grep WORKAROUND_ISSUE_16024` finds them all.
 // ----------------------------------------------------------------------------
+// ROCm/rocm-libraries#16023 — MIOpen's packed activation network config runs
+// its shape fields together without separators, so different shapes, such as
+// {8,768} and {68,9}, share one key and a later problem runs the first
+// problem's cached invoker, writing past its output. Abs and Identity avoid it
+// by running as one {1, 1, 1, N} view, whose key is unique per element count.
+// The view is exact only after the dense-layout checks in
+// MiopenUnaryActivationChecks.cpp. Applies on all arches (no gating).
+//
+// To remove after the 16023 fix: build the Abs and Identity descriptors from
+// the graph like the other modes, and delete usesFlatDescriptors, the flat
+// tensor check and checkedFlatElementCount.
+// `git grep WORKAROUND_ISSUE_16023` finds them all.
+// ----------------------------------------------------------------------------
 // ROCm/rocm-libraries#16803 — MIOpen caches the invoker of a fused batchnorm
 // (forward training, inference and backward) under a network config that holds
 // the activation mode but not the activation parameters, and the cached invoker

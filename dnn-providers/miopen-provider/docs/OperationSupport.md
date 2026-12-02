@@ -105,7 +105,7 @@ The following table lists all operations currently supported in hipDNN:
 
 > [!NOTE]
 > **Standalone Activation:** A single-node pointwise graph supports ReLU, Clipped ReLU (configurable upper clip), CLAMP (configurable lower clip and optional upper clip), Leaky ReLU (configurable negative slope), Sigmoid and Tanh. Tensors have rank 1-4. `x` and `y` have identical dims and are both packed with the same layout, in any dimension order; strides of unit dimensions are ignored. A padded, sliced, broadcast or otherwise non-packed tensor is declined because of [MIOpen issue 16024](https://github.com/ROCm/rocm-libraries/issues/16024).
-> Abs and Identity are also supported standalone, with narrower requirements: `x` and `y` are both FP16 or both FP32 with FP32 compute, rank 2-4, identical dims and the same dense dimension order with positive strides, and at most `INT32_MAX` elements. Overlapping or in-place `x` and `y` buffers are rejected when the plan executes, with no fallback to another engine.
+> Abs and Identity are also supported standalone, with narrower requirements: `x` and `y` are both FP16 or both FP32 with FP32 compute, rank 2-4, identical dims and the same dense dimension order with positive strides, and at most `INT32_MAX` elements.
 > Standalone ELU and Softplus forward are not supported: MIOpen produces incorrect results for negative inputs.
 
 > [!NOTE]
