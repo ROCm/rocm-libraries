@@ -156,6 +156,7 @@ class Tensor {
 
     // Shares an external mutable byte range without copying it. lifetimeAnchor
     // must keep that range valid until every Tensor sharing it is destroyed.
+    // The span supplies the data address, so the anchor's stored pointer may be null.
     static Tensor shareExternalMutableBackingStorage(ScalarType type, Layout layout,
                                                      std::shared_ptr<void> lifetimeAnchor,
                                                      std::span<std::byte> storage);

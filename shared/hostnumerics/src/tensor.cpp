@@ -197,7 +197,7 @@ void Tensor::copyLogicalElementsFrom(const Tensor& source) const {
 Tensor::SharedStorage::SharedStorage(std::shared_ptr<void> lifetimeAnchor,
                                      std::span<std::byte> bytes)
     : lifetimeAnchor(std::move(lifetimeAnchor)), bytes(bytes) {
-    if (!this->lifetimeAnchor && !this->bytes.empty())
+    if (!this->bytes.empty() && this->lifetimeAnchor.use_count() == 0)
         throw std::runtime_error("Nonempty Tensor storage requires a lifetime anchor.");
 }
 

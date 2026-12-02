@@ -32,8 +32,8 @@ void testTensorStorageOwnership() {
     auto externalOwner = std::make_shared<std::vector<std::byte>>(sizeof(float));
     std::weak_ptr<std::vector<std::byte>> externalLifetime = externalOwner;
     Tensor externallyShared = Tensor::shareExternalMutableBackingStorage(
-        ScalarType::Float32, Layout::contiguousLastDimensionFastest(Shape{1}), externalOwner,
-        std::span<std::byte>(*externalOwner));
+        ScalarType::Float32, Layout::contiguousLastDimensionFastest(Shape{1}),
+        std::shared_ptr<void>(externalOwner, nullptr), std::span<std::byte>(*externalOwner));
     externalOwner.reset();
     externallyShared.storeFrom({0}, 17.0f, truncateAndWrap);
     require(!externalLifetime.expired() &&
@@ -46,6 +46,13 @@ void testTensorStorageOwnership() {
                 externallyShared.rawEncodedBackingStorage());
         },
         "Externally shared Tensor accepted nonempty storage without a lifetime anchor.");
+
+    const std::shared_ptr<void> ownerless(std::shared_ptr<void>{},
+                                          externallyShared.rawEncodedBackingStorage().data());
+    EXPECT_THROW(Tensor::shareExternalMutableBackingStorage(
+                     ScalarType::Float32, externallyShared.layout(), ownerless,
+                     externallyShared.rawEncodedBackingStorage()),
+                 std::runtime_error);
 
     std::vector<std::byte> paddedBackingStorage(2 * sizeof(float), std::byte{0x5a});
     Tensor paddedBacking = Tensor::takeOwnershipOfEncodedBackingStorage(
