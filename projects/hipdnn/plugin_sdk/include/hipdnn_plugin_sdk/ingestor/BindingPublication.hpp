@@ -48,6 +48,7 @@ inline std::string tensorElement(std::string_view root, std::string_view field, 
 /// The fields publishTensor() publishes under a root, besides the root itself and the
 /// indexed fields below. Kept beside publishTensor() so the two change together; the
 /// load-time reference check (CompiledCriteria.hpp) reads these, not the publisher.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline constexpr std::array<std::string_view, 8> PUBLISHED_TENSOR_FIELDS
     = {"uid",
        "rank",
@@ -59,10 +60,12 @@ inline constexpr std::array<std::string_view, 8> PUBLISHED_TENSOR_FIELDS
        "value_f32"};
 
 /// The per-axis fields publishTensor() publishes as `<field>[i]`, one token per axis.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline constexpr std::array<std::string_view, 2> PUBLISHED_INDEXED_TENSOR_FIELDS
     = {"dims", "strides"};
 
 /// The fields publishGraph() publishes under the reserved `graph` root.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline constexpr std::array<std::string_view, 2> PUBLISHED_GRAPH_FIELDS
     = {"node_count", "is_override_shape_enabled"};
 

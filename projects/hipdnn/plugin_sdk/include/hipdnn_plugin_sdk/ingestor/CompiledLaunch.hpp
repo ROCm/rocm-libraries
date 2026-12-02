@@ -50,12 +50,15 @@ namespace hipdnn_plugin_sdk::ingestor
 
 /// The dispatch symbol the loader gives every declarative UDD. Authors may not use it, or
 /// any name under it.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline constexpr std::string_view DECLARATIVE_LAUNCH_SYMBOL = "hipdnn.declarative_launch";
 /// The versioned alias a saved declarative plan records (SavedLaunchInputs::dispatchSymbol).
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline constexpr std::string_view DECLARATIVE_LAUNCH_SYMBOL_V1 = "hipdnn.declarative_launch.v1";
 
 /// What one kernel argument passes. The values are stored in a saved launch, so they never
 /// change.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 enum class LaunchArgumentKind : int64_t
 {
     POINTER = 0, ///< The device address of a tensor the graph binds.
@@ -65,6 +68,7 @@ enum class LaunchArgumentKind : int64_t
 
 /// The type of a SCALAR argument. The values are stored in a saved launch, so they never
 /// change.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 enum class LaunchScalarType : int64_t
 {
     I32 = 0,
@@ -74,6 +78,7 @@ enum class LaunchScalarType : int64_t
 };
 
 /// One kernel argument of a resolved launch.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 struct ResolvedLaunchArgument
 {
     LaunchArgumentKind kind = LaunchArgumentKind::POINTER;
@@ -98,6 +103,7 @@ struct ResolvedLaunchArgument
 };
 
 /// A declarative launch with every formula evaluated: what the provider needs to launch.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 struct ResolvedLaunch
 {
     std::array<uint32_t, 3> grid{1, 1, 1};
@@ -109,6 +115,7 @@ struct ResolvedLaunch
 
 /// Compares what each kind of argument passes: the uid of a pointer, the type and value of
 /// a scalar. Fields the kind does not use are ignored.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline bool operator==(const ResolvedLaunchArgument& lhs, const ResolvedLaunchArgument& rhs)
 {
     if(lhs.kind != rhs.kind)
@@ -127,11 +134,13 @@ inline bool operator==(const ResolvedLaunchArgument& lhs, const ResolvedLaunchAr
     return true;
 }
 
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline bool operator!=(const ResolvedLaunchArgument& lhs, const ResolvedLaunchArgument& rhs)
 {
     return !(lhs == rhs);
 }
 
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline bool operator==(const ResolvedLaunch& lhs, const ResolvedLaunch& rhs)
 {
     return lhs.grid == rhs.grid && lhs.block == rhs.block
@@ -139,6 +148,7 @@ inline bool operator==(const ResolvedLaunch& lhs, const ResolvedLaunch& rhs)
            && lhs.arguments == rhs.arguments;
 }
 
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline bool operator!=(const ResolvedLaunch& lhs, const ResolvedLaunch& rhs)
 {
     return !(lhs == rhs);
@@ -146,9 +156,11 @@ inline bool operator!=(const ResolvedLaunch& lhs, const ResolvedLaunch& rhs)
 
 /// The most work-items one launch axis holds: HIP refuses a launch whose grid times block on
 /// any axis passes the dispatch packet's 32-bit grid size.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline constexpr uint64_t MAX_LAUNCH_AXIS_ITEMS = 4294967295ULL;
 
 /// The most work-items one workgroup holds on every AMD GPU HIP supports.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline constexpr uint64_t MAX_LAUNCH_BLOCK_THREADS = 1024;
 
 /// Why @p launch cannot run on a device whose workgroup has @p sharedMemPerBlock bytes of
@@ -156,6 +168,7 @@ inline constexpr uint64_t MAX_LAUNCH_BLOCK_THREADS = 1024;
 /// MAX_LAUNCH_AXIS_ITEMS, when the block holds more than MAX_LAUNCH_BLOCK_THREADS
 /// work-items, or when its dynamic LDS passes @p sharedMemPerBlock. A @p sharedMemPerBlock
 /// of 0 is a device that did not report it, and skips the LDS check.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline std::string launchLimitError(const ResolvedLaunch& launch, size_t sharedMemPerBlock)
 {
     static constexpr std::array<char, 3> AXES{'x', 'y', 'z'};
@@ -410,11 +423,13 @@ class CompiledLaunch;
 ///         supported yet (`launches`, `intermediates`, an explicit `offset`, a `scalar` or
 ///         `attribute` source), a formula that does not compile, or a literal that breaks
 ///         its value rule.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline std::shared_ptr<const CompiledLaunch>
     compileLaunch(const nlohmann::json& udd, const std::string& name, const std::string& where);
 
 /// A UDD's compiled declarative launch. Immutable, so threads can resolve one instance at
 /// once.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 class CompiledLaunch
 {
     struct ConstructionKey
@@ -974,6 +989,7 @@ inline std::shared_ptr<const CompiledLaunch>
 ///  - A `tensor`, `dim` or `stride` source names a variable of the engine's `nodes`
 ///    pattern. A native `graph_match` publishes its tensors at runtime, so it skips this;
 ///    an engine without `graph_match` binds no tensor at all.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline std::string launchReferenceError(const CompiledLaunch& launch,
                                         const GraphMatch& graphMatch,
                                         const MetadataSchema& schema)
@@ -1019,6 +1035,7 @@ inline std::string launchReferenceError(const CompiledLaunch& launch,
 /// lists: its kind, its scalar type (0 unless a scalar), and its value (the tensor uid of a
 /// pointer, 0 for the workspace, and for a scalar the integer value or, for F32, the bit
 /// pattern of the float).
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline MetadataValues saveResolvedLaunch(const ResolvedLaunch& launch)
 {
     std::vector<int64_t> kinds;
@@ -1081,6 +1098,7 @@ inline MetadataValues saveResolvedLaunch(const ResolvedLaunch& launch)
 /// @throws HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INVALID_VALUE) on a missing, unknown
 ///         or mistyped key, list lengths that disagree, a value outside its rule, or a
 ///         geometry no device launches.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline ResolvedLaunch restoreResolvedLaunch(const MetadataValues& values)
 {
     for(const auto& [key, value] : values)

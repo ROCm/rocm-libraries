@@ -2,8 +2,8 @@
 
 - Contributors: Brian Harrison, Daryl Hawkins, Jason Campbell, Brad Pepers
 - **Status**: In progress
-- **Status notes**: The generic kernel ingestor ships behind the `HIPDNN_ENABLE_KERNEL_INGESTOR` CMake option (#10606), ON by default since ALMIOPEN-3077, in `plugin_sdk/include/hipdnn_plugin_sdk/ingestor/`, with build-time kpack packaging in `dnn-providers/hip-kernel-provider/descriptor-packaging` (#10820, #11165) and runtime kpack loading (#11144). A native UDD's `dispatch_symbol` and `NATIVE` UHD logic resolve to C++ symbols through `NativeRegistry`, and the UED `graph_match.native` arm through `GraphMatchRegistry`. A UDD may instead describe one launch declaratively (`CompiledLaunch.hpp`), run by one provider handler under the reserved `hipdnn.declarative_launch` symbol. A UMD either names a native symbol or carries declarative `criteria`, compiled with the SDK expression library (`CompiledCriteria.hpp`). The UED `graph_match.nodes` pattern is built (compiled against the generated op-schema registry). The UDD `launches[]` program and intermediates, the `scalar` and `attribute` argument sources, explicit kernarg offsets, `MODEL` UHDs, runtime drop-in, multi-launch, and composition are not built.
-- **Last verified**: 2026-10-29 against `develop` (4a3fc208880) with #13177 and #14705 applied
+- **Status notes**: The generic kernel ingestor ships behind the `HIPDNN_ENABLE_KERNEL_INGESTOR` CMake option (#10606), ON by default, in `plugin_sdk/include/hipdnn_plugin_sdk/ingestor/`, with build-time kpack packaging in `dnn-providers/hip-kernel-provider/descriptor-packaging` (#10820, #11165) and runtime kpack loading (#11144). A native UDD's `dispatch_symbol` and `NATIVE` UHD logic resolve to C++ symbols through `NativeRegistry`, and the UED `graph_match.native` arm through `GraphMatchRegistry`; a UHD may instead rank with one of the data-driven adapters of RFC 0019 (#13028). A kernel may carry several launches in its `sources` map, run in order by its pack's native dispatch handler (#14215). A UDD may instead describe one launch declaratively (`CompiledLaunch.hpp`), run by one provider handler under the reserved `hipdnn.declarative_launch` symbol. A UMD either names a native symbol or carries declarative `criteria`, compiled with the SDK expression library (`CompiledCriteria.hpp`). The UED `graph_match.nodes` pattern is built (compiled against the generated op-schema registry). The UDD `launches[]` program and intermediates, the `scalar` and `attribute` argument sources, explicit kernarg offsets, runtime drop-in, and composition are not built.
+- **Last verified**: 2026-12-02 against `develop` (6b60184429c) with #13177 and #14705 applied
 
 ## Table of Contents
 
@@ -113,14 +113,16 @@ stays a full provider, one per dependency. This complements build-time codegen.
 
 ### 1.1 What Ships Now Versus Later
 
-The single-kernel path ships. In the shipped loader, every UHD names a native C++ symbol, a
-`NATIVE` UHD `payload` (`Descriptors.hpp`). A UMD either names a native `matchSymbol` or carries the
+The single-kernel path ships. In the shipped loader, a UHD ranks through one of the adapters
+`UhdAdapter` lists (`Descriptors.hpp`): `static_order`, a `native` scorer named by C++ symbol, the
+data-driven `tree_data`, `table`, `linear_data` and `mlp_data`, or `custom_library`
+([RFC 0019](0019_UniversalHeuristicDescriptor.md)); the `onnx` adapter is not yet built. A UMD either
+names a native `matchSymbol` or carries the
 declarative criteria of RFC 0018, which the loader compiles with the `jsonexpr` interpreter
 (`plugin_sdk/include/hipdnn_plugin_sdk/ingestor/CompiledCriteria.hpp`). A UDD either names a native
 `dispatch_symbol` or describes one launch with the declarative formulas of
 [§6](#6-dispatch-and-workspace), compiled with the same interpreter (`CompiledLaunch.hpp`); the
-multi-launch `launches[]` program is not yet built. `HeuristicKind::MODEL` (a trained model such as
-LightGBM) has no adapter yet.
+multi-launch `launches[]` program is not yet built.
 
 | Capability | This RFC (day-one) | Deferred to a follow-up |
 |---|---|---|
@@ -2205,12 +2207,12 @@ Four areas are new here:
 
 The state of each row is: KDP + AOT packaging is built (kpack). The UED has both arms
 (`graph_match.nodes` and `graph_match.native`). The UMD has both arms (`criteria` and
-`matchSymbol`). For the UHD, only the `NATIVE` arm is built. UDD + dispatch and KMD + metadata
+`matchSymbol`). The UHD ships every adapter but `onnx` ([RFC 0019](0019_UniversalHeuristicDescriptor.md)). UDD + dispatch and KMD + metadata
 schema have no RFC yet. The UDD has both arms: a native `dispatch_symbol`, and the single-launch
 declarative arm of [§6](#6-dispatch-and-workspace); its `launches[]` program and intermediates, the
 `scalar` and `attribute` sources and explicit kernarg offsets are not yet built. The KMD loads as
 `MetadataSchema`. The expression language has no RFC yet; its `jsonexpr` interpreter compiles UMD
-`criteria` and UDD launch formulas. Shape matching, runtime drop-in, adapters, composition, and JIT are not yet built.
+`criteria`, UDD launch formulas and UHD `features_signature` entries. Shape matching, runtime drop-in, adapters, composition, and JIT are not yet built.
 
 The pieces this document frames but does not design land in focused follow-up RFCs, each bundling
 a descriptor format with the subsystem it drives. Together they form the planned series below.

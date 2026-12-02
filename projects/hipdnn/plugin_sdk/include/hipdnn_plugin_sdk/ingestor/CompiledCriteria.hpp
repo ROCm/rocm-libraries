@@ -47,8 +47,11 @@ namespace hipdnn_plugin_sdk::ingestor
 {
 
 /// The reserved roots the engine's pattern never binds (RFC 0020 §6.1).
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline constexpr std::string_view KERNEL_SYMBOL_ROOT = "kernel";
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline constexpr std::string_view DEVICE_SYMBOL_ROOT = "device";
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline constexpr std::string_view GRAPH_SYMBOL_ROOT = "graph";
 
 namespace detail
@@ -152,6 +155,7 @@ inline void collectPresenceQueries(const nlohmann::json& node, std::set<std::str
 /// The `$device.*` values for one device (RFC 0020 §6.1), resolved once per catalog build
 /// from the vocabulary deviceFeatureValues() defines, so criteria and UHD features read
 /// one set of names.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 class CriteriaDevice
 {
 public:
@@ -197,6 +201,7 @@ private:
 ///
 /// Every binding value is a scalar or a flat integer list, so a returned Value is far
 /// inside jsonexpr's MAX_VALUE_DEPTH.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 class CriteriaSymbols
 {
 public:
@@ -263,11 +268,13 @@ class CompiledCriteria;
 /// @throws HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INVALID_VALUE) when the root is a
 ///         literal, the expression does not compile, or a graph-scoped criterion reads
 ///         `$kernel.*`.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline std::shared_ptr<const CompiledCriteria>
     compileCriteria(const nlohmann::json& criteria, MatchScope scope, const std::string& where);
 
 /// A compiled `criteria` expression. Immutable, so threads can evaluate one instance at
 /// once.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 class CompiledCriteria
 {
     struct ConstructionKey
@@ -534,6 +541,7 @@ private:
 ///    detail::PublishedSymbols::unresolved().
 ///  - `present` / `not_present` may not ask about a pattern variable or attribute the
 ///    pattern binds as required: the answer is fixed by the pattern (RFC 0020 §6.1).
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline std::string criteriaReferenceError(const CompiledCriteria& criteria,
                                           const GraphMatch& graphMatch,
                                           const MetadataSchema& schema)

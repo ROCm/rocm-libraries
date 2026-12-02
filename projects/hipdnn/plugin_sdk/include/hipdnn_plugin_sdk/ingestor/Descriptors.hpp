@@ -674,9 +674,11 @@ struct MatchDescriptor
     /// CompiledCriteria.hpp). Null for a native criterion. Immutable and shared by every
     /// copy of the descriptor. Each file compiles its own, so two equal descriptors read
     /// from different files hold different pointers. Not part of operator==.
+    /// Introduced in hipdnn_plugin_sdk 1.2.0.
     std::shared_ptr<const CompiledCriteria> criteria = nullptr;
     /// The authored `criteria` value, kept verbatim. Null for a native criterion. Compared
     /// by operator== in place of @ref criteria.
+    /// Introduced in hipdnn_plugin_sdk 1.2.0.
     nlohmann::json criteriaJson = nullptr;
 };
 
@@ -711,11 +713,13 @@ struct DispatchDescriptor
     /// The authored declarative body (every key except `version`, `id` and `name`), as
     /// `CompiledLaunch::source()`. Null for a native UDD. Compared by operator== in place of
     /// @ref launch.
+    /// Introduced in hipdnn_plugin_sdk 1.2.0.
     nlohmann::json launchJson = nullptr;
     /// The declarative launch, compiled when the UDD is read (see CompiledLaunch.hpp). Null
     /// for a native UDD. Immutable and shared by every copy of the descriptor. Each file
     /// compiles its own, so two equal descriptors read from different files hold different
     /// pointers. Not part of operator==.
+    /// Introduced in hipdnn_plugin_sdk 1.2.0.
     std::shared_ptr<const CompiledLaunch> launch = nullptr;
 };
 
