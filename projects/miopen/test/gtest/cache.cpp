@@ -257,7 +257,7 @@ std::vector<char> StoreUncompressed(const std::vector<char>&, bool* success)
 std::vector<char> PassThrough(const std::vector<char>& blob, unsigned int) { return blob; }
 } // namespace
 
-TEST(CPU_Cache_NONE, check_kern_db_store_without_batch_commits_immediately)
+TEST_P(CPU_Cache_NONE, check_kern_db_store_without_batch_commits_immediately)
 {
     miopen::TempFile temp_file("tmp-kerndb-nobatch");
     miopen::KernDb db(miopen::DbKinds::KernelDb, temp_file, false);
@@ -270,7 +270,7 @@ TEST(CPU_Cache_NONE, check_kern_db_store_without_batch_commits_immediately)
     EXPECT_TRUE(IsCommitted(temp_file, cfg));
 }
 
-TEST(CPU_Cache_NONE, check_kern_db_batch_multi_record_commit)
+TEST_P(CPU_Cache_NONE, check_kern_db_batch_multi_record_commit)
 {
     miopen::TempFile temp_file("tmp-kerndb-batch");
     miopen::KernDb db(miopen::DbKinds::KernelDb, temp_file, false);
@@ -313,7 +313,7 @@ TEST(CPU_Cache_NONE, check_kern_db_batch_multi_record_commit)
     EXPECT_EQ(IntegrityCheck(db), "ok");
 }
 
-TEST(CPU_Cache_NONE, check_kern_db_batch_byte_and_age_limits)
+TEST_P(CPU_Cache_NONE, check_kern_db_batch_byte_and_age_limits)
 {
     miopen::TempFile temp_file("tmp-kerndb-batch-limits");
     miopen::KernDb db(miopen::DbKinds::KernelDb, temp_file, false);
@@ -338,7 +338,7 @@ TEST(CPU_Cache_NONE, check_kern_db_batch_byte_and_age_limits)
     EXPECT_TRUE(IsCommitted(temp_file, by_age));
 }
 
-TEST(CPU_Cache_NONE, check_kern_db_batch_age_limit_on_store)
+TEST_P(CPU_Cache_NONE, check_kern_db_batch_age_limit_on_store)
 {
     miopen::TempFile temp_file("tmp-kerndb-batch-age-store");
     miopen::KernDb db(miopen::DbKinds::KernelDb, temp_file, false);
@@ -359,7 +359,7 @@ TEST(CPU_Cache_NONE, check_kern_db_batch_age_limit_on_store)
     EXPECT_TRUE(IsCommitted(temp_file, second));
 }
 
-TEST(CPU_Cache_NONE, check_kern_db_batch_byte_accounting)
+TEST_P(CPU_Cache_NONE, check_kern_db_batch_byte_accounting)
 {
     miopen::TempFile temp_file("tmp-kerndb-batch-bytes");
     // Uncompressed, so that every stored blob takes exactly blob_size bytes.
@@ -410,7 +410,7 @@ TEST(CPU_Cache_NONE, check_kern_db_batch_byte_accounting)
         EXPECT_TRUE(IsCommitted(temp_file, cfgs[i])) << "record " << i;
 }
 
-TEST(CPU_Cache_NONE, check_kern_db_batch_limits_from_env)
+TEST_P(CPU_Cache_NONE, check_kern_db_batch_limits_from_env)
 {
     using lib_env::LibEnvVar;
     // Distinct values, so that a variable read into the wrong field is caught.
@@ -444,7 +444,7 @@ TEST(CPU_Cache_NONE, check_kern_db_batch_limits_from_env)
     EXPECT_EQ(db.PendingCount(), 0u);
 }
 
-TEST(CPU_Cache_NONE, check_kern_db_batch_destruction_commits)
+TEST_P(CPU_Cache_NONE, check_kern_db_batch_destruction_commits)
 {
     miopen::TempFile temp_file("tmp-kerndb-batch-dtor");
     const auto in_scope    = MakeKernelConfig("kernel_scope_end");
@@ -471,7 +471,7 @@ TEST(CPU_Cache_NONE, check_kern_db_batch_destruction_commits)
     EXPECT_TRUE(IsCommitted(temp_file, in_scope));
 }
 
-TEST(CPU_Cache_NONE, check_kern_db_batch_stack_unwinding_commits)
+TEST_P(CPU_Cache_NONE, check_kern_db_batch_stack_unwinding_commits)
 {
     miopen::TempFile temp_file("tmp-kerndb-batch-unwind");
     miopen::KernDb db(miopen::DbKinds::KernelDb, temp_file, false);
@@ -491,7 +491,7 @@ TEST(CPU_Cache_NONE, check_kern_db_batch_stack_unwinding_commits)
     EXPECT_TRUE(IsCommitted(temp_file, cfg));
 }
 
-TEST(CPU_Cache_NONE, check_kern_db_batch_failed_commit_in_destructors)
+TEST_P(CPU_Cache_NONE, check_kern_db_batch_failed_commit_in_destructors)
 {
     miopen::TempFile temp_file("tmp-kerndb-batch-dtor-fail");
     // Uncompressed, so that the empty blob fails to commit.
@@ -528,7 +528,7 @@ TEST(CPU_Cache_NONE, check_kern_db_batch_failed_commit_in_destructors)
     EXPECT_EQ(IntegrityCheck(db), "ok");
 }
 
-TEST(CPU_Cache_NONE, check_kern_db_batch_nested)
+TEST_P(CPU_Cache_NONE, check_kern_db_batch_nested)
 {
     miopen::TempFile temp_file("tmp-kerndb-batch-nested");
     miopen::KernDb db(miopen::DbKinds::KernelDb, temp_file, false);
@@ -552,7 +552,7 @@ TEST(CPU_Cache_NONE, check_kern_db_batch_nested)
     EXPECT_TRUE(IsCommitted(temp_file, second));
 }
 
-TEST(CPU_Cache_NONE, check_kern_db_batch_duplicate_and_remove)
+TEST_P(CPU_Cache_NONE, check_kern_db_batch_duplicate_and_remove)
 {
     miopen::TempFile temp_file("tmp-kerndb-batch-dup");
     miopen::KernDb db(miopen::DbKinds::KernelDb, temp_file, false);
@@ -587,7 +587,7 @@ TEST(CPU_Cache_NONE, check_kern_db_batch_duplicate_and_remove)
     EXPECT_EQ(db.sql.Exec("SELECT COUNT(*) AS n FROM kern_db;")[0].at("n"), "1");
 }
 
-TEST(CPU_Cache_NONE, check_kern_db_batch_failed_commit_rolls_back)
+TEST_P(CPU_Cache_NONE, check_kern_db_batch_failed_commit_rolls_back)
 {
     miopen::TempFile temp_file("tmp-kerndb-batch-fail");
     // Store blobs uncompressed, so that an empty blob fails in the middle of the batch.
@@ -628,7 +628,7 @@ TEST(CPU_Cache_NONE, check_kern_db_batch_failed_commit_rolls_back)
     EXPECT_FALSE(miopen::KernDb::IsBatchActive());
 }
 
-TEST(CPU_Cache_NONE, check_kern_db_batch_concurrent_writers_and_reader)
+TEST_P(CPU_Cache_NONE, check_kern_db_batch_concurrent_writers_and_reader)
 {
     miopen::TempFile temp_file("tmp-kerndb-batch-mt");
     miopen::KernDb db(miopen::DbKinds::KernelDb, temp_file, false);
