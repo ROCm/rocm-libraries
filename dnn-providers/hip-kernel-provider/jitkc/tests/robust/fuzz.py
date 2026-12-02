@@ -48,8 +48,14 @@ WORKER_AS_LIMIT = (
 # --------------------------------------------------------------------------------------------- corpus
 
 
+# Seeds the fuzzer leaves out: test kernels built to compile slowly (tests/kernels/unrolled makes long compiles for
+# the worker's deadline tests), where any mutation that keeps them valid reads as a hang at --timeout.
+SLOW_SEEDS = ("unrolled",)
+
+
 def load_corpus(extra=()):
-    """Every descriptor under tests/kernels (one directory per kernel) and under the --corpus trees."""
+    """Every descriptor under tests/kernels (one directory per kernel) and under the --corpus trees, except
+    SLOW_SEEDS."""
     seeds = []
     dirs = []
     for root in [os.path.join(ROOT, "tests", "kernels")] + list(extra):
@@ -58,6 +64,8 @@ def load_corpus(extra=()):
                 dirs.append(d)
     for d in sorted(dirs):
         name = os.path.basename(d)
+        if name in SLOW_SEEDS:
+            continue
         for f in sorted(os.listdir(d)):
             if f.endswith(".jitkcd.json"):
                 desc = open(os.path.join(d, f)).read()
@@ -1211,7 +1219,7 @@ def make_case(cid, seeds, rng):
     elif r < 0.75:
         for _ in range(rng.choice([1, 1, 1, 2, 3])):
             kern, w = mutate_kernel(kern, rng)
-            what.append("lua:" + w)
+            what.append("jkl:" + w)
     elif r < 0.85:
         target = rng.choice(TARGETS)
         what.append("target:" + target[:40])
