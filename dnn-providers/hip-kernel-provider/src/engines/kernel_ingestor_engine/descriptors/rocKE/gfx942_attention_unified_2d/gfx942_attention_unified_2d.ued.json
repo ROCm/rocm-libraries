@@ -8,7 +8,11 @@
   },
   "metadata": "323ecbb7-94db-45a4-ad26-818a986a258d",
   "sort_kernel_catalog": {
-    "default": "8db17369-bc30-4ae7-b5cf-bd573b082ebe"
+    "default": "8db17369-bc30-4ae7-b5cf-bd573b082ebe",
+    "gfx942": [
+      "b5304d4f-8de6-4baa-a16d-797f9da67500",
+      "be4ff4ce-1e13-4b27-a67a-3fa5ba7c5a13"
+    ]
   },
   "knobs": [
     "tile_size",

@@ -59,6 +59,29 @@ plan's workspace (`packs/Gfx942AttentionUnified2DGeometry.hpp`).
 - Fixed in every variant: no sliding window, no sinks, no ALiBi, no softcap, no fp8, 32-bit K/V
   addressing (K/V larger than 0x7FFF0000 bytes is declined).
 
+## Trained ranker
+
+On gfx942 the catalog is ranked by trained `sort_kernel_catalog` models, one per metric
+(`tflops`, `time`), bound in the UED's role map as `"gfx942": [<tflops id>, <time id>]` beside
+the native scorer (`default`), which still ranks every other arch. The models are under
+`heuristics/7bd1634d-b1dc-4486-a2e6-7e576b327258/sort_kernel_catalog/gfx942/<metric>/`:
+`heuristic.uhd.json` in git, `model.bin` in DVC (`model.bin.dvc`). Every plain cell ships two
+to four tile geometries, so the models have a choice there; each bias cell ships one kernel,
+where the model and the native scorer agree.
+
+- Trained on 2,500 SDPA graphs measured on an MI300X (`hipdnn_corpus_gen`, `hipdnn_bench`,
+  `uhd_gen`; the `hipdnn-uhd` skill): 200 untargeted, 2,000 plain and 300 with an fp32
+  `attn_mask` (`bias_f32`, `bias_f32_bcast`), 6,116 kernel timings.
+- Held out (never trained on), 211 graphs with a choice: mean top-1 regret 0.0061 (`tflops`)
+  and 0.0049 (`time`), against 0.149 and 0.213 for the native static order.
+- Stage V on gfx942 (`validate_l2.py`, `decide.py l2 --baseline native`), 200 held-out graphs:
+  the runtime reads each model, no winner record decides, and the regret gate passes; the
+  models' picks run at a mean 0.98 of the native pick's time.
+- The engine config binds the ids (`engine.heuristics`) and records the fingerprint of the
+  catalog they were trained on (`engine.trained_catalog_sha256`); `tests/test_trained_rankers.py`
+  in the IngestorGenerator fails when the shipped KDP no longer matches, so any catalog change
+  needs a retrain and the new ids and fingerprint in both configs.
+
 ## Files
 
 | File | In | Notes |
@@ -68,6 +91,7 @@ plan's workspace (`packs/Gfx942AttentionUnified2DGeometry.hpp`).
 | `gfx942_attention_unified_2d.udd.json` | git | dispatch symbol |
 | `gfx942_attention_unified_2d.ued.json` | git | engine, knobs `tile_size`, `num_warps`, `block_m_per_warp`, `use_mfma_32x32x8`, `use_transposed_qk_32x32`, `use_k_sliced_ring`, `use_q_direct_global`, `use_conflict_free_v_store`, `use_transposed_mask_limit`, `use_transposed_invariant_hoist` |
 | `gfx942_attention_unified_2d.uhd.json` | git | native selector |
+| `heuristics/.../gfx942/{tflops,time}/` | git + DVC | trained rankers (`heuristic.uhd.json`; `model.bin` via `model.bin.dvc`) |
 | `kernel_dtype_matches_graph.umd.json` | git | dtype matcher |
 
 ## Notes
