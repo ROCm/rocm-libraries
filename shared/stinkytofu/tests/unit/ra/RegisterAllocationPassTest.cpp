@@ -1499,6 +1499,27 @@ TEST_F(RegisterAllocationPassTest, AMatrixPlacementCannotAlsoNameAMatrixRule) {
     EXPECT_TRUE(allocateRegisters(*func, allocator, options).hasValue());
 }
 
+TEST_F(RegisterAllocationPassTest, ColouringTheSgprsAloneReportsNoMatrixPlacement) {
+    // Only VGPRs are matrix operands, so under matrix=auto a run that colours
+    // the SGPRs alone places none and says nothing of a placement.
+    const ScopedArchRules rules(matrixRoleTable());
+    AsmIRBuilder builder(*block("entry"), kRaTestArch);
+    StinkyInstruction* def = builder.create(getMCIDByUOp(GFX::s_mov_b32, kRaTestArch));
+    def->addDestReg(StinkyRegister("s", 40, 1));
+    def->addSrcReg(StinkyRegister(0));
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RegisterAllocationOptions options = compactApply();
+    options.allocate = RegClassSet::only(RegType::S);
+    options.matrix = Matrix::Auto;
+    options.report = true;
+    CompactingGreedyAllocator allocator;
+    std::string report;
+    ASSERT_TRUE(allocateRegisters(*func, allocator, options, &report).hasValue());
+    EXPECT_TRUE(contains(report, " s[")) << report;
+    EXPECT_FALSE(contains(report, "matrix[")) << report;
+}
+
 TEST_F(RegisterAllocationPassTest, WithoutAShapeRuleShapeIsRefusedAndAutoIsThePin) {
     const ScopedArchRules rules(selfOverwriteTable(RuleStatus::Off));
     createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
@@ -1725,6 +1746,58 @@ TEST_F(RegisterAllocationPassTest, OccupancyBestKeepsTheColouringThatRunsMoreWav
     EXPECT_TRUE(contains(text, " waves, since colours-high ran 1\n")) << text;
     EXPECT_FALSE(func->hasAttachedSSA());
     EXPECT_FALSE(contains(physicalIR(*func), "v700")) << physicalIR(*func);
+}
+
+namespace {
+
+/// Colours as the producer did, except that the first value an instruction
+/// defines in a VGPR goes to the low half of its register, which no full-DWORD
+/// operand can be written back to: unverified it colours, and applying it fails.
+class ColoursAHalf : public RegisterAllocator {
+   public:
+    const char* name() const override {
+        return "colours-a-half";
+    }
+    AllocatorCapabilities capabilities() const override {
+        return {};
+    }
+    Expected<AllocationResult> allocate(const AllocationContext& context) override {
+        AllocationResult coloured = createLegacyColoring(context.function);
+        const SSAArena& arena = context.function.ssaArena();
+        for (SSAValueID id = 1; id <= coloured.valueCount(); ++id) {
+            const StinkySSAValue* value = arena.get(id);
+            if (value == nullptr || value->defOp() == nullptr || !coloured.isAssigned(id) ||
+                coloured.assignmentOf(id).type != RegType::V)
+                continue;
+            const RegKey at = coloured.assignmentOf(id);
+            coloured.assign(id, RegKey{RegType::V, at.idx, RegHalf::LOW});
+            break;
+        }
+        return coloured;
+    }
+};
+
+}  // namespace
+
+TEST_F(RegisterAllocationPassTest,
+       OccupancyBestTriesTheNextAllocatorWhenAColouringCannotBeApplied) {
+    // As under occupancy=first, a colouring that cannot be applied is its
+    // allocator's refusal, so the rest of the chain is tried.
+    AllocatorRegistry::registerAllocator("test-colours-a-half",
+                                         [] { return std::make_unique<ColoursAHalf>(); });
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    const std::string before = physicalIR(*func);
+    ASSERT_TRUE(liftForAllocation(*func));
+    RegisterAllocationOptions options = legacyApply();
+    options.allocator = "test-colours-a-half+legacy";
+    options.occupancy = RegisterAllocationOptions::Occupancy::Best;
+    options.verify = false;
+
+    const std::string text = runPassCapturingRemarks(*func, options);
+    EXPECT_TRUE(contains(text, "with legacy")) << text;
+    EXPECT_TRUE(contains(text, "colours-a-half")) << text;
+    EXPECT_FALSE(func->hasAttachedSSA());
+    EXPECT_EQ(physicalIR(*func), before);
 }
 
 TEST_F(RegisterAllocationPassTest, OccupancyFirstKeepsTheFirstColouring) {
