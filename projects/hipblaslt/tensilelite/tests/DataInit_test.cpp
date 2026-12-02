@@ -1896,13 +1896,14 @@ TEST(DataInitializationMafGroupedMX, MafOnAnMXSideIsRefused)
     }
 }
 
-// The GFX1250 swizzle pads K blocks to 128 / block like the scale tensor does, so with one free
-// element per scaling tile an M = 50, K = 128 batch (50 x 4 = 200 bytes) fills its slot and uploads.
-// With two free elements per tile and K along the columns the 2D swizzle pads the 25 free tiles to
-// 28 while the tensor holds only 25 per K block, so a swizzled batch is larger than its slot; the
-// upload must refuse rather than write past the device buffer (one batch) or into the next batch
-// (two batches).
-TEST(DataInitializationMXKAlongColumns, Gfx1250UploadRefusesAScaleBatchLargerThanItsSlot)
+// The GFX1250 swizzle groups 128 / block K blocks per free element (or, with MXBlockFree > 1, per
+// free tile) in every orientation, and the scale tensor pads K blocks to 128 / block as well, so
+// each swizzled batch fills its slot at the descriptor's batch stride. With K along the columns
+// (non-transposed A, M = 50, K = 128) scale (tile t, K block kb) lands at
+// (kb / 4) * tiles * 4 + t * 4 + kb % 4 of its batch, for one and two batches, with one and two
+// free elements per scaling tile. Grouping the free dimension instead used to need more bytes
+// than the slot holds.
+TEST(DataInitializationMXKAlongColumns, Gfx1250UploadGroupsKBlocksWithFreeTiles)
 {
     int deviceCount = 0;
     if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
@@ -1911,12 +1912,11 @@ TEST(DataInitializationMXKAlongColumns, Gfx1250UploadRefusesAScaleBatchLargerTha
     {
         size_t batches, freeBlock;
     };
-    for(Case c : {Case{1, 1}, Case{2, 1}, Case{2, 2}})
+    for(Case c : {Case{1, 1}, Case{2, 1}, Case{1, 2}, Case{2, 2}})
     {
-        size_t const batches = c.batches;
-        SCOPED_TRACE("batches " + std::to_string(batches) + " free block "
+        SCOPED_TRACE("batches " + std::to_string(c.batches) + " free block "
                      + std::to_string(c.freeBlock));
-        auto args = makeMXLaunchArgs({{50, 64, batches, 128}});
+        auto args = makeMXLaunchArgs({{50, 64, c.batches, 128}});
         setOption(args, "problem-identifier", std::string("Contraction_l_Ailk_Bljk_Cijk_Dijk"));
         setOption(args, "mx-a-free-block", int(c.freeBlock));
         setOption(args, "verify-upload-skip", true);
@@ -1924,38 +1924,33 @@ TEST(DataInitializationMXKAlongColumns, Gfx1250UploadRefusesAScaleBatchLargerTha
         MXReuseProbe                              init(args, factory);
         init.useGfx1250ScaleLayout(); // host transform only; no architecture-specific kernel
         auto*               problem = factory.problems()[0].get();
-        auto const&         sa      = dynamic_cast<ContractionProblemGemm const&>(*problem).mxsa();
-        // One swizzled batch: 1xK is 50 by the K blocks padded to 128 / 32; 2D is the descriptor's
-        // padded K blocks by the 25 free tiles padded to 28.
-        size_t const        swizzledBatch = c.freeBlock > 1 ? sa.sizes()[1] * 28 : 50 * 4;
-        size_t const        slot = batches > 1 ? sa.strides()[2] : sa.totalAllocatedBytes();
+        auto const&         gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
         ContractionSolution swizzle;
         setMXSolution(swizzle, 1, 128);
         init.preProblem(problem);
-        // The swizzled device copy is built as soon as the CPU inputs are, and again when a
-        // solution is selected, so any of these steps may refuse.
-        auto upload = [&] {
-            init.prepareCPUInputs(problem);
-            init.preSolution(&swizzle);
-            init.prepareGPUInputs(problem);
-        };
-        if(swizzledBatch <= slot)
-        {
-            EXPECT_NO_THROW(upload()) << "slot " << slot << " bytes";
-            continue;
-        }
-        try
-        {
-            upload();
-            ADD_FAILURE() << "expected the GFX1250 scale upload to be refused (slot " << slot
-                          << " bytes)";
-        }
-        catch(std::runtime_error const& e)
-        {
-            EXPECT_NE(std::string(e.what()).find("bytes the scale tensor holds per batch"),
-                      std::string::npos)
-                << e.what();
-        }
+        init.prepareCPUInputs(problem);
+        init.preSolution(&swizzle);
+        auto const inputs = init.prepareGPUInputs(problem);
+        init.postSolution();
+
+        auto const&  sa        = gemm.mxsa();
+        size_t const tiles     = sa.sizes()[0];
+        size_t const kBlocks   = sa.sizes()[1];
+        size_t const dimk      = 128 / 32;
+        size_t const batchStep = c.batches > 1 ? sa.strides()[2] : 0;
+        ASSERT_EQ(tiles, (50 + c.freeBlock - 1) / c.freeBlock);
+        ASSERT_EQ(kBlocks % dimk, 0u);
+        auto const canonical = init.canonicalBytes(ContractionProblemGemm::TENSOR::MXSA, sa);
+        auto const device    = deviceMXScaleA(inputs, gemm);
+        ASSERT_LE((c.batches - 1) * batchStep + tiles * kBlocks, device.size());
+        for(size_t b = 0; b < c.batches; b++)
+            for(size_t kb = 0; kb < kBlocks; kb++)
+                for(size_t t = 0; t < tiles; t++)
+                    ASSERT_EQ(
+                        device[b * batchStep + (kb / dimk) * tiles * dimk + t * dimk + kb % dimk],
+                        canonical[b * batchStep + kb * sa.strides()[1] + t * sa.strides()[0]])
+                        << "batch " << b << " tile " << t << " K block " << kb;
+        init.postProblem();
     }
 }
 

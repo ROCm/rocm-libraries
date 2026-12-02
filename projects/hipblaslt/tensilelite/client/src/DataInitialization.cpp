@@ -2612,22 +2612,14 @@ namespace TensileLite
                           = (mxBlock > 0) ? (kExtentSw + mxBlock - 1) / mxBlock : 0;
 
                       // gfx1250 dimk pads the fast dim up to dimk = 128/mxBlock.
-                      // 1xK: slow = MN, fast = K blocks in either orientation (the swizzle
-                      // groups K blocks). 2D: same permute on the compressed free dim.
+                      // Slow = MN, fast = K blocks in either orientation (the swizzle groups
+                      // K blocks); 2D uses the free tiles for MN and the padded K blocks.
                       size_t slowDim = mnExtentSw;
                       size_t fastDim = kBlocksSw;
                       if(mxBlockFree > 1)
                       {
-                          if(kFast)
-                          {
-                              slowDim = tiledFree;
-                              fastDim = paddedKBlocks;
-                          }
-                          else
-                          {
-                              slowDim = paddedKBlocks;
-                              fastDim = tiledFree;
-                          }
+                          slowDim = tiledFree;
+                          fastDim = paddedKBlocks;
                       }
 
                       size_t swizzledScaleElems = canonicalScaleElems;
@@ -2648,9 +2640,8 @@ namespace TensileLite
                           size_t const paddedElemsPerBatch = slowDim * paddedFast;
                           // Each batch is copied in at the descriptor's batch stride, into a
                           // device buffer sized from the descriptor. The descriptor pads K blocks
-                          // to dimk, so a 1xK batch fills its slot exactly; with MXBlockFree > 1
-                          // and K along the columns the swizzle pads the free tiles instead, and
-                          // a swizzled batch can be larger than its slot.
+                          // to dimk like the swizzle does, so a batch fills its slot; the check
+                          // guards a descriptor that does not.
                           size_t const slotBytes = batchCount > 1 ? scaleBatchStrideBytes
                                                                   : scaleDesc.totalAllocatedBytes();
                           if(paddedElemsPerBatch * eltSize > slotBytes)
@@ -2688,7 +2679,23 @@ namespace TensileLite
                               size_t const srcBytes = (batchCount > 1)
                                   ? scaleBatchStrideBytes
                                   : scaleDesc.totalAllocatedBytes();
-                              std::memcpy(dst, src, std::min(srcBytes, batchFootprintBytes));
+                              if(kFast)
+                                  std::memcpy(dst, src, std::min(srcBytes, batchFootprintBytes));
+                              else
+                              {
+                                  // K-slow canonical scales are [K block][tile] at a row stride
+                                  // of paddedFree; the swizzle reads [tile][K block].
+                                  if(paddedKBlocks > 0
+                                     && ((paddedKBlocks - 1) * paddedFree + tiledFree) * eltSize
+                                            > srcBytes)
+                                      throw std::runtime_error(
+                                          "2D MX scale: K-slow batch exceeds the scale tensor");
+                                  for(size_t kb = 0; kb < paddedKBlocks; kb++)
+                                      for(size_t t = 0; t < tiledFree; t++)
+                                          std::memcpy(dst + (t * paddedKBlocks + kb) * eltSize,
+                                                      src + (kb * paddedFree + t) * eltSize,
+                                                      eltSize);
+                              }
                               applyMXScaleLayoutInPlace(dst,
                                                         slowDim * fastDim,
                                                         swizzleLayout,

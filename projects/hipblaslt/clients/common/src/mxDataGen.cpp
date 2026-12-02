@@ -486,7 +486,8 @@ std::vector<float> generateData(T                           dgen,
         // Maf1_0 and the row and column index patterns describe the stored matrix, so they must
         // survive the transpose: Maf1_0's idx = i + j * rows reads the generated (k, mn)
         // coordinates through strides {MN, 1}, and row and column indices swap roles. Sequential
-        // numbers the generated grid, so it counts down the stored columns here.
+        // numbers the generated {K, MN} grid, so stored element (mn, k) gets k + mn * K: it counts
+        // along each stored row, where generating in place counted down the columns.
         if(auto* maf1_0 = std::get_if<Maf1_0>(&opt.initMode))
             maf1_0->indexStrides = {static_cast<index_t>(mnExtent), 1};
         else if(std::holds_alternative<RowIndex>(opt.initMode))
