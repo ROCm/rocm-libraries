@@ -88,6 +88,15 @@ def case_args(desc_path, desc, knobs, facts):
     return args
 
 
+# Lua names a host function reachable under several names (jitkc's one pattern stub is string.find, match, gmatch
+# and gsub) by whichever its seeded hash visits first, so the name varies from run to run; jkl names the first one.
+ALIAS = re.compile(r"in function 'string\.(find|match|gmatch|gsub)'")
+
+
+def normalize(text):
+    return ALIAS.sub("in function 'string.<pattern function>'", text)
+
+
 def run(exe, args):
     try:
         p = subprocess.run([exe] + args, capture_output=True, timeout=600)
@@ -226,7 +235,7 @@ def main():
         if a.write_expected:
             return c, "", run(a.oracle, c[3])
         ref = stored[c[0]] if stored is not None else run(a.oracle, c[3])
-        return c, run(a.jkl, c[3]), ref
+        return c, normalize(run(a.jkl, c[3])), normalize(ref)
 
     if a.write_expected:
         with cf.ThreadPoolExecutor(a.j) as ex:

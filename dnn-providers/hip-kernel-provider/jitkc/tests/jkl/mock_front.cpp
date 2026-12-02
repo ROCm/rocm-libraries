@@ -40,6 +40,7 @@ struct Gen
     std::vector<std::string> importing;
     std::vector<std::string> roots; // module roots: std dir first
     int nextId = 0;
+    int ops = 0;
     std::string out;
 };
 
@@ -157,6 +158,11 @@ void record(lua_State* l, const std::string& what, int first, int last)
     }
     s += ") @" + kernelLocation(l);
     gen(l)->out += s + "\n";
+    // the builder's op cap (ir.h): a runaway unrolled loop stops at the same op in both implementations
+    if(++gen(l)->ops > 262144)
+    {
+        luaL_error(l, "kernel too large: more than 262144 BIR ops");
+    }
 }
 
 // ---- device values
