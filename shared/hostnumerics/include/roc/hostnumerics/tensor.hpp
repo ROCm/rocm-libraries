@@ -292,6 +292,10 @@ class Tensor {
     // A different destination layout must have provably distinct element offsets.
     void copyLogicalElementsFrom(const Tensor& source) const;
 
+    // Returns a contiguous last-dimension-fastest view with the same storage, element offset
+    // and element count. In that order, consecutive source elements must occupy increasing
+    // adjacent offsets. Singleton axes can have any stride, as can all axes of an empty view.
+    // The destination strides follow Layout::contiguousLastDimensionFastest.
     Tensor reshapeSharingStorage(Shape shape) const;
 
     // Inserts a singleton dimension without copying storage.

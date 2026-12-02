@@ -322,10 +322,12 @@ void detail::TensorConversion::copyAll() const {
 Tensor Tensor::reshapeSharingStorage(Shape shape) const {
     if (shape.elementCount() != elementCount())
         throw std::runtime_error("Tensor reshape requires the same logical element count.");
-    if (layout() != Layout::contiguousLastDimensionFastest(this->shape()))
+    if (elementCount() != 0 && !detail::isContiguousLastDimensionFastest(layout()))
         throw std::runtime_error(
             "Tensor reshape requires a contiguous last-dimension-fastest layout.");
-    return shareStorageWithLayout(Layout::contiguousLastDimensionFastest(shape));
+    const Layout contiguous = Layout::contiguousLastDimensionFastest(shape);
+    return shareStorageWithLayout(
+        Layout(std::move(shape), contiguous.strides(), layout().offset()));
 }
 
 Tensor Tensor::expandDims(size_t axis) const {

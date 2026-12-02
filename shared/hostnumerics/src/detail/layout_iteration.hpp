@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <ranges>
 #include <roc/hostnumerics/layout.hpp>
 #include <span>
 #include <stdexcept>
@@ -16,10 +17,11 @@
 #include "index_iteration.hpp"
 
 namespace roc::hostnumerics::detail {
-inline bool isContiguous(const Layout& layout, std::span<const size_t> order) {
-    const auto axes = validatedIndexOrder(layout.shape().rank(), order);
+// The axes are a permutation of the layout dimensions, from slowest to fastest.
+inline bool hasContiguousStrides(const Layout& layout,
+                                 const std::ranges::bidirectional_range auto& axes) {
     uint64_t expectedStride = 1;
-    const auto matchesDimension = [&](size_t dimension) {
+    for (const size_t dimension : std::views::reverse(axes)) {
         const size_t extent = layout.shape().dimensions()[dimension];
         if (extent > 1 && (layout.strides()[dimension] < 0 ||
                            static_cast<uint64_t>(layout.strides()[dimension]) != expectedStride))
@@ -27,12 +29,16 @@ inline bool isContiguous(const Layout& layout, std::span<const size_t> order) {
         if (extent != 0 && expectedStride > std::numeric_limits<uint64_t>::max() / extent)
             return false;
         expectedStride *= extent;
-        return true;
-    };
-
-    for (auto axis = axes.rbegin(); axis != axes.rend(); ++axis)
-        if (!matchesDimension(*axis)) return false;
+    }
     return true;
+}
+
+inline bool isContiguous(const Layout& layout, std::span<const size_t> order) {
+    return hasContiguousStrides(layout, validatedIndexOrder(layout.shape().rank(), order));
+}
+
+inline bool isContiguousLastDimensionFastest(const Layout& layout) {
+    return hasContiguousStrides(layout, std::views::iota(size_t{0}, layout.shape().rank()));
 }
 
 template <typename Function>

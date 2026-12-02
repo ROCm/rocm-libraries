@@ -61,3 +61,48 @@ void testTensorTransformations() {
                  "Tensor permutation accepted the wrong rank.");
 }
 }  // namespace tensor_core_test
+
+TEST(TensorCore, ReshapeSharesPackedSubspanWithSingletonAxis) {
+    using namespace roc::hostnumerics;
+    const std::array<uint8_t, 4> bytes{0x10, 0x32, 0x54, 0x76};
+    const Tensor source = Tensor::copyEncodedBackingStorage(
+        ScalarType::Int4, Layout::contiguousLastDimensionFastest(Shape{8}),
+        std::as_bytes(std::span(bytes)));
+    const Tensor subspan = source.shareStorageWithLayout(Layout(Shape{2, 3}, {3, 1}, 1));
+    const Tensor reshaped = subspan.expandDims(1).reshapeSharingStorage(Shape{3, 2});
+
+    EXPECT_EQ(reshaped.layout(), Layout(Shape{3, 2}, {2, 1}, 1));
+    EXPECT_EQ(reshaped.loadAs<int>({1, 0}, truncateAndWrap), 3);
+    reshaped.storeFrom({0, 0}, 7, truncateAndWrap);
+    reshaped.storeFrom({2, 1}, -1, truncateAndWrap);
+    const std::array<uint8_t, 4> expected{0x70, 0x32, 0x54, 0x7f};
+    EXPECT_TRUE(
+        std::ranges::equal(source.rawEncodedBackingStorage(), std::as_bytes(std::span(expected))));
+}
+
+TEST(TensorCore, ReshapePreservesScalarAndEmptyOffsets) {
+    using namespace roc::hostnumerics;
+    const auto minimum = std::numeric_limits<ptrdiff_t>::min();
+    const Tensor singleton(ScalarType::Int8, Layout(Shape{1}, {minimum}, 2));
+    const Tensor scalar = singleton.reshapeSharingStorage(Shape{});
+    scalar.storeFrom({}, -4, truncateAndWrap);
+    EXPECT_EQ(singleton.loadAs<int>({0}, truncateAndWrap), -4);
+    EXPECT_EQ(scalar.reshapeSharingStorage(Shape{1, 1}).layout(), Layout(Shape{1, 1}, {1, 1}, 2));
+
+    const Tensor empty(ScalarType::Int8, Layout(Shape{0, 3}, {5, -2}, minimum));
+    EXPECT_EQ(empty.reshapeSharingStorage(Shape{2, 0}).layout(),
+              Layout(Shape{2, 0}, {0, 1}, minimum));
+    const auto maximum = static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max());
+    EXPECT_THROW(empty.reshapeSharingStorage(Shape{0, maximum, 2}), std::runtime_error);
+}
+
+TEST(TensorCore, ReshapeRequiresIncreasingLastDimensionFastestOrder) {
+    using namespace roc::hostnumerics;
+    const Tensor source(ScalarType::Int8, Shape{6});
+    const auto flatten = [&](Layout layout) {
+        return source.shareStorageWithLayout(std::move(layout)).reshapeSharingStorage(Shape{6});
+    };
+    EXPECT_THROW(flatten(Layout(Shape{2, 3}, {1, 2}, 0)), std::runtime_error);
+    EXPECT_THROW(flatten(Layout(Shape{2, 3}, {-3, -1}, 5)), std::runtime_error);
+    EXPECT_THROW(flatten(Layout(Shape{2, 3}, {0, 1}, 0)), std::runtime_error);
+}
