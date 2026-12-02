@@ -17,6 +17,7 @@
 #include "../tests/common/ActivationCommon.hpp"
 #include "../tests/common/BatchnormCommon.hpp"
 #include "../tests/common/ConvolutionCommon.hpp"
+#include "../tests/common/PointwiseCommon.hpp"
 #include "../tests/common/TestWorkarounds.hpp"
 
 using namespace hipdnn_frontend;
@@ -80,8 +81,8 @@ void assertBundleOutputsMatch(GraphTensorBundle& bundle1,
 {
     ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
 
-    auto& tensor1 = bundle1.tensors.at(outputTensorId);
-    auto& tensor2 = bundle2.tensors.at(outputTensorId);
+    const auto& tensor1 = bundle1.tensors.at(outputTensorId);
+    const auto& tensor2 = bundle2.tensors.at(outputTensorId);
 
     tensor1->markDeviceModified();
     tensor2->markDeviceModified();
@@ -137,36 +138,6 @@ protected:
 };
 
 // ============================================================================
-// Deterministic Convolution Smoke Test Cases
-// ============================================================================
-
-inline std::vector<ConvTestCase> getDeterministicConvTestCases4D()
-{
-    unsigned seed = hipdnn_test_sdk::utilities::getGlobalTestSeed();
-
-    return {
-        // Filter 1x1 - basic case
-        {{1, 16, 16, 16}, {1, 16, 1, 1}, {0, 0}, {0, 0}, {1, 1}, {1, 1}, seed},
-        // Filter 3x3 with padding - common case
-        {{1, 16, 16, 16}, {1, 16, 3, 3}, {1, 1}, {1, 1}, {1, 1}, {1, 1}, seed},
-        // Grouped convolution - 2 groups
-        {{1, 16, 16, 16}, {2, 8, 3, 3}, {1, 1}, {1, 1}, {1, 1}, {1, 1}, seed},
-    };
-}
-
-inline std::vector<ConvTestCase> getDeterministicConvTestCases5D()
-{
-    unsigned seed = hipdnn_test_sdk::utilities::getGlobalTestSeed();
-
-    return {
-        // Filter 1x1x1 - basic 5D case
-        {{1, 8, 8, 8, 8}, {1, 8, 1, 1, 1}, {0, 0, 0}, {0, 0, 0}, {1, 1, 1}, {1, 1, 1}, seed},
-        // Filter 3x3x3 with padding - common 5D case
-        {{1, 8, 8, 8, 8}, {1, 8, 3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, seed},
-    };
-}
-
-// ============================================================================
 // Deterministic Batchnorm Test Cases (for no-solver verification)
 // ============================================================================
 
@@ -194,7 +165,7 @@ inline std::vector<FusedConvTestCase> getDeterministicFusedConvTestCases()
         {{1, 16, 16, 16}, {1, 16, 3, 3}, {1, 1}, {1, 1}, {1, 1}, {1, 1}, seed},
     };
 
-    auto activCases = test_activation_common::createFwdActivationSmokeCases();
+    const auto activCases = test_activation_common::createFwdActivationSmokeCases();
 
     std::vector<FusedConvTestCase> fusedCases;
     for(const auto& convCase : convCases)
@@ -219,8 +190,6 @@ protected:
     void runDeterminismTest(const TensorLayout& layout = TensorLayout::NCHW)
     {
         SKIP_IF_WINDOWS();
-        // rocBLAS/Tensile heap-buffer-overflow on gfx90a; CK ASAN stall on gfx942
-        SKIP_IF_ASAN();
 
         const ConvTestCase& testCase = DeterministicTestBase<ConvTestCase>::GetParam();
 
@@ -229,14 +198,14 @@ protected:
         graphObj.set_name("DeterministicConvForwardTest");
         graphObj.set_preferred_engine_id_ext(MIOPEN_ENGINE_DETERMINISTIC_NAME);
 
-        auto dataType = getDataTypeEnumFromType<DataType>();
+        const auto dataType = getDataTypeEnumFromType<DataType>();
         graphObj.set_intermediate_data_type(dataType)
             .set_compute_data_type(hipdnn_frontend::DataType::FLOAT)
             .set_io_data_type(dataType);
 
-        auto xTensorAttr = std::make_shared<TensorAttributes>(makeTensorAttributes(
+        const auto xTensorAttr = std::make_shared<TensorAttributes>(makeTensorAttributes(
             "x", testCase.xDims, generateStrides(testCase.xDims, layout.strideOrder)));
-        auto wTensorAttr = std::make_shared<TensorAttributes>(makeTensorAttributes(
+        const auto wTensorAttr = std::make_shared<TensorAttributes>(makeTensorAttributes(
             "w", testCase.wDims, generateStrides(testCase.wDims, layout.strideOrder)));
 
         ConvFpropAttributes convAttrs;
@@ -245,7 +214,7 @@ protected:
         convAttrs.set_stride(testCase.convStride);
         convAttrs.set_dilation(testCase.convDilation);
 
-        auto yAttr = graphObj.conv_fprop(xTensorAttr, wTensorAttr, convAttrs);
+        const auto yAttr = graphObj.conv_fprop(xTensorAttr, wTensorAttr, convAttrs);
         yAttr->set_output(true);
 
         auto result = graphObj.build(_handle);
@@ -304,22 +273,20 @@ protected:
     void runDeterminismTest(const TensorLayout& layout = TensorLayout::NCHW)
     {
         SKIP_IF_WINDOWS();
-        // rocBLAS/Tensile heap-buffer-overflow on gfx90a; CK ASAN stall on gfx942
-        SKIP_IF_ASAN();
         const ConvTestCase& testCase = DeterministicTestBase<ConvTestCase>::GetParam();
 
         Graph graphObj;
         graphObj.set_name("DeterministicConvDgradTest");
         graphObj.set_preferred_engine_id_ext(MIOPEN_ENGINE_DETERMINISTIC_NAME);
 
-        auto dataType = getDataTypeEnumFromType<DataType>();
+        const auto dataType = getDataTypeEnumFromType<DataType>();
         graphObj.set_intermediate_data_type(dataType)
             .set_compute_data_type(hipdnn_frontend::DataType::FLOAT)
             .set_io_data_type(dataType);
 
-        auto dyTensorAttr = std::make_shared<TensorAttributes>(makeTensorAttributes(
+        const auto dyTensorAttr = std::make_shared<TensorAttributes>(makeTensorAttributes(
             "dy", testCase.yDims, generateStrides(testCase.yDims, layout.strideOrder)));
-        auto wTensorAttr = std::make_shared<TensorAttributes>(makeTensorAttributes(
+        const auto wTensorAttr = std::make_shared<TensorAttributes>(makeTensorAttributes(
             "w", testCase.wDims, generateStrides(testCase.wDims, layout.strideOrder)));
 
         ConvDgradAttributes convAttrs;
@@ -328,7 +295,7 @@ protected:
         convAttrs.set_stride(testCase.convStride);
         convAttrs.set_dilation(testCase.convDilation);
 
-        auto dxTensorAttr = graphObj.conv_dgrad(dyTensorAttr, wTensorAttr, convAttrs);
+        const auto dxTensorAttr = graphObj.conv_dgrad(dyTensorAttr, wTensorAttr, convAttrs);
         dxTensorAttr->set_output(true);
         dxTensorAttr->set_dim(testCase.xDims);
         dxTensorAttr->set_stride(generateStrides(testCase.xDims, layout.strideOrder));
@@ -387,8 +354,6 @@ protected:
     void runDeterminismTest(const TensorLayout& layout = TensorLayout::NCHW)
     {
         SKIP_IF_WINDOWS();
-        // rocBLAS/Tensile heap-buffer-overflow on gfx90a; CK ASAN stall on gfx942
-        SKIP_IF_ASAN();
 
         const ConvTestCase& testCase = DeterministicTestBase<ConvTestCase>::GetParam();
 
@@ -396,14 +361,14 @@ protected:
         graphObj.set_name("DeterministicConvWgradTest");
         graphObj.set_preferred_engine_id_ext(MIOPEN_ENGINE_DETERMINISTIC_NAME);
 
-        auto dataType = getDataTypeEnumFromType<DataType>();
+        const auto dataType = getDataTypeEnumFromType<DataType>();
         graphObj.set_intermediate_data_type(dataType)
             .set_compute_data_type(hipdnn_frontend::DataType::FLOAT)
             .set_io_data_type(dataType);
 
-        auto xTensorAttr = std::make_shared<TensorAttributes>(makeTensorAttributes(
+        const auto xTensorAttr = std::make_shared<TensorAttributes>(makeTensorAttributes(
             "x", testCase.xDims, generateStrides(testCase.xDims, layout.strideOrder)));
-        auto dyTensorAttr = std::make_shared<TensorAttributes>(makeTensorAttributes(
+        const auto dyTensorAttr = std::make_shared<TensorAttributes>(makeTensorAttributes(
             "dy", testCase.yDims, generateStrides(testCase.yDims, layout.strideOrder)));
 
         ConvWgradAttributes convAttrs;
@@ -412,7 +377,7 @@ protected:
         convAttrs.set_stride(testCase.convStride);
         convAttrs.set_dilation(testCase.convDilation);
 
-        auto dwTensorAttr = graphObj.conv_wgrad(dyTensorAttr, xTensorAttr, convAttrs);
+        const auto dwTensorAttr = graphObj.conv_wgrad(dyTensorAttr, xTensorAttr, convAttrs);
         dwTensorAttr->set_output(true);
         dwTensorAttr->set_dim(testCase.wDims);
         dwTensorAttr->set_stride(generateStrides(testCase.wDims, layout.strideOrder));
@@ -471,8 +436,6 @@ protected:
     void runDeterminismTest(const TensorLayout& layout = TensorLayout::NCHW)
     {
         SKIP_IF_WINDOWS();
-        // rocBLAS/Tensile heap-buffer-overflow on gfx90a; CK ASAN stall on gfx942
-        SKIP_IF_ASAN();
 
         const auto& [convTestCase, doBias, activTestCase]
             = DeterministicTestBase<FusedConvTestCase>::GetParam();
@@ -482,14 +445,14 @@ protected:
                                  : "DeterministicConvFwdActivTest");
         graphObj.set_preferred_engine_id_ext(MIOPEN_ENGINE_DETERMINISTIC_NAME);
 
-        auto dataType = getDataTypeEnumFromType<DataType>();
+        const auto dataType = getDataTypeEnumFromType<DataType>();
         graphObj.set_intermediate_data_type(hipdnn_frontend::DataType::FLOAT)
             .set_compute_data_type(hipdnn_frontend::DataType::FLOAT)
             .set_io_data_type(dataType);
 
-        auto xTensorAttr = std::make_shared<TensorAttributes>(makeTensorAttributes(
+        const auto xTensorAttr = std::make_shared<TensorAttributes>(makeTensorAttributes(
             "x", convTestCase.xDims, generateStrides(convTestCase.xDims, layout.strideOrder)));
-        auto wTensorAttr = std::make_shared<TensorAttributes>(makeTensorAttributes(
+        const auto wTensorAttr = std::make_shared<TensorAttributes>(makeTensorAttributes(
             "w", convTestCase.wDims, generateStrides(convTestCase.wDims, layout.strideOrder)));
 
         ConvFpropAttributes convAttrs;
@@ -498,7 +461,7 @@ protected:
         convAttrs.set_stride(convTestCase.convStride);
         convAttrs.set_dilation(convTestCase.convDilation);
 
-        auto yConvTensorAttr = graphObj.conv_fprop(xTensorAttr, wTensorAttr, convAttrs);
+        const auto yConvTensorAttr = graphObj.conv_fprop(xTensorAttr, wTensorAttr, convAttrs);
 
         std::shared_ptr<TensorAttributes> biasTensorAttr;
         std::shared_ptr<TensorAttributes> yBiasTensorAttr;
@@ -526,7 +489,7 @@ protected:
             activAttrs.set_relu_upper_clip(activTestCase.reluUpperClip.value());
         }
 
-        auto yTensorAttr
+        const auto yTensorAttr
             = graphObj.pointwise(doBias ? yBiasTensorAttr : yConvTensorAttr, activAttrs);
         yTensorAttr->set_output(true);
 
@@ -578,36 +541,36 @@ protected:
     void runNoSolverTest()
     {
         const BatchnormTestCase& testCase = GetParam();
-        auto derivedDims = getDerivedShape(testCase.dims);
+        const auto derivedDims = getDerivedShape(testCase.dims);
 
         Graph graphObj;
         graphObj.set_name("IntegrationGpuDeterministicBnNoSolverTest");
         graphObj.set_preferred_engine_id_ext(MIOPEN_ENGINE_DETERMINISTIC_NAME);
 
-        auto dataType = hipdnn_frontend::DataType::FLOAT;
+        const auto dataType = hipdnn_frontend::DataType::FLOAT;
         graphObj.set_intermediate_data_type(dataType)
             .set_compute_data_type(dataType)
             .set_io_data_type(dataType);
 
-        auto xTensorAttr = std::make_shared<TensorAttributes>(
+        const auto xTensorAttr = std::make_shared<TensorAttributes>(
             makeTensorAttributes("X", testCase.dims, generateStrides(testCase.dims)));
-        auto meanTensorAttr = std::make_shared<TensorAttributes>(
+        const auto meanTensorAttr = std::make_shared<TensorAttributes>(
             makeTensorAttributes("mean", dataType, derivedDims, generateStrides(derivedDims)));
-        auto invVarianceTensorAttr = std::make_shared<TensorAttributes>(makeTensorAttributes(
+        const auto invVarianceTensorAttr = std::make_shared<TensorAttributes>(makeTensorAttributes(
             "inv_variance", dataType, derivedDims, generateStrides(derivedDims)));
-        auto scaleTensorAttr = std::make_shared<TensorAttributes>(
+        const auto scaleTensorAttr = std::make_shared<TensorAttributes>(
             makeTensorAttributes("scale", dataType, derivedDims, generateStrides(derivedDims)));
-        auto biasTensorAttr = std::make_shared<TensorAttributes>(
+        const auto biasTensorAttr = std::make_shared<TensorAttributes>(
             makeTensorAttributes("bias", dataType, derivedDims, generateStrides(derivedDims)));
 
         const BatchnormInferenceAttributes bnAttrs;
 
-        auto yTensorAttr = graphObj.batchnorm_inference(xTensorAttr,
-                                                        meanTensorAttr,
-                                                        invVarianceTensorAttr,
-                                                        scaleTensorAttr,
-                                                        biasTensorAttr,
-                                                        bnAttrs);
+        const auto yTensorAttr = graphObj.batchnorm_inference(xTensorAttr,
+                                                              meanTensorAttr,
+                                                              invVarianceTensorAttr,
+                                                              scaleTensorAttr,
+                                                              biasTensorAttr,
+                                                              bnAttrs);
         yTensorAttr->set_output(true);
 
         auto result = graphObj.validate();
@@ -620,7 +583,7 @@ protected:
         result = graphObj.get_ranked_engine_ids(rankedEngineIds);
 
         bool deterministicEngineFound = false;
-        for(auto engineId : rankedEngineIds)
+        for(const auto engineId : rankedEngineIds)
         {
             if(engineId == MIOPEN_ENGINE_DETERMINISTIC_ID)
             {
@@ -633,6 +596,154 @@ protected:
             << "Deterministic engine should not support batchnorm operations";
     }
 };
+
+// ============================================================================
+// Unary Activation Determinism Test
+// ============================================================================
+// No SKIP_IF_WINDOWS/SKIP_IF_ASAN here (unlike the conv fixtures above):
+// those guard rocBLAS/Tensile/CK GEMM-library issues that don't apply to
+// miopenActivationForward's plain elementwise kernels.
+
+template <typename DataType>
+class DeterministicUnaryActivation
+    : public DeterministicTestBase<test_activation_common::ActivTestCase>
+{
+protected:
+    void runDeterminismTest()
+    {
+        const auto& testCase
+            = DeterministicTestBase<test_activation_common::ActivTestCase>::GetParam();
+
+        const std::vector<int64_t> dims = {1, 3, 14, 14};
+        const unsigned seed = hipdnn_test_sdk::utilities::getGlobalTestSeed();
+
+        Graph graphObj;
+        graphObj.set_name("DeterministicUnaryActivationTest");
+        graphObj.set_preferred_engine_id_ext(MIOPEN_ENGINE_DETERMINISTIC_NAME);
+
+        const auto dataType = getDataTypeEnumFromType<DataType>();
+        graphObj.set_intermediate_data_type(dataType)
+            .set_compute_data_type(hipdnn_frontend::DataType::FLOAT)
+            .set_io_data_type(dataType);
+
+        const auto xTensorAttr = std::make_shared<TensorAttributes>(
+            makeTensorAttributes("x", dims, generateStrides(dims)));
+
+        PointwiseAttributes pwAttrs;
+        pwAttrs.set_mode(sdkToFrontendPointwiseMode(testCase.mode));
+        if(testCase.reluLowerClip.has_value())
+        {
+            pwAttrs.set_relu_lower_clip(testCase.reluLowerClip.value());
+        }
+        if(testCase.reluUpperClip.has_value())
+        {
+            pwAttrs.set_relu_upper_clip(testCase.reluUpperClip.value());
+        }
+        if(testCase.reluLowerClipSlope.has_value())
+        {
+            pwAttrs.set_relu_lower_clip_slope(testCase.reluLowerClipSlope.value());
+        }
+
+        const auto yTensorAttr = graphObj.pointwise(xTensorAttr, pwAttrs);
+        yTensorAttr->set_output(true);
+
+        auto result = graphObj.build(_handle);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+
+        GraphTensorBundle bundle1;
+        GraphTensorBundle bundle2;
+        populateBundleFromGraph(graphObj, bundle1);
+        populateBundleFromGraph(graphObj, bundle2);
+        randomizeBundle(bundle1, seed);
+        randomizeBundle(bundle2, seed);
+
+        int64_t workspaceSize;
+        result = graphObj.get_workspace_size(workspaceSize);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        const Workspace workspace(static_cast<size_t>(workspaceSize));
+
+        auto variantPack1 = bundle1.toDeviceVariantPack();
+        result = graphObj.execute(_handle, variantPack1, workspace.get());
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+
+        auto variantPack2 = bundle2.toDeviceVariantPack();
+        result = graphObj.execute(_handle, variantPack2, workspace.get());
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+
+        assertBundleOutputsMatch(bundle1, bundle2, yTensorAttr->get_uid(), _stream);
+    }
+};
+
+using IntegrationGpuDeterministicUnaryActivationFp32 = DeterministicUnaryActivation<float>;
+using IntegrationGpuDeterministicUnaryActivationFp16 = DeterministicUnaryActivation<half>;
+
+// ============================================================================
+// Binary Pointwise Determinism Test
+// ============================================================================
+// No SKIP_IF_WINDOWS/SKIP_IF_ASAN here either, for the same reason as unary
+// activation above: miopenOpTensor is a plain elementwise kernel, not a
+// rocBLAS/Tensile/CK GEMM path.
+
+template <typename DataType>
+class DeterministicBinaryPointwise : public DeterministicTestBase<pointwise_common::ModeCase>
+{
+protected:
+    void runDeterminismTest()
+    {
+        const auto& testCase = DeterministicTestBase<pointwise_common::ModeCase>::GetParam();
+
+        const std::vector<int64_t> dims = {2, 4, 8, 8};
+        const unsigned seed = hipdnn_test_sdk::utilities::getGlobalTestSeed();
+
+        Graph graphObj;
+        graphObj.set_name("DeterministicBinaryPointwiseTest");
+        graphObj.set_preferred_engine_id_ext(MIOPEN_ENGINE_DETERMINISTIC_NAME);
+
+        const auto dataType = getDataTypeEnumFromType<DataType>();
+        graphObj.set_intermediate_data_type(dataType)
+            .set_compute_data_type(hipdnn_frontend::DataType::FLOAT)
+            .set_io_data_type(dataType);
+
+        const auto xTensorAttr = std::make_shared<TensorAttributes>(
+            makeTensorAttributes("x", dims, generateStrides(dims)));
+        const auto yTensorAttr = std::make_shared<TensorAttributes>(
+            makeTensorAttributes("y", dims, generateStrides(dims)));
+
+        PointwiseAttributes pwAttrs;
+        pwAttrs.set_mode(sdkToFrontendPointwiseMode(testCase.mode));
+
+        const auto outTensorAttr = graphObj.pointwise(xTensorAttr, yTensorAttr, pwAttrs);
+        outTensorAttr->set_output(true);
+
+        auto result = graphObj.build(_handle);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+
+        GraphTensorBundle bundle1;
+        GraphTensorBundle bundle2;
+        populateBundleFromGraph(graphObj, bundle1);
+        populateBundleFromGraph(graphObj, bundle2);
+        randomizeBundle(bundle1, seed);
+        randomizeBundle(bundle2, seed);
+
+        int64_t workspaceSize;
+        result = graphObj.get_workspace_size(workspaceSize);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        const Workspace workspace(static_cast<size_t>(workspaceSize));
+
+        auto variantPack1 = bundle1.toDeviceVariantPack();
+        result = graphObj.execute(_handle, variantPack1, workspace.get());
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+
+        auto variantPack2 = bundle2.toDeviceVariantPack();
+        result = graphObj.execute(_handle, variantPack2, workspace.get());
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+
+        assertBundleOutputsMatch(bundle1, bundle2, outTensorAttr->get_uid(), _stream);
+    }
+};
+
+using IntegrationGpuDeterministicBinaryPointwiseFp32 = DeterministicBinaryPointwise<float>;
+using IntegrationGpuDeterministicBinaryPointwiseFp16 = DeterministicBinaryPointwise<half>;
 
 } // namespace
 
@@ -1024,3 +1135,49 @@ TEST_P(IntegrationGpuDeterministicBnNoSolver, NoSolverAvailable)
 INSTANTIATE_TEST_SUITE_P(Smoke,
                          IntegrationGpuDeterministicBnNoSolver,
                          testing::ValuesIn(getDeterministicBnTestCases()));
+
+// ============================================================================
+// Unary Activation Determinism Tests
+// ============================================================================
+
+TEST_P(IntegrationGpuDeterministicUnaryActivationFp32, Determinism)
+{
+    runDeterminismTest();
+}
+
+TEST_P(IntegrationGpuDeterministicUnaryActivationFp16, Determinism)
+{
+    runDeterminismTest();
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Smoke,
+    IntegrationGpuDeterministicUnaryActivationFp32,
+    testing::ValuesIn(test_activation_common::createFwdActivationSmokeCases()));
+
+INSTANTIATE_TEST_SUITE_P(
+    Smoke,
+    IntegrationGpuDeterministicUnaryActivationFp16,
+    testing::ValuesIn(test_activation_common::createFwdActivationSmokeCases()));
+
+// ============================================================================
+// Binary Pointwise Determinism Tests
+// ============================================================================
+
+TEST_P(IntegrationGpuDeterministicBinaryPointwiseFp32, Determinism)
+{
+    runDeterminismTest();
+}
+
+TEST_P(IntegrationGpuDeterministicBinaryPointwiseFp16, Determinism)
+{
+    runDeterminismTest();
+}
+
+INSTANTIATE_TEST_SUITE_P(Smoke,
+                         IntegrationGpuDeterministicBinaryPointwiseFp32,
+                         testing::ValuesIn(pointwise_common::getBinaryModeCases()));
+
+INSTANTIATE_TEST_SUITE_P(Smoke,
+                         IntegrationGpuDeterministicBinaryPointwiseFp16,
+                         testing::ValuesIn(pointwise_common::getBinaryModeCases()));

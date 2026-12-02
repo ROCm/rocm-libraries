@@ -15,6 +15,7 @@
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/ir/logical/LogicalInstructions.hpp"
 #include "stinkytofu/ir/logical/LogicalOpcode.hpp"
+#include "stinkytofu/support/Casting.hpp"
 #include "stinkytofu/transforms/logical/CompositeInstructionLoweringPass.hpp"
 #include "stinkytofu/transforms/logical/ToStinkyAsmPass.hpp"
 
@@ -146,6 +147,8 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             return VMed3I32(vgpr(0), vgpr(1), vgpr(2), vgpr(3));
         case logical::VMed3F32:
             return VMed3F32(vgpr(0), vgpr(1), vgpr(2), vgpr(3));
+        case logical::VMaximumMinimumF32:
+            return VMaximumMinimumF32(vgpr(0), vgpr(1), vgpr(2), vgpr(3));
         case logical::VAndB32:
             return VAndB32(vgpr(0), vgpr(1), vgpr(2));
         case logical::VAndOrB32:
@@ -160,6 +163,8 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             return VPrngB32(vgpr(0), vgpr(1));
         case logical::VCndMaskB32:
             return VCndMaskB32(vgpr(0), vgpr(1), vgpr(2), vgpr(3));
+        case logical::VCndMaskB16:
+            return VCndMaskB16(vgpr(0), vgpr(1), vgpr(2), vgpr(3));
         case logical::VLShiftLeftB16:
             return VLShiftLeftB16(vgpr(0), vgpr(1), vgpr(2));
         case logical::VLShiftLeftB32:
@@ -484,6 +489,8 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             return BufferAtomicCmpswapB32(vgpr(0), vgpr(1), vgpr(2));
         case logical::BufferAtomicCmpswapB64:
             return BufferAtomicCmpswapB64(vgpr(0), vgpr(1), vgpr(2));
+        case logical::BufferAtomicPkAddBF16:
+            return BufferAtomicPkAddBF16(vgpr(0), vgpr(1), vgpr(2));
         case logical::FlatLoadU8:
             return FlatLoadU8(vgpr(0), vgpr(1));
         case logical::FlatLoadI8:
@@ -536,6 +543,20 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             return FlatAtomicCmpswapB32(vgpr(0), vgpr(1), vgpr(2));
         case logical::GlobalAtomicIncU32Saddr:
             return GlobalAtomicIncU32Saddr(vgpr(0), vgpr(1), vgpr(2), sgpr(0, 2));
+        case logical::GlobalAtomicCmpswapB64Saddr:
+            return GlobalAtomicCmpswapB64Saddr(vgpr(0, 2), vgpr(2), vgpr(4, 4), sgpr(0, 2));
+        case logical::GlobalAtomicMaxU64Saddr:
+            return GlobalAtomicMaxU64Saddr(vgpr(0, 2), vgpr(2), vgpr(4, 2), sgpr(0, 2));
+        case logical::GlobalLoadB32:
+            return GlobalLoadB32(vgpr(0), vgpr(1), sgpr(0, 2));
+        case logical::GlobalLoadB64:
+            return GlobalLoadB64(vgpr(0, 2), vgpr(2), sgpr(0, 2));
+        case logical::GlobalStoreB32:
+            return GlobalStoreB32(vgpr(0), vgpr(1), sgpr(0, 2));
+        case logical::GlobalStoreB64:
+            return GlobalStoreB64(vgpr(0), vgpr(2, 2), sgpr(0, 2));
+        case logical::GlobalStoreB128:
+            return GlobalStoreB128(vgpr(0), vgpr(4, 4), sgpr(0, 2));
         case logical::FlatAtomicDecU32:
             return FlatAtomicDecU32(vgpr(0), vgpr(1), vgpr(2));
         case logical::SAbsI32:
@@ -654,6 +675,8 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             return SSetRegB32(sgpr(0), sgpr(1));
         case logical::SSetRegIMM32B32:
             return SSetRegIMM32B32(sgpr(0), sgpr(1));
+        case logical::SSendMsgRtnB32:
+            return SSendMsgRtnB32(sgpr(0), literal(135));
         case logical::VAddPKF32:
             return VAddPKF32(vgpr(0), vgpr(1), vgpr(2));
         case logical::VMulPKF32:
@@ -689,6 +712,8 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             return SMFMA("bf16", "f32", 16, 16, 32, 1, false, sgpr(0), sgpr(1), sgpr(2), sgpr(3));
         case logical::TensorLoadToLds:
             return TensorLoadToLds(vgpr(0), vgpr(1));
+        case logical::TensorStoreFromLds:
+            return TensorStoreFromLds(vgpr(0), vgpr(1));
         case logical::Label:
             return Label("test_label");
         case logical::IntrinsicCall:
@@ -795,7 +820,15 @@ using OpcodeMnemonicPair = std::pair<logical::Opcode, std::string>;
 
 static const std::vector<OpcodeMnemonicPair> EXPECTED_LOWERING_GFX1250 = {
     {logical::BufferAtomicAddF32, "buffer_atomic_add_f32"},
+    {logical::BufferAtomicPkAddBF16, "buffer_atomic_pk_add_bf16"},
     {logical::GlobalAtomicIncU32Saddr, "global_atomic_inc_u32"},
+    {logical::GlobalAtomicCmpswapB64Saddr, "global_atomic_cmpswap_b64"},
+    {logical::GlobalAtomicMaxU64Saddr, "global_atomic_max_u64"},
+    {logical::GlobalLoadB32, "global_load_b32"},
+    {logical::GlobalLoadB64, "global_load_b64"},
+    {logical::GlobalStoreB32, "global_store_b32"},
+    {logical::GlobalStoreB64, "global_store_b64"},
+    {logical::GlobalStoreB128, "global_store_b128"},
     {logical::DSLoadB32, "ds_load_b32"},
     {logical::DSLoadB64, "ds_load_b64"},
     {logical::SLoadB32, "s_load_b32"},
@@ -846,6 +879,7 @@ static const std::vector<OpcodeMnemonicPair> EXPECTED_LOWERING_GFX1250 = {
     {logical::SGetRegB32, "s_getreg_b32"},
     {logical::SSetRegB32, "s_setreg_b32"},
     {logical::SSetRegIMM32B32, "s_setreg_IMM32_b32"},
+    {logical::SSendMsgRtnB32, "s_sendmsg_rtn_b32"},
     // Vector Arithmetic
     {logical::VAddU32, "v_add_nc_u32"},
     {logical::VAddF32, "v_add_f32"},
@@ -867,6 +901,7 @@ static const std::vector<OpcodeMnemonicPair> EXPECTED_LOWERING_GFX1250 = {
     {logical::VXorB32, "v_xor_b32"},
     {logical::VAndOrB32, "v_and_or_b32"},
     {logical::VCndMaskB32, "v_cndmask_b32"},
+    {logical::VCndMaskB16, "v_cndmask_b16"},
     // Vector Shift
     {logical::VLShiftLeftB32, "v_lshlrev_b32"},
     {logical::VLShiftRightB32, "v_lshrrev_b32"},
@@ -960,6 +995,7 @@ static const std::vector<OpcodeMnemonicPair> EXPECTED_LOWERING_GFX1250 = {
     // Vector Ternary (med3, lshl_or)
     {logical::VMed3I32, "v_med3_i32"},
     {logical::VMed3F32, "v_med3_f32"},
+    {logical::VMaximumMinimumF32, "v_maximumminimum_f32"},
     {logical::VLShiftLeftOrB32, "v_lshl_or_b32"},
     // Vector Shift (ashr)
     {logical::VAShiftRightI32, "v_ashrrev_i32"},
@@ -1136,8 +1172,6 @@ TEST(LogicalToAsmComprehensive, AllInstructionsAllArchitectures) {
         logical::BufferStoreD16B16,
         logical::FlatStoreD16B16,
         logical::DSLoadB16,
-        logical::DSLoadD16HIU8,
-        logical::DSLoadD16HIU16,
         logical::DSStoreU16,
         logical::DSStoreB256,
     };
@@ -1151,6 +1185,7 @@ TEST(LogicalToAsmComprehensive, AllInstructionsAllArchitectures) {
         {logical::DSLoadB96TrB6, {{12, 5, 0}}},   {logical::DSLoadB64TrB4, {{12, 5, 0}}},
         {logical::DSLoadB64TrB8, {{12, 5, 0}}},   {logical::DSLoadB128TrB16, {{12, 5, 0}}},
         {logical::DSLoadB192, {{12, 5, 0}}},      {logical::DSStoreB192, {{12, 5, 0}}},
+        {logical::DSStoreB256, {{12, 5, 0}}},     {logical::TensorStoreFromLds, {{12, 5, 0}}},
     };
 
     std::cout << "Testing " << testedOpcodes.size() << " instructions on " << archs.size()
@@ -1242,6 +1277,64 @@ TEST(LogicalToAsmComprehensive, AllInstructionsAllArchitectures) {
               << (passedTests * 100 / totalTests) << "%)\n";
 }
 
+TEST(LogicalToAsmComprehensive, SBarrierPreservesExplicitSemantics) {
+    struct BarrierCase {
+        bool separate;
+        bool wait;
+        bool clusterBarrier;
+        std::vector<UnifiedOpcode> expectedOpcodes;
+        int expectedId;
+    };
+
+    const std::vector<BarrierCase> cases = {
+        {false, false, false, {GFX::s_barrier_signal, GFX::s_barrier_wait}, -1},
+        {true, false, false, {GFX::s_barrier_signal}, -1},
+        {true, true, false, {GFX::s_barrier_wait}, -1},
+        {false, false, true, {GFX::s_barrier_signal, GFX::s_barrier_wait}, -3},
+        {true, false, true, {GFX::s_barrier_signal}, -3},
+        {true, true, true, {GFX::s_barrier_wait}, -3},
+    };
+
+    for (int tensorcnt : {-1, 0, 2, 63}) {
+        for (const BarrierCase& testCase : cases) {
+            Function func("kernel");
+            BasicBlock* bb = func.createBasicBlock("test");
+            bb->appendIR(static_cast<IRBase*>(SBarrier(
+                testCase.separate, testCase.wait, testCase.clusterBarrier, "barrier", tensorcnt)));
+
+            PassManager pm;
+            GemmTileConfig config;
+            config.arch = {12, 5, 0};
+            pm.setGemmTileConfig(config);
+            pm.addPass(createToStinkyAsmPass());
+            pm.run(func);
+
+            std::vector<StinkyInstruction*> lowered;
+            for (BasicBlock& block : func)
+                for (IRBase& ir : block)
+                    if (auto* inst = dyn_cast<StinkyInstruction>(&ir)) lowered.push_back(inst);
+
+            ASSERT_EQ(lowered.size(), testCase.expectedOpcodes.size());
+            for (size_t i = 0; i < lowered.size(); ++i) {
+                EXPECT_EQ(lowered[i]->getUnifiedOpcode(), testCase.expectedOpcodes[i]);
+                ASSERT_EQ(lowered[i]->getSrcRegs().size(), size_t{1});
+                const StinkyRegister& src = lowered[i]->getSrcRegs()[0];
+                ASSERT_EQ(src.dataType, StinkyRegister::Type::LiteralInt);
+                EXPECT_EQ(src.getLiteralInt(), testCase.expectedId);
+                const auto* count = lowered[i]->getModifier<SWaitTensorCntData>();
+                if (i == 0 && tensorcnt >= 0) {
+                    ASSERT_NE(count, nullptr);
+                    EXPECT_EQ(count->tlcnt, tensorcnt);
+                } else {
+                    EXPECT_EQ(count, nullptr);
+                }
+            }
+            ASSERT_NE(lowered.back()->getModifier<CommentData>(), nullptr);
+            EXPECT_EQ(lowered.back()->getModifier<CommentData>()->comment, "barrier");
+        }
+    }
+}
+
 /**
  * @brief Dedicated test for gfx1250-specific instructions
  *
@@ -1254,6 +1347,7 @@ TEST(LogicalToAsmComprehensive, Gfx1250SpecificInstructions) {
     // Architecture-specific instructions for gfx1250
     std::map<logical::Opcode, std::string> gfx1250Instructions = {
         {logical::TensorLoadToLds, "tensor_load_to_lds"},
+        {logical::TensorStoreFromLds, "tensor_store_from_lds"},
         // Add more gfx1250-specific instructions here as they are discovered
     };
 
@@ -1368,6 +1462,36 @@ TEST(LogicalToAsmComprehensive, Gfx1250SpecificInstructions) {
         if (numSrcs == 4) {
             std::cout << "  ? TensorLoadToLds with 4 sources (optional) works correctly\n";
         }
+    }
+}
+
+TEST(LogicalToAsmMetadata, CompleteGirActionSurvivesBarrierSplit) {
+    Function function("gir_barrier");
+    BasicBlock* block = function.createBasicBlock("entry");
+    LogicalInstruction* barrier = SBarrier();
+    const GirActionData action{
+        17, 9, GirActionKind::Other, {GirAccessData{false, 3, 2, 1, -1, -1, true}}};
+    barrier->giraction = action;
+    block->appendIR(barrier);
+
+    PassManager passes;
+    GemmTileConfig config;
+    config.arch = {12, 5, 0};
+    passes.setGemmTileConfig(config);
+    passes.addPass(createToStinkyAsmPass());
+    passes.run(function);
+
+    std::vector<StinkyInstruction*> halves;
+    for (IRBase& ir : *block)
+        if (auto* inst = dyn_cast<StinkyInstruction>(&ir)) halves.push_back(inst);
+    ASSERT_EQ(halves.size(), 2u);
+    for (StinkyInstruction* half : halves) {
+        const GirActionData* actual = half->getModifier<GirActionData>();
+        ASSERT_NE(actual, nullptr);
+        EXPECT_EQ(actual->actionId, action.actionId);
+        EXPECT_EQ(actual->anchorAction, action.anchorAction);
+        EXPECT_EQ(actual->kind, action.kind);
+        EXPECT_EQ(actual->accesses, action.accesses);
     }
 }
 

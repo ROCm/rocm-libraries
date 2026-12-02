@@ -127,11 +127,6 @@ TEST_P(GPU_ConvBiasActivFind2Infer_FP32, ConvHipDirectFwdFind2Fused)
     RunTunableSolver<miopen::solver::fusion::ConvHipDirectFwdFused>(
         fused_problem, invoke_params, conv_config, test_skipped);
 }
-TEST_P(GPU_ConvBiasActivFind2Infer_FP32, ConvBinWinogradRxSFind2Fused)
-{
-    RunSolver<miopen::solver::fusion::ConvBinWinogradRxSFused>(
-        fused_problem, invoke_params, conv_config, test_skipped);
-}
 TEST_P(GPU_ConvBiasActivFind2Infer_FP32, ConvBinWinogradRxSf2x3g1Find2Fused)
 {
     RunSolver<miopen::solver::fusion::ConvBinWinogradRxSf2x3g1Fused>(
@@ -193,7 +188,7 @@ TEST_P(GPU_ConvBiasActivFind2InferFusionFind_FP32, ConvBiasActivFind2Float_testF
 }
 
 INSTANTIATE_TEST_SUITE_P(
-    Full,
+    Standard,
     GPU_ConvBiasActivFind2InferFusionFind_FP32,
     testing::Combine(testing::Values(miopenActivationRELU),
                      testing::ValuesIn(GetNetworkForFusionCompileStepTest<ConvTestCaseBase>()),
@@ -201,13 +196,13 @@ INSTANTIATE_TEST_SUITE_P(
 
 #endif
 
-INSTANTIATE_TEST_SUITE_P(Full,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          GPU_ConvBiasActivFind2Infer_FP32,
                          testing::Combine(testing::Values(miopenActivationRELU),
                                           testing::ValuesIn(GetNetwork1<ConvTestCaseBase>()),
                                           testing::Values(miopenTensorNCHW)));
 
-INSTANTIATE_TEST_SUITE_P(Full,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          GPU_ConvBiasActivFind2Infer_FP16,
                          testing::Combine(testing::Values(miopenActivationPASTHRU,
                                                           miopenActivationLOGISTIC,

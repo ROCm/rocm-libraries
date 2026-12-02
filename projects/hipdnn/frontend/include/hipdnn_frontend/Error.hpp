@@ -1,5 +1,11 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
+//
+// Portions derived from NVIDIA cuDNN frontend, used under the MIT license:
+//   include/cudnn_frontend/graph_helpers.h
+//     Copyright (c) 2021, NVIDIA CORPORATION. All rights reserved.
+// License text and pinned upstream version: THIRD_PARTY_LICENSES.md
+// (installed to share/doc/hipdnn_frontend).
 
 /**
  * @file Error.hpp
@@ -38,8 +44,6 @@ namespace hipdnn_frontend
 /**
  * @enum ErrorCode
  * @brief Error codes returned by hipDNN Frontend operations
- *
- * Portions derived from NVIDIA cuDNN frontend, used under the MIT license.
  */
 enum class ErrorCode
 {
@@ -304,13 +308,13 @@ typedef Error error_t; ///< @brief Type alias for Error
 /// return type is \c std::pair<Error, T> because \c {} value-initialises
 /// the second element (std::nullopt for optionals, default-constructed
 /// pairs, etc.).
-#define HIPDNN_FE_TRY(expr)           \
-    do                                \
-    {                                 \
-        auto _fe_try_err = (expr);    \
-        if(_fe_try_err.is_bad())      \
-        {                             \
-            return {_fe_try_err, {}}; \
-        }                             \
+#define HIPDNN_FE_TRY(expr)              \
+    do                                   \
+    {                                    \
+        const auto _fe_try_err = (expr); \
+        if(_fe_try_err.is_bad())         \
+        {                                \
+            return {_fe_try_err, {}};    \
+        }                                \
     } while(0)
 }

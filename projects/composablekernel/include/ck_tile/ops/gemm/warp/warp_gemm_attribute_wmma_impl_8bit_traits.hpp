@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "ck_tile/core/arch/mma/wmma/wmma_gfx1250_f8_16x16x128.hpp"
 #include "warp_gemm_attribute_wmma_impl_base_traits.hpp"
 #include "warp_gemm_params.hpp"
 namespace ck_tile {
@@ -48,7 +49,7 @@ struct WmmaTraits<gfx120_t, int8_t, int8_t, int32_t, 16, 16, 16>
     CK_TILE_DEVICE static CVecType
     wmma_intrinsic(const AVecType& a_vec, const BVecType& b_vec, const CVecType& c_vec)
     {
-#ifdef __gfx120__
+#if defined(__gfx120__) || defined(__gfx117__)
         using P = WarpGemmParamsParser<Params...>;
         return __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(true, // neg_a
                                                                 bit_cast<int32x2_t>(a_vec),
@@ -152,6 +153,14 @@ struct WmmaTraits<gfx120_t, bf8_t, fp8_t, float, 16, 16, 16>
         return CVecType{0.f};
 #endif
     }
+};
+
+// GFX117 specializations (reuse gfx120 WMMA instructions)
+template <>
+struct WmmaTraits<gfx117_t, int8_t, int8_t, int32_t, 16, 16, 16>
+    : WmmaTraits<gfx120_t, int8_t, int8_t, int32_t, 16, 16, 16>
+{
+    using ArchType = gfx117_t;
 };
 
 // iu8 specialization - GFX125
@@ -503,6 +512,38 @@ struct MXDataTypeTrait<pk_fp6x16_t>
     }
 };
 
+/// The E8M0-scaled 16x16x128 f8f6f4 WMMA of an AType x BType fragment; P is the
+/// WarpGemmParamsParser of the call's Params.
+template <typename AType, typename BType, typename P, typename AVec, typename BVec, typename CVec>
+CK_TILE_DEVICE CVec wmma_scale_f32_16x16x128_f8f6f4([[maybe_unused]] const AVec& a_vec,
+                                                    [[maybe_unused]] int32_t a_scale,
+                                                    [[maybe_unused]] const BVec& b_vec,
+                                                    [[maybe_unused]] int32_t b_scale,
+                                                    [[maybe_unused]] const CVec& c_vec)
+{
+#ifdef __gfx125__
+    using ATraits = MXDataTypeTrait<AType>;
+    using BTraits = MXDataTypeTrait<BType>;
+    return __builtin_amdgcn_wmma_scale_f32_16x16x128_f8f6f4(
+        ATraits::OpDataType,
+        ATraits::to_wmma_vec(bit_cast<typename ATraits::VecType>(a_vec)),
+        BTraits::OpDataType,
+        BTraits::to_wmma_vec(bit_cast<typename BTraits::VecType>(b_vec)),
+        0,
+        c_vec,
+        P::op_sel_a, // OPSEL[0]
+        0,           // OPSEL_HI[0]
+        a_scale,
+        P::op_sel_b, // OPSEL[1]
+        0,           // OPSEL_HI[1]
+        b_scale,
+        0,  // NEG
+        0); // NEG_HI
+#else
+    return CVec{0};
+#endif
+}
+
 template <>
 struct WmmaTraits<gfx125_t, bf8_t, bf8_t, float, 16, 16, 128>
     : WmmaTraitsBase<gfx12_t, bf8_t, bf8_t, float, 128>
@@ -510,17 +551,24 @@ struct WmmaTraits<gfx125_t, bf8_t, bf8_t, float, 16, 16, 128>
     using ArchType = gfx125_t;
 
     template <typename... Params>
+    CK_TILE_DEVICE static CVecType wmma_intrinsic(const AVecType& a_vec,
+                                                  const int32_t& a_scale,
+                                                  const BVecType& b_vec,
+                                                  const int32_t& b_scale,
+                                                  const CVecType& c_vec)
+    {
+        return wmma_scale_f32_16x16x128_f8f6f4<bf8_t, bf8_t, WarpGemmParamsParser<Params...>>(
+            a_vec, a_scale, b_vec, b_scale, c_vec);
+    }
+
+    template <typename... Params>
     CK_TILE_DEVICE static CVecType
     wmma_intrinsic(const AVecType& a_vec, const BVecType& b_vec, const CVecType& c_vec)
     {
 #ifdef __gfx125__
         using P = WarpGemmParamsParser<Params...>;
-        return __builtin_amdgcn_wmma_f32_16x16x128_bf8_bf8(bit_cast<int32x16_t>(a_vec),
-                                                           bit_cast<int32x16_t>(b_vec),
-                                                           0,
-                                                           bit_cast<fp32x8_t>(c_vec),
-                                                           P::reuse_a,  // matrix_a_reuse
-                                                           P::reuse_b); // matrix_b_reuse
+        return core::arch::mma::wmma_f32_16x16x128_f8<bf8_t, bf8_t, P::reuse_a, P::reuse_b>(
+            bit_cast<int32x16_t>(a_vec), bit_cast<int32x16_t>(b_vec), bit_cast<fp32x8_t>(c_vec));
 #else
         ck_tile::ignore = a_vec;
         ck_tile::ignore = b_vec;
@@ -537,17 +585,24 @@ struct WmmaTraits<gfx125_t, fp8_t, bf8_t, float, 16, 16, 128>
     using ArchType = gfx125_t;
 
     template <typename... Params>
+    CK_TILE_DEVICE static CVecType wmma_intrinsic(const AVecType& a_vec,
+                                                  const int32_t& a_scale,
+                                                  const BVecType& b_vec,
+                                                  const int32_t& b_scale,
+                                                  const CVecType& c_vec)
+    {
+        return wmma_scale_f32_16x16x128_f8f6f4<fp8_t, bf8_t, WarpGemmParamsParser<Params...>>(
+            a_vec, a_scale, b_vec, b_scale, c_vec);
+    }
+
+    template <typename... Params>
     CK_TILE_DEVICE static CVecType
     wmma_intrinsic(const AVecType& a_vec, const BVecType& b_vec, const CVecType& c_vec)
     {
 #ifdef __gfx125__
         using P = WarpGemmParamsParser<Params...>;
-        return __builtin_amdgcn_wmma_f32_16x16x128_fp8_bf8(bit_cast<int32x16_t>(a_vec),
-                                                           bit_cast<int32x16_t>(b_vec),
-                                                           0,
-                                                           bit_cast<fp32x8_t>(c_vec),
-                                                           P::reuse_a,  // matrix_a_reuse
-                                                           P::reuse_b); // matrix_b_reuse
+        return core::arch::mma::wmma_f32_16x16x128_f8<fp8_t, bf8_t, P::reuse_a, P::reuse_b>(
+            bit_cast<int32x16_t>(a_vec), bit_cast<int32x16_t>(b_vec), bit_cast<fp32x8_t>(c_vec));
 #else
         ck_tile::ignore = a_vec;
         ck_tile::ignore = b_vec;
@@ -564,17 +619,24 @@ struct WmmaTraits<gfx125_t, bf8_t, fp8_t, float, 16, 16, 128>
     using ArchType = gfx125_t;
 
     template <typename... Params>
+    CK_TILE_DEVICE static CVecType wmma_intrinsic(const AVecType& a_vec,
+                                                  const int32_t& a_scale,
+                                                  const BVecType& b_vec,
+                                                  const int32_t& b_scale,
+                                                  const CVecType& c_vec)
+    {
+        return wmma_scale_f32_16x16x128_f8f6f4<bf8_t, fp8_t, WarpGemmParamsParser<Params...>>(
+            a_vec, a_scale, b_vec, b_scale, c_vec);
+    }
+
+    template <typename... Params>
     CK_TILE_DEVICE static CVecType
     wmma_intrinsic(const AVecType& a_vec, const BVecType& b_vec, const CVecType& c_vec)
     {
 #ifdef __gfx125__
         using P = WarpGemmParamsParser<Params...>;
-        return __builtin_amdgcn_wmma_f32_16x16x128_bf8_fp8(bit_cast<int32x16_t>(a_vec),
-                                                           bit_cast<int32x16_t>(b_vec),
-                                                           0,
-                                                           bit_cast<fp32x8_t>(c_vec),
-                                                           P::reuse_a,  // matrix_a_reuse
-                                                           P::reuse_b); // matrix_b_reuse
+        return core::arch::mma::wmma_f32_16x16x128_f8<bf8_t, fp8_t, P::reuse_a, P::reuse_b>(
+            bit_cast<int32x16_t>(a_vec), bit_cast<int32x16_t>(b_vec), bit_cast<fp32x8_t>(c_vec));
 #else
         ck_tile::ignore = a_vec;
         ck_tile::ignore = b_vec;
@@ -811,6 +873,7 @@ struct WmmaTraits<gfx125_t, bf8_t, fp8_t, float, 16, 16, 128, WmmaScale16Tag>
 };
 
 // 32x16x128 f4 specialization - GFX125
+#if defined(__gfx1250__)
 template <>
 struct WmmaTraits<gfx125_t, pk_fp4_t, pk_fp4_t, float, 32, 16, 128>
     : WmmaTraitsBase<gfx12_t, pk_fp4_t, pk_fp4_t, float, 128, false, 32, 16>
@@ -831,7 +894,40 @@ struct WmmaTraits<gfx125_t, pk_fp4_t, pk_fp4_t, float, 32, 16, 128>
         return CVecType{0};
 #endif
     }
+
+    template <typename... Params>
+    CK_TILE_DEVICE static CVecType wmma_intrinsic(const AVecType& a_vec,
+                                                  const int32_t& a_scale,
+                                                  const BVecType& b_vec,
+                                                  const int32_t& b_scale,
+                                                  const CVecType& c_vec)
+    {
+#ifdef __gfx125__
+        using P = WarpGemmParamsParser<Params...>;
+        return bit_cast<CVecType>(
+            __builtin_amdgcn_wmma_scale_f32_32x16x128_f4(bit_cast<int32x16_t>(a_vec),
+                                                         bit_cast<int32x8_t>(b_vec),
+                                                         0,
+                                                         bit_cast<fp32x16_t>(c_vec),
+                                                         1,          // OPSEL[0] - fixed to 1 for F4
+                                                         P::scale_a, // OPSEL_HI[0]
+                                                         a_scale,
+                                                         P::op_sel_b, // OPSEL[1]
+                                                         P::scale_b,  // OPSEL_HI[1]
+                                                         b_scale,
+                                                         0,   // NEG
+                                                         0)); // NEG_HI
+#else
+        ck_tile::ignore = a_vec;
+        ck_tile::ignore = a_scale;
+        ck_tile::ignore = b_vec;
+        ck_tile::ignore = b_scale;
+        ck_tile::ignore = c_vec;
+        return CVecType{0};
+#endif
+    }
 };
+#endif
 
 template <bool IsScale16>
 struct WmmaTraitsGfx125PkFp4F32_32x32x128
@@ -847,7 +943,7 @@ struct WmmaTraitsGfx125PkFp4F32_32x32x128
                                                   const ScaleType& b_scale,
                                                   const CVecType& c_vec)
     {
-#ifdef __gfx125__
+#ifdef __gfx1250__
         using ASliceType = ext_vector_t<pk_fp4_t, sizeof(AVecType) / sizeof(pk_fp4_t)>;
         using BSliceType = ext_vector_t<pk_fp4_t, sizeof(BVecType) / sizeof(pk_fp4_t) / kCNBlock>;
         using CSliceType = fp32x16_t;
@@ -1043,12 +1139,8 @@ struct WmmaTraits<gfx125_t, fp8_t, fp8_t, float, 16, 16, 128>
     {
 #ifdef __gfx125__
         using P = WarpGemmParamsParser<Params...>;
-        return __builtin_amdgcn_wmma_f32_16x16x128_fp8_fp8(bit_cast<int32x16_t>(a_vec),
-                                                           bit_cast<int32x16_t>(b_vec),
-                                                           0,
-                                                           bit_cast<fp32x8_t>(c_vec),
-                                                           P::reuse_a,  // matrix_a_reuse
-                                                           P::reuse_b); // matrix_b_reuse
+        return core::arch::mma::wmma_f32_16x16x128_f8<fp8_t, fp8_t, P::reuse_a, P::reuse_b>(
+            bit_cast<int32x16_t>(a_vec), bit_cast<int32x16_t>(b_vec), bit_cast<fp32x8_t>(c_vec));
 #else
         ck_tile::ignore = a_vec;
         ck_tile::ignore = b_vec;
@@ -1095,11 +1187,13 @@ struct WmmaTraits<gfx125_t, fp8_t, fp8_t, float, 16, 16, 128>
     }
 };
 
-template <typename AType, typename BType>
-struct WmmaTraits<gfx125_t, AType, BType, float, 32, 32, 128>
-    : WmmaTraitsBase<gfx12_t, AType, BType, float, 128, true, 32, 32>
+// Strict uses the supported 16x16 f8f6f4 instructions for FP4 as well.
+template <typename AType, typename BType, index_t N>
+struct WmmaTraits<gfx125_t, AType, BType, float, 32, N, 128>
+    : WmmaTraitsBase<gfx12_t, AType, BType, float, 128, true, 32, N>
 {
-    using Base     = WmmaTraitsBase<gfx12_t, AType, BType, float, 128, true, 32, 32>;
+    static_assert(N == 16 || N == 32);
+    using Base     = WmmaTraitsBase<gfx12_t, AType, BType, float, 128, true, 32, N>;
     using ArchType = gfx125_t;
 
     using AVecType = typename Base::AVecType;

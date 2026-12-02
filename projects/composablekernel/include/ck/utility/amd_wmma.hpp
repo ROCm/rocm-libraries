@@ -16,13 +16,85 @@ namespace ck {
 #define __gfx11__
 #endif
 
+#if defined(__gfx1170__) || defined(__gfx1171__) || defined(__gfx11_7_generic__)
+#define __gfx117__
+#endif
+
 #if defined(__gfx1200__) || defined(__gfx1201__) || defined(__gfx12_generic__)
 #define __gfx120__
 #endif
 
-#if defined(__gfx1250__)
+#if defined(__gfx1250__) || defined(__gfx1250_strict__) || defined(__gfx1251__)
 #define __gfx125__
 #endif
+
+// FP8/BF8 16x16x128 dense WMMA on gfx125x. ABf8/BBf8 select bf8 (e5m2) instead of fp8 (e4m3).
+// gfx1250-strict has no V_WMMA_F{16,32}_16X16X128_{FP8,BF8}_{FP8,BF8} (llvm/llvm-project#228564),
+// so there the product goes through V_WMMA_SCALE_F32_16X16X128_F8F6F4 with an explicit E8M0 scale
+// of 1.0 (0x7F in every byte); it reads A and B in the same register layout. Do not use the
+// unscaled F8F6F4 builtin here: on gfx1250-strict LLVM rewrites it to the scaled form with a scale
+// of 0, which means 1.0 only as an inline constant; at -O0 the 0 is placed in a VGPR, where E8M0 0
+// is 2^-127 and the result is C. The f16-accumulator forms have no F8F6F4 equivalent: they
+// accumulate in f32 and round once.
+template <bool ABf8, bool BBf8>
+__device__ inline float8_t
+wmma_f32_16x16x128_f8_gfx125(const int32x16_t& a, const int32x16_t& b, const float8_t& c)
+{
+#if defined(__gfx1250_strict__)
+    constexpr int32_t scale_one = 0x7F7F7F7F; // E8M0 1.0 in every byte
+    return __builtin_amdgcn_wmma_scale_f32_16x16x128_f8f6f4(ABf8 ? 1 : 0,
+                                                            a,
+                                                            BBf8 ? 1 : 0,
+                                                            b,
+                                                            0, // C_mod
+                                                            c,
+                                                            0, // matrix_a_scale (byte select)
+                                                            0, // matrix_a_scale_fmt: E8M0
+                                                            scale_one,
+                                                            0, // matrix_b_scale (byte select)
+                                                            0, // matrix_b_scale_fmt: E8M0
+                                                            scale_one,
+                                                            false,
+                                                            false);
+#elif defined(__gfx125__)
+    if constexpr(!ABf8 && !BBf8)
+        return __builtin_amdgcn_wmma_f32_16x16x128_fp8_fp8(a, b, 0, c, false, false);
+    else if constexpr(!ABf8 && BBf8)
+        return __builtin_amdgcn_wmma_f32_16x16x128_fp8_bf8(a, b, 0, c, false, false);
+    else if constexpr(ABf8 && !BBf8)
+        return __builtin_amdgcn_wmma_f32_16x16x128_bf8_fp8(a, b, 0, c, false, false);
+    else
+        return __builtin_amdgcn_wmma_f32_16x16x128_bf8_bf8(a, b, 0, c, false, false);
+#else
+    ignore = a;
+    ignore = b;
+    return c;
+#endif
+}
+
+template <bool ABf8, bool BBf8>
+__device__ inline half8_t
+wmma_f16_16x16x128_f8_gfx125(const int32x16_t& a, const int32x16_t& b, const half8_t& c)
+{
+#if defined(__gfx1250_strict__)
+    return __builtin_convertvector(
+        wmma_f32_16x16x128_f8_gfx125<ABf8, BBf8>(a, b, __builtin_convertvector(c, float8_t)),
+        half8_t);
+#elif defined(__gfx125__)
+    if constexpr(!ABf8 && !BBf8)
+        return __builtin_amdgcn_wmma_f16_16x16x128_fp8_fp8(a, b, 0, c, false, false);
+    else if constexpr(!ABf8 && BBf8)
+        return __builtin_amdgcn_wmma_f16_16x16x128_fp8_bf8(a, b, 0, c, false, false);
+    else if constexpr(ABf8 && !BBf8)
+        return __builtin_amdgcn_wmma_f16_16x16x128_bf8_fp8(a, b, 0, c, false, false);
+    else
+        return __builtin_amdgcn_wmma_f16_16x16x128_bf8_bf8(a, b, 0, c, false, false);
+#else
+    ignore = a;
+    ignore = b;
+    return c;
+#endif
+}
 
 /********************************WAVE32 MODE***********************************************/
 
@@ -296,7 +368,7 @@ struct intrin_wmma_f32_16x16x16_f16_w32_gfx12<16, 16>
         // delete them.
         // amd_assembly_wmma_f32_16x16x16_f16_w32(
         //     reg_a, reg_b, reg_c.template AsType<float8_t>()(Number<0>{}));
-#if defined(__gfx120__)
+#if defined(__gfx120__) || defined(__gfx117__)
         reg_c.template AsType<float8_t>()(Number<0>{}) =
             __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(
                 reg_a, reg_b, reg_c.template AsType<float8_t>()[Number<0>{}]);
@@ -318,7 +390,7 @@ struct intrin_wmma_f32_16x16x16_bf16_w32_gfx12<16, 16>
     template <class FloatC>
     __device__ static void Run(const bhalf8_t& reg_a, const bhalf8_t& reg_b, FloatC& reg_c)
     {
-#if defined(__gfx120__)
+#if defined(__gfx120__) || defined(__gfx117__)
         reg_c.template AsType<float8_t>()(Number<0>{}) =
             __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(
                 bit_cast<int16x8_t>(reg_a),
@@ -342,7 +414,7 @@ struct intrin_wmma_i32_16x16x16_iu8_w32_gfx12<16, 16, neg_a, neg_b, clamp>
     template <class FloatC>
     __device__ static void Run(const int8x8_t& reg_a, const int8x8_t& reg_b, FloatC& reg_c)
     {
-#if defined(__gfx120__)
+#if defined(__gfx120__) || defined(__gfx117__)
         reg_c.template AsType<int32x8_t>()(Number<0>{}) =
             __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(
                 neg_a,
@@ -369,7 +441,7 @@ struct intrin_wmma_f32_16x16x16_f8f8_w32_gfx12<16, 16>
     template <class FloatC>
     __device__ static void Run(const f8x8_t& reg_a, const f8x8_t& reg_b, FloatC& reg_c)
     {
-#if defined(__gfx120__)
+#if defined(__gfx120__) || defined(__gfx117__)
         reg_c.template AsType<float8_t>()(Number<0>{}) =
             __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(
                 bit_cast<int32x2_t>(reg_a),
@@ -393,7 +465,7 @@ struct intrin_wmma_f32_16x16x16_f8bf8_w32_gfx12<16, 16>
     template <class FloatC>
     __device__ static void Run(const f8x8_t& reg_a, const bf8x8_t& reg_b, FloatC& reg_c)
     {
-#if defined(__gfx120__)
+#if defined(__gfx120__) || defined(__gfx117__)
         reg_c.template AsType<float8_t>()(Number<0>{}) =
             __builtin_amdgcn_wmma_f32_16x16x16_fp8_bf8_w32_gfx12(
                 bit_cast<int32x2_t>(reg_a),
@@ -417,7 +489,7 @@ struct intrin_wmma_f32_16x16x16_bf8f8_w32_gfx12<16, 16>
     template <class FloatC>
     __device__ static void Run(const bf8x8_t& reg_a, const f8x8_t& reg_b, FloatC& reg_c)
     {
-#if defined(__gfx120__)
+#if defined(__gfx120__) || defined(__gfx117__)
         reg_c.template AsType<float8_t>()(Number<0>{}) =
             __builtin_amdgcn_wmma_f32_16x16x16_bf8_fp8_w32_gfx12(
                 bit_cast<int32x2_t>(reg_a),
@@ -441,7 +513,7 @@ struct intrin_wmma_f32_16x16x16_bf8bf8_w32_gfx12<16, 16>
     template <class FloatC>
     __device__ static void Run(const bf8x8_t& reg_a, const bf8x8_t& reg_b, FloatC& reg_c)
     {
-#if defined(__gfx120__)
+#if defined(__gfx120__) || defined(__gfx117__)
         reg_c.template AsType<float8_t>()(Number<0>{}) =
             __builtin_amdgcn_wmma_f32_16x16x16_bf8_bf8_w32_gfx12(
                 bit_cast<int32x2_t>(reg_a),
@@ -825,14 +897,10 @@ struct intrin_wmma_f32_16x16x128_f8f8<16, 16>
     __device__ static void Run(const f8x64_t& reg_a, const f8x64_t& reg_b, FloatC& reg_c)
     {
 #if defined(__gfx125__)
-        reg_c.template AsType<float8_t>()(Number<0>{}) =
-            __builtin_amdgcn_wmma_f32_16x16x128_fp8_fp8(
-                bit_cast<int32x16_t>(reg_a),
-                bit_cast<int32x16_t>(reg_b),
-                0,
-                reg_c.template AsType<float8_t>()[Number<0>{}],
-                false,
-                false);
+        reg_c.template AsType<float8_t>()(Number<0>{}) = wmma_f32_16x16x128_f8_gfx125<false, false>(
+            bit_cast<int32x16_t>(reg_a),
+            bit_cast<int32x16_t>(reg_b),
+            reg_c.template AsType<float8_t>()[Number<0>{}]);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -850,14 +918,10 @@ struct intrin_wmma_f32_16x16x128_f8bf8<16, 16>
     __device__ static void Run(const f8x64_t& reg_a, const bf8x64_t& reg_b, FloatC& reg_c)
     {
 #if defined(__gfx125__)
-        reg_c.template AsType<float8_t>()(Number<0>{}) =
-            __builtin_amdgcn_wmma_f32_16x16x128_fp8_bf8(
-                bit_cast<int32x16_t>(reg_a),
-                bit_cast<int32x16_t>(reg_b),
-                0,
-                reg_c.template AsType<float8_t>()[Number<0>{}],
-                false,
-                false);
+        reg_c.template AsType<float8_t>()(Number<0>{}) = wmma_f32_16x16x128_f8_gfx125<false, true>(
+            bit_cast<int32x16_t>(reg_a),
+            bit_cast<int32x16_t>(reg_b),
+            reg_c.template AsType<float8_t>()[Number<0>{}]);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -875,14 +939,10 @@ struct intrin_wmma_f32_16x16x128_bf8f8<16, 16>
     __device__ static void Run(const bf8x64_t& reg_a, const f8x64_t& reg_b, FloatC& reg_c)
     {
 #if defined(__gfx125__)
-        reg_c.template AsType<float8_t>()(Number<0>{}) =
-            __builtin_amdgcn_wmma_f32_16x16x128_bf8_fp8(
-                bit_cast<int32x16_t>(reg_a),
-                bit_cast<int32x16_t>(reg_b),
-                0,
-                reg_c.template AsType<float8_t>()[Number<0>{}],
-                false,
-                false);
+        reg_c.template AsType<float8_t>()(Number<0>{}) = wmma_f32_16x16x128_f8_gfx125<true, false>(
+            bit_cast<int32x16_t>(reg_a),
+            bit_cast<int32x16_t>(reg_b),
+            reg_c.template AsType<float8_t>()[Number<0>{}]);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -900,14 +960,10 @@ struct intrin_wmma_f32_16x16x128_bf8bf8<16, 16>
     __device__ static void Run(const bf8x64_t& reg_a, const bf8x64_t& reg_b, FloatC& reg_c)
     {
 #if defined(__gfx125__)
-        reg_c.template AsType<float8_t>()(Number<0>{}) =
-            __builtin_amdgcn_wmma_f32_16x16x128_bf8_bf8(
-                bit_cast<int32x16_t>(reg_a),
-                bit_cast<int32x16_t>(reg_b),
-                0,
-                reg_c.template AsType<float8_t>()[Number<0>{}],
-                false,
-                false);
+        reg_c.template AsType<float8_t>()(Number<0>{}) = wmma_f32_16x16x128_f8_gfx125<true, true>(
+            bit_cast<int32x16_t>(reg_a),
+            bit_cast<int32x16_t>(reg_b),
+            reg_c.template AsType<float8_t>()[Number<0>{}]);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -926,13 +982,10 @@ struct intrin_wmma_f16_16x16x128_f8f8<16, 16>
     {
 
 #if defined(__gfx125__)
-        reg_c.template AsType<half8_t>()(Number<0>{}) = __builtin_amdgcn_wmma_f16_16x16x128_fp8_fp8(
+        reg_c.template AsType<half8_t>()(Number<0>{}) = wmma_f16_16x16x128_f8_gfx125<false, false>(
             bit_cast<int32x16_t>(reg_a),
             bit_cast<int32x16_t>(reg_b),
-            0,
-            reg_c.template AsType<half8_t>()[Number<0>{}],
-            false,
-            false);
+            reg_c.template AsType<half8_t>()[Number<0>{}]);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -950,13 +1003,10 @@ struct intrin_wmma_f16_16x16x128_f8bf8<16, 16>
     __device__ static void Run(const f8x64_t& reg_a, const bf8x64_t& reg_b, FloatC& reg_c)
     {
 #if defined(__gfx125__)
-        reg_c.template AsType<half8_t>()(Number<0>{}) = __builtin_amdgcn_wmma_f16_16x16x128_fp8_bf8(
+        reg_c.template AsType<half8_t>()(Number<0>{}) = wmma_f16_16x16x128_f8_gfx125<false, true>(
             bit_cast<int32x16_t>(reg_a),
             bit_cast<int32x16_t>(reg_b),
-            0,
-            reg_c.template AsType<half8_t>()[Number<0>{}],
-            false,
-            false);
+            reg_c.template AsType<half8_t>()[Number<0>{}]);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -974,13 +1024,10 @@ struct intrin_wmma_f16_16x16x128_bf8f8<16, 16>
     __device__ static void Run(const bf8x64_t& reg_a, const f8x64_t& reg_b, FloatC& reg_c)
     {
 #if defined(__gfx125__)
-        reg_c.template AsType<half8_t>()(Number<0>{}) = __builtin_amdgcn_wmma_f16_16x16x128_bf8_fp8(
+        reg_c.template AsType<half8_t>()(Number<0>{}) = wmma_f16_16x16x128_f8_gfx125<true, false>(
             bit_cast<int32x16_t>(reg_a),
             bit_cast<int32x16_t>(reg_b),
-            0,
-            reg_c.template AsType<half8_t>()[Number<0>{}],
-            false,
-            false);
+            reg_c.template AsType<half8_t>()[Number<0>{}]);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -998,13 +1045,10 @@ struct intrin_wmma_f16_16x16x128_bf8bf8<16, 16>
     __device__ static void Run(const bf8x64_t& reg_a, const bf8x64_t& reg_b, FloatC& reg_c)
     {
 #if defined(__gfx125__)
-        reg_c.template AsType<half8_t>()(Number<0>{}) = __builtin_amdgcn_wmma_f16_16x16x128_bf8_bf8(
-            bit_cast<int32x16_t>(reg_a),
-            bit_cast<int32x16_t>(reg_b),
-            0,
-            reg_c.template AsType<half8_t>()[Number<0>{}],
-            false,
-            false);
+        reg_c.template AsType<half8_t>()(Number<0>{}) =
+            wmma_f16_16x16x128_f8_gfx125<true, true>(bit_cast<int32x16_t>(reg_a),
+                                                     bit_cast<int32x16_t>(reg_b),
+                                                     reg_c.template AsType<half8_t>()[Number<0>{}]);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -1030,6 +1074,33 @@ struct intrin_wmma_f32_16x16x4_f32<16, 16>
                                                   bit_cast<float2_t>(reg_b),
                                                   0,
                                                   reg_c.template AsType<float8_t>()[Number<0>{}],
+                                                  false,
+                                                  false);
+#else
+        ignore = reg_a;
+        ignore = reg_b;
+        ignore = reg_c;
+#endif
+    }
+};
+
+template <index_t MPerWave, index_t NPerWave>
+struct intrin_wmma_f64_16x16x4_f64;
+
+template <>
+struct intrin_wmma_f64_16x16x4_f64<16, 16>
+{
+    template <class FloatC>
+    __device__ static void Run(const double2_t& reg_a, const double2_t& reg_b, FloatC& reg_c)
+    {
+#if defined(__gfx1251__)
+        reg_c.template AsType<double8_t>()(Number<0>{}) =
+            __builtin_amdgcn_wmma_f64_16x16x4_f64(0,
+                                                  bit_cast<double2_t>(reg_a),
+                                                  0,
+                                                  bit_cast<double2_t>(reg_b),
+                                                  0,
+                                                  reg_c.template AsType<double8_t>()[Number<0>{}],
                                                   false,
                                                   false);
 #else
@@ -1426,7 +1497,7 @@ struct intrin_wmma_scale_f32_32x16x128_f4<32, 16, ScaleOpselB, ScaleTypeA, Scale
                           is_same_v<ScaleTypeB, e5m3x4_scale_t> ||
                           is_same_v<ScaleTypeB, e4m3x4_scale_t>,
                       "ScaleTypeB must be e8m0x4_bexp_t, e5m3x4_scale_t, or e4m3x4_scale_t");
-#if defined(__gfx125__)
+#if defined(__gfx1250__)
         int32x16_t arg_a = bit_cast<int32x16_t>(reg_a);
         int32x8_t arg_b  = bit_cast<int32x8_t>(reg_b);
         reg_c.template AsType<float16_t>()(Number<0>{}) =
@@ -1480,7 +1551,7 @@ struct intrin_wmma_scale16_f32_32x16x128_f4<32, 16, ScaleOpselB, ScaleTypeA, Sca
                           is_same_v<ScaleTypeB, e5m3x8_scale_t> ||
                           is_same_v<ScaleTypeB, e4m3x8_scale_t>,
                       "ScaleTypeB must be e8m0x8_bexp_t, e5m3x8_scale_t, or e4m3x8_scale_t");
-#if defined(__gfx125__)
+#if defined(__gfx1250__)
         int32x16_t arg_a = bit_cast<int32x16_t>(reg_a);
         int32x8_t arg_b  = bit_cast<int32x8_t>(reg_b);
         reg_c.template AsType<float16_t>()(Number<0>{}) =

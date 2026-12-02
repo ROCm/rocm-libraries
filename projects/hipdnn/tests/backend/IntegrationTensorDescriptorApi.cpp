@@ -49,7 +49,7 @@ protected:
     static hipdnnBackendDescriptor_t createTensorDesc()
     {
         hipdnnBackendDescriptor_t desc = nullptr;
-        auto status = hipdnnBackendCreateDescriptor(HIPDNN_BACKEND_TENSOR_DESCRIPTOR, &desc);
+        const auto status = hipdnnBackendCreateDescriptor(HIPDNN_BACKEND_TENSOR_DESCRIPTOR, &desc);
         EXPECT_EQ(status, HIPDNN_STATUS_SUCCESS);
         return desc;
     }
@@ -73,8 +73,8 @@ TEST_F(IntegrationTensorDescriptorApi, SetAndGetAllAttributes)
     auto desc = createTensorDesc();
     ASSERT_NE(desc, nullptr);
 
-    auto dims = toVec(K_TENSOR_DIMS);
-    auto strides = toVec(K_TENSOR_STRIDES);
+    const auto dims = toVec(K_TENSOR_DIMS);
+    const auto strides = toVec(K_TENSOR_STRIDES);
 
     ASSERT_NO_FATAL_FAILURE(
         setAllTensorAttributes(desc, K_TENSOR_UID, "test_tensor", dims, strides));
@@ -693,6 +693,60 @@ TEST_F(IntegrationTensorDescriptorApi, RuntimePassByValueFlagRoundTrips)
               HIPDNN_STATUS_SUCCESS);
     EXPECT_TRUE(gotFlag);
     EXPECT_EQ(elementCount, 1);
+
+    hipdnnBackendDestroyDescriptor(desc);
+}
+
+// Contract: the ragged offset multiplier round-trips through the C API set/get path.
+TEST_F(IntegrationTensorDescriptorApi, RaggedOffsetMultiplierRoundTrips)
+{
+    auto desc = createTensorDesc();
+    ASSERT_NE(desc, nullptr);
+
+    ASSERT_NO_FATAL_FAILURE(setScalarTensorAttributes(desc, HIPDNN_DATA_FLOAT));
+
+    int64_t multiplier = 512;
+    ASSERT_EQ(
+        hipdnnBackendSetAttribute(
+            desc, HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_MULTIPLIER, HIPDNN_TYPE_INT64, 1, &multiplier),
+        HIPDNN_STATUS_SUCCESS);
+
+    ASSERT_EQ(hipdnnBackendFinalize(desc), HIPDNN_STATUS_SUCCESS);
+
+    int64_t elementCount = 0;
+    int64_t gotMultiplier = 0;
+    EXPECT_EQ(hipdnnBackendGetAttribute(desc,
+                                        HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_MULTIPLIER,
+                                        HIPDNN_TYPE_INT64,
+                                        1,
+                                        &elementCount,
+                                        &gotMultiplier),
+              HIPDNN_STATUS_SUCCESS);
+    EXPECT_EQ(gotMultiplier, 512);
+    EXPECT_EQ(elementCount, 1);
+
+    hipdnnBackendDestroyDescriptor(desc);
+}
+
+// Contract: the ragged offset multiplier defaults to 1 when never set.
+TEST_F(IntegrationTensorDescriptorApi, RaggedOffsetMultiplierDefaultsToOne)
+{
+    auto desc = createTensorDesc();
+    ASSERT_NE(desc, nullptr);
+
+    ASSERT_NO_FATAL_FAILURE(setScalarTensorAttributes(desc, HIPDNN_DATA_FLOAT));
+    ASSERT_EQ(hipdnnBackendFinalize(desc), HIPDNN_STATUS_SUCCESS);
+
+    int64_t elementCount = 0;
+    int64_t gotMultiplier = 0;
+    EXPECT_EQ(hipdnnBackendGetAttribute(desc,
+                                        HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_MULTIPLIER,
+                                        HIPDNN_TYPE_INT64,
+                                        1,
+                                        &elementCount,
+                                        &gotMultiplier),
+              HIPDNN_STATUS_SUCCESS);
+    EXPECT_EQ(gotMultiplier, 1);
 
     hipdnnBackendDestroyDescriptor(desc);
 }

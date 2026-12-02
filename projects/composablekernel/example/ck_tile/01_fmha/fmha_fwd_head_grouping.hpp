@@ -223,7 +223,15 @@ inline size_t get_default_llc_cache_bytes_for_arch(const std::string& arch)
         return 64ull * 1024ull * 1024ull;
     if(arch == "gfx1102")
         return 32ull * 1024ull * 1024ull;
+    if(arch == "gfx1103")
+        return 32ull * 1024ull * 1024ull;
+    if(arch == "gfx1150")
+        return 32ull * 1024ull * 1024ull;
     if(arch == "gfx1151")
+        return 32ull * 1024ull * 1024ull;
+    if(arch == "gfx1152")
+        return 32ull * 1024ull * 1024ull;
+    if(arch == "gfx1153")
         return 32ull * 1024ull * 1024ull;
     if(arch == "gfx1200")
         return 32ull * 1024ull * 1024ull;
@@ -394,6 +402,9 @@ float run_fwd_head_grouped(const ck_tile::stream_config& sc,
             ptr_offset<LSEDataType>(base_args.lse_ptr, head_start * base_args.nhead_stride_lse);
         args.rand_val_ptr = ptr_offset<RandValOutputDataType>(
             base_args.rand_val_ptr, head_start * base_args.nhead_stride_randval);
+
+        args.max_logits_ptr = ptr_offset<LSEDataType>(base_args.max_logits_ptr,
+                                                      head_start * base_args.nhead_stride_lse);
 
         if(descale_varies_by_head)
         {

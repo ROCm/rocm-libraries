@@ -169,12 +169,6 @@ namespace Tensor
         class Tensor
         {
         public:
-            template <typename T>
-            static Tensor create(const Shape shape)
-            {
-                return Tensor(shape, sizeof(T));
-            }
-
             Tensor(const Shape shape, float elementSize)
                 : desc(shape)
                 , elementSize(elementSize)
@@ -260,7 +254,7 @@ namespace Tensor
             std::unique_ptr<char[]> data;
         };
 
-        Indices permute(const Indices& indices, const Permutation& perm)
+        inline Indices permute(const Indices& indices, const Permutation& perm)
         {
             assert(indices.size() == perm.size());
             Indices newIndices = indices;
@@ -274,7 +268,7 @@ namespace Tensor
         using IterateCallback    = std::function<void(const Indices& indices)>;
         using IterateDimCallback = std::function<void(size_t dim)>;
 
-        void iterate(
+        inline void iterate(
             const Shape&       shape,
             size_t             dim,
             Indices&           indices,
@@ -342,10 +336,10 @@ namespace Tensor
             return dst;
         }
 
-        Tensor pad(const Tensor& tensor,
-                   const Shape&  newShape,
-                   const void*   padValPtr,
-                   size_t        padValSize)
+        inline Tensor pad(const Tensor& tensor,
+                          const Shape&  newShape,
+                          const void*   padValPtr,
+                          size_t        padValSize)
         {
             switch(padValSize)
             {
@@ -364,7 +358,7 @@ namespace Tensor
             return Tensor({0}, tensor.getElementSize());
         }
 
-        Tensor permute(const Tensor& tensor, const Permutation& perm)
+        inline Tensor permute(const Tensor& tensor, const Permutation& perm)
         {
             Shape  newShape = permute(tensor.getDesc().getShape(), perm);
             Tensor permuted(newShape, size_t(tensor.getElementSize()));
@@ -388,46 +382,5 @@ namespace Tensor
             return permuted;
         }
 
-        template <typename T>
-        void printTensorData(std::ostream& os, const Tensor& tensor)
-        {
-            const auto* data        = tensor.as<T>();
-            const auto  numElements = tensor.getDesc().flattenSize();
-            os << "[";
-
-            for(size_t i = 0; i < numElements; ++i)
-            {
-                os << float(data[i]) << ", ";
-            }
-
-            os << "]\n";
-        }
-
-        template <typename T>
-        void printTensorDataMultiDims(std::ostream& os, const Tensor& tensor)
-        {
-            os << "[";
-
-            Indices indices(tensor.getDesc().numDims(), 0);
-
-            iterate(
-                tensor.getDesc().getShape(),
-                0,
-                indices,
-                [&os, &tensor](const Indices& idx) {
-                    os << float(tensor.getValue<T>(idx)) << ", ";
-                },
-                [&os](size_t dim) { os << "["; },
-                [&os, &tensor](size_t dim) {
-                    os << "], ";
-
-                    if(dim + 1 == tensor.getDesc().numDims())
-                    {
-                        os << '\n';
-                    }
-                });
-
-            os << "]\n";
-        }
     }
 }

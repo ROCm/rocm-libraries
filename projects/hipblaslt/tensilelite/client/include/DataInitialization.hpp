@@ -32,15 +32,20 @@
 #include <Tensile/hip/HipUtils.hpp>
 
 #include "ClientProblemFactory.hpp"
+#include "DeviceContext.hpp"
 #include "Rotating.hpp"
 
 #include <mxDataGen.hpp>
 
 #include <cstddef>
+#include <cstring>
 #include <map>
+#include <optional>
 #include <random>
+#include <stdexcept>
 
 #include "RunListener.hpp"
+#include "TimingInstrumentation.hpp"
 
 namespace TensileLite
 {
@@ -130,6 +135,13 @@ namespace TensileLite
                    || mode == InitMode::TrigAbsSin || mode == InitMode::TrigAbsCos;
         }
 
+        static bool IsRandomLike(InitMode const& mode)
+        {
+            return mode == InitMode::Random || mode == InitMode::RandomNarrow
+                   || mode == InitMode::RandomNegPosLimited
+                   || mode == InitMode::UniformLowPrecision;
+        }
+
         std::string ToString(InitMode mode);
 
         std::ostream& operator<<(std::ostream& stream, InitMode const& mode);
@@ -173,15 +185,31 @@ namespace TensileLite
                                ClientProblemFactory const& problemFactory);
             ~DataInitialization();
 
-            // True when the CPU reference must be recomputed for this solution
-            // because DataInitialization refreshes MX inputs per solution
-            // (solution-dependent HostPreSwizzle, gfx950). When false (e.g.
-            // gfx1250, gfx942, non-MX) the per-problem reference is still valid
-            // and can be reused across all solutions.
-            bool referenceNeedsPerSolutionRecompute(ContractionProblemGemm const& problem,
-                                                    ContractionSolution const*    solution) const
+            // Version of the host-side inputs (A, B, MX scales, ...) that the CPU reference
+            // reads. It is incremented at every point where those buffers are actually rewritten,
+            // so it is the single source of truth for "have the reference inputs changed?".
+            // Consumers (ReferenceValidator) remember the epoch they computed with and only
+            // recompute when it moved; they must not re-derive the answer from their own
+            // conditions (arch, solution format, ...), which is how the two checks used to drift.
+            using InputEpoch = size_t;
+
+            // Problem-level epoch, for use right after prepareCPUInputs().
+            InputEpoch inputEpoch() const
             {
-                return needsSolutionDependentMXPreswizzle(problem, solution);
+                return m_inputEpoch;
+            }
+
+            // Per-solution epoch. Only valid once preSolution() has run for `solution`, because
+            // that is where the inputs are refreshed. Throws otherwise so a listener-ordering
+            // mistake is a loud error instead of a stale reference.
+            InputEpoch inputEpoch(ContractionSolution const* solution) const
+            {
+                if(solution == nullptr || solution != m_currentSolution)
+                    throw std::logic_error(
+                        "DataInitialization::inputEpoch(solution) called before "
+                        "DataInitialization::preSolution() ran for that solution; "
+                        "DataInitialization must be registered before its consumers.");
+                return m_inputEpoch;
             }
 
             /**
@@ -333,13 +361,16 @@ namespace TensileLite
                     if(m_problemDependentData)
                         copyValidToGPUBuffer(problem.gemms[0]);
 
-                    // gpu to gpu
+                    // gpu to gpu. When this call sets up the fast path above, later, possibly
+                    // larger, problems reuse these buffers without copying: copy them whole.
                     copyInputs(m_gpuPtrs,
                                m_gpuBatchPtrs,
                                m_maxElements,
                                m_groupedOffsets,
                                problem.gemms[0],
-                               hipMemcpyDeviceToDevice);
+                               hipMemcpyDeviceToDevice,
+                               m_curBoundsCheck == BoundsCheckMode::Disable
+                                   && !m_problemDependentData);
                     m_gpuInit = true;
                 }
                 initializeGPUBatchedInputs(problem.gemms[0]);
@@ -361,6 +392,9 @@ namespace TensileLite
 
                 bool needSwizzle = problem.swizzleTensorA() || problem.swizzleTensorB();
                 bool needMXSwizzle = (problem.mxBlockA() != 0) || (problem.mxBlockB() != 0);
+                bool const fastPathEligible = m_curBoundsCheck == BoundsCheckMode::Disable
+                                              && !m_problemDependentData && !needSwizzle
+                                              && !needMXSwizzle;
 
                 if(m_keepPristineCopyOnGPU && !m_problemDependentData)
                 {
@@ -373,11 +407,15 @@ namespace TensileLite
                     kind = hipMemcpyHostToDevice;
                 }
 
-                if(m_gpuInit && m_curBoundsCheck == BoundsCheckMode::Disable
-                   && !m_problemDependentData && !needSwizzle && !needMXSwizzle)
+                if(m_gpuInit && fastPathEligible)
                 {
+                    // The cached inputs point at the batched-pointer arrays, which still hold
+                    // the previous problem's batches; skipped when they are unchanged.
+                    initializeGPUBatchedInputs(problem);
                     if(m_elementsToValidate)
                     {
+                        ScopedTimer timer(gpuInputCategory("gpu_input_reset_fast_reset_output",
+                                                           "gpu_input_prep_fast_reset_output"));
                         resetOutput(m_gpuPtrs,
                                     m_gpuBatchPtrs,
                                     m_maxElements,
@@ -389,24 +427,51 @@ namespace TensileLite
                 }
                 else
                 {
+                    // This slow path is taken on every call when bounds checking is enabled
+                    // (m_curBoundsCheck != Disable), or for problem-dependent data / swizzles.
+                    {
+                        ScopedTimer slowPathMarker(gpuInputCategory("gpu_input_reset_slow_path",
+                                                                    "gpu_input_prep_slow_path"));
+                    }
                     // Update CPU Inputs if prepareGPUInputs is not called.
-                    if(m_cpuPtrs.empty() && m_problemDependentData)
+                    if(m_cpuPtrs.empty() && m_problemDependentData && !m_cpuInputsReadyForProblem)
+                    {
+                        ScopedTimer timer(gpuInputCategory("gpu_input_reset_init_cpu_inputs",
+                                                           "gpu_input_prep_init_cpu_inputs"));
                         initializeCPUInputs(problem);
+                        m_cpuInputsReadyForProblem = m_currentSolution != nullptr;
+                    }
                     if(m_problemDependentData)
+                    {
+                        ScopedTimer timer(gpuInputCategory("gpu_input_reset_copy_valid_to_gpu",
+                                                           "gpu_input_prep_copy_valid_to_gpu"));
                         copyValidToGPUBuffer(problem);
+                    }
                     if(needSwizzle || needMXSwizzle)
+                    {
+                        ScopedTimer timer(gpuInputCategory("gpu_input_reset_copy_swizzled",
+                                                           "gpu_input_prep_copy_swizzled"));
                         copySwizzledToGPUBuffer(problem);
+                    }
 
-                    // gpu to gpu
-                    copyInputs(m_gpuPtrs,
-                               m_gpuBatchPtrs,
-                               m_maxElements,
-                               m_groupedOffsets,
-                               problem,
-                               hipMemcpyDeviceToDevice);
+                    // gpu to gpu. When this call sets up the fast path above, later, possibly
+                    // larger, problems reuse these buffers without copying: copy them whole.
+                    {
+                        ScopedTimer timer(gpuInputCategory("gpu_input_reset_copy_inputs_d2d",
+                                                           "gpu_input_prep_copy_inputs_d2d"));
+                        copyInputs(m_gpuPtrs,
+                                   m_gpuBatchPtrs,
+                                   m_maxElements,
+                                   m_groupedOffsets,
+                                   problem,
+                                   hipMemcpyDeviceToDevice,
+                                   fastPathEligible);
+                    }
                     if(m_rotatingMode == 1 && m_rotatingBuffer > 0)
                     {
-                        auto mem = m_rm->getRotatingMemory();
+                        ScopedTimer timer(gpuInputCategory("gpu_input_reset_rotating_init",
+                                                           "gpu_input_prep_rotating_init"));
+                        auto const& mem = m_rm->getRotatingMemory();
                         // init mode 1 rotating data
                         for(size_t j = 1; j < mem.size(); j++)
                             for(size_t i = 0; i < m_vdata.size(); i++)
@@ -426,12 +491,24 @@ namespace TensileLite
                     }
                     m_gpuInit = true;
                 }
-                initializeGPUBatchedInputs(problem);
+                {
+                    ScopedTimer timer(gpuInputCategory("gpu_input_reset_batched_inputs",
+                                                       "gpu_input_prep_batched_inputs"));
+                    initializeGPUBatchedInputs(problem);
+                }
 
                 if(m_cpuPtrs.empty())
+                {
+                    ScopedTimer timer(gpuInputCategory("gpu_input_reset_constant_inputs",
+                                                       "gpu_input_prep_constant_inputs"));
                     initializeConstantInputs(problem);
+                }
 
-                m_cachedGPUInputs = ConvertToProblemInputs(problem, true);
+                {
+                    ScopedTimer timer(gpuInputCategory("gpu_input_reset_convert_to_inputs",
+                                                       "gpu_input_prep_convert_to_inputs"));
+                    m_cachedGPUInputs = ConvertToProblemInputs(problem, true);
+                }
                 return m_cachedGPUInputs;
             }
 
@@ -478,21 +555,15 @@ namespace TensileLite
                         initMode, static_cast<BFloat8_fnuz*>(array), descriptor);
                     break;
 #ifndef _WIN32
-#ifdef TENSILE_USE_FP6
                 case rocisa::DataType::Float6:
                     initArray<Float6x32>(initMode, static_cast<Float6x32*>(array), descriptor);
                     break;
-#endif // #ifdef TENSILE_USE_FP6
-#ifdef TENSILE_USE_BF6
                 case rocisa::DataType::BFloat6:
                     initArray<BFloat6x32>(initMode, static_cast<BFloat6x32*>(array), descriptor);
                     break;
-#endif // #ifdef TENSILE_USE_BF6
-#ifdef TENSILE_USE_FP4
                 case rocisa::DataType::Float4:
                     initArray<Float4x2>(initMode, static_cast<Float4x2*>(array), descriptor);
                     break;
-#endif // #ifdef TENSILE_USE_FP4
 #endif // !_WIN32
                 case rocisa::DataType::E8:
                     initArray<E8>(initMode, static_cast<E8*>(array), descriptor);
@@ -508,6 +579,7 @@ namespace TensileLite
                 case rocisa::DataType::ComplexDouble:
                     initArray<std::complex<double>>(initMode, static_cast<std::complex<double>*>(array), descriptor);
                     break;
+                case rocisa::DataType::Int4:
                 case rocisa::DataType::Int8x4:
                 case rocisa::DataType::Count:
                 case rocisa::DataType::Float8BFloat8:
@@ -767,11 +839,22 @@ namespace TensileLite
                 }
             }
 
+            // OpenMP chunk size in loop iterations. Dynamic scheduling lets threads take another
+            // chunk when they finish, reducing delays from a busy core. Trig, Serial and Identity
+            // values depend only on the element index. A loop of at most one chunk runs on one
+            // thread in element order; with multiple threads, larger loops draw from shared
+            // generators (rand(), rocm_random) in thread-timing order. srand controls only rand();
+            // rocm_random has a separate default-seeded engine, and per-thread generators seeded
+            // from std::random_device remain nondeterministic.
+            // 4096 was the fastest chunk, or within noise of it, from 64K to 16M
+            // elements on 25 threads, with and without a busy core.
+            static constexpr size_t initLoopChunk = 4096;
+
             template <typename T, InitMode Mode>
-            void initArray(T* array, size_t elements)
+            static void initArray(T* array, size_t elements)
             {
                 const size_t numPacks = elements / TypeInfo<T>::Packing;
-#pragma omp parallel for shared(array) firstprivate(numPacks)
+#pragma omp parallel for schedule(dynamic, initLoopChunk) shared(array) firstprivate(numPacks)
                 for(size_t i = 0; i < numPacks; i++)
                 {
                     array[i] = getValue<T, Mode>();
@@ -779,10 +862,10 @@ namespace TensileLite
             }
 
             template <typename T>
-            void initArrayConvert(T* array, size_t elements)
+            static void initArrayConvert(T* array, size_t elements)
             {
                 const size_t numPacks = elements / TypeInfo<T>::Packing;
-#pragma omp parallel for shared(array) firstprivate(numPacks)
+#pragma omp parallel for schedule(dynamic, initLoopChunk) shared(array) firstprivate(numPacks)
                 for(size_t i = 0; i < numPacks; i++)
                 {
                     array[i] = ConvertTo<T>(i);
@@ -797,11 +880,11 @@ namespace TensileLite
             }
 
             template <typename T>
-            void initArraySerialIdx(T* array, TensorDescriptor const& tensor)
+            static void initArraySerialIdx(T* array, TensorDescriptor const& tensor)
             {
                 const auto& sizes = tensor.sizes();
                 const auto  count = CoordCount(sizes.begin(), sizes.end());
-#pragma omp parallel for shared(array, tensor, sizes, count)
+#pragma omp parallel for schedule(dynamic, initLoopChunk) shared(array, tensor, sizes, count)
                 for(size_t idx = 0; idx < count; idx += TypeInfo<T>::Packing)
                 {
                     std::vector<size_t> coord(tensor.dimensions(), 0);
@@ -812,11 +895,11 @@ namespace TensileLite
             }
 
             template <typename T>
-            void initArraySerialDim(T* array, int dim, TensorDescriptor const& tensor)
+            static void initArraySerialDim(T* array, int dim, TensorDescriptor const& tensor)
             {
                 const auto& sizes = tensor.sizes();
                 const auto  count = CoordCount(sizes.begin(), sizes.end());
-#pragma omp parallel for shared(array, tensor, sizes, count, dim)
+#pragma omp parallel for schedule(dynamic, initLoopChunk) shared(array, tensor, sizes, count, dim)
                 for(size_t idx = 0; idx < count; idx += TypeInfo<T>::Packing)
                 {
                     std::vector<size_t> coord(tensor.dimensions(), 0);
@@ -831,7 +914,7 @@ namespace TensileLite
             {
                 const auto& sizes = tensor.sizes();
                 const auto  count = CoordCount(sizes.begin(), sizes.end());
-#pragma omp parallel for shared(array, tensor, sizes, count, dim)
+#pragma omp parallel for schedule(dynamic, initLoopChunk) shared(array, tensor, sizes, count, dim)
                 for(size_t idx = 0; idx < count; idx++)
                 {
                     union
@@ -847,11 +930,11 @@ namespace TensileLite
             }
 
             template <typename T>
-            void initArrayIdentity(T* array, TensorDescriptor const& tensor)
+            static void initArrayIdentity(T* array, TensorDescriptor const& tensor)
             {
                 const auto& sizes = tensor.sizes();
                 const auto  count = CoordCount(sizes.begin(), sizes.end());
-#pragma omp parallel for shared(array, tensor, sizes, count)
+#pragma omp parallel for schedule(dynamic, initLoopChunk) shared(array, tensor, sizes, count)
                 for(size_t idx = 0; idx < count; idx += TypeInfo<T>::Packing)
                 {
                     std::vector<size_t> coord(tensor.dimensions(), 0);
@@ -861,25 +944,54 @@ namespace TensileLite
                 }
             }
 
+            // The value of each element depends only on its logical (column-major) index idx.
+            // With the default (packed) strides idx is also the element's offset in the array,
+            // so the flat loop below is used; other strides map idx to an offset through its
+            // coordinate.
+            // A zero-stride (broadcast) dimension is filled from its coordinate 0 only, so shared
+            // storage is written once rather than raced by elements with different values.
             template <typename T, bool useCos, bool useAbs>
-            void initArrayTrig(T* array, TensorDescriptor const& tensor)
+            static void initArrayTrig(T* array, TensorDescriptor const& tensor)
             {
-                const auto& sizes = tensor.sizes();
-                const auto  count = CoordCount(sizes.begin(), sizes.end());
-#pragma omp parallel for shared(array, tensor, sizes, count)
-                for(size_t idx = 0; idx < count; idx += TypeInfo<T>::Packing)
+                const auto& sizes   = tensor.sizes();
+                const auto& strides = tensor.strides();
+                const auto  count   = CoordCount(sizes.begin(), sizes.end());
+
+                bool   packed       = true;
+                size_t packedStride = 1;
+                for(size_t d = 0; d < sizes.size(); d++)
+                {
+                    packed = packed && strides[d] == packedStride;
+                    packedStride *= sizes[d];
+                }
+                if(packed)
+                {
+                    initArrayTrig<T, useCos, useAbs>(array, count);
+                    return;
+                }
+
+#pragma omp parallel shared(array, tensor, sizes, strides, count)
                 {
                     std::vector<size_t> coord(tensor.dimensions(), 0);
-                    CoordNumbered(idx, coord.begin(), coord.end(), sizes.begin(), sizes.end());
-                    size_t tensorIndex = tensor.index(coord) / TypeInfo<T>::Packing;
-                    array[tensorIndex] = getTrigValue<T>(idx, useCos, useAbs);
+#pragma omp for schedule(dynamic, initLoopChunk)
+                    for(size_t idx = 0; idx < count; idx += TypeInfo<T>::Packing)
+                    {
+                        CoordNumbered(idx, coord.begin(), coord.end(), sizes.begin(), sizes.end());
+                        bool broadcast = false;
+                        for(size_t d = 0; d < coord.size(); d++)
+                            broadcast = broadcast || (strides[d] == 0 && coord[d] != 0);
+                        if(broadcast)
+                            continue;
+                        size_t tensorIndex = tensor.index(coord) / TypeInfo<T>::Packing;
+                        array[tensorIndex] = getTrigValue<T>(idx, useCos, useAbs);
+                    }
                 }
             }
 
             template <typename T, bool useCos, bool useAbs>
-            void initArrayTrig(T* array, size_t elements)
+            static void initArrayTrig(T* array, size_t elements)
             {
-#pragma omp parallel for shared(array) firstprivate(elements)
+#pragma omp parallel for schedule(dynamic, initLoopChunk) shared(array) firstprivate(elements)
                 for(size_t i = 0; i < elements; i += TypeInfo<T>::Packing)
                 {
                     array[i / TypeInfo<T>::Packing] = getTrigValue<T>(i, useCos, useAbs);
@@ -902,32 +1014,77 @@ namespace TensileLite
             }
             virtual void preBenchmarkRun() override {}
             virtual void postBenchmarkRun() override {}
+            // --split-devices: this instance serves one device, which runs its slice of the
+            // problem the listeners are given.
+            void setSlice(ClientProblemFactory const* fullFactory, size_t device)
+            {
+                m_sliceFactory = fullFactory;
+                m_sliceDevice  = device;
+            }
+
             virtual void preProblem(ContractionProblem* const problem) override
             {
+                ContractionProblem* current = problem;
+                if(m_sliceFactory)
+                    current = m_sliceFactory->sliceProblem(problem, m_sliceDevice);
                 m_currentGemmProblem
-                    = dynamic_cast<ContractionProblemGemm const*>(problem);
-                m_currentSolution = nullptr;
+                    = dynamic_cast<ContractionProblemGemm const*>(current);
+                m_currentSolution          = nullptr;
+                m_mxPreswizzleMiK          = -1;
+                m_cpuInputsReadyForProblem = false;
             }
             virtual void postProblem() override {}
             virtual void preSolution(ContractionSolution* const solution) override
             {
                 m_currentSolution = solution;
-                // Re-init MX inputs for solution-dependent HostPreSwizzle.
-                if(m_currentSolution != nullptr
-                   && m_currentGemmProblem != nullptr
-                   && !m_gpuPtrs.empty()
-                   && needsSolutionDependentMXPreswizzle(*m_currentGemmProblem,
-                                                         m_currentSolution))
+                // Re-init MX inputs for solution-dependent HostPreSwizzle. The
+                // swizzled scale layout only depends on the solution's MFMA K,
+                // so consecutive solutions sharing it reuse the uploaded data.
+                bool needsMXReinit = false;
                 {
-                    initializeMXData(*m_currentGemmProblem);
-                    copyValidToGPUBuffer(*m_currentGemmProblem);
-                    copyInputs(m_gpuPtrs,
-                               m_gpuBatchPtrs,
-                               m_maxElements,
-                               m_groupedOffsets,
-                               *m_currentGemmProblem,
-                               hipMemcpyDeviceToDevice);
+                    ScopedTimer timer("pre_solution_mx_check");
+                    needsMXReinit
+                        = m_currentSolution != nullptr && m_currentGemmProblem != nullptr
+                          && !m_gpuPtrs.empty()
+                          && needsSolutionDependentMXPreswizzle(*m_currentGemmProblem,
+                                                                m_currentSolution)
+                          && static_cast<int>(m_currentSolution->sizeMapping.matrixInstruction[2])
+                                 != m_mxPreswizzleMiK;
+                }
+                if(needsMXReinit)
+                {
+                    ScopedDevice device(m_deviceId);
+                    m_mxPreswizzleMiK
+                        = static_cast<int>(m_currentSolution->sizeMapping.matrixInstruction[2]);
+                    // The steps below run for every solution that passes the gate above. Report
+                    // them separately depending on whether initializeMXData rewrote the canonical
+                    // host inputs; GPU-only swizzle rebuilding does not advance the epoch.
+                    InputEpoch const epochBefore = m_inputEpoch;
+                    {
+                        ScopedTimer timer("pre_solution_mx_init_data");
+                        initializeMXData(*m_currentGemmProblem);
+                    }
+                    bool const regenerated = m_inputEpoch != epochBefore;
+                    {
+                        ScopedTimer timer(regenerated
+                                              ? "pre_solution_mx_copy_valid_to_gpu_after_regen"
+                                              : "pre_solution_mx_copy_valid_to_gpu_no_regen");
+                        copyValidToGPUBuffer(*m_currentGemmProblem);
+                    }
+                    {
+                        ScopedTimer timer(regenerated
+                                              ? "pre_solution_mx_copy_inputs_d2d_after_regen"
+                                              : "pre_solution_mx_copy_inputs_d2d_no_regen");
+                        copyInputs(m_gpuPtrs,
+                                   m_gpuBatchPtrs,
+                                   m_maxElements,
+                                   m_groupedOffsets,
+                                   *m_currentGemmProblem,
+                                   hipMemcpyDeviceToDevice);
+                    }
                     // Sync CPU current buffers so the reference matches GPU data.
+                    ScopedTimer cpuSyncTimer(regenerated ? "pre_solution_mx_cpu_sync_after_regen"
+                                                         : "pre_solution_mx_cpu_sync_no_regen");
                     for(int ti : {ContractionProblemGemm::TENSOR::A,
                                   ContractionProblemGemm::TENSOR::B,
                                   ContractionProblemGemm::TENSOR::MXSA,
@@ -971,13 +1128,12 @@ namespace TensileLite
             virtual void setNumWarmupRuns(size_t count) override {}
             virtual void preWarmup() override {}
             virtual void postWarmup(TimingEvents const& startEvents,
-                                    TimingEvents const& stopEvents,
-                                    hipStream_t const&  stream) override
+                                    TimingEvents const& stopEvents) override
             {
             }
-            virtual void validateWarmups(std::shared_ptr<ProblemInputs> inputs,
-                                         TimingEvents const&            startEvents,
-                                         TimingEvents const&            stopEvents) override
+            virtual void validateWarmups(std::vector<size_t> const& slots,
+                                         TimingEvents const&        startEvents,
+                                         TimingEvents const&        stopEvents) override
             {
                 m_numRunsInSolution++;
             }
@@ -995,19 +1151,27 @@ namespace TensileLite
                 return 0;
             }
             virtual void setNumEnqueuesPerSync(size_t count) override {}
-            virtual void preEnqueues(hipStream_t const& stream) override {}
+            virtual void preEnqueues() override {}
             virtual void postEnqueues(TimingEvents const& startEvents,
-                                      TimingEvents const& stopEvents,
-                                      hipStream_t const&  stream) override
+                                      TimingEvents const& stopEvents) override
             {
             }
-            virtual void validateEnqueues(std::shared_ptr<ProblemInputs> inputs,
-                                          TimingEvents const&            startEvents,
-                                          TimingEvents const&            stopEvents) override
+            virtual void validateEnqueues(std::vector<size_t> const& slots,
+                                          TimingEvents const&        startEvents,
+                                          TimingEvents const&        stopEvents) override
             {
             }
 
-            virtual void finalizeReport() override {}
+            virtual void finalizeReport() override
+            {
+                if(m_verifyUploadSkip)
+                {
+                    std::cout << "Verified " << m_verifiedUploadSkips
+                              << " skipped GPU input uploads against the host data." << std::endl;
+                    std::cout << "Verified " << m_verifiedBatchedPointerSkips
+                              << " skipped GPU batched-pointer uploads." << std::endl;
+                }
+            }
 
             virtual int error() const override
             {
@@ -1024,6 +1188,19 @@ namespace TensileLite
                 std::shared_ptr<void*> batch;
             };
 
+            // Everything a batched-pointer array (gpuInput.batch) is built from: the start
+            // pointer of batch 0 (the current buffer plus the bounds-check padding) and the
+            // tensor's batch sizes, strides and element size.
+            struct BatchedPointersKey
+            {
+                uint8_t*            base = nullptr;
+                std::vector<size_t> batchSizes;
+                std::vector<size_t> batchStrides;
+                size_t              elementBytes = 0;
+
+                bool operator==(BatchedPointersKey const&) const = default;
+            };
+
             // Pristine unit for each allocated memory
             struct PristineUnit
             {
@@ -1032,6 +1209,16 @@ namespace TensileLite
                 std::vector<TensorDescriptor> initDescriptor;
                 MemoryInput                   cpuInput;
                 MemoryInput                   gpuInput;
+
+                // What gpuInput.valid holds: the first gpuValidElements elements of
+                // cpuInput.valid as of input epoch gpuValidEpoch. 0 elements means unknown (not
+                // written yet, or last written with another layout, e.g. a swizzled copy).
+                InputEpoch gpuValidEpoch    = 0;
+                size_t     gpuValidElements = 0;
+
+                // What gpuInput.batch holds: the pointers built from this key. Empty means
+                // unknown (not written yet).
+                std::optional<BatchedPointersKey> gpuBatchKey;
 
                 MemoryInput& getInputByKind(hipMemcpyKind kind)
                 {
@@ -1067,7 +1254,31 @@ namespace TensileLite
 
             void copySwizzledToGPUBuffer(ContractionProblemGemm const& problem);
 
+            // Uploads the first `elements` elements of p.cpuInput.valid to p.gpuInput.valid
+            // unless gpuInput.valid already holds them for the current input epoch (then, with
+            // m_verifyUploadSkip, reads them back and throws if they differ). Returns
+            // gpuInput.valid.
+            void* uploadValidToGPU(TensorDescriptor const& desc, PristineUnit& p, size_t elements);
+
+            // Every writer of gpuInput.valid other than uploadValidToGPU calls this (or sets the
+            // tag to what it wrote).
+            static void invalidateGPUValid(PristineUnit& p)
+            {
+                p.gpuValidElements = 0;
+            }
+
             void initializeGPUBatchedInputs(ContractionProblemGemm const& problem);
+
+            // The start pointer of each batch of the tensor described by key.
+            static std::vector<uint8_t*> batchedPointers(BatchedPointersKey const& key);
+
+            // Uploads to p.gpuInput.batch the start pointer of each batch of `tensor`, whose
+            // batch 0 starts at `base`, unless p.gpuBatchKey says it already holds them (then,
+            // with m_verifyUploadSkip, reads them back and throws if they differ).
+            void uploadBatchedPointers(PristineUnit&              p,
+                                       uint8_t*                   base,
+                                       TensorDescriptor const&    tensor,
+                                       std::vector<size_t> const& batchIdx);
 
             void initializeCPUInputs(ContractionProblemGroupedGemm const& problem);
             void initializeCPUInputs(ContractionProblemGemm const& problem);
@@ -1075,6 +1286,12 @@ namespace TensileLite
             void initializeConstantInputs(ContractionProblemGemm const& problem);
 
             void initializeMXData(ContractionProblemGemm const& problem);
+
+            void initNonMXSideWithMXGenerator(int                     dataTensorEnum,
+                                              int                     scaleTensorEnum,
+                                              TensorDescriptor const& dataDesc,
+                                              bool                    transposed,
+                                              bool                    isMatrixA);
 
             // True when swizzled MX scales depend on the solution.
             bool needsSolutionDependentMXPreswizzle(
@@ -1087,12 +1304,22 @@ namespace TensileLite
                        && solution->problemType.mxScaleFormat == 1;
             }
 
+            // Number of elements of pristine unit p (tensor i) that hold the current problem's
+            // data, i.e. what a copy of its buffers must cover.
+            size_t problemExtentElements(ContractionProblemGemm const& problem,
+                                         size_t                        i,
+                                         PristineUnit const&           p) const;
+
+            // Copies each tensor's valid data to its current buffer. Disable mode (and the
+            // GuardPageFront run, which shares its layout) copies the current problem's extent,
+            // or the whole buffers with copyWholeBuffers.
             void copyInputs(std::vector<void*>&               ptrs,
                             std::vector<void**>&              batchPtrs,
                             std::vector<size_t>&              maxElements,
                             std::vector<std::vector<size_t>>& offsets,
                             ContractionProblemGemm const&     problem,
-                            hipMemcpyKind                     kind);
+                            hipMemcpyKind                     kind,
+                            bool                              copyWholeBuffers = false);
 
             void resetOutput(std::vector<void*>&               ptrs,
                              std::vector<void**>&              batchPtrs,
@@ -1182,10 +1409,22 @@ namespace TensileLite
             std::shared_ptr<RotatingMemory> m_rm;
             int32_t                         m_rotatingMode = 0;
 
+            int m_deviceId = 0;
+
+            ClientProblemFactory const* m_sliceFactory = nullptr;
+            size_t                      m_sliceDevice  = 0;
+
             ContractionSolution const*  m_currentSolution   = nullptr;
             ContractionProblemGemm const* m_currentGemmProblem = nullptr;
+            int                           m_mxPreswizzleMiK          = -1;
+            bool                          m_cpuInputsReadyForProblem = false;
 
             int m_mxScaleFormat = 0;
+            /// A/B data source. -1: mxDataGenerator for MX inputs only. 1: mxDataGenerator
+            /// for A/B, MX or not (non-MX A/B must be FP8/BF8). 0: initArray for A/B, MX or not, with
+            /// MX scales from init-mx-a/b (MX FP8/BF8/FP4 data). 1 and 0 give F8 and MXF8
+            /// runs identical A/B bytes.
+            int m_mxDataGenerator = -1;
             MXScaleLayout m_mxScaleLayout = MXScaleLayout::None;
             // Set by initializeMXData when a preswizzled scale was uploaded
             // straight into gpuInput.valid (i.e. copySwizzledToGPUBuffer can
@@ -1196,6 +1435,14 @@ namespace TensileLite
             // Scale descriptor most recently swizzled into gpuInput.valid, per
             // tensor index. The MX equivalent of g_swizzleCache.
             std::map<size_t, TensorDescriptor> m_mxSwizzledDescriptor;
+            InputEpoch                         m_inputEpoch = 0;
+
+            // Debug mode (--verify-upload-skip / TENSILELITE_VERIFY_UPLOAD_SKIP=1): every upload
+            // skipped by uploadValidToGPU is checked against the host data, every one skipped by
+            // uploadBatchedPointers against the pointers it would upload.
+            bool   m_verifyUploadSkip            = false;
+            size_t m_verifiedUploadSkips         = 0;
+            size_t m_verifiedBatchedPointerSkips = 0;
         };
 
         template <>
@@ -2291,7 +2538,6 @@ namespace TensileLite
             return std::numeric_limits<int8_t>::min();
         }
 #ifndef _WIN32
-#ifdef TENSILE_USE_FP6
         template <>
         inline Float6x32 DataInitialization::getValue<Float6x32, InitMode::Zero>()
         {
@@ -2388,9 +2634,7 @@ namespace TensileLite
         {
             throw std::runtime_error("BadOutput not available for float4.");
         }
-#endif // #ifdef TENSILE_USE_FP6
 
-#ifdef TENSILE_USE_BF6
         template <>
         inline BFloat6x32 DataInitialization::getValue<BFloat6x32, InitMode::Zero>()
         {
@@ -2490,10 +2734,8 @@ namespace TensileLite
         {
             throw std::runtime_error("BadOutput not available for float4.");
         }
-#endif // #ifdef TENSILE_USE_BF6
 
 
-#ifdef TENSILE_USE_FP4
         template <>
         inline Float4x2 DataInitialization::getValue<Float4x2, InitMode::Zero>()
         {
@@ -2597,9 +2839,9 @@ namespace TensileLite
                 Float4x2 value;
             } x;
 
-            uint8_t val0 = static_cast<uint8_t>(rand() % 15);
-            uint8_t val1 = static_cast<uint8_t>(rand() % 15);
-            x.bits = (val1 << 4) | val0;
+            uint8_t val0 = static_cast<uint8_t>(rand() % 16);
+            uint8_t val1 = static_cast<uint8_t>(rand() % 16);
+            x.bits       = (val1 << 4) | val0;
             return x.value;
         }
         template <>
@@ -2612,7 +2854,6 @@ namespace TensileLite
         {
             throw std::runtime_error("BadOutput not available for float4.");
         }
-#endif // #ifdef TENSILE_USE_FP4
 #endif // !_WIN32
 
         template <>
@@ -2822,29 +3063,23 @@ namespace TensileLite
         }
 
 #ifndef _WIN32
-#ifdef TENSILE_USE_FP6
         template <>
         inline bool DataInitialization::isBadInput<Float6x32>(Float6x32 value)
         {
             return false;
         }
-#endif // #ifdef TENSILE_USE_FP6
 
-#ifdef TENSILE_USE_BF6
         template <>
         inline bool DataInitialization::isBadInput<BFloat6x32>(BFloat6x32 value)
         {
             return false;
         }
-#endif // #ifdef TENSILE_USE_BF6
 
-#ifdef TENSILE_USE_FP4
         template <>
         inline bool DataInitialization::isBadInput<Float4x2>(Float4x2 value)
         {
             return false;
         }
-#endif // #ifdef TENSILE_USE_FP4
 #endif // !_WIN32
 
         template <>
@@ -2905,7 +3140,10 @@ namespace TensileLite
         template <>
         inline bool DataInitialization::isBadOutput<Float8>(Float8 value)
         {
-            return std::isinf(static_cast<float>(value));
+            // OCP fp8 has no Inf, so the BadOutput guard is a NaN, which std::isinf does not match and which
+            // compares unequal to itself: an untouched guard is recognised by its bits.
+            Float8 guard = DataInitialization::getValue<Float8, InitMode::BadOutput>();
+            return std::memcmp(&value, &guard, sizeof(value)) == 0;
         }
 
         template <>
@@ -2917,13 +3155,17 @@ namespace TensileLite
         template <>
         inline bool DataInitialization::isBadOutput<Float8_fnuz>(Float8_fnuz value)
         {
-            return std::isinf(static_cast<float>(value));
+            // fnuz fp8 has no Inf either: its BadOutput guard is the NaN 0x80, recognised by its bits.
+            Float8_fnuz guard = DataInitialization::getValue<Float8_fnuz, InitMode::BadOutput>();
+            return std::memcmp(&value, &guard, sizeof(value)) == 0;
         }
 
         template <>
         inline bool DataInitialization::isBadOutput<BFloat8_fnuz>(BFloat8_fnuz value)
         {
-            return std::isinf(static_cast<float>(value));
+            // fnuz bf8 has no Inf either: its BadOutput guard is the NaN 0x80, recognised by its bits.
+            BFloat8_fnuz guard = DataInitialization::getValue<BFloat8_fnuz, InitMode::BadOutput>();
+            return std::memcmp(&value, &guard, sizeof(value)) == 0;
         }
 
         template <>
@@ -2939,29 +3181,23 @@ namespace TensileLite
         }
 
 #ifndef _WIN32
-#ifdef TENSILE_USE_FP6
         template <>
         inline bool DataInitialization::isBadOutput<Float6x32>(Float6x32 value)
         {
             return false;
         }
-#endif // #ifdef TENSILE_USE_FP6
 
-#ifdef TENSILE_USE_BF6
         template <>
         inline bool DataInitialization::isBadOutput<BFloat6x32>(BFloat6x32 value)
         {
             return false;
         }
-#endif // #ifdef TENSILE_USE_BF6
 
-#ifdef TENSILE_USE_FP4
         template <>
         inline bool DataInitialization::isBadOutput<Float4x2>(Float4x2 value)
         {
             return false;
         }
-#endif // #ifdef TENSILE_USE_FP4
 #endif // !_WIN32
 
         template <>
@@ -3052,7 +3288,6 @@ namespace TensileLite
         }
 
 #ifndef _WIN32
-#ifdef TENSILE_USE_FP6
         template <>
         inline Float6x32 DataInitialization::getTrigValue<Float6x32>(int idx, bool useCos, bool useAbs)
         {
@@ -3094,9 +3329,7 @@ namespace TensileLite
                             v20, v21, v22, v23, v24, v25, v26, v27, v28, v29,
                             v30, v31);
         }
-#endif // #ifdef TENSILE_USE_FP6
 
-#ifdef TENSILE_USE_BF6
         template <>
         inline BFloat6x32 DataInitialization::getTrigValue<BFloat6x32>(int idx, bool useCos, bool useAbs)
         {
@@ -3138,17 +3371,14 @@ namespace TensileLite
                             v20, v21, v22, v23, v24, v25, v26, v27, v28, v29,
                             v30, v31);
         }
-#endif // #ifdef TENSILE_USE_BF6
 
-#ifdef TENSILE_USE_FP4
         template <>
         inline Float4x2 DataInitialization::getTrigValue<Float4x2>(int idx, bool useCos, bool useAbs)
         {
             float val0 = getTrigValue<float>(idx, useCos, useAbs);
-            float val1 = getTrigValue<float>(idx, useCos, useAbs);
+            float val1 = getTrigValue<float>(idx + 1, useCos, useAbs);
             return Float4x2(val0, val1);
         }
-#endif // #ifdef TENSILE_USE_FP4
 #endif // !_WIN32
 
         template <>
@@ -3290,9 +3520,10 @@ namespace TensileLite
             rocm_random_common<BFloat16>::signsig_exp(FP_PARAM<BFloat16>::UINT_T signsig,
                                                       FP_PARAM<BFloat16>::UINT_T exp)
         {
-            FP_PARAM<BFloat16>::UINT_T u;
-            u = signsig & ~expmask | ((exp + expbias) << NUMSIG) & expmask;
-            return static_cast<BFloat16>(u);
+            // Store u as the raw bits; static_cast<BFloat16>(u) would convert it as a number.
+            BFloat16 r;
+            r.data = signsig & ~expmask | ((exp + expbias) << NUMSIG) & expmask;
+            return r;
         }
 
         template <typename T, int LOW_EXP, int HIGH_EXP>
@@ -3389,7 +3620,7 @@ namespace TensileLite
         template <>
         inline Float8 DataInitialization::getValue<Float8, InitMode::RandomNarrow>()
         {
-#if _WIN32
+#if defined(_WIN32)
             //msvc's STL implementation follows [rand.req.genl](1.5), so Float8 as template arg
             //is not allowed
             return Float8(rocm_random_narrow_range<float>{}());
@@ -3401,7 +3632,7 @@ namespace TensileLite
         template <>
         inline BFloat8 DataInitialization::getValue<BFloat8, InitMode::RandomNarrow>()
         {
-#if _WIN32
+#if defined(_WIN32)
             //msvc's STL implementation follows [rand.req.genl](1.5), so BFloat8 as template arg
             //is not allowed
             return BFloat8(rocm_random_narrow_range<float>{}());
@@ -3457,7 +3688,6 @@ namespace TensileLite
         }
 
 #ifndef _WIN32
-#ifdef TENSILE_USE_FP6
         template <>
         inline Float6x32 DataInitialization::getValue<Float6x32, InitMode::RandomNarrow>()
         {
@@ -3499,9 +3729,7 @@ namespace TensileLite
                             v20, v21, v22, v23, v24, v25, v26, v27, v28, v29,
                             v30, v31);
         }
-#endif // #ifdef TENSILE_USE_FP6
 
-#ifdef TENSILE_USE_BF6
         template <>
         inline BFloat6x32 DataInitialization::getValue<BFloat6x32, InitMode::RandomNarrow>()
         {
@@ -3543,15 +3771,12 @@ namespace TensileLite
                             v20, v21, v22, v23, v24, v25, v26, v27, v28, v29,
                             v30, v31);
         }
-#endif // #ifdef TENSILE_USE_BF6
 
-#ifdef TENSILE_USE_FP4
         template <>
         inline Float4x2 DataInitialization::getValue<Float4x2, InitMode::RandomNarrow>()
         {
             return getValue<Float4x2, InitMode::Random>();
         }
-#endif // #ifdef TENSILE_USE_FP4
 #endif // !_WIN32
 
         template <>
@@ -3672,7 +3897,6 @@ namespace TensileLite
         }
 
 #ifndef _WIN32
-#ifdef TENSILE_USE_FP6
         template <>
         inline Float6x32 DataInitialization::getValue<Float6x32, InitMode::RandomNegPosLimited>()
         {
@@ -3714,9 +3938,7 @@ namespace TensileLite
                             v20, v21, v22, v23, v24, v25, v26, v27, v28, v29,
                             v30, v31);
         }
-#endif // #ifdef TENSILE_USE_FP6
 
-#ifdef TENSILE_USE_BF6
         template <>
         inline BFloat6x32 DataInitialization::getValue<BFloat6x32, InitMode::RandomNegPosLimited>()
         {
@@ -3758,17 +3980,14 @@ namespace TensileLite
                             v20, v21, v22, v23, v24, v25, v26, v27, v28, v29,
                             v30, v31);
         }
-#endif // #ifdef TENSILE_USE_BF6
 
 
-#ifdef TENSILE_USE_FP4
         template <>
         inline Float4x2 DataInitialization::getValue<Float4x2, InitMode::RandomNegPosLimited>()
         {
             return Float4x2(getValueWithUpperLowerBoundFP<float>(),
                             getValueWithUpperLowerBoundFP<float>());
         }
-#endif // #ifdef TENSILE_USE_FP4
 #endif // !_WIN32
 
         template <>
@@ -3827,7 +4046,6 @@ namespace TensileLite
 #undef TENSILE_UNIFORM_LOW_PRECISION_UNSUPPORTED
 
 #ifndef _WIN32
-#ifdef TENSILE_USE_FP6
         template <>
         inline Float6x32
             DataInitialization::getValue<Float6x32, InitMode::UniformLowPrecision>()
@@ -3841,9 +4059,7 @@ namespace TensileLite
                             v[16], v[17], v[18], v[19], v[20], v[21], v[22], v[23],
                             v[24], v[25], v[26], v[27], v[28], v[29], v[30], v[31]);
         }
-#endif // #ifdef TENSILE_USE_FP6
 
-#ifdef TENSILE_USE_BF6
         template <>
         inline BFloat6x32
             DataInitialization::getValue<BFloat6x32, InitMode::UniformLowPrecision>()
@@ -3857,9 +4073,7 @@ namespace TensileLite
                             v[16], v[17], v[18], v[19], v[20], v[21], v[22], v[23],
                             v[24], v[25], v[26], v[27], v[28], v[29], v[30], v[31]);
         }
-#endif // #ifdef TENSILE_USE_BF6
 
-#ifdef TENSILE_USE_FP4
         template <>
         inline Float4x2
             DataInitialization::getValue<Float4x2, InitMode::UniformLowPrecision>()
@@ -3868,7 +4082,6 @@ namespace TensileLite
             return Float4x2(getValueWithUpperLowerBoundFP<float>(maxVal, -maxVal),
                             getValueWithUpperLowerBoundFP<float>(maxVal, -maxVal));
         }
-#endif // #ifdef TENSILE_USE_FP4
 #endif // !_WIN32
 
         template <>
@@ -3969,7 +4182,6 @@ namespace TensileLite
         }
 
 #ifndef _WIN32
-#ifdef TENSILE_USE_FP6
         template <>
         inline Float6x32 DataInitialization::ConvertTo<Float6x32>(size_t i)
         {
@@ -4011,9 +4223,7 @@ namespace TensileLite
                             v20, v21, v22, v23, v24, v25, v26, v27, v28, v29,
                             v30, v31);
         }
-#endif // #ifdef TENSILE_USE_FP6
 
-#ifdef TENSILE_USE_BF6
         template <>
         inline BFloat6x32 DataInitialization::ConvertTo<BFloat6x32>(size_t i)
         {
@@ -4055,15 +4265,12 @@ namespace TensileLite
                             v20, v21, v22, v23, v24, v25, v26, v27, v28, v29,
                             v30, v31);
         }
-#endif // #ifdef TENSILE_USE_BF6
 
-#ifdef TENSILE_USE_FP4
         template <>
         inline Float4x2 DataInitialization::ConvertTo<Float4x2>(size_t i)
         {
             return Float4x2(float(i), float(i));
         }
-#endif // #ifdef TENSILE_USE_FP4
 #endif // !_WIN32
 
         template <>
@@ -4158,7 +4365,6 @@ namespace TensileLite
             return static_cast<BFloat8_fnuz>(value);
         }
 #ifndef _WIN32
-#ifdef TENSILE_USE_FP6
         template <>
         inline Float6x32 DataInitialization::convertDoubleTo<Float6x32>(double value)
         {
@@ -4200,9 +4406,7 @@ namespace TensileLite
                             v20, v21, v22, v23, v24, v25, v26, v27, v28, v29,
                             v30, v31);
         }
-#endif // #ifdef TENSILE_USE_FP6
 
-#ifdef TENSILE_USE_BF6
         template <>
         inline BFloat6x32 DataInitialization::convertDoubleTo<BFloat6x32>(double value)
         {
@@ -4244,15 +4448,12 @@ namespace TensileLite
                             v20, v21, v22, v23, v24, v25, v26, v27, v28, v29,
                             v30, v31);
         }
-#endif // #ifdef TENSILE_USE_BF6
 
-#ifdef TENSILE_USE_FP4
         template <>
         inline Float4x2 DataInitialization::convertDoubleTo<Float4x2>(double value)
         {
             return Float4x2(float(value), float(value));
         }
-#endif // #ifdef TENSILE_USE_FP4
 #endif // !_WIN32
 
         template <>

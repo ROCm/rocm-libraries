@@ -31,8 +31,14 @@
 #include <Tensile/PredictionLibrary.hpp>
 
 #include <Tensile/Debug.hpp>
-#include <tensilelitehost/export.h>
+#if ORIGAMI_ENABLE_NN
+#include <origami/nn/nn.hpp>
+#endif
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <iostream>
+#include <tensilelitehost/export.h>
 
 namespace TensileLite
 {
@@ -44,6 +50,28 @@ namespace TensileLite
         {
             using Library = ProblemPredictionLibrary<MyProblem, MySolution>;
             using iot     = IOTraits<IO>;
+
+#if ORIGAMI_ENABLE_NN
+            static std::string logic_stem_from_path(const std::string& path)
+            {
+                std::string stem     = path;
+                const auto  slashPos = stem.find_last_of("/\\");
+                if(slashPos != std::string::npos)
+                    stem = stem.substr(slashPos + 1);
+                const auto periodPos = stem.find('.');
+                if(periodPos != std::string::npos)
+                    stem = stem.substr(0, periodPos);
+                return stem;
+            }
+
+            static std::string directory_from_path(const std::string& path)
+            {
+                const auto slashPos = path.find_last_of("/\\");
+                if(slashPos == std::string::npos)
+                    return ".";
+                return path.substr(0, slashPos);
+            }
+#endif
 
             static void mapping(IO& io, Library& lib)
             {
@@ -72,11 +100,12 @@ namespace TensileLite
                                       "ProblemPredictionLibrary requires non empty "
                                       "mapping index set.");
 
-                    for(std::size_t local_index = 0; local_index < mappingIndices.size(); local_index++)
+                    for(std::size_t local_index = 0; local_index < mappingIndices.size();
+                        local_index++)
                     {
-                        int index = mappingIndices[local_index];
-                        auto slnIter = ctx->solutions->find(index);
-                        if(slnIter == ctx->solutions->end())
+                        int  index    = mappingIndices[local_index];
+                        auto solution = resolveContextSolution(ctx, index);
+                        if(!solution)
                         {
                             iot::setError(
                                 io,
@@ -85,25 +114,11 @@ namespace TensileLite
                         }
                         else
                         {
-                            auto solution = slnIter->second;
+                            // origami_config_list below is built from this
+                            // solution's sizeMapping and must stay index-aligned
+                            // with solution_list, so both are filled here rather
+                            // than deferred.
                             lib.solution_list.emplace_back(index, solution);
-
-                            origami::dim3_t origami_mi;
-                            if(solution->sizeMapping.matrixInstruction[0] == 0
-                               && solution->sizeMapping.matrixInstruction[1] == 0
-                               && solution->sizeMapping.matrixInstruction[2] == 0)
-                            {
-                                // Override dot2 instruction with vector lane widths
-                                origami_mi = {1, 1, 64};
-                            }
-                            else
-                            {
-                                origami_mi = {
-                                    static_cast<size_t>(solution->sizeMapping.matrixInstruction[0]),
-                                    static_cast<size_t>(solution->sizeMapping.matrixInstruction[1]),
-                                    static_cast<size_t>(
-                                        solution->sizeMapping.matrixInstruction[2])};
-                            }
 
                             if(Debug::Instance().printPropertyEvaluation()
                                && solution->sizeMapping.CUOccupancy <= 0)
@@ -113,33 +128,23 @@ namespace TensileLite
                                           << " (<=0) for solution '" << solution->kernelName
                                           << "'; clamping to 1 in origami config.\n";
                             }
-                            origami::config_t origami_config = {
-                                .mt = {solution->sizeMapping.macroTile.x,
-                                       solution->sizeMapping.macroTile.y,
-                                       solution->sizeMapping.depthU},
-                                .mi = origami_mi,
-                                .hand_optimized_main_loop
-                                = (solution->sizeMapping.customMainLoopScheduling > 0) ? true
-                                                                                       : false,
-                                .subtile                   = solution->sizeMapping.useSubtileImpl,
-                                .occupancy
-                                = std::max(solution->sizeMapping.CUOccupancy, static_cast<int>(1)),
-                                .workgroup_mapping         = solution->sizeMapping.workGroupMapping,
-                                .cache_hints_a             = solution->sizeMapping.nonTemporalA,
-                                .cache_hints_b             = solution->sizeMapping.nonTemporalB,
-                                .workspace_size            = std::numeric_limits<size_t>::max(),
-                                .workspace_size_per_elem_c = std::numeric_limits<size_t>::max(),
-                                .stream_k                  = solution->sizeMapping.streamK,
-                                .index                     = local_index,
-                            };
+                            origami::config_t origami_config
+                                = makeOrigamiConfig(*solution, local_index);
 
                             lib.origami_config_list.emplace_back(origami_config);
                         }
                     }
+                    // Once per library load. rank_configs reads the flags.
+                    origami::memoize_non_temporal_availability(lib.origami_config_list);
+
+#if ORIGAMI_ENABLE_NN
+                    // Weights load on first use (see LazyNnModels), not here.
+                    lib.nn_models.logicStem  = logic_stem_from_path(ctx->filename);
+                    lib.nn_models.weightsDir = directory_from_path(ctx->filename);
+#endif
                 }
             }
             const static bool flow = false;
         };
     } // namespace Serialization
 } // namespace TensileLite
-

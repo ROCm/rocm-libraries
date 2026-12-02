@@ -141,6 +141,15 @@ void TensorDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                     arrayOfElements,
                                     "TensorDescriptor::getAttribute()");
         break;
+    case HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_MULTIPLIER:
+        getScalar(_data.ragged_offset_multiplier,
+                  HIPDNN_TYPE_INT64,
+                  attributeType,
+                  requestedElementCount,
+                  elementCount,
+                  arrayOfElements,
+                  "TensorDescriptor::getAttribute()");
+        break;
     default:
         throw HipdnnException(HIPDNN_STATUS_NOT_SUPPORTED,
                               "TensorDescriptor::getAttribute: attributeName not supported");
@@ -227,6 +236,14 @@ void TensorDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                     arrayOfElements,
                                     "TensorDescriptor::setAttribute()");
         break;
+    case HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_MULTIPLIER:
+        setScalar(_data.ragged_offset_multiplier,
+                  HIPDNN_TYPE_INT64,
+                  attributeType,
+                  elementCount,
+                  arrayOfElements,
+                  "TensorDescriptor::setAttribute()");
+        break;
     default:
         throw HipdnnException(HIPDNN_STATUS_NOT_SUPPORTED,
                               "TensorDescriptor::setAttribute: attributeName not supported");
@@ -272,7 +289,7 @@ void TensorDescriptor::setTensorValue(hipdnnBackendAttributeType_t attributeType
                   HIPDNN_STATUS_BAD_PARAM,
                   "TensorDescriptor::setAttribute(): data type must be set before tensor value");
 
-    auto expectedSize = getDataTypeByteSize(_data.data_type);
+    const auto expectedSize = getDataTypeByteSize(_data.data_type);
     THROW_IF_FALSE(elementCount == expectedSize,
                    HIPDNN_STATUS_BAD_PARAM,
                    "TensorDescriptor::setAttribute(): elementCount (" + std::to_string(elementCount)
@@ -379,7 +396,7 @@ void TensorDescriptor::getTensorValue(hipdnnBackendAttributeType_t attributeType
                   HIPDNN_STATUS_BAD_PARAM,
                   "TensorDescriptor::getAttribute(): tensor value is not set");
 
-    auto byteSize = getDataTypeByteSize(_data.data_type);
+    const auto byteSize = getDataTypeByteSize(_data.data_type);
     THROW_IF_FALSE(requestedElementCount >= byteSize,
                    HIPDNN_STATUS_BAD_PARAM,
                    "TensorDescriptor::getAttribute(): requestedElementCount ("

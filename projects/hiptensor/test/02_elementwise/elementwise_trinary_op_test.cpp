@@ -27,10 +27,12 @@
 
 #include <algorithm>
 
+#include "ck_tensor_limits.hpp"
 #include "common.hpp"
 #include "data_types.hpp"
 #include "elementwise/elementwise_cpu_reference.hpp"
 #include "elementwise_trinary_op_test.hpp"
+#include "elementwise_type_dispatch.hpp"
 #include "hiptensor_options.hpp"
 #include "util.hpp"
 #include "utils.hpp"
@@ -60,9 +62,7 @@ namespace hiptensor
     // False = skip test
     bool ElementwiseTrinaryOpTest::checkDevice(hiptensorDataType_t datatype) const
     {
-        return (isF16Supported() && (datatype == HIPTENSOR_R_16F))
-               || (isF32Supported() && (datatype == HIPTENSOR_R_32F))
-               || (isF64Supported() && (datatype == HIPTENSOR_R_64F));
+        return isElementwiseTypeSupportedOnDevice(datatype);
     }
 
     bool ElementwiseTrinaryOpTest::checkSizes() const
@@ -170,6 +170,158 @@ namespace hiptensor
         return DataStorage::instance().get();
     }
 
+    void ElementwiseTrinaryOpTest::createOperation()
+    {
+        auto param        = Base::GetParam();
+        auto dataTypes    = std::get<0>(param);
+        auto logLevel     = std::get<1>(param);
+        auto lengths      = std::get<2>(param);
+        auto permutedDims = std::get<3>(param);
+        auto operators    = std::get<7>(param);
+        auto memoryLayout = std::get<8>(param);
+
+        auto dataType        = dataTypes[0];
+        auto computeDataType = dataTypes[1];
+
+        auto Aop   = operators[0];
+        auto Bop   = operators[1];
+        auto Cop   = operators[2];
+        auto ABop  = operators[3];
+        auto ABCop = operators[4];
+
+        int nDim     = lengths.size();
+        int arrDim[] = {'n', 'c', 'w', 'h', 'd', 'm'};
+
+        auto& modeA = mModeA;
+        auto& modeB = mModeB;
+        auto& modeC = mModeC;
+        auto& modeD = mModeD;
+        modeA.assign(arrDim, arrDim + nDim);
+        modeB.assign(arrDim, arrDim + nDim);
+        modeC.assign(arrDim, arrDim + nDim);
+        modeD.clear();
+        for(auto dim : permutedDims)
+        {
+            modeD.push_back(modeA[dim]);
+        }
+
+        int                              nmodeA = modeA.size();
+        int                              nmodeB = modeB.size();
+        int                              nmodeC = modeC.size();
+        int                              nmodeD = modeD.size();
+        std::unordered_map<int, int64_t> extent;
+        for(int i = 0; i < modeA.size(); i++)
+        {
+            extent[modeA[i]] = lengths[i];
+        }
+
+        auto& extentA = mExtentA;
+        auto& extentB = mExtentB;
+        auto& extentC = mExtentC;
+        auto& extentD = mExtentD;
+        extentA.clear();
+        for(auto mode : modeA)
+            extentA.push_back(extent[mode]);
+        extentB = extentA;
+        extentC = extentA;
+        extentD.clear();
+        for(auto mode : modeD)
+            extentD.push_back(extent[mode]);
+
+        std::vector<int64_t> stridesIn
+            = memoryLayout == HIPTENSOR_MEMORY_LAYOUT_DEFAULT
+                  ? std::vector<int64_t>{}
+                  : hiptensor::stridesFromLengths(
+                        extentA, memoryLayout == HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR);
+        std::vector<int64_t> stridesD
+            = memoryLayout == HIPTENSOR_MEMORY_LAYOUT_DEFAULT
+                  ? std::vector<int64_t>{}
+                  : hiptensor::stridesFromLengths(
+                        extentD, memoryLayout == HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR);
+
+        CHECK_HIPTENSOR_ERROR(hiptensorCreate(&mHandle));
+
+        // Keep ERROR/API_TRACE diagnostics but strip PERF_TRACE so the CK backend does not run
+        // its internal cold/hot timed loop
+        CHECK_HIPTENSOR_ERROR(hiptensorLoggerSetMask(logLevel & ~HIPTENSOR_LOG_LEVEL_PERF_TRACE));
+
+        CHECK_HIPTENSOR_ERROR(
+            hiptensorCreateTensorDescriptor(mHandle,
+                                            &mDescA,
+                                            nmodeA,
+                                            extentA.data(),
+                                            stridesIn.empty() ? nullptr : stridesIn.data(),
+                                            dataType,
+                                            Aop));
+
+        CHECK_HIPTENSOR_ERROR(
+            hiptensorCreateTensorDescriptor(mHandle,
+                                            &mDescB,
+                                            nmodeB,
+                                            extentB.data(),
+                                            stridesIn.empty() ? nullptr : stridesIn.data(),
+                                            dataType,
+                                            Bop));
+
+        CHECK_HIPTENSOR_ERROR(
+            hiptensorCreateTensorDescriptor(mHandle,
+                                            &mDescC,
+                                            nmodeC,
+                                            extentC.data(),
+                                            stridesIn.empty() ? nullptr : stridesIn.data(),
+                                            dataType,
+                                            Cop));
+
+        CHECK_HIPTENSOR_ERROR(
+            hiptensorCreateTensorDescriptor(mHandle,
+                                            &mDescD,
+                                            nmodeD,
+                                            extentD.data(),
+                                            stridesD.empty() ? nullptr : stridesD.data(),
+                                            dataType,
+                                            HIPTENSOR_OP_IDENTITY));
+
+        const hiptensorComputeDescriptor_t descCompute = convertToComputeType(computeDataType);
+        CHECK_HIPTENSOR_ERROR(hiptensorCreateElementwiseTrinary(mHandle,
+                                                                &mDesc,
+                                                                mDescA,
+                                                                modeA.data(),
+                                                                Aop,
+                                                                mDescB,
+                                                                modeB.data(),
+                                                                Bop,
+                                                                mDescC,
+                                                                modeC.data(),
+                                                                Cop,
+                                                                mDescD,
+                                                                modeD.data(),
+                                                                ABop,
+                                                                ABCop,
+                                                                descCompute));
+    }
+
+    void ElementwiseTrinaryOpTest::destroyOperation()
+    {
+        if(mDesc)
+        {
+            CHECK_HIPTENSOR_ERROR(hiptensorDestroyOperationDescriptor(mDesc));
+            mDesc = nullptr;
+        }
+        for(auto* tensor : {&mDescA, &mDescB, &mDescC, &mDescD})
+        {
+            if(*tensor)
+            {
+                CHECK_HIPTENSOR_ERROR(hiptensorDestroyTensorDescriptor(*tensor));
+                *tensor = nullptr;
+            }
+        }
+        if(mHandle)
+        {
+            CHECK_HIPTENSOR_ERROR(hiptensorDestroy(mHandle));
+            mHandle = nullptr;
+        }
+    }
+
     void ElementwiseTrinaryOpTest::SetUp()
     {
         // reset API log buffer
@@ -207,6 +359,16 @@ namespace hiptensor
         }
         else
         {
+            createOperation();
+
+            // With the CK backend selected, no plan is created for tensors its kernels cannot
+            // address, which the bench configurations include, so such problems are skipped
+            // before their storage is allocated. TearDown releases the descriptors.
+            if(test::isCkBackendSelected() && exceedsCkTensorLimits(*mDesc))
+            {
+                GTEST_SKIP() << "Tensor size not supported by the kernels";
+            }
+
             getResource()->setupStorage(
                 lengths, dataType, ElementwiseResource::ElementwiseOp::TRINARY_OP);
 
@@ -236,94 +398,14 @@ namespace hiptensor
             if(mPrintElements)
             {
                 auto resource = getResource();
-
-                size_t elementsA   = resource->getCurrentMatrixElement();
-                size_t elementsB   = elementsA;
-                size_t elementsC   = elementsA;
-                size_t elementsD   = elementsA;
-                size_t elementsRef = elementsA;
-
-                if(dataType == HIPTENSOR_R_64F)
-                {
-                    stream << "Tensor A elements (" << elementsA << "):\n";
-                    hiptensorPrintArrayElements<double>(
-                        stream, (double*)resource->hostInput1().get(), elementsA);
-                    stream << std::endl;
-
-                    stream << "Tensor B elements (" << elementsB << "):\n";
-                    hiptensorPrintArrayElements<double>(
-                        stream, (double*)resource->hostInput2().get(), elementsB);
-                    stream << std::endl;
-
-                    stream << "Tensor C elements (" << elementsC << "):\n";
-                    hiptensorPrintArrayElements<double>(
-                        stream, (double*)resource->hostInput3().get(), elementsC);
-                    stream << std::endl;
-
-                    stream << "Tensor D elements (" << elementsD << "):\n";
-                    hiptensorPrintArrayElements<double>(
-                        stream, (double*)resource->hostOutput().get(), elementsD);
-                    stream << std::endl;
-
-                    stream << "Tensor ref elements (" << elementsRef << "):\n";
-                    hiptensorPrintArrayElements<double>(
-                        stream, (double*)resource->hostReference().get(), elementsRef);
-                    stream << std::endl;
-                }
-                else if(dataType == HIPTENSOR_R_32F)
-                {
-                    stream << "Tensor A elements (" << elementsA << "):\n";
-                    hiptensorPrintArrayElements<float>(
-                        stream, (float*)resource->hostInput1().get(), elementsA);
-                    stream << std::endl;
-
-                    stream << "Tensor B elements (" << elementsB << "):\n";
-                    hiptensorPrintArrayElements<float>(
-                        stream, (float*)resource->hostInput2().get(), elementsB);
-                    stream << std::endl;
-
-                    stream << "Tensor C elements (" << elementsC << "):\n";
-                    hiptensorPrintArrayElements<float>(
-                        stream, (float*)resource->hostInput3().get(), elementsC);
-                    stream << std::endl;
-
-                    stream << "Tensor D elements (" << elementsD << "):\n";
-                    hiptensorPrintArrayElements<float>(
-                        stream, (float*)resource->hostOutput().get(), elementsD);
-                    stream << std::endl;
-
-                    stream << "Tensor ref elements (" << elementsRef << "):\n";
-                    hiptensorPrintArrayElements<float>(
-                        stream, (float*)resource->hostReference().get(), elementsRef);
-                    stream << std::endl;
-                }
-                else if(dataType == HIPTENSOR_R_16F)
-                {
-                    stream << "Tensor A elements (" << elementsA << "):\n";
-                    hiptensorPrintArrayElements<_Float16>(
-                        stream, (_Float16*)resource->hostInput1().get(), elementsA);
-                    stream << std::endl;
-
-                    stream << "Tensor B elements (" << elementsB << "):\n";
-                    hiptensorPrintArrayElements<_Float16>(
-                        stream, (_Float16*)resource->hostInput2().get(), elementsB);
-                    stream << std::endl;
-
-                    stream << "Tensor C elements (" << elementsC << "):\n";
-                    hiptensorPrintArrayElements<_Float16>(
-                        stream, (_Float16*)resource->hostInput3().get(), elementsC);
-                    stream << std::endl;
-
-                    stream << "Tensor D elements (" << elementsD << "):\n";
-                    hiptensorPrintArrayElements<_Float16>(
-                        stream, (_Float16*)resource->hostOutput().get(), elementsD);
-                    stream << std::endl;
-
-                    stream << "Tensor ref elements (" << elementsRef << "):\n";
-                    hiptensorPrintArrayElements<_Float16>(
-                        stream, (_Float16*)resource->hostReference().get(), elementsRef);
-                    stream << std::endl;
-                }
+                printElementwiseTensors(stream,
+                                        dataType,
+                                        resource->getCurrentMatrixElement(),
+                                        {{"A", resource->hostInput1().get()},
+                                         {"B", resource->hostInput2().get()},
+                                         {"C", resource->hostInput3().get()},
+                                         {"D", resource->hostOutput().get()},
+                                         {"ref", resource->hostReference().get()}});
             }
         }
     }
@@ -362,116 +444,30 @@ namespace hiptensor
               B_{w, h, c, n} = 1.0 *  \textsl{IDENTITY}(A_{c, n, h, w})
              **********************/
 
-            int nDim     = lengths.size();
-            int arrDim[] = {'n', 'c', 'w', 'h', 'd', 'm'};
-
-            std::vector<int> modeA(arrDim, arrDim + nDim);
-            std::vector<int> modeB(arrDim, arrDim + nDim);
-            std::vector<int> modeC(arrDim, arrDim + nDim);
-            std::vector<int> modeD;
-            for(auto dim : permutedDims)
+            double alphaValue{};
+            double betaValue{};
+            double gammaValue{};
+            if(!writeElementwiseScalar(alphaValue, computeDataType, alpha)
+               || !writeElementwiseScalar(betaValue, computeDataType, beta)
+               || !writeElementwiseScalar(gammaValue, computeDataType, gamma))
             {
-                modeD.push_back(modeA[dim]);
+                FAIL() << "Unexpected compute data type: " << computeDataType;
             }
 
-            int                              nmodeA = modeA.size();
-            int                              nmodeB = modeB.size();
-            int                              nmodeC = modeC.size();
-            int                              nmodeD = modeD.size();
-            std::unordered_map<int, int64_t> extent;
-            for(int i = 0; i < modeA.size(); i++)
-            {
-                extent[modeA[i]] = lengths[i];
-            }
-
-            std::vector<int64_t> extentA;
-            for(auto mode : modeA)
-                extentA.push_back(extent[mode]);
-            std::vector<int64_t> extentB = extentA;
-            std::vector<int64_t> extentC = extentA;
-            std::vector<int64_t> extentD;
-            for(auto mode : modeD)
-                extentD.push_back(extent[mode]);
-
-            std::vector<int64_t> stridesIn
-                = memoryLayout == HIPTENSOR_MEMORY_LAYOUT_DEFAULT
-                      ? std::vector<int64_t>{}
-                      : hiptensor::stridesFromLengths(
-                            extentA, memoryLayout == HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR);
-            std::vector<int64_t> stridesD
-                = memoryLayout == HIPTENSOR_MEMORY_LAYOUT_DEFAULT
-                      ? std::vector<int64_t>{}
-                      : hiptensor::stridesFromLengths(
-                            extentD, memoryLayout == HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR);
-
-            hiptensorStatus_t err;
-            hiptensorHandle_t handle;
-            CHECK_HIPTENSOR_ERROR(hiptensorCreate(&handle));
-
-            CHECK_HIPTENSOR_ERROR(hiptensorLoggerSetMask(
-                logLevel
-                & ~HIPTENSOR_LOG_LEVEL_PERF_TRACE)); // keep ERROR/API_TRACE diagnostics but strip
-                                                     // PERF_TRACE so the CK backend does not run its
-                                                     // internal cold/hot timed loop
-
-            hiptensorTensorDescriptor_t descA = nullptr;
-            CHECK_HIPTENSOR_ERROR(
-                hiptensorCreateTensorDescriptor(handle,
-                                                &descA,
-                                                nmodeA,
-                                                extentA.data(),
-                                                stridesIn.empty() ? nullptr : stridesIn.data(),
-                                                dataType,
-                                                Aop));
-
-            hiptensorTensorDescriptor_t descB = nullptr;
-            CHECK_HIPTENSOR_ERROR(
-                hiptensorCreateTensorDescriptor(handle,
-                                                &descB,
-                                                nmodeB,
-                                                extentB.data(),
-                                                stridesIn.empty() ? nullptr : stridesIn.data(),
-                                                dataType,
-                                                Bop));
-
-            hiptensorTensorDescriptor_t descC = nullptr;
-            CHECK_HIPTENSOR_ERROR(
-                hiptensorCreateTensorDescriptor(handle,
-                                                &descC,
-                                                nmodeC,
-                                                extentC.data(),
-                                                stridesIn.empty() ? nullptr : stridesIn.data(),
-                                                dataType,
-                                                Cop));
-
-            hiptensorTensorDescriptor_t descD = nullptr;
-            CHECK_HIPTENSOR_ERROR(
-                hiptensorCreateTensorDescriptor(handle,
-                                                &descD,
-                                                nmodeD,
-                                                extentD.data(),
-                                                stridesD.empty() ? nullptr : stridesD.data(),
-                                                dataType,
-                                                HIPTENSOR_OP_IDENTITY));
-
-            const hiptensorComputeDescriptor_t descCompute = convertToComputeType(computeDataType);
-            hiptensorOperationDescriptor_t     desc;
-            CHECK_HIPTENSOR_ERROR(hiptensorCreateElementwiseTrinary(handle,
-                                                                    &desc,
-                                                                    descA,
-                                                                    modeA.data(),
-                                                                    Aop,
-                                                                    descB,
-                                                                    modeB.data(),
-                                                                    Bop,
-                                                                    descC,
-                                                                    modeC.data(),
-                                                                    Cop,
-                                                                    descD,
-                                                                    modeD.data(),
-                                                                    ABop,
-                                                                    ABCop,
-                                                                    descCompute));
+            auto const  handle  = mHandle;
+            auto const& modeA   = mModeA;
+            auto const& modeB   = mModeB;
+            auto const& modeC   = mModeC;
+            auto const& modeD   = mModeD;
+            auto const& extentA = mExtentA;
+            auto const& extentB = mExtentB;
+            auto const& extentC = mExtentC;
+            auto const& extentD = mExtentD;
+            auto const  descA   = mDescA;
+            auto const  descB   = mDescB;
+            auto const  descC   = mDescC;
+            auto const  descD   = mDescD;
+            auto const  desc    = mDesc;
 
             const hiptensorAlgo_t     algo = HIPTENSOR_ALGO_DEFAULT;
             hiptensorPlanPreference_t planPref;
@@ -489,50 +485,18 @@ namespace hiptensor
                                                     &cacheMode,
                                                     sizeof(hiptensorCacheMode_t)));
 
-            hiptensorPlan_t plan;
-            CHECK_HIPTENSOR_ERROR(
-                hiptensorCreatePlan(handle, &plan, desc, planPref, 0 /*workspaceSizeEstimate*/));
-
-            // 8-byte storage so the R_64F (double) write below cannot overflow the buffer
-            double alphaValue{};
-            if(computeDataType == HIPTENSOR_R_16F)
+            hiptensorPlan_t plan = nullptr;
+            auto            planStatus
+                = hiptensorCreatePlan(handle, &plan, desc, planPref, 0 /*workspaceSizeEstimate*/);
+            // No plan is created for tensors the CK kernels cannot address. SetUp skips them when
+            // CK is selected; with another backend selected, they reach CK here if that backend
+            // declines them. TearDown releases the descriptors.
+            if(planStatus == HIPTENSOR_STATUS_NOT_SUPPORTED && exceedsCkTensorLimits(*desc))
             {
-                *(reinterpret_cast<_Float16*>(&alphaValue)) = static_cast<_Float16>(alpha);
+                CHECK_HIPTENSOR_ERROR(hiptensorDestroyPlanPreference(planPref));
+                GTEST_SKIP() << "Tensor size not supported by the kernels";
             }
-            else if(computeDataType == HIPTENSOR_R_32F)
-            {
-                *(reinterpret_cast<float*>(&alphaValue)) = static_cast<float>(alpha);
-            }
-            else if(computeDataType == HIPTENSOR_R_64F)
-            {
-                *(reinterpret_cast<double*>(&alphaValue)) = static_cast<double>(alpha);
-            }
-            double betaValue{};
-            if(computeDataType == HIPTENSOR_R_16F)
-            {
-                *(reinterpret_cast<_Float16*>(&betaValue)) = static_cast<_Float16>(beta);
-            }
-            else if(computeDataType == HIPTENSOR_R_32F)
-            {
-                *(reinterpret_cast<float*>(&betaValue)) = static_cast<float>(beta);
-            }
-            else if(computeDataType == HIPTENSOR_R_64F)
-            {
-                *(reinterpret_cast<double*>(&betaValue)) = static_cast<double>(beta);
-            }
-            double gammaValue{};
-            if(computeDataType == HIPTENSOR_R_16F)
-            {
-                *(reinterpret_cast<_Float16*>(&gammaValue)) = static_cast<_Float16>(gamma);
-            }
-            else if(computeDataType == HIPTENSOR_R_32F)
-            {
-                *(reinterpret_cast<float*>(&gammaValue)) = static_cast<float>(gamma);
-            }
-            else if(computeDataType == HIPTENSOR_R_64F)
-            {
-                *(reinterpret_cast<double*>(&gammaValue)) = static_cast<double>(gamma);
-            }
+            CHECK_HIPTENSOR_ERROR(planStatus);
 
             auto& opts     = HiptensorOptions::instance();
             int   coldRuns = opts->coldRuns();
@@ -575,22 +539,22 @@ namespace hiptensor
 
             size_t sizeA = std::accumulate(extentA.begin(),
                                            extentA.end(),
-                                           hiptensorDataTypeSize(dataType),
+                                           size_t(hiptensorDataTypeSize(dataType)),
                                            std::multiplies<size_t>());
 
             size_t sizeB = std::accumulate(extentB.begin(),
                                            extentB.end(),
-                                           hiptensorDataTypeSize(dataType),
+                                           size_t(hiptensorDataTypeSize(dataType)),
                                            std::multiplies<size_t>());
 
             size_t sizeC = std::accumulate(extentC.begin(),
                                            extentC.end(),
-                                           hiptensorDataTypeSize(dataType),
+                                           size_t(hiptensorDataTypeSize(dataType)),
                                            std::multiplies<size_t>());
 
             size_t sizeD = std::accumulate(extentD.begin(),
                                            extentD.end(),
-                                           hiptensorDataTypeSize(dataType),
+                                           size_t(hiptensorDataTypeSize(dataType)),
                                            std::multiplies<size_t>());
 
             mElapsedTimeMs        = float64_t(timeMs) / hotRuns;
@@ -612,136 +576,38 @@ namespace hiptensor
             {
                 resource->copyOutputToHost();
 
-                if(dataType == HIPTENSOR_R_64F)
-                {
-                    CHECK_HIPTENSOR_ERROR(hiptensorElementwiseTrinaryOpReference(
-                        &alphaValue,
-                        (const double*)resource->hostInput1().get(),
-                        descA,
-                        modeA.data(),
-                        Aop,
-                        &betaValue,
-                        (const double*)resource->hostInput2().get(),
-                        descB,
-                        modeB.data(),
-                        Bop,
-                        &gammaValue,
-                        (const double*)resource->hostInput3().get(),
-                        descC,
-                        modeC.data(),
-                        Cop,
-                        (double*)resource->hostReference().get(),
-                        descD,
-                        modeD.data(),
-                        ABop,
-                        ABCop,
-                        computeDataType,
-                        0 /* stream */));
+                CHECK_HIPTENSOR_ERROR(
+                    hiptensorElementwiseTrinaryOpReference(&alphaValue,
+                                                           resource->hostInput1().get(),
+                                                           descA,
+                                                           modeA.data(),
+                                                           Aop,
+                                                           &betaValue,
+                                                           resource->hostInput2().get(),
+                                                           descB,
+                                                           modeB.data(),
+                                                           Bop,
+                                                           &gammaValue,
+                                                           resource->hostInput3().get(),
+                                                           descC,
+                                                           modeC.data(),
+                                                           Cop,
+                                                           resource->hostReference().get(),
+                                                           descD,
+                                                           modeD.data(),
+                                                           ABop,
+                                                           ABCop,
+                                                           computeDataType,
+                                                           0 /* stream */));
 
-                    resource->copyReferenceToDevice();
-                    std::tie(mValidationResult, mMaxRelativeError)
-                        = compareEqualLaunchKernel<double>(
-                            (double*)resource->deviceOutput().get(),
-                            (double*)resource->deviceReference().get(),
-                            resource->getCurrentMatrixElement(),
-                            convertToComputeType(computeDataType));
-                }
-                else if(dataType == HIPTENSOR_R_32F)
-                {
-                    CHECK_HIPTENSOR_ERROR(hiptensorElementwiseTrinaryOpReference(
-                        &alphaValue,
-                        (const float*)resource->hostInput1().get(),
-                        descA,
-                        modeA.data(),
-                        Aop,
-                        &betaValue,
-                        (const float*)resource->hostInput2().get(),
-                        descB,
-                        modeB.data(),
-                        Bop,
-                        &gammaValue,
-                        (const float*)resource->hostInput3().get(),
-                        descC,
-                        modeC.data(),
-                        Cop,
-                        (float*)resource->hostReference().get(),
-                        descD,
-                        modeD.data(),
-                        ABop,
-                        ABCop,
-                        computeDataType,
-                        0 /* stream */));
-
-                    resource->copyReferenceToDevice();
-                    std::tie(mValidationResult, mMaxRelativeError)
-                        = compareEqualLaunchKernel<float>((float*)resource->deviceOutput().get(),
-                                                          (float*)resource->deviceReference().get(),
-                                                          resource->getCurrentMatrixElement(),
-                                                          convertToComputeType(computeDataType));
-                }
-                else if(dataType == HIPTENSOR_R_16F)
-                {
-                    CHECK_HIPTENSOR_ERROR(hiptensorElementwiseTrinaryOpReference(
-                        &alphaValue,
-                        (const _Float16*)resource->hostInput1().get(),
-                        descA,
-                        modeA.data(),
-                        Aop,
-                        &betaValue,
-                        (const _Float16*)resource->hostInput2().get(),
-                        descB,
-                        modeB.data(),
-                        Bop,
-                        &gammaValue,
-                        (const _Float16*)resource->hostInput3().get(),
-                        descC,
-                        modeC.data(),
-                        Cop,
-                        (_Float16*)resource->hostReference().get(),
-                        descD,
-                        modeD.data(),
-                        ABop,
-                        ABCop,
-                        computeDataType,
-                        0 /* stream */));
-
-                    resource->copyReferenceToDevice();
-
-                    std::tie(mValidationResult, mMaxRelativeError)
-                        = compareEqualLaunchKernel<_Float16>(
-                            (_Float16*)resource->deviceOutput().get(),
-                            (_Float16*)resource->deviceReference().get(),
-                            resource->getCurrentMatrixElement(),
-                            convertToComputeType(computeDataType));
-                }
+                resource->copyReferenceToDevice();
+                std::tie(mValidationResult, mMaxRelativeError)
+                    = compareElementwiseOutputWithReference(resource, dataType, computeDataType);
                 EXPECT_TRUE(mValidationResult) << "Max relative error: " << mMaxRelativeError;
             } // if (testOptions->performValidation())
 
-            CHECK_HIPTENSOR_ERROR(hiptensorDestroy(handle));
             CHECK_HIPTENSOR_ERROR(hiptensorDestroyPlanPreference(planPref));
             CHECK_HIPTENSOR_ERROR(hiptensorDestroyPlan(plan));
-            CHECK_HIPTENSOR_ERROR(hiptensorDestroyOperationDescriptor(desc));
-
-            if(descA)
-            {
-                CHECK_HIPTENSOR_ERROR(hiptensorDestroyTensorDescriptor(descA));
-                descA = nullptr;
-            }
-            if(descB)
-            {
-                CHECK_HIPTENSOR_ERROR(hiptensorDestroyTensorDescriptor(descB));
-                descB = nullptr;
-            }
-            if(descC)
-            {
-                CHECK_HIPTENSOR_ERROR(hiptensorDestroyTensorDescriptor(descC));
-                descC = nullptr;
-            }
-            if(descD)
-            {
-                CHECK_HIPTENSOR_ERROR(hiptensorDestroyTensorDescriptor(descD));
-                descD = nullptr;
-            }
         }
 
         using Options        = hiptensor::HiptensorOptions;
@@ -780,6 +646,9 @@ namespace hiptensor
         }
     }
 
-    void ElementwiseTrinaryOpTest::TearDown() {}
+    void ElementwiseTrinaryOpTest::TearDown()
+    {
+        destroyOperation();
+    }
 
 } // namespace hiptensor

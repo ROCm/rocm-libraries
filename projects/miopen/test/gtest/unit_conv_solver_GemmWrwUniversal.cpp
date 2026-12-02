@@ -35,6 +35,8 @@ auto GetConvTestCases(miopenDataType_t datatype)
     auto cases = std::vector{
         // clang-format off
         TestCase{{1, 8, 8, 8}, {8, 8, 3, 3}, {0, 0}, {1, 1}, {1, 1}, datatype},
+        TestCase{{2, 8, 11, 9}, {12, 4, 3, 3}, {1, 1}, {2, 1}, {1, 1}, 2, datatype, miopenTensorNHWC},
+        TestCase{{1, 4, 7, 8, 9}, {6, 4, 3, 2, 3}, {1, 0, 1}, {1, 2, 1}, {1, 1, 2}, datatype, datatype, datatype, miopenTensorNDHWC, miopenTensorNDHWC},
         // clang-format on
     };
 
@@ -81,7 +83,11 @@ const auto& GetTestParams()
 {
     static const auto params = [] {
         auto p = miopen::unit_tests::UnitTestConvSolverParams(Gpu::All);
-        p.SetTolerance(Gpu::gfx90A, miopenHalf, 2.0f);
+        // The batch/spatial GEMM reduction reaches 3.47 FP16 eps RMS on gfx90a.
+        p.SetTolerance(Gpu::gfx90A, miopenHalf, 4.0f);
+        // rocblas accumulates values in a float32 which results in some normal floating point drift
+        // during the computation
+        p.SetTolerance(Gpu::All, miopenFloat, 5.0f);
         return p;
     }();
     return params;
@@ -127,33 +133,33 @@ TEST_P(CPU_UnitTestConvSolverGemmWrwUniversalDevApplicabilityWrw_NONE, GemmWrwUn
     this->RunTest(miopen::solver::conv::GemmWrwUniversal{});
 };
 
-// Smoke tests
-INSTANTIATE_TEST_SUITE_P(Smoke,
+// Quick and Standard tests
+INSTANTIATE_TEST_SUITE_P(Quick,
                          GPU_UnitTestConvSolverGemmWrwUniversalWrw_FP16,
                          testing::Combine(testing::Values(GetTestParams()),
                                           testing::Values(miopenConvolutionAlgoGEMM),
                                           testing::ValuesIn(GetConvTestCases(miopenHalf))));
 
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Quick,
                          GPU_UnitTestConvSolverGemmWrwUniversalWrw_BFP16,
                          testing::Combine(testing::Values(GetTestParams()),
                                           testing::Values(miopenConvolutionAlgoGEMM),
                                           testing::ValuesIn(GetConvTestCases(miopenBFloat16))));
 
-INSTANTIATE_TEST_SUITE_P(SmokePointOutput,
+INSTANTIATE_TEST_SUITE_P(StandardPointOutput,
                          GPU_UnitTestConvSolverGemmWrwUniversalWrw_BFP16,
                          testing::Combine(testing::Values(GetTestParamsNoGfx90A()),
                                           testing::Values(miopenConvolutionAlgoGEMM),
                                           testing::ValuesIn(GetConvTestCasesPointOutputBf16())));
 
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Quick,
                          GPU_UnitTestConvSolverGemmWrwUniversalWrw_FP32,
                          testing::Combine(testing::Values(GetTestParams()),
                                           testing::Values(miopenConvolutionAlgoGEMM),
                                           testing::ValuesIn(GetConvTestCases(miopenFloat))));
 
 // Device applicability test
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Quick,
                          CPU_UnitTestConvSolverGemmWrwUniversalDevApplicabilityWrw_NONE,
                          testing::Combine(testing::Values(GetTestParams()),
                                           testing::Values(GetConvTestCases(miopenFloat)[0])));

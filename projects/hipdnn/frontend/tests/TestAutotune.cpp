@@ -14,6 +14,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -43,7 +44,7 @@ TEST(TestAutotune, ConfigValidationNegativeWarmup)
     // Config validation in autotuneImpl fires before handle/graph checks,
     // so we can pass a null handle and empty compiled plans.
     const std::unordered_map<int64_t, void*> variantPack = {{0, nullptr}};
-    auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
+    const auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
     EXPECT_TRUE(err.is_bad());
     EXPECT_NE(err.get_message().find("warmupIterations"), std::string::npos);
 }
@@ -56,7 +57,7 @@ TEST(TestAutotune, ConfigValidationNegativeTimedIterations)
     config.timedIterations = 0; // Must be >= 1 for FIXED_AVERAGE
 
     const std::unordered_map<int64_t, void*> variantPack = {{0, nullptr}};
-    auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
+    const auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
     EXPECT_TRUE(err.is_bad());
     EXPECT_NE(err.get_message().find("timedIterations"), std::string::npos);
 }
@@ -68,7 +69,7 @@ TEST(TestAutotune, ConfigValidationWindowSizeTooSmall)
     config.windowSize = 1; // Must be >= 2
 
     const std::unordered_map<int64_t, void*> variantPack = {{0, nullptr}};
-    auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
+    const auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
     EXPECT_TRUE(err.is_bad());
     EXPECT_NE(err.get_message().find("windowSize"), std::string::npos);
 }
@@ -82,21 +83,21 @@ TEST(TestAutotune, ConfigValidationStabilityThresholdOutOfBounds)
     {
         AutotuneConfig config;
         config.stabilityThreshold = 0.0f;
-        auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
+        const auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
         EXPECT_TRUE(err.is_bad());
         EXPECT_NE(err.get_message().find("stabilityThreshold"), std::string::npos);
     }
     {
         AutotuneConfig config;
         config.stabilityThreshold = 1.0f;
-        auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
+        const auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
         EXPECT_TRUE(err.is_bad());
         EXPECT_NE(err.get_message().find("stabilityThreshold"), std::string::npos);
     }
     {
         AutotuneConfig config;
         config.stabilityThreshold = -0.5f;
-        auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
+        const auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
         EXPECT_TRUE(err.is_bad());
         EXPECT_NE(err.get_message().find("stabilityThreshold"), std::string::npos);
     }
@@ -129,23 +130,35 @@ TEST(TestAutotune, EngineConfigInfoDefaults)
 
 namespace
 {
-// A scripted timing source: returns the next value from a fixed sequence,
-// optionally returning a bad Error on a designated iteration to exercise the
-// failure path.
+// A scripted timing source: returns the next value from a fixed sequence as a
+// DEVICE_ONLY measurement by default, optionally reporting a bad Error, a stall
+// watchdog timeout, or an UNSTALLED quality on a designated iteration to exercise the
+// failure / restart paths.
 struct ScriptedTimer
 {
     std::vector<float> values;
     int failOnIteration = -1; // 0-based; -1 = never fail
     int callCount = 0;
+    int timeoutOnIteration = -1; // 0-based; -1 = never report a stall timeout
+    int unstalledOnIteration = -1; // 0-based; -1 = never report UNSTALLED quality
+    TimingQuality quality = TimingQuality::DEVICE_ONLY; // reported for every other iteration
 
-    Error operator()(float& elapsed)
+    Error operator()(ExecutionTiming& timing)
     {
+        timing = ExecutionTiming{};
         if(callCount == failOnIteration)
         {
             ++callCount;
             return {ErrorCode::HIPDNN_BACKEND_ERROR, "scripted failure"};
         }
-        elapsed = values[static_cast<size_t>(callCount) % values.size()];
+        if(callCount == timeoutOnIteration)
+        {
+            timing.timedOut = true;
+            ++callCount;
+            return {ErrorCode::OK, ""};
+        }
+        timing.elapsedMs = values[static_cast<size_t>(callCount) % values.size()];
+        timing.quality = (callCount == unstalledOnIteration) ? TimingQuality::UNSTALLED : quality;
         ++callCount;
         return {ErrorCode::OK, ""};
     }
@@ -162,8 +175,12 @@ auto noopFixedAverageLog = [](int, float) {};
 TEST(TestAutotune, RunUntilStableConvergesAndExitsEarly)
 {
     ScriptedTimer timer{{10.0f}, -1, 0};
-    auto outcome = autotune::detail::runUntilStable(
-        MAX_ITERATIONS, WINDOW_SIZE, STABILITY_THRESHOLD, timer, noopRunUntilStableLog);
+    const auto outcome = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                          WINDOW_SIZE,
+                                                          STABILITY_THRESHOLD,
+                                                          /*stalled=*/true,
+                                                          timer,
+                                                          noopRunUntilStableLog);
     EXPECT_TRUE(outcome.converged);
     EXPECT_FALSE(outcome.benchmarkFailed);
     EXPECT_EQ(static_cast<int>(outcome.timings.size()), 3);
@@ -173,8 +190,12 @@ TEST(TestAutotune, RunUntilStableNeverConvergesHitsCap)
 {
     // Alternating values keep the trailing-window CoV above the threshold.
     ScriptedTimer timer{{10.0f, 20.0f}, -1, 0};
-    auto outcome = autotune::detail::runUntilStable(
-        MAX_ITERATIONS, WINDOW_SIZE, STABILITY_THRESHOLD, timer, noopRunUntilStableLog);
+    const auto outcome = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                          WINDOW_SIZE,
+                                                          STABILITY_THRESHOLD,
+                                                          /*stalled=*/true,
+                                                          timer,
+                                                          noopRunUntilStableLog);
     EXPECT_FALSE(outcome.converged);
     EXPECT_FALSE(outcome.benchmarkFailed);
     EXPECT_EQ(static_cast<int>(outcome.timings.size()), MAX_ITERATIONS);
@@ -184,8 +205,12 @@ TEST(TestAutotune, RunUntilStableConvergesLate)
 {
     // First window {5,9,5} is noisy; later window {10,10,10} converges at iter 6.
     ScriptedTimer timer{{5.0f, 9.0f, 5.0f, 10.0f, 10.0f, 10.0f}, -1, 0};
-    auto outcome = autotune::detail::runUntilStable(
-        MAX_ITERATIONS, WINDOW_SIZE, STABILITY_THRESHOLD, timer, noopRunUntilStableLog);
+    const auto outcome = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                          WINDOW_SIZE,
+                                                          STABILITY_THRESHOLD,
+                                                          /*stalled=*/true,
+                                                          timer,
+                                                          noopRunUntilStableLog);
     EXPECT_TRUE(outcome.converged);
     EXPECT_EQ(static_cast<int>(outcome.timings.size()), 6);
 }
@@ -197,9 +222,14 @@ TEST(TestAutotune, RunUntilStableFailureMidLoopBreaks)
     // high CoV and does NOT converge before the designated failure iteration  -
     // a constant sequence would converge at iter 2 and never reach the failure.
     ScriptedTimer timer{{10.0f, 20.0f}, 3, 0};
-    auto outcome = autotune::detail::runUntilStable(
-        MAX_ITERATIONS, WINDOW_SIZE, STABILITY_THRESHOLD, timer, noopRunUntilStableLog);
+    const auto outcome = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                          WINDOW_SIZE,
+                                                          STABILITY_THRESHOLD,
+                                                          /*stalled=*/true,
+                                                          timer,
+                                                          noopRunUntilStableLog);
     EXPECT_TRUE(outcome.benchmarkFailed);
+    EXPECT_FALSE(outcome.restartUnstalled);
     EXPECT_EQ(static_cast<int>(outcome.timings.size()), 3);
     EXPECT_NE(outcome.errorMessage.find("scripted failure"), std::string::npos);
 }
@@ -207,8 +237,8 @@ TEST(TestAutotune, RunUntilStableFailureMidLoopBreaks)
 TEST(TestAutotune, RunFixedAverageRunsAllIterations)
 {
     ScriptedTimer timer{{7.0f, 8.0f, 9.0f}, -1, 0};
-    auto outcome
-        = autotune::detail::runFixedAverage(/*timedIterations=*/10, timer, noopFixedAverageLog);
+    const auto outcome = autotune::detail::runFixedAverage(
+        /*timedIterations=*/10, /*stalled=*/true, timer, noopFixedAverageLog);
     EXPECT_TRUE(outcome.converged);
     EXPECT_FALSE(outcome.benchmarkFailed);
     EXPECT_EQ(static_cast<int>(outcome.timings.size()), 10);
@@ -217,11 +247,12 @@ TEST(TestAutotune, RunFixedAverageRunsAllIterations)
 TEST(TestAutotune, RunFixedAverageFailureMidLoopBreaks)
 {
     ScriptedTimer timer{{7.0f, 8.0f, 9.0f}, 2, 0};
-    auto outcome
-        = autotune::detail::runFixedAverage(/*timedIterations=*/5, timer, noopFixedAverageLog);
+    auto outcome = autotune::detail::runFixedAverage(
+        /*timedIterations=*/5, /*stalled=*/true, timer, noopFixedAverageLog);
 
     EXPECT_FALSE(outcome.converged);
     EXPECT_TRUE(outcome.benchmarkFailed);
+    EXPECT_FALSE(outcome.restartUnstalled);
     ASSERT_EQ(outcome.timings.size(), 2u);
     EXPECT_FLOAT_EQ(outcome.timings[0], 7.0f);
     EXPECT_FLOAT_EQ(outcome.timings[1], 8.0f);
@@ -234,12 +265,13 @@ TEST(TestAutotune, RunFixedAverageInvokesCallbackForEachSuccessfulIteration)
     ScriptedTimer timer{{4.0f, 5.0f, 6.0f}, -1, 0};
     std::vector<int> callbackIterations;
     std::vector<float> callbackElapsedMs;
-    auto onIteration = [&](int iteration, float elapsedMs) {
+    const auto onIteration = [&](int iteration, float elapsedMs) {
         callbackIterations.push_back(iteration);
         callbackElapsedMs.push_back(elapsedMs);
     };
 
-    auto outcome = autotune::detail::runFixedAverage(/*timedIterations=*/3, timer, onIteration);
+    const auto outcome = autotune::detail::runFixedAverage(
+        /*timedIterations=*/3, /*stalled=*/true, timer, onIteration);
 
     EXPECT_TRUE(outcome.converged);
     EXPECT_FALSE(outcome.benchmarkFailed);
@@ -255,13 +287,13 @@ TEST(TestAutotune, RunUntilStableReportsCovValidityToCallback)
     ScriptedTimer timer{{10.0f}, -1, 0};
     std::vector<bool> covValidByIteration;
     std::vector<float> covByIteration;
-    auto onIteration = [&](int, float, float cov, bool covValid) {
+    const auto onIteration = [&](int, float, float cov, bool covValid) {
         covValidByIteration.push_back(covValid);
         covByIteration.push_back(cov);
     };
 
-    auto outcome = autotune::detail::runUntilStable(
-        MAX_ITERATIONS, WINDOW_SIZE, STABILITY_THRESHOLD, timer, onIteration);
+    const auto outcome = autotune::detail::runUntilStable(
+        MAX_ITERATIONS, WINDOW_SIZE, STABILITY_THRESHOLD, /*stalled=*/true, timer, onIteration);
 
     EXPECT_TRUE(outcome.converged);
     ASSERT_EQ(covValidByIteration.size(), 3u);
@@ -271,6 +303,255 @@ TEST(TestAutotune, RunUntilStableReportsCovValidityToCallback)
     EXPECT_FLOAT_EQ(covByIteration[0], 0.0f);
     EXPECT_FLOAT_EQ(covByIteration[1], 0.0f);
     EXPECT_FLOAT_EQ(covByIteration[2], 0.0f);
+}
+
+// ============================================================================
+// Negative/non-finite elapsed-time handling.
+//
+// A non-finite (NaN/Inf) sample is a real failure: it must fail the benchmark rather than
+// enter the timings vector, the CoV convergence check, or averaging. Zero is a valid sample.
+//
+// A finite negative sample is not a failure: it is re-measured within a per-candidate
+// budget that counts every negative reading in the pass, so it never enters timings. A
+// stalled pass allows two and then restarts unstalled; an unstalled pass allows one per
+// requested sample (at least two) and then fails the candidate.
+// ============================================================================
+
+TEST(TestAutotune, RunUntilStableReplacesSingleTransientNegativeElapsed)
+{
+    // The 3rd call reports a negative reading; it is retried and the sequence cycles back to
+    // a valid 10.0 on the 4th call, so the window still converges on exactly 3 valid samples.
+    ScriptedTimer timer{{10.0f, 10.0f, -1.0f, 10.0f}, -1, 0};
+    const auto outcome = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                          WINDOW_SIZE,
+                                                          STABILITY_THRESHOLD,
+                                                          /*stalled=*/true,
+                                                          timer,
+                                                          noopRunUntilStableLog);
+    EXPECT_TRUE(outcome.converged);
+    EXPECT_FALSE(outcome.benchmarkFailed);
+    EXPECT_EQ(outcome.restartReason, StallRestartReason::NONE);
+    EXPECT_EQ(outcome.timings, (std::vector<float>{10.0f, 10.0f, 10.0f}));
+    // 3 recorded samples plus the one retried-away negative reading.
+    EXPECT_EQ(timer.callCount, 4);
+    EXPECT_EQ(outcome.discardedNegativeSamples, 1);
+}
+
+TEST(TestAutotune, RunUntilStableUnstalledPassBudgetsNegativesByMaxIterations)
+{
+    // The unstalled budget is maxIterations, not windowSize or the stalled budget of two:
+    // either of those would fail this candidate on its fourth negative reading.
+    ScriptedTimer timer{{-1.0f, -2.0f, -3.0f, -4.0f, 10.0f, 10.0f, 10.0f}, -1, 0};
+    timer.quality = TimingQuality::UNSTALLED;
+    const auto outcome = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                          WINDOW_SIZE,
+                                                          STABILITY_THRESHOLD,
+                                                          /*stalled=*/false,
+                                                          timer,
+                                                          noopRunUntilStableLog);
+
+    EXPECT_TRUE(outcome.converged);
+    EXPECT_FALSE(outcome.benchmarkFailed);
+    EXPECT_FALSE(outcome.restartUnstalled);
+    EXPECT_EQ(outcome.timings, (std::vector<float>{10.0f, 10.0f, 10.0f}));
+    EXPECT_EQ(outcome.discardedNegativeSamples, 4);
+    EXPECT_EQ(timer.callCount, 7);
+}
+
+TEST(TestAutotune, RunFixedAverageRestartsStalledPassAfterThirdNegativeElapsed)
+{
+    // Stalled timing can read negative for every sample of short work (seen on Windows).
+    // The candidate is not at fault, so exhausting the budget must restart the comparison
+    // unstalled instead of dropping the candidate. The 4th (valid) scripted value is never
+    // reached, proving the candidate cannot spin forever waiting for a clean reading.
+    ScriptedTimer timer{{-1.0f, -2.0f, -3.0f, 5.0f}, -1, 0};
+    const auto outcome = autotune::detail::runFixedAverage(
+        /*timedIterations=*/3, /*stalled=*/true, timer, noopFixedAverageLog);
+
+    EXPECT_FALSE(outcome.converged);
+    EXPECT_FALSE(outcome.benchmarkFailed);
+    EXPECT_TRUE(outcome.restartUnstalled);
+    EXPECT_EQ(outcome.restartReason, StallRestartReason::NEGATIVE_BUDGET_EXHAUSTED);
+    EXPECT_TRUE(outcome.timings.empty());
+    EXPECT_EQ(timer.callCount, 3);
+}
+
+TEST(TestAutotune, RunFixedAverageUnstalledPassReplacesAsManyNegativesAsRequestedSamples)
+{
+    // An unstalled pass cannot restart, so it absorbs one negative reading per requested
+    // sample; the stalled budget of two would fail here.
+    ScriptedTimer timer{{-1.0f, -2.0f, -3.0f, 5.0f, 5.0f, 5.0f}, -1, 0};
+    timer.quality = TimingQuality::UNSTALLED;
+    const auto outcome = autotune::detail::runFixedAverage(
+        /*timedIterations=*/3, /*stalled=*/false, timer, noopFixedAverageLog);
+
+    EXPECT_TRUE(outcome.converged);
+    EXPECT_FALSE(outcome.benchmarkFailed);
+    EXPECT_FALSE(outcome.restartUnstalled);
+    EXPECT_EQ(outcome.timings, (std::vector<float>{5.0f, 5.0f, 5.0f}));
+    EXPECT_EQ(outcome.discardedNegativeSamples, 3);
+    EXPECT_EQ(timer.callCount, 6);
+}
+
+TEST(TestAutotune, RunFixedAverageFailsUnstalledPassOnceNegativesExceedRequestedSamples)
+{
+    // A timer that only reads negative still ends the candidate, one reading past the budget.
+    ScriptedTimer timer{{-1.0f}, -1, 0};
+    timer.quality = TimingQuality::UNSTALLED;
+    const auto outcome = autotune::detail::runFixedAverage(
+        /*timedIterations=*/3, /*stalled=*/false, timer, noopFixedAverageLog);
+
+    EXPECT_FALSE(outcome.converged);
+    EXPECT_TRUE(outcome.benchmarkFailed);
+    EXPECT_FALSE(outcome.restartUnstalled);
+    EXPECT_TRUE(outcome.timings.empty());
+    EXPECT_EQ(timer.callCount, 4);
+}
+
+TEST(TestAutotune, RunFixedAverageUnstalledBudgetIsNeverBelowTwo)
+{
+    // One requested sample still gets two retries.
+    ScriptedTimer timer{{-1.0f, -2.0f, 5.0f}, -1, 0};
+    timer.quality = TimingQuality::UNSTALLED;
+    const auto outcome = autotune::detail::runFixedAverage(
+        /*timedIterations=*/1, /*stalled=*/false, timer, noopFixedAverageLog);
+
+    EXPECT_FALSE(outcome.benchmarkFailed);
+    EXPECT_EQ(outcome.timings, (std::vector<float>{5.0f}));
+    EXPECT_EQ(timer.callCount, 3);
+}
+
+TEST(TestAutotune, StallRestartReasonStringsCoverAllReasons)
+{
+    EXPECT_STREQ(autotune::detail::stallRestartReasonString(StallRestartReason::WATCHDOG_TIMEOUT),
+                 "stall watchdog fired");
+    EXPECT_STREQ(autotune::detail::stallRestartReasonString(StallRestartReason::STALL_DECLINED),
+                 "stalling was declined");
+    EXPECT_STREQ(
+        autotune::detail::stallRestartReasonString(StallRestartReason::NEGATIVE_BUDGET_EXHAUSTED),
+        "stalled timing exhausted negative-reading retry budget (ROCm/rocm-systems#12925)");
+    EXPECT_STREQ(autotune::detail::stallRestartReasonString(StallRestartReason::NONE), "none");
+    EXPECT_STREQ(autotune::detail::stallRestartReasonString(static_cast<StallRestartReason>(99)),
+                 "unknown");
+}
+
+TEST(TestAutotune, RunFixedAverageKeepsExactRequestedCountAfterTransientRetry)
+{
+    // A negative reading mid-run is replaced in place; the output vector still has exactly
+    // the requested count, in order, with no negative sample among them.
+    ScriptedTimer timer{{4.0f, -1.0f, 5.0f, 6.0f}, -1, 0};
+    auto outcome = autotune::detail::runFixedAverage(
+        /*timedIterations=*/3, /*stalled=*/true, timer, noopFixedAverageLog);
+
+    EXPECT_TRUE(outcome.converged);
+    EXPECT_FALSE(outcome.benchmarkFailed);
+    ASSERT_EQ(outcome.timings.size(), 3u);
+    EXPECT_FLOAT_EQ(outcome.timings[0], 4.0f);
+    EXPECT_FLOAT_EQ(outcome.timings[1], 5.0f);
+    EXPECT_FLOAT_EQ(outcome.timings[2], 6.0f);
+    EXPECT_EQ(outcome.finalQuality, TimingQuality::DEVICE_ONLY);
+}
+
+TEST(TestAutotune, RunUntilStableAcceptsZeroElapsed)
+{
+    ScriptedTimer timer{{0.0f}, -1, 0};
+    auto outcome = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                    WINDOW_SIZE,
+                                                    STABILITY_THRESHOLD,
+                                                    /*stalled=*/true,
+                                                    timer,
+                                                    noopRunUntilStableLog);
+    EXPECT_TRUE(outcome.converged);
+    EXPECT_FALSE(outcome.benchmarkFailed);
+    EXPECT_EQ(static_cast<int>(outcome.timings.size()), 3);
+    EXPECT_FLOAT_EQ(outcome.timings[0], 0.0f);
+}
+
+TEST(TestAutotune, RunFixedAverageRejectsNaNElapsed)
+{
+    ScriptedTimer timer{{std::numeric_limits<float>::quiet_NaN()}, -1, 0};
+    timer.quality = TimingQuality::UNSTALLED;
+    const auto outcome = autotune::detail::runFixedAverage(
+        /*timedIterations=*/3, /*stalled=*/true, timer, noopFixedAverageLog);
+    EXPECT_FALSE(outcome.converged);
+    EXPECT_TRUE(outcome.benchmarkFailed);
+    EXPECT_FALSE(outcome.restartUnstalled);
+    EXPECT_TRUE(outcome.timings.empty());
+}
+
+// ============================================================================
+// Comparison-local stall fallback: a stalled pass must stop immediately -- without
+// recording or logging the triggering sample -- on either a stall watchdog timeout or a
+// valid UNSTALLED measurement, and report restartUnstalled so the caller (Graph.hpp)
+// knows to discard the whole comparison and rerun it unstalled. An unstalled pass can
+// only ever accept a valid UNSTALLED measurement itself and can never request a further
+// restart.
+// ============================================================================
+
+TEST(TestAutotune, RunFixedAverageStopsImmediatelyOnStalledTimeout)
+{
+    ScriptedTimer timer{{1.0f, 2.0f, 3.0f}};
+    timer.timeoutOnIteration = 1; // times out on the second measurement
+    auto outcome = autotune::detail::runFixedAverage(
+        /*timedIterations=*/5, /*stalled=*/true, timer, noopFixedAverageLog);
+
+    EXPECT_TRUE(outcome.restartUnstalled);
+    EXPECT_EQ(outcome.restartReason, StallRestartReason::WATCHDOG_TIMEOUT);
+    EXPECT_FALSE(outcome.benchmarkFailed);
+    EXPECT_FALSE(outcome.converged);
+    // Only the first (successful) sample was recorded; the timed-out one is discarded,
+    // and the loop never reaches iterations 2-4.
+    ASSERT_EQ(outcome.timings.size(), 1u);
+    EXPECT_FLOAT_EQ(outcome.timings[0], 1.0f);
+    EXPECT_EQ(timer.callCount, 2);
+}
+
+TEST(TestAutotune, RunUntilStableStopsImmediatelyOnUnstalledDuringStalledPass)
+{
+    ScriptedTimer timer{{10.0f, 10.0f, 10.0f, 10.0f}};
+    timer.unstalledOnIteration = 1; // stalling declined on the second measurement
+    const auto outcome = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                          WINDOW_SIZE,
+                                                          STABILITY_THRESHOLD,
+                                                          /*stalled=*/true,
+                                                          timer,
+                                                          noopRunUntilStableLog);
+
+    EXPECT_TRUE(outcome.restartUnstalled);
+    EXPECT_EQ(outcome.restartReason, StallRestartReason::STALL_DECLINED);
+    EXPECT_FALSE(outcome.benchmarkFailed);
+    EXPECT_FALSE(outcome.converged);
+    ASSERT_EQ(outcome.timings.size(), 1u);
+    EXPECT_EQ(timer.callCount, 2);
+}
+
+TEST(TestAutotune, RunFixedAverageUnstalledPassRecordsUniformUnstalledQuality)
+{
+    ScriptedTimer timer{{1.0f, 2.0f, 3.0f}};
+    timer.quality = TimingQuality::UNSTALLED;
+    const auto outcome = autotune::detail::runFixedAverage(
+        /*timedIterations=*/3, /*stalled=*/false, timer, noopFixedAverageLog);
+
+    EXPECT_TRUE(outcome.converged);
+    EXPECT_FALSE(outcome.benchmarkFailed);
+    EXPECT_FALSE(outcome.restartUnstalled);
+    EXPECT_EQ(static_cast<int>(outcome.timings.size()), 3);
+    EXPECT_EQ(outcome.finalQuality, TimingQuality::UNSTALLED);
+}
+
+TEST(TestAutotune, RunFixedAverageUnstalledPassCannotRestartOnUnexpectedQuality)
+{
+    // A DEVICE_ONLY sample during an unstalled pass can never legitimately happen (the
+    // stall was never armed); it must fail the benchmark, not trigger another restart.
+    ScriptedTimer timer{{1.0f}};
+    timer.quality = TimingQuality::DEVICE_ONLY;
+    const auto outcome = autotune::detail::runFixedAverage(
+        /*timedIterations=*/3, /*stalled=*/false, timer, noopFixedAverageLog);
+
+    EXPECT_FALSE(outcome.converged);
+    EXPECT_TRUE(outcome.benchmarkFailed);
+    EXPECT_FALSE(outcome.restartUnstalled);
+    EXPECT_TRUE(outcome.timings.empty());
 }
 
 // ============================================================================
@@ -286,7 +567,7 @@ TEST(TestAutotune, MaxIterationsLessThanWindowSizeIsDetectable)
     config.windowSize = 5;
 
     const std::unordered_map<int64_t, void*> variantPack = {{0, nullptr}};
-    auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
+    const auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
     EXPECT_TRUE(err.is_bad());
     EXPECT_NE(err.get_message().find("maxIterations"), std::string::npos);
 }
@@ -304,7 +585,7 @@ TEST(TestAutotune, MaxIterationsCheckOnlyForRunUntilStable)
     config.windowSize = 5;
 
     const std::unordered_map<int64_t, void*> variantPack = {{0, nullptr}};
-    auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
+    const auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
     // FIXED_AVERAGE must pass the maxIterations>=windowSize validation (that
     // gate is RUN_UNTIL_STABLE-only). The call still fails for an unrelated
     // reason (null handle), but the error must NOT be the maxIterations check.
@@ -328,7 +609,7 @@ TEST(TestAutotune, FixedAverageIgnoresMaxIterations)
     config.maxIterations = 0;
 
     const std::unordered_map<int64_t, void*> variantPack = {{0, nullptr}};
-    auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
+    const auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
     // Config validation passes; the call advances to the null-handle check that
     // immediately follows the validation block, proving maxIterations=0 was
     // accepted for FIXED_AVERAGE.
@@ -350,7 +631,7 @@ TEST(TestAutotune, FixedAverageRejectsZeroTimedIterations)
     config.timedIterations = 0;
 
     const std::unordered_map<int64_t, void*> variantPack = {{0, nullptr}};
-    auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
+    const auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
     EXPECT_TRUE(err.is_bad());
     EXPECT_NE(err.get_message().find("timedIterations"), std::string::npos);
 }
@@ -365,7 +646,7 @@ TEST(TestAutotune, RunUntilStableRejectsZeroMaxIterations)
     config.maxIterations = 0;
 
     const std::unordered_map<int64_t, void*> variantPack = {{0, nullptr}};
-    auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
+    const auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
     EXPECT_TRUE(err.is_bad());
     EXPECT_NE(err.get_message().find("maxIterations"), std::string::npos);
 }
@@ -374,14 +655,14 @@ TEST(TestAutotune, WarmupValidationAppliesToAllStrategies)
 {
     // warmupIterations stays unconditional across every strategy.
     const std::unordered_map<int64_t, void*> variantPack = {{0, nullptr}};
-    for(auto strategy : {AutotuneStrategy::FIXED_AVERAGE, AutotuneStrategy::RUN_UNTIL_STABLE})
+    for(const auto strategy : {AutotuneStrategy::FIXED_AVERAGE, AutotuneStrategy::RUN_UNTIL_STABLE})
     {
         hipdnn_frontend::graph::Graph g;
         AutotuneConfig config;
         config.strategy = strategy;
         config.warmupIterations = -1;
 
-        auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
+        const auto err = g.autotune(nullptr, variantPack, nullptr, int64_t{0}, config);
         EXPECT_TRUE(err.is_bad());
         EXPECT_NE(err.get_message().find("warmupIterations"), std::string::npos);
     }
@@ -424,7 +705,7 @@ TEST(TestAutotune, RankAndSelectWinnerSortsSucceededAndSelectsFastest)
 
     const AutotuneConfig config;
     size_t activePlanIndex = SIZE_MAX;
-    auto err = autotune::detail::rankAndSelectWinner(results, config, activePlanIndex);
+    const auto err = autotune::detail::rankAndSelectWinner(results, config, activePlanIndex);
 
     ASSERT_TRUE(err.is_good()) << err.get_message();
     ASSERT_EQ(results.size(), 4u);
@@ -556,6 +837,7 @@ TEST(TestAutotune, MakeBarredResultAssignsEveryField)
                                                            ESTIMATED_WORKSPACE,
                                                            COMPILED_WORKSPACE,
                                                            factoryConfig(),
+                                                           "numerical note filter",
                                                            /*supportsExhaustive=*/true,
                                                            /*ranExhaustive=*/false,
                                                            REASON_VALUE,
@@ -564,7 +846,7 @@ TEST(TestAutotune, MakeBarredResultAssignsEveryField)
     expectNonBenchmarkedCommonFields(result);
     EXPECT_EQ(result.estimatedWorkspaceSize, ESTIMATED_WORKSPACE);
     EXPECT_EQ(result.workspaceSize, COMPILED_WORKSPACE);
-    EXPECT_EQ(result.errorMessage, "Plan barred (engine ID or workspace deselect filter).");
+    EXPECT_EQ(result.errorMessage, "Plan barred: numerical note filter");
 }
 
 TEST(TestAutotune, MakeCompileFailedResultAssignsEveryField)
@@ -728,7 +1010,7 @@ TEST(TestAutotune, ExhaustiveSweepRejectsNegativeWorkspaceSize)
     hipdnn_frontend::graph::Graph g;
     const std::unordered_map<int64_t, void*> variantPack = {{0, nullptr}};
 
-    auto err = g.autotuneExhaustiveSweep(nullptr, variantPack, nullptr, int64_t{-1});
+    const auto err = g.autotuneExhaustiveSweep(nullptr, variantPack, nullptr, int64_t{-1});
     EXPECT_TRUE(err.is_bad());
     EXPECT_NE(err.get_message().find("workspaceSize"), std::string::npos);
 }
@@ -772,7 +1054,8 @@ TEST(TestAutotune, ExhaustiveSweepRejectsNonPositiveTimedIterations)
         config.strategy = AutotuneStrategy::FIXED_AVERAGE;
         config.timedIterations = bad;
 
-        auto err = g.autotuneExhaustiveSweep(nullptr, variantPack, nullptr, int64_t{0}, config);
+        const auto err
+            = g.autotuneExhaustiveSweep(nullptr, variantPack, nullptr, int64_t{0}, config);
         EXPECT_TRUE(err.is_bad());
         EXPECT_NE(err.get_message().find("timedIterations"), std::string::npos);
     }
@@ -871,7 +1154,7 @@ TEST(TestAutotune, SweepRankingHonoursCallerSuppliedFunction)
                          });
     };
 
-    auto chosen = autotune::detail::sweepRankingOr(callerSupplied);
+    const auto chosen = autotune::detail::sweepRankingOr(callerSupplied);
     ASSERT_TRUE(static_cast<bool>(chosen));
 
     // "steady" has the worse robust time but the lower stddev, so the caller's ordering and
@@ -889,7 +1172,7 @@ TEST(TestAutotune, SweepRankingHonoursCallerSuppliedFunction)
 
 TEST(TestAutotune, SweepRankingFallsBackToRobustTimeWhenCallerSuppliesNone)
 {
-    auto chosen = autotune::detail::sweepRankingOr(nullptr);
+    const auto chosen = autotune::detail::sweepRankingOr(nullptr);
     ASSERT_TRUE(static_cast<bool>(chosen));
 
     std::vector<AutotuneResult> results{makeRankable("steady", 20.0f, 19.0f),

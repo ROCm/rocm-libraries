@@ -119,9 +119,9 @@ TEST(TestCudnnShimGraphSDPA, BackwardConstructAndValidate)
     std::shared_ptr<fe::graph::Tensor_attributes> k;
     std::shared_ptr<fe::graph::Tensor_attributes> v;
     addForwardInputs(graph, q, k, v);
-    auto o = makeTensor(graph, {2, 8, 16, 64}, {8192, 1024, 64, 1}, 4);
-    auto dO = makeTensor(graph, {2, 8, 16, 64}, {8192, 1024, 64, 1}, 5);
-    auto stats = makeTensor(graph, {2, 8, 16, 1}, {128, 16, 1, 1}, 6);
+    const auto o = makeTensor(graph, {2, 8, 16, 64}, {8192, 1024, 64, 1}, 4);
+    const auto dO = makeTensor(graph, {2, 8, 16, 64}, {8192, 1024, 64, 1}, 5);
+    const auto stats = makeTensor(graph, {2, 8, 16, 1}, {128, 16, 1, 1}, 6);
 
     auto [dq, dk, dv]
         = graph.sdpa_backward(q, k, v, o, dO, stats, fe::graph::SDPA_backward_attributes{});
@@ -141,9 +141,9 @@ TEST(TestCudnnShimGraphSDPA, BackwardDeterministicRequestSurfacesRecordedError)
     std::shared_ptr<fe::graph::Tensor_attributes> k;
     std::shared_ptr<fe::graph::Tensor_attributes> v;
     addForwardInputs(graph, q, k, v);
-    auto o = makeTensor(graph, {2, 8, 16, 64}, {8192, 1024, 64, 1}, 4);
-    auto dO = makeTensor(graph, {2, 8, 16, 64}, {8192, 1024, 64, 1}, 5);
-    auto stats = makeTensor(graph, {2, 8, 16, 1}, {128, 16, 1, 1}, 6);
+    const auto o = makeTensor(graph, {2, 8, 16, 64}, {8192, 1024, 64, 1}, 4);
+    const auto dO = makeTensor(graph, {2, 8, 16, 64}, {8192, 1024, 64, 1}, 5);
+    const auto stats = makeTensor(graph, {2, 8, 16, 1}, {128, 16, 1, 1}, 6);
 
     graph.sdpa_backward(q,
                         k,
@@ -163,9 +163,9 @@ TEST(TestCudnnShimGraphSDPA, BackwardDeterministicFalseIsIgnored)
     std::shared_ptr<fe::graph::Tensor_attributes> k;
     std::shared_ptr<fe::graph::Tensor_attributes> v;
     addForwardInputs(graph, q, k, v);
-    auto o = makeTensor(graph, {2, 8, 16, 64}, {8192, 1024, 64, 1}, 4);
-    auto dO = makeTensor(graph, {2, 8, 16, 64}, {8192, 1024, 64, 1}, 5);
-    auto stats = makeTensor(graph, {2, 8, 16, 1}, {128, 16, 1, 1}, 6);
+    const auto o = makeTensor(graph, {2, 8, 16, 64}, {8192, 1024, 64, 1}, 4);
+    const auto dO = makeTensor(graph, {2, 8, 16, 64}, {8192, 1024, 64, 1}, 5);
+    const auto stats = makeTensor(graph, {2, 8, 16, 1}, {128, 16, 1, 1}, 6);
 
     graph.sdpa_backward(q,
                         k,
@@ -209,9 +209,9 @@ TEST(TestCudnnShimGraphSDPA, DeferredErrorFirstWinsScoreModBeforeSeqLen)
     std::shared_ptr<fe::graph::Tensor_attributes> k;
     std::shared_ptr<fe::graph::Tensor_attributes> v;
     addForwardInputs(graph, q, k, v);
-    auto o = makeTensor(graph, {2, 8, 16, 64}, {8192, 1024, 64, 1}, 4);
-    auto dO = makeTensor(graph, {2, 8, 16, 64}, {8192, 1024, 64, 1}, 5);
-    auto stats = makeTensor(graph, {2, 8, 16, 1}, {128, 16, 1, 1}, 6);
+    const auto o = makeTensor(graph, {2, 8, 16, 64}, {8192, 1024, 64, 1}, 4);
+    const auto dO = makeTensor(graph, {2, 8, 16, 64}, {8192, 1024, 64, 1}, 5);
+    const auto stats = makeTensor(graph, {2, 8, 16, 1}, {128, 16, 1, 1}, 6);
 
     fe::graph::SDPA_backward_attributes attrs;
     attrs
@@ -235,9 +235,9 @@ TEST(TestCudnnShimGraphSDPA, DeferredErrorFirstWinsSeqLenBeforeScoreMod)
     std::shared_ptr<fe::graph::Tensor_attributes> k;
     std::shared_ptr<fe::graph::Tensor_attributes> v;
     addForwardInputs(graph, q, k, v);
-    auto o = makeTensor(graph, {2, 8, 16, 64}, {8192, 1024, 64, 1}, 4);
-    auto dO = makeTensor(graph, {2, 8, 16, 64}, {8192, 1024, 64, 1}, 5);
-    auto stats = makeTensor(graph, {2, 8, 16, 1}, {128, 16, 1, 1}, 6);
+    const auto o = makeTensor(graph, {2, 8, 16, 64}, {8192, 1024, 64, 1}, 4);
+    const auto dO = makeTensor(graph, {2, 8, 16, 64}, {8192, 1024, 64, 1}, 5);
+    const auto stats = makeTensor(graph, {2, 8, 16, 1}, {128, 16, 1, 1}, 6);
 
     fe::graph::SDPA_backward_attributes attrs;
     attrs.set_max_total_seq_len_q(128).set_score_mod(
@@ -251,9 +251,8 @@ TEST(TestCudnnShimGraphSDPA, DeferredErrorFirstWinsSeqLenBeforeScoreMod)
     EXPECT_EQ(error.get_message().find("score modifier"), std::string::npos);
 }
 
-// set_causal_mask(true) forwards a bare bool to hipDNN (the cuDNN compound
-// alignment/right-bound side effects are intentionally NOT replicated). A causal
-// graph must still validate — the mask is a first-class hipDNN attribute.
+// set_causal_mask(true) mirrors cuDNN: it sets TOP_LEFT alignment and right_bound = 0
+// rather than the deprecated causal_mask bool. A causal graph must still validate.
 TEST(TestCudnnShimGraphSDPA, CausalMaskGraphStillValidates)
 {
     fe::graph::Graph graph;

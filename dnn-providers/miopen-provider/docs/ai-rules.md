@@ -16,11 +16,11 @@ This plugin implements the following hipDNN Plugin SDK interfaces:
 
 | Interface | File | Purpose |
 |-----------|------|---------|
-| **Plugin API** | `PluginApi.h` | Plugin metadata (name, version, type), error reporting, logging callbacks |
-| **Engine Plugin API** | `EnginePluginApi.h` | Engine lifecycle - create handle, set stream, get engines, execute graphs |
-| **IEngine** | `EngineInterface.hpp` | Engine interface - checks applicability, provides details, creates plans |
-| **IPlanBuilder** | `PlanInterface.hpp` | Builds execution plans for specific operation patterns |
-| **IPlan** | `PlanInterface.hpp` | Executable plan that runs operations on GPU |
+| **Plugin API** | `hipdnn_plugin_sdk/PluginApi.h` | Plugin metadata (name, version, type), error reporting, logging callbacks |
+| **Engine Plugin API** | `hipdnn_plugin_sdk/EnginePluginApi.h` | Engine lifecycle - create handle, set stream, get engines, execute graphs |
+| **IEngine** | `hipdnn_plugin_sdk/interfaces/IEngine.hpp` | Engine interface - checks applicability, provides details, creates plans |
+| **IPlanBuilder** | `hipdnn_plugin_sdk/interfaces/IPlanBuilder.hpp` | Builds execution plans for specific operation patterns |
+| **IPlan** | `hipdnn_plugin_sdk/interfaces/IPlan.hpp` | Executable plan that runs operations on GPU |
 
 ### Execution Flow
 
@@ -37,19 +37,21 @@ FlatBuffer Graph → Engine Selection → Plan Creation → GPU Execution
 
 ### Component Linkage (Do Not Modify)
 
-- **Plugin uses**: Plugin SDK (header-only), Data SDK (header-only), MIOpen library
-- **Plugin SDK uses**: Data SDK
-- **Data SDK uses**: FlatBuffers
+- **Plugin uses**: Plugin SDK (header-only), Flatbuffers SDK (header-only), Data SDK (header-only), MIOpen library
+- **Plugin SDK uses**: Flatbuffers SDK, Data SDK
+- **Flatbuffers SDK uses**: Data SDK, FlatBuffers
 - **No direct dependencies** on hipDNN Backend or Frontend
 
 ### Key Classes
 
-- **HipdnnEnginePluginHandle**: Plugin instance with MIOpen handle, stream, engine manager
-- **EngineManager**: Manages available engines and routes requests to applicable engines
+- **HipdnnMiopenHandle**: Plugin instance with MIOpen handle, stream, engine manager
+- **MiopenContainer**: Owns the `EngineManager` and registers engines and plan builders
+- **EngineManager** (from Plugin SDK): Manages available engines and routes requests to applicable engines
 - **MiopenEngine**: Concrete engine with multiple plan builders for different operations
-- **HipdnnEnginePluginExecutionContext**: Stores the execution plan for a graph
+- **HipdnnMiopenContext**: Stores the execution plan for a graph
+- **HipdnnMiopenSettings**: Per-context execution settings (benchmarking, workspace size limit)
 - **Plan Builders**: `MiopenConvPlanBuilder`, `MiopenBatchnormPlanBuilder`, etc.
-- **Plans**: `MiopenConvFwdPlan`, `MiopenBatchnormFwdPlan`, etc.
+- **Plans**: `ConvFwdPlan`, `BatchnormFwdInferencePlan`, etc.
 
 ---
 
@@ -64,7 +66,7 @@ cmake --preset miopen-provider
 cmake --build build
 ```
 
-This uses the `miopen-provider` preset which builds both hipDNN and miopen-provider together. Other available presets: `hipdnn` (hipDNN only), `hipblaslt-provider` (hipDNN + hipblaslt-provider).
+This uses the `miopen-provider` preset which builds both hipDNN and miopen-provider together. Other available presets: `hipdnn` (hipDNN only), `hipblaslt-provider` (hipDNN + hipblaslt-provider). See the root `CMakePresets.json` for the full list.
 
 In the superbuild, targets are prefixed and YAML category-driven (e.g., `miopen-provider-check`, `miopen-provider-quick-check`). See `projects/hipdnn/docs/Superbuild.md` for full details.
 
@@ -116,12 +118,25 @@ When requested to build/test:
 - **Avoid implicit casts** — use explicit `static_cast<>`. The codebase compiles with `-Wconversion` and `-Wsign-conversion`
 - Always use braces for if/for/while bodies, even single-line
 - Use CMake for managing C/C++ dependencies
-- Use Flatbuffers for serialization (via Data SDK wrapper classes: IGraph, GraphWrapper, etc.)
+- Use Flatbuffers for serialization (via Flatbuffers SDK wrapper classes: IGraph, GraphWrapper, etc.)
+
+### MIOpen Workarounds
+Known MIOpen problems the provider works around live in two headers, each keyed by its tracking issue so the workaround is easy to find and remove once MIOpen is fixed. In a key, `ISSUE_<n>` is the GitHub issue ROCm/rocm-libraries#<n> and `ALMIOPEN_<n>` is the Jira ticket ALMIOPEN-<n>.
+- `Workarounds.hpp` (production side): makes a plan builder's applicability decline the affected graphs, so engine selection skips them. A macro either returns `false` from a `bool` function, such as `REJECT_IF_WORKAROUND_ISSUE_5409(handle)`, or is a predicate the checks turn into a decline, such as `WORKAROUND_ALMIOPEN_3295_DECLINES_INDEX(dataType, hasPadding)`.
+- `tests/common/TestWorkarounds.hpp` (test side, kept separate so production code never pulls in gtest): predicates and skips for tests that hit a known gap, such as `IS_WORKAROUND_ISSUE_6979(result)` and `SKIP_IF_WORKAROUND_ISSUE_6979(result)`. Use them only in tests of the affected path, so other failures still surface.
+- Each workaround is a commented section: the problem and where it is in MIOpen, the graphs or tests it affects, the macro's contract, and the steps to remove it. Tests that exist because of a workaround mention its key, so `git grep` on the key (for example `WORKAROUND_ISSUE_5409` or `ALMIOPEN.3295`) finds every site.
+- User-facing docs describe a declined case as "a known MIOpen limitation". They may link a public GitHub issue (ROCm/rocm-libraries#<n>); they never name an internal Jira key.
 
 ### Testing
 - Use Google Test (gtest) framework for all C/C++ tests
-- Never generate a `main()` function in test files — gtest provides its own
+- Never generate a `main()` function in test files — `tests/main.cpp` and `integration_tests/main.cpp` provide it
 - Use TEST(), TEST_F(), or TEST_P() macros as appropriate
+
+#### What to Test
+
+The provider is plumbing between hipDNN and MIOpen. Its tests cover the provider's own code paths, not MIOpen's behavior.
+
+- **Do not test MIOpen:** never write a test whose expected values pin MIOpen's numerics or edge-case behavior (NaN handling, values chosen for windows with no finite input, rounding). Execution tests use small inputs whose result is unambiguous, so they prove that the provider builds the right descriptors, passes the right buffers and copies outputs.
 
 #### Test Suite Naming
 
@@ -131,7 +146,7 @@ Rules apply to the TestSuite name (first param of `TEST` / `TEST_F` / `TEST_P`).
 
 1. Required `Test` (unit tests) or `Integration` (integration tests) prefix, always first
 2. Optional `Gpu` immediately after `Test`/`Integration` if the test needs GPU support
-3. Core Feature / Subject under test (PascalCase, no underscores)
+3. Core Feature / Subject under test (PascalCase, no underscores); may include a layout token: `Nhwc`, `Nchw`, `Ndhwc`, `Ncdhw`
 4. Optional Datatype token: `Bfp16`, `Fp16`, `Fp32`
 
 Omit any optional position that does not apply.

@@ -247,7 +247,7 @@ inv build --architecture gfx1100 --clean
 * `HIPBLASLT_ENABLE_BLIS`: Enable BLIS support (default `ON`)
 * `HIPBLASLT_ENABLE_HIP`: Use the HIP runtime (default `ON`)
 * `HIPBLASLT_ENABLE_YAML`: Use YAML for serializing and parsing configuration files; if `OFF` msgpack will be used (default `OFF`)
-* `HIPBLASLT_ENABLE_OPENMP`: "Use OpenMP to improve performance (default `ON`)
+* `HIPBLASLT_ENABLE_OPENMP`: Enable OpenMP support (default `ON`). The hipBLASLt and TensileLite clients and their tests require OpenMP; keep this option `ON` when building them standalone on Linux.
 * `HIPBLASLT_ENABLE_ROCROLLER:` Use RocRoller library (default `OFF`)
 * `GPU_TARGETS:` Semicolon separated list of gfx targets to build
 
@@ -264,7 +264,6 @@ inv build --architecture gfx1100 --clean
 
 * `TENSILELITE_ENABLE_HOST`: Enables generation of tensilelite host (default: `ON`)
 * `TENSILELITE_ENABLE_CLIENT`: Enables generation of tensilelite client application (default: `ON`)
-* `TENSILELITE_ENABLE_AUTOBUILD`: Generate wrapper scripts that set PYTHONPATH and trigger rebuilds of rocisa (default: `OFF`)
 * `TENSILELITE_BUILD_TESTING`: Build tensilelite host library tests (default: `OFF`)
 
 *Device libraries options:*
@@ -275,16 +274,16 @@ inv build --architecture gfx1100 --clean
 * `TENSILELITE_LOGIC_FILTER` Cutomsized logic filter, default is *, i.e. all logics (default: see below)
 * `TENSILELITE_NO_COMPRESS` Do not compress device code object files (default: see below)
 * `TENSILELITE_EXPERIMENTAL` Process experimental logic files (default: see below)
+* `TENSILELITE_EMIT_OCCUPANCY_PROBE` Emit the CU-occupancy probe in Stream-K Hybrid kernels, needed by `HIPBLASLT_ADAPTIVE_SM_COUNT` (default: `OFF`)
 * `HIPBLASLT_LIBLOGIC_PATH` Path to library logic files (will use 'library' if unset) (default: `Off`)
 * `HIPBLASLT_TENSILE_LIBPATH` Path to output the device gemm libraries (default: `build/Tensile`)
-* `HIPBLASLT_ASIC_REVISION` gfx1250 ASIC revision to build for, `v0` or `v1`; `invoke build` probes the local GPU and sets it when unset (default: empty, treated as `v1`)
 
 > [!NOTE]
-> To determine defaults for the `TensileCreateLibrary` command generated when building the device
-> libraries, run `Tensile/bin/TensileCreateLibrary --help` from the tensilelite directory.
+> To determine defaults for the TensileLite create-library command used when building the device
+> libraries, run `python -m tensilelite create-library --help` from the tensilelite directory.
 
 > [!NOTE]
-> Refer to the tensilelite [README](./tensilelite/README.md) for instructions on building for the tensile workflow.
+> Refer to the TensileLite [README](./tensilelite/README.md) for instructions on building the TensileLite workflow.
 
 ## Unit tests
 
@@ -293,8 +292,8 @@ hipBLASLt with `--clients`.
 
 You can find more information at the following links:
 
-* [hipblaslt-test](clients/gtest/README.md)
-* [hipblaslt-bench](clients/benchmarks/README.md)
+* [hipblaslt-test](clients/tests/README.md)
+* [hipblaslt-bench](clients/bench/README.md)
 
 For the full testing strategy (what gates a pull request, what does not, and why), see
 [TESTING.md](TESTING.md); TensileLite's own testing strategy is documented separately in

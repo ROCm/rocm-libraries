@@ -10,6 +10,7 @@
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BatchnormFwdInferenceWithVariancePlan.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BatchnormTrainPlan.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BlockScaleDequantizePlan.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BlockScaleQuantizePlan.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ConvolutionBwdPlan.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ConvolutionFwdPlan.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/LayernormBpropPlan.hpp>
@@ -54,7 +55,7 @@ public:
 
         HIPDNN_SDK_LOG_INFO("Looking up plan builder for signature key: " << key);
 
-        auto it = _registry.find(key);
+        const auto it = _registry.find(key);
         if(it != _registry.end())
         {
             return *it->second;
@@ -62,7 +63,7 @@ public:
 
         std::ostringstream oss;
         oss << "No plan builder registered for signature key: " << key;
-        throw std::runtime_error(oss.str());
+        throw utilities::CpuReferenceNotApplicableError(oss.str());
     }
 
 private:

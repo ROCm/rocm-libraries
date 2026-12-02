@@ -24,11 +24,42 @@
  *
  *******************************************************************************/
 
+#include <cmath>
+#include <cstdint>
 #include <tuple>
 
 #include <gtest/gtest.h>
 
 #include <Tensile/DataTypes.hpp>
+
+TEST(DataTypesTest, BFloat16ToFloat)
+{
+    // Decode the sign, exponent and significand independently of the bit-copy conversion.
+    // All encodings are cheap to cover, including subnormals, signed zero and both NaN kinds.
+    for(uint32_t bits = 0; bits <= 0xffff; ++bits)
+    {
+        TensileLite::BFloat16 value;
+        value.data           = static_cast<uint16_t>(bits);
+        const float actual   = static_cast<float>(value);
+        const bool  negative = (bits & 0x8000) != 0;
+        const int   exponent = (bits >> 7) & 0xff;
+        const int   fraction = bits & 0x7f;
+
+        EXPECT_EQ(std::signbit(actual), negative) << bits;
+        if(exponent == 255)
+        {
+            EXPECT_EQ(std::isnan(actual), fraction != 0) << bits;
+            EXPECT_EQ(std::isinf(actual), fraction == 0) << bits;
+        }
+        else
+        {
+            const float magnitude = exponent == 0
+                                        ? std::ldexp(float(fraction), -133)
+                                        : std::ldexp(float(128 + fraction), exponent - 134);
+            EXPECT_EQ(actual, negative ? -magnitude : magnitude) << bits;
+        }
+    }
+}
 
 template <typename Tuple>
 struct TypedDataTypesTest : public ::testing::Test
@@ -45,6 +76,16 @@ using InputTypes = ::testing::Types<std::tuple<float>,
                                     std::tuple<TensileLite::BFloat16>,
                                     std::tuple<TensileLite::Float8>,
                                     std::tuple<TensileLite::BFloat8>,
+#ifdef _WIN32
+                                    std::tuple<TensileLite::Float6>,
+                                    std::tuple<TensileLite::BFloat6>,
+                                    std::tuple<TensileLite::Float4>,
+#else
+                                    std::tuple<TensileLite::Float6x32>,
+                                    std::tuple<TensileLite::BFloat6x32>,
+                                    std::tuple<TensileLite::Float4x2>,
+#endif
+                                    std::tuple<TensileLite::E8>,
                                     std::tuple<std::complex<float>>,
                                     std::tuple<std::complex<double>>,
                                     std::tuple<int8_t>,
@@ -72,6 +113,7 @@ TYPED_TEST(TypedDataTypesTest, TypeInfo_Consistency)
     EXPECT_EQ(fromEnum.dataType, MyTypeInfo::Enum);
     EXPECT_EQ(fromEnum.elementSize * fromEnum.packing, sizeof(TheType));
     EXPECT_EQ(fromEnum.packing, MyTypeInfo::Packing);
+    EXPECT_EQ(rocisa::GetElementSize(MyTypeInfo::Enum), MyTypeInfo::ElementSize);
 
     EXPECT_EQ(fromEnum.isComplex, MyTypeInfo::IsComplex);
     EXPECT_EQ(fromEnum.isIntegral, MyTypeInfo::IsIntegral);
@@ -145,6 +187,28 @@ INSTANTIATE_TEST_SUITE_P(DataTypesTest,
                                            rocisa::DataType::BFloat16,
                                            rocisa::DataType::Float8,
                                            rocisa::DataType::BFloat8,
+                                           rocisa::DataType::Float6,
+                                           rocisa::DataType::BFloat6,
+                                           rocisa::DataType::Float4,
+                                           rocisa::DataType::E8,
                                            rocisa::DataType::Int8,
                                            rocisa::DataType::Int8x4,
                                            rocisa::DataType::Int32));
+
+// A CustomArgType that toString() emits but fromStringCustomArgType() cannot parse
+// makes that type unusable in a custom kernel's custom.config, and only fails once
+// someone writes a config using it. Walk the whole enum so new types stay covered.
+TEST(DataTypesTest, CustomArgTypeRoundTrip)
+{
+    using TensileLite::CustomArgType;
+
+    for(int i = 0; i < static_cast<int>(CustomArgType::CustomArgType_Count); i++)
+    {
+        auto const  value = static_cast<CustomArgType>(i);
+        std::string name  = TensileLite::toString(value);
+
+        EXPECT_FALSE(name.empty()) << "CustomArgType " << i << " has no string form";
+        EXPECT_EQ(TensileLite::fromStringCustomArgType(name), value)
+            << "round trip failed for \"" << name << "\"";
+    }
+}

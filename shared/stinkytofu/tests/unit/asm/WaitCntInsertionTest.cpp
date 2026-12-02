@@ -352,6 +352,57 @@ st.func @test_ds_read_wmma() {
     EXPECT_EQ(waitcnts[1].waitData->kmcnt, -1);
 }
 
+// mergeWaitsInWmmaRuns: a run of back-to-back WMMAs gets one wait (the strictest)
+// before its first WMMA, so the batch stays back-to-back; a VALU ends the run.
+TEST_F(WaitCntInsertionTest, WmmaRunGetsOneMergedWait) {
+    const std::string loads = R"(
+  v[0:3] = "st.ds_load_b128"(v200) { issueCycles = 1, latencyCycles = 56 }
+  v[8:11] = "st.ds_load_b128"(v200) { issueCycles = 1, latencyCycles = 56 }
+  v[16:19] = "st.ds_load_b128"(v200) { issueCycles = 1, latencyCycles = 56 }
+  v[24:27] = "st.ds_load_b128"(v200) { issueCycles = 1, latencyCycles = 56 }
+)";
+    auto wmma = [](int src, int acc) {
+        return "  a[" + std::to_string(acc) + ":" + std::to_string(acc + 7) +
+               "] = \"st.v_wmma_f32_16x16x32_bf16\"(v[" + std::to_string(src) + ":" +
+               std::to_string(src + 7) + "], v[100:107], a[" + std::to_string(acc) + ":" +
+               std::to_string(acc + 7) + "]) { issueCycles = 1, latencyCycles = 8 }\n";
+    };
+    const std::string valu =
+        "  v60 = \"st.v_add_f32\"(v61, v62) { issueCycles = 1, latencyCycles = 1 }\n";
+
+    struct Case {
+        std::string body;
+        bool merge;
+        std::vector<std::pair<int, int>> waits;  // (WMMA index the wait precedes, dlcnt)
+    };
+    const std::string run4 = wmma(0, 10) + wmma(8, 20) + wmma(16, 30) + wmma(24, 40);
+    const std::string split = wmma(0, 10) + wmma(8, 20) + valu + wmma(16, 30) + wmma(24, 40);
+    const std::vector<Case> cases = {
+        {run4, false, {{0, 3}, {1, 2}, {2, 1}, {3, 0}}},
+        {run4, true, {{0, 0}}},
+        {split, true, {{0, 2}, {2, 0}}},
+    };
+    for (const Case& c : cases) {
+        StinkyIRConverter converter(getArch());
+        auto* func = parseIR("st.func @t() {\n^entry:" + loads + c.body + "}\n", converter);
+        ASSERT_NE(func, nullptr);
+        WaitCntInsertionOptions options;
+        options.mergeWaitsInWmmaRuns = c.merge;
+        runInsertionPass(*func, options);
+
+        BasicBlock& bb = *func->begin();
+        auto waitcnts = getAllWaitCnts(bb);
+        ASSERT_EQ(waitcnts.size(), c.waits.size()) << "merge=" << c.merge;
+        for (size_t i = 0; i < c.waits.size(); ++i) {
+            StinkyInstruction* w = findNthInst(bb, GFX::v_wmma_f32_16x16x32_bf16, c.waits[i].first);
+            ASSERT_NE(w, nullptr);
+            EXPECT_EQ(waitcnts[i].position, getInstructionPosition(bb, w) - 1)
+                << "merge=" << c.merge;
+            EXPECT_EQ(waitcnts[i].waitData->dlcnt, c.waits[i].second) << "merge=" << c.merge;
+        }
+    }
+}
+
 TEST_F(WaitCntInsertionTest, WaitCountIsCappedAtMaxInFlightMinusOne) {
     std::string irString = R"(
 st.func @test_wait_count_cap() {
@@ -1560,4 +1611,38 @@ st.func @test_barrier_anchor_missing_tokens() {
     EXPECT_EQ(waitBeforeBarrier->dlcnt, 0);
 
     EXPECT_EQ(countWaitCnt(entryBB), 1);
+}
+
+// The TDM store read-back of fp16 C at store vector width 1: ds_load_u16 for an
+// even element and ds_load_u16_d16_hi for an odd one, each into a VGPR of its own
+// (a d16 load writes all 32 bits on gfx1250). The loads write different VGPRs, so
+// nothing waits between them; the consumer of the odd element waits for both.
+TEST_F(WaitCntInsertionTest, DSLoadD16HiWaitedForByItsConsumer) {
+    std::string irString = R"(
+st.func @test_ds_load_d16_hi() {
+^entry:
+  v1 = "st.ds_load_u16"(v10) { issueCycles = 1, latencyCycles = 52 }
+  v2 = "st.ds_load_u16_d16_hi"(v10) { issueCycles = 1, latencyCycles = 52 }
+  v3 = "st.v_add_f32"(v2, v4) { issueCycles = 1, latencyCycles = 1 }
+}
+)";
+
+    StinkyIRConverter converter(getArch());
+    auto* func = parseIR(irString, converter);
+    ASSERT_NE(func, nullptr);
+
+    runInsertionPass(*func);
+
+    BasicBlock& entryBB = *func->begin();
+    StinkyInstruction* hi = findNthInst(entryBB, GFX::ds_load_u16_d16_hi, 0);
+    StinkyInstruction* use = findNthInst(entryBB, GFX::v_add_f32, 0);
+    ASSERT_NE(findNthInst(entryBB, GFX::ds_load_u16, 0), nullptr);
+    ASSERT_NE(hi, nullptr);
+    ASSERT_NE(use, nullptr);
+
+    auto waitcnts = getAllWaitCnts(entryBB);
+    ASSERT_EQ(waitcnts.size(), 1u) << "one wait, before the consumer";
+    EXPECT_EQ(waitcnts[0].position, getInstructionPosition(entryBB, use) - 1);
+    EXPECT_GT(waitcnts[0].position, getInstructionPosition(entryBB, hi));
+    EXPECT_EQ(waitcnts[0].waitData->dlcnt, 0) << "the odd element is the last load in flight";
 }

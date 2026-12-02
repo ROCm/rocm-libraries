@@ -29,11 +29,8 @@ the selected spec actually names against the per-arch MMA catalog, rather than
 asserting a literal shape that only one arch has. See :data:`_GFX942_F16_RETILE`
 for what gfx942 changes and why.
 
-The fp8 hero atom is the one case the catalog cannot answer: ``16x16x128`` is a
-gfx950-only scaled intrinsic that is not a generic MMA catalog row anywhere, and
-the instance builder skips the catalog guard for ``atom.k == 128`` and raises its
-own arch error instead. The predicate therefore leaves K=128 to the builder and
-checks only the atoms the catalog can express.
+Every atom a spec names, the K=128 fp8 hero atom included, is checked against
+the per-arch MMA catalog.
 
 DEFERRED -- the MoE component pipeline
 --------------------------------------
@@ -66,6 +63,7 @@ from ..core import (
     OperatorRequest,
     Ranker,
     stable_json_hash,
+    selector_matches,
 )
 
 _FAMILY = "moe_fused_mega"
@@ -151,16 +149,6 @@ def _request_errors(req: OperatorRequest) -> list[str]:
     return errors
 
 
-def _selector_matches(req: MoeRequest, candidate: KernelCandidate) -> Tuple[bool, str]:
-    algorithm = req.algorithm.strip().lower()
-    spec_id = req.spec_id.strip().lower()
-    if algorithm not in ("auto", candidate.algorithm):
-        return False, f"request algorithm {req.algorithm!r} != {candidate.algorithm!r}"
-    if spec_id not in ("auto", candidate.spec_id):
-        return False, f"request spec_id {req.spec_id!r} != {candidate.spec_id!r}"
-    return True, "ok"
-
-
 # gfx942 (CDNA3) departures from the shipped gfx950 geometry. Neither is a
 # tuning preference; both are the arch refusing to run the shipped spec:
 #
@@ -202,15 +190,10 @@ def _spec_fp8(req: MoeRequest) -> FusedMegaKernelSpecFp8:
     return FusedMegaKernelSpecFp8(name="moe_fp8")
 
 
-def _atom(spec) -> Tuple[str, int] | None:
-    """``(dtype, atom_k)`` of the MFMA the builder will drive off ``spec``.
-
-    ``None`` when the atom has no generic MMA catalog row to check it against:
-    the fp8 K=128 hero atom lowers to the scaled f8f6f4 instruction, which the
-    catalog does not model and the instance builder gates on itself.
-    """
+def _atom(spec) -> Tuple[str, int]:
+    """``(dtype, atom_k)`` of the MFMA the builder will drive off ``spec``."""
     if isinstance(spec, FusedMegaKernelSpecFp8):
-        return None if spec.gate_up_k == 128 else ("fp8e4m3", spec.gate_up_k)
+        return ("fp8e4m3", spec.gate_up_k)
     return (spec.dtype, spec.warp_tile_k)
 
 
@@ -265,27 +248,25 @@ def _make_candidate(*, name, spec_id, dtypes, spec_fn, priority) -> KernelCandid
         if errors:
             return False, "; ".join(errors)
         assert isinstance(req, MoeRequest)
-        ok, why = _selector_matches(req, candidate)
+        ok, why = selector_matches(req, candidate)
         if not ok:
             return False, why
         # Gate on the spec this candidate would actually return, not on a
         # literal geometry: the spec is arch-dependent, so a hard-coded shape
         # here could disagree with what gets built.
         spec = spec_fn(req)
-        atom = _atom(spec)
-        if atom is not None:
-            dt, atom_k = atom
-            target = ArchTarget.from_gfx(req.arch)
-            if not target.mma.has_shape(
-                family="mma",
-                a_dtype=dt,
-                b_dtype=dt,
-                c_dtype="fp32",
-                m=16,
-                n=16,
-                k=atom_k,
-            ):
-                return False, f"unsupported {dt} 16x16x{atom_k} MoE atom on {req.arch}"
+        dt, atom_k = _atom(spec)
+        target = ArchTarget.from_gfx(req.arch)
+        if not target.mma.has_shape(
+            family="mma",
+            a_dtype=dt,
+            b_dtype=dt,
+            c_dtype="fp32",
+            m=16,
+            n=16,
+            k=atom_k,
+        ):
+            return False, f"unsupported {dt} 16x16x{atom_k} MoE atom on {req.arch}"
         return _tile_covers_shape(req, spec)
 
     def select(req: OperatorRequest):
@@ -386,18 +367,32 @@ def _kernel_id(req: MoeRequest, candidate: KernelCandidate, spec) -> KernelId:
     )
 
 
+def registered_moe_combos(
+    req: OperatorRequest,
+) -> Tuple[Tuple[KernelCandidate, object], ...]:
+    """Every registered MoE candidate that can launch ``req``.
+
+    Probes opt-in variants and expands each candidate's ``sweep_space``.
+    Production :func:`dispatch_moe` is unchanged.
+    """
+    if _request_errors(req):
+        return ()
+    return MOE_REGISTRY.combos(req)
+
+
 def moe_sweep_space(req: OperatorRequest) -> Sequence[object]:
     if _request_errors(req):
         return ()
-    specs = []
-    seen = set()
-    for candidate in MOE_REGISTRY.supported(req):
-        spec = candidate.select_spec(req)
-        h = stable_json_hash(_struct(spec), n=16)
-        if h not in seen:
-            seen.add(h)
-            specs.append(spec)
-    return tuple(specs)
+    return MOE_REGISTRY.sweep_space(
+        req, spec_key=lambda spec: stable_json_hash(_struct(spec), n=16)
+    )
+
+
+def dispatch_moe_all(req: MoeRequest) -> Tuple[DispatchResult, ...]:
+    """Every eligible fused-MoE kernel for ``req``, including opt-in variants."""
+    if _request_errors(req):
+        return ()
+    return MOE_REGISTRY.dispatch_all(req, kernel_id=_kernel_id)
 
 
 def dispatch_moe(req: MoeRequest, *, ranker: Ranker | None = None) -> DispatchResult:

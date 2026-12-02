@@ -5,8 +5,11 @@
 #include "engines/MiopenEngine.hpp"
 #include "engines/plans/MiopenBatchnormFwdTrainingPlanBuilder.hpp"
 #include "engines/plans/MiopenBatchnormPlanBuilder.hpp"
+#include "engines/plans/MiopenBinaryPointwisePlanBuilder.hpp"
 #include "engines/plans/MiopenConvFwdBiasActivPlanBuilder.hpp"
 #include "engines/plans/MiopenConvPlanBuilder.hpp"
+#include "engines/plans/MiopenReductionPlanBuilder.hpp"
+#include "engines/plans/MiopenResampleFwdPlanBuilder.hpp"
 #include "engines/plans/MiopenUnaryActivationPlanBuilder.hpp"
 
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
@@ -37,6 +40,8 @@ const std::vector<MiopenContainer::EngineDefinition>& MiopenContainer::getEngine
 {
     using namespace hipdnn_data_sdk::utilities;
 
+    // Every plan builder must decline override-shape graphs (see MiopenPluginPublic.cpp).
+    // Cover the decline in each builder's applicability tests.
     static const std::vector<EngineDefinition> s_engineDefinitions = {
         // MIOPEN_ENGINE (non-deterministic, default)
         {MIOPEN_ENGINE_ID,
@@ -50,20 +55,27 @@ const std::vector<MiopenContainer::EngineDefinition>& MiopenContainer::getEngine
              engine->addPlanBuilder(std::make_unique<MiopenConvPlanBuilder>(false));
              engine->addPlanBuilder(std::make_unique<MiopenConvFwdBiasActivPlanBuilder>(false));
              engine->addPlanBuilder(std::make_unique<MiopenUnaryActivationPlanBuilder>());
+             engine->addPlanBuilder(std::make_unique<MiopenBinaryPointwisePlanBuilder>());
+             engine->addPlanBuilder(std::make_unique<MiopenReductionPlanBuilder>());
+             engine->addPlanBuilder(std::make_unique<MiopenResampleFwdPlanBuilder>());
 
              return engine;
          }},
 
-        // MIOPEN_ENGINE_DETERMINISTIC (convolution-only)
+        // MIOPEN_ENGINE_DETERMINISTIC
         {MIOPEN_ENGINE_DETERMINISTIC_ID,
          []() -> std::unique_ptr<hipdnn_plugin_sdk::IEngine<HipdnnMiopenHandle,
                                                             HipdnnMiopenSettings,
                                                             HipdnnMiopenContext>> {
              auto engine = std::make_unique<MiopenEngine>(MIOPEN_ENGINE_DETERMINISTIC_ID);
 
-             // Only include conv plan builders - batchnorm doesn't support deterministic mode
+             // Batchnorm doesn't support deterministic mode. Neither does reduction: MIOpen
+             // documents no determinism guarantee for miopenReduceTensor.
              engine->addPlanBuilder(std::make_unique<MiopenConvPlanBuilder>(true));
              engine->addPlanBuilder(std::make_unique<MiopenConvFwdBiasActivPlanBuilder>(true));
+             engine->addPlanBuilder(std::make_unique<MiopenUnaryActivationPlanBuilder>());
+             engine->addPlanBuilder(std::make_unique<MiopenBinaryPointwisePlanBuilder>());
+             engine->addPlanBuilder(std::make_unique<MiopenResampleFwdPlanBuilder>());
              return engine;
          }}
 
@@ -79,7 +91,7 @@ uint32_t
     MiopenContainer::copyEngineIds(int64_t* engineIds, uint32_t maxEngines, uint32_t& numEngines)
 {
     const auto& engineDefinitions = getEngineDefinitions();
-    auto totalEngines = static_cast<uint32_t>(engineDefinitions.size());
+    const auto totalEngines = static_cast<uint32_t>(engineDefinitions.size());
 
     if(maxEngines == 0)
     {
@@ -88,7 +100,7 @@ uint32_t
         return totalEngines;
     }
 
-    auto enginesToCopy = std::min(maxEngines, totalEngines);
+    const auto enginesToCopy = std::min(maxEngines, totalEngines);
     for(uint32_t i = 0; i < enginesToCopy; ++i)
     {
         engineIds[i] = engineDefinitions[i].id;

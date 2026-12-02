@@ -26,7 +26,11 @@
 
 #include <Tensile/Debug.hpp>
 
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
 #include <mutex>
+#include <string>
 
 #ifndef DEBUG_SM
 #define DEBUG_SM 0
@@ -115,14 +119,24 @@ namespace TensileLite
         return m_value & 0x100000;
     }
 
-    bool Debug::printStreamKLaunchSummary() const
+    bool Debug::printPersistentLaunchSummary() const
     {
         return m_value & 0x200000;
+    }
+
+    bool Debug::printStreamKLaunchSummary() const
+    {
+        return printPersistentLaunchSummary();
     }
 
     bool Debug::printNoSolutionUniformSummationOrder() const
     {
         return m_value & 0x400000;
+    }
+
+    bool Debug::bypassUniformSummationOrderRefusals() const
+    {
+        return m_usoBypassRefusals;
     }
 
     bool Debug::naivePropertySearch() const
@@ -143,11 +157,6 @@ namespace TensileLite
     int Debug::streamK5ForceMode() const
     {
         return m_streamK5ForceMode;
-    }
-
-    bool Debug::usePreciseSMTarget() const
-    {
-        return m_usePreciseSMTarget;
     }
 
     int Debug::useExperimentalSelection() const
@@ -190,19 +199,21 @@ namespace TensileLite
         return m_gridbasedBatchExp;
     }
 
+    bool Debug::useMeshBasedLibrary() const
+    {
+        return m_meshbasedLib;
+    }
+
     bool Debug::disableStaggerU() const
     {
         return m_disableStaggerU;
     }
 
-    StringSet Debug::excludedLibFromGetAll() const
+    Debug& Debug::Instance()
     {
-        return m_excludedFromGetAll;
-    }
+        static Debug instance;
 
-    void Debug::setExcludedLibFromGetAll(StringSet& excludedSet)
-    {
-        m_excludedFromGetAll = excludedSet;
+        return instance;
     }
 
     Debug::Debug()
@@ -227,7 +238,7 @@ namespace TensileLite
 
         // StreamK=5 hybrid-mode debug override (-1=respect API, 0=static, 1=dynamic).
         // Non-numeric or out-of-range values are ignored (not silently coerced to 0).
-        const char* sk5Force = std::getenv("TENSILE_STREAMK5_FORCE_MODE");
+        const char* sk5Force = (std::getenv("TENSILE_PERSISTENT_HYBRID_FORCE_MODE") ? std::getenv("TENSILE_PERSISTENT_HYBRID_FORCE_MODE") : std::getenv("TENSILE_STREAMK5_FORCE_MODE"));
         if(sk5Force)
         {
             char* end = nullptr;
@@ -235,10 +246,6 @@ namespace TensileLite
             if(end != sk5Force && *end == '\0' && val >= -1 && val <= 1)
                 m_streamK5ForceMode = static_cast<int>(val);
         }
-
-        const char* preciseSMTarget = std::getenv("TENSILE_PRECISE_SM_TARGET");
-        if(preciseSMTarget)
-            m_usePreciseSMTarget = strtol(preciseSMTarget, nullptr, 0) != 0;
 
         const char* exp_select = std::getenv("TENSILE_SOLUTION_SELECTION_METHOD");
         if(exp_select)
@@ -272,6 +279,10 @@ namespace TensileLite
         if(tensile_gridbased_batch_exp)
             m_gridbasedBatchExp = strtol(tensile_gridbased_batch_exp, nullptr, 0) != 0;
 
+        const char* tensile_meshbased_lib = std::getenv("TENSILE_USE_MESHBASED");
+        if(tensile_meshbased_lib)
+            m_meshbasedLib = strtol(tensile_meshbased_lib, nullptr, 0) != 0;
+
         const char* tensile_marker = std::getenv("TENSILE_ENABLE_MARKER");
         if(tensile_marker)
         {
@@ -286,6 +297,20 @@ namespace TensileLite
         const char* tensile_disable_staggerU = std::getenv("TENSILE_DISABLE_STAGGERU");
         if(tensile_disable_staggerU)
             m_disableStaggerU = strtol(tensile_disable_staggerU, nullptr, 0) != 0;
+
+        if(const char* bypass = std::getenv("HIPBLASLT_USO_BYPASS_REFUSALS"))
+        {
+            std::string v(bypass);
+            std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
+            m_usoBypassRefusals = v == "1" || v == "on" || v == "true";
+            if(m_usoBypassRefusals)
+                std::fprintf(stderr,
+                             "hipBLASLt warning: HIPBLASLT_USO_BYPASS_REFUSALS is set: when "
+                             "uniform summation order is on, kernels it refuses are still "
+                             "selected and launched, and the guarantee no longer holds\n");
+        }
     }
 
     void Debug::reloadDebugBitsForTest()
@@ -296,7 +321,7 @@ namespace TensileLite
         const char* db2 = std::getenv("TENSILE_DB2");
         m_value2        = db2 ? static_cast<int>(strtol(db2, nullptr, 0)) : DEBUG_SM2;
 
-        const char* sk5Force    = std::getenv("TENSILE_STREAMK5_FORCE_MODE");
+        const char* sk5Force    = (std::getenv("TENSILE_PERSISTENT_HYBRID_FORCE_MODE") ? std::getenv("TENSILE_PERSISTENT_HYBRID_FORCE_MODE") : std::getenv("TENSILE_STREAMK5_FORCE_MODE"));
         m_streamK5ForceMode     = -1;
         if(sk5Force)
         {
@@ -305,6 +330,9 @@ namespace TensileLite
             if(end != sk5Force && *end == '\0' && val >= -1 && val <= 1)
                 m_streamK5ForceMode = static_cast<int>(val);
         }
+
+        const char* meshbasedLib = std::getenv("TENSILE_USE_MESHBASED");
+        m_meshbasedLib = meshbasedLib ? strtol(meshbasedLib, nullptr, 0) != 0 : false;
     }
 
 } // namespace TensileLite

@@ -1,6 +1,7 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include "hipdnn_test_sdk/utilities/TestTolerances.hpp"
 #include <gtest/gtest.h>
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/Constants.hpp>
@@ -185,6 +186,107 @@ TYPED_TEST(CpuFpReferenceBatchnormWithVariance, ZeroVarianceHandling)
     EXPECT_NEAR(static_cast<double>(outputTensor.getHostValue(0, 0, 1, 1)), 0.5, tolerance);
 }
 
+TEST(TestCpuFpReferenceBatchnormWithVarianceFp16, ComputeUpscale)
+{
+    const std::vector<int64_t> dims = {1, 1, 2, 2};
+
+    Tensor<half> inputTensor(dims);
+    Tensor<half> outputTensor(dims);
+    Tensor<half> scaleTensor({1, 1});
+    Tensor<half> biasTensor({1, 1});
+    Tensor<half> meanTensor({1, 1});
+    Tensor<half> varianceTensor({1, 1});
+
+    // x = [1, 2, 3, 4]
+    inputTensor.setHostValue(half{1.0}, 0, 0, 0, 0);
+    inputTensor.setHostValue(half{2.0}, 0, 0, 0, 1);
+    inputTensor.setHostValue(half{3.0}, 0, 0, 1, 0);
+    inputTensor.setHostValue(half{4.0}, 0, 0, 1, 1);
+
+    // fixed scale and bias parameters (one channel)
+    scaleTensor.setHostValue(half{2.0}, 0, 0);
+    biasTensor.setHostValue(half{0.5}, 0, 0);
+
+    // inference uses population statistics per channel:
+    // mean = (1+2+3+4)/4 = 2.5
+    // variance = [(-1.5)^2 + (-0.5)^2 + (0.5)^2 + (1.5)^2] / 4 = 5.0 / 4 = 1.25
+    // inv_variance = 1 / sqrt(1.25 + 1e-5) = 0.894423613312618
+    //
+    // With variance input, we compute inv_variance from variance internally
+    meanTensor.setHostValue(half{2.5}, 0, 0);
+    varianceTensor.setHostValue(half{1.25}, 0, 0);
+
+    // output is calculated via a pointwise linear transform on x:
+    // y = scale * (x - mean) * inv_variance + bias = 2 * (x - 2.5) * inv_variance + 0.5
+    const std::vector<float> expectedOutput
+        = {-2.18327084f, -0.39442361f, 1.39442361f, 3.18327084f};
+
+    CpuFpReferenceBatchnorm::fwdInferenceWithVariance<half, half, half, half, float>(
+        inputTensor, scaleTensor, biasTensor, meanTensor, varianceTensor, outputTensor);
+
+    const auto tolerance = batchnorm::getToleranceInferenceWithVariance<half>();
+
+    EXPECT_NEAR(
+        static_cast<float>(outputTensor.getHostValue(0, 0, 0, 0)), expectedOutput[0], tolerance);
+    EXPECT_NEAR(
+        static_cast<float>(outputTensor.getHostValue(0, 0, 0, 1)), expectedOutput[1], tolerance);
+    EXPECT_NEAR(
+        static_cast<float>(outputTensor.getHostValue(0, 0, 1, 0)), expectedOutput[2], tolerance);
+    EXPECT_NEAR(
+        static_cast<float>(outputTensor.getHostValue(0, 0, 1, 1)), expectedOutput[3], tolerance);
+}
+
+TEST(TestCpuFpReferenceBatchnormWithVarianceBfp16, ComputeUpscale)
+{
+    const std::vector<int64_t> dims = {1, 1, 2, 2};
+
+    Tensor<bfloat16> inputTensor(dims);
+    Tensor<bfloat16> outputTensor(dims);
+    Tensor<bfloat16> scaleTensor({1, 1});
+    Tensor<bfloat16> biasTensor({1, 1});
+    Tensor<bfloat16> meanTensor({1, 1});
+    Tensor<bfloat16> varianceTensor({1, 1});
+
+    // x = [1, 2, 3, 4]
+    inputTensor.setHostValue(bfloat16{1.0}, 0, 0, 0, 0);
+    inputTensor.setHostValue(bfloat16{2.0}, 0, 0, 0, 1);
+    inputTensor.setHostValue(bfloat16{3.0}, 0, 0, 1, 0);
+    inputTensor.setHostValue(bfloat16{4.0}, 0, 0, 1, 1);
+
+    // fixed scale and bias parameters (one channel)
+    scaleTensor.setHostValue(bfloat16{2.0}, 0, 0);
+    biasTensor.setHostValue(bfloat16{0.5}, 0, 0);
+
+    // inference uses population statistics per channel:
+    // mean = (1+2+3+4)/4 = 2.5
+    // variance = [(-1.5)^2 + (-0.5)^2 + (0.5)^2 + (1.5)^2] / 4 = 5.0 / 4 = 1.25
+    // inv_variance = 1 / sqrt(1.25 + 1e-5) = 0.894423613312618
+    //
+    // With variance input, we compute inv_variance from variance internally
+    meanTensor.setHostValue(bfloat16{2.5}, 0, 0);
+    varianceTensor.setHostValue(bfloat16{1.25}, 0, 0);
+
+    // output is calculated via a pointwise linear transform on x:
+    // y = scale * (x - mean) * inv_variance + bias = 2 * (x - 2.5) * inv_variance + 0.5
+    const std::vector<float> expectedOutput
+        = {-2.18327084f, -0.39442361f, 1.39442361f, 3.18327084f};
+
+    CpuFpReferenceBatchnorm::
+        fwdInferenceWithVariance<bfloat16, bfloat16, bfloat16, bfloat16, float>(
+            inputTensor, scaleTensor, biasTensor, meanTensor, varianceTensor, outputTensor);
+
+    const auto tolerance = batchnorm::getToleranceInferenceWithVariance<bfloat16>();
+
+    EXPECT_NEAR(
+        static_cast<float>(outputTensor.getHostValue(0, 0, 0, 0)), expectedOutput[0], tolerance);
+    EXPECT_NEAR(
+        static_cast<float>(outputTensor.getHostValue(0, 0, 0, 1)), expectedOutput[1], tolerance);
+    EXPECT_NEAR(
+        static_cast<float>(outputTensor.getHostValue(0, 0, 1, 0)), expectedOutput[2], tolerance);
+    EXPECT_NEAR(
+        static_cast<float>(outputTensor.getHostValue(0, 0, 1, 1)), expectedOutput[3], tolerance);
+}
+
 // ============================================================================
 // Section 2: Epsilon Variation Tests
 // ============================================================================
@@ -314,8 +416,8 @@ TYPED_TEST(CpuFpReferenceBatchnormWithVariance, EpsilonProducesDifferentResults)
     Tensor<ParamType> meanTensor({1, 3});
     Tensor<ParamType> varianceTensor({1, 3});
 
-    auto min = safeTestTypeCast<DataType>(-5.0f);
-    auto max = safeTestTypeCast<DataType>(5.0f);
+    const auto min = safeTestTypeCast<DataType>(-5.0f);
+    const auto max = safeTestTypeCast<DataType>(5.0f);
     inputTensor.fillWithRandomValues(min, max, 42);
 
     for(int i = 0; i < 3; i++)
@@ -343,8 +445,10 @@ TYPED_TEST(CpuFpReferenceBatchnormWithVariance, EpsilonProducesDifferentResults)
             {
                 for(int w = 0; w < 4 && !foundDifference; w++)
                 {
-                    auto valSmall = static_cast<double>(outputSmallEps.getHostValue(b, c, h, w));
-                    auto valLarge = static_cast<double>(outputLargeEps.getHostValue(b, c, h, w));
+                    const auto valSmall
+                        = static_cast<double>(outputSmallEps.getHostValue(b, c, h, w));
+                    const auto valLarge
+                        = static_cast<double>(outputLargeEps.getHostValue(b, c, h, w));
                     if(hipdnn_data_sdk::types::abs(valSmall - valLarge) > 0.001)
                     {
                         foundDifference = true;
@@ -389,7 +493,7 @@ TYPED_TEST(CpuFpReferenceBatchnormWithVariance, NoNaNOrInfProduced)
     {
         for(int j = 0; j < 2; j++)
         {
-            auto val = static_cast<double>(outputTensor.getHostValue(0, 0, i, j));
+            const auto val = static_cast<double>(outputTensor.getHostValue(0, 0, i, j));
             EXPECT_TRUE(hipdnn_data_sdk::types::isfinite(val))
                 << "NaN/Inf detected at [" << i << "," << j << "]";
         }
@@ -441,7 +545,7 @@ TEST(TestCpuFpReferenceBatchnormWithVarianceFp64, BatchnormFwdInferenceWithVaria
     CpuFpReferenceBatchnorm::fwdInferenceWithVariance(
         inputTensor, scaleTensor, biasTensor, meanTensor, varianceTensor, outputTensor);
 
-    auto tolerance = 1e-6;
+    const auto tolerance = 1e-6;
 
     EXPECT_NEAR(outputTensor.getHostValue(0, 0, 0, 0), expectedOutput[0], tolerance);
     EXPECT_NEAR(outputTensor.getHostValue(0, 0, 0, 1), expectedOutput[1], tolerance);
@@ -474,9 +578,9 @@ TEST(TestCpuFpReferenceBatchnormWithVarianceFp32, CompareVarianceVsInvVarianceIm
         meanTensor.setHostValue(1.0f + (static_cast<float>(i) * 0.3f), 0, i);
 
         // Set variance and compute corresponding inv_variance
-        auto var = 2.0f + (static_cast<float>(i) * 0.5f);
+        const auto var = 2.0f + (static_cast<float>(i) * 0.5f);
         varianceTensor.setHostValue(var, 0, i);
-        auto invVar
+        const auto invVar
             = 1.0f
               / hipdnn_data_sdk::types::sqrt(var + static_cast<float>(BATCHNORM_DEFAULT_EPSILON));
         invVarianceTensor.setHostValue(invVar, 0, i);
@@ -490,7 +594,7 @@ TEST(TestCpuFpReferenceBatchnormWithVarianceFp32, CompareVarianceVsInvVarianceIm
         inputTensor, scaleTensor, biasTensor, meanTensor, invVarianceTensor, outputFromInvVariance);
 
     // Compare results
-    auto tolerance = 1e-5f;
+    const auto tolerance = 1e-5f;
     for(int b = 0; b < 2; b++)
     {
         for(int c = 0; c < 3; c++)
@@ -499,8 +603,8 @@ TEST(TestCpuFpReferenceBatchnormWithVarianceFp32, CompareVarianceVsInvVarianceIm
             {
                 for(int w = 0; w < 4; w++)
                 {
-                    auto valFromVariance = outputFromVariance.getHostValue(b, c, h, w);
-                    auto valFromInvVariance = outputFromInvVariance.getHostValue(b, c, h, w);
+                    const auto valFromVariance = outputFromVariance.getHostValue(b, c, h, w);
+                    const auto valFromInvVariance = outputFromInvVariance.getHostValue(b, c, h, w);
                     EXPECT_NEAR(valFromVariance, valFromInvVariance, tolerance)
                         << "Mismatch at [" << b << "," << c << "," << h << "," << w << "]";
                 }

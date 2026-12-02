@@ -34,12 +34,23 @@ public:
                            const std::vector<int32_t>& blockSize,
                            bool isNegativeScale = false)
     {
+        static_assert(std::is_same_v<ComputeDataType, float>
+                          || std::is_same_v<ComputeDataType, double>,
+                      "BlockScaleDequantize only supports float or double compute type.");
+
         const auto& xDims = x.dims();
+        const auto& yDims = y.dims();
         const auto& scaleDims = scale.dims();
 
-        if(xDims.empty())
+        if(xDims.empty() || yDims.empty() || scaleDims.empty())
         {
             throw std::runtime_error("BlockScaleDequantize requires non-empty tensor dimensions.");
+        }
+
+        if(xDims != yDims)
+        {
+            throw std::invalid_argument("BlockScaleDequantize requires input and output tensors to "
+                                        "have the same dimensions.");
         }
 
         // blockSize entries map to the trailing dimensions of the tensor.
@@ -72,7 +83,7 @@ public:
             }
         }
 
-        auto dequantizeFunc = [&](const std::vector<int64_t>& xIndices) {
+        const auto dequantizeFunc = [&](const std::vector<int64_t>& xIndices) {
             // Compute scale indices by dividing by block size for blocked dims.
             // Size to scale rank — getIndex() throws if indices.size() > strides().size().
             std::vector<int64_t> scaleIndices(scaleDims.size());
@@ -81,8 +92,8 @@ public:
                 scaleIndices[d] = xIndices[d] / effectiveBlockSize[d];
             }
 
-            auto xVal = static_cast<ComputeDataType>(x.getHostValue(xIndices));
-            auto scaleVal = static_cast<ComputeDataType>(scale.getHostValue(scaleIndices));
+            const auto xVal = static_cast<ComputeDataType>(x.getHostValue(xIndices));
+            const auto scaleVal = static_cast<ComputeDataType>(scale.getHostValue(scaleIndices));
 
             ComputeDataType yVal;
             if(isNegativeScale)
@@ -99,7 +110,7 @@ public:
             y.setHostValue(static_cast<YDataType>(yVal), xIndices);
         };
 
-        auto parallelFunc
+        const auto parallelFunc
             = hipdnn_test_sdk::detail::makeParallelTensorFunctor(dequantizeFunc, xDims);
         parallelFunc(std::thread::hardware_concurrency());
 

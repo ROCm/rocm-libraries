@@ -1,5 +1,11 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
+//
+// Portions derived from NVIDIA cuDNN frontend, used under the MIT license:
+//   samples/cpp/norm/layernorm.cpp
+//     Copyright (c) 2024, NVIDIA CORPORATION. All rights reserved.
+// License text and pinned upstream version: frontend/THIRD_PARTY_LICENSES.md
+// (installed to share/doc/hipdnn_frontend).
 
 // Compile-and-run smoke of the cuDNN-shaped layernorm surface a hipified
 // consumer exercises. Mirrors cuDNN FE's samples/cpp/norm/layernorm.cpp: build a
@@ -39,24 +45,25 @@ int main(int argc, char** argv)
             .set_intermediate_data_type(cudnn_frontend::DataType_t::FLOAT)
             .set_compute_data_type(cudnn_frontend::DataType_t::FLOAT);
 
-        auto x = graph.tensor(cudnn_frontend::graph::Tensor_attributes{}
-                                  .set_name("X")
-                                  .set_dim({b * s, d, 1, 1})
-                                  .set_stride({d, 1, d, d})
-                                  .set_uid(1));
-        auto scale = graph.tensor(cudnn_frontend::graph::Tensor_attributes{}
-                                      .set_name("scale")
-                                      .set_dim({1, d, 1, 1})
-                                      .set_stride({d, 1, d, d})
-                                      .set_data_type(cudnn_frontend::DataType_t::FLOAT)
-                                      .set_uid(2));
-        auto bias = graph.tensor(cudnn_frontend::graph::Tensor_attributes{}
-                                     .set_name("bias")
-                                     .set_dim({1, d, 1, 1})
-                                     .set_stride({d, 1, d, d})
-                                     .set_data_type(cudnn_frontend::DataType_t::FLOAT)
-                                     .set_uid(3));
-        auto epsilon = graph.tensor(1e-05F, cudnn_frontend::graph::ScalarType::COMPILE_TIME_CONST);
+        const auto x = graph.tensor(cudnn_frontend::graph::Tensor_attributes{}
+                                        .set_name("X")
+                                        .set_dim({b * s, d, 1, 1})
+                                        .set_stride({d, 1, d, d})
+                                        .set_uid(1));
+        const auto scale = graph.tensor(cudnn_frontend::graph::Tensor_attributes{}
+                                            .set_name("scale")
+                                            .set_dim({1, d, 1, 1})
+                                            .set_stride({d, 1, d, d})
+                                            .set_data_type(cudnn_frontend::DataType_t::FLOAT)
+                                            .set_uid(2));
+        const auto bias = graph.tensor(cudnn_frontend::graph::Tensor_attributes{}
+                                           .set_name("bias")
+                                           .set_dim({1, d, 1, 1})
+                                           .set_stride({d, 1, d, d})
+                                           .set_data_type(cudnn_frontend::DataType_t::FLOAT)
+                                           .set_uid(3));
+        const auto epsilon
+            = graph.tensor(1e-05F, cudnn_frontend::graph::ScalarType::COMPILE_TIME_CONST);
 
         auto [y, mean, invVariance]
             = graph.layernorm(x,
