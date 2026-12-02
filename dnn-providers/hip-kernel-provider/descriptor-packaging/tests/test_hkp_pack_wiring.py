@@ -445,10 +445,10 @@ _hkp_resolve_op_schema_registry()
 
 @pytest.mark.parametrize("first", ["empty", "path"])
 def test_a_registry_given_on_the_first_configure_is_kept(consumer, first):
-    """A value passed on the very first configure was set by the user, even when it
-    is empty: no previous default exists for it to equal. It is kept on that
-    configure and on a reconfigure against a different default. An empty registry
-    leaves the build without one, and says so."""
+    """A value passed on the very first configure that differs from that configure's
+    default was set by the user, even when it is empty: no previous default exists for
+    it to equal. It is kept on that configure and on a reconfigure against a different
+    default. An empty registry leaves the build without one, and says so."""
     defaults = {name: consumer.root / f"{name}.json" for name in "ab"}
     user = consumer.root / "user.json"
     for path in (*defaults.values(), user):

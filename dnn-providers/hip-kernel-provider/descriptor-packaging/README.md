@@ -293,7 +293,10 @@ registry. Its default is the registry of the hipDNN the provider builds against:
 | No `hipdnn_flatbuffers_sdk` target | the repository copy above |
 
 Configure recomputes the default each time. A cached value equal to the previous default
-follows the new one; a value you set is kept.
+follows the new one. Any other value you set, including an empty one, is kept. A value you
+set that equals the default cannot be told apart from it, so it follows later defaults
+too. Give an absolute path: the build keeps a relative path as written, and its configure
+checks, dependencies and pack steps resolve it against different directories.
 
 The build never passes `--op-schema-registry`. Every pack step, configure probe and
 registered test runs with `HKP_OP_SCHEMA_REGISTRY` set to the cache value. When the cache
