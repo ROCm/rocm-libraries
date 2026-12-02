@@ -23,6 +23,8 @@ Do not build or run anything and do not request a device run. A bisect on a devi
 
 One block per finding:
 
+In the block, `nnn` is the ledger number, `sha` the introducing commit and `PR` its pull request number.
+
 ```
 XT-<nnn>
 introduced: <sha> (#<PR>)     or     introduced: unknown: <reason>

@@ -3,7 +3,7 @@
 
 # Lane template
 
-Copy this directory to `<run-dir>/lanes/<lane>/`, rename `Probes.cpp` and edit `CMakeLists.txt`.
+Copy this directory to `<run-dir>/lanes/<lane>/`, rename `ProbesTest.cpp` and edit `CMakeLists.txt`.
 A Python-only lane has no `CMakeLists.txt`: a directory of `test_*.py` files (plus helper modules)
 that `build-lane.sh` stages unchanged. Draft tests live in `drafts/`, which the build covers
 without edits: every `drafts/*.cpp` becomes a gtest executable and every `drafts/*.py` is staged

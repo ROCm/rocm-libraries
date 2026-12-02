@@ -1,0 +1,204 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""Package-level tests for the hipdnn-exploratory-testing skill.
+
+A leak scan over the skill tree and the other exploratory-testing test files, the match between the
+entry contract in SKILL.md and the PIN.md keys in report.md, and the match between the script
+subcommands RUNBOOK.md names and what each script's `--help` lists.
+
+This file is excluded from the leak scan and builds its patterns by concatenation, so it does not
+match them itself.
+"""
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+TESTS = Path(__file__).resolve().parent
+SKILL = TESTS.parent / "skills" / "hipdnn-exploratory-testing"
+SCRIPTS = SKILL / "scripts"
+
+# Patterns are assembled from fragments so this file never contains a match.
+HOME_PATH = "/ho" + "me/"
+TICKET_KEY = re.compile(r"\b[A-Z][A-Z0-9]+" + "-" + r"[0-9]+\b")
+TICKET_ALLOWED = re.compile(r"\bXT-[0-9]+\b|\bUTF-8\b|\bSHA-256\b")
+REVIEW_TAG = re.compile(r"\b[" + "UN" + r"][0-9]+\b")
+
+# PIN keys that the orchestrator derives or records; every other key is an entry-contract input.
+DERIVED_PIN_KEYS = {
+    "run",
+    "window-start",
+    "window-note",
+    "describe",
+    "install-flags",
+    "therock-revision",
+}
+
+SKIP_DIRS = {"__pycache__"}
+
+
+def skill_files():
+    out = []
+    for path in sorted(SKILL.rglob("*")):
+        if path.is_dir() or SKIP_DIRS & set(path.parts):
+            continue
+        out.append(path)
+    return out
+
+
+def scanned_files():
+    others = [
+        p
+        for p in sorted(TESTS.glob("test_exploratory_testing_*.py"))
+        if p.name != Path(__file__).name
+    ]
+    return skill_files() + others
+
+
+def read_lines(path):
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return []
+    return text.splitlines()
+
+
+def test_scan_covers_files():
+    names = {p.name for p in scanned_files()}
+    assert {"SKILL.md", "RUNBOOK.md", "xt_state.py"} <= names
+    assert "test_exploratory_testing_state.py" in names
+    assert Path(__file__).name not in names
+
+
+def test_no_absolute_home_path():
+    hits = [
+        f"{p}:{n}"
+        for p in scanned_files()
+        for n, line in enumerate(read_lines(p), 1)
+        if HOME_PATH in line
+    ]
+    assert not hits, hits
+
+
+def test_no_ticket_keys():
+    hits = []
+    for p in scanned_files():
+        for n, line in enumerate(read_lines(p), 1):
+            rest = TICKET_ALLOWED.sub("", line)
+            if TICKET_KEY.search(rest):
+                hits.append(f"{p}:{n}")
+    assert not hits, hits
+
+
+def test_no_review_or_decision_tags():
+    hits = [
+        f"{p}:{n}"
+        for p in scanned_files()
+        for n, line in enumerate(read_lines(p), 1)
+        if REVIEW_TAG.search(line)
+    ]
+    assert not hits, hits
+
+
+def test_no_private_terms():
+    terms_file = os.environ.get("XT_LEAK_TERMS")
+    if not terms_file:
+        pytest.skip("XT_LEAK_TERMS is not set")
+    terms = [
+        t.strip().lower()
+        for t in Path(terms_file).read_text(encoding="utf-8").splitlines()
+        if t.strip() and not t.strip().startswith("#")
+    ]
+    assert terms, "terms file is empty"
+    hits = [
+        f"{p}:{n}: {term}"
+        for p in scanned_files()
+        for n, line in enumerate(read_lines(p), 1)
+        for term in terms
+        if term in line.lower()
+    ]
+    assert not hits, hits
+
+
+def table_first_cells(text, heading):
+    """First-column cells of the pipe-table rows under the `## <heading>` section."""
+    section = re.search(
+        rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", text, re.M | re.S
+    )
+    assert section, f"no section {heading!r}"
+    cells = []
+    for line in section.group(1).splitlines():
+        if not line.startswith("|"):
+            continue
+        cell = line.strip("|").split("|")[0].strip()
+        if (
+            cell
+            and not set(cell) <= {"-", " ", ":"}
+            and cell != "Input"
+            and cell != "Key"
+        ):
+            cells.append(cell)
+    return cells
+
+
+def entry_inputs():
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    names = set()
+    for cell in table_first_cells(text, "Entry contract"):
+        for token in re.findall(r"`([^`]+)`", cell):
+            assert token.endswith(":"), f"input {token!r} lacks a trailing colon"
+            names.add(token[:-1].lower())
+    return names, text
+
+
+def pin_keys():
+    text = (SKILL / "report.md").read_text(encoding="utf-8")
+    keys = set()
+    for cell in table_first_cells(text, "PIN.md"):
+        keys.update(re.findall(r"`([^`]+)`", cell))
+    return keys
+
+
+def test_entry_contract_matches_pin_keys():
+    inputs, _ = entry_inputs()
+    keys = pin_keys()
+    assert {"lanes", "runners"} <= inputs
+    assert inputs <= keys, sorted(inputs - keys)
+    assert keys - DERIVED_PIN_KEYS <= inputs, sorted(keys - DERIVED_PIN_KEYS - inputs)
+
+
+def test_argument_hint_names_every_input():
+    inputs, text = entry_inputs()
+    hint = re.search(r'^argument-hint: "(.*)"$', text, re.M)
+    assert hint
+    for name in inputs:
+        assert f"{name}:" in hint.group(1).lower(), name
+
+
+def help_text(script, command=None):
+    argv = [sys.executable, str(SCRIPTS / script), "--help"]
+    out = subprocess.run(argv, capture_output=True, text=True, check=True).stdout
+    return out
+
+
+def runbook_commands():
+    text = (SKILL / "RUNBOOK.md").read_text(encoding="utf-8")
+    found = {}
+    for m in re.finditer(r"\b(xt_[a-z]+\.py)\s+([a-z][a-z-]*)\b", text):
+        found.setdefault(m.group(1), set()).add(m.group(2))
+    return found
+
+
+def test_runbook_names_every_script():
+    assert set(runbook_commands()) == {p.name for p in SCRIPTS.glob("xt_*.py")}
+
+
+def test_runbook_subcommands_are_in_script_help():
+    for script, commands in runbook_commands().items():
+        out = help_text(script)
+        for command in commands:
+            assert re.search(rf"\b{re.escape(command)}\b", out), (script, command)

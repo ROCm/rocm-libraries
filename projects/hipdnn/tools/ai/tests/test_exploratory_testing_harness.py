@@ -113,7 +113,7 @@ def test_issue_template_has_report_sections():
 
 def test_smoke_lane_covers_host_device_and_python():
     smoke = HARNESS / "SMOKE"
-    cpp = (smoke / "SmokeConv.cpp").read_text(encoding="utf-8")
+    cpp = (smoke / "SmokeConvTest.cpp").read_text(encoding="utf-8")
     assert "HostConvGraphBuildsAndPlans" in cpp
     assert "DeviceConvFpropMatchesCpuReference" in cpp
     assert "CpuFpReferenceConvolution" in cpp

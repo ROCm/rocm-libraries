@@ -20,6 +20,8 @@ A draft in `lanes/<lane>/drafts/<draft>.md` uses this layout with `<draft>` in p
 
 ## Reproduction
 
+In the commands, `lane-dir` is the lane project, `install-prefix` the hipDNN install, `build-dir` the build output and `exe` the test executable.
+
 ```bash
 # exact commands, from a clean shell
 build-lane.sh <lane-dir> <install-prefix> <build-dir>

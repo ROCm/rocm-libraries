@@ -14,5 +14,5 @@ include("${HARNESS_COMMON}/HarnessCommon.cmake")
 #   Probes:  TEST(<Lane>, <Name>)         probes that stop before execution
 #            TEST(<Lane>, Device<Name>)   probes that execute on the device
 #   Drafts:  drafts/<draft>.cpp, one gtest suite Issue_<lane>_<nn>_<slug> per file; see ../README.md
-harness_add_test(lane_probes Probes.cpp)
+harness_add_test(lane_probes ProbesTest.cpp)
 harness_add_drafts("${CMAKE_CURRENT_LIST_DIR}/drafts")

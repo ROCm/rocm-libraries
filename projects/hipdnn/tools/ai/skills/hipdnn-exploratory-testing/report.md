@@ -14,6 +14,8 @@ $EVIDENCE/
     c<N>/            ENVELOPE.md, REPORT.md, gate/progress.tsv, jobs/<job>/
 ```
 
+`YYYYMMDD` in a run id is the run date.
+
 Conventions: Markdown tables are pipe tables whose header row names the columns; an empty cell is written `-`; a literal `|` is written `\|`. TSV files have a header row, tab separators, `-` for an empty cell, and ignore `#` lines. Times are UTC, `YYYY-MM-DDTHH:MM:SSZ`. Run ids, ledger dates and `resume` take an injectable date (`--date` or `--now`, or the variables `XT_TODAY` and `XT_NOW`) so tests are deterministic.
 
 ## PIN.md

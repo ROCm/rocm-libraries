@@ -9,4 +9,4 @@ if(NOT HARNESS_COMMON)
 endif()
 include("${HARNESS_COMMON}/HarnessCommon.cmake")
 
-harness_add_test(smoke_conv SmokeConv.cpp)
+harness_add_test(smoke_conv SmokeConvTest.cpp)
