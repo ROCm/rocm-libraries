@@ -6,6 +6,7 @@
 #include "engines/kernel_ingestor_engine/packs/ConvRdnaDgradFma.hpp"
 
 #include <array>
+#include <cstddef>
 #include <limits>
 #include <string>
 
@@ -257,10 +258,11 @@ void addProblemLaunchValues(MetadataValues& values, const ConvProblem& problem)
 std::vector<std::string_view> problemLaunchValueNames(int spatialRank)
 {
     std::vector<std::string_view> names{N_VALUE, C_VALUE, K_VALUE, GROUPS_VALUE};
+    const auto first = static_cast<std::ptrdiff_t>(firstSlot(spatialRank));
     for(const auto* axisNames :
         {&IN_VALUES, &FILTER_VALUES, &OUT_VALUES, &PAD_VALUES, &STRIDE_VALUES, &DILATION_VALUES})
     {
-        names.insert(names.end(), axisNames->begin() + firstSlot(spatialRank), axisNames->end());
+        names.insert(names.end(), axisNames->begin() + first, axisNames->end());
     }
     return names;
 }
