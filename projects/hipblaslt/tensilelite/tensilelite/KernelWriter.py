@@ -6243,6 +6243,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   # named "loopBody", so an extra level of nesting would hide it.
   ##############################################################################
   def _persistentComputeSection(self, kernel, tensorParametersA, tensorParametersB, module, expand, tPM):
+    recorderOf(self).beginRegion()
     module.add(self.setupNewTile(kernel, tensorParametersA, tensorParametersB, isOptNLL=False))
 
     if self.do["executeToPrefetchEnd"]:
@@ -6993,6 +6994,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
               deepCopyPackPre = deepcopy(packPre)
             module.add(self.noLoadLoop(kernel, tensorParametersA, tensorParametersB, isOptNLL=False, isNGLL=False, pack=deepCopyPack, packPre=deepCopyPackPre, NLLindex=NLLindex, NLLnum=NLLnum))
             self.restoreLocalPointers(kernel, tensorParametersA, tensorParametersB)
+    recorderOf(self).endRegion()
     return pack
 
   ##############################################################################
