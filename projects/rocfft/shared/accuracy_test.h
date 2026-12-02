@@ -365,7 +365,8 @@ inline void run_round_trip_inverse(Tparams&                           params,
 
     auto obuffer_sizes = params.obuffer_sizes();
 
-    if(params.placement != fft_placement_inplace)
+    // with an output field, pobuffer holds brick buffers smaller than obuffer_sizes
+    if(params.placement != fft_placement_inplace && params.ofields.empty())
     {
         for(unsigned int i = 0; i < obuffer_sizes.size(); ++i)
         {
