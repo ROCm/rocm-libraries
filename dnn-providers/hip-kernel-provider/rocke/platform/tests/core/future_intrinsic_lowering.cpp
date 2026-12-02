@@ -1243,6 +1243,58 @@ void case_flag_ops_reject_non_i32_ptr()
     rocke_ir_builder_free(&b);
 }
 
+/* The verifier checks a flag wait's ordering like Python's
+ * _FLAG_WAIT_ORDERINGS: acquire (the default) and monotonic only. */
+void case_flag_wait_ordering_verified()
+{
+    const struct
+    {
+        const char* ordering;
+        bool ok;
+    } cases[] = {{"acquire", true},
+                 {"monotonic", true},
+                 {"release", false},
+                 {"seq_cst", false},
+                 {"bogus", false}};
+    for(const auto& c : cases)
+    {
+        rocke_ir_builder_t b;
+        rocke_ir_builder_init(&b, "flag_wait_ordering");
+        rocke_value_t* operands[] = {global_ptr_param(&b, "flags", rocke_i32()),
+                                     rocke_b_const_i32(&b, 0),
+                                     rocke_b_const_i32(&b, 1)};
+        rocke_attr_map_t attrs;
+        rocke_attr_map_init(&attrs);
+        rocke_attr_set_str(&b, &attrs, "scope", "agent");
+        rocke_attr_set_str(&b, &attrs, "ordering", c.ordering);
+        rocke_b_op(&b,
+                   ROCKE_OP_MEMREF_GLOBAL_FLAG_WAIT_EQ,
+                   operands,
+                   3,
+                   nullptr,
+                   0,
+                   &attrs,
+                   nullptr,
+                   0,
+                   nullptr,
+                   nullptr);
+        rocke_b_ret(&b);
+        rocke_diag_t* diags = nullptr;
+        size_t n = 0;
+        rocke_verify(rocke_ir_builder_kernel(&b), &diags, &n);
+        const std::string want = std::string("memref.global_flag_wait_eq: unknown ordering '")
+                                 + c.ordering + "'";
+        bool saw = false;
+        for(size_t i = 0; i < n; ++i)
+            saw |= std::string(diags[i].message ? diags[i].message : "").find(want)
+                   != std::string::npos;
+        rocke_diags_free(diags, n);
+        if(saw == c.ok)
+            fail("verifier must accept exactly acquire / monotonic flag-wait orderings", __LINE__);
+        rocke_ir_builder_free(&b);
+    }
+}
+
 /* The verifier rejects what the builder would have refused (serialized IR),
  * and the LLVM lowerer refuses a flag op it cannot unpack. */
 void case_flag_ops_verify_and_llvm_arity()
@@ -4540,6 +4592,7 @@ const TestCase k_cases[] = {
     {"flag_ops_hip", case_flag_ops_hip},
     {"flag_ops_lowerers_reject_bad_attrs", case_flag_ops_lowerers_reject_bad_attrs},
     {"flag_ops_verify_and_llvm_arity", case_flag_ops_verify_and_llvm_arity},
+    {"flag_wait_ordering_verified", case_flag_wait_ordering_verified},
     {"flag_ops_reject_non_i32_ptr", case_flag_ops_reject_non_i32_ptr},
     {"opcode_names_are_aligned", case_opcode_names_are_aligned},
     {"wave_all_full_wave_mask", case_wave_all_full_wave_mask},
