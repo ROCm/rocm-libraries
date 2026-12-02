@@ -59,16 +59,8 @@ def find_project_dir(tensilelite_pkg_dir):
 
 
 def built_from_project_dir(source_root):
-    """The tensilelite project dir a rocisa SOURCE_ROOT (<project>/rocisa/rocisa) is in."""
-    d = os.path.realpath(source_root)
-    while True:
-        if _is_project_dir(d):
-            return d
-        parent = os.path.dirname(d)
-        if parent == d:
-            break
-        d = parent
-    # The recorded tree is gone (or moved): fall back to the documented layout.
+    """The tensilelite project dir of a rocisa SOURCE_ROOT, which _build_info.py.in
+    always writes as <project>/rocisa/rocisa (even if that tree is gone)."""
     return os.path.dirname(os.path.dirname(os.path.realpath(source_root)))
 
 
@@ -97,6 +89,8 @@ def check_rocisa_tree(tensilelite_pkg_dir, rocisa_origin, build_info_text, mode)
         f"  rocisa:      {rocisa_origin} (built from tree {built_from})\n"
         f"  Fix: cd {project} && python -m invoke rocisa   "
         f"(or use {project}'s own virtual environment)\n"
+        "  In a hipBLASLt/hipSPARSELt CMake build, instead remove the other rocisa "
+        "from the build's Python\n"
         f"  To continue anyway: {ENV_VAR}=warn (or off)"
     )
     report(message, mode)
