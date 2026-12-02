@@ -53,4 +53,8 @@ private:
     mutable std::vector<bool> _busy;
 };
 
+// The model's cost of the case. Throws std::runtime_error when the model has no cost, or when
+// the cost cannot be evaluated.
+std::int64_t caseCost(const Model& model, const Case& c);
+
 } // namespace hipdnn_integration_tests::model_runner

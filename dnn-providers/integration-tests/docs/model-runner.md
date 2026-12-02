@@ -23,6 +23,17 @@ so an edit to an installed file takes effect without a rebuild.
 `model.yaml` also holds `schema_exclusions`: the schema fields and enum values that the model
 leaves out on purpose, each with a category and a reason. See [Schema coverage](#schema-coverage).
 
+These optional `model.yaml` keys are for the shapes generator:
+
+- `shapes_only: true` on an axis value or a size class: only the shapes generator picks the value.
+- `shape_axes: [<axis id>, ...]`: the axes that the shapes generator changes. It keeps every other
+  axis at the base. A group must be all inside or all outside this list.
+- `shape_contexts: [<axis id>, ...]`: shape axes whose values the shapes generator takes one at a
+  time as a context. An axis of a group stands for the whole group.
+- `cost: {expression: "<expression>", limits: {quick: N, standard: N, comprehensive: N, full: N}}`:
+  the cost of one case, from the variables, and the largest cost per tier. Each limit is at least
+  1 and is not smaller than the limit of the tier below it.
+
 ## Running
 
 ```

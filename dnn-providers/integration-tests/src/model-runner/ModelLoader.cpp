@@ -3,6 +3,7 @@
 
 #include "model-runner/ModelLoader.hpp"
 
+#include <algorithm>
 #include <iterator>
 #include <stdexcept>
 
@@ -109,6 +110,21 @@ Usage toUsage(const std::string& text, const std::string& where)
     throw std::runtime_error(where + ": usage must be common, rare or fringe, got '" + text + "'");
 }
 
+bool readShapesOnly(const YamlNode& node, const std::string& where)
+{
+    const YamlNode* flag = node.find("shapes_only");
+    if(flag == nullptr)
+    {
+        return false;
+    }
+    const std::string& text = flag->asScalar(where + ".shapes_only");
+    if(text != "true" && text != "false")
+    {
+        throw std::runtime_error(where + ": shapes_only must be true or false, got '" + text + "'");
+    }
+    return text == "true";
+}
+
 int valueIndex(const Axis& axis, const std::string& id)
 {
     for(std::size_t v = 0; v < axis.values.size(); ++v)
@@ -203,6 +219,7 @@ Axis readAxis(const YamlNode& node, const std::string& where)
         value.id = v.at("id", axisWhere).asScalar(axisWhere + ".values.id");
         value.usage
             = toUsage(v.at("usage", axisWhere).asScalar(axisWhere + ".values.usage"), axisWhere);
+        value.shapesOnly = readShapesOnly(v, axisWhere + " (" + value.id + ")");
         if(valueIndex(axis, value.id) >= 0)
         {
             throw std::runtime_error(axisWhere + ": duplicate value '" + value.id + "'");
@@ -268,6 +285,7 @@ void readSizeClasses(Model& model, const YamlNode& node, const std::string& wher
         value.id = entry.at("id", where).asScalar(where + ".classes.id");
         const std::string classWhere = where + " (" + value.id + ")";
         value.usage = toUsage(entry.at("usage", classWhere).asScalar(classWhere), classWhere);
+        value.shapesOnly = readShapesOnly(entry, classWhere);
         if(valueIndex(axis, value.id) >= 0)
         {
             throw std::runtime_error(classWhere + ": duplicate size class");
@@ -562,6 +580,84 @@ void readTensors(Model& model, const YamlNode& node, const std::string& where)
     }
 }
 
+std::vector<int> readAxisList(const Model& model, const YamlNode& node, const std::string& where)
+{
+    if(!node.isSeq())
+    {
+        throw std::runtime_error(where + ": expected a list of axis ids");
+    }
+    std::vector<int> axes;
+    for(const YamlNode& item : node.seq)
+    {
+        const std::string id = item.asScalar(where);
+        const int a = requireAxis(model, id, where);
+        for(const int seen : axes)
+        {
+            if(seen == a)
+            {
+                throw std::runtime_error(where + ": duplicate axis '" + id + "'");
+            }
+        }
+        axes.push_back(a);
+    }
+    return axes;
+}
+
+void readShapeKeys(Model& model, const YamlNode& root, const std::string& where)
+{
+    if(const YamlNode* node = root.find("shape_axes"); node != nullptr)
+    {
+        model.shapeAxes = readAxisList(model, *node, where + ": shape_axes");
+    }
+    const auto isShapeAxis = [&model](int a) {
+        return std::find(model.shapeAxes.begin(), model.shapeAxes.end(), a)
+               != model.shapeAxes.end();
+    };
+    if(const YamlNode* node = root.find("shape_contexts"); node != nullptr)
+    {
+        model.shapeContexts = readAxisList(model, *node, where + ": shape_contexts");
+        for(const int a : model.shapeContexts)
+        {
+            if(!isShapeAxis(a))
+            {
+                throw std::runtime_error(where + ": shape_contexts: axis "
+                                         + model.axes[static_cast<std::size_t>(a)].id
+                                         + " is not in shape_axes");
+            }
+        }
+    }
+    for(const AxisGroup& group : model.groups)
+    {
+        const auto inside = std::count_if(group.axes.begin(), group.axes.end(), isShapeAxis);
+        if(inside != 0 && static_cast<std::size_t>(inside) != group.axes.size())
+        {
+            throw std::runtime_error(where + ": group " + group.id
+                                     + " has axes inside and outside shape_axes");
+        }
+    }
+}
+
+void readCost(Model& model, const YamlNode& node, const std::string& where)
+{
+    model.cost = readExpr(node.at("expression", where), where + ".expression");
+    const YamlNode& limits = node.at("limits", where);
+    for(std::size_t t = 0; t < TIER_NAMES.size(); ++t)
+    {
+        const std::string name(TIER_NAMES[t]);
+        const std::string limitWhere = where + ".limits." + name;
+        model.costLimits[t] = toCount(limits.at(name, where + ".limits"), limitWhere);
+        if(model.costLimits[t] == 0)
+        {
+            throw std::runtime_error(limitWhere + " must be at least 1");
+        }
+        if(t > 0 && model.costLimits[t] < model.costLimits[t - 1])
+        {
+            throw std::runtime_error(where + ": the cost limit of tier " + name
+                                     + " is smaller than the tier below it");
+        }
+    }
+}
+
 void readRules(Model& model, const YamlNode& node, const std::string& where)
 {
     std::vector<ForbidRule> rules;
@@ -590,8 +686,8 @@ std::vector<NamedBase> readBases(const Model& model, const YamlNode& node, const
     return bases;
 }
 
-// Checks that every name an expression reads is a variable, and evaluates every tensor and
-// binding of the plain base.
+// Checks that every name an expression reads is a variable, and evaluates every tensor, every
+// binding and the cost of the plain base.
 void checkNames(const Model& model, const std::string& where)
 {
     auto check = [&](const ShapeExpr& e, const std::string& owner) {
@@ -636,6 +732,10 @@ void checkNames(const Model& model, const std::string& where)
             check(e, "tensor " + t.id);
         }
     }
+    if(model.cost)
+    {
+        check(*model.cost, "cost");
+    }
     for(const Binding& b : model.bindings)
     {
         if(b.expr)
@@ -659,6 +759,10 @@ void checkNames(const Model& model, const std::string& where)
     for(const Binding& b : model.bindings)
     {
         scope.binding(b);
+    }
+    if(model.cost)
+    {
+        caseCost(model, base);
     }
 }
 
@@ -831,6 +935,7 @@ Model parseModel(const std::string& text, const std::string& where)
             model.groups.push_back(std::move(group));
         }
     }
+    readShapeKeys(model, root, where);
 
     if(const YamlNode* rules = root.find("rules"); rules != nullptr)
     {
@@ -879,6 +984,11 @@ Model parseModel(const std::string& text, const std::string& where)
             throw std::runtime_error(where + ": tier " + name
                                      + " has fewer cases than the tier below it");
         }
+    }
+
+    if(const YamlNode* cost = root.find("cost"); cost != nullptr)
+    {
+        readCost(model, *cost, where + ": cost");
     }
 
     const YamlNode& generation = root.at("generation", where);

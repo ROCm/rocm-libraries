@@ -245,6 +245,16 @@ void finalizeModel(Model& model, bool checkPlainBase)
         model.dead[static_cast<std::size_t>(model.sizeClassAxis)][static_cast<std::size_t>(v)]
             = true;
     }
+    for(std::size_t a = 0; a < n; ++a)
+    {
+        for(std::size_t v = 0; v < model.axes[a].values.size(); ++v)
+        {
+            if(model.axes[a].values[v].shapesOnly)
+            {
+                model.dead[a][v] = true;
+            }
+        }
+    }
 
     assignSettings(model, -1);
 

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -28,6 +29,8 @@ struct AxisValue
 {
     std::string id;
     Usage usage = Usage::Common;
+    // Only the shapes generator picks a shapes-only value.
+    bool shapesOnly = false;
 };
 
 struct Axis
@@ -149,6 +152,14 @@ struct Model
     // settings_stepwise_near_base generator puts a shape tier in a case. Empty when the model has
     // no shape tiers.
     std::vector<int> shapeTiers;
+    // The axes that the shapes generator changes. It keeps every other axis at the base.
+    std::vector<int> shapeAxes;
+    // Shape axes whose values the shapes generator takes one at a time as a context. An axis of a
+    // group stands for the whole group.
+    std::vector<int> shapeContexts;
+    // The cost of one case, and the largest cost of a case per tier in TIER_NAMES order.
+    std::optional<ShapeExpr> cost;
+    std::array<std::uint64_t, TIER_NAMES.size()> costLimits{};
     std::vector<Variable> variables;
     std::vector<TensorDef> tensors;
     std::vector<Binding> bindings;
@@ -165,7 +176,7 @@ struct Model
     std::vector<std::vector<int>> children;
     std::vector<std::vector<int>> rulesOfAxis;
     // The builder and the sampler never pick a dead value. A value is dead when a one-term rule
-    // forbids it, or when it is a shape tier.
+    // forbids it, when it is a shape tier, or when it is shapes-only.
     std::vector<std::vector<bool>> dead;
     std::vector<int> settingOfAxis;
     std::vector<std::vector<int>> settingAxes;

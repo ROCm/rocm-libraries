@@ -29,6 +29,7 @@
 #include "model-runner/ModelLoader.hpp"
 #include "model-runner/ShapeExpr.hpp"
 #include "model-runner/Tiers.hpp"
+#include "model-runner/detail/ShapesView.hpp"
 
 namespace mr = hipdnn_integration_tests::model_runner;
 
@@ -943,4 +944,288 @@ TEST(TestModelRunnerInstalledModels, QuickTierOfEveryModelHasValidCasesWithShape
             }
         }
     }
+}
+
+namespace
+{
+
+const char* const SHAPE_KEYS = R"MODEL(shape_axes: [dtype, dtype_out, heads, size_class]
+shape_contexts: [dtype_out]
+cost: {expression: "S * H", limits: {quick: 32, standard: 64, comprehensive: 512, full: 2048}}
+)MODEL";
+
+void replaceOnce(std::string& text, const std::string& from, const std::string& to)
+{
+    const std::size_t at = text.find(from);
+    ASSERT_NE(at, std::string::npos) << from;
+    text.replace(at, from.size(), to);
+}
+
+// The unit model with shapes-only values, a rule on a data-type pair and the given shape keys.
+std::string shapeModelText(const std::string& shapeKeys = SHAPE_KEYS)
+{
+    std::string text = modelText(UNIT_TIERS, shapeKeys);
+    replaceOnce(text,
+                "{id: sbhd, usage: fringe}]",
+                "{id: sbhd, usage: fringe}, {id: bsdh, usage: common, shapes_only: true}]");
+    replaceOnce(text,
+                "values: [{id: one, usage: common}, {id: many, usage: common}]",
+                "values: [{id: one, usage: common}, {id: many, usage: common},"
+                " {id: few, usage: common, shapes_only: true},"
+                " {id: lots, usage: rare, shapes_only: true}]");
+    replaceOnce(text,
+                "    - {id: large, usage: fringe, values: {S_many: \"64\"}}\n",
+                "    - {id: large, usage: fringe, values: {S_many: \"64\"}}\n"
+                "    - {id: huge, usage: common, shapes_only: true, values: {S_many: \"128\"}}\n");
+    replaceOnce(text,
+                "rules:\n",
+                "rules:\n  - id: R-FP16-FP32-OUT\n    forbid: {dtype: fp16, dtype_out: fp32}\n"
+                "  - id: R-NO-LOTS\n    forbid: {heads: lots}\n");
+    replaceOnce(
+        text, "{one: \"1\", many: \"4\"}", "{one: \"1\", many: \"4\", few: \"2\", lots: \"16\"}");
+    replaceOnce(text, "sbhd: \"3124\"}", "sbhd: \"3124\", bsdh: \"1342\"}");
+    return text;
+}
+
+int valueOf(const mr::Model& model, const std::string& axis, const std::string& value)
+{
+    const mr::Axis& a = model.axes[static_cast<std::size_t>(model.axisIndex(axis))];
+    for(std::size_t v = 0; v < a.values.size(); ++v)
+    {
+        if(a.values[v].id == value)
+        {
+            return static_cast<int>(v);
+        }
+    }
+    return -1;
+}
+
+bool deadIn(const mr::Model& model, const std::string& axis, const std::string& value)
+{
+    return model.dead[static_cast<std::size_t>(model.axisIndex(axis))]
+                     [static_cast<std::size_t>(valueOf(model, axis, value))];
+}
+
+} // namespace
+
+TEST(TestModelRunnerShapes, ReadsShapeKeysAndRejectsBadOnes)
+{
+    const mr::Model model = mr::parseModel(shapeModelText(), "unit");
+    std::vector<std::string> shapeAxes;
+    for(const int a : model.shapeAxes)
+    {
+        shapeAxes.push_back(model.axes[static_cast<std::size_t>(a)].id);
+    }
+    EXPECT_EQ(shapeAxes, (std::vector<std::string>{"dtype", "dtype_out", "heads", "size_class"}));
+    EXPECT_EQ(model.shapeContexts, (std::vector<int>{model.axisIndex("dtype_out")}));
+    ASSERT_TRUE(model.cost.has_value());
+    EXPECT_EQ(model.cost->text(), "S * H");
+    EXPECT_EQ(model.costLimits, (std::array<std::uint64_t, 4>{32, 64, 512, 2048}));
+    const mr::Axis& heads = model.axes[static_cast<std::size_t>(model.axisIndex("heads"))];
+    EXPECT_FALSE(heads.values[0].shapesOnly);
+    EXPECT_TRUE(heads.values[2].shapesOnly);
+
+    const mr::Model plain = mr::parseModel(modelText(), "unit");
+    EXPECT_TRUE(plain.shapeAxes.empty());
+    EXPECT_TRUE(plain.shapeContexts.empty());
+    EXPECT_FALSE(plain.cost.has_value());
+
+    const auto withKeys = [](const std::string& keys) { return errorOf(shapeModelText(keys)); };
+    const std::string cost = "cost: {expression: \"S * H\", limits: {quick: 32, standard: 64, "
+                             "comprehensive: 512, full: 2048}}\n";
+    const std::string axes = "shape_axes: [dtype, dtype_out, heads, size_class]\n";
+    std::string badFlag = shapeModelText();
+    replaceOnce(badFlag,
+                "{id: few, usage: common, shapes_only: true}",
+                "{id: few, usage: common, shapes_only: yes}");
+    EXPECT_THAT(errorOf(badFlag), HasSubstr("shapes_only must be true or false"));
+    std::string badClassFlag = shapeModelText();
+    replaceOnce(
+        badClassFlag, "shapes_only: true, values: {S_many", "shapes_only: 1, values: {S_many");
+    EXPECT_THAT(errorOf(badClassFlag), HasSubstr("shapes_only must be true or false"));
+    EXPECT_THAT(withKeys("shape_axes: [dtype, dtype_out, nope]\n"),
+                HasSubstr("unknown axis 'nope'"));
+    EXPECT_THAT(withKeys("shape_axes: [dtype, dtype_out, dtype]\n"),
+                HasSubstr("shape_axes: duplicate axis 'dtype'"));
+    EXPECT_THAT(withKeys("shape_axes: [dtype, heads]\n"),
+                HasSubstr("group dtypes has axes inside and outside shape_axes"));
+    EXPECT_THAT(withKeys(axes + "shape_contexts: [mask]\n"),
+                HasSubstr("shape_contexts: axis mask is not in shape_axes"));
+    EXPECT_THAT(withKeys("shape_contexts: [dtype]\n"),
+                HasSubstr("shape_contexts: axis dtype is not in shape_axes"));
+    EXPECT_THAT(
+        withKeys(axes + "cost: {limits: {quick: 1, standard: 1, comprehensive: 1, full: 1}}\n"),
+        HasSubstr("expression"));
+    EXPECT_THAT(
+        withKeys(axes + "cost: {expression: \"S\", limits: {quick: 1, standard: 1, full: 1}}\n"),
+        HasSubstr("comprehensive"));
+    std::string zero = cost;
+    replaceOnce(zero, "quick: 32", "quick: 0");
+    EXPECT_THAT(withKeys(axes + zero), HasSubstr("cost.limits.quick must be at least 1"));
+    std::string falling = cost;
+    replaceOnce(falling, "comprehensive: 512", "comprehensive: 63");
+    EXPECT_THAT(withKeys(axes + falling),
+                HasSubstr("cost limit of tier comprehensive is smaller than the tier below it"));
+    std::string unknown = cost;
+    replaceOnce(unknown, "S * H", "S * Q");
+    EXPECT_THAT(withKeys(axes + unknown), HasSubstr("cost reads unknown variable 'Q'"));
+    std::string strides = cost;
+    replaceOnce(strides, "S * H", "strides(perm, 0, 1)");
+    EXPECT_NE(withKeys(axes + strides), "no error");
+}
+
+TEST(TestModelRunnerShapes, ShapesOnlyValuesAreDeadInTheModelAndLiveInTheView)
+{
+    const mr::Model model = mr::parseModel(shapeModelText(), "unit");
+    EXPECT_TRUE(deadIn(model, "heads", "few"));
+    EXPECT_TRUE(deadIn(model, "heads", "lots"));
+    EXPECT_TRUE(deadIn(model, "size_class", "huge"));
+    EXPECT_TRUE(deadIn(model, "layout", "bsdh"));
+    EXPECT_FALSE(deadIn(model, "heads", "one"));
+
+    const mr::Model view = mr::detail::shapesView(model);
+    EXPECT_FALSE(deadIn(view, "heads", "few"));
+    EXPECT_TRUE(deadIn(view, "heads", "lots"));
+    EXPECT_FALSE(deadIn(view, "size_class", "huge"));
+    EXPECT_FALSE(deadIn(view, "size_class", "large"));
+    EXPECT_FALSE(deadIn(view, "dtype", "fp32"));
+    EXPECT_TRUE(deadIn(view, "layout", "bsdh"));
+}
+
+TEST(TestModelRunnerShapes, ViewKeepsNonShapeAxesAtTheBase)
+{
+    const mr::Model model = mr::parseModel(shapeModelText(), "unit");
+    const auto live = [](const mr::Model& m, const std::string& axis) {
+        std::vector<std::string> out;
+        const auto a = static_cast<std::size_t>(m.axisIndex(axis));
+        for(std::size_t v = 0; v < m.axes[a].values.size(); ++v)
+        {
+            if(!m.dead[a][v])
+            {
+                out.push_back(m.axes[a].values[v].id);
+            }
+        }
+        return out;
+    };
+    using Ids = std::vector<std::string>;
+    const mr::Model view = mr::detail::shapesView(model);
+    EXPECT_EQ(live(view, "layout"), (Ids{"bhsd"}));
+    EXPECT_EQ(live(view, "mask"), (Ids{"absent"}));
+    EXPECT_EQ(live(view, "mask_kind"), (Ids{"causal"}));
+    EXPECT_EQ(live(view, "heads"), (Ids{"one", "many", "few"}));
+    EXPECT_EQ(live(view, "size_class"), (Ids{"small", "large", "huge"}));
+
+    const mr::Case masked = model.baseCase("masked");
+    const mr::Model maskedView = mr::detail::shapesView(model, masked);
+    EXPECT_EQ(live(maskedView, "mask"), (Ids{"present"}));
+    EXPECT_EQ(live(maskedView, "mask_kind"), (Ids{"causal"}));
+
+    const mr::Case base = model.baseCase();
+    const mr::detail::CaseBuilder builder(view, base);
+    mr::Case c;
+    ASSERT_TRUE(builder.buildWithRetries(
+        {{model.axisIndex("heads"), valueOf(model, "heads", "few")},
+         {model.axisIndex("size_class"), valueOf(model, "size_class", "huge")}},
+        mr::detail::BuildLimits{},
+        4,
+        c));
+    for(const char* axis : {"layout", "mask", "mask_kind"})
+    {
+        const auto a = static_cast<std::size_t>(model.axisIndex(axis));
+        EXPECT_EQ(c[a], base[a]) << axis;
+    }
+}
+
+TEST(TestModelRunnerShapes, OtherGeneratorsNeverEmitAShapesOnlyValue)
+{
+    const mr::Model model = mr::parseModel(shapeModelText(), "unit");
+    for(const char* name : GENERATORS)
+    {
+        SCOPED_TRACE(name);
+        auto generator = mr::makeGenerator(name, model, model.baseCase());
+        mr::Case c;
+        int cases = 0;
+        for(; cases < 400 && generator->next(c); ++cases)
+        {
+            for(std::size_t a = 0; a < model.axes.size(); ++a)
+            {
+                if(c[a] != mr::INACTIVE)
+                {
+                    EXPECT_FALSE(model.axes[a].values[static_cast<std::size_t>(c[a])].shapesOnly)
+                        << mr::caseValues(model, c);
+                }
+            }
+        }
+        EXPECT_GT(cases, 10);
+    }
+}
+
+TEST(TestModelRunnerShapes, CostEvaluatesFromVariables)
+{
+    const mr::Model model = mr::parseModel(shapeModelText(), "unit");
+    mr::Case c = model.baseCase();
+    EXPECT_EQ(mr::caseCost(model, c), 8 * 4);
+    c[static_cast<std::size_t>(model.axisIndex("heads"))] = valueOf(model, "heads", "one");
+    EXPECT_EQ(mr::caseCost(model, c), 8 * 1);
+    c[static_cast<std::size_t>(model.axisIndex("heads"))] = valueOf(model, "heads", "few");
+    c[static_cast<std::size_t>(model.axisIndex("size_class"))]
+        = valueOf(model, "size_class", "huge");
+    EXPECT_EQ(mr::caseCost(model, c), 128 * 2);
+    const mr::Model plain = mr::parseModel(modelText(), "unit");
+    EXPECT_THROW(mr::caseCost(plain, plain.baseCase()), std::runtime_error);
+}
+
+TEST(TestModelRunnerShapes, GroupIsOneSettingAndOneContextOfItsValidCombinations)
+{
+    const mr::Model model = mr::parseModel(shapeModelText(), "unit");
+    const mr::Model view = mr::detail::shapesView(model);
+    const int dtype = model.axisIndex("dtype");
+    const int dtypeOut = model.axisIndex("dtype_out");
+    const int setting = view.settingOfAxis[static_cast<std::size_t>(dtype)];
+    ASSERT_EQ(setting, view.settingOfAxis[static_cast<std::size_t>(dtypeOut)]);
+
+    std::set<std::pair<std::string, std::string>> combinations;
+    for(const auto& value : mr::detail::settingValues(view, model.baseCase(), setting))
+    {
+        ASSERT_EQ(value.size(), 2u);
+        ASSERT_EQ(value[0].first, dtype);
+        ASSERT_EQ(value[1].first, dtypeOut);
+        const auto& dtypes = model.axes[static_cast<std::size_t>(dtype)].values;
+        const auto& outs = model.axes[static_cast<std::size_t>(dtypeOut)].values;
+        EXPECT_TRUE(combinations
+                        .emplace(dtypes[static_cast<std::size_t>(value[0].second)].id,
+                                 outs[static_cast<std::size_t>(value[1].second)].id)
+                        .second);
+    }
+    using Pairs = std::set<std::pair<std::string, std::string>>;
+    EXPECT_EQ(combinations,
+              (Pairs{{"bf16", "bf16"},
+                     {"bf16", "fp32"},
+                     {"fp16", "bf16"},
+                     {"fp32", "bf16"},
+                     {"fp32", "fp32"}}));
+
+    EXPECT_EQ(mr::detail::contextSettings(view), (std::vector<int>{setting}));
+    std::string both = SHAPE_KEYS;
+    replaceOnce(both, "shape_contexts: [dtype_out]", "shape_contexts: [dtype_out, heads, dtype]");
+    const mr::Model bothModel = mr::parseModel(shapeModelText(both), "unit");
+    const mr::Model bothView = mr::detail::shapesView(bothModel);
+    EXPECT_EQ(mr::detail::contextSettings(bothView),
+              (std::vector<int>{
+                  setting,
+                  bothView.settingOfAxis[static_cast<std::size_t>(bothModel.axisIndex("heads"))]}));
+
+    std::string quickOnly = shapeModelText();
+    replaceOnce(quickOnly,
+                "{id: dtypes, axes: [dtype, dtype_out]}",
+                "{id: dtypes, tiers: [quick], axes: [dtype, dtype_out]}");
+    const mr::Model tiered = mr::parseModel(quickOnly, "unit");
+    const mr::Model quickView = mr::detail::shapesView(mr::modelForTier(tiered, 0));
+    const mr::Model standardView = mr::detail::shapesView(mr::modelForTier(tiered, 1));
+    EXPECT_EQ(mr::detail::contextSettings(quickView),
+              (std::vector<int>{quickView.settingOfAxis[static_cast<std::size_t>(dtype)]}));
+    EXPECT_EQ(mr::detail::contextSettings(standardView),
+              (std::vector<int>{standardView.settingOfAxis[static_cast<std::size_t>(dtypeOut)]}));
+    EXPECT_NE(standardView.settingOfAxis[static_cast<std::size_t>(dtype)],
+              standardView.settingOfAxis[static_cast<std::size_t>(dtypeOut)]);
 }

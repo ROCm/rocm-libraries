@@ -177,4 +177,14 @@ std::string CaseScope::binding(const Binding& def) const
     return std::to_string(def.expr->evaluate([this](const std::string& n) { return variable(n); }));
 }
 
+std::int64_t caseCost(const Model& model, const Case& c)
+{
+    if(!model.cost)
+    {
+        throw std::runtime_error("model " + model.operation + " has no cost");
+    }
+    const CaseScope scope(model, c);
+    return model.cost->evaluate([&scope](const std::string& n) { return scope.variable(n); });
+}
+
 } // namespace hipdnn_integration_tests::model_runner
