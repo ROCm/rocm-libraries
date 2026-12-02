@@ -872,7 +872,8 @@ std::optional<ConvLaunch> aotKernelFits(const Engine& engine,
         return std::nullopt;
     }
     if(const auto* direct = std::get_if<conv::DirectInstance>(&*prepared.instance);
-       direct && direct->variant == conv::DirectVariant::WIN && !engine.windowedDepthwise)
+       direct != nullptr && direct->variant == conv::DirectVariant::WIN
+       && !engine.windowedDepthwise)
     {
         return std::nullopt;
     }

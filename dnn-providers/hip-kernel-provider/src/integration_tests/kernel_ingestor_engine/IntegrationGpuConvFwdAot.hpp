@@ -127,7 +127,7 @@ inline std::shared_ptr<Graph> buildConvGraph(DataType dtype,
         .set_intermediate_data_type(dtype)
         .set_compute_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(1)
         .set_name("X")
         .set_dim({problem.n, problem.c, problem.hi, problem.wi})
@@ -142,7 +142,7 @@ inline std::shared_ptr<Graph> buildConvGraph(DataType dtype,
         .set_data_type(dtype);
     // Filter [K, C/groups, Y, X] stored channels-last (KYXC over the group's channels).
     const auto cpg = problem.c / problem.groups;
-    auto w = std::make_shared<TensorAttributes>();
+    const auto w = std::make_shared<TensorAttributes>();
     w->set_uid(2)
         .set_name("W")
         .set_dim({problem.k, cpg, problem.y, problem.x})
@@ -155,7 +155,7 @@ inline std::shared_ptr<Graph> buildConvGraph(DataType dtype,
         .set_stride({problem.strideH, problem.strideW})
         .set_dilation({problem.dilationH, problem.dilationW})
         .set_convolution_mode(ConvolutionMode::CROSS_CORRELATION);
-    auto y = graph->conv_fprop(x, w, attributes);
+    const auto y = graph->conv_fprop(x, w, attributes);
     // The frontend infers output dims/strides from the channels-last input.
     y->set_uid(3).set_name("Y").set_output(true).set_data_type(dtype);
     return graph;
@@ -521,7 +521,7 @@ protected:
             ASSERT_NO_FATAL_FAILURE(recreateHandle());
             recorder.clearLogs();
 
-            auto served = buildGraph(variant.dtype, variant.problem);
+            const auto served = buildGraph(variant.dtype, variant.problem);
             ASSERT_NO_FATAL_FAILURE(buildAndCompile(*served, knobs));
             const auto kernel = ingestor::toString(pinned.front().kernelId);
             EXPECT_TRUE(recorder.hasLogContaining("served kernel " + kernel + " at rank 0"))
@@ -573,8 +573,8 @@ protected:
             return {};
         }
         const ScopedPluginLogCapture capture(this);
-        auto& recorder = capture.recorder();
-        auto graph = buildGraph(dtype, problem);
+        const auto& recorder = capture.recorder();
+        const auto graph = buildGraph(dtype, problem);
         buildAndCompile(*graph, knobs);
         if(HasFatalFailure())
         {
@@ -632,7 +632,7 @@ protected:
                 continue;
             }
             recorder.clearLogs();
-            auto forced = buildGraph(variant.dtype, variant.problem);
+            const auto forced = buildGraph(variant.dtype, variant.problem);
             ASSERT_NO_FATAL_FAILURE(
                 buildAndCompile(*forced, {kernelFamilyKnob(family), disableBenchmarkingKnob()}));
             EXPECT_TRUE(recorder.hasLogContaining("at rank 0 from " + candidateCount(count) + " ("
@@ -657,8 +657,8 @@ protected:
         _candidateLimit.setValue(std::to_string(TOP_BY_SCORE));
         {
             const ScopedPluginLogCapture capture(this);
-            auto& recorder = capture.recorder();
-            auto graph = buildGraph(variant.dtype, variant.problem);
+            const auto& recorder = capture.recorder();
+            const auto graph = buildGraph(variant.dtype, variant.problem);
             ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, knobs));
             EXPECT_TRUE(recorder.hasLogContaining("will benchmark " + candidateCount(topCount)
                                                   + " (" + std::to_string(catalog)
@@ -754,7 +754,7 @@ protected:
             << recorder.getRecordedLogsAsString();
 
         recorder.clearLogs();
-        auto recreated = buildGraph(variant.dtype, variant.problem);
+        const auto recreated = buildGraph(variant.dtype, variant.problem);
         ASSERT_NO_FATAL_FAILURE(buildAndCompile(*recreated, {enableBenchmarkingKnob()}));
         const auto count = std::to_string(capped);
         EXPECT_TRUE(recorder.hasLogContaining("served kernel " + winner + " at rank 0"))
@@ -789,7 +789,7 @@ protected:
             // Benchmarking one candidate writes the graph's record key.
             _candidateLimit.setValue("1");
             {
-                auto measuredGraph = buildGraph(graph.dtype, graph.problem);
+                const auto measuredGraph = buildGraph(graph.dtype, graph.problem);
                 ASSERT_NO_FATAL_FAILURE(buildAndCompile(*measuredGraph, knobs));
                 ASSERT_NO_FATAL_FAILURE(
                     executeAndVerifyStorage(*measuredGraph, graph.dtype, seed++));

@@ -15,12 +15,14 @@ namespace hip_kernel_provider::kernel_ingestor_engine::integration
 
 using namespace conv_fwd_aot_test;
 
-namespace
-{
-
 // Each engine's suites compile only where that engine ships: HKP_TEST_GFX950_CONV_FWD_AOT
 // for the AOT-instance engine and HKP_TEST_GFX950_CONV_FWD_AOT_SEED for its test-only seed
 // (src/integration_tests/CMakeLists.txt). The suites are IntegrationGpuConvFwdAot.hpp's.
+#if defined(HKP_TEST_GFX950_CONV_FWD_AOT) || defined(HKP_TEST_GFX950_CONV_FWD_AOT_SEED)
+
+namespace
+{
+
 constexpr FwdAotTarget GFX950_TARGET{"hipkernel:Gfx950ConvFwdAot",
                                      "gfx950",
                                      "gfx950_conv_fwd_aot",
@@ -28,8 +30,6 @@ constexpr FwdAotTarget GFX950_TARGET{"hipkernel:Gfx950ConvFwdAot",
                                      "gfx950_conv_fwd"};
 
 } // namespace
-
-#if defined(HKP_TEST_GFX950_CONV_FWD_AOT) || defined(HKP_TEST_GFX950_CONV_FWD_AOT_SEED)
 
 // ---- The AOT-instance engines' graphs ----
 //

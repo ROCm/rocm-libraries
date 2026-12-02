@@ -1193,7 +1193,7 @@ _GFX942_SAMPLE_ROW = re.compile(
 )
 
 
-def test_gfx942_unit_suite_selection_cases_are_the_python_runtime_candidates():
+def test_gfx942_unit_suite_selection_cases_are_the_python_runtime_candidates(catalogs):
     """TestGfx942ConvFwdAotSelection.cpp checks the gfx942 engine's selection over a sample
     of its catalog's implicit-GEMM instances (group-merged ones included) against stated
     row indices; they must be what gfx942_conv_fwd_aot_runtime_candidates picks from the
@@ -1221,11 +1221,10 @@ def test_gfx942_unit_suite_selection_cases_are_the_python_runtime_candidates():
             )  # fmt: skip
         )
     cases = _CASE_ROW.findall(text)
-    assert (
-        len(specs) >= 14 and len(cases) >= 15
-    ), "keep one sample row and case per line"
+    assert len(specs) >= 8 and len(cases) >= 13, "keep one sample row and case per line"
     # The sample holds every merge degree the gfx942 catalog ships.
-    assert {s.group_merge for s in specs} >= {1, 4, 16, 32}
+    shipped = {s.group_merge for s in catalogs["gfx942"] if not s.is_direct}
+    assert {s.group_merge for s in specs} >= shipped
     for problem, stated in cases:
         values = tuple(int(v) for v in problem.split(","))
         selected = gfx942_conv_fwd_aot_runtime_candidates(

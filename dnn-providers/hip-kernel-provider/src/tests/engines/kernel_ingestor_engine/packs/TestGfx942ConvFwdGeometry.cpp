@@ -191,8 +191,10 @@ public:
             {
                 if(found == _served.end() || !found->second[i])
                 {
-                    mismatches.add(what + " serves " + dtype + " instance " + std::to_string(i)
-                                   + " (" + dtypeEntries[i].kind() + ") on no row");
+                    std::string message = what;
+                    message += " serves " + dtype + " instance " + std::to_string(i) + " ("
+                               + dtypeEntries[i].kind() + ") on no row";
+                    mismatches.add(message);
                 }
             }
         }

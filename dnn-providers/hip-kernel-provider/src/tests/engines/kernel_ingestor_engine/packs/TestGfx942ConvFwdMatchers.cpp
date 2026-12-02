@@ -287,6 +287,25 @@ TEST(TestGfx942ConvFwdGraphMatcher, EachEngineMatchesItsOwnArchitectureOnly)
     }
 }
 
+TEST(TestGfx942ConvFwdGraphMatcher, RefusesTensorsOtherThanHalfOrBfloat16)
+{
+    // The kernels read two-byte elements and the kernel matcher maps every non-HALF graph to
+    // its bf16 instances, so the graph match itself must refuse any other storage type.
+    registerNativeIngestorSymbols();
+    for(const auto& shape : {denseShape(32, 32, 14, 14), depthwiseShape(64, 14, 14, 3, 1, 1)})
+    {
+        for(const auto dtype : {data_objects::DataType::FLOAT,
+                                data_objects::DataType::DOUBLE,
+                                data_objects::DataType::INT8,
+                                data_objects::DataType::FP8_E4M3})
+        {
+            const auto fixture = fixtureOf(shape, dtype);
+            EXPECT_FALSE(matchesGraph(GFX942_CONV_FWD_AOT, fixture.context()))
+                << "data type " << static_cast<int>(dtype);
+        }
+    }
+}
+
 TEST(TestGfx942ConvFwdKernelMatcher, EachEngineServesItsOwnDeviceOnly)
 {
     // An instance both engines' metadata describe serves the graph through either engine's

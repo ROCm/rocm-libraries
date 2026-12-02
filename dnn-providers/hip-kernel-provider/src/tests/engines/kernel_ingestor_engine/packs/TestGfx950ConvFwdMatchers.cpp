@@ -29,7 +29,6 @@ namespace
 using namespace hip_kernel_provider::kernel_ingestor_engine::testing;
 using namespace hipdnn_plugin_sdk::ingestor;
 using namespace hip_kernel_provider::kernel_ingestor_engine::conv_fwd_aot_test;
-namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
 
 KernelDefinition smokeKernel(int64_t tileK = 64, const std::string& dtype = "fp16")
 {

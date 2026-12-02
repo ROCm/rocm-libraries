@@ -33,7 +33,6 @@ using namespace hip_kernel_provider::kernel_ingestor_engine::testing;
 using namespace hipdnn_plugin_sdk::ingestor;
 using namespace hip_kernel_provider::kernel_ingestor_engine::conv_fwd_aot_test;
 namespace conv = hip_kernel_provider::kernel_ingestor_engine::gfx950_conv_fwd;
-namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
 
 constexpr const char* AOT_GRAPH_MATCHER = "hipkernel.gfx950_conv_fwd_aot.graph_match";
 constexpr const char* AOT_KERNEL_MATCHER = "hipkernel.gfx950_conv_fwd_aot.kernel_match";

@@ -53,22 +53,14 @@ struct Gfx942Sample
 const std::vector<Gfx942Sample>& gfx942Sample()
 {
     static const std::vector<Gfx942Sample> s_sample{
-        {{"cshuffle", {8, 8, 8, 16, 16, 32, 1, 1, 16, 16, 16}, "mem", {0, 0, 0, 0}}, 1},
-        {{"cshuffle", {8, 8, 4, 16, 16, 64, 1, 1, 16, 16, 16}, "mem", {0, 0, 0, 0}}, 1},
-        {{"cshuffle", {8, 8, 1, 16, 16, 64, 1, 1, 16, 16, 16}, "mem", {1, 0, 0, 0}}, 1},
-        {{"cshuffle", {4, 4, 8, 64, 16, 16, 1, 1, 16, 16, 16}, "mem", {0, 0, 0, 0}}, 1},
-        {{"cshuffle", {4, 4, 4, 32, 16, 32, 2, 1, 16, 16, 16}, "mem", {0, 0, 0, 0}}, 1},
-        {{"cshuffle", {2, 2, 8, 64, 64, 64, 4, 2, 16, 16, 16}, "mem", {1, 0, 0, 0}}, 1},
-        {{"cshuffle", {2, 2, 2, 32, 32, 16, 2, 1, 16, 16, 16}, "mem", {0, 0, 0, 0}}, 1},
-        {{"cshuffle", {1, 1, 8, 32, 16, 16, 2, 1, 16, 16, 16}, "mem", {0, 0, 0, 0}}, 1},
-        {{"cshuffle", {1, 1, 1, 32, 32, 64, 2, 2, 16, 16, 16}, "mem", {0, 0, 0, 0}}, 1},
-        {{"default", {8, 8, 1, 16, 32, 64, 1, 2, 16, 16, 16}, "mem", {1, 0, 0, 0}}, 1},
-        {{"default", {1, 1, 1, 32, 32, 32, 2, 2, 16, 16, 16}, "mem", {0, 0, 0, 0}}, 1},
-        {{"cshuffle", {0, 0, 0, 32, 16, 64, 2, 1, 16, 16, 16}, "mem", {0, 0, 0, 0}}, 4},
-        {{"cshuffle", {0, 0, 0, 32, 16, 32, 2, 1, 16, 16, 16}, "mem", {0, 0, 0, 0}}, 16},
-        {{"cshuffle", {0, 0, 0, 128, 32, 64, 2, 2, 16, 16, 16}, "mem", {0, 0, 0, 0}}, 32},
+        {{"cshuffle", {8, 8, 8, 32, 64, 64, 2, 2, 16, 16, 16}, "mem", {1, 0, 0, 0}}, 1},
+        {{"cshuffle", {1, 1, 8, 128, 64, 16, 4, 1, 32, 32, 8}, "mem", {0, 0, 0, 0}}, 1},
+        {{"cshuffle", {8, 8, 1, 32, 16, 64, 1, 1, 16, 16, 16}, "mem", {0, 0, 0, 0}}, 1},
+        {{"cshuffle", {0, 0, 0, 64, 16, 32, 2, 1, 16, 16, 16}, "compv4", {0, 0, 0, 0}}, 4},
+        {{"default", {8, 8, 1, 128, 16, 64, 2, 1, 16, 16, 16}, "compv4", {0, 0, 0, 0}}, 1},
+        {{"cshuffle", {0, 0, 0, 128, 16, 32, 2, 1, 16, 16, 16}, "compv3", {0, 0, 0, 0}}, 16},
         {{"cshuffle", {8, 8, 8, 64, 32, 32, 2, 1, 16, 16, 16}, "compv3", {0, 0, 0, 0}}, 1},
-        {{"cshuffle", {8, 8, 8, 256, 128, 64, 4, 2, 32, 32, 8}, "compv4", {0, 0, 0, 0}}, 1},
+        {{"cshuffle", {8, 8, 8, 64, 128, 32, 1, 2, 16, 16, 16}, "compv4", {0, 0, 0, 0}}, 1},
     };
     return s_sample;
 }
@@ -86,25 +78,19 @@ struct SelectionCase
 const std::vector<SelectionCase>& gfx942SelectionCases()
 {
     static const std::vector<SelectionCase> s_cases{
-        {{2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {0, 14, 15}},
-        {{2, 3, 32, 32, 32, 7, 7, 2, 2, 3, 3, 1, 1, 1}, {7}},
-        {{2, 32, 5, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {2, 9}},
-        {{2, 16, 12, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {1}},
-        {{2, 12, 24, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {3}},
-        {{2, 4, 12, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {4}},
-        {{2, 6, 16, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {5}},
-        {{2, 6, 10, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {6}},
-        {{2, 12, 20, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 4}, {8, 10}},
-        {{2, 24, 24, 14, 14, 1, 1, 1, 1, 0, 0, 1, 1, 3}, {0, 14, 15}},
-        {{2, 16, 24, 17, 19, 3, 3, 2, 2, 2, 2, 2, 2, 1}, {0, 14, 15}},
-        {{2, 32, 32, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 32}, {8, 10, 11, 12, 13}},
-        {{2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 64}, {8, 10, 11, 12, 13}},
-        {{2, 24, 24, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 24}, {8, 10, 11}},
-        {{1, 48, 48, 9, 9, 5, 5, 2, 2, 2, 2, 1, 1, 48}, {8, 10, 11, 12}},
-        {{2, 20, 20, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 20}, {8, 10, 11}},
-        {{2, 64, 128, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 64}, {8, 10}},
-        {{2, 128, 128, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 64}, {6}},
-        {{32, 8, 8, 192, 192, 1, 1, 1, 1, 0, 0, 1, 1, 1}, {14, 15}},
+        {{2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {0, 6, 7}},
+        {{2, 3, 32, 32, 32, 7, 7, 2, 2, 3, 3, 1, 1, 1}, {1}},
+        {{2, 32, 5, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {2, 4}},
+        {{2, 16, 12, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {2, 4}},
+        {{2, 12, 24, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {1}},
+        {{2, 6, 16, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {1}},
+        {{2, 24, 24, 14, 14, 1, 1, 1, 1, 0, 0, 1, 1, 3}, {0, 6, 7}},
+        {{2, 16, 24, 17, 19, 3, 3, 2, 2, 2, 2, 2, 2, 1}, {0, 6, 7}},
+        {{2, 32, 32, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 32}, {3, 5}},
+        {{2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 64}, {3, 5}},
+        {{2, 24, 24, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 24}, {3}},
+        {{1, 48, 48, 9, 9, 5, 5, 2, 2, 2, 2, 1, 1, 48}, {3, 5}},
+        {{2, 20, 20, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 20}, {3}},
     };
     return s_cases;
 }
@@ -196,9 +182,9 @@ TEST(TestGfx942ConvFwdAotSelection, SelectsWhatTheRuntimeSelectionRunsOverTheSam
 
 TEST(TestGfx942ConvFwdAotSelection, KeepsEveryServingDirectAndMergedInstance)
 {
-    // Depthwise 3x3 over 32 groups: the direct instance, the scalar implicit-GEMM ones and
-    // every merge degree dividing 32 serve; the widest (1/1/1) leaves the scalar ones, and
-    // the direct and merged instances all stay.
+    // Depthwise 3x3 over 32 groups: the direct instance and every merge degree dividing 32
+    // serve (the catalog's unmerged implicit-GEMM instances read 8- or 1-channel vectors a
+    // one-channel group cannot feed), and the direct and merged instances all stay.
     std::vector<KernelDefinition> kernels{directSampleKernel()};
     for(auto& kernel : gfx942Kernels())
     {
@@ -209,7 +195,7 @@ TEST(TestGfx942ConvFwdAotSelection, KeepsEveryServingDirectAndMergedInstance)
     std::vector<size_t> selected;
     const auto serving = serveAndSelect(GFX942_FWD, fixture.context(), kernels, selected);
     // Row r of gfx942Sample() is kernel r + 1 here.
-    EXPECT_EQ(selected, (std::vector<size_t>{0, 9, 11, 12, 13, 14}));
+    EXPECT_EQ(selected, (std::vector<size_t>{0, 4, 6}));
     EXPECT_EQ(serving, selected);
 }
 
@@ -290,7 +276,7 @@ TEST(TestGfx942ConvFwdAotSelection, PreparedKernelsAndTheBoundProblemDecideAsThe
     {
         plain.push_back(std::move(kernel));
     }
-    const auto merged = gfx942SampleKernel(gfx942Sample()[12]);
+    const auto merged = gfx942SampleKernel(gfx942Sample()[5]);
     ASSERT_EQ(merged.metadata.at("group_merge"), MetadataValue(int64_t{16}));
     plain.push_back(merged);
     plain.back().metadata["vector_size_c"] = int64_t{1};

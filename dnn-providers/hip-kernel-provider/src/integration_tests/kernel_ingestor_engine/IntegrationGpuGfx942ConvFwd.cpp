@@ -15,8 +15,9 @@
 // The engine ships the gfx942 forward instance list
 // (IngestorGenerator/configs/gfx942_conv_fwd_aot_{fp16,bf16}.instances.json): per dtype
 // implicit-GEMM instances over the mem, compv3 and compv4 pipelines, group-merged depthwise
-// ones (merge degrees 4, 16 and 32), and the std, spatial, tiled, col, grouped and
-// non-grouped (16x16x16 and 32x32x8 MFMA atoms) direct kernels. Each is built once against
+// ones (merge degrees 4 and 16), and the std, spatial, tiled, col, grouped, grouped-halo
+// (those two in fp16 only), non-grouped (16x16x16 and 32x32x8 MFMA atoms) and split-C
+// non-grouped direct kernels. Each is built once against
 // rocKE's probe problem and matched to a graph by capability. The suites are
 // IntegrationGpuConvFwdAot.hpp's: per graph and dtype the shipped-catalog trio, and per
 // dtype a walk that runs every shipped instance on a graph it is selected for.
