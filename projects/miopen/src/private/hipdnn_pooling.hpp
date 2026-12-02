@@ -37,10 +37,15 @@ namespace hipdnn {
 // 5. miopenStatusNotImplemented when no MIOpen solver applies: a pooling mode
 //    MIOpen does not know, x or y not FLOAT, HALF or BFLOAT16, x and y of
 //    different types, or max pooling backward in mask mode on 5-D tensors.
+// 6. Backward only: miopenStatusUnknownError for an index type MIOpen does not
+//    define, once a solver applies, for every pooling mode.
 //
 // The wrapper also returns miopenStatusBadParm where MIOpen would read or write
 // out of bounds or dereference null, so there is no MIOpen status to match:
-// - a pooling descriptor whose dimension count is not two below the tensors';
+// - a pooling descriptor whose dimension count is not two below the tensors'. MIOpen does not
+//   check it: a smaller descriptor is read out of bounds, a larger one in bounds with its
+//   leading entries taken as the spatial ones. On forward this comes after the index checks
+//   above, so a call with both faults gets MIOpen's status;
 // - a null alpha, beta, x, y, dy or dx, or a null workSpace on max pooling
 //   backward;
 // - a window or stride below 1, or a negative pad;

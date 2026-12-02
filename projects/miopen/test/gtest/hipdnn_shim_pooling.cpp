@@ -16,9 +16,11 @@
 //     (Declined). Natively these are served, so each one is a recorded divergence;
 //   - one plan-key case per key field (PlanKey).
 //
-// Not covered, because MIOpen has no defined behavior to compare with: a null alpha, beta, x, y,
-// dy, dx or workspace, a pooling descriptor of another rank than the tensors, and a window or
-// stride below 1. Those return BadParm from the forwarded path only (WrapperOnly).
+// Not covered, because MIOpen has no status to compare with: a null alpha, beta, x, y, dy, dx or
+// workspace, a pooling descriptor of another rank than the tensors (MIOpen does not check it:
+// a smaller one is read out of bounds and a larger one is read in bounds, so a call that means
+// something else would be served), and a window or stride below 1. Those return BadParm from
+// the forwarded path only (WrapperOnly).
 
 #include "hipdnn_shim_helpers.hpp"
 
@@ -918,6 +920,42 @@ struct RawCall
         handle.Finish();
         return result;
     }
+
+    // Backward: x and y in type T, dy and dx in type D, as MIOpen reads them.
+    template <class T, class D = T>
+    static hs::CallResult Backward(miopenPoolingDescriptor_t pool,
+                                   tensor<T>& x,
+                                   tensor<T>& y,
+                                   tensor<D>& dy,
+                                   tensor<D>& dx,
+                                   const void* alpha,
+                                   const void* beta)
+    {
+        auto&& handle             = get_handle();
+        miopenHandle_t handle_ptr = &handle;
+        auto x_dev                = handle.Write(x.data);
+        auto y_dev                = handle.Write(y.data);
+        auto dy_dev               = handle.Write(dy.data);
+        auto dx_dev               = handle.Write(dx.data);
+        Workspace ws(4096);
+        const auto result = hs::CaptureCall([&] {
+            return miopenPoolingBackward(handle_ptr,
+                                         pool,
+                                         alpha,
+                                         &y.desc,
+                                         y_dev.get(),
+                                         &dy.desc,
+                                         dy_dev.get(),
+                                         &x.desc,
+                                         x_dev.get(),
+                                         beta,
+                                         &dx.desc,
+                                         dx_dev.get(),
+                                         ws.ptr());
+        });
+        handle.Finish();
+        return result;
+    }
 };
 
 constexpr float kTwo = 2.0f;
@@ -974,11 +1012,50 @@ TEST(GPU_HipdnnShimPoolStatus_FP32, StatusMatchesMiopen)
             miopenStatusUnknownError);
     }
 
+    // The same first checks on backward: alpha and beta, then the rank of dy, each before the
+    // solver search, which would say NotImplemented for double.
+    {
+        expect_status(
+            "backward-alpha-not-one",
+            RawCall::Backward(avg.pool.handle, avg.x, avg.y, avg.dy, avg.dx, &kTwo, &hs::kZero),
+            miopenStatusUnknownError);
+        expect_status(
+            "backward-beta-not-zero",
+            RawCall::Backward(avg.pool.handle, avg.x, avg.y, avg.dy, avg.dx, &hs::kOne, &hs::kOne),
+            miopenStatusUnknownError);
+        expect_status("backward-alpha-before-solver",
+                      RawCall::Backward(avg_double.pool.handle,
+                                        avg_double.x,
+                                        avg_double.y,
+                                        avg_double.dy,
+                                        avg_double.dx,
+                                        &kTwo,
+                                        &hs::kZero),
+                      miopenStatusUnknownError);
+        tensor<double> bx3{std::vector<std::size_t>{2, 4, 8}};
+        tensor<double> by3{std::vector<std::size_t>{2, 4, 4}};
+        tensor<double> bdy3{std::vector<std::size_t>{2, 4, 4}};
+        tensor<double> bdx3{std::vector<std::size_t>{2, 4, 8}};
+        expect_status(
+            "backward-rank-before-solver",
+            RawCall::Backward(avg_double.pool.handle, bx3, by3, bdy3, bdx3, &hs::kOne, &hs::kZero),
+            miopenStatusUnknownError);
+        expect_status("backward-double-has-no-solver",
+                      RawCall::Backward(avg_double.pool.handle,
+                                        avg_double.x,
+                                        avg_double.y,
+                                        avg_double.dy,
+                                        avg_double.dx,
+                                        &hs::kOne,
+                                        &hs::kZero),
+                      miopenStatusNotImplemented);
+    }
+
     // Max pooling that keeps its index: the index must count the positions, and a workspace is
     // required. Both come before the solver search.
     {
         PoolCase wide = SmallCase();
-        wide.dims     = {1, 2, 16, 16}; // 256 positions, one more than a uint8 index counts
+        wide.dims     = {1, 2, 16, 16}; // 256 positions; a uint8 index counts at most 254
         PoolData<float> image;
         ASSERT_NO_FATAL_FAILURE(
             image.Init(wide, miopenIndexUint8, miopenPoolingWorkspaceIndexImage));
@@ -1026,6 +1103,36 @@ TEST(GPU_HipdnnShimPoolStatus_FP32, StatusMatchesMiopen)
                       RawCall::Forward(double_wide.pool.handle,
                                        double_wide.x,
                                        double_wide.y,
+                                       &hs::kOne,
+                                       &hs::kZero,
+                                       true,
+                                       true),
+                      miopenStatusUnknownError);
+
+        // MIOpen does not check the descriptor's rank, so a call that also has an index fault
+        // fails on the index first, with UnknownError. A 3-D descriptor over 4-D tensors.
+        PoolData<float> rank_mismatch;
+        ASSERT_NO_FATAL_FAILURE(
+            rank_mismatch.Init(SmallCase3D(), miopenIndexUint8, miopenPoolingWorkspaceIndexImage));
+        PoolData<float> flat_max;
+        ASSERT_NO_FATAL_FAILURE(
+            flat_max.Init(SmallCase(), miopenIndexUint8, miopenPoolingWorkspaceIndexImage));
+        expect_status("descriptor-rank-null-workspace",
+                      RawCall::Forward(rank_mismatch.pool.handle,
+                                       flat_max.x,
+                                       flat_max.y,
+                                       &hs::kOne,
+                                       &hs::kZero,
+                                       true,
+                                       false),
+                      miopenStatusUnknownError);
+        PoolData<float> flat_wide;
+        ASSERT_NO_FATAL_FAILURE(
+            flat_wide.Init(wide, miopenIndexUint8, miopenPoolingWorkspaceIndexImage));
+        expect_status("descriptor-rank-index-range",
+                      RawCall::Forward(rank_mismatch.pool.handle,
+                                       flat_wide.x,
+                                       flat_wide.y,
                                        &hs::kOne,
                                        &hs::kZero,
                                        true,
@@ -1241,8 +1348,9 @@ TEST(GPU_HipdnnShimPoolDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason)
 
 // ---------------------------------------------------------------------------
 // What no MIOpen status covers: the forwarded path answers BadParm where MIOpen would dereference
-// null or read out of bounds. With forwarding off those calls would crash MIOpen, so this
-// asserts nothing then.
+// null, read out of bounds, or serve a descriptor of another rank as if it were the right one.
+// With forwarding off those calls would crash MIOpen or run something else, so this asserts
+// nothing then.
 
 TEST(GPU_HipdnnShimPoolWrapperOnly_FP32, BadArgumentsAreRejectedWithBadParm)
 {
@@ -1347,6 +1455,117 @@ TEST(GPU_HipdnnShimPoolWrapperOnly_FP32, BadArgumentsAreRejectedWithBadParm)
         });
         expect_bad("descriptor-rank", result, "two dimensions fewer");
     }
+
+    // A window or stride below 1, or a pad below 0, would divide by zero or index out of bounds
+    // in MIOpen. The y is the one the valid problem derives, so only the descriptor differs.
+    {
+        PoolData<float> valid;
+        ASSERT_NO_FATAL_FAILURE(valid.Init(
+            SmallCase(miopenPoolingAverage), miopenIndexUint8, miopenPoolingWorkspaceIndexImage));
+        const auto run = [&](const char* name,
+                             std::vector<int> window,
+                             std::vector<int> pads,
+                             std::vector<int> strides) {
+            OwnedPooling bad;
+            ASSERT_EQ(miopenCreatePoolingDescriptor(&bad.handle), miopenStatusSuccess);
+            ASSERT_EQ(miopenSetNdPoolingDescriptor(bad.handle,
+                                                   miopenPoolingAverage,
+                                                   static_cast<int>(window.size()),
+                                                   window.data(),
+                                                   pads.data(),
+                                                   strides.data()),
+                      miopenStatusSuccess);
+            const auto result = hs::CaptureCall([&] {
+                return miopenPoolingForward(handle_ptr,
+                                            bad.handle,
+                                            &hs::kOne,
+                                            &valid.x.desc,
+                                            valid.x_dev.get(),
+                                            &hs::kZero,
+                                            &valid.y.desc,
+                                            valid.y_dev.get(),
+                                            false,
+                                            valid.ws.ptr(),
+                                            valid.ws.size());
+            });
+            expect_bad(name, result, "must be positive");
+        };
+        run("window-zero", {0, 2}, {0, 0}, {2, 2});
+        run("window-negative", {2, -1}, {0, 0}, {2, 2});
+        run("stride-zero", {2, 2}, {0, 0}, {0, 2});
+        run("stride-negative", {2, 2}, {0, 0}, {2, -1});
+        run("pad-negative", {2, 2}, {-1, 0}, {2, 2});
+    }
+
+    // The provider needs 16-byte aligned pointers for every tensor, not only the workspace. The
+    // call is declined before it reads anything, so an offset into a buffer is safe.
+    {
+        const auto at = [](const void* base, std::size_t offset) {
+            return static_cast<const char*>(base) + offset;
+        };
+        const auto expect_declined =
+            [](const char* name, const hs::CallResult& result, const char* reason) {
+                SCOPED_TRACE(name);
+                hs::ExpectDeclinedBecause(result, reason);
+            };
+        expect_declined("unaligned-x",
+                        forward(&hs::kOne,
+                                at(d.x_dev.get(), 4),
+                                &hs::kZero,
+                                d.y_dev.get(),
+                                d.ws.ptr(),
+                                d.ws.size()),
+                        "aligned x pointer");
+        expect_declined("unaligned-y",
+                        forward(&hs::kOne,
+                                d.x_dev.get(),
+                                &hs::kZero,
+                                const_cast<char*>(at(d.y_dev.get(), 4)),
+                                d.ws.ptr(),
+                                d.ws.size()),
+                        "aligned y pointer");
+        expect_declined("unaligned-dy",
+                        backward(at(d.dy_dev.get(), 4), d.dx_dev.get(), d.ws.ptr()),
+                        "aligned dy pointer");
+        expect_declined(
+            "unaligned-dx",
+            backward(d.dy_dev.get(), const_cast<char*>(at(d.dx_dev.get(), 4)), d.ws.ptr()),
+            "aligned dx pointer");
+    }
+
+    // Backward only: x, dy and dx in one data type, and dx shaped like x, dy like y. MIOpen does
+    // not check either, so a mismatched call would read a buffer of the wrong size.
+    {
+        PoolData<float> avg;
+        ASSERT_NO_FATAL_FAILURE(avg.Init(
+            SmallCase(miopenPoolingAverage), miopenIndexUint8, miopenPoolingWorkspaceIndexImage));
+        const std::vector<std::size_t> y_dims = avg.y.desc.GetLengths();
+        const std::vector<std::size_t> x_dims = avg.x.desc.GetLengths();
+        const PoolCase c                      = SmallCase(miopenPoolingAverage);
+
+        tensor<half_float::half> dy_half{LayoutOf(c), y_dims};
+        tensor<half_float::half> dx_half{LayoutOf(c), x_dims};
+        hs::ExpectDeclinedBecause(
+            RawCall::Backward<float, half_float::half>(
+                avg.pool.handle, avg.x, avg.y, dy_half, dx_half, &hs::kOne, &hs::kZero),
+            "one data type");
+
+        std::vector<std::size_t> bigger_x = x_dims;
+        bigger_x[0] += 1;
+        tensor<float> dx_bigger{LayoutOf(c), bigger_x};
+        hs::ExpectDeclinedBecause(
+            RawCall::Backward(
+                avg.pool.handle, avg.x, avg.y, avg.dy, dx_bigger, &hs::kOne, &hs::kZero),
+            "dx shaped like x");
+
+        std::vector<std::size_t> bigger_y = y_dims;
+        bigger_y[0] += 1;
+        tensor<float> dy_bigger{LayoutOf(c), bigger_y};
+        hs::ExpectDeclinedBecause(
+            RawCall::Backward(
+                avg.pool.handle, avg.x, avg.y, dy_bigger, avg.dx, &hs::kOne, &hs::kZero),
+            "dy shaped like y");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1371,16 +1590,29 @@ TEST(GPU_HipdnnShimPoolPlanKey_FP32, EachKeyFieldSeparatesPlans)
 
     check("mode", base, vary([](PoolCase& c) { c.mode = miopenPoolingAverageInclusive; }));
     check("mode-max", base, vary([](PoolCase& c) { c.mode = miopenPoolingMax; }));
-    check("window", base, vary([](PoolCase& c) {
-              c.window  = {3, 3};
-              c.strides = {2, 2};
-              c.pads    = {1, 1};
-          }));
-    check("pad", base, vary([](PoolCase& c) {
-              c.window = {3, 3};
-              c.pads   = {0, 0};
-          }));
-    check("stride", base, vary([](PoolCase& c) { c.strides = {1, 1}; }));
+    // Each pair below differs in one field and has the same x and y, so a key that dropped the
+    // field would share one plan between the two problems.
+    const auto shaped = [&](std::vector<std::size_t> dims,
+                            std::vector<int> window,
+                            std::vector<int> strides,
+                            std::vector<int> pads) {
+        PoolCase c = base;
+        c.dims     = dims;
+        c.window   = window;
+        c.strides  = strides;
+        c.pads     = pads;
+        return c;
+    };
+    check("window",
+          shaped({1, 2, 9, 9}, {2, 2}, {2, 2}, {0, 0}),
+          shaped({1, 2, 9, 9}, {3, 3}, {2, 2}, {0, 0}));
+    check("pad",
+          shaped({1, 2, 8, 8}, {3, 3}, {4, 4}, {0, 0}),
+          shaped({1, 2, 8, 8}, {3, 3}, {4, 4}, {1, 1}));
+    // Strides 4 and 5 both give two windows over 9 inputs, but at positions {0, 4} and {0, 5}.
+    check("stride",
+          shaped({1, 2, 9, 9}, {3, 3}, {4, 4}, {0, 0}),
+          shaped({1, 2, 9, 9}, {3, 3}, {5, 5}, {0, 0}));
     check("input-dims", base, vary([](PoolCase& c) { c.dims = {2, 3, 10, 10}; }));
     check("layout", base, vary([](PoolCase& c) { c.channelsLast = true; }));
     check("rank", base, SmallCase3D(miopenPoolingAverage));
