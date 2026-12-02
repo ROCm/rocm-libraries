@@ -46,7 +46,6 @@ using namespace std;
 
 namespace
 {
-
 /* A = [[1, 0.5, 0], [0.5, 1, 0], [0, 0, K]], padded to n with unit diagonal.
    Exact singular values: K, 1.5, (n-3) ones, 0.5. */
 template <typename T>

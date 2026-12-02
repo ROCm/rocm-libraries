@@ -47,7 +47,7 @@
 | C++ Compiler | C++17 compatible | AMD Clang, or MSVC on Windows (plugins using device code may require C++20 and AMD Clang)|
 | HIP | Matching TheRock | GPU programming interface (included with ROCm/TheRock) |
 | clang-format | 18.x | Code formatting tool |
-| clang-tidy | 20.x | Static analysis tool |
+| clang-tidy | 23.x | Static analysis tool (PyPI wheel, installed into a virtual environment: see [Version Suffix](#version-suffix)) |
 | LLVM Tools | 20.x | LLVM tools for code_coverage, and ASAN enabled builds |
 
 #### Optional Dependencies
@@ -304,7 +304,7 @@ cmake --preset release   # or: cmake --preset debug
 ```bash
 cmake --preset release -DHIPDNN_ENABLE_COVERAGE=ON
 cmake --build build/release --target coverage
-# Unit tests are run and coverage reports are generated in build/release/coverage-report/
+# All tests (`check`) are run and coverage reports are generated in build/release/coverage-report/
 ```
 
 ### Address Sanitizer Build
@@ -313,9 +313,9 @@ Build with `-DBUILD_ADDRESS_SANITIZER=ON` to compile hipDNN and its tests with A
 
 > [!IMPORTANT]
 > Standalone ASAN tests are run manually. CI automation differs:
-> - Pull-request ASAN jobs build host-ASAN binaries but do not run their tests.
+> - Pull-request ASAN jobs run only on a PR labelled `ci:asan` (full ASAN build) or `ci:host-asan` (host-ASAN build). They build but do not run tests.
 > - Manual workflow runs can run full ASAN tests when matching GPU runners are available.
-> - The nightly ASAN workflow runs automatically and executes tests where external runner settings provide a test node.
+> - A nightly workflow builds `develop` with device ASAN for gfx94X and gfx950. The team runs ASAN tests itself every week on gfx942.
 > - **Linux** standalone full ASAN requires an ASAN-enabled ROCm / TheRock build.
 > - **Windows** standalone ASAN instruments code built in this project, not installed ROCm libraries.
 
@@ -328,14 +328,12 @@ ctest --test-dir build/release -L standard
 ```
 
 > [!NOTE]
-> Any of the `quick`, `standard`, `comprehensive`, and `full` tiers is expected to run cleanly (no ASAN errors) under an ASAN build; `standard` is the default check. See [Testing Strategy: Test Categories](./testing/TESTING_STRATEGY.md#test-categories) for current category behavior.
+> Any tier can be run under an ASAN build; `standard` is a suggested local check. CI coverage: [Sanitizers and Static Analysis](./TESTING.md#sanitizers-and-static-analysis).
 
 **Not every GPU architecture supports ASAN** on both Linux and Windows. Tests that cannot run under ASAN on the target are excluded one of two ways: individual tests guard themselves with the `SKIP_IF_ASAN()` GTest macro (so they skip at runtime under an ASAN build), or their ctest registration is disabled when configuring with `-DBUILD_ADDRESS_SANITIZER=ON`. Either way, an ASAN run reports the excluded tests as skipped rather than failing.
 
-**Current status:**
+A known error in an upstream library is handled differently: rather than excluding the test, the report is **suppressed** so the test still runs. `__asan_default_suppressions()` in `test_sdk/src/AsanDefaultSuppressions.cpp` returns the patterns and is compiled into each test executable, so it needs no suppressions file and survives relocation of an installed tree. The list is fixed at compile time — seeing the errors it hides needs an edit there and a rebuild, and a user-supplied `ASAN_OPTIONS` suppressions file adds to it rather than replacing it. When auditing which tests ASAN holds back, read that list as well as grepping for `SKIP_IF_ASAN()`.
 
-- **Linux** - the ASAN test suite runs cleanly; all tests that are problematic under ASAN have been skipped, so a green run is expected.
-- **Windows** - ASAN is supported and builds/runs, but a few issues remain that are expected to be resolved soon, so a fully clean ASAN run is not yet available on Windows.
 
 #### Windows notes
 
@@ -349,7 +347,7 @@ By default, hipDNN includes JSON serialization support via [nlohmann_json](https
 ```bash
 cmake --preset release -DHIPDNN_FRONTEND_SKIP_JSON_LIB=ON
 ```
-This disables JSON-based graph serialization and deserialization. Binary serialization remains available.
+This disables JSON-based graph serialization and deserialization. Binary serialization remains available. It also leaves the engine-query helpers `hipdnn_frontend/EngineQueryTypes.hpp` and `hipdnn_frontend/detail/EngineQueries.hpp` empty. In builds that keep them, `detail/EngineQueries.hpp` decodes FlatBuffers pages, so its consumers link `hipdnn_flatbuffers_sdk` themselves.
 
 ### Kernel packing (rocm_kpack)
 
@@ -419,7 +417,9 @@ Configure prints `kpack: using rocm_kpack from <dir>` on success. Two failures r
 
 #### Descriptor packaging Python environment
 
-With `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`, supply an existing `Python3_EXECUTABLE` that can run `-m pip` and import `msgpack` and `zstandard`. Configuration fails with a remedy if those prerequisites are absent; packaging does not bootstrap pip or acquire runtime dependencies.
+With `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`, supply an existing `Python3_EXECUTABLE` that can import `msgpack` and `zstandard`. With `HIPKERNELPROVIDER_ENABLE_ROCKE=ON` it must also be able to run `-m pip`. Configuration fails with a remedy if those prerequisites are absent; packaging does not bootstrap pip or acquire runtime dependencies.
+
+With `HIPKERNELPROVIDER_ENABLE_ROCKE=OFF`, the hip producer packs alone under the supplied interpreter: no wheel is installed, pip is not needed, and no private import directory is added to `PYTHONPATH`. Every root is packed with its `rocKE/` folder excluded and `rocke` descriptors anywhere else pruned, as architecture pruning prunes. A root left with nothing to pack is skipped rather than failed: the production root goes dormant at configure (for example the in-tree gfx950 `attention_dense` bundle on a gfx950 build), and the census and integration tests of engines it does not ship are not registered. The rest of this section applies only with `HIPKERNELPROVIDER_ENABLE_ROCKE=ON`.
 
 Packaging installs the exact local `rocke` and `rocke_library` wheels into the build-owned `hkp-rocke-python` directory, using `pip --target --no-index --no-deps --disable-pip-version-check`. `ROCKE_BUILD_PYENV=ON` supplies generated wheels through the existing rocKE developer build; with `ROCKE_BUILD_PYENV=OFF`, supply `ROCKE_WHEEL_DIR` and `ROCKE_WHEEL_VERSION`. Neither packaging mode installs rocKE into the supplied Python environment.
 
@@ -488,11 +488,11 @@ cmake --preset release -DROCM_CMAKE_PATH=/custom/rocm -DCMAKE_INSTALL_PREFIX=/an
 
 ### Clang Tools
 
-Different versions of Clang tools are required. For example, clang-format version 18 and clang-tidy version 20. The hipDNN project tool discovery provides two mechanism to assist with finding the needed version of each tool.
+Different versions of Clang tools are required. For example, clang-format version 18 and clang-tidy version 23. The hipDNN project tool discovery provides two mechanism to assist with finding the needed version of each tool.
 
 #### Version Suffix
 
-Before searching for the tool using it's standard name, a search will be made for a tool that has the version appended as a suffix. E.g. before looking for `clang-format` a search for a file named `clang-format-18` will be run first, and if that fails then a search will be made for `clang-format`. Similarly, `clang-tidy-20` will be searched-for first, and then `clang-tidy`. This approach can be used if it is possible to modify the Clang toolchain folder(s) on your system to give the tools the corresponding names.
+Before searching for the tool using it's standard name, a search will be made for a tool that has the version appended as a suffix. E.g. before looking for `clang-format` a search for a file named `clang-format-18` will be run first, and if that fails then a search will be made for `clang-format`. Similarly, `clang-tidy-23` will be searched-for first, and then `clang-tidy`. This approach can be used if it is possible to modify the Clang toolchain folder(s) on your system to give the tools the corresponding names. The `clang-tidy` PyPI wheel installs plain `clang-tidy` and `run-clang-tidy.py` into its Python environment's `bin` directory; `run-clang-tidy.py` is found as a last-resort name. Ubuntu 24.04's apt provides clang-tidy only up to version 20, and its system Python refuses a bare `pip install` (PEP 668), so install the wheel into a virtual environment and pass the binary: `python3 -m venv ~/venvs/tidy23 && ~/venvs/tidy23/bin/pip install clang-tidy==23.1.4`, then configure with `-DCLANG_TIDY_EXE=$HOME/venvs/tidy23/bin/clang-tidy`. The matching `run-clang-tidy.py` is looked up in the same directory first, and the `tidy` targets run it with `-clang-tidy-binary`, so the version-checked `clang-tidy` is the one that runs even when another `clang-tidy` is earlier on `PATH`.
 
 #### LLVM_TOOLS_SEARCH_PREFIX
 
@@ -509,8 +509,8 @@ The `hipdnn-`prefixed target names below work in both the standalone and superbu
 | Target | Description |
 |--------|-------------|
 | \<no target\> | Build all components |
-| `hipdnn-check` / `hipdnn-check-verbose` | Build and run all tests (see [Testing](./TESTING.md)) |
-| `hipdnn-<category>-check` / `hipdnn-<category>-check-verbose` | Build and run tests for a category from `test_categories.yaml`: `quick`, `standard`, `comprehensive`, and `full` |
+| `hipdnn-check` / `hipdnn-check-verbose` | Build and run all hipDNN core tests; provider tests are not included (see [Testing](./TESTING.md)) |
+| `hipdnn-<category>-check` / `hipdnn-<category>-check-verbose` | Build and run tests for a category from `test_categories.yaml`: `quick`, `standard`, `comprehensive`, `full`, `ffm-quick`, `unit`, and `integration` |
 | `hipdnn-format` | Auto-format all C++ source files |
 | `hipdnn-check-format` | Check code formatting compliance |
 | `hipdnn-tidy` | Run clang-tidy on hipDNN sources |
@@ -523,11 +523,11 @@ The following coverage targets are standalone-oriented and require `-DHIPDNN_ENA
 
 | Target | Description |
 |--------|-------------|
-| `coverage` | Run the tests and generate test coverage reports |
+| `coverage` | Run all tests (alias of `code_coverage`, which depends on `check`) and generate test coverage reports |
 | `unit-coverage` / `integration-coverage` | Run the unit or integration tests and generate coverage reports |
 | `current-coverage` | Generate coverage reports from coverage data already on disk (does not re-run the tests) |
 
-To build a target, for example `hipdnn-check` to build and run all tests:
+To build a target, for example `hipdnn-check` to build and run the core tests:
 ```bash
 cmake --build build/release --target hipdnn-check
 ```
@@ -552,10 +552,10 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-Root-level `ctest` (i.e. `ctest --test-dir build` from the repository root) only sees the aggregated tests when `ROCM_LIBS_ENABLE_ROOT_CTEST` is `ON`. Set it with `-D` at configure time (as above) or via the environment before a first or fresh configure. Per-component category targets do not require it. See [Build Targets](#build-targets) for target names and [Testing Strategy: Test Categories](./testing/TESTING_STRATEGY.md#test-categories) for current category behavior.
+Root-level `ctest` (i.e. `ctest --test-dir build` from the repository root) only sees the aggregated tests when `ROCM_LIBS_ENABLE_ROOT_CTEST` is `ON`. Set it with `-D` at configure time (as above) or via the environment before a first or fresh configure. Per-component category targets do not require it. See [Build Targets](#build-targets) for target names and [Test Tiers](./TESTING.md#test-tiers) for current category behavior.
 
 > [!NOTE]
-> `hipdnn-dev-all` builds every provider, the integration tests, and the samples, so a bare `ctest` runs a large and potentially redundant suite. Scope the run to a category or a subset of tests instead; see [Development Workflow](./TESTING.md#development-workflow) for the available test paths.
+> `hipdnn-dev-all` builds every provider, the integration tests, and the samples, so a bare `ctest` runs a large and potentially redundant suite. Scope the run to a category or a subset of tests instead; see [Test Tiers](./TESTING.md#test-tiers) for the available tiers.
 
 To build only hipDNN core from the superbuild (the same components as the [standalone build](#2-build-hipdnn), without the providers), use the `hipdnn` preset:
 
@@ -623,11 +623,12 @@ endif()
 | Component | Directory | Key Target | External Dependencies |
 |-----------|-----------|------------|-----------------------|
 | hipdnn | `projects/hipdnn/` | `hipdnn_backend` | ROCm/HIP |
+| hipdnn-python | `projects/hipdnn/python/frontend_bindings/` | `hipdnn_frontend_bindings` | Python 3.12+, nanobind |
+| hipdnn-integration-tests | `dnn-providers/integration-tests/` | `hipdnn_integration_tests` | Provider plugins at test runtime |
 | miopen-provider | `dnn-providers/miopen-provider/` | `miopen_plugin` | MIOpen |
 | hipblaslt-provider | `dnn-providers/hipblaslt-provider/` | `hipblaslt_plugin` | hipBLASLt |
 | hip-kernel-provider | `dnn-providers/hip-kernel-provider/` | `hip_kernel_provider` | HIP, HIP-RTC |
 | hipdnn-samples | `projects/hipdnn/samples/` | `hipdnn_samples` | ROCm/HIP; provider plugins at runtime |
-| hipdnn-python | `projects/hipdnn/python/frontend_bindings/` | `hipdnn_frontend_bindings` | Python 3.12+, nanobind |
 
 The configure presets above select the components for you. To choose components directly instead, set `ROCM_LIBS_ENABLE_COMPONENTS`:
 
@@ -749,6 +750,8 @@ Abbreviated quotation:
 >New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name "LongPathsEnabled" -Value 1 -PropertyType DWORD -Force
 >```
 
+Every hipDNN executable embeds a `longPathAware` application manifest. The manifest takes effect only when the `LongPathsEnabled` setting above is `1`. An application that loads hipDNN needs its own long-path-aware manifest; hipDNN's manifest does not cover the host process. When building with the GNU-style `clang++` driver (`lld-link`), the Windows SDK `bin` directory that holds `mt.exe` must be on `PATH` at configure time (see [step 8](#8-setup-environment-variables)); otherwise configuration fails.
+
 #### 4. Enable Windows 10 Symlinks
 
 The instructions below are summarized from web content [here](https://portal.perforce.com/s/article/3472), [here](https://stackoverflow.com/questions/5917249/git-symbolic-links-in-windows/59761201#59761201), and [here](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/security-policy-settings/create-symbolic-links).
@@ -843,11 +846,13 @@ On Windows the `bin` folder is typically added to `PATH` so the built executable
    set HIP_PLATFORM=amd
    ```
 
-* **Resource compiler for version metadata.** hipDNN embeds a Windows VERSIONINFO resource in the backend, so the built binaries carry version metadata. Both the standalone and superbuild toolchains locate the resource compiler the same way: they prefer `llvm-rc` from the ROCm LLVM toolchain (found automatically next to `clang++`), and fall back to the Windows SDK's `rc.exe` if it is on your `PATH`. To make `rc.exe` available as the fallback, add the Windows SDK `bin` to `PATH`, e.g.:
+* **Windows SDK `bin` on `PATH` (required with the GNU-style `clang++` driver).** hipDNN embeds a long-path-aware manifest in every executable, and `lld-link` merges it with the Windows SDK's `mt.exe`. Configuration fails if `mt.exe` is not on `PATH`. The SDK `bin` directory also provides `rc.exe`, the fallback resource compiler described below. Add it to `PATH`, e.g.:
    ```cmd
    set PATH=C:\Program Files (x86)\Windows Kits\10\bin\10.0.22621.0\x64;%PATH%
    ```
    (adjust the SDK version number to match your installed Windows Kit)
+
+* **Resource compiler for version metadata.** hipDNN embeds a Windows VERSIONINFO resource in the backend, so the built binaries carry version metadata. Both the standalone and superbuild toolchains locate the resource compiler the same way: they prefer `llvm-rc` from the ROCm LLVM toolchain (found automatically next to `clang++`), and fall back to the Windows SDK's `rc.exe` if it is on your `PATH`.
 
    If the toolchain does not locate a resource compiler correctly, point CMake at one explicitly with `-DCMAKE_RC_COMPILER=<path-to-llvm-rc-or-rc>`. This is honored by both toolchains and skips their auto-detection.
 
@@ -890,6 +895,7 @@ From here, follow the instructions in the [Quick Start Guide](#quick-start-guide
 * Generating the project files may take longer than on Linux, but should complete within a few minutes.
 * You may want to limit the number of threads used by Ninja when building hipDNN so that your computer is not bogged-down by the build. You can use the `ninja -j` option to set the number of threads to something smaller than the number of threads available on your CPU.
 * clang-tidy is **off by default on Windows** because it roughly doubles build time. Pass `-DENABLE_CLANG_TIDY=ON` to run it before pushing a branch; it is expected to be clean. Two checks are dropped on Windows only (`bugprone-exception-escape` and `performance-noexcept-move-constructor`) because the Microsoft STL makes them fire on code that is clean against libstdc++ — see the WIN32 block in `cmake/ClangTidy.cmake`. On Linux clang-tidy is on by default and `-DENABLE_CLANG_TIDY=OFF` reduces build time during development. `-DENABLE_CLANG_FORMAT=OFF` does the same for clang-format on both platforms.
+* `windows_build_setup.ps1` installs LLVM 20.1.8, whose `clang-tidy` is version 20, not the required 23. With only that toolchain, `-DENABLE_CLANG_TIDY=ON` reports a version mismatch and tidy stays disabled. The script does not install clang-tidy 23: install the wheel into a virtual environment (`pip install clang-tidy==23.1.4`) and pass `-DCLANG_TIDY_EXE=<venv>\Scripts\clang-tidy.exe`. The Windows CI job runs with clang-tidy off, so nothing gates Windows-only code.
 
 ## Troubleshooting
 

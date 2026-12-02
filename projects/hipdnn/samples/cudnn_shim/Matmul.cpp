@@ -1,5 +1,11 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
+//
+// Portions derived from NVIDIA cuDNN frontend, used under the MIT license:
+//   samples/cpp/matmul/matmuls.cpp
+//     Copyright (c) 2024, NVIDIA CORPORATION. All rights reserved.
+// License text and pinned upstream version: frontend/THIRD_PARTY_LICENSES.md
+// (installed to share/doc/hipdnn_frontend).
 
 // Compile-and-run smoke of the cuDNN-shaped matmul surface a hipified consumer
 // exercises. Mirrors cuDNN FE's samples/cpp/matmul/matmuls.cpp: build a batched
@@ -39,18 +45,18 @@ int main(int argc, char** argv)
         graph.set_io_data_type(cudnn_frontend::DataType_t::HALF)
             .set_compute_data_type(cudnn_frontend::DataType_t::FLOAT);
 
-        auto a = graph.tensor(cudnn_frontend::graph::Tensor_attributes{}
-                                  .set_name("A")
-                                  .set_dim({b, m, k})
-                                  .set_stride({m * k, k, 1})
-                                  .set_uid(1));
-        auto bMat = graph.tensor(cudnn_frontend::graph::Tensor_attributes{}
-                                     .set_name("B")
-                                     .set_dim({b, k, n})
-                                     .set_stride({k * n, n, 1})
-                                     .set_uid(2));
+        const auto a = graph.tensor(cudnn_frontend::graph::Tensor_attributes{}
+                                        .set_name("A")
+                                        .set_dim({b, m, k})
+                                        .set_stride({m * k, k, 1})
+                                        .set_uid(1));
+        const auto bMat = graph.tensor(cudnn_frontend::graph::Tensor_attributes{}
+                                           .set_name("B")
+                                           .set_dim({b, k, n})
+                                           .set_stride({k * n, n, 1})
+                                           .set_uid(2));
 
-        auto c
+        const auto c
             = graph.matmul(a, bMat, cudnn_frontend::graph::Matmul_attributes{}.set_name("matmul"));
         c->set_output(true).set_uid(3);
 

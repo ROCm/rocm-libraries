@@ -5,12 +5,10 @@
 
 #include "compilation/KernelCompileOptions.hpp"
 #include "engines/hip_mlops_engine/plans/PlanUtils.hpp"
-#include <optional>
 
 namespace hip_kernel_provider::batchnorm
 {
 
-using namespace core::utils;
 using namespace compilation;
 
 class BatchnormKernelCompileOptions : public KernelCompileOptions
@@ -22,17 +20,17 @@ public:
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* meanTensorAttrs,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* scaleTensorAttrs,
         const hipDeviceProp_t& deviceProps,
-        const ActivationMode optActivationMode = ActivationMode::PASTHRU)
+        const core::utils::ActivationMode optActivationMode = core::utils::ActivationMode::PASTHRU)
         : KernelCompileOptions(inputTensorAttrs, deviceProps)
     {
         addBatchnormDefaults();
 
-        auto inputDataType = inputTensorAttrs->data_type();
-        auto outputDataType = outputTensorAttrs->data_type();
-        auto meanDataType = meanTensorAttrs != nullptr
-                                ? meanTensorAttrs->data_type()
-                                : hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
-        auto scaleDataType = scaleTensorAttrs->data_type();
+        const auto inputDataType = inputTensorAttrs->data_type();
+        const auto outputDataType = outputTensorAttrs->data_type();
+        const auto meanDataType = meanTensorAttrs != nullptr
+                                      ? meanTensorAttrs->data_type()
+                                      : hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
+        const auto scaleDataType = scaleTensorAttrs->data_type();
 
         add("HIP_PLUGIN_BN_INPUT_TYPE", std::string(getKernelParamTypeString(inputDataType)));
         add("HIP_PLUGIN_BN_OUTPUT_TYPE", std::string(getKernelParamTypeString(outputDataType)));
@@ -61,20 +59,22 @@ private:
         add("HIP_PLUGIN_BN_GRP2", 1);
         add("HIP_PLUGIN_BN_VARIANT", 255);
         add("HIP_PLUGIN_BN_USESAVED", 0);
-        add("HIP_PLUGIN_BN_NCHW", 1);
         add("HIP_PLUGIN_BN_VEC_SIZE", 1);
         add("HIP_PLUGIN_BN_STASH_METHOD", 0);
-        add("HIP_PLUGIN_BN_LOOP_UNROLL_MAXN", 768);
-        add("HIP_PLUGIN_BN_LOOP_UNROLL_MAXHW", 2500);
+        add("HIP_PLUGIN_BN_LOOP_UNROLL_MAX_BATCH", 768);
+        add("HIP_PLUGIN_BN_LOOP_UNROLL_MAX_SPATIAL", 2500);
         add("HIP_PLUGIN_BN_LDSGCN_SIZE", 16);
         add("HIP_PLUGIN_BN_LDS_SIZE", 256);
-        add("HIP_PLUGIN_BN_C", 1);
-        add("HIP_PLUGIN_BN_N", 1);
-        add("HIP_PLUGIN_BN_N_ELEMENTS", std::string("HIP_PLUGIN_BN_N"));
-        add("HIP_PLUGIN_BN_NHW", 1);
-        add("HIP_PLUGIN_BN_INHW", 1);
-        add("HIP_PLUGIN_BN_CHW", 1);
-        add("HIP_PLUGIN_BN_HW", 1);
+        add("HIP_PLUGIN_BN_CHANNELS", 1);
+        add("HIP_PLUGIN_BN_BATCHES", 1);
+        add("HIP_PLUGIN_BN_BATCH_ELEMENTS", std::string("HIP_PLUGIN_BN_BATCHES"));
+        add("HIP_PLUGIN_BN_SPATIAL_SIZE", 1);
+        add("HIP_PLUGIN_BN_GRPS0", 1);
+        add("HIP_PLUGIN_BN_GRPS1", 1);
+        add("HIP_PLUGIN_BN_GRPS2", 1);
+        add("HIP_PLUGIN_BN_GRP0_FINAL", 1);
+        add("HIP_PLUGIN_BN_GRP1_FINAL", 1);
+        add("HIP_PLUGIN_BN_GRP2_FINAL", 1);
     }
 };
 

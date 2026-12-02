@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <vector>
 
-#include "EpsilonTestUtils.hpp"
+#include "ScalarTestUtils.hpp"
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
@@ -69,8 +69,8 @@ inline flatbuffers::FlatBufferBuilder
         builder, dbiasUid, "dbias", scaleBiasDataType, &dbiasStrides, &dbiasDims));
     if(epsilonUid.has_value() && epsilon.has_value())
     {
-        tensors.push_back(createEpsilonTensorAttributes(
-            builder, epsilonUid.value(), epsilon.value(), epsilonDataType));
+        tensors.push_back(createScalarTensorAttributes(
+            builder, epsilonUid.value(), epsilon.value(), epsilonDataType, "epsilon"));
     }
     if(meanUid.has_value() && meanDims.has_value() && meanStrides.has_value()
        && meanInvVarianceDataType.has_value())
@@ -93,17 +93,17 @@ inline flatbuffers::FlatBufferBuilder
                                                        &invVarianceDims.value()));
     }
 
-    auto layernormBackwardAttrs = CreateLayernormBackwardAttributes(builder,
-                                                                    dyUid,
-                                                                    xUid,
-                                                                    scaleUid,
-                                                                    meanUid,
-                                                                    invVarianceUid,
-                                                                    epsilonUid,
-                                                                    dxUid,
-                                                                    dscaleUid,
-                                                                    dbiasUid,
-                                                                    normalizedDimCount);
+    const auto layernormBackwardAttrs = CreateLayernormBackwardAttributes(builder,
+                                                                          dyUid,
+                                                                          xUid,
+                                                                          scaleUid,
+                                                                          meanUid,
+                                                                          invVarianceUid,
+                                                                          epsilonUid,
+                                                                          dxUid,
+                                                                          dscaleUid,
+                                                                          dbiasUid,
+                                                                          normalizedDimCount);
 
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(builder,
@@ -112,13 +112,13 @@ inline flatbuffers::FlatBufferBuilder
                                      NodeAttributes::LayernormBackwardAttributes,
                                      layernormBackwardAttrs.Union()));
 
-    auto graph = CreateGraphDirect(builder,
-                                   "LayernormBwdTestGraph",
-                                   computeDataType,
-                                   scaleBiasDataType,
-                                   dxDataType,
-                                   &tensors,
-                                   &nodes);
+    const auto graph = CreateGraphDirect(builder,
+                                         "LayernormBwdTestGraph",
+                                         computeDataType,
+                                         scaleBiasDataType,
+                                         dxDataType,
+                                         &tensors,
+                                         &nodes);
 
     builder.Finish(graph);
     return builder;

@@ -6,7 +6,7 @@
  * and
  * Hari & Kovac (2019). On the Convergence of Complex Jacobi Methods.
  *     Linear and Multilinear Algebra 69(3), p. 489-514.
- * Copyright (C) 2021-2025 Advanced Micro Devices, Inc.
+ * Copyright (C) 2021-2026 Advanced Micro Devices, Inc.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -229,6 +229,8 @@ __device__ void run_syevj(const rocblas_int dimx,
     S local_exceed = 0;
     for(i = 0; i < dimx; i++)
         local_exceed += cosines_res[i];
+    // finish reading cosines_res[] before the first sweep overwrites it, so that
+    // local_exceed, and with it the loop trip count, is workgroup-uniform
     __syncthreads();
 
     // execute sweeps
@@ -383,6 +385,7 @@ __device__ void run_syevj(const rocblas_int dimx,
         local_exceed = 0;
         for(i = 0; i < dimx; i++)
             local_exceed += cosines_res[i];
+        // make sure it is safe for next sweep to over-write cosines_res[]
         __syncthreads();
 
         sweeps++;
@@ -2017,7 +2020,8 @@ ROCSOLVER_KERNEL void
 {
     rocblas_int n = half_blocks - 1;
 
-    auto cycle = [n = n](auto i) -> auto {
+    auto cycle = [n = n](auto i) -> auto
+    {
         using I = decltype(i);
         i = (i - 1) % (2 * n + 1) + 1;
         I j{};

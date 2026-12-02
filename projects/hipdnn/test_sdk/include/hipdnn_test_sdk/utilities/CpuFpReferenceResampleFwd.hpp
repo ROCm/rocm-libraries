@@ -47,9 +47,9 @@ public:
                 "ResampleFwd reference spatial parameter ranks must match tensor rank.");
         }
 
-        auto resampleFwdFunc = [&](const std::vector<int64_t>& yIndices) {
+        const auto resampleFwdFunc = [&](const std::vector<int64_t>& yIndices) {
             auto result = mode == hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL
-                              ? static_cast<ComputeDataType>(std::numeric_limits<float>::lowest())
+                              ? std::numeric_limits<ComputeDataType>::lowest()
                               : static_cast<ComputeDataType>(0);
             int64_t validCount = 0;
             auto selectedIndex = static_cast<IndexDataType>(-1);
@@ -124,7 +124,7 @@ public:
             }
         };
 
-        auto parallelFunc
+        const auto parallelFunc
             = hipdnn_test_sdk::detail::makeParallelTensorFunctor(resampleFwdFunc, yDims);
         parallelFunc(std::thread::hardware_concurrency());
 

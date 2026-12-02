@@ -25,14 +25,15 @@ struct PointwiseAttrsHolder
     PointwiseAttrsHolder(PM operation,
                          flatbuffers::Optional<float> reluLowerClip = flatbuffers::nullopt,
                          flatbuffers::Optional<float> reluUpperClip = flatbuffers::nullopt,
+                         flatbuffers::Optional<float> reluLowerClipSlope = flatbuffers::nullopt,
                          flatbuffers::Optional<float> swishBeta = flatbuffers::nullopt)
     {
-        auto offset
+        const auto offset
             = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(builder,
                                                                               operation,
                                                                               reluLowerClip,
                                                                               reluUpperClip,
-                                                                              flatbuffers::nullopt,
+                                                                              reluLowerClipSlope,
                                                                               flatbuffers::nullopt,
                                                                               0,
                                                                               flatbuffers::nullopt,
@@ -51,13 +52,13 @@ TEST(TestHipblasltUtils, MapPointwiseModeToHipblasLtEpilogue)
 {
     // -- Null attrs ----------------------------------------------------------
     {
-        auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(nullptr, false);
+        const auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(nullptr, false);
         EXPECT_EQ(result.epilogue, HIPBLASLT_EPILOGUE_DEFAULT);
         EXPECT_FLOAT_EQ(result.act0, 0.0f);
         EXPECT_FLOAT_EQ(result.act1, 0.0f);
     }
     {
-        auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(nullptr, true);
+        const auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(nullptr, true);
         EXPECT_EQ(result.epilogue, HIPBLASLT_EPILOGUE_BIAS);
         EXPECT_FLOAT_EQ(result.act0, 0.0f);
         EXPECT_FLOAT_EQ(result.act1, 0.0f);
@@ -66,93 +67,148 @@ TEST(TestHipblasltUtils, MapPointwiseModeToHipblasLtEpilogue)
     // -- ReLU / Clamp --------------------------------------------------------
     {
         // RELU_FWD with both clips → CLAMP without bias
-        PointwiseAttrsHolder const h(PM::RELU_FWD, -1.0f, 6.0f);
-        auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, false);
+        const PointwiseAttrsHolder h(PM::RELU_FWD, -1.0f, 6.0f);
+        const auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, false);
         EXPECT_EQ(result.epilogue, HIPBLASLT_EPILOGUE_CLAMP_EXT);
         EXPECT_FLOAT_EQ(result.act0, -1.0f);
         EXPECT_FLOAT_EQ(result.act1, 6.0f);
     }
     {
         // RELU_FWD with both clips → CLAMP with bias
-        PointwiseAttrsHolder const h(PM::RELU_FWD, -1.0f, 6.0f);
-        auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, true);
+        const PointwiseAttrsHolder h(PM::RELU_FWD, -1.0f, 6.0f);
+        const auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, true);
         EXPECT_EQ(result.epilogue, HIPBLASLT_EPILOGUE_CLAMP_BIAS_EXT);
         EXPECT_FLOAT_EQ(result.act0, -1.0f);
         EXPECT_FLOAT_EQ(result.act1, 6.0f);
     }
     {
         // RELU_FWD standard (lower_clip = 0, no upper_clip) without bias
-        PointwiseAttrsHolder const h(PM::RELU_FWD, 0.0f);
-        auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, false);
+        const PointwiseAttrsHolder h(PM::RELU_FWD, 0.0f);
+        const auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, false);
         EXPECT_EQ(result.epilogue, HIPBLASLT_EPILOGUE_RELU);
         EXPECT_FLOAT_EQ(result.act0, 0.0f);
         EXPECT_FLOAT_EQ(result.act1, 0.0f);
     }
     {
         // RELU_FWD standard (lower_clip = 0, no upper_clip) with bias
-        PointwiseAttrsHolder const h(PM::RELU_FWD, 0.0f);
-        auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, true);
+        const PointwiseAttrsHolder h(PM::RELU_FWD, 0.0f);
+        const auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, true);
         EXPECT_EQ(result.epilogue, HIPBLASLT_EPILOGUE_RELU_BIAS);
         EXPECT_FLOAT_EQ(result.act0, 0.0f);
         EXPECT_FLOAT_EQ(result.act1, 0.0f);
     }
     {
         // RELU_FWD with non-zero lower_clip only → throws
-        PointwiseAttrsHolder const h(PM::RELU_FWD, 1.0f);
+        const PointwiseAttrsHolder h(PM::RELU_FWD, 1.0f);
         EXPECT_THROW(hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, false),
                      hipdnn_plugin_sdk::HipdnnPluginException);
     }
     {
-        // RELU_FWD with no clips at all → throws
-        PointwiseAttrsHolder const h(PM::RELU_FWD);
+        // RELU_FWD with nothing set: unset lower clip means 0, so this is standard ReLU
+        const PointwiseAttrsHolder h(PM::RELU_FWD);
+        const auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, false);
+        EXPECT_EQ(result.epilogue, HIPBLASLT_EPILOGUE_RELU);
+        EXPECT_FLOAT_EQ(result.act0, 0.0f);
+        EXPECT_FLOAT_EQ(result.act1, 0.0f);
+    }
+    {
+        const PointwiseAttrsHolder h(PM::RELU_FWD);
+        const auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, true);
+        EXPECT_EQ(result.epilogue, HIPBLASLT_EPILOGUE_RELU_BIAS);
+    }
+    {
+        // A slope of exactly 0 is the same as no slope
+        const PointwiseAttrsHolder h(
+            PM::RELU_FWD, flatbuffers::nullopt, flatbuffers::nullopt, 0.0f);
+        const auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, false);
+        EXPECT_EQ(result.epilogue, HIPBLASLT_EPILOGUE_RELU);
+    }
+    {
+        // Leaky ReLU encoded with an explicit zero lower clip must not run as plain ReLU
+        const PointwiseAttrsHolder h(PM::RELU_FWD, 0.0f, flatbuffers::nullopt, 0.01f);
+        EXPECT_THROW(hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, false),
+                     hipdnn_plugin_sdk::HipdnnPluginException);
+        EXPECT_THROW(hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, true),
+                     hipdnn_plugin_sdk::HipdnnPluginException);
+    }
+    {
+        const PointwiseAttrsHolder h(
+            PM::RELU_FWD, flatbuffers::nullopt, flatbuffers::nullopt, 0.01f);
+        EXPECT_THROW(hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, false),
+                     hipdnn_plugin_sdk::HipdnnPluginException);
+    }
+    {
+        // Upper clip only (ReLU6): unset lower clip means 0
+        const PointwiseAttrsHolder h(PM::RELU_FWD, flatbuffers::nullopt, 6.0f);
+        const auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, false);
+        EXPECT_EQ(result.epilogue, HIPBLASLT_EPILOGUE_CLAMP_EXT);
+        EXPECT_FLOAT_EQ(result.act0, 0.0f);
+        EXPECT_FLOAT_EQ(result.act1, 6.0f);
+    }
+    {
+        const PointwiseAttrsHolder h(PM::RELU_FWD, flatbuffers::nullopt, 6.0f);
+        const auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, true);
+        EXPECT_EQ(result.epilogue, HIPBLASLT_EPILOGUE_CLAMP_BIAS_EXT);
+        EXPECT_FLOAT_EQ(result.act0, 0.0f);
+        EXPECT_FLOAT_EQ(result.act1, 6.0f);
+    }
+    {
+        const PointwiseAttrsHolder h(PM::RELU_FWD, -1.0f, 6.0f, 0.0f);
+        const auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, false);
+        EXPECT_EQ(result.epilogue, HIPBLASLT_EPILOGUE_CLAMP_EXT);
+        EXPECT_FLOAT_EQ(result.act0, -1.0f);
+        EXPECT_FLOAT_EQ(result.act1, 6.0f);
+    }
+    {
+        const PointwiseAttrsHolder h(PM::RELU_FWD, -1.0f, 6.0f, 0.01f);
         EXPECT_THROW(hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, false),
                      hipdnn_plugin_sdk::HipdnnPluginException);
     }
 
     // -- GELU ----------------------------------------------------------------
     {
-        PointwiseAttrsHolder const h(PM::GELU_APPROX_TANH_FWD);
-        auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, false);
+        const PointwiseAttrsHolder h(PM::GELU_APPROX_TANH_FWD);
+        const auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, false);
         EXPECT_EQ(result.epilogue, HIPBLASLT_EPILOGUE_GELU);
         EXPECT_FLOAT_EQ(result.act0, 0.0f);
         EXPECT_FLOAT_EQ(result.act1, 0.0f);
     }
     {
-        PointwiseAttrsHolder const h(PM::GELU_APPROX_TANH_FWD);
-        auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, true);
+        const PointwiseAttrsHolder h(PM::GELU_APPROX_TANH_FWD);
+        const auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, true);
         EXPECT_EQ(result.epilogue, HIPBLASLT_EPILOGUE_GELU_BIAS);
     }
 
     // -- Swish ---------------------------------------------------------------
     {
-        PointwiseAttrsHolder const h(
-            PM::SWISH_FWD, flatbuffers::nullopt, flatbuffers::nullopt, 1.0f);
-        auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, false);
+        const PointwiseAttrsHolder h(
+            PM::SWISH_FWD, flatbuffers::nullopt, flatbuffers::nullopt, flatbuffers::nullopt, 1.0f);
+        const auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, false);
         EXPECT_EQ(result.epilogue, HIPBLASLT_EPILOGUE_SWISH_EXT);
         EXPECT_FLOAT_EQ(result.act0, 0.0f);
         EXPECT_FLOAT_EQ(result.act1, 0.0f);
     }
     {
-        PointwiseAttrsHolder const h(
-            PM::SWISH_FWD, flatbuffers::nullopt, flatbuffers::nullopt, 1.0f);
-        auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, true);
+        const PointwiseAttrsHolder h(
+            PM::SWISH_FWD, flatbuffers::nullopt, flatbuffers::nullopt, flatbuffers::nullopt, 1.0f);
+        const auto result = hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, true);
         EXPECT_EQ(result.epilogue, HIPBLASLT_EPILOGUE_SWISH_BIAS_EXT);
     }
     {
-        PointwiseAttrsHolder const h(
-            PM::SWISH_FWD, flatbuffers::nullopt, flatbuffers::nullopt, 2.0f);
+        const PointwiseAttrsHolder h(
+            PM::SWISH_FWD, flatbuffers::nullopt, flatbuffers::nullopt, flatbuffers::nullopt, 2.0f);
         EXPECT_THROW(hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, false),
                      hipdnn_plugin_sdk::HipdnnPluginException);
     }
 
     // -- Unsupported operations → throw --------------------------------------
     {
-        PointwiseAttrsHolder const h(PM::ADD);
+        const PointwiseAttrsHolder h(PM::ADD);
         EXPECT_THROW(hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, false),
                      hipdnn_plugin_sdk::HipdnnPluginException);
     }
     {
-        PointwiseAttrsHolder const h(PM::IDENTITY);
+        const PointwiseAttrsHolder h(PM::IDENTITY);
         EXPECT_THROW(hipblaslt_utils::mapPointwiseModeToHipblasLtEpilogue(h.attrs, true),
                      hipdnn_plugin_sdk::HipdnnPluginException);
     }
@@ -193,12 +249,12 @@ TEST(TestHipblasltUtils, TensorDataTypeToHipblasltDataTypeThrowsOnUnsupported)
 TEST(TestHipblasltUtils, FindTensorAttributesReturnsCorrectValue)
 {
     flatbuffers::FlatBufferBuilder builder1;
-    auto attrOffset1
+    const auto attrOffset1
         = hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(builder1, 1);
     builder1.Finish(attrOffset1);
 
     flatbuffers::FlatBufferBuilder builder2;
-    auto attrOffset2
+    const auto attrOffset2
         = hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(builder2, 2);
     builder2.Finish(attrOffset2);
 
@@ -207,7 +263,7 @@ TEST(TestHipblasltUtils, FindTensorAttributesReturnsCorrectValue)
     auto attrPtr2 = flatbuffers::GetRoot<hipdnn_flatbuffers_sdk::data_objects::TensorAttributes>(
         builder2.GetBufferPointer());
 
-    auto attrMap
+    const auto attrMap
         = std::unordered_map<int64_t,
                              const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>{
             {1, attrPtr1}, {2, attrPtr2}};
@@ -218,7 +274,7 @@ TEST(TestHipblasltUtils, FindTensorAttributesReturnsCorrectValue)
 
 TEST(TestHipblasltUtils, FindTensorAttributesThrowsIfNotFound)
 {
-    auto attrMap
+    const auto attrMap
         = std::unordered_map<int64_t,
                              const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>{};
 
@@ -285,4 +341,47 @@ TEST(TestHipblasltUtils, IsTypeMxOcp)
     EXPECT_FALSE(hipblaslt_utils::isTypeMxOcp(DataType::HALF));
     EXPECT_FALSE(hipblaslt_utils::isTypeMxOcp(DataType::BFLOAT16));
     EXPECT_FALSE(hipblaslt_utils::isTypeMxOcp(DataType::INT8));
+}
+
+// ============================================================================
+// IsDenseRowMajor
+// ============================================================================
+
+TEST(TestHipblasltUtils, IsDenseRowMajorAcceptsDenseLayoutsOfAnyRank)
+{
+    EXPECT_TRUE(hipblaslt_utils::isDenseRowMajor({}, {}));
+    EXPECT_TRUE(hipblaslt_utils::isDenseRowMajor({7}, {1}));
+    EXPECT_TRUE(hipblaslt_utils::isDenseRowMajor({4, 5}, {5, 1}));
+    EXPECT_TRUE(hipblaslt_utils::isDenseRowMajor({2, 3, 4}, {12, 4, 1}));
+    EXPECT_TRUE(hipblaslt_utils::isDenseRowMajor({2, 3, 4, 5}, {60, 20, 5, 1}));
+}
+
+TEST(TestHipblasltUtils, IsDenseRowMajorDeclinesOtherStrideOrders)
+{
+    EXPECT_FALSE(hipblaslt_utils::isDenseRowMajor({4, 5}, {1, 4}));
+    EXPECT_FALSE(hipblaslt_utils::isDenseRowMajor({2, 3, 4}, {1, 2, 6}));
+    EXPECT_FALSE(hipblaslt_utils::isDenseRowMajor({2, 3, 4}, {12, 1, 3}));
+    // Padded outer stride, padded inner stride.
+    EXPECT_FALSE(hipblaslt_utils::isDenseRowMajor({2, 3, 4}, {16, 4, 1}));
+    EXPECT_FALSE(hipblaslt_utils::isDenseRowMajor({2, 3, 4}, {12, 4, 2}));
+}
+
+TEST(TestHipblasltUtils, IsDenseRowMajorIgnoresStridesOfSizeOneDimensions)
+{
+    EXPECT_TRUE(hipblaslt_utils::isDenseRowMajor({1, 5}, {0, 1}));
+    EXPECT_TRUE(hipblaslt_utils::isDenseRowMajor({1, 5}, {99, 1}));
+    EXPECT_TRUE(hipblaslt_utils::isDenseRowMajor({2, 1, 4}, {4, 123, 1}));
+    EXPECT_TRUE(hipblaslt_utils::isDenseRowMajor({1, 1, 1}, {7, 8, 9}));
+    // A trailing size-1 dimension does not change the expected stride of the one before it.
+    EXPECT_TRUE(hipblaslt_utils::isDenseRowMajor({4, 5, 1}, {5, 1, 0}));
+    // A size-1 stride is ignored, but the non-unit dimensions must still be dense.
+    EXPECT_FALSE(hipblaslt_utils::isDenseRowMajor({1, 5}, {5, 2}));
+    EXPECT_FALSE(hipblaslt_utils::isDenseRowMajor({2, 1, 4}, {5, 1, 1}));
+}
+
+TEST(TestHipblasltUtils, IsDenseRowMajorDeclinesRankMismatch)
+{
+    EXPECT_FALSE(hipblaslt_utils::isDenseRowMajor({4, 5}, {5}));
+    EXPECT_FALSE(hipblaslt_utils::isDenseRowMajor({4}, {5, 1}));
+    EXPECT_FALSE(hipblaslt_utils::isDenseRowMajor({}, {1}));
 }

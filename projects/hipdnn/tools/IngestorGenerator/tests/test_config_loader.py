@@ -2,8 +2,13 @@
 # SPDX-License-Identifier: MIT
 
 """Unit tests for codegen/config_loader.py: the happy path over both worked-example
-configs, the five pre-mint loader-mirroring checks, deprecated-key rejection, and the
-kernel_source_kind rejections."""
+configs, the five pre-mint loader-mirroring checks, deprecated- and duplicate-key
+rejection, and the kernel_source_kind rejections."""
+
+import copy
+import re
+import sys
+from pathlib import Path
 
 import pytest
 import yaml
@@ -16,6 +21,7 @@ from tests.helpers import (
     make_kmd_field,
     make_minimal_config,
     make_pack,
+    shipped_bundles,
 )
 
 
@@ -48,6 +54,30 @@ class TestEngineNameCheck:
         from codegen.config_loader import _check_engine_name_scoped
 
         config = make_minimal_config(engine=make_engine(name="hipkernel:Pointwise"))
+        _check_engine_name_scoped(config)  # does not raise
+
+    @pytest.mark.parametrize(
+        "borrowed",
+        ["Undotted", "hipkernel:Other", "hipkernel.test", 3, 0, False],
+        ids=["undotted", "engine-name", "self", "int", "zero", "false"],
+    )
+    def test_native_symbols_from_must_state_another_engines_namespace(self, borrowed):
+        from codegen.config_loader import _check_engine_name_scoped
+
+        config = make_minimal_config(
+            engine=make_engine(name="hipkernel:Test", native_symbols_from=borrowed)
+        )
+        with pytest.raises(ConfigError, match="native_symbols_from"):
+            _check_engine_name_scoped(config)
+
+    def test_native_symbols_from_another_engine_accepted(self):
+        from codegen.config_loader import _check_engine_name_scoped
+
+        config = make_minimal_config(
+            engine=make_engine(
+                name="hipkernel:TestSeed", native_symbols_from="hipkernel.test"
+            )
+        )
         _check_engine_name_scoped(config)  # does not raise
 
     def test_invalid_heuristic_value_rejected(self):
@@ -84,18 +114,28 @@ class TestEngineNameCheck:
             load_config(path)
 
 
-class TestKnobsIntTypedCheck:
-    """Pre-mint check #2: every knob names a declared, int-typed KMD field."""
+class TestKnobsAddressableCheck:
+    """Pre-mint check #2: every knob names a declared int- or string-typed KMD field."""
 
     def test_undeclared_knob_rejected(self):
-        from codegen.config_loader import _check_knobs_int_typed
+        from codegen.config_loader import _check_knobs_addressable
 
         config = make_minimal_config(engine=make_engine(knobs=["nonexistent"]))
         with pytest.raises(ConfigError, match="no kmd_fields entry declares"):
-            _check_knobs_int_typed(config)
+            _check_knobs_addressable(config)
 
-    def test_non_int_knob_rejected(self):
-        from codegen.config_loader import _check_knobs_int_typed
+    def test_float_knob_rejected(self):
+        from codegen.config_loader import _check_knobs_addressable
+
+        config = make_minimal_config(
+            kmd_fields=[make_kmd_field(name="scale", type="float", default_value=None)],
+            engine=make_engine(knobs=["scale"]),
+        )
+        with pytest.raises(ConfigError, match="int-typed fields"):
+            _check_knobs_addressable(config)
+
+    def test_string_knob_accepted_as_ordinal(self):
+        from codegen.config_loader import _check_knobs_addressable
 
         config = make_minimal_config(
             kmd_fields=[
@@ -103,14 +143,13 @@ class TestKnobsIntTypedCheck:
             ],
             engine=make_engine(knobs=["dtype"]),
         )
-        with pytest.raises(ConfigError, match="int-typed"):
-            _check_knobs_int_typed(config)
+        _check_knobs_addressable(config)  # does not raise
 
     def test_int_typed_knob_accepted(self):
-        from codegen.config_loader import _check_knobs_int_typed
+        from codegen.config_loader import _check_knobs_addressable
 
         config = make_minimal_config(engine=make_engine(knobs=["block_size"]))
-        _check_knobs_int_typed(config)  # does not raise
+        _check_knobs_addressable(config)  # does not raise
 
 
 class TestKernelMetadataAgainstKmdCheck:
@@ -189,6 +228,77 @@ class TestKernelArchSubsetOfPackCheck:
         _check_kernel_arch_subset_of_pack(config)  # does not raise
 
 
+class TestGenericArchRules:
+    """Generic-target rules; ``gfx11-generic`` holds gfx1100..gfx1153, ``gfx12-generic`` gfx1200/gfx1201."""
+
+    @staticmethod
+    def _config(pack_arch, kernel_arch, kind=None):
+        extra = {"kernel_source": KernelSource(kind=kind)} if kind else {}
+        kernel = make_kernel(arch=kernel_arch, **extra)
+        return make_minimal_config(packs=[make_pack(arch=pack_arch, kernels=[kernel])])
+
+    @pytest.mark.parametrize(
+        ("pack_arch", "kernel_arch"),
+        [
+            (["gfx11-generic"], []),
+            (["gfx11-generic"], ["gfx11-generic"]),
+            (["gfx942", "gfx11-generic"], ["gfx942", "gfx11-generic"]),
+        ],
+    )
+    def test_accepted_shapes(self, pack_arch, kernel_arch):
+        from codegen.config_loader import _check_generic_arch
+
+        _check_generic_arch(self._config(pack_arch, kernel_arch))
+
+    @pytest.mark.parametrize(
+        ("pack_arch", "kernel_arch"),
+        [
+            (["gfx9-4-generic"], []),
+            ([], ["gfx9-4-generic"]),
+            (["gfx11-generic", "gfx1151"], []),
+            (["gfx1151", "gfx11-generic"], []),
+            (["gfx942", "gfx11-generic"], ["gfx1151", "gfx11-generic"]),
+            ([], ["gfx11-generic"]),
+            (["gfx942"], ["gfx11-generic"]),
+            (["gfx11-generic"], ["gfx1151"]),
+            (["gfx11-generic", "gfx12-generic"], ["gfx11-generic"]),
+        ],
+    )
+    def test_rejected_shapes(self, pack_arch, kernel_arch):
+        from codegen.config_loader import _check_generic_arch
+
+        with pytest.raises(ConfigError):
+            _check_generic_arch(self._config(pack_arch, kernel_arch))
+
+    @pytest.mark.parametrize(
+        ("pack_arch", "kernel_arch"),
+        [
+            (["gfx11-generic"], []),
+            (["gfx942", "gfx11-generic"], []),
+            ([], ["gfx11-generic"]),
+        ],
+    )
+    def test_rocke_under_a_generic_is_rejected(self, pack_arch, kernel_arch):
+        from codegen.config_loader import _check_generic_arch
+
+        with pytest.raises(ConfigError):
+            _check_generic_arch(self._config(pack_arch, kernel_arch, kind="rocke"))
+
+    def test_known_generic_produces_no_unrecognised_arch_warning(self):
+        from codegen.config_loader import _check_arch_shape
+
+        assert _check_arch_shape(self._config(["gfx11-generic"], [])) == []
+
+    def test_an_expanded_subset_is_accepted_by_the_coverage_check(self):
+        from codegen.config_loader import _check_kernel_arch_subset_of_pack
+
+        _check_kernel_arch_subset_of_pack(self._config(["gfx11-generic"], ["gfx1151"]))
+        with pytest.raises(ConfigError):
+            _check_kernel_arch_subset_of_pack(
+                self._config(["gfx11-generic"], ["gfx1250"])
+            )
+
+
 class TestArchShapeCheck:
     """Pre-mint check #5: arch entries are plausible gfx-prefixed base ids
     (error), and unrecognized-but-well-formed ids warn rather than error."""
@@ -215,10 +325,11 @@ class TestArchShapeCheck:
             warnings_out = _check_arch_shape(config)
         assert len(warnings_out) == 1
 
-    def test_recognized_arch_produces_no_warning(self):
+    @pytest.mark.parametrize("arch", ["gfx942", "gfx1250", "gfx1250-strict"])
+    def test_recognized_arch_produces_no_warning(self, arch):
         from codegen.config_loader import _check_arch_shape
 
-        pack = make_pack(arch=["gfx942"])
+        pack = make_pack(arch=[arch])
         config = make_minimal_config(packs=[pack])
         warnings_out = _check_arch_shape(config)
         assert warnings_out == []
@@ -261,6 +372,15 @@ class TestKernelSourceKindRejection:
         from codegen.config_loader import _check_kernel_source_kind_implemented
 
         config = make_minimal_config(kernel_source_kind="rocke")
+        with pytest.raises(ConfigError, match="belongs to dialect 'packaged'"):
+            _check_kernel_source_kind_implemented(config)
+
+    def test_hsaco_under_direct_load_names_the_right_dialect(self):
+        """'hsaco' is a packaged kind: hkp_pack packs it, the direct-load reader never
+        sees it."""
+        from codegen.config_loader import _check_kernel_source_kind_implemented
+
+        config = make_minimal_config(kernel_source_kind="hsaco")
         with pytest.raises(ConfigError, match="belongs to dialect 'packaged'"):
             _check_kernel_source_kind_implemented(config)
 
@@ -324,6 +444,13 @@ class TestPackDiscriminatorsCheck:
         )
         with pytest.raises(ConfigError, match="discriminator"):
             _check_pack_discriminators(config)
+
+    def test_multi_pack_with_no_discriminator_is_a_sharded_catalog(self):
+        from codegen.config_loader import _check_pack_discriminators
+
+        config = make_minimal_config(packs=[make_pack(name="a"), make_pack(name="b")])
+        _check_pack_discriminators(config)
+        assert config.is_multi_pack and not config.has_operation_matchers
 
     def test_single_pack_with_discriminator_rejected(self):
         from codegen.config_loader import _check_pack_discriminators
@@ -421,6 +548,86 @@ class TestEmittedIdentifierShape:
             "attnV2",
         )
         _check_emitted_identifiers(make_minimal_config(engine=engine))  # no raise
+
+    @pytest.mark.parametrize("slug", ["../evil", "a/b", "a.b", "", "-lead", " "])
+    def test_slug_override_must_be_a_single_path_stem(self, slug):
+        """The slug is the descriptor directory's name and every file's stem, so an
+        override gets the same containment the derived slug gets."""
+        from codegen.config_loader import _check_emitted_identifiers
+
+        config = make_minimal_config(engine=make_engine(slug_override=slug))
+        with pytest.raises(ConfigError, match="engine.slug"):
+            _check_emitted_identifiers(config)
+
+    def test_slug_override_is_accepted_when_it_is_a_stem(self):
+        from codegen.config_loader import _check_emitted_identifiers
+
+        _check_emitted_identifiers(
+            make_minimal_config(
+                engine=make_engine(
+                    name="hipkernel:Gfx950AttentionUnified2D",
+                    slug_override="gfx950_attention_unified_2d",
+                )
+            )
+        )  # no raise
+
+    def test_load_config_reads_engine_slug(self, tmp_path):
+        import yaml
+
+        path = tmp_path / "slug.yaml"
+        path.write_text(
+            yaml.dump(
+                {
+                    "dialect": "packaged",
+                    "authored_subpath": "rocKE/x",
+                    "engine": {
+                        "name": "hipkernel:Gfx950AttentionUnified2D",
+                        "slug": "gfx950_attention_unified_2d",
+                        "knobs": ["block_size"],
+                    },
+                    "kmd_fields": [
+                        {"name": "block_size", "type": "int", "default_value": 64},
+                        {"name": "dtype", "type": "string"},
+                    ],
+                    "specialization": {
+                        "metadata_fields": ["block_size", "dtype"],
+                        "bindings": {
+                            "block_size": {"field": "block_size"},
+                            "dtype": {"field": "dtype"},
+                        },
+                    },
+                    "kernel_source_kind": "rocke",
+                    "packs": [
+                        {
+                            "name": "p",
+                            "arch": ["gfx950"],
+                            "kernels": [
+                                {
+                                    "name": "k",
+                                    "kernel_source": {
+                                        "kind": "rocke",
+                                        "source": "s.py",
+                                        "builder": "b",
+                                        "spec": {"head_size": 64},
+                                    },
+                                    "metadata": {"block_size": 64, "dtype": "BF16"},
+                                }
+                            ],
+                        }
+                    ],
+                }
+            )
+        )
+        config = load_config(path)
+        assert config.engine.slug == "gfx950_attention_unified_2d"
+        assert config.native_symbol_namespace == "hipkernel.gfx950_attention_unified_2d"
+
+    def test_census_name_symbol_rejects_cpp_expressions(self):
+        from codegen.config_loader import _check_emitted_identifiers
+
+        config = make_minimal_config(engine=make_engine(census_name_symbol="NAME();"))
+        with pytest.raises(ConfigError, match="census_name_symbol"):
+            _check_emitted_identifiers(config)
 
     def test_a_local_name_leading_with_a_hyphen_is_rejected(self):
         """`_to_pascal_case` drops the empty leading part, so `-foo` derives a good
@@ -1010,15 +1217,280 @@ class TestDeprecatedKeys:
             load_config(path)
 
 
+_AUTHORED_HEAD = (
+    "authored_subpath: unit\n"
+    "engine:\n"
+    '  name: "hipkernel:Test"\n'
+    "  knobs: [block_size]\n"
+    "kmd_fields:\n"
+    "  - {name: block_size, type: int, default_value: 64}\n"
+    "packs:\n"
+    "  - name: p\n"
+    "    kernels:\n"
+)
+
+_AUTHORED_KERNEL = (
+    "      - name: k\n"
+    "        kernel_source:\n"
+    "          kind: embedded_source\n"
+    "          source_file: K.cpp\n"
+    "          entry_point: K\n"
+    "        metadata:\n"
+    "          block_size: 64\n"
+)
+
+
+def _mark_of(text, needle, occurrence=0):
+    """0-based ``(line, column)`` of ``needle``'s ``occurrence``-th match, as a
+    PyYAML ``Mark`` reports it."""
+    index = -1
+    for _ in range(occurrence + 1):
+        index = text.index(needle, index + 1)
+    return text.count("\n", 0, index), index - (text.rfind("\n", 0, index) + 1)
+
+
+def _parse(text):
+    from codegen.config_loader import _DuplicateKeySafeLoader
+
+    return yaml.load(text, Loader=_DuplicateKeySafeLoader)  # nosec B506
+
+
+def _duplicate_key_loaders():
+    from codegen import config_loader
+
+    loaders = [pytest.param(config_loader._PyDuplicateKeySafeLoader, id="python")]
+    if getattr(yaml, "__with_libyaml__", False):
+        loaders.append(
+            pytest.param(config_loader._CDuplicateKeySafeLoader, id="libyaml")
+        )
+    return loaders
+
+
+def test_the_config_loader_parses_with_libyaml_when_pyyaml_has_it():
+    from codegen import config_loader
+
+    if getattr(yaml, "__with_libyaml__", False):
+        assert issubclass(config_loader._DuplicateKeySafeLoader, yaml.CSafeLoader)
+    else:
+        assert config_loader._DuplicateKeySafeLoader is (
+            config_loader._PyDuplicateKeySafeLoader
+        )
+
+
+class TestRepeatedYamlKeys:
+    """Stock PyYAML keeps the last of two equal mapping keys and drops the other
+    silently, so the value an author reads first is not the one generated. Merge keys,
+    aliases and YAML's scalar resolution stay what stock SafeLoader makes of them.
+
+    Every case runs over both parsers: libyaml's, which the loader takes when PyYAML
+    was built with it, and the pure-Python fallback."""
+
+    @pytest.fixture(autouse=True, params=_duplicate_key_loaders())
+    def _loader(self, request, monkeypatch):
+        from codegen import config_loader
+
+        monkeypatch.setattr(config_loader, "_DuplicateKeySafeLoader", request.param)
+
+    def _load(self, tmp_path, text):
+        path = tmp_path / "c.yaml"
+        path.write_text(text)
+        return load_config(path)
+
+    def _assert_rejected(self, tmp_path, text, key, first, second):
+        with pytest.raises(yaml.constructor.ConstructorError) as excinfo:
+            self._load(tmp_path, text)
+        error = excinfo.value
+        assert repr(key) in str(error), str(error)
+        assert (error.context_mark.line, error.context_mark.column) == first
+        assert (error.problem_mark.line, error.problem_mark.column) == second
+
+    def test_a_top_level_key_declared_twice_is_rejected_at_both_marks(self, tmp_path):
+        text = _AUTHORED_HEAD + _AUTHORED_KERNEL + "authored_subpath: other\n"
+        self._assert_rejected(
+            tmp_path,
+            text,
+            "authored_subpath",
+            _mark_of(text, "authored_subpath: unit"),
+            _mark_of(text, "authored_subpath: other"),
+        )
+
+    def test_a_nested_key_declared_twice_is_rejected_at_both_marks(self, tmp_path):
+        text = _AUTHORED_HEAD + _AUTHORED_KERNEL + "          block_size: 32\n"
+        self._assert_rejected(
+            tmp_path,
+            text,
+            "block_size",
+            _mark_of(text, "block_size: 64"),
+            _mark_of(text, "block_size: 32"),
+        )
+
+    def test_a_key_repeated_inside_a_merge_source_is_rejected(self, tmp_path):
+        """The inline source is never constructed as a mapping of its own: only
+        flattening into its parent ever reads it."""
+        text = _AUTHORED_HEAD + (
+            "      - name: k\n"
+            "        kernel_source:\n"
+            "          <<: {kind: embedded_source, source_file: K.cpp, "
+            "source_file: J.cpp}\n"
+            "          entry_point: K\n"
+            "        metadata:\n"
+            "          block_size: 64\n"
+        )
+        self._assert_rejected(
+            tmp_path,
+            text,
+            "source_file",
+            _mark_of(text, "source_file: K.cpp"),
+            _mark_of(text, "source_file: J.cpp"),
+        )
+
+    def test_a_repeated_merge_key_is_rejected(self, tmp_path):
+        text = _AUTHORED_HEAD + (
+            "      - name: k1\n"
+            "        kernel_source: &src\n"
+            "          kind: embedded_source\n"
+            "          source_file: K.cpp\n"
+            "          entry_point: K\n"
+            "        metadata:\n"
+            "          block_size: 64\n"
+            "      - name: k2\n"
+            "        kernel_source:\n"
+            "          <<: *src\n"
+            "          <<: *src\n"
+            "        metadata:\n"
+            "          block_size: 32\n"
+        )
+        self._assert_rejected(
+            tmp_path,
+            text,
+            "<<",
+            _mark_of(text, "<<: *src"),
+            _mark_of(text, "<<: *src", occurrence=1),
+        )
+
+    def test_merges_and_reused_aliases_load_as_stock_yaml(self, tmp_path):
+        """k2 overrides a merged key explicitly; k3 merges ``[*k2src, *src]``, where
+        the first source wins, and reuses k2src after it was flattened with both its
+        inherited and its own ``entry_point``."""
+        text = _AUTHORED_HEAD + (
+            "      - name: k1\n"
+            "        kernel_source: &src\n"
+            "          kind: embedded_source\n"
+            "          source_file: K.cpp\n"
+            "          entry_point: K\n"
+            "        metadata: &md\n"
+            "          block_size: 64\n"
+            "      - name: k2\n"
+            "        kernel_source: &k2src\n"
+            "          <<: *src\n"
+            "          entry_point: K2\n"
+            "        metadata:\n"
+            "          block_size: 128\n"
+            "      - name: k3\n"
+            "        kernel_source:\n"
+            "          <<: [*k2src, *src]\n"
+            "        metadata:\n"
+            "          <<: *md\n"
+            "          block_size: 32\n"
+        )
+        kernels = self._load(tmp_path, text).packs[0].kernels
+        assert [
+            (k.name, k.kernel_source.source_file, k.kernel_source.entry_point)
+            for k in kernels
+        ] == [("k1", "K.cpp", "K"), ("k2", "K.cpp", "K2"), ("k3", "K.cpp", "K2")]
+        assert [k.metadata["block_size"] for k in kernels] == [64, 128, 32]
+        assert _parse(text) == yaml.safe_load(text)
+
+    def test_quoted_and_unquoted_off_are_different_keys_and_values(self):
+        text = 'off: 1\n"off": 2\nflag: off\nname: "off"\n'
+        parsed = _parse(text)
+        assert parsed == {False: 1, "off": 2, "flag": False, "name": "off"}
+        assert parsed == yaml.safe_load(text)
+
+    def test_two_spellings_yaml_resolves_to_one_key_are_rejected(self):
+        """``off`` and ``no`` are both the boolean false, so stock YAML keeps one."""
+        text = "off: 1\nno: 2\n"
+        with pytest.raises(yaml.constructor.ConstructorError) as excinfo:
+            _parse(text)
+        error = excinfo.value
+        assert (error.context_mark.line, error.context_mark.column) == (0, 0)
+        assert (error.problem_mark.line, error.problem_mark.column) == (1, 0)
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            "extra: !!python/object/apply:os.getcwd []\n",
+            "? !!python/object/apply:os.getcwd []\n: 1\n",
+        ],
+        ids=["value", "key"],
+    )
+    def test_an_unsafe_tag_is_still_rejected(self, tmp_path, entry):
+        text = _AUTHORED_HEAD + _AUTHORED_KERNEL + entry
+        with pytest.raises(yaml.constructor.ConstructorError) as excinfo:
+            self._load(tmp_path, text)
+        mark = excinfo.value.problem_mark
+        assert (mark.line, mark.column) == _mark_of(text, "!!python")
+
+
 class TestShippedExampleConfigsLoad:
     """Every config under `configs/` is a worked example a reader copies, so a retired
-    key they still set would make each copy a config the loader refuses."""
+    key they still set would make each copy a config the loader refuses.
 
-    def test_every_shipped_config_loads(self, configs_dir):
-        paths = sorted(configs_dir.glob("*.yaml"))
-        assert len(paths) == 5
+    `configs/` holds TWO schemas. `*.engine.yaml` is an engine manifest: it states the
+    engine's identity and the registry slice it ships, and `registry_enumerator.py`
+    expands it into a generator config. It carries no `packs`, so selecting it by
+    extension alone would feed the wrong schema into the generator loader; it is
+    selected out here and checked through the loader that owns it.
+    """
+
+    @staticmethod
+    def _generator_configs(configs_dir):
+        return sorted(
+            path
+            for path in configs_dir.glob("*.yaml")
+            if not path.name.endswith(".engine.yaml")
+            # A .profile.yaml describes an engine that has no manifest: no `packs`, no
+            # `enumerate:`. Neither loader takes it; tests/test_launch_surface.py
+            # checks its `launch_surface:` block.
+            and not path.name.endswith(".profile.yaml")
+        )
+
+    def test_every_shipped_generator_config_loads(self, configs_dir):
+        paths = self._generator_configs(configs_dir)
+        assert paths, f"no generator configs found under {configs_dir}"
         for path in paths:
             assert load_config(path).engine.name
+
+    def test_every_shipped_engine_manifest_loads_through_its_own_loader(
+        self, configs_dir
+    ):
+        import sys
+        from pathlib import Path
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+        import registry_enumerator
+
+        paths = sorted(configs_dir.glob("*.engine.yaml"))
+        assert paths, f"no engine manifests found under {configs_dir}"
+        for path in paths:
+            manifest = registry_enumerator.load_manifest(str(path))
+            assert manifest["engine"]["name"], path
+            # Every manifest freezes its build cost: a slice by max_kernels, a full space
+            # (which the enumerator does not hold to max_kernels) by the AOT budget.
+            if manifest["enumerate"].get("space", "slice") == "full":
+                assert manifest["reduction"]["aot_budget_per_arch"] > 0, path
+            else:
+                assert manifest["enumerate"]["max_kernels"] > 0, path
+            assert manifest["provider_root"], path
+
+    def test_an_engine_manifest_is_not_a_generator_config(self, configs_dir):
+        """The control: if `load_config` ever accepted a manifest, the split would be
+        silently unnecessary and the next reader would re-merge it."""
+        manifests = sorted(configs_dir.glob("*.engine.yaml"))
+        assert manifests
+        for path in manifests:
+            with pytest.raises(ConfigError):
+                load_config(path)
 
 
 class TestBehaviorNotesVocabulary:
@@ -1037,6 +1509,101 @@ class TestBehaviorNotesVocabulary:
         path.write_text(yaml.dump(raw))
         config = load_config(path)
         assert config.engine.behavior_notes == ["runtime_compilation"]
+
+    def test_supports_graph_capture_accepted(self, tmp_path):
+        raw = TestDeprecatedKeys()._base_raw()
+        raw["engine"]["behavior_notes"] = ["supports_graph_capture"]
+        path = tmp_path / "c.yaml"
+        path.write_text(yaml.dump(raw))
+        config = load_config(path)
+        assert config.engine.behavior_notes == ["supports_graph_capture"]
+
+
+class TestNumericalNotesVocabulary:
+    """``engine.numerical_notes`` is optional and tri-state: an absent key stays
+    ``None`` (no claim), ``[]`` is the claim "no note applies", and a list names
+    notes of DescriptorLoader.hpp's closed ten-name lowercase vocabulary."""
+
+    _SLOTTED = Path(__file__).parent / "fixtures" / "slotted_three_slot.yaml"
+
+    @staticmethod
+    def _unslotted(tmp_path, value):
+        raw = TestDeprecatedKeys()._base_raw()
+        raw["engine"]["numerical_notes"] = value
+        path = tmp_path / "c.yaml"
+        path.write_text(yaml.dump(raw))
+        return path
+
+    def _slotted(self, tmp_path, value):
+        raw = yaml.safe_load(self._SLOTTED.read_text())
+        raw["engine"]["numerical_notes"] = value
+        path = tmp_path / self._SLOTTED.name
+        path.write_text(yaml.safe_dump(raw, sort_keys=False))
+        return path
+
+    @pytest.fixture(params=["unslotted", "slotted"])
+    def author(self, request, tmp_path):
+        """Writes a config whose engine carries the given ``numerical_notes``."""
+        write = self._unslotted if request.param == "unslotted" else self._slotted
+        return lambda value: write(tmp_path, value)
+
+    def test_an_absent_key_stays_none(self, tmp_path):
+        raw = TestDeprecatedKeys()._base_raw()
+        path = tmp_path / "c.yaml"
+        path.write_text(yaml.dump(raw))
+        assert load_config(path).engine.numerical_notes is None
+
+    def test_an_absent_key_stays_none_on_a_slotted_config(self):
+        assert load_config(self._SLOTTED).engine.numerical_notes is None
+
+    def test_an_empty_list_is_kept_apart_from_an_absent_key(self, author):
+        assert load_config(author([])).engine.numerical_notes == []
+
+    def test_a_listed_note_round_trips(self, author):
+        config = load_config(author(["nondeterministic"]))
+        assert config.engine.numerical_notes == ["nondeterministic"]
+
+    def test_every_vocabulary_name_is_accepted(self, author):
+        from codegen.models import NUMERICAL_NOTES
+
+        config = load_config(author(list(NUMERICAL_NOTES)))
+        assert config.engine.numerical_notes == list(NUMERICAL_NOTES)
+
+    @pytest.mark.parametrize(
+        "value, message",
+        [
+            pytest.param(["not_a_real_note"], "closed vocabulary", id="unknown-name"),
+            pytest.param(
+                ["NONDETERMINISTIC"], "closed vocabulary", id="upper-case-name"
+            ),
+            pytest.param(
+                ["Nondeterministic"], "closed vocabulary", id="mixed-case-name"
+            ),
+            pytest.param(
+                ["nondeterministic", "fft", "nondeterministic"],
+                r"engine\.numerical_notes lists \['nondeterministic'\] more than once",
+                id="repeated-name",
+            ),
+            pytest.param(
+                "nondeterministic",
+                r"engine\.numerical_notes must be a list of numerical note names; got str",
+                id="bare-string",
+            ),
+            pytest.param(
+                5,
+                r"engine\.numerical_notes must be a list of numerical note names; got int \(5\)",
+                id="scalar",
+            ),
+            pytest.param(
+                None,
+                r"engine\.numerical_notes must be a list of numerical note names; got NoneType \(None\)",
+                id="explicit-null",
+            ),
+        ],
+    )
+    def test_a_bad_value_is_a_config_error(self, author, value, message):
+        with pytest.raises(ConfigError, match=message):
+            load_config(author(value))
 
 
 class TestDirectLoadAuthoredSubpath:
@@ -1611,6 +2178,65 @@ class TestExpansionCarriesEveryAuthoredKind:
             self._load(tmp_path, raw)
 
 
+_IG_ROOT = Path(__file__).resolve().parents[1]
+_PACKS_DIR = (
+    Path(__file__).resolve().parents[5]
+    / "dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs"
+)
+
+
+class TestBorrowingASlugOverriddenEngine:
+    """A borrower of an engine whose ``slug`` override departs from the naive
+    snake_case of its local name (``Unified2D`` -> ``unified2_d``) names the namespace
+    that engine registers, from ``native_symbols_from`` alone."""
+
+    @staticmethod
+    def _registered_namespace(local_name):
+        """The namespace the engine's hand-maintained native code registers its
+        dispatch handler under (``DISPATCH_SYMBOL`` minus ``.dispatch``)."""
+        source = (_PACKS_DIR / f"{local_name}Native.cpp").read_text()
+        match = re.search(
+            r'DISPATCH_SYMBOL\s*=\s*"([^"]+)\.dispatch"', source, re.MULTILINE
+        )
+        assert match, f"{local_name}Native.cpp declares no DISPATCH_SYMBOL"
+        return match.group(1)
+
+    @pytest.mark.parametrize(
+        "local_name, config_stem",
+        [
+            ("Gfx950AttentionUnified2D", "gfx950_attention_unified_2d"),
+            ("Gfx950AttentionUnified3D", "gfx950_attention_unified_3d"),
+        ],
+    )
+    def test_the_borrower_names_the_namespace_its_target_registers(
+        self, tmp_path, local_name, config_stem
+    ):
+        registered = self._registered_namespace(local_name)
+        raw = yaml.safe_load((_IG_ROOT / f"configs/{config_stem}.yaml").read_text())
+        target_path = tmp_path / "target.yaml"
+        target_path.write_text(yaml.dump(raw))
+        target = load_config(target_path)
+        assert target.engine.slug_override is not None
+        assert target.native_symbol_namespace == registered
+        # The naive derivation this replaces would name nothing registered.
+        naive = re.sub(r"(?<!^)(?=[A-Z])", "_", local_name).lower()
+        assert f"hipkernel.{naive}" != registered
+
+        borrower_raw = copy.deepcopy(raw)
+        borrower_raw["engine"]["name"] = f"hipkernel:{local_name}Seed"
+        borrower_raw["engine"].pop("slug")
+        borrower_raw["engine"].pop("census_name_symbol", None)
+        borrower_raw["engine"]["native_symbols_from"] = registered
+        borrower_path = tmp_path / "borrower.yaml"
+        borrower_path.write_text(yaml.dump(borrower_raw))
+        borrower = load_config(borrower_path)
+        assert borrower.native_symbol_namespace == registered
+        assert borrower.dispatch_symbol == f"{registered}.dispatch"
+        assert borrower.graph_match_symbol == target.graph_match_symbol
+        # Everything else stays the borrower's own.
+        assert borrower.engine.slug != target.engine.slug
+
+
 class TestUnknownKeysAreRefused:
     """A silently dropped key means exit 0, a success banner and a bundle missing what
     the author configured -- `engine.knobbs` for `engine.knobs` emits a UED with no
@@ -1676,6 +2302,16 @@ class TestUnknownKeysAreRefused:
         raw = self._valid()
         raw["engine"]["knobbs"] = []
         with pytest.raises(ConfigError, match="Known keys"):
+            self._load(tmp_path, raw)
+
+    def test_the_retired_native_symbols_from_slug_is_refused(self, tmp_path):
+        """``native_symbols_from`` states the borrowed namespace whole; there is no
+        second key carrying the borrowed engine's slug."""
+        raw = self._valid()
+        raw["engine"]["name"] = "hipkernel:TestSeed"
+        raw["engine"]["native_symbols_from"] = "hipkernel.test"
+        raw["engine"]["native_symbols_from_slug"] = "test"
+        with pytest.raises(ConfigError, match="native_symbols_from_slug"):
             self._load(tmp_path, raw)
 
 
@@ -1917,9 +2553,8 @@ class TestSpecializationDeclaration:
         _check_specialization_declaration(config)  # does not raise
 
     def test_an_authored_consumer_identity_is_rejected(self):
-        """Ids are minted, never authored. One config declares one engine and one KMD,
-        so an authored id would be a second source of truth pointing at whatever engine
-        shared a name."""
+        """Ids are assigned at generation, never authored. A config declares exactly one
+        engine and one KMD, and a 'consumers' list belongs to the emitted contract."""
         from codegen.config_loader import _check_specialization_declaration
 
         config = make_minimal_config(
@@ -1931,7 +2566,7 @@ class TestSpecializationDeclaration:
                 "engine_id": "00000000-0000-0000-0000-000000000000",
             }
         )
-        with pytest.raises(ConfigError, match="minted"):
+        with pytest.raises(ConfigError, match="assigned at generation"):
             _check_specialization_declaration(config)
 
     def test_a_vocabulary_entry_for_an_unchecked_field_is_rejected(self):
@@ -1957,7 +2592,7 @@ class TestSpecializationDeclaration:
             "binary_ops.yaml",
             "axes_example.yaml",
             "variants_example.yaml",
-            "gfx950_attention_dense.yaml",
+            *(f"{bundle}.yaml" for bundle in shipped_bundles()),
         ):
             config = load_test_config(name)
             declared = {f.name for f in config.kmd_fields}
@@ -2032,6 +2667,18 @@ class TestRuntimeContractRejections:
                 r"default_value \[1, 'two'\], which contradicts its declared type 'int_list'",
                 id="kmd-default-value-mixed-int-list",
             ),
+            pytest.param(
+                lambda r: r["kmd_fields"].append(
+                    {"name": "dtype", "type": "string", "builder_default": True}
+                ),
+                r"entry 'dtype' declares builder_default without a default_value",
+                id="kmd-builder-default-on-mandatory-field",
+            ),
+            pytest.param(
+                lambda r: r["kmd_fields"][0].__setitem__("builder_default", "yes"),
+                r"entry 'block_size' declares builder_default 'yes'; it must be true",
+                id="kmd-builder-default-not-bool",
+            ),
             # T1(b) -- requireNoDuplicates, DescriptorLoader.hpp:634-645, 750, 753.
             pytest.param(
                 lambda r: r["engine"].__setitem__(
@@ -2067,6 +2714,61 @@ class TestRuntimeContractRejections:
                 lambda r: r["engine"].__setitem__("sdk_version", ""),
                 r"engine\.sdk_version '' is not a version the loader can parse",
                 id="sdk-version-empty",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "-1.0.0"),
+                r"engine\.sdk_version '-1\.0\.0' is not a version the loader can parse",
+                id="sdk-version-negative-major",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "+1.0.0"),
+                r"engine\.sdk_version '\+1\.0\.0' is not a version the loader can parse",
+                id="sdk-version-plus-sign",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1. 0 .0"),
+                r"engine\.sdk_version '1\. 0 \.0' is not a version the loader can parse",
+                id="sdk-version-inner-whitespace",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.0.0junk"),
+                r"engine\.sdk_version '1\.0\.0junk' is not a version the loader can parse",
+                id="sdk-version-trailing-text",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.0.0-rc1"),
+                r"engine\.sdk_version '1\.0\.0-rc1' is not a version the loader can parse",
+                id="sdk-version-prerelease-suffix",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.0.2147483648"),
+                r"engine\.sdk_version '1\.0\.2147483648' is not a version the loader can parse",
+                id="sdk-version-over-int",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.0.0."),
+                r"engine\.sdk_version '1\.0\.0\.' is not a version the loader can parse",
+                id="sdk-version-empty-tweak",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.0.0.a.b"),
+                r"engine\.sdk_version '1\.0\.0\.a\.b' is not a version the loader can parse",
+                id="sdk-version-dotted-tweak",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.-2.3"),
+                r"engine\.sdk_version '1\.-2\.3' is not a version the loader can parse",
+                id="sdk-version-signed-minor",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.2.-3"),
+                r"engine\.sdk_version '1\.2\.-3' is not a version the loader can parse",
+                id="sdk-version-signed-patch",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.0." + "9" * 5000),
+                r"engine\.sdk_version '1\.0\.9+' is not a version the loader can parse",
+                id="sdk-version-past-4300-digits",
             ),
             # T1(d) -- is_number_integer + requireInt64, DescriptorLoader.hpp:977-984.
             pytest.param(
@@ -2292,6 +2994,24 @@ class TestRuntimeContractRejections:
                 id="sdk-version-multi-digit-components",
             ),
             pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.0.0.9"),
+                id="sdk-version-with-ignored-tweak",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.0.0.abc1234"),
+                id="sdk-version-with-git-hash-tweak",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.0.2147483647"),
+                id="sdk-version-int-max-component",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__(
+                    "sdk_version", "1.0." + "0" * 5000 + "3"
+                ),
+                id="sdk-version-zero-padded-past-4300-digits",
+            ),
+            pytest.param(
                 lambda r: r["packs"][0]["kernels"][0].__setitem__("priority", 0),
                 id="priority-zero",
             ),
@@ -2475,3 +3195,322 @@ class TestExpandedKernelsAreKeyChecked:
         raw = self._axes_raw()
         raw["packs"][0]["kernel_template"]["kernel_source"]["spec"] = {"seqlen_q": 256}
         assert self._load(tmp_path, raw) is not None
+
+
+class TestHsacoKernelSource:
+    """A packaged ``hsaco`` kernel names a prebuilt code object by ``file`` and
+    ``symbol``; hkp_pack packs it as-is, so no builder object exists to check."""
+
+    @staticmethod
+    def _raw(**kernel_source):
+        source = {
+            "kind": "hsaco",
+            "file": "HsacoFixture.co",
+            "symbol": "HsacoFixtureAdd",
+        }
+        source.update(kernel_source)
+        return {
+            "dialect": "packaged",
+            "kernel_source_kind": "hsaco",
+            "engine": {"name": "hipkernel:Test", "knobs": ["block_size"]},
+            "kmd_fields": [{"name": "block_size", "type": "int", "default_value": 64}],
+            "specialization": {
+                "metadata_fields": [],
+                "matcher_only_fields": ["block_size"],
+                "bindings": {},
+                "vocabulary": {},
+            },
+            "packs": [
+                {
+                    "name": "p",
+                    "arch": ["gfx942"],
+                    "kernels": [
+                        {
+                            "name": "k1",
+                            "kernel_source": source,
+                            "arch": ["gfx942"],
+                            "metadata": {"block_size": 64},
+                        }
+                    ],
+                }
+            ],
+        }
+
+    @staticmethod
+    def _load(tmp_path, raw):
+        path = tmp_path / "c.yaml"
+        path.write_text(yaml.dump(raw))
+        return load_config(path)
+
+    def test_a_packaged_hsaco_config_carries_file_and_symbol(self, tmp_path):
+        config = self._load(tmp_path, self._raw())
+        ks = config.packs[0].kernels[0].kernel_source
+        assert (ks.kind, ks.file, ks.symbol) == (
+            "hsaco",
+            "HsacoFixture.co",
+            "HsacoFixtureAdd",
+        )
+
+    def test_a_kernel_and_pack_without_arch_is_refused(self, tmp_path):
+        from codegen.config_loader import _check_kernel_source_fields
+
+        raw = self._raw()
+        del raw["packs"][0]["kernels"][0]["arch"]
+        config = self._load(tmp_path, raw)
+        config.packs[0].arch = []
+        with pytest.raises(ConfigError, match="neither the kernel nor its pack"):
+            _check_kernel_source_fields(config)
+
+    def test_a_kernel_inherits_its_packs_arch_into_the_descriptor(self, tmp_path):
+        from codegen.generator import build_kdp, mint_ids
+
+        raw = self._raw()
+        del raw["packs"][0]["kernels"][0]["arch"]
+        config = self._load(tmp_path, raw)
+        kdp = build_kdp(config, config.packs[0], mint_ids(config))
+        assert kdp["kernelDescriptors"][0]["arch"] == ["gfx942"]
+
+    def test_a_missing_symbol_is_refused(self, tmp_path):
+        raw = self._raw()
+        del raw["packs"][0]["kernels"][0]["kernel_source"]["symbol"]
+        with pytest.raises(ConfigError, match="requires file, symbol"):
+            self._load(tmp_path, raw)
+
+    def test_another_kinds_key_is_refused_by_the_closed_key_set(self, tmp_path):
+        raw = self._raw(source="HsacoFixture.cpp")
+        with pytest.raises(ConfigError, match=r"\['source'\], which kind 'hsaco'"):
+            self._load(tmp_path, raw)
+
+    def test_specialized_metadata_fields_are_refused(self, tmp_path):
+        """A prebuilt object hydrates no builder, so a binding reads nothing back."""
+        raw = self._raw()
+        raw["specialization"] = {
+            "metadata_fields": ["block_size"],
+            "matcher_only_fields": [],
+            "bindings": {"block_size": {"field": "block_size"}},
+            "vocabulary": {},
+        }
+        with pytest.raises(ConfigError, match="compiled specialization"):
+            self._load(tmp_path, raw)
+
+
+class TestReductionBlockAndDefaultMarker:
+    REDUCTION = {
+        "fields": {
+            "feature": ["dtype"],
+            "performance": [{"name": "block_m", "divides": "seqlen_q"}],
+            "ignored": ["lds_k_row_pad"],
+        },
+        "aot_budget_per_arch": 1000,
+    }
+
+    def _load(self, tmp_path, reduction=REDUCTION, marker=True):
+        raw = TestExpandedKernelsAreKeyChecked()._variants_raw()
+        raw["reduction"] = copy.deepcopy(reduction)
+        raw["kmd_fields"].append(
+            {"name": "seqlen_q", "type": "int", "default_value": 512}
+        )
+        raw["packs"][0]["variants"][0]["knob_sets"]["pinned"] = [
+            {"block_m": 256, "tag": "a", "default": marker},
+            {"block_m": 128, "tag": "b"},
+        ]
+        path = tmp_path / "c.yaml"
+        path.write_text(yaml.dump(raw))
+        return load_config(path)
+
+    def test_both_are_carried_and_neither_reaches_the_spec(self, tmp_path):
+        config = self._load(tmp_path)
+        assert config.reduction == self.REDUCTION
+        kernels = config.packs[0].kernels
+        assert [k.default for k in kernels] == [True, False]
+        assert all("default" not in k.kernel_source.spec for k in kernels)
+
+    @pytest.mark.parametrize(
+        "reduction, marker, message",
+        [
+            (REDUCTION, "yes", "'default' must be true or false"),
+            ({**REDUCTION, "budget": 1}, True, r"'reduction' declares \['budget'\]"),
+            (
+                {"fields": {**REDUCTION["fields"], "ignored": ["block_m"]}},
+                True,
+                r"lists \['block_m'\] more than once",
+            ),
+            (
+                {
+                    "fields": {
+                        "performance": [{"name": "x", "unset_resolves_by": "a b"}]
+                    }
+                },
+                True,
+                "not an identifier",
+            ),
+            ({**REDUCTION, "aot_budget_per_arch": True}, True, "positive integer"),
+            (
+                {
+                    "fields": {
+                        **REDUCTION["fields"],
+                        "performance": [{"name": "block_m", "divides": "not_a_field"}],
+                    }
+                },
+                True,
+                "not_a_field",
+            ),
+        ],
+    )
+    def test_a_bad_marker_or_block_is_refused(
+        self, tmp_path, reduction, marker, message
+    ):
+        with pytest.raises(ConfigError, match=message):
+            self._load(tmp_path, reduction, marker)
+
+    @pytest.mark.parametrize("key", ["single_round_epsilon", "drift_multiplier"])
+    @pytest.mark.parametrize(
+        "value", [True, -0.1, float("nan"), float("inf"), "0.1"], ids=repr
+    )
+    def test_a_noise_policy_key_must_be_a_finite_non_negative_number(
+        self, tmp_path, key, value
+    ):
+        with pytest.raises(ConfigError, match=key):
+            self._load(tmp_path, {**self.REDUCTION, key: value})
+
+
+class TestEngineHeuristics:
+    """``engine.heuristics``: the per-arch UHD bindings `uhd_gen promote` writes."""
+
+    MODEL = "4b750e22-2656-46ce-89e7-be9ba588d732"
+    OTHER = "73276c7b-f432-437b-9a06-8bb62920c823"
+
+    @staticmethod
+    def _load(tmp_path, configs_dir, heuristics, base="scale_add.yaml", **engine):
+        raw = yaml.safe_load((configs_dir / base).read_text())
+        raw["engine"].update(engine, heuristics=heuristics)
+        path = tmp_path / base
+        path.write_text(yaml.safe_dump(raw, sort_keys=False))
+        return load_config(path)
+
+    def test_bindings_load_in_config_order(self, tmp_path, configs_dir):
+        config = self._load(
+            tmp_path,
+            configs_dir,
+            {
+                "predict_engine": {"gfx950": [self.MODEL], "default": [self.OTHER]},
+                "sort_kernel_catalog": {"gfx950": [self.OTHER], "gfx942": [self.MODEL]},
+            },
+        )
+        bindings = config.engine.heuristics
+        assert list(bindings) == ["predict_engine", "sort_kernel_catalog"]
+        assert list(bindings["sort_kernel_catalog"]) == ["gfx950", "gfx942"]
+        assert bindings["predict_engine"]["default"] == [self.OTHER]
+
+    def test_absent_is_empty(self, scale_add_config):
+        assert scale_add_config.engine.heuristics == {}
+
+    @pytest.mark.parametrize(
+        "heuristics, match",
+        [
+            ({"rank_engine": {"gfx942": [MODEL]}}, "role 'rank_engine'"),
+            (
+                {"sort_kernel_catalog": {"gfx9": [MODEL]}},
+                "sort_kernel_catalog key 'gfx9'",
+            ),
+            (
+                {"sort_kernel_catalog": {"gfx950-dcgpu": [MODEL]}},
+                "key 'gfx950-dcgpu'",
+            ),
+            (
+                {"sort_kernel_catalog": {"default": [MODEL]}},
+                r"sort_kernel_catalog\.default",
+            ),
+            ({"sort_kernel_catalog": {"gfx942": []}}, r"sort_kernel_catalog\.gfx942"),
+            ({"predict_engine": {"gfx942": ["not-a-uuid"]}}, r"predict_engine\.gfx942"),
+            ({"predict_engine": {"gfx942": MODEL}}, r"predict_engine\.gfx942"),
+            (
+                {"predict_engine": {"gfx942": [MODEL, MODEL]}},
+                r"predict_engine\.gfx942 repeats",
+            ),
+            ({"predict_engine": {}}, r"heuristics\.predict_engine is empty"),
+            ({"predict_engine": [MODEL]}, "predict_engine"),
+            (
+                {"predict_applicable_kernels": {"gfx942": MODEL}},
+                r"predict_applicable_kernels\.gfx942",
+            ),
+            ([MODEL], "engine.heuristics"),
+        ],
+    )
+    def test_refusals_name_the_key(self, tmp_path, configs_dir, heuristics, match):
+        with pytest.raises(ConfigError, match=match):
+            self._load(tmp_path, configs_dir, heuristics)
+
+    def test_predict_applicable_kernels_binds_a_list(self, tmp_path, configs_dir):
+        # The candidate generators, for future JIT spaces: a list like every role.
+        config = self._load(
+            tmp_path,
+            configs_dir,
+            {"predict_applicable_kernels": {"gfx942": [self.MODEL, self.OTHER]}},
+        )
+        assert config.engine.heuristics == {
+            "predict_applicable_kernels": {"gfx942": [self.MODEL, self.OTHER]}
+        }
+
+    def test_arch_entries_need_the_native_default(self, tmp_path, configs_dir):
+        with pytest.raises(ConfigError, match="engine.heuristic is 'none'"):
+            self._load(
+                tmp_path,
+                configs_dir,
+                {"sort_kernel_catalog": {"gfx942": [self.MODEL]}},
+                heuristic="none",
+            )
+
+    def test_refused_beside_slots(self, tmp_path):
+        fixture = Path(__file__).parent / "fixtures" / "slotted_three_slot.yaml"
+        raw = yaml.safe_load(fixture.read_text())
+        raw["engine"]["heuristics"] = {"predict_engine": {"gfx942": [self.MODEL]}}
+        path = tmp_path / fixture.name
+        path.write_text(yaml.safe_dump(raw, sort_keys=False))
+        with pytest.raises(ConfigError, match="engine.heuristics is set on a slotted"):
+            load_config(path)
+
+    def test_refusal_exits_2(self, tmp_path, configs_dir, monkeypatch, capsys):
+        import generate
+
+        raw = yaml.safe_load((configs_dir / "scale_add.yaml").read_text())
+        raw["engine"]["heuristics"] = {"sort_kernel_catalog": {"gfx9": [self.MODEL]}}
+        path = tmp_path / "scale_add.yaml"
+        path.write_text(yaml.safe_dump(raw, sort_keys=False))
+        argv = [
+            "generate.py",
+            "--config",
+            str(path),
+            "--output-dir",
+            str(tmp_path / "o"),
+        ]
+        monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(SystemExit) as exit_info:
+            generate.main()
+        assert exit_info.value.code == 2
+        assert "engine.heuristics.sort_kernel_catalog" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "token",
+        [
+            "gfx942",
+            "gfx90a",
+            "gfx1151",
+            "gfx1250-strict",
+            "gfx9",
+            "gfx11-generic",
+            "gfx950-dcgpu",
+            "gfx950-all",
+            "GFX942",
+            "default",
+            "sm90",
+        ],
+    )
+    def test_arch_check_matches_device_probe(self, token):
+        tools = str(Path(__file__).parent.parent / "tools")
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
+        import device_probe
+        from codegen.config_loader import _is_arch_token
+
+        assert _is_arch_token(token) == device_probe.is_arch_token(token)

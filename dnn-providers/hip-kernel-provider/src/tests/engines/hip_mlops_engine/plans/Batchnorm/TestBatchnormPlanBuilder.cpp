@@ -1,17 +1,23 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <gtest/gtest.h>
+#include <ostream>
+#include <string>
 
 #include "core/Context.hpp"
 #include "core/Handle.hpp"
+#include "engines/hip_mlops_engine/plans/batchnorm/BatchnormFwdTrainingPlanBuilder.hpp"
 #include "engines/hip_mlops_engine/plans/batchnorm/BatchnormPlanBuilder.hpp"
 #include "mocks/MockCompiledProgram.hpp"
 #include "mocks/MockDevicePropertyProvider.hpp"
 #include "mocks/MockKernelCompiler.hpp"
 #include "mocks/MockRunnableKernel.hpp"
 
+#include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/MockEngineConfig.hpp>
@@ -61,7 +67,7 @@ protected:
 
 TEST_F(TestBatchnormPlanBuilder, IsApplicableReturnsTrueForValidInferenceGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -70,7 +76,7 @@ TEST_F(TestBatchnormPlanBuilder, IsApplicableReturnsTrueForValidInferenceGraph)
 
 TEST_F(TestBatchnormPlanBuilder, IsApplicableReturnsTrueForValidBwdGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -79,7 +85,7 @@ TEST_F(TestBatchnormPlanBuilder, IsApplicableReturnsTrueForValidBwdGraph)
 
 TEST_F(TestBatchnormPlanBuilder, IsApplicableReturnsTrueForValidFwdTrainingGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -88,7 +94,7 @@ TEST_F(TestBatchnormPlanBuilder, IsApplicableReturnsTrueForValidFwdTrainingGraph
 
 TEST_F(TestBatchnormPlanBuilder, IsApplicableReturnsFalseForOverrideShapeEnabledGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph(
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph(
         {588, 196, 14, 1},
         {1, 3, 14, 14},
         /*withMeanVariance=*/true,
@@ -101,7 +107,7 @@ TEST_F(TestBatchnormPlanBuilder, IsApplicableReturnsFalseForOverrideShapeEnabled
 
 TEST_F(TestBatchnormPlanBuilder, IsApplicableReturnsTrueForValidThreeNodeGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferActBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferActBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -114,7 +120,7 @@ TEST_F(TestBatchnormPlanBuilder, IsApplicableReturnsTrueForValidThreeNodeGraph)
 
 TEST_F(TestBatchnormPlanBuilder, IsNotApplicableForBatchnormGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidRMSNormGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -123,7 +129,7 @@ TEST_F(TestBatchnormPlanBuilder, IsNotApplicableForBatchnormGraph)
 
 TEST_F(TestBatchnormPlanBuilder, OneNodeGraphNotApplicableForNonF32ComputeType)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormWithVarianceInferenceGraph(
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormWithVarianceInferenceGraph(
         {150528, 50176, 224, 1},
         {1, 3, 224, 224},
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -136,11 +142,12 @@ TEST_F(TestBatchnormPlanBuilder, OneNodeGraphNotApplicableForNonF32ComputeType)
 
 TEST_F(TestBatchnormPlanBuilder, TwoNodeGraphNotApplicableForNonF32ComputeType)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormWithVarianceInferenceActivGraph(
-        {150528, 50176, 224, 1},
-        {1, 3, 224, 224},
-        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
-        hipdnn_flatbuffers_sdk::data_objects::DataType::HALF);
+    const auto builder
+        = hipdnn_test_sdk::utilities::createValidBatchnormWithVarianceInferenceActivGraph(
+            {150528, 50176, 224, 1},
+            {1, 3, 224, 224},
+            hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+            hipdnn_flatbuffers_sdk::data_objects::DataType::HALF);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -149,7 +156,7 @@ TEST_F(TestBatchnormPlanBuilder, TwoNodeGraphNotApplicableForNonF32ComputeType)
 
 TEST_F(TestBatchnormPlanBuilder, ThreeNodeGraphNotApplicableForNonF32ComputeType)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferActBwdGraph(
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferActBwdGraph(
         {150528, 50176, 224, 1},
         {1, 3, 224, 224},
         false,
@@ -169,7 +176,7 @@ TEST_F(TestBatchnormPlanBuilder, BuildPlanSetsPlanForSingleNodeInference)
 {
     setupMockCompileChain();
 
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     Context ctx;
@@ -182,7 +189,7 @@ TEST_F(TestBatchnormPlanBuilder, BuildPlanSetsPlanForSingleNodeBwd)
 {
     setupMockCompileChain();
 
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     Context ctx;
@@ -195,7 +202,7 @@ TEST_F(TestBatchnormPlanBuilder, BuildPlanSetsPlanForSingleNodeFwdTraining)
 {
     setupMockCompileChain();
 
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     Context ctx;
@@ -208,7 +215,7 @@ TEST_F(TestBatchnormPlanBuilder, BuildPlanSetsPlanForFusedBackwardGraph)
 {
     setupMockCompileChain();
 
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferActBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferActBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     Context ctx;
@@ -219,7 +226,7 @@ TEST_F(TestBatchnormPlanBuilder, BuildPlanSetsPlanForFusedBackwardGraph)
 
 TEST_F(TestBatchnormPlanBuilder, GetMaxWorkspaceSizeReturnsZero)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     const Settings settings;
@@ -229,7 +236,7 @@ TEST_F(TestBatchnormPlanBuilder, GetMaxWorkspaceSizeReturnsZero)
 
 TEST_F(TestBatchnormPlanBuilder, GetMaxWorkspaceSizeReturnsZeroForFwdTrainingGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     const Settings settings;
@@ -243,21 +250,21 @@ TEST_F(TestBatchnormPlanBuilder, GetMaxWorkspaceSizeReturnsZeroForFwdTrainingGra
 
 TEST_F(TestBatchnormPlanBuilder, GetCustomKnobsReturnsEmpty)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
-    auto knobs = _planBuilder.getCustomKnobs(_dummyHandle, graph);
+    const auto knobs = _planBuilder.getCustomKnobs(_dummyHandle, graph);
     EXPECT_TRUE(knobs.empty());
 }
 
 TEST_F(TestBatchnormPlanBuilder, GetCustomKnobsReturnsEmptyForFwdTrainingGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
-    auto knobs = _planBuilder.getCustomKnobs(_dummyHandle, graph);
+    const auto knobs = _planBuilder.getCustomKnobs(_dummyHandle, graph);
     EXPECT_TRUE(knobs.empty());
 }
 
@@ -368,7 +375,7 @@ flatbuffers::FlatBufferBuilder
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
 
-    auto bnormAttributes
+    const auto bnormAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormInferenceAttributesVarianceExt(
             builder,
             xUid,
@@ -387,7 +394,7 @@ flatbuffers::FlatBufferBuilder
             BatchnormInferenceAttributesVarianceExt,
         bnormAttributes.Union()));
 
-    auto activAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
+    const auto activAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
         builder,
         hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD,
         flatbuffers::nullopt, // relu_lower_clip
@@ -406,7 +413,7 @@ flatbuffers::FlatBufferBuilder
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::PointwiseAttributes,
         activAttributes.Union()));
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -564,15 +571,16 @@ flatbuffers::FlatBufferBuilder createInvalidBatchnormFwdActivGraph(bool xTensorV
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
 
     // Node 0: Batchnorm Inference
-    auto bnInfAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormInferenceAttributes(
-        builder,
-        xUid, // x_tensor_uid
-        meanUid, // mean_tensor_uid
-        varUid, // inv_variance_tensor_uid
-        scaleUid, // scale_tensor_uid
-        biasUid, // bias_tensor_uid
-        yBnUid // y_tensor_uid (BN_Y - virtual)
-    );
+    const auto bnInfAttributes
+        = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormInferenceAttributes(
+            builder,
+            xUid, // x_tensor_uid
+            meanUid, // mean_tensor_uid
+            varUid, // inv_variance_tensor_uid
+            scaleUid, // scale_tensor_uid
+            biasUid, // bias_tensor_uid
+            yBnUid // y_tensor_uid (BN_Y - virtual)
+        );
     nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "batchnorm",
@@ -580,7 +588,7 @@ flatbuffers::FlatBufferBuilder createInvalidBatchnormFwdActivGraph(bool xTensorV
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::BatchnormInferenceAttributes,
         bnInfAttributes.Union()));
 
-    auto activAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
+    const auto activAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
         builder,
         hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD,
         flatbuffers::nullopt, // relu_lower_clip
@@ -599,7 +607,7 @@ flatbuffers::FlatBufferBuilder createInvalidBatchnormFwdActivGraph(bool xTensorV
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::PointwiseAttributes,
         activAttributes.Union()));
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -748,15 +756,16 @@ flatbuffers::FlatBufferBuilder createInvalidBatchnormBwdActivGraph(bool xTensorV
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
 
     // Node 0: Batchnorm Inference
-    auto bnInfAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormInferenceAttributes(
-        builder,
-        1, // x_tensor_uid
-        0, // mean_tensor_uid
-        0, // inv_variance_tensor_uid
-        2, // scale_tensor_uid
-        3, // bias_tensor_uid
-        10 // y_tensor_uid (BN_Y - virtual)
-    );
+    const auto bnInfAttributes
+        = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormInferenceAttributes(
+            builder,
+            1, // x_tensor_uid
+            0, // mean_tensor_uid
+            0, // inv_variance_tensor_uid
+            2, // scale_tensor_uid
+            3, // bias_tensor_uid
+            10 // y_tensor_uid (BN_Y - virtual)
+        );
 
     nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
@@ -766,18 +775,19 @@ flatbuffers::FlatBufferBuilder createInvalidBatchnormBwdActivGraph(bool xTensorV
         bnInfAttributes.Union()));
 
     // Node 1: Pointwise (RELU_BWD)
-    auto pointwiseAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
-        builder,
-        hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_BWD,
-        std::nullopt, // relu_lower_clip
-        std::nullopt, // relu_upper_clip
-        std::nullopt, // relu_lower_clip_slope
-        flatbuffers::nullopt, // axis_tensor_uid
-        6, // in_0_tensor_uid (dy)
-        flatbuffers::Optional<int64_t>(10), // in_1_tensor_uid (BN_Y)
-        flatbuffers::nullopt, // in_2_tensor_uid
-        11 // out_0_tensor_uid (DX_drelu - virtual)
-    );
+    const auto pointwiseAttributes
+        = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
+            builder,
+            hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_BWD,
+            std::nullopt, // relu_lower_clip
+            std::nullopt, // relu_upper_clip
+            std::nullopt, // relu_lower_clip_slope
+            flatbuffers::nullopt, // axis_tensor_uid
+            6, // in_0_tensor_uid (dy)
+            flatbuffers::Optional<int64_t>(10), // in_1_tensor_uid (BN_Y)
+            flatbuffers::nullopt, // in_2_tensor_uid
+            11 // out_0_tensor_uid (DX_drelu - virtual)
+        );
 
     nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
@@ -787,19 +797,20 @@ flatbuffers::FlatBufferBuilder createInvalidBatchnormBwdActivGraph(bool xTensorV
         pointwiseAttributes.Union()));
 
     // Node 2: Batchnorm Backward
-    auto bnBwdAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormBackwardAttributes(
-        builder,
-        11, // dy_tensor_uid (DX_drelu)
-        1, // x_tensor_uid
-        flatbuffers::nullopt, // mean_tensor_uid
+    const auto bnBwdAttributes
+        = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormBackwardAttributes(
+            builder,
+            11, // dy_tensor_uid (DX_drelu)
+            1, // x_tensor_uid
+            flatbuffers::nullopt, // mean_tensor_uid
 
-        flatbuffers::nullopt, // inv_variance_tensor_uid
-        2, // scale_tensor_uid
-        flatbuffers::Offset<flatbuffers::Vector<int64_t>>(), // peer_stats_tensor_uid
-        7, // dx_tensor_uid
-        8, // dscale_tensor_uid
-        9 // dbias_tensor_uid
-    );
+            flatbuffers::nullopt, // inv_variance_tensor_uid
+            2, // scale_tensor_uid
+            flatbuffers::Offset<flatbuffers::Vector<int64_t>>(), // peer_stats_tensor_uid
+            7, // dx_tensor_uid
+            8, // dscale_tensor_uid
+            9 // dbias_tensor_uid
+        );
 
     nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
@@ -808,7 +819,7 @@ flatbuffers::FlatBufferBuilder createInvalidBatchnormBwdActivGraph(bool xTensorV
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::BatchnormBackwardAttributes,
         bnBwdAttributes.Union()));
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -848,6 +859,599 @@ TEST_F(TestBatchnormPlanBuilder, BwdFusionVirtualActOutTensorInvalid)
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
+    EXPECT_FALSE(_planBuilder.isApplicable(_dummyHandle, graph));
+}
+
+// ============================================================================
+// One-node training graph: operands and running statistics every builder must honor
+// ============================================================================
+
+namespace
+{
+using hipdnn_flatbuffers_sdk::data_objects::BatchnormAttributesT;
+using hipdnn_flatbuffers_sdk::data_objects::GraphT;
+using hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT;
+
+constexpr int64_t PREV_MEAN_UID = 8;
+constexpr int64_t PREV_VARIANCE_UID = 9;
+constexpr int64_t NEXT_MEAN_UID = 11;
+constexpr int64_t NEXT_VARIANCE_UID = 12;
+
+struct TrainingGraphMutation
+{
+    std::string name;
+    std::function<void(GraphT&)> mutate;
+};
+
+std::ostream& operator<<(std::ostream& os, const TrainingGraphMutation& value)
+{
+    return os << value.name;
+}
+
+TensorAttributesT& tensorByUid(GraphT& graph, int64_t uid)
+{
+    for(const auto& tensor : graph.tensors)
+    {
+        if(tensor->uid == uid)
+        {
+            return *tensor;
+        }
+    }
+    throw std::runtime_error("tensor uid not found");
+}
+
+BatchnormAttributesT& batchnormAttrs(GraphT& graph)
+{
+    return *graph.nodes.at(0)->attributes.AsBatchnormAttributes();
+}
+
+// An epsilon uid no tensor of the graph carries.
+constexpr int64_t UNRESOLVABLE_UID = 9999;
+
+// Turns a scalar tensor (epsilon, momentum) into a pure runtime pass-by-value scalar: no baked
+// value, read from the device buffer slot of its uid at execute.
+void makeScalarRuntime(GraphT& graph, int64_t scalarUid)
+{
+    auto& scalar = tensorByUid(graph, scalarUid);
+    scalar.is_runtime_pass_by_value = true;
+    scalar.value.Reset();
+}
+
+flatbuffers::FlatBufferBuilder mutatedTrainingGraph(const std::function<void(GraphT&)>& mutate
+                                                    = nullptr)
+{
+    const auto base = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph(
+        {588, 196, 14, 1},
+        {1, 3, 14, 14},
+        /*withMeanVariance=*/true,
+        /*overrideShapeEnabled=*/false,
+        /*runtimeEpsilon=*/false,
+        /*withRunningStatsAndMomentum=*/true);
+    return hipdnn_test_sdk::utilities::mutateGraph(base, [&mutate](GraphT& graph) {
+        // The factory emits prev stats and momentum only; add the next stats outputs so
+        // the baseline carries a complete running-statistics set.
+        for(const auto [uid, name] : {std::pair<int64_t, const char*>{NEXT_MEAN_UID, "next_mean"},
+                                      {NEXT_VARIANCE_UID, "next_variance"}})
+        {
+            auto tensor = std::make_unique<TensorAttributesT>(tensorByUid(graph, PREV_MEAN_UID));
+            tensor->uid = uid;
+            tensor->name = name;
+            graph.tensors.push_back(std::move(tensor));
+        }
+        auto& attrs = batchnormAttrs(graph);
+        attrs.next_running_mean_tensor_uid = NEXT_MEAN_UID;
+        attrs.next_running_variance_tensor_uid = NEXT_VARIANCE_UID;
+
+        if(mutate)
+        {
+            mutate(graph);
+        }
+    });
+}
+
+// The training graph without running statistics: x, y, scale, bias, epsilon and the saved mean
+// and inv_variance (uids 6 and 7).
+flatbuffers::FlatBufferBuilder
+    noRunningStatsTrainingGraph(const std::function<void(GraphT&)>& mutate)
+{
+    const auto base = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph(
+        {588, 196, 14, 1}, {1, 3, 14, 14}, /*withMeanVariance=*/true);
+    return hipdnn_test_sdk::utilities::mutateGraph(base, mutate);
+}
+
+std::vector<TrainingGraphMutation> trainingGraphMutations()
+{
+    std::vector<TrainingGraphMutation> rows;
+    const std::vector<std::pair<std::string, int64_t>> operands
+        = {{"X", 1},
+           {"Y", 2},
+           {"Scale", 3},
+           {"Bias", 4},
+           {"SaveMean", 6},
+           {"SaveInvVariance", 7},
+           {"PrevRunningMean", PREV_MEAN_UID},
+           {"PrevRunningVariance", PREV_VARIANCE_UID},
+           {"NextRunningMean", NEXT_MEAN_UID},
+           {"NextRunningVariance", NEXT_VARIANCE_UID}};
+    for(const auto& [name, uid] : operands)
+    {
+        const auto tensorUid = uid;
+        rows.push_back({"Virtual" + name, [tensorUid](GraphT& graph) {
+                            tensorByUid(graph, tensorUid).virtual_ = true;
+                        }});
+    }
+    rows.push_back({"VirtualSaveMeanAndInvVariance", [](GraphT& graph) {
+                        tensorByUid(graph, 6).virtual_ = true;
+                        tensorByUid(graph, 7).virtual_ = true;
+                    }});
+
+    rows.push_back({"SaveMeanWithoutInvVariance",
+                    [](GraphT& g) { batchnormAttrs(g).inv_variance_tensor_uid.reset(); }});
+    rows.push_back({"SaveInvVarianceWithoutMean",
+                    [](GraphT& g) { batchnormAttrs(g).mean_tensor_uid.reset(); }});
+    rows.push_back({"MissingPrevRunningMean",
+                    [](GraphT& g) { batchnormAttrs(g).prev_running_mean_tensor_uid.reset(); }});
+    rows.push_back({"MissingPrevRunningVariance",
+                    [](GraphT& g) { batchnormAttrs(g).prev_running_variance_tensor_uid.reset(); }});
+    rows.push_back(
+        {"MissingMomentum", [](GraphT& g) { batchnormAttrs(g).momentum_tensor_uid.reset(); }});
+    rows.push_back({"MissingNextRunningMean",
+                    [](GraphT& g) { batchnormAttrs(g).next_running_mean_tensor_uid.reset(); }});
+    rows.push_back({"MissingNextRunningVariance",
+                    [](GraphT& g) { batchnormAttrs(g).next_running_variance_tensor_uid.reset(); }});
+    rows.push_back({"UnresolvableEpsilon",
+                    [](GraphT& g) { batchnormAttrs(g).epsilon_tensor_uid = UNRESOLVABLE_UID; }});
+    return rows;
+}
+} // namespace
+
+class TestBatchnormTrainingGraphDecline : public ::testing::TestWithParam<TrainingGraphMutation>
+{
+protected:
+    MockKernelCompiler _mockKernelCompiler;
+    MockDevicePropertyProvider _mockDevicePropertyProvider;
+    BatchnormPlanBuilder _batchnormBuilder{_mockKernelCompiler, _mockDevicePropertyProvider};
+    BatchnormFwdTrainingPlanBuilder _trainingBuilder{_mockKernelCompiler,
+                                                     _mockDevicePropertyProvider};
+    Handle _dummyHandle;
+};
+
+TEST_F(TestBatchnormTrainingGraphDecline, CompleteRunningStatsGraphIsAcceptedByBothBuilders)
+{
+    const auto builder = mutatedTrainingGraph();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_TRUE(_batchnormBuilder.isApplicable(_dummyHandle, graph));
+    EXPECT_TRUE(_trainingBuilder.isApplicable(_dummyHandle, graph));
+}
+
+TEST_F(TestBatchnormTrainingGraphDecline, GraphWithoutSavedStatisticsIsAcceptedByBothBuilders)
+{
+    const auto builder = mutatedTrainingGraph([](GraphT& g) {
+        batchnormAttrs(g).mean_tensor_uid.reset();
+        batchnormAttrs(g).inv_variance_tensor_uid.reset();
+    });
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_TRUE(_batchnormBuilder.isApplicable(_dummyHandle, graph));
+    EXPECT_TRUE(_trainingBuilder.isApplicable(_dummyHandle, graph));
+}
+
+TEST_F(TestBatchnormTrainingGraphDecline, BothSavedStatisticsVirtualIsAcceptedByBothBuilders)
+{
+    const auto builder = noRunningStatsTrainingGraph([](GraphT& g) {
+        tensorByUid(g, 6).virtual_ = true;
+        tensorByUid(g, 7).virtual_ = true;
+    });
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_TRUE(_batchnormBuilder.isApplicable(_dummyHandle, graph));
+    EXPECT_TRUE(_trainingBuilder.isApplicable(_dummyHandle, graph));
+}
+
+TEST_F(TestBatchnormTrainingGraphDecline, OnlySavedMeanVirtualIsDeclinedByBothBuilders)
+{
+    const auto builder
+        = noRunningStatsTrainingGraph([](GraphT& g) { tensorByUid(g, 6).virtual_ = true; });
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_FALSE(_batchnormBuilder.isApplicable(_dummyHandle, graph));
+    EXPECT_FALSE(_trainingBuilder.isApplicable(_dummyHandle, graph));
+}
+
+TEST_F(TestBatchnormTrainingGraphDecline, OnlySavedInvVarianceVirtualIsDeclinedByBothBuilders)
+{
+    const auto builder
+        = noRunningStatsTrainingGraph([](GraphT& g) { tensorByUid(g, 7).virtual_ = true; });
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_FALSE(_batchnormBuilder.isApplicable(_dummyHandle, graph));
+    EXPECT_FALSE(_trainingBuilder.isApplicable(_dummyHandle, graph));
+}
+
+TEST_F(TestBatchnormTrainingGraphDecline, RuntimeEpsilonGraphIsAcceptedByBothBuilders)
+{
+    const auto builder = mutatedTrainingGraph(
+        [](GraphT& g) { makeScalarRuntime(g, batchnormAttrs(g).epsilon_tensor_uid); });
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_TRUE(_batchnormBuilder.isApplicable(_dummyHandle, graph));
+    EXPECT_TRUE(_trainingBuilder.isApplicable(_dummyHandle, graph));
+}
+
+TEST_F(TestBatchnormTrainingGraphDecline, RuntimeMomentumGraphIsAcceptedByBothBuilders)
+{
+    const auto builder = mutatedTrainingGraph(
+        [](GraphT& g) { makeScalarRuntime(g, *batchnormAttrs(g).momentum_tensor_uid); });
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_TRUE(_batchnormBuilder.isApplicable(_dummyHandle, graph));
+    EXPECT_TRUE(_trainingBuilder.isApplicable(_dummyHandle, graph));
+}
+
+TEST_P(TestBatchnormTrainingGraphDecline, BothBuildersDecline)
+{
+    const auto builder = mutatedTrainingGraph(GetParam().mutate);
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_FALSE(_batchnormBuilder.isApplicable(_dummyHandle, graph));
+    EXPECT_FALSE(_trainingBuilder.isApplicable(_dummyHandle, graph));
+}
+
+INSTANTIATE_TEST_SUITE_P(Mutations,
+                         TestBatchnormTrainingGraphDecline,
+                         ::testing::ValuesIn(trainingGraphMutations()),
+                         [](const ::testing::TestParamInfo<TrainingGraphMutation>& info) {
+                             return info.param.name;
+                         });
+
+// ============================================================================
+// Inference with variance: epsilon must resolve as a scalar operand
+// ============================================================================
+
+namespace
+{
+using hipdnn_flatbuffers_sdk::data_objects::BatchnormInferenceAttributesVarianceExtT;
+
+struct VarianceInferenceCase
+{
+    std::string name;
+    std::function<flatbuffers::FlatBufferBuilder()> makeGraph;
+};
+
+std::ostream& operator<<(std::ostream& os, const VarianceInferenceCase& value)
+{
+    return os << value.name;
+}
+
+BatchnormInferenceAttributesVarianceExtT& varianceAttrs(GraphT& graph)
+{
+    return *graph.nodes.at(0)->attributes.AsBatchnormInferenceAttributesVarianceExt();
+}
+
+std::vector<VarianceInferenceCase> varianceInferenceCases()
+{
+    return {
+        {"OneNode",
+         [] {
+             return hipdnn_test_sdk::utilities::createValidBatchnormWithVarianceInferenceGraph();
+         }},
+        {"WithActivation", [] {
+             return hipdnn_test_sdk::utilities::
+                 createValidBatchnormWithVarianceInferenceActivGraph();
+         }}};
+}
+} // namespace
+
+class TestBatchnormVarianceInferenceEpsilon : public ::testing::TestWithParam<VarianceInferenceCase>
+{
+protected:
+    MockKernelCompiler _mockKernelCompiler;
+    MockDevicePropertyProvider _mockDevicePropertyProvider;
+    BatchnormPlanBuilder _batchnormBuilder{_mockKernelCompiler, _mockDevicePropertyProvider};
+    Handle _dummyHandle;
+
+    bool isApplicable(const std::function<void(GraphT&)>& mutate)
+    {
+        const auto builder
+            = hipdnn_test_sdk::utilities::mutateGraph(GetParam().makeGraph(), mutate);
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+            builder.GetBufferPointer(), builder.GetSize());
+        return _batchnormBuilder.isApplicable(_dummyHandle, graph);
+    }
+};
+
+TEST_P(TestBatchnormVarianceInferenceEpsilon, BakedEpsilonIsApplicable)
+{
+    EXPECT_TRUE(isApplicable([](GraphT&) {}));
+}
+
+TEST_P(TestBatchnormVarianceInferenceEpsilon, RuntimeEpsilonIsApplicable)
+{
+    EXPECT_TRUE(
+        isApplicable([](GraphT& g) { makeScalarRuntime(g, varianceAttrs(g).epsilon_tensor_uid); }));
+}
+
+TEST_P(TestBatchnormVarianceInferenceEpsilon, UnresolvableEpsilonIsNotApplicable)
+{
+    EXPECT_FALSE(
+        isApplicable([](GraphT& g) { varianceAttrs(g).epsilon_tensor_uid = UNRESOLVABLE_UID; }));
+}
+
+INSTANTIATE_TEST_SUITE_P(Graphs,
+                         TestBatchnormVarianceInferenceEpsilon,
+                         ::testing::ValuesIn(varianceInferenceCases()),
+                         [](const ::testing::TestParamInfo<VarianceInferenceCase>& info) {
+                             return info.param.name;
+                         });
+
+// ============================================================================
+// One-node inference and backward graphs: every operand is a device buffer
+// ============================================================================
+
+namespace
+{
+using hipdnn_flatbuffers_sdk::data_objects::GraphT;
+
+struct OneNodeVirtualOperandCase
+{
+    std::string name;
+    std::function<flatbuffers::FlatBufferBuilder()> makeGraph;
+    std::function<int64_t(GraphT&)> operandUid;
+};
+
+std::ostream& operator<<(std::ostream& os, const OneNodeVirtualOperandCase& value)
+{
+    return os << value.name;
+}
+
+std::vector<OneNodeVirtualOperandCase> oneNodeVirtualOperandCases()
+{
+    using hipdnn_flatbuffers_sdk::data_objects::BatchnormBackwardAttributesT;
+    using hipdnn_flatbuffers_sdk::data_objects::BatchnormInferenceAttributesT;
+    using hipdnn_flatbuffers_sdk::data_objects::BatchnormInferenceAttributesVarianceExtT;
+
+    std::vector<OneNodeVirtualOperandCase> cases;
+
+    const auto addInference
+        = [&](const std::string& role, int64_t BatchnormInferenceAttributesT::*field) {
+              cases.push_back(
+                  {"Inference" + role,
+                   [] { return hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph(); },
+                   [field](GraphT& g) {
+                       return g.nodes.at(0)->attributes.AsBatchnormInferenceAttributes()->*field;
+                   }});
+          };
+    addInference("X", &BatchnormInferenceAttributesT::x_tensor_uid);
+    addInference("Mean", &BatchnormInferenceAttributesT::mean_tensor_uid);
+    addInference("InvVariance", &BatchnormInferenceAttributesT::inv_variance_tensor_uid);
+    addInference("Scale", &BatchnormInferenceAttributesT::scale_tensor_uid);
+    addInference("Bias", &BatchnormInferenceAttributesT::bias_tensor_uid);
+    addInference("Y", &BatchnormInferenceAttributesT::y_tensor_uid);
+
+    const auto addVarianceExt
+        = [&](const std::string& role, int64_t BatchnormInferenceAttributesVarianceExtT::*field) {
+              cases.push_back(
+                  {"InferenceWithVariance" + role,
+                   [] {
+                       return hipdnn_test_sdk::utilities::
+                           createValidBatchnormWithVarianceInferenceGraph();
+                   },
+                   [field](GraphT& g) {
+                       return g.nodes.at(0)->attributes.AsBatchnormInferenceAttributesVarianceExt()
+                                  ->*field;
+                   }});
+          };
+    addVarianceExt("X", &BatchnormInferenceAttributesVarianceExtT::x_tensor_uid);
+    addVarianceExt("Mean", &BatchnormInferenceAttributesVarianceExtT::mean_tensor_uid);
+    addVarianceExt("Variance", &BatchnormInferenceAttributesVarianceExtT::variance_tensor_uid);
+    addVarianceExt("Scale", &BatchnormInferenceAttributesVarianceExtT::scale_tensor_uid);
+    addVarianceExt("Bias", &BatchnormInferenceAttributesVarianceExtT::bias_tensor_uid);
+    addVarianceExt("Y", &BatchnormInferenceAttributesVarianceExtT::y_tensor_uid);
+
+    const auto addBackward
+        = [&](const std::string& role, int64_t BatchnormBackwardAttributesT::*field) {
+              cases.push_back(
+                  {"Backward" + role,
+                   [] { return hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph(); },
+                   [field](GraphT& g) {
+                       return g.nodes.at(0)->attributes.AsBatchnormBackwardAttributes()->*field;
+                   }});
+          };
+    addBackward("Dy", &BatchnormBackwardAttributesT::dy_tensor_uid);
+    addBackward("X", &BatchnormBackwardAttributesT::x_tensor_uid);
+    addBackward("Scale", &BatchnormBackwardAttributesT::scale_tensor_uid);
+    addBackward("Dx", &BatchnormBackwardAttributesT::dx_tensor_uid);
+    addBackward("Dscale", &BatchnormBackwardAttributesT::dscale_tensor_uid);
+    addBackward("Dbias", &BatchnormBackwardAttributesT::dbias_tensor_uid);
+
+    const auto addBackwardOptional
+        = [&](const std::string& role,
+              ::flatbuffers::Optional<int64_t> BatchnormBackwardAttributesT::*field) {
+              cases.push_back(
+                  {"Backward" + role,
+                   [] { return hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph(); },
+                   [field](GraphT& g) {
+                       return (g.nodes.at(0)->attributes.AsBatchnormBackwardAttributes()->*field)
+                           .value();
+                   }});
+          };
+    addBackwardOptional("Mean", &BatchnormBackwardAttributesT::mean_tensor_uid);
+    addBackwardOptional("InvVariance", &BatchnormBackwardAttributesT::inv_variance_tensor_uid);
+    return cases;
+}
+} // namespace
+
+class TestBatchnormOneNodeVirtualOperand
+    : public ::testing::TestWithParam<OneNodeVirtualOperandCase>
+{
+protected:
+    MockKernelCompiler _mockKernelCompiler;
+    MockDevicePropertyProvider _mockDevicePropertyProvider;
+    BatchnormPlanBuilder _batchnormBuilder{_mockKernelCompiler, _mockDevicePropertyProvider};
+    Handle _dummyHandle;
+};
+
+TEST_P(TestBatchnormOneNodeVirtualOperand, UnmutatedGraphIsApplicable)
+{
+    const auto builder = GetParam().makeGraph();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_TRUE(_batchnormBuilder.isApplicable(_dummyHandle, graph));
+}
+
+TEST_P(TestBatchnormOneNodeVirtualOperand, VirtualOperandIsNotApplicable)
+{
+    const auto base = GetParam().makeGraph();
+    const auto mutated = hipdnn_test_sdk::utilities::mutateGraph(base, [&](GraphT& graph) {
+        const int64_t uid = GetParam().operandUid(graph);
+        for(const auto& tensor : graph.tensors)
+        {
+            if(tensor->uid == uid)
+            {
+                tensor->virtual_ = true;
+            }
+        }
+    });
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper(
+        mutated.GetBufferPointer(), mutated.GetSize());
+
+    EXPECT_FALSE(_batchnormBuilder.isApplicable(_dummyHandle, wrapper));
+}
+
+INSTANTIATE_TEST_SUITE_P(Operands,
+                         TestBatchnormOneNodeVirtualOperand,
+                         ::testing::ValuesIn(oneNodeVirtualOperandCases()),
+                         [](const ::testing::TestParamInfo<OneNodeVirtualOperandCase>& info) {
+                             return info.param.name;
+                         });
+
+// ============================================================================
+// isApplicable - graphs the kernels cannot serve
+// ============================================================================
+
+namespace
+{
+using hipdnn_flatbuffers_sdk::data_objects::DataType;
+using hipdnn_flatbuffers_sdk::data_objects::GraphT;
+using hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT;
+
+TensorAttributesT& tensorNamed(GraphT& graph, const std::string& name)
+{
+    for(const auto& tensor : graph.tensors)
+    {
+        if(tensor->name == name)
+        {
+            return *tensor;
+        }
+    }
+    throw std::runtime_error("No tensor named " + name);
+}
+
+// A one-node training graph carrying all five running-statistic operands. The shared builder
+// leaves out the two outputs, so they are added here as copies of the inputs.
+flatbuffers::FlatBufferBuilder createTrainingGraphWithRunningStats()
+{
+    return hipdnn_test_sdk::utilities::mutateGraph(
+        hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph(
+            {588, 196, 14, 1}, {1, 3, 14, 14}, true, false, false, true),
+        [](GraphT& graph) {
+            for(const char* kind : {"mean", "variance"})
+            {
+                auto next = std::make_unique<TensorAttributesT>(
+                    tensorNamed(graph, std::string("prev_running_") + kind));
+                next->name = std::string("next_running_") + kind;
+                next->uid = std::string(kind) == "mean" ? 20 : 21;
+                graph.tensors.push_back(std::move(next));
+            }
+            auto* attributes = graph.nodes.at(0)->attributes.AsBatchnormAttributes();
+            attributes->next_running_mean_tensor_uid = 20;
+            attributes->next_running_variance_tensor_uid = 21;
+        });
+}
+}
+
+TEST_F(TestBatchnormPlanBuilder, ElementCountAtTheKernelIndexLimit)
+{
+    constexpr int64_t LAST_FITTING = int64_t{UINT32_MAX} - 1;
+    for(const auto [elements, expected] : {std::pair{LAST_FITTING, true},
+                                           std::pair{int64_t{UINT32_MAX}, false},
+                                           std::pair{(int64_t{1} << 32) + 1, false}})
+    {
+        SCOPED_TRACE(elements);
+        const std::vector<int64_t> dims{1, 1, 1, elements};
+        const std::vector<int64_t> strides{elements, elements, elements, 1};
+        const std::vector<std::pair<std::string, flatbuffers::FlatBufferBuilder>> graphs = [&] {
+            std::vector<std::pair<std::string, flatbuffers::FlatBufferBuilder>> built;
+            built.emplace_back(
+                "inference",
+                hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph(strides, dims));
+            built.emplace_back(
+                "backward",
+                hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph(strides, dims));
+            built.emplace_back(
+                "training",
+                hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph(strides, dims));
+            return built;
+        }();
+        for(const auto& [name, builder] : graphs)
+        {
+            SCOPED_TRACE(name);
+            const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+                builder.GetBufferPointer(), builder.GetSize());
+            EXPECT_EQ(_planBuilder.isApplicable(_dummyHandle, graph), expected);
+        }
+    }
+}
+
+TEST_F(TestBatchnormPlanBuilder, DeclinesRunningStatisticsThatAreNotSavedStatisticShaped)
+{
+    {
+        const auto builder = createTrainingGraphWithRunningStats();
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+            builder.GetBufferPointer(), builder.GetSize());
+        ASSERT_TRUE(_planBuilder.isApplicable(_dummyHandle, graph));
+    }
+
+    const std::vector<std::pair<std::string, std::function<void(TensorAttributesT&)>>> mutations
+        = {{"dtype", [](TensorAttributesT& tensor) { tensor.data_type = DataType::HALF; }},
+           {"channel length", [](TensorAttributesT& tensor) {
+                tensor.dims = {1, 4, 1, 1};
+                tensor.strides = {4, 1, 1, 1};
+            }}};
+    for(const char* name : {"prev_running_mean",
+                            "prev_running_variance",
+                            "next_running_mean",
+                            "next_running_variance"})
+    {
+        for(const auto& mutation : mutations)
+        {
+            const auto& mutate = mutation.second;
+            SCOPED_TRACE(std::string(name) + " " + mutation.first);
+            const auto builder = hipdnn_test_sdk::utilities::mutateGraph(
+                createTrainingGraphWithRunningStats(),
+                [&](GraphT& graph) { mutate(tensorNamed(graph, name)); });
+            const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+                builder.GetBufferPointer(), builder.GetSize());
+            EXPECT_FALSE(_planBuilder.isApplicable(_dummyHandle, graph));
+        }
+    }
+
+    const auto builder = hipdnn_test_sdk::utilities::mutateGraph(
+        createTrainingGraphWithRunningStats(), [](GraphT& graph) {
+            graph.nodes.at(0)->attributes.AsBatchnormAttributes()->momentum_tensor_uid = 9999;
+        });
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
     EXPECT_FALSE(_planBuilder.isApplicable(_dummyHandle, graph));
 }
 

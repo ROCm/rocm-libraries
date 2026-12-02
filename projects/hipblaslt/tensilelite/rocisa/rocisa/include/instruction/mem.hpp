@@ -1919,6 +1919,44 @@ namespace rocisa
         }
     };
 
+    struct BufferAtomicPkAddBF16 : public MUBUFStoreInstruction
+    {
+        // srcData is a single dword holding two packed BF16 lanes; the hardware
+        // performs both adds in BF16. The old value is returned only when the
+        // temporal hint asks for it, so leave mubuf unset for fire-and-forget.
+        BufferAtomicPkAddBF16(const std::shared_ptr<RegisterContainer>& src,
+                              const std::shared_ptr<RegisterContainer>& vaddr,
+                              const std::shared_ptr<RegisterContainer>& saddr,
+                              const InstructionInput&                   soffset,
+                              std::optional<MUBUFModifiers>             mubuf   = std::nullopt,
+                              const std::string&                        comment = "")
+            : MUBUFStoreInstruction(InstType::INST_BF16, src, vaddr, saddr, soffset, mubuf, comment)
+        {
+            setInst("buffer_atomic_pk_add_bf16");
+        }
+
+        BufferAtomicPkAddBF16(const BufferAtomicPkAddBF16& other)
+            : MUBUFStoreInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<BufferAtomicPkAddBF16>(*this);
+        }
+
+        // Deliberately no getDstParams() override: srcData is read-only. The
+        // hardware only returns the pre-add value when a temporal hint asks for
+        // it, and we never do, so modelling vdata as a destination would make
+        // the emitter append th:TH_ATOMIC_RETURN and clobber a register the
+        // store code has already reused.
+
+        std::string typeConvert() const override
+        {
+            return "";
+        }
+    };
+
     struct BufferAtomicCmpswapB32 : public MUBUFStoreInstruction
     {
         BufferAtomicCmpswapB32(const std::shared_ptr<RegisterContainer>& src,
@@ -2255,29 +2293,26 @@ namespace rocisa
         }
     };
 
-    struct GlobalAtomicIncU32Saddr : public GLOBALStoreInstruction
+    struct GLOBALAtomicSaddrInstruction : public GLOBALStoreInstruction
     {
-        GlobalAtomicIncU32Saddr(const std::shared_ptr<Container>& dst,
-                           const std::shared_ptr<Container>& vaddr,
-                           const std::shared_ptr<Container>& data,
-                           const std::shared_ptr<Container>& saddr,
-                           std::optional<GLOBALModifiers>    modifier = std::nullopt,
-                           const std::string&                comment  = "")
-            : GLOBALStoreInstruction(InstType::INST_B32, vaddr, data, saddr, modifier, comment)
+        GLOBALAtomicSaddrInstruction(InstType                          instType,
+                                     const std::string&                mnemonic,
+                                     const std::shared_ptr<Container>& dst,
+                                     const std::shared_ptr<Container>& vaddr,
+                                     const std::shared_ptr<Container>& data,
+                                     const std::shared_ptr<Container>& saddr,
+                                     std::optional<GLOBALModifiers>    modifier,
+                                     const std::string&                comment)
+            : GLOBALStoreInstruction(instType, vaddr, data, saddr, modifier, comment)
             , dst(dst)
         {
-            setInst("global_atomic_inc_u32");
+            setInst(mnemonic);
         }
 
-        GlobalAtomicIncU32Saddr(const GlobalAtomicIncU32Saddr& other)
+        GLOBALAtomicSaddrInstruction(const GLOBALAtomicSaddrInstruction& other)
             : GLOBALStoreInstruction(other)
             , dst(other.dst ? other.dst->clone() : nullptr)
         {
-        }
-
-        std::shared_ptr<Item> clone() const override
-        {
-            return std::make_shared<GlobalAtomicIncU32Saddr>(*this);
         }
 
         std::vector<InstructionInput> getDstParams() const override
@@ -2298,7 +2333,7 @@ namespace rocisa
 
         std::string toString() const override
         {
-            // SADDR returning atomic: "global_atomic_inc_u32 vdst, vaddr, vsrc, saddr".
+            // SADDR returning atomic: "<mnemonic> vdst, vaddr, vsrc, saddr".
             // th:TH_ATOMIC_RETURN is emitted unconditionally; scope: (when the ISA caps
             // allow) is rendered first to match StinkyTofu's canonical order.
             std::string kStr = instStr + " " + getArgStr();
@@ -2312,6 +2347,81 @@ namespace rocisa
 
     private:
         std::shared_ptr<Container> dst;
+    };
+
+    struct GlobalAtomicIncU32Saddr : public GLOBALAtomicSaddrInstruction
+    {
+        GlobalAtomicIncU32Saddr(const std::shared_ptr<Container>& dst,
+                                const std::shared_ptr<Container>& vaddr,
+                                const std::shared_ptr<Container>& data,
+                                const std::shared_ptr<Container>& saddr,
+                                std::optional<GLOBALModifiers>    modifier = std::nullopt,
+                                const std::string&                comment  = "")
+            : GLOBALAtomicSaddrInstruction(InstType::INST_B32,
+                                           "global_atomic_inc_u32",
+                                           dst,
+                                           vaddr,
+                                           data,
+                                           saddr,
+                                           modifier,
+                                           comment)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<GlobalAtomicIncU32Saddr>(*this);
+        }
+    };
+
+    struct GlobalAtomicCmpswapB64Saddr : public GLOBALAtomicSaddrInstruction
+    {
+        GlobalAtomicCmpswapB64Saddr(const std::shared_ptr<Container>& dst,
+                                    const std::shared_ptr<Container>& vaddr,
+                                    const std::shared_ptr<Container>& data,
+                                    const std::shared_ptr<Container>& saddr,
+                                    std::optional<GLOBALModifiers>    modifier = std::nullopt,
+                                    const std::string&                comment  = "")
+            : GLOBALAtomicSaddrInstruction(InstType::INST_B64,
+                                           "global_atomic_cmpswap_b64",
+                                           dst,
+                                           vaddr,
+                                           data,
+                                           saddr,
+                                           modifier,
+                                           comment)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<GlobalAtomicCmpswapB64Saddr>(*this);
+        }
+    };
+
+    struct GlobalAtomicMaxU64Saddr : public GLOBALAtomicSaddrInstruction
+    {
+        GlobalAtomicMaxU64Saddr(const std::shared_ptr<Container>& dst,
+                                const std::shared_ptr<Container>& vaddr,
+                                const std::shared_ptr<Container>& data,
+                                const std::shared_ptr<Container>& saddr,
+                                std::optional<GLOBALModifiers>    modifier = std::nullopt,
+                                const std::string&                comment  = "")
+            : GLOBALAtomicSaddrInstruction(InstType::INST_U64,
+                                           "global_atomic_max_u64",
+                                           dst,
+                                           vaddr,
+                                           data,
+                                           saddr,
+                                           modifier,
+                                           comment)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<GlobalAtomicMaxU64Saddr>(*this);
+        }
     };
 
     struct GlobalStoreB8 : public GLOBALStoreInstruction
@@ -2771,7 +2881,7 @@ namespace rocisa
         {
             if(ds)
                 ds->na = 1;
-            setInst("ds_load_tr4_b64");
+            setInst("ds_load_b64_tr_b4");
         }
 
         DSLoadB64TrB4(const DSLoadB64TrB4& other)
@@ -3895,12 +4005,14 @@ namespace rocisa
     {
         using ContainerPtr    = std::shared_ptr<Container>;
         using RegContainerPtr = std::shared_ptr<RegisterContainer>;
-        TensorLoadToLds(const RegContainerPtr& group0,
-                        const RegContainerPtr& group1,
-                        const RegContainerPtr& group2,
-                        const RegContainerPtr& group3,
-                        const std::string&     comment = std::string())
+        TensorLoadToLds(const RegContainerPtr&         group0,
+                        const RegContainerPtr&         group1,
+                        const RegContainerPtr&         group2,
+                        const RegContainerPtr&         group3,
+                        const std::string&             comment = std::string(),
+                        std::optional<TENSORModifiers> tensor  = std::nullopt)
             : Instruction(InstType::INST_TDM, comment)
+            , tensor(tensor)
             , group0(group0)
             , group1(group1)
             , group2(group2)
@@ -3924,6 +4036,7 @@ namespace rocisa
 
         TensorLoadToLds(const TensorLoadToLds& other)
             : Instruction(other)
+            , tensor(other.tensor)
             , group0(other.group0)
             , group1(other.group1)
             , group2(other.group2)
@@ -3980,8 +4093,127 @@ namespace rocisa
         std::string toString() const override
         {
             auto kStr = preStr() + " " + getArgStr();
+            if(tensor)
+            {
+                kStr += tensor->toString();
+            }
             return formatWithComment(kStr);
         }
+
+        std::optional<TENSORModifiers> tensor;
+
+    private:
+        RegContainerPtr group0;
+        RegContainerPtr group1;
+        RegContainerPtr group2;
+        RegContainerPtr group3;
+    };
+
+    struct TensorStoreFromLds : public Instruction
+    {
+        using ContainerPtr    = std::shared_ptr<Container>;
+        using RegContainerPtr = std::shared_ptr<RegisterContainer>;
+        TensorStoreFromLds(const RegContainerPtr&         group0,
+                           const RegContainerPtr&         group1,
+                           const RegContainerPtr&         group2,
+                           const RegContainerPtr&         group3,
+                           const std::string&             comment = std::string(),
+                           std::optional<TENSORModifiers> tensor  = std::nullopt)
+            : Instruction(InstType::INST_TDM, comment)
+            , tensor(tensor)
+            , group0(group0)
+            , group1(group1)
+            , group2(group2)
+            , group3(group3)
+        {
+            // getParams() drops a lone group2 or group3, so a half-specified pair is an error.
+            if(static_cast<bool>(group2) != static_cast<bool>(group3))
+            {
+                throw std::invalid_argument(
+                    "TensorStoreFromLds requires group2 and group3 to be both set or both null");
+            }
+            using std::begin;
+            using std::end;
+            const auto& params = getParams();
+
+            if(std::any_of(begin(params), end(params), [](const InstructionInput& in) {
+                   auto reg = std::dynamic_pointer_cast<RegisterContainer>(std::get<ContainerPtr>(in));
+                   return !reg || reg->regType != "s";
+               }))
+            {
+                throw std::invalid_argument("TensorStoreFromLds only supports sgpr operands");
+            }
+
+            setInst("tensor_store_from_lds");
+        }
+
+        TensorStoreFromLds(const TensorStoreFromLds& other)
+            : Instruction(other)
+            , tensor(other.tensor)
+            , group0(other.group0)
+            , group1(other.group1)
+            , group2(other.group2)
+            , group3(other.group3)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<TensorStoreFromLds>(*this);
+        }
+
+        std::vector<InstructionInput> getParams() const override
+        {
+            if(group2 && group3)
+            {
+                return {group0, group1, group2, group3};
+            }
+
+            return {group0, group1};
+        }
+
+        std::vector<InstructionInput> getDstParams() const override
+        {
+            return {};
+        }
+
+        std::vector<InstructionInput> getSrcParams() const override
+        {
+            if(group2 && group3)
+            {
+                return {group0, group1, group2, group3};
+            }
+
+            return {group0, group1};
+        }
+
+        std::string getArgStr() const
+        {
+            std::stringstream ss;
+            const auto&       params = getParams();
+            for(size_t i = 0; i < params.size(); ++i)
+            {
+                ss << std::get<ContainerPtr>(params.at(i))->toString();
+
+                if(i + 1 != params.size())
+                {
+                    ss << ", ";
+                }
+            }
+            return ss.str();
+        }
+
+        std::string toString() const override
+        {
+            auto kStr = preStr() + " " + getArgStr();
+            if(tensor)
+            {
+                kStr += tensor->toString();
+            }
+            return formatWithComment(kStr);
+        }
+
+        std::optional<TENSORModifiers> tensor;
 
     private:
         RegContainerPtr group0;

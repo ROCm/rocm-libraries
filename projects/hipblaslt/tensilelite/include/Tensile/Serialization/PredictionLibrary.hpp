@@ -91,23 +91,6 @@ namespace TensileLite
                             // than deferred.
                             lib.solution_list.emplace_back(index, solution);
 
-                            origami::dim3_t origami_mi;
-                            if(solution->sizeMapping.matrixInstruction[0] == 0
-                               && solution->sizeMapping.matrixInstruction[1] == 0
-                               && solution->sizeMapping.matrixInstruction[2] == 0)
-                            {
-                                // Override dot2 instruction with vector lane widths
-                                origami_mi = {1, 1, 64};
-                            }
-                            else
-                            {
-                                origami_mi = {
-                                    static_cast<size_t>(solution->sizeMapping.matrixInstruction[0]),
-                                    static_cast<size_t>(solution->sizeMapping.matrixInstruction[1]),
-                                    static_cast<size_t>(
-                                        solution->sizeMapping.matrixInstruction[2])};
-                            }
-
                             if(Debug::Instance().printPropertyEvaluation()
                                && solution->sizeMapping.CUOccupancy <= 0)
                             {
@@ -116,29 +99,14 @@ namespace TensileLite
                                           << " (<=0) for solution '" << solution->kernelName
                                           << "'; clamping to 1 in origami config.\n";
                             }
-                            origami::config_t origami_config = {
-                                .mt = {solution->sizeMapping.macroTile.x,
-                                       solution->sizeMapping.macroTile.y,
-                                       solution->sizeMapping.depthU},
-                                .mi = origami_mi,
-                                .hand_optimized_main_loop
-                                = (solution->sizeMapping.customMainLoopScheduling > 0) ? true
-                                                                                       : false,
-                                .subtile                   = solution->sizeMapping.useSubtileImpl,
-                                .occupancy
-                                = std::max(solution->sizeMapping.CUOccupancy, static_cast<int>(1)),
-                                .workgroup_mapping         = solution->sizeMapping.workGroupMapping,
-                                .cache_hints_a             = solution->sizeMapping.cacheHintA(),
-                                .cache_hints_b             = solution->sizeMapping.cacheHintB(),
-                                .workspace_size            = std::numeric_limits<size_t>::max(),
-                                .workspace_size_per_elem_c = std::numeric_limits<size_t>::max(),
-                                .stream_k                  = solution->sizeMapping.streamK,
-                                .index                     = local_index,
-                            };
+                            origami::config_t origami_config
+                                = makeOrigamiConfig(*solution, local_index);
 
                             lib.origami_config_list.emplace_back(origami_config);
                         }
                     }
+                    // Once per library load. rank_configs reads the flags.
+                    origami::memoize_non_temporal_availability(lib.origami_config_list);
                 }
             }
             const static bool flow = false;

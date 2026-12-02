@@ -146,17 +146,17 @@ public:
         const std::vector<::flatbuffers::Offset<TensorAttributes>> tensors;
         const std::vector<::flatbuffers::Offset<Node>> nodes;
         const auto uuid = hipdnn_flatbuffers_sdk::utilities::toFlatbufferUuid(idBytes);
-        auto graphOffset = CreateGraphDirect(builder,
-                                             "test",
-                                             DataType::FLOAT,
-                                             DataType::HALF,
-                                             DataType::BFLOAT16,
-                                             &tensors,
-                                             &nodes,
-                                             flatbuffers::nullopt,
-                                             false,
-                                             nullptr,
-                                             &uuid);
+        const auto graphOffset = CreateGraphDirect(builder,
+                                                   "test",
+                                                   DataType::FLOAT,
+                                                   DataType::HALF,
+                                                   DataType::BFLOAT16,
+                                                   &tensors,
+                                                   &nodes,
+                                                   flatbuffers::nullopt,
+                                                   false,
+                                                   nullptr,
+                                                   &uuid);
         builder.Finish(graphOffset);
         return builder.Release();
     }
@@ -167,16 +167,16 @@ public:
                                                  int64_t workspaceSize = 1024) const
     {
         flatbuffers::FlatBufferBuilder builder;
-        auto tensorUids = builder.CreateVector(_tensorUids);
-        auto pluginPayload = builder.CreateVector(std::vector<uint8_t>{4, 5, 6});
+        const auto tensorUids = builder.CreateVector(_tensorUids);
+        const auto pluginPayload = builder.CreateVector(std::vector<uint8_t>{4, 5, 6});
 
-        auto plan = fbs::CreateSerializedExecutionPlan(builder,
-                                                       version,
-                                                       ENGINE_ID,
-                                                       workspaceSize,
-                                                       tensorUids,
-                                                       pluginPayload,
-                                                       /*is_override_shape_enabled=*/false);
+        const auto plan = fbs::CreateSerializedExecutionPlan(builder,
+                                                             version,
+                                                             ENGINE_ID,
+                                                             workspaceSize,
+                                                             tensorUids,
+                                                             pluginPayload,
+                                                             /*is_override_shape_enabled=*/false);
         builder.Finish(plan);
         return builder.Release();
     }
@@ -203,7 +203,7 @@ public:
             planVec = builder.CreateVector(planBytes);
         }
 
-        auto root = fbs::CreateSerializedGraphAndPlan(builder, graphVec, planVec);
+        const auto root = fbs::CreateSerializedGraphAndPlan(builder, graphVec, planVec);
         fbs::FinishSerializedGraphAndPlanBuffer(builder, root);
 
         return {builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize()};
@@ -236,16 +236,16 @@ public:
         ASSERT_NE(desc, nullptr);
         EXPECT_EQ(desc->getType(), HIPDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR);
 
-        auto graphDesc = desc->asDescriptor<GraphDescriptor>();
+        const auto graphDesc = desc->asDescriptor<GraphDescriptor>();
         // A C-API-deserialized graph is unfinalized; populate its serialized
         // buffer before reading it back.
         graphDesc->buildSerializedGraph();
-        auto roundTripped = graphDesc->getSerializedGraph();
-        auto reconstructed = fbs::UnPackGraph(static_cast<const uint8_t*>(roundTripped.ptr));
+        const auto roundTripped = graphDesc->getSerializedGraph();
+        const auto reconstructed = fbs::UnPackGraph(static_cast<const uint8_t*>(roundTripped.ptr));
         ASSERT_NE(reconstructed, nullptr);
 
         auto sourceBlob = makeBareGraphBlob();
-        auto source = fbs::UnPackGraph(sourceBlob.data());
+        const auto source = fbs::UnPackGraph(sourceBlob.data());
         ASSERT_NE(source, nullptr);
 
         EXPECT_EQ(reconstructed->name, source->name);
@@ -289,7 +289,7 @@ protected:
     {
         flatbuffers::FlatBufferBuilder builder;
         fbs::GraphT graph;
-        for(auto uid : _tensorUids)
+        for(const auto uid : _tensorUids)
         {
             auto tensor = std::make_unique<fbs::TensorAttributesT>();
             tensor->uid = uid;
@@ -639,9 +639,9 @@ TEST_F(TestGraphAndPlanSerializationApi, DeserializeGraphFromContainerPreservesI
         HIPDNN_STATUS_SUCCESS);
     const ScopedBackendDescriptor desc(rawDesc);
 
-    auto graphDesc = desc->asDescriptor<GraphDescriptor>();
+    const auto graphDesc = desc->asDescriptor<GraphDescriptor>();
     graphDesc->buildSerializedGraph();
-    auto roundTripped = graphDesc->getSerializedGraph();
+    const auto roundTripped = graphDesc->getSerializedGraph();
     const auto* reconstructed = fbs::GetGraph(static_cast<const uint8_t*>(roundTripped.ptr));
     ASSERT_NE(reconstructed->id(), nullptr);
     EXPECT_EQ(hipdnn_flatbuffers_sdk::utilities::toUuidBytes(*reconstructed->id()), id);
@@ -679,6 +679,37 @@ TEST_F(TestGraphAndPlanSerializationApi, DeserializeGraphIdentifiedButCorruptCon
     hipdnnBackendDescriptor_t rawDesc = nullptr;
     EXPECT_EQ(hipdnnBackendCreateAndDeserializeGraph_ext(&rawDesc, corrupt.data(), corrupt.size()),
               HIPDNN_STATUS_BAD_PARAM);
+    EXPECT_EQ(rawDesc, nullptr);
+}
+
+// Neither a bare plan nor a bare graph carries a file identifier, so the graph loader
+// cannot tell them apart and parses a bare plan as a graph. No check looks for a plan;
+// the Graph verifier rejects it as a side effect. At version 2 the first check to fail is
+// the Graph name: the verifier reads the plan's version field as the offset of the name
+// string, and an offset of 2 is not 4-byte aligned. With this fixture's plugin payload,
+// the graph loader also rejects the plan when PLAN_SERIALIZATION_VERSION is 0 or 4, so a
+// version change alone does not fail this test. The plan comes from the production
+// writer, so a change to the plan envelope or the graph loader that lets a plan through
+// fails this test.
+TEST_F(TestGraphAndPlanSerializationApi, DeserializeGraphRejectsBarePlanBlob)
+{
+    makeExecutionPlanFinalized();
+    expectPlanSerialization();
+
+    size_t size = 0;
+    ASSERT_EQ(hipdnnBackendGetSerializedExecutionPlan_ext(_planWrapper.get(), 0, &size, nullptr),
+              HIPDNN_STATUS_SUCCESS);
+    std::vector<uint8_t> planBlob(size);
+    ASSERT_EQ(hipdnnBackendGetSerializedExecutionPlan_ext(
+                  _planWrapper.get(), size, &size, planBlob.data()),
+              HIPDNN_STATUS_SUCCESS);
+    flatbuffers::Verifier verifier(planBlob.data(), planBlob.size());
+    ASSERT_TRUE(fbs::VerifySerializedExecutionPlanBuffer(verifier));
+
+    hipdnnBackendDescriptor_t rawDesc = nullptr;
+    EXPECT_EQ(
+        hipdnnBackendCreateAndDeserializeGraph_ext(&rawDesc, planBlob.data(), planBlob.size()),
+        HIPDNN_STATUS_BAD_PARAM);
     EXPECT_EQ(rawDesc, nullptr);
 }
 

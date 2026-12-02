@@ -12,11 +12,14 @@
 #include "compilation/IRunnableKernel.hpp"
 #include "core/Handle.hpp"
 #include "core/Utils.hpp"
+#include "engines/hip_mlops_engine/plans/PlanUtils.hpp"
 
 #include <memory>
+#include <vector>
 
 namespace hip_kernel_provider
 {
+
 using namespace compilation;
 
 namespace rmsnorm
@@ -27,6 +30,13 @@ class RMSnormFwdParams
 public:
     RMSnormFwdParams(
         const hipdnn_flatbuffers_sdk::data_objects::RMSNormAttributes& attributes,
+        const std::unordered_map<int64_t,
+                                 const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
+            tensorMap);
+
+    RMSnormFwdParams(
+        const hipdnn_flatbuffers_sdk::data_objects::RMSNormAttributes& attributes,
+        const hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes& pointwiseAttributes,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap);
@@ -45,6 +55,9 @@ public:
     double epsilonValue(const hipdnnPluginDeviceBuffer_t* deviceBuffers,
                         uint32_t numDeviceBuffers) const;
 
+    const std::optional<core::utils::ActivationParams>& optActivation() const;
+    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* activationOut() const;
+
 private:
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _x;
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _scale;
@@ -52,6 +65,9 @@ private:
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _y;
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _invRMS;
     hipdnn_plugin_sdk::ScalarOperand _epsilon;
+
+    std::optional<core::utils::ActivationParams> _optActivation;
+    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _activationOut;
 };
 
 class RMSnormFwdPlan : public hipdnn_plugin_sdk::IPlan<Handle>
@@ -65,6 +81,9 @@ public:
     RMSnormFwdPlan(RMSnormFwdPlan&&) = default;
     RMSnormFwdPlan& operator=(RMSnormFwdPlan&&) = delete;
 
+    // Every kernel launch of the plan for a problem of the given outer size and stride.
+    static std::vector<KernelLaunchShape> launchShapes(int64_t outerSize, int64_t stride);
+
     void compile(const IKernelCompiler& kernelCompiler, const hipDeviceProp_t& deviceProperties);
 
     size_t getWorkspaceSize(const Handle& handle) const override;
@@ -75,12 +94,18 @@ public:
                  void* workspace = nullptr) const override;
 
 private:
+    static constexpr int64_t LOCAL_SIZE = 256;
+
     RMSnormFwdParams _params;
 
     // Populated by compile()
     std::unique_ptr<ICompiledProgram> _compiledProgram;
     std::unique_ptr<IRunnableKernel> _runnableKernel;
+
+    float _activationAlpha = 0.0f;
+    float _activationBeta = 0.0f;
 };
 
-}
-}
+} // namespace rmsnorm
+
+} // namespace hip_kernel_provider
