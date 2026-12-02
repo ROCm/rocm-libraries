@@ -260,6 +260,11 @@ struct QrTdmPingPongPersistentLdsArenaLayout
 // V: from the last V buffer on, or from V0 where kQOnBothV (see QrTdmPingPongLdsArenaLayout).
 struct BlockFmhaPipelineQRKSVSTdmPingPongPolicy : BlockFmhaPipelineQRKSVSTdmDefaultPolicy
 {
+    // the persistent option (BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy) and its
+    // rounds of workgroups a slot: off
+    static constexpr bool kPersistent = false;
+    static constexpr index_t kRounds  = 1;
+
     // an fp8 P takes a fixed scale (kPExp2Offset), no scaled gemm1
     static constexpr bool kQuantizesPItself = true;
 

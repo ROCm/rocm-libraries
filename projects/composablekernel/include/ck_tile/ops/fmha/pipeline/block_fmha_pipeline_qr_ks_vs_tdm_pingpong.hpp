@@ -241,11 +241,20 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
                       BlockFmhaShape::Gemm0BlockWarps::at(I0) ==
                           BlockFmhaShape::Gemm1BlockWarps::at(I0),
                   "qr_tdm_pingpong: gemm_0's warps on N are gemm_1's on K (the key split)");
+    // The scores carry scale_s, applied with a bias or a soft cap (ApplyScaleAndBias), and
+    // the row maxima with them; otherwise the exponent takes it.
+    static constexpr bool kScaledScores = BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
+                                          BiasEnum == BlockAttentionBiasEnum::ALIBI ||
+                                          kHasLogitsSoftCap;
+    // A row's scores may all be -inf (a mask, or a bias that materializes one): its max is
+    // taken as 0 and its l may be 0.
+    static constexpr bool kRowsMayBeEmpty =
+        BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS || FmhaMask::IsMasking;
     // Whole rows in each warp (over its keys), no dropout: l and o_acc sum the same fp32 P
     // with and without the LSE, and the LSE store is all the LSE adds. Each thread keeps its
     // part of l; the lanes are synced once, after the main loop.
     static constexpr bool kRowMaxBySum = !kExchangeS && !Base::kHasDropout;
-    // An fp8 P is rounded for gemm_1, and l sums the rounded values gemm_1 takes, as
+    // An fp8 P (kFp8P) is rounded for gemm_1, and l sums the rounded values gemm_1 takes, as
     // qr_tdm_fp8_sched does (on the VALU), here on the matrix unit: P times a column of ones,
     // whole rows that need no lane sync. The VALU sum loads the softmax's VALU (even at eight
     // a v_cvt_scale_pk8_f32_fp8: fp8 d128 dense 4096 x 16384 -12%). The
@@ -253,23 +262,19 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
     // long, flat rows low.
     // With dropout l sums the undropped rounded P (dropout only zeroes an fp8 P, which
     // commutes with the rounding).
-    static constexpr bool kRowSumOnMatrixUnit = kFp8P;
     // The LSE is log sum exp of the scores: it takes the row sum of the unrounded P, kept
     // beside l when l sums the rounded one (as qr_tdm_fp8_sched keeps both).
     static constexpr bool kLseRowSum = kFp8P && kStoreLSE;
-    // A mask whose rows start their keys in later tiles (a window).
-    static constexpr bool kMaskStartsRowsLate = []() {
-        if constexpr(!FmhaMask::IsMasking)
-            return false;
-        else
-            return detail::qr_tdm_mask_starts_rows_late_v<FmhaMask>;
-    }();
     // A tile whose softmax has no per-score bias and whose rows all start at the first key
-    // tile (no window): the deeper read schedules below (slice prefetch, K two slices
-    // ahead, four waves) apply to it. Every tile takes the row max (see the rebasing in
-    // the main loop).
-    static constexpr bool kPlainSoftmaxTile =
-        kRowMaxBySum && !kMaskStartsRowsLate && BiasEnum == BlockAttentionBiasEnum::NO_BIAS;
+    // tile (no window, a mask whose rows start their keys in later tiles): the deeper read
+    // schedules below (slice prefetch, K two slices ahead, four waves) apply to it. Every tile
+    // takes the row max (see the rebasing in the main loop).
+    static constexpr bool kPlainSoftmaxTile = [] {
+        if constexpr(FmhaMask::IsMasking)
+            if constexpr(detail::qr_tdm_mask_starts_rows_late_v<FmhaMask>)
+                return false;
+        return kRowMaxBySum && BiasEnum == BlockAttentionBiasEnum::NO_BIAS;
+    }();
     // The short-query tile keeps the whole-gemm read-ahead: its slices are a single
     // WMMA row. The plain 128-row tiles take the slice prefetch at two waves per SIMD,
     // K two slices ahead.
@@ -278,9 +283,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
     // leaves no registers for the read-ahead below (the next slice, V before the softmax):
     // MX d64 128-row three waves 296 VGPRs, with either read-ahead 336 and 23..39 spilled; two
     // waves with both 378 (gfx1250 MX d64: dense 1024^2 +7%, causal 4096^2 +6%, 4096^2 +3%).
-    static constexpr bool kMxScales = Base::QScaleEnum == BlockAttentionQuantScaleEnum::MX;
-    static constexpr bool kMxWidePv =
-        kMxScales && BlockFmhaShape::kM0 >= 64 && BlockFmhaShape::kK1 >= 128;
+    static constexpr bool kMxWidePv = Base::QScaleEnum == BlockAttentionQuantScaleEnum::MX &&
+                                      BlockFmhaShape::kM0 >= 64 && BlockFmhaShape::kK1 >= 128;
     static constexpr bool kThreeWavesNoReadAhead = kMxWidePv && kQKHeaddim <= 64;
     static constexpr bool kPrefetchNextSlice =
         !kThreeWavesNoReadAhead && BlockFmhaShape::kM0 >= 64 &&
@@ -337,28 +341,14 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
         else
             return Base::kBlockPerCu;
     }();
-    // (the persistent option's arena takes Q and O apart: as many as fit a WGP's LDS)
-    static constexpr index_t kBlockPerCu = [] {
-        if constexpr(requires { Policy::kPersistent; })
-            return min(kBlockPerCuTile, index_t{320 * 1024 / Layout::kArenaBytes});
-        else
-            return kBlockPerCuTile;
-    }();
-
     // The persistent option (BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy): FmhaFwdKernel
     // runs RunItems over a workgroup's items.
-    static constexpr bool kPersistent = [] {
-        if constexpr(requires { Policy::kPersistent; })
-            return Policy::kPersistent;
-        else
-            return false;
-    }();
-    static constexpr index_t kRounds = [] {
-        if constexpr(requires { Policy::kRounds; })
-            return Policy::kRounds;
-        else
-            return index_t{1};
-    }();
+    static constexpr bool kPersistent = Policy::kPersistent;
+    static constexpr index_t kRounds  = Policy::kRounds;
+    // (the persistent option's arena takes Q and O apart: as many as fit a WGP's LDS)
+    static constexpr index_t kBlockPerCu =
+        kPersistent ? min(kBlockPerCuTile, index_t{320 * 1024 / Layout::kArenaBytes})
+                    : kBlockPerCuTile;
     static_assert(!kPersistent ||
                       (!FmhaMask::IsMasking && kDoubleV && kUsesUntransposedVKernelPath),
                   "qr_tdm_pingpong: the persistent option takes the unmasked double-V tile");
@@ -538,10 +528,10 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
     // dense 1024 x 8192 -4%, 4096 x 16384 -6%; bf16 d32 dense -2%). MX on 128-deep PV warp
     // gemms (kMxWidePv) take it on every trip: their two or three waves a SIMD contend for
     // the WMMAs and the exps without it (gfx1250 MX 32 x 8 heads: d64 +3%, d128 +1..2%).
-    static constexpr bool kLongDenseTrip = BlockFmhaShape::kN0 >= 128 && !FmhaMask::IsMasking;
     template <bool kEdgeTrip>
     static constexpr bool kGemmPriority =
-        kMxWidePv || (kReadVBeforeSoftmaxOn<kEdgeTrip> && !kLongDenseTrip);
+        kMxWidePv ||
+        (kReadVBeforeSoftmaxOn<kEdgeTrip> && !(BlockFmhaShape::kN0 >= 128 && !FmhaMask::IsMasking));
 
     // Marks the start (kGemm) or end of a gemm phase of a trip: see kGemmPriority.
     template <bool kGemm, bool kEdgeTrip>
@@ -609,8 +599,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
     CK_TILE_DEVICE static SMPLComputeDataType SinkRowMax(float sink_v, float scale_s)
     {
 #if CK_TILE_FMHA_FWD_FAST_EXP2
-        if constexpr(BiasEnum == BlockAttentionBiasEnum::ALIBI ||
-                     BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS || kHasLogitsSoftCap)
+        if constexpr(kScaledScores)
             return sink_v * scale_s * C_LOG2E;
         else
             return sink_v * C_LOG2E;
@@ -715,8 +704,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
                                                  float logits_soft_cap,
                                                  float logits_soft_cap_rcp)
     {
-        constexpr bool kHasBias = BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                                  BiasEnum == BlockAttentionBiasEnum::ALIBI;
         // scale_s, then the soft cap, then the bias (the reference's order); without
         // either, scale_s is left to the exponent
         if constexpr(kHasLogitsSoftCap)
@@ -725,7 +712,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
             detail::qr_tdm_apply_logits_soft_cap(
                 s_acc, scale_s, logits_soft_cap, logits_soft_cap_rcp);
         }
-        else if constexpr(kHasBias)
+        else if constexpr(kScaledScores)
         {
             tile_elementwise_inout([&scale_s](auto& x) { x = x * scale_s; }, s_acc);
         }
@@ -1068,8 +1055,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
         block_sync_lds();
 
         const auto to_exp2 = [&](auto d) {
-            if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                         BiasEnum == BlockAttentionBiasEnum::ALIBI || kHasLogitsSoftCap)
+            if constexpr(kScaledScores)
                 return d;
             else
                 return scale_s * d;
@@ -1126,8 +1112,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
             // 2^kPExp2Offset, taken off in the log2 domain.
             constexpr float kLn2 = log2e_rcp_v<float>;
             const auto log2_l    = log2(l[i_idx]) - kPExp2Offset;
-            if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                         BiasEnum == BlockAttentionBiasEnum::ALIBI || kHasLogitsSoftCap)
+            if constexpr(kScaledScores)
                 lse_acc(i_idx) = (m[i_idx] + log2_l) * kLn2;
             else
                 lse_acc(i_idx) = (m[i_idx] * scale_s + log2_l) * kLn2;
@@ -1144,8 +1129,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
         sweep_tile_span(o_spans[I0], [&](auto idx0) {
             constexpr auto i_idx = make_tuple(idx0);
             const auto tmp       = [&]() {
-                if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                             FmhaMask::IsMasking)
+                if constexpr(kRowsMayBeEmpty)
                 {
                     return l[i_idx] == 0.f ? 0.f : v_descale * __builtin_amdgcn_rcpf(l[i_idx]);
                 }
@@ -1734,8 +1718,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
             static const auto get_validated_m = [](SMPLComputeDataType raw_m) {
                 /// NOTICE: bias might be materialized mask including -inf values, need
                 /// consideration
-                if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                             FmhaMask::IsMasking)
+                if constexpr(kRowsMayBeEmpty)
                 {
                     return raw_m == -numeric<SMPLComputeDataType>::infinity()
                                ? type_convert<SMPLComputeDataType>(0.f)
@@ -1750,8 +1733,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
             // Exponent that p (and hence o_acc / l) is normalised against; an fp8 P sits
             // kPExp2Offset above it.
             const auto get_row_exp = [&](SMPLComputeDataType raw_m) {
-                if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                             BiasEnum == BlockAttentionBiasEnum::ALIBI || kHasLogitsSoftCap)
+                if constexpr(kScaledScores)
                 {
                     return get_validated_m(raw_m) - kPExp2Offset;
                 }
@@ -1776,8 +1758,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
             // tiles 2-3% longer. The gap uses the raw maxima: a row whose m_base is -inf
             // always rebases, a fully masked row (NaN gap) never does.
             const auto row_gap = [&](auto i_idx) {
-                if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                             BiasEnum == BlockAttentionBiasEnum::ALIBI || kHasLogitsSoftCap)
+                if constexpr(kScaledScores)
                     return m[i_idx] - m_base[i_idx];
                 else
                     return scale_s * (m[i_idx] - m_base[i_idx]);
@@ -1820,29 +1801,17 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
                     auto row_max         = get_row_exp(m_base[i_idx]);
                     sweep_tile_span(p_spans[I1], [&](auto idx1) {
                         constexpr auto i_j_idx = make_tuple(idx0, idx1);
-                        if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                                     BiasEnum == BlockAttentionBiasEnum::ALIBI)
-                        {
+                        if constexpr(kScaledScores)
                             p_compute(i_j_idx) = exp2(s_in[i_j_idx] - row_max);
-                        }
                         else
-                        {
-                            if constexpr(kHasLogitsSoftCap)
-                            {
-                                p_compute(i_j_idx) = exp2(s_in[i_j_idx] - row_max);
-                            }
-                            else
-                            {
-                                p_compute(i_j_idx) = exp2(scale_v * s_in[i_j_idx] - row_max);
-                            }
-                        }
+                            p_compute(i_j_idx) = exp2(scale_v * s_in[i_j_idx] - row_max);
                     });
                 });
             };
 
             // P for gemm_1's A operand, rounded to PDataType (an fp8 P already carries its
             // scale, kPExp2Offset) and repacked (Base::RepackPForGemm1); l sums the rounded
-            // values of an fp8 P (see kRowSumOnMatrixUnit).
+            // values of an fp8 P (see kFp8P's row sum).
             using G1    = remove_cvref_t<decltype(gemm_1)>;
             using PTile = decltype(Base::template RepackPForGemm1<G1>(CastP(p_compute)));
             [[maybe_unused]] PTile p_tile_early{};
@@ -1857,7 +1826,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
                 // kEarlyPConvert: P in PDataType right after the exps
                 if constexpr(kEarlyPConvert)
                     p_tile_early = make_p_tile();
-                if constexpr(!kRowSumOnMatrixUnit)
+                if constexpr(!kFp8P)
                 {
                     const auto part = BlockRowSum<false>(p_compute);
                     sweep_tile_span(o_spans[I0], [&](auto idx0) {
@@ -1874,7 +1843,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
             // l (on the matrix unit, the rounded P gemm_1 takes) and an fp8 LSE's unrounded row
             // sum, of the undropped P
             const auto accumulate_row_sums = [&](const auto& p_rounded) {
-                if constexpr(kRowSumOnMatrixUnit)
+                if constexpr(kFp8P)
                     AccumulateRowSumOnMatrixUnit(l, p_rounded);
                 if constexpr(kLseRowSum)
                 {
@@ -1889,7 +1858,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
             {
                 // l{j} sums the undropped P; dropout then scales the kept P by 1/(1-p) (an
                 // fp8 P's 1/(1-p) is on O, see the kernel)
-                if constexpr(kRowSumOnMatrixUnit)
+                if constexpr(kFp8P)
                     accumulate_row_sums(make_p_tile());
                 else
                 {
@@ -1925,7 +1894,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
                 accumulate_row_sums(p_tile);
 
             // l{j}; o_acc is already in p's m_base frame.
-            if constexpr(!kRowMaxBySum && !Base::kHasDropout && !kRowSumOnMatrixUnit)
+            if constexpr(!kRowMaxBySum && !Base::kHasDropout && !kFp8P)
             {
                 const auto rowsum_p = BlockRowSum(p_compute); // rowsum(Pcompute{j})
                 sweep_tile_span(o_spans[I0], [&](auto idx0) {
@@ -2054,7 +2023,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
         // already synced each trip), then a finite sink_v's (sink_ptr) seed: a last rebase to
         // M = max(m_base, sink) takes o_acc and the sums to M's frame (a row without scores,
         // m_base -inf, to 0), and the sink adds 2^(sink - M) there, at most 2^kPExp2Offset
-        if constexpr(kRowMaxBySum && !kRowSumOnMatrixUnit)
+        if constexpr(kRowMaxBySum && !kFp8P)
             ReduceRowSync(l, [](auto e0, auto e1) { return e0 + e1; });
         if constexpr(kLseRowSum)
             ReduceRowSync(l_lse, [](auto e0, auto e1) { return e0 + e1; });
@@ -2090,8 +2059,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
                 }();
                 const auto big_m   = max(m_base[i_idx], sink_m);
                 const auto to_exp2 = [&](auto d) {
-                    if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                                 BiasEnum == BlockAttentionBiasEnum::ALIBI || kHasLogitsSoftCap)
+                    if constexpr(kScaledScores)
                         return d;
                     else
                         return scale_s * d;
@@ -2111,8 +2079,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
             // the fp32 sum, normalised to m_base, validated as in the loop (a fully
             // masked row keeps m_base at -inf)
             auto m_lse = m_base;
-            if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                         FmhaMask::IsMasking)
+            if constexpr(kRowsMayBeEmpty)
             {
                 tile_elementwise_inout(
                     [](auto& x) {
