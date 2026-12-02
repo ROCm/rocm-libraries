@@ -1750,6 +1750,12 @@ void testing_matmul_with_bias(const Arguments&                                  
     const bool numericalValidation
         = arg.freivalds || arg.unit_check || arg.norm_check || arg.allclose_check;
     const bool checkOutputs = numericalValidation || arg.bounds_check;
+    // A timed GEMM with beta zero and distinct C and D needs a device address for C.
+    // Keep the requested input values for checks, dumps, and in-place launches.
+    const bool prepareC = arg.beta != 0 || arg.betai != 0 || firstProblem.cEqualsD
+                          || batchMode != HIPBLASLT_BATCH_MODE_STRIDED || arg.dump_matrix
+                          || checkOutputs || arg.uniform_check != hipblaslt_uniform_check::none
+                          || hipblaslt_bench_options::post_bench_verify_iters() > 0;
     if(arg.freivalds || arg.bounds_check)
     {
         std::string why;
@@ -2152,7 +2158,8 @@ void testing_matmul_with_bias(const Arguments&                                  
             // hD_1 reuses hC's memory when the pool would hand it out for that size.
             const bool hD_1_reuses_hC = hD_1_follows_hC(i) && host_pool_capacity(bytesC) >= bytesD
                                         && host_pool_capacity(bytesC) < 2 * bytesD;
-            pin(bytesC, copies);
+            if(prepareC)
+                pin(bytesC, copies);
             pin(bytesD, hD_1_reuses_hC ? 1 : 2 * copies);
             pin(prepared.biasElements * realDataTypeSize(Tbias), 2 * copies);
             if(batchMode == HIPBLASLT_BATCH_MODE_STRIDED)
@@ -2509,7 +2516,8 @@ void testing_matmul_with_bias(const Arguments&                                  
             // Naming: dX is in GPU (device) memory. hK is in CPU (host) memory
             hA.emplace_back(TiA, hostInputElements(problem.a));
             hB.emplace_back(TiB, hostInputElements(problem.b));
-            hC.emplace_back(TiC, hostInputElements(problem.c));
+            if(prepareC)
+                hC.emplace_back(TiC, hostInputElements(problem.c));
             hD_gold.emplace_back(To, preparedProblems[i].outputCopyElements);
             // hD_1 is allocated after the CPU reference, which may release hC first.
             if(preparedProblems[i].biasElements * block_count != 0)
@@ -3154,18 +3162,20 @@ void testing_matmul_with_bias(const Arguments&                                  
 
         if(batchMode == HIPBLASLT_BATCH_MODE_STRIDED)
         {
-            initializeHostMatrix(hC[i],
-                                 problem.c,
-                                 hipblaslt::hostnumerics::MatrixRole::C,
-                                 beta_isnan_type(arg, Talpha),
-                                 false,
-                                 0);
-
             if(!isBlockScaling(arg.scaleA) && !do_swizzle_a)
                 CHECK_HIP_ERROR(copyHostInputToDevice(dA[i], hA[i], problem.a));
             if(!isBlockScaling(arg.scaleB) && !do_swizzle_b)
                 CHECK_HIP_ERROR(copyHostInputToDevice(dB[i], hB[i], problem.b));
-            CHECK_HIP_ERROR(copyHostInputToDevice(dC[i], hC[i], problem.c));
+            if(prepareC)
+            {
+                initializeHostMatrix(hC[i],
+                                     problem.c,
+                                     hipblaslt::hostnumerics::MatrixRole::C,
+                                     beta_isnan_type(arg, Talpha),
+                                     false,
+                                     0);
+                CHECK_HIP_ERROR(copyHostInputToDevice(dC[i], hC[i], problem.c));
+            }
 
             if(arg.bounds_check)
             {
