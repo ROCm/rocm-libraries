@@ -5,6 +5,8 @@ import platform
 import argparse
 import contextlib
 
+from parse_test_categories import install_timeout_lines
+
 # Allowlist patterns for YAML-sourced values
 _TAG_RE = re.compile(r"^~?\[[\w\-\.\*\/]*\]$")
 _IDENTIFIER_RE = re.compile(r"^[\w\-\.]+$")
@@ -283,8 +285,9 @@ def main():
                         install_cmd = f'add_test({target_name}_{category_name}_suite "../{target_name}")\n'
                     install_file_handle.write(install_cmd)
                     env_prop = f' ENVIRONMENT "{env_string}"' if env_string else ""
+                    install_file_handle.write(install_timeout_lines(timeout))
                     install_file_handle.write(
-                        f"set_tests_properties({target_name}_{category_name}_suite PROPERTIES LABELS {label_string} TIMEOUT {timeout}{env_prop})\n\n"
+                        f"set_tests_properties({target_name}_{category_name}_suite PROPERTIES LABELS {label_string} TIMEOUT ${{_rocm_test_timeout}}{env_prop})\n\n"
                     )
                     install_file_handle.flush()
                 except OSError as e:

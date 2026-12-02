@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 import json
+import os
 import re
 import shlex
 import shutil
@@ -455,6 +456,53 @@ class TestCliIntegration(unittest.TestCase):
         )
         self.assertIn("[[--test-config]] [[config.json]]", install_contents)
         self.assertIn("--gtest_filter=*quick*", install_contents)
+
+    def _install_timeouts(self, install_contents, **env):
+        """Evaluate an install-tree test file with ctest; return {test: TIMEOUT}."""
+        ctest = shutil.which("ctest")
+        if ctest is None:
+            self.skipTest("ctest not found")
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "CTestTestfile.cmake").write_text(
+                install_contents, encoding="utf-8"
+            )
+            run_env = {
+                k: v for k, v in os.environ.items() if k != ptc.TIMEOUT_MULTIPLIER_ENV
+            }
+            run_env.update(env)
+            result = subprocess.run(
+                [ctest, "--show-only=json-v1"],
+                cwd=tmp,
+                env=run_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+        timeouts = {}
+        for test in json.loads(result.stdout)["tests"]:
+            for prop in test.get("properties", []):
+                if prop["name"] == "TIMEOUT":
+                    timeouts[test["name"]] = prop["value"]
+        return timeouts
+
+    def test_install_timeout_honours_runtime_multiplier(self):
+        """ctest scales the installed timeout by the variable when the tests run."""
+        result, install_contents = self._run_parser(
+            PATTERNS_ONLY_YAML, install_file="install_CTestTestfile.cmake"
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        suite = "rocblas-test_quick_suite"
+        self.assertEqual(self._install_timeouts(install_contents), {suite: 60})
+        multiplied = {ptc.TIMEOUT_MULTIPLIER_ENV: "20"}
+        self.assertEqual(
+            self._install_timeouts(install_contents, **multiplied), {suite: 1200}
+        )
+        for invalid in ("0", "1.5", "fast", ""):
+            with self.subTest(invalid=invalid):
+                env = {ptc.TIMEOUT_MULTIPLIER_ENV: invalid}
+                self.assertEqual(
+                    self._install_timeouts(install_contents, **env), {suite: 60}
+                )
 
     def test_cli_invalid_yaml_exits_nonzero(self):
         result, _ = self._run_parser("test_categories:\n  bad:\n    labels: [quick]\n")
