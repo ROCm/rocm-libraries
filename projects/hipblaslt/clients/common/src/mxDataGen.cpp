@@ -410,6 +410,41 @@ std::vector<V> transposeDense(std::vector<V> const& src, size_t rows, size_t col
     return dst;
 }
 
+// generateData blocks along K in both orientations, so a partial trailing K block has its own
+// scale either way.
+std::vector<uint8_t> swizzleScaleGFX950(
+    std::vector<uint8_t> const& scaleBytes, size_t rows, size_t cols, bool kIsRows, size_t mxBlock)
+{
+    size_t const kExtent  = kIsRows ? rows : cols;
+    size_t const kBlocks  = mxBlock > 0 ? (kExtent + mxBlock - 1) / mxBlock : 0;
+    size_t const mnExtent = (kBlocks > 0 && scaleBytes.size() % kBlocks == 0)
+                                ? scaleBytes.size() / kBlocks
+                                : (kIsRows ? cols : rows);
+
+    // Check the grid before the transpose indexes mnExtent * kBlocks entries.
+    if(mnExtent * kBlocks != scaleBytes.size())
+        throw std::runtime_error("GFX950 scales do not form an MN by K block grid: "
+                                 + std::to_string(mnExtent) + " x " + std::to_string(kBlocks)
+                                 + " covers " + std::to_string(mnExtent * kBlocks) + " of "
+                                 + std::to_string(scaleBytes.size()) + " scales");
+
+    // The swizzle reads its input as [MN][K block]. A K-contiguous operand's
+    // natural scales are already in that order; a free-dim contiguous one's
+    // are [K block][MN] and must be transposed first.
+    std::vector<uint8_t> mnMajorScaleBytes;
+    if(!kIsRows)
+    {
+        mnMajorScaleBytes.resize(scaleBytes.size());
+        for(size_t kb = 0; kb < kBlocks; ++kb)
+            for(size_t mn = 0; mn < mnExtent; ++mn)
+                mnMajorScaleBytes[mn * kBlocks + kb] = scaleBytes[kb * mnExtent + mn];
+    }
+    std::vector<uint8_t> const& swizzleInput = kIsRows ? scaleBytes : mnMajorScaleBytes;
+
+    return DGen::preSwizzleScalesGFX950(swizzleInput,
+                                        {/*numScaleRows=*/mnExtent, /*numScaleCols=*/kBlocks});
+}
+
 // The generator always runs on the {K, MN} shape with K contiguous, so every operand's blocks run
 // along K and a partial trailing K block gets its own scale. Its scales come back MN-major:
 // scale (mn, kBlock) at mn * kBlocks + kBlock. Operands with K along the stored columns
@@ -507,10 +542,10 @@ std::vector<float> generateData(T                           dgen,
             ref = transposeDense(ref, kExtent, mnExtent);
     }
 
-    // Natural scales in the order callers expect, which the unswizzled output and the GFX1250
-    // swizzle use; with K along the rows that is the generator's order.
+    // Natural scales in the order callers expect, which the unswizzled output and the GFX950 and
+    // GFX1250 swizzles take; with K along the rows that is the generator's order.
     std::vector<uint8_t> transposedScaleBytes;
-    if(!kIsRows && (scaleLayout == MXScaleLayout::None || scaleLayout == MXScaleLayout::GFX1250))
+    if(!kIsRows && scaleLayout != MXScaleLayout::Tile128x4)
         transposedScaleBytes = transposeDense(scaleBytes, kBlocks, mnExtent);
     std::vector<uint8_t> const& naturalScaleBytes = kIsRows ? scaleBytes : transposedScaleBytes;
 
@@ -520,9 +555,7 @@ std::vector<float> generateData(T                           dgen,
     switch(scaleLayout)
     {
     case MXScaleLayout::GFX950:
-        // The swizzle reads [MN][K block], which is the generator's order in both orientations.
-        swizzledScaleBytes = DGen::preSwizzleScalesGFX950(
-            scaleBytes, {/*numScaleRows=*/mnExtent, /*numScaleCols=*/kBlocks});
+        swizzledScaleBytes = swizzleScaleGFX950(naturalScaleBytes, rows, cols, kIsRows, block);
         break;
     case MXScaleLayout::GFX1250:
         // Slow and fast describe the natural layout: [MN][K block] (fast = K blocks) with K

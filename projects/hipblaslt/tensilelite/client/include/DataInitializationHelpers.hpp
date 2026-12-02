@@ -215,9 +215,9 @@ namespace TensileLite
             //  naturalMXScaleFromCanonical : inverse of restrideMXScaleBufferKFast.
             //                Recovers the scales generateMXInput emits for one
             //                batch (unpadded, pre-swizzle) from the canonical copy.
-            //  swizzleNaturalMXScale : the swizzle generateMXInput applies to
-            //                those scales for `layout`; rows/cols are the data
-            //                tensor's sizes()[0] / sizes()[1].
+            //  swizzleNaturalMXScaleGFX1250 : the swizzle generateMXInput applies to
+            //                those scales on gfx1250; rows/cols are the data tensor's
+            //                sizes()[0] / sizes()[1], kIsRows whether K runs along rows.
             // ----------------------------------------------------------------
             // paddedFree is the canonical stride between K blocks of a K-slow layout (the
             // descriptor pads the free dimension on gfx950); 0 means compactFree.
@@ -254,43 +254,29 @@ namespace TensileLite
                 }
                 return natural;
             }
-            inline std::vector<uint8_t> swizzleNaturalMXScale(std::vector<uint8_t> const& natural,
-                                                              MXScaleLayout               layout,
-                                                              size_t                      rows,
-                                                              size_t                      cols,
-                                                              size_t                      mxBlock,
-                                                              bool                        kIsRows)
+            inline std::vector<uint8_t>
+                swizzleNaturalMXScaleGFX1250(std::vector<uint8_t> const& natural,
+                                             size_t                      rows,
+                                             size_t                      cols,
+                                             size_t                      mxBlock,
+                                             bool                        kIsRows)
             {
+                if(mxBlock == 0)
+                    return natural;
                 // natural is [MN][K block] with K along the rows and [K block][MN] with K
                 // along the columns, one scale per partial trailing K block included.
                 size_t const kExtent  = kIsRows ? rows : cols;
                 size_t const mnExtent = kIsRows ? cols : rows;
-                size_t const kBlocks  = mxBlock > 0 ? (kExtent + mxBlock - 1) / mxBlock : 0;
-                if(layout != MXScaleLayout::None && mxBlock > 0
-                   && natural.size() != mnExtent * kBlocks)
+                size_t const kBlocks  = (kExtent + mxBlock - 1) / mxBlock;
+                if(natural.size() != mnExtent * kBlocks)
                     throw std::runtime_error("MX scales do not form an MN by K block grid: "
                                              + std::to_string(mnExtent) + " x "
                                              + std::to_string(kBlocks) + " covers "
                                              + std::to_string(mnExtent * kBlocks) + " of "
                                              + std::to_string(natural.size()) + " scales");
-                if(layout == MXScaleLayout::GFX950)
-                {
-                    if(kIsRows)
-                        return DGen::preSwizzleScalesGFX950(natural, {mnExtent, kBlocks});
-                    // The swizzle reads [MN][K block].
-                    std::vector<uint8_t> mnMajor(natural.size());
-                    for(size_t kb = 0; kb < kBlocks; ++kb)
-                        for(size_t mn = 0; mn < mnExtent; ++mn)
-                            mnMajor[mn * kBlocks + kb] = natural[kb * mnExtent + mn];
-                    return DGen::preSwizzleScalesGFX950(mnMajor, {mnExtent, kBlocks});
-                }
                 // Slow and fast describe the natural layout (see preSwizzleScalesGFX1250).
-                if(layout == MXScaleLayout::GFX1250 && mxBlock > 0)
-                    return DGen::preSwizzleScalesGFX1250(natural,
-                                                         kIsRows ? mnExtent : kBlocks,
-                                                         kIsRows ? kBlocks : mnExtent,
-                                                         mxBlock);
-                return natural;
+                return DGen::preSwizzleScalesGFX1250(
+                    natural, kIsRows ? mnExtent : kBlocks, kIsRows ? kBlocks : mnExtent, mxBlock);
             }
             inline float decodeMXElement(rocisa::DataType dataType,
                                          uint8_t const*   scalePtr,

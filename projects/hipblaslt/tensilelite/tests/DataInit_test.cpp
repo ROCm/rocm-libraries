@@ -2161,7 +2161,7 @@ TEST(NaturalMXScaleFromCanonical, UnpacksKSlowRowsFromAPaddedFreeStride)
 }
 
 // -----------------------------------------------------------------------------
-// 4.11 detail::swizzleNaturalMXScale
+// 4.11 Natural scale swizzling
 //      Swizzling the natural scales must give exactly what generateMXInput
 //      emits when asked for the layout, for every operand orientation. The
 //      client calls generateMXInput with the data tensor's sizes: {K, MN}
@@ -2220,12 +2220,15 @@ TEST_P(SwizzleNaturalMXScaleTest, MatchesGenerateMXInputWithLayout)
     ASSERT_EQ(dataNatural, dataSwizzled);
     natural.resize(naturalBytes);
 
+    // Both gfx950 paths share the permutation covered by MXPreSwizzleTest and GPU validation.
     auto const swizzled
-        = dt::swizzleNaturalMXScale(natural, p.layout, rows, cols, mxBlock, kIsRows);
+        = p.layout == MXScaleLayout::GFX950
+              ? swizzleScaleGFX950(natural, rows, cols, kIsRows, mxBlock)
+              : dt::swizzleNaturalMXScaleGFX1250(natural, rows, cols, mxBlock, kIsRows);
     ASSERT_LT(swizzled.size(), expected.size());
     EXPECT_EQ(swizzled, std::vector<uint8_t>(expected.begin(), expected.begin() + swizzled.size()));
     EXPECT_EQ(expected[swizzled.size()], sentinel)
-        << "generateMXInput wrote more swizzled bytes than swizzleNaturalMXScale returned";
+        << "generateMXInput wrote more swizzled bytes than the permutation returned";
 }
 INSTANTIATE_TEST_SUITE_P(
     MXScaleLayouts,
