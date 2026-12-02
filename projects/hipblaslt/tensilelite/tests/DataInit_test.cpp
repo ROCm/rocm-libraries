@@ -622,9 +622,10 @@ INSTANTIATE_TEST_SUITE_P(InitModes,
 //   (GuardPageAll: Front, Back, Front, Back). After every call the arrays must hold the pointers
 //   of that call's tensors; the debug mode (verify-upload-skip) reads back every skipped array
 //   and throws if it is stale. NaN mode keeps its padding for the whole problem, so its later
-//   runs skip the upload. GuardPageFront has no padding, so the start pointer stays the same
-//   across problems and only the batch geometry tells them apart: the second problem has other
-//   batch strides, the last one only another batch count.
+//   runs skip the upload. Disable and GuardPageFront have no padding, so the start pointer stays
+//   the same across problems and only the batch geometry tells them apart: the second problem has
+//   other batch strides, the last one only another batch count. Disable also reuses the cached
+//   inputs from the first problem on, which must still refresh the arrays.
 // =============================================================================
 class DataInitializationBatchedPointersTest
     : public ::testing::TestWithParam<TensileLite::Client::BoundsCheckMode>
@@ -730,12 +731,15 @@ TEST_P(DataInitializationBatchedPointersTest, FollowBoundsCheckRunsAndProblems)
 INSTANTIATE_TEST_SUITE_P(
     BoundsCheckModes,
     DataInitializationBatchedPointersTest,
-    ::testing::Values(TensileLite::Client::BoundsCheckMode::NaN,
+    ::testing::Values(TensileLite::Client::BoundsCheckMode::Disable,
+                      TensileLite::Client::BoundsCheckMode::NaN,
                       TensileLite::Client::BoundsCheckMode::GuardPageFront,
                       TensileLite::Client::BoundsCheckMode::GuardPageAll),
     [](::testing::TestParamInfo<TensileLite::Client::BoundsCheckMode> const& info) {
         switch(info.param)
         {
+        case TensileLite::Client::BoundsCheckMode::Disable:
+            return "Disable";
         case TensileLite::Client::BoundsCheckMode::NaN:
             return "NaN";
         case TensileLite::Client::BoundsCheckMode::GuardPageFront:
