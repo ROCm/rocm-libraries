@@ -268,13 +268,17 @@ class BenchmarkProcess:
                 if "GateTypeArgs" in bfp:
                   if gateTypesConf:
                     printExit("Duplicated GateTypeArgs.")
-                  gateTypesConf = bfp["GateTypeArgs"]                  
+                  gateTypesConf = bfp["GateTypeArgs"]
         else:
             sizes = defaultBatchedBenchmarkFinalProblemSizes if isbatched \
                 else defaultBenchmarkFinalProblemSizes
 
         if icacheFlush is None:
           icacheFlush = [False,]
+        if useNullBias is None:
+          useNullBias = False
+        if useNullScaleAlphaVec is None:
+          useNullScaleAlphaVec = False
         if useNullScaleAlphaVec and deviceScalarAlphaModes and any(deviceScalarAlphaModes):
           printExit("UseNullScaleAlphaVec cannot run with DeviceScalarAlpha True: "
                     "the device-scalar alpha is read through the scaleAlphaVec pointer.")
@@ -287,8 +291,8 @@ class BenchmarkProcess:
         self.factorDimArgs  = FactorDimArgs(self.problemType, factorDimConf)
         self.deviceScalarAlphaModes = deviceScalarAlphaModes
         self.icacheFlushArgs = icacheFlush
-        self.useNullBias = bool(useNullBias)
-        self.useNullScaleAlphaVec = bool(useNullScaleAlphaVec)
+        self.useNullBiasArg = useNullBias
+        self.useNullScaleAlphaVecArg = useNullScaleAlphaVec
         self.gateTypesArgs = GateTypeArgs(self.problemType, gateTypesConf)
 
         commonPrefix = f"{keyPathPrefix}.BenchmarkCommonParameters" if keyPathPrefix \
@@ -370,11 +374,11 @@ class BenchmarkProcess:
                 self.factorDimArgs, \
                 self.activationArgs, \
                 self.icacheFlushArgs, \
+                self.useNullBiasArg, \
+                self.useNullScaleAlphaVecArg, \
                 self.benchmarkStepIdx, \
                 gateTypeArgs=self.gateTypesArgs,
-                deviceScalarAlphaModes=self.deviceScalarAlphaModes,
-                useNullBias=self.useNullBias,
-                useNullScaleAlphaVec=self.useNullScaleAlphaVec)
+                deviceScalarAlphaModes=self.deviceScalarAlphaModes)
         self.benchmarkSteps.append(benchmarkStep)
         self.benchmarkStepIdx += 1
 
@@ -445,7 +449,7 @@ def constructLazyForkPermutations(forkParams, paramGroups):
 class BenchmarkStep:
     """A single benchmark step which consists of constant and fork parameters and a set of sizes"""
 
-    def __init__(self, forkParams, constantParams, paramGroups, customKernels, internalSupportParams, problemSizes, biasTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, idx, gateTypeArgs=None, deviceScalarAlphaModes=None, useNullBias=False, useNullScaleAlphaVec=False):
+    def __init__(self, forkParams, constantParams, paramGroups, customKernels, internalSupportParams, problemSizes, biasTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, useNullBiasArg, useNullScaleAlphaVecArg, idx, gateTypeArgs=None, deviceScalarAlphaModes=None):
         """Basic constructor storing each argument"""
         self.forkParams = forkParams
         self.constantParams = constantParams
@@ -458,8 +462,8 @@ class BenchmarkStep:
         self.deviceScalarAlphaModes = deviceScalarAlphaModes
         self.activationArgs = activationArgs
         self.icacheFlushArgs = icacheFlushArgs
-        self.useNullBias = useNullBias
-        self.useNullScaleAlphaVec = useNullScaleAlphaVec
+        self.useNullBiasArg = useNullBiasArg
+        self.useNullScaleAlphaVecArg = useNullScaleAlphaVecArg
         self.gateTypeArgs = gateTypeArgs
         self.stepIdx = idx
 

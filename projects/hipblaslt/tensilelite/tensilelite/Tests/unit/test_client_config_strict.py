@@ -49,6 +49,8 @@ def _invoke(sourceDir, libraryFile):
         factorDimArgs       = "",
         activationArgs      = "",
         icacheFlushArgs     = "",
+        useNullBiasArg      = False,
+        useNullScaleAlphaVecArg = False,
         problemType         = None,
         sourceDir           = str(sourceDir),
         codeObjectFiles     = [],

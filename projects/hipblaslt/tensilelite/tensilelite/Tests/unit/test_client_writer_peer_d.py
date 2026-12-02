@@ -71,6 +71,8 @@ def _ini(tmp_path, output_peer_d):
         factorDimArgs=_FactorDimArgs(),
         activationArgs="",
         icacheFlushArgs="",
+        useNullBiasArg=False,
+        useNullScaleAlphaVecArg=False,
         problemType=problem_type,
         sourceDir=str(source),
         codeObjectFiles=["TensileLibrary_gfx1250.co"],

@@ -607,6 +607,8 @@ def test_off_path_text_golden(tmp_path, monkeypatch, _restore_gp):
         factorDimArgs=_FactorDimArgs(),
         activationArgs="",
         icacheFlushArgs="",
+        useNullBiasArg=False,
+        useNullScaleAlphaVecArg=False,
         problemType=_make_problem_type(),
         sourceDir=str(source_dir),
         codeObjectFiles=["TensileLibrary_gfx942.co"],

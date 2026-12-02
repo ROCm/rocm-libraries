@@ -77,7 +77,7 @@ def _step(**over):
     kw = dict(forkParams={}, constantParams={}, paramGroups=[], customKernels=[],
               internalSupportParams={}, problemSizes=types.SimpleNamespace(totalProblemSizes=5),
               biasTypeArgs=None, factorDimArgs=None, activationArgs=None,
-              icacheFlushArgs=None, idx=0)
+              icacheFlushArgs=None, useNullBiasArg=False, useNullScaleAlphaVecArg=False, idx=0)
     kw.update(over)
     return B.BenchmarkStep(**kw)
 

@@ -565,6 +565,8 @@ class _BenchmarkFilesContext(NamedTuple):
     factorDimArgs: FactorDimArgs
     activationArgs: ActivationArgs
     icacheFlushArgs: List[bool]
+    useNullBiasArg: bool
+    useNullScaleAlphaVecArg: bool
     stepName: str
     solutionSummationSizes: List[int]
     asmToolchain: AssemblyToolchain
@@ -608,6 +610,8 @@ def prepareBenchmarkFiles(
         factorDimArgs,
         activationArgs,
         icacheFlushArgs,
+        useNullBiasArg,
+        useNullScaleAlphaVecArg,
         stepName,
         solutionSummationSizes,
         asmToolchain: AssemblyToolchain,
@@ -620,8 +624,6 @@ def prepareBenchmarkFiles(
         isaInfoMap: Dict[IsaVersion, IsaInfo],
         probSolMap: dict,
         archNames: Optional[List[str]] = None,
-        useNullBias: bool = False,
-        useNullScaleAlphaVec: bool = False,
         writeResultsFile: bool = True,
         *,
         helperExecutor,
@@ -690,6 +692,8 @@ def prepareBenchmarkFiles(
         factorDimArgs=factorDimArgs,
         activationArgs=activationArgs,
         icacheFlushArgs=icacheFlushArgs,
+        useNullBiasArg=useNullBiasArg,
+        useNullScaleAlphaVecArg=useNullScaleAlphaVecArg,
         stepName=stepName,
         solutionSummationSizes=solutionSummationSizes,
         asmToolchain=asmToolchain,
@@ -769,21 +773,21 @@ def _finishBenchmarkFiles(context: _BenchmarkFilesContext):
                 writeClientConfig(
                     True, context.solutions, idealProblemSizes, context.biasTypeArgs,
                     context.factorDimArgs, context.activationArgs, context.icacheFlushArgs,
+                    context.useNullBiasArg, context.useNullScaleAlphaVecArg,
                     context.stepName, context.stepBaseDir, newLibrary, codeObjectFiles, True,
                     context.deviceId, context.gfxName, libraryFile=newLibraryFileFull,
                     gateTypeArgs=context.gateTypeArgs, probSolMap=context.probSolMap,
-                    sourceDir=str(context.sourcePath), useNullBias=useNullBias,
-                    useNullScaleAlphaVec=useNullScaleAlphaVec, writeResultsFile=context.writeResultsFile,
+                    sourceDir=str(context.sourcePath), writeResultsFile=context.writeResultsFile,
                 )
             else:
                 writeClientConfig(
                     True, context.solutions, context.problemSizes, context.biasTypeArgs,
                     context.factorDimArgs, context.activationArgs, context.icacheFlushArgs,
+                    context.useNullBiasArg, context.useNullScaleAlphaVecArg,
                     context.stepName, context.stepBaseDir, newLibrary, codeObjectFiles, False,
                     context.deviceId, context.gfxName, libraryFile=newLibraryFileFull,
                     gateTypeArgs=context.gateTypeArgs, probSolMap=context.probSolMap,
-                    sourceDir=str(context.sourcePath), useNullBias=useNullBias,
-                    useNullScaleAlphaVec=useNullScaleAlphaVec, writeResultsFile=context.writeResultsFile,
+                    sourceDir=str(context.sourcePath), writeResultsFile=context.writeResultsFile,
                 )
 
     if len(context.solutions) == 0:
@@ -980,6 +984,8 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
         print1("# Bias Type steps: {}".format(benchmarkStep.biasTypeArgs.totalProblemSizes))
         print1("# Activation steps: {}".format(benchmarkStep.activationArgs.totalProblemSizes))
         print1("# ICacheFlush steps: {}".format(len(benchmarkStep.icacheFlushArgs)))
+        print1("# Use Null Bias: {}".format(benchmarkStep.useNullBiasArg))
+        print1("# Use Null Scale Alpha Vec: {}".format(benchmarkStep.useNullScaleAlphaVecArg))
         if solutionPoolIndex:
             print1("# Solution Pool: (solutions loaded from library logic file)")
         else:
@@ -1075,9 +1081,10 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
                 filesArgs = (stepBaseDir, solutions, \
                         benchmarkStep.problemSizes, benchmarkStep.biasTypeArgs, \
                         benchmarkStep.factorDimArgs, benchmarkStep.activationArgs, \
-                        benchmarkStep.icacheFlushArgs, shortName, [], asmToolchain, srcToolchain, \
-                        sourcePath, debugConfig, getattr(benchmarkStep, "gateTypeArgs", None), deviceId, gfxName, isaInfoMap, probSolMap, archNames,
-                        getattr(benchmarkStep, "useNullBias", False), getattr(benchmarkStep, "useNullScaleAlphaVec", False))
+                        benchmarkStep.icacheFlushArgs, benchmarkStep.useNullBiasArg, \
+                        benchmarkStep.useNullScaleAlphaVecArg, shortName, [], \
+                        asmToolchain, srcToolchain, sourcePath, debugConfig, \
+                        getattr(benchmarkStep, "gateTypeArgs", None), deviceId, gfxName, isaInfoMap, probSolMap, archNames)
                 if stepBatch is None:
                     writeFiles = functools.partial(writeBenchmarkFiles, *filesArgs,
                                                    writeResultsFile=writeResultsFile)
@@ -1155,13 +1162,12 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
 
                 writeClientConfigIni(True, benchmarkStep.problemSizes, benchmarkStep.biasTypeArgs,
                                     benchmarkStep.factorDimArgs, benchmarkStep.activationArgs,
-                                    benchmarkStep.icacheFlushArgs, conProblemType,
+                                    benchmarkStep.icacheFlushArgs, benchmarkStep.useNullBiasArg,
+                                    benchmarkStep.useNullScaleAlphaVecArg, conProblemType,
                                     sourcePath, codeObjectFiles,
                                     resultsFileName if writeResultsFile else None,
                                     outFile, deviceId, gfxName, libraryFile=cachedLibraryFile,
-                                    gateTypeArgs=getattr(benchmarkStep, "gateTypeArgs", None), probSolMap=probSolMap),
-                                    useNullBias=getattr(benchmarkStep, "useNullBias", False),
-                                    useNullScaleAlphaVec=getattr(benchmarkStep, "useNullScaleAlphaVec", False)
+                                    gateTypeArgs=getattr(benchmarkStep, "gateTypeArgs", None), probSolMap=probSolMap)
                 if enableTileSelection:
                     _updateResultsFileConfig(
                         sourcePath / "ClientParameters_Granularity.ini",

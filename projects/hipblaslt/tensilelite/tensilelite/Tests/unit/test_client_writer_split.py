@@ -76,6 +76,8 @@ def _write_ini(tmp_path, **gp):
         factorDimArgs=_FactorDimArgs(),
         activationArgs="",
         icacheFlushArgs="",
+        useNullBiasArg=False,
+        useNullScaleAlphaVecArg=False,
         problemType=_problem_type(),
         sourceDir=str(source),
         codeObjectFiles=["TensileLibrary_gfx1250.co"],

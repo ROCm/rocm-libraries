@@ -153,14 +153,14 @@ def test_write_client_config_results_file(
 ):
     passed = []
     monkeypatch.setattr(
-        ClientWriter, "writeClientConfigIni", lambda *args: passed.append(args[9])
+        ClientWriter, "writeClientConfigIni", lambda *args: passed.append(args[11])
     )
     newLibrary = types.SimpleNamespace(
         solutions={0: types.SimpleNamespace(problemType=None)}
     )
 
     ClientWriter.writeClientConfig(
-        True, [], None, None, None, None, None, "name", "STEP", newLibrary, [],
+        True, [], None, None, None, None, None, False, False, "name", "STEP", newLibrary, [],
         tileAwareSelection, 0, "gfx950", libraryFile="/LIB/TensileLibrary.dat",
         sourceDir="/SRC", writeResultsFile=writeResultsFile,
     )
@@ -210,12 +210,13 @@ def test_write_benchmark_files_results_policy(
     monkeypatch.setattr(bp, "ProblemSizes", problemSizes)
     passed = []
     monkeypatch.setattr(
-        ClientWriter, "writeClientConfigIni", lambda *args: passed.append(args[9])
+        ClientWriter, "writeClientConfigIni", lambda *args: passed.append(args[11])
     )
     stepDir = tmp_path / "STEP"
     bp.writeBenchmarkFiles(
         stepBaseDir=str(stepDir), solutions=[solution], problemSizes=None,
         biasTypeArgs=None, factorDimArgs=None, activationArgs=None, icacheFlushArgs=None,
+        useNullBiasArg=False, useNullScaleAlphaVecArg=False,
         stepName="name", solutionSummationSizes=[64],
         asmToolchain=types.SimpleNamespace(
             assembler=types.SimpleNamespace(path="/bin/assembler")
@@ -273,7 +274,7 @@ def test_write_client_config_ini_no_results_file(tmp_path, _restore_gp):
         path = tmp_path / name
         ClientWriter.writeClientConfigIni(
             True, ProblemSizesMockDummy(), "", types.SimpleNamespace(factorDims=[0]), "", "",
-            _make_problem_type(), str(tmp_path), ["TensileLibrary_gfx950.co"],
+            False, False, _make_problem_type(), str(tmp_path), ["TensileLibrary_gfx950.co"],
             resultsFileName, str(path), 0, "gfx950",
             libraryFile="/LIB/gfx950/TensileLibrary.dat",
         )
@@ -319,6 +320,7 @@ def test_cached_tile_reporting_policy(tmp_path, monkeypatch, _restore_gp, writeR
         factorDimArgs=types.SimpleNamespace(totalProblemSizes=1, factorDims=[0]),
         activationArgs=types.SimpleNamespace(totalProblemSizes=1, settingList=[]),
         icacheFlushArgs=[], forkParams={}, internalSupportParams={}, deviceScalarAlphaModes=[],
+        useNullBiasArg=False, useNullScaleAlphaVecArg=False,
     )
 
     class Process:

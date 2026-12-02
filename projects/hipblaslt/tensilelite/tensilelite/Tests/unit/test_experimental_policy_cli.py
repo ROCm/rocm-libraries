@@ -215,6 +215,7 @@ def _main_cli_policy_lines(tmp_path, yaml_globals, overrides):
             forBenchmark=True, problemSizes=ProblemSizesMockDummy(),
             biasTypeArgs="", factorDimArgs=FactorDimArgs(problem, []),
             activationArgs="", icacheFlushArgs="",
+            useNullBiasArg=False, useNullScaleAlphaVecArg=False,
             problemType=ContractionProblemType.FromOriginalState(problem.state),
             sourceDir=str(tmp_path), codeObjectFiles=[], resultsFileName=str(tmp_path / "results.csv"),
             parametersFilePath=str(ini), deviceId=0, gfxName="gfx942",

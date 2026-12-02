@@ -333,6 +333,8 @@ class _Step:
     biasTypeArgs = types.SimpleNamespace(totalProblemSizes=1)
     activationArgs = types.SimpleNamespace(totalProblemSizes=1)
     icacheFlushArgs = []
+    useNullBiasArg = False
+    useNullScaleAlphaVecArg = False
     forkParams = {}
     paramGroups = []
     constantParams = {}
