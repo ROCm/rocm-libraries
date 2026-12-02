@@ -170,6 +170,8 @@ The jitkc descriptor needs a `hipdnn` section. Its fields:
 | `sdk_version` | The newest hipDNN graph schema version the engine's graph matcher handles |
 | `catalog` | Optional filter: which enumerated vectors ship. Each entry names some knobs with one value or a list |
 | `metadata_knobs` | Optional: which knobs appear in the KMD (default all). Not allowed with `--aot --artifact-fields` |
+| `behavior_notes` | Optional: the UED's behavior notes, copied as written (`runtime_compilation`, `supports_graph_capture`). An engine that compiles at plan build says `runtime_compilation`, so a caller who deselects that note does not get it |
+| `numerical_notes` | Optional: the UED's numerical notes, copied as written (hipDNN's ten cuDNN names, such as `nondeterministic`, `tensor_core`). Present, even empty, it is the engine's claim; absent, the engine makes none. An unknown or repeated note in either list is an error, since hipDNN's loader would drop the engine |
 
 A descriptor may also name a per-target catalog file (`"catalog"` at the top level) that lists the variants to
 ship on each target, with names and priorities; without one, `jitkc` ships every valid vector the `hipdnn.catalog`
