@@ -110,7 +110,7 @@ T getDescAttribute(const HipblasltMatmulDesc& desc, hipblasLtMatmulDescAttribute
 // tensor, b() to dequant A's X tensor, and c() to the matmul output.
 TEST(TestMxMatmulParams, LayoutUidsMatchInputTensors)
 {
-    auto fb = createValidMxMatmulGraph();
+    const auto fb = createValidMxMatmulGraph();
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto attrs = getMxNodeAttrs(graph);
 
@@ -126,7 +126,7 @@ TEST(TestMxMatmulParams, LayoutUidsMatchInputTensors)
 // (the OCP MX block-scale mode).
 TEST(TestMxMatmulParams, ScaleUidsAndModeWiring)
 {
-    auto fb = createValidMxMatmulGraph();
+    const auto fb = createValidMxMatmulGraph();
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto attrs = getMxNodeAttrs(graph);
 
@@ -149,7 +149,7 @@ TEST(TestMxMatmulParams, ScaleUidsAndModeWiring)
 // (transA=getTrans(B), transB=getTrans(A)) → (OP_N, OP_T).
 TEST(TestMxMatmulParams, TransposeInferenceDefault)
 {
-    auto fb = createValidMxMatmulGraph();
+    const auto fb = createValidMxMatmulGraph();
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto attrs = getMxNodeAttrs(graph);
 
@@ -167,7 +167,7 @@ TEST(TestMxMatmulParams, TransposeInferenceDefault)
 TEST(TestMxMatmulParams, TransposeInferenceRowMajorA)
 {
     // Row-major A (strides {128,1}) instead of the default col-major {1,32}.
-    auto fb = createValidMxMatmulGraph(
+    const auto fb = createValidMxMatmulGraph(
         {32, 128}, {128, 1}, {128, 32}, {32, 1}, {32, 32}, {32, 1}, {32, 4}, {4, 32});
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto attrs = getMxNodeAttrs(graph);
@@ -186,7 +186,7 @@ TEST(TestMxMatmulParams, TransposeInferenceRowMajorA)
 TEST(TestMxMatmulParams, TransposeInferenceColMajorB)
 {
     // Col-major B (strides {1,128}) instead of the default row-major {32,1}.
-    auto fb = createValidMxMatmulGraph(
+    const auto fb = createValidMxMatmulGraph(
         {32, 128}, {1, 32}, {128, 32}, {1, 128}, {32, 32}, {32, 1}, {32, 4}, {4, 32});
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto attrs = getMxNodeAttrs(graph);
@@ -203,7 +203,7 @@ TEST(TestMxMatmulParams, TransposeInferenceColMajorB)
 // layout frameworks use and the only one with Tensile MX kernels.
 TEST(TestMxMatmulParams, TransposeInferenceKContiguous)
 {
-    auto fb = createMxGraphWithLayout(MxOperandLayout::K_K);
+    const auto fb = createMxGraphWithLayout(MxOperandLayout::K_K);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto attrs = getMxNodeAttrs(graph);
 
@@ -221,7 +221,7 @@ TEST(TestMxMatmulParams, TransposeInferenceKContiguous)
 // N-contiguous (row-major [K/32, N]) scale.
 TEST(TestMxMatmulParams, ScaleOperandsDefaultLayout)
 {
-    auto fb = createValidMxMatmulGraph(
+    const auto fb = createValidMxMatmulGraph(
         {48, 128}, {1, 48}, {128, 32}, {32, 1}, {48, 32}, {32, 1}, {48, 4}, {4, 32});
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto attrs = getMxNodeAttrs(graph);
@@ -243,7 +243,7 @@ TEST(TestMxMatmulParams, ScaleOperandsDefaultLayout)
 
 TEST(TestMxMatmulParams, ScaleOperandsKContiguousLayout)
 {
-    auto fb = createMxGraphWithLayout(MxOperandLayout::K_K);
+    const auto fb = createMxGraphWithLayout(MxOperandLayout::K_K);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto attrs = getMxNodeAttrs(graph);
 
@@ -260,7 +260,7 @@ TEST(TestMxMatmulParams, ScaleOperandsKContiguousLayout)
 // the gfx1250 one keeps VEC32_UE8M0 (its swizzle is implicit).
 TEST(TestMxMatmulParams, ScaleModeFollowsScaleFormat)
 {
-    auto fb = createValidMxMatmulGraph(
+    const auto fb = createValidMxMatmulGraph(
         {32, 128}, {128, 1}, {128, 32}, {1, 128}, {32, 32}, {32, 1}, {32, 4}, {4, 32});
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto attrs = getMxNodeAttrs(graph);
@@ -285,7 +285,7 @@ TEST(TestMxMatmulParams, ScaleModeFollowsScaleFormat)
 // packedMxOrder classifies the two innermost dims; kAxisFromEnd says which one is K.
 TEST(TestMxMatmulParams, PackedMxOrder)
 {
-    auto fb = createValidMxMatmulGraph(
+    const auto fb = createValidMxMatmulGraph(
         {32, 128}, {128, 1}, {128, 32}, {1, 128}, {32, 32}, {32, 1}, {32, 4}, {4, 32});
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto attrs = getMxNodeAttrs(graph);
@@ -413,7 +413,7 @@ TEST(TestMxMatmulParams, ScaleFormatForArchTypesAndLayouts)
 
 TEST(TestMxMatmulParams, PackedMxOrderRejectsPaddedMatrix)
 {
-    auto fb = createValidMxMatmulGraph(
+    const auto fb = createValidMxMatmulGraph(
         {32, 128}, {136, 1}, {128, 32}, {1, 136}, {32, 32}, {32, 1}, {32, 4}, {4, 32});
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto attrs = getMxNodeAttrs(graph);
@@ -470,7 +470,7 @@ protected:
 
 TEST_F(TestGpuMxMatmulPlan, CreatesPlanWithValidGraph)
 {
-    auto fb = createValidMxMatmulGraph();
+    const auto fb = createValidMxMatmulGraph();
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto attrs = getMxNodeAttrs(graph);
 
@@ -484,7 +484,7 @@ TEST_F(TestGpuMxMatmulPlan, CreatesPlanWithValidGraph)
 // any device-buffer lookup, so no buffers are passed.
 TEST_F(TestGpuMxMatmulPlan, ExecuteThrowsOnNullWorkspace)
 {
-    auto fb = createValidMxMatmulGraph();
+    const auto fb = createValidMxMatmulGraph();
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto attrs = getMxNodeAttrs(graph);
 
@@ -511,7 +511,7 @@ TEST_F(TestGpuMxMatmulPlan, KContiguousNaturalScalesArePassedThrough)
     {
         GTEST_SKIP() << "gfx950 (rocRoller) only";
     }
-    auto fb = createMxGraphWithLayout(MxOperandLayout::K_K);
+    const auto fb = createMxGraphWithLayout(MxOperandLayout::K_K);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto attrs = getMxNodeAttrs(graph);
 
@@ -526,7 +526,7 @@ TEST_F(TestGpuMxMatmulPlan, KContiguousNaturalScalesArePassedThrough)
 // K-contiguous scale is transposed into its operand's M-contiguous order.
 TEST_F(TestGpuMxMatmulPlan, DefaultLayoutTransposesOnlyTheAScale)
 {
-    auto fb = createValidMxMatmulGraph();
+    const auto fb = createValidMxMatmulGraph();
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto attrs = getMxNodeAttrs(graph);
 
@@ -574,7 +574,7 @@ TEST_F(TestGpuMxMatmulPlan, Gfx950SwizzledFormatFallsBackToRocRoller)
     {
         GTEST_SKIP() << "gfx950-only check";
     }
-    auto fb = createValidMxMatmulGraph();
+    const auto fb = createValidMxMatmulGraph();
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto attrs = getMxNodeAttrs(graph);
 
@@ -597,7 +597,7 @@ TEST_F(TestGpuMxMatmulPlan, Gfx1250SwizzledFormatDoesNotFallBack)
     {
         GTEST_SKIP() << "gfx950-only check";
     }
-    auto fb = createMxGraphWithLayout(MxOperandLayout::K_K);
+    const auto fb = createMxGraphWithLayout(MxOperandLayout::K_K);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto attrs = getMxNodeAttrs(graph);
 
@@ -863,7 +863,7 @@ std::unique_ptr<MxMatmulPlan> createExecutePlan(const HipdnnEnginePluginHandle& 
                                                 std::optional<MxScaleFormat> format = std::nullopt,
                                                 const MxShape& shape = EXEC_SHAPE)
 {
-    auto fb = createExecuteGraph(s, shape);
+    const auto fb = createExecuteGraph(s, shape);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto attrs = getMxNodeAttrs(graph);
     const auto [xA, xB] = mxInputs(graph);
@@ -889,7 +889,7 @@ MxExecution execute(const HipdnnEnginePluginHandle& handle,
     const auto n = in.shape.n;
     const auto k = in.shape.k;
     const auto kBlocks = in.shape.kBlocks();
-    auto fb = createExecuteGraph(s, in.shape);
+    const auto fb = createExecuteGraph(s, in.shape);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto attrs = getMxNodeAttrs(graph);
     const auto plan = createExecutePlan(handle, s, format, in.shape);
@@ -912,18 +912,18 @@ MxExecution execute(const HipdnnEnginePluginHandle& handle,
     };
     const auto a = upload(deviceBytes(inMemoryOrder(in.a, m, k, s.aKContiguous)));
     const auto b = upload(deviceBytes(inMemoryOrder(in.b, k, n, !s.bKContiguous)));
-    auto scaleA = upload(inMemoryOrder(in.scaleA, m, kBlocks, s.scaleAKContiguous));
-    auto scaleB = upload(inMemoryOrder(in.scaleB, kBlocks, n, !s.scaleBKContiguous));
+    const auto scaleA = upload(inMemoryOrder(in.scaleA, m, kBlocks, s.scaleAKContiguous));
+    const auto scaleB = upload(inMemoryOrder(in.scaleB, kBlocks, n, !s.scaleBKContiguous));
     // C starts far from any result, so a matmul that adds to it (beta != 0) changes C.
     std::vector<uint8_t> initialC(static_cast<size_t>(m * n) * sizeof(float));
     const std::vector<float> initialValues(static_cast<size_t>(m * n), INITIAL_C);
     std::memcpy(initialC.data(), initialValues.data(), initialC.size());
-    auto c = upload(initialC);
+    const auto c = upload(initialC);
     // Garbage in the workspace, so a prepared scale that is not fully written, or is
     // overwritten by the other one, changes C.
-    auto workspace = nullWorkspace
-                         ? DevicePtr()
-                         : upload(std::vector<uint8_t>(plan->getWorkspaceSize(handle), 0xA5));
+    const auto workspace = nullWorkspace
+                               ? DevicePtr()
+                               : upload(std::vector<uint8_t>(plan->getWorkspaceSize(handle), 0xA5));
 
     const std::array<hipdnnPluginDeviceBuffer_t, 5> buffers
         = {hipdnnPluginDeviceBuffer_t{attrs.deqA.x_tensor_uid(), a.get()},

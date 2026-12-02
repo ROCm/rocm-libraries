@@ -433,15 +433,15 @@ void MxMatmulPlan::execute(const HipdnnEnginePluginHandle& handle,
                              + std::to_string(getWorkspaceSize(handle))
                              + " bytes (see getWorkspaceSize())");
 
-    auto aBuffer
+    const auto aBuffer
         = hipblaslt_utils::findDeviceBuffer(_params.a().uid(), deviceBuffers, numDeviceBuffers);
-    auto bBuffer
+    const auto bBuffer
         = hipblaslt_utils::findDeviceBuffer(_params.b().uid(), deviceBuffers, numDeviceBuffers);
-    auto cBuffer
+    const auto cBuffer
         = hipblaslt_utils::findDeviceBuffer(_params.c().uid(), deviceBuffers, numDeviceBuffers);
-    auto aScaleBuffer
+    const auto aScaleBuffer
         = hipblaslt_utils::findDeviceBuffer(_params.aScaleUid(), deviceBuffers, numDeviceBuffers);
-    auto bScaleBuffer
+    const auto bScaleBuffer
         = hipblaslt_utils::findDeviceBuffer(_params.bScaleUid(), deviceBuffers, numDeviceBuffers);
 
     // Workspace layout: [ A_SCALE prep | B_SCALE prep | hipBLASLt matmul workspace ].

@@ -224,7 +224,7 @@ TEST_F(TestGpuMxScaleKernel, SwizzlesIntoAnUnalignedWorkspace)
                                   ? swizzleGfx950Host(natural, MN, KB)
                                   : swizzleGfx1250Host(natural, MN, KB);
         const MxScalePrep prep(MxOrder::K_CONTIGUOUS, MxOrder::K_CONTIGUOUS, format, MN, KB);
-        auto workspace = deviceAlloc(prep.workspaceSize() + 4);
+        const auto workspace = deviceAlloc(prep.workspaceSize() + 4);
         ASSERT_EQ(hipMemset(workspace.get(), 0xA5, prep.workspaceSize() + 4), hipSuccess);
         void* unaligned = static_cast<char*>(workspace.get()) + 1;
 
@@ -290,7 +290,7 @@ TEST_P(TestGpuMxScaleLayout, MatchesHostReference)
 
     const auto deviceSource = upload(source);
     // Fill the workspace with garbage so missing padding writes are caught.
-    auto workspace = deviceAlloc(prep.workspaceSize());
+    const auto workspace = deviceAlloc(prep.workspaceSize());
     ASSERT_EQ(
         hipMemset(workspace.get(), 0xA5, prep.workspaceSize() == 0 ? 1 : prep.workspaceSize()),
         hipSuccess);
