@@ -506,6 +506,9 @@ struct UniversalGemmKernel
         index_t splitted_k;
     };
 
+    template <typename T>
+    using has_ksplit_check_type = decltype(&T::IsSupportedKSplit);
+
     // for skipping validation of launch parameters especially for TDM where padding is unused
     struct has_skip_check_valid_launch_params
     {
@@ -931,6 +934,22 @@ struct UniversalGemmKernel
                 {
                     CK_TILE_ERROR("A TDM pipeline needs K to be a multiple of k_batch * KPerBlock "
                                   "for split-K!");
+                }
+                return false;
+            }
+        }
+
+        // A pipeline may restrict the K range each workgroup runs (e.g. comp_tdm_v3's read-ahead
+        // loop needs an even K-tile count per split).
+        if constexpr(is_detected<has_ksplit_check_type, GemmPipeline>{})
+        {
+            constexpr index_t kKStep = GemmPipeline::BlockGemmShape::WarpTile::at(number<2>{});
+            if(!GemmPipeline::IsSupportedKSplit(kargs.K, kargs.k_batch, kKStep))
+            {
+                if(ck_tile::EnvIsEnabled(CK_TILE_ENV(CK_TILE_LOGGING)))
+                {
+                    CK_TILE_ERROR("The pipeline does not support this K / k_batch (read-ahead K "
+                                  "loop: an even K-tile count per split)");
                 }
                 return false;
             }
