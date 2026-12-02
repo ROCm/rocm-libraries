@@ -270,6 +270,8 @@ class UnifiedAttention3DTiledSpec:
                 "right_bound != 0 is incompatible with use_alibi / use_qq_bias "
                 "(their offsets are defined on the causal diagonal)"
             )
+        if self.kv_layout == "strided" and self.use_additive_bias:
+            raise ValueError("strided KV does not support use_additive_bias")
         if self.kv_storage_dtype is not None and self.kv_storage_dtype != "fp8e4m3":
             raise ValueError(
                 f"kv_storage_dtype must be None or 'fp8e4m3' (got {self.kv_storage_dtype!r})"

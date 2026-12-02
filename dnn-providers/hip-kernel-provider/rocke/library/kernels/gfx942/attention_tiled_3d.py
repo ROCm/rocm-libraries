@@ -212,6 +212,8 @@ class UnifiedAttention3DTiledSpec:
             raise ValueError("num_segments must be >= 1")
         if self.kv_layout not in ("paged", "strided"):
             raise ValueError("kv_layout must be 'paged' or 'strided'")
+        if self.kv_layout == "strided" and self.use_additive_bias:
+            raise ValueError("strided KV does not support use_additive_bias")
         if self.kv_layout == "strided" and (
             self.kv_storage_dtype is not None
             or self.use_i64_kv_addr
