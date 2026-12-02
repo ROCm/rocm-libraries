@@ -218,17 +218,12 @@ RppStatus tensor_binary_bitwise_op_dispatch_gpu_tensor(
 
 // -------------------- brightness --------------------
 
+// T is Rpp8u, half, Rpp32f or Rpp8s.
 template <typename T>
 RppStatus hip_exec_brightness_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                      RpptDescPtr dstDescPtr, Rpp32f* alphaTensor,
                                      Rpp32f* betaTensor, RpptROIPtr roiTensorPtrSrc,
                                      RpptRoiType roiType, rpp::Handle& handle);
-
-template <typename T>
-RppStatus hip_exec_brightness_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                           RpptDescPtr dstDescPtr, Rpp32f* alphaTensor,
-                                           Rpp32f* betaTensor, RpptROIPtr roiTensorPtrSrc,
-                                           RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- blend --------------------
 
