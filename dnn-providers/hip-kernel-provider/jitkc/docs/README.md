@@ -14,6 +14,7 @@ parts fit together.
 | [C API](c-api.md) | Compile kernels on demand from your own library and launch them on your HIP stream; includes a complete example program |
 | [Command line](cli.md) | Compile, check and enumerate kernels with `jitkc`, write hipDNN descriptor files, and build prebuilt catalogs in CMake |
 | [hipDNN integration](hipdnn-integration.md) | Understand how jitkc kernels become hipDNN engines, compiled at plan build or ahead of time |
+| [Interim documents](wip/README.md) | Read the plans, designs and open decisions that are still in progress, starting with the plan to land jitkc as hipDNN's kernel tool |
 
 The language and API references, playbooks and GPU facts are in the knowledge base. Start with
 [`kb/AGENTS.md`](../kb/AGENTS.md), which routes each task to the right pages; it serves agents and people
