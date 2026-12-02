@@ -328,11 +328,8 @@ TEST(rocrand_kernel_xorwow, rocrand_same_as_host)
 // to out, the two results to normal; the pair of the same state computed with two rocrand()
 // calls and normal_distribution2 goes to expected.
 __global__
-void rocrand_normal_pair_step_kernel(const unsigned int* in,
-                                     unsigned int*       out,
-                                     float*              normal,
-                                     float*              expected,
-                                     const size_t        states)
+void rocrand_normal_pair_step_kernel(
+    const unsigned int* in, unsigned int* out, float* normal, float* expected, const size_t states)
 {
     const size_t i = blockIdx.x * blockDim.x + threadIdx.x;
     if(i >= states)
@@ -361,10 +358,10 @@ TEST(rocrand_kernel_xorwow, rocrand_normal_pair_step_same_as_host)
     // States: zero, every single bit of d and x[0..4] (a basis of the xorshift part, which is
     // linear over GF(2)), and random states.
     static_assert(sizeof(rocrand_state_xorwow) == 40, "the 40-byte XORWOW state");
-    constexpr unsigned int no_float = 0x4eff8000u; // (float)ROCRAND_NAN_FLOAT
-    constexpr size_t       random_states = size_t{1} << 22;
+    constexpr unsigned int    no_float      = 0x4eff8000u; // (float)ROCRAND_NAN_FLOAT
+    constexpr size_t          random_states = size_t{1} << 22;
     std::vector<unsigned int> in;
-    auto add = [&](unsigned int d, const unsigned int (&x)[5])
+    auto                      add = [&](unsigned int d, const unsigned int(&x)[5])
     {
         const unsigned int w[10] = {0, 0, no_float, d, x[0], x[1], x[2], x[3], x[4], 0};
         in.insert(in.end(), w, w + 10);
@@ -374,8 +371,8 @@ TEST(rocrand_kernel_xorwow, rocrand_normal_pair_step_same_as_host)
     {
         for(unsigned int bit = 0; bit < 32; bit++)
         {
-            unsigned int x[5] = {0, 0, 0, 0, 0};
-            unsigned int d    = 0;
+            unsigned int x[5]             = {0, 0, 0, 0, 0};
+            unsigned int d                = 0;
             (word == 0 ? d : x[word - 1]) = 1u << bit;
             add(d, x);
         }
@@ -415,7 +412,8 @@ TEST(rocrand_kernel_xorwow, rocrand_normal_pair_step_same_as_host)
     HIP_CHECK(hipGetLastError());
     std::vector<unsigned int> out(2 * in.size());
     std::vector<unsigned int> normal(2 * states), expected(2 * states);
-    HIP_CHECK(hipMemcpy(out.data(), d_out, out.size() * sizeof(unsigned int), hipMemcpyDeviceToHost));
+    HIP_CHECK(
+        hipMemcpy(out.data(), d_out, out.size() * sizeof(unsigned int), hipMemcpyDeviceToHost));
     HIP_CHECK(hipMemcpy(normal.data(), d_normal, normal.size() * 4, hipMemcpyDeviceToHost));
     HIP_CHECK(hipMemcpy(expected.data(), d_expected, expected.size() * 4, hipMemcpyDeviceToHost));
     HIP_CHECK(hipFree(d_in));
