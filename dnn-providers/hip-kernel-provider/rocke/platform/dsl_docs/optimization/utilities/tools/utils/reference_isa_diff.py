@@ -109,6 +109,7 @@ def reference_isa(
         "hip",
         cpp_path,
         f"--offload-arch={arch}",
+        "-O3",
         "-std=c++20",
         "-w",
         "-shared",
