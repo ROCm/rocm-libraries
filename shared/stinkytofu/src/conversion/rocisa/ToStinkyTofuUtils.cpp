@@ -1926,9 +1926,21 @@ using namespace stinkytofu;
 // lowers byte-identically to the original.
 static LogicalLeaf* cloneLeafDeep(const LogicalLeaf& self) {
     if (!self.rocisaInst) {
-        // No rocisa origin to rebuild from: keep the prior shallow behaviour
-        // (shared logical form). Leaves built this way are not replicated on the
-        // flipped gfx1250 path, so the sharing hazard does not arise for them.
+        // No rocisa origin to rebuild from (logical-IR migration W1 S3+S4: a leaf
+        // built directly as logical IR carries no transitional rocisaInst). Give
+        // the copy its OWN independent logical node via a native deep copy, so a
+        // replicated body (unrolled loop) does not share this node and trip the
+        // single-list-position hazard -- the same hazard the rocisa rebuild below
+        // avoids, but without needing a rocisa instruction or the converter. A leaf
+        // with no logicalInst either has nothing to rebuild -> shallow copy.
+        if (self.logicalInst) {
+            auto* leaf = new LogicalLeaf(
+                stinkytofu::makeLogicalInstructionShared(self.logicalInst->cloneLogical()),
+                self.name);
+            leaf->leafArch = self.leafArch;
+            leaf->leafArchName = self.leafArchName;
+            return leaf;
+        }
         return new LogicalLeaf(self);
     }
     const auto asmCaps = rocisa::rocIsa::getInstance().getAsmCaps();
@@ -2914,7 +2926,31 @@ void init_stinkytofu(nb::module_ m) {  // NOLINT(misc-use-internal-linkage)
             // can treat the leaf as that instruction and stay byte-identical to
             // the lazy path (see rocisa::LogicalLeaf::rocisaInst). The Python caller
             // drops its reference once this returns, so own a clone.
-            leaf->rocisaInst = std::dynamic_pointer_cast<rocisa::Instruction>(inst.clone());
+            //
+            // W1 S3+S4 (+ SMFMA/MXMFMA follow-up): the whole matrix-mul family
+            // (MFMA / SMFMA / MXMFMA) carries NO rocisaInst. Their scheduler
+            // introspection is fully opcode-based (LogicalLeaf::schedCategory /
+            // schedExactKind / schedWeight read logical->getOpcode(); all three
+            // share the MatrixMul entry in schedCategoryForOpcode, no rocisa
+            // needed), no Python sched_rocisa_view site targets a matrix leaf
+            // (that seam only serves the SALU SCC/sgpr dataflow), and their clone
+            // is logical-native (LogicalInstruction::cloneLogical + cloneSpecialData,
+            // which already deep-copy MFMAData/SMFMAData/MXMFMAData, via
+            // cloneLeafDeep's no-rocisaInst branch). Lowering is self-contained in
+            // ToStinkyAsmPass (generate{MFMA,SMFMA,MXMFMA}Mnemonic + per-opcode
+            // getArgStr), so the leaf is a pure logical node with no rocisa bridge
+            // -- retiring rocisa {MFMA,SMFMA,MXMFMA}Instruction::toString/preStr/
+            // getCode on the gfx1250+non-subtile+StinkyTofu path (the rocisa
+            // classes themselves stay, still used on non-gfx1250 / subtile /
+            // trial-off). Other opcodes keep the bridge until their in-tree passes
+            // likewise move onto the logical IR.
+            const auto opcode = logicalInst->getOpcode();
+            const bool isMatrixMul = opcode == stinkytofu::logical::MFMA ||
+                                     opcode == stinkytofu::logical::SMFMA ||
+                                     opcode == stinkytofu::logical::MXMFMA;
+            if (!isMatrixMul) {
+                leaf->rocisaInst = std::dynamic_pointer_cast<rocisa::Instruction>(inst.clone());
+            }
             // Oracle (logical-IR migration): the leaf classifies itself from its
             // own logical opcode (schedCategoryForOpcode et al.). While the rocisa
             // classes still exist, cross-check that self-classification against the

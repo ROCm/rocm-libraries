@@ -361,7 +361,77 @@ class LogicalInstruction : public IRBase {
                    : nullptr;
     }
 
+    /**
+     * @brief Deep-copy into a fresh, independent logical node (logical-IR migration).
+     *
+     * Returns a brand-new node (allocated via createIR, so it is NOT linked into
+     * any intrusive list and can be placed at a new position safely) with every
+     * value field, modifier, and a per-opcode deep copy of specialData_ duplicated,
+     * so the copy lowers byte-identically to this one.
+     *
+     * This is the logical-native counterpart of LogicalLeaf's historical
+     * rebuild-from-rocisaInst clone: a leaf built directly as logical IR (W1 S3+S4,
+     * carrying no transitional rocisaInst) is replicated (e.g. an unrolled loop
+     * body) without sharing this node -- the single-list-position hazard described
+     * on LogicalLeaf::clone(). Unlike the rocisa rebuild it duplicates the operands
+     * as-is rather than re-running createLogicalFromRocisa, so it needs no rocisa
+     * instruction and no converter.
+     */
+    LogicalInstruction* cloneLogical() const {
+        auto* copy = IRBase::createIR<LogicalInstruction>(opcode_);
+        copy->flags_ = flags_;
+        copy->dests = dests;
+        copy->srcs = srcs;
+        copy->comment = comment;
+        copy->dpp = dpp;
+        copy->sdwa = sdwa;
+        copy->ds = ds;
+        copy->flat = flat;
+        copy->global = global;
+        copy->cacheScope = cacheScope;
+        copy->mubuf = mubuf;
+        copy->tensor = tensor;
+        copy->smem = smem;
+        copy->vop3 = vop3;
+        copy->true16 = true16;
+        copy->memtoken = memtoken;
+        copy->swaitcnt = swaitcnt;
+        copy->sdelayalu = sdelayalu;
+        copy->longBranchLabel = longBranchLabel;
+        copy->callTargets = callTargets;
+        copy->giraction = giraction;
+        copy->setSpecialData(cloneSpecialData());
+        return copy;
+    }
+
    private:
+    /**
+     * @brief Deep-copy specialData_ for cloneLogical (value-type structs, per opcode).
+     * @return A freshly allocated copy, or nullptr when there is no special data.
+     */
+    void* cloneSpecialData() const {
+        if (!specialData_) return nullptr;
+        switch (opcode_) {
+            case logical::MFMA:
+                return new MFMAData(*static_cast<MFMAData*>(specialData_));
+            case logical::MXMFMA:
+                return new MXMFMAData(*static_cast<MXMFMAData*>(specialData_));
+            case logical::SMFMA:
+                return new SMFMAData(*static_cast<SMFMAData*>(specialData_));
+            case logical::Label:
+                return new LogicalLabelData(*static_cast<LogicalLabelData*>(specialData_));
+            case logical::IntrinsicCall:
+                return new IntrinsicCallData(*static_cast<IntrinsicCallData*>(specialData_));
+            case logical::SWaitAlu:
+                return new SWaitAluLogicalData(*static_cast<SWaitAluLogicalData*>(specialData_));
+            case logical::SBarrier:
+                return new SBarrierLogicalData(*static_cast<SBarrierLogicalData*>(specialData_));
+            case logical::SchedulingFence:
+            default:
+                return nullptr;
+        }
+    }
+
     /**
      * @brief Free special data based on opcode
      */
