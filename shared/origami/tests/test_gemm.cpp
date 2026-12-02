@@ -191,8 +191,8 @@ TEST_CASE("GEMM: compute_tile_latency", "[gemm]") {
   }
 }
 
-// gfx1151 (Strix Halo, 40 CUs) as Origami derives it from the device: the W4A16
-// Stream-K terms are priced with its MALL bandwidth.
+// gfx1151 (Strix Halo, 40 CUs) as hipBLASLt's device path builds it (2900 / 1000 MHz): L2, MALL
+// and DRAM in bytes per compute cycle (2470, 1133 and 215 GB/s).
 static origami::hardware_t make_w4a16_gfx1151_hardware() {
   return origami::hardware_t(origami::hardware_t::architecture_t::gfx1151,
                              40,
@@ -200,12 +200,37 @@ static origami::hardware_t make_w4a16_gfx1151_hardware() {
                              786432,
                              1,
                              851.72,
-                             755.63,
-                             215.0,
+                             1.21875121875121875122 * 930.0 / 2.9,
+                             215.0 / 2.9,
                              2097152,
                              2.9,
                              2,
                              std::make_tuple(0.0, 0.22, 0.0));
+}
+
+TEST_CASE("GEMM: gfx1151 W4A16 tiles keep the memory model they were fitted with", "[gemm][w4a16][gfx1151]") {
+  // The W4A16 constants were fitted without the gfx1151 load latency and PGR 1 overlap (and with
+  // the earlier MALL/DRAM rates, which test_w4a16_ranking_regression checks): both stay off for
+  // W4A16 and on for other problems.
+  const auto gfx1151 = make_w4a16_gfx1151_hardware();
+  auto latencies     = [&](origami::data_type_t a_dtype, int pgr) {
+    auto problem    = make_problem(4096, 16, 4096);
+    problem.a_dtype = a_dtype;
+    problem.b_dtype = problem.c_dtype = problem.d_dtype = problem.mi_dtype = origami::data_type_t::BFloat16;
+    auto config     = make_config(64, 96, 128, 16, 16, 16, false, 1, 2, 0, 0, 0);
+    config.tensile().prefetch_global_read = pgr;
+    origami::gemm::context_t ctx(problem, gfx1151, config);
+    return std::make_pair(origami::gemm::compute_memory_latency(problem, gfx1151, config, ctx),
+                          origami::gemm::compute_tile_latency(problem, gfx1151, config, ctx));
+  };
+  // A small W4A16 tile: its L2 transfer alone is well below the load latency.
+  const auto w4 = latencies(origami::data_type_t::Int4, 2);
+  CAPTURE(w4.first, w4.second, latencies(origami::data_type_t::Int4, 1).second);
+  REQUIRE(w4.first < origami::heuristic_defaults_t::GFX1151_LOAD_LATENCY_CYCLES);
+  // PGR 1 adds loads and compute for W4A16, overlaps them (as PGR 2) otherwise.
+  REQUIRE(latencies(origami::data_type_t::Int4, 1).second > w4.second * 1.01);
+  REQUIRE(latencies(origami::data_type_t::BFloat16, 1).second ==
+          Approx(latencies(origami::data_type_t::BFloat16, 2).second));
 }
 
 TEST_CASE("GEMM: W4A16 tiles pay the in-kernel dequantize", "[gemm][w4a16]") {
@@ -3505,4 +3530,113 @@ TEST_CASE("GEMM: a gfx115x kernel is modeled with the workgroup mapping it launc
     REQUIRE(hw.NUM_XCD > 1);
     ignores_declared_mapping(hw);
   }
+}
+
+// ---------------------------------------------------------------------------------------
+// gfx1151 L_mem reference.  Shipped gfx1151 TN kernels on the problems they are tuned for,
+// timed with the TensileLite client at a 2100 MHz shader clock, 512 MB rotating buffer and all
+// leading dimensions padded to an odd multiple of 128 B.  Memory-only is the kernel with its
+// WMMA instructions removed, compute-only the kernel with its global and LDS loads and stores
+// removed.  Cycles are per K-iteration: kernel time * clock / (timesteps * K / DepthU), with
+// timesteps = ceil(workgroups / 40).
+// ---------------------------------------------------------------------------------------
+namespace {
+struct gfx1151_reference_t {
+  size_t m, n, k;
+  bool f16;
+  size_t mt_m, mt_n, depth_u;
+  int wgm;
+  size_t grvw_a, grvw_b, gwvw_d;
+  int vw_a, vw_b;
+  int wave_group_m, wave_group_n;
+  int pgr, plr;
+  bool one_lds_buffer;
+  // Measured.
+  int roofline_pct;  // of 43.0 TFLOP/s
+  double full, compute_only, memory_only;
+};
+
+// clang-format off
+const gfx1151_reference_t gfx1151_reference[] = {
+    {12288, 1024,  1536, false,  96, 128, 32, 5, 8, 8, 1, 1, 4, 2, 2, 2, 0, false, 80, 1890, 1701, 1487},
+    {37888, 1606,  3584, false, 128,  96, 32, 0, 8, 8, 4, 4, 1, 2, 2, 1, 0, false, 90, 1668, 1603, 1673},
+    { 2560,  428,  9728, false, 128, 112, 32, 8, 8, 4, 1, 1, 1, 4, 1, 2, 0, false, 84, 2027, 1903, 1521},
+    {16384,  779,  5376, false, 128, 112, 32, 8, 8, 4, 1, 1, 1, 4, 1, 2, 0, false, 89, 1953, 1861, 1447},
+    {20480,  775,  2560, false, 128, 112, 32, 8, 8, 4, 1, 1, 1, 4, 1, 2, 0, false, 82, 2163, 1970, 1551},
+    { 2560, 1322,  9728, false, 128,  96, 64, 8, 8, 8, 1, 1, 1, 2, 2, 2, 0, false, 91, 3314, 3172, 2335},
+    // One N tile: no workgroup shares A, so this one is DRAM-bound.
+    { 3584,  128, 18944, false,  96, 128, 32, 0, 8, 8, 1, 1, 4, 2, 2, 2, 0, false, 60, 2392, 1597, 2305},
+    { 9216, 1214,  3072, false, 128,  96, 32, 8, 8, 8, 2, 2, 1, 2, 2, 2, 1, false, 86, 1694, 1626, 1590},
+    { 1152, 3200,  4304, true,   96, 128, 32, 8, 8, 8, 1, 1, 1, 2, 2, 2, 1, true,  78, 1851, 1690, 1764},
+};
+// clang-format on
+
+// The config as Serialization/PredictionLibrary.hpp builds it from the solution.
+origami::config_t gfx1151_reference_config(const gfx1151_reference_t& r) {
+  origami::config_t c;
+  c.mt                = {r.mt_m, r.mt_n, r.depth_u};
+  c.mi                = {16, 16, 16};
+  c.occupancy         = 2;
+  c.workgroup_mapping = r.wgm;
+  c.stream_k          = 0;
+  c.grvw_a            = r.grvw_a;
+  c.grvw_b            = r.grvw_b;
+  c.gwvw_d            = r.gwvw_d;
+  c.vector_width_a    = r.vw_a;
+  c.vector_width_b    = r.vw_b;
+  origami::tensile_params_t t;
+  t.wavefront_size              = 32;
+  t.wave_group_m                = r.wave_group_m;
+  t.wave_group_n                = r.wave_group_n;
+  t.prefetch_global_read        = r.pgr;
+  t.prefetch_local_read         = r.plr;
+  t.workgroup_mapping_xcc       = 1;
+  t.workgroup_mapping_xcc_group = -1;
+  t.one_lds_buffer              = r.one_lds_buffer;
+  t.source_swap                 = true;
+  t.unroll_major_lds_a          = 1;
+  t.unroll_major_lds_b          = 1;
+  c.backend                     = t;
+  return c;
+}
+}  // namespace
+
+TEST_CASE("GEMM: gfx1151 L_mem follows measured memory-only kernels", "[gemm][gfx1151]") {
+  const auto hw = origami::hardware_t::get_hardware_for_arch(
+      origami::hardware_t::architecture_t::gfx1151, 40, 65536, 512 * 1024, 2 << 20, 2100000);
+
+  for (const auto& r : gfx1151_reference) {
+    CAPTURE(r.m, r.n, r.k, r.mt_m, r.mt_n, r.depth_u, r.roofline_pct);
+    auto problem = make_problem(r.m, r.n, r.k);
+    if (r.f16)
+      problem.a_dtype = problem.b_dtype = problem.c_dtype = problem.d_dtype = problem.mi_dtype =
+          origami::data_type_t::Half;
+    const auto config = gfx1151_reference_config(r);
+    origami::gemm::context_t ctx(problem, hw, config);
+    const double L_mem = origami::gemm::compute_memory_latency(problem, hw, config, ctx);
+    CAPTURE(L_mem, r.memory_only, r.compute_only, r.full);
+    REQUIRE(L_mem == Approx(r.memory_only).epsilon(0.20));
+  }
+}
+
+TEST_CASE("GEMM: gfx1151 PGR 1 overlaps loads and compute", "[gemm][gfx1151]") {
+  // The measured PGR 1 kernel (37888 x 1606 x 3584) runs at about its compute-only time, so a PGR 1
+  // iteration is modelled like PGR 2, not as loads plus compute as with PGR 0.
+  const auto& r = gfx1151_reference[1];
+  REQUIRE(r.pgr == 1);
+  auto tile = [&](origami::hardware_t::architecture_t arch, int pgr) {
+    const auto hw = origami::hardware_t::get_hardware_for_arch(arch, 40, 65536, 512 * 1024, 2 << 20, 2100000);
+    const auto problem = make_problem(r.m, r.n, r.k);
+    auto config        = gfx1151_reference_config(r);
+    config.tensile().prefetch_global_read = pgr;
+    origami::gemm::context_t ctx(problem, hw, config);
+    return origami::gemm::compute_tile_latency(problem, hw, config, ctx);
+  };
+  using arch_t = origami::hardware_t::architecture_t;
+  CAPTURE(tile(arch_t::gfx1151, 0), tile(arch_t::gfx1151, 1), tile(arch_t::gfx1151, 2));
+  REQUIRE(tile(arch_t::gfx1151, 1) == Approx(tile(arch_t::gfx1151, 2)));
+  REQUIRE(tile(arch_t::gfx1151, 1) < 0.8 * tile(arch_t::gfx1151, 0));
+  // Other architectures keep PGR 1 additive.
+  CAPTURE(tile(arch_t::gfx1150, 1), tile(arch_t::gfx1150, 2));
+  REQUIRE(tile(arch_t::gfx1150, 1) > 1.2 * tile(arch_t::gfx1150, 2));
 }

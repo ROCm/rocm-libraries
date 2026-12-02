@@ -232,6 +232,11 @@ struct heuristic_defaults_t {
   /// applied as its ratio, max(1, S_fit / occ) / max(1, S_dev / occ).
   static constexpr double GFX1250_FIT_EPILOGUE_OCC_SATURATION     = 2.5326976116052373;
   static constexpr double GFX1250_FIT_EPILOGUE_OCC_SATURATION_DEV = 2.0;
+
+  /// gfx1151: round trip of one K-iteration's global loads that hit the caches, in compute
+  /// cycles.  Fitted to memory-only kernel timings at 2100 MHz (tests/test_gemm.cpp, gfx1151
+  /// L_mem reference); a shader-clock sweep of one of them kept the cycles nearly constant.
+  static constexpr double GFX1151_LOAD_LATENCY_CYCLES = 1050.0;
 };
 
 /**
@@ -240,7 +245,8 @@ struct heuristic_defaults_t {
  *
  * The two architectures run the same kernels on the same ISA, so every constant that describes
  * the kernels is the same on both.  What differs is read from hardware_t (CUs, SIMDs per CU,
- * MALL) and from the kernel's CUOccupancy, except the DRAM bandwidth of the decode model.
+ * MALL) and from the kernel's CUOccupancy, except the DRAM bandwidth of the decode model and
+ * gfx1151's tile-model memory rates (GFX1151_FIT_*_RATE_SCALE).
  */
 struct w4a16_params_t {
   // Legend: the tag at the end of each constant says how its value was obtained.
@@ -291,6 +297,16 @@ struct w4a16_params_t {
   // load-to-use latency of its global reads and the work on them).
   static constexpr double DECODE_WAVE_CYCLES = 5000.0;  // [EMPIRICAL]
   static constexpr double DECODE_ITER_CYCLES = 1500.0;  // [EMPIRICAL]
+
+  // --- gfx1151 memory rates of the tile model ---
+  // The constants above were fitted with hardware_t's earlier gfx1151 MALL and DRAM rates
+  // (device path: 2191 and 623 GB/s), which AIESW-51613 corrected to 1133 and 215 GB/s.  A refit
+  // on the corrected rates (these constants and the decode ones) left some problems slower than
+  // with the earlier rates, so the W4A16 tile model keeps the rates it was fitted with: these are
+  // the earlier rates over the corrected ones.  It also keeps the load latency and the PGR 1
+  // overlap of the corrected gfx1151 model off.
+  static constexpr double GFX1151_FIT_MALL_RATE_SCALE = 2.9 / 1.5;
+  static constexpr double GFX1151_FIT_DRAM_RATE_SCALE = 2.9;
 };
 
 /// Whether the W4A16 model applies to @p problem on @p hardware. The latency model and the
@@ -310,11 +326,10 @@ inline bool is_w4a16(const problem_t& problem, const hardware_t& hardware) {
 /// Peak DRAM read bandwidth of the device for the W4A16 decode model, in bytes/us (measured), or
 /// nullopt where the device has no decode model.
 // TODO(AIESW-51613): these values should come from hardware_t (mem3_perf_ratio is the DRAM
-// bandwidth), not from here.  The values hardware_t holds today are wrong: about 623 GB/s on
-// gfx1151 and 31 GB/s on gfx1150, against the 247 and 84.1 GB/s measured.  The tile model is
-// calibrated with them (it underestimates the memory latency and gfx1150's value compensates
-// for that), so the Origami model has to be fixed before they can change.  Until then the
-// decode model keeps the measured bandwidths here.
+// bandwidth), not from here.  hardware_t gives 31 GB/s on gfx1150, against the 84.1 GB/s
+// measured.  On gfx1151 it now gives the 215 GB/s a GEMM streams, but the W4A16 tile model keeps
+// the earlier 623 GB/s it was fitted with (GFX1151_FIT_DRAM_RATE_SCALE).  Until both are fixed,
+// the decode model keeps the peak bandwidths measured here.
 inline std::optional<double> w4a16_decode_dram_bytes_per_us(const hardware_t& hardware) {
   switch (hardware.arch) {
     case hardware_t::architecture_t::gfx1150:

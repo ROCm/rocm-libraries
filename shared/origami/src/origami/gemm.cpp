@@ -1238,6 +1238,21 @@ data_type_t lds_dtype_a(const problem_t& problem, const hardware_t& hardware) {
   return is_w4a16(problem, hardware) ? problem.mi_dtype : problem.a_dtype;
 }
 
+// MALL and DRAM rates (hardware_t::mem2_perf_ratio / mem3_perf_ratio) the tile model uses for
+// a problem: on gfx1151 a W4A16 problem keeps the rates its constants were fitted with
+// (w4a16_params_t::GFX1151_FIT_*_RATE_SCALE).
+static bool uses_w4a16_fit_rates(const problem_t& problem, const hardware_t& hardware) {
+  return hardware.arch == hardware_t::architecture_t::gfx1151 && is_w4a16(problem, hardware);
+}
+static double mall_rate(const problem_t& problem, const hardware_t& hardware) {
+  return hardware.mem2_perf_ratio *
+         (uses_w4a16_fit_rates(problem, hardware) ? w4a16_params_t::GFX1151_FIT_MALL_RATE_SCALE : 1.0);
+}
+static double dram_rate(const problem_t& problem, const hardware_t& hardware) {
+  return hardware.mem3_perf_ratio *
+         (uses_w4a16_fit_rates(problem, hardware) ? w4a16_params_t::GFX1151_FIT_DRAM_RATE_SCALE : 1.0);
+}
+
 // W4A16 dequantize cost per MT_MxMT_NxMT_K iteration, in the same serial-MI cycle
 // units as compute_mt_compute_latency. Every workgroup expands its MT_M x MT_K int4 A
 // tile into the MI type between the global read and the LDS write, with VALU
@@ -1280,9 +1295,9 @@ static double compute_w4a16_decode_latency(const problem_t& problem,
   // the DRAM stream costs against the waves and against the tiles: 2200 cycles per us, 24%
   // less than the device's 2900.  With the device clock the picks that change get slower,
   // measured 1.04x on gfx1151 and 1.08x on gfx1150 on 1-5 token shapes.  The factor makes up
-  // for the memory rates of hardware_t, which the tile model is calibrated with and which are
-  // wrong on these devices (their DRAM bandwidth is 2.5x too high on gfx1151).  Keep it until
-  // those are fixed, then use the device clock.
+  // for the memory rates the tile model is calibrated with (on gfx1151 the earlier ones, DRAM
+  // 623 against 247 GB/s measured; w4a16_params_t::GFX1151_FIT_DRAM_RATE_SCALE).  Keep it
+  // until the tile model is refitted on the corrected rates, then use the device clock.
   constexpr double CYCLES_PER_US = 2200.0;
   const double m                 = static_cast<double>(problem.size.m);
   const double k                 = static_cast<double>(problem.size.k);
@@ -2062,15 +2077,21 @@ double compute_memory_latency(const problem_t& problem,
   double Ld_dram   = Ld_A_dram + Ld_B_dram;
 
   // 7) MALL latency
-  double mall_bw    = hardware.mem2_perf_ratio * bw_limited;
+  double mall_bw    = mall_rate(problem, hardware) * bw_limited;
   double L_mem_mall = (mall_bw > 0) ? (Ld_mall / mall_bw) : 0.0;
 
   // 8) DRAM latency
-  double dram_bw    = hardware.mem3_perf_ratio * bw_limited;
+  double dram_bw    = dram_rate(problem, hardware) * bw_limited;
   double L_mem_dram = (dram_bw > 0) ? (Ld_dram / dram_bw) : 0.0;
 
-  // 9) Worst-case across all memory levels
-  double L_mem = std::max({L_mem_l2, L_mem_mall, L_mem_dram});
+  // 9) Worst-case across all memory levels.  A K-iteration's loads are all in flight together,
+  // so one that is served from the caches still takes a load round trip on top of its L2
+  // transfer; a MALL- or DRAM-bound stream overlaps that latency.
+  const double L_load_latency = (hardware.arch == hardware_t::architecture_t::gfx1151 &&
+                                 !uses_w4a16_fit_rates(problem, hardware))
+                                    ? heuristic_defaults_t::GFX1151_LOAD_LATENCY_CYCLES
+                                    : 0.0;
+  double L_mem = std::max({L_mem_l2 + L_load_latency, L_mem_mall, L_mem_dram});
 
   if (debug) {
     OLOG_DEBUG("Ld_CU_bytes: " << Ld_CU_bytes);
@@ -2081,6 +2102,7 @@ double compute_memory_latency(const problem_t& problem,
     OLOG_DEBUG("L_mem_l2: " << L_mem_l2);
     OLOG_DEBUG("L_mem_mall: " << L_mem_mall);
     OLOG_DEBUG("L_mem_dram: " << L_mem_dram);
+    OLOG_DEBUG("L_load_latency: " << L_load_latency);
   }
 
   return L_mem;
@@ -2316,8 +2338,8 @@ double compute_epilogue_latency(const problem_t& problem,
   // store ceiling in a soft minimum.  The rates scale with mem3 as fractions of the measured
   // DRAM peak.  The K-split reduction reads its partials at the read bandwidth and writes D at
   // the store one.
-  double store_bw           = hardware.mem3_perf_ratio * context.mem_bw_limited;
-  const double reduce_bw    = hardware.mem3_perf_ratio * context.write_mem_bw_limited;
+  double store_bw           = dram_rate(problem, hardware) * context.mem_bw_limited;
+  const double reduce_bw    = dram_rate(problem, hardware) * context.write_mem_bw_limited;
   double reduce_write_bw    = reduce_bw;
 
   // Per-CU write bandwidth: total write BW shared among all writers.
@@ -2856,11 +2878,15 @@ double compute_tile_latency(const problem_t& problem,
   // ---------------------------------------------------------------------------
 
   // L_main — steady-state main iters with load + compute overlap.  Falls
-  // back to additive (non-overlapped) mode when pgr <= 1.
+  // back to additive (non-overlapped) mode when pgr <= 1.  On gfx1151 a PGR 1 kernel was
+  // measured to overlap as well (full kernel time about max(compute-only, memory-only)).
+  const bool additive_iter =
+      pgr <= 0 || (pgr == 1 && (hardware.arch != hardware_t::architecture_t::gfx1151 ||
+                                uses_w4a16_fit_rates(problem, hardware)));
   const double L_mem_stream         = L_mem * static_cast<double>(num_main_iters);
   const double L_compute_stream     = L_compute * static_cast<double>(num_main_iters);
   const double L_compute_stream_eff = L_compute_stream * compute_tile_penalty;
-  double L_main = (pgr <= 1)
+  double L_main = additive_iter
       ? (L_mem_stream + L_compute_stream_eff)
       : std::max(L_mem_stream, L_compute_stream_eff);
   // gfx1250: the math overlaps the L2 and the DRAM read times as soft maxima, as measured on a K-loop of
@@ -2943,7 +2969,7 @@ double compute_tile_latency(const problem_t& problem,
   // waste charge further down, which is calibrated against the full edge
   // penalty, sub-MFMA waste included.
   const double L_main_per_iter =
-      (pgr <= 1) ? (L_mem + L_compute * effective_tile_penalty) * eff_scale +
+      additive_iter ? (L_mem + L_compute * effective_tile_penalty) * eff_scale +
                        L_cvt * effective_tile_penalty
                  : std::max(L_mem, L_compute * effective_tile_penalty) * eff_scale +
                        L_cvt * effective_tile_penalty;
@@ -3275,7 +3301,7 @@ double compute_parallel_reduction_latency(const problem_t& problem,
   // main-kernel cache_hints_d setting; without a MALL they come from DRAM.
   const double bw_per_cu = compute_mem_bw_from_occupancy(hardware, active_wgs);
   const double partials_ratio =
-      hardware.has_MALL() ? hardware.mem2_perf_ratio : hardware.mem3_perf_ratio;
+      hardware.has_MALL() ? mall_rate(problem, hardware) : dram_rate(problem, hardware);
   double read_bw = std::max(partials_ratio * bw_per_cu, 1e-12);
 
   // Total data movement per timestep:
