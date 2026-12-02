@@ -3,10 +3,14 @@
  *
  * rocke/instance_batchnorm2d_bwd_internal.h -- builder pieces shared by the
  * NCHW backward (batchnorm2d_bwd.cpp) and NHWC (batchnorm2d_nhwc.cpp)
- * BatchNorm2D mirrors. Not part of the public C surface.
+ * BatchNorm2D mirrors, plus the parameter / statistic ABI helpers every
+ * BatchNorm2D kind shares. Not part of the public C surface.
  */
 #ifndef ROCKE_INSTANCE_BATCHNORM2D_BWD_INTERNAL_H
 #define ROCKE_INSTANCE_BATCHNORM2D_BWD_INTERNAL_H
+
+#include <stdbool.h>
+#include <stddef.h>
 
 #include "rocke/ir.h"
 
@@ -68,6 +72,95 @@ void rocke_bn_split_dyn_geometry(rocke_ir_builder_t* b,
                                  rocke_value_t* p_hwch,
                                  rocke_value_t* HW,
                                  rocke_bn_split_geom_t* g);
+
+/* ------------------------------------------------------------------------
+ * Shared parameter / statistic ABI of every batchnorm kind (Python
+ * batchnorm2d.py "Shared parameter / statistic ABI" section). Implemented in
+ * batchnorm2d.cpp. */
+
+/* Python bn_out_dtype: `out_dtype` when non-empty, else `dtype`. */
+const char* rocke_bn_out_dtype(const char* dtype, const char* out_dtype);
+
+/* Python bn_out_is_mixed: the Y / dY stream dtype differs from `dtype`. */
+bool rocke_bn_out_is_mixed(const char* dtype, const char* out_dtype);
+
+/* Python bn_out_dtype_error: NULL when the pair is usable, else the reason. */
+const char* rocke_bn_out_dtype_error(const char* dtype, const char* out_dtype);
+
+/* Python bn_stat_form_error: NULL when usable, else the reason. */
+const char* rocke_bn_stat_form_error(bool training, const char* stat_form);
+
+/* stat_form == "inv_var" (NULL reads as the "var_eps" default). */
+bool rocke_bn_stat_form_is_inv_var(const char* stat_form);
+
+/* Python bn_out_name_flag: writes the "o<out dtype>" flag name into `buf`
+ * (capacity cap) and returns 1 when the flag is on (mixed spec and `used`),
+ * else writes "" and returns 0. */
+int rocke_bn_out_name_flag(
+    const char* dtype, const char* out_dtype, bool used, char* buf, size_t cap);
+
+/* Python bn_f32_param(b, name, readonly=, writeonly=): `access` is
+ * ROCKE_BN_PARAM_READONLY or ROCKE_BN_PARAM_WRITEONLY. */
+rocke_value_t* rocke_bn_f32_param(rocke_ir_builder_t* b, const char* name, int access);
+
+/* Python bn_gamma_beta_params: Gamma, Beta (f32, readonly). */
+void rocke_bn_gamma_beta_params(rocke_ir_builder_t* b, rocke_value_t** gamma, rocke_value_t** beta);
+
+/* Python BnStatPtrs / bn_stat_ptr_params: RunningMeanIn/VarIn,
+ * RunningMeanOut/VarOut (no noalias: In and Out may alias), SavedMean /
+ * SavedInvStd. */
+typedef struct rocke_bn_stat_ptrs
+{
+    rocke_value_t *rm_in, *rv_in, *rm_out, *rv_out, *saved_mean, *saved_inv_std;
+} rocke_bn_stat_ptrs_t;
+
+void rocke_bn_stat_ptr_params(rocke_ir_builder_t* b, rocke_bn_stat_ptrs_t* st);
+
+/* Python bn_infer_stat_params: Mean and Var (var_eps) or InvVar (inv_var). */
+void rocke_bn_infer_stat_params(rocke_ir_builder_t* b,
+                                const char* stat_form,
+                                rocke_value_t** mean,
+                                rocke_value_t** var);
+
+/* Python bn_ptr_nonnull: i1 `ptr != null`. */
+rocke_value_t* rocke_bn_ptr_nonnull(rocke_ir_builder_t* b, rocke_value_t* ptr);
+
+/* Python bn_unbias_factor: count / max(count - 1, 1). */
+rocke_value_t* rocke_bn_unbias_factor(rocke_ir_builder_t* b, rocke_value_t* count);
+
+/* Python bn_running_update (no null test; see rocke_bn_emit_stat_outputs). */
+void rocke_bn_running_update(rocke_ir_builder_t* b,
+                             const rocke_bn_stat_ptrs_t* st,
+                             rocke_value_t* ch,
+                             rocke_value_t* mean,
+                             rocke_value_t* var,
+                             rocke_value_t* unbias,
+                             rocke_value_t* momentum);
+
+/* Python bn_save_stats. */
+void rocke_bn_save_stats(rocke_ir_builder_t* b,
+                         const rocke_bn_stat_ptrs_t* st,
+                         rocke_value_t* ch,
+                         rocke_value_t* mean,
+                         rocke_value_t* inv_std);
+
+/* Python bn_emit_stat_outputs: the optional running update and the optional
+ * saved-statistics store of one channel. */
+void rocke_bn_emit_stat_outputs(rocke_ir_builder_t* b,
+                                const rocke_bn_stat_ptrs_t* st,
+                                rocke_value_t* ch,
+                                rocke_value_t* mean,
+                                rocke_value_t* var,
+                                rocke_value_t* count,
+                                rocke_value_t* eps,
+                                rocke_value_t* momentum);
+
+/* Python bn_inv_std: `var_or_inv` itself for inv_var inference
+ * (`inv_var_form`), else rsqrt(var + eps). */
+rocke_value_t* rocke_bn_inv_std(rocke_ir_builder_t* b,
+                                bool inv_var_form,
+                                rocke_value_t* var_or_inv,
+                                rocke_value_t* eps);
 
 #ifdef __cplusplus
 } /* extern "C" */

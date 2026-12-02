@@ -31,7 +31,8 @@ typedef struct
     int vec;
     const char* dtype;
     bool fast_reduce;
-    bool save_mean_invstd;
+    bool legacy_smv; /* former save_mean_invstd; no longer changes the kernel */
+    const char* out_dtype; /* NULL = "" (same as dtype) */
 } bn_dyn_split_cfg_t;
 
 /* MUST match CONFIGS in batchnorm2d_dyn_split_emit.py (index for index). */
@@ -45,6 +46,9 @@ static const bn_dyn_split_cfg_t CONFIGS[] = {
     {"apply", 128, 4, "f32", false, true},
     {"reduce", 256, 2, "f32", true, true},
     {"apply", 256, 2, "f32", true, false},
+    {"apply", 256, 8, "f16", false, true, "f32"},
+    {"reduce", 256, 8, "f16", false, true, "f32"},
+    {"apply", 512, 4, "bf16", true, true, "f32"},
 };
 
 #define NCFG ((int)(sizeof(CONFIGS) / sizeof(CONFIGS[0])))
@@ -58,7 +62,8 @@ static int make_spec(int idx, rocke_batchnorm2d_split_dyn_spec_t* spec, const ch
     spec->vec = CONFIGS[idx].vec;
     spec->dtype = CONFIGS[idx].dtype;
     spec->fast_reduce = CONFIGS[idx].fast_reduce;
-    spec->save_mean_invstd = CONFIGS[idx].save_mean_invstd;
+    if(CONFIGS[idx].out_dtype != NULL)
+        spec->out_dtype = CONFIGS[idx].out_dtype;
     *out_kind = CONFIGS[idx].kind;
     return 0;
 }

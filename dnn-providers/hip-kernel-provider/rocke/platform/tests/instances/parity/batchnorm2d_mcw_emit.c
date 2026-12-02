@@ -18,22 +18,39 @@ typedef struct
     const char* mode;
     int waves, cpw, npw, slots, vec;
     const char* dtype;
+    const char* out_dtype; /* NULL = "" (same as dtype) */
 } mcw_cfg_t;
 
 /* MUST match CONFIGS in batchnorm2d_mcw_emit.py (index for index). */
 static const mcw_cfg_t CONFIGS[] = {
-    {"train", 2, 1, 8, 1, 4, "f16"}, {"train", 1, 1, 8, 1, 4, "f16"},
-    {"train", 4, 2, 2, 2, 1, "f16"}, {"train", 16, 1, 1, 1, 8, "bf16"},
-    {"train", 8, 4, 2, 2, 8, "f16"}, {"train", 1, 1, 2, 1, 2, "f16"},
-    {"bwd", 8, 1, 2, 1, 8, "bf16"},  {"bwd", 1, 2, 8, 2, 1, "f16"},
-    {"bwd", 8, 4, 2, 4, 1, "f16"},   {"bwd", 4, 8, 1, 16, 2, "f16"},
-    {"bwd", 16, 4, 8, 1, 4, "f16"},  {"bwd", 4, 1, 8, 1, 8, "bf16"},
-    {"train", 4, 1, 4, 1, 1, "f16"}, {"train", 4, 1, 32, 1, 1, "f16"},
-    {"bwd", 4, 1, 32, 1, 1, "f16"},  {"train", 8, 1, 2, 2, 4, "f32"},
-    {"bwd", 8, 1, 2, 2, 4, "f32"},   {"train", 16, 1, 1, 16, 1, "f32"},
-    {"bwd", 16, 1, 1, 16, 1, "f32"}, {"train", 1, 1, 2, 16, 1, "f32"},
-    {"bwd", 1, 1, 2, 16, 1, "f32"},  {"train", 1, 4, 2, 8, 4, "f32"},
+    {"train", 2, 1, 8, 1, 4, "f16"},
+    {"train", 1, 1, 8, 1, 4, "f16"},
+    {"train", 4, 2, 2, 2, 1, "f16"},
+    {"train", 16, 1, 1, 1, 8, "bf16"},
+    {"train", 8, 4, 2, 2, 8, "f16"},
+    {"train", 1, 1, 2, 1, 2, "f16"},
+    {"bwd", 8, 1, 2, 1, 8, "bf16"},
+    {"bwd", 1, 2, 8, 2, 1, "f16"},
+    {"bwd", 8, 4, 2, 4, 1, "f16"},
+    {"bwd", 4, 8, 1, 16, 2, "f16"},
+    {"bwd", 16, 4, 8, 1, 4, "f16"},
+    {"bwd", 4, 1, 8, 1, 8, "bf16"},
+    {"train", 4, 1, 4, 1, 1, "f16"},
+    {"train", 4, 1, 32, 1, 1, "f16"},
+    {"bwd", 4, 1, 32, 1, 1, "f16"},
+    {"train", 8, 1, 2, 2, 4, "f32"},
+    {"bwd", 8, 1, 2, 2, 4, "f32"},
+    {"train", 16, 1, 1, 16, 1, "f32"},
+    {"bwd", 16, 1, 1, 16, 1, "f32"},
+    {"train", 1, 1, 2, 16, 1, "f32"},
+    {"bwd", 1, 1, 2, 16, 1, "f32"},
+    {"train", 1, 4, 2, 8, 4, "f32"},
     {"bwd", 1, 2, 2, 16, 1, "f32"},
+    /* 23..26 f32 Y / dY */
+    {"train", 2, 1, 8, 1, 4, "f16", "f32"},
+    {"bwd", 8, 1, 2, 1, 8, "bf16", "f32"},
+    {"train", 4, 1, 32, 1, 1, "bf16", "f32"},
+    {"bwd", 4, 1, 32, 1, 1, "f16", "f32"},
 };
 
 #define NCFG ((int)(sizeof(CONFIGS) / sizeof(CONFIGS[0])))
@@ -66,6 +83,8 @@ int main(int argc, char** argv)
     spec.slots = CONFIGS[idx].slots;
     spec.vec = CONFIGS[idx].vec;
     spec.dtype = CONFIGS[idx].dtype;
+    if(CONFIGS[idx].out_dtype != NULL)
+        spec.out_dtype = CONFIGS[idx].out_dtype;
 
     rocke_ir_builder_t b;
     rocke_kernel_def_t* kernel_built = rocke_build_batchnorm2d_mcw_new(&b, &spec);

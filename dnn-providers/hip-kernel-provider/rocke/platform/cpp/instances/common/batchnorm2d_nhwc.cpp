@@ -40,9 +40,11 @@ rocke_batchnorm2d_nhwc_spec_t rocke_batchnorm2d_nhwc_spec_default(void)
     s.vec = 8;
     s.unroll = 4;
     s.dtype = "f16";
+    s.out_dtype = "";
     s.wave_size = 64;
     s.dynamic = true;
     s.name = "rocke_batchnorm2d_nhwc";
+    s.stat_form = "var_eps";
     return s;
 }
 
@@ -71,6 +73,9 @@ rocke_status_t rocke_batchnorm2d_nhwc_kernel_name(const rocke_batchnorm2d_nhwc_s
 {
     char part_b[32], part_tx[32], part_v[32], part_u[32];
     const char* parts[7];
+    char out_flag[16];
+    const char* flag_names[2] = {"ivar", out_flag};
+    int flag_on[2];
 
     if(spec == NULL || kind == NULL || out == NULL)
     {
@@ -87,7 +92,15 @@ rocke_status_t rocke_batchnorm2d_nhwc_kernel_name(const rocke_batchnorm2d_nhwc_s
     parts[4] = part_tx;
     parts[5] = part_v;
     parts[6] = part_u;
-    return rocke_kernel_name_join(spec->name, parts, 7, NULL, NULL, 0, out, out_cap, NULL);
+    flag_on[0] = rocke_bn_stat_form_is_inv_var(spec->stat_form) ? 1 : 0;
+    /* The training statistics-reduce kernel touches no Y: same-dtype name. */
+    flag_on[1] = rocke_bn_out_name_flag(
+        spec->dtype,
+        spec->out_dtype,
+        !(spec->mode != NULL && strcmp(spec->mode, "train") == 0 && strcmp(kind, "reduce") == 0),
+        out_flag,
+        sizeof out_flag);
+    return rocke_kernel_name_join(spec->name, parts, 7, flag_names, flag_on, 2, out, out_cap, NULL);
 }
 
 static bool nhwc_is_pow2(int v)
@@ -102,6 +115,8 @@ bool rocke_batchnorm2d_is_valid_nhwc_spec(const rocke_batchnorm2d_nhwc_spec_t* s
 {
     const rocke_archtarget_t* target;
     char msg[96];
+    const char* why;
+    bool f32;
     int ty;
 
     if(reason != NULL && reason_cap > 0)
@@ -118,6 +133,12 @@ bool rocke_batchnorm2d_is_valid_nhwc_spec(const rocke_batchnorm2d_nhwc_spec_t* s
         rocke_spec_set_reason(reason, reason_cap, "wave_size must be a positive power of two");
         return false;
     }
+    why = rocke_bn_out_dtype_error(spec->dtype, spec->out_dtype);
+    if(why != NULL)
+    {
+        rocke_spec_set_reason(reason, reason_cap, why);
+        return false;
+    }
     target = rocke_archtarget_from_gfx(arch != NULL ? arch : "gfx950");
     if(target == NULL)
     {
@@ -132,15 +153,28 @@ bool rocke_batchnorm2d_is_valid_nhwc_spec(const rocke_batchnorm2d_nhwc_spec_t* s
         rocke_spec_set_reason(reason, reason_cap, msg);
         return false;
     }
-    if(spec->dtype == NULL || (strcmp(spec->dtype, "f16") != 0 && strcmp(spec->dtype, "bf16") != 0))
+    why = rocke_bn_stat_form_error(strcmp(spec->mode, "infer") != 0, spec->stat_form);
+    if(why != NULL)
+    {
+        rocke_spec_set_reason(reason, reason_cap, why);
+        return false;
+    }
+    if(spec->dtype == NULL
+       || (strcmp(spec->dtype, "f16") != 0 && strcmp(spec->dtype, "bf16") != 0
+           && strcmp(spec->dtype, "f32") != 0))
     {
         snprintf(msg, sizeof msg, "unsupported dtype '%s'", spec->dtype != NULL ? spec->dtype : "");
         rocke_spec_set_reason(reason, reason_cap, msg);
         return false;
     }
-    if(spec->vec != 2 && spec->vec != 4 && spec->vec != 8)
+    /* NHWC_VECS: 16 bytes at most per thread; vec=1 serves any C. */
+    f32 = strcmp(spec->dtype, "f32") == 0;
+    if(!(spec->vec == 1 || spec->vec == 2 || spec->vec == 4 || (!f32 && spec->vec == 8)))
     {
-        rocke_spec_set_reason(reason, reason_cap, "vec must be 2, 4 or 8");
+        rocke_spec_set_reason(reason,
+                              reason_cap,
+                              f32 ? "vec must be one of (1, 2, 4) for f32"
+                                  : "vec must be one of (1, 2, 4, 8)");
         return false;
     }
     if(spec->unroll != 1 && spec->unroll != 2 && spec->unroll != 4 && spec->unroll != 8
@@ -336,7 +370,9 @@ typedef enum nhwc_op
 typedef struct nhwc_kern
 {
     nhwc_op_t op;
-    const char* dtype;
+    const char* dtype; /* X (and dX) dtype */
+    const char* dy_dtype; /* dY stream dtype (backward) */
+    const char* out_dtype; /* dtype of the streamed output Out (Y or dX) */
     rocke_value_t* X;
     rocke_value_t* dY;
     rocke_value_t* Out; /* Y or dX */
@@ -348,16 +384,48 @@ typedef struct nhwc_kern
     rocke_value_t* const (*coefs)[3]; /* bwd compute */
 } nhwc_kern_t;
 
+/* _nhwc_load: n consecutive elements as f32 scalars (n == 1: scalar load). */
+static void nhwc_load(rocke_ir_builder_t* b,
+                      rocke_value_t* ptr,
+                      rocke_value_t* idx,
+                      const char* dtype,
+                      int n,
+                      rocke_value_t** out)
+{
+    if(n == 1)
+    {
+        out[0] = rocke_b_load_scalar_as_f32(b, ptr, idx, dtype);
+        return;
+    }
+    rocke_b_load_vec_as_f32(b, ptr, idx, dtype, n, out);
+}
+
+/* _nhwc_store: n f32 scalars converted to dtype (n == 1: scalar store). */
+static void nhwc_store(rocke_ir_builder_t* b,
+                       rocke_value_t* ptr,
+                       rocke_value_t* idx,
+                       rocke_value_t** ys,
+                       const char* dtype,
+                       int n)
+{
+    if(n == 1)
+    {
+        rocke_b_store_scalar_from_f32(b, ptr, idx, ys[0], dtype);
+        return;
+    }
+    rocke_b_store_vec(b, ptr, idx, rocke_b_pack_f32_to(b, ys, n, dtype), n);
+}
+
 static void nhwc_load_rows(rocke_ir_builder_t* b,
                            const nhwc_ctx_t* ctx,
                            const nhwc_kern_t* k,
                            rocke_value_t* idx,
                            nhwc_loaded_t* out)
 {
-    rocke_b_load_vec_as_f32(b, k->X, idx, k->dtype, ctx->VEC, out->xs);
+    nhwc_load(b, k->X, idx, k->dtype, ctx->VEC, out->xs);
     if(k->op == NHWC_OP_BWD)
     {
-        rocke_b_load_vec_as_f32(b, k->dY, idx, k->dtype, ctx->VEC, out->dys);
+        nhwc_load(b, k->dY, idx, k->dy_dtype, ctx->VEC, out->dys);
     }
 }
 
@@ -547,8 +615,15 @@ static void nhwc_store_partials(rocke_ir_builder_t* b,
     for(k = 0; k < 2; ++k)
     {
         rocke_value_t* idx = nhwc_ws_index(b, ctx->split, k, p_c, ctx->ch0);
-        rocke_value_t* packed = rocke_b_vec_pack(b, t + k * VEC, VEC, rocke_f32());
-        rocke_b_global_store_vN(b, Workspace, idx, packed, VEC, 0);
+        if(VEC == 1)
+        {
+            rocke_b_global_store(b, Workspace, idx, t[k], 1);
+        }
+        else
+        {
+            rocke_value_t* packed = rocke_b_vec_pack(b, t + k * VEC, VEC, rocke_f32());
+            rocke_b_global_store_vN(b, Workspace, idx, packed, VEC, 0);
+        }
     }
     rocke_b_region_leave(b);
 }
@@ -583,9 +658,16 @@ static void nhwc_merge_partials(rocke_ir_builder_t* b,
         for(k = 0; k < 2; ++k)
         {
             rocke_value_t* idx = nhwc_ws_index(b, for_op.iv, k, p_c, ctx->ch0s);
+            rocke_value_t* vals;
+            if(VEC == 1)
+            {
+                rocke_value_t* e = rocke_b_global_load_f32(b, Workspace, idx, 4);
+                acc[k] = rocke_b_fadd(b, for_op.iter_vars[k], e);
+                continue;
+            }
             /* load_vec(b, Workspace, idx, dtype="f32", n=VEC) is
              * b.global_load_vN(Workspace, idx, F32, VEC). */
-            rocke_value_t* vals = rocke_b_global_load_vN(b, Workspace, idx, rocke_f32(), VEC, 0);
+            vals = rocke_b_global_load_vN(b, Workspace, idx, rocke_f32(), VEC, 0);
             for(v = 0; v < VEC; ++v)
             {
                 rocke_value_t* e = rocke_b_vec_extract(b, vals, v);
@@ -659,27 +741,11 @@ static void nhwc_apply_rows(rocke_ir_builder_t* b,
             nhwc_compute(b, ctx, k, &loaded[u], ys);
             iff = rocke_b_scf_if(b, valids[u]);
             rocke_b_region_enter(b, iff.then_region);
-            rocke_b_store_vec(
-                b, k->Out, idxs[u], rocke_b_pack_f32_to(b, ys, ctx->VEC, k->dtype), ctx->VEC);
+            nhwc_store(b, k->Out, idxs[u], ys, k->out_dtype, ctx->VEC);
             rocke_b_region_leave(b);
         }
     }
     rocke_b_region_leave(b);
-}
-
-/* _nhwc_f32_scalars: [load_scalar_as_f32(ptr, ch0s + v) for v]. */
-static void nhwc_f32_scalars(rocke_ir_builder_t* b,
-                             const nhwc_ctx_t* ctx,
-                             rocke_value_t* ptr,
-                             const char* dtype,
-                             rocke_value_t** out)
-{
-    int v;
-    for(v = 0; v < ctx->VEC; ++v)
-    {
-        rocke_value_t* idx = rocke_b_add(b, ctx->ch0s, rocke_b_const_i32(b, v));
-        out[v] = rocke_b_load_scalar_as_f32(b, ptr, idx, dtype);
-    }
 }
 
 /* [global_load_f32(ptr, ch0s + v) for v]. */
@@ -696,25 +762,12 @@ static void nhwc_f32_vector(rocke_ir_builder_t* b,
     }
 }
 
-/* [load_scalar_as_f32(ptr, ch0s + v, dtype=dtype) for v]: saved Mean / InvStd. */
-static void nhwc_saved_vector(rocke_ir_builder_t* b,
-                              const nhwc_ctx_t* ctx,
-                              rocke_value_t* ptr,
-                              const char* dtype,
-                              rocke_value_t** out)
-{
-    int v;
-    for(v = 0; v < ctx->VEC; ++v)
-    {
-        rocke_value_t* idx = rocke_b_add(b, ctx->ch0s, rocke_b_const_i32(b, v));
-        out[v] = rocke_b_load_scalar_as_f32(b, ptr, idx, dtype);
-    }
-}
-
-/* _nhwc_scale_shift: per-channel (scale, shift) with y = x * scale + shift. */
+/* _nhwc_scale_shift: per-channel (scale, shift) with y = x * scale + shift.
+ * `inv_var_form`: `var` already holds the inverse standard deviation
+ * (inv_var inference). */
 static void nhwc_scale_shift(rocke_ir_builder_t* b,
                              const nhwc_ctx_t* ctx,
-                             const char* dtype,
+                             bool inv_var_form,
                              rocke_value_t* Gamma,
                              rocke_value_t* Beta,
                              rocke_value_t* const* mean,
@@ -725,13 +778,17 @@ static void nhwc_scale_shift(rocke_ir_builder_t* b,
 {
     rocke_value_t* g[NHWC_MAX_VEC];
     rocke_value_t* bt[NHWC_MAX_VEC];
+    rocke_value_t* inv[NHWC_MAX_VEC];
     int v;
-    nhwc_f32_scalars(b, ctx, Gamma, dtype, g);
-    nhwc_f32_scalars(b, ctx, Beta, dtype, bt);
+    nhwc_f32_vector(b, ctx, Gamma, g);
+    nhwc_f32_vector(b, ctx, Beta, bt);
     for(v = 0; v < ctx->VEC; ++v)
     {
-        rocke_value_t* r = rocke_b_rsqrt(b, rocke_b_fadd(b, var[v], eps));
-        sc[v] = rocke_b_fmul(b, r, g[v]);
+        inv[v] = inv_var_form ? var[v] : rocke_b_rsqrt(b, rocke_b_fadd(b, var[v], eps));
+    }
+    for(v = 0; v < ctx->VEC; ++v)
+    {
+        sc[v] = rocke_b_fmul(b, inv[v], g[v]);
     }
     for(v = 0; v < ctx->VEC; ++v)
     {
@@ -774,8 +831,11 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_nhwc_infer(rocke_ir_builder_t* b,
                                                        const rocke_batchnorm2d_nhwc_spec_t* spec)
 {
     const rocke_type_t* io_ty;
-    rocke_value_t *X, *Gamma, *Beta, *Y, *RunningMean, *RunningVar;
-    rocke_value_t *p_n, *p_c, *p_h, *p_w, *eps, *p_rpc, *split, *r_lo, *r_hi;
+    const rocke_type_t* out_ty;
+    const char* out_dt;
+    bool inv_var_form;
+    rocke_value_t *X, *Gamma, *Beta, *Y, *MeanIn, *VarIn;
+    rocke_value_t *p_n, *p_c, *p_h, *p_w, *eps = NULL, *p_rpc, *split, *r_lo, *r_hi;
     rocke_value_t* mean[NHWC_MAX_VEC];
     rocke_value_t* var[NHWC_MAX_VEC];
     rocke_value_t* sc[NHWC_MAX_VEC];
@@ -788,35 +848,39 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_nhwc_infer(rocke_ir_builder_t* b,
         return NULL;
     }
     io_ty = rocke_b_io_ir_type(b, spec->dtype);
-    if(io_ty == NULL)
+    out_dt = rocke_bn_out_dtype(spec->dtype, spec->out_dtype);
+    out_ty = rocke_b_io_ir_type(b, out_dt);
+    if(io_ty == NULL || out_ty == NULL)
     {
         return NULL;
     }
+    inv_var_form = rocke_bn_stat_form_is_inv_var(spec->stat_form);
     rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", spec->block_size);
     X = rocke_bn_ptr_param(b, "X", io_ty, ROCKE_BN_PARAM_READONLY, 16);
-    Gamma = rocke_bn_ptr_param(b, "Gamma", io_ty, ROCKE_BN_PARAM_READONLY, 16);
-    Beta = rocke_bn_ptr_param(b, "Beta", io_ty, ROCKE_BN_PARAM_READONLY, 16);
-    Y = rocke_bn_ptr_param(b, "Y", io_ty, ROCKE_BN_PARAM_WRITEONLY, 16);
-    RunningMean = rocke_bn_ptr_param(b, "RunningMean", rocke_f32(), ROCKE_BN_PARAM_PLAIN, 0);
-    RunningVar = rocke_bn_ptr_param(b, "RunningVar", rocke_f32(), ROCKE_BN_PARAM_PLAIN, 0);
+    rocke_bn_gamma_beta_params(b, &Gamma, &Beta);
+    Y = rocke_bn_ptr_param(b, "Y", out_ty, ROCKE_BN_PARAM_WRITEONLY, 16);
+    rocke_bn_infer_stat_params(b, spec->stat_form, &MeanIn, &VarIn);
     p_n = rocke_b_param(b, "N", rocke_i32(), NULL);
     p_c = rocke_b_param(b, "C", rocke_i32(), NULL);
     p_h = rocke_b_param(b, "H", rocke_i32(), NULL);
     p_w = rocke_b_param(b, "W", rocke_i32(), NULL);
-    eps = rocke_b_param(b, "eps", rocke_f32(), NULL);
-    (void)rocke_b_param(b, "momentum", rocke_f32(), NULL);
+    if(!inv_var_form)
+    {
+        eps = rocke_b_param(b, "eps", rocke_f32(), NULL);
+    }
     p_rpc = rocke_b_param(b, "RowsPerCta", rocke_i32(), NULL);
 
     split = rocke_b_block_id_x(b);
     nhwc_ctx_init(b, &ctx, spec, p_n, p_c, p_h, p_w, split);
-    nhwc_f32_vector(b, &ctx, RunningMean, mean);
-    nhwc_f32_vector(b, &ctx, RunningVar, var);
-    nhwc_scale_shift(b, &ctx, spec->dtype, Gamma, Beta, mean, var, eps, sc, sh);
+    nhwc_f32_vector(b, &ctx, MeanIn, mean);
+    nhwc_f32_vector(b, &ctx, VarIn, var);
+    nhwc_scale_shift(b, &ctx, inv_var_form, Gamma, Beta, mean, var, eps, sc, sh);
     nhwc_rows_of_split(b, &ctx, p_rpc, &r_lo, &r_hi);
 
     memset(&k, 0, sizeof k);
     k.op = NHWC_OP_TRAIN;
     k.dtype = spec->dtype;
+    k.out_dtype = out_dt;
     k.X = X;
     k.Out = Y;
     k.sc = sc;
@@ -836,7 +900,8 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_nhwc_infer(rocke_ir_builder_t* b,
 
 typedef struct nhwc_params
 {
-    rocke_value_t *X, *dY, *Workspace, *Gamma, *Beta, *Y, *RunningMean, *RunningVar, *Mean, *InvStd;
+    rocke_value_t *X, *dY, *Workspace, *Gamma, *Beta, *Y, *Mean, *InvStd;
+    rocke_bn_stat_ptrs_t stat;
     rocke_value_t *Scale, *dX, *dScale, *dBias;
     rocke_value_t *N, *C, *H, *W, *eps, *momentum, *RowsPerCta, *Splits;
 } nhwc_params_t;
@@ -852,6 +917,7 @@ static void nhwc_dims_params(rocke_ir_builder_t* b, nhwc_params_t* P)
 /* _nhwc_train_params */
 static void nhwc_train_params(rocke_ir_builder_t* b,
                               const rocke_type_t* io_ty,
+                              const rocke_type_t* out_ty,
                               const char* kind,
                               nhwc_params_t* P)
 {
@@ -872,13 +938,9 @@ static void nhwc_train_params(rocke_ir_builder_t* b,
             P->Workspace
                 = rocke_bn_ptr_param(b, "Workspace", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
         }
-        P->Gamma = rocke_bn_ptr_param(b, "Gamma", io_ty, ROCKE_BN_PARAM_READONLY, 16);
-        P->Beta = rocke_bn_ptr_param(b, "Beta", io_ty, ROCKE_BN_PARAM_READONLY, 16);
-        P->Y = rocke_bn_ptr_param(b, "Y", io_ty, ROCKE_BN_PARAM_WRITEONLY, 16);
-        P->RunningMean = rocke_bn_ptr_param(b, "RunningMean", rocke_f32(), ROCKE_BN_PARAM_PLAIN, 0);
-        P->RunningVar = rocke_bn_ptr_param(b, "RunningVar", rocke_f32(), ROCKE_BN_PARAM_PLAIN, 0);
-        P->Mean = rocke_bn_ptr_param(b, "Mean", io_ty, ROCKE_BN_PARAM_WRITEONLY, 0);
-        P->InvStd = rocke_bn_ptr_param(b, "InvStd", io_ty, ROCKE_BN_PARAM_WRITEONLY, 0);
+        rocke_bn_gamma_beta_params(b, &P->Gamma, &P->Beta);
+        P->Y = rocke_bn_ptr_param(b, "Y", out_ty, ROCKE_BN_PARAM_WRITEONLY, 16);
+        rocke_bn_stat_ptr_params(b, &P->stat);
     }
     nhwc_dims_params(b, P);
     if(!reduce)
@@ -901,6 +963,8 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_nhwc_train(rocke_ir_builder_t* b,
                                                        const char* kind)
 {
     const rocke_type_t* io_ty;
+    const rocke_type_t* out_ty;
+    const char* out_dt;
     nhwc_params_t P;
     nhwc_ctx_t ctx;
     nhwc_kern_t k;
@@ -921,23 +985,26 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_nhwc_train(rocke_ir_builder_t* b,
         return NULL;
     }
     io_ty = rocke_b_io_ir_type(b, spec->dtype);
-    if(io_ty == NULL)
+    out_dt = rocke_bn_out_dtype(spec->dtype, spec->out_dtype);
+    out_ty = rocke_b_io_ir_type(b, out_dt);
+    if(io_ty == NULL || out_ty == NULL)
     {
         return NULL;
     }
     VEC = spec->vec;
     fused = strcmp(kind, "fused") == 0;
     rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", spec->block_size);
-    nhwc_train_params(b, io_ty, kind, &P);
+    nhwc_train_params(b, io_ty, out_ty, kind, &P);
     split = fused ? rocke_b_const_i32(b, 0) : rocke_b_block_id_x(b);
     nhwc_ctx_init(b, &ctx, spec, P.N, P.C, P.H, P.W, split);
     nhwc_lds(b, spec, &lds_a, &lds_b);
     /* _nhwc_train_shift: channel shift = row 0 of the channel. */
-    rocke_b_load_vec_as_f32(b, P.X, ctx.ch0s, spec->dtype, VEC, shift);
+    nhwc_load(b, P.X, ctx.ch0s, spec->dtype, VEC, shift);
 
     memset(&k, 0, sizeof k);
     k.op = NHWC_OP_TRAIN;
     k.dtype = spec->dtype;
+    k.out_dtype = out_dt;
     k.X = P.X;
     k.shift = shift;
     if(strcmp(kind, "apply") == 0)
@@ -982,30 +1049,33 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_nhwc_train(rocke_ir_builder_t* b,
     /* _nhwc_train_epilogue */
     {
         rocke_if_t iff = rocke_b_scf_if(b, nhwc_owner(b, &ctx));
-        rocke_value_t *one_minus, *unbias, *den;
         rocke_b_region_enter(b, iff.then_region);
-        one_minus = rocke_b_fsub(b, rocke_b_const_f32(b, 1.0), P.momentum);
-        den = rocke_b_fsub(b, m_f, rocke_b_const_f32(b, 1.0));
-        den = rocke_b_fmax(b, den, rocke_b_const_f32(b, 1.0));
-        unbias = rocke_b_fdiv(b, m_f, den);
-        for(v = 0; v < VEC; ++v)
         {
-            rocke_value_t* ch = rocke_b_add(b, ctx.ch0, rocke_b_const_i32(b, v));
-            rocke_value_t* old_m = rocke_b_global_load_f32(b, P.RunningMean, ch, 4);
-            rocke_value_t* old_v = rocke_b_global_load_f32(b, P.RunningVar, ch, 4);
-            rocke_value_t* a0 = rocke_b_fmul(b, one_minus, old_m);
-            rocke_value_t* a1 = rocke_b_fmul(b, P.momentum, mean[v]);
-            rocke_b_global_store(b, P.RunningMean, ch, rocke_b_fadd(b, a0, a1), 1);
-            a0 = rocke_b_fmul(b, one_minus, old_v);
-            a1 = rocke_b_fmul(b, P.momentum, rocke_b_fmul(b, var[v], unbias));
-            rocke_b_global_store(b, P.RunningVar, ch, rocke_b_fadd(b, a0, a1), 1);
-            rocke_b_store_scalar_from_f32(b, P.Mean, ch, mean[v], spec->dtype);
-            rocke_b_store_scalar_from_f32(b, P.InvStd, ch, inv[v], spec->dtype);
+            rocke_if_t run = rocke_b_scf_if(b, rocke_bn_ptr_nonnull(b, P.stat.rm_out));
+            rocke_value_t* unbias;
+            rocke_b_region_enter(b, run.then_region);
+            unbias = rocke_bn_unbias_factor(b, m_f);
+            for(v = 0; v < VEC; ++v)
+            {
+                rocke_value_t* ch = rocke_b_add(b, ctx.ch0, rocke_b_const_i32(b, v));
+                rocke_bn_running_update(b, &P.stat, ch, mean[v], var[v], unbias, P.momentum);
+            }
+            rocke_b_region_leave(b);
+        }
+        {
+            rocke_if_t sav = rocke_b_scf_if(b, rocke_bn_ptr_nonnull(b, P.stat.saved_mean));
+            rocke_b_region_enter(b, sav.then_region);
+            for(v = 0; v < VEC; ++v)
+            {
+                rocke_value_t* ch = rocke_b_add(b, ctx.ch0, rocke_b_const_i32(b, v));
+                rocke_bn_save_stats(b, &P.stat, ch, mean[v], inv[v]);
+            }
+            rocke_b_region_leave(b);
         }
         rocke_b_region_leave(b);
     }
 
-    nhwc_scale_shift(b, &ctx, spec->dtype, P.Gamma, P.Beta, mean, var, P.eps, sc, sh);
+    nhwc_scale_shift(b, &ctx, false, P.Gamma, P.Beta, mean, var, P.eps, sc, sh);
     k.Out = P.Y;
     k.sc = sc;
     k.sh = sh;
@@ -1017,6 +1087,12 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_nhwc_train(rocke_ir_builder_t* b,
     else
     {
         nhwc_rows_of_split(b, &ctx, P.RowsPerCta, &r_lo, &r_hi);
+    }
+    /* A null Y (statistics-only launch) leaves the write loop empty. */
+    {
+        rocke_value_t* y_nn = rocke_bn_ptr_nonnull(b, P.Y);
+        rocke_value_t* zero = rocke_b_const_i32(b, 0);
+        r_hi = rocke_b_select(b, y_nn, r_hi, zero);
     }
     nhwc_apply_rows(b, &ctx, &k, r_lo, r_hi);
 
@@ -1034,6 +1110,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_nhwc_train(rocke_ir_builder_t* b,
 /* _nhwc_bwd_params */
 static void nhwc_bwd_params(rocke_ir_builder_t* b,
                             const rocke_type_t* io_ty,
+                            const rocke_type_t* out_ty,
                             const char* kind,
                             nhwc_params_t* P)
 {
@@ -1043,13 +1120,13 @@ static void nhwc_bwd_params(rocke_ir_builder_t* b,
 
     memset(P, 0, sizeof *P);
     P->X = rocke_bn_ptr_param(b, "X", io_ty, ROCKE_BN_PARAM_READONLY, 16);
-    P->dY = rocke_bn_ptr_param(b, "dY", io_ty, ROCKE_BN_PARAM_READONLY, 16);
+    P->dY = rocke_bn_ptr_param(b, "dY", out_ty, ROCKE_BN_PARAM_READONLY, 16);
     if(!reduce)
     {
         P->Scale = rocke_bn_ptr_param(b, "Scale", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
     }
-    P->Mean = rocke_bn_ptr_param(b, "Mean", io_ty, ROCKE_BN_PARAM_READONLY, 0);
-    P->InvStd = rocke_bn_ptr_param(b, "InvStd", io_ty, ROCKE_BN_PARAM_READONLY, 0);
+    P->Mean = rocke_bn_ptr_param(b, "Mean", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
+    P->InvStd = rocke_bn_ptr_param(b, "InvStd", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
     if(!fused)
     {
         P->Workspace
@@ -1081,6 +1158,8 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_nhwc_bwd(rocke_ir_builder_t* b,
                                                      const char* kind)
 {
     const rocke_type_t* io_ty;
+    const rocke_type_t* out_ty;
+    const char* out_dt;
     nhwc_params_t P;
     nhwc_ctx_t ctx;
     nhwc_kern_t k;
@@ -1099,19 +1178,21 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_nhwc_bwd(rocke_ir_builder_t* b,
         return NULL;
     }
     io_ty = rocke_b_io_ir_type(b, spec->dtype);
-    if(io_ty == NULL)
+    out_dt = rocke_bn_out_dtype(spec->dtype, spec->out_dtype);
+    out_ty = rocke_b_io_ir_type(b, out_dt);
+    if(io_ty == NULL || out_ty == NULL)
     {
         return NULL;
     }
     VEC = spec->vec;
     fused = strcmp(kind, "fused") == 0;
     rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", spec->block_size);
-    nhwc_bwd_params(b, io_ty, kind, &P);
+    nhwc_bwd_params(b, io_ty, out_ty, kind, &P);
     split = fused ? rocke_b_const_i32(b, 0) : rocke_b_block_id_x(b);
     nhwc_ctx_init(b, &ctx, spec, P.N, P.C, P.H, P.W, split);
     nhwc_lds(b, spec, &lds_a, &lds_b);
-    nhwc_saved_vector(b, &ctx, P.Mean, spec->dtype, mean);
-    nhwc_saved_vector(b, &ctx, P.InvStd, spec->dtype, invstd);
+    nhwc_f32_vector(b, &ctx, P.Mean, mean);
+    nhwc_f32_vector(b, &ctx, P.InvStd, invstd);
     if(fused)
     {
         r_lo = rocke_b_const_i32(b, 0);
@@ -1125,6 +1206,8 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_nhwc_bwd(rocke_ir_builder_t* b,
     memset(&k, 0, sizeof k);
     k.op = NHWC_OP_BWD;
     k.dtype = spec->dtype;
+    k.dy_dtype = out_dt;
+    k.out_dtype = spec->dtype;
     k.X = P.X;
     k.dY = P.dY;
     k.mean = mean;

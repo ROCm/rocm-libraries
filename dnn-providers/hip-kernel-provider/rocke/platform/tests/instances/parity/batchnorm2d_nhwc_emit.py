@@ -14,7 +14,7 @@ from rocke.instances.common.batchnorm2d import (
     build_batchnorm2d_nhwc,
 )
 
-# (mode, kind, block_size, tx, vec, unroll, dtype)
+# (mode, kind, block_size, tx, vec, unroll, dtype[, out_dtype[, stat_form]])
 CONFIGS = [
     ("infer", "infer", 256, 4, 8, 2, "f16"),  # 0
     ("infer", "infer", 256, 64, 4, 2, "bf16"),  # 1
@@ -35,6 +35,38 @@ CONFIGS = [
     ("bwd", "apply", 1024, 32, 2, 2, "bf16"),  # 16
     ("train", "reduce", 256, 8, 4, 4, "bf16"),  # 17
     ("train", "apply", 256, 8, 4, 4, "bf16"),  # 18
+    ("infer", "infer", 256, 8, 4, 4, "f32"),  # 19 f32 infer
+    ("infer", "infer", 256, 32, 2, 4, "f32", "", "inv_var"),  # 20 f32 infer, inv_var
+    ("infer", "infer", 256, 1, 1, 4, "f16"),  # 21 vec=1 (any C), tx=1
+    ("infer", "infer", 256, 16, 1, 4, "f32"),  # 22 vec=1 f32
+    ("infer", "infer", 256, 32, 8, 4, "bf16", "f32"),  # 23 f32 Y, v8 (two 16 B stores)
+    ("infer", "infer", 256, 4, 8, 2, "f16", "", "inv_var"),  # 24 inv_var
+    ("train", "fused", 256, 4, 4, 4, "f32"),  # 25 f32 fused
+    ("train", "reduce", 1024, 16, 4, 4, "f32"),  # 26 f32
+    ("train", "apply", 1024, 16, 4, 4, "f32"),  # 27 f32
+    ("train", "fused", 256, 1, 1, 4, "f16"),  # 28 vec=1 fused (tiny tensors)
+    ("train", "reduce", 256, 4, 1, 1, "bf16"),  # 29 vec=1 scalar partials
+    ("train", "apply", 256, 4, 1, 1, "bf16"),  # 30 vec=1 scalar merge
+    ("train", "apply", 512, 8, 8, 16, "f16", "f32"),  # 31 f32 Y
+    (
+        "train",
+        "reduce",
+        512,
+        8,
+        8,
+        16,
+        "f16",
+        "f32",
+    ),  # 32 mixed spec: same-dtype reduce
+    ("train", "fused", 256, 8, 8, 4, "bf16", "f32"),  # 33 f32 Y fused
+    ("bwd", "fused", 256, 16, 4, 4, "f32"),  # 34 f32 fused
+    ("bwd", "reduce", 1024, 32, 2, 4, "f32"),  # 35 f32
+    ("bwd", "apply", 1024, 32, 2, 4, "f32"),  # 36 f32
+    ("bwd", "reduce", 256, 16, 1, 4, "f16"),  # 37 vec=1
+    ("bwd", "apply", 256, 16, 1, 4, "f32"),  # 38 vec=1 f32
+    ("bwd", "fused", 256, 8, 8, 4, "f16", "f32"),  # 39 f32 dY fused
+    ("bwd", "reduce", 1024, 16, 4, 4, "bf16", "f32"),  # 40 f32 dY
+    ("bwd", "apply", 1024, 16, 4, 4, "bf16", "f32"),  # 41 f32 dY
 ]
 
 
@@ -46,9 +78,18 @@ class _Sel:
 def _spec(idx: int):
     if idx < 0 or idx >= len(CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
-    mode, kind, bs, tx, vec, unroll, dt = CONFIGS[idx]
+    mode, kind, bs, tx, vec, unroll, dt = CONFIGS[idx][:7]
+    od = CONFIGS[idx][7] if len(CONFIGS[idx]) > 7 else ""
+    sf = CONFIGS[idx][8] if len(CONFIGS[idx]) > 8 else "var_eps"
     spec = BatchNorm2DNhwcSpec(
-        mode=mode, block_size=bs, tx=tx, vec=vec, unroll=unroll, dtype=dt
+        mode=mode,
+        block_size=bs,
+        tx=tx,
+        vec=vec,
+        unroll=unroll,
+        dtype=dt,
+        out_dtype=od,
+        stat_form=sf,
     )
     return _Sel(kind, spec)
 

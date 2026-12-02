@@ -43,6 +43,7 @@ typedef struct rocke_batchnorm2d_mcw_spec
     int slots; /* default 1                           */
     int vec; /* default 1                           */
     const char* dtype; /* default "f16" ("f16"|"bf16"|"f32") */
+    const char* out_dtype; /* default "" (= dtype); Y (train) / dY (bwd)  */
     int wave_size; /* default 64                          */
     bool dynamic; /* default true                        */
     const char* name; /* default "rocke_batchnorm2d_mcw"     */

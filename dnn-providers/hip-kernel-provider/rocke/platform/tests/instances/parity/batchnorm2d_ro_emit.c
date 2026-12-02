@@ -19,7 +19,8 @@ typedef struct
     int block_size, vec, regs;
     const char* dtype;
     bool fast_reduce;
-    bool save_mean_invstd;
+    bool legacy_smv; /* former save_mean_invstd; no longer changes the kernel */
+    const char* out_dtype; /* NULL = "" (same as dtype) */
 } ro_cfg_t;
 
 /* MUST match CONFIGS in batchnorm2d_ro_emit.py (index for index). */
@@ -37,6 +38,11 @@ static const ro_cfg_t CONFIGS[] = {
     {"bwd", 256, 4, 16, "f32", false, true},
     {"train", 512, 2, 32, "f32", false, true},
     {"bwd", 512, 2, 32, "f32", false, true},
+    /* 13..16 f32 Y / dY */
+    {"train", 256, 8, 16, "f16", false, true, "f32"},
+    {"bwd", 256, 8, 16, "f16", false, true, "f32"},
+    {"train", 512, 4, 2, "bf16", true, true, "f32"},
+    {"bwd", 512, 4, 32, "bf16", false, true, "f32"},
 };
 
 #define NCFG ((int)(sizeof(CONFIGS) / sizeof(CONFIGS[0])))
@@ -67,7 +73,8 @@ int main(int argc, char** argv)
     spec.regs = CONFIGS[idx].regs;
     spec.dtype = CONFIGS[idx].dtype;
     spec.fast_reduce = CONFIGS[idx].fast_reduce;
-    spec.save_mean_invstd = CONFIGS[idx].save_mean_invstd;
+    if(CONFIGS[idx].out_dtype != NULL)
+        spec.out_dtype = CONFIGS[idx].out_dtype;
 
     rocke_ir_builder_t b;
     rocke_kernel_def_t* kernel_built = rocke_build_batchnorm2d_ro_new(&b, &spec, CONFIGS[idx].kind);

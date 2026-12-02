@@ -33,22 +33,43 @@ typedef struct
     int channels_per_block;
     int n_groups;
     bool fast_reduce;
+    const char* out_dtype; /* dY dtype; NULL = "" (same as dtype) */
 } bn_bwd_cfg_t;
 
 /* MUST match CONFIGS in batchnorm2d_bwd_emit.py (index for index). */
 static const bn_bwd_cfg_t CONFIGS[] = {
-    {"bwd", 256, 4, "f16", 1, 1, false},     {"bwd", 256, 4, "bf16", 1, 1, false},
-    {"bwd", 1024, 8, "f16", 1, 1, false},    {"bwd", 128, 2, "bf16", 1, 1, true},
-    {"bwd", 512, 8, "f16", 1, 2, false},     {"bwd", 256, 4, "bf16", 1, 8, true},
-    {"bwd", 1024, 4, "f16", 2, 1, false},    {"bwd", 128, 8, "bf16", 8, 1, true},
-    {"bwd", 512, 2, "f16", 4, 1, true},      {"bwd", 256, 8, "f16", 1, 4, false},
-    {"reduce", 256, 8, "f16", 1, 1, false},  {"apply", 256, 8, "f16", 1, 1, false},
-    {"reduce", 512, 8, "bf16", 1, 1, true},  {"apply", 512, 8, "bf16", 1, 1, true},
-    {"reduce", 128, 4, "f16", 1, 1, true},   {"apply", 128, 4, "f16", 1, 1, true},
-    {"reduce", 512, 4, "bf16", 1, 1, false}, {"apply", 512, 4, "bf16", 1, 1, false},
-    {"bwd", 256, 4, "f32", 1, 1, false},     {"bwd", 128, 2, "f32", 1, 2, true},
-    {"reduce", 256, 4, "f32", 1, 1, false},  {"apply", 256, 4, "f32", 1, 1, false},
-    {"reduce", 512, 2, "f32", 1, 1, true},   {"apply", 512, 2, "f32", 1, 1, true},
+    {"bwd", 256, 4, "f16", 1, 1, false},
+    {"bwd", 256, 4, "bf16", 1, 1, false},
+    {"bwd", 1024, 8, "f16", 1, 1, false},
+    {"bwd", 128, 2, "bf16", 1, 1, true},
+    {"bwd", 512, 8, "f16", 1, 2, false},
+    {"bwd", 256, 4, "bf16", 1, 8, true},
+    {"bwd", 1024, 4, "f16", 2, 1, false},
+    {"bwd", 128, 8, "bf16", 8, 1, true},
+    {"bwd", 512, 2, "f16", 4, 1, true},
+    {"bwd", 256, 8, "f16", 1, 4, false},
+    {"reduce", 256, 8, "f16", 1, 1, false},
+    {"apply", 256, 8, "f16", 1, 1, false},
+    {"reduce", 512, 8, "bf16", 1, 1, true},
+    {"apply", 512, 8, "bf16", 1, 1, true},
+    {"reduce", 128, 4, "f16", 1, 1, true},
+    {"apply", 128, 4, "f16", 1, 1, true},
+    {"reduce", 512, 4, "bf16", 1, 1, false},
+    {"apply", 512, 4, "bf16", 1, 1, false},
+    {"bwd", 256, 4, "f32", 1, 1, false},
+    {"bwd", 128, 2, "f32", 1, 2, true},
+    {"reduce", 256, 4, "f32", 1, 1, false},
+    {"apply", 256, 4, "f32", 1, 1, false},
+    {"reduce", 512, 2, "f32", 1, 1, true},
+    {"apply", 512, 2, "f32", 1, 1, true},
+    /* 24..30 f32 dY (mixed output dtype) */
+    {"bwd", 256, 4, "f16", 1, 1, false, "f32"},
+    {"bwd", 256, 8, "bf16", 1, 2, true, "f32"},
+    {"bwd", 512, 2, "f16", 4, 1, true, "f32"},
+    {"reduce", 256, 8, "f16", 1, 1, false, "f32"},
+    {"apply", 256, 8, "f16", 1, 1, false, "f32"},
+    {"reduce", 512, 4, "bf16", 1, 1, true, "f32"},
+    {"apply", 512, 4, "bf16", 1, 1, true, "f32"},
 };
 
 #define NCFG ((int)(sizeof(CONFIGS) / sizeof(CONFIGS[0])))
@@ -92,6 +113,8 @@ int main(int argc, char** argv)
         spec.channels_per_block = cfg->channels_per_block;
         spec.n_groups = cfg->n_groups;
         spec.fast_reduce = cfg->fast_reduce;
+        if(cfg->out_dtype != NULL)
+            spec.out_dtype = cfg->out_dtype;
         kernel = rocke_build_batchnorm2d_bwd_dynamic_new(&b, &spec);
     }
     else
@@ -101,6 +124,8 @@ int main(int argc, char** argv)
         spec.vec = cfg->vec;
         spec.dtype = cfg->dtype;
         spec.fast_reduce = cfg->fast_reduce;
+        if(cfg->out_dtype != NULL)
+            spec.out_dtype = cfg->out_dtype;
         kernel = (strcmp(cfg->kind, "reduce") == 0)
                      ? rocke_build_batchnorm2d_bwd_split_reduce_new(&b, &spec)
                      : rocke_build_batchnorm2d_bwd_split_apply_new(&b, &spec);

@@ -17,7 +17,12 @@ from rocke.instances.common.batchnorm2d_ro import (
 
 from _emit_common import run_emit
 
-# (kind, block_size, vec, regs, dtype, fast_reduce, save_mean_invstd)
+# (kind, block_size, vec, regs, dtype, fast_reduce, legacy_smv[, out_dtype])
+#
+# legacy_smv: the former ``save_mean_invstd`` column. Saved statistics are now
+# runtime-optional outputs of the training kernel (null ``SavedMean`` skips
+# them), so the column no longer selects a different kernel (index 6 builds the
+# same kernel as a ``legacy_smv=True`` row would). Kept so every index keeps its row.
 CONFIGS = [
     ("train", 256, 8, 16, "f16", False, True),  # 0 spec defaults
     ("bwd", 256, 8, 16, "f16", False, True),  # 1 spec defaults, backward
@@ -32,20 +37,25 @@ CONFIGS = [
     ("bwd", 256, 4, 16, "f32", False, True),  # 10 f32
     ("train", 512, 2, 32, "f32", False, True),  # 11 f32
     ("bwd", 512, 2, 32, "f32", False, True),  # 12 f32
+    ("train", 256, 8, 16, "f16", False, True, "f32"),  # 13 f32 Y
+    ("bwd", 256, 8, 16, "f16", False, True, "f32"),  # 14 f32 dY
+    ("train", 512, 4, 2, "bf16", True, True, "f32"),  # 15 f32 Y + fast_reduce
+    ("bwd", 512, 4, 32, "bf16", False, True, "f32"),  # 16 f32 dY
 ]
 
 
 def _spec(idx):
     if not 0 <= idx < len(CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
-    kind, bs, vec, regs, dtype, fr, smv = CONFIGS[idx]
+    kind, bs, vec, regs, dtype, fr, _legacy_smv = CONFIGS[idx][:7]
+    out_dtype = CONFIGS[idx][7] if len(CONFIGS[idx]) > 7 else ""
     spec = BatchNorm2DRoSpec(
         block_size=bs,
         vec=vec,
         regs=regs,
         dtype=dtype,
         fast_reduce=fr,
-        save_mean_invstd=smv,
+        out_dtype=out_dtype,
     )
     return (kind, spec)
 

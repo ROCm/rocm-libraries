@@ -28,7 +28,8 @@ from rocke.core.ir_serialize import serialize
 from rocke.core.verify import verify
 
 
-# (kind, n, c, h, w, split_hw, block_size, vec, dtype, channels_per_block, fast_reduce)
+# (kind, n, c, h, w, split_hw, block_size, vec, dtype, channels_per_block, fast_reduce
+#  [, out_dtype])
 CONFIGS = [
     # --- basic reduce / combine pair, single channel per CTA ---
     ("reduce", 1, 16, 64, 64, 4, 64, 2, "f16", 1, False),  # 0
@@ -55,13 +56,18 @@ CONFIGS = [
     # --- large-H*W / small-C motivating shape (scaled down for parity speed) ---
     ("reduce", 1, 16, 128, 128, 16, 256, 4, "f16", 1, False),  # 16
     ("combine", 1, 16, 128, 128, 16, 256, 4, "f16", 1, False),  # 17
+    # --- f32 Y (mixed output dtype); the reduce kernel keeps its same-dtype name ---
+    ("combine", 1, 16, 64, 64, 4, 64, 2, "f16", 1, False, "f32"),  # 18
+    ("reduce", 1, 16, 64, 64, 4, 64, 2, "f16", 1, False, "f32"),  # 19
+    ("combine", 1, 16, 32, 32, 4, 64, 2, "bf16", 2, True, "f32"),  # 20
 ]
 
 
 def _spec_and_kind(idx: int):
     if idx < 0 or idx >= len(CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
-    kind, n, c, h, w, split_hw, bs, v, dt, cpb, fr = CONFIGS[idx]
+    kind, n, c, h, w, split_hw, bs, v, dt, cpb, fr = CONFIGS[idx][:11]
+    out_dtype = CONFIGS[idx][11] if len(CONFIGS[idx]) > 11 else ""
     spec = BatchNorm2DSplitSpec(
         n=n,
         c=c,
@@ -73,6 +79,7 @@ def _spec_and_kind(idx: int):
         dtype=dt,
         channels_per_block=cpb,
         fast_reduce=fr,
+        out_dtype=out_dtype,
     )
     return spec, kind
 

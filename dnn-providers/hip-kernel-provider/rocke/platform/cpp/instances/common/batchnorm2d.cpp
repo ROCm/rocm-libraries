@@ -41,8 +41,9 @@ rocke_batchnorm2d_spec_t rocke_batchnorm2d_spec_default(void)
     s.block_size = 256;
     s.vec = 4;
     s.dtype = "f16";
+    s.out_dtype = "";
     s.training = true;
-    s.save_mean_invstd = false;
+    s.stat_form = "var_eps";
     s.channels_per_block = 1;
     s.n_groups = 1;
     s.fast_reduce = false;
@@ -84,7 +85,9 @@ int rocke_batchnorm2d_elems_per_thread(const rocke_batchnorm2d_spec_t* spec)
  *                    f"v{vec}",
  *                    f"cpb{channels_per_block}" if channels_per_block != 1 else "",
  *                    f"ng{n_groups}" if n_groups != 1 else "",
- *                    flags={"train": training, "smv": save_mean_invstd})
+ *                    flags={"train": training, "ivar": stat_form == "inv_var",
+ *                           "fr": fast_reduce, "dyn": dynamic,
+ *                           **bn_out_name_flag(self)})
  * kernel_name_join drops empty-string parts, so empty part_cpb/part_ng (the
  * channels_per_block==1 / n_groups==1 defaults) reproduce the pre-lever name
  * exactly. */
@@ -97,8 +100,9 @@ rocke_status_t
     char part_cpb[32];
     char part_ng[32];
     const char* parts[6];
-    const char* flag_names[4];
-    int flag_on[4];
+    const char* flag_names[5];
+    int flag_on[5];
+    char out_flag[16];
 
     if(spec == NULL || out == NULL)
     {
@@ -134,14 +138,17 @@ rocke_status_t
 
     flag_names[0] = "train";
     flag_on[0] = spec->training ? 1 : 0;
-    flag_names[1] = "smv";
-    flag_on[1] = spec->save_mean_invstd ? 1 : 0;
+    flag_names[1] = "ivar";
+    flag_on[1] = rocke_bn_stat_form_is_inv_var(spec->stat_form) ? 1 : 0;
     flag_names[2] = "fr";
     flag_on[2] = spec->fast_reduce ? 1 : 0;
     flag_names[3] = "dyn";
     flag_on[3] = spec->dynamic ? 1 : 0;
+    flag_on[4]
+        = rocke_bn_out_name_flag(spec->dtype, spec->out_dtype, true, out_flag, sizeof out_flag);
+    flag_names[4] = out_flag;
 
-    return rocke_kernel_name_join(spec->name, parts, 6, flag_names, flag_on, 4, out, out_cap, NULL);
+    return rocke_kernel_name_join(spec->name, parts, 6, flag_names, flag_on, 5, out, out_cap, NULL);
 }
 
 /* ------------------------------------------------------------------ *
@@ -200,9 +207,12 @@ bool rocke_batchnorm2d_is_valid_spec(const rocke_batchnorm2d_spec_t* spec,
         return false;
     }
 
-    if(spec->save_mean_invstd && !spec->training)
+    why = rocke_bn_stat_form_error(spec->training, spec->stat_form);
+    if(why == NULL)
+        why = rocke_bn_out_dtype_error(spec->dtype, spec->out_dtype);
+    if(why != NULL)
     {
-        bn_set_reason(reason, reason_cap, "save_mean_invstd requires training=True");
+        bn_set_reason(reason, reason_cap, why);
         return false;
     }
 
@@ -340,6 +350,194 @@ static rocke_value_t*
 {
     (void)user;
     return rocke_b_fadd(b, a, c);
+}
+
+/* ------------------------------------------------------------------ *
+ * Shared parameter / statistic ABI (Python "Shared parameter / statistic
+ * ABI of every batchnorm kind" section). Declared in
+ * instance_batchnorm2d_bwd_internal.h.
+ * ------------------------------------------------------------------ */
+
+static const char* const k_bn_out_dtypes[] = {"f16", "bf16", "f32"};
+
+const char* rocke_bn_out_dtype(const char* dtype, const char* out_dtype)
+{
+    return (out_dtype != NULL && out_dtype[0] != '\0') ? out_dtype : dtype;
+}
+
+bool rocke_bn_out_is_mixed(const char* dtype, const char* out_dtype)
+{
+    const char* od = rocke_bn_out_dtype(dtype, out_dtype);
+    if(od == NULL || dtype == NULL)
+        return od != dtype;
+    return strcmp(od, dtype) != 0;
+}
+
+const char* rocke_bn_out_dtype_error(const char* dtype, const char* out_dtype)
+{
+    size_t i;
+    bool known = false;
+    if(out_dtype == NULL || out_dtype[0] == '\0'
+       || (dtype != NULL && strcmp(out_dtype, dtype) == 0))
+        return NULL;
+    for(i = 0; i < sizeof k_bn_out_dtypes / sizeof k_bn_out_dtypes[0]; ++i)
+        if(strcmp(out_dtype, k_bn_out_dtypes[i]) == 0)
+            known = true;
+    if(!known)
+        return "out_dtype must be one of ('f16', 'bf16', 'f32')";
+    if(dtype != NULL && (strcmp(dtype, "f16") == 0 || strcmp(dtype, "bf16") == 0)
+       && strcmp(out_dtype, "f32") == 0)
+        return NULL;
+    return "out_dtype is not supported with this dtype: only the f32 upcast of an f16 / bf16 "
+           "tensor is";
+}
+
+bool rocke_bn_stat_form_is_inv_var(const char* stat_form)
+{
+    return stat_form != NULL && strcmp(stat_form, "inv_var") == 0;
+}
+
+const char* rocke_bn_stat_form_error(bool training, const char* stat_form)
+{
+    if(stat_form == NULL
+       || (strcmp(stat_form, "var_eps") != 0 && strcmp(stat_form, "inv_var") != 0))
+        return "stat_form must be one of ('var_eps', 'inv_var')";
+    if(training && strcmp(stat_form, "var_eps") != 0)
+        return "stat_form applies to inference only (training must keep 'var_eps')";
+    return NULL;
+}
+
+int rocke_bn_out_name_flag(
+    const char* dtype, const char* out_dtype, bool used, char* buf, size_t cap)
+{
+    if(used && rocke_bn_out_is_mixed(dtype, out_dtype))
+    {
+        snprintf(buf, cap, "o%s", rocke_bn_out_dtype(dtype, out_dtype));
+        return 1;
+    }
+    if(cap > 0)
+        buf[0] = '\0';
+    return 0;
+}
+
+rocke_value_t* rocke_bn_f32_param(rocke_ir_builder_t* b, const char* name, int access)
+{
+    return rocke_bn_ptr_param(b, name, rocke_f32(), access, 0);
+}
+
+void rocke_bn_gamma_beta_params(rocke_ir_builder_t* b, rocke_value_t** gamma, rocke_value_t** beta)
+{
+    *gamma = rocke_bn_f32_param(b, "Gamma", ROCKE_BN_PARAM_READONLY);
+    *beta = rocke_bn_f32_param(b, "Beta", ROCKE_BN_PARAM_READONLY);
+}
+
+void rocke_bn_stat_ptr_params(rocke_ir_builder_t* b, rocke_bn_stat_ptrs_t* st)
+{
+    st->rm_in = rocke_b_param(b, "RunningMeanIn", rocke_ptr_type(b, rocke_f32(), "global"), NULL);
+    st->rv_in = rocke_b_param(b, "RunningVarIn", rocke_ptr_type(b, rocke_f32(), "global"), NULL);
+    st->rm_out = rocke_b_param(b, "RunningMeanOut", rocke_ptr_type(b, rocke_f32(), "global"), NULL);
+    st->rv_out = rocke_b_param(b, "RunningVarOut", rocke_ptr_type(b, rocke_f32(), "global"), NULL);
+    st->saved_mean = rocke_bn_f32_param(b, "SavedMean", ROCKE_BN_PARAM_WRITEONLY);
+    st->saved_inv_std = rocke_bn_f32_param(b, "SavedInvStd", ROCKE_BN_PARAM_WRITEONLY);
+}
+
+void rocke_bn_infer_stat_params(rocke_ir_builder_t* b,
+                                const char* stat_form,
+                                rocke_value_t** mean,
+                                rocke_value_t** var)
+{
+    *mean = rocke_bn_f32_param(b, "Mean", ROCKE_BN_PARAM_READONLY);
+    *var = rocke_bn_f32_param(
+        b, rocke_bn_stat_form_is_inv_var(stat_form) ? "InvVar" : "Var", ROCKE_BN_PARAM_READONLY);
+}
+
+rocke_value_t* rocke_bn_ptr_nonnull(rocke_ir_builder_t* b, rocke_value_t* ptr)
+{
+    rocke_value_t* addr = rocke_b_global_ptr_to_i64(b, ptr);
+    rocke_value_t* zero = rocke_b_const_i64(b, 0);
+    return rocke_b_cmp_ne(b, addr, zero);
+}
+
+rocke_value_t* rocke_bn_unbias_factor(rocke_ir_builder_t* b, rocke_value_t* count)
+{
+    rocke_value_t* one = rocke_b_const_f32(b, 1.0);
+    rocke_value_t* cm1 = rocke_b_fsub(b, count, one);
+    rocke_value_t* one2 = rocke_b_const_f32(b, 1.0);
+    rocke_value_t* den = rocke_b_fmax(b, cm1, one2);
+    return rocke_b_fdiv(b, count, den);
+}
+
+void rocke_bn_running_update(rocke_ir_builder_t* b,
+                             const rocke_bn_stat_ptrs_t* st,
+                             rocke_value_t* ch,
+                             rocke_value_t* mean,
+                             rocke_value_t* var,
+                             rocke_value_t* unbias,
+                             rocke_value_t* momentum)
+{
+    rocke_value_t* old_mean = rocke_b_global_load_f32(b, st->rm_in, ch, 4);
+    rocke_value_t* old_var = rocke_b_global_load_f32(b, st->rv_in, ch, 4);
+    rocke_value_t* one = rocke_b_const_f32(b, 1.0);
+    rocke_value_t* one_minus = rocke_b_fsub(b, one, momentum);
+    rocke_value_t* m1 = rocke_b_fmul(b, one_minus, old_mean);
+    rocke_value_t* m2 = rocke_b_fmul(b, momentum, mean);
+    rocke_value_t* new_mean = rocke_b_fadd(b, m1, m2);
+    rocke_value_t *v1, *vu, *v2, *new_var;
+    rocke_b_global_store(b, st->rm_out, ch, new_mean, 1);
+    v1 = rocke_b_fmul(b, one_minus, old_var);
+    vu = rocke_b_fmul(b, var, unbias);
+    v2 = rocke_b_fmul(b, momentum, vu);
+    new_var = rocke_b_fadd(b, v1, v2);
+    rocke_b_global_store(b, st->rv_out, ch, new_var, 1);
+}
+
+void rocke_bn_save_stats(rocke_ir_builder_t* b,
+                         const rocke_bn_stat_ptrs_t* st,
+                         rocke_value_t* ch,
+                         rocke_value_t* mean,
+                         rocke_value_t* inv_std)
+{
+    rocke_b_global_store(b, st->saved_mean, ch, mean, 1);
+    rocke_b_global_store(b, st->saved_inv_std, ch, inv_std, 1);
+}
+
+void rocke_bn_emit_stat_outputs(rocke_ir_builder_t* b,
+                                const rocke_bn_stat_ptrs_t* st,
+                                rocke_value_t* ch,
+                                rocke_value_t* mean,
+                                rocke_value_t* var,
+                                rocke_value_t* count,
+                                rocke_value_t* eps,
+                                rocke_value_t* momentum)
+{
+    {
+        rocke_if_t iff = rocke_b_scf_if(b, rocke_bn_ptr_nonnull(b, st->rm_out));
+        rocke_b_region_enter(b, iff.then_region);
+        {
+            rocke_value_t* unbias = rocke_bn_unbias_factor(b, count);
+            rocke_bn_running_update(b, st, ch, mean, var, unbias, momentum);
+        }
+        rocke_b_region_leave(b);
+    }
+    {
+        rocke_if_t iff = rocke_b_scf_if(b, rocke_bn_ptr_nonnull(b, st->saved_mean));
+        rocke_b_region_enter(b, iff.then_region);
+        {
+            rocke_value_t* inv = rocke_b_rsqrt(b, rocke_b_fadd(b, var, eps));
+            rocke_bn_save_stats(b, st, ch, mean, inv);
+        }
+        rocke_b_region_leave(b);
+    }
+}
+
+rocke_value_t* rocke_bn_inv_std(rocke_ir_builder_t* b,
+                                bool inv_var_form,
+                                rocke_value_t* var_or_inv,
+                                rocke_value_t* eps)
+{
+    if(inv_var_form)
+        return var_or_inv;
+    return rocke_b_rsqrt(b, rocke_b_fadd(b, var_or_inv, eps));
 }
 
 /* ------------------------------------------------------------------ *
@@ -504,11 +702,15 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
                                                            const rocke_batchnorm2d_spec_t* spec)
 {
     const rocke_type_t* io_ty;
+    const rocke_type_t* out_ty;
+    const char* out_dt;
+    bool inv_var_form;
     int BS, VEC, CAP;
-    rocke_value_t *X, *Gamma, *Beta, *Y, *RunningMean, *RunningVar;
-    rocke_value_t *Mean = NULL, *InvStd = NULL;
-    rocke_value_t *p_n, *p_c, *p_h, *p_w, *eps, *momentum;
-    rocke_value_t *HW, *tid, *base_channel, *channel;
+    rocke_value_t *X, *Gamma, *Beta, *Y;
+    rocke_bn_stat_ptrs_t stat;
+    rocke_value_t *MeanIn = NULL, *VarIn = NULL;
+    rocke_value_t *p_n, *p_c, *p_h, *p_w, *eps = NULL, *momentum = NULL;
+    rocke_value_t *HW, *tid, *base_channel, *channel, *y_nn = NULL;
     int CPB, NG;
     int cb;
     rocke_tensor_view_t x_view, y_view;
@@ -526,6 +728,12 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
     io_ty = rocke_b_io_ir_type(b, spec->dtype);
     if(io_ty == NULL)
         return NULL;
+    out_dt = rocke_bn_out_dtype(spec->dtype, spec->out_dtype);
+    out_ty = rocke_b_io_ir_type(b, out_dt);
+    if(out_ty == NULL)
+        return NULL;
+    inv_var_form = !spec->training && rocke_bn_stat_form_is_inv_var(spec->stat_form);
+    memset(&stat, 0, sizeof stat);
     BS = spec->block_size;
     VEC = spec->vec;
     CPB = spec->channels_per_block;
@@ -544,8 +752,7 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
     opts.align = 16;
     opts.align_set = true;
     X = rocke_b_param(b, "X", rocke_ptr_type(b, io_ty, "global"), &opts);
-    Gamma = rocke_b_param(b, "Gamma", rocke_ptr_type(b, io_ty, "global"), &opts);
-    Beta = rocke_b_param(b, "Beta", rocke_ptr_type(b, io_ty, "global"), &opts);
+    rocke_bn_gamma_beta_params(b, &Gamma, &Beta);
 
     memset(&opts, 0, sizeof opts);
     opts.noalias = true;
@@ -554,42 +761,36 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
     opts.writeonly_set = true;
     opts.align = 16;
     opts.align_set = true;
-    Y = rocke_b_param(b, "Y", rocke_ptr_type(b, io_ty, "global"), &opts);
+    Y = rocke_b_param(b, "Y", rocke_ptr_type(b, out_ty, "global"), &opts);
 
-    memset(&opts, 0, sizeof opts);
-    opts.noalias = true;
-    opts.noalias_set = true;
-    RunningMean = rocke_b_param(b, "RunningMean", rocke_ptr_type(b, rocke_f32(), "global"), &opts);
-    RunningVar = rocke_b_param(b, "RunningVar", rocke_ptr_type(b, rocke_f32(), "global"), &opts);
-
-    if(spec->save_mean_invstd)
-    {
-        memset(&opts, 0, sizeof opts);
-        opts.noalias = true;
-        opts.noalias_set = true;
-        opts.writeonly = true;
-        opts.writeonly_set = true;
-        Mean = rocke_b_param(b, "Mean", rocke_ptr_type(b, io_ty, "global"), &opts);
-        InvStd = rocke_b_param(b, "InvStd", rocke_ptr_type(b, io_ty, "global"), &opts);
-    }
+    if(spec->training)
+        rocke_bn_stat_ptr_params(b, &stat);
+    else
+        rocke_bn_infer_stat_params(b, spec->stat_form, &MeanIn, &VarIn);
 
     p_n = rocke_b_param(b, "N", rocke_i32(), NULL);
     p_c = rocke_b_param(b, "C", rocke_i32(), NULL);
     p_h = rocke_b_param(b, "H", rocke_i32(), NULL);
     p_w = rocke_b_param(b, "W", rocke_i32(), NULL);
-    eps = rocke_b_param(b, "eps", rocke_f32(), NULL);
-    momentum = rocke_b_param(b, "momentum", rocke_f32(), NULL);
+    if(spec->training || !inv_var_form)
+        eps = rocke_b_param(b, "eps", rocke_f32(), NULL);
+    if(spec->training)
+        momentum = rocke_b_param(b, "momentum", rocke_f32(), NULL);
 
     HW = rocke_b_mul(b, p_h, p_w);
     tid = rocke_b_thread_id_x(b);
     base_channel = rocke_b_block_id_x(b);
+    /* A null Y (statistics-only launch) runs both write loops zero times
+     * (training only; an inference kernel always writes). */
+    if(spec->training)
+        y_nn = rocke_bn_ptr_nonnull(b, Y);
 
     shape2[0] = CAP;
     shape2[1] = CAP;
     row_stride[0] = rocke_stride_value(HW);
     row_stride[1] = rocke_stride_imm(1);
     rocke_make_global_view(&x_view, X, shape2, 2, io_ty, row_stride);
-    rocke_make_global_view(&y_view, Y, shape2, 2, io_ty, row_stride);
+    rocke_make_global_view(&y_view, Y, shape2, 2, out_ty, row_stride);
 
     if(spec->training)
     {
@@ -768,54 +969,36 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
                         = rocke_b_scf_if(b, rocke_b_cmp_eq(b, tid, rocke_b_const_i32(b, 0)));
                     rocke_b_region_enter(b, iff.then_region);
                     {
-                        rocke_value_t* old_mean
-                            = rocke_b_global_load_f32(b, RunningMean, channel, 4);
-                        rocke_value_t* old_var = rocke_b_global_load_f32(b, RunningVar, channel, 4);
-                        rocke_value_t* one_minus_mom
-                            = rocke_b_fsub(b, rocke_b_const_f32(b, 1.0), momentum);
-                        rocke_value_t* mean_term1 = rocke_b_fmul(b, one_minus_mom, old_mean);
-                        rocke_value_t* mean_term2 = rocke_b_fmul(b, momentum, mean);
-                        rocke_value_t* new_running_mean = rocke_b_fadd(b, mean_term1, mean_term2);
-                        /* Running variance is Bessel-corrected (M / (M - 1));
- * Y and InvStd use the biased one. */
+                        /* Running variance is Bessel-corrected over M = N * H * W;
+                         * Y and SavedInvStd use the biased one. */
                         rocke_value_t* m_total = rocke_b_sitofp_f32(b, rocke_b_mul(b, p_n, HW));
-                        rocke_value_t* m_minus_1
-                            = rocke_b_fsub(b, m_total, rocke_b_const_f32(b, 1.0));
-                        rocke_value_t* m_den
-                            = rocke_b_fmax(b, m_minus_1, rocke_b_const_f32(b, 1.0));
-                        rocke_value_t* unbias = rocke_b_fdiv(b, m_total, m_den);
-                        rocke_value_t* var_term1 = rocke_b_fmul(b, one_minus_mom, old_var);
-                        rocke_value_t* var_unb = rocke_b_fmul(b, var, unbias);
-                        rocke_value_t* var_term2 = rocke_b_fmul(b, momentum, var_unb);
-                        rocke_value_t* new_running_var = rocke_b_fadd(b, var_term1, var_term2);
-                        rocke_b_global_store(b, RunningMean, channel, new_running_mean, 1);
-                        rocke_b_global_store(b, RunningVar, channel, new_running_var, 1);
-                        if(spec->save_mean_invstd)
-                        {
-                            rocke_value_t* inv_std_save
-                                = rocke_b_rsqrt(b, rocke_b_fadd(b, var, eps));
-                            rocke_b_store_scalar_from_f32(b, Mean, channel, mean, spec->dtype);
-                            rocke_b_store_scalar_from_f32(
-                                b, InvStd, channel, inv_std_save, spec->dtype);
-                        }
+                        rocke_bn_emit_stat_outputs(
+                            b, &stat, channel, mean, var, m_total, eps, momentum);
                     }
                     rocke_b_region_leave(b);
                 }
             }
             else
             {
-                mean = rocke_b_global_load_f32(b, RunningMean, channel, 4);
-                var = rocke_b_global_load_f32(b, RunningVar, channel, 4);
+                mean = rocke_b_global_load_f32(b, MeanIn, channel, 4);
+                var = rocke_b_global_load_f32(b, VarIn, channel, 4);
             }
 
-            inv_std = rocke_b_rsqrt(b, rocke_b_fadd(b, var, eps));
-            gamma_v = rocke_b_load_scalar_as_f32(b, Gamma, channel, spec->dtype);
-            beta_v = rocke_b_load_scalar_as_f32(b, Beta, channel, spec->dtype);
+            inv_std = rocke_bn_inv_std(b, inv_var_form, var, eps);
+            gamma_v = rocke_b_global_load_f32(b, Gamma, channel, 4);
+            beta_v = rocke_b_global_load_f32(b, Beta, channel, 4);
             scale = rocke_b_fmul(b, inv_std, gamma_v);
 
             {
-                rocke_for_t outer_for2 = rocke_b_scf_for(
-                    b, rocke_b_const_i32(b, 0), p_n, rocke_b_const_i32(b, 1), "n1");
+                rocke_value_t* n1_lo = rocke_b_const_i32(b, 0);
+                rocke_value_t* n1_hi = p_n;
+                rocke_for_t outer_for2;
+                if(y_nn != NULL)
+                {
+                    rocke_value_t* zero_trip = rocke_b_const_i32(b, 0);
+                    n1_hi = rocke_b_select(b, y_nn, p_n, zero_trip);
+                }
+                outer_for2 = rocke_b_scf_for(b, n1_lo, n1_hi, rocke_b_const_i32(b, 1), "n1");
                 rocke_b_region_enter(b, outer_for2.body);
                 {
                     rocke_value_t* n_iv = outer_for2.iv;
@@ -867,7 +1050,7 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
                                 = rocke_b_load_scalar_as_f32(b, X, flat, spec->dtype);
                             rocke_value_t* y_val = rocke_b_fadd(
                                 b, rocke_b_fmul(b, rocke_b_fsub(b, x_raw, mean), scale), beta_v);
-                            rocke_b_store_scalar_from_f32(b, Y, flat, y_val, spec->dtype);
+                            rocke_b_store_scalar_from_f32(b, Y, flat, y_val, out_dt);
                         }
                         rocke_b_region_leave(b);
                     }
@@ -1034,54 +1217,36 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
                         = rocke_b_scf_if(b, rocke_b_cmp_eq(b, tid, rocke_b_const_i32(b, 0)));
                     rocke_b_region_enter(b, iff.then_region);
                     {
-                        rocke_value_t* old_mean
-                            = rocke_b_global_load_f32(b, RunningMean, channel, 4);
-                        rocke_value_t* old_var = rocke_b_global_load_f32(b, RunningVar, channel, 4);
-                        rocke_value_t* one_minus_mom
-                            = rocke_b_fsub(b, rocke_b_const_f32(b, 1.0), momentum);
-                        rocke_value_t* mean_term1 = rocke_b_fmul(b, one_minus_mom, old_mean);
-                        rocke_value_t* mean_term2 = rocke_b_fmul(b, momentum, mean);
-                        rocke_value_t* new_running_mean = rocke_b_fadd(b, mean_term1, mean_term2);
-                        /* Running variance is Bessel-corrected (M / (M - 1));
- * Y and InvStd use the biased one. */
+                        /* Running variance is Bessel-corrected over M = N * H * W;
+                         * Y and SavedInvStd use the biased one. */
                         rocke_value_t* m_total = rocke_b_sitofp_f32(b, rocke_b_mul(b, p_n, HW));
-                        rocke_value_t* m_minus_1
-                            = rocke_b_fsub(b, m_total, rocke_b_const_f32(b, 1.0));
-                        rocke_value_t* m_den
-                            = rocke_b_fmax(b, m_minus_1, rocke_b_const_f32(b, 1.0));
-                        rocke_value_t* unbias = rocke_b_fdiv(b, m_total, m_den);
-                        rocke_value_t* var_term1 = rocke_b_fmul(b, one_minus_mom, old_var);
-                        rocke_value_t* var_unb = rocke_b_fmul(b, var, unbias);
-                        rocke_value_t* var_term2 = rocke_b_fmul(b, momentum, var_unb);
-                        rocke_value_t* new_running_var = rocke_b_fadd(b, var_term1, var_term2);
-                        rocke_b_global_store(b, RunningMean, channel, new_running_mean, 1);
-                        rocke_b_global_store(b, RunningVar, channel, new_running_var, 1);
-                        if(spec->save_mean_invstd)
-                        {
-                            rocke_value_t* inv_std_save
-                                = rocke_b_rsqrt(b, rocke_b_fadd(b, var, eps));
-                            rocke_b_store_scalar_from_f32(b, Mean, channel, mean, spec->dtype);
-                            rocke_b_store_scalar_from_f32(
-                                b, InvStd, channel, inv_std_save, spec->dtype);
-                        }
+                        rocke_bn_emit_stat_outputs(
+                            b, &stat, channel, mean, var, m_total, eps, momentum);
                     }
                     rocke_b_region_leave(b);
                 }
             }
             else
             {
-                mean = rocke_b_global_load_f32(b, RunningMean, channel, 4);
-                var = rocke_b_global_load_f32(b, RunningVar, channel, 4);
+                mean = rocke_b_global_load_f32(b, MeanIn, channel, 4);
+                var = rocke_b_global_load_f32(b, VarIn, channel, 4);
             }
 
-            inv_std = rocke_b_rsqrt(b, rocke_b_fadd(b, var, eps));
-            gamma_v = rocke_b_load_scalar_as_f32(b, Gamma, channel, spec->dtype);
-            beta_v = rocke_b_load_scalar_as_f32(b, Beta, channel, spec->dtype);
+            inv_std = rocke_bn_inv_std(b, inv_var_form, var, eps);
+            gamma_v = rocke_b_global_load_f32(b, Gamma, channel, 4);
+            beta_v = rocke_b_global_load_f32(b, Beta, channel, 4);
             scale = rocke_b_fmul(b, inv_std, gamma_v);
 
             {
-                rocke_for_t outer_for2_ng = rocke_b_scf_for(
-                    b, rocke_b_const_i32(b, 0), n_outer_trip, rocke_b_const_i32(b, 1), "og1");
+                rocke_value_t* og1_lo = rocke_b_const_i32(b, 0);
+                rocke_value_t* og1_hi = n_outer_trip;
+                rocke_for_t outer_for2_ng;
+                if(y_nn != NULL)
+                {
+                    rocke_value_t* zero_trip = rocke_b_const_i32(b, 0);
+                    og1_hi = rocke_b_select(b, y_nn, n_outer_trip, zero_trip);
+                }
+                outer_for2_ng = rocke_b_scf_for(b, og1_lo, og1_hi, rocke_b_const_i32(b, 1), "og1");
                 rocke_b_region_enter(b, outer_for2_ng.body);
                 {
                     rocke_value_t* og_iv = outer_for2_ng.iv;
@@ -1138,7 +1303,7 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
                                 = rocke_b_load_scalar_as_f32(b, X, flat, spec->dtype);
                             rocke_value_t* y_val = rocke_b_fadd(
                                 b, rocke_b_fmul(b, rocke_b_fsub(b, x_raw, mean), scale), beta_v);
-                            rocke_b_store_scalar_from_f32(b, Y, flat, y_val, spec->dtype);
+                            rocke_b_store_scalar_from_f32(b, Y, flat, y_val, out_dt);
                         }
                         rocke_b_region_leave(b);
                     }
@@ -1176,12 +1341,14 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
     rocke_value_t* Gamma;
     rocke_value_t* Beta;
     rocke_value_t* Y;
-    rocke_value_t* RunningMean;
-    rocke_value_t* RunningVar;
-    rocke_value_t* Mean = NULL;
-    rocke_value_t* InvStd = NULL;
-    rocke_value_t* eps;
-    rocke_value_t* momentum;
+    rocke_bn_stat_ptrs_t stat;
+    rocke_value_t* MeanIn = NULL;
+    rocke_value_t* VarIn = NULL;
+    rocke_value_t* eps = NULL;
+    rocke_value_t* momentum = NULL;
+    const rocke_type_t* out_ty;
+    const char* out_dt;
+    bool inv_var_form;
 
     rocke_value_t* tid;
     rocke_value_t* channel;
@@ -1237,6 +1404,14 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
     {
         return NULL;
     }
+    out_dt = rocke_bn_out_dtype(spec->dtype, spec->out_dtype);
+    out_ty = rocke_b_io_ir_type(b, out_dt);
+    if(out_ty == NULL)
+    {
+        return NULL;
+    }
+    inv_var_form = !spec->training && rocke_bn_stat_form_is_inv_var(spec->stat_form);
+    memset(&stat, 0, sizeof stat);
     BS = spec->block_size;
     VEC = spec->vec;
     N = spec->n;
@@ -1270,8 +1445,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
     opts.align = 16;
     opts.align_set = true;
     X = rocke_b_param(b, "X", rocke_ptr_type(b, io_ty, "global"), &opts);
-    Gamma = rocke_b_param(b, "Gamma", rocke_ptr_type(b, io_ty, "global"), &opts);
-    Beta = rocke_b_param(b, "Beta", rocke_ptr_type(b, io_ty, "global"), &opts);
+    rocke_bn_gamma_beta_params(b, &Gamma, &Beta);
 
     memset(&opts, 0, sizeof opts);
     opts.noalias = true;
@@ -1280,31 +1454,21 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
     opts.writeonly_set = true;
     opts.align = 16;
     opts.align_set = true;
-    Y = rocke_b_param(b, "Y", rocke_ptr_type(b, io_ty, "global"), &opts);
+    Y = rocke_b_param(b, "Y", rocke_ptr_type(b, out_ty, "global"), &opts);
 
-    memset(&opts, 0, sizeof opts);
-    opts.noalias = true;
-    opts.noalias_set = true;
-    RunningMean = rocke_b_param(b, "RunningMean", rocke_ptr_type(b, rocke_f32(), "global"), &opts);
-    RunningVar = rocke_b_param(b, "RunningVar", rocke_ptr_type(b, rocke_f32(), "global"), &opts);
-
-    if(spec->save_mean_invstd)
-    {
-        memset(&opts, 0, sizeof opts);
-        opts.noalias = true;
-        opts.noalias_set = true;
-        opts.writeonly = true;
-        opts.writeonly_set = true;
-        Mean = rocke_b_param(b, "Mean", rocke_ptr_type(b, io_ty, "global"), &opts);
-        InvStd = rocke_b_param(b, "InvStd", rocke_ptr_type(b, io_ty, "global"), &opts);
-    }
+    if(spec->training)
+        rocke_bn_stat_ptr_params(b, &stat);
+    else
+        rocke_bn_infer_stat_params(b, spec->stat_form, &MeanIn, &VarIn);
 
     (void)rocke_b_param(b, "N", rocke_i32(), NULL);
     (void)rocke_b_param(b, "C", rocke_i32(), NULL);
     (void)rocke_b_param(b, "H", rocke_i32(), NULL);
     (void)rocke_b_param(b, "W", rocke_i32(), NULL);
-    eps = rocke_b_param(b, "eps", rocke_f32(), NULL);
-    momentum = rocke_b_param(b, "momentum", rocke_f32(), NULL);
+    if(spec->training || !inv_var_form)
+        eps = rocke_b_param(b, "eps", rocke_f32(), NULL);
+    if(spec->training)
+        momentum = rocke_b_param(b, "momentum", rocke_f32(), NULL);
 
     tid = rocke_b_thread_id_x(b);
     {
@@ -1317,7 +1481,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
     shape2[0] = N * C;
     shape2[1] = HW;
     rocke_make_naive_tensor_view_packed(&x_view, X, shape2, 2, io_ty);
-    rocke_make_naive_tensor_view_packed(&y_view, Y, shape2, 2, io_ty);
+    rocke_make_naive_tensor_view_packed(&y_view, Y, shape2, 2, out_ty);
 
     if(spec->training)
     {
@@ -1513,66 +1677,27 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                     {
                         rocke_if_t iff
                             = rocke_b_scf_if(b, rocke_b_cmp_eq(b, tid, rocke_b_const_i32(b, 0)));
-                        rocke_value_t* old_mean;
-                        rocke_value_t* old_var;
-                        rocke_value_t* one_minus_mom;
-                        rocke_value_t* new_running_mean;
-                        rocke_value_t* new_running_var;
 
                         rocke_b_region_enter(b, iff.then_region);
-                        old_mean = rocke_b_global_load_f32(b, RunningMean, channel, 4);
-                        old_var = rocke_b_global_load_f32(b, RunningVar, channel, 4);
-                        one_minus_mom = rocke_b_fsub(b, rocke_b_const_f32(b, 1.0), momentum);
                         {
-                            /* Match Python's left-to-right argument evaluation
-                         * (b.fmul(one_minus_mom, old_mean) emitted before
-                         * b.fmul(momentum, mean)): C/C++ argument evaluation
-                         * order is unspecified, so each operand MUST be
-                         * materialised into its own statement in emission
-                         * order rather than nested in the fadd call. */
-                            rocke_value_t* term_a = rocke_b_fmul(b, one_minus_mom, old_mean);
-                            rocke_value_t* term_b = rocke_b_fmul(b, momentum, mean);
-                            new_running_mean = rocke_b_fadd(b, term_a, term_b);
-                        }
-                        {
-                            /* RunningVar tracks the unbiased (Bessel-corrected)
-                             * variance, matching PyTorch/MIOpen training
-                             * semantics; `var` itself stays the biased Welford
-                             * variance used for normalization (inv_std below). */
-                            rocke_value_t* count_sub1
-                                = rocke_b_fsub(b, count_val, rocke_b_const_f32(b, 1.0));
-                            rocke_value_t* one_const = rocke_b_const_f32(b, 1.0);
-                            rocke_value_t* count_minus_1 = rocke_b_fmax(b, count_sub1, one_const);
-                            rocke_value_t* var_unbiased
-                                = rocke_b_fmul(b, var, rocke_b_fdiv(b, count_val, count_minus_1));
-                            rocke_value_t* term_a = rocke_b_fmul(b, one_minus_mom, old_var);
-                            rocke_value_t* term_b = rocke_b_fmul(b, momentum, var_unbiased);
-                            new_running_var = rocke_b_fadd(b, term_a, term_b);
-                        }
-                        rocke_b_global_store(b, RunningMean, channel, new_running_mean, 1);
-                        rocke_b_global_store(b, RunningVar, channel, new_running_var, 1);
-                        if(spec->save_mean_invstd)
-                        {
-                            rocke_value_t* inv_std_save
-                                = rocke_b_rsqrt(b, rocke_b_fadd(b, var, eps));
-                            rocke_b_store_scalar_from_f32(b, Mean, channel, mean, spec->dtype);
-                            rocke_b_store_scalar_from_f32(
-                                b, InvStd, channel, inv_std_save, spec->dtype);
+                            rocke_value_t* m_total = rocke_b_const_f32(b, (double)N * (double)HW);
+                            rocke_bn_emit_stat_outputs(
+                                b, &stat, channel, mean, var, m_total, eps, momentum);
                         }
                         rocke_b_region_leave(b);
                     }
                 }
                 else
                 {
-                    mean = rocke_b_global_load_f32(b, RunningMean, channel, 4);
-                    var = rocke_b_global_load_f32(b, RunningVar, channel, 4);
+                    mean = rocke_b_global_load_f32(b, MeanIn, channel, 4);
+                    var = rocke_b_global_load_f32(b, VarIn, channel, 4);
                 }
 
-                inv_std = rocke_b_rsqrt(b, rocke_b_fadd(b, var, eps));
+                inv_std = rocke_bn_inv_std(b, inv_var_form, var, eps);
 
                 /* Gamma / Beta are per-channel scalars -- load once per CTA. */
-                gamma_v = rocke_b_load_scalar_as_f32(b, Gamma, channel, spec->dtype);
-                beta_v = rocke_b_load_scalar_as_f32(b, Beta, channel, spec->dtype);
+                gamma_v = rocke_b_global_load_f32(b, Gamma, channel, 4);
+                beta_v = rocke_b_global_load_f32(b, Beta, channel, 4);
                 scale = rocke_b_fmul(b, inv_std, gamma_v);
 
                 /* --- Pass 2: N-loop of per-sample row writes --- */
@@ -1633,7 +1758,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                             x_raw = rocke_b_load_scalar_as_f32(b, X, flat, spec->dtype);
                             y_val = rocke_b_fadd(
                                 b, rocke_b_fmul(b, rocke_b_fsub(b, x_raw, mean), scale), beta_v);
-                            rocke_b_store_scalar_from_f32(b, Y, flat, y_val, spec->dtype);
+                            rocke_b_store_scalar_from_f32(b, Y, flat, y_val, out_dt);
                             rocke_b_region_leave(b);
                         }
                     }
@@ -1831,52 +1956,19 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                     {
                         rocke_if_t iff
                             = rocke_b_scf_if(b, rocke_b_cmp_eq(b, tid, rocke_b_const_i32(b, 0)));
-                        rocke_value_t* old_mean;
-                        rocke_value_t* old_var;
-                        rocke_value_t* one_minus_mom;
-                        rocke_value_t* new_running_mean;
-                        rocke_value_t* new_running_var;
 
                         rocke_b_region_enter(b, iff.then_region);
-                        old_mean = rocke_b_global_load_f32(b, RunningMean, channel, 4);
-                        old_var = rocke_b_global_load_f32(b, RunningVar, channel, 4);
-                        one_minus_mom = rocke_b_fsub(b, rocke_b_const_f32(b, 1.0), momentum);
                         {
-                            rocke_value_t* term_a = rocke_b_fmul(b, one_minus_mom, old_mean);
-                            rocke_value_t* term_b = rocke_b_fmul(b, momentum, mean);
-                            new_running_mean = rocke_b_fadd(b, term_a, term_b);
-                        }
-                        {
-                            /* RunningVar tracks the unbiased (Bessel-corrected)
-                             * variance, matching PyTorch/MIOpen training
-                             * semantics; `var` itself stays the biased Welford
-                             * variance used for normalization (inv_std below). */
-                            rocke_value_t* count_sub1
-                                = rocke_b_fsub(b, count_val, rocke_b_const_f32(b, 1.0));
-                            rocke_value_t* one_const = rocke_b_const_f32(b, 1.0);
-                            rocke_value_t* count_minus_1 = rocke_b_fmax(b, count_sub1, one_const);
-                            rocke_value_t* var_unbiased
-                                = rocke_b_fmul(b, var, rocke_b_fdiv(b, count_val, count_minus_1));
-                            rocke_value_t* term_a = rocke_b_fmul(b, one_minus_mom, old_var);
-                            rocke_value_t* term_b = rocke_b_fmul(b, momentum, var_unbiased);
-                            new_running_var = rocke_b_fadd(b, term_a, term_b);
-                        }
-                        rocke_b_global_store(b, RunningMean, channel, new_running_mean, 1);
-                        rocke_b_global_store(b, RunningVar, channel, new_running_var, 1);
-                        if(spec->save_mean_invstd)
-                        {
-                            rocke_value_t* inv_std_save
-                                = rocke_b_rsqrt(b, rocke_b_fadd(b, var, eps));
-                            rocke_b_store_scalar_from_f32(b, Mean, channel, mean, spec->dtype);
-                            rocke_b_store_scalar_from_f32(
-                                b, InvStd, channel, inv_std_save, spec->dtype);
+                            rocke_value_t* m_total = rocke_b_const_f32(b, (double)N * (double)HW);
+                            rocke_bn_emit_stat_outputs(
+                                b, &stat, channel, mean, var, m_total, eps, momentum);
                         }
                         rocke_b_region_leave(b);
                     }
 
-                    inv_std = rocke_b_rsqrt(b, rocke_b_fadd(b, var, eps));
-                    gamma_v = rocke_b_load_scalar_as_f32(b, Gamma, channel, spec->dtype);
-                    beta_v = rocke_b_load_scalar_as_f32(b, Beta, channel, spec->dtype);
+                    inv_std = rocke_bn_inv_std(b, inv_var_form, var, eps);
+                    gamma_v = rocke_b_global_load_f32(b, Gamma, channel, 4);
+                    beta_v = rocke_b_global_load_f32(b, Beta, channel, 4);
                     scale = rocke_b_fmul(b, inv_std, gamma_v);
 
                     for(og = 0; og < num_og; ++og)
@@ -1936,7 +2028,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                                     b,
                                     rocke_b_fmul(b, rocke_b_fsub(b, x_raw, mean), scale),
                                     beta_v);
-                                rocke_b_store_scalar_from_f32(b, Y, flat, y_val, spec->dtype);
+                                rocke_b_store_scalar_from_f32(b, Y, flat, y_val, out_dt);
                                 rocke_b_region_leave(b);
                             }
                         }
@@ -1954,11 +2046,11 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                     rocke_value_t* tid_within_row;
                     int og;
 
-                    mean = rocke_b_global_load_f32(b, RunningMean, channel, 4);
-                    var = rocke_b_global_load_f32(b, RunningVar, channel, 4);
-                    inv_std = rocke_b_rsqrt(b, rocke_b_fadd(b, var, eps));
-                    gamma_v = rocke_b_load_scalar_as_f32(b, Gamma, channel, spec->dtype);
-                    beta_v = rocke_b_load_scalar_as_f32(b, Beta, channel, spec->dtype);
+                    mean = rocke_b_global_load_f32(b, MeanIn, channel, 4);
+                    var = rocke_b_global_load_f32(b, VarIn, channel, 4);
+                    inv_std = rocke_bn_inv_std(b, inv_var_form, var, eps);
+                    gamma_v = rocke_b_global_load_f32(b, Gamma, channel, 4);
+                    beta_v = rocke_b_global_load_f32(b, Beta, channel, 4);
                     scale = rocke_b_fmul(b, inv_std, gamma_v);
 
                     c_hw_threads = rocke_b_const_i32(b, hw_threads);
@@ -2027,7 +2119,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                                     b,
                                     rocke_b_fmul(b, rocke_b_fsub(b, x_raw, mean), scale),
                                     beta_v);
-                                rocke_b_store_scalar_from_f32(b, Y, flat, y_val, spec->dtype);
+                                rocke_b_store_scalar_from_f32(b, Y, flat, y_val, out_dt);
                                 rocke_b_region_leave(b);
                             }
                         }
@@ -2096,22 +2188,32 @@ rocke_status_t rocke_batchnorm2d_signature(rocke_signature_builder_t* sb,
         return ROCKE_ERR_VALUE;
     }
     rocke_signature_builder_ptr(sb, "X", spec->dtype, NULL);
-    rocke_signature_builder_ptr(sb, "Gamma", spec->dtype, NULL);
-    rocke_signature_builder_ptr(sb, "Beta", spec->dtype, NULL);
-    rocke_signature_builder_ptr(sb, "Y", spec->dtype, NULL);
-    rocke_signature_builder_ptr(sb, "RunningMean", "f32", NULL);
-    rocke_signature_builder_ptr(sb, "RunningVar", "f32", NULL);
-    if(spec->save_mean_invstd)
+    rocke_signature_builder_ptr(sb, "Gamma", "f32", NULL);
+    rocke_signature_builder_ptr(sb, "Beta", "f32", NULL);
+    rocke_signature_builder_ptr(sb, "Y", rocke_bn_out_dtype(spec->dtype, spec->out_dtype), NULL);
+    if(spec->training)
     {
-        rocke_signature_builder_ptr(sb, "Mean", spec->dtype, NULL);
-        rocke_signature_builder_ptr(sb, "InvStd", spec->dtype, NULL);
+        rocke_signature_builder_ptr(sb, "RunningMeanIn", "f32", NULL);
+        rocke_signature_builder_ptr(sb, "RunningVarIn", "f32", NULL);
+        rocke_signature_builder_ptr(sb, "RunningMeanOut", "f32", NULL);
+        rocke_signature_builder_ptr(sb, "RunningVarOut", "f32", NULL);
+        rocke_signature_builder_ptr(sb, "SavedMean", "f32", NULL);
+        rocke_signature_builder_ptr(sb, "SavedInvStd", "f32", NULL);
+    }
+    else
+    {
+        rocke_signature_builder_ptr(sb, "Mean", "f32", NULL);
+        rocke_signature_builder_ptr(
+            sb, rocke_bn_stat_form_is_inv_var(spec->stat_form) ? "InvVar" : "Var", "f32", NULL);
     }
     rocke_signature_builder_scalar(sb, "N", "i32");
     rocke_signature_builder_scalar(sb, "C", "i32");
     rocke_signature_builder_scalar(sb, "H", "i32");
     rocke_signature_builder_scalar(sb, "W", "i32");
-    rocke_signature_builder_scalar(sb, "eps", "f32");
-    rocke_signature_builder_scalar(sb, "momentum", "f32");
+    if(spec->training || !rocke_bn_stat_form_is_inv_var(spec->stat_form))
+        rocke_signature_builder_scalar(sb, "eps", "f32");
+    if(spec->training)
+        rocke_signature_builder_scalar(sb, "momentum", "f32");
     return rocke_signature_builder_build(sb, out_items, out_count);
 }
 
@@ -2185,6 +2287,7 @@ rocke_batchnorm2d_split_spec_t rocke_batchnorm2d_split_spec_default(void)
     s.block_size = 256;
     s.vec = 4;
     s.dtype = "f16";
+    s.out_dtype = "";
     s.channels_per_block = 1;
     s.fast_reduce = false;
     s.wave_size = 64;
@@ -2232,8 +2335,9 @@ static rocke_status_t bn_split_kernel_name(const rocke_batchnorm2d_split_spec_t*
     char part_split[32];
     char part_cpb[32];
     const char* parts[6];
-    const char* flag_names[1];
-    int flag_on[1];
+    const char* flag_names[2];
+    int flag_on[2];
+    char out_flag[16];
 
     if(spec == NULL || out == NULL)
     {
@@ -2262,6 +2366,13 @@ static rocke_status_t bn_split_kernel_name(const rocke_batchnorm2d_split_spec_t*
 
     flag_names[0] = "fr";
     flag_on[0] = spec->fast_reduce ? 1 : 0;
+    /* The reduce kernel touches no Y: it keeps the same-dtype name. */
+    flag_on[1] = rocke_bn_out_name_flag(spec->dtype,
+                                        spec->out_dtype,
+                                        suffix == NULL || strcmp(suffix, "reduce") != 0,
+                                        out_flag,
+                                        sizeof out_flag);
+    flag_names[1] = out_flag;
 
     /* `suffix` ("reduce"/"combine") is itself a plain part, appended after
      * the flag-eligible fields -- matching the Python builder's
@@ -2284,7 +2395,7 @@ static rocke_status_t bn_split_kernel_name(const rocke_batchnorm2d_split_spec_t*
             parts2[0] = body;
             parts2[1] = suffix;
             return rocke_kernel_name_join(
-                NULL, parts2, 2, flag_names, flag_on, 1, out, out_cap, NULL);
+                NULL, parts2, 2, flag_names, flag_on, 2, out, out_cap, NULL);
         }
     }
 }
@@ -2321,6 +2432,13 @@ bool rocke_batchnorm2d_is_valid_split_spec(const rocke_batchnorm2d_split_spec_t*
         bn_split_set_reason(reason, reason_cap, "wave_size must be a positive power of two");
         return false;
     }
+    why = rocke_bn_out_dtype_error(spec->dtype, spec->out_dtype);
+    if(why != NULL)
+    {
+        bn_split_set_reason(reason, reason_cap, why);
+        return false;
+    }
+    why = NULL;
     if(arch == NULL)
     {
         arch = "gfx950";
@@ -2698,8 +2816,9 @@ rocke_kernel_def_t*
     rocke_value_t* Gamma;
     rocke_value_t* Beta;
     rocke_value_t* Y;
-    rocke_value_t* RunningMean;
-    rocke_value_t* RunningVar;
+    rocke_bn_stat_ptrs_t stat;
+    const rocke_type_t* out_ty;
+    const char* out_dt;
     rocke_value_t* eps;
     rocke_value_t* momentum;
     rocke_value_t* tid;
@@ -2730,6 +2849,12 @@ rocke_kernel_def_t*
 
     io_ty = rocke_b_io_ir_type(b, spec->dtype);
     if(io_ty == NULL)
+    {
+        return NULL;
+    }
+    out_dt = rocke_bn_out_dtype(spec->dtype, spec->out_dtype);
+    out_ty = rocke_b_io_ir_type(b, out_dt);
+    if(out_ty == NULL)
     {
         return NULL;
     }
@@ -2766,15 +2891,7 @@ rocke_kernel_def_t*
     opts.readonly_set = true;
     Workspace = rocke_b_param(b, "Workspace", rocke_ptr_type(b, rocke_f32(), "global"), &opts);
 
-    memset(&opts, 0, sizeof opts);
-    opts.noalias = true;
-    opts.noalias_set = true;
-    opts.readonly = true;
-    opts.readonly_set = true;
-    opts.align = 16;
-    opts.align_set = true;
-    Gamma = rocke_b_param(b, "Gamma", rocke_ptr_type(b, io_ty, "global"), &opts);
-    Beta = rocke_b_param(b, "Beta", rocke_ptr_type(b, io_ty, "global"), &opts);
+    rocke_bn_gamma_beta_params(b, &Gamma, &Beta);
 
     memset(&opts, 0, sizeof opts);
     opts.noalias = true;
@@ -2783,13 +2900,8 @@ rocke_kernel_def_t*
     opts.writeonly_set = true;
     opts.align = 16;
     opts.align_set = true;
-    Y = rocke_b_param(b, "Y", rocke_ptr_type(b, io_ty, "global"), &opts);
-
-    memset(&opts, 0, sizeof opts);
-    opts.noalias = true;
-    opts.noalias_set = true;
-    RunningMean = rocke_b_param(b, "RunningMean", rocke_ptr_type(b, rocke_f32(), "global"), &opts);
-    RunningVar = rocke_b_param(b, "RunningVar", rocke_ptr_type(b, rocke_f32(), "global"), &opts);
+    Y = rocke_b_param(b, "Y", rocke_ptr_type(b, out_ty, "global"), &opts);
+    rocke_bn_stat_ptr_params(b, &stat);
 
     (void)rocke_b_param(b, "N", rocke_i32(), NULL);
     (void)rocke_b_param(b, "C", rocke_i32(), NULL);
@@ -2804,7 +2916,7 @@ rocke_kernel_def_t*
     shape2[0] = N * C;
     shape2[1] = HW;
     rocke_make_naive_tensor_view_packed(&x_view, X, shape2, 2, io_ty);
-    rocke_make_naive_tensor_view_packed(&y_view, Y, shape2, 2, io_ty);
+    rocke_make_naive_tensor_view_packed(&y_view, Y, shape2, 2, out_ty);
 
     ldsshape[0] = BS;
     rocke_make_lds_view(b, &lds_mean_v, rocke_f32(), ldsshape, 1, "lds_mean", NULL);
@@ -2893,46 +3005,18 @@ rocke_kernel_def_t*
 
         {
             rocke_if_t iff = rocke_b_scf_if(b, rocke_b_cmp_eq(b, tid, rocke_b_const_i32(b, 0)));
-            rocke_value_t* old_mean;
-            rocke_value_t* old_var;
-            rocke_value_t* one_minus_mom;
-            rocke_value_t* new_running_mean;
-            rocke_value_t* new_running_var;
 
             rocke_b_region_enter(b, iff.then_region);
-            old_mean = rocke_b_global_load_f32(b, RunningMean, channel, 4);
-            old_var = rocke_b_global_load_f32(b, RunningVar, channel, 4);
-            one_minus_mom = rocke_b_fsub(b, rocke_b_const_f32(b, 1.0), momentum);
             {
-                rocke_value_t* term_a = rocke_b_fmul(b, one_minus_mom, old_mean);
-                rocke_value_t* term_b = rocke_b_fmul(b, momentum, mean);
-                new_running_mean = rocke_b_fadd(b, term_a, term_b);
+                rocke_value_t* full_count = rocke_b_const_f32(b, (double)N * (double)HW);
+                rocke_bn_emit_stat_outputs(b, &stat, channel, mean, var, full_count, eps, momentum);
             }
-            {
-                /* RunningVar tracks the unbiased (Bessel-corrected) variance,
-                 * matching PyTorch/MIOpen training semantics; `var` itself
-                 * stays the biased Welford variance used for normalization
-                 * (inv_std below). The merged element count for this channel
-                 * is the full compile-time-known N*HW (the split-kernel merge
-                 * only returns (mean, var), not the merged count). */
-                rocke_value_t* full_count = rocke_b_const_f32(b, (double)(N * HW));
-                rocke_value_t* count_sub1 = rocke_b_fsub(b, full_count, rocke_b_const_f32(b, 1.0));
-                rocke_value_t* one_const = rocke_b_const_f32(b, 1.0);
-                rocke_value_t* count_minus_1 = rocke_b_fmax(b, count_sub1, one_const);
-                rocke_value_t* var_unbiased
-                    = rocke_b_fmul(b, var, rocke_b_fdiv(b, full_count, count_minus_1));
-                rocke_value_t* term_a = rocke_b_fmul(b, one_minus_mom, old_var);
-                rocke_value_t* term_b = rocke_b_fmul(b, momentum, var_unbiased);
-                new_running_var = rocke_b_fadd(b, term_a, term_b);
-            }
-            rocke_b_global_store(b, RunningMean, channel, new_running_mean, 1);
-            rocke_b_global_store(b, RunningVar, channel, new_running_var, 1);
             rocke_b_region_leave(b);
         }
 
-        inv_std = rocke_b_rsqrt(b, rocke_b_fadd(b, var, eps));
-        gamma_v = rocke_b_load_scalar_as_f32(b, Gamma, channel, spec->dtype);
-        beta_v = rocke_b_load_scalar_as_f32(b, Beta, channel, spec->dtype);
+        inv_std = rocke_bn_inv_std(b, false, var, eps);
+        gamma_v = rocke_b_global_load_f32(b, Gamma, channel, 4);
+        beta_v = rocke_b_global_load_f32(b, Beta, channel, 4);
         scale = rocke_b_fmul(b, inv_std, gamma_v);
 
         for(n = 0; n < N; ++n)
@@ -2976,7 +3060,7 @@ rocke_kernel_def_t*
                 x_raw = rocke_b_load_scalar_as_f32(b, X, flat, spec->dtype);
                 y_val
                     = rocke_b_fadd(b, rocke_b_fmul(b, rocke_b_fsub(b, x_raw, mean), scale), beta_v);
-                rocke_b_store_scalar_from_f32(b, Y, flat, y_val, spec->dtype);
+                rocke_b_store_scalar_from_f32(b, Y, flat, y_val, out_dt);
                 rocke_b_region_leave(b);
             }
         }
@@ -3054,6 +3138,8 @@ rocke_batchnorm2d_flat_infer_spec_t rocke_batchnorm2d_flat_infer_spec_default(vo
     s.unroll = 1;
     s.aligned = true;
     s.dtype = "f16";
+    s.out_dtype = "";
+    s.stat_form = "var_eps";
     s.wave_size = 64;
     s.name = "rocke_batchnorm2d_flat_infer";
     return s;
@@ -3069,7 +3155,8 @@ int rocke_batchnorm2d_flat_infer_tile_elems(const rocke_batchnorm2d_flat_infer_s
 }
 
 /* kernel_name_join(name, dtype, f"b{bs}", f"v{vec}", f"u{unroll}",
- *                  flags={"al": aligned, "dyn": True}) */
+ *                  flags={"al": aligned, "ivar": stat_form == "inv_var",
+ *                         "dyn": True, **bn_out_name_flag(self)}) */
 rocke_status_t rocke_batchnorm2d_flat_infer_kernel_name(
     const rocke_batchnorm2d_flat_infer_spec_t* spec, char* out, size_t out_cap)
 {
@@ -3077,8 +3164,9 @@ rocke_status_t rocke_batchnorm2d_flat_infer_kernel_name(
     char part_v[32];
     char part_u[32];
     const char* parts[4];
-    const char* flag_names[2];
-    int flag_on[2];
+    const char* flag_names[4];
+    int flag_on[4];
+    char out_flag[16];
 
     if(spec == NULL || out == NULL)
     {
@@ -3093,9 +3181,14 @@ rocke_status_t rocke_batchnorm2d_flat_infer_kernel_name(
     parts[3] = part_u;
     flag_names[0] = "al";
     flag_on[0] = spec->aligned ? 1 : 0;
-    flag_names[1] = "dyn";
-    flag_on[1] = 1;
-    return rocke_kernel_name_join(spec->name, parts, 4, flag_names, flag_on, 2, out, out_cap, NULL);
+    flag_names[1] = "ivar";
+    flag_on[1] = rocke_bn_stat_form_is_inv_var(spec->stat_form) ? 1 : 0;
+    flag_names[2] = "dyn";
+    flag_on[2] = 1;
+    flag_on[3]
+        = rocke_bn_out_name_flag(spec->dtype, spec->out_dtype, true, out_flag, sizeof out_flag);
+    flag_names[3] = out_flag;
+    return rocke_kernel_name_join(spec->name, parts, 4, flag_names, flag_on, 4, out, out_cap, NULL);
 }
 
 bool rocke_batchnorm2d_is_valid_flat_infer_spec(const rocke_batchnorm2d_flat_infer_spec_t* spec,
@@ -3104,6 +3197,7 @@ bool rocke_batchnorm2d_is_valid_flat_infer_spec(const rocke_batchnorm2d_flat_inf
                                                 size_t reason_cap)
 {
     char msg[96];
+    const char* why;
     (void)arch;
     if(reason != NULL && reason_cap > 0)
     {
@@ -3117,6 +3211,14 @@ bool rocke_batchnorm2d_is_valid_flat_infer_spec(const rocke_batchnorm2d_flat_inf
     if(!rocke_bn_wave_size_ok(spec->wave_size))
     {
         bn_set_reason(reason, reason_cap, "wave_size must be a positive power of two");
+        return false;
+    }
+    why = rocke_bn_out_dtype_error(spec->dtype, spec->out_dtype);
+    if(why == NULL)
+        why = rocke_bn_stat_form_error(false, spec->stat_form);
+    if(why != NULL)
+    {
+        bn_set_reason(reason, reason_cap, why);
         return false;
     }
     if(spec->dtype == NULL || (strcmp(spec->dtype, "f16") != 0 && strcmp(spec->dtype, "bf16") != 0))
@@ -3246,9 +3348,10 @@ typedef struct bn_flat_ctx
     rocke_value_t* X;
     rocke_value_t* Gamma;
     rocke_value_t* Beta;
-    rocke_value_t* RunningMean;
-    rocke_value_t* RunningVar;
+    rocke_value_t* MeanIn;
+    rocke_value_t* VarIn;
     rocke_value_t* eps;
+    bool inv_var_form;
 } bn_flat_ctx_t;
 
 /* Python scale_shift(ch) closure. */
@@ -3258,11 +3361,11 @@ static void bn_flat_scale_shift(rocke_ir_builder_t* b,
                                 rocke_value_t** out_sc,
                                 rocke_value_t** out_sh)
 {
-    rocke_value_t* mean = rocke_b_global_load_f32(b, ctx->RunningMean, ch, 4);
-    rocke_value_t* var = rocke_b_global_load_f32(b, ctx->RunningVar, ch, 4);
-    rocke_value_t* g = rocke_b_load_scalar_as_f32(b, ctx->Gamma, ch, ctx->spec->dtype);
-    rocke_value_t* bt = rocke_b_load_scalar_as_f32(b, ctx->Beta, ch, ctx->spec->dtype);
-    rocke_value_t* sc = rocke_b_fmul(b, rocke_b_rsqrt(b, rocke_b_fadd(b, var, ctx->eps)), g);
+    rocke_value_t* mean = rocke_b_global_load_f32(b, ctx->MeanIn, ch, 4);
+    rocke_value_t* var = rocke_b_global_load_f32(b, ctx->VarIn, ch, 4);
+    rocke_value_t* g = rocke_b_global_load_f32(b, ctx->Gamma, ch, 4);
+    rocke_value_t* bt = rocke_b_global_load_f32(b, ctx->Beta, ch, 4);
+    rocke_value_t* sc = rocke_b_fmul(b, rocke_bn_inv_std(b, ctx->inv_var_form, var, ctx->eps), g);
     rocke_value_t* ms = rocke_b_fmul(b, mean, sc);
     *out_sc = sc;
     *out_sh = rocke_b_fsub(b, bt, ms);
@@ -3295,10 +3398,13 @@ rocke_kernel_def_t*
                                        const rocke_batchnorm2d_flat_infer_spec_t* spec)
 {
     const rocke_type_t* io_ty;
+    const rocke_type_t* out_ty;
+    const char* out_dt;
+    bool inv_var_form;
     int BS, VEC, U, u, i;
     rocke_param_opts_t opts;
-    rocke_value_t *X, *Gamma, *Beta, *Y, *RunningMean, *RunningVar;
-    rocke_value_t *p_n, *p_c, *p_h, *p_w, *eps;
+    rocke_value_t *X, *Gamma, *Beta, *Y, *MeanIn, *VarIn;
+    rocke_value_t *p_n, *p_c, *p_h, *p_w, *eps = NULL;
     rocke_value_t *HW, *total, *tid, *tile_base, *last_start, *c_last;
     bn_flat_ctx_t ctx;
     bn_flat_group_t* groups;
@@ -3318,6 +3424,13 @@ rocke_kernel_def_t*
     {
         return NULL;
     }
+    out_dt = rocke_bn_out_dtype(spec->dtype, spec->out_dtype);
+    out_ty = rocke_b_io_ir_type(b, out_dt);
+    if(out_ty == NULL)
+    {
+        return NULL;
+    }
+    inv_var_form = rocke_bn_stat_form_is_inv_var(spec->stat_form);
     BS = spec->block_size;
     VEC = spec->vec;
     U = spec->unroll;
@@ -3326,20 +3439,16 @@ rocke_kernel_def_t*
 
     opts = bn_opts(true, false, 16);
     X = rocke_b_param(b, "X", rocke_ptr_type(b, io_ty, "global"), &opts);
-    Gamma = rocke_b_param(b, "Gamma", rocke_ptr_type(b, io_ty, "global"), &opts);
-    Beta = rocke_b_param(b, "Beta", rocke_ptr_type(b, io_ty, "global"), &opts);
+    rocke_bn_gamma_beta_params(b, &Gamma, &Beta);
     opts = bn_opts(false, true, 16);
-    Y = rocke_b_param(b, "Y", rocke_ptr_type(b, io_ty, "global"), &opts);
-    opts = bn_opts(false, false, 0);
-    RunningMean = rocke_b_param(b, "RunningMean", rocke_ptr_type(b, rocke_f32(), "global"), &opts);
-    RunningVar = rocke_b_param(b, "RunningVar", rocke_ptr_type(b, rocke_f32(), "global"), &opts);
+    Y = rocke_b_param(b, "Y", rocke_ptr_type(b, out_ty, "global"), &opts);
+    rocke_bn_infer_stat_params(b, spec->stat_form, &MeanIn, &VarIn);
     p_n = rocke_b_param(b, "N", rocke_i32(), NULL);
     p_c = rocke_b_param(b, "C", rocke_i32(), NULL);
     p_h = rocke_b_param(b, "H", rocke_i32(), NULL);
     p_w = rocke_b_param(b, "W", rocke_i32(), NULL);
-    eps = rocke_b_param(b, "eps", rocke_f32(), NULL);
-    /* unused in inference; kept for the shared kernarg layout */
-    (void)rocke_b_param(b, "momentum", rocke_f32(), NULL);
+    if(!inv_var_form)
+        eps = rocke_b_param(b, "eps", rocke_f32(), NULL);
 
     HW = rocke_b_mul(b, p_h, p_w);
     total = rocke_b_mul(b, rocke_b_mul(b, p_n, p_c), HW);
@@ -3356,9 +3465,10 @@ rocke_kernel_def_t*
     ctx.X = X;
     ctx.Gamma = Gamma;
     ctx.Beta = Beta;
-    ctx.RunningMean = RunningMean;
-    ctx.RunningVar = RunningVar;
+    ctx.MeanIn = MeanIn;
+    ctx.VarIn = VarIn;
     ctx.eps = eps;
+    ctx.inv_var_form = inv_var_form;
 
     groups = (bn_flat_group_t*)calloc((size_t)U, sizeof(bn_flat_group_t));
     if(groups == NULL)
@@ -3425,11 +3535,11 @@ rocke_kernel_def_t*
             rocke_b_region_enter(b, iff.then_region);
             if(VEC == 1)
             {
-                rocke_b_store_scalar_from_f32(b, Y, g->es, ys[0], spec->dtype);
+                rocke_b_store_scalar_from_f32(b, Y, g->es, ys[0], out_dt);
             }
             else
             {
-                rocke_value_t* packed = rocke_b_pack_f32_to(b, ys, VEC, spec->dtype);
+                rocke_value_t* packed = rocke_b_pack_f32_to(b, ys, VEC, out_dt);
                 rocke_b_store_vec(b, Y, g->es, packed, VEC);
             }
             rocke_b_region_leave(b);
@@ -3479,8 +3589,8 @@ rocke_batchnorm2d_split_dyn_spec_t rocke_batchnorm2d_split_dyn_spec_default(void
     s.block_size = 256;
     s.vec = 8;
     s.dtype = "f16";
+    s.out_dtype = "";
     s.fast_reduce = false;
-    s.save_mean_invstd = true;
     s.wave_size = 64;
     s.dynamic = true;
     s.name = "rocke_batchnorm2d_splitdyn";
@@ -3495,8 +3605,9 @@ rocke_status_t rocke_batchnorm2d_split_dyn_kernel_name(
     char part_b[32];
     char part_v[32];
     const char* parts[5];
-    const char* flag_names[1];
-    int flag_on[1];
+    const char* flag_names[2];
+    int flag_on[2];
+    char out_flag[16];
 
     if(spec == NULL || out == NULL)
     {
@@ -3511,7 +3622,11 @@ rocke_status_t rocke_batchnorm2d_split_dyn_kernel_name(
     parts[4] = "dyn";
     flag_names[0] = "fr";
     flag_on[0] = spec->fast_reduce ? 1 : 0;
-    return rocke_kernel_name_join(spec->name, parts, 5, flag_names, flag_on, 1, out, out_cap, NULL);
+    /* The forward reduce kind reads no Y (Python reduce_uses_out = False). */
+    flag_on[1] = rocke_bn_out_name_flag(
+        spec->dtype, spec->out_dtype, strcmp(parts[3], "reduce") != 0, out_flag, sizeof out_flag);
+    flag_names[1] = out_flag;
+    return rocke_kernel_name_join(spec->name, parts, 5, flag_names, flag_on, 2, out, out_cap, NULL);
 }
 
 /* Per-CTA element counts ride in f32 partial counts: stay below 2**24. */
@@ -3609,6 +3724,12 @@ bool rocke_batchnorm2d_is_valid_split_dyn_spec(const rocke_batchnorm2d_split_dyn
     if(!rocke_bn_wave_size_ok(spec->wave_size))
     {
         bn_set_reason(reason, reason_cap, "wave_size must be a positive power of two");
+        return false;
+    }
+    why = rocke_bn_out_dtype_error(spec->dtype, spec->out_dtype);
+    if(why != NULL)
+    {
+        bn_set_reason(reason, reason_cap, why);
         return false;
     }
     if(arch == NULL)
@@ -3960,10 +4081,12 @@ rocke_kernel_def_t*
                                             const rocke_batchnorm2d_split_dyn_spec_t* spec)
 {
     const rocke_type_t* io_ty;
+    const rocke_type_t* out_ty;
+    const char* out_dt;
     int BS, VEC, tc;
     rocke_param_opts_t opts;
-    rocke_value_t *X, *Workspace, *Gamma, *Beta, *Y, *RunningMean, *RunningVar;
-    rocke_value_t *Mean = NULL, *InvStd = NULL;
+    rocke_value_t *X, *Workspace, *Gamma, *Beta, *Y;
+    rocke_bn_stat_ptrs_t stat;
     rocke_value_t *p_n, *p_c, *p_h, *p_w, *eps, *momentum, *p_nch, *p_hwch, *p_sh, *p_sn;
     rocke_value_t *HW, *tid, *channel;
     rocke_value_t* lds[3];
@@ -3994,6 +4117,12 @@ rocke_kernel_def_t*
     {
         return NULL;
     }
+    out_dt = rocke_bn_out_dtype(spec->dtype, spec->out_dtype);
+    out_ty = rocke_b_io_ir_type(b, out_dt);
+    if(out_ty == NULL)
+    {
+        return NULL;
+    }
     BS = spec->block_size;
     VEC = spec->vec;
 
@@ -4003,20 +4132,10 @@ rocke_kernel_def_t*
     X = rocke_b_param(b, "X", rocke_ptr_type(b, io_ty, "global"), &opts);
     opts = bn_opts(true, false, 0);
     Workspace = rocke_b_param(b, "Workspace", rocke_ptr_type(b, rocke_f32(), "global"), &opts);
-    opts = bn_opts(true, false, 16);
-    Gamma = rocke_b_param(b, "Gamma", rocke_ptr_type(b, io_ty, "global"), &opts);
-    Beta = rocke_b_param(b, "Beta", rocke_ptr_type(b, io_ty, "global"), &opts);
+    rocke_bn_gamma_beta_params(b, &Gamma, &Beta);
     opts = bn_opts(false, true, 16);
-    Y = rocke_b_param(b, "Y", rocke_ptr_type(b, io_ty, "global"), &opts);
-    opts = bn_opts(false, false, 0);
-    RunningMean = rocke_b_param(b, "RunningMean", rocke_ptr_type(b, rocke_f32(), "global"), &opts);
-    RunningVar = rocke_b_param(b, "RunningVar", rocke_ptr_type(b, rocke_f32(), "global"), &opts);
-    if(spec->save_mean_invstd)
-    {
-        opts = bn_opts(false, true, 0);
-        Mean = rocke_b_param(b, "Mean", rocke_ptr_type(b, io_ty, "global"), &opts);
-        InvStd = rocke_b_param(b, "InvStd", rocke_ptr_type(b, io_ty, "global"), &opts);
-    }
+    Y = rocke_b_param(b, "Y", rocke_ptr_type(b, out_ty, "global"), &opts);
+    rocke_bn_stat_ptr_params(b, &stat);
     p_n = rocke_b_param(b, "N", rocke_i32(), NULL);
     p_c = rocke_b_param(b, "C", rocke_i32(), NULL);
     p_h = rocke_b_param(b, "H", rocke_i32(), NULL);
@@ -4038,7 +4157,7 @@ rocke_kernel_def_t*
     row_stride[0] = rocke_stride_value(HW);
     row_stride[1] = rocke_stride_imm(1);
     rocke_make_global_view(&x_view, X, shape2, 2, io_ty, row_stride);
-    rocke_make_global_view(&y_view, Y, shape2, 2, io_ty, row_stride);
+    rocke_make_global_view(&y_view, Y, shape2, 2, out_ty, row_stride);
     bn_split_dyn_lds(b, BS, lds);
 
     /* Merge this channel's partials: thread t owns split slot t. */
@@ -4071,42 +4190,24 @@ rocke_kernel_def_t*
         rocke_if_t iff = rocke_b_scf_if(b, owner);
         rocke_b_region_enter(b, iff.then_region);
         {
-            rocke_value_t* old_mean = rocke_b_global_load_f32(b, RunningMean, channel, 4);
-            rocke_value_t* old_var = rocke_b_global_load_f32(b, RunningVar, channel, 4);
-            rocke_value_t* one_minus_mom = rocke_b_fsub(b, rocke_b_const_f32(b, 1.0), momentum);
-            rocke_value_t* mean_term1 = rocke_b_fmul(b, one_minus_mom, old_mean);
-            rocke_value_t* mean_term2 = rocke_b_fmul(b, momentum, mean);
-            rocke_value_t* new_running_mean = rocke_b_fadd(b, mean_term1, mean_term2);
             rocke_value_t* m_total = rocke_b_sitofp_f32(b, rocke_b_mul(b, p_n, HW));
-            rocke_value_t* m_minus_1 = rocke_b_fsub(b, m_total, rocke_b_const_f32(b, 1.0));
-            rocke_value_t* m_den = rocke_b_fmax(b, m_minus_1, rocke_b_const_f32(b, 1.0));
-            rocke_value_t* unbias = rocke_b_fdiv(b, m_total, m_den);
-            rocke_value_t* var_term1 = rocke_b_fmul(b, one_minus_mom, old_var);
-            rocke_value_t* var_unb = rocke_b_fmul(b, var, unbias);
-            rocke_value_t* var_term2 = rocke_b_fmul(b, momentum, var_unb);
-            rocke_value_t* new_running_var = rocke_b_fadd(b, var_term1, var_term2);
-            rocke_b_global_store(b, RunningMean, channel, new_running_mean, 1);
-            rocke_b_global_store(b, RunningVar, channel, new_running_var, 1);
-            if(spec->save_mean_invstd)
-            {
-                rocke_value_t* inv_std_save = rocke_b_rsqrt(b, rocke_b_fadd(b, var, eps));
-                rocke_b_store_scalar_from_f32(b, Mean, channel, mean, spec->dtype);
-                rocke_b_store_scalar_from_f32(b, InvStd, channel, inv_std_save, spec->dtype);
-            }
+            rocke_bn_emit_stat_outputs(b, &stat, channel, mean, var, m_total, eps, momentum);
         }
         rocke_b_region_leave(b);
     }
 
-    inv_std = rocke_b_rsqrt(b, rocke_b_fadd(b, var, eps));
-    gamma_v = rocke_b_load_scalar_as_f32(b, Gamma, channel, spec->dtype);
-    beta_v = rocke_b_load_scalar_as_f32(b, Beta, channel, spec->dtype);
+    inv_std = rocke_bn_inv_std(b, false, var, eps);
+    gamma_v = rocke_b_global_load_f32(b, Gamma, channel, 4);
+    beta_v = rocke_b_global_load_f32(b, Beta, channel, 4);
     scale = rocke_b_fmul(b, inv_std, gamma_v);
 
     trip_count = rocke_b_div(b, g.seg_len, rocke_b_const_i32(b, BS * VEC));
     main_elems = rocke_b_mul(b, trip_count, rocke_b_const_i32(b, BS * VEC));
 
     {
-        rocke_for_t outer_for = rocke_b_scf_for(b, g.n_lo, g.n_hi, rocke_b_const_i32(b, 1), "n1");
+        /* A null Y (statistics-only launch) skips the write loop. */
+        rocke_value_t* n_end = rocke_b_select(b, rocke_bn_ptr_nonnull(b, Y), g.n_hi, g.n_lo);
+        rocke_for_t outer_for = rocke_b_scf_for(b, g.n_lo, n_end, rocke_b_const_i32(b, 1), "n1");
         rocke_b_region_enter(b, outer_for.body);
         {
             rocke_value_t* n_iv = outer_for.iv;
@@ -4148,7 +4249,7 @@ rocke_kernel_def_t*
                     rocke_value_t* x_raw = rocke_b_load_scalar_as_f32(b, X, flat, spec->dtype);
                     rocke_value_t* y_val = rocke_b_fadd(
                         b, rocke_b_fmul(b, rocke_b_fsub(b, x_raw, mean), scale), beta_v);
-                    rocke_b_store_scalar_from_f32(b, Y, flat, y_val, spec->dtype);
+                    rocke_b_store_scalar_from_f32(b, Y, flat, y_val, out_dt);
                 }
                 rocke_b_region_leave(b);
             }

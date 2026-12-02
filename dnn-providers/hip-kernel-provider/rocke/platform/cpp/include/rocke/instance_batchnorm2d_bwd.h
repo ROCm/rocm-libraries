@@ -51,6 +51,7 @@ typedef struct rocke_batchnorm2d_bwd_spec
     int block_size; /* default 256 */
     int vec; /* default 4 */
     const char* dtype; /* default "f16" ("f16"|"bf16"|"f32") */
+    const char* out_dtype; /* default "" (= dtype); dY stream dtype */
     int channels_per_block; /* default 1 */
     int n_groups; /* default 1 */
     bool fast_reduce; /* default false */
@@ -93,15 +94,15 @@ rocke_kernel_def_t*
 /* ------------------------------------------------- split backward pair (B2)
  *
  * Mirror of Python BatchNorm2DBwdSplitSpec (a BatchNorm2DSplitDynSpec with
- * its own kernel-name prefix). save_mean_invstd / dynamic are carried for
- * field parity; neither changes the backward IR. */
+ * its own kernel-name prefix). dynamic is carried for field parity; it
+ * does not change the backward IR. */
 typedef struct rocke_batchnorm2d_bwd_split_spec
 {
     int block_size; /* default 256 */
     int vec; /* default 8 */
     const char* dtype; /* default "f16" ("f16"|"bf16"|"f32") */
+    const char* out_dtype; /* default "" (= dtype); dY stream dtype */
     bool fast_reduce; /* default false */
-    bool save_mean_invstd; /* default true */
     int wave_size; /* default 64 */
     bool dynamic; /* default true */
     const char* name; /* default "rocke_batchnorm2d_bwd_splitdyn" */

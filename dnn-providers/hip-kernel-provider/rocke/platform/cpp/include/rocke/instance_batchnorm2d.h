@@ -11,9 +11,12 @@
  *     inv_std[c] = 1 / sqrt(var[c] + eps)
  *     Y[n,c,h,w] = (X[n,c,h,w] - mean[c]) * inv_std[c] * gamma[c] + beta[c]
  *
- * training=true additionally updates RunningMean/RunningVar with the usual
- * EMA (running = (1-momentum)*running + momentum*batch_stat); training=false
- * skips the reduction and normalises with the caller-supplied running stats.
+ * training=true additionally updates the running statistics
+ * (RunningMean{In,Out} / RunningVar{In,Out}, optional at run time) with the
+ * usual EMA (running = (1-momentum)*running + momentum*batch_stat) and stores
+ * the optional saved statistics; training=false skips the reduction and
+ * normalises with the caller's Mean and Var (or InvVar, see stat_form). All
+ * per-channel parameters and statistics are f32.
  *
  * See the Python module's docstring for why this is its own family (not a
  * third `kind` in dispatch/families/norm.py), why the layout is NCHW, and
@@ -60,8 +63,11 @@ typedef struct rocke_batchnorm2d_spec
     int block_size; /* default 256                       */
     int vec; /* default 4                         */
     const char* dtype; /* default "f16" ("f16"|"bf16"|"f32") */
+    const char* out_dtype; /* default "" (= dtype); Y stream dtype, "f32"
+                            * with an f16 / bf16 dtype is a mixed spec   */
     bool training; /* default true                      */
-    bool save_mean_invstd; /* default false                     */
+    const char* stat_form; /* default "var_eps" ("var_eps"|"inv_var"),
+                            * inference only                             */
     int channels_per_block; /* default 1 (byte-identical when 1) */
     int n_groups; /* default 1 (byte-identical when 1) */
     bool fast_reduce; /* default false (byte-identical when false) */
@@ -142,8 +148,8 @@ rocke_status_t rocke_batchnorm2d_lower_to_llvm(const rocke_batchnorm2d_spec_t* s
  * large-H*W/small-C shapes where one CTA per channel leaves most CUs idle.
  * See the Python module's "Cross-CTA spatial-split reduction" section for
  * the full design rationale (why this needs two kernels, not an atomic
- * epilogue). Deliberately standalone (no dispatch/KernelCandidate wiring,
- * no save_mean_invstd) -- see that section's docstring for scope notes. */
+ * epilogue). Deliberately standalone (no dispatch/KernelCandidate wiring)
+ * -- see that section's docstring for scope notes. */
 typedef struct rocke_batchnorm2d_split_spec
 {
     int n;
@@ -154,6 +160,7 @@ typedef struct rocke_batchnorm2d_split_spec
     int block_size; /* default 256 */
     int vec; /* default 4   */
     const char* dtype; /* default "f16" ("f16"|"bf16") */
+    const char* out_dtype; /* default "" (= dtype); Y stream dtype */
     int channels_per_block; /* default 1 */
     bool fast_reduce; /* default false */
     int wave_size; /* default 64 */
@@ -221,9 +228,8 @@ rocke_kernel_def_t*
  * build_batchnorm2d_flat_infer: an AOT-generic inference kernel gridded over
  * the flat N*C*H*W element space (see the Python "Flat elementwise
  * inference" section). The Python dataclass also carries interface-parity
- * fields (training, save_mean_invstd, dynamic, channels_per_block, n_groups,
- * fast_reduce) for its host-side launch code; they never reach the IR and
- * are not mirrored. */
+ * fields (training, dynamic, channels_per_block, n_groups, fast_reduce) for
+ * its host-side launch code; they never reach the IR and are not mirrored. */
 typedef struct rocke_batchnorm2d_flat_infer_spec
 {
     int block_size; /* default 256 */
@@ -231,6 +237,8 @@ typedef struct rocke_batchnorm2d_flat_infer_spec
     int unroll; /* default 1 */
     bool aligned; /* default true */
     const char* dtype; /* default "f16" ("f16"|"bf16") */
+    const char* out_dtype; /* default "" (= dtype); Y stream dtype */
+    const char* stat_form; /* default "var_eps" ("var_eps"|"inv_var") */
     int wave_size; /* default 64 */
     const char* name; /* default "rocke_batchnorm2d_flat_infer" */
 } rocke_batchnorm2d_flat_infer_spec_t;
@@ -286,8 +294,8 @@ typedef struct rocke_batchnorm2d_split_dyn_spec
     int block_size; /* default 256 */
     int vec; /* default 8 */
     const char* dtype; /* default "f16" ("f16"|"bf16"|"f32") */
+    const char* out_dtype; /* default "" (= dtype); Y stream dtype of apply */
     bool fast_reduce; /* default false */
-    bool save_mean_invstd; /* default true */
     int wave_size; /* default 64 */
     bool dynamic; /* default true (interface parity; always dynamic) */
     const char* name; /* default "rocke_batchnorm2d_splitdyn" */

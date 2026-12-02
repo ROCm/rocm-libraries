@@ -44,8 +44,8 @@ typedef struct rocke_batchnorm2d_ro_spec
     int vec; /* default 8                          */
     int regs; /* default 16 (vectors held per thread) */
     const char* dtype; /* default "f16" ("f16"|"bf16"|"f32") */
+    const char* out_dtype; /* default "" (= dtype); Y / dY stream dtype  */
     bool fast_reduce; /* default false                      */
-    bool save_mean_invstd; /* default true                       */
     int wave_size; /* default 64                         */
     const char* name; /* default "rocke_batchnorm2d_ro"     */
 } rocke_batchnorm2d_ro_spec_t;

@@ -13,7 +13,7 @@ from rocke.instances.common.batchnorm2d import BatchNorm2DMcwSpec, build_batchno
 
 from _emit_common import run_emit
 
-# (mode, waves, cpw, npw, slots, vec, dtype)
+# (mode, waves, cpw, npw, slots, vec, dtype[, out_dtype])
 CONFIGS = [
     ("train", 2, 1, 8, 1, 4, "f16"),  # 0
     ("train", 1, 1, 8, 1, 4, "f16"),  # 1
@@ -38,15 +38,27 @@ CONFIGS = [
     ("bwd", 1, 1, 2, 16, 1, "f32"),  # 20 f32
     ("train", 1, 4, 2, 8, 4, "f32"),  # 21 f32
     ("bwd", 1, 2, 2, 16, 1, "f32"),  # 22 f32
+    ("train", 2, 1, 8, 1, 4, "f16", "f32"),  # 23 f32 Y
+    ("bwd", 8, 1, 2, 1, 8, "bf16", "f32"),  # 24 f32 dY, v8
+    ("train", 4, 1, 32, 1, 1, "bf16", "f32"),  # 25 f32 Y, scalar
+    ("bwd", 4, 1, 32, 1, 1, "f16", "f32"),  # 26 f32 dY, scalar
 ]
 
 
 def _spec(idx):
     if not 0 <= idx < len(CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
-    mode, waves, cpw, npw, slots, vec, dtype = CONFIGS[idx]
+    mode, waves, cpw, npw, slots, vec, dtype = CONFIGS[idx][:7]
+    out_dtype = CONFIGS[idx][7] if len(CONFIGS[idx]) > 7 else ""
     return BatchNorm2DMcwSpec(
-        mode=mode, waves=waves, cpw=cpw, npw=npw, slots=slots, vec=vec, dtype=dtype
+        mode=mode,
+        waves=waves,
+        cpw=cpw,
+        npw=npw,
+        slots=slots,
+        vec=vec,
+        dtype=dtype,
+        out_dtype=out_dtype,
     )
 
 

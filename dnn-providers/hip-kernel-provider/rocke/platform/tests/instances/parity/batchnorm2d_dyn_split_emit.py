@@ -27,7 +27,12 @@ from rocke.core.ir_serialize import serialize
 from rocke.core.verify import verify
 
 
-# (kind, block_size, vec, dtype, fast_reduce, save_mean_invstd)
+# (kind, block_size, vec, dtype, fast_reduce, legacy_smv[, out_dtype])
+#
+# legacy_smv: the former ``save_mean_invstd`` column. Saved statistics are now
+# runtime-optional outputs of the apply kernel (null ``SavedMean`` skips them),
+# so the column no longer selects a different kernel; indices 4 and 8 build the
+# same kernels as their ``legacy_smv=True`` twins. Kept so every index keeps its row.
 CONFIGS = [
     ("reduce", 256, 8, "f16", False, True),  # 0  defaults
     ("apply", 256, 8, "f16", False, True),  # 1  defaults
@@ -38,15 +43,20 @@ CONFIGS = [
     ("apply", 128, 4, "f32", False, True),  # 6  f32
     ("reduce", 256, 2, "f32", True, True),  # 7  f32 vec 2 + fast_reduce
     ("apply", 256, 2, "f32", True, False),  # 8  f32 vec 2 + fast_reduce, no smv
+    ("apply", 256, 8, "f16", False, True, "f32"),  # 9  f32 Y (mixed apply)
+    ("reduce", 256, 8, "f16", False, True, "f32"),  # 10 mixed spec: same-dtype reduce
+    ("apply", 512, 4, "bf16", True, True, "f32"),  # 11 f32 Y + fast_reduce
 ]
 
 
 def _spec_and_kind(idx: int):
     if idx < 0 or idx >= len(CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
-    kind, bs, v, dt, fr, smv = CONFIGS[idx]
+    cfg = CONFIGS[idx]
+    kind, bs, v, dt, fr, _legacy_smv = cfg[:6]
+    out_dtype = cfg[6] if len(cfg) > 6 else ""
     spec = BatchNorm2DSplitDynSpec(
-        block_size=bs, vec=v, dtype=dt, fast_reduce=fr, save_mean_invstd=smv
+        block_size=bs, vec=v, dtype=dt, fast_reduce=fr, out_dtype=out_dtype
     )
     return spec, kind
 

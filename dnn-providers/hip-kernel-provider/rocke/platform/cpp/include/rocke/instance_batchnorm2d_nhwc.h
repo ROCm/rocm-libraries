@@ -47,10 +47,14 @@ typedef struct rocke_batchnorm2d_nhwc_spec
     int tx; /* default 8 */
     int vec; /* default 8 */
     int unroll; /* default 4 */
-    const char* dtype; /* default "f16" ("f16"|"bf16") */
+    const char* dtype; /* default "f16" ("f16"|"bf16"|"f32") */
+    const char* out_dtype; /* default "" (= dtype); Y (train/infer) or dY
+                            * (bwd) stream dtype                         */
     int wave_size; /* default 64 */
     bool dynamic; /* default true */
     const char* name; /* default "rocke_batchnorm2d_nhwc" */
+    const char* stat_form; /* default "var_eps" ("var_eps"|"inv_var"),
+                            * mode "infer" only                          */
 } rocke_batchnorm2d_nhwc_spec_t;
 
 rocke_batchnorm2d_nhwc_spec_t rocke_batchnorm2d_nhwc_spec_default(void);

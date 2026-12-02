@@ -33,20 +33,55 @@ typedef struct
     int vec;
     int unroll;
     const char* dtype;
+    const char* out_dtype; /* NULL = "" (same as dtype) */
+    const char* stat_form; /* NULL = "var_eps" */
 } bn_nhwc_cfg_t;
 
 /* MUST match CONFIGS in batchnorm2d_nhwc_emit.py (index for index). */
 static const bn_nhwc_cfg_t CONFIGS[] = {
-    {"infer", "infer", 256, 4, 8, 2, "f16"},     {"infer", "infer", 256, 64, 4, 2, "bf16"},
-    {"infer", "infer", 256, 32, 8, 16, "f16"},   {"train", "fused", 256, 8, 8, 4, "f16"},
-    {"train", "fused", 1024, 16, 4, 4, "bf16"},  {"train", "reduce", 1024, 32, 2, 16, "bf16"},
-    {"train", "apply", 1024, 32, 2, 16, "bf16"}, {"train", "reduce", 512, 8, 8, 16, "f16"},
-    {"train", "apply", 512, 8, 8, 16, "f16"},    {"bwd", "fused", 512, 16, 2, 4, "f16"},
-    {"bwd", "fused", 1024, 8, 4, 4, "bf16"},     {"bwd", "reduce", 1024, 64, 4, 4, "bf16"},
-    {"bwd", "apply", 1024, 64, 4, 4, "bf16"},    {"bwd", "reduce", 512, 16, 8, 8, "f16"},
-    {"bwd", "apply", 512, 16, 8, 8, "f16"},      {"bwd", "reduce", 1024, 32, 2, 2, "bf16"},
-    {"bwd", "apply", 1024, 32, 2, 2, "bf16"},    {"train", "reduce", 256, 8, 4, 4, "bf16"},
+    {"infer", "infer", 256, 4, 8, 2, "f16"},
+    {"infer", "infer", 256, 64, 4, 2, "bf16"},
+    {"infer", "infer", 256, 32, 8, 16, "f16"},
+    {"train", "fused", 256, 8, 8, 4, "f16"},
+    {"train", "fused", 1024, 16, 4, 4, "bf16"},
+    {"train", "reduce", 1024, 32, 2, 16, "bf16"},
+    {"train", "apply", 1024, 32, 2, 16, "bf16"},
+    {"train", "reduce", 512, 8, 8, 16, "f16"},
+    {"train", "apply", 512, 8, 8, 16, "f16"},
+    {"bwd", "fused", 512, 16, 2, 4, "f16"},
+    {"bwd", "fused", 1024, 8, 4, 4, "bf16"},
+    {"bwd", "reduce", 1024, 64, 4, 4, "bf16"},
+    {"bwd", "apply", 1024, 64, 4, 4, "bf16"},
+    {"bwd", "reduce", 512, 16, 8, 8, "f16"},
+    {"bwd", "apply", 512, 16, 8, 8, "f16"},
+    {"bwd", "reduce", 1024, 32, 2, 2, "bf16"},
+    {"bwd", "apply", 1024, 32, 2, 2, "bf16"},
+    {"train", "reduce", 256, 8, 4, 4, "bf16"},
     {"train", "apply", 256, 8, 4, 4, "bf16"},
+    /* 19..41 f32 X, vec=1 (any C), fused small tensors, f32 Y / dY, inv_var */
+    {"infer", "infer", 256, 8, 4, 4, "f32"},
+    {"infer", "infer", 256, 32, 2, 4, "f32", "", "inv_var"},
+    {"infer", "infer", 256, 1, 1, 4, "f16"},
+    {"infer", "infer", 256, 16, 1, 4, "f32"},
+    {"infer", "infer", 256, 32, 8, 4, "bf16", "f32"},
+    {"infer", "infer", 256, 4, 8, 2, "f16", "", "inv_var"},
+    {"train", "fused", 256, 4, 4, 4, "f32"},
+    {"train", "reduce", 1024, 16, 4, 4, "f32"},
+    {"train", "apply", 1024, 16, 4, 4, "f32"},
+    {"train", "fused", 256, 1, 1, 4, "f16"},
+    {"train", "reduce", 256, 4, 1, 1, "bf16"},
+    {"train", "apply", 256, 4, 1, 1, "bf16"},
+    {"train", "apply", 512, 8, 8, 16, "f16", "f32"},
+    {"train", "reduce", 512, 8, 8, 16, "f16", "f32"},
+    {"train", "fused", 256, 8, 8, 4, "bf16", "f32"},
+    {"bwd", "fused", 256, 16, 4, 4, "f32"},
+    {"bwd", "reduce", 1024, 32, 2, 4, "f32"},
+    {"bwd", "apply", 1024, 32, 2, 4, "f32"},
+    {"bwd", "reduce", 256, 16, 1, 4, "f16"},
+    {"bwd", "apply", 256, 16, 1, 4, "f32"},
+    {"bwd", "fused", 256, 8, 8, 4, "f16", "f32"},
+    {"bwd", "reduce", 1024, 16, 4, 4, "bf16", "f32"},
+    {"bwd", "apply", 1024, 16, 4, 4, "bf16", "f32"},
 };
 
 #define NCFG ((int)(sizeof(CONFIGS) / sizeof(CONFIGS[0])))
@@ -85,6 +120,10 @@ int main(int argc, char** argv)
     spec.vec = cfg->vec;
     spec.unroll = cfg->unroll;
     spec.dtype = cfg->dtype;
+    if(cfg->out_dtype != NULL)
+        spec.out_dtype = cfg->out_dtype;
+    if(cfg->stat_form != NULL)
+        spec.stat_form = cfg->stat_form;
 
     rocke_ir_builder_t b;
     rocke_kernel_def_t* kernel = rocke_build_batchnorm2d_nhwc_new(&b, &spec, cfg->kind);

@@ -31,6 +31,8 @@ typedef struct
     int unroll;
     bool aligned;
     const char* dtype;
+    const char* out_dtype; /* NULL = "" (same as dtype) */
+    const char* stat_form; /* NULL = "var_eps" */
 } bn_flat_cfg_t;
 
 /* MUST match CONFIGS in batchnorm2d_flat_emit.py (index for index). */
@@ -42,6 +44,11 @@ static const bn_flat_cfg_t CONFIGS[] = {
     {1024, 1, 1, true, "f16"},
     {256, 8, 4, false, "f16"},
     {128, 1, 2, true, "bf16"},
+    {256, 8, 1, true, "f16", "f32"},
+    {512, 4, 2, false, "bf16", "f32"},
+    {256, 8, 1, true, "f16", "", "inv_var"},
+    {128, 1, 2, true, "bf16", "f32", "inv_var"},
+    {128, 2, 4, false, "f16", "", "inv_var"},
 };
 
 #define NCFG ((int)(sizeof(CONFIGS) / sizeof(CONFIGS[0])))
@@ -56,6 +63,10 @@ static int make_spec(int idx, rocke_batchnorm2d_flat_infer_spec_t* spec)
     spec->unroll = CONFIGS[idx].unroll;
     spec->aligned = CONFIGS[idx].aligned;
     spec->dtype = CONFIGS[idx].dtype;
+    if(CONFIGS[idx].out_dtype != NULL)
+        spec->out_dtype = CONFIGS[idx].out_dtype;
+    if(CONFIGS[idx].stat_form != NULL)
+        spec->stat_form = CONFIGS[idx].stat_form;
     return 0;
 }
 

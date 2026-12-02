@@ -18,8 +18,8 @@ from rocke.instances.common.batchnorm2d import (
     build_batchnorm2d_bwd_split_reduce,
 )
 
-# (kind, block_size, vec, dtype, channels_per_block, n_groups, fast_reduce)
-# channels_per_block / n_groups apply to kind "bwd" only.
+# (kind, block_size, vec, dtype, channels_per_block, n_groups, fast_reduce[, out_dtype])
+# channels_per_block / n_groups apply to kind "bwd" only; out_dtype is the dY dtype.
 CONFIGS = [
     ("bwd", 256, 4, "f16", 1, 1, False),  # 0 defaults
     ("bwd", 256, 4, "bf16", 1, 1, False),  # 1
@@ -45,6 +45,13 @@ CONFIGS = [
     ("apply", 256, 4, "f32", 1, 1, False),  # 21 f32
     ("reduce", 512, 2, "f32", 1, 1, True),  # 22 f32
     ("apply", 512, 2, "f32", 1, 1, True),  # 23 f32
+    ("bwd", 256, 4, "f16", 1, 1, False, "f32"),  # 24 f32 dY
+    ("bwd", 256, 8, "bf16", 1, 2, True, "f32"),  # 25 f32 dY, n_groups
+    ("bwd", 512, 2, "f16", 4, 1, True, "f32"),  # 26 f32 dY, channels_per_block
+    ("reduce", 256, 8, "f16", 1, 1, False, "f32"),  # 27 f32 dY
+    ("apply", 256, 8, "f16", 1, 1, False, "f32"),  # 28 f32 dY
+    ("reduce", 512, 4, "bf16", 1, 1, True, "f32"),  # 29 f32 dY
+    ("apply", 512, 4, "bf16", 1, 1, True, "f32"),  # 30 f32 dY
 ]
 
 
@@ -56,7 +63,8 @@ class _Sel:
 def _spec(idx: int):
     if idx < 0 or idx >= len(CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
-    kind, bs, vec, dt, cpb, ng, fr = CONFIGS[idx]
+    kind, bs, vec, dt, cpb, ng, fr = CONFIGS[idx][:7]
+    od = CONFIGS[idx][7] if len(CONFIGS[idx]) > 7 else ""
     if kind == "bwd":
         spec = BatchNorm2DBwdSpec(
             block_size=bs,
@@ -65,9 +73,12 @@ def _spec(idx: int):
             channels_per_block=cpb,
             n_groups=ng,
             fast_reduce=fr,
+            out_dtype=od,
         )
     else:
-        spec = BatchNorm2DBwdSplitSpec(block_size=bs, vec=vec, dtype=dt, fast_reduce=fr)
+        spec = BatchNorm2DBwdSplitSpec(
+            block_size=bs, vec=vec, dtype=dt, fast_reduce=fr, out_dtype=od
+        )
     return _Sel(kind, spec)
 
 

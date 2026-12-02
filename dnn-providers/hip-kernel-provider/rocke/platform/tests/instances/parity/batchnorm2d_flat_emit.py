@@ -22,7 +22,7 @@ from rocke.core.ir_serialize import serialize
 from rocke.core.verify import verify
 
 
-# (block_size, vec, unroll, aligned, dtype)
+# (block_size, vec, unroll, aligned, dtype[, out_dtype[, stat_form]])
 CONFIGS = [
     (256, 8, 1, True, "f16"),  # 0  defaults
     (256, 8, 1, True, "bf16"),  # 1
@@ -31,15 +31,29 @@ CONFIGS = [
     (1024, 1, 1, True, "f16"),  # 4  vec=1 (scalar load/store)
     (256, 8, 4, False, "f16"),  # 5  unaligned, vec 8, unroll 4
     (128, 1, 2, True, "bf16"),  # 6  vec=1, unroll 2
+    (256, 8, 1, True, "f16", "f32"),  # 7  f32 Y (two 16 B stores per thread)
+    (512, 4, 2, False, "bf16", "f32"),  # 8  unaligned, f32 Y
+    (256, 8, 1, True, "f16", "", "inv_var"),  # 9  inv_var statistic form
+    (128, 1, 2, True, "bf16", "f32", "inv_var"),  # 10 vec=1, f32 Y, inv_var
+    (128, 2, 4, False, "f16", "", "inv_var"),  # 11 unaligned, inv_var
 ]
 
 
 def _spec(idx: int) -> BatchNorm2DFlatInferSpec:
     if idx < 0 or idx >= len(CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
-    bs, v, u, al, dt = CONFIGS[idx]
+    cfg = CONFIGS[idx]
+    bs, v, u, al, dt = cfg[:5]
+    out_dtype = cfg[5] if len(cfg) > 5 else ""
+    stat_form = cfg[6] if len(cfg) > 6 else "var_eps"
     return BatchNorm2DFlatInferSpec(
-        block_size=bs, vec=v, unroll=u, aligned=al, dtype=dt
+        block_size=bs,
+        vec=v,
+        unroll=u,
+        aligned=al,
+        dtype=dt,
+        out_dtype=out_dtype,
+        stat_form=stat_form,
     )
 
 
