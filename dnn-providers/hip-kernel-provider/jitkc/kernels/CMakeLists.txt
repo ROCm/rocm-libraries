@@ -60,10 +60,4 @@ if(Python3_FOUND)
   endif()
 endif()
 
-if(WIN32)
-  # Python reads every text file as UTF-8 (kernels, descriptors, NOTES.md), as on Linux.
-  get_property(_tests DIRECTORY PROPERTY TESTS)
-  if(_tests)
-    set_property(TEST ${_tests} APPEND PROPERTY ENVIRONMENT "PYTHONUTF8=1")
-  endif()
-endif()
+jitkc_kernel_tree_test_environment()
