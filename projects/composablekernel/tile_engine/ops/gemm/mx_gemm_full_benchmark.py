@@ -65,15 +65,12 @@ def resolve_configs(configs, arch):
 
 
 def built_kernel_indices(configs, lib_paths, built_kernels):
-    """The built_kernels index of each config's kernel (None for a failed build), with
-    gfb.unique_built_kernels' key."""
-
-    def key(cfg, lib):
-        return str(lib.resolve()), tuple(sorted(getattr(cfg, "launch_env", {}).items()))
-
-    index = {key(cfg, lib): i for i, (cfg, lib) in enumerate(built_kernels)}
+    """The built_kernels index of each config's kernel (None for a failed build)."""
+    index = {
+        gfb.built_kernel_key(cfg, lib): i for i, (cfg, lib) in enumerate(built_kernels)
+    }
     return [
-        None if lib is None else index[key(cfg, lib)]
+        None if lib is None else index[gfb.built_kernel_key(cfg, lib)]
         for cfg, lib in zip(configs, lib_paths)
     ]
 

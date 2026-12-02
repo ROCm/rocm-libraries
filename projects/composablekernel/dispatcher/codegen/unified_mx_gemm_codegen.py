@@ -64,6 +64,7 @@ from gemm_validation_utils import (  # noqa: E402
     GEMM_MX_PIPELINES_BY_ARCH,
     is_tile_config_valid,
     load_mx_pipeline_extensions,
+    mx_default_epilogue,
     mx_pipeline_extension,
     mx_pipeline_reject_reason,
     validate_gemm_mx_warp_tile_combination,
@@ -102,14 +103,6 @@ ARCH_TRAITS = {
     "gfx1250": ("comp_tdm", "tdm"),
 }
 VALID_SCHEDULER = "intrawave"
-TDM_EPILOGUE_PIPELINES = ("comp_tdm", "comp_tdm_v2")
-
-
-def _default_epilogue(pipeline: str) -> str:
-    extension = mx_pipeline_extension(pipeline)
-    if extension is not None:
-        return extension.epilogues[0]
-    return "tdm" if pipeline in TDM_EPILOGUE_PIPELINES else "cshuffle"
 
 
 def _tuning_from_cfg(cfg: dict) -> Optional[dict]:
@@ -162,7 +155,7 @@ def _validate(cfg: dict) -> None:
             f"pipeline must be one of {GEMM_MX_PIPELINES_BY_ARCH[arch]} on {arch}, got {pipeline!r}"
         )
 
-    valid_epilogue = _default_epilogue(pipeline)
+    valid_epilogue = mx_default_epilogue(pipeline)
     epilogue = cfg.get("epilogue", valid_epilogue)
     if epilogue != valid_epilogue:
         raise ValueError(
@@ -251,7 +244,7 @@ def _trait_combo_from_cfg(cfg: dict) -> Tuple:
     """7-tuple: (pipeline, epilogue, scheduler, pad_m, pad_n, pad_k, persistent)."""
     valid_pipeline, _ = ARCH_TRAITS[normalize_gfx_arch(cfg["gpu_target"])]
     pipeline = cfg.get("pipeline", valid_pipeline)
-    valid_epilogue = _default_epilogue(pipeline)
+    valid_epilogue = mx_default_epilogue(pipeline)
     return (
         cfg.get("pipeline", valid_pipeline),
         cfg.get("epilogue", valid_epilogue),

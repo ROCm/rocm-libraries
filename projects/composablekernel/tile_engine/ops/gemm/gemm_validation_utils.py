@@ -615,6 +615,19 @@ def mx_pipeline_extension(pipeline):
     return load_mx_pipeline_extensions().extension(pipeline)
 
 
+#: The MX GEMM pipelines without an extension that take the "tdm" epilogue.
+MX_TDM_EPILOGUE_PIPELINES = ("comp_tdm", "comp_tdm_v2")
+
+
+def mx_default_epilogue(pipeline):
+    """The epilogue an MX GEMM pipeline takes: its extension's first, else "tdm" for the
+    TDM pipelines and "cshuffle" for the others."""
+    extension = mx_pipeline_extension(pipeline)
+    if extension is not None:
+        return extension.epilogues[0]
+    return "tdm" if pipeline in MX_TDM_EPILOGUE_PIPELINES else "cshuffle"
+
+
 def mx_pipeline_reject_reason(
     extension, tile_config, a_datatype, b_datatype, c_datatype, gpu_target, tuning=None
 ) -> str:
@@ -931,7 +944,7 @@ def is_trait_combination_valid(
         return scheduler == "intrawave" and (
             (pipeline in GEMM_MX_PIPELINES_BY_ARCH["gfx950"] and epilogue == "cshuffle")
             or (
-                pipeline in ("comp_tdm", "comp_tdm_v2")
+                pipeline in MX_TDM_EPILOGUE_PIPELINES
                 and epilogue == "tdm"
                 and not persistent_or_preshuffle_quant
             )

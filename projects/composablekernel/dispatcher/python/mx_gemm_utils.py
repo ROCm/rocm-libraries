@@ -84,11 +84,10 @@ def mx_pipeline_extension(pipeline: Optional[str]):
     return _mx_pipeline_extensions().extension(pipeline)
 
 
+@functools.lru_cache(maxsize=None)
 def _default_epilogue(pipeline: str) -> str:
-    extension = mx_pipeline_extension(pipeline)
-    if extension is not None:
-        return extension.epilogues[0]
-    return "tdm" if pipeline in ("comp_tdm", "comp_tdm_v2") else "cshuffle"
+    """The codegen's mx_default_epilogue (gemm_validation_utils)."""
+    return _mx_codegen().mx_default_epilogue(pipeline)
 
 
 def _get_arch() -> str:
