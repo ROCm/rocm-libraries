@@ -140,6 +140,10 @@
     X(GlobalReadDrainLatency, int)                \
     X(DsReadOrder, int)                           \
     X(ArchName, std::string)                      \
+    X(HasMFMA, int)                               \
+    X(HasWMMA_V1, int)                            \
+    X(HasWMMA_V3, int)                            \
+    X(HasWMMA_f8f6f4, int)                        \
     X(LowerViaLogicalIR, bool)                    \
     X(MxScaleInterleavePlan, std::string)
 

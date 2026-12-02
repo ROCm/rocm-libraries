@@ -8180,6 +8180,16 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                # gfx1250 v0/v1 share ISA (12,5,0); this build-wide name (empty unless a
                                # colliding stepping is targeted) tells StinkyTofu which cost table to use.
                                "ArchName": str(globalParameters.get("StinkyTofuArchName") or ""),
+                               # gfx1250 logical-IR migration (W1): forward the MFMA/WMMA-family
+                               # asmCaps the rocisa->logical converter used, so ToStinkyAsmPass can
+                               # re-derive the MFMA mnemonic / scale-operand / matrix-fmt decisions
+                               # in lowering instead of parsing them back out of rocisa's printed
+                               # text. (forceScaledWMMA is NOT forwarded here: StinkyTofu derives it
+                               # from ArchName == "gfx1250-strict", matching ti.setForceScaledWMMA.)
+                               "HasMFMA": int(bool(self.states.asmCaps.get("HasMFMA", False))),
+                               "HasWMMA_V1": int(bool(self.states.asmCaps.get("HasWMMA_V1", False))),
+                               "HasWMMA_V3": int(bool(self.states.asmCaps.get("HasWMMA_V3", False))),
+                               "HasWMMA_f8f6f4": int(bool(self.states.asmCaps.get("HasWMMA_f8f6f4", False))),
                                "EnableRemarks": bool(globalParameters.get("StinkyTofuEnableRemarks") or False),
                                # Per-pass wall-time report on stderr once the pipeline has run.
                                # Forced on while profiling kernel-generation time; restore

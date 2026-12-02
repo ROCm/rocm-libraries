@@ -259,5 +259,23 @@ struct AsmCapsConfig {
     /// sets it -- `Backend::configurePassManager` from `ModuleOptions`, and
     /// `stinkytofu-opt` from its `--arch` target ID.
     bool enableXnackReplay = false;
+
+    /// gfx1250 logical-IR migration (W1): MFMA/WMMA-family capability bits,
+    /// forwarded from rocisa's asmCaps (Tensile AsmCaps.py) via ModuleOptions so
+    /// ToStinkyAsmPass can re-derive the MFMA mnemonic / scale-operand / matrix-fmt
+    /// decisions in lowering -- the same verdicts the rocisa->logical converter used
+    /// to bake in -- instead of parsing them back out of rocisa's printed text.
+    /// Default false (no MFMA/WMMA), matching a bare context or a non-matrix arch.
+    bool hasMFMA = false;
+    bool hasWMMA_V1 = false;
+    bool hasWMMA_V3 = false;
+    bool hasWMMA_f8f6f4 = false;
+
+    /// gfx1250-strict per-build workaround (rocIsa::getForceScaledWMMA): low-precision
+    /// WMMA must use the v_wmma_scale_* encoding. NOT an isaVersion fact -- it is a
+    /// stepping toggle, so it is derived in capsFromOptions from the build arch name
+    /// (ArchName == "gfx1250-strict"), mirroring KernelWriter's
+    /// ti.setForceScaledWMMA(_stArchName == "gfx1250-strict").
+    bool forceScaledWMMA = false;
 };
 }  // namespace stinkytofu
