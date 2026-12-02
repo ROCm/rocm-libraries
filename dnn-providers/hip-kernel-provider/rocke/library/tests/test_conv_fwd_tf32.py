@@ -621,6 +621,7 @@ class TestConvFwdTf32GlobalPresplit(unittest.TestCase):
             for j in jobs
             if j.identity not in set(base)
             and not j.identity.async_dma
+            and not j.identity.is_pointwise
             and j.identity.vector_size_a == 4
         }
         self.assertEqual(variants, want)
@@ -771,6 +772,7 @@ class TestConvFwdUniformKDecode(unittest.TestCase):
             for j in jobs
             if not j.identity.uniform_k_decode
             and not j.identity.async_dma
+            and not j.identity.is_pointwise
             and j.identity.vector_size_a == 4
             and j.identity.prefetch_global_regs
         }

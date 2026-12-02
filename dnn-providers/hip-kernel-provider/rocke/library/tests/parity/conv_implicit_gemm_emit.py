@@ -626,6 +626,8 @@ def _spec_raw(idx: int):
         return _ukd_spec(idx)
     if 113 <= idx <= 124:
         return _gps_spec(idx)
+    if 125 <= idx <= 130:
+        return _pw_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -1136,6 +1138,23 @@ def _gps_spec(idx: int):
         ),
         arch,
     )
+
+
+# The pointwise (1x1, stride 1, pad 0) problem on the register-prefetch loops:
+# the flat A / B addressing the forward AOT pointwise twins are built with.
+# Keep in lockstep with make_cfg_pw() in conv_implicit_gemm_emit.c.
+#  125: config 95 (fp32 16x16x4, mem/cshuffle, register-prefetch loop)
+#  126: config 100 (config 95 with the non-temporal store)
+#  127: config 96 (TF32 32x32x16, compv4/default, register-prefetch loop)
+#  128: config 104 (TF32 overlapped loop, pre-split tiles)
+#  129: config 122 (config 127 with the filter pre-split)
+#  130: config 98 (fp32 overlapped loop)
+
+
+def _pw_spec(idx: int):
+    base = {125: 95, 126: 100, 127: 96, 128: 104, 129: 122, 130: 98}[idx]
+    spec, arch = _spec_raw(base)
+    return replace(spec, problem=_cp(N=2, Hi=14, Wi=14, C=32, K=64, fy=1, fx=1)), arch
 
 
 def main() -> int:

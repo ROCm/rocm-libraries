@@ -987,6 +987,30 @@ static int make_cfg_gps(int idx, rocke_implicit_gemm_conv_spec_t* spec, const ch
     return 0;
 }
 
+static int make_cfg(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char** arch);
+
+/* The pointwise (1x1, stride 1, pad 0) problem on the register-prefetch loops.
+ * Mirrors _pw_spec() in conv_implicit_gemm_emit.py.
+ *  125: config 95 (fp32 16x16x4, mem/cshuffle, register-prefetch loop)
+ *  126: config 100 (config 95 with the non-temporal store)
+ *  127: config 96 (TF32 32x32x16, compv4/default, register-prefetch loop)
+ *  128: config 104 (TF32 overlapped loop, pre-split tiles)
+ *  129: config 122 (config 127 with the filter pre-split)
+ *  130: config 98 (fp32 overlapped loop) */
+static int make_cfg_pw(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
+{
+    const int base = (idx == 125)   ? 95
+                     : (idx == 126) ? 100
+                     : (idx == 127) ? 96
+                     : (idx == 128) ? 104
+                     : (idx == 129) ? 122
+                                    : 98;
+    if(make_cfg(base, spec, arch) != 0)
+        return -1;
+    spec->problem = rocke_conv_problem_make(2, 14, 14, 32, 64, 1, 1, 1, 1, 0, 0, 1, 1);
+    return 0;
+}
+
 /* The default epilogue stores one element per lane, so the validator rejects
  * it with the vec_c the spec would auto-derive from kpg (8 here). Configs that
  * leave vector_size_c unset get vector_size_c=1 -- otherwise they do not build
@@ -1057,6 +1081,11 @@ static int make_cfg(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char**
     else if(idx >= 113 && idx <= 124)
     {
         if(make_cfg_gps(idx, spec, arch) != 0)
+            return -1;
+    }
+    else if(idx >= 125 && idx <= 130)
+    {
+        if(make_cfg_pw(idx, spec, arch) != 0)
             return -1;
     }
     else if(make_cfg_raw(idx, spec, arch) != 0)

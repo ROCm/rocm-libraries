@@ -255,6 +255,9 @@ CACHE_WGRAD_PREFETCH_GLOBAL_REGS_ARCHS: Tuple[str, ...] = ("gfx950",)
 # Arches whose fp32-storage (fp32, TF32) split-K wgrad kernels also get an
 # ungrouped pointwise copy (see _wgrad_pointwise_copy).
 CACHE_WGRAD_POINTWISE_ARCHS: Tuple[str, ...] = ("gfx950",)
+# Arches whose register-prefetch forward kernels also get an ungrouped
+# pointwise twin (see _fwd_pointwise_twin).
+CACHE_FWD_POINTWISE_ARCHS: Tuple[str, ...] = ("gfx950",)
 CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES: Tuple[
     Tuple[int, int, int, int, int, int], ...
 ] = (
@@ -1265,6 +1268,27 @@ def _fwd_jobs(
                         spec_kwargs=var_cfg,
                         caps=caps,
                     )
+                    if grouped and _fwd_pointwise_twin(arch, extra):
+                        # The ungrouped pointwise twin: flat A / B addressing
+                        # in place of the implicit-GEMM decode, served to
+                        # 1x1 / stride 1 / pad 0 problems with one group.
+                        yield BuildJob(
+                            identity=KernelIdentity(
+                                arch=arch,
+                                direction="fwd",
+                                algorithm="implicit_gemm",
+                                llvm_flavor=flavor,
+                                dtype_a=da,
+                                dtype_b=db,
+                                dtype_d=dd,
+                                grouped=False,
+                                is_pointwise=True,
+                                **var_cfg,
+                            ),
+                            direction="fwd",
+                            spec_kwargs=var_cfg,
+                            caps={"pointwise": True},
+                        )
         yield from _fwd_merged_jobs(
             arch,
             da,
@@ -1407,6 +1431,21 @@ def _fwd_store_variants(
     if _fwd_gps(arch, dtype_a):
         out += _fwd_gps_twins([{}] + out)
     return out
+
+
+def _fwd_pointwise_twin(arch: str, extra: dict) -> bool:
+    """Whether the forward variant ``extra`` (spec keys of
+    :func:`_fwd_store_variants`) also gets an ungrouped pointwise twin: the
+    register-prefetch loop and its non-temporal-store and TF32 pre-split
+    variants, with the flat A / B addressing a 1x1 / stride 1 / pad 0 problem
+    allows. The uniform reduction decode has no pointwise form (the flat
+    addressing is already uniform), so its twins are not mirrored.
+    """
+    return (
+        arch in CACHE_FWD_POINTWISE_ARCHS
+        and bool(extra.get("prefetch_global_regs"))
+        and not extra.get("uniform_k_decode")
+    )
 
 
 def _fwd_split_target(arch: str) -> bool:
@@ -3089,6 +3128,26 @@ def count_jobs(
                     )
                     * layouts
                 )
+                # The ungrouped pointwise twins of the register-prefetch
+                # variants (one per variant, built with the grouped layout).
+                if True in _GROUPED:
+                    total += sum(
+                        _fwd_pointwise_twin(target.gfx, extra)
+                        for va in _VECS
+                        for vc in _VECS
+                        for unroll_k, async_dma in _fwd_k_loops(pipeline)
+                        for extra in _fwd_store_variants(
+                            mma_family,
+                            da,
+                            geo[7],
+                            va,
+                            vc,
+                            unroll_k,
+                            async_dma,
+                            geo[:3],
+                            target.gfx,
+                        )
+                    )
                 if _fwd_merged_geometry(geo):
                     total += len(_FWD_GROUP_MERGES) * len(_fwd_merged_k_loops())
                 if fwd_split and _fwd_split_geometry(geo):
