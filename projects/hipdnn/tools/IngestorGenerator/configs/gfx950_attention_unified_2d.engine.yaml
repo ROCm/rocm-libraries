@@ -301,7 +301,7 @@ enumerate:
       kernel_name_template: attention_unified_2d.{dtype}_d{head_size}_hq{num_query_heads}_kv{num_kv_heads}_m{mask_type}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32}{use_transposed_qk_32x32}_lsehm.gfx950
     # The additive-bias twin of each cell's baseline-geometry kernel, for SDPA graphs with an
     # FP32 attn_mask: one per cell (`space: slice`), so the trained rankers have no bias
-    # choice to make. No bias kernel writes the LSE (a graph with both is declined).
+    # choice to make.
     - pin: {algorithm: unified_tuning, spec_id: gfx950_u2d_narrow_nw4_mw16_t4xb_llvm}
       fixed: {arch: gfx950, kv_block_size: 16, batch: 511, seqlen_q: 512, seqlen_k: 512}
       cells: *cells
@@ -311,6 +311,16 @@ enumerate:
       # its bias kernel without.
       spec_overrides: {use_additive_bias: true, use_register_pv: false}
       kernel_name_template: attention_unified_2d.{dtype}_d{head_size}_hq{num_query_heads}_kv{num_kv_heads}_m{mask_type}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32}{use_transposed_qk_32x32}_addb.gfx950
+    # The bias twin that also writes the LSE head-major, for SDPA graphs with an FP32
+    # attn_mask and a stats output: one per cell, like the two twins above. rocKE declares
+    # the bias params before lse_ptr.
+    - pin: {algorithm: unified_tuning, spec_id: gfx950_u2d_narrow_nw4_mw16_t4xb_llvm}
+      fixed: {arch: gfx950, kv_block_size: 16, batch: 511, seqlen_q: 512, seqlen_k: 512}
+      cells: *cells
+      space: slice
+      spec_fields: *spec_fields
+      spec_overrides: {use_additive_bias: true, use_register_pv: false, emit_lse: true, lse_layout: head_major}
+      kernel_name_template: attention_unified_2d.{dtype}_d{head_size}_hq{num_query_heads}_kv{num_kv_heads}_m{mask_type}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32}{use_transposed_qk_32x32}_addb_lsehm.gfx950
 
 reduction:
   fields:

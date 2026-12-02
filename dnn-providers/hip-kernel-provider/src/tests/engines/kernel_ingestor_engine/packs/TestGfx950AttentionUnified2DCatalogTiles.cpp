@@ -156,9 +156,10 @@ TEST(TestGfx950AttentionUnified2DDecodeHandoff, EveryDecodeCellHandedToUnified3D
     EXPECT_GT(handedOff, 0U) << "no Unified2D cell is handed to Unified3D at decode";
 }
 
-/// A graph with an attn_mask is served only by a bias kernel (use_additive_bias 1), so every cell
-/// (dtype, head size, head counts, block size, mask, window and num_seqs) must ship one; and
-/// exactly one, so the ranker has no bias choice to make that it was never trained on.
+/// A graph with an attn_mask is served only by a bias kernel (use_additive_bias 1), and one that
+/// also asks for stats only by a bias kernel that writes the LSE, so every cell (dtype, head
+/// size, head counts, block size, mask, window and num_seqs) must ship one of each emit_lse;
+/// and exactly one, so the ranker has no bias choice to make that it was never trained on.
 TEST(TestGfx950AttentionUnified2DCatalogTiles, EveryCellShipsExactlyOneBiasKernel)
 {
     std::map<std::string, std::size_t> biasKernels;
@@ -175,7 +176,8 @@ TEST(TestGfx950AttentionUnified2DCatalogTiles, EveryCellShipsExactlyOneBiasKerne
                                      "block_size",
                                      "mask_type",
                                      "sliding_window",
-                                     "num_seqs"})
+                                     "num_seqs",
+                                     "emit_lse"})
             {
                 const auto value = integerField(kernel, field);
                 ASSERT_TRUE(value.has_value())

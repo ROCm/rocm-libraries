@@ -93,6 +93,7 @@ TEST(TestGfx950AttentionUnified3DCatalogTiles, EveryEntryLaunchesItsSegmentAndRe
     std::size_t checked = 0;
     std::size_t lseOn = 0;
     std::size_t biasOn = 0;
+    std::size_t biasLseOn = 0;
     for(const auto& pack : set.packs)
     {
         for(const auto& kernel : pack.kernels)
@@ -118,9 +119,11 @@ TEST(TestGfx950AttentionUnified3DCatalogTiles, EveryEntryLaunchesItsSegmentAndRe
                                                          LSE_SUFFIX)
                                          == 0;
             lseOn += emitsLse ? 1U : 0U;
+            EXPECT_EQ(integerField(kernel, "emit_lse").value_or(0), emitsLse ? 1 : 0);
             // A bias kernel's segment ends with the attn_mask pointer and its three strides.
             const bool addsBias = integerField(kernel, "use_additive_bias").value_or(0) == 1;
             biasOn += addsBias ? 1U : 0U;
+            biasLseOn += addsBias && emitsLse ? 1U : 0U;
             ASSERT_EQ(segment.signature.size(), SEGMENT_ARGUMENTS + (addsBias ? 4U : 0U));
             if(addsBias)
             {
@@ -137,14 +140,16 @@ TEST(TestGfx950AttentionUnified3DCatalogTiles, EveryEntryLaunchesItsSegmentAndRe
         }
     }
     EXPECT_GT(checked, 0U) << "the loaded set holds no kernels to check";
-    // One LSE-on twin and one bias twin per cell: the catalog's 116 cells.
-    EXPECT_EQ(lseOn, 116U);
-    EXPECT_EQ(biasOn, 116U);
+    // An LSE-on twin, a bias twin and a bias+LSE twin per cell: the catalog's 116 cells.
+    EXPECT_EQ(lseOn, 232U);
+    EXPECT_EQ(biasOn, 232U);
+    EXPECT_EQ(biasLseOn, 116U);
 }
 
-/// A graph with an attn_mask is served only by a bias kernel (use_additive_bias 1), so every cell
-/// (dtype, head size, head counts, block size, mask and window) must ship one; and exactly one, so
-/// the ranker has no bias choice to make that it was never trained on.
+/// A graph with an attn_mask is served only by a bias kernel (use_additive_bias 1), and one that
+/// also asks for stats only by a bias kernel whose reduce writes the LSE, so every cell (dtype,
+/// head size, head counts, block size, mask and window) must ship one of each emit_lse; and
+/// exactly one, so the ranker has no bias choice to make that it was never trained on.
 TEST(TestGfx950AttentionUnified3DCatalogTiles, EveryCellShipsExactlyOneBiasKernel)
 {
     std::map<std::string, std::size_t> biasKernels;
@@ -160,7 +165,8 @@ TEST(TestGfx950AttentionUnified3DCatalogTiles, EveryCellShipsExactlyOneBiasKerne
                                      "num_kv_heads",
                                      "block_size",
                                      "mask_type",
-                                     "sliding_window"})
+                                     "sliding_window",
+                                     "emit_lse"})
             {
                 const auto value = integerField(kernel, field);
                 ASSERT_TRUE(value.has_value())
