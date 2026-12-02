@@ -96,6 +96,16 @@ bool emitMatrixFmt(Fmt a, Fmt b, int m, int n, int k, bool hasWMMA_f8f6f4, bool 
     if (bothFp4) return (m < f4_t) && (n < f4_t);
     return (k > 64);
 }
+
+// MXMFMA matrix_*_fmt gate (pre), VERBATIM. Same expression in both
+// ToStinkyAsmPass emitMxMatrixFmt() and rocisa mfma.hpp
+// MXMFMAInstruction::wmmaInputPermuteStr(). No caps term; f4_t hard-coded 32.
+bool emitMxMatrixFmt(Fmt a, Fmt b, int m, int n, int k) {
+    if (a == Fmt::NONE && b == Fmt::NONE) return false;
+    const bool bothFp4 = (a == Fmt::FP4) && (b == Fmt::FP4);
+    if (bothFp4) return (m < 32) && (n < 32);
+    return (k > 64);
+}
 }  // namespace preref
 
 namespace {
@@ -178,4 +188,20 @@ TEST(MFMAEncoding, EmitMatrixFmtMatchesPreRefactor) {
                                         me::emitMatrixFmt(a, b, m, n, k, f8f6f4, v3, toggle),
                                         preref::emitMatrixFmt(a, b, m, n, k, f8f6f4, v3, toggle));
                                 }
+}
+
+// MXMFMA matrix_*_fmt gate: exhaustive over every format pair, m, n, k. No caps
+// on this path (f4_t is a hard constexpr 32), so the input space is small.
+TEST(MFMAEncoding, EmitMxMatrixFmtMatchesPreRefactor) {
+    for (Fmt a : kFmts)
+        for (Fmt b : kFmts)
+            for (int m : kMN)
+                for (int n : kMN)
+                    for (int k : kK) {
+                        SCOPED_TRACE("a=" + fmtName(a) + " b=" + fmtName(b) +
+                                     " m=" + std::to_string(m) + " n=" + std::to_string(n) +
+                                     " k=" + std::to_string(k));
+                        EXPECT_EQ(me::emitMxMatrixFmt(a, b, m, n, k),
+                                  preref::emitMxMatrixFmt(a, b, m, n, k));
+                    }
 }

@@ -808,134 +808,142 @@ namespace rocisa
 
         std::string wmmaInputPermuteStr() const
         {
-            constexpr size_t f4_t = 32;
+            // matrix_*_fmt emit gate: single source (stinkytofu mfma_encoding), shared with
+            // the gfx1250 logical-IR lowering (ToStinkyAsmPass::emitMxMatrixFmt). The per-
+            // operand format strings in the switch below stay as the rocisa data map; only
+            // the gate condition is shared. wide (== variant[2] > 64) covers every non-f4
+            // pair, f4mod the pure-f4 case. No caps term (f4_t is a hard constexpr 32).
+            namespace me     = stinkytofu::mfma_encoding;
+            const bool wide  = me::emitMxMatrixFmt(me::MFMAFmt::FP6, me::MFMAFmt::FP6, variant[0],
+                                                   variant[1], variant[2]);
+            const bool f4mod = me::emitMxMatrixFmt(me::MFMAFmt::FP4, me::MFMAFmt::FP4, variant[0],
+                                                   variant[1], variant[2]);
             std::string inputPermuteStr = "";
             switch(instType)
             {
             case InstType::INST_F8:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_FP8 matrix_b_fmt:MATRIX_FMT_FP8"
                                       : "";
                 break;
             case InstType::INST_BF8:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_BF8 matrix_b_fmt:MATRIX_FMT_BF8"
                                       : "";
                 break;
             case InstType::INST_F8_BF8:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_FP8 matrix_b_fmt:MATRIX_FMT_BF8"
                                       : "";
                 break;
             case InstType::INST_BF8_F8:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_BF8 matrix_b_fmt:MATRIX_FMT_FP8"
                                       : "";
                 break;
             case InstType::INST_F6:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_FP6 matrix_b_fmt:MATRIX_FMT_FP6"
                                       : "";
                 break;
             case InstType::INST_BF6:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_BF6 matrix_b_fmt:MATRIX_FMT_BF6"
                                       : "";
                 break;
             case InstType::INST_F6_B6:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_FP6 matrix_b_fmt:MATRIX_FMT_BF6"
                                       : "";
                 break;
             case InstType::INST_B6_F6:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_BF6 matrix_b_fmt:MATRIX_FMT_FP6"
                                       : "";
                 break;
             case InstType::INST_F4:
             {
-                bool useModifier = ((variant[0] < f4_t) && (variant[1] < f4_t));
                 inputPermuteStr
-                    = useModifier ? " matrix_a_fmt:MATRIX_FMT_FP4 matrix_b_fmt:MATRIX_FMT_FP4" : "";
+                    = f4mod ? " matrix_a_fmt:MATRIX_FMT_FP4 matrix_b_fmt:MATRIX_FMT_FP4" : "";
                 break;
             }
             case InstType::INST_F8_F4:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_FP8 matrix_b_fmt:MATRIX_FMT_FP4"
                                       : "";
                 break;
             case InstType::INST_F4_F8:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_FP4 matrix_b_fmt:MATRIX_FMT_FP8"
                                       : "";
                 break;
             case InstType::INST_F6_F4:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_FP6 matrix_b_fmt:MATRIX_FMT_FP4"
                                       : "";
                 break;
             case InstType::INST_F4_F6:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_FP4 matrix_b_fmt:MATRIX_FMT_FP6"
                                       : "";
                 break;
             case InstType::INST_F8_F6:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_FP8 matrix_b_fmt:MATRIX_FMT_FP6"
                                       : "";
                 break;
             case InstType::INST_F6_F8:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_FP6 matrix_b_fmt:MATRIX_FMT_FP8"
                                       : "";
                 break;
             case InstType::INST_F8_B6:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_FP8 matrix_b_fmt:MATRIX_FMT_BF6"
                                       : "";
                 break;
             case InstType::INST_B6_F8:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_BF6 matrix_b_fmt:MATRIX_FMT_FP8"
                                       : "";
                 break;
             case InstType::INST_B8_F4:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_BF8 matrix_b_fmt:MATRIX_FMT_FP4"
                                       : "";
                 break;
             case InstType::INST_F4_B8:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_FP4 matrix_b_fmt:MATRIX_FMT_BF8"
                                       : "";
                 break;
             case InstType::INST_B6_F4:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_BF6 matrix_b_fmt:MATRIX_FMT_FP4"
                                       : "";
                 break;
             case InstType::INST_F4_B6:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_FP4 matrix_b_fmt:MATRIX_FMT_BF6"
                                       : "";
                 break;
             case InstType::INST_B8_F6:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_BF8 matrix_b_fmt:MATRIX_FMT_FP6"
                                       : "";
                 break;
             case InstType::INST_F6_B8:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_FP6 matrix_b_fmt:MATRIX_FMT_BF8"
                                       : "";
                 break;
             case InstType::INST_B8_B6:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_BF8 matrix_b_fmt:MATRIX_FMT_BF6"
                                       : "";
                 break;
             case InstType::INST_B6_B8:
-                inputPermuteStr = variant[2] > 64
+                inputPermuteStr = wide
                                       ? " matrix_a_fmt:MATRIX_FMT_BF6 matrix_b_fmt:MATRIX_FMT_BF8"
                                       : "";
                 break;

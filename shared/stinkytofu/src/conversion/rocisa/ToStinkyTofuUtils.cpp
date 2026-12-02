@@ -1368,26 +1368,16 @@ void setTrue16FromCommon(LogicalInstruction* logical, const rocisa::CommonInstru
     logical->true16 = True16Modifiers(dst0, dstHi, srcSels);
 }
 
-void matrixFmtsFromText(const std::string& text, std::string& fmtA, std::string& fmtB) {
-    auto grab = [&](const char* key) -> std::string {
-        const auto pos = text.find(key);
-        if (pos == std::string::npos) return {};
-        const auto begin = pos + std::char_traits<char>::length(key);
-        const auto end = text.find_first_of(" \t\n\r", begin);
-        return text.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
-    };
-    fmtA = grab("matrix_a_fmt:");
-    fmtB = grab("matrix_b_fmt:");
-}
-
 // gfx1250 logical-IR migration (W1): the *un-gated* per-matrix input formats for a
 // f8f6f4-family WMMA, keyed on the fine-grained rocisa InstType. This is the neutral
 // "decode the two operand element types" step: it carries no arch gating, so
-// ToStinkyAsmPass can apply the gate (which rocisa mfma.hpp getArgStr bakes in via
-// fp8Fmt / variant checks) in lowering from the forwarded asmCaps + variant + toggle.
-// Non f8f6f4-family types leave both empty (the MFMAData default), so lowering emits
-// no matrix_*_fmt for them -- identical to the old matrixFmtsFromText(toString()) which
-// found nothing to parse. Pairs mirror mfma.hpp getArgStr's HasWMMA_f8f6f4 switch.
+// ToStinkyAsmPass can apply the gate (which rocisa mfma.hpp bakes into getArgStr /
+// wmmaInputPermuteStr via fp8Fmt / variant checks) in lowering from the forwarded
+// asmCaps + variant + toggle. Non f8f6f4-family types leave both empty (the data
+// default), so lowering emits no matrix_*_fmt for them -- matching the pre-migration
+// behaviour, where parsing the printed instruction simply found nothing. Pairs mirror
+// mfma.hpp's HasWMMA_f8f6f4 switch; the case set is shared by the MFMA (S1) and MXMFMA
+// (S2) branches, whose rocisa switches are identical.
 void rawMatrixFmtsFromInstType(rocisa::InstType t, std::string& fmtA, std::string& fmtB) {
     using IT = rocisa::InstType;
     auto set = [&](const char* a, const char* b) {
@@ -1558,13 +1548,17 @@ void applyLogicalPayload(LogicalInstruction* logical, const rocisa::Instruction*
         const int m = mxmfma->variant.size() > 0 ? mxmfma->variant[0] : 0;
         const int n = mxmfma->variant.size() > 1 ? mxmfma->variant[1] : 0;
         const int k = mxmfma->variant.size() > 2 ? mxmfma->variant[2] : 0;
-        // Per-matrix input formats (matrix_a_fmt:MATRIX_FMT_FP4 ...) are parsed
-        // back out of the printed instruction. (W1 S1 moved the MFMA branch off
-        // this toString() parse to a neutral instType decode + lowering-side gating;
-        // the MXMFMA branch is the same pattern and will follow in W1 S2.)
+        // gfx1250 logical-IR migration (W1 S2): carry only the neutral, un-gated
+        // per-matrix input formats, decoded from the fine InstType -- mirroring what
+        // W1 S1 did for the MFMA branch. rocisa MXMFMAInstruction::wmmaInputPermuteStr
+        // bakes the emit gate into the printed text (variant[2]>64 for the
+        // fp8/bf8/f6/mixed pairs, variant[0]/[1]<32 for pure f4); ToStinkyAsmPass now
+        // re-applies that gate in lowering (emitMxMatrixFmt) from these raw formats +
+        // m/n/k, so we no longer parse the already-gated matrix_*_fmt text out of
+        // toString().
         std::string fmtA;
         std::string fmtB;
-        matrixFmtsFromText(mxmfma->toString(), fmtA, fmtB);
+        rawMatrixFmtsFromInstType(mxmfma->instType, fmtA, fmtB);
         // rocisa MXMFMAInstruction maps the per-matrix MX scale datatype to
         // matrix_{a,b}_scale_fmt: INST_F8 -> E4M3 (2), INST_E5M3 -> E5M3 (1),
         // anything else -> no modifier. ToStinkyAsmPass re-derives the enum from

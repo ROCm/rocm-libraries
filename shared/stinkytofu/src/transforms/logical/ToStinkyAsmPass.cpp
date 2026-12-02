@@ -136,6 +136,18 @@ bool emitMatrixFmt(MatrixFmt a, MatrixFmt b, int m, int n, int k, const AsmCapsC
                                         caps.hasWMMA_V3, caps.forceScaledWMMA);
 }
 
+// gfx1250 MX (scaled) WMMA: whether the (un-gated) per-matrix formats carried on the
+// logical MXMFMA should be emitted as matrix_*_fmt modifiers. Single source is stinkytofu
+// mfma_encoding::emitMxMatrixFmt, shared with rocisa mfma.hpp
+// MXMFMAInstruction::wmmaInputPermuteStr; here we only map the StinkyTofu MatrixFmt to the
+// neutral MFMAFmt (1:1 by value). No caps term on this path (f4_t is a hard constexpr 32).
+bool emitMxMatrixFmt(MatrixFmt a, MatrixFmt b, int m, int n, int k) {
+    const auto toFmt = [](MatrixFmt f) {
+        return static_cast<mfma_encoding::MFMAFmt>(static_cast<uint8_t>(f));
+    };
+    return mfma_encoding::emitMxMatrixFmt(toFmt(a), toFmt(b), m, n, k);
+}
+
 // Helper to create assembly instruction from IR
 StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch,
                                    const AsmCapsConfig& caps) {
@@ -555,12 +567,24 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch,
                 };
                 MatrixScaleFmt scaleFmtA = scaleFmtFromStr(data->mxScaleATypeStr);
                 MatrixScaleFmt scaleFmtB = scaleFmtFromStr(data->mxScaleBTypeStr);
-                if (!data->matrixAFmt.empty() || !data->matrixBFmt.empty() ||
+                // W1 S2: matrixAFmt/matrixBFmt now hold the raw (un-gated) operand
+                // formats decoded from the InstType; apply rocisa's
+                // wmmaInputPermuteStr emit gate here so the modifier is produced
+                // exactly when the native path would. The scale_fmt / scale-select
+                // modifiers are independent of this gate and still emit on their own.
+                const MatrixFmt rawA =
+                    data->matrixAFmt.empty() ? MatrixFmt::NONE : parseMatrixFmt(data->matrixAFmt);
+                const MatrixFmt rawB =
+                    data->matrixBFmt.empty() ? MatrixFmt::NONE : parseMatrixFmt(data->matrixBFmt);
+                const bool emitFmt = emitMxMatrixFmt(rawA, rawB, data->m, data->n, data->k);
+                const MatrixFmt gatedA = emitFmt ? rawA : MatrixFmt::NONE;
+                const MatrixFmt gatedB = emitFmt ? rawB : MatrixFmt::NONE;
+                if (gatedA != MatrixFmt::NONE || gatedB != MatrixFmt::NONE ||
                     scaleFmtA != MatrixScaleFmt::NONE || scaleFmtB != MatrixScaleFmt::NONE ||
                     data->mxScaleASel != 0 || data->mxScaleBSel != 0) {
                     MatrixFmtModifiers fmts;
-                    if (!data->matrixAFmt.empty()) fmts.fmtA = parseMatrixFmt(data->matrixAFmt);
-                    if (!data->matrixBFmt.empty()) fmts.fmtB = parseMatrixFmt(data->matrixBFmt);
+                    fmts.fmtA = gatedA;
+                    fmts.fmtB = gatedB;
                     fmts.scaleFmtA = scaleFmtA;
                     fmts.scaleFmtB = scaleFmtB;
                     fmts.scaleSelA = data->mxScaleASel;
