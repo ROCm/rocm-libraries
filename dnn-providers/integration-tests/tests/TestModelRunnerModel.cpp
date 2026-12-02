@@ -1469,6 +1469,73 @@ TEST(TestModelRunnerShapesGenerator, ContextPassesRunInOrderBeforeThePairStep)
     EXPECT_EQ(occurrences(run.err, "context heads=lots"), 0u);
 }
 
+TEST(TestModelRunnerShapesGenerator, TwoContextSettingsRunTheirPassesInOrderWithTheOtherAtTheBase)
+{
+    for(const bool headsFirst : {false, true})
+    {
+        SCOPED_TRACE(headsFirst ? "heads first" : "dtype_out first");
+        std::string keys = SHAPE_KEYS;
+        replaceOnce(keys,
+                    "shape_contexts: [dtype_out]",
+                    headsFirst ? "shape_contexts: [heads, dtype_out]"
+                               : "shape_contexts: [dtype_out, heads]");
+        replaceOnce(keys,
+                    "limits: {quick: 32, standard: 64, comprehensive: 512, full: 2048}",
+                    "limits: {quick: 4096, standard: 4096, comprehensive: 4096, full: 4096}");
+        const mr::Model model = mr::parseModel(
+            shapesModel(keys, "{quick: 100, standard: 200, comprehensive: 300, full: 400}"),
+            "unit");
+        const ShapesRun run = runShapes(model, model.baseCase());
+
+        std::set<std::string> dtypes;
+        std::set<std::string> heads;
+        std::size_t lastDtypeCase = 0;
+        std::size_t lastHeadsCase = 0;
+        std::size_t firstDtypeCase = run.cases.size();
+        std::size_t firstHeadsCase = run.cases.size();
+        for(std::size_t p = 0; p < run.cases.size() && run.phases[p] == "values"; ++p)
+        {
+            const mr::Case& c = run.cases[p];
+            EXPECT_EQ(run.tiers[p], 0u) << p;
+            const std::string dtype
+                = valueAt(model, c, "dtype") + "+" + valueAt(model, c, "dtype_out");
+            const std::string head = valueAt(model, c, "heads");
+            EXPECT_TRUE(dtype == "bf16+bf16" || head == "many") << p << " " << dtype << " " << head;
+            if(dtype != "bf16+bf16")
+            {
+                dtypes.insert(dtype);
+                firstDtypeCase = std::min(firstDtypeCase, p);
+                lastDtypeCase = p;
+            }
+            if(head != "many")
+            {
+                heads.insert(head);
+                firstHeadsCase = std::min(firstHeadsCase, p);
+                lastHeadsCase = p;
+            }
+        }
+        EXPECT_EQ(dtypes,
+                  (std::set<std::string>{"bf16+fp32", "fp16+bf16", "fp32+bf16", "fp32+fp32"}));
+        EXPECT_EQ(heads, (std::set<std::string>{"one", "few"}));
+        if(headsFirst)
+        {
+            EXPECT_LT(lastHeadsCase, firstDtypeCase);
+        }
+        else
+        {
+            EXPECT_LT(lastDtypeCase, firstHeadsCase);
+        }
+
+        const std::size_t dtypeLine = run.err.find("shape values: context dtype+dtype_out=");
+        const std::size_t headsLine = run.err.find("shape values: context heads=");
+        ASSERT_NE(dtypeLine, std::string::npos);
+        ASSERT_NE(headsLine, std::string::npos);
+        EXPECT_EQ(headsFirst, headsLine < dtypeLine);
+        EXPECT_EQ(occurrences(run.err, "shape values: context heads="), 3u);
+        EXPECT_EQ(occurrences(run.err, "shape values: context dtype+dtype_out="), 5u);
+    }
+}
+
 TEST(TestModelRunnerShapesGenerator, GroupContextTakesWholeValidCombinations)
 {
     const mr::Model model = mr::parseModel(shapesModel(), "unit");

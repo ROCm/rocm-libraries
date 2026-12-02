@@ -392,13 +392,14 @@ size_classes:
     - {id: s131072, usage: rare, shapes_only: true,
        values: {B_many: "2", H_many: "8", S_many: "131072", S_short: "65536"}}
 
-# The shapes generator changes only these axes. It takes the data types one at a time.
+# The shapes generator changes only these axes. It takes the data types and the causal mask one
+# at a time.
 shape_axes:
   [dtype_io, sequence_lengths, per_seq_len_q, per_seq_len_kv, batch_size, q_heads, k_head_sharing,
    v_head_sharing, k_heads_vs_v_heads, head_dim_qk, head_dim_v, seq_q, seq_kv, seq_q_vs_seq_kv,
    size_class, dim_order_q, dim_order_k, dim_order_v, dim_order_o, dim_order_do, gradient_dim_order,
-   strides_q, strides_k, strides_v, strides_o, strides_do]
-shape_contexts: [dtype_io]
+   strides_q, strides_k, strides_v, strides_o, strides_do, causal_mask]
+shape_contexts: [dtype_io, causal_mask]
 
 # The cost of one case is the number of attention scores. Each tier has a largest cost.
 cost:
