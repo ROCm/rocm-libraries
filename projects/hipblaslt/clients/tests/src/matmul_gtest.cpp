@@ -82,6 +82,53 @@ TEST(HostNumericsTypeBridge, ValidatesComputeInputTypeBWhenAIsUnset)
     EXPECT_THROW(hipblaslt::client::resolveMatmulDataTypes(arguments), std::invalid_argument);
 }
 
+TEST(MatmulAlgoIndex, MixedValidityContract)
+{
+    hipblaslt_local_handle                        handle;
+    std::vector<hipblasLtMatmulHeuristicResult_t> allAlgorithms;
+    const auto                                    status = hipblaslt_ext::getAllAlgos(handle,
+                                                   hipblaslt_ext::GemmType::HIPBLASLT_GEMM,
+                                                   HIPBLAS_OP_N,
+                                                   HIPBLAS_OP_N,
+                                                   HIP_R_32F,
+                                                   HIP_R_32F,
+                                                   HIP_R_32F,
+                                                   HIP_R_32F,
+                                                   HIPBLAS_COMPUTE_32F,
+                                                   allAlgorithms);
+    if(status != HIPBLAS_STATUS_SUCCESS || allAlgorithms.empty())
+        GTEST_SKIP() << "No F32 algorithms available";
+
+    std::vector<int> validIndices;
+    validIndices.reserve(allAlgorithms.size());
+    for(auto& algorithm : allAlgorithms)
+        validIndices.push_back(hipblaslt_ext::getIndexFromAlgo(algorithm.algo));
+
+    auto verify = [&](std::vector<int> indices, hipblasStatus_t expectedStatus, size_t count) {
+        std::vector<hipblasLtMatmulHeuristicResult_t> results;
+        EXPECT_EQ(hipblaslt_ext::getAlgosFromIndex(handle, indices, results), expectedStatus);
+        EXPECT_EQ(results.size(), count);
+    };
+
+    auto indices = validIndices;
+    indices.push_back(std::numeric_limits<int>::max());
+    verify(indices, HIPBLAS_STATUS_INVALID_VALUE, validIndices.size());
+    indices = validIndices;
+    indices.insert(indices.begin() + indices.size() / 2, std::numeric_limits<int>::max());
+    verify(indices, HIPBLAS_STATUS_INVALID_VALUE, validIndices.size());
+    indices = validIndices;
+    std::reverse(indices.begin(), indices.end());
+    verify(indices, HIPBLAS_STATUS_SUCCESS, validIndices.size());
+    indices.clear();
+    for(int index : validIndices)
+        indices.insert(indices.end(), {index, index});
+    verify(indices, HIPBLAS_STATUS_SUCCESS, 2 * validIndices.size());
+    verify({}, HIPBLAS_STATUS_SUCCESS, 0);
+    verify({std::numeric_limits<int>::max(), std::numeric_limits<int>::max() - 1},
+           HIPBLAS_STATUS_INVALID_VALUE,
+           0);
+}
+
 TEST(MatmulOrchestration, MapsScaleModes)
 {
     const std::array mappings{

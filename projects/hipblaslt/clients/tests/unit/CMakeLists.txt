@@ -15,7 +15,9 @@ set(HIPBLASLT_HOST_UNIT_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/exception_logging_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/grouped_predicate_problem_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/maf_initialization_gtest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/matmul_problem_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/matmul_reference_gtest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/matmul_validation_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/mx_integer_exact_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/mx_scale_format_predicate_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/mx_scale_setup_gtest.cpp

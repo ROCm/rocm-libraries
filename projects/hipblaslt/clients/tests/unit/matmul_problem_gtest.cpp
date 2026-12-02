@@ -70,7 +70,7 @@ namespace
     }
 } // namespace
 
-TEST(MatmulProblem, NormalizesLogicalMatrixGeometry)
+TEST(HostUnitMatmulProblem, smoke_NormalizesLogicalMatrixGeometry)
 {
     auto arguments   = baseArguments();
     arguments.transB = 'T';
@@ -93,7 +93,7 @@ TEST(MatmulProblem, NormalizesLogicalMatrixGeometry)
     EXPECT_FALSE(problem.auxiliary);
 }
 
-TEST(MatmulProblem, KeepsDistinctStridedBatchGeometry)
+TEST(HostUnitMatmulProblem, smoke_KeepsDistinctStridedBatchGeometry)
 {
     auto arguments        = baseArguments();
     arguments.batch_count = 4;
@@ -116,7 +116,7 @@ TEST(MatmulProblem, KeepsDistinctStridedBatchGeometry)
     expectMatrix(*problem.auxiliary, HIP_R_16F, 3, 5, 4, 10, 505, 2020);
 }
 
-TEST(MatmulProblem, AllocatesOverlappingPositiveBatchStrides)
+TEST(HostUnitMatmulProblem, smoke_AllocatesOverlappingPositiveBatchStrides)
 {
     auto arguments        = baseArguments();
     arguments.batch_count = 4;
@@ -130,7 +130,7 @@ TEST(MatmulProblem, AllocatesOverlappingPositiveBatchStrides)
     expectMatrix(problem.a, HIP_R_16F, 3, 7, 4, 4, 2, 34);
 }
 
-TEST(MatmulProblem, PointerArraysUseCanonicalLogicalBatchOffsets)
+TEST(HostUnitMatmulProblem, smoke_PointerArraysUseCanonicalLogicalBatchOffsets)
 {
     auto arguments        = baseArguments();
     arguments.batch_mode  = HIPBLASLT_BATCH_MODE_POINTER_ARRAY;
@@ -150,7 +150,7 @@ TEST(MatmulProblem, PointerArraysUseCanonicalLogicalBatchOffsets)
     expectMatrix(problem.d, HIP_R_32F, 3, 5, 3, 9, 45, 45);
 }
 
-TEST(MatmulProblem, NormalizesEachGroupedProblem)
+TEST(HostUnitMatmulProblem, smoke_NormalizesEachGroupedProblem)
 {
     auto arguments         = baseArguments();
     arguments.grouped_gemm = 2;
@@ -181,7 +181,7 @@ TEST(MatmulProblem, NormalizesEachGroupedProblem)
     expectMatrix(problems[1].d, HIP_R_32F, 11, 13, 2, 15, 1004, 2008);
 }
 
-TEST(MatmulProblem, MakesCEqualsDExplicit)
+TEST(HostUnitMatmulProblem, smoke_MakesCEqualsDExplicit)
 {
     auto arguments        = baseArguments();
     arguments.c_equal_d   = true;
@@ -198,7 +198,7 @@ TEST(MatmulProblem, MakesCEqualsDExplicit)
     EXPECT_EQ(problem.d.layout.stride(2), arguments.stride_c[0]);
 }
 
-TEST(MatmulProblem, RejectsInvalidSerializedGeometry)
+TEST(HostUnitMatmulProblem, smoke_RejectsInvalidSerializedGeometry)
 {
     auto arguments       = baseArguments();
     arguments.batch_mode = 2;
@@ -222,7 +222,7 @@ TEST(MatmulProblem, RejectsInvalidSerializedGeometry)
     EXPECT_THROW(hipblaslt::client::normalizeMatmulProblems(arguments), std::invalid_argument);
 }
 
-TEST(MatmulDataTypes, ResolvesDefaultsOnce)
+TEST(HostUnitMatmulDataTypes, smoke_ResolvesDefaultsOnce)
 {
     const auto dataTypes = hipblaslt::client::resolveMatmulDataTypes(baseArguments());
 
@@ -235,7 +235,7 @@ TEST(MatmulDataTypes, ResolvesDefaultsOnce)
     EXPECT_EQ(dataTypes.auxiliary, HIP_R_32F);
 }
 
-TEST(MatmulDataTypes, PreservesImplicitComplexComputeInputs)
+TEST(HostUnitMatmulDataTypes, smoke_PreservesImplicitComplexComputeInputs)
 {
     auto arguments   = baseArguments();
     arguments.a_type = HIP_C_32F;
@@ -262,7 +262,7 @@ TEST(MatmulDataTypes, PreservesImplicitComplexComputeInputs)
     EXPECT_EQ(doubleDataTypes.coefficient, HIP_C_64F);
 }
 
-TEST(MatmulProblem, PreservesZeroBatchAsEmptyWork)
+TEST(HostUnitMatmulProblem, smoke_PreservesZeroBatchAsEmptyWork)
 {
     auto arguments        = baseArguments();
     arguments.batch_count = 0;
@@ -278,7 +278,7 @@ TEST(MatmulProblem, PreservesZeroBatchAsEmptyWork)
     expectMatrix(problem.d, HIP_R_32F, 3, 5, 0, 9, 45, 0);
 }
 
-TEST(MatmulPreparation, ComputesLogicalStorageAndScalarState)
+TEST(HostUnitMatmulPreparation, smoke_ComputesLogicalStorageAndScalarState)
 {
     const auto preparation = prepare(baseArguments());
 
@@ -292,7 +292,7 @@ TEST(MatmulPreparation, ComputesLogicalStorageAndScalarState)
     EXPECT_EQ(preparation.rotatingBytes, 316);
 }
 
-TEST(MatmulPreparation, KeepsCForSignedZeroAndScaledBeta)
+TEST(HostUnitMatmulPreparation, smoke_KeepsCForSignedZeroAndScaledBeta)
 {
     using hipblaslt::client::needsMatmulHostC;
     auto arguments           = baseArguments();
@@ -313,7 +313,7 @@ TEST(MatmulPreparation, KeepsCForSignedZeroAndScaledBeta)
     EXPECT_TRUE(needsMatmulHostC(arguments, false));
 }
 
-TEST(MatmulPreparation, CountsPointerArrayStoragePerBatch)
+TEST(HostUnitMatmulPreparation, smoke_CountsPointerArrayStoragePerBatch)
 {
     auto arguments        = baseArguments();
     arguments.batch_mode  = HIPBLASLT_BATCH_MODE_POINTER_ARRAY;
@@ -327,7 +327,7 @@ TEST(MatmulPreparation, CountsPointerArrayStoragePerBatch)
     EXPECT_EQ(preparation.rotatingBytes, 948);
 }
 
-TEST(MatmulPreparation, SaturatesUnrepresentableRotatingFootprint)
+TEST(HostUnitMatmulPreparation, smoke_SaturatesUnrepresentableRotatingFootprint)
 {
     auto arguments   = baseArguments();
     arguments.M[0]   = int64_t{1} << 62;
@@ -343,7 +343,7 @@ TEST(MatmulPreparation, SaturatesUnrepresentableRotatingFootprint)
     EXPECT_EQ(preparation.rotatingBytes, std::numeric_limits<int64_t>::max());
 }
 
-TEST(MatmulPreparation, CountsDistinctCAndDStorageTypes)
+TEST(HostUnitMatmulPreparation, smoke_CountsDistinctCAndDStorageTypes)
 {
     auto arguments   = baseArguments();
     arguments.c_type = HIP_R_16F;
@@ -356,7 +356,7 @@ TEST(MatmulPreparation, CountsDistinctCAndDStorageTypes)
     EXPECT_EQ(preparation.rotatingBytes, 376);
 }
 
-TEST(MatmulPreparation, CountsAuxiliaryStorageUsingItsOwnType)
+TEST(HostUnitMatmulPreparation, smoke_CountsAuxiliaryStorageUsingItsOwnType)
 {
     auto arguments            = baseArguments();
     arguments.use_e           = true;
@@ -370,7 +370,7 @@ TEST(MatmulPreparation, CountsAuxiliaryStorageUsingItsOwnType)
     EXPECT_EQ(preparation.rotatingBytes, 416);
 }
 
-TEST(MatmulPreparation, IsolatesSwizzledDeviceGeometry)
+TEST(HostUnitMatmulPreparation, smoke_IsolatesSwizzledDeviceGeometry)
 {
     auto arguments        = baseArguments();
     arguments.batch_count = 4;
@@ -385,7 +385,7 @@ TEST(MatmulPreparation, IsolatesSwizzledDeviceGeometry)
     EXPECT_TRUE(preparedA.replacedUnsupportedBatchStride);
 }
 
-TEST(MatmulPreparation, MakesScaleAlphaVectorAUnitScalarEpilogue)
+TEST(HostUnitMatmulPreparation, smoke_MakesScaleAlphaVectorAUnitScalarEpilogue)
 {
     auto arguments              = baseArguments();
     arguments.alpha             = 3.0;
@@ -400,7 +400,7 @@ TEST(MatmulPreparation, MakesScaleAlphaVectorAUnitScalarEpilogue)
     EXPECT_TRUE(preparedProblem.epilogueEnabled);
 }
 
-TEST(MatmulPreparation, UsesPhysicalMxScaleStoragePlansForEveryTranspose)
+TEST(HostUnitMatmulPreparation, smoke_UsesPhysicalMxScaleStoragePlansForEveryTranspose)
 {
     using hipblaslt::hostnumerics::MxScaleStorageLayout;
 
@@ -439,7 +439,7 @@ TEST(MatmulPreparation, UsesPhysicalMxScaleStoragePlansForEveryTranspose)
     }
 }
 
-TEST(MatmulPreparation, CountsEveryBatchOfByteEncodedMxScales)
+TEST(HostUnitMatmulPreparation, smoke_CountsEveryBatchOfByteEncodedMxScales)
 {
     using hipblaslt::hostnumerics::MxScaleStorageLayout;
 
@@ -468,7 +468,7 @@ TEST(MatmulPreparation, CountsEveryBatchOfByteEncodedMxScales)
     EXPECT_EQ(preparation.rotatingBytes, expectedBytes);
 }
 
-TEST(MatmulPreparation, PreservesInt4GroupScaleModesAndAllocation)
+TEST(HostUnitMatmulPreparation, smoke_PreservesInt4GroupScaleModesAndAllocation)
 {
     for(auto bType : {HIP_R_16F, HIP_R_16BF})
         for(int group = 0; group < 3; ++group)

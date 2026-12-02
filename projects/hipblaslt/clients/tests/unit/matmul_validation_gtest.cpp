@@ -4,9 +4,7 @@
 #include <hipblaslt/hostnumerics/MatmulValidation.hpp>
 #include <hipblaslt/hostnumerics/norm.hpp>
 
-#include "utility.hpp"
 #include <gtest/gtest.h>
-#include <hipblaslt/hipblaslt-ext.hpp>
 
 #include <algorithm>
 #include <array>
@@ -99,21 +97,21 @@ namespace
     };
 }
 
-TEST(HostNumericsMatmulValidation, PointerArrayNormCountsEachBatchOnce)
+TEST(HostUnitMatmulValidation, smoke_PointerArrayNormCountsEachBatchOnce)
 {
     const auto [error, passed] = validatePointerArrayNorm({2.0f, 3.0f}, false);
     EXPECT_DOUBLE_EQ(error, 3.0);
     EXPECT_TRUE(passed);
 }
 
-TEST(HostNumericsMatmulValidation, PointerArrayNormChecksEachBatch)
+TEST(HostUnitMatmulValidation, smoke_PointerArrayNormChecksEachBatch)
 {
     const auto [error, passed] = validatePointerArrayNorm({100.0f, 1.0f}, true);
     EXPECT_DOUBLE_EQ(error, 99.0);
     EXPECT_FALSE(passed);
 }
 
-TEST(HostNumericsMatmulValidation, PointerArrayOutputsKeepCombinedAllCloseTolerance)
+TEST(HostUnitMatmulValidation, smoke_PointerArrayOutputsKeepCombinedAllCloseTolerance)
 {
     using namespace hipblaslt::hostnumerics;
 
@@ -129,7 +127,7 @@ TEST(HostNumericsMatmulValidation, PointerArrayOutputsKeepCombinedAllCloseTolera
     EXPECT_DOUBLE_EQ(relative, 1e-2);
 }
 
-TEST(HostNumericsMatmulValidation, GroupedCasesKeepEarlierAllCloseFailure)
+TEST(HostUnitMatmulValidation, smoke_GroupedCasesKeepEarlierAllCloseFailure)
 {
     using namespace hipblaslt::hostnumerics;
 
@@ -144,7 +142,7 @@ TEST(HostNumericsMatmulValidation, GroupedCasesKeepEarlierAllCloseFailure)
     EXPECT_DOUBLE_EQ(relative, 1.0);
 }
 
-TEST(HostNumericsMatmulValidation, EmptyOutputsAreNoOps)
+TEST(HostUnitMatmulValidation, smoke_EmptyOutputsAreNoOps)
 {
     using namespace hipblaslt::hostnumerics;
     using namespace roc::hostnumerics;
@@ -167,7 +165,7 @@ TEST(HostNumericsMatmulValidation, EmptyOutputsAreNoOps)
     EXPECT_EQ(summary.averageUlp, 0.0);
 }
 
-TEST(HostNumericsMatmulValidation, UnitCheckPreservesNonFiniteSemantics)
+TEST(HostUnitMatmulValidation, smoke_UnitCheckPreservesNonFiniteSemantics)
 {
     using namespace hipblaslt::hostnumerics;
 
@@ -182,7 +180,7 @@ TEST(HostNumericsMatmulValidation, UnitCheckPreservesNonFiniteSemantics)
     EXPECT_FALSE(validateMatmulOutputs(options, std::span(&mismatching, 1)).passed);
 }
 
-TEST(HostNumericsMatmulValidation, NormOnlyPreservesNonFiniteConsistencyCheck)
+TEST(HostUnitMatmulValidation, smoke_NormOnlyPreservesNonFiniteConsistencyCheck)
 {
     using namespace hipblaslt::hostnumerics;
 
@@ -201,7 +199,7 @@ TEST(HostNumericsMatmulValidation, NormOnlyPreservesNonFiniteConsistencyCheck)
 }
 
 // Norm and all-close failures are recorded without assertNorm, so a benchmark can count them.
-TEST(HostNumericsMatmulValidation, WrongLaterBatchRecordsNormAndAllCloseFailures)
+TEST(HostUnitMatmulValidation, smoke_WrongLaterBatchRecordsNormAndAllCloseFailures)
 {
     using Kind = hipblaslt::hostnumerics::MatmulOutputCheckFailure::Kind;
     using roc::hostnumerics::ScalarType;
@@ -219,7 +217,7 @@ TEST(HostNumericsMatmulValidation, WrongLaterBatchRecordsNormAndAllCloseFailures
     EXPECT_EQ(summary.outputCheckFailures[1].kind, Kind::AllClose);
 }
 
-TEST(HostNumericsMatmulValidation, MatchingPointerArrayRecordsNoFailure)
+TEST(HostUnitMatmulValidation, smoke_MatchingPointerArrayRecordsNoFailure)
 {
     using namespace hipblaslt::hostnumerics;
 
@@ -235,7 +233,7 @@ TEST(HostNumericsMatmulValidation, MatchingPointerArrayRecordsNoFailure)
 
 // Each batch is off by about 4e-6 relative, under the f32 limit of 1e-5. The reported
 // error sums the eight batches past the limit, but each batch passes on its own.
-TEST(HostNumericsMatmulValidation, AccurateBatchesDoNotAddUpToNormFailure)
+TEST(HostUnitMatmulValidation, smoke_AccurateBatchesDoNotAddUpToNormFailure)
 {
     using roc::hostnumerics::ScalarType;
 
@@ -268,7 +266,7 @@ TEST(HostNumericsMatmulValidation, AccurateBatchesDoNotAddUpToNormFailure)
     }
 }
 
-TEST(HostNumericsMatmulValidation, PointerArrayNormFailureNamesItsBatch)
+TEST(HostUnitMatmulValidation, smoke_PointerArrayNormFailureNamesItsBatch)
 {
     using namespace hipblaslt::hostnumerics;
 
@@ -282,7 +280,7 @@ TEST(HostNumericsMatmulValidation, PointerArrayNormFailureNamesItsBatch)
     EXPECT_DOUBLE_EQ(summary.outputCheckFailures[0].error, 0.5);
 }
 
-TEST(HostNumericsMatmulValidation, MixedPrecisionNormUsesGemmTolerance)
+TEST(HostUnitMatmulValidation, smoke_MixedPrecisionNormUsesGemmTolerance)
 {
     using roc::hostnumerics::ScalarType;
 
@@ -308,7 +306,7 @@ TEST(HostNumericsMatmulValidation, MixedPrecisionNormUsesGemmTolerance)
 
 // F16 output uses the f16 limit of 0.01: a 0.4% error passes, which the f32 limit would
 // fail, and a 2% error fails, which the bf16 limit would pass. All-close passes both.
-TEST(HostNumericsMatmulValidation, HalfOutputNormUsesHalfTolerance)
+TEST(HostUnitMatmulValidation, smoke_HalfOutputNormUsesHalfTolerance)
 {
     using Kind = hipblaslt::hostnumerics::MatmulOutputCheckFailure::Kind;
     using roc::hostnumerics::ScalarType;
@@ -330,7 +328,7 @@ TEST(HostNumericsMatmulValidation, HalfOutputNormUsesHalfTolerance)
 
 // The norm check of a bias gradient reads only the bias vector's length. Values beyond it are
 // mismatched sentinels, so a check that read further would fail.
-TEST(HostNumericsMatmulValidation, BiasGradientNormReadsOnlyTheVector)
+TEST(HostUnitMatmulValidation, smoke_BiasGradientNormReadsOnlyTheVector)
 {
     using namespace hipblaslt::hostnumerics;
     using namespace roc::hostnumerics;
@@ -373,7 +371,7 @@ TEST(HostNumericsMatmulValidation, BiasGradientNormReadsOnlyTheVector)
 }
 
 // amaxD is one value for the whole GEMM. Mismatched sentinels after it make a per-batch read fail.
-TEST(HostNumericsMatmulValidation, AmaxChecksOneValuePerGemm)
+TEST(HostUnitMatmulValidation, smoke_AmaxChecksOneValuePerGemm)
 {
     using namespace hipblaslt::hostnumerics;
     using namespace roc::hostnumerics;
@@ -414,7 +412,7 @@ TEST(HostNumericsMatmulValidation, AmaxChecksOneValuePerGemm)
 }
 
 // A wrong E is recorded under its own name, apart from D, whether or not the norm is asserted.
-TEST(HostNumericsMatmulValidation, WrongAuxiliaryIsRecordedApartFromD)
+TEST(HostUnitMatmulValidation, smoke_WrongAuxiliaryIsRecordedApartFromD)
 {
     using namespace hipblaslt::hostnumerics;
     using roc::hostnumerics::ScalarType;
@@ -437,7 +435,7 @@ TEST(HostNumericsMatmulValidation, WrongAuxiliaryIsRecordedApartFromD)
 
 // One bad batch out of eight fails the asserted norm check of D or E and is named, although the
 // mean error over the batches is under the limit.
-TEST(HostNumericsMatmulValidation, NormAssertRejectsOneBadBatch)
+TEST(HostUnitMatmulValidation, smoke_NormAssertRejectsOneBadBatch)
 {
     using namespace hipblaslt::hostnumerics;
     using roc::hostnumerics::ScalarType;
@@ -472,7 +470,7 @@ TEST(HostNumericsMatmulValidation, NormAssertRejectsOneBadBatch)
 // An all-close failure of D fails the summary when asserted, even when the norm check passes.
 // One of 4096 f16 elements is off by 1, which keeps the error under the f16 norm limit of 0.01
 // and puts the element outside every all-close tolerance.
-TEST(HostNumericsMatmulValidation, AssertedAllCloseFailureFailsEvenWhenNormPasses)
+TEST(HostUnitMatmulValidation, smoke_AssertedAllCloseFailureFailsEvenWhenNormPasses)
 {
     using namespace hipblaslt::hostnumerics;
     using roc::hostnumerics::ScalarType;
@@ -502,7 +500,7 @@ TEST(HostNumericsMatmulValidation, AssertedAllCloseFailureFailsEvenWhenNormPasse
 
 // An output type without a norm limit is recorded as not verified and fails an asserted check:
 // an uncomputed error is not evidence of a correct result.
-TEST(HostNumericsMatmulValidation, OutputWithoutNormLimitIsNotVerified)
+TEST(HostUnitMatmulValidation, smoke_OutputWithoutNormLimitIsNotVerified)
 {
     using namespace hipblaslt::hostnumerics;
     using roc::hostnumerics::ScalarType;
@@ -537,51 +535,4 @@ TEST(HostNumericsMatmulValidation, OutputWithoutNormLimitIsNotVerified)
             EXPECT_EQ(summary.outputCheckFailures[0].output,
                       auxiliary ? Output::Auxiliary : Output::D);
         }
-}
-
-TEST(MatmulAlgoIndex, MixedValidityContract)
-{
-    hipblaslt_local_handle                        handle;
-    std::vector<hipblasLtMatmulHeuristicResult_t> allAlgorithms;
-    const auto                                    status = hipblaslt_ext::getAllAlgos(handle,
-                                                   hipblaslt_ext::GemmType::HIPBLASLT_GEMM,
-                                                   HIPBLAS_OP_N,
-                                                   HIPBLAS_OP_N,
-                                                   HIP_R_32F,
-                                                   HIP_R_32F,
-                                                   HIP_R_32F,
-                                                   HIP_R_32F,
-                                                   HIPBLAS_COMPUTE_32F,
-                                                   allAlgorithms);
-    if(status != HIPBLAS_STATUS_SUCCESS || allAlgorithms.empty())
-        GTEST_SKIP() << "No F32 algorithms available";
-
-    std::vector<int> validIndices;
-    validIndices.reserve(allAlgorithms.size());
-    for(auto& algorithm : allAlgorithms)
-        validIndices.push_back(hipblaslt_ext::getIndexFromAlgo(algorithm.algo));
-
-    auto verify = [&](std::vector<int> indices, hipblasStatus_t expectedStatus, size_t count) {
-        std::vector<hipblasLtMatmulHeuristicResult_t> results;
-        EXPECT_EQ(hipblaslt_ext::getAlgosFromIndex(handle, indices, results), expectedStatus);
-        EXPECT_EQ(results.size(), count);
-    };
-
-    auto indices = validIndices;
-    indices.push_back(std::numeric_limits<int>::max());
-    verify(indices, HIPBLAS_STATUS_INVALID_VALUE, validIndices.size());
-    indices = validIndices;
-    indices.insert(indices.begin() + indices.size() / 2, std::numeric_limits<int>::max());
-    verify(indices, HIPBLAS_STATUS_INVALID_VALUE, validIndices.size());
-    indices = validIndices;
-    std::reverse(indices.begin(), indices.end());
-    verify(indices, HIPBLAS_STATUS_SUCCESS, validIndices.size());
-    indices.clear();
-    for(int index : validIndices)
-        indices.insert(indices.end(), {index, index});
-    verify(indices, HIPBLAS_STATUS_SUCCESS, 2 * validIndices.size());
-    verify({}, HIPBLAS_STATUS_SUCCESS, 0);
-    verify({std::numeric_limits<int>::max(), std::numeric_limits<int>::max() - 1},
-           HIPBLAS_STATUS_INVALID_VALUE,
-           0);
 }
