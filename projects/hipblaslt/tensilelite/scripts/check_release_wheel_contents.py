@@ -2,20 +2,22 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Validate the exact boundary of a TensileLite release wheel."""
+"""Validate the files and build-time values of a TensileLite release wheel.
+
+Declared metadata (dependencies, extras, console scripts) is copied from
+pyproject.toml by setuptools and checked by the source tests; this validator
+checks what the build itself produces.
+"""
 
 from __future__ import annotations
 
 import argparse
 import ast
-import configparser
 from email.parser import Parser
 from pathlib import Path
 import sys
 import zipfile
 
-from packaging.requirements import Requirement
-from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 
@@ -27,40 +29,20 @@ _HEADERS = {
     "tensile_bfloat16.h",
     "tensile_float8_bfloat8.h",
 }
-_OPTIONAL_REQUIREMENTS = {
-    "hip-query": "hip-python",
-    "orjson": "orjson",
-    "profile": "yappi",
-    "simplejson": "simplejson",
-    "ujson": "ujson",
-}
-_CANONICAL_REQUIREMENTS = {
-    ("filelock", ""),
-    ("joblib", ">=1.4.0"),
-    ("msgpack", ""),
-    ("numpy", ""),
-    ("packaging", ""),
-    ("pandas", ""),
-    ("pyyaml", ""),
-}
 def _archive(wheel: Path):
     archive = zipfile.ZipFile(wheel)
     names = set(archive.namelist())
     metadata_names = [name for name in names if name.endswith(".dist-info/METADATA")]
     wheel_names = [name for name in names if name.endswith(".dist-info/WHEEL")]
-    entry_names = [name for name in names if name.endswith(".dist-info/entry_points.txt")]
-    if len(metadata_names) != 1 or len(wheel_names) != 1 or len(entry_names) != 1:
+    if len(metadata_names) != 1 or len(wheel_names) != 1:
         archive.close()
         raise ValueError(
-            "expected exactly one METADATA, WHEEL, and entry_points.txt file; "
-            f"got {metadata_names}, {wheel_names}, {entry_names}"
+            "expected exactly one METADATA and WHEEL file; "
+            f"got {metadata_names}, {wheel_names}"
         )
     metadata = Parser().parsestr(archive.read(metadata_names[0]).decode())
     wheel_metadata = Parser().parsestr(archive.read(wheel_names[0]).decode())
-    entries = configparser.ConfigParser()
-    entries.optionxform = str
-    entries.read_string(archive.read(entry_names[0]).decode())
-    return archive, names, metadata, wheel_metadata, dict(entries["console_scripts"])
+    return archive, names, metadata, wheel_metadata
 
 
 def _forbidden(names: set[str]) -> list[str]:
@@ -79,16 +61,6 @@ def _forbidden(names: set[str]) -> list[str]:
     )
 
 
-_EXPECTED_SCRIPTS = {
-    "tensilelite": "tensilelite.cli:main",
-    "tensilelite-configure-client": "tensilelite_configure_client:main",
-    "Tensile": "tensilelite.run:main",
-    "TensileCreateLibrary": "tensilelite.create_library:main",
-    "TensileVerifyStinkyElfText": "tensilelite.verify_stinky_comment_vs_elf_text:main",
-    "TensileGetPath": "tensilelite:PrintTensileRoot",
-    "TensileBenchmarkCluster": "tensilelite.benchmark_cluster:main",
-    "TensileRetuneLibrary": "tensilelite.retune_library:main",
-}
 _BUILD_INFO = "tensilelite/_build_info.py"
 
 
@@ -122,20 +94,15 @@ def validate(
     """
     problems = []
     try:
-        archive, names, metadata, wheel_metadata, scripts = _archive(wheel)
+        archive, names, metadata, wheel_metadata = _archive(wheel)
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
         return [str(exc)]
     with archive:
-        expected_name = "tensilelite"
         expected_filename = f"tensilelite-{expected_version}-py3-none-any.whl"
         if wheel.name != expected_filename:
             problems.append(f"filename must be {expected_filename}, got {wheel.name}")
-        if canonicalize_name(metadata["Name"]) != expected_name:
-            problems.append(f"unexpected distribution name: {metadata['Name']}")
         if Version(metadata["Version"]) != Version(expected_version):
             problems.append(f"unexpected version: {metadata['Version']}")
-        if metadata.get("Requires-Python") != ">=3.10":
-            problems.append(f"Requires-Python must be >=3.10, got {metadata.get('Requires-Python')}")
         tags = wheel_metadata.get_all("Tag", [])
         if tags != ["py3-none-any"]:
             problems.append(f"WHEEL tags must be exactly py3-none-any, got {tags}")
@@ -159,9 +126,6 @@ def validate(
                     f"got {stamped or 'none'}"
                 )
 
-        requirements = [Requirement(value) for value in metadata.get_all("Requires-Dist", [])]
-        if scripts != _EXPECTED_SCRIPTS:
-            problems.append(f"unexpected console scripts: {scripts}")
         for module in ("_tensilelite_client_binding.py", "tensilelite_configure_client.py"):
             if module not in names:
                 problems.append(f"missing top-level module: {module}")
@@ -185,44 +149,6 @@ def validate(
         }
         if source_kernels != wheel_kernels:
             problems.append("custom-kernel resource set does not match the source tree")
-        rocisa = [req for req in requirements if canonicalize_name(req.name) == "rocisa"]
-        if rocisa:
-            problems.append(
-                f"wheel must not declare source-provisioned rocisa, got {rocisa}"
-            )
-        mandatory = {
-            (canonicalize_name(requirement.name), str(requirement.specifier))
-            for requirement in requirements
-            if requirement.marker is None
-        }
-        if mandatory != _CANONICAL_REQUIREMENTS:
-            problems.append(
-                "runtime dependencies must be exactly "
-                f"{sorted(_CANONICAL_REQUIREMENTS)}, got {sorted(mandatory)}"
-            )
-        extras = set(metadata.get_all("Provides-Extra", []))
-        if extras != set(_OPTIONAL_REQUIREMENTS):
-            problems.append(
-                "extras must be exactly "
-                f"{sorted(_OPTIONAL_REQUIREMENTS)}, got {sorted(extras)}"
-            )
-        marked_requirements = {
-            canonicalize_name(requirement.name)
-            for requirement in requirements
-            if requirement.marker is not None
-        }
-        if marked_requirements != set(_OPTIONAL_REQUIREMENTS.values()):
-            problems.append(
-                "optional dependencies must be exactly "
-                f"{sorted(_OPTIONAL_REQUIREMENTS.values())}, "
-                f"got {sorted(marked_requirements)}"
-            )
-        for extra, dependency in _OPTIONAL_REQUIREMENTS.items():
-            matches = [req for req in requirements if canonicalize_name(req.name) == dependency]
-            if extra not in extras or not any(
-                req.marker and req.marker.evaluate({"extra": extra}) for req in matches
-            ):
-                problems.append(f"missing optional dependency {dependency} for extra {extra}")
     return problems
 
 

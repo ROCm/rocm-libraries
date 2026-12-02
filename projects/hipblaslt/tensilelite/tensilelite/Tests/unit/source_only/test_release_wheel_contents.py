@@ -28,19 +28,6 @@ def _isolated_source(tmp_path):
     return destination
 
 
-def _write_minimal_wheel(path, *, name, package_root, scripts, requirements=()):
-    dist_info = path.name.removesuffix("-py3-none-any.whl") + ".dist-info"
-    metadata = [f"Name: {name}", "Version: 1.0.0+rocm7.2.4", "Requires-Python: >=3.10"]
-    metadata.extend(f"Requires-Dist: {requirement}" for requirement in requirements)
-    entry_points = ["[console_scripts]"]
-    entry_points.extend(f"{key} = {value}" for key, value in scripts.items())
-    with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr(f"{package_root}/__init__.py", "")
-        archive.writestr(f"{dist_info}/METADATA", "\n".join(metadata) + "\n")
-        archive.writestr(f"{dist_info}/WHEEL", "Tag: py3-none-any\n")
-        archive.writestr(f"{dist_info}/entry_points.txt", "\n".join(entry_points) + "\n")
-
-
 def test_release_source_staging_excludes_shared_build_state(tmp_path):
     source = tmp_path / "input"
     destination = tmp_path / "staged"
@@ -328,51 +315,16 @@ def test_installer_removes_stale_wheel_owned_files_only(tmp_path):
     assert (destination / "rocisa/keep.py").read_text(encoding="utf-8") == "keep"
 
 
-def _canonical_wheel(tmp_path, *, scripts=None, build_info=f"SOURCE_REVISION = {'0' * 40!r}\n"):
+def _canonical_wheel(tmp_path, *, build_info=f"SOURCE_REVISION = {'0' * 40!r}\n"):
     wheel = tmp_path / "tensilelite-1.0.0+rocm7.2.4-py3-none-any.whl"
-    _write_minimal_wheel(
-        wheel,
-        name="tensilelite",
-        package_root="tensilelite",
-        scripts=scripts or runpy.run_path(str(_VALIDATOR))["_EXPECTED_SCRIPTS"],
-        requirements=(
-            "filelock",
-            "joblib",
-            "msgpack",
-            "numpy",
-            "packaging",
-            "pandas",
-            "pyyaml",
-        ),
-    )
-    if build_info is not None:
-        with zipfile.ZipFile(wheel, "a") as archive:
+    dist_info = "tensilelite-1.0.0+rocm7.2.4.dist-info"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr("tensilelite/__init__.py", "")
+        archive.writestr(f"{dist_info}/METADATA", "Name: tensilelite\nVersion: 1.0.0+rocm7.2.4\n")
+        archive.writestr(f"{dist_info}/WHEEL", "Tag: py3-none-any\n")
+        if build_info is not None:
             archive.writestr("tensilelite/_build_info.py", build_info)
     return wheel
-
-
-def test_validator_rejects_missing_runtime_dependencies(tmp_path):
-    validate = runpy.run_path(str(_VALIDATOR))["validate"]
-
-    problems = validate(_canonical_wheel(tmp_path), tmp_path, "1.0.0+rocm7.2.4")
-
-    assert any("runtime dependencies must be exactly" in problem for problem in problems)
-
-
-@pytest.mark.parametrize("change", ["extra", "missing"])
-def test_validator_rejects_a_different_command_set(tmp_path, change):
-    validator = runpy.run_path(str(_VALIDATOR))
-    scripts = dict(validator["_EXPECTED_SCRIPTS"])
-    if change == "extra":
-        scripts["TensileGenerateSummations"] = "tensilelite.GenerateSummations:main"
-    else:
-        del scripts["TensileGetPath"]
-
-    problems = validator["validate"](
-        _canonical_wheel(tmp_path, scripts=scripts), tmp_path, "1.0.0+rocm7.2.4"
-    )
-
-    assert any("unexpected console scripts" in problem for problem in problems)
 
 
 @pytest.mark.parametrize(
