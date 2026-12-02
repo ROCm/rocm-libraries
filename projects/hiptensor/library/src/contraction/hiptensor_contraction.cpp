@@ -24,12 +24,14 @@
  *
  *******************************************************************************/
 #include <set>
+#include <tuple>
 #include <unordered_map>
 
 #include <hiptensor/hiptensor.h>
 
 #include "backends/ck/ck_backend.hpp"
 #include "backends/common/registry.hpp"
+#include "ck_tensor_limits.hpp"
 #include "contraction_selection.hpp"
 #include "contraction_solution.hpp"
 #include "contraction_solution_instances.hpp"
@@ -289,6 +291,22 @@ hiptensorStatus_t hiptensorCreateContraction(const hiptensorHandle_t            
                  sharedMode);
         logger->logError("hiptensorCreateContraction", msg);
         return HIPTENSOR_STATUS_NOT_SUPPORTED;
+    }
+
+    // opC only applies when C is given, so it is not checked otherwise.
+    for(auto const& [op, opName, used] : {std::tuple{opA, "opA", true},
+                                          std::tuple{opB, "opB", true},
+                                          std::tuple{opC, "opC", descC != nullptr}})
+    {
+        if(!used)
+        {
+            continue;
+        }
+        if(auto status = hiptensor::checkUnaryOperator("hiptensorCreateContraction", op, opName);
+           status != HIPTENSOR_STATUS_SUCCESS)
+        {
+            return status;
+        }
     }
 
     *desc = new hiptensorOperationDescriptor();
@@ -1104,6 +1122,24 @@ hiptensorStatus_t hiptensorCreateContractionTrinary(const hiptensorHandle_t     
         return HIPTENSOR_STATUS_NOT_SUPPORTED;
     }
 
+    // opD only applies when D is given, so it is not checked otherwise.
+    for(auto const& [op, opName, used] : {std::tuple{opA, "opA", true},
+                                          std::tuple{opB, "opB", true},
+                                          std::tuple{opC, "opC", true},
+                                          std::tuple{opD, "opD", descD != nullptr}})
+    {
+        if(!used)
+        {
+            continue;
+        }
+        if(auto status
+           = hiptensor::checkUnaryOperator("hiptensorCreateContractionTrinary", op, opName);
+           status != HIPTENSOR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+    }
+
     *desc = new hiptensorOperationDescriptor();
 
     bool hasUnaryOp = (opA != HIPTENSOR_OP_IDENTITY) || (opB != HIPTENSOR_OP_IDENTITY)
@@ -1311,6 +1347,16 @@ hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t            
     auto tDataType        = desc->mDescE->mType;
     auto intermediateDesc = buildTrinaryContractionIntermediateDescriptor(
         modeT, desc->mDescA, desc->mModeA, desc->mDescB, desc->mModeB, tDataType);
+
+    // Both steps address T, so it has the same size limit as the operation's own tensors,
+    // which hiptensorCreatePlan has checked.
+    if(auto status = hiptensor::reportCkTensorLimitViolation(
+           hiptensor::ckTensorSizeViolation(intermediateDesc, "T (A * B)"),
+           "contractionTrinaryInitPlan");
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
+    }
 
     auto tBytes        = tensorByteSize(intermediateDesc);
     auto tBytesAligned = alignUp256(tBytes);

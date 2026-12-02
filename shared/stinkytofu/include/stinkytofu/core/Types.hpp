@@ -157,8 +157,10 @@ struct PassFeatureConfig {
         bool girFramePipeline = false;
         /// Mirrors ModuleOptions::LockDsReadOrder. Defaults on: ds_loads that
         /// share a PSEUDO memory token are chained into dsReadPriority order.
-        /// Loads on different tokens are not ordered against each other. Set
-        /// false to leave a ready lower-priority ds_load free to issue first.
+        /// Loads on different tokens are not ordered against each other, except
+        /// the next-trip prefetches (loop ds_loads whose matrix consumers are all
+        /// reached across a back edge), which also form one chain across tokens.
+        /// Set false to leave a ready lower-priority ds_load free to issue first.
         bool lockDsReadOrder = true;
         /// Mirrors moduleOptions.EnableESM2 && EnableESM2TrackValuVsrc. The mode2 WAR
         /// gate only recovers waits va_vsrc tracking creates, so it is inert when false.
