@@ -120,6 +120,7 @@ bool isSwizzleSupported(hipDataType datatype)
     {
     case HIP_R_16BF:
     case HIP_R_16F:
+    case HIP_R_8F_E4M3:
     case HIP_R_8F_E4M3_FNUZ:
     case HIP_R_4F_E2M1:
     case HIP_R_6F_E2M3:
@@ -152,6 +153,7 @@ hipblasLtOrder_t orderForDatatype(hipDataType datatype)
     case HIP_R_16F:
     case HIP_R_16BF:
         return HIPBLASLT_ORDER_COL16_4R8;
+    case HIP_R_8F_E4M3:
     case HIP_R_8F_E4M3_FNUZ:
         return HIPBLASLT_ORDER_COL16_4R16;
     case HIP_R_4F_E2M1:
