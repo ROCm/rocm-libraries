@@ -917,6 +917,12 @@ if(HIPBLASLT_ENABLE_CLIENT AND (HIPBLASLT_BUILD_TESTING OR BUILD_TESTING))
             hipblaslt-test-tuning-store
         COMPONENT tests
     )
+    if(TARGET hipblaslt-test-handle-faults)
+        rocm_install(
+            TARGETS hipblaslt-test-handle-faults
+            COMPONENT tests
+        )
+    endif()
     rocm_install(
         FILES "${CMAKE_CURRENT_BINARY_DIR}/clients/hipblaslt_gtest.data"
         DESTINATION "${CMAKE_INSTALL_BINDIR}"

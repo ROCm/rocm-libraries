@@ -7,8 +7,11 @@
 #include <hip/hip_runtime.h>
 #include <hipblaslt/hipblaslt.h>
 
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <string>
 #include <vector>
 
 namespace
@@ -18,6 +21,7 @@ namespace
     constexpr int kChildDeviceVisible  = 3;
     constexpr int kChildCaptureAllowed = 4;
     constexpr int kChildTimeoutSec     = 120;
+    constexpr int kHelperNoDevice      = 3;
 } // namespace
 
 namespace hipblaslt_handle_create_errors
@@ -128,5 +132,46 @@ namespace
         EXPECT_EXIT(createAndDestroyWhileCapturingAndExit(), passOrSkip, "");
         if(captureAllowed)
             GTEST_SKIP() << "this HIP runtime allows hipMalloc or hipFree during global capture";
+    }
+
+    // hipblaslt-test-handle-faults replaces HIP functions for its whole process, so
+    // it is a separate executable installed next to this one. It makes each HIP
+    // call in hipblasLtCreate and hipblasLtDestroy fail in turn and checks the
+    // status and the device buffers left allocated.
+    TEST(HandleCreateErrors, smoke_FaultInjectionHelper)
+    {
+#ifndef HIPBLASLT_HANDLE_FAULTS_HELPER
+        GTEST_SKIP() << "hipblaslt-test-handle-faults is built only with a shared library";
+#else
+        char          self[PATH_MAX] = {};
+        const ssize_t length         = readlink("/proc/self/exe", self, sizeof(self) - 1);
+        ASSERT_GT(length, 0);
+        std::string helper(self, size_t(length));
+        helper = helper.substr(0, helper.rfind('/') + 1) + "hipblaslt-test-handle-faults";
+
+        // The helper runs its own gtest cases, so it must not pick up this run's
+        // filter, sharding, or output file.
+        std::vector<char*> envp;
+        for(char** entry = environ; *entry != nullptr; ++entry)
+            if(std::strncmp(*entry, "GTEST_", 6) != 0)
+                envp.push_back(*entry);
+        envp.push_back(nullptr);
+        char* const argv[] = {helper.data(), nullptr};
+
+        std::vector<pid_t> pids(1, -1);
+        const int          spawned
+            = posix_spawn(&pids[0], helper.c_str(), nullptr, nullptr, argv, envp.data());
+        ASSERT_EQ(spawned, 0) << "posix_spawn " << helper << " -> errno " << spawned;
+
+        std::vector<int> codes;
+        if(!hipblaslt_bench::wait_for_ranks(pids, codes, kChildTimeoutSec))
+        {
+            hipblaslt_bench::kill_ranks(pids);
+            FAIL() << helper << " did not finish within " << kChildTimeoutSec << "s";
+        }
+        if(codes[0] == kHelperNoDevice)
+            GTEST_SKIP() << "the helper found no visible device";
+        EXPECT_EQ(codes[0], 0) << helper << " failed; its output is above";
+#endif
     }
 } // namespace

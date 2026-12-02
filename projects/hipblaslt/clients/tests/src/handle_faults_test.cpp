@@ -1,0 +1,335 @@
+// Copyright Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+// hipblaslt-test-handle-faults makes one chosen HIP call inside hipblasLtCreate or
+// hipblasLtDestroy fail, then checks the returned status and which device buffers
+// are still allocated. This executable exports its own hipMalloc, hipMemset,
+// hipFree, hipGetDevice and hipGetDevicePropertiesR0600, and libhipblaslt binds to
+// them ahead of libamdhip64's. Keep these definitions out of hipblaslt-test, which
+// runs this binary from HandleCreateErrors.smoke_FaultInjectionHelper.
+#include <dlfcn.h>
+#include <gtest/gtest.h>
+#include <hip/hip_runtime.h>
+#include <hipblaslt/hipblaslt.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace
+{
+    // hipblaslt-test reads these exit codes.
+    constexpr int kNoDevice = 3;
+
+    struct Fault
+    {
+        const char* call  = nullptr;
+        int         nth   = 0;
+        hipError_t  error = hipSuccess;
+    };
+
+    // Only calls made on the test thread while `active` is set count, and only
+    // the outermost one, so HIP calling its own exported functions doesn't.
+    struct State
+    {
+        bool                       active = false;
+        std::array<Fault, 2>       faults;
+        int                        injected = 0;
+        std::map<std::string, int> calls;
+        std::vector<void*>         allocated;
+        std::vector<void*>         live;
+    };
+    State                 state;
+    const std::thread::id testThread = std::this_thread::get_id();
+    thread_local int      depth      = 0;
+
+    bool onTestThread()
+    {
+        return std::this_thread::get_id() == testThread;
+    }
+
+    struct Outermost
+    {
+        Outermost()
+        {
+            ++depth;
+        }
+        ~Outermost()
+        {
+            --depth;
+        }
+        bool counts() const
+        {
+            return depth == 1 && onTestThread() && state.active;
+        }
+    };
+
+    // Returns the error to inject into this call, or hipSuccess to make the real call.
+    hipError_t inject(const Outermost& scope, const char* call)
+    {
+        if(!scope.counts())
+            return hipSuccess;
+        const int n = ++state.calls[call];
+        for(const Fault& fault : state.faults)
+            if(fault.call != nullptr && std::strcmp(fault.call, call) == 0 && n == fault.nth)
+            {
+                ++state.injected;
+                return fault.error;
+            }
+        return hipSuccess;
+    }
+
+    template <class Function>
+    Function real(const char* name)
+    {
+        void* symbol = dlsym(RTLD_NEXT, name);
+        if(symbol == nullptr)
+            std::abort();
+        return reinterpret_cast<Function>(symbol);
+    }
+} // namespace
+
+extern "C" hipError_t hipMalloc(void** ptr, size_t size)
+{
+    Outermost   scope;
+    static auto next = real<hipError_t (*)(void**, size_t)>("hipMalloc");
+    if(hipError_t e = inject(scope, "hipMalloc"); e != hipSuccess)
+        return e;
+    const hipError_t e = next(ptr, size);
+    if(e == hipSuccess && scope.counts())
+    {
+        state.allocated.push_back(*ptr);
+        state.live.push_back(*ptr);
+    }
+    return e;
+}
+
+extern "C" hipError_t hipFree(void* ptr)
+{
+    Outermost   scope;
+    static auto next = real<hipError_t (*)(void*)>("hipFree");
+    if(hipError_t e = ptr == nullptr ? hipSuccess : inject(scope, "hipFree"); e != hipSuccess)
+        return e;
+    const hipError_t e = next(ptr);
+    if(e == hipSuccess && ptr != nullptr && onTestThread())
+        state.live.erase(std::remove(state.live.begin(), state.live.end(), ptr), state.live.end());
+    return e;
+}
+
+extern "C" hipError_t hipMemset(void* dst, int value, size_t sizeBytes)
+{
+    Outermost   scope;
+    static auto next = real<hipError_t (*)(void*, int, size_t)>("hipMemset");
+    if(hipError_t e = inject(scope, "hipMemset"); e != hipSuccess)
+        return e;
+    return next(dst, value, sizeBytes);
+}
+
+extern "C" hipError_t hipGetDevice(int* deviceId)
+{
+    Outermost   scope;
+    static auto next = real<hipError_t (*)(int*)>("hipGetDevice");
+    if(hipError_t e = inject(scope, "hipGetDevice"); e != hipSuccess)
+        return e;
+    return next(deviceId);
+}
+
+extern "C" hipError_t hipGetDevicePropertiesR0600(hipDeviceProp_tR0600* prop, int deviceId)
+{
+    Outermost   scope;
+    static auto next
+        = real<hipError_t (*)(hipDeviceProp_tR0600*, int)>("hipGetDevicePropertiesR0600");
+    if(hipError_t e = inject(scope, "hipGetDeviceProperties"); e != hipSuccess)
+        return e;
+    return next(prop, deviceId);
+}
+
+namespace
+{
+    void arm(Fault first = {}, Fault second = {})
+    {
+        state.faults   = {first, second};
+        state.injected = 0;
+        state.calls.clear();
+    }
+
+    // Frees what an unfixed library leaked, so one failing case can't run the
+    // next one out of device memory.
+    void releaseLive()
+    {
+        state.active = false;
+        for(void* p : std::vector<void*>(state.live))
+            static_cast<void>(hipFree(p));
+        state.live.clear();
+    }
+
+    // Creates a handle with every allocation recorded. With
+    // HIPBLASLT_CHECK_NUMERICS=1 the handle owns a third device buffer, which
+    // its destructor frees, so that buffer being freed shows that
+    // hipblasLtDestroy destroyed the host side of the handle too.
+    hipblasLtHandle_t createTracked()
+    {
+        state                    = State{};
+        state.active             = true;
+        hipblasLtHandle_t handle = nullptr;
+        EXPECT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(state.allocated.size(), 3u)
+            << "expected the Synchronizer, StreamKFlags and check-numerics buffers";
+        return handle;
+    }
+
+    struct CreateCase
+    {
+        const char*     name;
+        Fault           fault;
+        Fault           cleanupFault;
+        hipblasStatus_t expected;
+        size_t          leaked;
+    };
+
+    class HandleFaults_Create : public ::testing::TestWithParam<CreateCase>
+    {
+    };
+
+    TEST_P(HandleFaults_Create, ReturnsStatusAndFreesBuffers)
+    {
+        const CreateCase& c = GetParam();
+        state               = State{};
+        arm(c.fault, c.cleanupFault);
+        state.active             = true;
+        hipblasLtHandle_t handle = nullptr;
+        const auto        status = hipblasLtCreate(&handle);
+        state.active             = false;
+
+        EXPECT_EQ(state.injected, c.cleanupFault.call == nullptr ? 1 : 2)
+            << "a call chosen to fail was never made";
+        EXPECT_EQ(status, c.expected);
+        EXPECT_EQ(handle, nullptr);
+        EXPECT_EQ(state.live.size(), c.leaked) << "device buffers still allocated";
+        if(handle != nullptr && status == HIPBLAS_STATUS_SUCCESS)
+            static_cast<void>(hipblasLtDestroy(handle));
+        releaseLive();
+    }
+
+    INSTANTIATE_TEST_SUITE_P(
+        Fault,
+        HandleFaults_Create,
+        ::testing::Values(CreateCase{"FirstMalloc",
+                                     {"hipMalloc", 1, hipErrorMemoryAllocation},
+                                     {},
+                                     HIPBLAS_STATUS_ALLOC_FAILED,
+                                     0},
+                          CreateCase{"FirstMemset",
+                                     {"hipMemset", 1, hipErrorInvalidValue},
+                                     {},
+                                     HIPBLAS_STATUS_INTERNAL_ERROR,
+                                     0},
+                          CreateCase{"SecondMalloc",
+                                     {"hipMalloc", 2, hipErrorMemoryAllocation},
+                                     {},
+                                     HIPBLAS_STATUS_ALLOC_FAILED,
+                                     0},
+                          CreateCase{"SecondMemset",
+                                     {"hipMemset", 2, hipErrorInvalidValue},
+                                     {},
+                                     HIPBLAS_STATUS_INTERNAL_ERROR,
+                                     0},
+                          CreateCase{"GetDevice",
+                                     {"hipGetDevice", 1, hipErrorNoDevice},
+                                     {},
+                                     HIPBLAS_STATUS_INTERNAL_ERROR,
+                                     0},
+                          // The handle constructor's failure reaches hipblasLtCreate as
+                          // rocblaslt_create's status, not as an exception.
+                          CreateCase{"HandleConstructor",
+                                     {"hipGetDeviceProperties", 1, hipErrorInvalidDevice},
+                                     {},
+                                     HIPBLAS_STATUS_NOT_INITIALIZED,
+                                     0},
+                          // A capture that another thread starts can make the cleanup free fail
+                          // too. There is no handle left to retry with, so that buffer stays
+                          // allocated and the original error is returned.
+                          CreateCase{"CleanupFreeRefused",
+                                     {"hipMalloc", 2, hipErrorMemoryAllocation},
+                                     {"hipFree", 1, hipErrorStreamCaptureUnsupported},
+                                     HIPBLAS_STATUS_ALLOC_FAILED,
+                                     1}),
+        [](const ::testing::TestParamInfo<CreateCase>& info) { return info.param.name; });
+
+    TEST(HandleFaults_Destroy, NoFaultFreesEverything)
+    {
+        hipblasLtHandle_t handle = createTracked();
+        arm();
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_TRUE(state.live.empty()) << state.live.size() << " device buffer(s) leaked";
+        releaseLive();
+    }
+
+    struct DestroyCase
+    {
+        const char* name;
+        int         nth;
+        hipError_t  error;
+    };
+
+    class HandleFaults_Destroy_Failed : public ::testing::TestWithParam<DestroyCase>
+    {
+    };
+
+    // A failed free leaves only that buffer allocated. The other buffer is freed,
+    // and the host side of the handle is destroyed, which frees its
+    // check-numerics buffer. A capture refusal is handled like any other failure.
+    TEST_P(HandleFaults_Destroy_Failed, LeavesOnlyThatBufferAndDestroysHandle)
+    {
+        const DestroyCase& c      = GetParam();
+        hipblasLtHandle_t  handle = createTracked();
+        void* const        kept   = state.allocated[c.nth - 1];
+        arm({"hipFree", c.nth, c.error});
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_INTERNAL_ERROR);
+        EXPECT_EQ(state.injected, 1);
+        EXPECT_EQ(state.live, std::vector<void*>{kept})
+            << "only the buffer whose free failed should stay allocated";
+        releaseLive();
+    }
+
+    INSTANTIATE_TEST_SUITE_P(
+        Fault,
+        HandleFaults_Destroy_Failed,
+        ::testing::Values(DestroyCase{"FirstFreeRefused", 1, hipErrorStreamCaptureUnsupported},
+                          DestroyCase{"SecondFreeRefused", 2, hipErrorStreamCaptureUnsupported},
+                          DestroyCase{"FirstFreeInvalid", 1, hipErrorInvalidValue},
+                          DestroyCase{"SecondFreeInvalid", 2, hipErrorInvalidValue}),
+        [](const ::testing::TestParamInfo<DestroyCase>& info) { return info.param.name; });
+} // namespace
+
+int main(int argc, char** argv)
+{
+    int devices = 0;
+    if(hipGetDeviceCount(&devices) != hipSuccess || devices == 0)
+    {
+        std::fprintf(stderr, "hipblaslt-test-handle-faults: no visible device\n");
+        return kNoDevice;
+    }
+    if(setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1) != 0)
+        return EXIT_FAILURE;
+
+    // The first handle in a process also sets up state that lasts for the
+    // process, which would otherwise count toward the first case's calls.
+    hipblasLtHandle_t warmup = nullptr;
+    if(hipblasLtCreate(&warmup) != HIPBLAS_STATUS_SUCCESS
+       || hipblasLtDestroy(warmup) != HIPBLAS_STATUS_SUCCESS)
+    {
+        std::fprintf(stderr,
+                     "hipblaslt-test-handle-faults: create/destroy failed without faults\n");
+        return EXIT_FAILURE;
+    }
+
+    ::testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
+}
