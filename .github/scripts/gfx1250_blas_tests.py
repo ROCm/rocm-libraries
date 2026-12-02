@@ -81,6 +81,48 @@ LARGE_MEMORY_ENV = {"HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP": "1"}
 # this test runs in its own process.
 STREAMK_DEADLOCK_TEST = "StreamKMultiStream.ConcurrentStreamsDoNotDeadlock"
 STREAMK_DEADLOCK_ENV = {"TENSILE_PERSISTENT_FIXED_GRID": "360"}
+# Tests that skip unless a mode is set when hipblaslt-test starts: the library reads these
+# variables once per process, so each mode gets its own process and the shards leave its
+# tests out. Each entry is (process name, gtest filter, environment).
+# - Stream-K fast_check cases: on gfx1250-strict the library offers Stream-K solutions only
+#   when TENSILE_SOLUTION_SELECTION_METHOD=2 at startup (streamk_unavailable_reason() in
+#   clients/common/include/testing_matmul.hpp).
+# - Adaptive sm_count tests (clients/tests/src/adaptive_sm_count_gtest.cpp): the ones that
+#   need the adaptive mode on, then the ones that need a forced hint with probes. FORCE is a
+#   CU count: the cotenant case skips above 3/4 of the GPU's CUs, and 32 stays under that.
+#   ProbeCountsExactlyTheCusACotenantLeaves stays skipped: it is manual and needs an idle GPU.
+MODE_PROCESSES = [
+    (
+        "hipblaslt_test_shard_streamk_selection",
+        "*_fast_check_streamk_*",
+        {"TENSILE_SOLUTION_SELECTION_METHOD": "2"},
+    ),
+    (
+        "hipblaslt_test_shard_adaptive",
+        "AdaptiveSmCount_pre_checkin.StreamKOffIsUntagged"
+        ":AdaptiveSmCount_pre_checkin.CaptureLeavesTheStateAlone"
+        ":AdaptiveSmCount_pre_checkin.ProbeLaunchHoldsTheStreamLockBetweenItsPhases"
+        ":AdaptiveSmCount_pre_checkin.NonProbeLaunchReleasesTheStreamLock"
+        ":TuningCache_pre_checkin.FileEntryIsNotAdaptiveTagged",
+        {"HIPBLASLT_ADAPTIVE_SM_COUNT": "1"},
+    ),
+    (
+        "hipblaslt_test_shard_adaptive_forced",
+        "AdaptiveSmCount_pre_checkin.ForcedHintForQueryAndLaunchAuto"
+        ":AdaptiveSmCount_pre_checkin.ForcedHintForQueryAndLaunchOn"
+        ":AdaptiveSmCount_pre_checkin.CapturedLaunchDoesNotReselect"
+        ":AdaptiveSmCount_pre_checkin.LaunchReselectsOnceForAnotherHint"
+        ":AdaptiveSmCount_pre_checkin.UniformSummationOrderReselects"
+        ":AdaptiveSmCount_pre_checkin.LaunchSwapsToTheSolutionPickedAtTheLaunchHint"
+        ":AdaptiveSmCountLongK_pre_checkin.ReselectsWithoutWorkspace"
+        ":AdaptiveSmCount_pre_checkin.ProbeProducesAReading"
+        ":AdaptiveSmCountCotenant_pre_checkin.ProbeCountsAtMostTheCusACotenantLeaves",
+        {
+            "HIPBLASLT_ADAPTIVE_SM_COUNT_FORCE": "32",
+            "HIPBLASLT_ADAPTIVE_SM_COUNT_FORCE_PROBE": "1",
+        },
+    ),
+]
 # How often a running hipBLASLt process reports its progress to the console.
 PROGRESS_SECONDS = 120
 # gtest's line for one finished test, e.g. "[  FAILED  ] Suite.Test/3, where GetParam() = 7"
@@ -150,6 +192,20 @@ def gtest_filter_selects(test_name, gtest_filter):
         )
 
     return matches_any(positive or "*") and not matches_any(negative)
+
+
+def shard_gtest_filter(user_filter):
+    """The shards' filter: the user's, minus what runs in its own process (the large-memory
+    groups, the Stream-K deadlock test and MODE_PROCESSES), e.g. "*smoke*-*bad_arg*"
+    becomes "*smoke*-*bad_arg*:<large-memory tests>:<Stream-K test>:<mode tests>"."""
+    included, _, excluded = user_filter.partition("-")
+    excluded_patterns = ":".join(
+        ([excluded] if excluded else [])
+        + LARGE_MEMORY_TESTS
+        + [STREAMK_DEADLOCK_TEST]
+        + [gtest_filter for _, gtest_filter, _ in MODE_PROCESSES]
+    )
+    return f"{included or '*'}-{excluded_patterns}"
 
 
 def scrub_text(scrubber, text):
@@ -525,7 +581,7 @@ def list_tests(test_binary, gtest_filter):
 def run_hipblaslt(args):
     """Run the hipBLASLt gtests in three phases, then report:
     1. args.shards shards at once, everything except the tests below;
-    2. the Stream-K deadlock test, in its own process;
+    2. the Stream-K deadlock test, then each of MODE_PROCESSES, each in its own process;
     3. the large-memory groups, one process each, one after another.
     """
     test_binary = Path(args.binary).resolve()
@@ -586,15 +642,8 @@ def run_hipblaslt(args):
 
     try:
         # Phase 1. The shards run in parallel: one shard's CPU reference checks overlap
-        # another's GPU work. They exclude what phases 2 and 3 run, e.g. the user filter
-        # "*smoke*-*bad_arg*" becomes "*smoke*-*bad_arg*:<large-memory tests>:<Stream-K test>".
-        included, _, excluded = user_filter.partition("-")
-        excluded_patterns = ":".join(
-            ([excluded] if excluded else [])
-            + LARGE_MEMORY_TESTS
-            + [STREAMK_DEADLOCK_TEST]
-        )
-        shard_filter = f"{included or '*'}-{excluded_patterns}"
+        # another's GPU work. They exclude what phases 2 and 3 run.
+        shard_filter = shard_gtest_filter(user_filter)
         shards = [
             start_process(
                 f"hipblaslt_test_shard{index}",
@@ -625,6 +674,27 @@ def run_hipblaslt(args):
                     f"{STREAMK_DEADLOCK_ENV['TENSILE_PERSISTENT_FIXED_GRID']}: "
                     f"{results['skipped'][STREAMK_DEADLOCK_TEST]}"
                 )
+        user_selected = list_tests(test_binary, user_filter) if user_filter else []
+        for name, mode_filter, env in MODE_PROCESSES:
+            if user_filter:
+                # Only the mode's tests that the user filter selects (empty: not run).
+                mode_filter = ":".join(
+                    test_name
+                    for test_name in user_selected
+                    if gtest_filter_selects(test_name, mode_filter)
+                )
+                if not mode_filter:
+                    continue
+            results = run_process_to_end(name, mode_filter, env)
+            if results and not results["run"]:
+                failure_reasons.append(
+                    f"{name}: '{mode_filter}' matches no test; update MODE_PROCESSES"
+                )
+            elif results:
+                # The mode is set, so a skip here has another cause, e.g. no solution in
+                # the gfx1250-strict library: name it rather than hide it in a count.
+                for test_name, reason in sorted(results["skipped"].items()):
+                    warning(f"{test_name} skipped under {env}: {reason}")
 
         # Phase 3. The shards are done, so the large tests get the job's whole CPU share.
         os.environ.update(OMP_NUM_THREADS=str(cpus), OPENBLAS_NUM_THREADS=str(cpus))
