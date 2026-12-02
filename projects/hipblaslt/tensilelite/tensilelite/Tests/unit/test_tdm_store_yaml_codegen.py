@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Codegen check over the tdm_store yamls: every configuration they list is a TDMStoreInst solution of its own, and
 every kernel generates and stores D through the TDM block."""
+import re
 from pathlib import Path
 
 import pytest
@@ -12,9 +13,12 @@ pytestmark = pytest.mark.unit
 _DIR = Path(__file__).resolve().parents[1] / "common/gemm/gfx12"
 _GROUPS = [(config, index) for config in ("tdm_store_gfx1250.yaml", "tdm_store_beta_gfx1250.yaml")
            for index, _ in config_harness.benchmark_problem_fingerprints(_DIR / config)]
-# The groups that list one MatrixInstruction per vector width: bf16 D and int8 D.
-_WIDTH_GROUPS = {("tdm_store_gfx1250.yaml", 0), ("tdm_store_gfx1250.yaml", 2), ("tdm_store_beta_gfx1250.yaml", 0),
-                 ("tdm_store_beta_gfx1250.yaml", 3)}
+# The groups that list one MatrixInstruction per vector width: bf16 D and int8 D, and the fp32 workspace of a GSU
+# MultipleBuffer kernel and of the StreamK partial tiles.
+_WIDTH_GROUPS = {("tdm_store_gfx1250.yaml", 0), ("tdm_store_gfx1250.yaml", 2), ("tdm_store_gfx1250.yaml", 16),
+                 ("tdm_store_gfx1250.yaml", 18), ("tdm_store_beta_gfx1250.yaml", 0), ("tdm_store_beta_gfx1250.yaml", 3)}
+# A buffer_store of a MultipleBufferSingleKernel workspace slot, which TDMStoreInst keeps.
+_SLOT_STORE = re.compile(r"^\s*buffer_store\S* [^\n]*store WS", re.M)
 
 
 @pytest.mark.parametrize("config, index", _GROUPS, ids=["%s:%u" % group for group in _GROUPS])
@@ -24,7 +28,8 @@ def test_every_tdm_store_configuration_generates(config, index):
   on an SGPR overflow for instance, with a warning only, so the yaml tests pass without them. Here every configuration
   of the group gives a TDMStoreInst solution that no other configuration gives, and every kernel generates without the
   error code of such a drop and stores D with tensor_store_from_lds. The store vector widths of a group that lists one
-  MatrixInstruction per vector width are 1, 2, 4 and 8."""
+  MatrixInstruction per vector width are 1, 2, 4 and 8. A MultipleBufferSingleKernel kernel keeps the buffer_store of
+  its workspace slots, the performance workaround, and takes no other workspace store through the TDM block."""
   from tensilelite.BenchmarkProblems import _generateForkedSolutions
   from tensilelite.BenchmarkStructs import BenchmarkProcess, constructForkPermutations
   from tensilelite.Common.Types import DebugConfig, makeDebugConfig
@@ -51,5 +56,7 @@ def test_every_tdm_store_configuration_generates(config, index):
     results = config_harness._ch.emit_prepared_kernels(KernelWriterAssembly(assembler, DebugConfig()), kernels,
                                                        splitGSU=False, canonical=False)
   assert kernels and len(results) == len(kernels)
-  for name, source, error in results:
+  for kernel, (name, source, error) in zip(kernels, results):
     assert error == 0 and "tensor_store_from_lds" in source, (config, index, name, error)
+    if kernel["GlobalSplitUAlgorithm"] == "MultipleBufferSingleKernel":
+      assert _SLOT_STORE.search(source) and not kernel.get("_TDMStoreWorkspace"), (config, index, name)
