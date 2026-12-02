@@ -1361,10 +1361,23 @@ auto fmha_fwd_splitkv_pingpong_create_kargs_and_grids(fmha_fwd_splitkv_args args
     f.batch_stride_v_descale     = args.batch_stride_v_descale;
     f.block_scale_size_q         = args.block_scale_size_q;
     f.block_scale_size_kv        = args.block_scale_size_kv;
-    auto [kargs, grids]          = fmha_fwd_create_kargs_and_grids<Kernel>(f);
-    kargs.num_splits             = args.num_splits;
-    kargs.split_stride_o         = args.split_stride_o_acc;
-    kargs.split_stride_lse       = args.split_stride_lse_acc;
+    // A no-mask call on qr_tdm_pingpong's masking kernel (its padded instances take every
+    // mask, qr_tdm_pingpong_any_mask): an unbounded window from the bottom right, whatever
+    // window the call left, which ALiBi then takes from the bottom right as the no-mask
+    // kernels do (no mask itself would read as AlibiMode::VERTICAL)
+    if constexpr(Kernel::FmhaMask::IsMasking)
+    {
+        if(args.mask_type == static_cast<ck_tile::index_t>(mask_enum::no_mask))
+        {
+            f.window_size_left  = -1;
+            f.window_size_right = -1;
+            f.mask_type         = static_cast<ck_tile::index_t>(mask_enum::mask_bottom_right);
+        }
+    }
+    auto [kargs, grids]    = fmha_fwd_create_kargs_and_grids<Kernel>(f);
+    kargs.num_splits       = args.num_splits;
+    kargs.split_stride_o   = args.split_stride_o_acc;
+    kargs.split_stride_lse = args.split_stride_lse_acc;
     grids.x *= args.num_splits;
     return ck_tile::make_tuple(kargs, grids);
 }

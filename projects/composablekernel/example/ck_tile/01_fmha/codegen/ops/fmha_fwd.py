@@ -2732,10 +2732,12 @@ GFX125_QR_TDM_PINGPONG_PERSISTENT_MAX_KEYS = 960
 def _gfx125_persistent_keys(max_keys):
     """Group mode's one-tile batches of at most max_keys keys on average: the total packed K
     over the batches (a caller's longest length can be a bucket's bound, far above the
-    batches' keys), without logical length pointers."""
+    batches' keys), without logical length pointers (the kernel takes a batch's query and
+    key rows from seqstart_q / seqstart_k, IsSupportedArgument)."""
     return (
         "a.max_seqlen_q <= 128 && a.seqlen_k > 0 && "
         f"a.seqlen_k <= {max_keys}LL * a.batch"
+        " && a.seqlen_q_ptr == nullptr && a.cu_seqlen_q_ptr == nullptr"
         " && a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
     )
 
@@ -2788,6 +2790,18 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
 
     # Pipelines whose tiles carry F_pipeline_tag (see check_tile_owner).
     _PIPELINES_WITH_OWN_TILES = ("qr_tdm_pingpong",)
+
+    # Generic qr's tiles (unowned): FP8 head dims of partial 8-element rows (no or per-tensor
+    # scales), which qr_tdm_pingpong's and qr_tdm_fp8_sched's instances do not take
+    # (develop's fallback tiles with two K0 slices, which qr's K prefetch needs). Only those
+    # head dims reach them, so they sit among the tiles of their bm0 (dispatch wants a
+    # bucket's tiles by increasing bm0).
+    _QR_FP8_FALLBACK = CppConstraint("a.hdim_q % 8 != 0 || a.hdim_v % 8 != 0")
+    _QR_FP8_FALLBACK_TILES = {
+        #                            bm0, bn0, bk0, bn1, bk1, bk0max
+        ( 64,  64): FmhaFwdTileSize(128,  64,  64,  64,  64,  128,  4, 1, 1,  4, 1, 1,  16, 16,  64,  16, 16,  64,  -1, _QR_FP8_FALLBACK),
+        (128, 128): FmhaFwdTileSize( 64,  64,  64, 128,  64,  128,  4, 1, 1,  4, 1, 1,  16, 16,  64,  16, 16,  64,  -1, _QR_FP8_FALLBACK),
+    }  # fmt: skip
 
     # qr_tdm_fp8_sched's d128 tiles (GFX125_QR_TDM_SCHED_SMALL_GRID: fp8 small grids, where
     # qr_tdm_pingpong trails it by 10..21%), one workgroup a CU with an elementwise bias. Must
@@ -2986,6 +3000,12 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
             )
             for h, tiles in cls._sched_tiles(dtype).items():
                 result[h] += copy.deepcopy(tiles)
+            if dtype in cls._DT_FP8_FP8BF16:
+                for h, tile in cls._QR_FP8_FALLBACK_TILES.items():
+                    at = max(
+                        i for i, t in enumerate(result[h]) if t.F_bm0 <= tile.F_bm0
+                    )
+                    result[h].insert(at + 1, copy.deepcopy(tile))
             return result
         else:
             raise ValueError(f"unsupported dtype={dtype}")
@@ -3028,6 +3048,16 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
             ):
                 constraint = cls.qr_tdm_mx_sched_constraint(hdim, sink)
                 pipelines.append(FmhaFwdPipeline("qr_tdm_fp8_sched", "row", "t", "t", "f", "f", "f", "no", lse, "f", "mx", mask, "f", "f", sink, F_constraint=constraint))  # fmt: skip
+        if (
+            dtype in cls._DT_FP8_FP8BF16
+            and (hdim, hdim_v) in cls._QR_FP8_FALLBACK_TILES
+        ):
+            # the head dims of partial 8-element rows: generic qr, padded (get_fwd_blobs keeps
+            # the padded twin of an exact one), no bias, LSE, dropout or sink, last in dispatch
+            for qscale, mask in itertools.product(
+                ("no", "pertensor"), get_mask_map(mask_impl).keys()
+            ):
+                pipelines.append(FmhaFwdPipeline("qr", "row", "t", "t", "t", "t", "f", "no", "f", "f", qscale, mask, "f", "f", "f"))  # fmt: skip
         if (hdim, hdim_v) != (128, 128):
             return pipelines
         if dtype in cls._DT_FP8_FP8BF16:

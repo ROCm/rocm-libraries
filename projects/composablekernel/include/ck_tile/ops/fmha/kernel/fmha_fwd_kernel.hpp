@@ -1634,6 +1634,18 @@ struct FmhaFwdKernel
 
     CK_TILE_HOST static bool IsSupportedArgument([[maybe_unused]] const Kargs& kargs)
     {
+        if constexpr(detail::is_persistent_v<FmhaPipeline> && kIsGroupMode)
+        {
+            // run_persistent_ takes a batch's query and key rows from seqstart_q / seqstart_k:
+            // no logical (unpadded) lengths
+            if(kargs.seqlen_q_ptr != nullptr || kargs.seqlen_k_ptr != nullptr ||
+               kargs.cu_seqlen_q_ptr != nullptr || kargs.cu_seqlen_k_ptr != nullptr)
+            {
+                if(ck_tile::EnvIsEnabled(CK_TILE_ENV(CK_TILE_LOGGING)))
+                    CK_TILE_ERROR("FMHA fwd persistent: no logical sequence lengths.");
+                return false;
+            }
+        }
         if constexpr(kPipelineName == "qr_tdm_sched")
         {
             // The generated no-virtual-sink specialization omits the finite
@@ -1741,11 +1753,18 @@ struct FmhaFwdKernel
                         bits(kargs.batch_stride_q_descale) | bits(kargs.batch_stride_k_descale);
                 if(offsets % FmhaPipeline::kMxQkScaleAlign != 0)
                     return reject("MX Q/K descale pointers and strides must align to a scale row.");
-                if constexpr(kIsGroupMode)
-                {
-                    if(kargs.seqstart_v_scale_ptr == nullptr)
-                        return reject("group mode MX needs seqstart_v_scale_ptr.");
-                }
+            }
+        }
+
+        // Group mode MX: each batch's V scale rows start at seqstart_v_scale_ptr[batch] (every
+        // MX pipeline reads it, qr_tdm_fp8_sched's and qr_tdm_pingpong's)
+        if constexpr(QScaleEnum == BlockAttentionQuantScaleEnum::MX && kIsGroupMode)
+        {
+            if(kargs.seqstart_v_scale_ptr == nullptr)
+            {
+                if(ck_tile::EnvIsEnabled(CK_TILE_ENV(CK_TILE_LOGGING)))
+                    CK_TILE_ERROR("FMHA fwd: group mode MX needs seqstart_v_scale_ptr.");
+                return false;
             }
         }
 

@@ -49,9 +49,10 @@ To speed up compile time, we instantiate the kernels into separate file. In this
 
 ### Ping-pong TDM forward pipeline
 
-`qr_tdm_pingpong` (gfx125) is the default forward pipeline for FP16/BF16 and FP8 Q/K/V
-(FP8 P; no scales, per-tensor, per-head or block descales, or MX scales) at head dims 32,
-64, 96, 128, 160, 192/128, 256 and 512, at any query and key length. It stages a whole K
+`qr_tdm_pingpong` (gfx125) is the default forward pipeline for FP16/BF16 at head dims 32,
+64, 96, 128, 160, 192/128, 256 and 512, and for FP8 Q/K/V (FP8 P; no scales, per-tensor,
+per-head or block descales, or MX scales) at head dims 64, 128, 192/128 and 256, at any
+query and key length. It stages a whole K
 tile per trip in two LDS buffers: trip i reads one buffer while the TDM fills the other
 with tile i + 1. On the 128-row tiles V has two buffers as well, issued a trip ahead; the
 16-row (decode) tiles keep one K buffer and issue the next K once their short QK gemm has
@@ -114,12 +115,15 @@ alike, group-mode `skip_min_seqlen_q`, and at FP16/BF16 any head dim up to the b
 per-head or block descales (any q block, k/v blocks of whole 32-key chunks: a PV slice
 spanning blocks of several descales takes a gemm a chunk;
 `_gfx125_qr_tdm_pingpong_block_scales`), or MX scales (scale rows read a word at a time
-where aligned, else bytewise). It takes every forward call of its head dims but d128's small
-grids at FP16/BF16 and FP8 (at least 128 query rows, fewer than two 128-row query blocks per
-CU: `batch * nhead_q * max_seqlen_q < 256 * num_cus`, `GFX125_QR_TDM_SCHED_SMALL_GRID`),
-where a single resident block cannot overlap softmax and gemms and `qr_tdm_sched` /
-`qr_tdm_fp8_sched` run instead; it also takes the small-grid calls those refuse. MX keeps
-pingpong on every grid. The forward inventories hold no `qr_tdm` or generic `qr`.
+where aligned, else bytewise). It takes every forward call of its head dims but two kinds,
+which `qr_tdm_fp8_sched` runs instead (it takes the calls that pipeline refuses): FP8 d128's
+small grids (at least 128 query rows, fewer than two 128-row query blocks per CU:
+`batch * nhead_q * max_seqlen_q < 256 * num_cus`, `GFX125_QR_TDM_SCHED_SMALL_GRID`), where a
+single resident block cannot overlap softmax and gemms, and MX prefill (more than 16 query
+rows) at d64, d128 and d256. FP16/BF16 run `qr_tdm_pingpong` on every grid: its 128-key-trip
+d128 tile matches or beats `qr_tdm_sched` on small grids too. The forward inventories hold no
+`qr_tdm`; generic `qr` is left only for FP8 head dims of partial 8-element rows (the d64 and
+d128 buckets, no or per-tensor scales), which no TDM instance takes.
 
 GQA decode merges the query heads of a K/V head into one tile's rows in the kernel
 (`fmha_fwd_can_merge_head_groups`, batch mode, no mask or one query per head under a
@@ -130,20 +134,21 @@ ahead of the unpacked ones; folding up to 16 query rows past the 16-row tile als
 
 ### Basic TDM forward feature coverage
 
-On gfx125 the forward API runs `qr_tdm_pingpong` (and the scheduled pipelines on d128's
-small grids, see above); `qr_tdm` serves the split-KV/paged-KV APIs. Dropout preserves the forward/backward Philox mapping and computes LSE from the
+On gfx125 the forward API runs `qr_tdm_pingpong` (and `qr_tdm_fp8_sched` on FP8 d128's small
+grids and MX prefill, see above); `qr_tdm` serves the split-KV/paged-KV APIs. Dropout preserves the forward/backward Philox mapping and computes LSE from the
 undropped probability mass. Group skip compares the logical Q length with the
 threshold and leaves skipped outputs untouched. Batch dispatch reuses `skip=false`
 instances because the threshold only applies to group mode. All gfx125 receipts
 accept batch `skip_min_seqlen_q=true`; custom tune `filters.skip` applies only to
 group mode on this architecture.
 
-The forward inventories contain only TDM pipelines, with head buckets up to 512.
+The forward inventories contain TDM pipelines (and FP8's generic `qr` fallback for head dims
+of partial 8-element rows, see above), with head buckets up to 512 (FP8 and MX up to 256).
 D192/V128 generates no dropout or ALiBi; the logits soft cap with a
 bias is generated for the TDM pipelines (`GFX125_TDM_PIPELINES_WITH_SOFT_CAP_BIAS`:
 scale_s, the soft cap, then the bias).
 FP8 and MX forward take `qr_tdm_pingpong` (see above); `qr_tdm_fp8_sched` keeps FP8 d128's
-small grids. The split-KV/paged-KV APIs retain their separate inventories.
+small grids and MX prefill at d64, d128 and d256. The split-KV/paged-KV APIs retain their separate inventories.
 The gfx125 FP16/BF16 inventory only includes dropout with LSE (`-lse=1`).
 D512 keeps its earlier feature scope and does not generate logits soft cap,
 dropout, or group skip instances.
@@ -151,18 +156,17 @@ dropout, or group skip instances.
 ### Scheduled TDM forward pipeline
 
 `qr_tdm_sched` shares the gfx125 TDM architecture requirements with `qr_tdm`.
-On gfx125 it is generated for FP16/BF16 D128/V128 with row-major V and serves the
-small-grid d128 queries `qr_tdm_pingpong` leaves to it (see above). It takes masks,
-LSE, logits soft cap, elementwise bias and ALiBi, dropout and sink tokens. Its
+The gfx125 forward inventories generate no `qr_tdm_sched` instances: `qr_tdm_pingpong`
+serves its FP16/BF16 head dims on every grid (see above). The pipeline (FP16/BF16
+D128/V128, row-major V) takes masks, LSE, logits soft cap, elementwise bias and ALiBi,
+dropout and sink tokens. Its
 variants without sink tokens require a null runtime `sink_ptr`; a sink logit without
 sink tokens falls back to `qr_tdm_pingpong`. This runtime pointer is independent of the
-compile-time sink-token flag. The pipeline also implements D64/V64 and D192/V128
-geometries (described below), which are not generated on gfx125 since
-`qr_tdm_pingpong` serves those head dims.
+compile-time sink-token flag. It also implements D64/V64 and D192/V128 geometries
+(described below).
 
 D128 uses a 128-by-128 Q/K sequence tile with padded sequence traits only (group
 lengths live in device memory, so dispatch could not prove them tile aligned).
-Generated scheduled sources enable expert scheduling mode.
 
 WG indexing follows the existing shared kernel rules. For batch BHSD square
 causal attention with one V tile and no dropout, sched D128 visits the longest

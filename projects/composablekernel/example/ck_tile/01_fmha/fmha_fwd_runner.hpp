@@ -149,7 +149,7 @@ int override_num_splits_if_necessary(int batch,
                                      float p_drop,
                                      int num_splits,
                                      [[maybe_unused]] int kv_elem_bytes = 2,
-                                     [[maybe_unused]] bool merge_heads  = false)
+                                     bool merge_heads                   = false)
 {
     int device;
     auto status = hipGetDevice(&device);
@@ -168,7 +168,12 @@ int override_num_splits_if_necessary(int batch,
     // tile size should match the generate.py
     const int kM0 = 64;
 
-    const int num_m_blocks = ck_tile::integer_divide_ceil(max_seqlen_q, kM0);
+    // merge_heads: the split kernel folds a KV head's single-query heads into one tile's rows
+    // (the caller knows which instance takes the call), launching nhead_k heads of ratio rows
+    const int ratio        = nhead / std::max(nhead_k, 1);
+    const int rows         = merge_heads ? ratio : max_seqlen_q;
+    const int heads        = merge_heads ? std::max(nhead_k, 1) : nhead;
+    const int num_m_blocks = ck_tile::integer_divide_ceil(rows, kM0);
 
     if(num_splits < 1 && p_drop == 0.0f)
     {
@@ -194,20 +199,14 @@ int override_num_splits_if_necessary(int batch,
             // MX pingpong ones need whole 8-element head dims: keep other head dims whole.
             if(hdim_q % 8 != 0 || hdim_v % 8 != 0)
                 return 1;
-            // The workgroups the split kernel launches a split. merge_heads: the split kernel
-            // folds a KV head's single-query heads into one tile's rows (the caller knows
-            // which instance takes the call); up to 16 rows (32 at fp8 / MX up to d64) take
-            // the 16-row tile, more the 64-row one.
-            const int ratio  = nhead / std::max(nhead_k, 1);
-            const bool merge = merge_heads;
-            const int rows   = merge ? ratio : max_seqlen_q;
-            // (fp8 / MX up to d64 keep the 16-row tile to 32 rows, as the split-KV dispatch)
+            // The workgroups the split kernel launches a split: up to 16 rows (32 at fp8 / MX
+            // up to d64, as the split-KV dispatch) take the 16-row tile, more the 64-row one.
             const int decode_rows = kv_elem_bytes == 1 && hdim_q <= 64 ? 32 : 16;
             const int tile        = rows <= decode_rows ? 16 : 64;
-            const int blocks      = batch * (merge ? std::max(nhead_k, 1) : nhead) *
-                               ck_tile::integer_divide_ceil(rows, tile);
-            const int wgps = props.multiProcessorCount;
-            if(blocks >= wgps)
+            const int blocks      = batch * heads * ck_tile::integer_divide_ceil(rows, tile);
+            const int wgps        = props.multiProcessorCount;
+            // (no workgroups: an empty query, nothing to split)
+            if(blocks <= 0 || blocks >= wgps)
                 return 1;
             const int by_grid   = ck_tile::integer_divide_ceil(2 * wgps, blocks);
             const int key_bytes = std::max(1, (hdim_q + hdim_v) * kv_elem_bytes);
@@ -216,7 +215,7 @@ int override_num_splits_if_necessary(int batch,
             return std::min({by_grid, by_keys, 32});
         }
 
-        return num_splits_heuristic(batch * nhead * num_m_blocks,
+        return num_splits_heuristic(batch * heads * num_m_blocks,
                                     props.multiProcessorCount * num_blocks_per_SM,
                                     max_splits,
                                     fill_threshold);
@@ -837,6 +836,17 @@ fwd_result fmha_fwd_run(mode_enum mode,
 
     // Compute Pack-GQA dimensions early so buffer allocations use the right sizes
     const int nhead_ratio = nhead / nhead_k;
+    // whether folding the heads would leave this short query too few blocks without a split
+    const bool pack_gqa_costs_parallelism_ = nhead_ratio > 1 && pack_gqa_costs_parallelism(
+                                                                    [&] {
+                                                                        fmha_fwd_traits traits;
+                                                                        init_traits(traits);
+                                                                        return traits;
+                                                                    }(),
+                                                                    shape_batch,
+                                                                    nhead,
+                                                                    nhead_ratio,
+                                                                    shape_seqlen_q);
     int pack_gqa_nhead    = nhead;
     int pack_gqa_seqlen_q = shape_seqlen_q;
     if(pack_gqa && nhead_ratio > 1 && mask.type == mask_enum::no_mask &&
@@ -865,18 +875,9 @@ fwd_result fmha_fwd_run(mode_enum mode,
                       << shape_seqlen_q << " % " << block_scale_size_q_
                       << "). ignoring the 'pack_gqa' option" << std::endl;
         }
-        // split-KV (requested, or left to the heuristic) restores the parallelism the folded
-        // heads give up
-        else if(num_splits == 1 && pack_gqa_costs_parallelism(
-                                       [&] {
-                                           fmha_fwd_traits traits;
-                                           init_traits(traits);
-                                           return traits;
-                                       }(),
-                                       shape_batch,
-                                       nhead,
-                                       nhead_ratio,
-                                       shape_seqlen_q))
+        // split-KV restores the parallelism the folded heads give up: a requested split here,
+        // one left to the heuristic once it is chosen (below)
+        else if(num_splits == 1 && pack_gqa_costs_parallelism_)
         {
             std::cerr << "pack_gqa would leave this short query too few blocks on a small grid "
                          "(see pack_gqa_costs_parallelism). ignoring the 'pack_gqa' option"
@@ -892,8 +893,6 @@ fwd_result fmha_fwd_run(mode_enum mode,
     // the split count the heuristic picks, on the packed shape where pack_gqa folds the heads
     if(num_splits < 1)
     {
-        const bool packed = pack_gqa_nhead != nhead;
-        const int rows_q  = packed ? pack_gqa_seqlen_q : max_seqlen_q;
         // gfx125's split-KV instances are TDM ones (qr_tdm_pingpong, qr_tdm): they split only
         // the tiles inside the mask range, and decide on whole tiles of 64 keys whether the
         // sink reaches the window
@@ -934,18 +933,33 @@ fwd_result fmha_fwd_run(mode_enum mode,
                 ? mode == mode_enum::batch && !has_bias && ratio <= 16
                 : bias.type == bias_enum::no_bias &&
                       (mask.type == mask_enum::no_mask ? (!has_sink || tdm) : (tdm && !has_sink));
-        const bool merge_heads = !packed && max_seqlen_q == 1 && ratio > 1 && merge_rule;
-        num_splits             = override_num_splits_if_necessary(batch,
-                                                      pack_gqa_nhead,
-                                                      nhead_k,
-                                                      rows_q,
-                                                      seqlen_k_in_mask,
-                                                      hdim_q,
-                                                      hdim_v,
-                                                      p_drop,
-                                                      num_splits,
-                                                      static_cast<int>(sizeof(KDataType)),
-                                                      merge_heads);
+        const auto heuristic_splits = [&](bool packed) {
+            const bool merge_heads = !packed && max_seqlen_q == 1 && ratio > 1 && merge_rule;
+            return override_num_splits_if_necessary(batch,
+                                                    packed ? pack_gqa_nhead : nhead,
+                                                    nhead_k,
+                                                    packed ? pack_gqa_seqlen_q : max_seqlen_q,
+                                                    seqlen_k_in_mask,
+                                                    hdim_q,
+                                                    hdim_v,
+                                                    p_drop,
+                                                    num_splits,
+                                                    static_cast<int>(sizeof(KDataType)),
+                                                    merge_heads);
+        };
+        const bool packed = pack_gqa_nhead != nhead;
+        int picked        = heuristic_splits(packed);
+        // folded heads the heuristic leaves unsplit give up the parallelism they cost
+        if(packed && picked <= 1 && pack_gqa_costs_parallelism_)
+        {
+            std::cerr << "pack_gqa would leave this short query too few blocks on a small grid "
+                         "(see pack_gqa_costs_parallelism). ignoring the 'pack_gqa' option"
+                      << std::endl;
+            pack_gqa_nhead    = nhead;
+            pack_gqa_seqlen_q = shape_seqlen_q;
+            picked            = heuristic_splits(false);
+        }
+        num_splits = picked;
     }
 
     const ck_tile::index_t num_block_scale_q =
@@ -1930,7 +1944,10 @@ fwd_result fmha_fwd_run(mode_enum mode,
         return fwd_result::no_instance;
     }
 
-    auto run_fwd = [&](const ck_tile::stream_config& sc) {
+    // a split the heuristic chose that no split-KV instance takes, run whole instead (reported
+    // with the time)
+    bool split_ran_whole = false;
+    auto run_fwd         = [&](const ck_tile::stream_config& sc) {
 #if CK_TILE_FMHA_FWD_BATCH_PREFILL_API
         // batch_prefill: group mode + paged KV, tested against the same CPU reference
         if(1 == num_splits && use_kvcache && mode == mode_enum::group)
@@ -1978,6 +1995,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
             // a split the heuristic chose that no split-KV instance takes: run it whole
             if(0 <= t || !auto_num_splits || use_kvcache)
                 return t;
+            split_ran_whole = true;
         }
 #endif // CK_TILE_FMHA_FWD_SPLITKV_API
         fmha_fwd_traits fmha_traits;
@@ -2070,6 +2088,8 @@ fwd_result fmha_fwd_run(mode_enum mode,
 
     if(fwd_ave_time < 0.0f)
         fwd_ave_time = run_fwd(stream_config);
+    if(split_ran_whole && 0.0f <= fwd_ave_time)
+        std::cout << " (no split-KV instance: run with num_splits:1)";
     if(fwd_ave_time < 0.0f)
     {
         std::cout << ", not supported yet" << std::flush << std::endl;
@@ -2778,19 +2798,22 @@ fwd_result fmha_fwd_run(mode_enum mode,
                 }
             }
 
-            // P's floor: a quantized P rounds to its subnormal spacing below the normal range,
-            // at most 2^-16 of the row's largest P (fp8 e4m3 taken at 2^7 or more of its
-            // softmax value), whatever the value; each kept key (dropout's 1/(1 - p) included)
-            // adds that times |V| (floor_ref, in absmag_ref's units). Where the row keeps its
-            // largest P this is far under u_p * (P|V|); where dropout drops the large ones it
-            // is not.
+            // P's floor: a quantized P below e4m3's normal range (2^-13 of the row's largest P,
+            // e4m3 taken at 2^7 or more of its softmax value) rounds to its subnormal spacing,
+            // 2^-16 of that P, which its relative rounding (u_p) does not cover: an error of at
+            // most min(p, 2^-16 of the row's largest), times |V| for each kept key (dropout's
+            // 1/(1 - p) included; floor_ref, in absmag_ref's units). Bounded by the row's tail
+            // mass, it stays far under u_p * (P|V|) where the row keeps its largest P, and not
+            // where dropout drops the large ones.
             ck_tile::HostTensor<SMPLComputeDataType> p_floor(p_host_ref_f32.get_lengths());
             {
                 const float kept_scale = p_drop > 0 ? rp_undrop : 1.f;
                 p_floor.ForEach([&](auto& self, auto i) {
-                    self(i) = p_host_ref_f32(i) != 0
-                                  ? std::ldexp(p_row_max(i[0], i[1]), -16) * kept_scale
-                                  : 0;
+                    const float p     = p_host_ref_f32(i);
+                    const float p_max = p_row_max(i[0], i[1]);
+                    self(i)           = p != 0 && p < std::ldexp(p_max, -13)
+                                            ? std::min(p, std::ldexp(p_max, -16)) * kept_scale
+                                            : 0;
                 });
             }
             ck_tile::HostTensor<OaccDataType> floor_ref(o_host_ref.get_lengths());

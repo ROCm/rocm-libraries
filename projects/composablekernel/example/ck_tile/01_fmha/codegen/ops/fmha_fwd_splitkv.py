@@ -453,6 +453,9 @@ float fmha_fwd_splitkv_(const ck_tile::stream_config& s, fmha_fwd_splitkv_args a
 
 float fmha_fwd_splitkv(fmha_fwd_splitkv_traits t, fmha_fwd_splitkv_args a, const ck_tile::stream_config& s) {{
     float r = -1;
+    // MX scales on FP8 inputs select the MX instances with the same output type (as fmha_fwd)
+    if (t.qscale_type == quant_scale_enum::mx && (t.data_type == "fp8" || t.data_type == "fp8bf16"))
+        t.data_type = "mx" + t.data_type;
 
     [[maybe_unused]] const std::string device_name = ck_tile::get_device_name();
 
