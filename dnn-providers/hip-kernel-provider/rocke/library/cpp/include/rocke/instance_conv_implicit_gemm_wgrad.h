@@ -335,8 +335,7 @@ bool rocke_wgrad_kouter_plain_read(const rocke_implicit_gemm_conv_wgrad_spec_t* 
 bool rocke_wgrad_tf32_presplit(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
 /* Python _wgrad_tf32_global_presplit_reason: why tf32_global_presplit_{a,b}
  * cannot be honoured, or NULL. */
-const char*
-rocke_wgrad_tf32_global_presplit_reason(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
+const char* rocke_wgrad_tf32_global_presplit_reason(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
 /* Python _wgrad_x_halo_reason: why x_halo_image cannot be honoured, or NULL. */
 const char* rocke_wgrad_x_halo_reason(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
 

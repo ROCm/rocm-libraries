@@ -1081,9 +1081,7 @@ def _fwd_whalo_any_n(spec: ImplicitGemmConvSpec) -> bool:
     the fp32 wide tiles were faster with the plain loop throughout.
     """
     return (
-        not spec.problem.is_3d
-        and spec.data.is_tf32
-        and not spec.prefetch_global_regs
+        not spec.problem.is_3d and spec.data.is_tf32 and not spec.prefetch_global_regs
     )
 
 
@@ -1177,9 +1175,7 @@ def is_valid_spec(spec: ImplicitGemmConvSpec, arch: str = "gfx950") -> Tuple[boo
             _gps_op = _resolve_conv_op(spec, arch)
         except ValueError as e:
             return False, str(e)
-        if not _tf32_presplit_applies(
-            _gps_op, spec.data, spec.effective_lds_layout()
-        ):
+        if not _tf32_presplit_applies(_gps_op, spec.data, spec.effective_lds_layout()):
             return False, (
                 "tf32_global_presplit needs an MFMA atom emulated by BF16x3 "
                 f"on {arch}"
@@ -2496,9 +2492,7 @@ def _build_implicit_gemm_conv_impl(
             b_.cmp_lt(z, p_Z),
         )
         tap = b_.add(
-            b_.add(
-                b_.add(b_.mul(z, a_zstep), b_.mul(y, a_ystep)), b_.mul(x, a_xstep)
-            ),
+            b_.add(b_.add(b_.mul(z, a_zstep), b_.mul(y, a_ystep)), b_.mul(x, a_xstep)),
             c,
         )
         return b_.add(b_.add(base, col), tap), ok
@@ -3417,9 +3411,7 @@ def _build_implicit_gemm_conv_impl(
             _next = []
             if ukd:
                 for step in (4, 5):
-                    _next += tap_decode(
-                        b, b.add(k_unroll, b.const_i32(step * block_k))
-                    )
+                    _next += tap_decode(b, b.add(k_unroll, b.const_i32(step * block_k)))
             k_off_capture[0] = k_odd
             accs_b = _overlapped_phase(
                 (A_smem2, B_smem2, A_smem, B_smem), accs_a, loaded

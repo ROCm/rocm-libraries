@@ -173,7 +173,11 @@ class TestWgradPrefetchGlobalRegsGate(unittest.TestCase):
         no full barrier in the body (LDS-only ones)."""
         from kernels.common.conv_implicit_gemm_wgrad import is_valid_wgrad_spec
 
-        for kw in (dict(), dict(split_k=2), dict(split_k=2, two_stage=True, epilogue="default")):
+        for kw in (
+            dict(),
+            dict(split_k=2),
+            dict(split_k=2, two_stage=True, epilogue="default"),
+        ):
             with self.subTest(**kw):
                 spec = _spec(prefetch_global_regs=True, unroll_k=True, **kw)
                 ok, why = is_valid_wgrad_spec(spec, "gfx950")
@@ -431,7 +435,9 @@ class TestTf32OverlapGrid(unittest.TestCase):
         from kernels.conv import aot_jobs as aj
 
         target, jobs = self._jobs()
-        ov = [j for j in jobs if j.identity.unroll_k and j.identity.prefetch_global_regs]
+        ov = [
+            j for j in jobs if j.identity.unroll_k and j.identity.prefetch_global_regs
+        ]
         self.assertTrue(ov)
         ids = {j.identity for j in jobs}
         for j in ov:
@@ -461,7 +467,9 @@ class TestTf32OverlapGrid(unittest.TestCase):
         from kernels.conv import aot_jobs as aj
 
         _, jobs = self._jobs()
-        ov = [j for j in jobs if j.identity.unroll_k and j.identity.prefetch_global_regs]
+        ov = [
+            j for j in jobs if j.identity.unroll_k and j.identity.prefetch_global_regs
+        ]
         for j in ov[:: max(1, len(ov) // 8)]:
             with self.subTest(label=j.identity.label()):
                 self.assertEqual(aj.job_for_identity(j.identity).identity, j.identity)
@@ -496,7 +504,11 @@ class TestTf32OverlapGrid(unittest.TestCase):
             with self.subTest(arch=arch, dtype=dtype):
                 _, jobs = self._jobs(arch, dtype)
                 self.assertFalse(
-                    [j for j in jobs if j.identity.unroll_k and j.identity.prefetch_global_regs]
+                    [
+                        j
+                        for j in jobs
+                        if j.identity.unroll_k and j.identity.prefetch_global_regs
+                    ]
                 )
 
 

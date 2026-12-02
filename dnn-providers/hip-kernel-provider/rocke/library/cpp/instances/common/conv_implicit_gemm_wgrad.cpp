@@ -145,8 +145,7 @@ bool rocke_wgrad_tf32_presplit(const rocke_implicit_gemm_conv_wgrad_spec_t* s)
            && !s->async_dma && (!s->prefetch_global_regs || s->unroll_k);
 }
 
-const char*
-rocke_wgrad_tf32_global_presplit_reason(const rocke_implicit_gemm_conv_wgrad_spec_t* s)
+const char* rocke_wgrad_tf32_global_presplit_reason(const rocke_implicit_gemm_conv_wgrad_spec_t* s)
 {
     if(!s->tf32_global_presplit_a && !s->tf32_global_presplit_b)
         return NULL;
@@ -1663,8 +1662,7 @@ bool rocke_implicit_gemm_conv_wgrad_is_valid_spec(const rocke_implicit_gemm_conv
         else if(s->xcd_tile_order || s->chiplet_swizzle)
             why = "zero_flag needs the plain launch order: slice 0 of a tile must precede the "
                   "slices that wait for it";
-        else if(s->wave_size != 64 || arch == NULL
-                || strcmp(arch, ROCKE_WGRAD_ZERO_FLAG_ARCH) != 0)
+        else if(s->wave_size != 64 || arch == NULL || strcmp(arch, ROCKE_WGRAD_ZERO_FLAG_ARCH) != 0)
             why = "zero_flag is evaluated on ['gfx950'] (wave64 MFMA) only";
         if(why != NULL)
         {
@@ -2372,8 +2370,14 @@ static rocke_value_t* const* wgrad_ukd_uniforms(rocke_conv_build_ctx_t* ctx)
         b, k0, ctx->p_magic_k_Wo_mult, ctx->p_magic_k_Wo_shift, ctx->p_Wo, false, &q_wo, &wo0);
     if(is3)
     {
-        rocke_conv_magic_divmod(
-            b, q_wo, ctx->p_magic_k_Ho_mult, ctx->p_magic_k_Ho_shift, ctx->p_Ho, false, &q_ho, &ho0);
+        rocke_conv_magic_divmod(b,
+                                q_wo,
+                                ctx->p_magic_k_Ho_mult,
+                                ctx->p_magic_k_Ho_shift,
+                                ctx->p_Ho,
+                                false,
+                                &q_ho,
+                                &ho0);
         rocke_conv_magic_divmod(
             b, q_ho, ctx->p_magic_k_Do_mult, ctx->p_magic_k_Do_shift, ctx->p_Do, false, &n0, &do0);
     }
@@ -5046,7 +5050,7 @@ static void wgrad_overlap_store_chunk(rocke_conv_build_ctx_t* ctx, const wgrad_o
 }
 
 static void
-wgrad_overlap_store_until(rocke_conv_build_ctx_t* ctx, wgrad_overlap_phase_t* ph, int end)
+    wgrad_overlap_store_until(rocke_conv_build_ctx_t* ctx, wgrad_overlap_phase_t* ph, int end)
 {
     while(ph->done < end)
     {
@@ -5245,10 +5249,8 @@ static void wgrad_emit_kloop_prefetch_overlap(rocke_conv_build_ctx_t* ctx)
 
         /* Phase B: the buffers swap roles. */
         rocke_value_t* c_3block_k = rocke_b_const_i32(b, 3 * block_k);
-        wgrad_overlap_load_regs(ctx,
-                                wgrad_overlap_clamp(ctx, rocke_b_add(b, for_op.iv, c_3block_k)),
-                                &a_car,
-                                &b_car);
+        wgrad_overlap_load_regs(
+            ctx, wgrad_overlap_clamp(ctx, rocke_b_add(b, for_op.iv, c_3block_k)), &a_car, &b_car);
         ctx->k_off_capture = k_odd;
         rocke_value_t* yields[WGRAD_PFA_MAX_ITER_ARGS];
         wgrad_overlap_phase(ctx,

@@ -1347,11 +1347,13 @@ class TestConvDgradF32StorageKOuter(unittest.TestCase):
             vector_size_a=vec_a,
             vector_size_b=4,
             vector_size_c=2 if split_k > 1 else 4,
-            lds_k_pad=DgradConvSpec.default_lds_k_pad(
-                arch=ARCH, tile_k=tile_k, dtype_a=dt, dtype_b=dt, lds_k_outer=True
-            )
-            if lds_k_pad == -1
-            else lds_k_pad,
+            lds_k_pad=(
+                DgradConvSpec.default_lds_k_pad(
+                    arch=ARCH, tile_k=tile_k, dtype_a=dt, dtype_b=dt, lds_k_outer=True
+                )
+                if lds_k_pad == -1
+                else lds_k_pad
+            ),
         )
         ok, why = is_valid_dgrad_spec(spec, ARCH)
         self.assertTrue(ok, why)
@@ -2826,7 +2828,6 @@ class TestConvDgrad2dWHalo(unittest.TestCase):
         self._check(dtype="tf32", kouter=True, tap_outer=True)
 
 
-
 @unittest.skipUnless(_HAS_TORCH and ARCH == "gfx950", "needs a gfx950 GPU + torch")
 class TestConvDgradTf32GlobalPresplitBitExact(unittest.TestCase):
     """TF32 global pre-split operands (``tf32_global_presplit_a`` = dY,
@@ -2879,8 +2880,18 @@ class TestConvDgradTf32GlobalPresplitBitExact(unittest.TestCase):
                 "ab",
                 True,
             ),
-            (dict(p3), dict(wt=16, tile_k=32, uniform_k_decode=True, tile_n=32), "b", True),
-            (dict(p3), dict(wt=16, tile_k=32, uniform_k_decode=True, tile_n=32), "ab", True),
+            (
+                dict(p3),
+                dict(wt=16, tile_k=32, uniform_k_decode=True, tile_n=32),
+                "b",
+                True,
+            ),
+            (
+                dict(p3),
+                dict(wt=16, tile_k=32, uniform_k_decode=True, tile_n=32),
+                "ab",
+                True,
+            ),
         )
         for dims, knobs, ops, whalo in cases:
             knobs = dict(knobs)

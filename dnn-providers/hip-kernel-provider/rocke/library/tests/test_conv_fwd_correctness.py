@@ -925,7 +925,9 @@ class TestConvFwdWHalo(unittest.TestCase):
             pW=1,
             dH=2,
         ),
-        _Shape("2d_1x3_N2H4W9C128K24", N=2, Hi=4, Wi=9, C=128, K=24, Y=1, X=3, pH=0, pW=1),
+        _Shape(
+            "2d_1x3_N2H4W9C128K24", N=2, Hi=4, Wi=9, C=128, K=24, Y=1, X=3, pH=0, pW=1
+        ),
     )
 
     def test_whalo(self):
@@ -1027,8 +1029,12 @@ class TestConvFwdWHalo(unittest.TestCase):
             )
         )
         shapes = (
-            _Shape("2d_N2H5W7C64K160", N=2, Hi=5, Wi=7, C=64, K=160, Y=3, X=3, pH=1, pW=1),
-            _Shape("2d_N1H6W9C64K256", N=1, Hi=6, Wi=9, C=64, K=256, Y=3, X=3, pH=1, pW=1),
+            _Shape(
+                "2d_N2H5W7C64K160", N=2, Hi=5, Wi=7, C=64, K=160, Y=3, X=3, pH=1, pW=1
+            ),
+            _Shape(
+                "2d_N1H6W9C64K256", N=1, Hi=6, Wi=9, C=64, K=256, Y=3, X=3, pH=1, pW=1
+            ),
         )
         for tile in ((64, 128, 32, 2, 2, 32), (128, 128, 64, 2, 4, 32)):
             for shape in shapes:

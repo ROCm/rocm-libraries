@@ -1652,7 +1652,9 @@ def _zero_flag_conflict(spec: "WgradConvSpec", arch: Optional[str] = None) -> st
             "zero_flag needs the plain launch order: slice 0 of a tile must "
             "precede the slices that wait for it"
         )
-    if spec.wave_size != 64 or (arch is not None and arch not in _WGRAD_ZERO_FLAG_ARCHES):
+    if spec.wave_size != 64 or (
+        arch is not None and arch not in _WGRAD_ZERO_FLAG_ARCHES
+    ):
         return f"zero_flag is evaluated on {sorted(_WGRAD_ZERO_FLAG_ARCHES)} (wave64 MFMA) only"
     return ""
 
@@ -2157,15 +2159,17 @@ def tf32_global_presplit_identity_groups(ident) -> Tuple[Optional[int], Optional
 
 def _wgrad_gps_groups(flags, frees, tile_k, threads, caps):
     return tuple(
-        CoalescedTileLoader.choose_vec(
-            tile_rows=tile_k,
-            tile_cols=free,
-            block_size=threads,
-            max_vec=cap,
-            vector_axis="col",
+        (
+            CoalescedTileLoader.choose_vec(
+                tile_rows=tile_k,
+                tile_cols=free,
+                block_size=threads,
+                max_vec=cap,
+                vector_axis="col",
+            )
+            if flag
+            else None
         )
-        if flag
-        else None
         for flag, free, cap in zip(flags, frees, caps)
     )
 
@@ -3411,9 +3415,7 @@ def build_implicit_gemm_conv_wgrad(
         n_xy = b.mul(p_num_pid_n, p_num_pid_m)
         n_z = b.mul(p_groups, _ks_count_param) if grouped else _ks_count_param
         flat = b.add(
-            b.add(
-                b.mul(b.block_id_z(), n_xy), b.mul(b.block_id_y(), p_num_pid_n)
-            ),
+            b.add(b.mul(b.block_id_z(), n_xy), b.mul(b.block_id_y(), p_num_pid_n)),
             b.block_id_x(),
         )
         tile_id = b.to_sgpr_u32(
@@ -3827,7 +3829,11 @@ def build_implicit_gemm_conv_wgrad(
             )
             if is3:
                 z, y = magic_divmod(
-                    b_, q_x, params["p_magic_n_Y_mult"], params["p_magic_n_Y_shift"], p_Y
+                    b_,
+                    q_x,
+                    params["p_magic_n_Y_mult"],
+                    params["p_magic_n_Y_shift"],
+                    p_Y,
                 )
             else:
                 y = q_x
@@ -3865,9 +3871,7 @@ def build_implicit_gemm_conv_wgrad(
                 return off, None
             # Bounds: each coordinate is the picked row's uniform part plus the
             # tap's offset, in range iff below the extent as unsigned.
-            wi = b_.add(
-                b_.add(b_.select(nxt, u["w1"], u["w0"]), b_.mul(r, p_sW)), xo
-            )
+            wi = b_.add(b_.add(b_.select(nxt, u["w1"], u["w0"]), b_.mul(r, p_sW)), xo)
             hi = b_.add(b_.select(nxt, u["h1"], u["h0"]), yo)
             ok = b_.land(b_.cmp_ult(hi, p_Hi), b_.cmp_ult(wi, p_Wi))
             if is3:
@@ -5178,9 +5182,7 @@ def _emit_wgrad_zero_flag_clear(
     c0 = b.const_i32(0)
     tile_m, tile_n = spec.tile_m, spec.tile_n
     # Ready-word pair of the tile: (group, m tile, n tile), N tile fastest.
-    tile_idx = b.add(
-        b.mul(b.block_id_y(), params["p_num_pid_n"]), b.block_id_x()
-    )
+    tile_idx = b.add(b.mul(b.block_id_y(), params["p_num_pid_n"]), b.block_id_x())
     if group is not None:
         tile_idx = b.add(
             b.mul(group, b.mul(params["p_num_pid_m"], params["p_num_pid_n"])),

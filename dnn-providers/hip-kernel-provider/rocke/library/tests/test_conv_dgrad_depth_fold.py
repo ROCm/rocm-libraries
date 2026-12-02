@@ -311,9 +311,7 @@ class GpuNumericsTest(unittest.TestCase):
                     grid=grid, block=(spec.block_size, 1, 1), fence=True
                 ),
             )
-            rt.memcpy_d2h(
-                (ctypes.c_uint8 * out.nbytes).from_buffer(out), d, out.nbytes
-            )
+            rt.memcpy_d2h((ctypes.c_uint8 * out.nbytes).from_buffer(out), d, out.nbytes)
         finally:
             rt.free(a)
             rt.free(d)

@@ -868,9 +868,7 @@ def _wgrad_vec_c(
         vc = (
             CACHE_WGRAD_ATOMIC_VEC_C.get(arch)
             if dtype_d in ("fp16", "bf16")
-            else CACHE_WGRAD_F32_ATOMIC_VEC_C.get(arch)
-            if dtype_d == "fp32"
-            else None
+            else CACHE_WGRAD_F32_ATOMIC_VEC_C.get(arch) if dtype_d == "fp32" else None
         )
         if vc:
             return vc if vec_bc % vc == 0 else vec_bc
@@ -1428,7 +1426,9 @@ def _fwd_store_variants(
     # The per-tile uniform reduction decode (``uniform_k_decode``) next to the
     # register-prefetch variants above (it pays off mostly on that loop):
     # served to problems whose cpg is a multiple of tile_k.
-    out += [dict(v, uniform_k_decode=True) for v in out if v.get("prefetch_global_regs")]
+    out += [
+        dict(v, uniform_k_decode=True) for v in out if v.get("prefetch_global_regs")
+    ]
     # TF32 global pre-split twins of the plain kernel and every variant: the
     # operands are read as pre-split images written by the pre-pass.
     if _fwd_gps(arch, dtype_a):
@@ -2679,15 +2679,17 @@ def _dgrad_jobs(
                     **base_cfg,
                     "uniform_k_decode": base_cfg["uniform_k_decode"] and f32_dx,
                     "split_k": sk,
-                    "vector_size_c": (1 if f32_dx else 2)
-                    if epilogue == "cshuffle"
-                    else vec_c,
+                    "vector_size_c": (
+                        (1 if f32_dx else 2) if epilogue == "cshuffle" else vec_c
+                    ),
                 }
                 # The in-kernel dX clear twin (fp32 dX): one launch instead
                 # of a memset plus the kernel.
-                zf_sets = ({}, {"zero_flag": True}) if (
-                    _dgrad_zero_flag_twin(arch, wave_size, dd)
-                ) else ({},)
+                zf_sets = (
+                    ({}, {"zero_flag": True})
+                    if (_dgrad_zero_flag_twin(arch, wave_size, dd))
+                    else ({},)
+                )
                 for gps_set, zf_set in itertools.product(gps_sets, zf_sets):
                     gcfg = {**skcfg, **gps_set, **zf_set}
                     yield BuildJob(
@@ -3165,7 +3167,9 @@ def count_jobs(
                     )
                     total += (
                         per_pgr
-                        * sum(_fwd_pgr(geo[8].family, da, geo[7], v) for v in split_vecs)
+                        * sum(
+                            _fwd_pgr(geo[8].family, da, geo[7], v) for v in split_vecs
+                        )
                         * split_vecs_c
                     )
                 if fwd_cluster and _fwd_split_cluster_geometry(geo):
@@ -3226,7 +3230,10 @@ def count_jobs(
                     ov = _wgrad_kouter_tf32_geometry(target, dtype, geo)
                     total += sum(1 for c in _layout_caps() if c["grouped"]) * sum(
                         1
-                        + (pgr and _wgrad_prefetch_global_regs_fp32_stage(geo[7], sk, ts))
+                        + (
+                            pgr
+                            and _wgrad_prefetch_global_regs_fp32_stage(geo[7], sk, ts)
+                        )
                         + ov
                         for sk in split_ks
                         for ts in _wgrad_two_stages(sk)
@@ -3314,21 +3321,25 @@ def count_jobs(
                     # The split-K (atomic dX) variants of the widest kernel.
                     w = 4 if f32s else 8
                     zf = 2 if _dgrad_zero_flag_twin(target.gfx, wave_size, dd) else 1
-                    total += (1 + _gps_n(w)) * zf * sum(
-                        len(
-                            _dgrad_split_ks(
-                                target.gfx,
-                                wave_size,
-                                w,
-                                w,
-                                pipeline,
-                                geo[7],
-                                caps,
-                                geo[:6],
-                                fp32_storage=f32s,
+                    total += (
+                        (1 + _gps_n(w))
+                        * zf
+                        * sum(
+                            len(
+                                _dgrad_split_ks(
+                                    target.gfx,
+                                    wave_size,
+                                    w,
+                                    w,
+                                    pipeline,
+                                    geo[7],
+                                    caps,
+                                    geo[:6],
+                                    fp32_storage=f32s,
+                                )
                             )
+                            for caps in _dgrad_caps()
                         )
-                        for caps in _dgrad_caps()
                     )
                     total += (1 + _gps_n(w)) * sum(
                         len(

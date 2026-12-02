@@ -318,9 +318,8 @@ struct frag_t
     rocke_value_t* small;
 };
 
-rocke_kernel_def_t* build_wsm(rocke_ir_builder_t* b,
-                              const rocke_wgrad_smallc_mfma_spec_t* spec,
-                              const char* arch)
+rocke_kernel_def_t*
+    build_wsm(rocke_ir_builder_t* b, const rocke_wgrad_smallc_mfma_spec_t* spec, const char* arch)
 {
     char reason[512];
     if(!rocke_wgrad_smallc_mfma_is_valid_spec(spec, arch, reason, sizeof reason))
@@ -686,13 +685,8 @@ rocke_kernel_def_t* build_wsm(rocke_ir_builder_t* b,
                 {
                     const int i = mt * NT + nt;
                     if(presplit)
-                        nw[i] = rocke_conv_emit_tf32_presplit_mma(b,
-                                                                  plan.op,
-                                                                  af[mt].big,
-                                                                  af[mt].small,
-                                                                  bf[nt].big,
-                                                                  bf[nt].small,
-                                                                  nw[i]);
+                        nw[i] = rocke_conv_emit_tf32_presplit_mma(
+                            b, plan.op, af[mt].big, af[mt].small, bf[nt].big, bf[nt].small, nw[i]);
                     else
                         nw[i] = rocke_dconv_mma_f32_logical(
                             b, arch, dtype, 16, af[mt].f32, bf[nt].f32, nw[i]);

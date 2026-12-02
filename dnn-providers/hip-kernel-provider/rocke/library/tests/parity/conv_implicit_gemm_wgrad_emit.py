@@ -1413,6 +1413,8 @@ def _ukd_spec(idx: int):
             unroll_k=True,
         )
     return replace(spec, uniform_k_decode=True), arch
+
+
 def _tf32_overlap_spec(idx: int):
     """Configs 128-131: config 87 (TF32 K-outer, pre-split) on the overlapped
     register-prefetch loop (prefetch_global_regs + unroll_k)."""

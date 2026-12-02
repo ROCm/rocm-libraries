@@ -365,8 +365,15 @@ static void _split_f32_to_bf16(rocke_lower_t* L,
     /* Non-negative values are signed above 0x7f7f exactly when past it; every
      * negative pattern is signed-negative and passes through. */
     rocke_ll_emitf(L, "  %s = icmp sgt %s %s, %s", over, i16v, neg_sat, max_lanes);
-    rocke_ll_emitf(
-        L, "  %s = select <%d x i1> %s, %s %s, %s %s", sat, n, over, i16v, max_lanes, i16v, neg_sat);
+    rocke_ll_emitf(L,
+                   "  %s = select <%d x i1> %s, %s %s, %s %s",
+                   sat,
+                   n,
+                   over,
+                   i16v,
+                   max_lanes,
+                   i16v,
+                   neg_sat);
     rocke_ll_emitf(L, "  %s = bitcast %s %s to %s", big, i16v, sat, bf16v);
     rocke_ll_emitf(L, "  %s = fpext %s %s to %s", big_f32, bf16v, big, f32v);
     rocke_ll_emitf(L, "  %s = fsub %s %s, %s", diff, f32v, src, big_f32);

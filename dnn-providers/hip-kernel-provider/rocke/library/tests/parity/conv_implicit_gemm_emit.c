@@ -957,16 +957,16 @@ static int make_cfg_ukd(int idx, rocke_implicit_gemm_conv_spec_t* spec, const ch
  *  124: config 123 with unroll_k: the overlapped loop on the default epilogue */
 static int make_cfg_gps(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
 {
-    int rc = (idx == 113)   ? make_cfg_tf32(55, spec, arch)
-             : (idx == 114) ? make_cfg_tf32_presplit(93, spec, arch)
-             : (idx == 115) ? make_cfg_pgr(104, spec, arch)
-             : (idx == 116) ? make_cfg_pgr(96, spec, arch)
-             : (idx == 117) ? make_cfg_tf32(58, spec, arch)
-             : (idx == 118) ? make_cfg_tf32_split_k(82, spec, arch)
-             : (idx == 119) ? make_cfg_tf32_presplit(94, spec, arch)
-             : (idx == 120) ? make_cfg_fp32_k_pack(86, spec, arch)
+    int rc = (idx == 113)                 ? make_cfg_tf32(55, spec, arch)
+             : (idx == 114)               ? make_cfg_tf32_presplit(93, spec, arch)
+             : (idx == 115)               ? make_cfg_pgr(104, spec, arch)
+             : (idx == 116)               ? make_cfg_pgr(96, spec, arch)
+             : (idx == 117)               ? make_cfg_tf32(58, spec, arch)
+             : (idx == 118)               ? make_cfg_tf32_split_k(82, spec, arch)
+             : (idx == 119)               ? make_cfg_tf32_presplit(94, spec, arch)
+             : (idx == 120)               ? make_cfg_fp32_k_pack(86, spec, arch)
              : (idx >= 122 && idx <= 124) ? make_cfg_tf32(55, spec, arch)
-                            : make_cfg_tf32(54, spec, arch);
+                                          : make_cfg_tf32(54, spec, arch);
     if(rc != 0)
         return -1;
     if(idx == 121)

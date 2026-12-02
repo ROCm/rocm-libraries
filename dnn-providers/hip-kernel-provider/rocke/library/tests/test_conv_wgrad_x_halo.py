@@ -124,7 +124,9 @@ class TestXHaloAotTwins(unittest.TestCase):
     def test_hash_of_plain_identities_is_unchanged(self):
         aj, jobs = self._jobs("fp32")
         plain = next(j.identity for j in jobs if not j.identity.x_halo_image)
-        self.assertNotEqual(plain.stable_hash(), replace(plain, x_halo_image=True).stable_hash())
+        self.assertNotEqual(
+            plain.stable_hash(), replace(plain, x_halo_image=True).stable_hash()
+        )
 
     def test_offered_only_where_taps_reuse_each_element(self):
         from kernels.conv.kernel_identity import identity_supports_problem
@@ -169,7 +171,9 @@ class TestXHaloGpu(unittest.TestCase):
                     fence=True,
                 ),
             )
-            rt.memcpy_d2h((ctypes.c_uint8 * out.nbytes).from_buffer(out), ws, out.nbytes)
+            rt.memcpy_d2h(
+                (ctypes.c_uint8 * out.nbytes).from_buffer(out), ws, out.nbytes
+            )
         finally:
             rt.free(src)
             rt.free(ws)
@@ -203,7 +207,9 @@ class TestXHaloGpu(unittest.TestCase):
                         want = xp
                     n = min(len(want), len(got))
                     self.assertTrue(
-                        np.array_equal(got[:n].view(np.uint32), want[:n].view(np.uint32))
+                        np.array_equal(
+                            got[:n].view(np.uint32), want[:n].view(np.uint32)
+                        )
                     )
                     self.assertGreaterEqual(len(got), xp.size)
 

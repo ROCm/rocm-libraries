@@ -1282,8 +1282,8 @@ void case_flag_wait_ordering_verified()
         rocke_diag_t* diags = nullptr;
         size_t n = 0;
         rocke_verify(rocke_ir_builder_kernel(&b), &diags, &n);
-        const std::string want = std::string("memref.global_flag_wait_eq: unknown ordering '")
-                                 + c.ordering + "'";
+        const std::string want
+            = std::string("memref.global_flag_wait_eq: unknown ordering '") + c.ordering + "'";
         bool saw = false;
         for(size_t i = 0; i < n; ++i)
             saw |= std::string(diags[i].message ? diags[i].message : "").find(want)

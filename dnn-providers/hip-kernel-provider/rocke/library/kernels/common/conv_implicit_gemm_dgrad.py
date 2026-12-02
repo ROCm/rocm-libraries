@@ -1932,7 +1932,9 @@ def _dgrad_zero_flag_conflict(spec: "DgradConvSpec", arch: Optional[str] = None)
     if not spec.zero_flag:
         return ""
     if spec.split_k <= 1:
-        return "zero_flag clears dX for the atomic split-K reduction; split_k is not > 1"
+        return (
+            "zero_flag clears dX for the atomic split-K reduction; split_k is not > 1"
+        )
     if spec.data.dtype_d != "fp32":
         return f"zero_flag needs an fp32 dX (got dtype_d={spec.data.dtype_d!r})"
     if spec.problem.is_3d:
@@ -1946,7 +1948,9 @@ def _dgrad_zero_flag_conflict(spec: "DgradConvSpec", arch: Optional[str] = None)
         )
     if spec.pipeline == "wavelet":
         return "zero_flag is not supported with the wavelet pipeline"
-    if spec.wave_size != 64 or (arch is not None and arch not in _DGRAD_ZERO_FLAG_ARCHES):
+    if spec.wave_size != 64 or (
+        arch is not None and arch not in _DGRAD_ZERO_FLAG_ARCHES
+    ):
         return f"zero_flag is evaluated on {sorted(_DGRAD_ZERO_FLAG_ARCHES)} (wave64 MFMA) only"
     return ""
 
@@ -1956,7 +1960,9 @@ def _dgrad_zero_flag_conflict(spec: "DgradConvSpec", arch: Optional[str] = None)
 _DGRAD_SPLIT_ORDER_ARCHES = ("gfx950",)
 
 
-def _dgrad_split_order_conflict(spec: "DgradConvSpec", arch: Optional[str] = None) -> str:
+def _dgrad_split_order_conflict(
+    spec: "DgradConvSpec", arch: Optional[str] = None
+) -> str:
     """Why ``spec.split_order`` cannot be honoured, or ``""`` if it can.
 
     ``validate`` calls it arch-free, ``is_valid_dgrad_spec`` with the arch.
@@ -2002,9 +2008,7 @@ def dgrad_zero_flag_workspace_nbytes(
     :func:`kernels.common.conv_implicit_gemm_wgrad.zero_flag_tokens`, and two
     launches in flight at once must not share the buffer.
     """
-    blocks = sum(
-        -(-sg.gemm_m // tile_m) * -(-sg.gemm_n // tile_n) for sg in sub_gemms
-    )
+    blocks = sum(-(-sg.gemm_m // tile_m) * -(-sg.gemm_n // tile_n) for sg in sub_gemms)
     return max(1, blocks) * max(1, groups) * 8
 
 
@@ -2102,7 +2106,14 @@ def emit_split_order(
 
 
 def python_split_order(
-    bx: int, by: int, bz: int, *, num_pid_m: int, num_pid_n: int, groups: int, split_k: int
+    bx: int,
+    by: int,
+    bz: int,
+    *,
+    num_pid_m: int,
+    num_pid_n: int,
+    groups: int,
+    split_k: int,
 ) -> tuple[int, int, int]:
     """Pure-Python model of :func:`emit_split_order`: ``(tile, group, slice)``."""
     flat_tiles = num_pid_m * num_pid_n

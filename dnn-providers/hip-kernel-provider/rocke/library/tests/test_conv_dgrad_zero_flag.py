@@ -105,7 +105,9 @@ class TestDgradZeroFlagHost(unittest.TestCase):
         p2 = _problem(stride=2, groups=2, C=128, K=128)
         sg2 = replace(_spec(), problem=p2).compute_sub_gemms()
         blocks = sum(-(-s.gemm_m // 32) * -(-s.gemm_n // 32) for s in sg2)
-        self.assertEqual(dgrad_zero_flag_workspace_nbytes(sg2, 32, 32, 2), blocks * 2 * 8)
+        self.assertEqual(
+            dgrad_zero_flag_workspace_nbytes(sg2, 32, 32, 2), blocks * 2 * 8
+        )
 
     def test_aot_twin(self):
         from kernels.conv.aot_jobs import job_for_identity
@@ -165,7 +167,9 @@ class TestDgradZeroFlagNumerics(unittest.TestCase):
         self._check(
             "s2", _spec(_problem(stride=2)), _problem(N=2, H=13, C=64, K=128, stride=2)
         )
-        self._check("s2-binary/s1-problem", _spec(_problem(stride=2)), _problem(N=2, H=9))
+        self._check(
+            "s2-binary/s1-problem", _spec(_problem(stride=2)), _problem(N=2, H=9)
+        )
         self._check(
             "s2/groups2",
             _spec(_problem(stride=2, groups=2, C=128, K=128)),

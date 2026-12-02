@@ -44,19 +44,26 @@ class TestFwdPointwiseTwins(unittest.TestCase):
                 self.assertTrue(twins)
                 self.assertEqual(
                     {j.identity for j in twins},
-                    {replace(j.identity, grouped=False, is_pointwise=True) for j in src},
+                    {
+                        replace(j.identity, grouped=False, is_pointwise=True)
+                        for j in src
+                    },
                 )
                 for j in twins:
                     self.assertEqual(j.caps, {"pointwise": True})
                     self.assertTrue(j.identity.prefetch_global_regs)
                     self.assertFalse(j.identity.uniform_k_decode)
                 # Twin-less plain-loop kernels stay.
-                self.assertTrue(any(i.grouped and not i.prefetch_global_regs for i in ids))
+                self.assertTrue(
+                    any(i.grouped and not i.prefetch_global_regs for i in ids)
+                )
                 for j in twins[:: max(1, len(twins) // 12)]:
                     lab = j.identity.label()
                     self.assertIn("-pw-", lab)
                     self.assertEqual(KernelIdentity.from_label(lab), j.identity)
-                    self.assertEqual(aj.job_for_identity(j.identity).identity, j.identity)
+                    self.assertEqual(
+                        aj.job_for_identity(j.identity).identity, j.identity
+                    )
 
     def test_serving_rule(self):
         _, jobs = _walk("fp32")
@@ -75,11 +82,14 @@ class TestFwdPointwiseTwins(unittest.TestCase):
         for dtype in ("fp32", "tf32"):
             target, jobs = _walk(dtype)
             self.assertEqual(
-                len(jobs), aj.count_jobs(dtype=dtype, target=target, directions=("fwd",))
+                len(jobs),
+                aj.count_jobs(dtype=dtype, target=target, directions=("fwd",)),
             )
 
     def test_other_arches_and_3d_get_none(self):
-        self.assertFalse(aj._fwd_pointwise_twin("gfx942", dict(prefetch_global_regs=True)))
+        self.assertFalse(
+            aj._fwd_pointwise_twin("gfx942", dict(prefetch_global_regs=True))
+        )
         self.assertFalse(aj._fwd_pointwise_twin("gfx950", dict(nontemporal_store=True)))
         self.assertFalse(
             aj._fwd_pointwise_twin(

@@ -491,7 +491,9 @@ class TestTf32GlobalPresplit(unittest.TestCase):
         plain = {
             j.identity.stable_hash()
             for j in jobs
-            if not (j.identity.tf32_global_presplit_a or j.identity.tf32_global_presplit_b)
+            if not (
+                j.identity.tf32_global_presplit_a or j.identity.tf32_global_presplit_b
+            )
         }
         for j in gps:
             i = j.identity
@@ -499,7 +501,9 @@ class TestTf32GlobalPresplit(unittest.TestCase):
             self.assertFalse(i.is_pointwise)
             spec = WgradConvSpec(problem=_P2, data=_TF32, **j.spec_kwargs)
             self.assertTrue(_wgrad_tf32_presplit(spec))
-            base = replace(i, tf32_global_presplit_a=False, tf32_global_presplit_b=False)
+            base = replace(
+                i, tf32_global_presplit_a=False, tf32_global_presplit_b=False
+            )
             self.assertIn(base.stable_hash(), plain)
         self.assertEqual(len(gps) % len(aj._WGRAD_GPS_TWINS), 0)
         fp32 = aj._wgrad_jobs("gfx950", "fp32", 64, "mma", target, (1,), gps=True)
@@ -529,7 +533,11 @@ class TestTf32GlobalPresplit(unittest.TestCase):
         from rocke.core.arch import ArchTarget
 
         target = ArchTarget.from_gfx("gfx950")
-        geo = [g for g in aj._geometry_list(target, "tf32", "wgrad") if g[:3] == (32, 256, 32)]
+        geo = [
+            g
+            for g in aj._geometry_list(target, "tf32", "wgrad")
+            if g[:3] == (32, 256, 32)
+        ]
         self.assertTrue(geo)
 
         def gps(dim):

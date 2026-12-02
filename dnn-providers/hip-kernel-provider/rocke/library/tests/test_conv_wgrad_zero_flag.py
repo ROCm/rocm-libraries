@@ -85,9 +85,7 @@ class TestWgradZeroFlagHost(unittest.TestCase):
         # One pair of words per (group, m tile, n tile): 1 x 1 x 2 tiles here.
         self.assertEqual(wgrad_zero_flag_workspace_nbytes(_P, 16, 64), 2 * 8)
         p = ConvProblem(N=1, Hi=4, Wi=4, C=64, K=40, Y=3, X=3, pH=1, pW=1, groups=2)
-        self.assertEqual(
-            wgrad_zero_flag_workspace_nbytes(p, 16, 64), 2 * 2 * 5 * 8
-        )
+        self.assertEqual(wgrad_zero_flag_workspace_nbytes(p, 16, 64), 2 * 2 * 5 * 8)
         a, b = zero_flag_tokens(2)
         self.assertNotEqual(a["zf_tok_lo"], b["zf_tok_lo"])
         self.assertEqual(a["zf_tok_hi"], b["zf_tok_hi"])

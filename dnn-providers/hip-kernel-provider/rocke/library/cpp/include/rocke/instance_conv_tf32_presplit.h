@@ -106,7 +106,6 @@ rocke_status_t rocke_tf32_presplit_lower_to_llvm(const rocke_tf32_presplit_spec_
                                                  char* err,
                                                  size_t err_cap);
 
-
 /* -------------------------------------------------- HaloPadSpec
  *
  * Mirror of Python HaloPadSpec: the zero-halo image pre-pass of the wgrad

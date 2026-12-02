@@ -610,7 +610,8 @@ rocke_kernel_def_t* rocke_build_conv_halo_pad_new(rocke_ir_builder_t* b,
         }
         if(rocke_halo_pad_kernel_name(spec, name, sizeof(name)) != ROCKE_OK)
         {
-            rocke_i_set_err_msg(b, ROCKE_ERR_VALUE, "build_conv_halo_pad: kernel name does not fit");
+            rocke_i_set_err_msg(
+                b, ROCKE_ERR_VALUE, "build_conv_halo_pad: kernel name does not fit");
             return NULL;
         }
         if(rocke_ir_builder_init(b, name) != ROCKE_OK)

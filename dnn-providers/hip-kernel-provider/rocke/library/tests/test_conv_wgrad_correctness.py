@@ -3439,9 +3439,7 @@ def _run_tf32(spec, arch: str, tensors=None):
                     zero_flag_tokens,
                 )
 
-                zf_bytes = wgrad_zero_flag_workspace_nbytes(
-                    p, spec.tile_m, spec.tile_n
-                )
+                zf_bytes = wgrad_zero_flag_workspace_nbytes(p, spec.tile_m, spec.tile_n)
                 zf = rt.alloc(zf_bytes)
                 bufs.append(zf)
                 rt.memset(zf, 0xA5, zf_bytes)
@@ -3987,9 +3985,7 @@ class TestConvWgradTf32AccuracyFloor(unittest.TestCase):
                 ident = KernelIdentity.from_label(_floor_label(family, split))
                 ok, why = identity_supports_problem(ident, p, llvm_flavor="llvm23")
                 self.assertTrue(ok, f"{family}{split}: {why}")
-                spec = replace(
-                    spec_for_job(job_for_identity(ident), "tf32"), problem=p
-                )
+                spec = replace(spec_for_job(job_for_identity(ident), "tf32"), problem=p)
                 picked = resolve_conv_split_k(
                     "wgrad", p, arch="gfx950", dtype="fp32",
                     tile_m=spec.tile_m, tile_n=spec.tile_n, tile_k=spec.tile_k,

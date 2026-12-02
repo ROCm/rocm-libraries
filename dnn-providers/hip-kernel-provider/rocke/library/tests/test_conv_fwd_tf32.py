@@ -571,14 +571,18 @@ class TestConvFwdTf32GlobalPresplit(unittest.TestCase):
         self.assertFalse(any(j.identity.tf32_global_presplit_a for j in jobs))
         for job in [j for j in jobs if j.identity in gps][:4]:
             self.assertIn("-gpsb-", job.identity.label())
-            self.assertEqual(KernelIdentity.from_label(job.identity.label()), job.identity)
+            self.assertEqual(
+                KernelIdentity.from_label(job.identity.label()), job.identity
+            )
             self.assertEqual(aj.job_for_identity(job.identity), job)
         # fp32 compute has no twins.
         f32_atom = target.mma.select_largest_k(
             family="mma", a_dtype="fp32", b_dtype="fp32", c_dtype="fp32", m=32, n=32
         )
         f32_geo = [(64, 128, 32, 2, 2, 32, "compv3", "cshuffle", f32_atom)]
-        f32 = list(aj._fwd_jobs("gfx950", "fp32", 64, "mma", target, geometries=f32_geo))
+        f32 = list(
+            aj._fwd_jobs("gfx950", "fp32", 64, "mma", target, geometries=f32_geo)
+        )
         self.assertFalse(any(j.identity.tf32_global_presplit_b for j in f32))
 
     def test_aot_twins_wide_default(self):
@@ -627,7 +631,9 @@ class TestConvFwdTf32GlobalPresplit(unittest.TestCase):
         self.assertEqual(variants, want)
         for job in [j for j in jobs if j.identity in want][:6]:
             self.assertIn("-gpsb-", job.identity.label())
-            self.assertEqual(KernelIdentity.from_label(job.identity.label()), job.identity)
+            self.assertEqual(
+                KernelIdentity.from_label(job.identity.label()), job.identity
+            )
             self.assertEqual(aj.job_for_identity(job.identity), job)
         # A narrower default-epilogue tile keeps no twins.
         narrow = [(128, 128, 32, 2, 2, 32, "mem", "default", atom)]

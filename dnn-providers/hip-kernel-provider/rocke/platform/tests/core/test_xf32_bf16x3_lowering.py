@@ -145,9 +145,9 @@ def _operand_split(body: list[str], side: str) -> dict:
     )
     lines = [ln.strip() for ln in body if f"%xf32_{side}_" in ln.split("=")[0]]
     n_pair_lines = len(lines) - 1 - len(tail)
-    assert n_pair_lines > 0 and n_pair_lines % len(_PAIR_ROLES) == 0, (
-        f"operand {side}: unexpected line count {len(lines)}:\n" + "\n".join(lines)
-    )
+    assert (
+        n_pair_lines > 0 and n_pair_lines % len(_PAIR_ROLES) == 0
+    ), f"operand {side}: unexpected line count {len(lines)}:\n" + "\n".join(lines)
     pair_lines = lines[1 : 1 + n_pair_lines]
     out: dict = dict(zip(tail, lines[1 + n_pair_lines :]))
     out["cast"] = lines[0]

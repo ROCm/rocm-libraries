@@ -235,7 +235,10 @@ class TestHaloImageContract(unittest.TestCase):
             split.check_launch(kp, 0x1000, nb, ident)
         with self.assertRaisesRegex(ValueError, "disagree on the X pre-split"):
             plain.check_launch(
-                kp, 0x1000, nb, _identity(x_halo_image=True, tf32_global_presplit_b=True)
+                kp,
+                0x1000,
+                nb,
+                _identity(x_halo_image=True, tf32_global_presplit_b=True),
             )
 
     def test_launch_plan_refuses_a_wrong_shape_buffer(self):

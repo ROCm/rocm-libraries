@@ -361,7 +361,9 @@ def halo_pad_signature(spec: HaloPadSpec) -> list:
 def halo_pad_spec_for(c: int, group: int) -> HaloPadSpec:
     """The halo binary for channel count ``c`` (the widest ``vec`` <= 4 that
     divides ``c``, a multiple of ``group`` when pre-splitting)."""
-    vec = next((v for v in (4, 2, 1) if c % v == 0 and (not group or v % group == 0)), 0)
+    vec = next(
+        (v for v in (4, 2, 1) if c % v == 0 and (not group or v % group == 0)), 0
+    )
     if not vec:
         raise ValueError(f"no halo pre-pass vector width for C={c}, group={group}")
     return HaloPadSpec(group=group, vec=vec)

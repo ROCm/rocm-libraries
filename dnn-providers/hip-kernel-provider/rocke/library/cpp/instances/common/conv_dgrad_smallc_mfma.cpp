@@ -253,11 +253,8 @@ bool rocke_dgrad_smallc_mfma_is_valid_spec(const rocke_dgrad_smallc_mfma_spec_t*
     }
     if(p->KH < p->stride)
     {
-        snprintf(msg,
-                 sizeof msg,
-                 "filter %d < stride %d (dX phases without a tap)",
-                 p->KH,
-                 p->stride);
+        snprintf(
+            msg, sizeof msg, "filter %d < stride %d (dX phases without a tap)", p->KH, p->stride);
         rocke_spec_set_reason(reason, reason_cap, msg);
         return false;
     }
@@ -442,9 +439,8 @@ struct dsm_out
     rocke_value_t *arow, *bcol, *in_range;
 };
 
-rocke_kernel_def_t* build_dsm(rocke_ir_builder_t* b,
-                              const rocke_dgrad_smallc_mfma_spec_t* spec,
-                              const char* arch)
+rocke_kernel_def_t*
+    build_dsm(rocke_ir_builder_t* b, const rocke_dgrad_smallc_mfma_spec_t* spec, const char* arch)
 {
     char reason[512];
     if(!rocke_dgrad_smallc_mfma_is_valid_spec(spec, arch, reason, sizeof reason))

@@ -226,9 +226,7 @@ def _build_gather(spec: DgradDepthFoldSpec, b: IRBuilder) -> None:
     with b.scf_if(b.cmp_lt(p, pix)):
         plane = b.add(b.mul(n, depth), d)
         zero = b.const_i32(0)
-        out_base = b.mul(
-            b.add(b.mul(plane, pix), p), b.const_i32(DEPTH_FOLD_TAPS)
-        )
+        out_base = b.mul(b.add(b.mul(plane, pix), p), b.const_i32(DEPTH_FOLD_TAPS))
         for tap in range(DEPTH_FOLD_TAPS):
             # Tap ``tap`` of output plane d reads input plane e = d + tap - 1.
             e = b.sub(b.add(d, b.const_i32(tap)), b.const_i32(1))

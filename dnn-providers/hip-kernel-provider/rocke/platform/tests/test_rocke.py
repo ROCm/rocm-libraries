@@ -3684,7 +3684,9 @@ class TestNewTargetIntrinsics(unittest.TestCase):
         b = self._builder("flagattr")
         flags = self._flag_kernel(b)
         b.global_flag_wait_eq(flags, b.const_i32(0), b.const_i32(1))
-        b.global_flag_wait_eq(flags, b.const_i32(0), b.const_i32(1), ordering="monotonic")
+        b.global_flag_wait_eq(
+            flags, b.const_i32(0), b.const_i32(1), ordering="monotonic"
+        )
         waits = [o for o in b.kernel.body.ops if o.name == "memref.global_flag_wait_eq"]
         self.assertNotIn("ordering", waits[0].attrs)
         self.assertEqual(waits[1].attrs["ordering"], "monotonic")

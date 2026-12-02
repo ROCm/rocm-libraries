@@ -64,7 +64,9 @@ class TestBufferStoreVNF32CachePolicy(unittest.TestCase):
         b = IRBuilder("plain")
         out = b.param("out", PtrType(F32, "global"))
         rsrc = b.buffer_rsrc(out, b.param("nbytes", I32))
-        b.buffer_store_vN_f32(rsrc, b.const_i32(0), b.const_i32(0), b.zero_vec_f32(4), 4)
+        b.buffer_store_vN_f32(
+            rsrc, b.const_i32(0), b.const_i32(0), b.zero_vec_f32(4), 4
+        )
         (op,) = [o for o in b.kernel.body.ops if o.name == "tile.buffer_store_vN_f32"]
         self.assertNotIn("cachepolicy", op.attrs)
 

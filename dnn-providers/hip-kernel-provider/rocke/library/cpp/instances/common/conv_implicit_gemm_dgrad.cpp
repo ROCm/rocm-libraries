@@ -391,8 +391,7 @@ static bool _dgrad_split_order_ok(const rocke_dgrad_conv_spec_t* s,
         why = "split_order is not supported with patch";
     else if(s->pipeline && strcmp(s->pipeline, "wavelet") == 0)
         why = "split_order is not supported with the wavelet pipeline";
-    else if(s->wave_size != 64
-            || (arch != NULL && strcmp(arch, ROCKE_DGRAD_SPLIT_ORDER_ARCH) != 0))
+    else if(s->wave_size != 64 || (arch != NULL && strcmp(arch, ROCKE_DGRAD_SPLIT_ORDER_ARCH) != 0))
         why = "split_order is evaluated on ['gfx950'] (wave64 MFMA) only";
     if(why == NULL)
         return true;
@@ -504,10 +503,9 @@ static bool _dgrad_whalo_applies(const rocke_dgrad_conv_spec_t* spec, const char
 {
     /* 2-D: fp32 storage (fp32 and TF32) only. */
     const bool fp32_a = spec->dtype_a != NULL && strcmp(spec->dtype_a, "fp32") == 0;
-    if(arch == NULL || strcmp(arch, ROCKE_DGRAD_WHALO_ARCH) != 0
-       || !(spec->problem.is_3d || fp32_a) || spec->wave_size != 64
-       || (spec->pipeline && strcmp(spec->pipeline, "wavelet") == 0) || spec->split_k != 1
-       || spec->async_dma || spec->dy_halo || spec->patch
+    if(arch == NULL || strcmp(arch, ROCKE_DGRAD_WHALO_ARCH) != 0 || !(spec->problem.is_3d || fp32_a)
+       || spec->wave_size != 64 || (spec->pipeline && strcmp(spec->pipeline, "wavelet") == 0)
+       || spec->split_k != 1 || spec->async_dma || spec->dy_halo || spec->patch
        || spec->tile_n > ROCKE_DGRAD_WHALO_MAX_TILE_N)
         return false;
     long ab_bytes, c_bytes, total;
@@ -5217,7 +5215,8 @@ static rocke_kernel_def_t*
                 rocke_ctl_staged_t a_st;
                 rocke_coalesced_tile_loader_load_global(
                     b, &halo_loader, tid, _whalo_dy_descriptor, &wdy, dy_rsrc, NULL, &a_st);
-                _dgrad_store_staged(b, &halo_loader, A_smem, &a_st, presplit, presplit_col_a, gps_a);
+                _dgrad_store_staged(
+                    b, &halo_loader, A_smem, &a_st, presplit, presplit_col_a, gps_a);
                 for(int i = 0; i < num_accs; ++i)
                 {
                     x_args[i].name = whalo_names[1][i];
@@ -5232,7 +5231,8 @@ static rocke_kernel_def_t*
                     rocke_ctl_staged_t b_st;
                     rocke_coalesced_tile_loader_load_global(
                         b, &b_sync_loader, tid, w_desc, &ww, w_rsrc, NULL, &b_st);
-                    _dgrad_store_staged(b, &b_sync_loader, B_smem, &b_st, presplit, presplit_col_b, gps_b);
+                    _dgrad_store_staged(
+                        b, &b_sync_loader, B_smem, &b_st, presplit, presplit_col_b, gps_b);
                     rocke_b_sync(b);
                     rocke_value_t* shift_x = rocke_b_sub(b, x_m1, xt);
                     rocke_value_t* dw = rocke_b_sub(b, ctx.p_pW, xt);
@@ -5564,8 +5564,10 @@ static rocke_kernel_def_t*
                                                         w_rsrc,
                                                         NULL,
                                                         &b_staged);
-                _dgrad_store_staged(b, &a_sync_loader, A_smem, &a_staged, presplit, presplit_col_a, gps_a);
-                _dgrad_store_staged(b, &b_sync_loader, B_smem, &b_staged, presplit, presplit_col_b, gps_b);
+                _dgrad_store_staged(
+                    b, &a_sync_loader, A_smem, &a_staged, presplit, presplit_col_a, gps_a);
+                _dgrad_store_staged(
+                    b, &b_sync_loader, B_smem, &b_staged, presplit, presplit_col_b, gps_b);
                 rocke_b_sync(b);
                 rocke_value_t* new_accs[ROCKE_CONV_MAX_ACCS];
                 emit_mfma_phase(chunk_for.iter_vars, new_accs);
@@ -5722,8 +5724,10 @@ static rocke_kernel_def_t*
                                                     w_rsrc,
                                                     NULL,
                                                     &b_staged);
-            _dgrad_store_staged(b, &a_sync_loader, A_smem, &a_staged, presplit, presplit_col_a, gps_a);
-            _dgrad_store_staged(b, &b_sync_loader, B_smem, &b_staged, presplit, presplit_col_b, gps_b);
+            _dgrad_store_staged(
+                b, &a_sync_loader, A_smem, &a_staged, presplit, presplit_col_a, gps_a);
+            _dgrad_store_staged(
+                b, &b_sync_loader, B_smem, &b_staged, presplit, presplit_col_b, gps_b);
             rocke_b_sync(b);
 
             rocke_value_t* uk_new[ROCKE_CONV_MAX_ACCS + 4];

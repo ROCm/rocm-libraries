@@ -48,8 +48,7 @@ void case_ukd_needs_wo_at_least_tile_k()
     char why[256] = {0};
     check(rocke_wgrad_uniform_k_decode_serves(16, 16, why, sizeof why), "Wo == tile_k is served");
     check(rocke_wgrad_uniform_k_decode_serves(16, 40, why, sizeof why), "Wo > tile_k is served");
-    check(!rocke_wgrad_uniform_k_decode_serves(16, 15, why, sizeof why),
-          "Wo < tile_k is refused");
+    check(!rocke_wgrad_uniform_k_decode_serves(16, 15, why, sizeof why), "Wo < tile_k is refused");
     check(!strcmp(why, "uniform_k_decode needs Wo >= tile_k; Wo=15, tile_k=16"),
           "refusal text matches Python");
 
