@@ -679,6 +679,18 @@ class WgradConvSpec:
     # Default False: strictly additive; tagged ``gpsa`` / ``gpsb``.
     tf32_global_presplit_a: bool = False
     tf32_global_presplit_b: bool = False
+    # Zero-halo X image (B operand). The X buffer is not the [N, D, H, W, C]
+    # tensor but a copy zero-padded by the problem's own pads on every spatial
+    # axis ([N, D + 2 pD, H + 2 pH, W + 2 pW, C]; the TF32 pre-split image when
+    # ``tf32_global_presplit_b`` is also set), written by the halo pre-pass
+    # ahead of this kernel. The caller launches the kernel on the haloed
+    # problem (its input extents and strides, pads 0; the output extents are
+    # unchanged), so every tap read of a valid output row is inside the image
+    # and the uniform-decode loader needs no per-element bounds mask: the
+    # coordinates past the reduction range or the N tile fall outside the
+    # buffer (read zero) or into columns that are never stored. Requires
+    # ``uniform_k_decode``. Default False: strictly additive; tagged ``hlo``.
+    x_halo_image: bool = False
 
     chiplet_swizzle: bool = False
     chiplet_wgm: int = 8
@@ -922,6 +934,7 @@ class WgradConvSpec:
                 and self.streamk_reduction != "linear",
                 "gpsa": self.tf32_global_presplit_a,
                 "gpsb": self.tf32_global_presplit_b,
+                "hlo": self.x_halo_image,
                 # The name carries no dtype, and on gfx950 the TF32 and BF16
                 # atoms share a shape tag (a32x32x16), so without this a TF32
                 # kernel could collide with a BF16 one in the compile cache.
@@ -1149,6 +1162,9 @@ class WgradConvSpec:
         _gps_why = _wgrad_tf32_global_presplit_reason(self)
         if _gps_why:
             raise ValueError(_gps_why)
+        _hlo_why = _wgrad_x_halo_reason(self)
+        if _hlo_why:
+            raise ValueError(_hlo_why)
         layout = self.effective_lds_layout()
         if self.async_dma:
             layout.validate_for_async()
@@ -1927,6 +1943,17 @@ def _wgrad_tf32_global_presplit_reason(spec: "WgradConvSpec") -> str:
             "(lds_k_outer, wave64, register-staged loads: not async_dma nor the "
             "single-buffer register-prefetch loop)"
         )
+    return ""
+
+
+def _wgrad_x_halo_reason(spec: "WgradConvSpec") -> str:
+    """Why ``spec.x_halo_image`` cannot be honoured, or ``""``. The halo image
+    is read by the uniform-decode loader only. Mirrors
+    ``rocke_wgrad_x_halo_reason``."""
+    if not spec.x_halo_image:
+        return ""
+    if not spec.uniform_k_decode:
+        return "x_halo_image needs uniform_k_decode"
     return ""
 
 
@@ -2781,6 +2808,9 @@ def is_valid_wgrad_spec(spec: WgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     _gps_why = _wgrad_tf32_global_presplit_reason(spec)
     if _gps_why:
         return False, _gps_why
+    _hlo_why = _wgrad_x_halo_reason(spec)
+    if _hlo_why:
+        return False, _hlo_why
     # The wgrad builder has no load/math wave split, so a "wavelet" spec built
     # silently as "mem" under another name. Reject it instead of benchmarking
     # one kernel twice.
@@ -3510,6 +3540,7 @@ def build_implicit_gemm_conv_wgrad(
     # (r >= Wo - wo0) and adds a loop-invariant lane term: no vector multiply
     # is left in the K loop. The binary serves problems with Wo >= tile_k.
     ukd = spec.uniform_k_decode
+    halo = spec.x_halo_image
     if ukd:
         is3 = p.is_3d
         p_sH = params["p_sH"]
@@ -3525,6 +3556,21 @@ def build_implicit_gemm_conv_wgrad(
             b.mul(p_sW, params["p_X_stride_wi"]),
         ]
         c1_ukd = b.const_i32(1)
+        if halo:
+            # Loop-invariant X offset steps from one output row to the next:
+            # [0] plain (ho + 1, wo - Wo), [1] with the ho carry, [2] with the
+            # do carry as well (3-D).
+            if is3:
+                halo_k = [
+                    b.sub(s_x[2], b.mul(p_Wo, s_x[3])),
+                    b.sub(s_x[1], b.mul(p_Ho, s_x[2])),
+                    b.sub(s_x[0], b.mul(params["p_Do"], s_x[1])),
+                ]
+            else:
+                halo_k = [
+                    b.sub(s_x[1], b.mul(p_Wo, s_x[2])),
+                    b.sub(s_x[0], b.mul(p_Ho, s_x[1])),
+                ]
         # (k0 Value, tile uniforms): computed on the first descriptor call of
         # each K tile and shared by every slot of both operands.
         ukd_tile: List[Optional[object]] = [None, None]
@@ -3565,6 +3611,24 @@ def build_implicit_gemm_conv_wgrad(
                     params["p_magic_k_Ho_shift"],
                     p_Ho,
                 )
+            if halo:
+                # dY is dense NHWK, so its offset is linear in k_wg; the next
+                # output row's X offset is this row's plus a constant per carry.
+                ho1 = b_.add(ho0, c1_ukd)
+                c_ho = b_.cmp_ge(ho1, p_Ho)
+                x0 = _ukd_dot(b_, [n0, do0, ho0, wo0] if is3 else [n0, ho0, wo0], s_x)
+                step = b_.add(b_.select(c_ho, halo_k[1], c0), halo_k[0])
+                if is3:
+                    c_do = b_.land(c_ho, b_.cmp_ge(b_.add(do0, c1_ukd), params["p_Do"]))
+                    step = b_.add(step, b_.select(c_do, halo_k[2], c0))
+                u = dict(
+                    thr=b_.sub(p_Wo, wo0),
+                    dy=b_.mul(k0, s_dy[-1]),
+                    x0=x0,
+                    x1=b_.add(x0, step),
+                )
+                ukd_tile[0], ukd_tile[1] = k0, u
+                return u
             # The next output row: ho + 1, carried into do (3-D) and n.
             ho1 = b_.add(ho0, c1_ukd)
             c_ho = b_.cmp_ge(ho1, p_Ho)
@@ -3590,19 +3654,25 @@ def build_implicit_gemm_conv_wgrad(
                 dy1=_ukd_dot(b_, row1, s_dy),
                 x0=_ukd_dot(b_, row0, s_x),
                 x1=_ukd_dot(b_, row1, s_x),
-                w0=b_.mul(wo0, p_sW),
-                w1=b_.mul(wo1, p_sW),
-                h0=b_.mul(ho0, p_sH),
-                h1=b_.mul(ho1, p_sH),
             )
-            if is3:
-                u["d0"] = b_.mul(do0, params["p_sD"])
-                u["d1"] = b_.mul(do1, params["p_sD"])
+            if not halo:
+                u.update(
+                    w0=b_.mul(wo0, p_sW),
+                    w1=b_.mul(wo1, p_sW),
+                    h0=b_.mul(ho0, p_sH),
+                    h1=b_.mul(ho1, p_sH),
+                )
+                if is3:
+                    u["d0"] = b_.mul(do0, params["p_sD"])
+                    u["d1"] = b_.mul(do1, params["p_sD"])
             ukd_tile[0], ukd_tile[1] = k0, u
             return u
 
         def dy_offset_ukd(b_: IRBuilder, k_out: Value, r: Value):
             u = _ukd_uniforms(b_)
+            if halo:
+                off = b_.add(u["dy"], b_.mul(r, s_dy[-1]))
+                return b_.add(off, k_out), None
             nxt = b_.cmp_ge(r, u["thr"])
             off = b_.add(b_.select(nxt, u["dy1"], u["dy0"]), b_.mul(r, s_dy[-1]))
             return b_.add(off, k_out), None
@@ -3625,8 +3695,13 @@ def build_implicit_gemm_conv_wgrad(
                 )
             else:
                 y = q_x
-            yo = b_.sub(b_.mul(y, params["p_dH"]), params["p_pH"])
-            xo = b_.sub(b_.mul(x, params["p_dW"]), params["p_pW"])
+            if halo:
+                # The image carries the pads: tap coordinates start at 0.
+                yo = b_.mul(y, params["p_dH"])
+                xo = b_.mul(x, params["p_dW"])
+            else:
+                yo = b_.sub(b_.mul(y, params["p_dH"]), params["p_pH"])
+                xo = b_.sub(b_.mul(x, params["p_dW"]), params["p_pW"])
             if grouped:
                 c = b_.add(b_.mul(group_v, p_cpg), c)
             tap = b_.add(
@@ -3637,13 +3712,21 @@ def build_implicit_gemm_conv_wgrad(
                 c,
             )
             if is3:
-                zo = b_.sub(b_.mul(z, params["p_dD"]), params["p_pD"])
+                if halo:
+                    zo = b_.mul(z, params["p_dD"])
+                else:
+                    zo = b_.sub(b_.mul(z, params["p_dD"]), params["p_pD"])
                 tap = b_.add(b_.mul(zo, params["p_X_stride_di"]), tap)
             u = _ukd_uniforms(b_)
             nxt = b_.cmp_ge(r, u["thr"])
             off = b_.add(
                 b_.add(b_.select(nxt, u["x1"], u["x0"]), b_.mul(r, s_x[-1])), tap
             )
+            if halo:
+                # No bounds mask: every tap read of a valid row is inside the
+                # zero-halo image; rows past the reduction range read past its
+                # end, columns past N_wg are never stored.
+                return off, None
             # Bounds: each coordinate is the picked row's uniform part plus the
             # tap's offset, in range iff below the extent as unsigned.
             wi = b_.add(

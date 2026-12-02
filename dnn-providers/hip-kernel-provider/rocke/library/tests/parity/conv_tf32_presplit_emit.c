@@ -20,6 +20,14 @@
  *   6  group 4, vec 4, block 128, gfx950
  *   7  group 4, vec 2 (rejected by both engines)
  *   8  group 3 (rejected by both engines)
+ *   9-15  the zero-halo image pre-pass (rocke_halo_pad_spec_t):
+ *   9  fp32 copy, vec 4
+ *   10 pre-split, group 4, vec 4
+ *   11 pre-split, group 2, vec 4
+ *   12 pre-split, group 1, vec 1 (scalar split)
+ *   13 fp32 copy, vec 1
+ *   14 fp32 copy, vec 2, block 128
+ *   15 pre-split, group 4, vec 2 (rejected by both engines)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,6 +68,32 @@ static int make_cfg(int idx, rocke_tf32_presplit_spec_t* spec, const char** arch
     return 0;
 }
 
+/* Halo pre-pass configs 9-15. Mirrors the Python _HALO_CONFIGS. */
+static int make_halo_cfg(int idx, rocke_halo_pad_spec_t* spec)
+{
+    static const struct
+    {
+        int group;
+        int vec;
+        int block_size;
+    } kCfgs[] = {
+        {0, 4, 256},
+        {4, 4, 256},
+        {2, 4, 256},
+        {1, 1, 256},
+        {0, 1, 256},
+        {0, 2, 128},
+        {4, 2, 256},
+    };
+    if(idx < 9 || idx >= 9 + (int)(sizeof(kCfgs) / sizeof(kCfgs[0])))
+        return -1;
+    *spec = rocke_halo_pad_spec_default();
+    spec->group = kCfgs[idx - 9].group;
+    spec->vec = kCfgs[idx - 9].vec;
+    spec->block_size = kCfgs[idx - 9].block_size;
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     if(argc < 2)
@@ -71,15 +105,18 @@ int main(int argc, char** argv)
     const char* mode = (argc > 2) ? argv[2] : "ll";
 
     rocke_tf32_presplit_spec_t spec;
+    rocke_halo_pad_spec_t halo;
     const char* arch = "gfx950";
-    if(make_cfg(idx, &spec, &arch) != 0)
+    const bool is_halo = idx >= 9;
+    if(is_halo ? make_halo_cfg(idx, &halo) != 0 : make_cfg(idx, &spec, &arch) != 0)
     {
         fprintf(stderr, "unknown config index %d\n", idx);
         return 2;
     }
 
     rocke_ir_builder_t b;
-    rocke_kernel_def_t* kernel = rocke_build_conv_tf32_presplit_new(&b, &spec, arch);
+    rocke_kernel_def_t* kernel = is_halo ? rocke_build_conv_halo_pad_new(&b, &halo, arch)
+                                         : rocke_build_conv_tf32_presplit_new(&b, &spec, arch);
     if(kernel == NULL)
     {
         const char* m = rocke_ir_builder_error(&b);

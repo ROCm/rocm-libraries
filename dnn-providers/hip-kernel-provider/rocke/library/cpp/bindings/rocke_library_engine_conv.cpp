@@ -2161,6 +2161,8 @@ rocke_implicit_gemm_conv_wgrad_spec_t conv_wgrad_build_spec(const py::dict& d,
     /* TF32 global pre-split operands: the LDS store takes the halves apart. */
     s.tf32_global_presplit_a = dict_bool(d, "tf32_global_presplit_a", s.tf32_global_presplit_a);
     s.tf32_global_presplit_b = dict_bool(d, "tf32_global_presplit_b", s.tf32_global_presplit_b);
+    /* The zero-halo X image: a different X addressing. */
+    s.x_halo_image = dict_bool(d, "x_halo_image", s.x_halo_image);
     s.streamk_ctas = dict_int(d, "streamk_ctas", s.streamk_ctas);
     s.group_merge = dict_int(d, "group_merge", s.group_merge);
     s.async_dma = dict_bool(d, "async_dma", s.async_dma);

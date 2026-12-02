@@ -156,6 +156,12 @@
 #         fp32 16x64x32 split-K atomic compv3 + prefetch_addr tile (142),
 #         config 113 (cshuffle split-K atomic, 143), 142 under TF32 (144), and
 #         the two-stage config 109, which both engines must reject (145).
+#   146-152 -- x_halo_image (the zero-halo X image, see _hlo_spec): uniform
+#         decode on config 120 (146), config 121 (2-D, register-prefetch, 147),
+#         config 122 with a pre-split X (148), config 123 (strided, unroll_k,
+#         149), config 120 with the XCD tile walk (150), config 120 without
+#         uniform decode, which both engines must reject (151), and config 124
+#         (Wo == tile_k, 152).
 #   (Grouped wgrad reaches the C++ engine only through stream-K. The
 #    async loop's copy carries no element type, only its zero-fill does. The stream-K
 #    partition and CTA pool are kernargs, so no case varies them. async_dma is
@@ -171,7 +177,7 @@
 #   207 -- streamk with unroll_k (must raise ValueError)
 #   208 -- streamk atomic reduction into fp16 dW (must raise ValueError)
 # (These illustrate the validator contract. The C emitter defines only cases
-# 0-145, so run_diff.py stops at the shared END before reaching 200+; these
+# 0-152, so run_diff.py stops at the shared END before reaching 200+; these
 # configs are not exercised by the differential gate.)
 from kernels.common.conv_implicit_gemm_wgrad import (
     WgradConvSpec,
@@ -1207,7 +1213,26 @@ def _spec(idx: int):
         return _gps_spec(idx)
     if 142 <= idx <= 145:
         return _zf_spec(idx)
+    if 146 <= idx <= 152:
+        return _hlo_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
+
+
+def _hlo_spec(idx: int):
+    """Configs 146-152: x_halo_image on the uniform-decode loops. Keep in
+    lockstep with make_hlo_cfg() in conv_implicit_gemm_wgrad_emit.c."""
+    from dataclasses import replace
+
+    base = {146: 120, 147: 121, 148: 122, 149: 123, 150: 120, 151: 120, 152: 124}[idx]
+    spec, arch = _ukd_spec(base)
+    kw = {}
+    if idx == 148:
+        kw["tf32_global_presplit_b"] = True
+    if idx == 150:
+        kw["xcd_tile_order"] = True
+    if idx == 151:
+        kw["uniform_k_decode"] = False
+    return replace(spec, x_halo_image=True, **kw), arch
 
 
 def _zf_spec(idx: int):

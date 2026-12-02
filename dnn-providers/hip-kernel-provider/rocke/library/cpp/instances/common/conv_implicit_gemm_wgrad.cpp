@@ -92,6 +92,7 @@ rocke_implicit_gemm_conv_wgrad_spec_t rocke_implicit_gemm_conv_wgrad_spec_defaul
     s.zero_flag = false;
     s.tf32_global_presplit_a = false;
     s.tf32_global_presplit_b = false;
+    s.x_halo_image = false;
     s.streamk = "off";
     s.streamk_reduction = "linear";
     s.streamk_ctas = -1;
@@ -154,6 +155,15 @@ rocke_wgrad_tf32_global_presplit_reason(const rocke_implicit_gemm_conv_wgrad_spe
         return "tf32_global_presplit needs the pre-split K-outer TF32 tiles "
                "(lds_k_outer, wave64, register-staged loads: not async_dma nor the "
                "single-buffer register-prefetch loop)";
+    return NULL;
+}
+
+const char* rocke_wgrad_x_halo_reason(const rocke_implicit_gemm_conv_wgrad_spec_t* s)
+{
+    if(!s->x_halo_image)
+        return NULL;
+    if(!s->uniform_k_decode)
+        return "x_halo_image needs uniform_k_decode";
     return NULL;
 }
 
@@ -471,12 +481,12 @@ rocke_status_t rocke_wgrad_conv_spec_kernel_name(const rocke_implicit_gemm_conv_
     const char* parts[5] = {short_buf, t_buf, w_buf, a_buf, pe_buf};
 
     /* flags: async, kouter, pad{N}, spk/spkauto, gm{G}, twostage, wsr{N}, unroll, pfa,
-     * rpf, pgr, ukd, xcd, sk, skpers, skr{reduction}, gpsa, gpsb, tf32 -- at most WGRAD_NAME_MAX_FLAGS
+     * rpf, pgr, ukd, xcd, sk, skpers, skr{reduction}, gpsa, gpsb, hlo, tf32 -- at most WGRAD_NAME_MAX_FLAGS
      * when every conditional tag is present. The name is built before
      * validation, so an invalid spec can reach the maximum too. */
     enum
     {
-        WGRAD_NAME_MAX_FLAGS = 19
+        WGRAD_NAME_MAX_FLAGS = 20
     };
     char pad_flag[32] = {0};
     const char* flag_names[WGRAD_NAME_MAX_FLAGS];
@@ -623,6 +633,10 @@ rocke_status_t rocke_wgrad_conv_spec_kernel_name(const rocke_implicit_gemm_conv_
     n_flags++;
     flag_names[n_flags] = "gpsb";
     flag_on[n_flags] = s->tf32_global_presplit_b ? 1 : 0;
+    n_flags++;
+    /* The zero-halo X image is a different X addressing; only tagged when set. */
+    flag_names[n_flags] = "hlo";
+    flag_on[n_flags] = s->x_halo_image ? 1 : 0;
     n_flags++;
     /* The name carries no dtype, and on gfx950 the TF32 and BF16 atoms share a
      * shape tag (a32x32x16), so without this a TF32 kernel could collide with a
@@ -1604,6 +1618,17 @@ bool rocke_implicit_gemm_conv_wgrad_is_valid_spec(const rocke_implicit_gemm_conv
         }
     }
 
+    /* Zero-halo X image. Mirrors Python _wgrad_x_halo_reason. */
+    {
+        const char* why = rocke_wgrad_x_halo_reason(s);
+        if(why != NULL)
+        {
+            if(reason && reason_cap)
+                snprintf(reason, reason_cap, "%s", why);
+            return false;
+        }
+    }
+
     /* The wgrad builder has no load/math wave split, so "wavelet" would build
      * the "mem" kernel under another name. Mirrors Python is_valid_wgrad_spec. */
     if(s->pipeline && strcmp(s->pipeline, "wavelet") == 0)
@@ -2289,6 +2314,36 @@ static rocke_value_t* const* wgrad_ukd_uniforms(rocke_conv_build_ctx_t* ctx)
         rocke_conv_magic_divmod(
             b, q_wo, ctx->p_magic_k_Ho_mult, ctx->p_magic_k_Ho_shift, ctx->p_Ho, false, &n0, &ho0);
     }
+    if(ctx->ukd_halo)
+    {
+        /* dY is dense NHWK (linear in k_wg); the next output row's X offset is
+         * this row's plus a constant per carry. */
+        rocke_value_t* h1 = rocke_b_add(b, ho0, ctx->ukd_c1);
+        rocke_value_t* c_h = rocke_b_cmp_ge(b, h1, ctx->p_Ho);
+        rocke_value_t* dig[4];
+        if(is3)
+            dig[0] = n0, dig[1] = do0, dig[2] = ho0, dig[3] = wo0;
+        else
+            dig[0] = n0, dig[1] = ho0, dig[2] = wo0;
+        rocke_value_t* x0 = wgrad_ukd_dot(b, dig, ctx->ukd_s_x, ctx->ukd_n_dig);
+        rocke_value_t* sel = rocke_b_select(b, c_h, ctx->ukd_halo_k[1], ctx->c0);
+        rocke_value_t* step = rocke_b_add(b, sel, ctx->ukd_halo_k[0]);
+        if(is3)
+        {
+            rocke_value_t* d1 = rocke_b_add(b, do0, ctx->ukd_c1);
+            rocke_value_t* ge = rocke_b_cmp_ge(b, d1, ctx->p_Do);
+            rocke_value_t* c_d = rocke_b_land(b, c_h, ge);
+            rocke_value_t* sel2 = rocke_b_select(b, c_d, ctx->ukd_halo_k[2], ctx->c0);
+            step = rocke_b_add(b, step, sel2);
+        }
+        rocke_value_t** uh = ctx->ukd_u;
+        uh[UKD_THR] = rocke_b_sub(b, ctx->p_Wo, wo0);
+        uh[UKD_DY0] = rocke_b_mul(b, k0, ctx->ukd_s_dy[ctx->ukd_n_dig - 1]);
+        uh[UKD_X0] = x0;
+        uh[UKD_X1] = rocke_b_add(b, x0, step);
+        ctx->ukd_k0 = k0;
+        return ctx->ukd_u;
+    }
     /* The next output row: ho + 1, carried into do (3-D) and n. */
     rocke_value_t* ho1 = rocke_b_add(b, ho0, ctx->ukd_c1);
     rocke_value_t* c_ho = rocke_b_cmp_ge(b, ho1, ctx->p_Ho);
@@ -2348,6 +2403,12 @@ static rocke_value_t*
 {
     rocke_ir_builder_t* b = ctx->b;
     rocke_value_t* const* u = wgrad_ukd_uniforms(ctx);
+    if(ctx->ukd_halo)
+    {
+        rocke_value_t* l = rocke_b_mul(b, r, ctx->ukd_s_dy[ctx->ukd_n_dig - 1]);
+        rocke_value_t* o = rocke_b_add(b, u[UKD_DY0], l);
+        return rocke_b_add(b, o, k_out);
+    }
     rocke_value_t* nxt = rocke_b_cmp_ge(b, r, u[UKD_THR]);
     rocke_value_t* sel = rocke_b_select(b, nxt, u[UKD_DY1], u[UKD_DY0]);
     rocke_value_t* lane = rocke_b_mul(b, r, ctx->ukd_s_dy[ctx->ukd_n_dig - 1]);
@@ -2373,8 +2434,18 @@ static rocke_value_t* wgrad_x_offset_ukd(rocke_conv_build_ctx_t* ctx,
             b, q_x, ctx->p_magic_n_Y_mult, ctx->p_magic_n_Y_shift, ctx->p_Y, false, &z, &y);
     else
         y = q_x;
-    rocke_value_t* yo = rocke_b_sub(b, rocke_b_mul(b, y, ctx->p_dH), ctx->p_pH);
-    rocke_value_t* xo = rocke_b_sub(b, rocke_b_mul(b, x, ctx->p_dW), ctx->p_pW);
+    rocke_value_t *yo, *xo;
+    if(ctx->ukd_halo)
+    {
+        /* The image carries the pads: tap coordinates start at 0. */
+        yo = rocke_b_mul(b, y, ctx->p_dH);
+        xo = rocke_b_mul(b, x, ctx->p_dW);
+    }
+    else
+    {
+        yo = rocke_b_sub(b, rocke_b_mul(b, y, ctx->p_dH), ctx->p_pH);
+        xo = rocke_b_sub(b, rocke_b_mul(b, x, ctx->p_dW), ctx->p_pW);
+    }
     if(ctx->wgrad_c_kpg != NULL)
     {
         /* Grouped: the group's channel slab starts at group * cpg. */
@@ -2387,7 +2458,10 @@ static rocke_value_t* wgrad_x_offset_ukd(rocke_conv_build_ctx_t* ctx,
     rocke_value_t* zo = NULL;
     if(is3)
     {
-        zo = rocke_b_sub(b, rocke_b_mul(b, z, ctx->p_dD), ctx->p_pD);
+        if(ctx->ukd_halo)
+            zo = rocke_b_mul(b, z, ctx->p_dD);
+        else
+            zo = rocke_b_sub(b, rocke_b_mul(b, z, ctx->p_dD), ctx->p_pD);
         rocke_value_t* t_z = rocke_b_mul(b, zo, ctx->p_X_stride_di);
         tap = rocke_b_add(b, t_z, tap);
     }
@@ -2396,6 +2470,12 @@ static rocke_value_t* wgrad_x_offset_ukd(rocke_conv_build_ctx_t* ctx,
     rocke_value_t* sel = rocke_b_select(b, nxt, u[UKD_X1], u[UKD_X0]);
     rocke_value_t* lane = rocke_b_mul(b, r, ctx->ukd_s_x[ctx->ukd_n_dig - 1]);
     rocke_value_t* off = rocke_b_add(b, rocke_b_add(b, sel, lane), tap);
+    if(ctx->ukd_halo)
+    {
+        /* No bounds mask: the zero-halo image holds every tap read. */
+        *out_valid = NULL;
+        return off;
+    }
     /* Bounds: the picked row's uniform part plus the tap's offset, in range
      * iff below the extent as unsigned. */
     rocke_value_t* wsel = rocke_b_select(b, nxt, u[UKD_W1], u[UKD_W0]);
@@ -5531,6 +5611,27 @@ rocke_kernel_def_t* rocke_build_implicit_gemm_conv_wgrad(
         ctx.ukd_s_x[i + 1] = rocke_b_mul(b, ctx.p_sW, ctx.p_X_stride_wi);
         ctx.ukd_n_dig = i + 2;
         ctx.ukd_c1 = rocke_b_const_i32(b, 1);
+        /* Python `halo`: the loop-invariant X offset steps between output rows. */
+        ctx.ukd_halo = spec->x_halo_image;
+        if(ctx.ukd_halo)
+        {
+            if(is3)
+            {
+                rocke_value_t* m0 = rocke_b_mul(b, ctx.p_Wo, ctx.ukd_s_x[3]);
+                ctx.ukd_halo_k[0] = rocke_b_sub(b, ctx.ukd_s_x[2], m0);
+                rocke_value_t* m1 = rocke_b_mul(b, ctx.p_Ho, ctx.ukd_s_x[2]);
+                ctx.ukd_halo_k[1] = rocke_b_sub(b, ctx.ukd_s_x[1], m1);
+                rocke_value_t* m2 = rocke_b_mul(b, ctx.p_Do, ctx.ukd_s_x[1]);
+                ctx.ukd_halo_k[2] = rocke_b_sub(b, ctx.ukd_s_x[0], m2);
+            }
+            else
+            {
+                rocke_value_t* m0 = rocke_b_mul(b, ctx.p_Wo, ctx.ukd_s_x[2]);
+                ctx.ukd_halo_k[0] = rocke_b_sub(b, ctx.ukd_s_x[1], m0);
+                rocke_value_t* m1 = rocke_b_mul(b, ctx.p_Ho, ctx.ukd_s_x[1]);
+                ctx.ukd_halo_k[1] = rocke_b_sub(b, ctx.ukd_s_x[0], m1);
+            }
+        }
     }
 
     /* Emit schedule prologue AFTER buffer resources -- mirrors Python ordering:

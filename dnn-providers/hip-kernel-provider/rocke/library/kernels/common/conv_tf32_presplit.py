@@ -204,3 +204,217 @@ def tf32_presplit_identity_groups(ident) -> tuple[int, int]:
         )
         return vec_a, vec_b
     return ident.vector_size_a, ident.vector_size_b
+
+
+# ---------------------------------------------------------------------------
+# Zero-halo image pre-pass (``WgradConvSpec.x_halo_image``)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class HaloPadSpec:
+    """One halo pre-pass binary: copies an [N, D, H, W, C] tensor into the
+    interior of a zero-filled [N, D + 2 pD, H + 2 pH, W + 2 pW, C] image,
+    optionally BF16x3 pre-split on the way (``group`` > 0: the image is then
+    the pre-split image of the haloed tensor, per chunk of ``group`` elements
+    the bf16 ``big`` halves then the ``small`` halves; ``group`` = 0: a plain
+    fp32 copy). Each thread owns ``vec`` consecutive elements of a haloed row
+    (``vec`` divides C, and ``group`` divides ``vec`` when set)."""
+
+    group: int = 0
+    vec: int = 4
+    block_size: int = 256
+    name: str = "conv_halo_pad"
+
+    def kernel_name(self) -> str:
+        return kernel_name_join(
+            self.name,
+            f"g{self.group}" if self.group else "f32",
+            f"v{self.vec}",
+            f"b{self.block_size}",
+        )
+
+    def validate(self) -> None:
+        if self.group not in (0,) + TF32_PRESPLIT_GROUPS:
+            raise ValueError(f"group must be 0, 1, 2 or 4 (got {self.group})")
+        if self.vec not in TF32_PRESPLIT_VECS:
+            raise ValueError(f"vec must be 1, 2 or 4 (got {self.vec})")
+        if self.group and self.vec % self.group:
+            raise ValueError(
+                f"vec must be a multiple of group (got vec {self.vec}, "
+                f"group {self.group})"
+            )
+        if self.block_size not in (64, 128, 256, 512, 1024):
+            raise ValueError(
+                f"block_size must be 64, 128, 256, 512 or 1024 (got {self.block_size})"
+            )
+
+
+def build_conv_halo_pad(spec: HaloPadSpec, *, arch: str = "gfx950") -> KernelDef:
+    spec.validate()
+    vec = spec.vec
+    b = IRBuilder(spec.kernel_name())
+    b.kernel.attrs["max_workgroup_size"] = spec.block_size
+
+    x_ptr = b.param(
+        "x_ptr", PtrType(F32, "global"), noalias=True, readonly=True, align=16
+    )
+    ws_ptr = b.param(
+        "ws_ptr",
+        PtrType(BF16 if spec.group else F32, "global"),
+        noalias=True,
+        writeonly=True,
+        align=16,
+    )
+    # Source extents (elements): rows of the source tensor are W * C long.
+    dims = b.param("dims", I32)  # D (1 for 2-D)
+    hgt = b.param("hgt", I32)  # H
+    wc = b.param("wc", I32)  # W * C
+    pd = b.param("pd", I32)
+    ph = b.param("ph", I32)
+    lead = b.param("lead", I32)  # pW * C
+    wpc = b.param("wpc", I32)  # (W + 2 pW) * C
+    dpn = b.param("dpn", I32)  # D + 2 pD
+    hpn = b.param("hpn", I32)  # H + 2 pH
+    _x_bytes = b.param("x_bytes", I32)  # ABI boundary
+    _ws_bytes = b.param("ws_bytes", I32)  # ABI boundary
+
+    # Grid (H + 2 pH, D + 2 pD, N): one block per haloed row.
+    hp = b.block_id_x()
+    dp = b.block_id_y()
+    n = b.block_id_z()
+    row_ok = b.land(
+        b.land(b.cmp_ge(hp, ph), b.cmp_lt(hp, b.add(ph, hgt))),
+        b.land(b.cmp_ge(dp, pd), b.cmp_lt(dp, b.add(pd, dims))),
+    )
+    dst_row = b.mul(b.add(b.mul(n, dpn), dp), hpn)
+    dst_row = b.mul(b.add(dst_row, hp), wpc)
+    src_row = b.mul(
+        b.add(b.mul(b.add(b.mul(n, dims), b.sub(dp, pd)), hgt), b.sub(hp, ph)), wc
+    )
+    lead_end = b.add(lead, wc)
+    zeros_n = 2 * vec if spec.group else vec
+    zero_t = BF16 if spec.group else F32
+    zero_v = b.vec_pack([b.const_f32(0.0)] * vec, F32) if vec > 1 else b.const_f32(0.0)
+    step = b.const_i32(spec.block_size * vec)
+    e_lo = b.mul(b.thread_id_x(), b.const_i32(vec))
+    for_op = b.scf_for(e_lo, wpc, step, iv_name="e")
+    with for_op as e:
+        inside = b.land(row_ok, b.land(b.cmp_ge(e, lead), b.cmp_lt(e, lead_end)))
+        dst = b.add(dst_row, e)
+        dst_idx = b.add(dst, dst) if spec.group else dst
+        with b.scf_if(inside):
+            src = b.add(src_row, b.sub(e, lead))
+            if not spec.group:
+                if vec == 1:
+                    b.global_store_vN(ws_ptr, dst_idx, b.global_load_f32(x_ptr, src), 1)
+                else:
+                    b.global_store_vN(
+                        ws_ptr, dst_idx, b.global_load_vN(x_ptr, src, F32, vec), vec
+                    )
+            else:
+                if vec == 1:
+                    big, small = _tf32_presplit_elem(b, b.global_load_f32(x_ptr, src))
+                    big_l, small_l = [big], [small]
+                else:
+                    v = b.global_load_vN(x_ptr, src, F32, vec)
+                    big, small = _tf32_presplit_vec(b, v, vec)
+                    big_l = [b.vec_extract(big, i) for i in range(vec)]
+                    small_l = [b.vec_extract(small, i) for i in range(vec)]
+                lanes = tf32_presplit_interleave(big_l, small_l, spec.group)
+                b.global_store_vN(ws_ptr, dst_idx, b.vec_pack(lanes, BF16), 2 * vec)
+        with b.scf_if(b.lnot(inside)):
+            if spec.group:
+                z = b.vec_pack([b.trunc_f32_to_bf16(b.const_f32(0.0))] * zeros_n, BF16)
+                b.global_store_vN(ws_ptr, dst_idx, z, zeros_n)
+            elif vec == 1:
+                b.global_store_vN(ws_ptr, dst_idx, zero_v, 1)
+            else:
+                b.global_store_vN(ws_ptr, dst_idx, zero_v, vec)
+    return b.kernel
+
+
+def halo_pad_grid(h: int, d: int, n: int, ph: int, pd: int) -> tuple[int, int, int]:
+    return (h + 2 * ph, d + 2 * pd, n)
+
+
+def halo_pad_signature(spec: HaloPadSpec) -> list:
+    return (
+        SignatureBuilder()
+        .ptr("x_ptr", "fp32")
+        .ptr("ws_ptr", "bf16" if spec.group else "fp32")
+        .scalar("dims", "i32")
+        .scalar("hgt", "i32")
+        .scalar("wc", "i32")
+        .scalar("pd", "i32")
+        .scalar("ph", "i32")
+        .scalar("lead", "i32")
+        .scalar("wpc", "i32")
+        .scalar("dpn", "i32")
+        .scalar("hpn", "i32")
+        .scalar("x_bytes", "i32")
+        .scalar("ws_bytes", "i32")
+        .build()
+    )
+
+
+def halo_pad_spec_for(c: int, group: int) -> HaloPadSpec:
+    """The halo binary for channel count ``c`` (the widest ``vec`` <= 4 that
+    divides ``c``, a multiple of ``group`` when pre-splitting)."""
+    vec = next((v for v in (4, 2, 1) if c % v == 0 and (not group or v % group == 0)), 0)
+    if not vec:
+        raise ValueError(f"no halo pre-pass vector width for C={c}, group={group}")
+    return HaloPadSpec(group=group, vec=vec)
+
+
+def halo_pad_image_nbytes(n: int, d: int, h: int, w: int, c: int) -> int:
+    """Bytes of the haloed image (fp32 or pre-split: 4 bytes per element),
+    ``d``, ``h``, ``w`` already extended by the halos."""
+    return ceil_div(4 * n * d * h * w * c, TF32_PRESPLIT_ALIGN) * TF32_PRESPLIT_ALIGN
+
+
+def halo_problem(problem):
+    """``problem`` as the halo-image wgrad kernel sees it: the input extents
+    grown by the pads, the pads 0. The output extents are unchanged."""
+    from dataclasses import replace
+
+    kw = dict(Hi=problem.Hi + 2 * problem.pH, Wi=problem.Wi + 2 * problem.pW)
+    kw.update(pH=0, pW=0)
+    if problem.is_3d:
+        kw.update(Di=problem.Di + 2 * problem.pD, pD=0)
+    return replace(problem, **kw)
+
+
+def halo_pad_launch_values(problem, src, ws, x_bytes: int, ws_bytes: int) -> dict:
+    """Kernel arguments of the halo pre-pass of ``problem``'s X tensor."""
+    d = problem.Di if problem.is_3d else 1
+    pd = problem.pD if problem.is_3d else 0
+    c, w = problem.C, problem.Wi
+    return {
+        "x_ptr": src,
+        "ws_ptr": ws,
+        "dims": d,
+        "hgt": problem.Hi,
+        "wc": w * c,
+        "pd": pd,
+        "ph": problem.pH,
+        "lead": problem.pW * c,
+        "wpc": (w + 2 * problem.pW) * c,
+        "dpn": d + 2 * pd,
+        "hpn": problem.Hi + 2 * problem.pH,
+        "x_bytes": x_bytes,
+        "ws_bytes": ws_bytes,
+    }
+
+
+def halo_pad_problem_grid(problem) -> tuple[int, int, int]:
+    d = problem.Di if problem.is_3d else 1
+    pd = problem.pD if problem.is_3d else 0
+    return halo_pad_grid(problem.Hi, d, problem.N, problem.pH, pd)
+
+
+def halo_image_nbytes(problem) -> int:
+    """Bytes of the (fp32 or pre-split) halo image of ``problem``'s X."""
+    hp = halo_problem(problem)
+    d = hp.Di if hp.is_3d else 1
+    return halo_pad_image_nbytes(hp.N, d, hp.Hi, hp.Wi, hp.C)

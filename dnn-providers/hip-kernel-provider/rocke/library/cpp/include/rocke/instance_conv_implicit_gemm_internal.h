@@ -759,6 +759,11 @@ typedef struct rocke_conv_build_ctx
     rocke_value_t* ukd_k0; /* the k_off_capture the cached uniforms belong to */
     /* thr, dy0, dy1, x0, x1, w0, w1, h0, h1, d0, d1 (d* 3-D only) */
     rocke_value_t* ukd_u[11];
+    /* x_halo_image (Python `halo`): the loop-invariant X offset steps from one
+     * output row to the next (plain, + ho carry, + do carry); 3-D uses all
+     * three, 2-D the first two. */
+    bool ukd_halo;
+    rocke_value_t* ukd_halo_k[3];
 
     /* ---- wgrad zero_flag (Python _emit_wgrad_zero_flag_clear) ----
      * The kernargs (bound by the param block), then the K slice index and the

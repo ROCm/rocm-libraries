@@ -3317,8 +3317,12 @@ def _tf32_global_presplit_images(spec, dY, X):
     return out[0], out[1]
 
 
-def _run_tf32(spec, arch: str):
+def _run_tf32(spec, arch: str, tensors=None):
     """Build, launch and return ``(dW, reference)`` for one TF32 wgrad spec.
+
+    ``tensors`` = ``(X, dY, dW)`` replaces the spec problem's own tensors (the
+    halo-image kernels launch on the haloed problem against the halo image of
+    X); the reference is then None.
 
     One runner for every epilogue mode: the plain / split-K-atomic launch, the
     two-stage pipeline (Stage 1 into the f32 scratch, then the Stage 2 reduce),
@@ -3351,7 +3355,10 @@ def _run_tf32(spec, arch: str):
     )
 
     p = spec.problem
-    X, dY, dW, ref = _tf32_tensors_and_reference(p, arch)
+    if tensors is None:
+        X, dY, dW, ref = _tf32_tensors_and_reference(p, arch)
+    else:
+        (X, dY, dW), ref = tensors, None
     # TF32 global pre-split operands: the kernel reads the device pre-pass's
     # images of dY (A) / X (B) in place of the tensors.
     dY, X = _tf32_global_presplit_images(spec, dY, X)

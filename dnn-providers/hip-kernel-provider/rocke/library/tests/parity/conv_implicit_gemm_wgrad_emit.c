@@ -111,6 +111,10 @@
  *         atomic compv3 + prefetch_addr tile (142), config 113 (cshuffle
  *         split-K atomic, 143), 142 under TF32 (144), and the two-stage
  *         config 109, which both engines must reject (145) (make_zf_cfg).
+ *  146-152 x_halo_image (zero-halo X image): uniform decode on config 120
+ *         (146), 121 (147), 122 with a pre-split X (148), 123 (149), 120 with
+ *         the XCD tile walk (150), 120 without uniform decode, which both
+ *         engines must reject (151), and 124 (152) (make_hlo_cfg).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -575,8 +579,26 @@ static int make_zf_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, con
     return 0;
 }
 
+/* x_halo_image configs 146-152. Mirrors the Python _hlo_spec. */
+static int make_hlo_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
+{
+    static const int bases[] = {120, 121, 122, 123, 120, 120, 124};
+    if(make_ukd_cfg(bases[idx - 146], spec, arch) != 0)
+        return -1;
+    if(idx == 148)
+        spec->tf32_global_presplit_b = true;
+    if(idx == 150)
+        spec->xcd_tile_order = true;
+    if(idx == 151)
+        spec->uniform_k_decode = false;
+    spec->x_halo_image = true;
+    return 0;
+}
+
 static int make_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
 {
+    if(idx >= 146 && idx <= 152)
+        return make_hlo_cfg(idx, spec, arch);
     if(idx >= 142 && idx <= 145)
         return make_zf_cfg(idx, spec, arch);
     if(idx >= 132 && idx <= 141)

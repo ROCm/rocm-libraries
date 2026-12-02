@@ -106,6 +106,46 @@ rocke_status_t rocke_tf32_presplit_lower_to_llvm(const rocke_tf32_presplit_spec_
                                                  char* err,
                                                  size_t err_cap);
 
+
+/* -------------------------------------------------- HaloPadSpec
+ *
+ * Mirror of Python HaloPadSpec: the zero-halo image pre-pass of the wgrad
+ * x_halo_image kernels. Copies an [N, D, H, W, C] fp32 tensor into the
+ * interior of a zero-filled [N, D + 2 pD, H + 2 pH, W + 2 pW, C] image, as a
+ * plain fp32 copy (group == 0) or BF16x3 pre-split on the way (group 1, 2 or
+ * 4; the image of the haloed tensor in chunks of `group`).
+ *
+ *   group:      int = 0    -- 0 (fp32 copy) or the chunk width (1, 2 or 4)
+ *   vec:        int = 4    -- elements per thread (1, 2 or 4; group divides it)
+ *   block_size: int = 256  -- 64, 128, 256, 512 or 1024
+ *   name:       str = "conv_halo_pad"
+ *
+ * Kernel signature (grid (H + 2 pH, D + 2 pD, N), block (block_size, 1, 1)):
+ *   x_ptr f32 (readonly), ws_ptr bf16 (group > 0) or f32 (writeonly), dims
+ *   (D; 1 in 2-D), hgt (H), wc (W*C), pd, ph, lead (pW*C), wpc ((W+2pW)*C),
+ *   dpn (D+2pD), hpn (H+2pH), x_bytes, ws_bytes -- all i32.
+ */
+typedef struct rocke_halo_pad_spec
+{
+    int group; /* default 0 */
+    int vec; /* default 4 */
+    int block_size; /* default 256 */
+    const char* name; /* default "conv_halo_pad" */
+} rocke_halo_pad_spec_t;
+
+rocke_halo_pad_spec_t rocke_halo_pad_spec_default(void);
+rocke_status_t
+    rocke_halo_pad_kernel_name(const rocke_halo_pad_spec_t* spec, char* out, size_t out_cap);
+bool rocke_halo_pad_is_valid_spec(const rocke_halo_pad_spec_t* spec,
+                                  char* reason,
+                                  size_t reason_cap);
+rocke_kernel_def_t* rocke_build_conv_halo_pad(rocke_ir_builder_t* b,
+                                              const rocke_halo_pad_spec_t* spec,
+                                              const char* arch);
+rocke_kernel_def_t* rocke_build_conv_halo_pad_new(rocke_ir_builder_t* b,
+                                                  const rocke_halo_pad_spec_t* spec,
+                                                  const char* arch);
+
 #ifdef __cplusplus
 }
 #endif

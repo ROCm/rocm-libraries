@@ -396,6 +396,7 @@ class TestKernelIdentityPrefetchAddr(unittest.TestCase):
         del fields["tf32_global_presplit_a"], fields["tf32_global_presplit_b"]
         del fields["streamk"], fields["streamk_reduction"]  # stream-K, off
         del fields["zero_flag"]  # in-kernel dW / dX clear, off
+        del fields["x_halo_image"]  # wgrad's zero-halo X image, off
         legacy = hashlib.sha1(
             json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()

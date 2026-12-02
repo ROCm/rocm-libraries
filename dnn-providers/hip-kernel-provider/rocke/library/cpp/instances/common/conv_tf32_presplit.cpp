@@ -325,3 +325,296 @@ rocke_status_t rocke_tf32_presplit_lower_to_llvm(const rocke_tf32_presplit_spec_
     rocke_ir_builder_free(&b);
     return st;
 }
+
+/* ======================= HaloPadSpec / build_conv_halo_pad ================== */
+
+rocke_halo_pad_spec_t rocke_halo_pad_spec_default(void)
+{
+    rocke_halo_pad_spec_t s;
+    memset(&s, 0, sizeof(s));
+    s.group = 0;
+    s.vec = 4;
+    s.block_size = 256;
+    s.name = "conv_halo_pad";
+    return s;
+}
+
+rocke_status_t
+    rocke_halo_pad_kernel_name(const rocke_halo_pad_spec_t* spec, char* out, size_t out_cap)
+{
+    /* Python: kernel_name_join(name, "f32" | f"g{group}", f"v{vec}", f"b{block_size}") */
+    char g_buf[24];
+    char v_buf[24];
+    char b_buf[24];
+    const char* parts[3];
+    if(spec == NULL || out == NULL)
+        return ROCKE_ERR_VALUE;
+    if(spec->group)
+        snprintf(g_buf, sizeof(g_buf), "g%d", spec->group);
+    else
+        snprintf(g_buf, sizeof(g_buf), "f32");
+    snprintf(v_buf, sizeof(v_buf), "v%d", spec->vec);
+    snprintf(b_buf, sizeof(b_buf), "b%d", spec->block_size);
+    parts[0] = g_buf;
+    parts[1] = v_buf;
+    parts[2] = b_buf;
+    return rocke_kernel_name_join(
+        spec->name ? spec->name : "conv_halo_pad", parts, 3, NULL, NULL, 0, out, out_cap, NULL);
+}
+
+bool rocke_halo_pad_is_valid_spec(const rocke_halo_pad_spec_t* spec,
+                                  char* reason,
+                                  size_t reason_cap)
+{
+    if(spec == NULL)
+    {
+        if(reason && reason_cap > 0)
+            snprintf(reason, reason_cap, "spec is NULL");
+        return false;
+    }
+    if(spec->group != 0 && spec->group != 1 && spec->group != 2 && spec->group != 4)
+    {
+        if(reason && reason_cap > 0)
+            snprintf(reason, reason_cap, "group must be 0, 1, 2 or 4 (got %d)", spec->group);
+        return false;
+    }
+    if(spec->vec != 1 && spec->vec != 2 && spec->vec != 4)
+    {
+        if(reason && reason_cap > 0)
+            snprintf(reason, reason_cap, "vec must be 1, 2 or 4 (got %d)", spec->vec);
+        return false;
+    }
+    if(spec->group && spec->vec % spec->group)
+    {
+        if(reason && reason_cap > 0)
+            snprintf(reason,
+                     reason_cap,
+                     "vec must be a multiple of group (got vec %d, group %d)",
+                     spec->vec,
+                     spec->group);
+        return false;
+    }
+    if(spec->block_size != 64 && spec->block_size != 128 && spec->block_size != 256
+       && spec->block_size != 512 && spec->block_size != 1024)
+    {
+        if(reason && reason_cap > 0)
+            snprintf(reason,
+                     reason_cap,
+                     "block_size must be 64, 128, 256, 512 or 1024 (got %d)",
+                     spec->block_size);
+        return false;
+    }
+    return true;
+}
+
+rocke_kernel_def_t* rocke_build_conv_halo_pad(rocke_ir_builder_t* b,
+                                              const rocke_halo_pad_spec_t* spec,
+                                              const char* arch)
+{
+    char reason[256];
+    (void)arch;
+    if(b == NULL || spec == NULL)
+        return NULL;
+    if(!rocke_halo_pad_is_valid_spec(spec, reason, sizeof(reason)))
+    {
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "halo_pad: %s", reason);
+        return NULL;
+    }
+
+    const int vec = spec->vec;
+    const int group = spec->group;
+    rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", spec->block_size);
+
+    rocke_param_opts_t ro;
+    memset(&ro, 0, sizeof(ro));
+    ro.noalias = ro.noalias_set = true;
+    ro.readonly = ro.readonly_set = true;
+    ro.align = 16;
+    ro.align_set = true;
+
+    rocke_param_opts_t wo;
+    memset(&wo, 0, sizeof(wo));
+    wo.noalias = wo.noalias_set = true;
+    wo.writeonly = wo.writeonly_set = true;
+    wo.align = 16;
+    wo.align_set = true;
+
+    rocke_value_t* x_ptr = rocke_b_param(b, "x_ptr", rocke_ptr_type(b, rocke_f32(), "global"), &ro);
+    rocke_value_t* ws_ptr = rocke_b_param(
+        b, "ws_ptr", rocke_ptr_type(b, group ? rocke_bf16() : rocke_f32(), "global"), &wo);
+    rocke_value_t* dims = rocke_b_param(b, "dims", rocke_i32(), NULL);
+    rocke_value_t* hgt = rocke_b_param(b, "hgt", rocke_i32(), NULL);
+    rocke_value_t* wc = rocke_b_param(b, "wc", rocke_i32(), NULL);
+    rocke_value_t* pd = rocke_b_param(b, "pd", rocke_i32(), NULL);
+    rocke_value_t* ph = rocke_b_param(b, "ph", rocke_i32(), NULL);
+    rocke_value_t* lead = rocke_b_param(b, "lead", rocke_i32(), NULL);
+    rocke_value_t* wpc = rocke_b_param(b, "wpc", rocke_i32(), NULL);
+    rocke_value_t* dpn = rocke_b_param(b, "dpn", rocke_i32(), NULL);
+    rocke_value_t* hpn = rocke_b_param(b, "hpn", rocke_i32(), NULL);
+    rocke_b_param(b, "x_bytes", rocke_i32(), NULL); /* ABI boundary */
+    rocke_b_param(b, "ws_bytes", rocke_i32(), NULL); /* ABI boundary */
+
+    rocke_value_t* hp = rocke_b_block_id_x(b);
+    rocke_value_t* dp = rocke_b_block_id_y(b);
+    rocke_value_t* n = rocke_b_block_id_z(b);
+    rocke_value_t* h_ge = rocke_b_cmp_ge(b, hp, ph);
+    rocke_value_t* h_hi = rocke_b_add(b, ph, hgt);
+    rocke_value_t* h_lt = rocke_b_cmp_lt(b, hp, h_hi);
+    rocke_value_t* h_ok = rocke_b_land(b, h_ge, h_lt);
+    rocke_value_t* d_ge = rocke_b_cmp_ge(b, dp, pd);
+    rocke_value_t* d_hi = rocke_b_add(b, pd, dims);
+    rocke_value_t* d_lt = rocke_b_cmp_lt(b, dp, d_hi);
+    rocke_value_t* d_ok = rocke_b_land(b, d_ge, d_lt);
+    rocke_value_t* row_ok = rocke_b_land(b, h_ok, d_ok);
+    rocke_value_t* dst_row = rocke_b_mul(b, rocke_b_add(b, rocke_b_mul(b, n, dpn), dp), hpn);
+    dst_row = rocke_b_mul(b, rocke_b_add(b, dst_row, hp), wpc);
+    rocke_value_t* s_nd = rocke_b_mul(b, n, dims);
+    rocke_value_t* s_dd = rocke_b_sub(b, dp, pd);
+    rocke_value_t* s_a = rocke_b_add(b, s_nd, s_dd);
+    rocke_value_t* s_m = rocke_b_mul(b, s_a, hgt);
+    rocke_value_t* s_hh = rocke_b_sub(b, hp, ph);
+    rocke_value_t* s_b = rocke_b_add(b, s_m, s_hh);
+    rocke_value_t* src_row = rocke_b_mul(b, s_b, wc);
+    rocke_value_t* lead_end = rocke_b_add(b, lead, wc);
+    const int zeros_n = group ? 2 * vec : vec;
+    rocke_value_t* zero_v = NULL;
+    {
+        rocke_value_t* z0 = rocke_b_const_f32(b, 0.0);
+        if(vec > 1)
+        {
+            rocke_value_t* zl[ROCKE_TF32_PRESPLIT_MAX_VEC];
+            for(int i = 0; i < vec; ++i)
+                zl[i] = z0;
+            zero_v = rocke_b_vec_pack(b, zl, vec, rocke_f32());
+        }
+        else
+            zero_v = z0;
+    }
+    rocke_value_t* step = rocke_b_const_i32(b, spec->block_size * vec);
+    rocke_value_t* t_x = rocke_b_thread_id_x(b);
+    rocke_value_t* c_vec = rocke_b_const_i32(b, vec);
+    rocke_value_t* e_lo = rocke_b_mul(b, t_x, c_vec);
+    rocke_for_t loop = rocke_b_scf_for(b, e_lo, wpc, step, "e");
+    rocke_b_region_enter(b, loop.body);
+    {
+        rocke_value_t* e = loop.iv;
+        rocke_value_t* e_ge = rocke_b_cmp_ge(b, e, lead);
+        rocke_value_t* e_lt = rocke_b_cmp_lt(b, e, lead_end);
+        rocke_value_t* e_ok = rocke_b_land(b, e_ge, e_lt);
+        rocke_value_t* inside = rocke_b_land(b, row_ok, e_ok);
+        rocke_value_t* dst = rocke_b_add(b, dst_row, e);
+        rocke_value_t* dst_idx = group ? rocke_b_add(b, dst, dst) : dst;
+        rocke_if_t g_in = rocke_b_scf_if(b, inside);
+        rocke_b_region_enter(b, g_in.then_region);
+        {
+            rocke_value_t* e_off = rocke_b_sub(b, e, lead);
+            rocke_value_t* src = rocke_b_add(b, src_row, e_off);
+            if(!group)
+            {
+                if(vec == 1)
+                {
+                    rocke_value_t* x = rocke_b_global_load_f32(b, x_ptr, src, 4);
+                    rocke_b_global_store_vN(b, ws_ptr, dst_idx, x, 1, 0);
+                }
+                else
+                {
+                    rocke_value_t* v = rocke_b_global_load_vN(b, x_ptr, src, rocke_f32(), vec, 0);
+                    rocke_b_global_store_vN(b, ws_ptr, dst_idx, v, vec, 0);
+                }
+            }
+            else
+            {
+                rocke_value_t* big_l[ROCKE_TF32_PRESPLIT_MAX_VEC];
+                rocke_value_t* small_l[ROCKE_TF32_PRESPLIT_MAX_VEC];
+                rocke_value_t* lanes[2 * ROCKE_TF32_PRESPLIT_MAX_VEC];
+                if(vec == 1)
+                {
+                    rocke_value_t* x = rocke_b_global_load_f32(b, x_ptr, src, 4);
+                    rocke_conv_tf32_presplit_elem(b, x, &big_l[0], &small_l[0]);
+                }
+                else
+                {
+                    rocke_value_t* big = NULL;
+                    rocke_value_t* small = NULL;
+                    rocke_value_t* v = rocke_b_global_load_vN(b, x_ptr, src, rocke_f32(), vec, 0);
+                    rocke_conv_tf32_presplit_vec(b, v, vec, &big, &small);
+                    if(big == NULL || small == NULL)
+                    {
+                        rocke_b_region_leave(b);
+                        rocke_b_region_leave(b);
+                        return NULL;
+                    }
+                    for(int i = 0; i < vec; ++i)
+                        big_l[i] = rocke_b_vec_extract(b, big, i);
+                    for(int i = 0; i < vec; ++i)
+                        small_l[i] = rocke_b_vec_extract(b, small, i);
+                }
+                int n_lanes = 0;
+                for(int j = 0; j < vec; j += group)
+                {
+                    for(int i = 0; i < group; ++i)
+                        lanes[n_lanes++] = big_l[j + i];
+                    for(int i = 0; i < group; ++i)
+                        lanes[n_lanes++] = small_l[j + i];
+                }
+                rocke_value_t* packed = rocke_b_vec_pack(b, lanes, n_lanes, rocke_bf16());
+                rocke_b_global_store_vN(b, ws_ptr, dst_idx, packed, 2 * vec, 0);
+            }
+        }
+        rocke_b_region_leave(b);
+        rocke_value_t* outside = rocke_b_lnot(b, inside);
+        rocke_if_t g_out = rocke_b_scf_if(b, outside);
+        rocke_b_region_enter(b, g_out.then_region);
+        {
+            if(group)
+            {
+                rocke_value_t* zb = rocke_b_trunc_f32_to_bf16(b, rocke_b_const_f32(b, 0.0));
+                rocke_value_t* zl[2 * ROCKE_TF32_PRESPLIT_MAX_VEC];
+                for(int i = 0; i < zeros_n; ++i)
+                    zl[i] = zb;
+                rocke_value_t* z = rocke_b_vec_pack(b, zl, zeros_n, rocke_bf16());
+                rocke_b_global_store_vN(b, ws_ptr, dst_idx, z, zeros_n, 0);
+            }
+            else
+                rocke_b_global_store_vN(b, ws_ptr, dst_idx, zero_v, vec, 0);
+        }
+        rocke_b_region_leave(b);
+    }
+    rocke_b_region_leave(b);
+
+    if(!rocke_ir_builder_ok(b))
+        return NULL;
+    return b->kernel;
+}
+
+rocke_kernel_def_t* rocke_build_conv_halo_pad_new(rocke_ir_builder_t* b,
+                                                  const rocke_halo_pad_spec_t* spec,
+                                                  const char* arch)
+{
+    if(b != NULL)
+        memset(b, 0, sizeof(*b));
+    return ckc::guard_builder(b, [&]() -> rocke_kernel_def_t* {
+        char name[256];
+        char reason[256];
+        if(b == NULL)
+            return NULL;
+        if(spec == NULL)
+        {
+            rocke_i_set_err_msg(b, ROCKE_ERR_VALUE, "build_conv_halo_pad: null spec");
+            return NULL;
+        }
+        if(!rocke_halo_pad_is_valid_spec(spec, reason, sizeof(reason)))
+        {
+            rocke_i_set_err(b, ROCKE_ERR_VALUE, "halo_pad: %s", reason);
+            return NULL;
+        }
+        if(rocke_halo_pad_kernel_name(spec, name, sizeof(name)) != ROCKE_OK)
+        {
+            rocke_i_set_err_msg(b, ROCKE_ERR_VALUE, "build_conv_halo_pad: kernel name does not fit");
+            return NULL;
+        }
+        if(rocke_ir_builder_init(b, name) != ROCKE_OK)
+            return NULL;
+        return rocke_build_conv_halo_pad(b, spec, arch);
+    });
+}

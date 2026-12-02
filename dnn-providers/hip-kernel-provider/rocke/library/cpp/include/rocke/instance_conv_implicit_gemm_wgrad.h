@@ -269,6 +269,13 @@ typedef struct rocke_implicit_gemm_conv_wgrad_spec
      * Mirrors WgradConvSpec.zero_flag. Appended last.
      * Default false: every existing config emits byte-identical IR. */
     bool zero_flag; /* default false */
+    /* x_halo_image: the X buffer is the zero-halo image of the tensor (padded
+     * by the problem's pads; pre-split as well with tf32_global_presplit_b) and
+     * the kernel launches on the haloed problem, so the uniform-decode loader
+     * drops its bounds masks. Needs uniform_k_decode. Mirrors
+     * WgradConvSpec.x_halo_image. Appended last.
+     * Default false: every existing config emits byte-identical IR. */
+    bool x_halo_image; /* default false */
 } rocke_implicit_gemm_conv_wgrad_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). */
@@ -301,6 +308,8 @@ bool rocke_wgrad_tf32_presplit(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
  * cannot be honoured, or NULL. */
 const char*
 rocke_wgrad_tf32_global_presplit_reason(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
+/* Python _wgrad_x_halo_reason: why x_halo_image cannot be honoured, or NULL. */
+const char* rocke_wgrad_x_halo_reason(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
 
 /* Python _kouter_fp32_pad: the row pad (elements) of one fp32 K-outer operand
  * tile -- (16 - tile_mn) mod 32 for the 16-wide atom, 0 for the 32-wide one. */
