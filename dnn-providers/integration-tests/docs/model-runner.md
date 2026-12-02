@@ -19,6 +19,7 @@ so an edit to an installed file takes effect without a rebuild.
 | `fingerprint.txt` | The hash of `model.yaml` and the generator version. The runner stops when it does not match |
 | `ledger.support.json` | Per engine and GPU: the case keys that the engine accepted and got right |
 | `pins.yaml` | Optional. Hand-written cases that a tier always runs |
+| `shape_groups.yaml` | Optional. The shape groups that `shape_groups` names. The fingerprint also covers this file |
 
 `model.yaml` also holds `schema_exclusions`: the schema fields and enum values that the model
 leaves out on purpose, each with a category and a reason. See [Schema coverage](#schema-coverage).
@@ -34,6 +35,9 @@ These optional `model.yaml` keys are for the shapes generator:
 - `cost: {expression: "<expression>", limits: {quick: N, standard: N, comprehensive: N, full: N}}`:
   the cost of one case, from the variables, and the largest cost per tier. Each limit is at least
   1 and is not smaller than the limit of the tier below it.
+- `shape_groups: {file: <file>, pair_with: {<axis id>: [<value id>, ...], ...}}`: groups of fixed
+  shape axis values in `<file>`, one `- {id: <id>, values: {<axis id>: <value id>, ...}}` per line.
+  The shapes generator gives each group with each `pair_with` value, and with no other shape value.
 
 ## Running
 

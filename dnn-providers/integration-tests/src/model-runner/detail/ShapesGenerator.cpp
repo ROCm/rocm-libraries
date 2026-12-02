@@ -28,6 +28,7 @@ namespace
 constexpr std::size_t TIERS = TIER_NAMES.size();
 constexpr std::size_t LAST_TIER = TIERS - 1;
 constexpr std::uint64_t WALK_ATTEMPTS = 1000000;
+constexpr bool GROUPS_BEFORE_PAIRS = true;
 
 using Value = std::vector<Assignment>;
 
@@ -88,12 +89,9 @@ bool apply(const Model& m, Case& c, const Value& value)
     return true;
 }
 
-struct ValueItem
+// The cost state of one item of the value step or the group step.
+struct StepItem
 {
-    std::size_t pass = 0;
-    // The index of the setting in the span's shape settings, or -1 for the context alone.
-    int setting = -1;
-    std::size_t value = 0;
     // The smallest cost of the item's case after a shrink that did not fit; 0 before.
     std::uint64_t minCost = 0;
     // The cost of the item's case before the shrink; 0 before the first build.
@@ -101,6 +99,25 @@ struct ValueItem
     // The ceiling under which the item last got its case; 0 before.
     std::uint64_t ceiling = 0;
     bool done = false;
+};
+
+struct ValueItem
+{
+    std::size_t pass = 0;
+    // The index of the setting in the span's shape settings, or -1 for the context alone.
+    int setting = -1;
+    std::size_t value = 0;
+    StepItem step;
+};
+
+// One case of a shape group: the group values and one value of each pair_with setting.
+struct GroupCase
+{
+    std::size_t group = 0;
+    Value fixed;
+    // The pair_with values, as setting=value, that this case is the first to hold.
+    std::vector<std::string> items;
+    StepItem step;
 };
 
 struct Pass
@@ -152,6 +169,7 @@ struct Span
             }
         }
         addItems(base);
+        addGroupCases();
     }
 
     // The axis ids of the setting, joined by "+".
@@ -473,7 +491,7 @@ struct Span
         const std::size_t pass = passes.size() - 1;
         if(alone)
         {
-            items.push_back({pass, -1, 0, 0, false});
+            items.push_back({pass, -1, 0, {}});
         }
         for(std::size_t k = 0; k < settings.size(); ++k)
         {
@@ -485,8 +503,93 @@ struct Span
             {
                 if(!holds(base, values[k][i]))
                 {
-                    items.push_back({pass, static_cast<int>(k), i, 0, false});
+                    items.push_back({pass, static_cast<int>(k), i, {}});
                 }
+            }
+        }
+    }
+
+    // For each group in file order, cases until each admissible pair_with value has one. Each case
+    // takes, per setting, its first value without a case, else its first admissible value. A group
+    // whose values the view kills or that builds no case is left out.
+    void addGroupCases()
+    {
+        for(std::size_t g = 0; g < view.shapeGroups.size(); ++g)
+        {
+            const Value& groupValues = view.shapeGroups[g].values;
+            Case c;
+            if(std::any_of(
+                   groupValues.begin(),
+                   groupValues.end(),
+                   [&](const Assignment& a) { return view.dead[idx(a.first)][idx(a.second)]; })
+               || !builder.buildWithRetries(groupValues, BuildLimits{}, 4, c))
+            {
+                continue;
+            }
+            ++groups;
+            std::vector<std::vector<int>> admissible;
+            for(const auto& [axis, picked] : view.shapeGroupPairs)
+            {
+                admissible.emplace_back();
+                for(const int v : picked)
+                {
+                    if(!view.dead[idx(axis)][idx(v)]
+                       && builder.buildWithRetries(
+                           joined(groupValues, {{axis, v}}), BuildLimits{}, 4, c))
+                    {
+                        admissible.back().push_back(v);
+                    }
+                }
+            }
+            std::vector<std::vector<bool>> served;
+            for(const std::vector<int>& list : admissible)
+            {
+                served.emplace_back(list.size(), false);
+            }
+            for(;;)
+            {
+                GroupCase item{g, groupValues, {}, {}};
+                std::vector<int> fresh(admissible.size(), -1);
+                for(std::size_t p = 0; p < admissible.size(); ++p)
+                {
+                    const auto open = std::find(served[p].begin(), served[p].end(), false);
+                    if(open != served[p].end())
+                    {
+                        fresh[p] = static_cast<int>(open - served[p].begin());
+                    }
+                    if(!admissible[p].empty())
+                    {
+                        item.fixed.emplace_back(view.shapeGroupPairs[p].first,
+                                                admissible[p][idx(std::max(fresh[p], 0))]);
+                    }
+                }
+                const auto first
+                    = std::find_if(fresh.begin(), fresh.end(), [](int i) { return i >= 0; });
+                if(first == fresh.end())
+                {
+                    break;
+                }
+                if(!builder.buildWithRetries(item.fixed, BuildLimits{}, 4, c))
+                {
+                    const auto p = static_cast<std::size_t>(first - fresh.begin());
+                    const int i = fresh[p];
+                    item.fixed = joined(groupValues,
+                                        {{view.shapeGroupPairs[p].first, admissible[p][idx(i)]}});
+                    std::fill(fresh.begin(), fresh.end(), -1);
+                    fresh[p] = i;
+                }
+                for(std::size_t p = 0; p < fresh.size(); ++p)
+                {
+                    if(fresh[p] >= 0)
+                    {
+                        const int axis = view.shapeGroupPairs[p].first;
+                        const int v = admissible[p][idx(fresh[p])];
+                        served[p][idx(fresh[p])] = true;
+                        item.items.push_back(view.axes[idx(axis)].id + "="
+                                             + view.axes[idx(axis)].values[idx(v)].id);
+                    }
+                }
+                groupCases.push_back(std::move(item));
             }
         }
     }
@@ -510,6 +613,12 @@ struct Span
     std::vector<ValueItem> items;
     std::size_t itemCursor = 0;
     bool valuesReported = false;
+    // The number of groups that the span uses.
+    std::size_t groups = 0;
+    std::vector<GroupCase> groupCases;
+    std::size_t groupCursor = 0;
+    // The last tier whose group step ended; TIERS before.
+    std::size_t groupsReported = TIERS;
     // 0 covers open pairs; 1 makes larger cases of covered pairs.
     int sweep = 0;
     std::size_t block = 0;
@@ -558,12 +667,17 @@ public:
             }
             Span& s = *_spans[_span];
             s.itemCursor = 0;
+            s.groupCursor = 0;
             s.sweep = 0;
             s.block = 0;
             s.local = 0;
         }
         Span& s = *_spans[_span];
-        if(!nextValueCase(s, t, out) && !nextPairCase(s, t, out))
+        const bool placed
+            = GROUPS_BEFORE_PAIRS
+                  ? nextValueCase(s, t, out) || nextGroupCase(s, t, out) || nextPairCase(s, t, out)
+                  : nextValueCase(s, t, out) || nextPairCase(s, t, out) || nextGroupCase(s, t, out);
+        if(!placed)
         {
             reportPairs(s, t);
             _tierEnded = _cursor.endTier();
@@ -629,50 +743,83 @@ public:
     }
 
 private:
+    enum class Placed
+    {
+        No,
+        Case,
+        NeverFits
+    };
+
     // Each item runs once per tier. An item with a case so far runs again only when its case
     // before the shrink is above the ceiling under which it got that case. Its new case must then
-    // be above that ceiling too.
-    bool nextValueCase(Span& s, std::size_t t, Case& out)
+    // be above that ceiling too. The shrink keeps every setting of `fixed`.
+    Placed place(Span& s,
+                 StepItem& item,
+                 const Value& fixed,
+                 std::size_t t,
+                 Case& c,
+                 bool& grow,
+                 std::int64_t& cost) const
     {
         const std::uint64_t limit = _model.costLimits[t];
+        grow = item.done && item.ceiling > 0 && item.ceiling < limit
+               && !fits(item.rawCost, item.ceiling);
+        if((item.done && !grow) || item.minCost > limit)
+        {
+            return Placed::No;
+        }
+        if(!s.builder.buildWithRetries(fixed, BuildLimits{}, 4, c))
+        {
+            item.done = true;
+            return Placed::No;
+        }
+        item.rawCost = caseCost(s.view, c);
+        cost = s.shrink(c, s.lockedAxes(fixed), limit);
+        if(!fits(cost, limit))
+        {
+            item.minCost = static_cast<std::uint64_t>(cost);
+            if(!fits(cost, _model.costLimits[LAST_TIER]))
+            {
+                item.done = true;
+                return Placed::NeverFits;
+            }
+            return Placed::No;
+        }
+        if(grow && fits(cost, item.ceiling))
+        {
+            return Placed::No;
+        }
+        item.done = true;
+        item.ceiling = limit;
+        s.cover(s.valueIndices(c), limit);
+        return Placed::Case;
+    }
+
+    bool nextValueCase(Span& s, std::size_t t, Case& out)
+    {
         for(; s.itemCursor < s.items.size(); ++s.itemCursor)
         {
             ValueItem& item = s.items[s.itemCursor];
-            const bool grow = item.done && item.ceiling > 0 && item.ceiling < limit
-                              && !fits(item.rawCost, item.ceiling);
-            if((item.done && !grow) || item.minCost > limit)
-            {
-                continue;
-            }
-            const Value& context = s.passes[item.pass].context;
+            const Pass& pass = s.passes[item.pass];
             const Value fixed = item.setting < 0
-                                    ? context
-                                    : joined(context, s.values[idx(item.setting)][item.value]);
+                                    ? pass.context
+                                    : joined(pass.context, s.values[idx(item.setting)][item.value]);
             Case c;
-            if(!s.builder.buildWithRetries(fixed, BuildLimits{}, 4, c))
+            bool grow = false;
+            std::int64_t cost = 0;
+            const Placed placed = place(s, item.step, fixed, t, c, grow, cost);
+            if(placed == Placed::NeverFits)
             {
-                item.done = true;
-                continue;
+                const std::size_t k = item.setting < 0 ? 0 : idx(item.setting);
+                recordNeverFit(item.setting < 0
+                                   ? pass.setting + " " + pass.value
+                                   : s.settingName(k) + " " + s.valueName(s.values[k][item.value]),
+                               cost);
             }
-            item.rawCost = caseCost(s.view, c);
-            const std::int64_t cost = s.shrink(c, s.lockedAxes(fixed), limit);
-            if(!fits(cost, limit))
-            {
-                item.minCost = static_cast<std::uint64_t>(cost);
-                if(!fits(cost, _model.costLimits[LAST_TIER]))
-                {
-                    item.done = true;
-                    recordNeverFit(s, item, cost);
-                }
-                continue;
-            }
-            if(grow && fits(cost, item.ceiling))
+            if(placed != Placed::Case)
             {
                 continue;
             }
-            item.done = true;
-            item.ceiling = limit;
-            s.cover(s.valueIndices(c), limit);
             if(_seen.insert(caseKeyOf(_model, c)).second)
             {
                 if(!grow)
@@ -701,6 +848,51 @@ private:
                       << (total <= quick ? std::string("fits")
                                          : "overflows by " + std::to_string(total - quick))
                       << ")\n";
+        }
+        return false;
+    }
+
+    // Each group case runs as a value-step item does. It is not paired with other shape values.
+    bool nextGroupCase(Span& s, std::size_t t, Case& out)
+    {
+        for(; s.groupCursor < s.groupCases.size(); ++s.groupCursor)
+        {
+            GroupCase& item = s.groupCases[s.groupCursor];
+            Case c;
+            bool grow = false;
+            std::int64_t cost = 0;
+            const Placed placed = place(s, item.step, item.fixed, t, c, grow, cost);
+            if(placed == Placed::NeverFits)
+            {
+                for(const std::string& name : item.items)
+                {
+                    recordNeverFit("group " + _model.shapeGroups[item.group].id + " " + name, cost);
+                }
+            }
+            if(placed == Placed::Case && _seen.insert(caseKeyOf(_model, c)).second)
+            {
+                _phase = "groups";
+                out = c;
+                ++s.groupCursor;
+                return true;
+            }
+        }
+        if(s.groupsReported != t && !s.groupCases.empty())
+        {
+            s.groupsReported = t;
+            std::size_t covered = 0;
+            std::size_t items = 0;
+            std::size_t over = 0;
+            for(const GroupCase& item : s.groupCases)
+            {
+                items += item.items.size();
+                covered += item.step.ceiling > 0 ? item.items.size() : 0;
+                over += item.step.ceiling == 0 && item.step.minCost > _model.costLimits[t]
+                            ? item.items.size()
+                            : 0;
+            }
+            std::cerr << "shape groups: " << s.groups << " groups, items covered " << covered
+                      << " of " << items << " (" << over << " over the ceiling)\n";
         }
         return false;
     }
@@ -788,13 +980,8 @@ private:
                   << " (" << over << " over the ceiling)\n";
     }
 
-    void recordNeverFit(const Span& s, const ValueItem& item, std::int64_t cost)
+    void recordNeverFit(const std::string& name, std::int64_t cost)
     {
-        const Pass& pass = s.passes[item.pass];
-        const std::size_t k = item.setting < 0 ? 0 : idx(item.setting);
-        const std::string name
-            = item.setting < 0 ? pass.setting + " " + pass.value
-                               : s.settingName(k) + " " + s.valueName(s.values[k][item.value]);
         const auto [at, added] = _neverFit.emplace(name, cost);
         if(!added && cost >= at->second)
         {

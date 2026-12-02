@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <iterator>
+#include <optional>
+#include <set>
 #include <stdexcept>
 
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
@@ -12,6 +14,8 @@
 
 #include "model-runner/CaseScope.hpp"
 #include "model-runner/OpHooks.hpp"
+#include "model-runner/detail/CaseBuilder.hpp"
+#include "model-runner/detail/ShapesView.hpp"
 #include "model-runner/detail/Yaml.hpp"
 
 namespace hipdnn_integration_tests::model_runner
@@ -637,6 +641,114 @@ void readShapeKeys(Model& model, const YamlNode& root, const std::string& where)
     }
 }
 
+bool isShapeAxis(const Model& model, int a)
+{
+    return std::find(model.shapeAxes.begin(), model.shapeAxes.end(), a) != model.shapeAxes.end();
+}
+
+void readShapeGroups(Model& model,
+                     const YamlNode& node,
+                     const std::string& where,
+                     const ModelFileReader& readFile)
+{
+    model.shapeGroupsFile = node.at("file", where).asScalar(where + ".file");
+    for(const auto& [id, values] : node.at("pair_with", where).map)
+    {
+        const std::string pairWhere = where + ".pair_with." + id;
+        const int a = requireAxis(model, id, pairWhere);
+        if(!isShapeAxis(model, a))
+        {
+            throw std::runtime_error(pairWhere + ": axis " + id + " is not in shape_axes");
+        }
+        std::vector<int> picked;
+        for(const YamlNode& value : values.seq)
+        {
+            picked.push_back(requireValue(
+                model.axes[static_cast<std::size_t>(a)], value.asScalar(pairWhere), pairWhere));
+        }
+        model.shapeGroupPairs.emplace_back(a, std::move(picked));
+    }
+    const std::optional<std::string> text
+        = readFile ? readFile(model.shapeGroupsFile) : std::nullopt;
+    if(!text)
+    {
+        throw std::runtime_error(where + ": the file " + model.shapeGroupsFile + " is missing");
+    }
+    const YamlNode groups = detail::parseYaml(*text, model.shapeGroupsFile);
+    std::set<std::vector<std::pair<int, int>>> seen;
+    for(const YamlNode& entry : groups.seq)
+    {
+        ShapeGroup group;
+        group.id = entry.at("id", model.shapeGroupsFile).asScalar(model.shapeGroupsFile);
+        const std::string groupWhere = model.shapeGroupsFile + ": group " + group.id;
+        for(const auto& [axisId, value] : entry.at("values", groupWhere).map)
+        {
+            const int a = requireAxis(model, axisId, groupWhere);
+            if(!isShapeAxis(model, a))
+            {
+                throw std::runtime_error(groupWhere + ": axis " + axisId + " is not in shape_axes");
+            }
+            for(const auto& pair : model.shapeGroupPairs)
+            {
+                if(pair.first == a)
+                {
+                    throw std::runtime_error(groupWhere + ": axis " + axisId
+                                             + " is also in shape_groups.pair_with");
+                }
+            }
+            group.values.emplace_back(a,
+                                      requireValue(model.axes[static_cast<std::size_t>(a)],
+                                                   value.asScalar(groupWhere),
+                                                   groupWhere));
+        }
+        std::vector<std::pair<int, int>> sorted = group.values;
+        std::sort(sorted.begin(), sorted.end());
+        if(!seen.insert(sorted).second)
+        {
+            throw std::runtime_error(groupWhere + ": another group has the same values");
+        }
+        model.shapeGroups.push_back(std::move(group));
+    }
+}
+
+// A shape axis value with no entry in a variable that maps the axis values and has no default
+// leaves that variable without a size.
+void checkShapeAxisVariables(const Model& model, const std::string& where)
+{
+    for(const Variable& v : model.variables)
+    {
+        if(v.axis < 0 || v.expr || !isShapeAxis(model, v.axis))
+        {
+            continue;
+        }
+        const Axis& axis = model.axes[static_cast<std::size_t>(v.axis)];
+        for(std::size_t i = 0; i < axis.values.size(); ++i)
+        {
+            if(!v.byValue[i])
+            {
+                throw std::runtime_error(where + ": variables." + v.id + ": shape axis " + axis.id
+                                         + " value " + axis.values[i].id
+                                         + " has no entry and the variable has no default");
+            }
+        }
+    }
+}
+
+void checkShapeGroupsBuild(const Model& model)
+{
+    const Model view = detail::shapesView(model);
+    const detail::CaseBuilder builder(view, model.baseCase());
+    for(const ShapeGroup& group : model.shapeGroups)
+    {
+        Case c;
+        if(!builder.buildWithRetries(group.values, detail::BuildLimits{}, 4, c))
+        {
+            throw std::runtime_error(model.shapeGroupsFile + ": group " + group.id
+                                     + " has no valid case");
+        }
+    }
+}
+
 void readCost(Model& model, const YamlNode& node, const std::string& where)
 {
     model.cost = readExpr(node.at("expression", where), where + ".expression");
@@ -868,10 +980,15 @@ std::filesystem::path modelDirectory(const std::string& op)
 Model loadModel(const std::filesystem::path& dir)
 {
     const std::filesystem::path file = dir / "model.yaml";
-    return parseModel(detail::readFileBytes(file), file.string());
+    return parseModel(detail::readFileBytes(file), file.string(), [&dir](const std::string& name) {
+        const std::filesystem::path path = dir / name;
+        return std::filesystem::exists(path)
+                   ? std::optional<std::string>(detail::readFileBytes(path))
+                   : std::nullopt;
+    });
 }
 
-Model parseModel(const std::string& text, const std::string& where)
+Model parseModel(const std::string& text, const std::string& where, const ModelFileReader& readFile)
 {
     const YamlNode root = detail::parseYaml(text, where);
 
@@ -936,6 +1053,10 @@ Model parseModel(const std::string& text, const std::string& where)
         }
     }
     readShapeKeys(model, root, where);
+    if(const YamlNode* groups = root.find("shape_groups"); groups != nullptr)
+    {
+        readShapeGroups(model, *groups, where + ": shape_groups", readFile);
+    }
 
     if(const YamlNode* rules = root.find("rules"); rules != nullptr)
     {
@@ -953,6 +1074,7 @@ Model parseModel(const std::string& text, const std::string& where)
     {
         readVariables(model, *variables, where + ": variables");
     }
+    checkShapeAxisVariables(model, where);
     if(const YamlNode* tensors = root.find("tensors"); tensors != nullptr)
     {
         readTensors(model, *tensors, where + ": tensors");
@@ -1004,6 +1126,7 @@ Model parseModel(const std::string& text, const std::string& where)
         model.namedBases = readBases(model, *bases, where + ": bases");
     }
     checkNames(model, where);
+    checkShapeGroupsBuild(model);
     return model;
 }
 

@@ -774,8 +774,7 @@ int runFuzz(const Options& options)
     mr::FuzzState state;
     state.op = options.op;
     state.seed = options.seed;
-    state.fingerprint
-        = mr::toHex16(mr::modelFingerprint(mr::detail::readFileBytes(dir / "model.yaml")));
+    state.fingerprint = mr::toHex16(mr::modelFingerprint(mr::fingerprintBytes(model, dir)));
     state.dataMode = options.executor.dataMode;
     state.split = options.split;
     state.engine = options.executor.engine;

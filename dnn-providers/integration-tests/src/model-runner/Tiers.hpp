@@ -40,8 +40,12 @@ std::vector<Pin> parsePins(const Model& model, const std::string& text, const st
 // FNV-1a-64 over the model file bytes, continued over GENERATOR_VERSION as decimal text.
 std::uint64_t modelFingerprint(const std::string& modelBytes);
 
+// The bytes that the fingerprint covers: <dir>/model.yaml, then the shape group file when the
+// model names one.
+std::string fingerprintBytes(const Model& model, const std::filesystem::path& dir);
+
 // Throws std::runtime_error when <dir>/fingerprint.txt does not hold the fingerprint of
-// <dir>/model.yaml, or when the model's generator_version is not GENERATOR_VERSION.
+// fingerprintBytes(), or when the model's generator_version is not GENERATOR_VERSION.
 void checkFingerprint(const Model& model, const std::filesystem::path& dir);
 
 // The positions of one run: generated positions, then pins.

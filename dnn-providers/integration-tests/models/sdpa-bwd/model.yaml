@@ -133,6 +133,7 @@ axes:
       - {id: gqa_r10, usage: rare, shapes_only: true}
       - {id: gqa_r32, usage: rare, shapes_only: true}
       - {id: gqa_r48, usage: rare, shapes_only: true}
+      - {id: gqa_r7, usage: rare, shapes_only: true}
   - id: v_head_sharing
     base: mha
     values:
@@ -400,6 +401,11 @@ shape_axes:
    size_class, dim_order_q, dim_order_k, dim_order_v, dim_order_o, dim_order_do, gradient_dim_order,
    strides_q, strides_k, strides_v, strides_o, strides_do, causal_mask]
 shape_contexts: [dtype_io, causal_mask]
+# Real head layouts from shape_groups.yaml. The shapes generator puts each layout with each value
+# listed here, and with no other shape value.
+shape_groups:
+  file: shape_groups.yaml
+  pair_with: {causal_mask: [absent, present], dtype_io: [bf16, fp16, fp32], size_class: [s1024, s8192]}
 
 # The cost of one case is the number of attention scores. Each tier has a largest cost.
 cost:
@@ -414,16 +420,16 @@ rules:
       - {seq_q: one, seq_kv: one, seq_q_vs_seq_kv: [shorter, longer, q_short, kv_short]}
   - id: D-REL-HEAD-SHARING
     forbid:
-      - {q_heads: one, k_head_sharing: [gqa, gqa_r2, gqa_r3, gqa_r5, gqa_r6, gqa_r8, gqa_r9, gqa_r10, gqa_r12, gqa_r16, gqa_r24, gqa_r32, gqa_r48, gqa_r64, mqa]}
+      - {q_heads: one, k_head_sharing: [gqa, gqa_r2, gqa_r3, gqa_r5, gqa_r6, gqa_r7, gqa_r8, gqa_r9, gqa_r10, gqa_r12, gqa_r16, gqa_r24, gqa_r32, gqa_r48, gqa_r64, mqa]}
       - {q_heads: one, v_head_sharing: [gqa, mqa]}
   - id: D-REL-K-V-HEADS
     forbid:
       - {k_head_sharing: mha, v_head_sharing: mha, k_heads_vs_v_heads: differ}
       - {k_head_sharing: mqa, v_head_sharing: mqa, k_heads_vs_v_heads: differ}
       - {k_head_sharing: mha, v_head_sharing: [gqa, mqa], k_heads_vs_v_heads: equal}
-      - {k_head_sharing: [gqa, gqa_r2, gqa_r3, gqa_r5, gqa_r6, gqa_r8, gqa_r9, gqa_r10, gqa_r12, gqa_r16, gqa_r24, gqa_r32, gqa_r48, gqa_r64, mqa], v_head_sharing: mha, k_heads_vs_v_heads: equal}
+      - {k_head_sharing: [gqa, gqa_r2, gqa_r3, gqa_r5, gqa_r6, gqa_r7, gqa_r8, gqa_r9, gqa_r10, gqa_r12, gqa_r16, gqa_r24, gqa_r32, gqa_r48, gqa_r64, mqa], v_head_sharing: mha, k_heads_vs_v_heads: equal}
       - {k_head_sharing: mqa, v_head_sharing: gqa, k_heads_vs_v_heads: equal}
-      - {k_head_sharing: [gqa, gqa_r2, gqa_r3, gqa_r5, gqa_r6, gqa_r8, gqa_r9, gqa_r10, gqa_r12, gqa_r16, gqa_r24, gqa_r32, gqa_r48, gqa_r64], v_head_sharing: mqa, k_heads_vs_v_heads: equal}
+      - {k_head_sharing: [gqa, gqa_r2, gqa_r3, gqa_r5, gqa_r6, gqa_r7, gqa_r8, gqa_r9, gqa_r10, gqa_r12, gqa_r16, gqa_r24, gqa_r32, gqa_r48, gqa_r64], v_head_sharing: mqa, k_heads_vs_v_heads: equal}
   # Each shared head count is a whole number of at least 2 and keeps its head-sharing labels true.
   - id: MR-GQA-HEADS
     forbid:
@@ -432,13 +438,15 @@ rules:
       - {k_head_sharing: gqa_r2, v_head_sharing: gqa, k_heads_vs_v_heads: differ}
   # A K head ratio divides the Q head count and leaves at least 2 K heads.
   - id: MR-GQA-R2-HEADS
-    requires: {when: {k_head_sharing: gqa_r2}, then: {q_heads: [h4, h6, h10, h12, h14, h16, h18, h20, h24, h28, h30, h32, h36, h38, h40, h48, h52, h56, h64, h80, h96, h112, h128]}}
+    requires: {when: {k_head_sharing: gqa_r2}, then: {q_heads: [many, h4, h6, h10, h12, h14, h16, h18, h20, h24, h28, h30, h32, h36, h38, h40, h48, h52, h56, h64, h80, h96, h112, h128]}}
   - id: MR-GQA-R3-HEADS
     requires: {when: {k_head_sharing: gqa_r3}, then: {q_heads: [h6, h9, h12, h15, h18, h24, h30, h36, h48, h96]}}
   - id: MR-GQA-R5-HEADS
     requires: {when: {k_head_sharing: gqa_r5}, then: {q_heads: [h10, h15, h20, h25, h30, h40, h55, h80]}}
   - id: MR-GQA-R6-HEADS
     requires: {when: {k_head_sharing: gqa_r6}, then: {q_heads: [h12, h18, h24, h30, h36, h48, h96]}}
+  - id: MR-GQA-R7-HEADS
+    requires: {when: {k_head_sharing: gqa_r7}, then: {q_heads: [h14, h28, h56, h112]}}
   - id: MR-GQA-R8-HEADS
     requires: {when: {k_head_sharing: gqa_r8}, then: {q_heads: [h16, h24, h32, h40, h48, h56, h64, h80, h96, h112, h128]}}
   - id: MR-GQA-R9-HEADS
@@ -511,7 +519,8 @@ variables:
       {mha: H_q, gqa: "H_q / 4", mqa: "1",
        gqa_r2: "H_q / 2", gqa_r3: "H_q / 3", gqa_r5: "H_q / 5", gqa_r6: "H_q / 6",
        gqa_r12: "H_q / 12", gqa_r16: "H_q / 16", gqa_r24: "H_q / 24", gqa_r64: "H_q / 64",
-       gqa_r8: "H_q / 8", gqa_r9: "H_q / 9", gqa_r10: "H_q / 10", gqa_r32: "H_q / 32", gqa_r48: "H_q / 48"}
+       gqa_r8: "H_q / 8", gqa_r9: "H_q / 9", gqa_r10: "H_q / 10", gqa_r32: "H_q / 32", gqa_r48: "H_q / 48",
+       gqa_r7: "H_q / 7"}
   H_v_gqa: {by: k_heads_vs_v_heads, values: {equal: H_k, differ: "H_q / 2"}}
   H_v: {by: v_head_sharing, values: {mha: H_q, gqa: H_v_gqa, mqa: "1"}}
   Sq_many: {by: seq_q_vs_seq_kv, values: {shorter: S_short, equal: S_many, longer: S_many, q_short: "17", kv_short: S_many}}

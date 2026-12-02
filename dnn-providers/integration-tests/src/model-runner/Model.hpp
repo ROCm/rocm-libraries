@@ -63,6 +63,13 @@ struct AxisGroup
     unsigned tiers = 0;
 };
 
+// Fixed values of shape axes that the shapes generator puts into its cases together.
+struct ShapeGroup
+{
+    std::string id;
+    std::vector<std::pair<int, int>> values;
+};
+
 // One value index per axis. INACTIVE marks an axis that the case does not hold.
 using Case = std::vector<int>;
 inline constexpr int INACTIVE = -1;
@@ -157,6 +164,11 @@ struct Model
     // Shape axes whose values the shapes generator takes one at a time as a context. An axis of a
     // group stands for the whole group.
     std::vector<int> shapeContexts;
+    // The shape group file in the model folder. Empty when the model names none.
+    std::string shapeGroupsFile;
+    std::vector<ShapeGroup> shapeGroups;
+    // The settings that the shapes generator pairs with each shape group: an axis and its values.
+    std::vector<std::pair<int, std::vector<int>>> shapeGroupPairs;
     // The cost of one case, and the largest cost of a case per tier in TIER_NAMES order.
     std::optional<ShapeExpr> cost;
     std::array<std::uint64_t, TIER_NAMES.size()> costLimits{};

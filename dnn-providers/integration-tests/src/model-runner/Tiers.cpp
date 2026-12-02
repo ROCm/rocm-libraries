@@ -121,6 +121,16 @@ std::uint64_t modelFingerprint(const std::string& modelBytes)
     return fnv1a64(std::to_string(GENERATOR_VERSION), fnv1a64(modelBytes));
 }
 
+std::string fingerprintBytes(const Model& model, const std::filesystem::path& dir)
+{
+    std::string bytes = detail::readFileBytes(dir / "model.yaml");
+    if(!model.shapeGroupsFile.empty())
+    {
+        bytes += detail::readFileBytes(dir / model.shapeGroupsFile);
+    }
+    return bytes;
+}
+
 void checkFingerprint(const Model& model, const std::filesystem::path& dir)
 {
     if(model.generatorVersion != GENERATOR_VERSION)
@@ -130,8 +140,7 @@ void checkFingerprint(const Model& model, const std::filesystem::path& dir)
                                  + "; this runner has generator version "
                                  + std::to_string(GENERATOR_VERSION));
     }
-    const std::string expected
-        = toHex16(modelFingerprint(detail::readFileBytes(dir / "model.yaml")));
+    const std::string expected = toHex16(modelFingerprint(fingerprintBytes(model, dir)));
     const std::string recorded = trim(detail::readFileBytes(dir / "fingerprint.txt"));
     if(recorded != expected)
     {

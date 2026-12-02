@@ -2344,6 +2344,217 @@ TEST(TestModelRunnerShapesGenerator, AnExplicitSeedReplacesTheModelSeed)
 namespace
 {
 
+const char* const GROUP_KEYS = R"MODEL(shape_axes: [dtype, dtype_out, heads, size_class, layout]
+shape_contexts: [dtype_out]
+shape_groups:
+  file: groups.yaml
+  pair_with: {dtype: [bf16, fp32], size_class: [small, large]}
+cost: {expression: "S * H", limits: {quick: 32, standard: 64, comprehensive: 512, full: 2048}}
+)MODEL";
+
+const char* const GROUPS = R"(# unit groups
+- {id: g-many, values: {heads: many, layout: bshd}}
+- {id: g-few, values: {heads: few, layout: bhsd}}
+- {id: g-one, values: {heads: one, layout: bsdh}}
+)";
+
+mr::Model groupsModel(const std::string& text, const std::string& groups = GROUPS)
+{
+    return mr::parseModel(text, "unit", [groups](const std::string& name) {
+        return name == "groups.yaml" ? std::optional<std::string>(groups) : std::nullopt;
+    });
+}
+
+std::string groupsModelText(const std::string& keys = GROUP_KEYS)
+{
+    std::string text
+        = shapesModel(keys, "{quick: 100, standard: 200, comprehensive: 300, full: 400}");
+    replaceOnce(
+        text, "rules:\n", "rules:\n  - id: R-FEW-FP32\n    forbid: {heads: few, dtype: fp32}\n");
+    return text;
+}
+
+// The id of the group whose values the case holds, or "".
+std::string groupOf(const mr::Model& model, const mr::Case& c)
+{
+    for(const mr::ShapeGroup& group : model.shapeGroups)
+    {
+        if(std::all_of(group.values.begin(), group.values.end(), [&](const auto& a) {
+               return c[static_cast<std::size_t>(a.first)] == a.second;
+           }))
+        {
+            return group.id;
+        }
+    }
+    return "";
+}
+
+} // namespace
+
+TEST(TestModelRunnerShapes, ShapeGroupsLoadAndRejectBadOnes)
+{
+    const mr::Model model = groupsModel(groupsModelText());
+    EXPECT_EQ(model.shapeGroupsFile, "groups.yaml");
+    ASSERT_EQ(model.shapeGroups.size(), 3u);
+    EXPECT_EQ(model.shapeGroups[2].id, "g-one");
+    EXPECT_EQ(model.shapeGroups[2].values,
+              (std::vector<std::pair<int, int>>{
+                  {model.axisIndex("heads"), valueOf(model, "heads", "one")},
+                  {model.axisIndex("layout"), valueOf(model, "layout", "bsdh")}}));
+    ASSERT_EQ(model.shapeGroupPairs.size(), 2u);
+    EXPECT_EQ(model.shapeGroupPairs[1].first, model.axisIndex("size_class"));
+    EXPECT_EQ(model.shapeGroupPairs[1].second,
+              (std::vector<int>{valueOf(model, "size_class", "small"),
+                                valueOf(model, "size_class", "large")}));
+
+    const auto withGroups = [](const std::string& groups) {
+        return errorOf([&] { groupsModel(groupsModelText(), groups); });
+    };
+    const auto withPairs = [](const std::string& pairs) {
+        std::string keys = GROUP_KEYS;
+        replaceOnce(keys, "{dtype: [bf16, fp32], size_class: [small, large]}", pairs);
+        return errorOf([&] { groupsModel(groupsModelText(keys)); });
+    };
+    EXPECT_THAT(errorOf(groupsModelText()), HasSubstr("the file groups.yaml is missing"));
+    EXPECT_THAT(withGroups("- {id: g, values: {nope: one}}\n"), HasSubstr("unknown axis 'nope'"));
+    EXPECT_THAT(withGroups("- {id: g, values: {heads: nope}}\n"),
+                HasSubstr("axis heads has no value 'nope'"));
+    EXPECT_THAT(withGroups("- {id: g, values: {mask: present}}\n"),
+                HasSubstr("group g: axis mask is not in shape_axes"));
+    EXPECT_THAT(withGroups("- {id: g, values: {heads: one, size_class: small}}\n"),
+                HasSubstr("group g: axis size_class is also in shape_groups.pair_with"));
+    EXPECT_THAT(withGroups("- {id: a, values: {heads: one, layout: bshd}}\n"
+                           "- {id: b, values: {layout: bshd, heads: one}}\n"),
+                HasSubstr("group b: another group has the same values"));
+    EXPECT_THAT(withPairs("{mask: [absent]}"), HasSubstr("axis mask is not in shape_axes"));
+    EXPECT_THAT(withPairs("{dtype: [bf16, nope]}"), HasSubstr("axis dtype has no value 'nope'"));
+    EXPECT_THAT(withGroups("- {id: g, values: {heads: one, layout: sbhd}}\n"),
+                HasSubstr("group g has no valid case"));
+}
+
+TEST(TestModelRunnerShapes, ShapeAxisValueWithoutAVariableEntryIsRejected)
+{
+    std::string text = shapeModelText();
+    replaceOnce(text, "few: \"2\", ", "");
+    EXPECT_THAT(errorOf(text),
+                HasSubstr("variables.H: shape axis heads value few has no entry and the variable "
+                          "has no default"));
+    replaceOnce(text, "lots: \"16\"}", "lots: \"16\"}, default: \"2\"");
+    EXPECT_EQ(errorOf(text), "no error");
+}
+
+TEST(TestModelRunnerTiers, FingerprintCoversTheShapeGroupFile)
+{
+    auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectoryUnder(
+        hipdnn_data_sdk::utilities::getCurrentExecutableDirectory(), "model_runner_group_print");
+    const std::filesystem::path dir = scratch.path();
+    const std::string text = groupsModelText();
+    auto write = [&](const std::string& name, const std::string& bytes) {
+        std::ofstream out(dir / name, std::ios::binary | std::ios::trunc);
+        out << bytes;
+    };
+    write("model.yaml", text);
+    write("groups.yaml", GROUPS);
+    write("fingerprint.txt", mr::toHex16(mr::modelFingerprint(text + GROUPS)) + "\n");
+    const mr::Model model = mr::loadModel(dir);
+    EXPECT_EQ(mr::fingerprintBytes(model, dir), text + GROUPS);
+    EXPECT_NO_THROW(mr::checkFingerprint(model, dir));
+
+    write("groups.yaml", std::string(GROUPS) + "# edited\n");
+    EXPECT_THROW(mr::checkFingerprint(mr::loadModel(dir), dir), std::runtime_error);
+}
+
+TEST(TestModelRunnerShapesGenerator, GroupStepGivesEachGroupWithItsPairValuesAfterTheValueStep)
+{
+    const mr::Model model = groupsModel(groupsModelText());
+    const mr::Case base = model.baseCase();
+    const ShapesRun run = runShapes(model, base);
+    EXPECT_EQ(runShapes(model, base).cases, run.cases);
+    std::map<std::string, std::set<std::string>> items;
+    const auto rank = [](const std::string& phase) {
+        return phase == "values" ? 0 : (phase == "groups" ? 1 : 2);
+    };
+    for(std::size_t p = 0; p < run.cases.size(); ++p)
+    {
+        const mr::Case& c = run.cases[p];
+        EXPECT_EQ(mr::firstViolatedRule(model, c), -1) << mr::caseValues(model, c);
+        EXPECT_LE(static_cast<std::uint64_t>(mr::caseCost(model, c)),
+                  model.costLimits[tierAt(run, p)])
+            << p;
+        if(p > 0 && run.tiers[p] == run.tiers[p - 1])
+        {
+            EXPECT_GE(rank(run.phases[p]), rank(run.phases[p - 1])) << p;
+        }
+        const std::string group = groupOf(model, c);
+        if(run.phases[p] == "groups")
+        {
+            EXPECT_NE(group, "") << mr::caseValues(model, c);
+        }
+        items[group].insert("dtype=" + valueAt(model, c, "dtype"));
+        items[group].insert("size_class=" + valueAt(model, c, "size_class"));
+    }
+    for(const char* group : {"g-many", "g-few", "g-one"})
+    {
+        for(const char* item : {"dtype=bf16", "size_class=small", "size_class=large"})
+        {
+            EXPECT_EQ(items[group].count(item), 1u) << group << " " << item;
+        }
+    }
+    EXPECT_EQ(items["g-many"].count("dtype=fp32"), 1u);
+    EXPECT_EQ(items["g-one"].count("dtype=fp32"), 1u);
+    EXPECT_EQ(items["g-few"].count("dtype=fp32"), 0u);
+    const auto groupCases = std::count(run.phases.begin(), run.phases.end(), "groups");
+    EXPECT_GT(groupCases, 0);
+    EXPECT_LE(groupCases, 6);
+    EXPECT_THAT(run.err,
+                HasSubstr("shape groups: 3 groups, items covered 11 of 11 (0 over the ceiling)\n"));
+}
+
+TEST(TestModelRunnerShapesGenerator, ShrinkKeepsTheGroupAndItsPairValues)
+{
+    const mr::Model model = groupsModel(groupsModelText());
+    const ShapesRun run = runShapes(model, model.baseCase());
+    std::size_t manyLarge = 0;
+    for(std::size_t p = 0; p < run.cases.size(); ++p)
+    {
+        const mr::Case& c = run.cases[p];
+        if(run.phases[p] == "groups")
+        {
+            EXPECT_NE(groupOf(model, c), "") << mr::caseValues(model, c);
+        }
+        if(run.phases[p] == "groups" && groupOf(model, c) == "g-many"
+           && valueAt(model, c, "size_class") == "large")
+        {
+            ++manyLarge;
+            EXPECT_EQ(valueAt(model, c, "dtype"), "fp32");
+            EXPECT_EQ(mr::caseCost(model, c), 64 * 4);
+        }
+    }
+    EXPECT_EQ(manyLarge, 1u);
+}
+
+TEST(TestModelRunnerShapesGenerator, NarrowRuleThatKillsAGroupValueSkipsTheGroup)
+{
+    const mr::Model model = groupsModel(groupsModelText());
+    const mr::Case base = model.baseCase();
+    const mr::Model narrowed
+        = mr::narrowModel(model, {forbidRule(model, {{"layout", "bsdh"}})}, base);
+    const ShapesRun run = runShapes(narrowed, base);
+    for(std::size_t p = 0; p < run.cases.size(); ++p)
+    {
+        EXPECT_NE(valueAt(model, run.cases[p], "layout"), "bsdh");
+        if(run.phases[p] == "groups")
+        {
+            EXPECT_NE(groupOf(model, run.cases[p]), "") << p;
+        }
+    }
+    EXPECT_THAT(run.err,
+                HasSubstr("shape groups: 2 groups, items covered 7 of 7 (0 over the ceiling)\n"));
+}
+
+namespace
+{
+
 // Gives position p as the case {p}. Ends the tiers in `ends` after the given count of their own
 // cases, and ends the list after `total` cases.
 class TierEndingGenerator final : public mr::CaseGenerator

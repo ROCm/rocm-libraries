@@ -4,6 +4,8 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -27,11 +29,19 @@ enum class RuleSource
 // '_' after the first character replaced by '-' (sdpa_fwd -> sdpa-fwd, _selftest -> _selftest).
 std::filesystem::path modelDirectory(const std::string& op);
 
-// Reads <dir>/model.yaml. Throws std::runtime_error on a missing or malformed field.
+// Gives the bytes of a file that the model names in its folder, or std::nullopt when it is
+// missing.
+using ModelFileReader = std::function<std::optional<std::string>(const std::string& name)>;
+
+// Reads <dir>/model.yaml and the files that it names in <dir>. Throws std::runtime_error on a
+// missing or malformed field or file.
 Model loadModel(const std::filesystem::path& dir);
 
-// Parses model YAML text. `where` names the source in error messages.
-Model parseModel(const std::string& text, const std::string& where);
+// Parses model YAML text. `where` names the source in error messages. `readFile` reads the files
+// that the model names. Without it, a named file is missing.
+Model parseModel(const std::string& text,
+                 const std::string& where,
+                 const ModelFileReader& readFile = {});
 
 // Reads one entry of a rules list and appends its forbid rules to `out`. An entry gives exactly
 // one of `forbid`, `requires` (with `when` and `then`) and, in an envelope file only, `only`.
