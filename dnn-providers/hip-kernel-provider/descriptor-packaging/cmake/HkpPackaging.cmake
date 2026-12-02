@@ -1348,9 +1348,10 @@ endfunction()
 #
 #   The default is recomputed on every configure. A cached value that equals the default
 #   the previous configure computed was never overridden, so it follows the new default
-#   when the build is reconfigured against a different hipDNN. Any other value, and any
-#   value present on the first configure (including an empty one), was set by the user
-#   and is kept.
+#   when the build is reconfigured against a different hipDNN. Any other value was set by
+#   the user and is kept, including one present on the first configure (an empty one
+#   too). A value equal to the default cannot be told apart from it: given on the first
+#   configure, it is kept on that configure and then follows later defaults.
 # ---------------------------------------------------------------------------
 function(_hkp_resolve_op_schema_registry)
     get_filename_component(_default
