@@ -16,7 +16,6 @@ collection needs neither a GPU nor ROCm.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable, Mapping
 from types import SimpleNamespace
 
@@ -36,6 +35,7 @@ from ._dense_subject import (
     dense_runner_launch,
     launch_dense_buffers,
     resolve_dense_subject,
+    softmax_scale,
     validated_dense_subject,
 )
 
@@ -140,7 +140,7 @@ def run_codeword_case(
     _verify_codeword_resolved_spec(resolved.tuning_spec)
     layout = guard_layout(case, codeword_schedule(resolved))
     launch = dense_runner_launch(
-        arch, resolved.tuning_spec.kernel_spec, scale=1.0 / math.sqrt(case.head_dim)
+        arch, resolved.tuning_spec.kernel_spec, scale=softmax_scale(case)
     )
     host = {"q": q.copy(), "k": k.copy(), "v": v.copy(), "out": layout.new_buffer()}
     return launch_guarded(launch, host, layout)
