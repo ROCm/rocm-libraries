@@ -258,10 +258,10 @@ protected:
                bool supported = true)
     {
         BoundGraph bound;
-        auto x = bound.input("X", inputs.x);
-        auto scale = bound.input("Scale", inputs.scale);
-        auto bias = bound.input("Bias", inputs.bias);
-        auto epsilon = std::make_shared<TensorAttributes>();
+        const auto x = bound.input("X", inputs.x);
+        const auto scale = bound.input("Scale", inputs.scale);
+        const auto bias = bound.input("Bias", inputs.bias);
+        const auto epsilon = std::make_shared<TensorAttributes>();
         epsilon->set_name("Epsilon")
             .set_dim({1})
             .set_stride({1})
@@ -269,7 +269,7 @@ protected:
             .set_compile_time_constant(static_cast<float>(BATCHNORM_DEFAULT_EPSILON));
         auto [norm, mean, invVariance, nextMean, nextVar]
             = bound.graph.batchnorm(x, scale, bias, BatchnormAttributes().set_epsilon(epsilon));
-        auto output = activation != nullptr ? bound.graph.pointwise(norm, *activation) : norm;
+        const auto output = activation != nullptr ? bound.graph.pointwise(norm, *activation) : norm;
         bound.output(output, y);
         bound.output(mean, stats.mean);
         bound.output(invVariance, stats.invVariance);
@@ -346,9 +346,9 @@ TEST_P(IntegrationGpuBatchnormVariance, BackwardWithoutSavedStats)
     BatchnormGradients actual(inputs);
     BatchnormGradients expected(inputs);
     BoundGraph bound;
-    auto xAttr = bound.input("X", inputs.x);
-    auto dyAttr = bound.input("DY", dy);
-    auto scaleAttr = bound.input("Scale", inputs.scale);
+    const auto xAttr = bound.input("X", inputs.x);
+    const auto dyAttr = bound.input("DY", dy);
+    const auto scaleAttr = bound.input("Scale", inputs.scale);
     addGradients(bound, dyAttr, xAttr, scaleAttr, {}, actual);
     ASSERT_NO_FATAL_FAILURE(run(bound, BATCHNORM_BACKWARD_ENGINE_ID));
     referenceBackward(inputs, dy, expected);
@@ -438,17 +438,20 @@ TEST_P(IntegrationGpuBatchnormRelu, Inference)
     auto expected = like(inputs.x);
     // Use the same saved statistics as the independent training reference, then apply ReLU.
     referenceTraining(inputs, expected, saved);
-    auto runInference = [&](FloatTensor& output, std::optional<float> reluSlope, bool isSupported) {
-        BoundGraph bound;
-        auto norm = bound.graph.batchnorm_inference(bound.input("X", inputs.x),
+    const auto runInference
+        = [&](FloatTensor& output, std::optional<float> reluSlope, bool isSupported) {
+              BoundGraph bound;
+              const auto norm
+                  = bound.graph.batchnorm_inference(bound.input("X", inputs.x),
                                                     bound.input("Mean", saved.mean),
                                                     bound.input("InvVariance", saved.invVariance),
                                                     bound.input("Scale", inputs.scale),
                                                     bound.input("Bias", inputs.bias),
                                                     {});
-        bound.output(bound.graph.pointwise(norm, relu(PointwiseMode::RELU_FWD, reluSlope)), output);
-        run(bound, BATCHNORM_INFERENCE_ENGINE_ID, isSupported);
-    };
+              bound.output(bound.graph.pointwise(norm, relu(PointwiseMode::RELU_FWD, reluSlope)),
+                           output);
+              run(bound, BATCHNORM_INFERENCE_ENGINE_ID, isSupported);
+          };
     auto actual = like(inputs.x);
     ASSERT_NO_FATAL_FAILURE(runInference(actual, slope, supported));
     if(!supported)
@@ -473,16 +476,16 @@ TEST_P(IntegrationGpuBatchnormRelu, Backward)
     auto dy = like(inputs.x);
     dy.fillWithRandomValues(-1.0f, 1.0f, 45);
 
-    auto runBackward
+    const auto runBackward
         = [&](BatchnormGradients& gradients, std::optional<float> reluSlope, bool isSupported) {
               BoundGraph bound;
-              auto x = bound.input("X", inputs.x);
-              auto scale = bound.input("Scale", inputs.scale);
-              auto mean = bound.input("Mean", saved.mean);
-              auto invVariance = bound.input("InvVariance", saved.invVariance);
-              auto norm = bound.graph.batchnorm_inference(
+              const auto x = bound.input("X", inputs.x);
+              const auto scale = bound.input("Scale", inputs.scale);
+              const auto mean = bound.input("Mean", saved.mean);
+              const auto invVariance = bound.input("InvVariance", saved.invVariance);
+              const auto norm = bound.graph.batchnorm_inference(
                   x, mean, invVariance, scale, bound.input("Bias", inputs.bias), {});
-              auto maskedDy = bound.graph.pointwise(
+              const auto maskedDy = bound.graph.pointwise(
                   bound.input("DY", dy), norm, relu(PointwiseMode::RELU_BWD, reluSlope));
               BatchnormBackwardAttributes attrs;
               attrs.set_saved_mean_and_inv_variance(mean, invVariance);

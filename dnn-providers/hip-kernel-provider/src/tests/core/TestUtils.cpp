@@ -273,7 +273,7 @@ TEST(TestParseActivation, ReluSignedZeroSlopeBehavesAsUnset)
             SCOPED_TRACE(slope);
             const auto parseRelu
                 = [&](flatbuffers::Optional<float> lower, flatbuffers::Optional<float> upper) {
-                      auto builder = createPointwiseAttributes(mode, lower, upper, slope);
+                      const auto builder = createPointwiseAttributes(mode, lower, upper, slope);
                       return parseActivation(
                           *flatbuffers::GetRoot<PointwiseAttributes>(builder.GetBufferPointer()));
                   };
@@ -331,7 +331,7 @@ TEST(TestParseActivation, ReluLeaky)
     for(const auto slope : {0.01f, -0.01f})
     {
         SCOPED_TRACE(slope);
-        auto builder = createPointwiseAttributes(
+        const auto builder = createPointwiseAttributes(
             hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_BWD,
             flatbuffers::nullopt,
             flatbuffers::nullopt,
