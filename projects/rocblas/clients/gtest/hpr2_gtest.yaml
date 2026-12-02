@@ -112,7 +112,7 @@ Tests:
   alpha_beta: *alpha_range_small
 
 - name: hpr2_n50000
-  category: nightly
+  category: stress
   function: hpr2
   precision: *single_precision_complex
   uplo: [ L ]
