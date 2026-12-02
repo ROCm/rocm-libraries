@@ -92,7 +92,7 @@ function M.plan(p)
   return cp
 end
 
--- Stage 1. "regs": returns this thread's chunks (Lua list of vec<T, vec>) of the tile at (row0, col0).
+-- Stage 1. "regs": returns this thread's chunks (jkl list of vec<T, vec>) of the tile at (row0, col0).
 -- "dma": writes LDS buffer `buf` directly and returns nil.
 function Plan:issue(row0, col0, buf)
   if self.mode == "async" then

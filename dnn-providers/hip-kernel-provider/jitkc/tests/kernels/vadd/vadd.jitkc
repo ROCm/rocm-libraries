@@ -3,7 +3,7 @@
 
 # c[i] = a[i] + b[i], with an epilogue fusion hook on c.
 kernel: vadd
-language: lua
+language: jkl
 code:
   local i = jitkc.global_id(0)
   jitkc.if_(i:lt(n), function()

@@ -1,6 +1,6 @@
 -- jkl semantic cases: each "-- @@ name" starts a snippet that tests/jkl/differential.py runs on its own through
--- jkl_mock_front, with jkl and with the Lua 5.4.7 oracle; the outputs (print lines with locations, the error and
--- its traceback) must be identical.
+-- jkl_mock_front; the output (print lines with locations, the error and its traceback) must equal the one recorded
+-- in semantics.expected (recorded from Lua 5.4.7, which jkl matches).
 -- @@ arith_nil_local
 local x
 print(1 + x)

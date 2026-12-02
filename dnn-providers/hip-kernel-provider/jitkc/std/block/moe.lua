@@ -4,7 +4,7 @@
 -- std.block.moe: mixture-of-experts pieces: top-k routing, gathered rows, weighted scatter-add (L4).
 --
 --   local moe = jitkc.import("std.block.moe")
---   local r = moe.topk(logits, 2, {softmax = true})   -- logits: Lua list (E f32, one token per thread)
+--   local r = moe.topk(logits, 2, {softmax = true})   -- logits: jkl list (E f32, one token per thread)
 --   -- r.ids[i] (i32 expert), r.w[i] (f32 weight, renormalized over the k picks when softmax = true)
 --   local row = moe.gather_row(x, tok, H)              -- ptr to token tok's row of x (row stride H)
 --   moe.scatter_add(y, tok, H, col, v, r.w[i])         -- y[tok, col] += w * v (relaxed f32 atomic)

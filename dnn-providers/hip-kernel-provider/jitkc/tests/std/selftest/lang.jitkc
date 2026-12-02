@@ -11,7 +11,7 @@
 #   slot 9     a schedule region's result; jitkc.setprio around it
 #   slot 10    jitkc.has, jitkc.import("std")
 kernel: std_test_lang
-language: lua
+language: jkl
 code:
   local WS = target.wave_size
   local NT = 2 * WS

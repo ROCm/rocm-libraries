@@ -5,7 +5,7 @@
 # Each lane reads its operands once from random data, then every wave issues `chains` independent
 # MFMAs per trip with no global or LDS traffic in the loop. FLOPs = 2 m n k x chains x iters x waves.
 kernel: mfma_peak
-language: lua
+language: jkl
 code:
   local A = jitkc.import("std.mfma").atom{ab = knob.dtype, shape = knob.shape}
   local acc_slots = A.m == 32 and 16 or 4

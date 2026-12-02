@@ -1,7 +1,7 @@
 -- Copyright © Advanced Micro Devices, Inc., or its affiliates.
 -- SPDX-License-Identifier: MIT
 
--- std.types: compile-time helpers for jitkc type strings (pure Lua, emit no device code).
+-- std.types: compile-time helpers for jitkc type strings (pure jkl, emit no device code).
 --
 --   local types = jitkc.import("std.types")
 --   local e, n = types.parts("vec<f16,8>")      -- "f16", 8   (scalars: "f32", nil)
@@ -10,7 +10,7 @@
 --   types.const(v, 0.5)                         -- a constant (splatted for vectors) of v's type
 --   types.mangle("vec<f16,8>")                  -- "v8f16" (LLVM overload suffix)
 --
--- Plain string ops: Lua's pattern functions are not in the kernel sandbox.
+-- Plain string ops: jkl's pattern functions are not in the kernel sandbox.
 -- Targets: all. Do not use for: device values' contents (this module only reads type strings).
 
 local M = {}

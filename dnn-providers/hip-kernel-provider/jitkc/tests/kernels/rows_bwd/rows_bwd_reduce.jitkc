@@ -3,7 +3,7 @@
 
 # rows_bwd's second pass: one thread per column sums the partial rows in order.
 kernel: rows_bwd_reduce
-language: lua
+language: jkl
 code:
   local c = jitkc.global_id(0)
   jitkc.if_(c:lt(cols), function()

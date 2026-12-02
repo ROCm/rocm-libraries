@@ -13,6 +13,7 @@ import ctypes
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -358,6 +359,9 @@ def main():
     # copied descriptor compiles without the source tree's std with the same artifact key.
     check_hipdnn_bundle(build, tmp, check)
 
+    # 10. The kernel file's language: jkl. A jkl-era `language: lua` says to write `language: jkl`.
+    check_language(build, tmp, check, expect)
+
     print(
         "%d failure(s)" % len(failures) if failures else "all diagnostics checks passed"
     )
@@ -637,6 +641,36 @@ def check_hipdnn_bundle(build, tmp, check):
             and "does not have the digest" in r2.get("diagnostic", ""),
             json.dumps(r2)[:300],
         )
+
+
+def check_language(build, tmp, check, expect):
+    """`language: jkl` compiles; `language: lua` and any other language are rejected with a diagnostic."""
+    src = os.path.join(ROOT, "tests", "kernels", "vadd")
+    kernel = open(os.path.join(src, "vadd.jitkc")).read()
+    for lang, ok, needle in (
+        ("jkl", True, None),
+        ("lua", False, "write 'language: jkl'"),
+        ("python", False, "is not supported (jkl only)"),
+    ):
+        d = os.path.join(tmp, "lang-" + lang)
+        os.makedirs(d, exist_ok=True)
+        shutil.copy(os.path.join(src, "vadd.jitkcd.json"), d)
+        open(os.path.join(d, "vadd.jitkc"), "w").write(
+            kernel.replace("language: jkl", "language: " + lang)
+        )
+        j, _ = jitkc(
+            build,
+            "compile",
+            os.path.join(d, "vadd.jitkcd.json"),
+            "--target",
+            "gfx1151",
+            "-o",
+            os.path.join(d, "out"),
+        )
+        if ok:
+            check("language: jkl compiles", j.get("ok") is True, json.dumps(j)[:300])
+        else:
+            expect("language: %s rejected" % lang, j, False, None, needle)
 
 
 def check_launch_lds(build, tmp, check):

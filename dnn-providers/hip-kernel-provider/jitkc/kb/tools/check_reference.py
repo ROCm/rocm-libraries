@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Checks kb/language/reference.md against the Lua front end (src/front/lua_front.cpp).
+"""Checks kb/language/reference.md against the front end (src/front/jkl_front.cpp).
 
-Every `jitkc.*` function, value method and `target.*` fact registered in lua_front.cpp must appear in
+Every `jitkc.*` function, value method and `target.*` fact registered in jkl_front.cpp must appear in
 reference.md (as `jitkc.<name>`, `:<name>(` / `v:<name>` or a target fact name). Exit 1 and list the
 missing names otherwise. Run after any change to the Lua API:
 
@@ -17,11 +17,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 
 
 def registered(src):
-    """Returns (functions, methods, target_facts) registered by registerAll / luaGenerator."""
+    """Returns (functions, methods, target_facts) registered by registerAll / jklGenerator."""
 
     def table(var):
         m = re.search(
-            r"const auto %s = std::to_array<luaL_Reg>\(\s*\{(.*?)\}\);" % var, src, re.S
+            r"const auto %s = std::to_array<jklL_Reg>\(\s*\{(.*?)\}\);" % var, src, re.S
         )
         return (
             re.findall(r'\{\.name = "(\w+)",\s*\.func = \w+\}', m.group(1)) if m else []
@@ -29,7 +29,7 @@ def registered(src):
 
     funcs = table("fns")
     methods = table("methods") + table("vm")
-    # The target-fact loop in luaGenerator (it starts with "name"; other `for(const char* f : {...})`
+    # The target-fact loop in jklGenerator (it starts with "name"; other `for(const char* f : {...})`
     # loops, e.g. the sandbox's removed string functions, are not facts).
     m = re.search(r'for\(const char\* f : \{("name",[^}]*)\}\)', src)
     facts = re.findall(r'"(\w+)"', m.group(1)) if m else []
@@ -37,12 +37,12 @@ def registered(src):
 
 
 def main():
-    src = open(os.path.join(ROOT, "src/front/lua_front.cpp")).read()
+    src = open(os.path.join(ROOT, "src/front/jkl_front.cpp")).read()
     ref = open(os.path.join(ROOT, "kb/language/reference.md")).read()
     funcs, methods, facts = registered(src)
     if not funcs or not methods or not facts:
         print(
-            "check_reference: could not find the registration tables in lua_front.cpp (did they move?)"
+            "check_reference: could not find the registration tables in jkl_front.cpp (did they move?)"
         )
         return 1
     missing = []

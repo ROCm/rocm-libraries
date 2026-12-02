@@ -126,7 +126,7 @@ typedef struct JitkcContextOptions
     size_t structSize; /* sizeof(jitkcContextOptions_t) */
     /* Modules (jitkc.import). stdDir: a jitkc-std directory for "std.*" names; NULL = the std compiled
      * into the library. modulePaths: extra search roots for other names, searched after the
-     * descriptor's own "module_paths". Each module's Lua token stream is part of every artifact
+     * descriptor's own "module_paths". Each module's jkl token stream is part of every artifact
      * key (comment and layout edits do not re-key). */
     const char* stdDir;
     const char* const* modulePaths;

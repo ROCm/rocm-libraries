@@ -9,7 +9,7 @@
 #   slots 8-10 igemm.pixel / base / tap against the formulas (in-bounds flag, loaded value)
 #   slot 11    attn.step with V = 0 keeps O = 0 (gfx11 only; the composition compiles and runs)
 kernel: std_test_blocks
-language: lua
+language: jkl
 code:
   local bq, moe, igemm = jitkc.import("std.block.quant"), jitkc.import("std.block.moe"), jitkc.import("std.block.igemm")
   local F = jitkc.import("std.target").facts()

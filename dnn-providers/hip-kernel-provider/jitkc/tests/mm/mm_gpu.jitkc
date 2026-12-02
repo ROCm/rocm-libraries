@@ -4,7 +4,7 @@
 # GPU checks of the memory model (tests/test_mm.cpp): native atomics, the last-block reduction
 # (std.xwg.last_block: acq_rel counter + acquire reads), and a cross-workgroup spin wait.
 kernel: mm_gpu
-language: lua
+language: jkl
 code:
   local t = jitkc.thread_id(0)
   local wg = jitkc.block_id(0)

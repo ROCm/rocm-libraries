@@ -18,7 +18,7 @@
 # Fusion: prologue "x" on each in-image input value (padding stays zero: F2), epilogue "y" on the
 # fp32 accumulator before the single rounding to dtype.
 kernel: conv_fwd_dw_rowtile
-language: lua
+language: jkl
 code:
   local T, V = knob.dtype, knob.vec
   local KH, KW, ST, TH, TW = knob.R, knob.S, knob.stride, knob.th, knob.tw

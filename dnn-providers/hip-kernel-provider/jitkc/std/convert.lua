@@ -73,7 +73,7 @@ function M.bf16x2(lo, hi, opts)
 end
 
 -- Saturation: min(max(x, lo), hi) on floats (minnum/maxnum: a NaN x gives lo) or signed integers.
--- lo / hi: Lua numbers or device values of x's type (vectors: splatted Lua numbers).
+-- lo / hi: jkl numbers or device values of x's type (vectors: splatted jkl numbers).
 function M.sat(x, lo, hi)
   local function c(v)
     if type(v) ~= "number" then return v end

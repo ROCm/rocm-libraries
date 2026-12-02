@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.join(B, "tools"))
 from jitkc_run import capi  # noqa: E402
 
 KERNEL = """kernel: lets
-language: lua
+language: jkl
 code:
   local i = jitkc.global_id(0)
   jitkc.if_(i:lt(n), function()

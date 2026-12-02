@@ -5,7 +5,7 @@
 //   jitkc_robust_concurrency <kernels-dir> [threads=8] [rounds=3]
 //
 // Builds a job list (every kernel in <kernels-dir> with default knobs on a few targets, fused
-// variants, and jobs that fail in the Lua front end, the intrinsic table and LLVM's fatal-error
+// variants, and jobs that fail in the jkl front end, the intrinsic table and LLVM's fatal-error
 // path), compiles it once on one thread as the baseline, then runs it from N threads in three
 // modes, comparing every artifact's code object, key and metadata with the baseline:
 //   shared   one jitkcContext_t and one set of jitkcKernel_t handles for all threads
@@ -39,7 +39,7 @@ struct Job
     std::string desc; // descriptor path
     std::string target;
     std::string fusion; // "" = unfused
-    std::string inject; // Lua line injected at the top of the code section ("" = none)
+    std::string inject; // jkl line injected at the top of the code section ("" = none)
     std::string label;
 };
 
@@ -171,7 +171,7 @@ int main(int argc, char** argv)
            R"("hooks":{"y":[{"op":"mul","rhs":{"param":"scale","index":["k"]}},{"op":"gelu"}]}})",
          .inject = "",
          .label = "stencil+scale+gelu"});
-    // Failure paths run concurrently too: Lua error, budget, intrinsic table, LLVM fatal error.
+    // Failure paths run concurrently too: jkl error, budget, intrinsic table, LLVM fatal error.
     jobs.push_back({.desc = va,
                     .target = "gfx1151",
                     .fusion = "",

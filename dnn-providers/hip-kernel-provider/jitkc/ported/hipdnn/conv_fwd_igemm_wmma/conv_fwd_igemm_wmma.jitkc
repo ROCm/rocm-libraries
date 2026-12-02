@@ -18,7 +18,7 @@
 # Fragment layout (gfx11): A lane l holds row l%16, all 16 k; B lane l holds column l%16; the
 # accumulator element r is row 2r + l/16, column l%16.
 kernel: conv_fwd_igemm_wmma
-language: lua
+language: jkl
 code:
   local index = jitkc.import("std.index")
   local DT = knob.dtype                         -- (T is the filter depth param)

@@ -78,7 +78,7 @@ message(STATUS "jitkc: LLVM ${JITKC_LLVM_LIB}, comgr ${amd_comgr_DIR}")
 # - jitkc_client: the C API (compile client, worker pool, launch helpers, in-process caches,
 #   serialize/load, diagnostics), descriptors, BIR types, fusion requests, modules. Links NO LLVM.
 #   libjitkc.so is this library; a host (the HKP plugin) links it and ships jitkc-worker.
-# - jitkc_compiler: generation (Lua front end, BIR -> LLVM-C) and code generation (LLVM C API,
+# - jitkc_compiler: generation (the jkl front end, BIR -> LLVM-C) and code generation (LLVM C API,
 #   comgr link).
 #   Internal: linked only into jitkc-worker, jitkc (CLI/AOT: compiles through jitkc-worker, runs the front
 #   end alone for `jitkc bir`) and the tests.
@@ -124,7 +124,7 @@ set(JITKC_CLIENT_SOURCES
 set(JITKC_COMPILER_SOURCES
   src/core/generate.cpp
   src/core/intrinsics.cpp
-  src/front/lua_front.cpp
+  src/front/jkl_front.cpp
   src/codegen/llvm_emit.cpp
   src/codegen/backend.cpp
   src/codegen/amdgpu_metadata.cpp

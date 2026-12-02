@@ -4,7 +4,7 @@
 # jitkc-std self-test (one wave32 workgroup): each slot s writes y[s * 32 + lane] from one std helper
 # that the shipped kernels do not exercise; tests/test_std.cpp holds the expected values.
 kernel: std_selftest
-language: lua
+language: jkl
 code:
   local shuffle = jitkc.import("std.shuffle")
   local buffer = jitkc.import("std.buffer")

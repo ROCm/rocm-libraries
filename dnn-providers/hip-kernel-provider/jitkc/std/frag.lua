@@ -20,7 +20,7 @@
 --   mfma            "direct"                      C group g (4 slots) = this lane's B run of K slice g
 --                                                 (atoms with k_per_lane 4: 32x32x8, 16x16x16)
 --   (others)        error
--- "direct" converts to opts.dtype and packs; it returns a Lua list of operands (one per K slice of
+-- "direct" converts to opts.dtype and packs; it returns a jkl list of operands (one per K slice of
 -- the next product: 1 on WMMA, acc_slots / 4 on MFMA).
 -- Targets: the std.mma families. Do not use when: the tile is consumed from LDS (store it with
 -- std.epilogue.store_acc_staged instead).
@@ -44,7 +44,7 @@ end
 function M.get(F, i, j) return F.vars[i][j]:get() end
 function M.set(F, i, j, v) F.vars[i][j]:set(v) end
 
--- C[i][j] += af[i] * bf[j]; af / bf: Lua lists (0-based) of operands in the atom's operand type.
+-- C[i][j] += af[i] * bf[j]; af / bf: jkl lists (0-based) of operands in the atom's operand type.
 function M.mma(F, af, bf)
   local A = F.atom
   for i = 0, F.tm - 1 do

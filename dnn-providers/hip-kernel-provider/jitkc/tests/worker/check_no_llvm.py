@@ -12,7 +12,7 @@ and no LLD, clang or LLVM component library; on Linux it also references no LLVM
 C functions and amd_comgr_*) and defines no LLVM / lld code.
 
 Linux (readelf, ldd, nm): no libLLVM / lld / comgr / HIP runtime in its DT_NEEDED or ldd closure, no LLVM / lld /
-Lua symbol referenced or defined, and only the C API (jitkc[A-Z]*) exported.
+kernel-language interpreter (jkl) symbol referenced or defined, and only the C API (jitkc[A-Z]*) exported.
 Windows (llvm-readobj --coff-imports --coff-exports, from the ROCm SDK's lib/llvm/bin or PATH): no LLVM / lld /
 comgr / HIP runtime DLL imported, and only the C API exported. A static link of LLVM code into the DLL leaves no
 symbol table to inspect there; the import and export checks are what Windows can prove.
@@ -50,7 +50,7 @@ def check_elf(lib):
     und = [
         l
         for l in sh(["nm", "-D", "--undefined-only", lib]).splitlines()
-        if re.search(r"llvm|lld|lua_", l, re.I)
+        if re.search(r"llvm|lld|jkl_", l, re.I)
     ]
     defined = []
     for l in sh(["nm", "-D", "--defined-only", lib]).splitlines():
@@ -63,7 +63,7 @@ def check_elf(lib):
         if not C_API.match(s)
         and s not in ("_init", "_fini", "_edata", "_end", "__bss_start")
     ]
-    print("undefined LLVM/lld/Lua symbols: %d" % len(und))
+    print("undefined LLVM/lld/jkl symbols: %d" % len(und))
     print("exported symbols other than the C API: %d" % len(extra))
     if und:
         print("FAIL: LLVM symbols referenced")
@@ -120,8 +120,8 @@ def check_coff(lib, readobj):
         print("FAIL: jitkc.dll imports a GPU runtime: " + " ".join(bad))
         fail = True
     syms = re.findall(r"^\s*Symbol:\s*(\S+)", text, re.M)
-    und = [s for s in syms if re.search(r"llvm|lld|lua_", s, re.I)]
-    print("imported LLVM/lld/Lua symbols: %d" % len(und))
+    und = [s for s in syms if re.search(r"llvm|lld|jkl_", s, re.I)]
+    print("imported LLVM/lld/jkl symbols: %d" % len(und))
     if und:
         print("FAIL: LLVM symbols imported: " + " ".join(und[:10]))
         fail = True

@@ -13,7 +13,7 @@
 -- Semantics:
 --   xcd_remap(pid, G, xcds): the hardware deals consecutive workgroup ids round-robin to `xcds` XCDs;
 --     pid' = (pid % xcds) * (G / xcds) + pid / xcds gives XCD x the ids [x G/xcds, (x+1) G/xcds).
---     Needs G % xcds == 0 (put it in the descriptor's applicability). xcds == 1 (Lua): pid unchanged,
+--     Needs G % xcds == 0 (put it in the descriptor's applicability). xcds == 1 (jkl): pid unchanged,
 --     no code. The XCD count of a target: std.target facts().xcds (8 on gfx942 / gfx950).
 --   grouped(pid, p): groups of group_m tile-rows are walked column-major, so the tiles in flight share
 --     A rows and B columns in L2: first = (pid / (tiles_n group_m)) group_m, size = min(tiles_m - first,

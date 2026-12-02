@@ -74,7 +74,7 @@ function Layout:alloc(elem, extra, name)
   return jitkc.lds(elem, self.total + (extra or 0))
 end
 
--- Element offset of (r, c) in buffer `buf`. Any argument may be a Lua number or a device value.
+-- Element offset of (r, c) in buffer `buf`. Any argument may be a jkl number or a device value.
 function Layout:offset(buf, r, c)
   if self.swizzle then
     local chunks = self.cols // self.vec
@@ -89,7 +89,7 @@ end
 -- once and every fragment of a K step is that base plus a compile-time constant (which the
 -- backend folds into the ds_load offset):
 --   local fa = LA:frag_base(W, ln, wave_row0)          -- once, outside the loops
---   W:load(As, LA:frag_at(fa, buf, 16 * i, kk))        -- 16-row block i, K column kk (Lua ints)
+--   W:load(As, LA:frag_at(fa, buf, 16 * i, kk))        -- 16-row block i, K column kk (jkl ints)
 function Layout:frag_base(W, ln, row0)
   if self.swizzle then
     local row = row0 + ln.idx
@@ -245,7 +245,7 @@ function M.copy_plan(p)
 end
 
 -- Global loads of the plan's chunks from a row-major matrix: element (row0 + r) * ld + col0 + c.
--- `vt` the vector type ("vec<f16,8>"), `align` bytes (default 16). Returns a Lua list.
+-- `vt` the vector type ("vec<f16,8>"), `align` bytes (default 16). Returns a jkl list.
 function Plan:load_global(ptr, row0, ld, col0, vt, align)
   local regs = {}
   for i, e in ipairs(self.entries) do regs[i] = ptr:load((row0 + e.r) * ld + col0 + e.c, vt, align or 16) end

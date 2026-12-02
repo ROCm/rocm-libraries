@@ -24,8 +24,8 @@
 // AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
 // CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
 // IN THE SOFTWARE.
+#include "jkl/api.h"
 #include "jkl/lib.h"
-#include "jkl/lua_api.h"
 
 #include <climits>
 
@@ -38,56 +38,56 @@ namespace
 using IdxT = unsigned int;
 
 // a < b, with the comparator (argument 2) or the < operator. a and b are stack indices (negative).
-bool sortComp(lua_State* l, int a, int b)
+bool sortComp(jkl_State* l, int a, int b)
 {
-    if(lua_isnil(l, 2))
+    if(jkl_isnil(l, 2))
     {
-        return lua_compare(l, a, b, LUA_OPLT) != 0;
+        return jkl_compare(l, a, b, JKL_OPLT) != 0;
     }
-    lua_pushvalue(l, 2);
-    lua_pushvalue(l, a - 1);
-    lua_pushvalue(l, b - 2);
-    lua_call(l, 2, 1);
-    const bool res = lua_toboolean(l, -1) != 0;
-    lua_pop(l, 1);
+    jkl_pushvalue(l, 2);
+    jkl_pushvalue(l, a - 1);
+    jkl_pushvalue(l, b - 2);
+    jkl_call(l, 2, 1);
+    const bool res = jkl_toboolean(l, -1) != 0;
+    jkl_pop(l, 1);
     return res;
 }
 
 // t[i] = value at the top; t[j] = value below it; pops both.
-void set2(lua_State* l, IdxT i, IdxT j)
+void set2(jkl_State* l, IdxT i, IdxT j)
 {
-    lua_seti(l, 1, i);
-    lua_seti(l, 1, j);
+    jkl_seti(l, 1, i);
+    jkl_seti(l, 1, j);
 }
 
 // Partitions a[lo..up] around the pivot P at a[up - 1] (also on the stack top); returns P's final position.
-IdxT partition(lua_State* l, IdxT lo, IdxT up)
+IdxT partition(jkl_State* l, IdxT lo, IdxT up)
 {
     IdxT i = lo;
     IdxT j = up - 1;
     for(;;)
     {
         // repeat ++i while a[i] < P
-        while(lua_geti(l, 1, ++i), sortComp(l, -1, -2))
+        while(jkl_geti(l, 1, ++i), sortComp(l, -1, -2))
         {
             if(i == up - 1)
             {
-                luaL_error(l, "invalid order function for sorting");
+                jklL_error(l, "invalid order function for sorting");
             }
-            lua_pop(l, 1);
+            jkl_pop(l, 1);
         }
         // repeat --j while P < a[j]
-        while(lua_geti(l, 1, --j), sortComp(l, -3, -1))
+        while(jkl_geti(l, 1, --j), sortComp(l, -3, -1))
         {
             if(j < i)
             {
-                luaL_error(l, "invalid order function for sorting");
+                jklL_error(l, "invalid order function for sorting");
             }
-            lua_pop(l, 1);
+            jkl_pop(l, 1);
         }
         if(j < i)
         {
-            lua_pop(l, 1);
+            jkl_pop(l, 1);
             set2(l, up - 1, i);
             return i;
         }
@@ -95,52 +95,52 @@ IdxT partition(lua_State* l, IdxT lo, IdxT up)
     }
 }
 
-void auxSort(lua_State* l, IdxT lo, IdxT up)
+void auxSort(jkl_State* l, IdxT lo, IdxT up)
 {
     while(lo < up)
     {
         // sort a[lo], a[(lo + up) / 2] and a[up]
-        lua_geti(l, 1, lo);
-        lua_geti(l, 1, up);
+        jkl_geti(l, 1, lo);
+        jkl_geti(l, 1, up);
         if(sortComp(l, -1, -2))
         {
             set2(l, lo, up);
         }
         else
         {
-            lua_pop(l, 2);
+            jkl_pop(l, 2);
         }
         if(up - lo == 1)
         {
             break;
         }
         IdxT p = (lo + up) / 2;
-        lua_geti(l, 1, p);
-        lua_geti(l, 1, lo);
+        jkl_geti(l, 1, p);
+        jkl_geti(l, 1, lo);
         if(sortComp(l, -2, -1))
         {
             set2(l, p, lo);
         }
         else
         {
-            lua_pop(l, 1);
-            lua_geti(l, 1, up);
+            jkl_pop(l, 1);
+            jkl_geti(l, 1, up);
             if(sortComp(l, -1, -2))
             {
                 set2(l, p, up);
             }
             else
             {
-                lua_pop(l, 2);
+                jkl_pop(l, 2);
             }
         }
         if(up - lo == 2)
         {
             break;
         }
-        lua_geti(l, 1, p);
-        lua_pushvalue(l, -1);
-        lua_geti(l, 1, up - 1);
+        jkl_geti(l, 1, p);
+        jkl_pushvalue(l, -1);
+        jkl_geti(l, 1, up - 1);
         set2(l, p, up - 1);
         p = partition(l, lo, up);
         // recurse into the smaller part, loop on the larger one
@@ -159,24 +159,24 @@ void auxSort(lua_State* l, IdxT lo, IdxT up)
 
 } // namespace
 
-int tableSort(lua_State* l)
+int tableSort(jkl_State* l)
 {
-    if(lua_type(l, 1) != LUA_TTABLE)
+    if(jkl_type(l, 1) != JKL_TTABLE)
     {
-        luaL_checktype(l, 1, LUA_TTABLE);
+        jklL_checktype(l, 1, JKL_TTABLE);
     }
-    const lua_Integer n = luaL_len(l, 1);
+    const jkl_Integer n = jklL_len(l, 1);
     if(n > 1)
     {
         if(!(n < INT_MAX))
         {
-            luaL_argerror(l, 1, "array too big");
+            jklL_argerror(l, 1, "array too big");
         }
-        if(!lua_isnoneornil(l, 2))
+        if(!jkl_isnoneornil(l, 2))
         {
-            luaL_checktype(l, 2, LUA_TFUNCTION);
+            jklL_checktype(l, 2, JKL_TFUNCTION);
         }
-        lua_settop(l, 2);
+        jkl_settop(l, 2);
         auxSort(l, 1, static_cast<IdxT>(n));
     }
     return 0;

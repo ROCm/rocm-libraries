@@ -12,7 +12,7 @@
 # even on small integers (gfx1151: v_dot2_f32_f16 of (3, -3).(1, 1) gives -2^-23; WMMA results differ from
 # the integer dot product by up to ~2^-21 relative; VERIFIED(hw-test)). A lane map error is O(1).
 kernel: std_test_mma
-language: lua
+language: jkl
 code:
   local mma = jitkc.import("std.mma")
   local F = jitkc.import("std.target").facts()

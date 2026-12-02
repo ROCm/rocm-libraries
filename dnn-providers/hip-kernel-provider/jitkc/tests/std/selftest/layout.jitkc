@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 # L1 self-test (one wave): std.index, std.view, std.lds arena, std.copy (registers; DMA on CDNA), std.grid.
-#   slots 0-1   index.split / flatten round trip with device and Lua dims
+#   slots 0-1   index.split / flatten round trip with device and jkl dims
 #   slots 2-9   index.divisor: div and rem vs jitkc.udiv / urem for 4 uniform divisors (1, 7, 2^k + 1, random)
 #   slots 10-11 index.conv_in (row and in-bounds flag) vs the formula
 #   slots 12-15 view: load at (a, b, c), valid() with a negative / past-the-end coordinate, tile() limits,
@@ -11,7 +11,7 @@
 #   slots 18-19 copy.plan "regs": a padded 8 x 64 f16 tile staged and read back; slot 19 (CDNA) "dma"
 #   slots 20-21 grid.xcd_remap is a permutation; grid.grouped tile ids are a permutation
 kernel: std_test_layout
-language: lua
+language: jkl
 code:
   local index, view, lds, copy, grid = jitkc.import("std.index"), jitkc.import("std.view"), jitkc.import("std.lds"),
                                          jitkc.import("std.copy"), jitkc.import("std.grid")

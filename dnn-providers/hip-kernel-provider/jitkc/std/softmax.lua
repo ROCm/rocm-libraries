@@ -5,7 +5,7 @@
 --
 --   local softmax = jitkc.import("std.softmax")
 --   local S = softmax.online{scale = scale * LOG2E}   -- scores x become probabilities exp2(x*scale - m*scale)
---   -- per key tile, `vals` = this lane's scores (Lua list of f32, masked ones -inf):
+--   -- per key tile, `vals` = this lane's scores (jkl list of f32, masked ones -inf):
 --   local st = S:step(vals, {masked = true})          -- st.p: probabilities (same order), st.alpha: rescale
 --   S:rescale(o_acc, st)                              -- o_acc[i] (vars) *= alpha (skipped when lazy allows)
 --   local fin = S:finish()                            -- fin.l (row sum), fin.empty, fin.inv_l, fin.m
@@ -37,7 +37,7 @@ local M = {}
 M.VERSION = 1
 local NEG_INF = -math.huge
 
--- "vec<f16,8>" -> "f16", 8; anything else -> nil. Plain string ops: Lua patterns are not part of
+-- "vec<f16,8>" -> "f16", 8; anything else -> nil. Plain string ops: jkl patterns are not part of
 -- the kernel sandbox (they cannot be interrupted by the compile budget).
 local function vec_parts(t)
   if t:sub(1, 4) ~= "vec<" or t:sub(-1) ~= ">" then return nil end
@@ -85,7 +85,7 @@ function S:sum_of(vals)
   return self.shuffle.fold(vals, function(a, b) return a + b end, jitkc.const("f32", 0.0))
 end
 
--- One key tile. vals: this lane's scores (Lua list, f32; masked keys -inf). opts.masked: the tile
+-- One key tile. vals: this lane's scores (jkl list, f32; masked keys -inf). opts.masked: the tile
 -- may contain masked keys (enables the fully-masked-row guard of exp = "fma").
 -- Returns {p = probabilities (same order as vals), alpha = old-to-new scale, skip = i1 or nil}.
 function S:step(vals, opts)
@@ -142,7 +142,7 @@ function S:step(vals, opts)
   return {p = p, alpha = alpha, skip = skip}
 end
 
--- Scales accumulator vars by st.alpha (vec<f32,n> or f32 vars; a Lua list, 0- or 1-based).
+-- Scales accumulator vars by st.alpha (vec<f32,n> or f32 vars; a jkl list, 0- or 1-based).
 -- With lazy rescaling, inside a wave-uniform branch that is skipped when no row's max grew.
 function S:rescale(accs, st)
   local function body()

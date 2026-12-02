@@ -9,7 +9,7 @@
 #   slots 8-11 quant.int8_sym (amax 0 and 254) and quant.to_int8 (exact half-way-free inputs; 11: clamp_first)
 #   slots 12-15 rng.philox4x32 known answer (Random123 KAT: counter 0, key 0)
 kernel: std_test_convert
-language: lua
+language: jkl
 code:
   local convert, quant, rng = jitkc.import("std.convert"), jitkc.import("std.quant"), jitkc.import("std.rng")
   local WS = target.wave_size

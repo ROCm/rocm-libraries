@@ -50,7 +50,7 @@
 # Prologue edge steps, steady steps and epilogue edge steps are three loops, so no if/else carries the
 # accumulators (a structurized if/else keeps both branches' accumulator sets live and spills).
 kernel: conv3d_fwd_zring
-language: lua
+language: jkl
 code:
   local DT = knob.dtype
   local FZ, FY, FX = knob.fz, knob.fy, knob.fx

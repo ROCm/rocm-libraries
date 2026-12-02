@@ -1,6 +1,6 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
-// M1 gate: RMSNorm from kernels/rmsnorm (descriptor + Lua kernel file) through the public C API
+// M1 gate: RMSNorm from kernels/rmsnorm (descriptor + jkl kernel file) through the public C API
 // (JIT), across dtypes and knob variants, unfused and with an epilogue fusion request
 // (y = relu(rmsnorm(x) * scale[col])). Checks against a CPU reference.
 #include "common/error_budget.h"

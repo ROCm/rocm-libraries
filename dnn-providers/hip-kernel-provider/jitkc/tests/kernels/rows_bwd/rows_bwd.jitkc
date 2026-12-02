@@ -8,7 +8,7 @@
 # A workgroup takes rows_per_wg rows; thread t owns columns t, t + block, ... in every row, so it alone
 # updates those columns' partials (no atomics, fixed order). rows_bwd_reduce sums the partials.
 kernel: rows_bwd
-language: lua
+language: jkl
 code:
   local rows_blk = jitkc.import("std.block.rows")
   local NT, T = knob.block, knob.dtype

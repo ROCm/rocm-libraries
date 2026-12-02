@@ -32,14 +32,14 @@ bool ModuleSet::usesStd() const
 
 std::string ModuleSet::keyText() const
 {
-    // Length-prefixed fields, so no name or text can forge another entry. A module enters as its Lua
+    // Length-prefixed fields, so no name or text can forge another entry. A module enters as its jkl
     // token stream: editing a comment or the layout of a module does not re-key artifacts.
     std::string s;
     const auto field = [&](const std::string& f) { s += std::to_string(f.size()) + ":" + f; };
     for(const auto& [name, m] : found)
     {
         field(name);
-        field(luaTokenText(m.text));
+        field(jklTokenText(m.text));
     }
     for(const auto& [name, where] : missing)
     {
@@ -97,7 +97,7 @@ std::string moduleDigest(const std::string& text)
     return contentKey({text});
 }
 
-std::string luaTokenText(const std::string& c)
+std::string jklTokenText(const std::string& c)
 {
     // Lua 5.4 lexical structure: comments (-- to end of line, --[==[ ... ]==]), long strings ([==[ ... ]==]),
     // quoted strings with escapes, names, numerals, and operators (longest match). Every token is copied

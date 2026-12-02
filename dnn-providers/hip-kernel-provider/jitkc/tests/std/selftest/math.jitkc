@@ -15,7 +15,7 @@
 #   slot 9  silu       near 1e-06
 #   slots 16-19  max / min with NaN: "propagate" gives NaN, "number" the other operand
 kernel: std_test_math
-language: lua
+language: jkl
 code:
   local M = jitkc.import("std.math")
   local WS = target.wave_size

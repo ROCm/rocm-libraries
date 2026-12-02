@@ -17,7 +17,7 @@ geltanh = (
     lambda x: 0.5 * x * (1 + math.tanh(math.sqrt(2 / math.pi) * (x + 0.044715 * x**3)))
 )
 sig = lambda x: 1 / (1 + math.exp(-x))
-# name, std call (Lua, input xin), reference(x), check: ("ulps", n) or ("near", tol)
+# name, std call (jkl, input xin), reference(x), check: ("ulps", n) or ("near", tol)
 F = [
     ("exp2", "M.exp2(xin)", lambda x: 2.0**x, ("ulps", 2)),
     ("exp2_ieee", 'M.exp2(xin, "ieee")', lambda x: 2.0**x, ("ulps", 2)),
@@ -44,7 +44,7 @@ L.append(
 )
 L += [
     "kernel: std_test_math",
-    "language: lua",
+    "language: jkl",
     "code:",
     '  local M = jitkc.import("std.math")',
     "  local WS = target.wave_size",

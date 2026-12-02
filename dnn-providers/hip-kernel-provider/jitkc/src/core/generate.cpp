@@ -288,12 +288,20 @@ Stage compilePrepared(const CompileRequest& req,
     Generator gen = req.generator;
     if(!gen)
     {
-        if(language != "lua")
+        if(language == "lua")
         {
-            diag = "kernel file language '" + language + "' is not supported (lua only)";
+            // jkl is a jkl-inspired language, so jkl-era kernel files run unchanged once they say so
+            diag = "kernel file language 'lua': jitkc's kernel language is jkl (a "
+                   "source-compatible subset of "
+                   "Lua 5.4): write 'language: jkl' (kb/language/jkl.md)";
             return Stage::PARSE;
         }
-        gen = luaGenerator(*req.kernelFile, d.kernelFile);
+        if(language != "jkl")
+        {
+            diag = "kernel file language '" + language + "' is not supported (jkl only)";
+            return Stage::PARSE;
+        }
+        gen = jklGenerator(*req.kernelFile, d.kernelFile);
     }
     const auto tGen = std::chrono::steady_clock::now();
     const std::string genErr = gen(gc);
@@ -330,7 +338,7 @@ Stage compilePrepared(const CompileRequest& req,
         {
             for(const auto& [key, text] : gc.notes)
             {
-                out.bir += "note " + key + " = " + text + "\n";
+                out.bir.append("note ").append(key).append(" = ").append(text).append("\n");
             }
         }
     }
@@ -356,7 +364,7 @@ Stage compilePrepared(const CompileRequest& req,
             "large kernel: " + std::to_string(k.ops.size()) + " BIR ops (above "
             + std::to_string(ir::WARN_OPS)
             + ", LLVM's time grows faster than linearly: tens of seconds "
-              "at 60k ops of unrolled code); prefer jitkc.for_ device loops to Lua unrolling");
+              "at 60k ops of unrolled code); prefer jitkc.for_ device loops to jkl unrolling");
     }
     const desc::TargetInfo* ti = desc::findTarget(req.target);
     const uint64_t maxLane = maxScratchPerLane(*ti);

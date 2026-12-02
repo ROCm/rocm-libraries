@@ -19,7 +19,7 @@
 // std_dir, jitkc --std-dir) replaces it, and a build with -DJITKC_DEV_STD_DIR=ON defaults to the live source
 // tree. A bundle written by `jitkc hipdnn` records each module's digest (jitkc_modules/digests.json): its
 // modules then win over every other place and are used only when their text still has that digest. The
-// key hashes each module's Lua token stream (comments and layout do not re-key) plus the std version.
+// key hashes each module's jkl token stream (comments and layout do not re-key) plus the std version.
 #pragma once
 
 #include <map>
@@ -61,7 +61,7 @@ struct ModuleSet
     // directory has none). Part of the key when a std module is imported.
     std::string stdVersion;
     bool usesStd() const;
-    // Canonical text of the set for the content key: every name with its Lua token stream (comments and
+    // Canonical text of the set for the content key: every name with its jkl token stream (comments and
     // whitespace removed) or "missing", and the std version when std is used.
     std::string keyText() const;
 };
@@ -75,9 +75,9 @@ const std::string* embeddedStdFile(const std::string& rel);
 // Names of every embedded file, sorted.
 std::vector<std::string> embeddedStdFiles();
 
-// A Lua chunk's token stream: tokens separated by single spaces, comments and layout dropped, strings
+// A jkl chunk's token stream: tokens separated by single spaces, comments and layout dropped, strings
 // verbatim. Two texts that differ only in comments or whitespace give the same stream.
-std::string luaTokenText(const std::string& code);
+std::string jklTokenText(const std::string& code);
 
 // Digest of a module text (metadata "digest", bundle digests.json).
 std::string moduleDigest(const std::string& text);

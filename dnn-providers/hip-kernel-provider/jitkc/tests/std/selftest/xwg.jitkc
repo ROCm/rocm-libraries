@@ -12,7 +12,7 @@
 #   slot 8-9 block.moe.entry (uniform table entry with a range fact), block.moe.count (atomic counters)
 #   slot 10  a named std.lds layout; mma.publish writes the atom's lane maps as a note
 kernel: std_test_xwg
-language: lua
+language: jkl
 code:
   local xwg, tiles, sched = jitkc.import("std.xwg"), jitkc.import("std.tiles"), jitkc.import("std.sched")
   local F = jitkc.import("std.target").facts()

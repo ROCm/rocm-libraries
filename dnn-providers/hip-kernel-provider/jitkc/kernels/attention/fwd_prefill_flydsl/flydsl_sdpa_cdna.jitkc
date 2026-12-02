@@ -29,7 +29,7 @@
 # key-padding mask unless kv_align; per-batch lengths with padded-row fill, packed (THD)
 # sequences; GQA/MQA with V's own group; LSE through its own strides.
 kernel: flydsl_sdpa_cdna
-language: lua
+language: jkl
 code:
   -- ================================================================ traits
   -- FlyDSL's _make_flash_attn_generic_traits for this knob vector and target.

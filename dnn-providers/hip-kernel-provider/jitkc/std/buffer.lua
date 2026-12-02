@@ -40,7 +40,7 @@ function M.masked(off, ok)
   return jitkc.select(ok, off, jitkc.const("i32", M.OOB))
 end
 
--- "vec<f16,8>" -> "f16", 8; anything else -> nil. Plain string ops: Lua patterns are not part of
+-- "vec<f16,8>" -> "f16", 8; anything else -> nil. Plain string ops: jkl patterns are not part of
 -- the kernel sandbox (they cannot be interrupted by the compile budget).
 local function vec_parts(t)
   if t:sub(1, 4) ~= "vec<" or t:sub(-1) ~= ">" then return nil end
@@ -63,7 +63,7 @@ local Resource = {}
 Resource.__index = Resource
 
 -- buffer.resource(base, nbytes [, opts]): base a ptr<T,global> device value, nbytes an i32 or i64
--- device value (or Lua integer). Stride 0 (raw buffer). opts: flags, pointee (see the header).
+-- device value (or jkl integer). Stride 0 (raw buffer). opts: flags, pointee (see the header).
 -- r.rsrc is the resource pointer, for intrinsics this module does not wrap.
 function M.resource(base, nbytes, opts)
   local o = opts or {}
@@ -89,7 +89,7 @@ function M.resource(base, nbytes, opts)
 end
 
 -- Loads `t` (default "vec<i32,4>") at byte offset `off` (+ `soff`).
--- soff (optional): a wave-uniform byte offset (Lua number or uniform device value, e.g. a K-loop
+-- soff (optional): a wave-uniform byte offset (jkl number or uniform device value, e.g. a K-loop
 -- step) that goes to the instruction's scalar SOFFSET operand, so a loop-invariant per-lane `off`
 -- needs no per-iteration VALU. Range checking applies to off + soff.
 function Resource:load(off, t, soff)
@@ -112,7 +112,7 @@ function Resource:store_elem(off, v)
 end
 
 -- Direct buffer -> LDS load (buffer_load_dword ... lds; CDNA only, jitkc.require elsewhere): `bytes`
--- (Lua 1, 2, 4; also 12 or 16 on gfx950) per lane from byte offset `off` (+ `soff`) into LDS at
+-- (jkl 1, 2, 4; also 12 or 16 on gfx950) per lane from byte offset `off` (+ `soff`) into LDS at
 -- `lds` (a ptr<_,lds>; the hardware writes lane i's bytes at lds + M0-relative i * bytes, so `lds`
 -- must be wave-uniform: readfirstlane it). No VGPR is written; the data lands asynchronously and a
 -- wait on vmcnt (jitkc.barrier() or an explicit s.waitcnt) makes it visible.

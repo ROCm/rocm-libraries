@@ -5,8 +5,8 @@
 --
 --   local attn = jitkc.import("std.block.attn")
 --   local S = jitkc.import("std.softmax").online{scale = sm_scale * LOG2E}
---   -- per KV tile: s_vals = this lane's S^T = K Q^T scores (Lua list of the 8 f32 slots of each key block),
---   -- o = Lua list of jitkc.var accumulators (O^T fragments), v = Lua list of V^T A-operand fragments
+--   -- per KV tile: s_vals = this lane's S^T = K Q^T scores (jkl list of the 8 f32 slots of each key block),
+--   -- o = jkl list of jitkc.var accumulators (O^T fragments), v = jkl list of V^T A-operand fragments
 --   attn.step{atom = W, ln = ln, softmax = S, s = s_vals, o = o, v = v, masked = true, via = "perm"}
 --   local fin = S:finish()          -- then scale O by fin.inv_l in the epilogue (std.epilogue)
 --

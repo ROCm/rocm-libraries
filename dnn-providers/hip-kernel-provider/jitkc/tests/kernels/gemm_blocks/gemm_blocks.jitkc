@@ -5,7 +5,7 @@
 # main loop (std.block.gemm: std.copy plans, std.lds layouts, std.pipeline.kloop), a grouped raster
 # (std.grid) and split-K ranges (std.tiles). The same source runs on WMMA (gfx11, gfx12) and MFMA (CDNA).
 kernel: gemm_blocks
-language: lua
+language: jkl
 code:
   local mma, gemm = jitkc.import("std.mma"), jitkc.import("std.block.gemm")
   local grid, tiles = jitkc.import("std.grid"), jitkc.import("std.tiles")

@@ -9,7 +9,7 @@
 #   slot 11      reduce.block max (identity -inf), slots 12-13 reduce.block_n (2 values), slot 14 lanes()
 #   slots 20-26  std.shuffle: swizzle xor 5, from_lane(WS-1-lane), ballot lo/hi, readfirstlane, reduce
 kernel: std_test_reduce
-language: lua
+language: jkl
 code:
   local reduce, shuffle = jitkc.import("std.reduce"), jitkc.import("std.shuffle")
   local WS = target.wave_size

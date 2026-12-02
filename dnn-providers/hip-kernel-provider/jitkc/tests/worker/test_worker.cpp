@@ -150,7 +150,7 @@ struct Res
     double ms = 0;
 };
 
-// Compiles a descriptor file (or, with `extra`, its text plus a trailing Lua comment: same kernel,
+// Compiles a descriptor file (or, with `extra`, its text plus a trailing jkl comment: same kernel,
 // another content key).
 Res compileDesc(jitkcContext_t* ctx,
                 const std::string& desc,
@@ -762,7 +762,7 @@ int testConcurrency(int threads, int rounds)
     jobs.push_back({.desc = desc("vadd/vadd.jitkcd.json"),
                     .target = "gfx1151",
                     .extra = "x\nerror('boom')",
-                    .emit = 0}); // fails in Lua: Generate
+                    .emit = 0}); // fails in jkl: Generate
     const std::vector<Res> want = inProcessResults(jobs);
     if(want.size() != jobs.size())
     {

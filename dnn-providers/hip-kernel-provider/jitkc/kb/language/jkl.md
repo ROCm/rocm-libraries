@@ -19,7 +19,7 @@ Both run the same front end (`lua_front.cpp`). They give the same BIR, the same 
 diagnostics, the same code objects and the same content keys for every kernel source in the tree, on every target.
 the adoption gate checks this; see [Evidence](#evidence).
 
-A kernel file still says `language: lua`. That header value names the kernel language for both implementations,
+A kernel file still says `language: jkl`. That header value names the kernel language for both implementations,
 and it is part of each kernel's content key, so changing it would re-key every artifact.
 
 ## What jitkc code uses

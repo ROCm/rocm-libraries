@@ -15,10 +15,10 @@
 --
 -- Semantics:
 --   offset(c) = sum c_i * stride_i, in `index` arithmetic: "i64" (default; coordinates and strides are
---   widened with :cast("i64"); Lua numbers fold) or "i32" (caller guarantees no overflow; cheaper).
---   Compile-time parts stay Lua numbers: a Lua coordinate times a Lua stride folds into the immediate.
+--   widened with :cast("i64"); jkl numbers fold) or "i32" (caller guarantees no overflow; cheaper).
+--   Compile-time parts stay jkl numbers: a jkl coordinate times a jkl stride folds into the immediate.
 --   valid(c): every device coordinate compared unsigned against its extent (a negative coordinate is
---   out of range); Lua coordinates are checked at compile time when the extent is a Lua number too.
+--   out of range); jkl coordinates are checked at compile time when the extent is a jkl number too.
 --   tile(o, sizes): a view at ptr + offset(o) with dims = sizes and `limit` = parent dims - o (device):
 --   valid() on a tile tests the parent's bounds, so tails mask themselves.
 --   resource(): bytes = (sum (dims_i - 1) stride_i + 1) * element bytes (0 when any dim is 0), as an

@@ -3,7 +3,7 @@
 
 # std.target self-test: the derived facts agree with the compiler's target table, and std.version's pin.
 kernel: std_test_target
-language: lua
+language: jkl
 code:
   local F = jitkc.import("std.target").facts()
   local V = jitkc.import("std.version")

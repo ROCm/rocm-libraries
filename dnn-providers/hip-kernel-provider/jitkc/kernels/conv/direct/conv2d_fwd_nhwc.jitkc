@@ -7,7 +7,7 @@
 # positions stay zero (the hook gets the in-bounds predicate). Epilogue hook "y" runs on the
 # f32 accumulator before conversion to the output type.
 kernel: conv2d_fwd_nhwc
-language: lua
+language: jkl
 code:
   local T, V = knob.dtype, knob.vec
   local VT = V > 1 and ("vec<" .. T .. "," .. V .. ">") or T

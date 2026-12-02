@@ -32,7 +32,7 @@ constexpr int64_t MAX_ALIGN = 1 << 16; // explicit load/store/param alignment, b
 // - an adversarial dependent select chain takes 11 s at 16k ops, 72 s at 32k, 418 s at 64k.
 // Every compile (the C API's and jitkc's) runs in the compile worker, where the per-request deadline
 // (120 s) bounds time and the 4 GiB address-space cap bounds memory (about 5 KB per op: some 800k ops).
-// The op cap only keeps a runaway Lua unroll from building an IR the worker cannot hold; it sits at
+// The op cap only keeps a runaway jkl unroll from building an IR the worker cannot hold; it sits at
 // 262,144, 1.7x the largest of those modules. Code that cannot finish inside the deadline fails as a timeout,
 // which the negative cache then remembers. The front end alone (jitkc bir) uses the same cap.
 constexpr size_t MAX_OPS = 262144;
@@ -575,7 +575,7 @@ public:
     void endRepeat(Value* done);
     // A static LDS array (a module global). name: "" = named by allocation order; else an identifier
     // (letter first, up to 64 chars) unique in the kernel. Allowed anywhere (if/for bodies, device
-    // functions): where it is called only decides when the Lua code runs, never the array's identity.
+    // functions): where it is called only decides when the jkl code runs, never the array's identity.
     Value* ldsAlloc(Scalar elem, int64_t count, const std::string& name = "");
     Value* varAlloc(Type t);
     Value* vecSplat(Value* s, uint32_t lanes);
@@ -636,7 +636,7 @@ public:
     void ret();
 
     void setWorkgroupSize(uint32_t x, uint32_t y, uint32_t z);
-    // Called for every new op and value to stamp its source location (e.g. the Lua front end
+    // Called for every new op and value to stamp its source location (e.g. the jkl front end
     // returns the kernel file line that is executing). Diagnostics quote it.
     void setLocationProvider(std::function<std::string()> f)
     {

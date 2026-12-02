@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Diagnostics regression kernel; check_diagnostics.py asserts its line numbers (append new cases at the end).
 kernel: diag
-language: lua
+language: jkl
 code:
   local i = jitkc.thread_id(0)
   local c = knob.case

@@ -99,8 +99,8 @@ MUTATIONS = [
     (
         "error() positions at level 2",
         "capi.cpp",
-        "    luaL_where(l, 1);\n    lua_pushvfstring(l, fmt, argp);",
-        "    luaL_where(l, 2);\n    lua_pushvfstring(l, fmt, argp);",
+        "    jklL_where(l, 1);\n    jkl_pushvfstring(l, fmt, argp);",
+        "    jklL_where(l, 2);\n    jkl_pushvfstring(l, fmt, argp);",
     ),
     (
         "integer for loops ignore the step in the count",
@@ -111,8 +111,8 @@ MUTATIONS = [
     (
         "select('#') counts the selector",
         "lib_base.cpp",
-        "        lua_pushinteger(l, n - 1);",
-        "        lua_pushinteger(l, n);",
+        "        jkl_pushinteger(l, n - 1);",
+        "        jkl_pushinteger(l, n);",
     ),
     ("method argument numbers count self", "capi.cpp", "        --arg;\n", "\n"),
     (

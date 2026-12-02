@@ -584,7 +584,7 @@ Op* Builder::newOp(OpKind kind, bool inRegion)
     if(_k.ops.size() == MAX_OPS)
     {
         fail("kernel too large: more than " + std::to_string(MAX_OPS) + " BIR ops"
-             + " (a Lua loop is unrolling too much; use jitkc.for_ for device loops)");
+             + " (a jkl loop is unrolling too much; use jitkc.for_ for device loops)");
     }
     auto op = std::make_unique<Op>();
     op->kind = kind;

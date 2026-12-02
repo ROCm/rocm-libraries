@@ -1,14 +1,14 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
-// Lua front end: runs a kernel file's code section in a sandboxed Lua state that sees the
-// descriptor's params as globals, the knob values as `knob`, target facts as `target`, and the
-// `jitkc` builder module. Lua control flow runs at compile time; device control flow is jitkc.if_ /
-// jitkc.for_. The front end is internal to jitkc: kernels never see the Lua C API.
+// The front end: runs a kernel file's code section (jkl, kb/language/jkl.md) in a sandboxed interpreter state that
+// sees the descriptor's params as globals, the knob values as `knob`, target facts as `target`, and the `jitkc`
+// builder module. jkl control flow runs at compile time; device control flow is jitkc.if_ / jitkc.for_. The front
+// end is internal to jitkc: kernels never see the embedding API.
 #include "core/compiler.h"
 
 // Kernel code runs on jkl (src/jkl, kb/language/jkl.md). Errors unwind as C++ exceptions, so the destructors of
 // the C++ locals in the jitkc.* functions below run when a kernel error is raised.
-#include "jkl/lua_api.h"
+#include "jkl/api.h"
 
 #include <algorithm>
 #include <array>
@@ -35,7 +35,7 @@ using namespace jitkc::ir;
 const char* kValueMT = "jitkc.Value";
 const char* kVarMT = "jitkc.Var";
 
-struct LuaGen
+struct FrontGen
 {
     GenContext* gc;
     std::string error; // first error raised through the builder
@@ -43,107 +43,107 @@ struct LuaGen
     std::vector<std::string> importing; // modules being loaded, outermost first (cycle detection)
 };
 
-LuaGen* gen(lua_State* l)
+FrontGen* gen(jkl_State* l)
 {
-    lua_getfield(l, LUA_REGISTRYINDEX, "jitkc.gen");
-    auto* g = static_cast<LuaGen*>(lua_touserdata(l, -1));
-    lua_pop(l, 1);
+    jkl_getfield(l, JKL_REGISTRYINDEX, "jitkc.gen");
+    auto* g = static_cast<FrontGen*>(jkl_touserdata(l, -1));
+    jkl_pop(l, 1);
     return g;
 }
-Builder& currentBuilder(lua_State* l)
+Builder& currentBuilder(jkl_State* l)
 {
     return gen(l)->gc->b;
 }
 
-// Raises a Lua error if the builder has failed, so the error points at the kernel line.
-void checkBuilder(lua_State* l)
+// Raises a jkl error if the builder has failed, so the error points at the kernel line.
+void checkBuilder(jkl_State* l)
 {
     if(!currentBuilder(l).ok())
     {
-        luaL_error(l, "%s", currentBuilder(l).error().c_str());
+        jklL_error(l, "%s", currentBuilder(l).error().c_str());
     }
 }
 
-void pushValue(lua_State* l, Value* v)
+void pushValue(jkl_State* l, Value* v)
 {
-    auto** ud = static_cast<Value**>(lua_newuserdatauv(l, sizeof(Value*), 0));
+    auto** ud = static_cast<Value**>(jkl_newuserdatauv(l, sizeof(Value*), 0));
     *ud = v;
-    luaL_setmetatable(l, kValueMT);
+    jklL_setmetatable(l, kValueMT);
 }
 
-Value* toValueOrNull(lua_State* l, int idx)
+Value* toValueOrNull(jkl_State* l, int idx)
 {
-    if(auto** ud = static_cast<Value**>(luaL_testudata(l, idx, kValueMT)))
+    if(auto** ud = static_cast<Value**>(jklL_testudata(l, idx, kValueMT)))
     {
         return *ud;
     }
     return nullptr;
 }
 
-// The device value at idx, or a Lua error naming what was passed instead. Methods and
+// The device value at idx, or a jkl error naming what was passed instead. Methods and
 // metamethods can be reached with any receiver (`local f = v.type; f(5)`), so none may assume one.
-Value* checkValue(lua_State* l, int idx, const char* what)
+Value* checkValue(jkl_State* l, int idx, const char* what)
 {
     if(Value* v = toValueOrNull(l, idx))
     {
         return v;
     }
-    luaL_error(l, "%s: expected a device value, got %s", what, luaL_typename(l, idx));
+    jklL_error(l, "%s: expected a device value, got %s", what, jklL_typename(l, idx));
     return nullptr;
 }
 
 // Integer argument in [lo, hi] (optional when def is given); no silent truncation to int/uint32.
-int64_t intArg(lua_State* l,
+int64_t intArg(jkl_State* l,
                int idx,
                int64_t lo,
                int64_t hi,
                const char* what,
                std::optional<int64_t> def = std::nullopt)
 {
-    const int64_t v = def && lua_isnoneornil(l, idx) ? *def : luaL_checkinteger(l, idx);
+    const int64_t v = def && jkl_isnoneornil(l, idx) ? *def : jklL_checkinteger(l, idx);
     if(v < lo || v > hi)
     {
-        luaL_error(l,
+        jklL_error(l,
                    "%s: %I is out of range [%I, %I]",
                    what,
-                   static_cast<lua_Integer>(v),
-                   static_cast<lua_Integer>(lo),
-                   static_cast<lua_Integer>(hi));
+                   static_cast<jkl_Integer>(v),
+                   static_cast<jkl_Integer>(lo),
+                   static_cast<jkl_Integer>(hi));
     }
     return v;
 }
 
-Type parseTypeArg(lua_State* l, int idx)
+Type parseTypeArg(jkl_State* l, int idx)
 {
-    const char* s = luaL_checkstring(l, idx);
+    const char* s = jklL_checkstring(l, idx);
     auto t = parseType(s);
     if(!t)
     {
-        luaL_error(
+        jklL_error(
             l, "unknown type '%s' (use f16, bf16, f32, i32, vec<f16,8>, ptr<f32,global>, ...)", s);
     }
     return *t;
 }
 
-// Converts a Lua value to an IR value of type `like` (numbers become constants of that type).
-Value* toValue(lua_State* l, int idx, const Type* like)
+// Converts a jkl value to an IR value of type `like` (numbers become constants of that type).
+Value* toValue(jkl_State* l, int idx, const Type* like)
 {
     if(Value* v = toValueOrNull(l, idx))
     {
         return v;
     }
-    if(lua_isboolean(l, idx))
+    if(jkl_isboolean(l, idx))
     {
-        return currentBuilder(l).constInt(Type::scalarTy(Scalar::I1), lua_toboolean(l, idx));
+        return currentBuilder(l).constInt(Type::scalarTy(Scalar::I1), jkl_toboolean(l, idx));
     }
-    if(lua_isnumber(l, idx) != 0)
+    if(jkl_isnumber(l, idx) != 0)
     {
         Type t = Type::scalarTy(Scalar::F32);
         if(like != nullptr)
         {
             t = *like;
         }
-        else if(lua_isinteger(l, idx) != 0)
+        else if(jkl_isinteger(l, idx) != 0)
         {
             t = Type::scalarTy(Scalar::I32);
         }
@@ -153,32 +153,32 @@ Value* toValue(lua_State* l, int idx, const Type* like)
         }
         if(t.isFloatElem())
         {
-            return currentBuilder(l).constFloat(t, lua_tonumber(l, idx));
+            return currentBuilder(l).constFloat(t, jkl_tonumber(l, idx));
         }
-        if(lua_isinteger(l, idx) == 0)
+        if(jkl_isinteger(l, idx) == 0)
         {
-            luaL_error(l,
+            jklL_error(l,
                        "number %f used where an integer of type %s is needed",
-                       lua_tonumber(l, idx),
+                       jkl_tonumber(l, idx),
                        t.str().c_str());
         }
-        return currentBuilder(l).constInt(t, lua_tointeger(l, idx));
+        return currentBuilder(l).constInt(t, jkl_tointeger(l, idx));
     }
-    luaL_error(l, "expected a device value or number, got %s", luaL_typename(l, idx));
+    jklL_error(l, "expected a device value or number, got %s", jklL_typename(l, idx));
     return nullptr;
 }
 
-// The source line being executed ("vector_add.jitkc:12"), or "" when no Lua frame is active.
+// The source line being executed ("vector_add.jitkc:12"), or "" when no jkl frame is active.
 // Stamped on every IR op and value, and used to prefix print(). When the innermost line is in an
 // imported module, the kernel line that (indirectly) called it comes first:
 // "vadd.jitkc:93 via std/wmma.lua:40".
-std::string kernelLocation(lua_State* l)
+std::string kernelLocation(jkl_State* l)
 {
-    lua_Debug ar;
+    jkl_Debug ar;
     std::string inner;
-    for(int level = 0; lua_getstack(l, level, &ar) != 0; ++level)
+    for(int level = 0; jkl_getstack(l, level, &ar) != 0; ++level)
     {
-        if(lua_getinfo(l, "Sl", &ar) == 0)
+        if(jkl_getinfo(l, "Sl", &ar) == 0)
         {
             break;
         }
@@ -221,7 +221,7 @@ const Type* promotionType(const Value* a, const Value* b)
 }
 
 // Binary op with number promotion against the other operand's type.
-int binop(lua_State* l, OpKind k, bool isUnsigned = false)
+int binop(jkl_State* l, OpKind k, bool isUnsigned = false)
 {
     Value* a = toValueOrNull(l, 1);
     Value* b = toValueOrNull(l, 2);
@@ -234,44 +234,44 @@ int binop(lua_State* l, OpKind k, bool isUnsigned = false)
     return 1;
 }
 
-int lAdd(lua_State* l)
+int lAdd(jkl_State* l)
 {
     return binop(l, OpKind::ADD);
 }
-int lSub(lua_State* l)
+int lSub(jkl_State* l)
 {
     return binop(l, OpKind::SUB);
 }
-int lMul(lua_State* l)
+int lMul(jkl_State* l)
 {
     return binop(l, OpKind::MUL);
 }
-int lDiv(lua_State* l)
+int lDiv(jkl_State* l)
 {
     return binop(l, OpKind::DIV);
 }
-int lMod(lua_State* l)
+int lMod(jkl_State* l)
 {
     return binop(l, OpKind::REM);
 }
 // a // b on integer device values is IR div: it truncates toward zero like C (-7 // 2 == -3 on
-// the device), unlike Lua's floor division of numbers. On floats it is an error, since Lua's
+// the device), unlike jkl's floor division of numbers. On floats it is an error, since jkl's
 // `//` promises a floor that `/` does not give.
-int lIdiv(lua_State* l)
+int lIdiv(jkl_State* l)
 {
     Value* a = toValueOrNull(l, 1);
     Value* b = toValueOrNull(l, 2);
     if((a == nullptr) && (b == nullptr))
     {
-        return luaL_error(l,
+        return jklL_error(l,
                           "'//': expected a device value, got %s and %s",
-                          luaL_typename(l, 1),
-                          luaL_typename(l, 2));
+                          jklL_typename(l, 1),
+                          jklL_typename(l, 2));
     }
     const Type& t = (a != nullptr) ? a->type : b->type;
     if(t.isFloatElem())
     {
-        return luaL_error(
+        return jklL_error(
             l,
             "'//' on a %s device value: use '/' (and jitkc.floor if you need a floor)",
             t.str().c_str());
@@ -279,39 +279,39 @@ int lIdiv(lua_State* l)
     return binop(l, OpKind::DIV);
 }
 // Unsigned integer forms: jitkc.udiv(a, b), jitkc.urem(a, b), jitkc.ushr(a, b) (logical shift).
-int bUdiv(lua_State* l)
+int bUdiv(jkl_State* l)
 {
     return binop(l, OpKind::DIV, true);
 }
-int bUrem(lua_State* l)
+int bUrem(jkl_State* l)
 {
     return binop(l, OpKind::REM, true);
 }
-int bUshr(lua_State* l)
+int bUshr(jkl_State* l)
 {
     return binop(l, OpKind::SHR, true);
 }
-int lBand(lua_State* l)
+int lBand(jkl_State* l)
 {
     return binop(l, OpKind::AND);
 }
-int lBor(lua_State* l)
+int lBor(jkl_State* l)
 {
     return binop(l, OpKind::OR);
 }
-int lBxor(lua_State* l)
+int lBxor(jkl_State* l)
 {
     return binop(l, OpKind::XOR);
 }
-int lShl(lua_State* l)
+int lShl(jkl_State* l)
 {
     return binop(l, OpKind::SHL);
 }
-int lShr(lua_State* l)
+int lShr(jkl_State* l)
 {
     return binop(l, OpKind::SHR);
 }
-int lUnm(lua_State* l)
+int lUnm(jkl_State* l)
 {
     Value* r = currentBuilder(l).unary(OpKind::NEG, toValue(l, 1, nullptr));
     checkBuilder(l);
@@ -319,7 +319,7 @@ int lUnm(lua_State* l)
     return 1;
 }
 
-int cmpop(lua_State* l, CmpPred p, bool isUnsigned = false)
+int cmpop(jkl_State* l, CmpPred p, bool isUnsigned = false)
 {
     Value* a = toValueOrNull(l, 1);
     Value* b = toValueOrNull(l, 2);
@@ -329,90 +329,90 @@ int cmpop(lua_State* l, CmpPred p, bool isUnsigned = false)
     pushValue(l, r);
     return 1;
 }
-int lLt(lua_State* l)
+int lLt(jkl_State* l)
 {
     return cmpop(l, CmpPred::LT);
 }
-int lLe(lua_State* l)
+int lLe(jkl_State* l)
 {
     return cmpop(l, CmpPred::LE);
 }
-int lGt(lua_State* l)
+int lGt(jkl_State* l)
 {
     return cmpop(l, CmpPred::GT);
 }
-int lGe(lua_State* l)
+int lGe(jkl_State* l)
 {
     return cmpop(l, CmpPred::GE);
 }
-int lEq(lua_State* l)
+int lEq(jkl_State* l)
 {
     return cmpop(l, CmpPred::EQ);
 }
-int lNe(lua_State* l)
+int lNe(jkl_State* l)
 {
     return cmpop(l, CmpPred::NE);
 }
-int lUlt(lua_State* l)
+int lUlt(jkl_State* l)
 {
     return cmpop(l, CmpPred::LT, true);
 }
-int lUle(lua_State* l)
+int lUle(jkl_State* l)
 {
     return cmpop(l, CmpPred::LE, true);
 }
-int lUgt(lua_State* l)
+int lUgt(jkl_State* l)
 {
     return cmpop(l, CmpPred::GT, true);
 }
-int lUge(lua_State* l)
+int lUge(jkl_State* l)
 {
     return cmpop(l, CmpPred::GE, true);
 }
 
-// Lua's relational operators must return a Lua boolean, so they cannot build a device compare.
+// jkl's relational operators must return a jkl boolean, so they cannot build a device compare.
 // Without these, `a == b` silently compares object identity; `a < b` gave a cryptic error.
-// Note Lua only consults __eq when both sides are device values: `v == 3` is always false and
+// Note jkl only consults __eq when both sides are device values: `v == 3` is always false and
 // `v == v` always true without reaching here.
-int lEqMeta(lua_State* l)
+int lEqMeta(jkl_State* l)
 {
-    return luaL_error(l,
-                      "'==' / '~=' on device values compares Lua object identity: use a:eq(b) / "
+    return jklL_error(l,
+                      "'==' / '~=' on device values compares object identity: use a:eq(b) / "
                       "a:ne(b) (or jitkc.eq / jitkc.ne) for device comparisons");
 }
-int lLtMeta(lua_State* l)
+int lLtMeta(jkl_State* l)
 {
-    return luaL_error(
+    return jklL_error(
         l,
         "'<' / '>' on device values: use a:lt(b) / a:gt(b) (or jitkc.lt / jitkc.gt) for "
         "device comparisons");
 }
-int lLeMeta(lua_State* l)
+int lLeMeta(jkl_State* l)
 {
-    return luaL_error(
+    return jklL_error(
         l,
         "'<=' / '>=' on device values: use a:le(b) / a:ge(b) (or jitkc.le / jitkc.ge) "
         "for device comparisons");
 }
 
 // ptr[i] -> load; ptr[i] = v -> store. String keys are methods.
-int lValueIndex(lua_State* l)
+int lValueIndex(jkl_State* l)
 {
-    if(lua_type(l, 2) == LUA_TSTRING)
+    if(jkl_type(l, 2) == JKL_TSTRING)
     {
-        luaL_getmetatable(l, kValueMT);
-        lua_getfield(l, -1, "methods");
-        lua_getfield(l, -1, lua_tostring(l, 2));
-        if(lua_isnil(l, -1))
+        jklL_getmetatable(l, kValueMT);
+        jkl_getfield(l, -1, "methods");
+        jkl_getfield(l, -1, jkl_tostring(l, 2));
+        if(jkl_isnil(l, -1))
         {
-            return luaL_error(l, "device value has no method '%s'", lua_tostring(l, 2));
+            return jklL_error(l, "device value has no method '%s'", jkl_tostring(l, 2));
         }
         return 1;
     }
     Value* p = checkValue(l, 1, "indexing");
     if(!p->type.isPointer())
     {
-        return luaL_error(l, "indexing a non-pointer value of type %s", p->type.str().c_str());
+        return jklL_error(l, "indexing a non-pointer value of type %s", p->type.str().c_str());
     }
     Value* at = currentBuilder(l).ptrAdd(p, toValue(l, 2, nullptr));
     const Type et = p->type.elementType();
@@ -422,12 +422,12 @@ int lValueIndex(lua_State* l)
     return 1;
 }
 
-int lValueNewindex(lua_State* l)
+int lValueNewindex(jkl_State* l)
 {
     Value* p = checkValue(l, 1, "store");
     if(!p->type.isPointer())
     {
-        return luaL_error(
+        return jklL_error(
             l, "storing through a non-pointer value of type %s", p->type.str().c_str());
     }
     const Type et = p->type.elementType();
@@ -442,42 +442,42 @@ int lValueNewindex(lua_State* l)
     return 0;
 }
 
-int lValueTostring(lua_State* l)
+int lValueTostring(jkl_State* l)
 {
     Value* v = checkValue(l, 1, "tostring");
-    lua_pushfstring(l, "<%%%d : %s>", static_cast<int>(v->id), v->type.str().c_str());
+    jkl_pushfstring(l, "<%%%d : %s>", static_cast<int>(v->id), v->type.str().c_str());
     return 1;
 }
 
 // ---- methods
 
-int mType(lua_State* l)
+int mType(jkl_State* l)
 {
-    lua_pushstring(l, checkValue(l, 1, "type")->type.str().c_str());
+    jkl_pushstring(l, checkValue(l, 1, "type")->type.str().c_str());
     return 1;
 }
-int mCast(lua_State* l)
+int mCast(jkl_State* l)
 {
     Value* r = currentBuilder(l).cast(toValue(l, 1, nullptr), parseTypeArg(l, 2));
     checkBuilder(l);
     pushValue(l, r);
     return 1;
 }
-int mUcast(lua_State* l)
+int mUcast(jkl_State* l)
 {
     Value* r = currentBuilder(l).ucast(toValue(l, 1, nullptr), parseTypeArg(l, 2));
     checkBuilder(l);
     pushValue(l, r);
     return 1;
 }
-int mBitcast(lua_State* l)
+int mBitcast(jkl_State* l)
 {
     Value* r = currentBuilder(l).bitcast(toValue(l, 1, nullptr), parseTypeArg(l, 2));
     checkBuilder(l);
     pushValue(l, r);
     return 1;
 }
-int mAt(lua_State* l)
+int mAt(jkl_State* l)
 {
     Value* r = currentBuilder(l).ptrAdd(toValue(l, 1, nullptr), toValue(l, 2, nullptr));
     checkBuilder(l);
@@ -487,14 +487,14 @@ int mAt(lua_State* l)
 // p:gep(T, i1, i2, ...): LLVM's multi-index getelementptr over the aggregate type T ("[64 x [72 x f16]]",
 // "vec<f32,4>", "f16"); numbers become i32 indices. Wrap in jitkc.ir_flags("inbounds"[,"nuw"]) for the
 // GEP's no-wrap flags. Returns a pointer to T's innermost scalar.
-int mGep(lua_State* l)
+int mGep(jkl_State* l)
 {
     Value* p = checkValue(l, 1, "gep");
-    const char* t = luaL_checkstring(l, 2);
-    const int n = lua_gettop(l);
+    const char* t = jklL_checkstring(l, 2);
+    const int n = jkl_gettop(l);
     if(n < 3)
     {
-        return luaL_error(l, "gep: needs at least one index");
+        return jklL_error(l, "gep: needs at least one index");
     }
     const Type i32 = Type::scalarTy(Scalar::I32);
     std::vector<Value*> idx;
@@ -509,7 +509,7 @@ int mGep(lua_State* l)
 }
 // ---- memory model: ordered atomics, fences, atomic loads/stores, spin loops, waits
 
-Ordering parseOrder(lua_State* l, const std::string& o, const char* what)
+Ordering parseOrder(jkl_State* l, const std::string& o, const char* what)
 {
     if(o == "relaxed" || o == "monotonic")
     {
@@ -531,12 +531,12 @@ Ordering parseOrder(lua_State* l, const std::string& o, const char* what)
     {
         return Ordering::SEQ_CST;
     }
-    luaL_error(
+    jklL_error(
         l, "%s: unknown order '%s' (relaxed, acquire, release, acq_rel, seq_cst)", what, o.c_str());
     return Ordering::MONOTONIC;
 }
 
-SyncScope parseScope(lua_State* l, const std::string& sc, const char* what)
+SyncScope parseScope(jkl_State* l, const std::string& sc, const char* what)
 {
     if(sc == "system")
     {
@@ -558,19 +558,19 @@ SyncScope parseScope(lua_State* l, const std::string& sc, const char* what)
     {
         return SyncScope::CLUSTER;
     }
-    luaL_error(l,
+    jklL_error(l,
                "%s: unknown scope '%s' (wave, workgroup, agent, system; cluster on gfx1250)",
                what,
                sc.c_str());
     return SyncScope::AGENT;
 }
 
-uint16_t parseMd(lua_State* l, int idx, const char* what)
+uint16_t parseMd(jkl_State* l, int idx, const char* what)
 {
     std::vector<std::string> names;
-    if(lua_type(l, idx) == LUA_TSTRING)
+    if(jkl_type(l, idx) == JKL_TSTRING)
     {
-        const std::string spec = lua_tostring(l, idx);
+        const std::string spec = jkl_tostring(l, idx);
         size_t pos = 0;
         while(pos <= spec.size())
         {
@@ -588,23 +588,23 @@ uint16_t parseMd(lua_State* l, int idx, const char* what)
             pos = c + 1;
         }
     }
-    else if(lua_istable(l, idx))
+    else if(jkl_istable(l, idx))
     {
-        idx = lua_absindex(l, idx);
-        for(lua_Integer i = 1; i <= luaL_len(l, idx); ++i)
+        idx = jkl_absindex(l, idx);
+        for(jkl_Integer i = 1; i <= jklL_len(l, idx); ++i)
         {
-            lua_geti(l, idx, i);
-            if(lua_type(l, -1) != LUA_TSTRING)
+            jkl_geti(l, idx, i);
+            if(jkl_type(l, -1) != JKL_TSTRING)
             {
-                luaL_error(l, "%s: md entries are strings", what);
+                jklL_error(l, "%s: md entries are strings", what);
             }
-            names.emplace_back(lua_tostring(l, -1));
-            lua_pop(l, 1);
+            names.emplace_back(jkl_tostring(l, -1));
+            jkl_pop(l, 1);
         }
     }
-    else if(!lua_isnoneornil(l, idx))
+    else if(!jkl_isnoneornil(l, idx))
     {
-        luaL_error(l, "%s: md must be a string or a list of strings", what);
+        jklL_error(l, "%s: md must be a string or a list of strings", what);
     }
     uint16_t md = 0;
     for(const std::string& n : names)
@@ -635,7 +635,7 @@ uint16_t parseMd(lua_State* l, int idx, const char* what)
         }
         else
         {
-            luaL_error(l,
+            jklL_error(l,
                        "%s: unknown md '%s' (no_fine_grained, no_remote, ignore_denormal, "
                        "invariant_load, last_use, nontemporal)",
                        what,
@@ -647,7 +647,7 @@ uint16_t parseMd(lua_State* l, int idx, const char* what)
 
 // Reads an options table {order =, scope =, md =, fail_order =, weak =, align =}. A key outside
 // `allowed` is an error (a misspelled key must not silently mean the default).
-MemAttrs memOpts(lua_State* l,
+MemAttrs memOpts(jkl_State* l,
                  int idx,
                  const char* what,
                  Ordering defOrder,
@@ -658,35 +658,35 @@ MemAttrs memOpts(lua_State* l,
     MemAttrs m;
     m.ordering = defOrder;
     m.scope = defScope;
-    if(lua_isnoneornil(l, idx))
+    if(jkl_isnoneornil(l, idx))
     {
         return m;
     }
-    luaL_checktype(l, idx, LUA_TTABLE);
-    idx = lua_absindex(l, idx);
-    lua_pushnil(l);
-    while(lua_next(l, idx) != 0)
+    jklL_checktype(l, idx, JKL_TTABLE);
+    idx = jkl_absindex(l, idx);
+    jkl_pushnil(l);
+    while(jkl_next(l, idx) != 0)
     {
-        if(lua_type(l, -2) != LUA_TSTRING
-           || (std::strstr(allowed, (std::string(" ") + lua_tostring(l, -2) + " ").c_str())
+        if(jkl_type(l, -2) != JKL_TSTRING
+           || (std::strstr(allowed, (std::string(" ") + jkl_tostring(l, -2) + " ").c_str())
                == nullptr))
         {
-            luaL_error(l,
+            jklL_error(l,
                        "%s: unknown option '%s' (allowed:%s)",
                        what,
-                       lua_type(l, -2) == LUA_TSTRING ? lua_tostring(l, -2) : "?",
+                       jkl_type(l, -2) == JKL_TSTRING ? jkl_tostring(l, -2) : "?",
                        allowed);
         }
-        lua_pop(l, 1);
+        jkl_pop(l, 1);
     }
     const auto str = [&](const char* key, std::string& out) {
-        lua_getfield(l, idx, key);
-        const bool has = !lua_isnil(l, -1);
+        jkl_getfield(l, idx, key);
+        const bool has = !jkl_isnil(l, -1);
         if(has)
         {
-            out = luaL_checkstring(l, -1);
+            out = jklL_checkstring(l, -1);
         }
-        lua_pop(l, 1);
+        jkl_pop(l, 1);
         return has;
     };
     std::string v;
@@ -702,20 +702,20 @@ MemAttrs memOpts(lua_State* l,
     {
         m.failOrdering = parseOrder(l, v, what);
     }
-    lua_getfield(l, idx, "md");
+    jkl_getfield(l, idx, "md");
     m.md = parseMd(l, -1, what);
-    lua_pop(l, 1);
-    lua_getfield(l, idx, "weak");
-    m.weak = (lua_toboolean(l, -1) != 0);
-    lua_pop(l, 1);
+    jkl_pop(l, 1);
+    jkl_getfield(l, idx, "weak");
+    m.weak = (jkl_toboolean(l, -1) != 0);
+    jkl_pop(l, 1);
     if(align != nullptr)
     {
-        lua_getfield(l, idx, "align");
-        if(!lua_isnil(l, -1))
+        jkl_getfield(l, idx, "align");
+        if(!jkl_isnil(l, -1))
         {
             *align = static_cast<uint32_t>(intArg(l, -1, 0, MAX_ALIGN, "alignment", 0));
         }
-        lua_pop(l, 1);
+        jkl_pop(l, 1);
     }
     return m;
 }
@@ -723,9 +723,9 @@ MemAttrs memOpts(lua_State* l,
 // jitkc.atomic(op, p, v [, {order = "relaxed", scope = "agent", md = {...}}]) -> the old value.
 // op: add, sub, and, or, xor, xchg, max, min, umax, umin; on float values add / sub / max / min are the
 // float operations (also spelled fadd, fsub, fmax, fmin). Packed f16 / bf16 pairs: add, max, min.
-int bAtomic(lua_State* l)
+int bAtomic(jkl_State* l)
 {
-    const std::string o = luaL_checkstring(l, 1);
+    const std::string o = jklL_checkstring(l, 1);
     Value* p = toValue(l, 2, nullptr);
     const Type et = p->type.isPointer() ? p->type.elementType() : Type::scalarTy(Scalar::I32);
     Value* v = toValue(l, 3, &et);
@@ -749,7 +749,7 @@ int bAtomic(lua_State* l)
     const auto* found = std::ranges::find_if(NAMES, [&](const auto& n) { return o == n.first; });
     if(found == NAMES.end())
     {
-        return luaL_error(l,
+        return jklL_error(l,
                           "jitkc.atomic: unknown op '%s' (add, sub, and, or, xor, xchg, max, min, "
                           "umax, umin; fadd, fsub, fmax, fmin)",
                           o.c_str());
@@ -784,7 +784,7 @@ int bAtomic(lua_State* l)
 
 // jitkc.atomic_cas(p, expected, desired [, {order = "relaxed", fail_order, scope = "agent", weak, md}])
 //   -> old value, success (i1). fail_order defaults to the strongest a failure may have under order.
-int bAtomicCas(lua_State* l)
+int bAtomicCas(jkl_State* l)
 {
     Value* p = toValue(l, 1, nullptr);
     const Type et = p->type.isPointer() ? p->type.elementType() : Type::scalarTy(Scalar::I32);
@@ -819,10 +819,10 @@ int bAtomicCas(lua_State* l)
 }
 
 // jitkc.fence([order = "acq_rel" [, scope = "agent"]])
-int bFence(lua_State* l)
+int bFence(jkl_State* l)
 {
-    const Ordering o = parseOrder(l, luaL_optstring(l, 1, "acq_rel"), "jitkc.fence");
-    const SyncScope sc = parseScope(l, luaL_optstring(l, 2, "agent"), "jitkc.fence");
+    const Ordering o = parseOrder(l, jklL_optstring(l, 1, "acq_rel"), "jitkc.fence");
+    const SyncScope sc = parseScope(l, jklL_optstring(l, 2, "agent"), "jitkc.fence");
     currentBuilder(l).fence(o, sc);
     checkBuilder(l);
     return 0;
@@ -831,30 +831,30 @@ int bFence(lua_State* l)
 // jitkc.repeat_until(function() ... return done end): a do-while loop. The body runs, then the loop is
 // left when `done` (i1) is true, else the body runs again (`br i1 done, exit, body`). Spin waits on a
 // flag another workgroup writes: an acquire load inside, e.g. flag:load(0, "i32", {order = "acquire"}).
-int bRepeatUntil(lua_State* l)
+int bRepeatUntil(jkl_State* l)
 {
-    luaL_checktype(l, 1, LUA_TFUNCTION);
+    jklL_checktype(l, 1, JKL_TFUNCTION);
     currentBuilder(l).beginRepeat();
     checkBuilder(l);
-    const int top = lua_gettop(l);
-    lua_pushvalue(l, 1);
-    lua_call(l, 0, LUA_MULTRET);
-    if(lua_gettop(l) != top + 1)
+    const int top = jkl_gettop(l);
+    jkl_pushvalue(l, 1);
+    jkl_call(l, 0, JKL_MULTRET);
+    if(jkl_gettop(l) != top + 1)
     {
-        return luaL_error(l,
+        return jklL_error(l,
                           "jitkc.repeat_until: the body must return exactly one value, the exit "
                           "condition (got %d)",
-                          lua_gettop(l) - top);
+                          jkl_gettop(l) - top);
     }
-    Value* done = lua_isboolean(l, -1)
-                      ? currentBuilder(l).constInt(Type::scalarTy(Scalar::I1), lua_toboolean(l, -1))
+    Value* done = jkl_isboolean(l, -1)
+                      ? currentBuilder(l).constInt(Type::scalarTy(Scalar::I1), jkl_toboolean(l, -1))
                       : toValueOrNull(l, -1);
     if(done == nullptr)
     {
-        return luaL_error(
-            l, "jitkc.repeat_until: the body returned a %s, not a device i1", luaL_typename(l, -1));
+        return jklL_error(
+            l, "jitkc.repeat_until: the body returned a %s, not a device i1", jklL_typename(l, -1));
     }
-    lua_settop(l, top);
+    jkl_settop(l, top);
     currentBuilder(l).endRepeat(done);
     checkBuilder(l);
     return 0;
@@ -864,20 +864,20 @@ int bRepeatUntil(lua_State* l)
 // lgkm[11:8]; gfx10 the same with lgkm[13:8]; gfx11 exp[2:0] lgkm[9:4] vm[15:10]; gfx12 and gfx1250 have
 // split counters (s_wait_loadcnt / storecnt / dscnt / kmcnt / expcnt). n < 0 = do not wait on it.
 // vs (vector stores): s_waitcnt_vscnt on gfx10/11, folded into vm on gfx9, storecnt on gfx12.
-void emitWait(lua_State* l, int64_t vm, int64_t lgkm, int64_t exp, int64_t vs)
+void emitWait(jkl_State* l, int64_t vm, int64_t lgkm, int64_t exp, int64_t vs)
 {
     Builder& b = currentBuilder(l);
     const std::string& target = gen(l)->gc->target;
     const desc::TargetInfo* t = desc::findTarget(target);
     if(t == nullptr)
     {
-        luaL_error(l, "jitkc.wait: %s", desc::unknownTargetError(target).c_str());
+        jklL_error(l, "jitkc.wait: %s", desc::unknownTargetError(target).c_str());
     }
     const int g = static_cast<int>(t->gfxMajor);
     const auto need = [&](const char* what, int64_t n, int64_t max) {
         if(n > max)
         {
-            luaL_error(l,
+            jklL_error(l,
                        "jitkc.wait: %s = %d is more than the %s counter holds on %s (%d)",
                        what,
                        static_cast<int>(n),
@@ -938,32 +938,32 @@ void emitWait(lua_State* l, int64_t vm, int64_t lgkm, int64_t exp, int64_t vs)
 // jitkc.param_facts(mode): "assume" lowers the descriptor's facts on integer params into the IR (bounds
 // as a `range` attribute, "p % m == 0" as llvm.assume), so LLVM may use them; "off" (default) keeps
 // them host-side checks only. The host must check them before a launch (jitkcArtifactCheckArgs).
-int bParamFacts(lua_State* l)
+int bParamFacts(jkl_State* l)
 {
-    const std::string m = luaL_checkstring(l, 1);
+    const std::string m = jklL_checkstring(l, 1);
     if(m != "assume" && m != "off")
     {
-        return luaL_error(
+        return jklL_error(
             l, R"(jitkc.param_facts: mode must be "assume" or "off", got "%s")", m.c_str());
     }
     currentBuilder(l).kernel().assumeParamFacts = m == "assume";
     return 0;
 }
 
-int bWait(lua_State* l)
+int bWait(jkl_State* l)
 {
-    luaL_checktype(l, 1, LUA_TTABLE);
+    jklL_checktype(l, 1, JKL_TTABLE);
     std::array<int64_t, 4> c = {-1, -1, -1, -1};
     static constexpr auto KEYS = std::to_array<const char*>({"vm", "lgkm", "exp", "vs"});
-    lua_pushnil(l);
-    while(lua_next(l, 1) != 0)
+    jkl_pushnil(l);
+    while(jkl_next(l, 1) != 0)
     {
         size_t k = KEYS.size();
-        if(lua_type(l, -2) == LUA_TSTRING)
+        if(jkl_type(l, -2) == JKL_TSTRING)
         {
             for(size_t i = 0; i < KEYS.size(); ++i)
             {
-                if(std::strcmp(lua_tostring(l, -2), KEYS[i]) == 0)
+                if(std::strcmp(jkl_tostring(l, -2), KEYS[i]) == 0)
                 {
                     k = i;
                 }
@@ -971,10 +971,10 @@ int bWait(lua_State* l)
         }
         if(k == KEYS.size())
         {
-            return luaL_error(l, "jitkc.wait: keys are vm, lgkm, exp, vs");
+            return jklL_error(l, "jitkc.wait: keys are vm, lgkm, exp, vs");
         }
         c[k] = intArg(l, -1, 0, 1 << 16, KEYS[k]);
-        lua_pop(l, 1);
+        jkl_pop(l, 1);
     }
     emitWait(l, c[0], c[1], c[2], c[3]);
     checkBuilder(l);
@@ -987,55 +987,55 @@ int bWait(lua_State* l)
 // AT&T dialect). T is "void" or the result type; constraints as LLVM's ("=v,v", "~{memory}"). The
 // assembler checks the text for the target; an instruction the target lacks is a diagnostic.
 // jitkc.asm(text, constraints, {T1, T2, ...}, args...): one result per output constraint ("=a,=a,0,1,v,v"),
-// returned as Lua multiple results in output order (an LLVM struct return).
-int bAsm(lua_State* l)
+// returned as jkl multiple results in output order (an LLVM struct return).
+int bAsm(jkl_State* l)
 {
-    const std::string text = luaL_checkstring(l, 1);
-    const std::string cons = luaL_checkstring(l, 2);
+    const std::string text = jklL_checkstring(l, 1);
+    const std::string cons = jklL_checkstring(l, 2);
     std::vector<Type> rts;
-    const bool multi = lua_istable(l, 3);
+    const bool multi = jkl_istable(l, 3);
     if(multi)
     {
-        const lua_Integer n = luaL_len(l, 3);
+        const jkl_Integer n = jklL_len(l, 3);
         if(n < 1 || std::cmp_greater(n, MAX_ASM_RESULTS))
         {
-            return luaL_error(l,
+            return jklL_error(l,
                               "jitkc.asm: the result type table holds 1..%d types, got %d",
                               static_cast<int>(MAX_ASM_RESULTS),
                               static_cast<int>(n));
         }
-        for(lua_Integer i = 1; i <= n; ++i)
+        for(jkl_Integer i = 1; i <= n; ++i)
         {
-            lua_geti(l, 3, i);
-            const char* ts = lua_tostring(l, -1);
+            jkl_geti(l, 3, i);
+            const char* ts = jkl_tostring(l, -1);
             auto t = (ts != nullptr) ? parseType(ts) : std::nullopt;
             if(!t || t->isVoid())
             {
-                return luaL_error(l,
+                return jklL_error(l,
                                   "jitkc.asm: result type #%d must be a value type (\"f32\", "
                                   "\"vec<f32,4>\", ...), got %s",
                                   static_cast<int>(i),
-                                  (ts != nullptr) ? ts : luaL_typename(l, -1));
+                                  (ts != nullptr) ? ts : jklL_typename(l, -1));
             }
             rts.push_back(*t);
-            lua_pop(l, 1);
+            jkl_pop(l, 1);
         }
     }
     const Type rt = multi ? Type::voidTy() : parseTypeArg(l, 3);
-    int top = lua_gettop(l);
+    int top = jkl_gettop(l);
     bool se = true;
-    if(top >= 4 && lua_istable(l, top))
+    if(top >= 4 && jkl_istable(l, top))
     {
-        lua_pushnil(l);
-        while(lua_next(l, top) != 0)
+        jkl_pushnil(l);
+        while(jkl_next(l, top) != 0)
         {
-            if(lua_type(l, -2) != LUA_TSTRING
-               || (std::strcmp(lua_tostring(l, -2), "side_effects") != 0))
+            if(jkl_type(l, -2) != JKL_TSTRING
+               || (std::strcmp(jkl_tostring(l, -2), "side_effects") != 0))
             {
-                return luaL_error(l, "jitkc.asm: the only option is side_effects");
+                return jklL_error(l, "jitkc.asm: the only option is side_effects");
             }
-            se = (lua_toboolean(l, -1) != 0);
-            lua_pop(l, 1);
+            se = (jkl_toboolean(l, -1) != 0);
+            jkl_pop(l, 1);
         }
         --top;
     }
@@ -1048,7 +1048,7 @@ int bAsm(lua_State* l)
     {
         const std::vector<Value*> rs = currentBuilder(l).inlineAsm(text, cons, rts, args, se);
         checkBuilder(l);
-        luaL_checkstack(l, static_cast<int>(rs.size()), "jitkc.asm: too many results");
+        jklL_checkstack(l, static_cast<int>(rs.size()), "jitkc.asm: too many results");
         for(Value* r : rs)
         {
             pushValue(l, r);
@@ -1067,18 +1067,18 @@ int bAsm(lua_State* l)
 
 // jitkc.shuffle(a, b, {lanes...}): LLVM shufflevector; lane k < n takes a[k], n <= k < 2n takes b[k-n],
 // -1 is a poison lane. The result has one lane per mask entry.
-int bShuffle(lua_State* l)
+int bShuffle(jkl_State* l)
 {
     Value* a = toValue(l, 1, nullptr);
     Value* b = toValue(l, 2, &a->type);
-    luaL_checktype(l, 3, LUA_TTABLE);
+    jklL_checktype(l, 3, JKL_TTABLE);
     std::vector<int> mask;
-    for(lua_Integer i = 1; i <= luaL_len(l, 3); ++i)
+    for(jkl_Integer i = 1; i <= jklL_len(l, 3); ++i)
     {
-        lua_geti(l, 3, i);
+        jkl_geti(l, 3, i);
         mask.push_back(static_cast<int>(
             intArg(l, -1, -1, 2 * static_cast<int64_t>(MAX_LANES), "shuffle: mask lane")));
-        lua_pop(l, 1);
+        jkl_pop(l, 1);
     }
     Value* r = currentBuilder(l).shuffle(a, b, mask);
     checkBuilder(l);
@@ -1087,7 +1087,7 @@ int bShuffle(lua_State* l)
 }
 
 // jitkc.concat(a, b): the lanes of a then b (one shufflevector).
-int bConcat(lua_State* l)
+int bConcat(jkl_State* l)
 {
     Value* a = toValue(l, 1, nullptr);
     Value* b = toValue(l, 2, &a->type);
@@ -1103,9 +1103,9 @@ int bConcat(lua_State* l)
 }
 
 // jitkc.fcmp(pred, a, b): any LLVM float predicate: oeq one olt ole ogt oge ord uno ueq une ult ule ugt uge.
-int bFcmp(lua_State* l)
+int bFcmp(jkl_State* l)
 {
-    const std::string p = luaL_checkstring(l, 1);
+    const std::string p = jklL_checkstring(l, 1);
     static constexpr auto PREDS = std::to_array<std::pair<const char*, CmpPred>>({
         {"oeq", CmpPred::EQ},
         {"une", CmpPred::NE},
@@ -1135,14 +1135,14 @@ int bFcmp(lua_State* l)
             return 1;
         }
     }
-    return luaL_error(l,
+    return jklL_error(l,
                       "jitkc.fcmp: unknown predicate '%s' (oeq one olt ole ogt oge ord uno ueq une "
                       "ult ule ugt uge)",
                       p.c_str());
 }
 
 // v:trunc(T): integer truncation keeping the low bits (to i1: the lowest bit; v:cast("i1") is v != 0).
-int mTrunc(lua_State* l)
+int mTrunc(jkl_State* l)
 {
     Value* r = currentBuilder(l).trunc(toValue(l, 1, nullptr), parseTypeArg(l, 2));
     checkBuilder(l);
@@ -1153,26 +1153,26 @@ int mTrunc(lua_State* l)
 // Alias scopes (LLVM scoped-noalias metadata). jitkc.alias_domain([name]) -> domain;
 // jitkc.alias_scope(domain [, name]) -> scope; jitkc.alias({scope = {s...}, noalias = {s...}}, fn) runs fn
 // with !alias.scope / !noalias on every load, store, atomic and intrinsic call it builds. A handle is
-// the Lua integer the kernel table indexes, wrapped in a table {jitkc_alias = kind, id = n}.
+// the jkl integer the kernel table indexes, wrapped in a table {jitkc_alias = kind, id = n}.
 const char* kAliasMT = "jitkc.Alias";
 struct AliasHandle
 {
     bool domain;
     uint32_t id;
 };
-int pushAlias(lua_State* l, bool domain, uint32_t id)
+int pushAlias(jkl_State* l, bool domain, uint32_t id)
 {
-    auto* h = static_cast<AliasHandle*>(lua_newuserdatauv(l, sizeof(AliasHandle), 0));
+    auto* h = static_cast<AliasHandle*>(jkl_newuserdatauv(l, sizeof(AliasHandle), 0));
     *h = {.domain = domain, .id = id};
-    luaL_setmetatable(l, kAliasMT);
+    jklL_setmetatable(l, kAliasMT);
     return 1;
 }
-AliasHandle* checkAlias(lua_State* l, int idx, bool domain, const char* what)
+AliasHandle* checkAlias(jkl_State* l, int idx, bool domain, const char* what)
 {
-    auto* h = static_cast<AliasHandle*>(luaL_testudata(l, idx, kAliasMT));
+    auto* h = static_cast<AliasHandle*>(jklL_testudata(l, idx, kAliasMT));
     if((h == nullptr) || h->domain != domain)
     {
-        luaL_error(l,
+        jklL_error(l,
                    "%s: expected an alias %s (from jitkc.alias_%s)",
                    what,
                    domain ? "domain" : "scope",
@@ -1180,58 +1180,58 @@ AliasHandle* checkAlias(lua_State* l, int idx, bool domain, const char* what)
     }
     return h;
 }
-int bAliasDomain(lua_State* l)
+int bAliasDomain(jkl_State* l)
 {
     Kernel& k = currentBuilder(l).kernel();
     if(k.aliasDomains.size() >= 4096)
     {
-        return luaL_error(l, "jitkc.alias_domain: at most 4096 domains");
+        return jklL_error(l, "jitkc.alias_domain: at most 4096 domains");
     }
-    k.aliasDomains.emplace_back(luaL_optstring(l, 1, ""));
+    k.aliasDomains.emplace_back(jklL_optstring(l, 1, ""));
     return pushAlias(l, true, static_cast<uint32_t>(k.aliasDomains.size() - 1));
 }
-int bAliasScope(lua_State* l)
+int bAliasScope(jkl_State* l)
 {
     AliasHandle* d = checkAlias(l, 1, true, "jitkc.alias_scope");
     Kernel& k = currentBuilder(l).kernel();
     if(k.aliasScopes.size() >= 65536)
     {
-        return luaL_error(l, "jitkc.alias_scope: at most 65536 scopes");
+        return jklL_error(l, "jitkc.alias_scope: at most 65536 scopes");
     }
-    k.aliasScopes.push_back({.name = luaL_optstring(l, 2, ""), .domain = d->id});
+    k.aliasScopes.push_back({.name = jklL_optstring(l, 2, ""), .domain = d->id});
     return pushAlias(l, false, static_cast<uint32_t>(k.aliasScopes.size() - 1));
 }
-int bAlias(lua_State* l)
+int bAlias(jkl_State* l)
 {
-    luaL_checktype(l, 1, LUA_TTABLE);
-    luaL_checktype(l, 2, LUA_TFUNCTION);
+    jklL_checktype(l, 1, JKL_TTABLE);
+    jklL_checktype(l, 2, JKL_TFUNCTION);
     const auto list = [&](const char* key) {
         std::vector<uint32_t> ids;
-        lua_getfield(l, 1, key);
-        if(!lua_isnil(l, -1))
+        jkl_getfield(l, 1, key);
+        if(!jkl_isnil(l, -1))
         {
-            luaL_checktype(l, -1, LUA_TTABLE);
-            const int t = lua_absindex(l, -1);
-            for(lua_Integer i = 1; i <= luaL_len(l, t); ++i)
+            jklL_checktype(l, -1, JKL_TTABLE);
+            const int t = jkl_absindex(l, -1);
+            for(jkl_Integer i = 1; i <= jklL_len(l, t); ++i)
             {
-                lua_geti(l, t, i);
+                jkl_geti(l, t, i);
                 ids.push_back(checkAlias(l, -1, false, "jitkc.alias")->id);
-                lua_pop(l, 1);
+                jkl_pop(l, 1);
             }
         }
-        lua_pop(l, 1);
+        jkl_pop(l, 1);
         return ids;
     };
-    lua_pushnil(l);
-    while(lua_next(l, 1) != 0)
+    jkl_pushnil(l);
+    while(jkl_next(l, 1) != 0)
     {
-        if(lua_type(l, -2) != LUA_TSTRING
-           || ((std::strcmp(lua_tostring(l, -2), "scope") != 0)
-               && (std::strcmp(lua_tostring(l, -2), "noalias") != 0)))
+        if(jkl_type(l, -2) != JKL_TSTRING
+           || ((std::strcmp(jkl_tostring(l, -2), "scope") != 0)
+               && (std::strcmp(jkl_tostring(l, -2), "noalias") != 0)))
         {
-            return luaL_error(l, "jitkc.alias: options are scope and noalias");
+            return jklL_error(l, "jitkc.alias: options are scope and noalias");
         }
-        lua_pop(l, 1);
+        jkl_pop(l, 1);
     }
     const std::vector<uint32_t> sc = list("scope");
     const std::vector<uint32_t> na = list("noalias");
@@ -1239,10 +1239,10 @@ int bAlias(lua_State* l)
     const std::vector<uint32_t> savedS = b.aliasScopes();
     const std::vector<uint32_t> savedN = b.noaliasScopes();
     b.setAlias(sc, na);
-    lua_settop(l, 2);
-    lua_call(l, 0, LUA_MULTRET);
+    jkl_settop(l, 2);
+    jkl_call(l, 0, JKL_MULTRET);
     b.setAlias(savedS, savedN);
-    return lua_gettop(l) - 1;
+    return jkl_gettop(l) - 1;
 }
 
 // ---- buffer resources (address space 8): byte offsets, hardware zero / drop past the records
@@ -1253,7 +1253,7 @@ bool isBuffer(const Value* p)
 }
 
 // The integer type a buffer access of `t` moves (same bits): i16, i32 or vec<i32,n>.
-Type bufferIntType(lua_State* l, const Type& t)
+Type bufferIntType(jkl_State* l, const Type& t)
 {
     const uint32_t bits = scalarBits(t.scalar) * t.lanes;
     if(bits == 16)
@@ -1266,7 +1266,7 @@ Type bufferIntType(lua_State* l, const Type& t)
     }
     if(bits % 32 != 0 || bits > 128)
     {
-        luaL_error(l, "buffer access of %s: 16, 32, 64, 96 or 128 bits only", t.str().c_str());
+        jklL_error(l, "buffer access of %s: 16, 32, 64, 96 or 128 bits only", t.str().c_str());
     }
     return Type::vectorTy(Scalar::I32, bits / 32);
 }
@@ -1277,14 +1277,14 @@ std::string bufferMangle(const Type& t)
 }
 
 // buf:load(byte_offset, type): llvm.amdgcn.raw.ptr.buffer.load; an offset past the records reads 0.
-int bufferLoad(lua_State* l, Value* rsrc)
+int bufferLoad(jkl_State* l, Value* rsrc)
 {
     Builder& b = currentBuilder(l);
     const Type i32 = Type::scalarTy(Scalar::I32);
     Value* off = toValue(l, 2, &i32);
-    if(lua_isnoneornil(l, 3))
+    if(jkl_isnoneornil(l, 3))
     {
-        return luaL_error(l,
+        return jklL_error(l,
                           "buffer load needs a result type: buf:load(byte_offset, \"vec<f16,8>\")");
     }
     const Type t = parseTypeArg(l, 3);
@@ -1301,7 +1301,7 @@ int bufferLoad(lua_State* l, Value* rsrc)
     return 1;
 }
 // buf:store(byte_offset, v): llvm.amdgcn.raw.ptr.buffer.store; an offset past the records is dropped.
-int bufferStore(lua_State* l, Value* rsrc)
+int bufferStore(jkl_State* l, Value* rsrc)
 {
     Builder& b = currentBuilder(l);
     const Type i32 = Type::scalarTy(Scalar::I32);
@@ -1321,7 +1321,7 @@ int bufferStore(lua_State* l, Value* rsrc)
 }
 
 // p:load(i, [type]) -- vector loads by passing vec<...>; align optional 4th arg
-int mLoad(lua_State* l)
+int mLoad(jkl_State* l)
 {
     Value* p = toValue(l, 1, nullptr);
     if(isBuffer(p))
@@ -1329,15 +1329,15 @@ int mLoad(lua_State* l)
         return bufferLoad(l, p);
     }
     Value* at = currentBuilder(l).ptrAdd(p, toValue(l, 2, nullptr));
-    const Type t = lua_isnoneornil(l, 3) ? p->type.elementType() : parseTypeArg(l, 3);
+    const Type t = jkl_isnoneornil(l, 3) ? p->type.elementType() : parseTypeArg(l, 3);
     // 4th argument: an alignment, or options {order =, scope =, md =, align =}; with order it is an
     // atomic load (relaxed / acquire / seq_cst; scope default "agent").
-    if(lua_istable(l, 4))
+    if(jkl_istable(l, 4))
     {
         uint32_t align = 0;
-        lua_getfield(l, 4, "order");
-        const bool atomic = !lua_isnil(l, -1);
-        lua_pop(l, 1);
+        jkl_getfield(l, 4, "order");
+        const bool atomic = !jkl_isnil(l, -1);
+        jkl_pop(l, 1);
         const MemAttrs m = memOpts(l,
                                    4,
                                    "load",
@@ -1349,39 +1349,39 @@ int mLoad(lua_State* l)
         bool hasRange = false;
         int64_t lo = 0;
         int64_t hi = 0;
-        lua_getfield(l, 4, "range");
-        if(!lua_isnil(l, -1))
+        jkl_getfield(l, 4, "range");
+        if(!jkl_isnil(l, -1))
         {
-            if(!lua_istable(l, -1) || luaL_len(l, -1) != 2)
+            if(!jkl_istable(l, -1) || jklL_len(l, -1) != 2)
             {
-                return luaL_error(l, "load: range must be {lo, hi} (inclusive)");
+                return jklL_error(l, "load: range must be {lo, hi} (inclusive)");
             }
             if(!t.isScalar() || !t.isIntElem() || t.scalar == Scalar::I1)
             {
-                return luaL_error(
+                return jklL_error(
                     l, "load: range applies to integer scalar loads, not %s", t.str().c_str());
             }
-            lua_geti(l, -1, 1);
-            lo = luaL_checkinteger(l, -1);
-            lua_geti(l, -2, 2);
-            hi = luaL_checkinteger(l, -1);
-            lua_pop(l, 2);
+            jkl_geti(l, -1, 1);
+            lo = jklL_checkinteger(l, -1);
+            jkl_geti(l, -2, 2);
+            hi = jklL_checkinteger(l, -1);
+            jkl_pop(l, 2);
             const unsigned bits = scalarBits(t.scalar);
             const int64_t smin = bits == 64 ? INT64_MIN : -(int64_t(1) << (bits - 1));
             const int64_t smax = bits == 64 ? INT64_MAX - 1 : (int64_t(1) << (bits - 1)) - 2;
             if(lo > hi || lo < smin || hi > smax)
             {
-                return luaL_error(
+                return jklL_error(
                     l,
                     "load: range {%I, %I} is empty or does not fit %s (hi at most %I)",
-                    static_cast<lua_Integer>(lo),
-                    static_cast<lua_Integer>(hi),
+                    static_cast<jkl_Integer>(lo),
+                    static_cast<jkl_Integer>(hi),
                     t.str().c_str(),
-                    static_cast<lua_Integer>(smax));
+                    static_cast<jkl_Integer>(smax));
             }
             hasRange = true;
         }
-        lua_pop(l, 1);
+        jkl_pop(l, 1);
         Value* r = currentBuilder(l).load(at, t, align, m);
         checkBuilder(l);
         if(hasRange)
@@ -1400,7 +1400,7 @@ int mLoad(lua_State* l)
     pushValue(l, r);
     return 1;
 }
-int mStore(lua_State* l)
+int mStore(jkl_State* l)
 {
     Value* p = toValue(l, 1, nullptr);
     if(isBuffer(p))
@@ -1412,12 +1412,12 @@ int mStore(lua_State* l)
     Value* v = toValue(l, 3, &et);
     // 4th argument: an alignment, or options {order =, scope =, align =}; with order it is an atomic
     // store (relaxed / release / seq_cst; scope default "agent").
-    if(lua_istable(l, 4))
+    if(jkl_istable(l, 4))
     {
         uint32_t align = 0;
-        lua_getfield(l, 4, "order");
-        const bool atomic = !lua_isnil(l, -1);
-        lua_pop(l, 1);
+        jkl_getfield(l, 4, "order");
+        const bool atomic = !jkl_isnil(l, -1);
+        jkl_pop(l, 1);
         const MemAttrs m = memOpts(l,
                                    4,
                                    "store",
@@ -1434,7 +1434,7 @@ int mStore(lua_State* l)
     checkBuilder(l);
     return 0;
 }
-int mExtract(lua_State* l)
+int mExtract(jkl_State* l)
 {
     Value* r = currentBuilder(l).vecExtract(toValue(l, 1, nullptr),
                                             intArg(l, 2, 0, MAX_LANES - 1, "extract index"));
@@ -1442,7 +1442,7 @@ int mExtract(lua_State* l)
     pushValue(l, r);
     return 1;
 }
-int mInsert(lua_State* l)
+int mInsert(jkl_State* l)
 {
     Value* v = toValue(l, 1, nullptr);
     const Type et = v->type.elementType();
@@ -1455,36 +1455,36 @@ int mInsert(lua_State* l)
 
 // ---- jitkc module
 
-int bConst(lua_State* l)
+int bConst(jkl_State* l)
 {
     const Type t = parseTypeArg(l, 1);
-    Value* r = t.isFloatElem() ? currentBuilder(l).constFloat(t, luaL_checknumber(l, 2))
-                               : currentBuilder(l).constInt(t, luaL_checkinteger(l, 2));
+    Value* r = t.isFloatElem() ? currentBuilder(l).constFloat(t, jklL_checknumber(l, 2))
+                               : currentBuilder(l).constInt(t, jklL_checkinteger(l, 2));
     checkBuilder(l);
     pushValue(l, r);
     return 1;
 }
-int bThreadId(lua_State* l)
+int bThreadId(jkl_State* l)
 {
     pushValue(
         l, currentBuilder(l).threadId(static_cast<int>(intArg(l, 1, 0, 2, "thread_id: dim", 0))));
     checkBuilder(l);
     return 1;
 }
-int bBlockId(lua_State* l)
+int bBlockId(jkl_State* l)
 {
     pushValue(l,
               currentBuilder(l).blockId(static_cast<int>(intArg(l, 1, 0, 2, "block_id: dim", 0))));
     checkBuilder(l);
     return 1;
 }
-int bBlockSize(lua_State* l)
+int bBlockSize(jkl_State* l)
 {
     const int d = static_cast<int>(intArg(l, 1, 0, 2, "block_size: dim", 0));
-    lua_pushinteger(l, currentBuilder(l).kernel().workgroupSize[d]);
+    jkl_pushinteger(l, currentBuilder(l).kernel().workgroupSize[d]);
     return 1;
 }
-int bGlobalId(lua_State* l)
+int bGlobalId(jkl_State* l)
 {
     const int d = static_cast<int>(intArg(l, 1, 0, 2, "global_id: dim", 0));
     Builder& b = currentBuilder(l);
@@ -1497,78 +1497,78 @@ int bGlobalId(lua_State* l)
     pushValue(l, r);
     return 1;
 }
-int unaryFn(lua_State* l, OpKind k)
+int unaryFn(jkl_State* l, OpKind k)
 {
     Value* r = currentBuilder(l).unary(k, toValue(l, 1, nullptr));
     checkBuilder(l);
     pushValue(l, r);
     return 1;
 }
-int bSqrt(lua_State* l)
+int bSqrt(jkl_State* l)
 {
     return unaryFn(l, OpKind::SQRT);
 }
-int bRsqrt(lua_State* l)
+int bRsqrt(jkl_State* l)
 {
     return unaryFn(l, OpKind::RSQRT);
 }
-int bExp(lua_State* l)
+int bExp(jkl_State* l)
 {
     return unaryFn(l, OpKind::EXP);
 }
-int bExp2(lua_State* l)
+int bExp2(jkl_State* l)
 {
     return unaryFn(l, OpKind::EXP2);
 }
-int bLog(lua_State* l)
+int bLog(jkl_State* l)
 {
     return unaryFn(l, OpKind::LOG);
 }
-int bLog2(lua_State* l)
+int bLog2(jkl_State* l)
 {
     return unaryFn(l, OpKind::LOG2);
 }
-int bAbs(lua_State* l)
+int bAbs(jkl_State* l)
 {
     return unaryFn(l, OpKind::ABS);
 }
-int bFloor(lua_State* l)
+int bFloor(jkl_State* l)
 {
     return unaryFn(l, OpKind::FLOOR);
 }
-int bCeil(lua_State* l)
+int bCeil(jkl_State* l)
 {
     return unaryFn(l, OpKind::CEIL);
 }
-int bNot(lua_State* l)
+int bNot(jkl_State* l)
 {
     return unaryFn(l, OpKind::NOT);
 }
-int bMin(lua_State* l)
+int bMin(jkl_State* l)
 {
     return binop(l, OpKind::MIN);
 }
-int bMax(lua_State* l)
+int bMax(jkl_State* l)
 {
     return binop(l, OpKind::MAX);
 }
-int bAnd(lua_State* l)
+int bAnd(jkl_State* l)
 {
     return binop(l, OpKind::AND);
 }
-int bUmin(lua_State* l)
+int bUmin(jkl_State* l)
 {
     return binop(l, OpKind::MIN, true);
 }
-int bUmax(lua_State* l)
+int bUmax(jkl_State* l)
 {
     return binop(l, OpKind::MAX, true);
 }
-int bOr(lua_State* l)
+int bOr(jkl_State* l)
 {
     return binop(l, OpKind::OR);
 }
-int bFma(lua_State* l)
+int bFma(jkl_State* l)
 {
     Value* a = toValueOrNull(l, 1);
     const Type* like = (a != nullptr) ? &a->type : nullptr;
@@ -1577,7 +1577,7 @@ int bFma(lua_State* l)
     pushValue(l, r);
     return 1;
 }
-int bSelect(lua_State* l)
+int bSelect(jkl_State* l)
 {
     Value* a = toValueOrNull(l, 2);
     Value* b = toValueOrNull(l, 3);
@@ -1588,7 +1588,7 @@ int bSelect(lua_State* l)
     pushValue(l, r);
     return 1;
 }
-int bCast(lua_State* l)
+int bCast(jkl_State* l)
 {
     return mCast(l);
 }
@@ -1597,20 +1597,20 @@ int bCast(lua_State* l)
 // v_fma_mixlo_f16 rounding (a different result in ~1 of 2000 near-halfway cases).
 // jitkc.opaque(v, "s") keeps v in an SGPR ("=s,0"); jitkc.opaque(v, reg, false) drops the side effect
 // (a movable empty asm: an optimization barrier the scheduler may still move).
-int bOpaque(lua_State* l)
+int bOpaque(jkl_State* l)
 {
-    std::string rc = luaL_optstring(l, 2, "v");
-    const bool se = lua_isnoneornil(l, 3) || lua_toboolean(l, 3) != 0;
+    std::string rc = jklL_optstring(l, 2, "v");
+    const bool se = jkl_isnoneornil(l, 3) || jkl_toboolean(l, 3) != 0;
     Value* r = currentBuilder(l).opaque(toValue(l, 1, nullptr), rc.size() == 1 ? rc[0] : '?', se);
     checkBuilder(l);
     pushValue(l, r);
     return 1;
 }
-int bBitcast(lua_State* l)
+int bBitcast(jkl_State* l)
 {
     return mBitcast(l);
 }
-int bSplat(lua_State* l)
+int bSplat(jkl_State* l)
 {
     Value* r = currentBuilder(l).vecSplat(
         toValue(l, 1, nullptr), static_cast<uint32_t>(intArg(l, 2, 1, MAX_LANES, "splat: lanes")));
@@ -1618,9 +1618,9 @@ int bSplat(lua_State* l)
     pushValue(l, r);
     return 1;
 }
-int bVec(lua_State* l)
+int bVec(jkl_State* l)
 {
-    const int n = lua_gettop(l);
+    const int n = jkl_gettop(l);
     std::vector<Value*> elems;
     Value* first = toValueOrNull(l, 1);
     for(int i = 1; i <= n; ++i)
@@ -1635,9 +1635,9 @@ int bVec(lua_State* l)
 // jitkc.barrier([scope]): scope "all" (default) orders every address space; "lds" only orders LDS,
 // which avoids the L0 invalidate a workgroup-scope acquire costs on gfx10+ in WGP mode; "wave"
 // orders one wave's memory ops across its lanes (LDS exchange inside a wave), with no s_barrier.
-int bBarrier(lua_State* l)
+int bBarrier(jkl_State* l)
 {
-    const std::string scope = luaL_optstring(l, 1, "all");
+    const std::string scope = jklL_optstring(l, 1, "all");
     if(scope == "wave")
     {
         currentBuilder(l).waveBarrier();
@@ -1661,7 +1661,7 @@ int bBarrier(lua_State* l)
     }
     if(scope != "all" && scope != "lds")
     {
-        return luaL_error(
+        return jklL_error(
             l,
             R"(barrier: scope must be "all", "lds", "lds_nowait" or "wave" (got '%s'))",
             scope.c_str());
@@ -1670,7 +1670,7 @@ int bBarrier(lua_State* l)
     checkBuilder(l);
     return 0;
 }
-int bRet(lua_State* l)
+int bRet(jkl_State* l)
 {
     currentBuilder(l).ret();
     checkBuilder(l);
@@ -1680,30 +1680,30 @@ int bRet(lua_State* l)
 // (__jitkc_lds_0, _1, ...), so where the call sits never changes the code object; a name gives a stable
 // identity independent of the allocation order. Allowed anywhere, also inside if/for
 // bodies and device functions: the array is static either way.
-int bLds(lua_State* l)
+int bLds(jkl_State* l)
 {
     const Type t = parseTypeArg(l, 1);
     std::string name;
-    if(!lua_isnoneornil(l, 3))
+    if(!jkl_isnoneornil(l, 3))
     {
-        luaL_checktype(l, 3, LUA_TTABLE);
-        lua_pushnil(l);
-        while(lua_next(l, 3) != 0)
+        jklL_checktype(l, 3, JKL_TTABLE);
+        jkl_pushnil(l);
+        while(jkl_next(l, 3) != 0)
         {
-            if(lua_type(l, -2) != LUA_TSTRING || (std::strcmp(lua_tostring(l, -2), "name") != 0))
+            if(jkl_type(l, -2) != JKL_TSTRING || (std::strcmp(jkl_tostring(l, -2), "name") != 0))
             {
-                return luaL_error(l, "jitkc.lds: the only option is name");
+                return jklL_error(l, "jitkc.lds: the only option is name");
             }
-            name = luaL_checkstring(l, -1);
-            lua_pop(l, 1);
+            name = jklL_checkstring(l, -1);
+            jkl_pop(l, 1);
         }
     }
-    Value* r = currentBuilder(l).ldsAlloc(t.scalar, luaL_checkinteger(l, 2), name);
+    Value* r = currentBuilder(l).ldsAlloc(t.scalar, jklL_checkinteger(l, 2), name);
     checkBuilder(l);
     pushValue(l, r);
     return 1;
 }
-int bAtomicAdd(lua_State* l)
+int bAtomicAdd(jkl_State* l)
 {
     Value* p = toValue(l, 1, nullptr);
     const Type et = p->type.elementType();
@@ -1712,11 +1712,11 @@ int bAtomicAdd(lua_State* l)
     pushValue(l, r);
     return 1;
 }
-int bIntrinsic(lua_State* l)
+int bIntrinsic(jkl_State* l)
 {
-    const char* name = luaL_checkstring(l, 1);
+    const char* name = jklL_checkstring(l, 1);
     // "{i32,i32}": a struct of N fields of one scalar type, returned to the kernel as vec<i32,N>.
-    std::string rts = luaL_checkstring(l, 2);
+    std::string rts = jklL_checkstring(l, 2);
     bool structResult = false;
     Type rt;
     if(!rts.empty() && rts.front() == '{' && rts.back() == '}')
@@ -1744,7 +1744,7 @@ int bIntrinsic(lua_State* l)
         {
             if(fs.size() < 2 || !s0 || !s0->isScalar() || parseType(f) != s0)
             {
-                luaL_error(
+                jklL_error(
                     l,
                     "intrinsic: struct result '%s' must list two or more fields of one scalar type",
                     rts.c_str());
@@ -1758,7 +1758,7 @@ int bIntrinsic(lua_State* l)
         rt = parseTypeArg(l, 2);
     }
     std::vector<Value*> args;
-    for(int i = 3; i <= lua_gettop(l); ++i)
+    for(int i = 3; i <= jkl_gettop(l); ++i)
     {
         args.push_back(toValue(l, i, nullptr));
     }
@@ -1778,13 +1778,13 @@ int bIntrinsic(lua_State* l)
 // The flags word (DWORD3) is the target table's buffer_rsrc_word3, as in std.buffer; the base
 // must be wave-uniform. The constructor's spelling follows LLVM like std.buffer: .p1 with an i32
 // record count up to LLVM 20, .p8.p1 with i64 from LLVM 21.
-int bBuffer(lua_State* l)
+int bBuffer(jkl_State* l)
 {
     Builder& b = currentBuilder(l);
     Value* p = toValue(l, 1, nullptr);
     if(!p->type.isPointer() || p->type.space != Space::GLOBAL)
     {
-        return luaL_error(
+        return jklL_error(
             l, "jitkc.buffer: expected a global pointer, got %s", p->type.str().c_str());
     }
     const Type i32 = Type::scalarTy(Scalar::I32);
@@ -1792,7 +1792,7 @@ int bBuffer(lua_State* l)
     const desc::TargetInfo* ti = desc::findTarget(gen(l)->gc->target);
     if(ti == nullptr)
     {
-        return luaL_error(
+        return jklL_error(
             l, "jitkc.buffer: %s", desc::unknownTargetError(gen(l)->gc->target).c_str());
     }
     const bool p8 = gen(l)->gc->llvmVersion[0] >= 21;
@@ -1816,21 +1816,21 @@ int bBuffer(lua_State* l)
 // jitkc.autovectorize(on): LLVM's SLP and loop vectorizers for this kernel (default on). Off keeps
 // the kernel's own scalar/vector shapes and op order, e.g. when SLP packs per-channel fmas into
 // vectors and so drags them across the kernel's sched.barrier fences.
-int bAutovectorize(lua_State* l)
+int bAutovectorize(jkl_State* l)
 {
-    currentBuilder(l).kernel().autoVectorize = (lua_toboolean(l, 1) != 0);
+    currentBuilder(l).kernel().autoVectorize = (jkl_toboolean(l, 1) != 0);
     return 0;
 }
 
 // jitkc.flat_workgroup_min(n): the minimum of the kernel's amdgpu-flat-work-group-size ("n,N" with N
 // from launch.workgroup; default "N,N"). 1 <= n <= N. LLVM's occupancy and scheduling heuristics
 // read the minimum, so it reaches the ISA.
-int bFlatWorkgroupMin(lua_State* l)
+int bFlatWorkgroupMin(jkl_State* l)
 {
-    const lua_Integer n = luaL_checkinteger(l, 1);
+    const jkl_Integer n = jklL_checkinteger(l, 1);
     if(n < 1 || n > 1024)
     {
-        return luaL_error(
+        return jklL_error(
             l, "jitkc.flat_workgroup_min: n must be in [1, 1024], got %d", static_cast<int>(n));
     }
     currentBuilder(l).kernel().flatWorkgroupMin = static_cast<uint32_t>(n);
@@ -1840,12 +1840,12 @@ int bFlatWorkgroupMin(lua_State* l)
 // jitkc.block_order(mode): "program" lays out an if's merge block and a loop's exit block after the
 // body's blocks (source order, as clang emits them); "default" keeps jitkc's layout,
 // where they come before the body. Changes the ISA, not the semantics.
-int bBlockOrder(lua_State* l)
+int bBlockOrder(jkl_State* l)
 {
-    const std::string m = luaL_checkstring(l, 1);
+    const std::string m = jklL_checkstring(l, 1);
     if(m != "program" && m != "default")
     {
-        return luaL_error(
+        return jklL_error(
             l, R"(jitkc.block_order: mode must be "program" or "default", got "%s")", m.c_str());
     }
     currentBuilder(l).kernel().programOrderBlocks = m == "program";
@@ -1857,22 +1857,22 @@ int bBlockOrder(lua_State* l)
 // results (scf.if, the counterpart of for_'s iter_args). Both bodies return the same number of values,
 // pairwise of one type (a number takes the other body's type); the call returns one value per pair, an
 // if.end phi each, created in return order. Bodies that return nothing give a plain if.
-int bIf(lua_State* l)
+int bIf(jkl_State* l)
 {
     Value* c = toValue(l, 1, nullptr);
-    luaL_checktype(l, 2, LUA_TFUNCTION);
-    const bool hasElse = !lua_isnoneornil(l, 3);
+    jklL_checktype(l, 2, JKL_TFUNCTION);
+    const bool hasElse = !jkl_isnoneornil(l, 3);
     if(hasElse)
     {
-        luaL_checktype(l, 3, LUA_TFUNCTION);
+        jklL_checktype(l, 3, JKL_TFUNCTION);
     }
-    lua_settop(l, 3);
+    jkl_settop(l, 3);
     currentBuilder(l).beginIf(c);
     checkBuilder(l);
     auto bodyLines = [&](int fn) {
-        lua_Debug ar;
-        lua_pushvalue(l, fn);
-        lua_getinfo(l, ">S", &ar);
+        jkl_Debug ar;
+        jkl_pushvalue(l, fn);
+        jkl_getinfo(l, ">S", &ar);
         return std::string(ar.short_src) + ":" + std::to_string(ar.linedefined) + "-"
                + std::to_string(ar.lastlinedefined);
     };
@@ -1880,17 +1880,17 @@ int bIf(lua_State* l)
         return " (then body: " + bodyLines(2)
                + (hasElse ? ", else body: " + bodyLines(3) : std::string()) + ")";
     };
-    const int top = lua_gettop(l);
-    lua_pushvalue(l, 2);
-    lua_call(l, 0, LUA_MULTRET);
-    const int nThen = lua_gettop(l) - top;
+    const int top = jkl_gettop(l);
+    jkl_pushvalue(l, 2);
+    jkl_call(l, 0, JKL_MULTRET);
+    const int nThen = jkl_gettop(l) - top;
     if(!hasElse)
     {
         for(int i = 1; i <= nThen; ++i)
         {
             if(toValueOrNull(l, top + i) != nullptr)
             {
-                return luaL_error(l,
+                return jklL_error(l,
                                   "jitkc.if_: the then body returns %d value(s) but the if has no "
                                   "else body (an if with "
                                   "results takes one value from each body)%s",
@@ -1898,16 +1898,16 @@ int bIf(lua_State* l)
                                   bodies().c_str());
             }
         }
-        lua_settop(l, top);
+        jkl_settop(l, top);
         currentBuilder(l).endIf();
         checkBuilder(l);
         return 0;
     }
     currentBuilder(l).beginElse();
     checkBuilder(l);
-    lua_pushvalue(l, 3);
-    lua_call(l, 0, LUA_MULTRET);
-    const int nElse = lua_gettop(l) - top - nThen;
+    jkl_pushvalue(l, 3);
+    jkl_call(l, 0, JKL_MULTRET);
+    const int nElse = jkl_gettop(l) - top - nThen;
     if(nThen == 0 && nElse == 0)
     {
         currentBuilder(l).endIf();
@@ -1916,7 +1916,7 @@ int bIf(lua_State* l)
     }
     if(nThen != nElse)
     {
-        return luaL_error(l,
+        return jklL_error(l,
                           "jitkc.if_: the then body returns %d value(s) but the else body %d (one "
                           "value per result from "
                           "each body, in order)%s",
@@ -1941,19 +1941,19 @@ int bIf(lua_State* l)
             {
                 continue;
             }
-            if(lua_type(l, idx) != LUA_TNUMBER && !lua_isboolean(l, idx))
+            if(jkl_type(l, idx) != JKL_TNUMBER && !jkl_isboolean(l, idx))
             {
-                return luaL_error(
+                return jklL_error(
                     l,
                     "jitkc.if_: the %s body's return value #%d is a %s, not a device value%s",
                     (side != 0) ? "else" : "then",
                     i + 1,
-                    luaL_typename(l, idx),
+                    jklL_typename(l, idx),
                     bodies().c_str());
             }
-            if((other == nullptr) && !lua_isboolean(l, idx))
+            if((other == nullptr) && !jkl_isboolean(l, idx))
             {
-                return luaL_error(
+                return jklL_error(
                     l,
                     "jitkc.if_: result #%d is a number in both bodies; a number has no "
                     "type (use jitkc.const(T, v))%s",
@@ -1971,13 +1971,13 @@ int bIf(lua_State* l)
             ev[i] = toValue(l, ei, &tv[i]->type);
         }
     }
-    lua_settop(l, top);
+    jkl_settop(l, top);
     const std::vector<Value*> results = currentBuilder(l).endIf(tv, ev);
     if(!currentBuilder(l).ok())
     {
-        return luaL_error(l, "%s%s", currentBuilder(l).error().c_str(), bodies().c_str());
+        return jklL_error(l, "%s%s", currentBuilder(l).error().c_str(), bodies().c_str());
     }
-    luaL_checkstack(l, static_cast<int>(results.size()), "jitkc.if_: too many results");
+    jklL_checkstack(l, static_cast<int>(results.size()), "jitkc.if_: too many results");
     for(Value* r : results)
     {
         pushValue(l, r);
@@ -1991,7 +1991,7 @@ int bIf(lua_State* l)
 //   current values and returns the next ones; the call returns the values after the last iteration
 //   (the inits when the loop runs zero times). Each carried value is one header phi, created in the
 //   order of the init table, right after the induction variable's.
-int bFor(lua_State* l)
+int bFor(jkl_State* l)
 {
     Value* lo = toValueOrNull(l, 1);
     Value* hi = toValueOrNull(l, 2);
@@ -1999,96 +1999,96 @@ int bFor(lua_State* l)
     Value* vlo = toValue(l, 1, like);
     Value* vhi = toValue(l, 2, like);
     Value* vst = toValue(l, 3, like);
-    if(!lua_istable(l, 4))
+    if(!jkl_istable(l, 4))
     {
-        luaL_checktype(l, 4, LUA_TFUNCTION);
+        jklL_checktype(l, 4, JKL_TFUNCTION);
         Value* iv = currentBuilder(l).beginFor(vlo, vhi, vst);
         checkBuilder(l);
-        lua_pushvalue(l, 4);
+        jkl_pushvalue(l, 4);
         pushValue(l, iv);
-        lua_call(l, 1, 0);
+        jkl_call(l, 1, 0);
         currentBuilder(l).endFor();
         checkBuilder(l);
         return 0;
     }
-    if(!lua_isfunction(l, 5))
+    if(!jkl_isfunction(l, 5))
     {
-        return luaL_error(
+        return jklL_error(
             l,
             "jitkc.for_: with an iter_args table (argument 4), argument 5 must be the "
             "body function, got %s",
-            luaL_typename(l, 5));
+            jklL_typename(l, 5));
     }
-    const lua_Integer n = luaL_len(l, 4);
+    const jkl_Integer n = jklL_len(l, 4);
     if(n < 1 || n > 4096)
     {
-        return luaL_error(l,
+        return jklL_error(l,
                           "jitkc.for_: the iter_args table must hold 1..4096 device values, got %d",
                           static_cast<int>(n));
     }
     std::vector<Value*> inits;
-    for(lua_Integer i = 1; i <= n; ++i)
+    for(jkl_Integer i = 1; i <= n; ++i)
     {
-        lua_geti(l, 4, i);
+        jkl_geti(l, 4, i);
         Value* x = toValueOrNull(l, -1);
         if(x == nullptr)
         {
-            return luaL_error(l,
+            return jklL_error(l,
                               "jitkc.for_: iter_args init #%d must be a device value (got %s; a "
                               "number has no type: use jitkc.const(T, n))",
                               static_cast<int>(i),
-                              luaL_typename(l, -1));
+                              jklL_typename(l, -1));
         }
-        lua_pop(l, 1);
+        jkl_pop(l, 1);
         inits.push_back(x);
     }
     std::vector<Value*> carried;
     Value* iv = currentBuilder(l).beginFor(vlo, vhi, vst, inits, &carried);
     checkBuilder(l);
-    const int top = lua_gettop(l);
-    luaL_checkstack(l, static_cast<int>(carried.size()) + 2, "jitkc.for_: too many carried values");
-    lua_pushvalue(l, 5);
+    const int top = jkl_gettop(l);
+    jklL_checkstack(l, static_cast<int>(carried.size()) + 2, "jitkc.for_: too many carried values");
+    jkl_pushvalue(l, 5);
     pushValue(l, iv);
     for(Value* c : carried)
     {
         pushValue(l, c);
     }
-    lua_call(l, 1 + static_cast<int>(carried.size()), LUA_MULTRET);
-    const int nret = lua_gettop(l) - top;
+    jkl_call(l, 1 + static_cast<int>(carried.size()), JKL_MULTRET);
+    const int nret = jkl_gettop(l) - top;
     std::vector<Value*> yields;
     for(int i = 1; i <= nret; ++i)
     {
         const int idx = top + i;
         Value* y = toValueOrNull(l, idx);
-        if((y == nullptr) && (lua_isnumber(l, idx) != 0)
+        if((y == nullptr) && (jkl_isnumber(l, idx) != 0)
            && static_cast<size_t>(i) <= carried.size())
         {
             y = toValue(l, idx, &carried[i - 1]->type); // a number takes its carried value's type
         }
         if(y == nullptr)
         {
-            return luaL_error(l,
+            return jklL_error(l,
                               "jitkc.for_: the body's return value #%d is a %s, not a device value",
                               i,
-                              luaL_typename(l, idx));
+                              jklL_typename(l, idx));
         }
         yields.push_back(y);
     }
-    lua_settop(l, top);
+    jkl_settop(l, top);
     const std::vector<Value*> results = currentBuilder(l).endFor(yields);
     if(!currentBuilder(l).ok())
     {
-        lua_Debug ar;
-        lua_pushvalue(l, 5);
-        lua_getinfo(l, ">S", &ar);
-        return luaL_error(l,
+        jkl_Debug ar;
+        jkl_pushvalue(l, 5);
+        jkl_getinfo(l, ">S", &ar);
+        return jklL_error(l,
                           "%s (loop body: %s:%d-%d)",
                           currentBuilder(l).error().c_str(),
                           ar.short_src,
                           ar.linedefined,
                           ar.lastlinedefined);
     }
-    luaL_checkstack(l, static_cast<int>(results.size()), "jitkc.for_: too many carried values");
+    jklL_checkstack(l, static_cast<int>(results.size()), "jitkc.for_: too many carried values");
     for(Value* r : results)
     {
         pushValue(l, r);
@@ -2097,27 +2097,27 @@ int bFor(lua_State* l)
 }
 
 // jitkc.var(type [, init]) -> mutable device variable with :get() / :set(v)
-int bVar(lua_State* l)
+int bVar(jkl_State* l)
 {
     const Type t = parseTypeArg(l, 1);
     Value* p = currentBuilder(l).varAlloc(t);
     checkBuilder(l);
-    if(!lua_isnoneornil(l, 2))
+    if(!jkl_isnoneornil(l, 2))
     {
         Value* init = toValue(l, 2, &t);
         currentBuilder(l).store(p, init);
         checkBuilder(l);
     }
-    auto** ud = static_cast<Value**>(lua_newuserdatauv(l, sizeof(Value*), 0));
+    auto** ud = static_cast<Value**>(jkl_newuserdatauv(l, sizeof(Value*), 0));
     *ud = p;
-    luaL_setmetatable(l, kVarMT);
+    jklL_setmetatable(l, kVarMT);
     return 1;
 }
-Value* varPtr(lua_State* l)
+Value* varPtr(jkl_State* l)
 {
-    return *static_cast<Value**>(luaL_checkudata(l, 1, kVarMT));
+    return *static_cast<Value**>(jklL_checkudata(l, 1, kVarMT));
 }
-int vGet(lua_State* l)
+int vGet(jkl_State* l)
 {
     Value* p = varPtr(l);
     const Type t
@@ -2127,7 +2127,7 @@ int vGet(lua_State* l)
     pushValue(l, r);
     return 1;
 }
-int vSet(lua_State* l)
+int vSet(jkl_State* l)
 {
     Value* p = varPtr(l);
     const Type t
@@ -2139,33 +2139,33 @@ int vSet(lua_State* l)
 
 // jitkc.prologue(name, v, {coord = value, ...} [, valid]) / jitkc.epilogue(...): fusion hook points
 // declared in the descriptor. Identity when no fusion is attached.
-int hookCall(lua_State* l)
+int hookCall(jkl_State* l)
 {
-    const char* name = luaL_checkstring(l, 1);
+    const char* name = jklL_checkstring(l, 1);
     if(currentBuilder(l).currentFunc() != FUNC_KERNEL)
     {
-        return luaL_error(l,
+        return jklL_error(l,
                           "hook '%s': fusion hooks are kernel-level (their operands are kernel "
                           "params); call the hook in the "
                           "kernel on the value a device function returns",
                           name);
     }
     Value* v = toValue(l, 2, nullptr);
-    luaL_checktype(l, 3, LUA_TTABLE);
+    jklL_checktype(l, 3, JKL_TTABLE);
     std::map<std::string, Value*> coords;
-    lua_pushnil(l);
-    while(lua_next(l, 3) != 0)
+    jkl_pushnil(l);
+    while(jkl_next(l, 3) != 0)
     {
-        if(lua_type(l, -2) != LUA_TSTRING)
+        if(jkl_type(l, -2) != JKL_TSTRING)
         {
-            return luaL_error(l, "hook '%s': coordinates must be a table keyed by name", name);
+            return jklL_error(l, "hook '%s': coordinates must be a table keyed by name", name);
         }
-        const std::string key = lua_tostring(l, -2);
+        const std::string key = jkl_tostring(l, -2);
         const Type i32 = Type::scalarTy(Scalar::I32);
         coords[key] = toValue(l, -1, &i32);
-        lua_pop(l, 1);
+        jkl_pop(l, 1);
     }
-    Value* valid = lua_isnoneornil(l, 4) ? nullptr : toValue(l, 4, nullptr);
+    Value* valid = jkl_isnoneornil(l, 4) ? nullptr : toValue(l, 4, nullptr);
     Value* r = gen(l)->gc->hook(name, v, coords, valid);
     checkBuilder(l);
     pushValue(l, r);
@@ -2176,10 +2176,10 @@ int hookCall(lua_State* l)
 // request asks for at this hook, as {value, op, axes, output} entries the block reduces over its own layout
 // The fusion request format (v0) has no terminal reductions, so contrib is always empty
 // until the request format gains them (fusion v1, a user decision).
-int hookEpilogue(lua_State* l)
+int hookEpilogue(jkl_State* l)
 {
     hookCall(l);
-    lua_newtable(l);
+    jkl_newtable(l);
     return 2;
 }
 
@@ -2187,10 +2187,10 @@ int hookEpilogue(lua_State* l)
 // {name, kind = "prologue"|"epilogue", param, coords = {...}, vector_axis, compute, requested, reduce = {}}.
 // requested: this compile's fusion request attaches a chain to the hook. A block checks that the hook
 // it was given exists (fail closed) and skips work nobody asked for.
-int bHooks(lua_State* l)
+int bHooks(jkl_State* l)
 {
     GenContext* gc = gen(l)->gc;
-    lua_newtable(l);
+    jkl_newtable(l);
     if(gc->hookDecls == nullptr)
     {
         return 1;
@@ -2198,27 +2198,27 @@ int bHooks(lua_State* l)
     int i = 0;
     for(const fusion::HookDecl& h : *gc->hookDecls)
     {
-        lua_newtable(l);
-        lua_pushstring(l, h.name.c_str());
-        lua_setfield(l, -2, "name");
-        lua_pushstring(l, h.prologue ? "prologue" : "epilogue");
-        lua_setfield(l, -2, "kind");
-        lua_pushstring(l, h.param.c_str());
-        lua_setfield(l, -2, "param");
-        lua_newtable(l);
+        jkl_newtable(l);
+        jkl_pushstring(l, h.name.c_str());
+        jkl_setfield(l, -2, "name");
+        jkl_pushstring(l, h.prologue ? "prologue" : "epilogue");
+        jkl_setfield(l, -2, "kind");
+        jkl_pushstring(l, h.param.c_str());
+        jkl_setfield(l, -2, "param");
+        jkl_newtable(l);
         for(size_t c = 0; c < h.coords.size(); ++c)
         {
-            lua_pushstring(l, h.coords[c].c_str());
-            lua_rawseti(l, -2, static_cast<lua_Integer>(c) + 1);
+            jkl_pushstring(l, h.coords[c].c_str());
+            jkl_rawseti(l, -2, static_cast<jkl_Integer>(c) + 1);
         }
-        lua_setfield(l, -2, "coords");
+        jkl_setfield(l, -2, "coords");
         if(!h.vectorAxis.empty())
         {
-            lua_pushstring(l, h.vectorAxis.c_str());
-            lua_setfield(l, -2, "vector_axis");
+            jkl_pushstring(l, h.vectorAxis.c_str());
+            jkl_setfield(l, -2, "vector_axis");
         }
-        lua_pushstring(l, scalarName(h.compute));
-        lua_setfield(l, -2, "compute");
+        jkl_pushstring(l, scalarName(h.compute));
+        jkl_setfield(l, -2, "compute");
         bool requested = false;
         if(gc->fusionRequest != nullptr)
         {
@@ -2228,13 +2228,13 @@ int bHooks(lua_State* l)
                 requested = !it->second.empty();
             }
         }
-        lua_pushboolean(l, static_cast<int>(requested));
-        lua_setfield(l, -2, "requested");
-        lua_newtable(l); // terminal reductions: none in fusion v0
-        lua_setfield(l, -2, "reduce");
-        lua_pushvalue(l, -1);
-        lua_rawseti(l, -3, ++i);
-        lua_setfield(l, -2, h.name.c_str());
+        jkl_pushboolean(l, static_cast<int>(requested));
+        jkl_setfield(l, -2, "requested");
+        jkl_newtable(l); // terminal reductions: none in fusion v0
+        jkl_setfield(l, -2, "reduce");
+        jkl_pushvalue(l, -1);
+        jkl_rawseti(l, -3, ++i);
+        jkl_setfield(l, -2, h.name.c_str());
     }
     return 1;
 }
@@ -2374,14 +2374,14 @@ std::string checkFnAttr(const std::string& key, const std::string& val)
 // jitkc.fn_attr("amdgpu-waves-per-eu", "2,2") or jitkc.fn_attr("target-features", "+cumode").
 // Only "amdgpu-*" keys, "target-features" and the denormal modes ("denormal-fp-math",
 // "denormal-fp-math-f32", e.g. "preserve-sign,preserve-sign" for FlyDSL's DAZ) are accepted.
-int bFnAttr(lua_State* l)
+int bFnAttr(jkl_State* l)
 {
-    const std::string key = luaL_checkstring(l, 1);
-    const std::string val = luaL_checkstring(l, 2);
+    const std::string key = jklL_checkstring(l, 1);
+    const std::string val = jklL_checkstring(l, 2);
     if(!key.starts_with("amdgpu-") && key != "target-features" && key != "denormal-fp-math"
        && key != "denormal-fp-math-f32")
     {
-        return luaL_error(
+        return jklL_error(
             l,
             "fn_attr: key must start with 'amdgpu-' or be 'target-features', 'denormal-fp-math' or "
             "'denormal-fp-math-f32' (got '%s')",
@@ -2389,7 +2389,7 @@ int bFnAttr(lua_State* l)
     }
     if(const auto e = checkFnAttr(key, val); !e.empty())
     {
-        return luaL_error(l, "fn_attr: %s", e.c_str());
+        return jklL_error(l, "fn_attr: %s", e.c_str());
     }
     currentBuilder(l).kernel().fnAttrs.emplace_back(key, val);
     return 0;
@@ -2399,10 +2399,10 @@ int bFnAttr(lua_State* l)
 // flags: "fast" (all), or a comma list of reassoc, nnan, ninf, nsz, arcp, contract, afn.
 // For ports whose original sets them (FlyDSL's fastmath=fast reductions): the backend then
 // reassociates exactly as it does for the original.
-int bFastMath(lua_State* l)
+int bFastMath(jkl_State* l)
 {
-    const std::string spec = luaL_checkstring(l, 1);
-    luaL_checktype(l, 2, LUA_TFUNCTION);
+    const std::string spec = jklL_checkstring(l, 1);
+    jklL_checktype(l, 2, JKL_TFUNCTION);
     uint8_t f = 0;
     size_t pos = 0;
     while(pos <= spec.size())
@@ -2444,7 +2444,7 @@ int bFastMath(lua_State* l)
         }
         else if(!t.empty())
         {
-            return luaL_error(l, "fast_math: unknown flag '%s'", t.c_str());
+            return jklL_error(l, "fast_math: unknown flag '%s'", t.c_str());
         }
         if(c == std::string::npos)
         {
@@ -2454,10 +2454,10 @@ int bFastMath(lua_State* l)
     }
     const uint8_t saved = currentBuilder(l).fastMath();
     currentBuilder(l).setFastMath(f);
-    lua_pushvalue(l, 2);
-    lua_call(l, 0, LUA_MULTRET);
+    jkl_pushvalue(l, 2);
+    jkl_call(l, 0, JKL_MULTRET);
     currentBuilder(l).setFastMath(saved);
-    return lua_gettop(l) - 2;
+    return jkl_gettop(l) - 2;
 }
 
 // jitkc.ir_flags(flags, fn): runs fn with LLVM poison-generating flags on the ops it builds, like
@@ -2465,10 +2465,10 @@ int bFastMath(lua_State* l)
 // (address arithmetic of p:at / p[i] / p:load / p:store), or "" for none. Use them where the index
 // arithmetic cannot wrap and the addresses stay in bounds: wrap flags let LLVM widen and
 // strength-reduce loop indices, so they reach the ISA. Returns fn's results.
-int bIrFlags(lua_State* l)
+int bIrFlags(jkl_State* l)
 {
-    const std::string spec = luaL_checkstring(l, 1);
-    luaL_checktype(l, 2, LUA_TFUNCTION);
+    const std::string spec = jklL_checkstring(l, 1);
+    jklL_checktype(l, 2, JKL_TFUNCTION);
     uint8_t f = 0;
     size_t pos = 0;
     while(pos <= spec.size())
@@ -2498,7 +2498,7 @@ int bIrFlags(lua_State* l)
         }
         else if(!t.empty())
         {
-            return luaL_error(
+            return jklL_error(
                 l,
                 "ir_flags: unknown flag '%s' (nsw, nuw, inbounds, volatile, nontemporal)",
                 t.c_str());
@@ -2511,19 +2511,19 @@ int bIrFlags(lua_State* l)
     }
     const uint8_t saved = currentBuilder(l).irFlags();
     currentBuilder(l).setIrFlags(f);
-    lua_pushvalue(l, 2);
-    lua_call(l, 0, LUA_MULTRET);
+    jkl_pushvalue(l, 2);
+    jkl_call(l, 0, JKL_MULTRET);
     currentBuilder(l).setIrFlags(saved);
-    return lua_gettop(l) - 2;
+    return jkl_gettop(l) - 2;
 }
 
 // jitkc.llvm_option(name, value): an LLVM backend option for this kernel's code generation, e.g.
 // jitkc.llvm_option("enable-post-misched", "false") -- what FlyDSL's per-kernel llvm_options set.
 // Applied (as -name=value) to this compile's backend only.
-int bLlvmOption(lua_State* l)
+int bLlvmOption(jkl_State* l)
 {
-    const std::string name = luaL_checkstring(l, 1);
-    const std::string val = luaL_checkstring(l, 2);
+    const std::string name = jklL_checkstring(l, 1);
+    const std::string val = jklL_checkstring(l, 2);
     // An explicit allow-list, not arbitrary -mllvm strings: LLVM's options are process-global and
     // an option can change any later stage of code generation (RFC 0023 A3).
     // Each row is an option a port needs and the values it may take.
@@ -2556,7 +2556,7 @@ int bLlvmOption(lua_State* l)
         {
             names += std::string(names.empty() ? "" : ", ") + a.name;
         }
-        return luaL_error(l,
+        return jklL_error(l,
                           "llvm_option: '%s' is not an allowed option (allowed: %s)",
                           name.c_str(),
                           names.c_str());
@@ -2568,7 +2568,7 @@ int bLlvmOption(lua_State* l)
     }
     if(!okVal)
     {
-        return luaL_error(
+        return jklL_error(
             l, "llvm_option: value '%s' is not allowed for '%s'", val.c_str(), name.c_str());
     }
     currentBuilder(l).kernel().llvmOptions.push_back("-" + name + "=" + val);
@@ -2577,23 +2577,23 @@ int bLlvmOption(lua_State* l)
 
 // jitkc.symbol(name): the kernel's symbol for this knob vector, overriding the descriptor's entry
 // (a family whose original names its kernels per variant, e.g. FlyDSL's f32 twins).
-int bSymbol(lua_State* l)
+int bSymbol(jkl_State* l)
 {
-    const std::string name = luaL_checkstring(l, 1);
+    const std::string name = jklL_checkstring(l, 1);
     if(name.empty())
     {
-        return luaL_error(l, "symbol: empty name");
+        return jklL_error(l, "symbol: empty name");
     }
     currentBuilder(l).kernel().name = name;
     return 0;
 }
 
 // jitkc.require(cond, msg): compile-time rejection of an unsupported knob combination.
-int bRequire(lua_State* l)
+int bRequire(jkl_State* l)
 {
-    if(lua_toboolean(l, 1) == 0)
+    if(jkl_toboolean(l, 1) == 0)
     {
-        return luaL_error(l, "unsupported: %s", luaL_optstring(l, 2, "requirement failed"));
+        return jklL_error(l, "unsupported: %s", jklL_optstring(l, 2, "requirement failed"));
     }
     return 0;
 }
@@ -2603,21 +2603,21 @@ int bRequire(lua_State* l)
 // (core/modules.h); this only runs that snapshot, so kernels never touch files. A module sees
 // the base library, `jitkc`, `target` and print, but not params or knobs: it gets what it needs as
 // arguments. Its globals are private to it.
-int bImport(lua_State* l)
+int bImport(jkl_State* l)
 {
-    std::string name = luaL_checkstring(l, 1);
+    std::string name = jklL_checkstring(l, 1);
     if(name == "std")
     { // the library's own table: std/version.lua (VERSION, MAJOR, pin, at_least)
         name = "std.version";
     }
-    LuaGen* g = gen(l);
-    lua_getfield(l, LUA_REGISTRYINDEX, "jitkc.modules");
-    const int cache = lua_gettop(l);
-    if(lua_getfield(l, cache, name.c_str()) == LUA_TTABLE)
+    FrontGen* g = gen(l);
+    jkl_getfield(l, JKL_REGISTRYINDEX, "jitkc.modules");
+    const int cache = jkl_gettop(l);
+    if(jkl_getfield(l, cache, name.c_str()) == JKL_TTABLE)
     {
         return 1;
     }
-    lua_pop(l, 1);
+    jkl_pop(l, 1);
     for(const std::string& n : g->importing)
     {
         if(n == name)
@@ -2627,12 +2627,12 @@ int bImport(lua_State* l)
             {
                 chain += m + " -> ";
             }
-            return luaL_error(l, "jitkc.import: import cycle: %s%s", chain.c_str(), name.c_str());
+            return jklL_error(l, "jitkc.import: import cycle: %s%s", chain.c_str(), name.c_str());
         }
     }
     if(!validModuleName(name))
     {
-        return luaL_error(
+        return jklL_error(
             l,
             "jitkc.import: '%s' is not a module name (dotted identifiers, e.g. \"std.wmma\")",
             name.c_str());
@@ -2642,7 +2642,7 @@ int bImport(lua_State* l)
     {
         if(const auto it = ms->missing.find(name); it != ms->missing.end())
         {
-            return luaL_error(l,
+            return jklL_error(l,
                               "jitkc.import: module '%s' not found (searched: %s)",
                               name.c_str(),
                               it->second.c_str());
@@ -2658,7 +2658,7 @@ int bImport(lua_State* l)
     }
     if(mp == nullptr)
     {
-        return luaL_error(
+        return jklL_error(
             l,
             "jitkc.import: module '%s' was not named by a string literal: write "
             "jitkc.import(\"%s\") "
@@ -2669,41 +2669,41 @@ int bImport(lua_State* l)
     }
     const Module& m = *mp;
     const std::string chunk = "@" + m.chunk;
-    if(luaL_loadbuffer(l, m.text.data(), m.text.size(), chunk.c_str()) != LUA_OK)
+    if(jklL_loadbuffer(l, m.text.data(), m.text.size(), chunk.c_str()) != JKL_OK)
     {
-        return luaL_error(l, "jitkc.import: %s", lua_tostring(l, -1));
+        return jklL_error(l, "jitkc.import: %s", jkl_tostring(l, -1));
     }
     // _ENV of the module: a private table that falls back to the module base environment.
-    lua_newtable(l);
-    lua_newtable(l);
-    lua_getfield(l, LUA_REGISTRYINDEX, "jitkc.modbase");
-    lua_setfield(l, -2, "__index");
-    lua_setmetatable(l, -2);
-    lua_setupvalue(l, -2, 1);
+    jkl_newtable(l);
+    jkl_newtable(l);
+    jkl_getfield(l, JKL_REGISTRYINDEX, "jitkc.modbase");
+    jkl_setfield(l, -2, "__index");
+    jkl_setmetatable(l, -2);
+    jkl_setupvalue(l, -2, 1);
     g->importing.push_back(name);
-    lua_call(l, 0, 1);
+    jkl_call(l, 0, 1);
     g->importing.pop_back();
-    if(!lua_istable(l, -1))
+    if(!jkl_istable(l, -1))
     {
-        return luaL_error(l,
+        return jklL_error(l,
                           "jitkc.import: module '%s' (%s) must return a table, got %s",
                           name.c_str(),
                           m.chunk.c_str(),
-                          luaL_typename(l, -1));
+                          jklL_typename(l, -1));
     }
-    lua_pushvalue(l, -1);
-    lua_setfield(l, cache, name.c_str());
+    jkl_pushvalue(l, -1);
+    jkl_setfield(l, cache, name.c_str());
     return 1;
 }
 
 // jitkc.llvm_version() -> major, minor, patch of the LLVM that compiles the kernel. For choosing
 // between intrinsic spellings that changed across LLVM releases (std.wmma does).
-int bLlvmVersion(lua_State* l)
+int bLlvmVersion(jkl_State* l)
 {
     const std::array<int, 3>& v = gen(l)->gc->llvmVersion;
-    lua_pushinteger(l, v[0]);
-    lua_pushinteger(l, v[1]);
-    lua_pushinteger(l, v[2]);
+    jkl_pushinteger(l, v[0]);
+    jkl_pushinteger(l, v[1]);
+    jkl_pushinteger(l, v[2]);
     return 3;
 }
 
@@ -2711,12 +2711,12 @@ int bLlvmVersion(lua_State* l)
 
 const char* kFuncMT = "jitkc.Func";
 
-// Calls device function `fi` with the Lua arguments from index `first` on; pushes its results.
-int callFunc(lua_State* l, int fi, int first)
+// Calls device function `fi` with the jkl arguments from index `first` on; pushes its results.
+int callFunc(jkl_State* l, int fi, int first)
 {
     const Function& fn = *currentBuilder(l).kernel().funcs[fi];
     std::vector<Value*> args;
-    const int top = lua_gettop(l);
+    const int top = jkl_gettop(l);
     for(int i = first; i <= top; ++i)
     {
         const auto pi = static_cast<size_t>(i - first);
@@ -2724,22 +2724,22 @@ int callFunc(lua_State* l, int fi, int first)
     }
     const std::vector<Value*> rs = currentBuilder(l).call(fi, args);
     checkBuilder(l);
-    luaL_checkstack(l, static_cast<int>(rs.size()), "call: too many results");
+    jklL_checkstack(l, static_cast<int>(rs.size()), "call: too many results");
     for(Value* r : rs)
     {
         pushValue(l, r);
     }
     return static_cast<int>(rs.size());
 }
-int funcCall(lua_State* l) // f(args...)
+int funcCall(jkl_State* l) // f(args...)
 {
-    const int fi = *static_cast<int*>(luaL_checkudata(l, 1, kFuncMT));
+    const int fi = *static_cast<int*>(jklL_checkudata(l, 1, kFuncMT));
     return callFunc(l, fi, 2);
 }
-int funcTostring(lua_State* l)
+int funcTostring(jkl_State* l)
 {
-    const int fi = *static_cast<int*>(luaL_checkudata(l, 1, kFuncMT));
-    lua_pushfstring(l, "<device function %s>", currentBuilder(l).kernel().funcs[fi]->name.c_str());
+    const int fi = *static_cast<int*>(jklL_checkudata(l, 1, kFuncMT));
+    jkl_pushfstring(l, "<device function %s>", currentBuilder(l).kernel().funcs[fi]->name.c_str());
     return 1;
 }
 
@@ -2748,124 +2748,124 @@ int funcTostring(lua_State* l)
 // The body runs once, now, building one internal LLVM function (noinline unless inline = true), so a
 // large block used many times is emitted once (op cap, compile time). Inside the body only the
 // parameters, constants and LDS arrays are visible: kernel params and kernel values are passed in.
-int bFunc(lua_State* l)
+int bFunc(jkl_State* l)
 {
-    luaL_checktype(l, 1, LUA_TTABLE);
-    lua_pushnil(l);
-    while(lua_next(l, 1) != 0)
+    jklL_checktype(l, 1, JKL_TTABLE);
+    jkl_pushnil(l);
+    while(jkl_next(l, 1) != 0)
     {
         static constexpr auto KEYS
             = std::to_array<const char*>({"name", "params", "results", "inline", "body"});
         bool known = false;
-        if(lua_type(l, -2) == LUA_TSTRING)
+        if(jkl_type(l, -2) == JKL_TSTRING)
         {
             for(const char* k : KEYS)
             {
-                known |= std::strcmp(lua_tostring(l, -2), k) == 0;
+                known |= std::strcmp(jkl_tostring(l, -2), k) == 0;
             }
         }
         if(!known)
         {
-            return luaL_error(
+            return jklL_error(
                 l,
                 "jitkc.func: unknown option '%s' (name, params, results, inline, body)",
-                lua_type(l, -2) == LUA_TSTRING ? lua_tostring(l, -2) : "?");
+                jkl_type(l, -2) == JKL_TSTRING ? jkl_tostring(l, -2) : "?");
         }
-        lua_pop(l, 1);
+        jkl_pop(l, 1);
     }
-    lua_getfield(l, 1, "name");
-    const std::string name = luaL_checkstring(l, -1);
-    lua_pop(l, 1);
+    jkl_getfield(l, 1, "name");
+    const std::string name = jklL_checkstring(l, -1);
+    jkl_pop(l, 1);
     const auto types = [&](const char* key) {
         std::vector<Type> ts;
-        lua_getfield(l, 1, key);
-        if(!lua_isnil(l, -1))
+        jkl_getfield(l, 1, key);
+        if(!jkl_isnil(l, -1))
         {
-            luaL_checktype(l, -1, LUA_TTABLE);
-            for(lua_Integer i = 1; i <= luaL_len(l, -1); ++i)
+            jklL_checktype(l, -1, JKL_TTABLE);
+            for(jkl_Integer i = 1; i <= jklL_len(l, -1); ++i)
             {
-                lua_geti(l, -1, i);
+                jkl_geti(l, -1, i);
                 ts.push_back(parseTypeArg(l, -1));
-                lua_pop(l, 1);
+                jkl_pop(l, 1);
             }
         }
-        lua_pop(l, 1);
+        jkl_pop(l, 1);
         return ts;
     };
     const std::vector<Type> params = types("params");
     std::vector<Type> results = types("results");
-    lua_getfield(l, 1, "inline");
-    const bool alwaysInline = lua_toboolean(l, -1) != 0;
-    lua_pop(l, 1);
-    lua_getfield(l, 1, "body");
-    luaL_checktype(l, -1, LUA_TFUNCTION);
-    const int body = lua_gettop(l);
+    jkl_getfield(l, 1, "inline");
+    const bool alwaysInline = jkl_toboolean(l, -1) != 0;
+    jkl_pop(l, 1);
+    jkl_getfield(l, 1, "body");
+    jklL_checktype(l, -1, JKL_TFUNCTION);
+    const int body = jkl_gettop(l);
     const std::vector<Value*> ps = currentBuilder(l).beginFunc(name, params, results, alwaysInline);
     checkBuilder(l);
-    const int top = lua_gettop(l);
-    luaL_checkstack(l, static_cast<int>(ps.size()) + 2, "jitkc.func: too many parameters");
-    lua_pushvalue(l, body);
+    const int top = jkl_gettop(l);
+    jklL_checkstack(l, static_cast<int>(ps.size()) + 2, "jitkc.func: too many parameters");
+    jkl_pushvalue(l, body);
     for(Value* v : ps)
     {
         pushValue(l, v);
     }
-    lua_call(l, static_cast<int>(ps.size()), LUA_MULTRET);
+    jkl_call(l, static_cast<int>(ps.size()), JKL_MULTRET);
     std::vector<Value*> rs;
-    for(int i = top + 1; i <= lua_gettop(l); ++i)
+    for(int i = top + 1; i <= jkl_gettop(l); ++i)
     {
         const auto ri = static_cast<size_t>(i - top - 1);
         Value* v = toValueOrNull(l, i);
-        if((v == nullptr) && (lua_isnumber(l, i) != 0) && ri < results.size())
+        if((v == nullptr) && (jkl_isnumber(l, i) != 0) && ri < results.size())
         {
             v = toValue(l, i, &results[ri]);
         }
         if(v == nullptr)
         {
-            return luaL_error(l,
+            return jklL_error(l,
                               "jitkc.func '%s': return value #%d is a %s, not a device value",
                               name.c_str(),
                               static_cast<int>(ri + 1),
-                              luaL_typename(l, i));
+                              jklL_typename(l, i));
         }
         rs.push_back(v);
     }
-    lua_settop(l, top);
+    jkl_settop(l, top);
     const int fi = currentBuilder(l).endFunc(rs);
     if(!currentBuilder(l).ok())
     {
-        lua_Debug ar;
-        lua_pushvalue(l, body);
-        lua_getinfo(l, ">S", &ar);
-        return luaL_error(l,
+        jkl_Debug ar;
+        jkl_pushvalue(l, body);
+        jkl_getinfo(l, ">S", &ar);
+        return jklL_error(l,
                           "%s (function body: %s:%d-%d)",
                           currentBuilder(l).error().c_str(),
                           ar.short_src,
                           ar.linedefined,
                           ar.lastlinedefined);
     }
-    *static_cast<int*>(lua_newuserdatauv(l, sizeof(int), 0)) = fi;
-    luaL_setmetatable(l, kFuncMT);
+    *static_cast<int*>(jkl_newuserdatauv(l, sizeof(int), 0)) = fi;
+    jklL_setmetatable(l, kFuncMT);
     return 1;
 }
 
 // jitkc.call(f, args...): call a jitkc.func handle (the same as f(args...)).
-int bCallAny(lua_State* l)
+int bCallAny(jkl_State* l)
 {
-    if(int* fi = static_cast<int*>(luaL_testudata(l, 1, kFuncMT)))
+    if(int* fi = static_cast<int*>(jklL_testudata(l, 1, kFuncMT)))
     {
         return callFunc(l, *fi, 2);
     }
-    return luaL_error(
+    return jklL_error(
         l,
         "jitkc.call: the first argument must be a jitkc.func handle, got a %s (kernels "
         "contain no LLVM IR text)",
-        luaL_typename(l, 1));
+        jklL_typename(l, 1));
 }
 
 // jitkc.has(feature) -> boolean: whether this compiler has a language feature, so std chooses a path at
 // compile time. Unknown names are false (a newer std can probe features an older
 // compiler lacks).
-int bHas(lua_State* l)
+int bHas(jkl_State* l)
 {
     static constexpr auto FEATURES = std::to_array<const char*>(
         {"iter_args",
@@ -2903,20 +2903,20 @@ int bHas(lua_State* l)
          // if_ with results, multi-result inline asm
          "if_results",
          "asm_multi"});
-    const std::string f = luaL_checkstring(l, 1);
+    const std::string f = jklL_checkstring(l, 1);
     bool on = false;
     for(const char* x : FEATURES)
     {
         on |= f == x;
     }
-    lua_pushboolean(l, static_cast<int>(on));
+    jkl_pushboolean(l, static_cast<int>(on));
     return 1;
 }
 
 // jitkc.uniform(v): v's value in the wave's first active lane (llvm.amdgcn.readfirstlane), so LLVM keeps it
 // (and what is built from it, e.g. a buffer resource from a device-side table entry) in SGPRs. The
 // kernel promises v is wave-uniform; if it is not, every lane gets the first lane's value.
-int bUniform(lua_State* l)
+int bUniform(jkl_State* l)
 {
     Value* v = checkValue(l, 1, "jitkc.uniform");
     const Type& t = v->type;
@@ -2931,7 +2931,7 @@ int bUniform(lua_State* l)
     }
     else
     {
-        return luaL_error(
+        return jklL_error(
             l, "jitkc.uniform: expects a scalar (not i1) or a pointer, got %s", t.str().c_str());
     }
     Value* r = currentBuilder(l).intrinsic("llvm.amdgcn.readfirstlane" + suffix, t, {v});
@@ -2941,12 +2941,12 @@ int bUniform(lua_State* l)
 }
 
 // jitkc.assume(cond): llvm.assume(cond) -- a fact the optimizer may use (a false one is undefined behavior).
-int bAssume(lua_State* l)
+int bAssume(jkl_State* l)
 {
     Value* c = toValue(l, 1, nullptr);
     if(c->type != Type::scalarTy(Scalar::I1))
     {
-        return luaL_error(
+        return jklL_error(
             l, "jitkc.assume: expects an i1 condition, got %s", c->type.str().c_str());
     }
     currentBuilder(l).intrinsic("llvm.assume", Type::voidTy(), {c});
@@ -2957,7 +2957,7 @@ int bAssume(lua_State* l)
 // jitkc.num_groups(d) -> i32: the number of workgroups of the dispatch in dimension d, from the hidden kernel
 // argument hidden_block_count_{x,y,z} (code object v5+: implicit argument offsets 0, 4, 8), which the
 // runtime fills; no division of the dispatch packet's grid size. Range [1, 2^31 - 1].
-int bNumGroups(lua_State* l)
+int bNumGroups(jkl_State* l)
 {
     const int d = static_cast<int>(intArg(l, 1, 0, 2, "num_groups: dim", 0));
     Builder& b = currentBuilder(l);
@@ -2977,81 +2977,81 @@ int bNumGroups(lua_State* l)
     return 1;
 }
 
-// JSON text of a Lua value for jitkc.note: a sequence becomes an array, a table with string keys an object
+// JSON text of a jkl value for jitkc.note: a sequence becomes an array, a table with string keys an object
 // (keys sorted), numbers / booleans / strings as themselves. Deterministic.
-nlohmann::json noteJson(lua_State* l, int idx, int depth)
+nlohmann::json noteJson(jkl_State* l, int idx, int depth)
 {
-    idx = lua_absindex(l, idx);
+    idx = jkl_absindex(l, idx);
     if(depth > 32)
     {
-        luaL_error(l, "jitkc.note: value nests deeper than 32 levels");
+        jklL_error(l, "jitkc.note: value nests deeper than 32 levels");
     }
-    switch(lua_type(l, idx))
+    switch(jkl_type(l, idx))
     {
-    case LUA_TBOOLEAN:
-        return static_cast<bool>(lua_toboolean(l, idx));
-    case LUA_TSTRING:
-        return std::string(lua_tostring(l, idx));
-    case LUA_TNUMBER:
-        if(lua_isinteger(l, idx) != 0)
+    case JKL_TBOOLEAN:
+        return static_cast<bool>(jkl_toboolean(l, idx));
+    case JKL_TSTRING:
+        return std::string(jkl_tostring(l, idx));
+    case JKL_TNUMBER:
+        if(jkl_isinteger(l, idx) != 0)
         {
-            return static_cast<int64_t>(lua_tointeger(l, idx));
+            return static_cast<int64_t>(jkl_tointeger(l, idx));
         }
-        if(!std::isfinite(lua_tonumber(l, idx)))
+        if(!std::isfinite(jkl_tonumber(l, idx)))
         {
-            luaL_error(l, "jitkc.note: numbers must be finite");
+            jklL_error(l, "jitkc.note: numbers must be finite");
         }
-        return lua_tonumber(l, idx);
-    case LUA_TTABLE:
+        return jkl_tonumber(l, idx);
+    case JKL_TTABLE:
     {
-        const lua_Integer n = luaL_len(l, idx);
+        const jkl_Integer n = jklL_len(l, idx);
         size_t count = 0;
         bool strKeys = true;
-        lua_pushnil(l);
-        while(lua_next(l, idx) != 0)
+        jkl_pushnil(l);
+        while(jkl_next(l, idx) != 0)
         {
             ++count;
-            strKeys &= lua_type(l, -2) == LUA_TSTRING;
-            lua_pop(l, 1);
+            strKeys &= jkl_type(l, -2) == JKL_TSTRING;
+            jkl_pop(l, 1);
         }
         if(std::cmp_equal(count, n))
         {
             nlohmann::json a = nlohmann::json::array();
-            for(lua_Integer i = 1; i <= n; ++i)
+            for(jkl_Integer i = 1; i <= n; ++i)
             {
-                lua_geti(l, idx, i);
+                jkl_geti(l, idx, i);
                 a.push_back(noteJson(l, -1, depth + 1));
-                lua_pop(l, 1);
+                jkl_pop(l, 1);
             }
             return a;
         }
         if(!strKeys)
         {
-            luaL_error(
+            jklL_error(
                 l,
                 "jitkc.note: a table must be a sequence (array) or have only string keys (object)");
         }
         nlohmann::json o = nlohmann::json::object();
-        lua_pushnil(l);
-        while(lua_next(l, idx) != 0)
+        jkl_pushnil(l);
+        while(jkl_next(l, idx) != 0)
         {
-            o[lua_tostring(l, -2)] = noteJson(l, -1, depth + 1);
-            lua_pop(l, 1);
+            o[jkl_tostring(l, -2)] = noteJson(l, -1, depth + 1);
+            jkl_pop(l, 1);
         }
         return o;
     }
     default:
-        luaL_error(l, "jitkc.note: cannot write a %s value", luaL_typename(l, idx));
+        jklL_error(l, "jitkc.note: cannot write a %s value", jklL_typename(l, idx));
     }
     return {};
 }
 
 // jitkc.note(key, value): an artifact note, written to the artifact metadata's "notes" object under key.
-// value is a JSON text (string) or a Lua value (table / number / boolean). The compiler never reads notes;
+// value is a JSON text (string) or a jkl value (table / number / boolean). The compiler never reads notes;
 // std publishes layouts and lane maps there for visualization tools. One note per key; 1 MiB in total.
-int bNote(lua_State* l)
+int bNote(jkl_State* l)
 {
-    const std::string key = luaL_checkstring(l, 1);
+    const std::string key = jklL_checkstring(l, 1);
     bool okKey = !key.empty() && key.size() <= 128;
     for(const char c : key)
     {
@@ -3060,7 +3060,7 @@ int bNote(lua_State* l)
     }
     if(!okKey)
     {
-        return luaL_error(
+        return jklL_error(
             l,
             "jitkc.note: key '%s' must be 1-128 characters of letters, digits and _ . - : /",
             key.c_str());
@@ -3068,15 +3068,15 @@ int bNote(lua_State* l)
     GenContext* gc = gen(l)->gc;
     if(gc->notes.contains(key))
     {
-        return luaL_error(l, "jitkc.note: the artifact already has a note '%s'", key.c_str());
+        return jklL_error(l, "jitkc.note: the artifact already has a note '%s'", key.c_str());
     }
     std::string text;
-    if(lua_type(l, 2) == LUA_TSTRING)
+    if(jkl_type(l, 2) == JKL_TSTRING)
     {
-        const nlohmann::json j = nlohmann::json::parse(lua_tostring(l, 2), nullptr, false);
+        const nlohmann::json j = nlohmann::json::parse(jkl_tostring(l, 2), nullptr, false);
         if(j.is_discarded())
         {
-            return luaL_error(l, "jitkc.note '%s': the string is not valid JSON", key.c_str());
+            return jklL_error(l, "jitkc.note '%s': the string is not valid JSON", key.c_str());
         }
         text = j.dump();
     }
@@ -3087,7 +3087,7 @@ int bNote(lua_State* l)
     constexpr size_t MAX_NOTE_BYTES = size_t(1) << 20;
     if(gc->noteBytes + text.size() + key.size() > MAX_NOTE_BYTES)
     {
-        return luaL_error(l, "jitkc.note '%s': notes exceed 1 MiB per artifact", key.c_str());
+        return jklL_error(l, "jitkc.note '%s': notes exceed 1 MiB per artifact", key.c_str());
     }
     gc->noteBytes += text.size() + key.size();
     gc->notes[key] = std::move(text);
@@ -3095,9 +3095,9 @@ int bNote(lua_State* l)
 }
 
 // Scheduling-group mask by name (llvm.amdgcn.sched.group.barrier / sched.barrier masks) or number.
-int64_t schedMask(lua_State* l, int idx)
+int64_t schedMask(jkl_State* l, int idx)
 {
-    if(lua_isinteger(l, idx) != 0)
+    if(jkl_isinteger(l, idx) != 0)
     {
         return intArg(l, idx, 0, 0x7ff, "schedule: mask");
     }
@@ -3116,7 +3116,7 @@ int64_t schedMask(lua_State* l, int idx)
         {"ds_write", 512},
         {"trans", 1024},
     });
-    const char* n = luaL_checkstring(l, idx);
+    const char* n = jklL_checkstring(l, idx);
     for(const auto& [name, m] : MASKS)
     {
         if(std::strcmp(n, name) == 0)
@@ -3124,7 +3124,7 @@ int64_t schedMask(lua_State* l, int idx)
             return m;
         }
     }
-    luaL_error(l,
+    jklL_error(l,
                "schedule: unknown group '%s' (alu valu salu mfma wmma vmem vmem_read vmem_write ds "
                "ds_read ds_write trans, or a mask)",
                n);
@@ -3138,40 +3138,40 @@ int64_t schedMask(lua_State* l, int idx)
 // from 1, or `sync`), so two regions never share one pipeline. fence = true puts sched.barrier(0) before
 // the region and after the sequence: nothing from outside is scheduled into it. These are scheduler
 // hints: the ISA order is LLVM's (judge by the ISA).
-int bSchedule(lua_State* l)
+int bSchedule(jkl_State* l)
 {
-    luaL_checktype(l, 1, LUA_TTABLE);
-    luaL_checktype(l, 2, LUA_TFUNCTION);
+    jklL_checktype(l, 1, JKL_TTABLE);
+    jklL_checktype(l, 2, JKL_TFUNCTION);
     std::vector<std::pair<int64_t, int64_t>> groups;
-    for(lua_Integer i = 1; i <= luaL_len(l, 1); ++i)
+    for(jkl_Integer i = 1; i <= jklL_len(l, 1); ++i)
     {
-        lua_geti(l, 1, i);
-        if(!lua_istable(l, -1))
+        jkl_geti(l, 1, i);
+        if(!jkl_istable(l, -1))
         {
-            return luaL_error(
+            return jklL_error(
                 l, "jitkc.schedule: pattern entry #%d must be {group, count}", static_cast<int>(i));
         }
-        lua_geti(l, -1, 1);
+        jkl_geti(l, -1, 1);
         const int64_t mask = schedMask(l, -1);
-        lua_geti(l, -2, 2);
+        jkl_geti(l, -2, 2);
         const int64_t n = intArg(l, -1, 1, 1024, "schedule: count");
-        lua_pop(l, 3);
+        jkl_pop(l, 3);
         groups.emplace_back(mask, n);
     }
     if(groups.empty())
     {
-        return luaL_error(l, "jitkc.schedule: empty pattern");
+        return jklL_error(l, "jitkc.schedule: empty pattern");
     }
     int64_t reps = 1;
     int64_t sync = -1;
     bool fence = false;
-    if(!lua_isnoneornil(l, 3))
+    if(!jkl_isnoneornil(l, 3))
     {
-        luaL_checktype(l, 3, LUA_TTABLE);
-        lua_pushnil(l);
-        while(lua_next(l, 3) != 0)
+        jklL_checktype(l, 3, JKL_TTABLE);
+        jkl_pushnil(l);
+        while(jkl_next(l, 3) != 0)
         {
-            const char* k = lua_type(l, -2) == LUA_TSTRING ? lua_tostring(l, -2) : "?";
+            const char* k = jkl_type(l, -2) == JKL_TSTRING ? jkl_tostring(l, -2) : "?";
             if(std::strcmp(k, "reps") == 0)
             {
                 reps = intArg(l, -1, 1, 4096, "schedule: reps");
@@ -3182,13 +3182,13 @@ int bSchedule(lua_State* l)
             }
             else if(std::strcmp(k, "fence") == 0)
             {
-                fence = (lua_toboolean(l, -1) != 0);
+                fence = (jkl_toboolean(l, -1) != 0);
             }
             else
             {
-                return luaL_error(l, "jitkc.schedule: unknown option '%s' (reps, sync, fence)", k);
+                return jklL_error(l, "jitkc.schedule: unknown option '%s' (reps, sync, fence)", k);
             }
-            lua_pop(l, 1);
+            jkl_pop(l, 1);
         }
     }
     Builder& b = currentBuilder(l);
@@ -3198,12 +3198,12 @@ int bSchedule(lua_State* l)
     {
         b.intrinsic("llvm.amdgcn.sched.barrier", Type::voidTy(), {b.constInt(i32, 0)});
     }
-    lua_settop(l, 2);
-    lua_call(l, 0, LUA_MULTRET);
+    jkl_settop(l, 2);
+    jkl_call(l, 0, JKL_MULTRET);
     checkBuilder(l);
     if(!b.straightLineSince(mark))
     {
-        return luaL_error(
+        return jklL_error(
             l,
             "jitkc.schedule: the region contains a device if / loop / ret; a schedule region must "
             "be "
@@ -3228,12 +3228,12 @@ int bSchedule(lua_State* l)
         b.intrinsic("llvm.amdgcn.sched.barrier", Type::voidTy(), {b.constInt(i32, 0)});
     }
     checkBuilder(l);
-    return lua_gettop(l) - 1; // fn's results (index 1 is the pattern)
+    return jkl_gettop(l) - 1; // fn's results (index 1 is the pattern)
 }
 
 // jitkc.setprio(n): s_setprio n (0..3), the wave's issue priority (ping-pong: the wave group in its MMA
 // stage raises it).
-int bSetprio(lua_State* l)
+int bSetprio(jkl_State* l)
 {
     const int64_t n = intArg(l, 1, 0, 3, "setprio");
     currentBuilder(l).intrinsic("llvm.amdgcn.s.setprio",
@@ -3243,10 +3243,10 @@ int bSetprio(lua_State* l)
     return 0;
 }
 
-void registerAll(lua_State* l)
+void registerAll(jkl_State* l)
 {
-    luaL_newmetatable(l, kValueMT);
-    const auto meta = std::to_array<luaL_Reg>({{.name = "__add", .func = lAdd},
+    jklL_newmetatable(l, kValueMT);
+    const auto meta = std::to_array<jklL_Reg>({{.name = "__add", .func = lAdd},
                                                {.name = "__sub", .func = lSub},
                                                {.name = "__mul", .func = lMul},
                                                {.name = "__div", .func = lDiv},
@@ -3265,9 +3265,9 @@ void registerAll(lua_State* l)
                                                {.name = "__newindex", .func = lValueNewindex},
                                                {.name = "__tostring", .func = lValueTostring},
                                                {.name = nullptr, .func = nullptr}});
-    luaL_setfuncs(l, meta.data(), 0);
-    lua_newtable(l);
-    const auto methods = std::to_array<luaL_Reg>(
+    jklL_setfuncs(l, meta.data(), 0);
+    jkl_newtable(l);
+    const auto methods = std::to_array<jklL_Reg>(
         {{.name = "type", .func = mType},     {.name = "cast", .func = mCast},
          {.name = "ucast", .func = mUcast},   {.name = "bitcast", .func = mBitcast},
          {.name = "trunc", .func = mTrunc},   {.name = "at", .func = mAt},
@@ -3279,31 +3279,31 @@ void registerAll(lua_State* l)
          {.name = "ne", .func = lNe},         {.name = "ult", .func = lUlt},
          {.name = "ule", .func = lUle},       {.name = "ugt", .func = lUgt},
          {.name = "uge", .func = lUge},       {.name = nullptr, .func = nullptr}});
-    luaL_setfuncs(l, methods.data(), 0);
-    lua_setfield(l, -2, "methods");
-    lua_pop(l, 1);
+    jklL_setfuncs(l, methods.data(), 0);
+    jkl_setfield(l, -2, "methods");
+    jkl_pop(l, 1);
 
-    luaL_newmetatable(l, kAliasMT); // alias domain / scope handles (opaque)
-    lua_pop(l, 1);
+    jklL_newmetatable(l, kAliasMT); // alias domain / scope handles (opaque)
+    jkl_pop(l, 1);
 
-    luaL_newmetatable(l, kFuncMT); // jitkc.func handles: callable
-    lua_pushcfunction(l, funcCall);
-    lua_setfield(l, -2, "__call");
-    lua_pushcfunction(l, funcTostring);
-    lua_setfield(l, -2, "__tostring");
-    lua_pop(l, 1);
+    jklL_newmetatable(l, kFuncMT); // jitkc.func handles: callable
+    jkl_pushcfunction(l, funcCall);
+    jkl_setfield(l, -2, "__call");
+    jkl_pushcfunction(l, funcTostring);
+    jkl_setfield(l, -2, "__tostring");
+    jkl_pop(l, 1);
 
-    luaL_newmetatable(l, kVarMT);
-    lua_newtable(l);
-    const auto vm = std::to_array<luaL_Reg>({{.name = "get", .func = vGet},
+    jklL_newmetatable(l, kVarMT);
+    jkl_newtable(l);
+    const auto vm = std::to_array<jklL_Reg>({{.name = "get", .func = vGet},
                                              {.name = "set", .func = vSet},
                                              {.name = nullptr, .func = nullptr}});
-    luaL_setfuncs(l, vm.data(), 0);
-    lua_setfield(l, -2, "__index");
-    lua_pop(l, 1);
+    jklL_setfuncs(l, vm.data(), 0);
+    jkl_setfield(l, -2, "__index");
+    jkl_pop(l, 1);
 
-    lua_newtable(l);
-    const auto fns = std::to_array<luaL_Reg>(
+    jkl_newtable(l);
+    const auto fns = std::to_array<jklL_Reg>(
         {{.name = "const", .func = bConst},
          {.name = "thread_id", .func = bThreadId},
          {.name = "block_id", .func = bBlockId},
@@ -3392,37 +3392,37 @@ void registerAll(lua_State* l)
          {.name = "schedule", .func = bSchedule},
          {.name = "setprio", .func = bSetprio},
          {.name = nullptr, .func = nullptr}});
-    luaL_setfuncs(l, fns.data(), 0);
-    lua_setglobal(l, "jitkc");
+    jklL_setfuncs(l, fns.data(), 0);
+    jkl_setglobal(l, "jitkc");
 }
 
-void pushVal(lua_State* l, const desc::Val& v)
+void pushVal(jkl_State* l, const desc::Val& v)
 {
     if(auto* i = std::get_if<int64_t>(&v))
     {
-        lua_pushinteger(l, *i);
+        jkl_pushinteger(l, *i);
     }
     else if(auto* b = std::get_if<bool>(&v))
     {
-        lua_pushboolean(l, static_cast<int>(*b));
+        jkl_pushboolean(l, static_cast<int>(*b));
     }
     else
     {
-        lua_pushstring(l, std::get<std::string>(v).c_str());
+        jkl_pushstring(l, std::get<std::string>(v).c_str());
     }
 }
 
 // print(...) in kernel code: jitkc's stdout is JSON, so debug output goes to stderr, prefixed
-// with the kernel line ("[vector_add.jitkc:12] ..."). Arguments are tab-separated like Lua's print.
-int lPrint(lua_State* l)
+// with the kernel line ("[vector_add.jitkc:12] ..."). Arguments are tab-separated like jkl's print.
+int lPrint(jkl_State* l)
 {
     std::string line = "[" + kernelLocation(l) + "]";
-    const int n = lua_gettop(l);
+    const int n = jkl_gettop(l);
     for(int i = 1; i <= n; ++i)
     {
         line += i == 1 ? " " : "\t";
-        line += luaL_tolstring(l, i, nullptr);
-        lua_pop(l, 1);
+        line += jklL_tolstring(l, i, nullptr);
+        jkl_pop(l, 1);
     }
     std::fprintf(stderr, "%s\n", line.c_str());
     return 0;
@@ -3430,12 +3430,12 @@ int lPrint(lua_State* l)
 
 // Compile-time budget for kernel code (RFC 0023 A3/A8: a bounded worst case, never a hang or
 // an out-of-memory host). Counted, not timed, so whether a kernel fits is deterministic (A5).
-constexpr size_t LUA_MEMORY_CAP = size_t(256) << 20; // bytes the Lua state may hold
-constexpr uint64_t LUA_STEP_CAP
-    = 50'000'000; // Lua VM instructions (the largest shipped kernel uses ~1M)
-constexpr int LUA_HOOK_EVERY = 1000;
+constexpr size_t JKL_MEMORY_CAP = size_t(256) << 20; // bytes the jkl state may hold
+constexpr uint64_t JKL_STEP_CAP
+    = 50'000'000; // jkl operations (shipped kernels use a few million at most)
+constexpr int JKL_HOOK_EVERY = 1000;
 
-struct LuaBudget
+struct StepBudget
 {
     size_t used = 0;
     uint64_t steps = 0;
@@ -3444,7 +3444,7 @@ struct LuaBudget
 
 void* budgetAlloc(void* ud, void* ptr, size_t osize, size_t nsize)
 {
-    auto* b = static_cast<LuaBudget*>(ud);
+    auto* b = static_cast<StepBudget*>(ud);
     const size_t old
         = (ptr != nullptr) ? osize : 0; // for a new block osize is a type tag, not a size
     if(nsize == 0)
@@ -3453,10 +3453,10 @@ void* budgetAlloc(void* ud, void* ptr, size_t osize, size_t nsize)
         b->used -= old;
         return nullptr;
     }
-    if(nsize > old && b->used - old + nsize > LUA_MEMORY_CAP)
+    if(nsize > old && b->used - old + nsize > JKL_MEMORY_CAP)
     {
         b->memoryHit = true;
-        return nullptr; // Lua raises LUA_ERRMEM
+        return nullptr; // jkl raises JKL_ERRMEM
     }
     void* p = std::realloc(ptr, nsize);
     if(p != nullptr)
@@ -3466,86 +3466,85 @@ void* budgetAlloc(void* ud, void* ptr, size_t osize, size_t nsize)
     return p;
 }
 
-void budgetHook(lua_State* l, lua_Debug* /*ar*/)
+void budgetHook(jkl_State* l, jkl_Debug* /*ar*/)
 {
     void* ud = nullptr;
-    lua_getallocf(l, &ud);
-    auto* b = static_cast<LuaBudget*>(ud);
-    b->steps += LUA_HOOK_EVERY;
-    if(b->steps > LUA_STEP_CAP)
+    jkl_getallocf(l, &ud);
+    auto* b = static_cast<StepBudget*>(ud);
+    b->steps += JKL_HOOK_EVERY;
+    if(b->steps > JKL_STEP_CAP)
     {
-        luaL_error(
-            l,
-            "compile-time budget exceeded: kernel code ran more than %d million Lua instructions "
-            "(an endless or very long Lua loop? device loops are jitkc.for_)",
-            static_cast<int>(LUA_STEP_CAP / 1000000));
+        jklL_error(l,
+                   "compile-time budget exceeded: kernel code ran more than %d million operations "
+                   "(an endless or very long loop? device loops are jitkc.for_)",
+                   static_cast<int>(JKL_STEP_CAP / 1000000));
     }
 }
 
-// Lua patterns backtrack exponentially and run inside one C call, out of the instruction hook's
+// jkl patterns backtrack exponentially and run inside one C call, out of the instruction hook's
 // reach, so string.find/match/gmatch/gsub are not part of the kernel language.
-int lNoPatterns(lua_State* l)
+int lNoPatterns(jkl_State* l)
 {
-    return luaL_error(
+    return jklL_error(
         l, "string pattern functions (find, match, gmatch, gsub) are not available in kernel code");
 }
 
-int traceback(lua_State* l)
+int traceback(jkl_State* l)
 {
-    const char* msg = lua_type(l, 1) == LUA_TSTRING || lua_type(l, 1) == LUA_TNUMBER
-                          ? lua_tostring(l, 1)
+    const char* msg = jkl_type(l, 1) == JKL_TSTRING || jkl_type(l, 1) == JKL_TNUMBER
+                          ? jkl_tostring(l, 1)
                           : nullptr;
     const std::string fallback
-        = std::string("error object is a ") + luaL_typename(l, 1) + " value, not a message";
-    luaL_traceback(l, l, (msg != nullptr) ? msg : fallback.c_str(), 1);
+        = std::string("error object is a ") + jklL_typename(l, 1) + " value, not a message";
+    jklL_traceback(l, l, (msg != nullptr) ? msg : fallback.c_str(), 1);
     return 1;
 }
 
 } // namespace
 
-Generator luaGenerator(const desc::KernelFile& kf, const std::string& chunkName)
+Generator jklGenerator(const desc::KernelFile& kf, const std::string& chunkName)
 {
     const std::string code = kf.code;
     const int firstLine = kf.codeFirstLine;
     return [code, firstLine, chunkName](GenContext& gc) -> std::string {
-        LuaBudget budget;
-        lua_State* l = lua_newstate(budgetAlloc, &budget);
+        StepBudget budget;
+        jkl_State* l = jkl_newstate(budgetAlloc, &budget);
         if(!l)
         {
-            return "lua: out of memory";
+            return "jkl: out of memory";
         }
-        lua_sethook(l, budgetHook, LUA_MASKCOUNT, LUA_HOOK_EVERY);
+        jkl_sethook(l, budgetHook, JKL_MASKCOUNT, JKL_HOOK_EVERY);
         // Sandbox: no io, os, package, debug; no file loading.
-        luaL_requiref(l, LUA_GNAME, luaopen_base, 1);
-        luaL_requiref(l, LUA_TABLIBNAME, luaopen_table, 1);
-        luaL_requiref(l, LUA_STRLIBNAME, luaopen_string, 1);
-        luaL_requiref(l, LUA_MATHLIBNAME, luaopen_math, 1);
-        lua_pop(l, 4);
+        jklL_requiref(l, JKL_GNAME, jklopen_base, 1);
+        jklL_requiref(l, JKL_TABLIBNAME, jklopen_table, 1);
+        jklL_requiref(l, JKL_STRLIBNAME, jklopen_string, 1);
+        jklL_requiref(l, JKL_MATHLIBNAME, jklopen_math, 1);
+        jkl_pop(l, 4);
         for(const char* g : {"dofile", "loadfile", "load", "require", "collectgarbage"})
         {
-            lua_pushnil(l);
-            lua_setglobal(l, g);
+            jkl_pushnil(l);
+            jkl_setglobal(l, g);
         }
-        lua_getglobal(l, "string");
+        jkl_getglobal(l, "string");
         for(const char* f : {"find", "match", "gmatch", "gsub"})
         {
-            lua_pushcfunction(l, lNoPatterns);
-            lua_setfield(l, -2, f);
+            jkl_pushcfunction(l, lNoPatterns);
+            jkl_setfield(l, -2, f);
         }
-        lua_pop(l, 1);
-        lua_getglobal(l, "math");
-        lua_pushnil(l);
-        lua_setfield(l, -2, "random");
-        lua_pushnil(l);
-        lua_setfield(l, -2, "randomseed");
-        lua_pop(l, 1);
+        jkl_pop(l, 1);
+        jkl_getglobal(l, "math");
+        jkl_pushnil(l);
+        jkl_setfield(l, -2, "random");
+        jkl_pushnil(l);
+        jkl_setfield(l, -2, "randomseed");
+        jkl_pop(l, 1);
 
-        lua_pushcfunction(l, lPrint);
-        lua_setglobal(l, "print");
+        jkl_pushcfunction(l, lPrint);
+        jkl_setglobal(l, "print");
 
-        LuaGen g{.gc = &gc, .error = {}, .kernelChunk = chunkName, .importing = {}};
-        lua_pushlightuserdata(l, &g);
-        lua_setfield(l, LUA_REGISTRYINDEX, "jitkc.gen");
+        FrontGen g{.gc = &gc, .error = {}, .kernelChunk = chunkName, .importing = {}};
+        jkl_pushlightuserdata(l, &g);
+        jkl_setfield(l, JKL_REGISTRYINDEX, "jitkc.gen");
         registerAll(l);
         // Every op and value built from here on records the kernel line that built it.
         gc.b.setLocationProvider([l] { return kernelLocation(l); });
@@ -3554,16 +3553,16 @@ Generator luaGenerator(const desc::KernelFile& kf, const std::string& chunkName)
         for(auto& [name, v] : gc.params)
         {
             pushValue(l, v);
-            lua_setglobal(l, name.c_str());
+            jkl_setglobal(l, name.c_str());
         }
-        lua_newtable(l);
+        jkl_newtable(l);
         for(auto& [name, v] : gc.knobs)
         {
             pushVal(l, v);
-            lua_setfield(l, -2, name.c_str());
+            jkl_setfield(l, -2, name.c_str());
         }
-        lua_setglobal(l, "knob");
-        lua_newtable(l);
+        jkl_setglobal(l, "knob");
+        jkl_newtable(l);
         for(const char* f : {"name",
                              "wave_size",
                              "lds_bytes",
@@ -3578,67 +3577,67 @@ Generator luaGenerator(const desc::KernelFile& kf, const std::string& chunkName)
             if(auto v = desc::targetFact(gc.target, f))
             {
                 pushVal(l, *v);
-                lua_setfield(l, -2, f);
+                jkl_setfield(l, -2, f);
             }
         }
-        lua_setglobal(l, "target");
+        jkl_setglobal(l, "target");
 
         // Imported modules: a cache by name, and the base environment modules see (a copy of the
         // globals so far, i.e. without params and knobs).
-        lua_newtable(l);
-        lua_setfield(l, LUA_REGISTRYINDEX, "jitkc.modules");
-        lua_newtable(l);
-        lua_pushglobaltable(l);
-        lua_pushnil(l);
-        while(lua_next(l, -2) != 0)
+        jkl_newtable(l);
+        jkl_setfield(l, JKL_REGISTRYINDEX, "jitkc.modules");
+        jkl_newtable(l);
+        jkl_pushglobaltable(l);
+        jkl_pushnil(l);
+        while(jkl_next(l, -2) != 0)
         {
-            const bool skip = lua_type(l, -2) == LUA_TSTRING
-                              && (gc.params.contains(lua_tostring(l, -2))
-                                  || std::string(lua_tostring(l, -2)) == "knob"
-                                  || std::string(lua_tostring(l, -2)) == "_G");
+            const bool skip = jkl_type(l, -2) == JKL_TSTRING
+                              && (gc.params.contains(jkl_tostring(l, -2))
+                                  || std::string(jkl_tostring(l, -2)) == "knob"
+                                  || std::string(jkl_tostring(l, -2)) == "_G");
             if(skip)
             {
-                lua_pop(l, 1);
+                jkl_pop(l, 1);
             }
             else
             {
-                lua_pushvalue(l, -2);
-                lua_insert(l, -2);
-                lua_settable(l, -5);
+                jkl_pushvalue(l, -2);
+                jkl_insert(l, -2);
+                jkl_settable(l, -5);
             }
         }
-        lua_pop(l, 1);
-        lua_setfield(l, LUA_REGISTRYINDEX, "jitkc.modbase");
+        jkl_pop(l, 1);
+        jkl_setfield(l, JKL_REGISTRYINDEX, "jitkc.modbase");
 
-        // Pad with newlines so Lua line numbers match the kernel file.
+        // Pad with newlines so jkl line numbers match the kernel file.
         std::string padded(static_cast<size_t>(std::max(0, firstLine - 1)), '\n');
         padded += code;
         const std::string chunk = "@" + chunkName;
         std::string err;
-        lua_pushcfunction(l, traceback);
-        // The error object may be any Lua value (error({}), error(nil)) or, after a foreign C++
+        jkl_pushcfunction(l, traceback);
+        // The error object may be any jkl value (error({}), error(nil)) or, after a foreign C++
         // exception, whatever is on the stack: never assume a string.
         const auto errText = [&] {
             if(budget.memoryHit)
             {
                 return "compile-time memory budget exceeded: kernel code allocated more than "
-                       + std::to_string(LUA_MEMORY_CAP >> 20) + " MB of Lua memory";
+                       + std::to_string(JKL_MEMORY_CAP >> 20) + " MB of kernel-code memory";
             }
-            const char* m = lua_type(l, -1) == LUA_TSTRING || lua_type(l, -1) == LUA_TNUMBER
-                                ? lua_tostring(l, -1)
+            const char* m = jkl_type(l, -1) == JKL_TSTRING || jkl_type(l, -1) == JKL_TNUMBER
+                                ? jkl_tostring(l, -1)
                                 : nullptr;
             return std::string(m ? m : "error object is not a string");
         };
-        if(luaL_loadbuffer(l, padded.data(), padded.size(), chunk.c_str()) != LUA_OK)
+        if(jklL_loadbuffer(l, padded.data(), padded.size(), chunk.c_str()) != JKL_OK)
         {
-            err = "lua: " + errText();
+            err = "jkl: " + errText();
         }
-        else if(lua_pcall(l, 0, 0, -2) != LUA_OK)
+        else if(jkl_pcall(l, 0, 0, -2) != JKL_OK)
         {
             err = "kernel code: " + errText();
         }
         gc.b.setLocationProvider(nullptr);
-        lua_close(l);
+        jkl_close(l);
         return err;
     };
 }

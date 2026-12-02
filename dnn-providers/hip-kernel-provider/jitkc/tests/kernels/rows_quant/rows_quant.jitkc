@@ -9,7 +9,7 @@
 # One workgroup per row; the row stays in registers (cache chunks of vec elements per thread).
 # Blocks: std.reduce.lanes / std.reduce.block (sum, then max), std.quant.int8_sym / to_int8.
 kernel: rows_quant
-language: lua
+language: jkl
 code:
   local reduce, quant = jitkc.import("std.reduce"), jitkc.import("std.quant")
   local T, NT, V, R = knob.dtype, knob.block, knob.vec, knob.cache

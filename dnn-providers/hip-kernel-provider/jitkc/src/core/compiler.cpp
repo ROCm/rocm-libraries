@@ -255,7 +255,7 @@ Stage prepareCompile(const CompileRequest& req,
         return Stage::UNSUPPORTED;
     }
 
-    p.language = "lua";
+    p.language = "jkl";
     if(req.kernelFile != nullptr)
     {
         if(const auto it = req.kernelFile->header.find("language");

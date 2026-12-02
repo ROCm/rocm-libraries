@@ -4,7 +4,7 @@
 # One wave, one WMMA of each accumulator type. Each lane passes its fragments verbatim, so the
 # host decides which (row, k) each lane/element carries and reads back the raw accumulators.
 kernel: wmma_probe
-language: lua
+language: jkl
 code:
   local lane = jitkc.thread_id(0)
   local af = a:load(lane * 16, "vec<f16,16>")

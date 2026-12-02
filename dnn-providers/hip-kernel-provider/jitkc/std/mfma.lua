@@ -21,7 +21,7 @@
 -- bf16 on the x8 / x16 shapes uses the ".1k" intrinsics, whose operands are raw bits (vec<i16,4>);
 -- gfx950's x16 / x32 bf16 take vec<bf16,8> as is (kb/gpu/gfx950.md, VERIFIED(compiler)).
 -- Modifiers (cbsz, abid, blgp): always 0 here. opts.mods = "const" creates one i32 0 at atom()
--- and passes it three times (gemm_mfma's form); "inline" (default) passes Lua 0s (a fresh constant per
+-- and passes it three times (gemm_mfma's form); "inline" (default) passes jkl 0s (a fresh constant per
 -- call, the FlyDSL ports' form). Same instruction; the BIR text (and so the byte-identity of a
 -- migration) depends on it.
 -- Contract fields (std.mma): family = "mfma", wave = 64, m, n, k, k_per_lane, frag_type, operand_type,
@@ -95,7 +95,7 @@ end
 function Atom:lanes(lane)
   return {lane = lane, idx = lane % self.m, grp = lane / self.m}
 end
--- The same for a Lua lane number (std.mma.publish): Lua integer coordinates through the same c_row / a_coord.
+-- The same for a jkl lane number (std.mma.publish): jkl integer coordinates through the same c_row / a_coord.
 function Atom:lanes_static(lane) return {lane = lane, idx = lane % self.m, grp = lane // self.m} end
 
 function Atom:zero_acc() return jitkc.splat(jitkc.const("f32", 0.0), self.acc_slots) end
@@ -146,7 +146,7 @@ function Atom:k0(ln) return ln.grp * self.k_per_lane end
 -- stored N x K): row idx, K offset k0.
 function Atom:lane_offset(ln, ld) return ln.idx * ld + ln.grp * self.k_per_lane end
 
--- Accumulator slot i (Lua 0 .. acc_slots-1): first row of its group of 4 rows (slot i = row0 + i % 4).
+-- Accumulator slot i (jkl 0 .. acc_slots-1): first row of its group of 4 rows (slot i = row0 + i % 4).
 function Atom:c_group_row0(ln, g) return (4 * self.groups) * g + 4 * ln.grp end
 function Atom:c_row(ln, i, base)
   local r = (4 * self.groups) * (i // 4) + i % 4 + 4 * ln.grp

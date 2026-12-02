@@ -6,7 +6,7 @@
 # flip = 1: it is k, the slowest dimension of w, so a lane gathers 8 elements, each load coalesced across the
 # wave along c.
 kernel: conv3d_wpack
-language: lua
+language: jkl
 code:
   local FLIP, CC = knob.flip, knob.cc
   local g = jitkc.global_id(0)

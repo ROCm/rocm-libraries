@@ -3,6 +3,6 @@
 
 # Negative test: an object that is not a std.mma atom. Expected: "atom lacks contract field"
 kernel: neg_mma_contract
-language: lua
+language: jkl
 code:
   jitkc.import("std.mma").check({kind = "wmma_gfx11", wave = 32}, "neg")

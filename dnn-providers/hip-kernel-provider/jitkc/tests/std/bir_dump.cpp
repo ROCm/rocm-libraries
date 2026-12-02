@@ -111,7 +111,7 @@ int run(int argc, char** argv)
         jitkc::Stage st = jitkc::prepareCompile(req, "bir-dump", p, diag);
         if(st == jitkc::Stage::OK)
         {
-            jitkc::Generator lua = jitkc::luaGenerator(kf, d.kernelFile);
+            jitkc::Generator lua = jitkc::jklGenerator(kf, d.kernelFile);
             req.generator = [&](jitkc::GenContext& gc) -> std::string {
                 if(std::string e = lua(gc); !e.empty())
                 {

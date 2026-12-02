@@ -39,7 +39,7 @@ function S:put_near(slot, g, w, tol)
   self:put(slot, g, jitkc.select(close, g, w))
 end
 
--- f32 results within `ulps` (Lua integer) of the reference.
+-- f32 results within `ulps` (jkl integer) of the reference.
 function S:put_close(slot, g, w, ulps)
   assert(self.tol, "stest.util: pass the tol param to new() for put_close")
   self:put(slot, g, w)

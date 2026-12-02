@@ -7,7 +7,7 @@
 #   slot 4  explicit flags = the target's default    slot 5  (CDNA) load_lds: buffer -> LDS DMA
 #   slot 6  unsigned (zero-extended) device extent
 kernel: std_test_buffer
-language: lua
+language: jkl
 code:
   local buffer = jitkc.import("std.buffer")
   local F = jitkc.import("std.target").facts()

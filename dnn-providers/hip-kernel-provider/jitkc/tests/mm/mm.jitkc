@@ -4,7 +4,7 @@
 # Memory-model regression kernel: knob `case` picks one construct per compile.
 # tests/mm/check_mm.py checks the LLVM IR / ISA of each, and the diagnostics of the bad_* cases.
 kernel: mm
-language: lua
+language: jkl
 code:
   local i = jitkc.thread_id(0)
   local c = knob.case

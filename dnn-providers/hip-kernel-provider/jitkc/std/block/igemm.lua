@@ -12,7 +12,7 @@
 -- o * stride - pad (std.index.conv_origin) per spatial dim; a tap (t, r, s) at channel c reads input
 -- (img, d0 + t dil_d, h0 + r dil_h, w0 + s dil_w, c) when 0 <= each coordinate < its extent (unsigned
 -- compares) and the caller's channel predicate holds, else the buffer's out-of-range offset (reads 0:
--- zero padding with no branch). geo = {stride_d, pad_d, dil_d, stride_h, ...} (Lua or device values).
+-- zero padding with no branch). geo = {stride_d, pad_d, dil_d, stride_h, ...} (jkl or device values).
 -- Evidence: std self-test blocks.jitkc (pixel / base / tap against the formulas); a WMMA implicit-GEMM
 -- convolution uses the same arithmetic inline, with its coordinates from std.index. The B operand and the main
 -- loop are std.block.gemm's.

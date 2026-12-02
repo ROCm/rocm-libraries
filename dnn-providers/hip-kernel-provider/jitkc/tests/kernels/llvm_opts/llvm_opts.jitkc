@@ -4,7 +4,7 @@
 # c[i] = a[i] * b[i] + a[i], compiled with backend options when llvm_opts = "set" (the options FlyDSL's
 # RDNA attention objects were built with).
 kernel: llvm_opts
-language: lua
+language: jkl
 code:
   if knob.llvm_opts == "set" then
     jitkc.llvm_option("enable-post-misched", "false")

@@ -24,7 +24,7 @@
 local M = {}
 M.VERSION = 2
 
--- vals (Lua list) -> list with the descriptor hook `name` applied per element. coords_of(i) gives
+-- vals (jkl list) -> list with the descriptor hook `name` applied per element. coords_of(i) gives
 -- element i's coordinate table (i is the 0-based slot); valid (optional i1) is passed through.
 function M.hook_each(name, vals, coords_of, valid)
   local out = {}

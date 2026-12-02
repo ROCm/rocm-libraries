@@ -9,7 +9,7 @@
 #   slots 9-   frag: C = A B on the target's family atom (wave 0), frag.convert(C, "b") lands C(k, col)
 #              at every B lane-map position (b_coord), and frag.each coordinates match c_coord
 kernel: std_test_compute
-language: lua
+language: jkl
 code:
   local welford, scan, xwg, frag, mma = jitkc.import("std.welford"), jitkc.import("std.scan"), jitkc.import("std.xwg"),
                                         jitkc.import("std.frag"), jitkc.import("std.mma")

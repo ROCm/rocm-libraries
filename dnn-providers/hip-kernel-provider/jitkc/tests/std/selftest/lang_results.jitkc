@@ -6,9 +6,9 @@
 #   slot 2     a number result takes the other body's type
 #   slot 3     an if with results nested in a for_ body, feeding its iter_args
 #   slot 4     an if with results whose then body holds another if with results
-#   slot 5-6   an inline asm with two outputs, returned as two Lua values
+#   slot 5-6   an inline asm with two outputs, returned as two jkl values
 kernel: std_test_lang_results
-language: lua
+language: jkl
 code:
   local WS = target.wave_size
   local NT = 2 * WS

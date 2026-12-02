@@ -7,7 +7,7 @@
 --   pipeline.kloop{
 --     tiles   = K / BK,             -- device trip count; must be a multiple of depth (descriptor applicability)
 --     depth   = knob.prefetch,      -- P >= 1: tile t + P is loaded while tile t is computed
---     load    = function(t) return regs end,    -- issue tile t's global loads; regs: any nest of Lua tables of device values
+--     load    = function(t) return regs end,    -- issue tile t's global loads; regs: any nest of jkl tables of device values
 --     compute = function(t) end,                -- consume tile t from shared memory (LDS)
 --     commit  = function(t, regs) end,          -- write tile t to shared memory after compute(t - 1), with its barriers
 --     prime   = function(t, regs) end,          -- optional: the first write (tile 0); default commit
@@ -29,7 +29,7 @@
 --
 -- Ping-pong (two wave groups take turns: one runs its memory stage while the other runs its MMA stage):
 --   pipeline.pingpong{group = wave_id // half,   -- device i32, 0 or 1, wave-uniform
---                     steps = n,                 -- device or Lua trip count
+--                     steps = n,                 -- device or jkl trip count
 --                     mem = function(t) end,     -- loads / LDS writes of step t
 --                     math = function(t) return ... end,  -- straight-line MMA stage of step t (a schedule region)
 --                     pattern = {{"mfma", 1}, {"ds_read", 2}}, reps = 4, prio = 1}
@@ -44,7 +44,7 @@
 local M = {}
 M.VERSION = 2
 
--- Keys of a table in a deterministic order (integers ascending, then strings sorted): Lua's
+-- Keys of a table in a deterministic order (integers ascending, then strings sorted): jkl's
 -- pairs() order for string keys varies between runs, and op order must not.
 local function keys(t)
   local ks = {}

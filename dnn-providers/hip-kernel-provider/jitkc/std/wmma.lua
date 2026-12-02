@@ -91,7 +91,7 @@ function M.atom(ab, acc)
     family = fam,                                   -- "gfx11" | "gfx12" (std.wmma's own name)
     -- std.mma atom contract (shared with std.mfma; std.lds / std.epilogue read these, never family):
     kind = "wmma_" .. fam, wave = 32,
-    k_lane_invariant = fam == "gfx11",              -- every lane's A/B run starts at K = 0 (W:k0 is Lua 0)
+    k_lane_invariant = fam == "gfx11",              -- every lane's A/B run starts at K = 0 (W:k0 is jkl 0)
     ab_replicated = fam == "gfx11",                 -- lanes 16-31 hold the same A/B data as lanes 0-15
     c_layout = fam == "gfx11" and "row_pairs" or "row_blocks",   -- slot r: row 2r + half | row r + 8 half
     ab = ab, acc = acc,
@@ -126,7 +126,7 @@ function Atom:a_coord(ln, e) return ln.idx, self:k0(ln) + e end
 function Atom:b_coord(ln, e) return self:k0(ln) + e, ln.idx end
 function Atom:c_coord(ln, r) return self:c_row(ln, r), ln.idx end
 function Atom:lanes(tid) return M.lanes(tid) end
--- Lua-integer lane coordinates (std.mma.publish): the fields the coordinate methods read.
+-- jkl-integer lane coordinates (std.mma.publish): the fields the coordinate methods read.
 function Atom:lanes_static(lane) return {lane = lane & 31, idx = lane & 15, half = (lane >> 4) & 1} end
 function Atom:zero_acc() return self:zero() end
 
@@ -150,7 +150,7 @@ function Atom:mma(a, b, c)
   return jitkc.intrinsic(self.intrinsic, self.acc_type, self:operand(a), self:operand(b), c)
 end
 
--- First K element this lane holds of an A/B fragment (Lua 0 on gfx11, device 8*half on gfx12).
+-- First K element this lane holds of an A/B fragment (jkl 0 on gfx11, device 8*half on gfx12).
 function Atom:k0(ln)
   if self.family == "gfx11" then return 0 end
   return ln.half * 8
@@ -169,7 +169,7 @@ function Atom:load(ptr, off, align)
   return ptr:load(off, self.frag_type, align or 16)
 end
 
--- C/D slot r (Lua 0..7) of this lane: its row and column in the 16x16 tile, plus `base`
+-- C/D slot r (jkl 0..7) of this lane: its row and column in the 16x16 tile, plus `base`
 -- (a tile origin, default 0).
 function Atom:c_row(ln, r, base)
   if self.family == "gfx11" then
@@ -190,7 +190,7 @@ end
 
 -- acc_to_b(vals, how): the f32 C fragment of S^T = K Q^T (slot i = key 2i + half of query row
 -- idx) as the B operand of the next WMMA (all 16 keys of row idx, in both halves), gfx11 only.
--- `vals` are the 8 f32 slots (Lua list, 1-based). Two exchanges, same result up to rounding:
+-- `vals` are the 8 f32 slots (jkl list, 1-based). Two exchanges, same result up to rounding:
 --   how = "perm":  pack pairs to 16-bit words, one permlanex16 + two v_perm per word.
 --                  bf16 is rounded to nearest even by integer arithmetic (no NaN handling: P is
 --                  finite). Fewest instructions.

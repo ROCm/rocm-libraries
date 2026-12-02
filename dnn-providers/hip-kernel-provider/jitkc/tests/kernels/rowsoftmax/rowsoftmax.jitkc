@@ -15,7 +15,7 @@
 # Block reductions: LDS tree, one LDS buffer per reduction (kb/playbooks/rowwise.md).
 # Knobs: block, vec (16-byte loads max), cache (register chunks; 0 = stream), skip_masked, causal (semantic).
 kernel: rowsoftmax
-language: lua
+language: jkl
 code:
   local T, BLOCK, V, R = knob.dtype, knob.block, knob.vec, knob.cache
   local VT = V > 1 and ("vec<" .. T .. "," .. V .. ">") or T

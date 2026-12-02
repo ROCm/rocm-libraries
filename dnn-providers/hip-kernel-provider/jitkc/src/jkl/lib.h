@@ -3,11 +3,11 @@
 // jkl library functions shared between library files.
 #pragma once
 
-#include "jkl/lua_api.h"
+#include "jkl/api.h"
 
 namespace jitkc::jkl
 {
 
-int tableSort(lua_State* l); // table.sort (sort_lua_derived.cpp)
+int tableSort(jkl_State* l); // table.sort (sort_lua_derived.cpp)
 
 } // namespace jitkc::jkl

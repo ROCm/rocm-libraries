@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 kernel: lang
-language: lua
+language: jkl
 code:
   local tid = jitkc.thread_id(0)
   local c = knob.case
@@ -71,7 +71,7 @@ code:
     end}
     out[tid] = f(tid) + f(tid + 32) + f(tid + 64)
   elseif c == "opcap" then
-    -- a runaway Lua unroll: 2 ops per step (the constants are interned), 300k ops in all
+    -- a runaway jkl unroll: 2 ops per step (the constants are interned), 300k ops in all
     local x = tid
     for _ = 1, 150000 do x = x * 3 + 1 end
     out[tid] = x:cast("f32")

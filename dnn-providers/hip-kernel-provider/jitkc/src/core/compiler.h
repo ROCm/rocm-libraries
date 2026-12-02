@@ -175,8 +175,8 @@ std::string contentKey(const std::vector<std::string>& fields);
 
 const char* buildId();
 
-// Lua front end (front/lua_front.cpp). Returns a generator that runs the kernel file's code.
+// jkl front end (front/jkl_front.cpp). Returns a generator that runs the kernel file's code.
 // Modules come from GenContext::modules.
-Generator luaGenerator(const desc::KernelFile& kf, const std::string& chunkName);
+Generator jklGenerator(const desc::KernelFile& kf, const std::string& chunkName);
 
 } // namespace jitkc

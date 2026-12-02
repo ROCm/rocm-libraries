@@ -24,7 +24,7 @@
 local M = {}
 M.VERSION = 1
 
--- Lua integer 0..2^32-1 -> the i32 constant with the same bits.
+-- jkl integer 0..2^32-1 -> the i32 constant with the same bits.
 local function i32(x)
   if x >= 0x80000000 then return x - 0x100000000 end
   return x
@@ -76,7 +76,7 @@ M.PERM = {
   HI_HALVES_SW = 0x03020706,   -- {lo: a.hi16, hi: b.hi16}
 }
 
--- v_perm_b32(a, b, sel) on i32 values; sel a Lua integer or an i32 device value.
+-- v_perm_b32(a, b, sel) on i32 values; sel a jkl integer or an i32 device value.
 function M.perm(a, b, sel)
   return jitkc.intrinsic("llvm.amdgcn.perm", "i32", a, b, sel)
 end
@@ -226,7 +226,7 @@ function M.reduce(x, op, lanes)
   return x
 end
 
--- Balanced tree reduction of a Lua list of device values with op2 (and op3 for 3-way nodes, e.g.
+-- Balanced tree reduction of a jkl list of device values with op2 (and op3 for 3-way nodes, e.g.
 -- a 3-input max). Shorter dependency chains than a left fold.
 function M.tree(vals, op2, op3)
   vals = {table.unpack(vals)}

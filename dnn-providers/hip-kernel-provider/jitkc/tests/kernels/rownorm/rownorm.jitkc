@@ -4,7 +4,7 @@
 # y[r, :] = x[r, :] * gamma / sqrt(mean(x[r, :]^2) + eps)
 # One workgroup per row; f32 accumulation; LDS tree reduction; epilogue hook on y (compute f32).
 kernel: rownorm
-language: lua
+language: jkl
 code:
   local T, B, V = knob.dtype, knob.block, knob.vec
   local VT  = V > 1 and ("vec<" .. T .. "," .. V .. ">") or T

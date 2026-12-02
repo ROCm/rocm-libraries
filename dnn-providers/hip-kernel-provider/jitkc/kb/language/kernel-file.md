@@ -8,7 +8,7 @@ Source: `src/desc/descriptor.cpp` (`parseKernelFile`), `src/front/lua_front.cpp`
 # Comment lines start with '#'. Say what the kernel computes, the data layout,
 # who owns which tile, and any hardware lane map the code depends on.
 kernel: vector_add
-language: lua
+language: jkl
 code:
   local i = jitkc.global_id(0)
   jitkc.if_(i:lt(n), function()

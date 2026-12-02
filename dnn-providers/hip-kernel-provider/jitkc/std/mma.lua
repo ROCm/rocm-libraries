@@ -28,7 +28,7 @@
 --   ab, acc         element types                frag_type      an A/B fragment as loaded ("vec<f16,8>")
 --   operand_type    what mma() takes             acc_type       accumulator ("vec<f32,8>")
 --   acc_slots       accumulator lanes            intrinsic      LLVM name (nil for "dot")
---   k_lane_invariant  every lane's run starts at K = 0 (A:k0 is Lua 0)
+--   k_lane_invariant  every lane's run starts at K = 0 (A:k0 is jkl 0)
 --   ab_replicated   upper half-wave holds the same A/B data (gfx11)
 --   c_layout        "row_pairs" (gfx11) | "row_blocks" (gfx12) | "mfma" | "lane" (dot)
 -- and methods: lanes(tid_or_lane), zero_acc(), operand(v), mma(a, b, c), k0(ln), lane_offset(ln, ld),
@@ -38,7 +38,7 @@
 -- MFMA / WMMA; for "dot": fdot2 or one fma per K element, in K order).
 -- publish(A [, key]): jitkc.note(key or "std.mma.<kind>.<m>x<n>x<k>", {kind, wave, m, n, k, ab, acc, c_layout,
 -- a = {[lane] = {{row, k}...}}, b = {[lane] = {{k, col}...}}, c = {[lane] = {{row, col}...}}}) with every lane's
--- coordinates (Lua-computable maps only; a device-valued coordinate leaves its map out). Emits no device code.
+-- coordinates (jkl-computable maps only; a device-valued coordinate leaves its map out). Emits no device code.
 -- Do not use when: a kernel needs an atom-specific trick the contract does not name (acc_to_b,
 -- gather8, split): call the backend module (std.wmma / std.mfma) for those.
 -- Targets: per family above; an unknown family is an error, gfx1250 declines.

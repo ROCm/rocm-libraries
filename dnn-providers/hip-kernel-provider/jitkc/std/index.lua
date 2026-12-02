@@ -17,13 +17,13 @@
 --   split(x, dims [, {order}]): c_i = t % d_i, t = t / d_i for each dim in order, then the remaining t.
 --     Signed division (jitkc's / and %): x and the dims must be >= 0. order = "rem_first" (default: the
 --     remainder op is emitted before the quotient, the order hand-written kernels use) | "div_first".
---     dims may mix Lua numbers (folded to shifts / magic multiplies by LLVM) and device values.
---   conv_in(o, r, geo, extent): i = o * stride - pad + r * dil (Lua r: r * dil folds), ok = 0 <= i < extent.
---   conv_out(extent, k, geo) = (extent + 2 pad - dil (k - 1) - 1) / stride + 1 (Lua or device).
---   divisor(d): d a wave-uniform i32 device value (or Lua number), 1 <= d < 2^31. l = ceil(log2 d),
+--     dims may mix jkl numbers (folded to shifts / magic multiplies by LLVM) and device values.
+--   conv_in(o, r, geo, extent): i = o * stride - pad + r * dil (jkl r: r * dil folds), ok = 0 <= i < extent.
+--   conv_out(extent, k, geo) = (extent + 2 pad - dil (k - 1) - 1) / stride + 1 (jkl or device).
+--   divisor(d): d a wave-uniform i32 device value (or jkl number), 1 <= d < 2^31. l = ceil(log2 d),
 --     m = floor(2^32 (2^l - d) / d) + 1; x / d = (mulhi(m, x) + x) >> l for 0 <= x < 2^31 (Granlund-
 --     Montgomery; CUTLASS FastDivmod). Setup costs one 64-bit division per kernel
---     (scalar); each use is a mul-hi, an add and a shift. A Lua-number divisor returns plain / and %
+--     (scalar); each use is a mul-hi, an add and a shift. A jkl-number divisor returns plain / and %
 --     (LLVM already strength-reduces constants).
 -- Targets: all (integer ops; llvm.ctlz for divisor setup).
 -- Do not use when: x or d can be negative (signed div/rem round toward zero; use split's plain ops), or

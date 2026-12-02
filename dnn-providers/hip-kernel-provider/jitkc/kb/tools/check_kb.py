@@ -99,7 +99,7 @@ def run(cmd):
 def main():
     checks = [
         (
-            "reference.md vs lua_front.cpp",
+            "reference.md vs jkl_front.cpp",
             run([os.path.join(KB, "tools", "check_reference.py")]),
         ),
         (

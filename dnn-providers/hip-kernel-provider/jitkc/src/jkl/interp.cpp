@@ -2129,7 +2129,7 @@ State::FrameInfo State::functionInfo(const Value& f)
         fi.shortSrc = p->shortSrc;
         fi.lineDefined = p->lineDefined;
         fi.lastLineDefined = p->lastLineDefined;
-        fi.what = p->lineDefined == 0 ? "main" : "Lua";
+        fi.what = p->lineDefined == 0 ? "main" : "jkl";
     }
     return fi;
 }

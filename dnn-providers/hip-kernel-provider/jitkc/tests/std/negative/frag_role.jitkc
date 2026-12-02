@@ -3,7 +3,7 @@
 
 # Negative test: a c -> a conversion is not described for gfx11. Expected: "no c -> a conversion"
 kernel: neg_frag_role
-language: lua
+language: jkl
 code:
   local A = jitkc.import("std.wmma").atom("f16")
   local F = jitkc.import("std.frag").zero(A, "c", {tm = 1, tn = 1})

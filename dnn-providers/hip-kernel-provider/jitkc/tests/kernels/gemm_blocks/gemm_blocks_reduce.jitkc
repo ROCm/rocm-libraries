@@ -3,7 +3,7 @@
 
 # gemm_blocks split-K reduce: one thread per C element, the splits summed in order (deterministic).
 kernel: gemm_blocks_reduce
-language: lua
+language: jkl
 code:
   local i = jitkc.global_id(0)
   jitkc.if_(i:lt(M * N), function()

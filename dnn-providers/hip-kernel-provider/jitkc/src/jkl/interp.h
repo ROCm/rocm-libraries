@@ -222,7 +222,7 @@ public:
     // Frame at `level` (0 = the running function; the host's frame is not a level). False if none.
     bool frameAt(int level, size_t& ciIndex) const;
     FrameInfo frameInfo(size_t ciIndex) const;
-    // Traceback text from `level` on (luaL_traceback's format).
+    // Traceback text from `level` on (jklL_traceback's format).
     std::string traceback(const std::string* msg, int level);
     // A name for a function from the loaded modules ("print", "string.sub"), or empty.
     std::string globalFuncName(const Value& f) const;

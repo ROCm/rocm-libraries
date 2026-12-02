@@ -4,7 +4,7 @@
 // cases (tests/jkl/cases, compared with Lua's output) cannot show: memory accounting and its cap, a close that
 // frees every object (cycles included), the step budget, the recursion and nesting limits, deterministic table
 // iteration, independent states on several threads, and recovery after errors.
-#include "jkl/lua_api.h"
+#include "jkl/api.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -60,21 +60,21 @@ void* countingAlloc(void* ud, void* ptr, size_t osize, size_t nsize)
 }
 
 // Captured print output.
-std::string& out(lua_State* l)
+std::string& out(jkl_State* l)
 {
-    lua_getfield(l, LUA_REGISTRYINDEX, "test.out");
-    auto* s = static_cast<std::string*>(lua_touserdata(l, -1));
-    lua_pop(l, 1);
+    jkl_getfield(l, JKL_REGISTRYINDEX, "test.out");
+    auto* s = static_cast<std::string*>(jkl_touserdata(l, -1));
+    jkl_pop(l, 1);
     return *s;
 }
 
-int print(lua_State* l)
+int print(jkl_State* l)
 {
-    const int n = lua_gettop(l);
+    const int n = jkl_gettop(l);
     for(int i = 1; i <= n; ++i)
     {
-        out(l) += (i > 1 ? "\t" : "") + std::string(luaL_tolstring(l, i, nullptr));
-        lua_pop(l, 1);
+        out(l) += (i > 1 ? "\t" : "") + std::string(jklL_tolstring(l, i, nullptr));
+        jkl_pop(l, 1);
     }
     out(l) += "\n";
     return 0;
@@ -82,19 +82,19 @@ int print(lua_State* l)
 
 struct Run
 {
-    int status = LUA_OK;
+    int status = JKL_OK;
     std::string out;
     std::string err;
 };
 
 int gSteps = 0;
 int gStepLimit = 0;
-void stepHook(lua_State* l, lua_Debug* /*ar*/)
+void stepHook(jkl_State* l, jkl_Debug* /*ar*/)
 {
     ++gSteps;
     if(gStepLimit > 0 && gSteps > gStepLimit)
     {
-        luaL_error(l, "step budget");
+        jklL_error(l, "step budget");
     }
 }
 
@@ -102,32 +102,32 @@ Run run(const std::string& code, Memory* mem = nullptr, int hookEvery = 0)
 {
     Memory local;
     Memory* m = mem != nullptr ? mem : &local;
-    lua_State* l = lua_newstate(countingAlloc, m);
+    jkl_State* l = jkl_newstate(countingAlloc, m);
     std::string captured;
-    lua_pushlightuserdata(l, &captured);
-    lua_setfield(l, LUA_REGISTRYINDEX, "test.out");
-    luaL_requiref(l, LUA_GNAME, luaopen_base, 1);
-    luaL_requiref(l, LUA_TABLIBNAME, luaopen_table, 1);
-    luaL_requiref(l, LUA_STRLIBNAME, luaopen_string, 1);
-    luaL_requiref(l, LUA_MATHLIBNAME, luaopen_math, 1);
-    lua_pop(l, 4);
-    lua_pushcfunction(l, print);
-    lua_setglobal(l, "print");
+    jkl_pushlightuserdata(l, &captured);
+    jkl_setfield(l, JKL_REGISTRYINDEX, "test.out");
+    jklL_requiref(l, JKL_GNAME, jklopen_base, 1);
+    jklL_requiref(l, JKL_TABLIBNAME, jklopen_table, 1);
+    jklL_requiref(l, JKL_STRLIBNAME, jklopen_string, 1);
+    jklL_requiref(l, JKL_MATHLIBNAME, jklopen_math, 1);
+    jkl_pop(l, 4);
+    jkl_pushcfunction(l, print);
+    jkl_setglobal(l, "print");
     if(hookEvery > 0)
     {
-        lua_sethook(l, stepHook, LUA_MASKCOUNT, hookEvery);
+        jkl_sethook(l, stepHook, JKL_MASKCOUNT, hookEvery);
     }
     Run r;
-    r.status = luaL_loadbuffer(l, code.data(), code.size(), "@t.lua");
-    if(r.status == LUA_OK)
+    r.status = jklL_loadbuffer(l, code.data(), code.size(), "@t.lua");
+    if(r.status == JKL_OK)
     {
-        r.status = lua_pcall(l, 0, 0, 0);
+        r.status = jkl_pcall(l, 0, 0, 0);
     }
-    if(r.status != LUA_OK)
+    if(r.status != JKL_OK)
     {
-        r.err = lua_tostring(l, -1) != nullptr ? lua_tostring(l, -1) : "?";
+        r.err = jkl_tostring(l, -1) != nullptr ? jkl_tostring(l, -1) : "?";
     }
-    lua_close(l);
+    jkl_close(l);
     r.out = captured;
     return r;
 }
@@ -142,8 +142,8 @@ void testCloseFreesEverything()
                       "local s = ('x'):rep(1000)\n"
                       "print(#s)",
                       &m);
-    check(r.status == LUA_OK && r.out == "1000\n", "close: run (" + r.err + ")");
-    check(m.used == 0, "close: " + std::to_string(m.used) + " bytes left after lua_close");
+    check(r.status == JKL_OK && r.out == "1000\n", "close: run (" + r.err + ")");
+    check(m.used == 0, "close: " + std::to_string(m.used) + " bytes left after jkl_close");
     check(m.peak > 1000, "close: allocations go through the allocator");
 }
 
@@ -152,12 +152,12 @@ void testMemoryCap()
     Memory m;
     m.cap = size_t(4) << 20;
     const Run r = run("local t = {} for i = 1, 1e9 do t[i] = {i} end", &m);
-    check(r.status == LUA_ERRMEM && m.hit, "memory cap: status " + std::to_string(r.status));
+    check(r.status == JKL_ERRMEM && m.hit, "memory cap: status " + std::to_string(r.status));
     check(m.used == 0, "memory cap: memory returned after the error");
     Memory m2;
     m2.cap = size_t(4) << 20;
     const Run r2 = run("local s = string.rep('x', 1 << 30)", &m2);
-    check(r2.status == LUA_ERRMEM && m2.hit, "memory cap: string.rep is checked before it builds");
+    check(r2.status == JKL_ERRMEM && m2.hit, "memory cap: string.rep is checked before it builds");
 }
 
 void testStepBudget()
@@ -165,7 +165,7 @@ void testStepBudget()
     gSteps = 0;
     gStepLimit = 1000;
     const Run r = run("while true do end", nullptr, 100);
-    check(r.status == LUA_ERRRUN && r.err == "step budget",
+    check(r.status == JKL_ERRRUN && r.err == "step budget",
           "steps: endless loop stopped (" + r.err + ")");
     // the count is deterministic and does not count reads of locals and constants
     gStepLimit = 0;
@@ -181,20 +181,20 @@ void testStepBudget()
 void testRecursionAndNesting()
 {
     const Run r = run("local function f() return 1 + f() end f()");
-    check(r.status == LUA_ERRRUN && r.err.find("stack overflow") != std::string::npos,
+    check(r.status == JKL_ERRRUN && r.err.find("stack overflow") != std::string::npos,
           "recursion: '" + r.err + "'");
     // tail calls reuse the frame: a million of them need no stack
     const Run t = run("local function f(n) if n == 0 then return 'done' end return f(n - 1) end "
                       "print(f(1000000))");
-    check(t.status == LUA_OK && t.out == "done\n", "tail calls: " + t.err);
+    check(t.status == JKL_OK && t.out == "done\n", "tail calls: " + t.err);
     // a __index function calling itself: the host-call limit
     const Run c = run(
         "local t = setmetatable({}, {__index = function(t, k) return t[k] end}) local _ = t.x");
-    check(c.status == LUA_ERRRUN && c.err.find("C stack overflow") != std::string::npos,
+    check(c.status == JKL_ERRRUN && c.err.find("C stack overflow") != std::string::npos,
           "host calls: " + c.err);
     const std::string deep = "local x = " + std::string(300, '(') + "1" + std::string(300, ')');
     const Run d = run(deep);
-    check(d.status != LUA_OK && d.err.find("C stack overflow") != std::string::npos,
+    check(d.status != JKL_OK && d.err.find("C stack overflow") != std::string::npos,
           "nesting: " + d.err);
 }
 
@@ -234,21 +234,21 @@ void testThreads()
 void testErrorRecovery()
 {
     Memory m;
-    lua_State* l = lua_newstate(countingAlloc, &m);
-    luaL_requiref(l, LUA_GNAME, luaopen_base, 1);
-    lua_pop(l, 1);
-    const int top = lua_gettop(l);
+    jkl_State* l = jkl_newstate(countingAlloc, &m);
+    jklL_requiref(l, JKL_GNAME, jklopen_base, 1);
+    jkl_pop(l, 1);
+    const int top = jkl_gettop(l);
     for(int i = 0; i < 100; ++i)
     {
         const std::string code
             = "local t = {} for i = 1, 10 do t[i] = {} end error('e" + std::to_string(i) + "')";
-        luaL_loadbuffer(l, code.data(), code.size(), "@e.lua");
-        const int st = lua_pcall(l, 0, 0, 0);
-        check(st == LUA_ERRRUN && lua_gettop(l) == top + 1, "recovery: one error value left");
-        lua_pop(l, 1);
+        jklL_loadbuffer(l, code.data(), code.size(), "@e.lua");
+        const int st = jkl_pcall(l, 0, 0, 0);
+        check(st == JKL_ERRRUN && jkl_gettop(l) == top + 1, "recovery: one error value left");
+        jkl_pop(l, 1);
     }
-    check(lua_gettop(l) == top, "recovery: stack restored");
-    lua_close(l);
+    check(jkl_gettop(l) == top, "recovery: stack restored");
+    jkl_close(l);
     check(m.used == 0, "recovery: nothing leaked");
 }
 

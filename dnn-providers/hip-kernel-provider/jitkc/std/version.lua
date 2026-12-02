@@ -23,7 +23,7 @@ M.MAJOR, M.MINOR, M.PATCH = 1, 1, 0
 M.VERSION = 1
 
 function M.pin(major)
-  if type(major) ~= "number" then error("std.version.pin: pass the major version as a Lua integer") end
+  if type(major) ~= "number" then error("std.version.pin: pass the major version as an integer") end
   if major ~= M.MAJOR then
     error("std.version.pin: the kernel pins std major " .. major .. ", this library is " .. M.VERSION_STRING)
   end

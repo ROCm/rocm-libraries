@@ -10,7 +10,7 @@
 --   T.require(f.has_permlanex16, "std.x: needs v_permlanex16")   -- clean decline, with the target named
 --   T.status("std.mfma")          -- "VERIFIED(hw)" | "COMPILED" | "SOURCED" for this target
 --
--- Facts (a Lua table; every field is present on every target, false/0/"" when absent):
+-- Facts (a jkl table; every field is present on every target, false/0/"" when absent):
 --   name           base processor ("gfx942" for "gfx942:sramecc+")
 --   arch           "cdna2" | "cdna3" | "cdna4" | "rdna2" | "rdna3" | "rdna3.5" | "rdna4" | "gfx1250"
 --   wave           wave size (32 | 64)

@@ -4,7 +4,7 @@
 -- std.block.quant: block-scaled quantization of register-resident values (L4).
 --
 --   local bq = jitkc.import("std.block.quant")
---   -- each lane holds `vals` (a Lua list of f32) of one group; `lanes` consecutive lanes share a group
+--   -- each lane holds `vals` (a jkl list of f32) of one group; `lanes` consecutive lanes share a group
 --   local q = bq.int8_group(vals, {lanes = 4})        -- {scale (f32, same on the group's lanes), codes = {i8...}}
 --   local y = bq.dequant_int8(codes, scale)           -- f32 list
 --   local need = bq.lds_need()                         -- none: groups reduce in registers

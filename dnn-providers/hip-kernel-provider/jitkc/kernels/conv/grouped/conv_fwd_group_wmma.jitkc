@@ -19,7 +19,7 @@
 # K loop = the taps (t, r, s), stepped by a compare-and-wrap cursor; the next tap's fragments are
 # loaded while this tap's WMMAs run (two register sets, loop unrolled by two).
 kernel: conv_fwd_group_wmma
-language: lua
+language: jkl
 code:
   local index = jitkc.import("std.index")
   local wmma = jitkc.import("std.wmma")
