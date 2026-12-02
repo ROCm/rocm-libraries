@@ -5523,6 +5523,21 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   ##############################################################################
   # Kernel Body - Subtiled version
   ##############################################################################
+  def scalarPrefetchEnable(self, kernel):
+    """gfx1250: s_prefetch_inst[_pc_rel] is a no-op unless MODE.SCALAR_PREFETCH_EN (hwreg 1, bit 24)
+    is set, so set it whenever software instruction prefetch is enabled for this kernel."""
+    module = Module("ScalarPrefetchEnable")
+    if self.states.version == (12, 5, 0):
+      swpRelEn, swpAbsEn = resolveSwInstructionPrefetch(
+          kernel.get("SwInstructionPrefetch", SW_INSTRUCTION_PREFETCH_AUTO),
+          True,
+          bool(isPersistent(kernel)),
+          kernel["ProblemType"]["DataType"].isDouble())
+      if swpRelEn or swpAbsEn:
+        module.add(SSetRegIMM32B32(dst=HWRegContainer(reg="1", value=[24, 1]), src=1,
+                                   comment="enable SCALAR_PREFETCH_EN for s_prefetch_inst"))
+    return module
+
   def kernelBodySubtile(self, kernel, tensorParametersA, tensorParametersB):
     # Store tensor params so emitter can access them for TDM descriptor reprogramming
     self.tPA = tensorParametersA
@@ -5551,6 +5566,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     module = Module("body")
     module.add(Label("ASM_Start", "Main body of the asm kernel"))
+    module.add(self.scalarPrefetchEnable(kernel))
     module.add(self.defineAndResources(kernel, tensorParametersA, tensorParametersB, tPM))
 
     # Initialize stream-k loop
@@ -7006,6 +7022,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     module = Module("body")
     module.add(Label("ASM_Start", "Main body of the asm kernel"))
+    module.add(self.scalarPrefetchEnable(kernel))
     module.add(self.defineAndResources(kernel, tensorParametersA, tensorParametersB, tPM))
     module.add(self.disableWmmaArbStall(kernel))
 
