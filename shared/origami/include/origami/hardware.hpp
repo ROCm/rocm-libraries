@@ -1182,6 +1182,11 @@ class ORIGAMI_EXPORT hardware_t {
   /// architecture keeps the CDNA model.
   bool is_cdna5() const { return arch == architecture_t::gfx1250; }
 
+  /// DRAM channel interleave: consecutive `dram_interleave_bytes()` of the address space go to
+  /// consecutive channels, `dram_channels()` of them.  {0, 0} where unknown (no channel
+  /// model).  gfx1150: 4 channels, 256 B, no address hashing (read from the data fabric).
+  size_t dram_channels() const { return arch == architecture_t::gfx1150 ? 4 : 0; }
+  size_t dram_interleave_bytes() const { return arch == architecture_t::gfx1150 ? 256 : 0; }
 
   /// Number of L2 domains: on gfx1250 one per AID of up to 4 XCDs, assuming a part with fewer
   /// XCDs spreads them evenly over as few AIDs as hold them; one per XCD on every other
