@@ -802,5 +802,3 @@ def emit_device_llvm_ir_via_hip(
             parts.append(f"; ===== {f.name} =====\n")
             parts.append(f.read_text(encoding="utf-8"))
         return "".join(parts)
-
-
