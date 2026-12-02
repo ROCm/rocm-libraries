@@ -107,6 +107,10 @@ BenchmarkProblems:
     - InitCIterWmma: [-1] # Default Value: [-1] # Range: [-1, 0, 1]
     - SwInstructionPrefetch: [-1] # Default Value: [1] # Range: [-1, 0, ..., False, True]
     - NonVolatile: [-1] # Default Value: [-1] # Range: [-1, 0, 1]
+    - TemporalHintA: [0, 1] # Default Value: [0] # Range: [0, 1, ..., 6, 7]
+    - TemporalHintB: [0, 1] # Default Value: [0] # Range: [0, 1, ..., 6, 7]
+    - TemporalHintMXSA: [0, 1] # Default Value: [0] # Range: [0, 1, ..., 6, 7]
+    - TemporalHintMXSB: [0, 1] # Default Value: [0] # Range: [0, 1, ..., 6, 7]
     - TemporalHintD: [0, 1] # Default Value: [0] # Range: [0, 1, ..., 6, 7]
     - MbskPrefetchMethod: [-1] # Default Value: [-1] # Range: [-1, 0, 1]
     - Groups:
@@ -238,14 +242,6 @@ BenchmarkProblems:
         - TileProcessingStrategy: DataParallel # Default Value: ['None'] # Range: ['None', 'DataParallel', 'StreamK']
           PrefetchAcrossPersistent: 1 # Default Value: [0] # Range: [0, 1]
           PersistentXCCMapping: 0 # Default Value: [0] # Range: [0, 2, ..., 7, 8]
-      - - TemporalHintA: 0
-          TemporalHintMXSA: 0
-        - TemporalHintA: 1
-          TemporalHintMXSA: 1
-      - - TemporalHintB: 0
-          TemporalHintMXSB: 0
-        - TemporalHintB: 1
-          TemporalHintMXSB: 1
     BenchmarkJoinParameters: 
     BenchmarkFinalParameters:
     - ProblemSizes:
