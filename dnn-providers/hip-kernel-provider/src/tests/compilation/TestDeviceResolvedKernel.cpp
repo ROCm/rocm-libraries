@@ -12,7 +12,10 @@
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
+#include <array>
+#include <cstddef>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -230,6 +233,58 @@ TEST_F(TestGpuDeviceResolvedKernel, AProgramLoadsOnTheRequestedDevice)
     int current = -1;
     ASSERT_EQ(hipSuccess, hipGetDevice(&current));
     EXPECT_EQ(current, 0);
+}
+
+/// Fails the test if consulted: a launch that reaches device resolution is past the point
+/// where it should have been refused.
+class UnreachableResolver : public DeviceResolvedKernel::Resolver
+{
+public:
+    UnreachableResolver()
+        : DeviceResolvedKernel::Resolver("gfx942", "unreachable resolver")
+    {
+    }
+
+protected:
+    hipError_t queryDeviceArch(int /*deviceOrdinal*/, std::string& /*reportedArch*/) const override
+    {
+        throw std::logic_error("the launch resolved a device before refusing its grid");
+    }
+
+    DeviceResolvedKernel::Resolved
+        resolveForDevice(int /*deviceOrdinal*/, const std::string& /*reportedArch*/) const override
+    {
+        throw std::logic_error("the launch resolved a device before refusing its grid");
+    }
+};
+
+TEST(TestDeviceResolvedKernelLaunchLimit, RefusesAGridPastOneAxisBeforeAnyHipCall)
+{
+    // 2^22 workgroups x 1024 threads = 2^32 work-items on one axis; the other two stay at 1 x 1.
+    // The refusal comes before the stream's device is resolved, so it is host-only.
+    constexpr unsigned int GRID = 1U << 22;
+    constexpr unsigned int BLOCK = 1024;
+    constexpr std::array<char, 3> AXES = {'x', 'y', 'z'};
+    for(std::size_t axis = 0; axis < AXES.size(); ++axis)
+    {
+        DeviceResolvedKernel kernel("k", std::make_unique<UnreachableResolver>());
+        kernel.setBlockSize(axis == 0 ? BLOCK : 1, axis == 1 ? BLOCK : 1, axis == 2 ? BLOCK : 1);
+        kernel.setGridSize(axis == 0 ? GRID : 1, axis == 1 ? GRID : 1, axis == 2 ? GRID : 1);
+        try
+        {
+            kernel.launch(nullptr);
+            FAIL() << "expected axis " << AXES[axis] << " to be refused";
+        }
+        catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+        {
+            const std::string what = error.what();
+            EXPECT_EQ(error.getStatus(), HIPDNN_PLUGIN_STATUS_BAD_PARAM) << what;
+            EXPECT_NE(what.find("kernel 'k'"), std::string::npos) << what;
+            EXPECT_NE(what.find(std::string("axis ") + AXES[axis] + ","), std::string::npos)
+                << what;
+            EXPECT_NE(what.find("grid 4194304 x block 1024"), std::string::npos) << what;
+        }
+    }
 }
 
 } // namespace

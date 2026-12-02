@@ -2,6 +2,7 @@
 // SPDX-License-Identifier:  MIT
 
 #include "DeviceResolvedKernel.hpp"
+#include "LaunchLimits.hpp"
 #include "Utils.hpp"
 #include "device/LaunchDeviceOrdinal.hpp"
 #include "device/ScopedDevice.hpp"
@@ -46,6 +47,11 @@ DeviceResolvedKernel::Resolved DeviceResolvedKernel::resolvedFor(int deviceOrdin
 
 void DeviceResolvedKernel::launchImpl(hipStream_t stream, void** kernelParams) const
 {
+    // Ahead of resolving the device, so the refusal comes before any HIP call.
+    requireLaunchAxisFits(_kernelName, 'x', _gridX, _blockX);
+    requireLaunchAxisFits(_kernelName, 'y', _gridY, _blockY);
+    requireLaunchAxisFits(_kernelName, 'z', _gridZ, _blockZ);
+
     // The device the stream names, by the rule plan build used; the module launched is the
     // one loaded there. No stream-versus-module check is needed: the module is chosen from
     // the stream.
