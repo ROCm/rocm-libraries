@@ -4354,16 +4354,50 @@ static std::vector<hostbuf> allocate_host_buffer(const fft_precision        prec
     return allocate_host_buffer(byte_sizes);
 }
 
-static void sync_devices(const std::unordered_set<int>& devices)
+// waits for the work on the given devices in sync(), or on destruction if sync() didn't complete
+// (e.g., on unwind, so that buffers used by pending copies are not freed under them)
+class device_sync_guard
 {
-    for(const auto device : devices)
+public:
+    explicit device_sync_guard(std::unordered_set<int> devices)
+        : devices(std::move(devices))
     {
-        rocfft_scoped_device dev(device);
-        const auto           ret = hipDeviceSynchronize();
-        if(ret != hipSuccess)
-            throw hip_runtime_error("hipDeviceSynchronize failed", ret);
     }
-}
+    ~device_sync_guard()
+    {
+        if(synced)
+            return;
+        for(const auto device : devices)
+        {
+            try
+            {
+                rocfft_scoped_device dev(device);
+                (void)hipDeviceSynchronize();
+            }
+            catch(...)
+            {
+            }
+        }
+    }
+    device_sync_guard(const device_sync_guard&) = delete;
+    device_sync_guard& operator=(const device_sync_guard&) = delete;
+
+    void sync()
+    {
+        for(const auto device : devices)
+        {
+            rocfft_scoped_device dev(device);
+            const auto           ret = hipDeviceSynchronize();
+            if(ret != hipSuccess)
+                throw hip_runtime_error("hipDeviceSynchronize failed", ret);
+        }
+        synced = true;
+    }
+
+private:
+    std::unordered_set<int> devices;
+    bool                    synced = false;
+};
 
 inline void fft_params::init_input_brick_buffers(const std::vector<hostbuf>& input_host,
                                                  const std::vector<void*>&   ibrick_ptrs) const
@@ -4380,12 +4414,16 @@ inline void fft_params::init_input_brick_buffers(const std::vector<hostbuf>& inp
     if(input_host.empty())
         throw std::invalid_argument("fft_params::init_input_brick_buffers: no host input");
 
-    const auto          host_layout = make_params_for_reference_cpu();
+    const auto host_layout = make_params_for_reference_cpu();
+    if(input_host.front().size() < host_layout.ibuffer_sizes().front())
+        throw std::invalid_argument("fft_params::init_input_brick_buffers: host input buffer is "
+                                    "too small");
     std::vector<size_t> host_stride_with_dist(host_layout.istride);
     host_stride_with_dist.insert(host_stride_with_dist.begin(), host_layout.idist);
 
     // host staging buffer of each brick, kept until the copies to device complete
     std::vector<std::vector<hostbuf>> staging(bricks.size());
+    device_sync_guard                 sync_guard(local_brick_devices(fft_io::fft_io_in));
     for(size_t i = 0; i < bricks.size(); ++i)
     {
         const auto& b = *bricks[i];
@@ -4415,7 +4453,7 @@ inline void fft_params::init_input_brick_buffers(const std::vector<hostbuf>& inp
             throw hip_runtime_error("fft_params::init_input_brick_buffers: hipMemcpyAsync failed",
                                     ret);
     }
-    sync_devices(local_brick_devices(fft_io::fft_io_in));
+    sync_guard.sync();
 }
 
 inline void fft_params::collect_output_brick_buffers(std::vector<hostbuf>&     output_host,
@@ -4436,6 +4474,7 @@ inline void fft_params::collect_output_brick_buffers(std::vector<hostbuf>&     o
 
     // host staging buffer of each brick
     std::vector<std::vector<hostbuf>> staging(bricks.size());
+    device_sync_guard                 sync_guard(local_brick_devices(fft_io::fft_io_out));
     for(size_t i = 0; i < bricks.size(); ++i)
     {
         const auto& b = *bricks[i];
@@ -4452,7 +4491,7 @@ inline void fft_params::collect_output_brick_buffers(std::vector<hostbuf>&     o
             throw hip_runtime_error(
                 "fft_params::collect_output_brick_buffers: hipMemcpyAsync failed", ret);
     }
-    sync_devices(local_brick_devices(fft_io::fft_io_out));
+    sync_guard.sync();
 
     std::vector<size_t> ostride_with_dist(ostride);
     ostride_with_dist.insert(ostride_with_dist.begin(), odist);
