@@ -57,9 +57,10 @@ from ..Components.DecouplePGR import pgrLevelsForTensors, ldsBlocksForPgrLevel, 
                                        pgrAutoPairRequested, \
                                        resolvePrefetchGlobalReadSpecialValues
 from ..Components.TDMFuse import TDM_FUSE_GROUPING, TDM_SCALE_TENSORS, tdmBothTensors, \
-                                       tdmGroupingName, tdmKDimTrackable, tdmLiveScales, \
+                                       tdmGroupingName, tdmKDimStepsInElements, tdmKDimTrackable, tdmLiveScales, \
                                        tdmPairOnEveryWave, \
-                                       tdmPapRejectReason, tdmWavePartition, tdmWaveSeparated
+                                       tdmPapRejectReason, tdmSeparateABDescriptors, tdmWavePartition, \
+                                       tdmWaveSeparated
 from ..Common.TypeValidationErrors import ConfigTypeError
 from ..CustomKernels import isCustomKernelConfig, supportsUserSgprKernargPreload, validateCustomPersistentArgs
 from ..SolutionStructs.LdsPadding import get_fp4_mt_config, get_fp8_mt_config, get_mxs_mt_config, \
@@ -91,6 +92,7 @@ from ..Toolchain.Component import Assembler
 from ..Components.CustomSchedule import hasCustomSchedule
 
 from ..Component import TensorDataMover
+from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreLdsPads, tdmStoreRejectReason, tdmStoreVectorRejectReason
 from ..Components.TensorDataMover import TensorDataMoverLoad
 from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, roundupRatio, pvar
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
@@ -924,6 +926,20 @@ def _usesFp8LdsConfig(dtype, state):
     path: this module is shared with hipBLASLt, whose int8 kernels must not move.
     """
     return dtype.is8bitFloat() or (bool(state["ProblemType"]["Sparse"]) and dtype.isInt8())
+
+
+def _defaultVectorWidth(regPerElem):
+  """Starting auto VectorWidth: elements per dword, halved to a power of two.
+
+  F6/BF6 pack 21 elements per dword (4 // 0.1875), and halving from 21 gives
+  10 and 5, which are not powers of two. Skipping those keeps every
+  power-of-two width the old search could reach (F6 still lands on 2), so only
+  the other choices change.
+  """
+  vw = max(1, int(4 // regPerElem))
+  while vw & (vw - 1):
+    vw //= 2
+  return vw
 
 
 class Solution(collections.abc.Mapping):
@@ -2790,13 +2806,18 @@ class Solution(collections.abc.Mapping):
       reject(state, printRejectionReason, "A2ASubRounds > 1 requires FusedA2A=A2AGemm")
       return
 
+    if state["A2APeerGroups"] != 0 and fusedA2A != "A2AGemm":
+      reject(state, printRejectionReason, "A2APeerGroups > 0 requires FusedA2A=A2AGemm")
+      return
+
     if fusedA2A == "A2AGemm":
       _disableRuntimeStaggerU(state)
       if not state["ProblemType"]["DataTypeB"].isBFloat16():
         reject(state, printRejectionReason, "FusedA2A=A2AGemm requires a bf16 B")
         return
-      if state["UseSubtileImpl"]:
-        reject(state, printRejectionReason, "FusedA2A=A2AGemm requires UseSubtileImpl=0")
+      if state["ProblemType"]["SwizzleTensorA"] or state["ProblemType"]["SwizzleTensorB"]:
+        reject(state, printRejectionReason,
+               "FusedA2A=A2AGemm requires SwizzleTensorA=SwizzleTensorB=False")
         return
       if state["DirectToVgprA"] or state["DirectToVgprB"]:
         reject(state, printRejectionReason,
@@ -2814,7 +2835,12 @@ class Solution(collections.abc.Mapping):
       if state["SpaceFillingAlgo"]:
         reject(state, printRejectionReason, "FusedA2A=A2AGemm requires SpaceFillingAlgo=[]")
         return
+      if state["UnrollLoopSwapGlobalReadOrder"] and state.get("AdaptiveGemmNTAB", 0):
+        reject(state, printRejectionReason,
+               "FusedA2A=A2AGemm requires AdaptiveGemmNTAB=0 with UnrollLoopSwapGlobalReadOrder")
+        return
       state["OptNoLoadLoop"] = 0
+      state["SuppressNoLoadLoop"] = False
 
     if state["GlobalSplitU"] == 0 and state["AdaptiveGemmGSUA"] == 1:
       reject(state, printRejectionReason, "AdaptiveGemmGSUA requires GSU enablement")
@@ -3480,7 +3506,7 @@ class Solution(collections.abc.Mapping):
     if state["VectorWidthA"] == -1:
       if state["EnableMatrixInstruction"]:
         regPerElem = state["ProblemType"]["MacDataTypeA"].numRegisters()
-        optVW = int(4 // regPerElem)
+        optVW = _defaultVectorWidth(regPerElem)
         while 1:
           if state["MIWaveTile"][0] % optVW == 0:
             state["VectorWidthA"] = optVW
@@ -3495,7 +3521,7 @@ class Solution(collections.abc.Mapping):
     if state["VectorWidthB"] == -1:
       if state["EnableMatrixInstruction"]:
         regPerElem = state["ProblemType"]["MacDataTypeB"].numRegisters()
-        optVW = int(4 // regPerElem)
+        optVW = _defaultVectorWidth(regPerElem)
         while 1:
           if state["MIWaveTile"][1] % optVW == 0:
             state["VectorWidthB"] = optVW
@@ -3691,7 +3717,7 @@ class Solution(collections.abc.Mapping):
     if state["VectorWidthA"] == -1:
       if state["EnableMatrixInstruction"]:
         regPerElem = state["ProblemType"]["MacDataTypeA"].numRegisters()
-        optVW = int(4 // regPerElem)
+        optVW = _defaultVectorWidth(regPerElem)
         while 1:
           if state["MIWaveTile"][0] % optVW == 0:
             state["VectorWidthA"] = optVW
@@ -3719,7 +3745,7 @@ class Solution(collections.abc.Mapping):
     if state["VectorWidthB"] == -1:
       if state["EnableMatrixInstruction"]:
         regPerElem = state["ProblemType"]["MacDataTypeB"].numRegisters()
-        optVW = int(4 // regPerElem)
+        optVW = _defaultVectorWidth(regPerElem)
         while 1:
           if state["MIWaveTile"][1] % optVW == 0:
             state["VectorWidthB"] = optVW
@@ -3918,6 +3944,14 @@ class Solution(collections.abc.Mapping):
         state,
         isaInfoMap[isa].asmCaps,
         printRejectionReason):
+      return
+
+    if state["TDMStoreInst"] and not isaInfoMap[isa].asmCaps["HasTDM"]:
+      reject(state, printRejectionReason, "TDMStoreInst requires asmCaps HasTDM")
+      return
+    tdmStoreReject = tdmStoreRejectReason(state)
+    if tdmStoreReject:
+      reject(state, printRejectionReason, tdmStoreReject)
       return
 
     tdmInst: int = state["TDMInst"]
@@ -4451,6 +4485,43 @@ class Solution(collections.abc.Mapping):
       reject(state, printRejectionReason, "1LDSBuffer must be 0 for TDM")
       return
 
+    # Tail folding (fixed at codegen): every kernel whose structure allows it folds a K tail into the
+    # unroll loop -- ceil(K/DepthU) unroll iterations, TDM zero-fills the partial last k-tile -- and
+    # emits no tail loop (NoTailLoop), the way RAP folds (RAP sets its own _TailFolding above). Any
+    # other kernel keeps the tail loop -- this never rejects a kernel. MX scales, sparse metadata and
+    # packed sub-byte types (F4/F6, whose TDM K dim does not step in elements) keep the tail loop.
+    # The K dim step is derived from the TDM address increment (KernelWriterAssembly.tailFoldStepShift),
+    # so A and B must also keep K contiguous at unit stride, unmirrored and unswizzled, with one
+    # power-of-2 element size, and the increments must stay in SGPRs (BufferLoad).
+    if not state["ReuseAcrossPersistent"]:
+      state.pop("_TailFolding", None)
+      du = state["DepthU"]
+      pt = state["ProblemType"]
+      elemBytes = {pt["DataType%s" % tc].numBytes() for tc in ("A", "B")}
+      unsupported = (
+        state["NoTailLoop"]                                        # no K tail to fold
+        or not (state["enableTDMA"] and state["enableTDMB"])       # the K dim lives in the TDM descriptor
+        or state["PrefetchGlobalRead"] not in (1, 2)
+        # PGR1 without a NoLoadLoop and without HalfPLR's TDM disable loads one k-tile past K
+        or (state["SuppressNoLoadLoop"] and not state["HalfPLR"])
+        or isPersistent(state)                                     # DataParallel / StreamK tiles start mid-K
+        or du & (du - 1) != 0
+        or not tdmWaveSeparated(state) or tdmSeparateABDescriptors(state) or tdmPairOnEveryWave(state, "A", "B")
+        or not tdmKDimTrackable(state, allowIterate=True)          # TDMIterateMode walks dim1, K stays in dim0
+        or not tdmKDimStepsInElements(state, allowIterate=True)    # packed sub-byte F4/F6
+        or state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"] or state["ProblemType"]["Sparse"]
+        or state.get("TDMSplit", 0) or state["DirectToVgprA"] or state["DirectToVgprB"]
+        or state.get("UseSubtileImpl", False)
+        or not state["BufferLoad"]                                 # global read increments in VGPRs
+        or pt["SwizzleTensorA"] or pt["SwizzleTensorB"]
+        or pt["UseInitialStridesAB"]                               # runtime (non-unit) K stride
+        or any(pt["IndexAssignments%s" % tc][0] != pt["IndexUnroll"] or pt["IndexUnroll"] in pt["MirrorDims%s" % tc]
+               for tc in ("A", "B"))
+        or len(elemBytes) != 1 or next(iter(elemBytes)) not in (1, 2, 4, 8, 16))
+      if not unsupported:
+        state["_TailFolding"] = True
+        state["NoTailLoop"] = True
+
   @staticmethod
   def rapMaxResidentKTiles(state, problemType, isa, isaInfoMap, packedC0, packedC1):
     """Most k-tiles ReuseAcrossPersistent can hold without splitting the store.
@@ -4544,6 +4615,10 @@ class Solution(collections.abc.Mapping):
     # audited configs -- exactly 40 both times. Anything in 29..52 reproduces both
     # bounds, so there is roughly a fifth of a k-tile of margin either side.
     storeOverhead = 40
+    # With TDMStoreInst on the NonEdge store goes through the TDM block, which holds one more VGPR:
+    # the staged tile's base.
+    if state.get("TDMStoreInst", False):
+      storeOverhead += 1
     slack = (isaInfoMap[isa].regCaps["MaxVgpr"] - valuC
              - elementsPerThread * vgprsPerElement - storeOverhead)
     if slack < residentPerKTile:
@@ -6188,6 +6263,32 @@ class Solution(collections.abc.Mapping):
       # incompatible VectorWidthA into a rejection.
       state["StoreVectorWidth"] = max(state["StoreVectorWidth"], 2)
 
+    # On matrix-instruction kernels, a VectorWidth that is not a power of two
+    # generates kernels that compute wrong results (seen on gfx1250 with 3, 5
+    # and 6), and the store coordinate code multiplies by VectorWidthA with a
+    # log2-based shift. The config validator still allows 3 and 6, and TDM
+    # kernels whose LdsBlockSizePerPad is forced to 0 (F6/BF6) skip the pad
+    # check that would otherwise reject them. WaveTileContiguousA lays out the
+    # A wave tile without VectorWidthA, so it is exempt.
+    if state["EnableMatrixInstruction"]:
+      for tc in ("A", "B"):
+        vw = state["VectorWidth%s" % tc]
+        if tc == "A" and state.get("WaveTileContiguousA"):
+          continue
+        if vw < 1 or (vw & (vw - 1)) != 0:
+          reject(state, printRejectionReason,
+                 "VectorWidth%s %u is not a power of two" % (tc, vw))
+          return
+
+    # The epilogue load/store encoders and the halved edge-store widths in
+    # NotLocalFullTileElements only handle power-of-two vector widths.
+    svw = state["StoreVectorWidth"]
+    if svw < 1 or (svw & (svw - 1)) != 0:
+      reject(state, printRejectionReason,
+             "StoreVectorWidth %u is not a power of two (VectorWidthA=%u)"
+             % (svw, state["VectorWidthA"]))
+      return
+
     if state.get("WaveTileContiguousA") and state["EnableMatrixInstruction"]:
       nativeStoreWidth = 1 if state["SourceSwap"] else state["MIOutputVectorWidth"]
       if state["StoreVectorWidth"] > nativeStoreWidth:
@@ -7432,6 +7533,7 @@ class Solution(collections.abc.Mapping):
     # if User want to control the LDS usage, we may open this para in the future
     ldsNumBytesReduction = state["LocalSplitU"] * state["MacroTile0"] * state["MacroTile1"] * int(state["ProblemType"]["ComputeDataType"].numBytes()) if state["LocalSplitU"] > 1 else 0
     state["LocalSplitUReuseLDS"] = 1
+    state["LdsOffsetLSU"] = 0
     if ldsNumBytesReduction > state["MaxLDS"]:
       state["LocalSplitUReuseLDS"] = math.ceil(ldsNumBytesReduction / state["MaxLDS"])
       # reserve all the LDS to LSU.
@@ -7534,6 +7636,17 @@ class Solution(collections.abc.Mapping):
 
     # lds size is the greater of the two
     ldsNumBytes = max(ldsNumBytesAB, ldsNumBytesReduction, ldsNumBytesOccupancy)
+    # With PAP the next tile's prefetched A/B banks are live while the epilogue
+    # runs, so the LocalSplitU reduction scratch, which otherwise starts at LDS 0,
+    # is placed after every compute bank instead of overlapping them.
+    if state["PrefetchAcrossPersistent"] and state["LocalSplitU"] > 1:
+      if state["LocalSplitUReuseLDS"] > 1:
+        reject(state, printRejectionReason,
+               "PrefetchAcrossPersistent with LocalSplitU needs the whole reduction in LDS (LocalSplitUReuseLDS=%u)"
+               % state["LocalSplitUReuseLDS"])
+        return
+      state["LdsOffsetLSU"] = int(math.ceil(ldsNumBytesAB / 16) * 16)
+      ldsNumBytes = max(state["LdsOffsetLSU"] + ldsNumBytesReduction, ldsNumBytesOccupancy)
 
     if state["NumElementsPerBatchStore"] == -1:
       if ldsNumBytes > 32768 or \
@@ -7852,9 +7965,11 @@ class Solution(collections.abc.Mapping):
       state["LdsOffsetBias"] = epilogueOffset
       state["LdsOffsetBiasNonGSU"] = epilogueOffset
       state["LdsOffsetBiasGSU"] = epilogueOffset
-    ldsNumBytes = max(ldsNumBytes, state["LdsOffsetBias"] + epilogueSize)
-
-    state["LdsBytesNoAmax"] = ldsNumBytes
+    # The TDM block stages the D tile from a 256-byte boundary after the LDS that is live while it is
+    # written, the vectors, which every store batch reads. The tile lies over the main-loop buffers: every
+    # wave is done with them before the tile is staged, and tdmStoreRejectReason rejects
+    # PrefetchAcrossPersistent, whose next tile's loads would write them during the epilogue.
+    ldsAmaxDBytes = 0
     if state["ProblemType"]["OutputAmaxD"]:
       # used in reduce inter wave
       # 4 data * half_wave_num * amax bytePerE
@@ -7862,7 +7977,27 @@ class Solution(collections.abc.Mapping):
       half_wave_size = state["WavefrontSize"] // 2
       amaxBPE = int(state["ProblemType"]["DataTypeAmaxD"].numBytes())
       ldsAmaxDBytes = 4 * (num_workItems // half_wave_size) * amaxBPE
-      ldsNumBytes += ldsAmaxDBytes
+    # _TDMStoreLdsPad, the pad of the staged D tile, is fixed at codegen and no parameter sets it: the first pad of
+    # tdmStoreLdsPads, stepping down that list while the padded tile alone takes the kernel past MaxLDS, so the pad never
+    # rejects a kernel that fits without one. Only TDMStoreInst kernels carry it; readers default it to 0.
+    state.pop("_TDMStoreLdsPad", None)
+    tdmStorePads = tdmStoreLdsPads(state)
+    if state["TDMStoreInst"]:
+      state["_TDMStoreLdsPad"] = tdmStorePads[0]
+    tdmStoreBytes = tdmStoreLdsBytes(state)
+    assert not (tdmStoreBytes and state["PrefetchAcrossPersistent"])
+    liveEnd = state["LdsOffsetBias"] + epilogueSize if epilogueSize else 0
+    state["_TDMStoreLdsOffset"] = int(math.ceil(liveEnd / 256) * 256) if tdmStoreBytes else 0
+    assert not tdmStoreBytes or state["_TDMStoreLdsOffset"] >= liveEnd
+    for pad in tdmStorePads[1:]:
+      if state["_TDMStoreLdsOffset"] + tdmStoreBytes + ldsAmaxDBytes <= state["MaxLDS"]:
+        break
+      state["_TDMStoreLdsPad"] = pad
+      tdmStoreBytes = tdmStoreLdsBytes(state)
+    ldsNumBytes = max(ldsNumBytes, state["LdsOffsetBias"] + epilogueSize, state["_TDMStoreLdsOffset"] + tdmStoreBytes)
+
+    state["LdsBytesNoAmax"] = ldsNumBytes
+    ldsNumBytes += ldsAmaxDBytes
 
     if state.get("WaveTileContiguousA"):
       pt = state["ProblemType"]
@@ -7900,7 +8035,10 @@ class Solution(collections.abc.Mapping):
     state["LdsNumBytes"] = ldsNumBytes
     ldsSize = ldsNumBytes
     if ldsSize > state["MaxLDS"]:
-      reject(state, printRejectionReason, "Kernel Uses %u > %u bytes of LDS" % ( ldsSize, state["MaxLDS"]))
+      ldsWhy = ""
+      if tdmStoreBytes:
+        ldsWhy = "; TDMStoreInst stages a %u-byte D tile from LDS offset %u" % (tdmStoreBytes, state["_TDMStoreLdsOffset"])
+      reject(state, printRejectionReason, "Kernel Uses %u > %u bytes of LDS%s" % ( ldsSize, state["MaxLDS"], ldsWhy))
       state["ValidDepthU"] = False
       state[Solution.DCP_LDS_CAPACITY_REFUSED] = ldsSize
       return
@@ -8294,6 +8432,11 @@ class Solution(collections.abc.Mapping):
               state["_VectorStore"] = 0
             else:
               reject(state, printRejectionReason, "packedC0 Assembly requires AF0EM>=VectorWidth or not VectorStore (for stores)")
+
+    tdmStoreReject = tdmStoreVectorRejectReason(state)
+    if tdmStoreReject:
+      reject(state, printRejectionReason, tdmStoreReject)
+      return
 
     state["_PrefetchAcrossPersistentEnabled"] = bool(state["PrefetchAcrossPersistent"])
     state["AssignedDerivedParameters"] = True

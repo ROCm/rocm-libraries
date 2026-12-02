@@ -189,6 +189,10 @@ constexpr const char* hipblas_computetype_to_string(hipblasComputeType_t type)
            : type == HIPBLAS_COMPUTE_32I           ? "i32_r"
            : type == HIPBLAS_COMPUTE_32F_FAST_16F  ? "f32_f16_r"
            : type == HIPBLAS_COMPUTE_32F_FAST_16BF ? "f32_bf16_r"
+#if HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES
+           : type == HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT ? "f64_emulated_fixedpoint_r"
+           : type == HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT ? "f32_emulated_fixedpoint_r"
+#endif
                                                    : "non-supported compute type";
 }
 
@@ -240,7 +244,9 @@ constexpr hipblasComputeType_t string_to_hipblas_computetype_assert(const std::s
     auto computetytpe = string_to_hipblas_computetype(value);
     if(computetytpe == HIPBLASLT_COMPUTE_TYPE_INVALID)
     {
-        std::cout << "The supported types are f32_r, xf32_r, f64_r, i32_r, f32_f16_r." << std::endl;
+        std::cout << "The supported types are f32_r, xf32_r, f64_r, i32_r, f32_f16_r, "
+                     "f64_emulated_fixedpoint_r, f32_emulated_fixedpoint_r."
+                  << std::endl;
         exit(1);
     }
     return computetytpe;
@@ -268,6 +274,8 @@ constexpr hipblasLtEpilogue_t string_to_epilogue_type(const std::string& value)
         value == "HIPBLASLT_EPILOGUE_BGRADB" ? HIPBLASLT_EPILOGUE_BGRADB :
         value == "HIPBLASLT_EPILOGUE_SWISH_EXT" ? HIPBLASLT_EPILOGUE_SWISH_EXT :
         value == "HIPBLASLT_EPILOGUE_SWISH_BIAS_EXT" ? HIPBLASLT_EPILOGUE_SWISH_BIAS_EXT :
+        value == "HIPBLASLT_EPILOGUE_SWISH_AUX_EXT" ? HIPBLASLT_EPILOGUE_SWISH_AUX_EXT :
+        value == "HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT" ? HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT :
         value == "HIPBLASLT_EPILOGUE_CLAMP_EXT" ? HIPBLASLT_EPILOGUE_CLAMP_EXT :
         value == "HIPBLASLT_EPILOGUE_CLAMP_BIAS_EXT" ? HIPBLASLT_EPILOGUE_CLAMP_BIAS_EXT :
         value == "HIPBLASLT_EPILOGUE_CLAMP_AUX_EXT" ? HIPBLASLT_EPILOGUE_CLAMP_AUX_EXT :

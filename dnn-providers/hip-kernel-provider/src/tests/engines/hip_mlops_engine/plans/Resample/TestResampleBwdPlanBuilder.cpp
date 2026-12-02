@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <gtest/gtest.h>
+#include <limits>
 #include <ostream>
 #include <string>
 
@@ -24,6 +25,78 @@ using hipdnn_test_sdk::utilities::MockEngineConfig;
 using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hip_kernel_provider;
 using namespace hip_kernel_provider::resample;
+
+namespace
+{
+
+// dx is [1, 1, height, width] and dy is [1, 1, outHeight, outWidth].
+flatbuffers::FlatBufferBuilder createResampleBwdGraph(int64_t height,
+                                                      int64_t width,
+                                                      int64_t outHeight,
+                                                      int64_t outWidth,
+                                                      const std::vector<int64_t>& prePadding,
+                                                      const std::vector<int64_t>& postPadding,
+                                                      const std::vector<int64_t>& stride,
+                                                      const std::vector<int64_t>& window)
+{
+    flatbuffers::FlatBufferBuilder builder;
+    const std::vector<int64_t> dims = {1, 1, height, width};
+    const std::vector<int64_t> strides = {height * width, height * width, width, 1};
+    const std::vector<int64_t> outDims = {1, 1, outHeight, outWidth};
+    const std::vector<int64_t> outStrides
+        = {outHeight * outWidth, outHeight * outWidth, outWidth, 1};
+
+    std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::TensorAttributes>>
+        tensorAttributes;
+    tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
+        builder,
+        1,
+        "dy",
+        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+        &outStrides,
+        &outDims));
+    tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
+        builder, 2, "dx", hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT, &strides, &dims));
+
+    const auto resampleAttr
+        = hipdnn_flatbuffers_sdk::data_objects::CreateResampleBwdAttributesDirect(
+            builder,
+            1,
+            2,
+            ::flatbuffers::nullopt,
+            &prePadding,
+            &postPadding,
+            &stride,
+            &window,
+            hipdnn_flatbuffers_sdk::data_objects::ResampleMode::AVGPOOL_EXCLUDE_PADDING,
+            hipdnn_flatbuffers_sdk::data_objects::PaddingMode::ZERO_PAD);
+
+    std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
+    nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+        builder,
+        "resample_bwd",
+        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+        hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ResampleBwdAttributes,
+        resampleAttr.Union()));
+
+    builder.Finish(hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+        builder,
+        "test",
+        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+        &tensorAttributes,
+        &nodes));
+    return builder;
+}
+
+// A 1x1 pooling window with stride 1, so dx has the dims of dy: [1, 1, height, width].
+flatbuffers::FlatBufferBuilder createResampleBwdGraphWithGradientSize(int64_t height, int64_t width)
+{
+    return createResampleBwdGraph(height, width, height, width, {0, 0}, {0, 0}, {1, 1}, {1, 1});
+}
+
+} // namespace
 
 class TestResampleBwdPlanBuilder : public ::testing::Test
 {
@@ -63,7 +136,7 @@ protected:
 
 TEST_F(TestResampleBwdPlanBuilder, IsApplicableReturnsTrueForValidGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -72,12 +145,77 @@ TEST_F(TestResampleBwdPlanBuilder, IsApplicableReturnsTrueForValidGraph)
 
 TEST_F(TestResampleBwdPlanBuilder, IsApplicableReturnsTrueWithoutOptionalAttributes)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph(
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph(
         false, ResampleMode::AVGPOOL_EXCLUDE_PADDING);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
     EXPECT_TRUE(_planBuilder.isApplicable(_dummyHandle, graph));
+}
+
+// 16777215 * 256 = 2^32 - 256 dx elements is 2^24 - 1 blocks of 256 threads.
+TEST_F(TestResampleBwdPlanBuilder, IsApplicableReturnsTrueForGradientAtThreadLimit)
+{
+    const auto builder = createResampleBwdGraphWithGradientSize(16777215, 256);
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_TRUE(_planBuilder.isApplicable(_dummyHandle, graph));
+}
+
+// 401 * 10710641 = 2^32 - 255 dx elements needs 2^24 blocks, which is 2^32 threads.
+TEST_F(TestResampleBwdPlanBuilder, IsApplicableReturnsFalseForGradientOverThreadLimit)
+{
+    const auto builder = createResampleBwdGraphWithGradientSize(401, 10710641);
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_FALSE(_planBuilder.isApplicable(_dummyHandle, graph));
+}
+
+// dy and dx are [1, 1, 1, 1]. A stride of INT64_MAX keeps dy at one element whatever the padding
+// and window, so each row isolates one int64_t limit of the shape inference. An overflowing
+// padding row sets the output height to 2, the value the unchecked expression wraps to.
+TEST_F(TestResampleBwdPlanBuilder, SpatialParametersAtTheInt64Limit)
+{
+    constexpr int64_t MAX = std::numeric_limits<int64_t>::max();
+    constexpr int64_t TWO_31 = int64_t{1} << 31;
+    constexpr int64_t TWO_32 = int64_t{1} << 32;
+    struct Row
+    {
+        const char* name;
+        std::vector<int64_t> prePadding;
+        std::vector<int64_t> postPadding;
+        std::vector<int64_t> window;
+        int64_t outHeight;
+        bool expected;
+    };
+    for(const auto& row : {
+            Row{"pre_padding fills the padded extent", {MAX - 1, 0}, {0, 0}, {1, 1}, 1, true},
+            Row{"pre_padding overflows the padded extent", {MAX, 0}, {0, 0}, {1, 1}, 2, false},
+            Row{"post_padding fills the padded extent", {0, 0}, {MAX - 1, 0}, {1, 1}, 1, true},
+            Row{"post_padding overflows the padded extent", {0, 0}, {MAX, 0}, {1, 1}, 2, false},
+            Row{"window product fits",
+                {TWO_32 - 2, TWO_31 - 1},
+                {0, 0},
+                {TWO_32 - 1, TWO_31},
+                1,
+                true},
+            Row{"window product overflows",
+                {TWO_32 - 1, TWO_31 - 1},
+                {0, 0},
+                {TWO_32, TWO_31},
+                1,
+                false},
+        })
+    {
+        SCOPED_TRACE(row.name);
+        const auto builder = createResampleBwdGraph(
+            1, 1, row.outHeight, 1, row.prePadding, row.postPadding, {MAX, MAX}, row.window);
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_EQ(_planBuilder.isApplicable(_dummyHandle, graph), row.expected);
+    }
 }
 
 // ============================================================================
@@ -86,7 +224,7 @@ TEST_F(TestResampleBwdPlanBuilder, IsApplicableReturnsTrueWithoutOptionalAttribu
 
 TEST_F(TestResampleBwdPlanBuilder, IsNotApplicableForNonResampleGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -95,7 +233,7 @@ TEST_F(TestResampleBwdPlanBuilder, IsNotApplicableForNonResampleGraph)
 
 TEST_F(TestResampleBwdPlanBuilder, IsNotApplicableForNonF32ComputeType)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
 
     // Set the compute data type of the node to HALF
     auto* mutableGraph
@@ -116,7 +254,7 @@ TEST_F(TestResampleBwdPlanBuilder, BuildPlanSetsPlanForSingleNodeGraph)
 {
     setupMockCompileChain();
 
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     Context ctx;
@@ -131,7 +269,7 @@ TEST_F(TestResampleBwdPlanBuilder, BuildPlanSetsPlanForSingleNodeGraph)
 
 TEST_F(TestResampleBwdPlanBuilder, GetMaxWorkspaceSizeReturnsZero)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     const Settings settings;
@@ -145,11 +283,11 @@ TEST_F(TestResampleBwdPlanBuilder, GetMaxWorkspaceSizeReturnsZero)
 
 TEST_F(TestResampleBwdPlanBuilder, GetCustomKnobsReturnsEmpty)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
-    auto knobs = _planBuilder.getCustomKnobs(_dummyHandle, graph);
+    const auto knobs = _planBuilder.getCustomKnobs(_dummyHandle, graph);
     EXPECT_TRUE(knobs.empty());
 }
 
@@ -172,9 +310,9 @@ std::ostream& operator<<(std::ostream& os, const ResampleBwdMutation& value)
 
 flatbuffers::FlatBufferBuilder mutatedResampleBwdGraph(int64_t virtualUid)
 {
-    auto base = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
+    const auto base = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
     return hipdnn_test_sdk::utilities::mutateGraph(base, [virtualUid](GraphT& graph) {
-        for(auto& tensor : graph.tensors)
+        for(const auto& tensor : graph.tensors)
         {
             if(tensor->uid == virtualUid)
             {
@@ -192,7 +330,7 @@ class TestResampleBwdDecline : public TestResampleBwdPlanBuilder,
 
 TEST_P(TestResampleBwdDecline, VirtualOperandIsNotApplicable)
 {
-    auto builder = mutatedResampleBwdGraph(GetParam().virtualUid);
+    const auto builder = mutatedResampleBwdGraph(GetParam().virtualUid);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
