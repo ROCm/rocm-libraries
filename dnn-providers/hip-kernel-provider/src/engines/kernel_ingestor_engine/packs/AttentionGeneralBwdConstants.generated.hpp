@@ -267,6 +267,17 @@ enum class DqMode : int64_t
     ATOMIC = 0,
     SPLIT = 1,
 };
+enum class Family : int64_t
+{
+    GENERAL = 0,
+    DENSE = 1,
+};
+enum class Layout : int64_t
+{
+    NONE = 0,
+    BSHD = 1,
+    BHSD = 2,
+};
 
 // Graph-match token names.
 inline constexpr std::string_view PREP_TOKEN_PREFIX = "attention_general_bwd.prep.";
