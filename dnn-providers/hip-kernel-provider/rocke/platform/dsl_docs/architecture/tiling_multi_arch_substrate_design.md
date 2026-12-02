@@ -1,9 +1,9 @@
-# Design: `helpers/tiling` as a Multi-Arch, Multi-Dtype Tiling Substrate
+# Design: `rocke/tiling` as a Multi-Arch, Multi-Dtype Tiling Substrate
 
 | | |
 |---|---|
 | **Status** | Proposed |
-| **Scope** | `platform/python/rocke/helpers/tiling` |
+| **Scope** | `platform/python/rocke/tiling` (today `platform/python/rocke/helpers/tiling`) |
 | **Relates to** | [`multi_arch_kernel_organization_rfc.md`](multi_arch_kernel_organization_rfc.md), [`multi_arch_data_layout.md`](multi_arch_data_layout.md), [`coordinate_address_planning.md`](coordinate_address_planning.md) |
 | **Evidence** | The gfx950 f16, gfx950 f8, and gfx942 f16/f8 GEMM kernels in `helpers/tiling/kernels/` |
 
@@ -239,10 +239,14 @@ RFC.
 
 ## 6. Relation to other documents
 
-- **`multi_arch_kernel_organization_rfc.md`.** The RFC puts shared atoms
-  in `helpers/g2l/`, `helpers/lds/`, and `helpers/epilogue/`. The movers in this
-  design depend on the tiling types (`TileDesc`, `TensorDesc`, the pipeline). Put
-  them in `helpers/tiling/movers/`. Align the RFC before P3.
+- **`multi_arch_kernel_organization_rfc.md`.** The tiling layer moves from
+  `helpers/tiling/` to the top-level package `rocke/tiling/` (RFC §4.1).
+  The movers in this design depend on the tiling types (`TileDesc`,
+  `TensorDesc`, the pipeline), so they live in the same package:
+  `rocke/tiling/atoms/` (L3), `rocke/tiling/pipeline/` (L4),
+  `rocke/tiling/layout/` and `rocke/tiling/address/` (L1, L2).
+  `rocke/tiling/` imports only `rocke.core` (RFC rule R8).
+  `helpers/` is not a home for new atoms.
 - **`coordinate_address_planning.md`.** L2 is the tiling consumer of that
   planning layer.
 - **Out of scope.** The choice between `helpers/distribution.py` and the tiling

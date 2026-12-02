@@ -182,8 +182,10 @@ tiling GEMM:
 | Epilogue | `direct_store`, `permlane_wide_store`, `lds_staged_store` |
 | Schedule | `plr`, `sched_group`, `none` |
 
-Atoms live in `helpers/` (shared by families) or in
-`kernels/<family>/atoms/` (used by one family).
+Atoms shared by two or more families live in `rocke/tiling/atoms/`.
+Atoms that one family uses live in `kernels/<family>/atoms/`.
+`rocke/tiling/` is the tiling language: layout transforms, atoms, pipeline
+support, and gates (§4.1). It is not part of `helpers/`.
 
 #### 3.2.1 The MMA atom is one kind of atom
 
@@ -254,12 +256,22 @@ coverage record, not a hardware fact (§9.2).
 ```text
 platform/python/rocke/
   core/arch/                      # Layer 1 (exists). Add feature bits (§7).
-  helpers/                        # Atoms shared by two or more families.
-    g2l/        register_staged.py  async_lds.py  tdm.py
-    lds/        swizzle.py
-    epilogue/   direct_store.py  permlane_wide_store.py  lds_staged_store.py
-    schedule/   plr.py  sched_group.py
-    ...                           # Existing helpers stay where they are.
+  tiling/                         # The tiling language. Imports rocke.core only.
+    layout/     TensorDesc, TileDesc, transform graphs, swizzle derivation
+    address/    address split (uniform, lane, constant)
+    atoms/                        # Atoms shared by two or more families.
+      copy/     register_staged.py  async_lds.py  tdm.py  lane_swap.py
+      mma/      MMA atoms, K-pack
+      sync/     tokens, wait, barrier, fence
+      lds/      swizzle.py
+      epilogue/ direct_store.py  permlane_wide_store.py  lds_staged_store.py
+      schedule/ plr.py  sched_group.py
+    pipeline/   TilePipeline
+    grid/       block map (group_m, XCD remap)
+    analysis/   gates: LDS conflicts, coalescing, budgets (no IR, no GPU)
+    probes/     GPU probes that measure the gates on hardware
+  helpers/                        # Existing helpers stay. No new atoms here.
+    tiling/                       # Re-export of rocke.tiling for one release.
   kernels/
     gemm/
       __init__.py                 # Public surface: specs and build_* functions.
@@ -283,7 +295,7 @@ platform/python/rocke/
 
 `platform/cpp/kernels/<family>/` mirrors the Python tree file for file:
 `spec.cpp`, `pipeline.cpp`, `pipelines/*.cpp`, `atoms/*.cpp`,
-`tuning/<gfx>.cpp`. `platform/cpp/helpers/` mirrors shared atoms.
+`tuning/<gfx>.cpp`. `platform/cpp/tiling/` mirrors `rocke/tiling/`.
 
 ### 4.3 Library
 
@@ -462,8 +474,9 @@ model is `library/tests/test_library_layering.py`. Each test has a
 | **R3** | No comparison of an arch value against a string (`==`, `in`, `startswith`). | `core/arch/` |
 | **R4** | Every class in a `atoms/` directory implements `supported()`. | None |
 | **R5** | `tuning/` modules import only `tuning_table` and the standard library. | None |
-| **R6** | `kernels/<family>/` imports no other `kernels/<family2>/`. Shared code goes to `helpers/`. | None |
+| **R6** | `kernels/<family>/` imports no other `kernels/<family2>/`. Shared atoms go to `rocke/tiling/atoms/`. Other shared code goes to `helpers/`. | None |
 | **R7** | An identifier with the segment `atom` or `atoms` must also have the segment `mma`, `mfma`, `wmma`, `copy`, `lds`, `epilogue`, or `schedule`. The segment test ignores `atomic`. | `atoms/` directories, where a class implements the contract in §5 |
+| **R8** | `rocke/tiling/` imports only `rocke.core` and the standard library. It imports no `helpers/`, `kernels/`, `instances/`, or `dispatch/` module. | `rocke/tiling/probes/` (GPU probes) can also import `rocke.runtime`, `helpers.compile`, and `helpers.spec` |
 
 ### 8.1 Compile matrix
 
@@ -519,8 +532,9 @@ flavor, or re-blesses the goldens in the same PR with a reason.
 ### Phase 0: rules and inventory
 
 1. Merge this RFC.
-2. Add lint tests R1 to R7 with the current violations in `KNOWN_VIOLATIONS`.
+2. Add lint tests R1 to R8 with the current violations in `KNOWN_VIOLATIONS`.
    R7 lists every bare `atom` identifier (§3.2.1).
+   R8 starts with an empty list.
 3. Add the compile matrix job for GEMM.
 
 ### Phase 1: GEMM pilot
@@ -528,7 +542,11 @@ flavor, or re-blesses the goldens in the same PR with a reason.
 1. Add the feature bits in §7 to both engines.
 2. Fix the gfx950 `32x32x16` bf16 catalog row.
 3. Create `kernels/gemm/` with `spec.py`, `pipeline.py`, and `tuning_table.py`.
-4. Extract atoms from `helpers/tiling/kernels/tiling_gemm_general.py`:
+4. Move `helpers/tiling/` (without `kernels/`) to `rocke/tiling/`. Keep
+   `helpers/tiling/` as a re-export for one release. Move the GPU probe code
+   of `lds_conflict.py` and `coalescing_probe.py` to `rocke/tiling/probes/`.
+5. Extract atoms from `helpers/tiling/kernels/tiling_gemm_general.py` into
+   `rocke/tiling/atoms/`:
    - `register_staged` from `build_general_gemm`;
    - `async_lds` from `build_dma_gemm`, with the width from
      `async_lds_max_dwords`;
@@ -537,13 +555,17 @@ flavor, or re-blesses the goldens in the same PR with a reason.
    - `permlane_wide_store` from `_wide_store`, plus `direct_store` as the
      portable epilogue;
    - `plr` from the `plr2` and `plr3` schedules.
-5. Move `select_config()` from both tiling GEMM files to
+6. Move `select_config()` from both tiling GEMM files to
    `kernels/gemm/tuning/gfx950.py`.
-6. Keep the f8 "f16 view" reuse. It is a pipeline-level composition and needs no
+7. Keep the f8 "f16 view" reuse. It is a pipeline-level composition and needs no
    separate f8 pipeline.
-7. Remove `arch="gfx950"` defaults from the moved code.
-8. Apply §3.2.1 to the files that Phase 1 touches. Rename `helpers/atoms.py` to
+8. Remove `arch="gfx950"` defaults from the moved code.
+9. Apply §3.2.1 to the files that Phase 1 touches. Rename `helpers/atoms.py` to
    `helpers/mma_atoms.py`. Keep `helpers/atoms.py` as a re-export for one release.
+   `helpers/atoms.py` imports `helpers/distribution.py`, so it cannot move to
+   `rocke/tiling/atoms/mma/` under R8 yet. Move it after the choice between
+   `helpers/distribution.py` and the tiling encoding
+   (`tiling_multi_arch_substrate_design.md` §6).
 
 **Exit test.** Add `kernels/gemm/tuning/gfx942.py` and change no other file.
 The gfx942 build must select `async_lds` at 1 dword or `register_staged`, the
@@ -626,7 +648,7 @@ the same idea.
 1. **Package name.** `kernels/` is also the name of the library package. Use
    `rocke.kernels` in the platform tree, or a different name such as
    `rocke.families`?
-2. **Shared atom threshold.** Move an atom to `helpers/` at the second user,
+2. **Shared atom threshold.** Move an atom to `rocke/tiling/atoms/` at the second user,
    or at the third?
 3. **Tuning table form.** Python modules (shown) or JSON files? Python allows
    callables in `when`. JSON is easier for the C++ engine to read at build time.
