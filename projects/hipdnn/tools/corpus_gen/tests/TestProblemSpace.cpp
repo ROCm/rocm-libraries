@@ -1329,6 +1329,59 @@ TEST(TestProblemSpace, EveryShippedSdpaCombinationIsExploredAndNoDeclaredValueIs
     }
 }
 
+TEST(TestProblemSpace, TheSampleKeepsAFormTiedToOneValueOfAnotherAxisAtItsShare)
+{
+    // The shape a stride through the product starves: form d0 admits one value of the axis a,
+    // so its combinations are those where two digits of the index hold one value each. The
+    // golden-ratio stride coprime to these 3136 (1941) ties d's digit to a's and held 1 d0
+    // combination of the 24 due, as it held 1 scale_unset of the 56 due in sdpa_fwd's 23040.
+    // The shipped declarations no longer have such a product, so this one pins the sampler.
+    const auto metadata = metadataFor(R"({
+      "schema_version": "1.0",
+      "operation": "toy_tied_form",
+      "parameters": {
+        "a": { "type": "enum", "values": ["a0", "a1", "a2", "a3", "a4", "a5", "a6"] },
+        "b": { "type": "enum", "values": ["b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7"] },
+        "c": { "type": "enum", "values": ["c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7"] },
+        "d": { "type": "enum", "values": ["d0", "d1", "d2", "d3", "d4", "d5", "d6"] }
+      },
+      "stratification_axis": "working_set",
+      "regimes": {},
+      "graph_builder": { "function": "b", "source": "x.hpp", "arguments": [] }
+    })");
+    const auto tiedForm = [](const ProblemPoint& combination) {
+        return std::get<std::string>(combination.at("d")) == "d0";
+    };
+    const auto live = [&tiedForm](const ProblemPoint& combination) {
+        return !tiedForm(combination) || std::get<std::string>(combination.at("a")) == "a0";
+    };
+
+    size_t total = 0;
+    double liveTotal = 0.0;
+    double liveTied = 0.0;
+    for(const auto& combination : detail::categoricalCombinations(metadata.parameters, 0, 0, total))
+    {
+        if(live(combination))
+        {
+            liveTotal += 1.0;
+            liveTied += tiedForm(combination) ? 1.0 : 0.0;
+        }
+    }
+    ASSERT_EQ(total, 3136U);
+
+    for(const uint64_t seed : {uint64_t{0}, uint64_t{1}, uint64_t{2}, uint64_t{3}})
+    {
+        size_t sampledTotal = 0;
+        const auto sampled = detail::categoricalCombinations(
+            metadata.parameters, ExplorationRequest{}.maxCombinations, seed, sampledTotal, live);
+        ASSERT_EQ(sampled.size(), ExplorationRequest{}.maxCombinations) << "seed " << seed;
+        const auto held = std::count_if(sampled.begin(), sampled.end(), tiedForm);
+        const auto due = liveTied / liveTotal * static_cast<double>(sampled.size());
+        EXPECT_GE(static_cast<double>(held), due / 2.0)
+            << "seed " << seed << ": d0 holds " << held << " of " << due << " due";
+    }
+}
+
 TEST(TestProblemSpace, TheScatteredOrderIsABijectionOfTheProductUnderEverySeed)
 {
     // Cycle-walked, the Feistel network visits each index of the product exactly once whatever

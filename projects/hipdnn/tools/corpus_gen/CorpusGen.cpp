@@ -1889,7 +1889,9 @@ int runGenerator(const std::vector<std::string>& args)
         const auto quotas = quotasFor.find(result.operation);
         std::map<std::string, hipdnn_corpus_gen::RegimeSearchResult> focused;
         std::map<std::string, int64_t> pooledBefore;
-        if(quotas != quotasFor.end())
+        // A --regime-floor creates an empty quota map for an operation whose declaration spells
+        // no regime, and such an operation has no focus to search with.
+        if(quotas != quotasFor.end() && !quotas->second.empty())
         {
             std::vector<ProblemPoint> anchors;
             std::map<std::string, std::set<std::string>> byRegime;
