@@ -2806,8 +2806,20 @@ double compute_tile_latency(const problem_t& problem,
   const double wg_simds = std::min(simds_per_cu, waves_per_wg);
   const double wg_wps   = std::max(1.0, waves_per_wg / simds_per_cu);
   const double n_mi     = static_cast<double>(compute_number_matrix_instructions(config.mt, config.mi));
+  // gfx1150 runs TensileLite kernels in WGP mode (8 WGPs of two CUs).  A grid of at most one
+  // workgroup per WGP gives each workgroup the SIMDs of both CUs, so it runs at twice the rate
+  // the MFMA-only L_compute assumes (measured: MT256x128 4.4k cycles per main-loop iteration with
+  // 8 workgroups, 8.5-9.5k on fuller grids).  That depends on the grid, not on the occupancy.
+  // Only a workgroup with more waves than a CU has SIMDs can use the second CU's; the WGPs are
+  // those of the CUs the problem may use.
+  const size_t wgps = std::max<size_t>(context.n_cu / 2, 1);
+  const bool lone_wgs_share_simds = hardware.arch == hardware_t::architecture_t::gfx1150 && !w4 &&
+                                    context.tile_schedule != hybrid_mode_t::dynamic &&
+                                    waves_per_wg > simds_per_cu && context.num_wgs <= wgps;
   if (wmma_bf16)
     L_compute = n_mi / wg_simds * wmma_bf16_issue(wg_wps);
+  else if (lone_wgs_share_simds)
+    L_compute = L_compute * simds_per_cu / std::min(2.0 * simds_per_cu, waves_per_wg);
   else
     L_compute = L_compute / per_wave_score * (simds_per_cu / simds_busy);
   L_compute += L_local_read;
