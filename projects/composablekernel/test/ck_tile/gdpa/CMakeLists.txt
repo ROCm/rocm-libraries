@@ -13,6 +13,9 @@ add_test(
 set_tests_properties(test_ck_tile_gdpa_fwd_codegen PROPERTIES
     LABELS "${TEST_NAME};CK_TILE_GDPA_TESTS")
 
+# Umbrella target of the GDPA tests: ninja test_ck_tile_gdpa (CI forces it when 58_gdpa changes)
+add_custom_target(${TEST_NAME})
+
 # gdpa_fwd against the CPU reference, on gfx125x (the only targets with GDPA instances)
 if(GPU_TARGETS MATCHES "gfx125" AND TARGET tile_gdpa_fwd_instances)
     add_gtest_executable(test_ck_tile_gdpa_fwd test_gdpa_fwd.cpp)
@@ -21,4 +24,5 @@ if(GPU_TARGETS MATCHES "gfx125" AND TARGET tile_gdpa_fwd_instances)
     set_tests_properties(test_ck_tile_gdpa_fwd PROPERTIES
         LABELS "${GDPA_COMMON_LABELS};${TEST_NAME};CK_TILE_GDPA_TESTS"
         TIMEOUT 3600)
+    add_dependencies(${TEST_NAME} test_ck_tile_gdpa_fwd)
 endif()

@@ -683,6 +683,15 @@ def buildDockerFmhaPython(install_prefix){
     env.CK_FMHA_PYTHON_IMAGE = buildAndPushDockerImage(install_prefix, image_name, dockerExtraArgs, true)
 }
 
+def buildDockerGdpaPython(install_prefix){
+    def image_name = "${env.CK_DOCKERHUB_PRIVATE}:ck_gdpa_python_${env.GIT_COMMIT.take(12)}_${env.BUILD_NUMBER}"
+    def dockerExtraArgs = " -f projects/composablekernel/Dockerfile.gdpa_python"
+    dockerExtraArgs += " --build-arg BASE_DOCKER='${params.fmha_python_base_docker}'"
+    dockerExtraArgs += " --build-arg GPU_ARCHS='gfx1250'"
+    dockerExtraArgs += " --build-arg MAX_JOBS='${nthreads()}' . "
+    env.CK_GDPA_PYTHON_IMAGE = buildAndPushDockerImage(install_prefix, image_name, dockerExtraArgs, true)
+}
+
 def buildDocker(install_prefix){
     buildDockerBase(install_prefix)
     if (params.RUN_PYTORCH_TESTS.toBoolean()) {
@@ -696,6 +705,9 @@ def buildDocker(install_prefix){
     }
     if (env.SHOULD_RUN_FMHA_PYTHON_TESTS.toBoolean()) {
         buildDockerFmhaPython(install_prefix)
+    }
+    if (env.SHOULD_RUN_GDPA_PYTHON_TESTS?.toBoolean()) {
+        buildDockerGdpaPython(install_prefix)
     }
 }
 
@@ -1386,6 +1398,29 @@ def runFmhaPythonTests(String arch) {
                 """#!/bin/bash
 set -euo pipefail
 python3 -u -m pytest /opt/ck/example/ck_tile/01_fmha/python/tests \
+    -q --tb=short -o cache_dir="\$PWD/${resultDir}/.pytest_cache" --junitxml=${resultDir}/pytest.xml 2>&1 | tee ${resultDir}/pytest.log
+"""
+            ])
+    } finally {
+        archiveArtifacts artifacts: "${resultDir}/*", allowEmptyArchive: true
+        if (fileExists("${resultDir}/pytest.xml")) {
+            junit testResults: "${resultDir}/pytest.xml"
+        }
+    }
+}
+
+def runGdpaPythonTests(String arch) {
+    def resultDir = "gdpa-python-results-${arch}"
+    deleteDir()
+    try {
+        run_downstream_tests(
+            image: "${env.CK_GDPA_PYTHON_IMAGE}",
+            timeoutHours: 2,
+            execute_cmds: [
+                "mkdir -p ${resultDir}",
+                """#!/bin/bash
+set -euo pipefail
+python3 -u -m pytest /opt/ck/example/ck_tile/58_gdpa/python/tests \
     -q --tb=short -o cache_dir="\$PWD/${resultDir}/.pytest_cache" --junitxml=${resultDir}/pytest.xml 2>&1 | tee ${resultDir}/pytest.log
 """
             ])
