@@ -52,20 +52,33 @@ from kernels.common.attention_bwd_plan import (
     AttnBwdPlan,
     AttnBwdPolicy,
     AttnBwdRequest,
+    _dense_key,
     attn_bwd_plan,
     attn_bwd_support,
     attn_bwd_table_key,
+    dense_bwd_eligibility,
     shipped_policy,
 )
 from kernels.common.attention_bwd_plan import _TENSORS as _DATA
+from kernels.common.attention_dense_bwd_dq import attn_dense_bwd_dq_params
+from kernels.common.attention_dense_bwd_plan import attn_dense_bwd_plan
+from kernels.common.attention_dense_bwd_spec import (
+    attn_dense_bwd_params,
+    validate_attn_dense_bwd_spec,
+)
 
 from ..sdpa.hipdnn import HIPDNN_DTYPES
+from .dense_tuning import DENSE_BWD_TUNED
 from .routing import ARCH_TUNING, arch_tuned_policy
 
 __all__ = [
+    "DENSE_FAMILY",
+    "DENSE_SHAPE_FIELDS",
     "ENCODINGS",
     "ENGINE_ARCHS",
     "ENGINE_NAME",
+    "FAMILIES",
+    "GENERAL_FAMILY",
     "LOWERING",
     "MAIN_KNOBS",
     "MAIN_PINNED_FIELDS",
@@ -73,8 +86,14 @@ __all__ = [
     "PREP_TOKENS",
     "WS_REGIONS",
     "HipdnnLoweringError",
+    "dense_admissible",
+    "dense_shape_fields",
+    "engine_dense_table",
+    "engine_dense_verdict",
     "engine_policy",
     "engine_verdict",
+    "main_spec_of",
+    "plan_family",
     "from_hipdnn_graph",
     "main_fields",
     "plan_record",
@@ -159,6 +178,149 @@ def engine_policy() -> AttnBwdPolicy:
     ):
         raise AssertionError("the engine policy reads another shipped policy")
     return policy
+
+
+# ---------------------------------------------------------------------------
+# the dense candidate
+# ---------------------------------------------------------------------------
+#
+# The dense family is a route inside cells the general family already declares
+# (backward design doc 8.2), with the shape baked into the code object. The
+# engine offers it as an extra kernel of the `main` slot rather than as a route
+# of its own: the engine's own pick stays the general plan, a dense kernel is
+# admitted only where it reproduces that pick's prep launch and workspace, and
+# the slot's ranker chooses between the two. So the dense overlay can never add
+# or remove a served cell, and the published tokens are unchanged.
+
+GENERAL_FAMILY = "general"
+DENSE_FAMILY = "dense"
+FAMILIES = (GENERAL_FAMILY, DENSE_FAMILY)
+# The pinned problem shape of a dense kernel (AttentionDenseBwdSpec.SHAPE_FIELDS
+# without the batch, which stays a run-time kernarg). A general kernel reports
+# the wildcard (0 / "") in each, which is what the kernel matcher reads.
+DENSE_SHAPE_FIELDS = (
+    "seqlen_q",
+    "seqlen_kv",
+    "num_query_heads",
+    "num_kv_heads",
+    "layout",
+)
+DENSE_SHAPE_WILDCARD = {f: ("" if f == "layout" else 0) for f in DENSE_SHAPE_FIELDS}
+
+# Why no dense candidate is offered, after the general predicate's codes.
+DENSE_INELIGIBLE = "DENSE_INELIGIBLE"  # dense_bwd_eligibility says no
+DENSE_UNTUNED = "DENSE_UNTUNED"  # the shape is not a tuned dense key
+DENSE_UNPLANNABLE = "DENSE_UNPLANNABLE"  # the dense plan itself refused
+DENSE_PREP = "DENSE_PREP"  # another prep launch than the engine's pick
+DENSE_WORKSPACE = "DENSE_WORKSPACE"  # another workspace than the engine's pick
+
+
+@functools.cache
+def engine_dense_table() -> Mapping[tuple, Mapping[str, Any]]:
+    """``{(arch, dense key): knobs}`` the engine may offer: the shipped tuned
+    dense table (:data:`~.dense_tuning.DENSE_BWD_TUNED`) on the engine's
+    arches. A key enters that table only after its performance gate passed."""
+    return {
+        key: dict(knobs)
+        for key, knobs in DENSE_BWD_TUNED.items()
+        if key[0] in ENGINE_ARCHS
+    }
+
+
+@functools.cache
+def _engine_dense_policy() -> AttnBwdPolicy:
+    """:func:`engine_policy` plus the tuned dense knobs, with the dense pack
+    left empty on purpose.
+
+    An empty ``dense_pack`` keeps ``attn_bwd_route`` on the general family, so
+    :func:`engine_verdict` and the tokens it publishes stay the general plan's.
+    The hook only feeds the tuned knobs to an explicit
+    :func:`engine_dense_verdict`.
+    """
+    base = engine_policy()
+    table = engine_dense_table()
+    base_tuning = base.tuning
+
+    def tuning(req, arch, route, perf_class):
+        if route == "dense":
+            return dict(table.get((arch, _dense_key(req)), {}))
+        return base_tuning(req, arch, route, perf_class)
+
+    policy = dataclasses.replace(base, tuning=tuning)
+    if policy.dense_pack:
+        raise AssertionError("the engine's own pick must stay the general plan")
+    return policy
+
+
+def _prep_step(plan: AttnBwdPlan):
+    for step in plan.launches:
+        if step.stage == "prep":
+            return step
+    return None
+
+
+def dense_admissible(general: AttnBwdPlan, dense: AttnBwdPlan) -> tuple[str, str]:
+    """``("OK", "")`` when ``dense`` may stand in for the engine's own pick
+    ``general`` as a main-slot candidate, else the first disagreement.
+
+    The slot shares one prep launch and one workspace across every candidate,
+    so a candidate is admitted only where both are identical to the pick's.
+    The engine's C++ half applies the same rule to every candidate it admits.
+    """
+    want, got = _prep_step(general), _prep_step(dense)
+    if want is None or got is None:
+        return DENSE_PREP, "a plan without a prep launch"
+    if (
+        want.kernel != got.kernel
+        or tuple(want.grid) != tuple(got.grid)
+        or want.block != got.block
+        or dict(want.scalars) != dict(got.scalars)
+        or dict(want.pointers) != dict(got.pointers)
+    ):
+        return DENSE_PREP, f"prep {got.kernel} is not the engine's {want.kernel}"
+    if int(general.workspace_bytes) != int(dense.workspace_bytes) or {
+        k: tuple(v) for k, v in general.workspace_layout.items()
+    } != {k: tuple(v) for k, v in dense.workspace_layout.items()}:
+        return DENSE_WORKSPACE, "the dense plan lays the workspace out differently"
+    return "OK", ""
+
+
+def engine_dense_verdict(
+    req: AttnBwdRequest, arch: str
+) -> tuple[str, str, AttnBwdPlan | None]:
+    """``(code, detail, plan)`` of the dense candidate the engine offers for
+    ``req`` on ``arch`` beside its own general pick: ``"OK"`` with the dense
+    plan, or the first reason it offers none.
+
+    This never changes what the engine serves: a request with no dense
+    candidate is served by the general pick exactly as before.
+    """
+    code, detail, general = engine_verdict(req, arch)
+    if general is None:
+        return code, detail, None
+    ok, tag = dense_bwd_eligibility(req, arch)
+    if not ok:
+        return DENSE_INELIGIBLE, tag, None
+    if (arch, _dense_key(req)) not in engine_dense_table():
+        return DENSE_UNTUNED, "the shape is not a tuned dense key", None
+    try:
+        plan = attn_dense_bwd_plan(req, arch, policy=_engine_dense_policy())
+    except ValueError as exc:
+        return DENSE_UNPLANNABLE, str(exc), None
+    if plan.route != "dense":
+        raise AssertionError("the dense plan reports another route")
+    code, detail = dense_admissible(general, plan)
+    return (code, detail, plan) if code == "OK" else (code, detail, None)
+
+
+def plan_family(plan: AttnBwdPlan) -> str:
+    """``"dense"`` or ``"general"``: which family's main kernel the plan runs."""
+    return DENSE_FAMILY if plan.route == "dense" else GENERAL_FAMILY
+
+
+def main_spec_of(plan: AttnBwdPlan):
+    """The plan's main-kernel spec, from whichever family planned it."""
+    return plan.specs["dense"] if plan.route == "dense" else plan.specs["main"]
 
 
 # ---------------------------------------------------------------------------
@@ -855,6 +1017,9 @@ ENCODINGS = {
     "mask_class": {"none": 0, "band": 1},
     "dq_mode": {"atomic": 0, "split": 1},
     "main_static_scale": {s: i for i, s in enumerate(STATIC_SCALES)},
+    "family": {f: i for i, f in enumerate(FAMILIES)},
+    # the wildcard a general kernel reports for a dense-only shape field
+    "layout": {"": 0, "bshd": 1, "bhsd": 2},
 }
 PREP_TOKENS = (
     "dtype",
@@ -880,10 +1045,15 @@ MAIN_TOKENS = (
     "main_block_n",
     "main_worklist",
     "main_static_scale",
-)
+    "family",
+) + DENSE_SHAPE_FIELDS
 # The main fields the graph pins: what the main kernel computes, so what the other slot and
 # the shared workspace were built for. The engine admits a main kernel only when it agrees
 # on all of them; the rest of MAIN_TOKENS choose among kernels that compute the same result.
+#
+# The dense shape fields are deliberately not pinned. A dense kernel states the one shape it
+# was compiled for and a general kernel states the wildcard, so the kernel matcher reads them
+# as "this shape only" against "any shape", which a pinned equality could not express.
 MAIN_PINNED_FIELDS = (
     "dtype",
     "head_size",
@@ -904,9 +1074,13 @@ MAIN_KNOBS = (
     "lb_interleave_on",
     "worklist_on",
     "static_scale_id",
+    # dense against general for this shape: the choice the UHD model makes
+    "family_id",
 )
 if not set(MAIN_PINNED_FIELDS) <= set(MAIN_TOKENS):
     raise AssertionError("MAIN_PINNED_FIELDS names a field MAIN_TOKENS lacks")
+if not set(DENSE_SHAPE_FIELDS) <= set(MAIN_TOKENS):
+    raise AssertionError("DENSE_SHAPE_FIELDS names a field MAIN_TOKENS lacks")
 
 
 def _encode(field: str, value) -> int:
@@ -931,10 +1105,28 @@ def prep_fields(plan: AttnBwdPlan) -> dict:
     }
 
 
+def dense_shape_fields(plan: AttnBwdPlan) -> dict:
+    """The pinned shape a dense plan's main kernel was compiled for, or the
+    wildcard for a general plan (whose lengths and heads are kernargs)."""
+    if plan.route != "dense":
+        return dict(DENSE_SHAPE_WILDCARD)
+    spec = plan.specs["dense"]
+    return {f: getattr(spec, f) for f in DENSE_SHAPE_FIELDS}
+
+
 def main_fields(plan: AttnBwdPlan) -> dict:
     """The main KMD fields of the plan's main kernel (raw values; the tuning
-    key as its string)."""
-    m = plan.specs["main"]
+    key as its string).
+
+    A dense plan reads the class fields off its spec's resolved body, which is
+    the same :class:`AttnBwdSpec` the general family validates, so the two
+    families describe one class in exactly the same terms. Its shape fields
+    name the one shape it was compiled for.
+    """
+    if plan.route == "dense":
+        m = validate_attn_dense_bwd_spec(plan.specs["dense"], plan.arch)
+    else:
+        m = plan.specs["main"]
     return {
         "dtype": m.dtype,
         "head_size": m.head_size,
@@ -950,15 +1142,19 @@ def main_fields(plan: AttnBwdPlan) -> dict:
         "main_block_n": m.block_n,
         "main_worklist": bool(m.worklist),
         "main_static_scale": m.static_scale,
+        "family": plan_family(plan),
+        **dense_shape_fields(plan),
     }
 
 
 def _launch_name(step) -> tuple[str, str]:
     if step.stage == "prep":
         return "prep", ""
-    if step.stage == "main":
+    # The dense main kernel replaces the general one in the same slot launch,
+    # and the dense dQ kernel replaces the dQ launch (dq_mode = "split").
+    if step.stage in ("main", "dense"):
         return "main", "main"
-    if step.stage == "dq":
+    if step.stage in ("dq", "dense_dq"):
         return "main", "dq"
     if step.stage == "convert":
         dst = step.pointers["DST"]
@@ -976,6 +1172,21 @@ def _pointer_role(value: str | None) -> str | None:
 
 def _f32_bits(x: float) -> str:
     return f"0x{struct.unpack('<I', struct.pack('<f', float(x)))[0]:08x}"
+
+
+def _launch_params(plan: AttnBwdPlan, step) -> tuple:
+    """The ordered kernargs of one launch, in its own kernel's ABI.
+
+    Prep and the converts are the general family's aux kernels on either
+    route (``rocke.attn_bwd.v3``). A dense plan's two replaced launches take
+    the dense ABIs instead: ``rocke.attn_dense_bwd.v1`` for the main kernel
+    and ``rocke.attn_dense_bwd_dq.v1`` for the split dQ kernel.
+    """
+    if step.stage == "dense":
+        return tuple(attn_dense_bwd_params(plan.specs["dense"]))
+    if step.stage == "dense_dq":
+        return tuple(attn_dense_bwd_dq_params(plan.specs["dense_dq"]))
+    return tuple(attn_bwd_params(step.stage))
 
 
 def plan_record(plan: AttnBwdPlan, arch: str) -> dict:
@@ -1002,7 +1213,7 @@ def plan_record(plan: AttnBwdPlan, arch: str) -> dict:
     for step in plan.launches:
         slot, launch = _launch_name(step)
         kernargs = []
-        for name, kind in attn_bwd_params(step.stage):
+        for name, kind in _launch_params(plan, step):
             if kind == "Q":
                 kernargs.append([name, kind, _pointer_role(step.pointers[name])])
             elif kind == "f":
