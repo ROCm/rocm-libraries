@@ -40,7 +40,7 @@ HARDWARE = {
 
 # mem_clock_ratio of hardware_t::get_arch_constants (hardware.hpp).
 _MEM_CLOCK_RATIO = {
-    origami.architecture_t.gfx1150: 1.5,
+    origami.architecture_t.gfx1150: 2.9 / 2.8,
     origami.architecture_t.gfx1151: 2.9,
 }
 

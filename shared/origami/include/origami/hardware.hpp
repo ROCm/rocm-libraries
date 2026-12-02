@@ -389,8 +389,11 @@ class ORIGAMI_EXPORT hardware_t {
         // AMD Navi 32
         return {4.86133, 1.21875121875121875122 * 1.28305, 0.420583, 2, std::make_tuple(0, 0.13169, 0), 1.5, 2, 32 * 1024};
       case architecture_t::gfx1150:
-        // AMD Strix Point iGPU
-        return {1.497, NO_MALL_AVAILABLE, 0.0300383, 2, std::make_tuple(0, 0.18, 0), 1.5, 2, 32 * 1024};
+        // AMD Strix Point iGPU.  DRAM: 60 GB/s, the rate global loads reach in the shipped TN
+        // kernels (fitted to their load-only time per main-loop iteration); stored as on gfx1250,
+        // mem3 = DRAM TB/s * memory/engine clock and mem_clock_ratio = engine/memory clock, with
+        // the 2.9 / 2.8 GHz clocks HIP reports, so both hardware paths model the same rate.
+        return {1.497, NO_MALL_AVAILABLE, 0.060 * 2.8 / 2.9, 2, std::make_tuple(0, 0.18, 0), 2.9 / 2.8, 2, 32 * 1024};
       case architecture_t::gfx1151:
         // AMD Strix Halo iGPU: HIP reports 2900 / 1000 MHz.  DRAM streams 0.215 TB/s; the
         // constant is scaled by memory / compute clock.
@@ -1178,6 +1181,7 @@ class ORIGAMI_EXPORT hardware_t {
   /// gfx1250 (CDNA5): the XCDs of an AID share one L2, tensor DMA, no MALL.  Every other
   /// architecture keeps the CDNA model.
   bool is_cdna5() const { return arch == architecture_t::gfx1250; }
+
 
   /// Number of L2 domains: on gfx1250 one per AID of up to 4 XCDs, assuming a part with fewer
   /// XCDs spreads them evenly over as few AIDs as hold them; one per XCD on every other

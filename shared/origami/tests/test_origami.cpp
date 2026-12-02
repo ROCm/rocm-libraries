@@ -1969,6 +1969,21 @@ TEST_CASE("gfx950 pci_chip_id id75a0 vs id75a8", "[hardware]") {
   REQUIRE(hw_v2.pci_chip_id.value() == 0x75a8);
 }
 
+TEST_CASE("gfx1150 models the same DRAM rate on the device and arch paths", "[hardware]") {
+  using origami::hardware_t;
+  const auto arch = hardware_t::architecture_t::gfx1150;
+  // As hipBLASLt builds it from the device: the 2.9 GHz engine and 2.8 GHz memory clocks HIP
+  // reports.
+  const hardware_t device(arch, 16, 64 * 1024, 512 * 1024, hardware_t::get_arch_constants(arch), 1,
+                          2 * 1024 * 1024, 2.9, 2.8);
+  // As the tests and offline tools build it: memory clock = engine clock / mem_clock_ratio.
+  const auto from_arch = hardware_t::get_hardware_for_arch(arch, 16, 64 * 1024, 512 * 1024,
+                                                           2 * 1024 * 1024, 2'900'000);
+  REQUIRE(device.mem3_perf_ratio == Catch::Approx(from_arch.mem3_perf_ratio));
+  // 60 GB/s, in bytes per 2.9 GHz engine cycle.
+  REQUIRE(device.mem3_perf_ratio * 2.9 == Catch::Approx(60.0));
+}
+
 TEST_CASE("gfx1170 architecture constants are measured values", "[hardware]") {
   using origami::hardware_t;
   const auto c      = hardware_t::get_arch_constants(hardware_t::architecture_t::gfx1170);
