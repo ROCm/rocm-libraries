@@ -252,7 +252,7 @@ StatementRuns GetStatementRuns(const miopen::KernDb& db)
 }
 } // namespace
 
-TEST(CPU_Cache_NONE, check_kern_db_keys_are_bound_not_interpolated)
+TEST_P(CPU_Cache_NONE, check_kern_db_keys_are_bound_not_interpolated)
 {
     miopen::TempFile temp_file("tmp-kerndb-quoted");
     miopen::KernDb db(miopen::DbKinds::KernelDb, temp_file, false);
@@ -279,7 +279,7 @@ TEST(CPU_Cache_NONE, check_kern_db_keys_are_bound_not_interpolated)
     EXPECT_EQ(db.FindRecordUnsafe(plain).value(), plain.kernel_blob);
 }
 
-TEST(CPU_Cache_NONE, check_kern_db_statements_are_prepared_once)
+TEST_P(CPU_Cache_NONE, check_kern_db_statements_are_prepared_once)
 {
     miopen::TempFile temp_file("tmp-kerndb-prepared");
     miopen::KernDb db(miopen::DbKinds::KernelDb, temp_file, false);
@@ -306,7 +306,7 @@ TEST(CPU_Cache_NONE, check_kern_db_statements_are_prepared_once)
     EXPECT_EQ(runs.remove, n);
 }
 
-TEST(CPU_Cache_NONE, check_kern_db_reused_statements_are_reset)
+TEST_P(CPU_Cache_NONE, check_kern_db_reused_statements_are_reset)
 {
     miopen::TempFile temp_file("tmp-kerndb-reuse");
     miopen::KernDb db(miopen::DbKinds::KernelDb, temp_file, false);
@@ -345,7 +345,7 @@ TEST(CPU_Cache_NONE, check_kern_db_reused_statements_are_reset)
     EXPECT_FALSE(db.FindRecordUnsafe(cfgs[0]));
 }
 
-TEST(CPU_Cache_NONE, check_kern_db_reused_statements_recover_from_errors)
+TEST_P(CPU_Cache_NONE, check_kern_db_reused_statements_recover_from_errors)
 {
     miopen::TempFile temp_file("tmp-kerndb-errors");
     // Store blobs uncompressed, so that an empty blob reaches SQLite as NULL and makes the insert
@@ -387,7 +387,7 @@ TEST(CPU_Cache_NONE, check_kern_db_reused_statements_recover_from_errors)
     EXPECT_EQ(runs.remove, 1);
 }
 
-TEST(CPU_Cache_NONE, check_kern_db_busy_retry_keeps_bindings)
+TEST_P(CPU_Cache_NONE, check_kern_db_busy_retry_keeps_bindings)
 {
     miopen::TempFile temp_file("tmp-kerndb-busy");
     miopen::KernDb db(miopen::DbKinds::KernelDb, temp_file, false);
@@ -414,7 +414,7 @@ TEST(CPU_Cache_NONE, check_kern_db_busy_retry_keeps_bindings)
     EXPECT_EQ(GetStatementRuns(db).live, 2u);
 }
 
-TEST(CPU_Cache_NONE, check_kern_db_statements_finalized_on_release)
+TEST_P(CPU_Cache_NONE, check_kern_db_statements_finalized_on_release)
 {
     // Closing a connection fails while it still has unfinalized statements. When the last
     // connection to a WAL database closes cleanly, SQLite checkpoints and deletes the WAL file.
@@ -445,7 +445,7 @@ TEST(CPU_Cache_NONE, check_kern_db_statements_finalized_on_release)
     }));
 }
 
-TEST(CPU_Cache_NONE, check_kern_db_shared_statements_concurrent)
+TEST_P(CPU_Cache_NONE, check_kern_db_shared_statements_concurrent)
 {
     miopen::TempFile temp_file("tmp-kerndb-shared-mt");
     auto& db = miopen::KernDb::GetCached(miopen::DbKinds::KernelDb, temp_file, false);
