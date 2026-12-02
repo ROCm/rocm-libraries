@@ -1,7 +1,7 @@
 {
   "version": "1.2",
-  "id": "6c1a2295-a8d9-4a15-813c-493de7e4e9aa",
-  "name": "hipkernel:Gfx950AttentionUnified2D (gfx950, 33 contribution(s))",
+  "id": "eee47130-6274-4c3b-a234-639819443af8",
+  "name": "hipkernel:Gfx950AttentionUnified2D (gfx950, 80 contribution(s))",
   "adapter": "tree_data",
   "features_signature": [
     "$gfx950_attention_unified_2d.mask_type",
@@ -157,6 +157,6 @@
   },
   "tree_data": {
     "artifact": "model.bin",
-    "hash": "5f45199de0ece58b56f17cf4336b643e021db53b39671552c5d5bf274ac9b474"
+    "hash": "988a66564eb8f299e0f3fcfe30f4104c9e7606a22361d8cb1e0c28b68f18df0d"
   }
 }
