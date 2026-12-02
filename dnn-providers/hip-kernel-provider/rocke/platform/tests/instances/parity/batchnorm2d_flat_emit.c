@@ -32,7 +32,7 @@ typedef struct
     bool aligned;
     const char* dtype;
     const char* out_dtype; /* NULL = "" (same as dtype) */
-    const char* stat_form; /* NULL = "var_eps" */
+    const char* legacy_stat_form; /* former stat_form; no longer changes the kernel */
 } bn_flat_cfg_t;
 
 /* MUST match CONFIGS in batchnorm2d_flat_emit.py (index for index). */
@@ -65,8 +65,6 @@ static int make_spec(int idx, rocke_batchnorm2d_flat_infer_spec_t* spec)
     spec->dtype = CONFIGS[idx].dtype;
     if(CONFIGS[idx].out_dtype != NULL)
         spec->out_dtype = CONFIGS[idx].out_dtype;
-    if(CONFIGS[idx].stat_form != NULL)
-        spec->stat_form = CONFIGS[idx].stat_form;
     return 0;
 }
 

@@ -14,7 +14,13 @@ from rocke.instances.common.batchnorm2d import (
     build_batchnorm2d_nhwc,
 )
 
-# (mode, kind, block_size, tx, vec, unroll, dtype[, out_dtype[, stat_form]])
+# (mode, kind, block_size, tx, vec, unroll, dtype[, out_dtype[, legacy_stat_form]])
+#
+# legacy_stat_form: the former ``stat_form`` column. Every inference kernel now
+# reads the variance or the inverse standard deviation through one runtime
+# ``inv_var`` flag, so the column no longer selects a different kernel: an index
+# that set it to ``inv_var`` builds the same kernel as its ``var_eps`` twin. It
+# is kept so every index keeps its row.
 CONFIGS = [
     ("infer", "infer", 256, 4, 8, 2, "f16"),  # 0
     ("infer", "infer", 256, 64, 4, 2, "bf16"),  # 1
@@ -80,7 +86,6 @@ def _spec(idx: int):
         raise SystemExit(f"unknown config index {idx}")
     mode, kind, bs, tx, vec, unroll, dt = CONFIGS[idx][:7]
     od = CONFIGS[idx][7] if len(CONFIGS[idx]) > 7 else ""
-    sf = CONFIGS[idx][8] if len(CONFIGS[idx]) > 8 else "var_eps"
     spec = BatchNorm2DNhwcSpec(
         mode=mode,
         block_size=bs,
@@ -89,7 +94,6 @@ def _spec(idx: int):
         unroll=unroll,
         dtype=dt,
         out_dtype=od,
-        stat_form=sf,
     )
     return _Sel(kind, spec)
 

@@ -34,7 +34,7 @@ typedef struct
     int unroll;
     const char* dtype;
     const char* out_dtype; /* NULL = "" (same as dtype) */
-    const char* stat_form; /* NULL = "var_eps" */
+    const char* legacy_stat_form; /* former stat_form; no longer changes the kernel */
 } bn_nhwc_cfg_t;
 
 /* MUST match CONFIGS in batchnorm2d_nhwc_emit.py (index for index). */
@@ -122,8 +122,6 @@ int main(int argc, char** argv)
     spec.dtype = cfg->dtype;
     if(cfg->out_dtype != NULL)
         spec.out_dtype = cfg->out_dtype;
-    if(cfg->stat_form != NULL)
-        spec.stat_form = cfg->stat_form;
 
     rocke_ir_builder_t b;
     rocke_kernel_def_t* kernel = rocke_build_batchnorm2d_nhwc_new(&b, &spec, cfg->kind);

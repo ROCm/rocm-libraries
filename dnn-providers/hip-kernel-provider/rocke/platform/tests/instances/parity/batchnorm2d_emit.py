@@ -22,13 +22,19 @@ from rocke.core.verify import verify
 
 
 # (n, c, h, w, block_size, vec, dtype, training, legacy_smv, channels_per_block,
-#  n_groups, fast_reduce[, dynamic[, out_dtype[, stat_form]]])
+#  n_groups, fast_reduce[, dynamic[, out_dtype[, legacy_stat_form]]])
 #
 # legacy_smv: the former ``save_mean_invstd`` column. Saved statistics are now
 # runtime-optional outputs of every training kernel (null ``SavedMean`` skips
 # them), so the column no longer selects a different kernel: an index that set
 # it builds the same kernel as its ``legacy_smv=False`` twin. It is kept so
 # every index keeps its row.
+#
+# legacy_stat_form: the former ``stat_form`` column. Every inference kernel now
+# reads the variance or the inverse standard deviation through one runtime
+# ``inv_var`` flag, so the column no longer selects a different kernel: an index
+# that set it to ``inv_var`` builds the same kernel as its ``var_eps`` twin. It
+# is kept so every index keeps its row.
 CONFIGS = [
     # --- small single-pass, training ---
     (2, 8, 16, 16, 64, 2, "f16", True, False, 1, 1, False),  # 0
@@ -444,7 +450,7 @@ CONFIGS = [
         True,
         True,
     ),  # 56 H*W < block*vec (zero-count threads)
-    # --- mixed output dtype (f32 Y for f16 / bf16 X) and inference stat_form ---
+    # --- mixed output dtype (f32 Y for f16 / bf16 X) and legacy_stat_form ---
     (2, 8, 14, 14, 256, 4, "f16", True, False, 1, 1, False, True, "f32"),  # 57
     (4, 4, 14, 14, 256, 2, "bf16", True, False, 1, 2, True, True, "f32"),  # 58 ng=2
     (2, 8, 7, 7, 512, 8, "f16", True, False, 1, 1, True, True, "f32"),  # 59 v8 b512
@@ -531,7 +537,6 @@ def _spec(idx: int) -> BatchNorm2DSpec:
     n, c, h, w, bs, v, dt, training, _legacy_smv, cpb, ng, fr = cfg[:12]
     dynamic = cfg[12] if len(cfg) > 12 else False
     out_dtype = cfg[13] if len(cfg) > 13 else ""
-    stat_form = cfg[14] if len(cfg) > 14 else "var_eps"
     return BatchNorm2DSpec(
         n=n,
         c=c,
@@ -541,7 +546,6 @@ def _spec(idx: int) -> BatchNorm2DSpec:
         vec=v,
         dtype=dt,
         training=training,
-        stat_form=stat_form,
         out_dtype=out_dtype,
         channels_per_block=cpb,
         n_groups=ng,

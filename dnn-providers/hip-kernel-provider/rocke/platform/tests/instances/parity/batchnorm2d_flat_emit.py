@@ -22,7 +22,13 @@ from rocke.core.ir_serialize import serialize
 from rocke.core.verify import verify
 
 
-# (block_size, vec, unroll, aligned, dtype[, out_dtype[, stat_form]])
+# (block_size, vec, unroll, aligned, dtype[, out_dtype[, legacy_stat_form]])
+#
+# legacy_stat_form: the former ``stat_form`` column. Every inference kernel now
+# reads the variance or the inverse standard deviation through one runtime
+# ``inv_var`` flag, so the column no longer selects a different kernel: an index
+# that set it to ``inv_var`` builds the same kernel as its ``var_eps`` twin. It
+# is kept so every index keeps its row.
 CONFIGS = [
     (256, 8, 1, True, "f16"),  # 0  defaults
     (256, 8, 1, True, "bf16"),  # 1
@@ -45,7 +51,6 @@ def _spec(idx: int) -> BatchNorm2DFlatInferSpec:
     cfg = CONFIGS[idx]
     bs, v, u, al, dt = cfg[:5]
     out_dtype = cfg[5] if len(cfg) > 5 else ""
-    stat_form = cfg[6] if len(cfg) > 6 else "var_eps"
     return BatchNorm2DFlatInferSpec(
         block_size=bs,
         vec=v,
@@ -53,7 +58,6 @@ def _spec(idx: int) -> BatchNorm2DFlatInferSpec:
         aligned=al,
         dtype=dt,
         out_dtype=out_dtype,
-        stat_form=stat_form,
     )
 
 
