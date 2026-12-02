@@ -1026,7 +1026,7 @@ namespace
 
     TEST(MatmulMemory_pre_checkin, failed_allocation_fails_a_pre_checkin_test_by_default)
     {
-        ScopedVariable unset("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", nullptr);
+        ScopedEnv unset("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", nullptr);
         EXPECT_FATAL_FAILURE(check_impossible_host_allocation(),
                              MEMORY_SHORTAGE_STRING "could not allocate");
     }
@@ -1090,7 +1090,7 @@ namespace
         const int arch = hipblaslt_get_arch();
         if(arch / 100 == 11 || arch / 10 == 120)
             GTEST_SKIP() << "the grouped GEMM cases do not run on this architecture";
-        ScopedVariable fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
+        ScopedEnv fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
         testing_matmul(grouped_unit_check_case());
         EXPECT_FALSE(IsSkipped());
     }
@@ -1112,7 +1112,7 @@ namespace
         arg.ldb[1]       = arg.K[1];
         arg.ldc[1] = arg.ldd[1] = arg.M[1];
         arg.beta                = 2;
-        ScopedVariable fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
+        ScopedEnv fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
         testing_matmul(arg);
         EXPECT_FALSE(IsSkipped());
     }
