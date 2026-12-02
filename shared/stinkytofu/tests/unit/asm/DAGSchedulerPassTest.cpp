@@ -38,6 +38,7 @@
 #include "stinkytofu/hardware/HWModel.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
 #include "stinkytofu/support/Casting.hpp"
+#include "stinkytofu/transforms/asm/BuildDefUseChain.hpp"
 #include "stinkytofu/transforms/asm/InsertClusterBarrierPass.hpp"
 #include "stinkytofu/transforms/asm/InsertWaitAluPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyDAGSchedulerPass.hpp"
@@ -1646,6 +1647,149 @@ TEST_F(DAGSchedulerPassTest, LockDsReadOrderDoesNotCrossMemoryTokens) {
 
     EXPECT_LT(positionOf(*bb, low), positionOf(*bb, high))
         << "ds_loads on different memory tokens must not be chained together";
+}
+
+// A loop ds_load prefetches for a later trip when def-use reaches each matrix op it feeds only
+// through the loop header's PHI, across the back edge. A matrix op in this trip, however many
+// VALUs away, rules it out, and so does feeding none at all.
+TEST_F(DAGSchedulerPassTest, FindNextTripPrefetchesFollowsDefUseAcrossBackEdge) {
+    func = std::make_unique<Function>("next_trip_prefetches");
+    setFunctionArch(*func, arch);
+    BasicBlock* preheader = func->createBasicBlock("preheader");
+    bb = func->createBasicBlock("loop_body");
+    func->addEdge(preheader, bb);
+    func->addEdge(bb, bb);
+
+    createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/100, /*src0Start=*/220);
+    createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/116, /*src0Start=*/8);
+    StinkyInstruction* prefetch =
+        createMovableDsLoad(/*destReg=*/220, /*addrReg=*/204, /*ldsToken=*/0);
+    StinkyInstruction* alsoThisTrip =
+        createMovableDsLoad(/*destReg=*/8, /*addrReg=*/200, /*ldsToken=*/1);
+    StinkyInstruction* thisTripViaValus =
+        createMovableDsLoad(/*destReg=*/60, /*addrReg=*/202, /*ldsToken=*/2);
+    StinkyInstruction* unused =
+        createMovableDsLoad(/*destReg=*/70, /*addrReg=*/206, /*ldsToken=*/3);
+    createVAddInBlock(bb, arch, /*dst=*/30, /*src0=*/8, /*src1=*/60);
+    createVAddInBlock(bb, arch, /*dst=*/40, /*src0=*/30, /*src1=*/30);
+    createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/132, /*src0Start=*/40);
+
+    buildUseDefChain(*func, /*clearExisting=*/false);
+    const auto prefetches = dag::findNextTripPrefetches(detectLoops(*func));
+
+    EXPECT_TRUE(prefetches.contains(prefetch)) << "read only by next trip's WMMA via the PHI";
+    EXPECT_FALSE(prefetches.contains(alsoThisTrip)) << "also read by this trip's WMMA";
+    EXPECT_FALSE(prefetches.contains(thisTripViaValus))
+        << "read by this trip's WMMA two VALUs away";
+    EXPECT_FALSE(prefetches.contains(unused)) << "feeds no matrix op";
+}
+
+// Next-trip prefetches also chain across memory tokens. `high` (token 0) comes first in
+// dsReadPriority, but three WMMAs that read its dest keep it unready while `low` (token 1) is
+// free. Both next-trip: `low` waits for `high` across tokens. When `low` feeds no WMMA, or also
+// feeds one in this trip through two VALUs, it is no prefetch and the per-token rule leaves it
+// free to go first.
+TEST_F(DAGSchedulerPassTest, LockDsReadOrderChainsNextTripPrefetchesAcrossTokens) {
+    enum class LowFeeds { NextTrip, Nothing, ThisTripViaValus };
+    auto schedule = [&](LowFeeds lowFeeds) {
+        am.clear();
+        func = std::make_unique<Function>("lock_ds_order_next_trip");
+        setFunctionArch(*func, arch);
+        BasicBlock* preheader = func->createBasicBlock("preheader");
+        bb = func->createBasicBlock("loop_body");
+        func->addEdge(preheader, bb);
+        func->addEdge(bb, bb);
+
+        createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/100, /*src0Start=*/220);
+        createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/116,
+                                       /*src0Start=*/lowFeeds == LowFeeds::Nothing ? 240 : 8);
+        createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/132, /*src0Start=*/220);
+        createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/148, /*src0Start=*/220);
+        StinkyInstruction* high =
+            createMovableDsLoad(/*destReg=*/220, /*addrReg=*/204, /*ldsToken=*/0);
+        StinkyInstruction* low =
+            createMovableDsLoad(/*destReg=*/8, /*addrReg=*/200, /*ldsToken=*/1);
+        if (lowFeeds == LowFeeds::ThisTripViaValus) {
+            createVAddInBlock(bb, arch, /*dst=*/30, /*src0=*/8, /*src1=*/9);
+            createVAddInBlock(bb, arch, /*dst=*/40, /*src0=*/30, /*src1=*/30);
+            createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/164, /*src0Start=*/40);
+        }
+
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.lockDsReadOrder = true;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        return std::pair{positionOf(*bb, high), positionOf(*bb, low)};
+    };
+
+    const auto [nextTripHigh, nextTripLow] = schedule(LowFeeds::NextTrip);
+    EXPECT_LT(nextTripHigh, nextTripLow)
+        << "next-trip prefetches must issue in dsReadPriority order across memory tokens";
+
+    const auto [unusedHigh, unusedLow] = schedule(LowFeeds::Nothing);
+    EXPECT_LT(unusedLow, unusedHigh) << "a ds_load feeding no WMMA must not join the chain";
+
+    const auto [thisTripHigh, thisTripLow] = schedule(LowFeeds::ThisTripViaValus);
+    EXPECT_LT(thisTripLow, thisTripHigh)
+        << "a ds_load this trip's WMMA reads through VALUs must not join the chain";
+}
+
+// A ds_load's planned window follows dsReadPriority, not DAG id, so the address producer
+// of the ds_load the queue issues first is ranked first. `addrB` has the larger DAG id, but
+// its ds_load feeds the first WMMA and so comes first in dsReadPriority.
+TEST_F(DAGSchedulerPassTest, DsAddressProducerFollowsDsReadPriority) {
+    bb->addSuccessor(bb);
+    StinkyInstruction* addrA = createVAddInBlock(bb, arch, /*dst=*/200, /*src0=*/60, /*src1=*/61);
+    StinkyInstruction* addrB = createVAddInBlock(bb, arch, /*dst=*/204, /*src0=*/62, /*src1=*/63);
+    createMovableDsLoad(/*destReg=*/8, /*addrReg=*/200, /*ldsToken=*/0);
+    createMovableDsLoad(/*destReg=*/220, /*addrReg=*/204, /*ldsToken=*/1);
+    createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/100, /*src0Start=*/220);
+    createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/120, /*src0Start=*/8);
+
+    runPassWithUnrollGemm();
+
+    EXPECT_LT(positionOf(*bb, addrB), positionOf(*bb, addrA))
+        << "the producer of the higher-priority ds_load must issue first";
+}
+
+// A ds_load's planned window follows the order the merged DAG lets it issue in. One token
+// chains the ds_loads in dsReadPriority order. `loadA` overwrites `loadB`'s address register,
+// so B -> A is a data edge. Priority A, B, C: the requested A -> B is dropped as a cycle and
+// B -> C kept, so the order is B, A, C. Priority A, C, B: A -> C is kept and C -> B dropped,
+// so the order is B, A, C again, not C first. Either way B's address producer is ranked first.
+TEST_F(DAGSchedulerPassTest, DsAddressProducerFollowsMergedDsOrder) {
+    auto schedule = [&](bool cBeforeB) {
+        am.clear();
+        func = std::make_unique<Function>("ds_order_dropped_request");
+        setFunctionArch(*func, arch);
+        bb = func->createBasicBlock("loop_body");
+        bb->addSuccessor(bb);
+        StinkyInstruction* addrA =
+            createVAddInBlock(bb, arch, /*dst=*/200, /*src0=*/60, /*src1=*/61);
+        StinkyInstruction* addrB =
+            createVAddInBlock(bb, arch, /*dst=*/204, /*src0=*/62, /*src1=*/63);
+        StinkyInstruction* addrC =
+            createVAddInBlock(bb, arch, /*dst=*/208, /*src0=*/64, /*src1=*/65);
+        createMovableDsLoad(/*destReg=*/212, /*addrReg=*/204, /*ldsToken=*/0);
+        createMovableDsLoad(/*destReg=*/204, /*addrReg=*/200, /*ldsToken=*/0);
+        createMovableDsLoad(/*destReg=*/220, /*addrReg=*/208, /*ldsToken=*/0);
+        createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/100, /*src0Start=*/204);
+        createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/116, /*src0Start=*/cBeforeB ? 220 : 212);
+        createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/132, /*src0Start=*/cBeforeB ? 212 : 220);
+        runPassWithUnrollGemm();
+        return std::tuple{positionOf(*bb, addrA), positionOf(*bb, addrB), positionOf(*bb, addrC)};
+    };
+
+    const auto [abcA, abcB, abcC] = schedule(/*cBeforeB=*/false);
+    EXPECT_LT(abcB, abcA) << "B issues before A, so its address producer must too";
+    EXPECT_LT(abcB, abcC);
+
+    const auto [acbA, acbB, acbC] = schedule(/*cBeforeB=*/true);
+    EXPECT_LT(acbB, acbA);
+    EXPECT_LT(acbB, acbC) << "the kept A -> C puts C after A, so B's address producer leads";
 }
 
 // DS reads + WMMAs: scheduler must not issue WMMAs back-to-back when other
