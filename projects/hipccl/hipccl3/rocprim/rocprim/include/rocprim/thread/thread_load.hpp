@@ -90,21 +90,24 @@ T asm_thread_load(void* ptr)
                 asm volatile(#asm_operator " %0, %1 th:TH_DEFAULT scope:SCOPE_DEV\n\t"      \
                                            "s_wait_loadcnt_dscnt(%2)"                       \
                              : "=&v"(retval)                                                \
-                             : "v"(ptr), "I"(0x00));                                        \
+                             : "v"(ptr), "I"(0x00)                                          \
+                             : "memory");                                                   \
             }                                                                               \
             else if(ROCPRIM_IS_CDNA3() || ROCPRIM_IS_CDNA4())                               \
             {                                                                               \
                 asm volatile(#asm_operator " %0, %1 sc0 nt\n\t"                             \
                                            "s_waitcnt(%2)"                                  \
                              : "=&v"(retval)                                                \
-                             : "v"(ptr), "I"(0x00));                                        \
+                             : "v"(ptr), "I"(0x00)                                          \
+                             : "memory");                                                   \
             }                                                                               \
             else                                                                            \
             {                                                                               \
                 asm volatile(#asm_operator " %0, %1 glc slc\n\t"                            \
                                            "s_waitcnt(%2)"                                  \
                              : "=v"(retval)                                                 \
-                             : "v"(ptr), "I"(0x00));                                        \
+                             : "v"(ptr), "I"(0x00)                                          \
+                             : "memory");                                                   \
             }                                                                               \
             return *bit_cast<type*>(&retval);                                               \
         }
@@ -125,6 +128,17 @@ T asm_thread_load(void* ptr)
 ROCPRIM_ASM_THREAD_LOAD_GROUP(load_cg);
 
 #endif
+
+/// \brief Unsigned integer word type used to split a type into device-coherent accesses.
+/// Its size is the largest power of two that is at most \p Alignment and at most 8 bytes.
+/// Since the alignment of a type always divides its size, the word size divides the size too.
+template<size_t Alignment>
+using cache_word_t = std::conditional_t<
+    (Alignment >= 8),
+    uint64_t,
+    std::conditional_t<(Alignment >= 4),
+                       uint32_t,
+                       std::conditional_t<(Alignment >= 2), uint16_t, uint8_t>>>;
 
 } // namespace detail
 
@@ -171,14 +185,33 @@ std::enable_if_t<CacheLoadModifier == load_ca || CacheLoadModifier == load_defau
 ///
 /// \tparam CacheLoadModifier Value in enum for determine which type of cache store modifier to be used
 /// \tparam T Type of Data to be loaded
-/// \tparam Alignment (Unused)
+/// \tparam Alignment Explicit alignment of the source data.
 /// \param ptr [in] Input pointer for data that will be loaded
 /// \return returns loaded value
+///
+/// The value is read as a sequence of unsigned words (the largest one that divides the size
+/// of \p T and does not exceed \p Alignment, up to 8 bytes), each with a device-coherent load,
+/// so this works for every trivially copyable type (as in CUB).
 template<cache_load_modifier CacheLoadModifier, typename T, size_t Alignment = alignof(T)>
 ROCPRIM_DEVICE ROCPRIM_INLINE
 std::enable_if_t<CacheLoadModifier == load_cg, T> thread_load(T* ptr)
 {
-    return detail::asm_thread_load<CacheLoadModifier, typename std::remove_const<T>::type>(ptr);
+    using decay_type       = typename std::remove_const_t<T>;
+    using word_type        = detail::cache_word_t<Alignment>;
+    constexpr size_t words = sizeof(decay_type) / sizeof(word_type);
+    static_assert(sizeof(decay_type) % sizeof(word_type) == 0,
+                  "The size of T must be a multiple of its alignment.");
+
+    word_type loaded[words];
+    ROCPRIM_UNROLL
+    for(size_t i = 0; i < words; ++i)
+    {
+        loaded[i] = detail::asm_thread_load<CacheLoadModifier, word_type>(
+            const_cast<word_type*>(reinterpret_cast<const word_type*>(ptr) + i));
+    }
+    decay_type result;
+    __builtin_memcpy(static_cast<void*>(&result), loaded, sizeof(decay_type));
+    return result;
 }
 
 /// \brief Volatile thread load.
