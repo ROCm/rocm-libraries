@@ -49,6 +49,16 @@ inline constexpr bool is_persistent_v = [] {
         return false;
 }();
 
+// Pipelines whose heads run in clusters of this many along grid x (0: none): GQA's query heads
+// of a KV head, multicasting K / V
+template <typename Pipeline>
+inline constexpr index_t head_cluster_v = [] {
+    if constexpr(requires { Pipeline::kHeadCluster; })
+        return index_t{Pipeline::kHeadCluster};
+    else
+        return index_t{0};
+}();
+
 // A helper struct for detecting n0loop
 template <typename T, typename = void>
 struct has_n0loop_flag : std::false_type
@@ -1632,8 +1642,17 @@ struct FmhaFwdKernel
         }
     }
 
+    // GQA's query heads of a KV head in clusters along grid x (0: none)
+    static constexpr index_t kHeadCluster = detail::head_cluster_v<FmhaPipeline>;
+
     CK_TILE_HOST static bool IsSupportedArgument([[maybe_unused]] const Kargs& kargs)
     {
+        if constexpr(kHeadCluster > 1)
+        {
+            // whole clusters of heads that share a KV head, one hdim_v tile
+            if(kargs.nhead_ratio_qk % kHeadCluster != 0 || kargs.hdim_v > FmhaPipeline::kN1)
+                return false;
+        }
         if constexpr(detail::is_persistent_v<FmhaPipeline> && kIsGroupMode)
         {
             // run_persistent_ takes a batch's query and key rows from seqstart_q / seqstart_k:
@@ -1950,8 +1969,11 @@ struct FmhaFwdKernel
         if constexpr(kEnableHeadMajor && kHasMask && !kIsGroupMode && !kHasDropout &&
                      detail::uses_global_causal_order_v<FmhaPipeline>)
         {
-            // Square causal: visit the longest tiles across all batches and heads first.
-            if(features.is_bhsd && features.square_causal && grid.num_v_tiles == 1)
+            // Square causal, with or without a left window (a tile's keys grow with its rows up
+            // to the window): visit the longest tiles across all batches and heads first.
+            const bool square_window =
+                kargs.seqlen_q == kargs.seqlen_k && kargs.window_size_right == 0;
+            if(features.is_bhsd && square_window && grid.num_v_tiles == 1)
             {
                 const index_t num_bh    = grid.num_heads * grid.num_batches;
                 const index_t linear_id = FmhaFwdLinearWorkgroupId(grid, block);
@@ -1964,6 +1986,19 @@ struct FmhaFwdKernel
                                            amd_wave_read_first_lane(bh - i_batch * grid.num_heads),
                                            amd_wave_read_first_lane(i_batch));
             }
+        }
+
+        // A cluster is kHeadCluster heads along grid x of one (batch, query tile). The global
+        // causal order above keeps the heads fastest, so its clusters are the heads of one KV
+        // head too; the other orders do not: the grid's own order (GridSize).
+        if constexpr(kHeadCluster > 1)
+        {
+            const index_t i_y = amd_wave_read_first_lane(static_cast<index_t>(blockIdx.y));
+            const index_t i_z = amd_wave_read_first_lane(static_cast<index_t>(blockIdx.z));
+            return ck_tile::make_tuple(has_padded_seqlen_k ? i_z : i_y,
+                                       index_t{0},
+                                       amd_wave_read_first_lane(static_cast<index_t>(blockIdx.x)),
+                                       has_padded_seqlen_k ? i_y : i_z);
         }
 
 #if defined(CK_TILE_FMHA_PAIRED_XCC_ORDER) && CK_TILE_FMHA_PAIRED_XCC_ORDER && defined(__gfx1250__)

@@ -172,7 +172,7 @@ using fmha_kernel = {F_kernel}<fmha_pipeline, fmha_epilogue>;
 
 
 using trait = fmha_fwd_traits_<{F_hdim}, {F_dtype}, {F_mode},{F_bm0}, {F_bn0}, {F_bk0}, {F_bn1}, {F_bk1}, {F_bk0max}, {F_vlayout},
-                        {F_pipeline_enum}, {F_logits}, fmha_mask, {F_bias}, {F_lse}, {F_dropout}, {F_qscale}, {F_spad}, {F_skpad}, {F_dpad}, {F_dvpad}, {F_trload}, {F_skip}, {F_sink}, {F_occupancy}{F_packgqa}>;
+                        {F_pipeline_enum}, {F_logits}, fmha_mask, {F_bias}, {F_lse}, {F_dropout}, {F_qscale}, {F_spad}, {F_skpad}, {F_dpad}, {F_dvpad}, {F_trload}, {F_skip}, {F_sink}, {F_trait_occupancy}{F_packgqa}>;
 
 template<>
 float fmha_fwd_<trait, {F_arch.tag}>(const ck_tile::stream_config& s, fmha_fwd_args a)
@@ -190,7 +190,7 @@ float fmha_fwd_<trait, {F_arch.tag}>(const ck_tile::stream_config& s, fmha_fwd_a
     }}
     const dim3 blocks                      = k_::BlockSize();
     constexpr ck_tile::index_t kBlockPerCu = k_::kBlockPerCu;
-    return ck_tile::launch_kernel(s, ck_tile::make_kernel<kBlockPerCu, {F_arch.tag}>(k_{{}}, grids, blocks, 0, kargs));
+    return ck_tile::launch_kernel(s, ck_tile::{F_make_kernel}<kBlockPerCu, {F_arch.tag}>(k_{{}}, {F_cluster}grids, blocks, 0, kargs));
 }}
 
 #endif // !defined(__HIP_DEVICE_COMPILE__) || ({F_arch.preprocessor_check})
@@ -1022,6 +1022,16 @@ class FmhaFwdTileSize:
     # qr_tdm_pingpong's persistent option (BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy,
     # see GFX125_QR_TDM_PINGPONG_PERSISTENT)
     F_persistent: bool = False
+    # qr_tdm_pingpong's GQA head cluster (BlockFmhaPipelineQRKSVSTdmPingPongHeadClusterPolicy):
+    # the heads a cluster (0: none)
+    F_head_cluster: int = 0
+
+    @property
+    def trait_occupancy(self) -> int:
+        """The occupancy field of the instance's fmha_fwd_traits_, which keeps the instances
+        of tiles alike in every other field apart: a head-cluster tile's is 100 + its size
+        (its kernel keeps the tile's own occupancy)."""
+        return 100 + self.F_head_cluster if self.F_head_cluster else self.F_occupancy
 
     @property
     def name(self) -> str:
@@ -1031,6 +1041,7 @@ class FmhaFwdTileSize:
             + f"_w{self.F_wm0}x{self.F_wn0}x{self.F_wk0}_w{self.F_wm1}x{self.F_wn1}x{self.F_wk1}"
             + ("" if self.F_occupancy == -1 else f"_o{self.F_occupancy}")
             + ("_ps" if self.F_persistent else "")
+            + (f"_hc{self.F_head_cluster}" if self.F_head_cluster else "")
         )
 
 
@@ -1401,6 +1412,17 @@ class FmhaFwdKernel:
             F_qscale=QSCALE_MAP[self.F_pipeline.F_qscale],
             F_skip=BOOL_MAP[self.F_pipeline.F_skip],
             F_occupancy=self.F_tile.F_occupancy,
+            F_trait_occupancy=self.F_tile.trait_occupancy,
+            F_make_kernel=(
+                "make_kernel_in_clusters"
+                if self.F_tile.F_head_cluster
+                else "make_kernel"
+            ),
+            F_cluster=(
+                f"dim3({self.F_tile.F_head_cluster}, 1, 1), "
+                if self.F_tile.F_head_cluster
+                else ""
+            ),
             F_occupancy_contract=(
                 "    static_assert(fmha_pipeline_problem::kBlockPerCu == k_::kBlockPerCu,\n"
                 f'                  "{self.F_pipeline.tag} codegen occupancy must match '
@@ -1429,6 +1451,9 @@ class FmhaFwdKernel:
                     (
                         ", ck_tile::BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy, "
                         if self.F_tile.F_persistent
+                        else ", ck_tile::BlockFmhaPipelineQRKSVSTdmPingPongHeadClusterPolicy<"
+                        f"{self.F_tile.F_head_cluster}>, "
+                        if self.F_tile.F_head_cluster
                         else ", ck_tile::BlockFmhaPipelineQRKSVSTdmPingPongPolicy, "
                     )
                     + "ck_tile::QrTdmPingPongLdsReadSchedule<"
@@ -1499,7 +1524,7 @@ class FmhaFwdKernel:
             skip=self.F_pipeline.F_skip,
             tr_load=self.F_pipeline.F_trload,
             sink=self.F_pipeline.F_sink,
-            occupancy=int(self.F_tile.F_occupancy),
+            occupancy=int(self.F_tile.trait_occupancy),
             constraint=self.F_tile.F_constraint & self._pipeline_constraint(),
             packgqa=self.F_pipeline.F_packgqa,
         )
@@ -2523,6 +2548,19 @@ GFX125_QR_TDM_PINGPONG_M128_ANY_WINDOW = ((96, 96), (160, 160), (192, 128))
 # 128..512 rows -1..+1% dense, up to +9% causal; 1k..8k +2..10%; 16k..128k +1..8%, where the
 # 64-key trips lost 4..6% to qr_tdm_sched).
 GFX125_QR_TDM_PINGPONG_LONG_TRIPS = ((128, 128),)
+# ... and under a causal left window (window_size_right 0) of this many keys or more: narrower
+# windows keep the 64-key trips (a block walks few keys). gfx1250 bf16 d128, window 2048, 128-
+# over 64-key trips: 8 heads x 1..2 batches x 2k..8k rows +0..6%, 32/8 heads 16k..64k rows
+# +2%, 128/8 heads 8k..32k rows +2%.
+GFX125_QR_TDM_PINGPONG_LONG_TRIPS_MIN_WINDOW = 2048
+# GQA's query heads of a KV head in clusters of this many along the grid's heads
+# (BlockFmhaPipelineQRKSVSTdmPingPongHeadClusterPolicy), each K / V transfer multicast to the
+# cluster: the keys are read once for it. On the long-trip tile, batch mode, under a mask (a
+# cluster's heads take one query tile, so the same key tiles under any mask); nhead_q / nhead_k a
+# multiple of it. gfx1250 bf16 d128, against the plain tile: 32/8 heads x 2 batches causal /
+# window 2048: 1k rows +5 / +4%, 4k +5 / +6%, 16k +4 / +4%, 64k +6 / +3%; 128/8 heads 8k..32k
+# rows +4 / +4%; unmasked +-1% (not generated).
+GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER = 4
 
 
 def _gfx125_seqlen_k_at_least(value):
@@ -2686,13 +2724,27 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8=False, mx=False):
     if wide_rows:
         tiles = tiles[:1]
     if not fp8 and hdim_pair in GFX125_QR_TDM_PINGPONG_LONG_TRIPS:
-        # 128-key trips on the 128-row tile without a left window (ahead of the 64-key one)
-        long_trips = "a.max_seqlen_q >= 128 && a.window_size_left < 0"
-        tiles = tiles[:1] + (
-            _gfx125_qr_tdm_pingpong_tile(
-                hdim_pair, 128, 128, wide_slice, long_trips, k_row=k_row
+        # 128-key trips on the 128-row tile (ahead of the 64-key one): without a left window,
+        # or under a causal one of GFX125_QR_TDM_PINGPONG_LONG_TRIPS_MIN_WINDOW keys or more
+        long_trips = (
+            "a.max_seqlen_q >= 128 && (a.window_size_left < 0 || (a.window_size_right == 0"
+            f" && a.window_size_left + 1 >= {GFX125_QR_TDM_PINGPONG_LONG_TRIPS_MIN_WINDOW}))"
+        )
+        long_tile = _gfx125_qr_tdm_pingpong_tile(
+            hdim_pair, 128, 128, wide_slice, long_trips, k_row=k_row
+        )
+        # its head-cluster option ahead of it: GQA's query heads in clusters of
+        # GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER (the masked batch-mode calls: check_head_cluster_tile)
+        n = GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER
+        cluster_tile = dataclasses.replace(
+            long_tile,
+            F_head_cluster=n,
+            F_constraint=CppConstraint(
+                f"{long_trips} && a.nhead_k > 0 && a.nhead_q % a.nhead_k == 0"
+                f" && (a.nhead_q / a.nhead_k) % {n} == 0"
             ),
-        ) + tiles[1:]  # fmt: skip
+        )
+        tiles = tiles[:1] + (cluster_tile, long_tile) + tiles[1:]
     if not fp8 and not mx and hdim_pair in GFX125_QR_TDM_PINGPONG_PERSISTENT_HDIMS:
         # the persistent option of the 128-row tile, ahead of the 128-row tiles (behind the
         # 64-row one, which takes the shorter queries)
@@ -2958,6 +3010,24 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
         def check_persistent_tile(
             problem_ctx: ProblemContext, kernel_ctx: KernelContext
         ) -> bool:
+            # the head-cluster option (GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER): batch mode's
+            # masked softmax on the unpacked heads, row-major V, nothing more
+            if kernel_ctx.tile.F_head_cluster:
+                p = kernel_ctx.pipeline
+                return (
+                    problem_ctx.mode == "batch"
+                    and p.tag == "qr_tdm_pingpong"
+                    and p.F_mask not in ("no", "s_no")
+                    and p.F_bias == "no"
+                    and p.F_dropout == "f"
+                    and p.F_logits == "f"
+                    and p.F_sink == "f"
+                    and p.F_skip == "f"
+                    and p.F_qscale == "no"
+                    and p.F_vlayout == "row"
+                    and p.F_packgqa != "t"
+                    and p.F_trload != "t"
+                )
             # the persistent option: group mode's unmasked softmax, row-major V, nothing more
             if not kernel_ctx.tile.F_persistent:
                 return True

@@ -359,11 +359,14 @@ class _CompiledDispatcher:
                 return kernel.F_pipeline.tag
             if name == "persistent":
                 return kernel.F_tile.F_persistent
+            if name == "head_cluster":
+                return kernel.F_tile.F_head_cluster
             return getattr(kernel.F_pipeline, "F_" + name)
 
         # Unless a field says otherwise, expect the base-feature variant.
-        # (not the persistent option's instances: test_persistent_dispatch)
-        fields = {**_BASE_FEATURES, "persistent": False, **fields}
+        # (not the persistent option's instances: test_persistent_dispatch; nor the head
+        # clusters': test_head_cluster_dispatch)
+        fields = {**_BASE_FEATURES, "persistent": False, "head_cluster": 0, **fields}
         # qr_tdm_pingpong's bias / ALiBi, sink tokens and FP8 descales but per-tensor come
         # with the sequence padding only (qr_tdm_pingpong_tile_takes), which serves aligned
         # lengths too
@@ -2609,12 +2612,14 @@ int main() {
                             sink="f",
                         )
                         # pingpong's 128-row tile, at any mask (no sliding window; d128 its
-                        # 128-key trips), on small and big grids
+                        # 128-key trips), on small and big grids; d128's masked batch-mode
+                        # calls in head clusters (the default 8 / 2 heads: 4 a KV head)
                         pingpong = dispatch.expected_id(
                             hdim=dim,
                             pipeline="qr_tdm_pingpong",
                             bm0=128,
                             **({"bn0": 128} if dim == 128 else {}),
+                            head_cluster=4 if dim == 128 and mask and not group else 0,
                             spad="t" if group else "f",
                             dpad="f",
                             **features,
@@ -2712,6 +2717,9 @@ int main() {
                         # (any mask: the windowed packed-GQA decode takes one query a head)
                         if size == 1 and not group:
                             extra["packgqa"] = "t"
+                        # the masked 128-row calls of batch mode in head clusters (8 / 2 heads)
+                        if bm0 == 128 and mask and not group:
+                            extra["head_cluster"] = 4
                         expected = dispatch.expected_id(
                             pipeline="qr_tdm_pingpong",
                             spad="t" if group else "f",
@@ -2936,6 +2944,154 @@ int main() {
                         self.assertEqual((t.F_rm1, t.F_rn1), (1, nw))
                         self.assertEqual(t.F_bk1, t.F_bn0)
 
+    def test_head_cluster_instances(self):
+        # The head-cluster option (GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER): d128's 128-row
+        # 128-key-trip tile, batch mode's masked softmax (the causal band and the window
+        # kernels, with or without the LSE), nothing more. Its instances launch in clusters
+        # of 4 along the heads on the cluster policy; no other instance does.
+        _, kernels = get_fwd_blobs(["gfx1250"], None, 0, [-1], "simplified")
+        cluster = [k for k in kernels if k.F_tile.F_head_cluster]
+        self.assertEqual({k.F_tile.F_head_cluster for k in cluster}, {4})
+        self.assertEqual(
+            sorted(
+                (k.F_dtype, k.F_mode, k.F_hdim, k.F_pipeline.F_mask, k.F_pipeline.F_lse)
+                for k in cluster
+            ),
+            sorted(
+                (dtype, "batch", 128, mask, lse)
+                for dtype in ("fp16", "bf16")
+                for mask in ("causal", "s_mask")
+                for lse in ("f", "t")
+            ),
+        )
+        for k in cluster:
+            p, t = k.F_pipeline, k.F_tile
+            self.assertEqual((t.F_bm0, t.F_bn0, t.F_occupancy), (128, 128, -1), k.name)
+            self.assertEqual(
+                (
+                    p.tag,
+                    p.F_bias,
+                    p.F_dropout,
+                    p.F_logits,
+                    p.F_sink,
+                    p.F_skip,
+                    p.F_qscale,
+                ),
+                ("qr_tdm_pingpong", "no", "f", "f", "f", "f", "no"),
+                k.name,
+            )
+            self.assertEqual(
+                (p.F_vlayout, p.F_packgqa, p.F_spad, p.F_dpad), ("row", "f", "f", "f")
+            )
+            self.assertIn("_hc4_", k.name)
+            source = k.render()
+            self.assertIn(
+                "ck_tile::BlockFmhaPipelineQRKSVSTdmPingPongHeadClusterPolicy<4>",
+                source,
+            )
+            self.assertIn(
+                "ck_tile::make_kernel_in_clusters<kBlockPerCu, ck_tile::gfx125_t>"
+                "(k_{}, dim3(4, 1, 1), grids, blocks, 0, kargs)",
+                source,
+            )
+            # the kernel keeps the tile's own occupancy; the trait's marks the cluster
+            self.assertRegex(
+                source, r"ck_tile::BlockAttentionQuantScaleEnum::NO_SCALE,\s+-1,"
+            )
+            self.assertIn(", false, false, 104>;", source)
+            # whole clusters of heads that share a KV head
+            constraint = str(k.api_trait().constraint)
+            self.assertIn("(a.nhead_q / a.nhead_k) % 4 == 0", constraint)
+            self.assertIn("a.nhead_q % a.nhead_k == 0", constraint)
+        for k in kernels:
+            if not k.F_tile.F_head_cluster and k.F_dtype == "bf16" and k.F_hdim == 128:
+                source = k.render()
+                self.assertNotIn("make_kernel_in_clusters", source, k.name)
+                self.assertNotIn("HeadClusterPolicy", source, k.name)
+
+    def test_head_cluster_dispatch(self):
+        pool, kernels = get_fwd_blobs(
+            ["gfx1250"],
+            "fmha_fwd_d*_bf16_*_nlogits*_nbias*_ndropout*_nskip*_nqscale*_ntrload*_nsink*",
+            0,
+            [128, 192],
+            "simplified",
+        )
+        dispatch = _CompiledDispatcher(self, pool, kernels)
+
+        def kernel(
+            hdim=128, mode="batch", mask="causal", bm0=128, bn0=128, head_cluster=0
+        ):
+            return dispatch.expected_id(
+                hdim=hdim,
+                mode=mode,
+                pipeline="qr_tdm_pingpong",
+                bm0=bm0,
+                **({"bn0": bn0} if bn0 is not None else {}),
+                mask=mask,
+                spad="t" if mode == "group" else "f",
+                dpad="f",
+                lse="f",
+                head_cluster=head_cluster,
+            )
+
+        def run(**changes):
+            case = dict(hdim_q=128, hdim_v=128, seqlen_q=1024, seqlen_k=1024)
+            return dispatch.run(**{**case, **changes})
+
+        gqa = dict(batch=2, nhead_q=32, nhead_k=8)
+        causal = dict(mask=1, window_size_left=-1, window_size_right=0)
+        # the masked batch-mode calls of 4 query heads a KV head (or a multiple) in clusters
+        self.assertEqual(run(**gqa, **causal), [kernel(head_cluster=4)])
+        for heads in ((16, 2), (128, 8), (4, 1)):
+            self.assertEqual(
+                run(batch=1, nhead_q=heads[0], nhead_k=heads[1], **causal),
+                [kernel(head_cluster=4)],
+                heads,
+            )
+        # other head ratios, and MHA: the plain tile
+        for heads in ((32, 32), (6, 2), (4, 2), (10, 2)):
+            self.assertEqual(
+                run(batch=2, nhead_q=heads[0], nhead_k=heads[1], **causal),
+                [kernel()],
+                heads,
+            )
+        # no mask, group mode, d192 (no 128-key-trip tile), fewer than 128 rows: no cluster
+        self.assertEqual(run(**gqa), [kernel(mask="s_no")])
+        self.assertEqual(run(**gqa, **causal, group=1), [kernel(mode="group")])
+        self.assertEqual(run(**gqa, **causal, hdim_q=192), [kernel(hdim=192, bn0=None)])
+        self.assertEqual(run(**gqa, **causal, seqlen_q=100), [kernel(bm0=64, bn0=None)])
+        # a causal window: 128-key trips (and the clusters) from 2048 keys on, 64-key trips
+        # under a narrower one
+        window = dict(mask=3, window_size_right=0)
+        for left, long_trips in (
+            (2047, True),
+            (4096, True),
+            (2046, False),
+            (511, False),
+        ):
+            self.assertEqual(
+                run(**gqa, **window, window_size_left=left),
+                [
+                    kernel(
+                        mask="s_mask",
+                        bn0=128 if long_trips else 64,
+                        head_cluster=4 if long_trips else 0,
+                    )
+                ],
+                left,
+            )
+            self.assertEqual(
+                run(batch=2, nhead_q=8, nhead_k=8, **window, window_size_left=left),
+                [kernel(mask="s_mask", bn0=128 if long_trips else 64)],
+                left,
+            )
+        # (not a window open to the right)
+        self.assertEqual(
+            run(**gqa, mask=3, window_size_left=4096, window_size_right=7),
+            [kernel(mask="s_mask", bn0=64)],
+        )
+
     def test_d128_pingpong_dispatch(self):
         pool, kernels = get_fwd_blobs(
             ["gfx1250"],
@@ -2947,7 +3103,9 @@ int main() {
         self.assertEqual({k.F_pipeline.tag for k in kernels}, {"qr_tdm_pingpong"})
         dispatch = _CompiledDispatcher(self, pool, kernels)
 
-        def kernel(bm0, mask="s_no", skpad="f", bias="no", sink="f", bn0=None):
+        def kernel(
+            bm0, mask="s_no", skpad="f", bias="no", sink="f", bn0=None, head_cluster=0
+        ):
             # the calls below with a 16-row tile have >= 512 keys (its long trips); the
             # 128-row tile takes 128-key trips without a left window, else 64-key ones
             if bn0 is None:
@@ -2964,6 +3122,7 @@ int main() {
                 bias=bias,
                 lse="f",
                 sink=sink,
+                head_cluster=head_cluster,
             )
 
         def run(**changes):
@@ -2977,10 +3136,13 @@ int main() {
         # qr_tdm_pingpong on any grid: its 128-row tile from 128 rows on at any key length
         # and mask, with 128-key trips but under a left window (64-key trips; a narrow one
         # takes the 64-row tile).
+        # (the default 8 / 2 heads: a masked call's 4 heads a KV head run as a cluster; the
+        # big grid's 2 / 2 heads do not)
         for grid in ({}, big):
             self.assertEqual(run(**square, **grid), [kernel(128)])
             self.assertEqual(
-                run(**square, **causal, **grid), [kernel(128, mask="causal")]
+                run(**square, **causal, **grid),
+                [kernel(128, mask="causal", head_cluster=0 if grid else 4)],
             )
         self.assertEqual(run(seqlen_q=640, seqlen_k=640, **big), [kernel(128)])
         window = dict(mask=3, window_size_left=255, window_size_right=0)
@@ -3026,7 +3188,7 @@ int main() {
             self.assertEqual(run(**square, has_sink_ptr=1, **grid), [kernel(128)])
             self.assertEqual(
                 run(**square, **causal, has_sink_ptr=1, **grid),
-                [kernel(128, mask="causal")],
+                [kernel(128, mask="causal", head_cluster=0 if grid else 4)],
             )
 
     def check_d128_grid_dispatch(self, small):

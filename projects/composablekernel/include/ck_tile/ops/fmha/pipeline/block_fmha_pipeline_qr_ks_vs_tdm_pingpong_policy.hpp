@@ -367,6 +367,18 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongPolicy : BlockFmhaPipelineQRKSVSTdmDefa
     }
 };
 
+// GQA's query heads of a KV head launched in clusters of kHeadCluster along grid x (the heads):
+// a cluster's workgroups take the same query tile of heads that share a KV head, so they walk
+// the same key tiles under any mask, and each K / V transfer goes to all of them at once (TDM
+// workgroup_mask, up to 16 workgroups): the keys are read once for the cluster. nhead_q /
+// nhead_k is a multiple of kHeadCluster (FmhaFwdKernel::IsSupportedArgument).
+template <index_t kHeadCluster_>
+struct BlockFmhaPipelineQRKSVSTdmPingPongHeadClusterPolicy
+    : BlockFmhaPipelineQRKSVSTdmPingPongPolicy
+{
+    static constexpr index_t kHeadCluster = kHeadCluster_;
+};
+
 // qr_tdm_pingpong, persistent: FmhaFwdKernel runs a workgroup's items (a batch's query tile of up
 // to kM0 rows, one head) one after another through qr_tdm_pingpong's main loop
 // (BlockFmhaPipelineQRKSVSTdmPingPong::RunItems), the transfers carried across the items: the

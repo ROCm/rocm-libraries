@@ -345,6 +345,16 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
     // runs RunItems over a workgroup's items.
     static constexpr bool kPersistent = Policy::kPersistent;
     static constexpr index_t kRounds  = Policy::kRounds;
+    // GQA's query heads of a KV head in clusters of this many, multicasting K / V (0: none;
+    // BlockFmhaPipelineQRKSVSTdmPingPongHeadClusterPolicy)
+    static constexpr index_t kHeadCluster = [] {
+        if constexpr(requires { Policy::kHeadCluster; })
+            return index_t{Policy::kHeadCluster};
+        else
+            return index_t{0};
+    }();
+    static_assert(kHeadCluster == 0 || (!kPersistent && kHeadCluster <= 16),
+                  "qr_tdm_pingpong: a head cluster is up to 16 workgroups, not persistent");
     // (the persistent option's arena takes Q and O apart: as many as fit a WGP's LDS)
     static constexpr index_t kBlockPerCu =
         kPersistent ? min(kBlockPerCuTile, index_t{320 * 1024 / Layout::kArenaBytes})
@@ -1274,6 +1284,14 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
             detail::make_tdm_config<typename Policy::template LdsPaddingConfigK<Problem>>();
         TDMConfig tdm_config_v =
             detail::make_tdm_config<typename Policy::template LdsPaddingConfigV<Problem>>();
+        if constexpr(kHeadCluster > 1)
+        {
+            // every workgroup of the cluster (the heads of a KV head, one query tile) takes each
+            // K / V transfer at once
+            constexpr auto wg_mask      = static_cast<uint16_t>((1u << kHeadCluster) - 1u);
+            tdm_config_k.workgroup_mask = wg_mask;
+            tdm_config_v.workgroup_mask = wg_mask;
+        }
 
         // Q tile in LDS
         auto q_dram_window = make_tile_window(
