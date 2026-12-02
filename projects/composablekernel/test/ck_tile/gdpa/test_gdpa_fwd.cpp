@@ -14,6 +14,7 @@
 #include <sstream>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -138,6 +139,74 @@ TEST(GdpaFwdEdge, EmptyBatches)
         p.seqlen_k[1] = 0;
         p.seqlen_q[2] = 0;
         run_case<GdpaFwdBf16>(p, 200, 256);
+    }
+}
+
+// gdpa_fwd's own argument checks, without the runner: -1 for heads no kernel takes, and an
+// empty problem (no batches or no queries) launches nothing and succeeds.
+class GdpaFwdApi : public testing::Test
+{
+    protected:
+    void SetUp() override
+    {
+        args.q_ptr = args.k_ptr = args.v_ptr = buf.GetDeviceBuffer();
+        args.o_ptr                           = buf.GetDeviceBuffer();
+        args.seqstart_q_ptr = args.seqstart_k_ptr = seqstart.GetDeviceBuffer();
+        seqstart.SetZero();
+        args.seqlen_q = args.seqlen_k = 0;
+        args.batch                    = 1;
+        args.max_seqlen_q             = 1;
+        args.max_seqlen_k             = 1;
+        args.hdim_q = args.hdim_v = 128;
+        args.nhead_q = args.nhead_k = 1;
+        args.scale_s                = 1.f;
+        args.stride_q = args.stride_k = args.stride_v = args.stride_o = 128;
+        args.nhead_stride_q = args.nhead_stride_k = args.nhead_stride_v = args.nhead_stride_o = 128;
+    }
+    ck_tile::DeviceMem buf{4096};
+    ck_tile::DeviceMem seqstart{2 * sizeof(int32_t)};
+    gdpa_fwd_traits traits{
+        128, 128, "bf16", true, ck_tile::BlockAttentionActivationEnum::FAST_GELU};
+    gdpa_fwd_args args{};
+};
+
+TEST_F(GdpaFwdApi, RejectsInvalidHeads)
+{
+    for(auto [h, h_k] : {std::pair{1, 0}, std::pair{4, 3}, std::pair{0, 1}, std::pair{-2, 1}})
+    {
+        args.nhead_q = h;
+        args.nhead_k = h_k;
+        EXPECT_LT(gdpa_fwd(traits, args, ck_tile::stream_config{}), 0) << h << "/" << h_k;
+    }
+}
+
+TEST_F(GdpaFwdApi, RejectsNegativeLengths)
+{
+    args.max_seqlen_q = -1;
+    EXPECT_LT(gdpa_fwd(traits, args, ck_tile::stream_config{}), 0);
+    args.max_seqlen_q = 1;
+    args.max_seqlen_k = -1;
+    EXPECT_LT(gdpa_fwd(traits, args, ck_tile::stream_config{}), 0);
+    args.max_seqlen_k = 1;
+    args.batch        = -1;
+    EXPECT_LT(gdpa_fwd(traits, args, ck_tile::stream_config{}), 0);
+}
+
+TEST_F(GdpaFwdApi, EmptyProblemLaunchesNothing)
+{
+    for(bool group : {true, false})
+    {
+        traits.is_group_mode = group;
+        for(auto [batch, max_seqlen_q] : {std::pair{0, 1}, std::pair{1, 0}})
+        {
+            args.batch        = batch;
+            args.max_seqlen_q = max_seqlen_q;
+            (void)hipGetLastError();
+            EXPECT_GE(gdpa_fwd(traits, args, ck_tile::stream_config{}), 0)
+                << group << " " << batch << " " << max_seqlen_q;
+            EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
+            EXPECT_EQ(hipGetLastError(), hipSuccess);
+        }
     }
 }
 

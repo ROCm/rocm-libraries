@@ -160,6 +160,8 @@ float gdpa_fwd_<trait, {F_arch.tag}>(const ck_tile::stream_config& s, gdpa_fwd_a
         *a.selected_kernel_name = "{F_name}";
     if(s.log_level_ > 0)
         std::cout << ", {F_name}" << std::flush;
+    if(a.batch == 0 || a.max_seqlen_q == 0)
+        return 0; // no queries: nothing to compute, and an empty grid would not launch
     auto [kargs, grids] = gdpa_fwd_create_kargs_and_grids<k_>(a);
     if(!k_::IsSupportedArgument(kargs))
     {{
@@ -234,6 +236,11 @@ const gdpa_fwd_device_info* get_device_info() {
 
 float gdpa_fwd([[maybe_unused]] gdpa_fwd_traits t, [[maybe_unused]] gdpa_fwd_args a,
                [[maybe_unused]] const ck_tile::stream_config& s) {
+    // arguments no kernel takes (no K/V heads would divide by zero building the kernel's)
+    if(a.nhead_q <= 0 || a.nhead_k <= 0 || a.nhead_q % a.nhead_k != 0 || a.batch < 0 ||
+       a.max_seqlen_q < 0 || a.max_seqlen_k < 0) {
+        return -1;
+    }
     const gdpa_fwd_device_info* device_info = get_device_info();
     if(device_info == nullptr) {
         return -1;

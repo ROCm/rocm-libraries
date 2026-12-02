@@ -150,7 +150,7 @@ struct gdpa_fwd_traits {
 };
 struct gdpa_fwd_args {
     const void* o_ptr; int batch; int max_seqlen_q; int max_seqlen_k; int hdim_q; int hdim_v;
-    int nhead_q; long stride_o; long nhead_stride_o; long batch_stride_o;
+    int nhead_q; int nhead_k; long stride_o; long nhead_stride_o; long batch_stride_o;
 };
 template <ck_tile::index_t HDim_, typename DataType_, bool kIsGroupMode_, ck_tile::index_t kBlockPerCu_,
           bool kPadS_, bool kPadSK_, ck_tile::BlockAttentionActivationEnum Activation_>
@@ -165,13 +165,14 @@ float gdpa_fwd(gdpa_fwd_traits, gdpa_fwd_args, const ck_tile::stream_config&);
 
 _HOST_MAIN = """#include "gdpa_fwd.hpp"
 int main(int argc, char** argv) {
-    // dtype hdim group activation batch nhead max_seqlen_q max_seqlen_k o_misalign
+    // dtype hdim group activation batch nhead max_seqlen_q max_seqlen_k o_misalign nhead_k
     gdpa_fwd_traits t{std::atoi(argv[2]), std::atoi(argv[2]), argv[1], std::atoi(argv[3]) != 0,
                       static_cast<ck_tile::BlockAttentionActivationEnum>(std::atoi(argv[4]))};
     alignas(16) static char o[64];
     const int nhead = std::atoi(argv[6]);
     gdpa_fwd_args a{o + std::atoi(argv[9]), std::atoi(argv[5]), std::atoi(argv[7]), std::atoi(argv[8]),
-                    t.hdim_q, t.hdim_v, nhead, 128L * nhead, 128L, 128L * nhead * std::atoi(argv[7])};
+                    t.hdim_q, t.hdim_v, nhead, std::atoi(argv[10]), 128L * nhead, 128L,
+                    128L * nhead * std::atoi(argv[7])};
     if(gdpa_fwd(t, a, ck_tile::stream_config{}) < 0) std::printf("none\\n");
     return 0;
 }
@@ -222,6 +223,7 @@ class TestDispatch(unittest.TestCase):
         seqlen_q=5253,
         seqlen_k=256,
         o_misalign=0,
+        nhead_k=None,
         num_cus=256,
         device="gfx1250",
     ):
@@ -238,6 +240,7 @@ class TestDispatch(unittest.TestCase):
                 str(seqlen_q),
                 str(seqlen_k),
                 str(o_misalign),
+                str(nhead if nhead_k is None else nhead_k),
             ],
             check=True,
             capture_output=True,
@@ -300,6 +303,16 @@ class TestDispatch(unittest.TestCase):
         self.assertIsNone(self.select(activation=0))
         self.assertIsNone(self.select(o_misalign=8))
         self.assertIsNone(self.select(device="gfx950"))
+
+    def test_invalid_arguments_select_nothing(self):
+        # (a call with no K/V heads would divide by zero building the kernel arguments)
+        self.assertIsNone(self.select(nhead_k=0))
+        self.assertIsNone(self.select(nhead=4, nhead_k=3))
+        self.assertIsNone(self.select(nhead=0, nhead_k=1))
+        self.assertIsNone(self.select(batch=-1))
+        self.assertIsNone(self.select(seqlen_q=-1))
+        self.assertIsNone(self.select(seqlen_k=-1))
+        self.assertEqual(self.select(nhead=4, nhead_k=2)[2], "resident")
 
 
 if __name__ == "__main__":

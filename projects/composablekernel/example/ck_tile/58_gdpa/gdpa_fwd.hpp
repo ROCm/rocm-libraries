@@ -271,5 +271,7 @@ struct gdpa_fwd_traits_
 template <typename Traits_, typename Arch = void>
 float gdpa_fwd_(const ck_tile::stream_config&, gdpa_fwd_args);
 
-// Runs the GDPA instance the arguments select; -1 when none supports them.
+// Runs the GDPA instance the arguments select; -1 when none supports them (other data types,
+// head dims or activations, a bad O layout, nhead_q not a positive multiple of a positive
+// nhead_k, negative lengths). With no batches or no queries it launches nothing and returns 0.
 float gdpa_fwd(gdpa_fwd_traits, gdpa_fwd_args, const ck_tile::stream_config&);
