@@ -543,7 +543,7 @@ class KernelWriterAssembly(KernelWriter):
       "largest store-neutral K is %u but this kernel needs %u"
       % (withheld, batches, batchesWithout, neutralKTiles * kernel["DepthU"],
          self.rapResidentKTiles(kernel) * kernel["DepthU"]))
-    self.states.overflowedResources = 9
+    self.setOverflowedResources(kernel, 9)
 
   def tailFoldingMxsKSplitOffsetExceedsOneGroup(self, kernel, tc) -> bool:
     """Can a K-split scale wave's offset outrun the last k-tile's K groups?"""
@@ -1180,6 +1180,7 @@ class KernelWriterAssembly(KernelWriter):
       self._reportTmpSgprOverflow(num, tag)
       if self.db["AssertOnSgprOverflow"]:
         raise e
+      self.stopOnOverflowedResources(self.states.kernel)
 
     tmpSgpr = allocTmpGpr(self.sgprPool, num, self.states.regCaps["MaxSgpr"], alignment, tag, overflowListener)
     return tmpSgpr
@@ -1193,6 +1194,7 @@ class KernelWriterAssembly(KernelWriter):
       self._reportTmpSgprOverflow(sum(nums), tag)
       if self.db["AssertOnSgprOverflow"]:
         raise e
+      self.stopOnOverflowedResources(self.states.kernel)
 
     tmpSgpr = allocTmpGprList(self.sgprPool, nums, self.states.regCaps["MaxSgpr"], alignments, tag, overflowListener)
     return tmpSgpr
@@ -2822,34 +2824,13 @@ class KernelWriterAssembly(KernelWriter):
     standing: clearing one is deferRegisterOverflowForAllocation's job.
     """
     mkb.setGprs(totalVgprs=totalVgprs, totalAgprs=totalAgprs, totalSgprs=totalSgprs)
+    self.exitOnPostLoopStoreInNllRegisterOverflow(totalVgprs, totalSgprs)
 
     verdict = 0
     if totalVgprs > self.states.regCaps["MaxVgpr"]:
       verdict = 1
-      if self.states.postLoopStoreInNll:
-        printExit("PostLoopStoreInNll kernel %s needs %u VGPRs against a cap of %u. "
-                  "It would be emitted as an empty shell and silently dropped from "
-                  "the library."
-                  % (self.states.kernelName, totalVgprs,
-                     self.states.regCaps["MaxVgpr"]))
     elif totalSgprs > self.states.regCaps["MaxSgpr"]:
       verdict = 2
-      # An overflow is not a build failure: the kernel is emitted as an .if 0 /
-      # s_endpgm shell and simply disappears from the library, so the only
-      # symptom is a silent performance cliff at run time. PLSIN clears the cap
-      # by only 2 registers and does it by freeing a contiguous kernarg run,
-      # which any change to the kernarg layout or to the store epilogue's peak
-      # can undo -- so for these kernels make it loud rather than silent.
-      #
-      # Raising here rather than once the verdict settles costs nothing: no
-      # StinkyTofu backend reaches a PLSIN kernel, so it never defers.
-      if self.states.postLoopStoreInNll:
-        printExit("PostLoopStoreInNll kernel %s needs %u SGPRs against a cap of %u. "
-                  "It would be emitted as an empty shell and silently dropped from "
-                  "the library. Re-check the persistent constant park set "
-                  "against the current SGPR peak."
-                  % (self.states.kernelName, totalSgprs,
-                     self.states.regCaps["MaxSgpr"]))
 
     # TODO: Add target occupancy or kept the occupancy settings from globalWriteBatch
     kernel["CUOccupancy"] = self.getOccupancy(kernel["NumThreads"], totalVgprs, totalSgprs, \
@@ -2870,9 +2851,47 @@ class KernelWriterAssembly(KernelWriter):
     if verdict and not self.states.overflowedResources:
       self.states.overflowedResources = verdict
 
+  def exitOnPostLoopStoreInNllRegisterOverflow(self, totalVgprs: int, totalSgprs: int) -> None:
+    """Exit when a PostLoopStoreInNll kernel overflows its VGPR or SGPR cap.
+
+    An overflow is not a build failure: the kernel is emitted as an .if 0 /
+    s_endpgm shell and simply disappears from the library, so the only
+    symptom is a silent performance cliff at run time. PLSIN clears the SGPR
+    cap by only 2 registers and does it by freeing a contiguous kernarg run,
+    which any change to the kernarg layout or to the store epilogue's peak
+    can undo -- so for these kernels make it loud rather than silent.
+
+    judgeRegisterBudget calls this with the counts it judges, and
+    stopOnOverflowedResources with the pool sizes before it stops a kernel
+    early, so stopping early cannot drop such a kernel either.
+
+    Raising before the verdict settles costs nothing: no StinkyTofu backend
+    reaches a PLSIN kernel, so it never defers.
+    """
+    if not self.states.postLoopStoreInNll:
+      return
+    if totalVgprs > self.states.regCaps["MaxVgpr"]:
+      printExit("PostLoopStoreInNll kernel %s needs %u VGPRs against a cap of %u. "
+                "It would be emitted as an empty shell and silently dropped from "
+                "the library."
+                % (self.states.kernelName, totalVgprs,
+                   self.states.regCaps["MaxVgpr"]))
+    elif totalSgprs > self.states.regCaps["MaxSgpr"]:
+      printExit("PostLoopStoreInNll kernel %s needs %u SGPRs against a cap of %u. "
+                "It would be emitted as an empty shell and silently dropped from "
+                "the library. Re-check the persistent constant park set "
+                "against the current SGPR peak."
+                % (self.states.kernelName, totalSgprs,
+                   self.states.regCaps["MaxSgpr"]))
+
   ##############################################################################
   # deferRegisterOverflowForAllocation
   ##############################################################################
+  def _overflowAwaitsAllocation(self, kernel) -> bool:
+    # The same test deferRegisterOverflowForAllocation applies at the end of codegen.
+    return self.states.overflowedResources in REGISTER_BUDGET_OVERFLOW_CODES \
+      and self.stinkyTofuRegisterAllocationMode(kernel) >= 3
+
   def deferRegisterOverflowForAllocation(self, kernel) -> None:
     """Reopen a register budget verdict, so allocation gets to settle it.
 
@@ -2915,47 +2934,60 @@ class KernelWriterAssembly(KernelWriter):
         them -- which is the one number that says how much allocation moved.
     """
     if self.states.overflowedResources:
-      if self.states.overflowedResources == 1:
-        msg = "too many vgprs"
-      elif self.states.overflowedResources == 2:
-        msg = "too many sgprs"
-      elif self.states.overflowedResources == 3:
-        msg = "half store requires at least two elements per batch"
-      elif self.states.overflowedResources == 4:
-        msg = "Occupancy limit"
-      elif self.states.overflowedResources == 5:
-        if kernel["DirectToLdsA"] or kernel["DirectToLdsB"]:
-          msg = "cannot schedule local read with DirectToLds"
-        else:
-          msg = "reading and writing LDS at same time require 2 LDS buffer"
-      elif self.states.overflowedResources == 6:
-        msg = "SIA2 better with occupancy 2"
-      elif self.states.overflowedResources == 7:
-        msg = "invalid LSU code due to assertion fail"
-      elif self.states.overflowedResources == 8:
-        msg = "not enough LDS space"
-      elif self.states.overflowedResources == 9:
-        msg = self.states.rapStoreNeutralityMsg
-      elif self.states.overflowedResources == 10:
-        msg = "no workgroup-wide position for a rebuilt LDS barrier"
-      elif self.states.overflowedResources == 11:
-        msg = "decoupled PGR thick-wait not covered in the emitted assembly"
-      elif self.states.overflowedResources == 12:
-        msg = "tail LDS reset has one block stride and a divergent pair has two"
-      else:
-        msg = "unknown"
-
-      if afterAllocation:
-        counts = "vgprs=%u, sgprs=%u after register allocation, pool estimate vgprs=%u, sgprs=%u" \
-          % (mkb.getNextFreeVgpr(), mkb.getNextFreeSgpr(), \
-          self.vgprPool.size(), self.sgprPool.size())
-      else:
-        counts = "vgprs=%u, sgprs=%u" % (self.vgprPool.size(), self.sgprPool.size())
-
-      if self.debugConfig.printSolutionRejectionReason:
-        printWarning("%s overflowed resources.  errorCode=%d, msg=\"%s\", %s" \
-          % (self.states.kernelName, self.states.overflowedResources, msg, counts))
+      self.stopOnOverflowedResources(kernel, mkb, afterAllocation)
+      self.printRejectionReason(kernel, mkb, afterAllocation)
       self.applyOverflowStub(mkb)
+
+  ##############################################################################
+  # printRejectionReason
+  ##############################################################################
+  def printRejectionReason(self, kernel, mkb=None, afterAllocation: bool = False) -> None:
+    """Print why overflowedResources rejects the kernel (PrintSolutionRejectionReason only).
+
+    mkb and afterAllocation are applyOverflowVerdict's: with afterAllocation the
+    counts come from the kernel body, next to the pool estimate.
+    """
+    if not self.debugConfig.printSolutionRejectionReason:
+      return
+    if self.states.overflowedResources == 1:
+      msg = "too many vgprs"
+    elif self.states.overflowedResources == 2:
+      msg = "too many sgprs"
+    elif self.states.overflowedResources == 3:
+      msg = "half store requires at least two elements per batch"
+    elif self.states.overflowedResources == 4:
+      msg = "Occupancy limit"
+    elif self.states.overflowedResources == 5:
+      if kernel["DirectToLdsA"] or kernel["DirectToLdsB"]:
+        msg = "cannot schedule local read with DirectToLds"
+      else:
+        msg = "reading and writing LDS at same time require 2 LDS buffer"
+    elif self.states.overflowedResources == 6:
+      msg = "SIA2 better with occupancy 2"
+    elif self.states.overflowedResources == 7:
+      msg = "invalid LSU code due to assertion fail"
+    elif self.states.overflowedResources == 8:
+      msg = "not enough LDS space"
+    elif self.states.overflowedResources == 9:
+      msg = self.states.rapStoreNeutralityMsg
+    elif self.states.overflowedResources == 10:
+      msg = "no workgroup-wide position for a rebuilt LDS barrier"
+    elif self.states.overflowedResources == 11:
+      msg = "decoupled PGR thick-wait not covered in the emitted assembly"
+    elif self.states.overflowedResources == 12:
+      msg = "tail LDS reset has one block stride and a divergent pair has two"
+    else:
+      msg = "unknown"
+
+    if afterAllocation:
+      counts = "vgprs=%u, sgprs=%u after register allocation, pool estimate vgprs=%u, sgprs=%u" \
+        % (mkb.getNextFreeVgpr(), mkb.getNextFreeSgpr(), \
+        self.vgprPool.size(), self.sgprPool.size())
+    else:
+      counts = "vgprs=%u, sgprs=%u" % (self.vgprPool.size(), self.sgprPool.size())
+
+    printWarning("%s overflowed resources.  errorCode=%d, msg=\"%s\", %s" \
+      % (self.states.kernelName, self.states.overflowedResources, msg, counts))
 
   ##############################################################################
   # applyOverflowStub
@@ -3224,6 +3256,7 @@ class KernelWriterAssembly(KernelWriter):
         if self.db["AssertOnSgprOverflow"]:
           self.sgprPool.checkIn(alphaPtrIdx)
           raise RuntimeError("device scalar alpha pointer SGPR overflow")
+        self.stopOnOverflowedResources(kernel)
       self.states.deviceScalarAlphaPtrSgpr = alphaPtrIdx
       addLoads(alphaPtrIdx, True)
     else:
@@ -22066,7 +22099,7 @@ class KernelWriterAssembly(KernelWriter):
         # It might be possible to fix globalWriteBatch to handle this case but these
         # are likely to be low-performing so likely not worth optimizing.
         print2("WARNING: half requires at least two elements per batch")
-        self.states.overflowedResources = 3
+        self.setOverflowedResources(kernel, 3)
 
     assert numElementsPerBatch > 0, "numElementsPerBatch=0 for %s"%self.states.kernelName
 
@@ -26947,7 +26980,7 @@ class KernelWriterAssembly(KernelWriter):
     # common multiple of either, so normalizing everything by LdsOffsetA_Blk would
     # land the second group inside the first group's allocation. Refuse instead.
     if self._dcpDivergent(kernel):
-      self.states.overflowedResources = 12
+      self.setOverflowedResources(kernel, 12)
       return mod
     for blk in range(self.states.numLDSBlk - 1, 0, -1):
       inBuffer0 = Label(self.labels.getNameInc("TdmTailDescriptorInBuffer0"), "")
