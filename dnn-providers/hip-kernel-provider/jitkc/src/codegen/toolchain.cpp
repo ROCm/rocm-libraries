@@ -6,6 +6,7 @@
 #include <amd_comgr/amd_comgr.h>
 #include <llvm-c/Core.h>
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cstdio>
@@ -18,7 +19,9 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <windows.h>
+#include <windows.h> // first: psapi.h needs its types
+
+#include <psapi.h>
 #else
 #include <dlfcn.h>
 #include <link.h>
@@ -233,6 +236,34 @@ void pinComgrEnvironment()
     });
 }
 
+namespace
+{
+
+// An address inside the loaded comgr library. On Windows, the module that exports amd_comgr_get_version:
+// &amd_comgr_get_version itself may be the executable's own delay-load thunk when comgr is delay-loaded (the
+// worker), whose module would name the executable, not comgr.
+const void* comgrAddress()
+{
+#if defined(_WIN32)
+    std::array<HMODULE, 1024> mods{};
+    DWORD need = 0;
+    if(EnumProcessModules(GetCurrentProcess(), mods.data(), sizeof(mods), &need) != FALSE)
+    {
+        const DWORD n = std::min<DWORD>(need / sizeof(HMODULE), static_cast<DWORD>(mods.size()));
+        for(DWORD i = 0; i < n; ++i)
+        {
+            if(const FARPROC p = GetProcAddress(mods[i], "amd_comgr_get_version"))
+            {
+                return reinterpret_cast<const void*>(p);
+            }
+        }
+    }
+#endif
+    return reinterpret_cast<const void*>(&amd_comgr_get_version);
+}
+
+} // namespace
+
 const std::string& comgrIdentity()
 {
     static const std::string s_v = [] {
@@ -240,7 +271,7 @@ const std::string& comgrIdentity()
         size_t minor = 0;
         amd_comgr_get_version(&major, &minor);
         return "comgr " + std::to_string(major) + "." + std::to_string(minor) + " ("
-               + libraryBuildId(reinterpret_cast<const void*>(&amd_comgr_get_version)) + ")";
+               + libraryBuildId(comgrAddress()) + ")";
     }();
     return s_v;
 }

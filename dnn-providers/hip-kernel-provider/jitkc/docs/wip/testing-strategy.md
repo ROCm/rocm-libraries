@@ -309,8 +309,8 @@ Each item has a size (S, M or L). The [plan](plan.md) schedules them in its long
     - What runs on Windows: `nogpu` (diagnostics, language, budgets, `jitkc-tools run` unit, KB, LDS, launch without
       HIP, no-LLVM import/export check of `jitkc.dll`, the AOT CMake flow, the whole worker suite:
       faults, deadline kill, Job Object memory cap, host death, handle inheritance, pool sharing, equivalence),
-      `gpu` (kernel tests, the C API example with clang-cl, `jitkc-tools run`) under `tools/gpu_lock.py`. A first
-      native run (MSVC, TheRock 7.14 Windows tarball, gfx1151) passes both.
+      `gpu` (kernel tests, the C API example with clang, `jitkc-tools run`) under `tools/gpu_lock.py`. A first
+      native run (the SDK's clang++ and MSVC, TheRock 10.3 Windows tarball, gfx1151) passes both.
     - Linux-only: `jitkc_robust_regressions` and `jitkc_intrinsic_matrix` (`RLIMIT_AS`, `select()` on pipes).
     - Still to do: a CI lane (MSVC or clang-cl, Ninja, a TheRock Windows SDK with its static LLVM libraries,
       `lib\rocm_sysdeps` and `amd_comgr`); a smoke subset that fits the tier budget once tier labels exist; paths over

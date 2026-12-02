@@ -70,32 +70,41 @@ if(WIN32)
                         "C runtime (/MD); this build uses ${_jitkc_crt}. Configure a Release or RelWithDebInfo "
                         "build, without a debug or static CMAKE_MSVC_RUNTIME_LIBRARY.")
   endif()
-  # LLVM is built with zlib and zstd: LLVMSupport links ZLIB::ZLIB and zstd::libzstd_static, which the SDK's LLVM
-  # package does not define. They are TheRock's static Windows sysdeps, <rocm>/lib/rocm_sysdeps, found here before
-  # LLVM's own (silent once disabled) lookups of them run.
+  # LLVM links compression libraries it was built with (LLVMSupport: ZLIB::ZLIB, zstd::libzstd_static, and from
+  # LLVM 24 LibLZMA::LibLZMA), which the SDK's LLVM package does not define. They are TheRock's static Windows
+  # sysdeps, <rocm>/lib/rocm_sysdeps, found here before LLVM's own (silent once disabled) lookups of them run.
   if(ROCM_PATH)
     set(_jitkc_sysdeps_search PATHS ${ROCM_PATH}/lib/rocm_sysdeps NO_DEFAULT_PATH)
   else()
     set(_jitkc_sysdeps_search PATH_SUFFIXES lib/rocm_sysdeps)
   endif()
-  find_package(ZLIB CONFIG ${_jitkc_sysdeps_search})
-  find_package(zstd CONFIG ${_jitkc_sysdeps_search})
-  if(NOT TARGET ZLIB::ZLIB OR NOT TARGET zstd::libzstd_static)
-    message(FATAL_ERROR "jitkc on Windows links LLVM statically, and LLVM needs TheRock's static zlib and zstd "
-                        "(ZLIB::ZLIB, zstd::libzstd_static). They were not found under "
-                        "${ROCM_PATH}/lib/rocm_sysdeps: use a TheRock SDK that includes its sysdeps (the Python "
-                        "wheels do not), or pass -DZLIB_DIR=<rocm_sysdeps>/lib/cmake/ZLIB and "
-                        "-Dzstd_DIR=<rocm_sysdeps>/lib/cmake/zstd.")
-  endif()
-  set(CMAKE_DISABLE_FIND_PACKAGE_ZLIB TRUE)
-  set(CMAKE_DISABLE_FIND_PACKAGE_zstd TRUE)
+  set(_jitkc_sysdeps ZLIB zstd LibLZMA)
+  foreach(_p IN LISTS _jitkc_sysdeps)
+    find_package(${_p} CONFIG QUIET ${_jitkc_sysdeps_search})
+    set(CMAKE_DISABLE_FIND_PACKAGE_${_p} TRUE)
+  endforeach()
   if(ROCM_PATH)
     find_package(LLVM CONFIG REQUIRED PATHS ${ROCM_PATH}/lib/llvm/lib/cmake/llvm NO_DEFAULT_PATH)
   else()
     find_package(LLVM CONFIG REQUIRED PATH_SUFFIXES lib/llvm/lib/cmake/llvm)
   endif()
-  unset(CMAKE_DISABLE_FIND_PACKAGE_ZLIB)
-  unset(CMAKE_DISABLE_FIND_PACKAGE_zstd)
+  foreach(_p IN LISTS _jitkc_sysdeps)
+    unset(CMAKE_DISABLE_FIND_PACKAGE_${_p})
+  endforeach()
+  get_target_property(_jitkc_support_deps LLVMSupport INTERFACE_LINK_LIBRARIES)
+  set(_jitkc_missing)
+  foreach(_d IN LISTS _jitkc_support_deps)
+    if(_d MATCHES "::" AND NOT TARGET ${_d})
+      list(APPEND _jitkc_missing ${_d})
+    endif()
+  endforeach()
+  if(_jitkc_missing)
+    list(JOIN _jitkc_missing ", " _jitkc_missing)
+    message(FATAL_ERROR "jitkc on Windows links LLVM statically, and LLVM needs TheRock's static ${_jitkc_missing}. "
+                        "They were not found under ${ROCM_PATH}/lib/rocm_sysdeps: use a TheRock SDK that includes "
+                        "its sysdeps (the Python wheels do not), or pass <Package>_DIR=<rocm_sysdeps>/lib/cmake/<dir> "
+                        "for each (ZLIB_DIR, zstd_DIR, LibLZMA_DIR).")
+  endif()
   # LLVMDebugInfoPDB names the DIA SDK by its absolute path on the machine that built LLVM; jitkc uses nothing
   # from it.
   get_target_property(_jitkc_pdb_deps LLVMDebugInfoPDB INTERFACE_LINK_LIBRARIES)
@@ -309,17 +318,18 @@ if(WIN32)
   target_compile_definitions(jitkc_client PRIVATE JITKC_DEFAULT_ROCM_PATH="${ROCM_PATH}")
 endif()
 # On Windows, makes the worker load comgr by absolute path (a delay-loaded DLL). Its name comes from the
-# amd_comgr package: SDKs version it (amd_comgr0713.dll).
+# amd_comgr package: SDKs version it (amd_comgr0713.dll). Every Windows toolchain jitkc supports (MSVC,
+# clang-cl, and the ROCm clang++ of the superbuild and TheRock, whose GNU-style driver leaves MSVC unset) links
+# with an MSVC-compatible linker; LINKER: passes the option through either driver. Without it the worker
+# imports comgr normally, and Windows takes the AMD driver's older amd_comgr.dll from System32 first.
 function(jitkc_worker_dll_loading target)
   if(NOT WIN32)
     return()
   endif()
   target_compile_definitions(${target} PRIVATE "JITKC_WORKER_DLLS=\"$<TARGET_FILE_NAME:amd_comgr>\"")
-  if(MSVC)
-    # Bound at first call, after loadWorkerLibraries has loaded it by absolute path.
-    target_link_options(${target} PRIVATE "/DELAYLOAD:$<TARGET_FILE_NAME:amd_comgr>")
-    target_link_libraries(${target} PRIVATE delayimp)
-  endif()
+  # Bound at first call, after loadWorkerLibraries has loaded it by absolute path.
+  target_link_options(${target} PRIVATE "LINKER:/DELAYLOAD:$<TARGET_FILE_NAME:amd_comgr>")
+  target_link_libraries(${target} PRIVATE delayimp)
 endfunction()
 jitkc_worker_dll_loading(jitkc-worker)
 jitkc_set_install_rpath(jitkc-worker "${CMAKE_INSTALL_LIBDIR}")
@@ -458,11 +468,17 @@ if(JITKC_BUILD_TESTS)
   add_dependencies(jitkc_test_worker jitkc-worker jitkc-worker-testfaults)
   if(WIN32)
     # The test compiles in process too, importing comgr: Windows looks for it in the executable's directory
-    # before System32, where the AMD driver installs an older amd_comgr.dll of the same name.
-    add_custom_command(TARGET jitkc_test_worker POST_BUILD
-                       COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:amd_comgr>
-                               $<TARGET_FILE_DIR:jitkc_test_worker>
-                       COMMENT "Copying the SDK's comgr beside jitkc_test_worker")
+    # before System32, where the AMD driver installs an older amd_comgr.dll of the same name. A host build (the
+    # hip kernel provider) stages it into its bin directory, where jitkc's executables go, with
+    # stage_shadowed_rocm_dlls (dnn-providers/cmake/WindowsDllStaging.cmake); a standalone build copies it.
+    if(TARGET stage_shadowed_rocm_dlls)
+      add_dependencies(jitkc_test_worker stage_shadowed_rocm_dlls)
+    else()
+      add_custom_command(TARGET jitkc_test_worker POST_BUILD
+                         COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:amd_comgr>
+                                 $<TARGET_FILE_DIR:jitkc_test_worker>
+                         COMMENT "Copying the SDK's comgr beside jitkc_test_worker")
+    endif()
   endif()
   # jitkc-std byte-identity harness, tier 1 (CPU only): front end to BIR, no LLVM (tests/std/bir_dump.cpp).
   add_executable(jitkc_bir_dump tests/std/bir_dump.cpp)
