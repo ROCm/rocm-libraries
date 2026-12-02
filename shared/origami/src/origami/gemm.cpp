@@ -1390,25 +1390,24 @@ static double compute_dequant_latency(const problem_t& problem,
   return cycles / static_cast<double>(std::max<size_t>(hardware.simds_per_cu(), 1));
 }
 
-// W4A16 decode kernels: dot2 (no MI) WaveSplitK kernels, one wave per workgroup that
-// owns MT_M weight rows x MT_N tokens and splits K over its lanes. They stream the
-// weights once per token tile, so they are bound by DRAM bandwidth or by the rounds of
-// resident waves, whichever is longer. The tile model
-// (MI tiles, LDS, workgroup waves) does not describe them and rejects them.
-static bool is_w4a16_decode(const problem_t& problem,
-                            const hardware_t& hardware,
-                            const config_t& config) {
-  return is_w4a16(problem, hardware) && w4a16_decode_dram_bytes_per_us(hardware).has_value() && config.mi.m == 1
-         && config.mi.n == 1 && config.mi.k == 64;
+// Dot-product kernels without a matrix instruction (dot_kernel_params_t).  They stream A once per
+// column tile of B, so they are bound by DRAM bandwidth or by the rounds of resident waves,
+// whichever is longer.  The tile model (MI tiles, LDS, workgroup waves) does not describe them.
+// Only for a narrow A (weights quantized below B's type): Origami's configs also give MI 1x1x64 to
+// plain VALU MAC kernels, whose cost grows with the tile and which this model does not describe.
+static bool is_dot_kernel(const problem_t& problem, const hardware_t& hardware, const config_t& config) {
+  const int a_bits = datatype_to_bits(problem.a_dtype);
+  return dot_kernel_dram_bytes_per_us(hardware).has_value() && config.mi.m == 1 && config.mi.n == 1 &&
+         config.mi.k == 64 && a_bits > 0 && a_bits < datatype_to_bits(problem.b_dtype);
 }
 
-// Latency of a W4A16 decode kernel, in the cycles of compute_total_latency (2200 per us,
-// as KERNEL_LAUNCH_OVERHEAD). problem.size: m weight rows, n tokens, k. The longer of the
-// weight stream at the DRAM bandwidth and the rounds of resident waves, plus the launch.
-static double compute_w4a16_decode_latency(const problem_t& problem,
-                                           const hardware_t& hardware,
-                                           const config_t& config) {
-  const double dram_bytes_per_us = *w4a16_decode_dram_bytes_per_us(hardware);
+// Latency of a dot-product kernel, in the cycles of compute_total_latency (2200 per us,
+// as KERNEL_LAUNCH_OVERHEAD). problem.size: m rows of A, n columns of B, k. The longer of the
+// A stream at the DRAM bandwidth and the rounds of resident waves, plus the launch.
+static double compute_dot_kernel_latency(const problem_t& problem,
+                                         const hardware_t& hardware,
+                                         const config_t& config) {
+  const double dram_bytes_per_us = *dot_kernel_dram_bytes_per_us(hardware);
   // 2200 is not the device clock (hardware.compute_clock_ghz is 2.9 GHz on gfx1150 and
   // gfx1151).  It cancels in the wave term, whose constants are cycles, so all it sets is what
   // the DRAM stream costs against the waves and against the tiles: 2200 cycles per us, 24%
@@ -1426,8 +1425,9 @@ static double compute_w4a16_decode_latency(const problem_t& problem,
       = static_cast<double>(math::safe_ceil_div(problem.size.n, std::max<size_t>(config.mt.n, 1)));
   const double waves = static_cast<double>(math::safe_ceil_div(problem.size.m, std::max<size_t>(config.mt.m, 1)))
                        * token_tiles * batch;
-  // The weights (half a byte each) are read once per token tile, at the DRAM bandwidth.
-  const double t_dram = token_tiles * m * k * batch * 0.5 / dram_bytes_per_us;
+  // A is read once per column tile of B, at the DRAM bandwidth.
+  const double a_bytes = static_cast<double>(datatype_to_bits(problem.a_dtype)) / 8.0;
+  const double t_dram  = token_tiles * m * k * batch * a_bytes / dram_bytes_per_us;
   // The waves run in rounds of the resident ones (one per workgroup), each one K iteration
   // after another (the last one whole when DepthU does not divide K).  The kernel's occupancy
   // counts the workgroups on hardware_t::OCCUPANCY_SIMDS SIMDs, a CU has simds_per_cu of them.
@@ -1439,7 +1439,7 @@ static double compute_w4a16_decode_latency(const problem_t& problem,
   // more.  Where the waves do bound the time (small problems), an iteration is mostly the
   // load-to-use latency of its global reads: from 1 to 10 elements per wave the measured time
   // over the predicted one shows no trend (0.72-1.08 on gfx1151, 0.85-1.19 on gfx1150).
-  const double wave_cycles = w4a16_params_t::DECODE_WAVE_CYCLES + std::ceil(k / depth_u) * w4a16_params_t::DECODE_ITER_CYCLES;
+  const double wave_cycles = dot_kernel_params_t::WAVE_CYCLES + std::ceil(k / depth_u) * dot_kernel_params_t::ITER_CYCLES;
   const double t_waves     = std::ceil(waves / resident) * wave_cycles / CYCLES_PER_US;
   return std::max(t_dram, t_waves) * CYCLES_PER_US + heuristic_defaults_t::KERNEL_LAUNCH_OVERHEAD;
 }
@@ -3587,8 +3587,8 @@ double compute_total_latency(const problem_t& problem,
     return compute_formocast_latency(problem, hardware, config);
   }
 
-  // W4A16 decode kernels have their own model (and none of the tile model's rules).
-  if (is_w4a16_decode(problem, hardware, config)) return compute_w4a16_decode_latency(problem, hardware, config);
+  // Dot-product kernels have their own model (and none of the tile model's rules).
+  if (is_dot_kernel(problem, hardware, config)) return compute_dot_kernel_latency(problem, hardware, config);
 
   // 0) Short-circuit — drop infeasible configs before latency work.
   if (!is_config_feasible(problem, hardware, config)) {

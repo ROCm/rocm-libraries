@@ -291,16 +291,16 @@ struct dequant_params_t {
  *
  * The two architectures run the same kernels on the same ISA, so every constant that describes
  * the kernels is the same on both.  What differs is read from hardware_t (CUs, SIMDs per CU,
- * MALL) and from the kernel's CUOccupancy, except the DRAM bandwidth of the decode model and
- * gfx1151's tile-model memory rates (GFX1151_FIT_*_RATE_SCALE).
+ * MALL) and from the kernel's CUOccupancy, except the DRAM bandwidth of the dot-kernel model
+ * and the tile-model memory rates (GFX1151_FIT_*_RATE_SCALE, GFX1150_FIT_DRAM_RATE_SCALE).
  */
 struct w4a16_params_t {
   // Legend: the tag at the end of each constant says how its value was obtained.
   //   [EMPIRICAL] chosen by sweeping it against measured hipBLASLt kernel times;
   //   [KERNEL]    a property of the kernels of the set, not fitted;
   //   [DEFAULT]   a fallback for a config that does not carry the value, not fitted.
-  //   [MEASURED]  measured on the device (the DRAM bandwidths of the decode model, in
-  //               w4a16_decode_dram_bytes_per_us below).
+  //   [MEASURED]  measured on the device (the DRAM bandwidths of the dot-kernel model, in
+  //               dot_kernel_dram_bytes_per_us below).
 
   // --- Tile latency model ---
   // (The dequantize cost is the generic in-kernel conversion term, dequant_params_t.)
@@ -327,17 +327,11 @@ struct w4a16_params_t {
   // Rule 5: token tiles (MT_N at most this) get one workgroup per SIMD of the CU.
   static constexpr size_t TOKEN_TILE_MAX_N = 48;  // [EMPIRICAL]
 
-  // --- Decode kernels (dot2 WaveSplitK: one wave per workgroup, MT_M weight rows x MT_N
-  // tokens, K split over the wave's lanes; see compute_w4a16_decode_latency) ---
-  // Cycles of a wave: fixed (start, prologue, reduction, store), and per K iteration (the
-  // load-to-use latency of its global reads and the work on them).
-  static constexpr double DECODE_WAVE_CYCLES = 5000.0;  // [EMPIRICAL]
-  static constexpr double DECODE_ITER_CYCLES = 1500.0;  // [EMPIRICAL]
 
   // --- gfx1151 memory rates of the tile model ---
   // The constants above were fitted with hardware_t's earlier gfx1151 MALL and DRAM rates
   // (device path: 2191 and 623 GB/s), which AIESW-51613 corrected to 1133 and 215 GB/s.  A refit
-  // on the corrected rates (these constants and the decode ones) left some problems slower than
+  // on the corrected rates (these constants and the dot-kernel ones) left some problems slower than
   // with the earlier rates, so the W4A16 tile model keeps the rates it was fitted with: these are
   // the earlier rates over the corrected ones.  It also keeps the load latency and the PGR 1
   // overlap of the corrected gfx1151 model off.
@@ -362,15 +356,30 @@ inline bool is_w4a16(const problem_t& problem, const hardware_t& hardware) {
   }
 }
 
-/// Peak DRAM read bandwidth of the device for the W4A16 decode model, in bytes/us (measured), or
-/// nullopt where the device has no decode model.
+/**
+ * @brief Dot-product kernels without a matrix instruction (MI 1x1x64 in Origami's configs, e.g.
+ *        dot2 WaveSplitK decode kernels): one wave per workgroup owns MT_M rows of A x MT_N
+ *        columns of B and splits K over its lanes.  The tile model (MI tiles, LDS, workgroup
+ *        waves) does not describe them; compute_dot_kernel_latency does, where the device has a
+ *        measured DRAM rate (dot_kernel_dram_bytes_per_us).  Fitted on the gfx1150/gfx1151 W4A16
+ *        decode kernels.
+ */
+struct dot_kernel_params_t {
+  // Cycles of a wave: fixed (start, prologue, reduction, store), and per K iteration (the
+  // load-to-use latency of its global reads and the work on them).
+  static constexpr double WAVE_CYCLES = 5000.0;  // [EMPIRICAL]
+  static constexpr double ITER_CYCLES = 1500.0;  // [EMPIRICAL]
+};
+
+/// Peak DRAM read bandwidth of the device for the dot-kernel model, in bytes/us (measured), or
+/// nullopt where the device has no dot-kernel model.
 // TODO(AIESW-51613): these values should come from hardware_t (mem3_perf_ratio is the DRAM
 // bandwidth), not from here.  hardware_t gives the rates GEMMs stream at (215 GB/s on gfx1151,
 // 60 GB/s on gfx1150, against the 247 and 84.1 GB/s peaks measured here), but the W4A16 tile
 // models keep the earlier rates they were fitted with (GFX1151_FIT_DRAM_RATE_SCALE on gfx1151,
-// dram_rate() in gemm.cpp on gfx1150).  Until both are refitted, the decode model keeps the peak
-// bandwidths measured here.
-inline std::optional<double> w4a16_decode_dram_bytes_per_us(const hardware_t& hardware) {
+// dram_rate() in gemm.cpp on gfx1150).  Until both are refitted, the dot-kernel model keeps the
+// peak bandwidths measured here.
+inline std::optional<double> dot_kernel_dram_bytes_per_us(const hardware_t& hardware) {
   switch (hardware.arch) {
     case hardware_t::architecture_t::gfx1150:
       return 84.1e3;  // [MEASURED] Strix Point: 78.3 GiB/s

@@ -296,6 +296,24 @@ TEST_CASE("GEMM: W4A16 decode kernels are ranked, not rejected", "[gemm][w4a16][
   REQUIRE(other == std::numeric_limits<double>::max());
 }
 
+TEST_CASE("GEMM: dot-product kernels are modelled for any narrow A type", "[gemm][dot]") {
+  // The dot-kernel model is not W4A16-specific: an int8 A streams twice the bytes of an int4 one,
+  // so a DRAM-bound problem takes about twice as long.  A plain VALU MAC kernel (A as wide as B)
+  // is not a dot kernel and stays rejected by the tile model.
+  const auto hardware = make_w4a16_gfx1151_hardware();
+  const auto config   = make_w4a16_decode_config(2, 2, 512, 32);
+  auto latency        = [&](origami::data_type_t a_dtype) {
+    auto problem    = make_w4a16_decode_problem(16384, 2, 16384, origami::data_type_t::BFloat16);
+    problem.a_dtype = a_dtype;
+    return origami::gemm::compute_total_latency(problem, hardware, config);
+  };
+  const double int4 = latency(origami::data_type_t::Int4);
+  const double int8 = latency(origami::data_type_t::Int8);
+  REQUIRE(int8 < std::numeric_limits<double>::max());
+  REQUIRE(int8 / int4 == Approx(2.0).epsilon(0.05));
+  REQUIRE(latency(origami::data_type_t::BFloat16) == std::numeric_limits<double>::max());
+}
+
 TEST_CASE("GEMM: W4A16 decode kernels are ranked on gfx1150", "[gemm][w4a16][decode]") {
   auto hardware = make_w4a16_gfx1151_hardware();
   hardware.arch = origami::hardware_t::architecture_t::gfx1150;
