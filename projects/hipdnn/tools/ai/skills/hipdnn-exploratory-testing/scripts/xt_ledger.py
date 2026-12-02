@@ -142,9 +142,29 @@ def draft_outcomes(outcomes, lane, draft):
     return {arch: combine(outs) for arch, outs in per_arch.items()}
 
 
-def apply_arch(states, arch, outcome, head):
-    """New per-arch list after one arch's combined outcome at `head` (12 chars)."""
+def lane_level_arches(outcomes, lane, draft, per_arch):
+    """Arches whose rows for `draft` are all lane-level `ERROR`s (`build`, `.listing`, `.collect`).
+
+    Such a row says the lane did not run, not what the draft's tests do.
+    """
+    rows = {}
+    for o in outcomes:
+        o_lane, name = xs.split_test(o["test"])
+        if o_lane == lane and xs.draft_matches(draft, name):
+            lane_wide = name == "build" or name.endswith((".listing", ".collect"))
+            rows.setdefault(o["arch"], []).append(lane_wide and o["outcome"] == "ERROR")
+    return {a for a, flags in rows.items() if all(flags) and per_arch.get(a) == "ERROR"}
+
+
+def apply_arch(states, arch, outcome, head, lane_level=False):
+    """New per-arch list after one arch's combined outcome at `head` (12 chars).
+
+    A lane-level `ERROR` keeps an `OPEN` or `PASS` recorded at `head`.
+    """
     by = {s.arch: s for s in states}
+    if lane_level and arch in by and by[arch].head == head:
+        if by[arch].state in ("OPEN", "PASS"):
+            return states
     if outcome == "FAIL":
         by[arch] = xs.ArchState(arch, "OPEN", "", head)
     elif arch in by:
@@ -182,10 +202,11 @@ def update_ledger(rows, outcomes, head, repo):
             continue
         states = xs.parse_arches(row["arches"])
         failed = set()
+        lane_wide = lane_level_arches(outcomes, row["lane"], row["test"], per_arch)
         for arch, outcome in sorted(per_arch.items()):
             if outcome == "FAIL":
                 failed.add(arch)
-            states = apply_arch(states, arch, outcome, h)
+            states = apply_arch(states, arch, outcome, h, arch in lane_wide)
         old = row["status"]
         row["arches"] = format_arches(states)
         row["status"] = summarize(old, states, failed, h, repo)

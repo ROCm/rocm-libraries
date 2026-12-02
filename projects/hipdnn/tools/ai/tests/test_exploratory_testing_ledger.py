@@ -510,6 +510,32 @@ def test_listing_collect_and_build_errors_make_the_arch_not_run(xl, xs, tmp_path
     assert r["arches"] == f"gfx942:NOT-RUN error@{H1[:12]}"
 
 
+@pytest.mark.parametrize("first", ["FAIL", "PASS"])
+def test_a_lane_error_keeps_an_outcome_recorded_at_the_same_head(
+    xl, xs, tmp_path, first
+):
+    ledger = tmp_path / "LEDGER.md"
+    add_entry(xl, ledger)
+    update(xl, ledger, outcomes(tmp_path, [("A1/Issue_A1_01_x", "gfx942", first)]), H1)
+    before = row(xs, ledger)
+    for name in ("build", "Issue_A1_01_x.listing", "test_Issue_A1_01_x.collect"):
+        out = outcomes(tmp_path, [(f"A1/{name}", "gfx942", "ERROR")], "o2.tsv")
+        assert update(xl, ledger, out, H1) == 0
+        assert row(xs, ledger) == before
+    assert before["arches"].startswith(
+        f"gfx942:{'OPEN' if first == 'FAIL' else 'PASS'}"
+    )
+
+
+def test_a_lane_error_at_a_new_head_still_gives_not_run(xl, xs, tmp_path):
+    ledger = tmp_path / "LEDGER.md"
+    add_entry(xl, ledger)
+    update(xl, ledger, outcomes(tmp_path, [("A1/Issue_A1_01_x", "gfx942", "FAIL")]), H1)
+    out = outcomes(tmp_path, [("A1/build", "gfx942", "ERROR")], "o2.tsv")
+    update(xl, ledger, out, H2)
+    assert row(xs, ledger)["arches"] == f"gfx942:NOT-RUN error@{H2[:12]}"
+
+
 def test_a_build_error_reaches_every_draft_of_its_lane_only(xl, xs, tmp_path):
     ledger = tmp_path / "LEDGER.md"
     add_entry(xl, ledger, lane="A1", test="Issue_A1_01_x")

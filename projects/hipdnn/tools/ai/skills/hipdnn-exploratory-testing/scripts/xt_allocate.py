@@ -37,8 +37,10 @@ the largest `last_wave`, and `--wave` must exceed it. `wave` refuses while a lan
 `lane-state` is the orchestrator's record of a lane: `testing` takes the tester's agent id
 and its deadline (`testing` -> `testing` re-records after a respawn); `idle` (the tester
 returned or the lane was reset) clears both; `overrun` keeps them. `add-lane` adds a lane
-of the run's lane set (`lanes:` in `PIN.md`) that has no row, for a run expanded after
-`init`: tier `none`, quota 0, existing rows untouched, so it gets rotation slots only.
+that has a brief but no row, for a run expanded after `init`: it appends the lane to `lanes:`
+in `PIN.md` (an empty `lanes:` or exclusions only becomes the current set plus the lane, as
+bare ids), and adds the row with tier `none`, quota 0, existing rows untouched, so it gets
+rotation slots only.
 Stdout is `key: value` lines; errors are `xt_allocate.py <cmd>: <msg>`.
 
 Importable: shrink_slots, plan_wave, refresh_rows, build_rows, new_row.
@@ -46,6 +48,7 @@ Importable: shrink_slots, plan_wave, refresh_rows, build_rows, new_row.
 
 import argparse
 import math
+import re
 import sys
 from fractions import Fraction
 from pathlib import Path
@@ -307,17 +310,28 @@ def cmd_lane_state(a):
     print(f"lane: {a.lane} {a.state}")
 
 
+def _pin_with_lane(text, ids, lane):
+    """PIN.md text whose `lanes:` is the bare ids `ids` plus `lane`."""
+    line = f"lanes: {','.join(ids + [lane])}"
+    new, n = re.subn(r"(?m)^lanes:.*$", line, text, count=1)
+    if n:
+        return new
+    return text + ("" if text.endswith("\n") else "\n") + line + "\n"
+
+
 def cmd_add_lane(a):
-    """Add a STATE.tsv row (tier `none`, quota 0) for a lane added to the run."""
-    run, _, briefs, ids = _context(a)
-    if a.lane not in ids:
-        raise XtError(
-            f"{a.lane} is not in the run's lane set; add it to `lanes:` in PIN.md first"
-        )
+    """Add a lane to the run: `PIN.md` `lanes:` and a STATE.tsv row (tier `none`, quota 0)."""
+    run, pin, briefs, ids = _context(a)
+    if a.lane not in briefs:
+        raise XtError(f"{a.lane}: no lane brief")
     path = run / "STATE.tsv"
     state = xt_state.parse_state(xt_state.read_text(path, "STATE.tsv"))
     if state.row(a.lane):
         raise XtError(f"STATE.tsv already has a row for lane {a.lane}")
+    if a.lane not in ids:
+        pin_path = run / "PIN.md"
+        text = _pin_with_lane(pin_path.read_text(encoding="utf-8"), ids, a.lane)
+        xt_state.atomic_write(pin_path, text)
     kind = xt_state.lane_kind(briefs[a.lane]["kind"])
     row = new_row(a.lane, kind, "none", 0)
     refresh_rows([row], run)

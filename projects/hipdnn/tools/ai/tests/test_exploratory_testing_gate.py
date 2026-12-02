@@ -575,6 +575,17 @@ def test_attempts_count_across_cycles_per_runner_and_variant(xg, env):
     assert xg.attempts(run, "D2") == 0
 
 
+def test_one_job_spanning_a_cycle_boundary_is_one_attempt(xg, env):
+    run, _ = env
+    queue(xg, run, "D1", "queued", "--cycle", "1")
+    queue(xg, run, "D1", "running", "--job", "j1", "--cycle", "1")
+    queue(xg, run, "D1", "done", "--job", "j1", "--cycle", "2")  # new row in c2
+    assert xg.attempts(run, "D1") == 1
+    queue(xg, run, "D1", "queued", "--cycle", "2")
+    queue(xg, run, "D1", "running", "--job", "j2", "--cycle", "2")
+    assert xg.attempts(run, "D1") == 2
+
+
 def test_a_first_error_keeps_the_draft_pending_for_one_retry(xg, xs, env, capsys):
     run, _ = env
     write_cov(run, [("a", "A1.1", "gfx942=issue:D1", "gfx942=open", "gfx942=open")])

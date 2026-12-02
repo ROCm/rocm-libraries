@@ -60,7 +60,7 @@ Columns: `lane kind tier score quota_left focus_open open closed known na waves 
 - `tier` is `high`, `med`, `low` or `none`; `score` is the weighted changed-line count.
 - `open closed known na focus_open` are the `COVERAGE.md` counts below. `waves` counts waves worked, rotation included; `last_wave` is the run-wide number of the lane's latest allocation (0 for none).
 - `state` is `idle`, `testing`, `overrun` or `closed`. `xt_allocate.py wave` sets every lane it allocates `testing` with an empty `agent`: allocated, tester not yet recorded. `xt_allocate.py lane-state` then records the tester (`agent` and `deadline`, still `testing`), returns the lane to `idle` when the tester returns (clearing both), or marks it `overrun`.
-- A lane added after `init` (expand) gets its row from `xt_allocate.py add-lane`: tier `none`, `score` 0, quota 0, so it receives rotation slots only; the rows of every other lane are untouched.
+- A lane added after `init` (expand) is added by `xt_allocate.py add-lane`: it appends the lane to `lanes:` of `PIN.md` (an empty `lanes:` or exclusions only becomes the current default set minus exclusions plus the lane, as bare ids, so the set is kept) and writes its row: tier `none`, `score` 0, quota 0, so it receives rotation slots only; the rows of every other lane are untouched.
 - A trailing `# credit <kind> <value>` line per kind holds the focus credit, a number or fraction (`4/3`).
 
 Rotation gives wave slots, after focus slots, to lanes not given a focus slot this wave, lowest tier first, then fewest waves worked, then `risk`.
@@ -150,7 +150,7 @@ Outcome rules. Per arch, `FAIL` gives `OPEN`, `PASS` gives `PASS`, and `SKIP` or
 - `UNCONFIRMED` when no arch fails but a previously failing arch was not run in the newest run;
 - `PENDING-DEVICE` or `UNVERIFIED` before any device result.
 
-"Newest" means the newest run, not commit order. A `FAIL` reopens `FIXED@<h>` only when the run's `head` descends from `<h>`; on any other head the per-arch outcome is recorded and the summary kept. `SKIP` and `ERROR` never yield `FIXED`.
+"Newest" means the newest run, not commit order. A `FAIL` reopens `FIXED@<h>` only when the run's `head` descends from `<h>`; on any other head the per-arch outcome is recorded and the summary kept. `SKIP` and `ERROR` never yield `FIXED`. A lane-level `ERROR` (the lane's `build` row, or a `.listing` or `.collect` row, with no other row of the draft on that arch) says nothing about the draft's tests: it does not replace an arch state recorded at the same head from a real outcome (`OPEN` or `PASS`), and it still gives `NOT-RUN error` where the arch has no state at that head.
 
 | File | Format |
 |---|---|
@@ -174,7 +174,7 @@ A draft that is not promoted is resolved from its combined outcome per arch (`xt
 - `ERROR` (no `FAIL`): the draft stays `PENDING-DEVICE`, its `issue:` cell untouched, for exactly one retry at the next gate. A second `ERROR` gives a `CANDIDATES.md` row marked `not confirmed:` and the cell `open`;
 - every case `SKIP`: the same row and cell at once, without a retry.
 
-**Attempts.** The attempts of a draft are counted from the `c<N>/gate/progress.tsv` files of all cycles. A `queued` update of a (draft, runner, variant) whose newest row is `reconciled` appends a new row, so each submission of the draft to a runner and variant is one row, and the attempts are the largest number of rows one (runner, variant) holds. `xt_gate.py dispose --outcome error` reports `pending` while the attempts are fewer than two.
+**Attempts.** The attempts of a draft are counted from the `c<N>/gate/progress.tsv` files of all cycles: the number of distinct `job` ids one (runner, variant) holds, and the largest such number over the runners and variants. A job that spans a cycle boundary is one attempt even though its `done` update is a new row in the later cycle, as long as that update passes `--job`. A `queued` update of a (draft, runner, variant) whose newest row is `reconciled` appends a new row, which becomes the retry's attempt once it has a job. `xt_gate.py dispose --outcome error` reports `pending` while the attempts are fewer than two.
 
 Only `FAIL` results are promoted. After each gate `xt_ledger.py` rewrites `known-blackbox.md`.
 

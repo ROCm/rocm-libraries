@@ -655,10 +655,8 @@ def test_add_lane_has_tier_none_quota_zero_and_leaves_other_rows_alone(
     )
     init(al, capsys, run, briefs)
     before = state(xs, run)
-    rc, _, err = call(al, capsys, "add-lane", run, "W3", "--briefs", briefs)
-    assert rc == 1 and "not in the run's lane set" in err
-    pin = run / "PIN.md"
-    pin.write_text(pin.read_text().replace("lanes: W1,W2", "lanes: W1,W2,W3"))
+    rc, _, err = call(al, capsys, "add-lane", run, "W9", "--briefs", briefs)
+    assert rc == 1 and "W9: no lane brief" in err
     rc, out, err = call(al, capsys, "add-lane", run, "W3", "--briefs", briefs)
     assert (rc, out) == (0, "lane: W3 white-box none quota 0\n"), err
     after = state(xs, run)
@@ -671,6 +669,7 @@ def test_add_lane_has_tier_none_quota_zero_and_leaves_other_rows_alone(
         "idle",
     )
     assert new["open"] == 1  # counts come from its COVERAGE.md
+    assert "lanes: W1,W2,W3\n" in (run / "PIN.md").read_text()
     rc, _, err = call(al, capsys, "add-lane", run, "W3", "--briefs", briefs)
     assert rc == 1 and "already has a row" in err
     allocs, _ = wave(al, capsys, run, briefs)
@@ -691,3 +690,28 @@ def test_waves_are_numbered_across_the_whole_run(al, sc, xs, tmp_path, capsys):
     _, out = wave(al, capsys, run, briefs, "--wave", "3")
     assert "wave: 3" in out
     assert state(xs, run).row("W1")["last_wave"] == 3
+
+
+@pytest.mark.parametrize(
+    "lanes_pin, want",
+    [(None, "lanes: W1,W2,W3,W4\n"), ("-W2", "lanes: W1,W3,W4\n")],
+)
+def test_add_lane_keeps_the_default_set_when_lanes_is_empty_or_exclusions_only(
+    al, sc, xs, tmp_path, capsys, lanes_pin, want
+):
+    lanes = [
+        lane("W1", "white-box", 1, "high", 90),
+        lane("W2", "white-box", 2, "med", 50),
+        lane("W3", "white-box", 3, "low", 10),
+        lane("W4", "optional", 4, "none", 0, cov="open"),
+    ]
+    run, briefs = make_run(
+        tmp_path, sc, lanes, black_box=0, white_box=2, lanes_pin=lanes_pin
+    )
+    init(al, capsys, run, briefs)
+    rc, _, err = call(al, capsys, "add-lane", run, "W4", "--briefs", briefs)
+    assert rc == 0, err
+    pin = (run / "PIN.md").read_text()
+    assert want in pin and pin.count("lanes:") == 1
+    assert state(xs, run).row("W4")["tier"] == "none"
+    wave(al, capsys, run, briefs)  # the whole set is still allocatable

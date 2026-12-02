@@ -143,16 +143,16 @@ def draft_status(drafts_dir, issues):
 
 
 def attempts(run, draft):
-    """How often the draft was submitted: most progress rows one (runner, variant) has, any cycle."""
-    counts = {}
+    """How often the draft was submitted: most distinct jobs one (runner, variant) has, any cycle."""
+    jobs = {}
     for cdir in xr.cycle_dirs(run):
         path = cdir / "gate" / "progress.tsv"
         if path.exists():
             for r in xs.parse_progress(xs.read_text(path, "progress.tsv")):
                 if r["draft"] == draft:
                     key = (r["runner"], r["variant"])
-                    counts[key] = counts.get(key, 0) + 1
-    return max(counts.values(), default=0)
+                    jobs.setdefault(key, set()).add(r["job"] or ("row", id(r)))
+    return max((len(j) for j in jobs.values()), default=0)
 
 
 # Subcommands

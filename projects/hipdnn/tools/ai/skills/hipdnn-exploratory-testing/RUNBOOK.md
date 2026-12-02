@@ -112,7 +112,8 @@ whole run (`resume` prints it), so cycle 2 does not restart at 1.
 2. Spawn one tester per allocated lane. Each packet holds [lanes/common.md](lanes/common.md), the lane brief, the lane's
    focus rows, its checkpoint, the known sources, `DECISIONS.md`, the cycle's `ENVELOPE.md` and `Deadline: <UTC>`
    (now plus `wave-time`). Black-box packets carry the public focus names only and `known-blackbox.md`.
-3. Record each tester: `xt_allocate.py lane-state <run-dir> <lane> testing --agent <agent-id> --deadline <UTC>`.
+3. Record each tester immediately after spawning it, before spawning the next:
+   `xt_allocate.py lane-state <run-dir> <lane> testing --agent <agent-id> --deadline <UTC>`.
 4. While testers run, answer `## Decisions needed` from data and log them in `DECISIONS.md`; take new questions to the
    user in the cycle report.
 5. When a tester returns, give its lane back: `xt_allocate.py lane-state <run-dir> <lane> idle` (clears `agent` and
@@ -138,7 +139,9 @@ Per lane that returned:
    against the brief's sections). Fix or reset what fails.
 2. `xt_gate.py drafts <run-dir> <lane>` lists ready drafts. For each, per runner and variant: submit it
    (`xt_runner.py submit ... --share orchestrator`), and track it with
-   `xt_gate.py progress <run-dir> <draft> <runner> <variant> queued|running|done --job <job>`. Fetch pending cells' jobs too.
+   `xt_gate.py progress <run-dir> <draft> <runner> <variant> queued|running|done --job <job>` (pass `--job` on every update).
+   Fetch pending cells' jobs too. Also submit again every draft that is `PENDING-DEVICE` from an earlier gate (timed out, or
+   awaiting its `error` retry), whether or not its lane was allocated in this wave.
    Wait at most `wave-time / 2`; drafts still waiting become `PENDING-DEVICE` and are gated in a later wave. Batch at most
    two lanes' drafts per job to keep latency short. After a fetch, `xt_gate.py verdict <lane> <draft> <outcomes.tsv>`
    prints the draft's combined outcome per arch; its `.listing` and `.collect` rows and the lane's `build` row count.
@@ -154,8 +157,10 @@ Per lane that returned:
    `progress ... queued` appends the retry). The second `error` writes a `CANDIDATES.md` row marked `not confirmed:` and
    reopens the cell; `skip` does that at once. Attempts are counted from `gate/progress.tsv` ([report.md](report.md) *Gate*).
 5. `xt_gate.py reconcile <run-dir> <runner>` for each runner; it compares the runner's list with the jobs of every cycle. An
-   `unlisted:` job means someone submitted outside `xt_runner.py`: stop and report it. Reconciled jobs become `reconciled`
-   in `gate/progress.tsv`.
+   `unlisted:` job that matches a `submit` of this runner counted as failed in this cycle (the submit's `xt_runner.py`
+   call failed, and its job time is within that call's window) is that failed submit's job: report it to the user as the
+   counted failed submit and continue. Any other `unlisted:` job means someone submitted outside `xt_runner.py`: stop and
+   report it. Reconciled jobs become `reconciled` in `gate/progress.tsv`.
 6. `xt_ledger.py known-blackbox $EVIDENCE/LEDGER.md <run-dir>/known-blackbox.md`.
 
 **Gate:** every ready draft is promoted, disposed or `PENDING-DEVICE`; `reconcile` is clean; `known-blackbox.md` is
@@ -184,9 +189,11 @@ Present the report; the user chooses:
 - **continue**: same pin, next cycle; set `STATUS` to `cycle <N+1> awaiting-envelope` and go to step 3. The cycle's first
   wave is the next wave of the run: `xt_state.py resume` names it once the envelope is in place.
 - **expand**: add lanes, optional lanes or runners, or raise slots or time; update `PIN.md`. New runners need `prepare` and
-  `smoke` (step 4) after their envelope. For each added lane, list it in `lanes:` of `PIN.md`, then
-  `xt_allocate.py add-lane <run-dir> <lane> --briefs <briefs> --repo <clone>`: it adds the `STATE.tsv` row with tier `none`
-  and quota 0 (rotation slots only) and leaves every other row alone. Then do the lane setup of steps 5.4 and 5.5 for it.
+  `smoke` (step 4) after their envelope. For each added lane run
+  `xt_allocate.py add-lane <run-dir> <lane> --briefs <briefs> --repo <clone>`: it appends the lane to `lanes:` of `PIN.md`
+  (an empty `lanes:` or exclusions only becomes the current default set minus exclusions plus the lane, as bare ids; do
+  not edit `lanes:` by hand), and adds the `STATE.tsv` row with tier `none` and quota 0 (rotation slots only), leaving
+  every other row alone. Then do the lane setup of steps 5.4 and 5.5 for it.
 - **stop**: `xt_ledger.py runs-append $EVIDENCE/RUNS.tsv --run <run-id> --head <head> [--since ...] --cycles <N> --lanes-worked
   <n> --findings <n>`, then set `STATUS` to `closed`.
 
@@ -206,8 +213,9 @@ A run is resumable from its files alone.
    `xt_state.py resume <run-dir> --live <agent-id>` once per live id.
 3. It prints `status`, `action`, `detail`, open queue and gate counts, and an `overrun: <lane> <reason>` line for each
    lane `testing` with an agent that is not live or past `deadline + grace`. Handle overruns first (step 8), then do the
-   printed action. `spawn-testers` means the wave was allocated but its testers were not (all) recorded: spawn the named
-   lanes' testers and record them (step 7.2 and 7.3). `allocate` and `begin-gate` name the run-wide wave. Every phase is
-   idempotent: repeat the interrupted one.
+   printed action. `spawn-testers` means the wave was allocated but its testers were not (all) recorded. For each named
+   lane, first look among the live agents of step 2 for one working that lane (its packet names the lane) and record it with
+   `lane-state ... testing --agent <agent-id> --deadline <UTC>`; spawn a tester (step 7.2 and 7.3) only when none is live.
+   `allocate` and `begin-gate` name the run-wide wave. Every phase is idempotent: repeat the interrupted one.
 
 **Gate:** the printed `action` is carried out; `STATUS` advances as in the step it belongs to.
