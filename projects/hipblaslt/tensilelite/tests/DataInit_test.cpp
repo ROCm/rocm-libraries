@@ -1344,6 +1344,11 @@ TEST_P(DataInitializationBatchedPointersTest, FollowBoundsCheckRunsAndProblems)
               "problem-size",
               std::vector<std::vector<size_t>>{
                   {64, 48, 3, 40}, {32, 24, 5, 16}, {64, 48, 3, 40}, {64, 48, 5, 40}});
+    // Universal pointer-array kernels consume the cached tables when bounds checking is off.
+    auto const batchMode = GetParam() == BoundsCheckMode::Disable
+                               ? ContractionProblemGemm::BATCHMODE::POINTER_ARRAY
+                               : ContractionProblemGemm::BATCHMODE::STRIDED;
+    setOption(args, "batch-mode", static_cast<int>(batchMode));
     setOption(args, "bounds-check", GetParam());
     setOption(args, "verify-upload-skip", true);
 
@@ -1355,6 +1360,7 @@ TEST_P(DataInitializationBatchedPointersTest, FollowBoundsCheckRunsAndProblems)
     for(size_t k = 0; k < factory.problems().size(); k++)
     {
         auto const& problem = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[k]);
+        ASSERT_EQ(problem.batchMode(), batchMode);
         ASSERT_EQ(problem.batchIndices().size(), 1u);
         auto const   batchIndex = problem.batchIndices()[0];
         size_t const batchCount = problem.batchSize(0);
