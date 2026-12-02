@@ -166,7 +166,8 @@ TEST_P(TestMiopenUnaryActivationPlanBuilderFlatModes,
     EXPECT_FALSE(_planBuilder.isApplicable(*_dummyHandle, graph));
 }
 
-// Executes an Identity plan up to the span check; the check throws before MIOpen is called.
+// Null and overlapping buffers throw at the span check, before MIOpen is called; buffers that
+// only touch pass the check and run.
 TEST_F(TestMiopenUnaryActivationPlanBuilder, ExecuteRejectsNullOrOverlappingFlatBuffers)
 {
     const std::vector<int64_t> dims = {8, 4};
