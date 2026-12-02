@@ -65,6 +65,7 @@
 "cases/for_errors_step": "ERROR kernel code: for_errors_step.lua:1: bad 'for' step (number expected, got table)\nstack traceback:\n\tfor_errors_step.lua:1: in main chunk\n",
 "cases/for_float_step_zero": "ERROR kernel code: for_float_step_zero.lua:1: 'for' step is zero\nstack traceback:\n\tfor_float_step_zero.lua:1: in main chunk\n",
 "cases/for_loops": "[for_loops.lua:12] 1 2 3 3 2 1 1.0 1.5 2.0 9223372036854775805 9223372036854775806 9223372036854775807 -9223372036854775808 -9223372036854775807 -9223372036854775806 1 2 3 3 2 1 2 3 2.0 3.0\nOK\n",
+"cases/for_nan": "[for_nan.lua:5] 100\nOK\n",
 "cases/for_step_zero": "ERROR kernel code: for_step_zero.lua:1: 'for' step is zero\nstack traceback:\n\tfor_step_zero.lua:1: in main chunk\n",
 "cases/for_steps": "[for_steps.lua:8] 1 4 7 10 10 6 2 0 25 50 75 100 -5 -12 -19 1 0.5 1.25 2.0\nOK\n",
 "cases/getmetatable_string": "[getmetatable_string.lua:1] true\tX\nOK\n",

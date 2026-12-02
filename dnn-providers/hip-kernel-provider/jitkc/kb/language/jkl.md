@@ -180,7 +180,7 @@ The tests in `tests/jkl` run in CTest (`-L nogpu`):
 
 | Test | Checks |
 |---|---|
-| `jitkc_jkl_semantics` | 212 cases (`tests/jkl/cases/semantics.cases`: errors and their names, tracebacks, lines of multi-line expressions, numbers, strings, metamethods, closures, sort ties, syntax errors, budgets) against the outputs Lua 5.4.7 gave (`semantics.expected`) |
+| `jitkc_jkl_semantics` | 213 cases (`tests/jkl/cases/semantics.cases`: errors and their names, tracebacks, lines of multi-line expressions, numbers, strings, metamethods, closures, sort ties, syntax errors, budgets) against the outputs Lua 5.4.7 gave (`semantics.expected`) |
 | `jitkc_jkl_unit` | memory accounting and the cap, a close that frees everything (cycles included), the step budget, the recursion and nesting limits, the iteration order, states on several threads, recovery after errors |
 | `jitkc_jkl_differential` | while the vendored Lua is in the tree: every kernel and std path of every descriptor on every target, and the cases, through `tests/jkl/mock_front.cpp` (the front end's sandbox with recording stand-ins for the builder) built against jkl and against Lua |
 

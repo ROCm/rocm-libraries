@@ -255,6 +255,7 @@ int valueTostring(lua_State* l)
 
 int bodyCall(lua_State* l, int fn, int nargs)
 {
+    luaL_checkstack(l, 2, "mock: body call");
     const int top = lua_gettop(l) - nargs;
     lua_pushvalue(l, fn);
     lua_insert(l, top + 1);
@@ -272,6 +273,7 @@ int bFor(lua_State* l)
     {
         ncarried = static_cast<int>(luaL_len(l, 4));
     }
+    luaL_checkstack(l, ncarried + 2, "mock: carried values");
     pushValue(l);
     for(int i = 0; i < ncarried; ++i)
     {
@@ -305,6 +307,7 @@ int bIf(lua_State* l)
         ne = bodyCall(l, 3, 0);
         lua_pop(l, ne);
     }
+    luaL_checkstack(l, nt + 1, "mock: if results");
     for(int i = 0; i < nt; ++i)
     {
         pushValue(l);
@@ -340,6 +343,7 @@ int bFunc(lua_State* l)
     lua_getfield(l, 1, "body");
     luaL_checktype(l, -1, LUA_TFUNCTION);
     const int body = lua_gettop(l);
+    luaL_checkstack(l, np + 2, "mock: func params");
     for(int i = 0; i < np; ++i)
     {
         pushValue(l);

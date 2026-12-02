@@ -1905,7 +1905,13 @@ State::Flow State::execNumFor(const Stat* s, Frame& f)
     {
         runError("'for' step is zero");
     }
-    while(st > 0 ? i <= lim : lim <= i)
+    // The loop is skipped when the limit is past the start, and continues while the index has not passed the
+    // limit (with a NaN limit or step these are not complements: the body runs once).
+    if(0 < st ? lim < i : i < lim)
+    {
+        return Flow::NORMAL;
+    }
+    for(;;)
     {
         declareLocal(f, var, Value::number(i));
         const Flow r = exec(s->blocks[0], f);
@@ -1919,6 +1925,10 @@ State::Flow State::execNumFor(const Stat* s, Frame& f)
         }
         step();
         i += st;
+        if(!(0 < st ? i <= lim : lim <= i))
+        {
+            break;
+        }
     }
     return Flow::NORMAL;
 }
