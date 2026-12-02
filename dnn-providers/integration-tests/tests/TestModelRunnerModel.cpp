@@ -6,13 +6,16 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -28,6 +31,7 @@
 #include "model-runner/Generator.hpp"
 #include "model-runner/Model.hpp"
 #include "model-runner/ModelLoader.hpp"
+#include "model-runner/Positions.hpp"
 #include "model-runner/ShapeExpr.hpp"
 #include "model-runner/Tiers.hpp"
 #include "model-runner/detail/ShapesGenerator.hpp"
@@ -1249,6 +1253,10 @@ struct ShapesRun
 {
     std::vector<mr::Case> cases;
     std::vector<std::string> phases;
+    // The run-time tier of each case.
+    std::vector<std::size_t> tiers;
+    // The case count at each early tier end.
+    std::vector<std::size_t> tierEnds;
     std::vector<std::string> neverFit;
     std::string err;
 };
@@ -1258,25 +1266,65 @@ ShapesRun runShapes(const mr::Model& model, const mr::Case& base)
     ShapesRun run;
     ::testing::internal::CaptureStderr();
     const auto generator = mr::makeGenerator(mr::SHAPES_AT_BASE, model, base);
+    mr::TierCursor cursor(model.tierCounts);
     mr::Case c;
-    while(run.cases.size() < 1000 && generator->next(c))
+    while(run.cases.size() < 1000)
     {
-        run.cases.push_back(c);
-        run.phases.emplace_back(generator->phase());
+        if(generator->next(c))
+        {
+            run.cases.push_back(c);
+            run.phases.emplace_back(generator->phase());
+            run.tiers.push_back(cursor.tier());
+            cursor.advance();
+            continue;
+        }
+        if(!generator->tierEnded() || !cursor.endTier())
+        {
+            break;
+        }
+        run.tierEnds.push_back(run.cases.size());
     }
     run.neverFit = generator->neverFit();
     run.err = ::testing::internal::GetCapturedStderr();
     return run;
 }
 
-std::size_t tierAt(const mr::Model& model, std::size_t position)
+// The run-time tier of the case at `position`, or 4 past the last case.
+std::size_t tierAt(const ShapesRun& run, std::size_t position)
 {
-    std::size_t t = 0;
-    while(t + 1 < model.tierCounts.size() && position >= model.tierCounts[t])
-    {
-        ++t;
-    }
-    return t;
+    return position < run.tiers.size() ? run.tiers[position] : 4;
+}
+
+// The cases that a run of one tier visits, their indices in the run, and the runner's stderr.
+struct ListedRun
+{
+    std::vector<mr::Case> cases;
+    std::vector<std::uint64_t> indices;
+    std::string err;
+};
+
+ListedRun listTier(mr::CaseGenerator& generator,
+                   const mr::Model& model,
+                   std::size_t tier,
+                   bool increment,
+                   const std::filesystem::path& reportDir = {})
+{
+    ListedRun run;
+    std::ostringstream err;
+    mr::forEachGenerated(generator,
+                         "unit",
+                         model.tierCounts,
+                         tier,
+                         mr::tierRange(model.tierCounts, mr::TIER_NAMES[tier], increment),
+                         reportDir,
+                         err,
+                         [&](std::uint64_t j, const mr::Case& c) {
+                             run.indices.push_back(j);
+                             run.cases.push_back(c);
+                             return true;
+                         });
+    run.err = err.str();
+    return run;
 }
 
 std::string valueAt(const mr::Model& model, const mr::Case& c, const std::string& axis)
@@ -1346,7 +1394,7 @@ TEST(TestModelRunnerShapesGenerator, KeepsNonShapeAxesAtTheBaseWithinTheCeilingW
                 EXPECT_EQ(c[a], base[a]) << axis;
             }
             EXPECT_LE(static_cast<std::uint64_t>(mr::caseCost(model, c)),
-                      model.costLimits[tierAt(model, p)])
+                      model.costLimits[tierAt(run, p)])
                 << p;
             EXPECT_TRUE(seen.insert(mr::caseKeyOf(model, c)).second) << p;
         }
@@ -1360,17 +1408,17 @@ TEST(TestModelRunnerShapesGenerator, EachValueComesFirstInTheTierWhoseCeilingAdm
 {
     const mr::Model model = mr::parseModel(shapesModel(), "unit");
     const ShapesRun run = runShapes(model, model.baseCase());
-    EXPECT_EQ(tierAt(model, firstWith(model, run, "heads", "few")), 0u);
-    EXPECT_EQ(tierAt(model, firstWith(model, run, "heads", "one")), 0u);
-    EXPECT_EQ(tierAt(model, firstWith(model, run, "size_class", "large")), 1u);
-    EXPECT_EQ(tierAt(model, firstWith(model, run, "size_class", "huge")), 2u);
+    EXPECT_EQ(tierAt(run, firstWith(model, run, "heads", "few")), 0u);
+    EXPECT_EQ(tierAt(run, firstWith(model, run, "heads", "one")), 0u);
+    EXPECT_EQ(tierAt(run, firstWith(model, run, "size_class", "large")), 1u);
+    EXPECT_EQ(tierAt(run, firstWith(model, run, "size_class", "huge")), 2u);
     EXPECT_EQ(firstWith(model, run, "heads", "lots"), run.cases.size());
-    ASSERT_GT(run.cases.size(), 24u);
-    for(std::size_t p = 0; p < 24; ++p)
+    ASSERT_GT(run.cases.size(), 28u);
+    for(std::size_t p = 0; p < 28; ++p)
     {
         EXPECT_EQ(run.phases[p], "values") << p;
     }
-    EXPECT_EQ(run.phases[24], "pairs");
+    EXPECT_EQ(run.phases[28], "pairs");
     EXPECT_THAT(run.err,
                 AllOf(HasSubstr("shape values: context dtype+dtype_out=bf16+bf16 cases 4\n"),
                       HasSubstr("shape values: context dtype+dtype_out=fp32+fp32 cases 5\n"),
@@ -1389,7 +1437,7 @@ TEST(TestModelRunnerShapesGenerator, ContextPassesRunInOrderBeforeThePairStep)
     std::vector<std::string> contexts;
     for(std::size_t p = 0; p < run.cases.size(); ++p)
     {
-        if(run.phases[p] == "values")
+        if(run.phases[p] == "values" && run.tiers[p] == 0)
         {
             EXPECT_EQ(contexts.size(), p);
             contexts.push_back(valueAt(model, run.cases[p], "heads"));
@@ -1535,6 +1583,52 @@ TEST(TestModelRunnerShapesGenerator, ValueThatNeverFitsIsReportedAndWritten)
     EXPECT_FALSE(std::filesystem::exists(dir / "shapes-never-fit.txt"));
     ASSERT_TRUE(mr::detail::writeNeverFitReport(dir, run.neverFit));
     EXPECT_EQ(readBytes(dir / "shapes-never-fit.txt"), "size_class huge 128 100\n");
+
+    const std::filesystem::path runDir = scratch.path() / "run";
+    const auto generator = mr::makeGenerator(mr::SHAPES_AT_BASE, model, model.baseCase());
+    ::testing::internal::CaptureStderr();
+    const ListedRun listed = listTier(*generator, model, 3, false, runDir);
+    ::testing::internal::GetCapturedStderr();
+    EXPECT_EQ(listed.cases, run.cases);
+    EXPECT_EQ(readBytes(runDir / "shapes-never-fit.txt"), "size_class huge 128 100\n");
+}
+
+TEST(TestModelRunnerShapesGenerator, LastNeverFitLineOfAValueMatchesTheFile)
+{
+    std::string keys = SHAPE_KEYS;
+    replaceOnce(keys, "shape_contexts: [dtype_out]", "shape_contexts: [heads]");
+    replaceOnce(keys,
+                "limits: {quick: 32, standard: 64, comprehensive: 512, full: 2048}",
+                "limits: {quick: 8, standard: 8, comprehensive: 8, full: 100}");
+    const mr::Model model = mr::parseModel(shapesModel(keys), "unit");
+    const ShapesRun run = runShapes(model, model.baseCase());
+    EXPECT_EQ(run.neverFit,
+              (std::vector<std::string>{"size_class huge 128 100", "size_class large 128 100"}));
+    const std::string prefix = "shape value never fits: ";
+    EXPECT_EQ(occurrences(run.err, prefix), 4u);
+    std::map<std::string, std::string> last;
+    std::istringstream lines(run.err);
+    for(std::string line; std::getline(lines, line);)
+    {
+        if(line.rfind(prefix, 0) != 0)
+        {
+            continue;
+        }
+        std::istringstream words(line.substr(prefix.size()));
+        std::string setting;
+        std::string value;
+        std::string skip;
+        std::string cost;
+        std::string limit;
+        words >> setting >> value >> skip >> skip >> cost >> skip >> skip >> limit;
+        last[setting + " " + value] = cost + " " + limit;
+    }
+    std::vector<std::string> fromErr;
+    for(const auto& [name, rest] : last)
+    {
+        fromErr.push_back(name + " " + rest);
+    }
+    EXPECT_EQ(fromErr, run.neverFit);
 }
 
 TEST(TestModelRunnerShapesGenerator, NarrowRulesRemoveTheValuesTheyForbid)
@@ -1554,5 +1648,276 @@ TEST(TestModelRunnerShapesGenerator, NarrowRulesRemoveTheValuesTheyForbid)
     for(const mr::Case& c : run.cases)
     {
         EXPECT_EQ(mr::firstViolatedRule(narrowed, c), -1) << mr::caseValues(model, c);
+    }
+}
+
+TEST(TestModelRunnerShapesGenerator, TiersEndAtRunTimeAndEveryRunSharesThePrefix)
+{
+    const mr::Model model = mr::parseModel(
+        shapesModel(SHAPE_KEYS, "{quick: 100, standard: 200, comprehensive: 300, full: 400}"),
+        "unit");
+    const mr::Case base = model.baseCase();
+    const ShapesRun run = runShapes(model, base);
+    ASSERT_EQ(run.tierEnds.size(), 3u);
+    EXPECT_GT(run.tierEnds[0], 0u);
+    EXPECT_LT(run.tierEnds[0], 100u);
+    for(std::size_t p = 0; p < run.cases.size(); ++p)
+    {
+        EXPECT_LE(static_cast<std::uint64_t>(mr::caseCost(model, run.cases[p])),
+                  model.costLimits[run.tiers[p]])
+            << p;
+    }
+    EXPECT_EQ(tierAt(run, firstWith(model, run, "size_class", "large")), 1u);
+
+    ::testing::internal::CaptureStderr();
+    for(std::size_t t = 0; t < 4; ++t)
+    {
+        SCOPED_TRACE(t);
+        const auto below = static_cast<std::size_t>(std::count_if(
+            run.tiers.begin(), run.tiers.end(), [&](std::size_t u) { return u < t; }));
+        const std::size_t upTo
+            = below + static_cast<std::size_t>(std::count(run.tiers.begin(), run.tiers.end(), t));
+        const auto generator = mr::makeGenerator(mr::SHAPES_AT_BASE, model, base);
+        const ListedRun all = listTier(*generator, model, t, false);
+        const auto first = run.cases.begin();
+        EXPECT_EQ(all.cases,
+                  std::vector<mr::Case>(first, first + static_cast<std::ptrdiff_t>(upTo)));
+        const auto again = mr::makeGenerator(mr::SHAPES_AT_BASE, model, base);
+        const ListedRun increment = listTier(*again, model, t, true);
+        EXPECT_EQ(increment.cases,
+                  std::vector<mr::Case>(first + static_cast<std::ptrdiff_t>(t == 0 ? 0 : below),
+                                        first + static_cast<std::ptrdiff_t>(upTo)));
+        if(!increment.indices.empty())
+        {
+            EXPECT_EQ(increment.indices.front(), 0u);
+        }
+        if(t == 0)
+        {
+            const std::string at = std::to_string(run.tierEnds[0]);
+            EXPECT_EQ(all.err,
+                      "shortfall: generator unit ends tier quick at position " + at + " with " + at
+                          + " of its 100 cases\n");
+        }
+    }
+    ::testing::internal::GetCapturedStderr();
+}
+
+TEST(TestModelRunnerShapesGenerator, HigherTiersGrowValuesAndPairs)
+{
+    std::string keys = SHAPE_KEYS;
+    replaceOnce(keys, "shape_contexts: [dtype_out]\n", "");
+    const mr::Model model = mr::parseModel(
+        shapesModel(keys, "{quick: 100, standard: 200, comprehensive: 300, full: 400}"), "unit");
+    const ShapesRun run = runShapes(model, model.baseCase());
+    const std::size_t large = firstWith(model, run, "size_class", "large");
+    ASSERT_LT(large, run.cases.size());
+    EXPECT_EQ(tierAt(run, large), 1u);
+    EXPECT_EQ(valueAt(model, run.cases[large], "heads"), "one");
+
+    std::size_t firstBig = run.cases.size();
+    std::set<std::string> grownPairs;
+    for(std::size_t p = 0; p < run.cases.size(); ++p)
+    {
+        const mr::Case& c = run.cases[p];
+        if(valueAt(model, c, "size_class") != "large" || valueAt(model, c, "heads") != "many")
+        {
+            continue;
+        }
+        firstBig = std::min(firstBig, p);
+        EXPECT_EQ(run.tiers[p], 2u) << p;
+        if(run.phases[p] == "pairs")
+        {
+            grownPairs.insert(valueAt(model, c, "dtype") + "+" + valueAt(model, c, "dtype_out"));
+        }
+    }
+    ASSERT_LT(firstBig, run.cases.size());
+    EXPECT_EQ(run.phases[firstBig], "values");
+    EXPECT_EQ(grownPairs,
+              (std::set<std::string>{"bf16+fp32", "fp16+bf16", "fp32+bf16", "fp32+fp32"}));
+}
+
+namespace
+{
+
+// Gives position p as the case {p}. Ends the tiers in `ends` after the given count of their own
+// cases, and ends the list after `total` cases.
+class TierEndingGenerator final : public mr::CaseGenerator
+{
+public:
+    TierEndingGenerator(const mr::TierCounts& counts,
+                        std::map<std::size_t, std::uint64_t> ends,
+                        std::uint64_t total,
+                        std::vector<std::string> lines = {})
+        : _cursor(counts)
+        , _ends(std::move(ends))
+        , _total(total)
+        , _neverFit(std::move(lines))
+    {
+    }
+
+    bool next(mr::Case& out) override
+    {
+        _tierEnded = false;
+        const auto end = _ends.find(_cursor.tier());
+        if(_emitted < _total && end != _ends.end() && _cursor.used() == end->second)
+        {
+            _tierEnded = _cursor.endTier();
+            return false;
+        }
+        if(_emitted == _total)
+        {
+            return false;
+        }
+        out = {static_cast<int>(_emitted++)};
+        _cursor.advance();
+        return true;
+    }
+
+    bool tierEnded() const override
+    {
+        return _tierEnded;
+    }
+
+    std::vector<std::string> neverFit() const override
+    {
+        return _neverFit;
+    }
+
+private:
+    mr::TierCursor _cursor;
+    std::map<std::size_t, std::uint64_t> _ends;
+    std::uint64_t _total;
+    std::vector<std::string> _neverFit;
+    std::uint64_t _emitted = 0;
+    bool _tierEnded = false;
+};
+
+struct PositionRun
+{
+    std::vector<int> values;
+    std::vector<std::uint64_t> indices;
+    std::string err;
+};
+
+PositionRun runPositions(mr::CaseGenerator& generator,
+                         const mr::TierCounts& counts,
+                         std::size_t tier,
+                         bool increment,
+                         std::uint64_t extra = 0,
+                         const std::filesystem::path& reportDir = {})
+{
+    PositionRun out;
+    mr::PositionRange range = mr::tierRange(counts, mr::TIER_NAMES[tier], increment);
+    range.end += extra;
+    std::ostringstream err;
+    mr::forEachGenerated(generator,
+                         "unit",
+                         counts,
+                         tier,
+                         range,
+                         reportDir,
+                         err,
+                         [&](std::uint64_t j, const mr::Case& c) {
+                             out.indices.push_back(j);
+                             out.values.push_back(c[0]);
+                             return true;
+                         });
+    out.err = err.str();
+    return out;
+}
+
+std::vector<int> numbers(int first, int last)
+{
+    std::vector<int> out;
+    for(int v = first; v < last; ++v)
+    {
+        out.push_back(v);
+    }
+    return out;
+}
+
+} // namespace
+
+TEST(TestModelRunnerTierCursor, EachTierEndsAtItsOwnCountOrWhenEnded)
+{
+    mr::TierCursor cursor({3, 5, 5, 9});
+    std::vector<std::size_t> tiers;
+    std::vector<bool> filled;
+    for(int p = 0; p < 10; ++p)
+    {
+        tiers.push_back(cursor.tier());
+        filled.push_back(cursor.advance());
+    }
+    EXPECT_EQ(tiers, (std::vector<std::size_t>{0, 0, 0, 1, 1, 3, 3, 3, 3, 3}));
+    EXPECT_EQ(
+        filled,
+        (std::vector<bool>{false, false, true, false, true, false, false, false, true, false}));
+
+    mr::TierCursor early({3, 5, 5, 9});
+    early.advance();
+    EXPECT_TRUE(early.endTier());
+    EXPECT_EQ(early.tier(), 1u);
+    EXPECT_EQ(early.used(), 0u);
+    EXPECT_EQ(early.share(), 2u);
+    EXPECT_TRUE(early.endTier());
+    EXPECT_EQ(early.tier(), 3u);
+    EXPECT_EQ(early.share(), 4u);
+    EXPECT_FALSE(early.endTier());
+    EXPECT_EQ(early.tier(), 3u);
+}
+
+TEST(TestModelRunnerGeneratedRun, RunsFollowTheTierEndsOfTheGenerator)
+{
+    const mr::TierCounts counts = {3, 6, 10, 15};
+    {
+        SCOPED_TRACE("a generator that ends no tier");
+        const auto run = [&](std::size_t tier, bool increment, std::uint64_t extra = 0) {
+            TierEndingGenerator generator(counts, {}, 100);
+            return runPositions(generator, counts, tier, increment, extra);
+        };
+        EXPECT_EQ(run(0, false).values, numbers(0, 3));
+        EXPECT_EQ(run(1, false).values, numbers(0, 6));
+        EXPECT_EQ(run(1, true).values, numbers(3, 6));
+        EXPECT_EQ(run(1, true).indices, (std::vector<std::uint64_t>{0, 1, 2}));
+        EXPECT_EQ(run(3, false).values, numbers(0, 15));
+        EXPECT_EQ(run(0, false, 2).values, numbers(0, 5));
+        EXPECT_EQ(run(2, true, 3).values, numbers(6, 13));
+        EXPECT_EQ(run(1, false).err, "");
+        TierEndingGenerator shortList(counts, {}, 4);
+        const PositionRun cut = runPositions(shortList, counts, 1, false);
+        EXPECT_EQ(cut.values, numbers(0, 4));
+        EXPECT_EQ(cut.err, "shortfall: generator unit gives 4 cases; the run needs 6\n");
+    }
+    {
+        SCOPED_TRACE("a generator that ends quick after 2 cases and standard after 1");
+        const auto run = [&](std::size_t tier, bool increment, std::uint64_t extra = 0) {
+            TierEndingGenerator generator(counts, {{0, 2}, {1, 1}}, 100);
+            return runPositions(generator, counts, tier, increment, extra);
+        };
+        const std::string quickEnd
+            = "shortfall: generator unit ends tier quick at position 2 with 2 of its 3 cases\n";
+        const std::string standardEnd
+            = "shortfall: generator unit ends tier standard at position 3 with 1 of its 3 cases\n";
+        EXPECT_EQ(run(0, false).values, numbers(0, 2));
+        EXPECT_EQ(run(0, false).err, quickEnd);
+        EXPECT_EQ(run(1, false).values, numbers(0, 3));
+        EXPECT_EQ(run(1, false).err, quickEnd + standardEnd);
+        EXPECT_EQ(run(1, true).values, numbers(2, 3));
+        EXPECT_EQ(run(1, true).indices, (std::vector<std::uint64_t>{0}));
+        EXPECT_EQ(run(2, true).values, numbers(3, 7));
+        EXPECT_EQ(run(3, false).values, numbers(0, 12));
+        EXPECT_EQ(run(3, true).values, numbers(7, 12));
+        EXPECT_EQ(run(0, false, 2).values, numbers(0, 5));
+    }
+    {
+        SCOPED_TRACE("never-fit lines go to the report directory");
+        auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectoryUnder(
+            hipdnn_data_sdk::utilities::getCurrentExecutableDirectory(), "model_runner_generated");
+        TierEndingGenerator withLines(counts, {}, 100, {"heads lots 7 9"});
+        runPositions(withLines, counts, 0, false, 0, scratch.path() / "lines");
+        EXPECT_EQ(readBytes(scratch.path() / "lines" / "shapes-never-fit.txt"), "heads lots 7 9\n");
+        TierEndingGenerator noLines(counts, {}, 100);
+        runPositions(noLines, counts, 0, false, 0, scratch.path() / "none");
+        EXPECT_FALSE(std::filesystem::exists(scratch.path() / "none" / "shapes-never-fit.txt"));
     }
 }

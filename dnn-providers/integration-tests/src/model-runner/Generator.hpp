@@ -3,13 +3,18 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <functional>
 #include <memory>
+#include <ostream>
 #include <string>
 #include <vector>
 
 #include "model-runner/Coverage.hpp"
 #include "model-runner/Model.hpp"
+#include "model-runner/Positions.hpp"
 
 namespace hipdnn_integration_tests::model_runner
 {
@@ -22,6 +27,13 @@ public:
 
     // Writes the next case to `out`. Returns false when the list has no more cases.
     virtual bool next(Case& out) = 0;
+
+    // True after next() returns false when only the current tier has no more cases. The tiers
+    // follow TierCursor. The next call of next() gives the first case of the next tier.
+    virtual bool tierEnded() const
+    {
+        return false;
+    }
 
     // Name of the step that produced the last case; empty for a generator with one step.
     virtual const char* phase() const
@@ -49,7 +61,10 @@ inline constexpr const char* SETTINGS_STEPWISE_NEAR_BASE = "settings_stepwise_ne
 
 // The name of the generator that changes only the shape axes and keeps every other axis at the
 // base. It first takes each shape value once per shape context value, then covers pairs of shape
-// values. Each case stays within the cost limit of its tier. The list ends when no open pair fits.
+// values. Each case stays within the cost limit of its tier. Each tier above quick runs both
+// steps again under its larger limit. A value or pair that had to shrink to fit the tier below
+// then gets a larger case. A tier ends when no other case fits, and the next tier starts at once.
+// The list ends with the full tier.
 inline constexpr const char* SHAPES_AT_BASE = "shapes_at_base";
 
 // The settings_stepwise_near_base generator. Goes through the tiers quick, standard, comprehensive
@@ -76,5 +91,22 @@ std::unique_ptr<CaseGenerator> makeGenerator(const std::string& name,
                                              const Model& model,
                                              const Case& base,
                                              int maxChanges = 3);
+
+// Runs `generator` from position 0 and calls `visit` with each case of `range` and its index j
+// in the range. `range` holds positions of tier `tier` of `counts`, as tierRange gives them. A
+// range that starts after position 0 starts where the tier starts at run time. The run stops
+// after range.end - range.begin cases, when `visit` returns false, or when the generator ends.
+// A range that fits in the tier's positions also stops at the end of the tier.
+// Writes a shortfall line to `err` for a tier that the generator ends early and for a generator
+// that ends before the run does. With a non-empty `reportDir`, then writes the generator's
+// never-fit values there (writeNeverFitReport).
+void forEachGenerated(CaseGenerator& generator,
+                      const std::string& name,
+                      const TierCounts& counts,
+                      std::size_t tier,
+                      const PositionRange& range,
+                      const std::filesystem::path& reportDir,
+                      std::ostream& err,
+                      const std::function<bool(std::uint64_t, const Case&)>& visit);
 
 } // namespace hipdnn_integration_tests::model_runner

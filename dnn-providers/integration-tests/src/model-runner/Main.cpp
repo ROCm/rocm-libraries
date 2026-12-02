@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -18,6 +19,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -41,7 +43,6 @@
 #include "model-runner/Verdict.hpp"
 #include "model-runner/bench/PeakMemory.hpp"
 #include "model-runner/detail/CaseBuilder.hpp"
-#include "model-runner/detail/ShapesGenerator.hpp"
 #include "model-runner/detail/Yaml.hpp"
 
 namespace mr = hipdnn_integration_tests::model_runner;
@@ -509,6 +510,12 @@ int runBenchmark(const Options& options)
     return EXIT_SUCCESS;
 }
 
+std::size_t tierIndexOf(std::string_view tier)
+{
+    const auto at = std::find(mr::TIER_NAMES.begin(), mr::TIER_NAMES.end(), tier);
+    return static_cast<std::size_t>(at - mr::TIER_NAMES.begin());
+}
+
 void writeRow(std::ostream& out, const mr::Model& model, const mr::Case& c, const std::string& pin)
 {
     const std::uint64_t key = mr::caseKeyOf(model, c);
@@ -538,34 +545,24 @@ void forEachSelected(
     {
         const std::unique_ptr<mr::CaseGenerator> generator
             = mr::makeGenerator(options.generator, model, base, options.maxChanges);
-        mr::Case c;
-        for(std::uint64_t p = 0; p < generated.end; ++p)
-        {
-            if(!generator->next(c))
-            {
-                std::cerr << "shortfall: generator " << options.generator << " gives " << p
-                          << " cases; the run needs " << generated.end << "\n";
-                break;
-            }
-            if(p < generated.begin)
-            {
-                continue;
-            }
-            const std::uint64_t j = p - generated.begin;
-            if(selection.pastEnd(j))
-            {
-                break;
-            }
-            if(selection.selects(j))
-            {
-                visit(j, c, "");
-            }
-        }
-        if(!options.reportDir.empty()
-           && !mr::detail::writeNeverFitReport(options.reportDir, generator->neverFit()))
-        {
-            std::cerr << "cannot write shapes-never-fit.txt in " << options.reportDir << "\n";
-        }
+        mr::forEachGenerated(*generator,
+                             options.generator,
+                             model.tierCounts,
+                             tierIndexOf(options.tier),
+                             generated,
+                             options.reportDir,
+                             std::cerr,
+                             [&](std::uint64_t j, const mr::Case& c) {
+                                 if(selection.pastEnd(j))
+                                 {
+                                     return false;
+                                 }
+                                 if(selection.selects(j))
+                                 {
+                                     visit(j, c, "");
+                                 }
+                                 return true;
+                             });
     }
     for(std::uint64_t j = generatedCount; j < sequence.size() && !selection.pastEnd(j); ++j)
     {

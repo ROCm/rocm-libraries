@@ -70,6 +70,8 @@ axes:
       - {id: shorter, usage: common}
       - {id: equal, usage: common}
       - {id: longer, usage: common}
+      - {id: q_short, usage: common, shapes_only: true}
+      - {id: kv_short, usage: common, shapes_only: true}
   - id: q_heads
     base: many
     values:
@@ -343,9 +345,9 @@ cost:
 rules:
   - id: D-REL-SEQ
     forbid:
-      - {seq_q: one, seq_kv: many, seq_q_vs_seq_kv: [equal, longer]}
-      - {seq_q: many, seq_kv: one, seq_q_vs_seq_kv: [shorter, equal]}
-      - {seq_q: one, seq_kv: one, seq_q_vs_seq_kv: [shorter, longer]}
+      - {seq_q: one, seq_kv: many, seq_q_vs_seq_kv: [equal, longer, q_short, kv_short]}
+      - {seq_q: many, seq_kv: one, seq_q_vs_seq_kv: [shorter, equal, q_short, kv_short]}
+      - {seq_q: one, seq_kv: one, seq_q_vs_seq_kv: [shorter, longer, q_short, kv_short]}
   - id: D-REL-HEAD-SHARING
     forbid:
       - {q_heads: one, k_head_sharing: [gqa, gqa_r2, gqa_r3, gqa_r5, gqa_r6, gqa_r12, gqa_r16, gqa_r24, gqa_r64, mqa]}
@@ -434,8 +436,8 @@ variables:
        gqa_r12: "H_q / 12", gqa_r16: "H_q / 16", gqa_r24: "H_q / 24", gqa_r64: "H_q / 64"}
   H_v_gqa: {by: k_heads_vs_v_heads, values: {equal: H_k, differ: "H_q / 2"}}
   H_v: {by: v_head_sharing, values: {mha: H_q, gqa: H_v_gqa, mqa: "1"}}
-  Sq_many: {by: seq_q_vs_seq_kv, values: {shorter: S_short, equal: S_many, longer: S_many}}
-  Skv_many: {by: seq_q_vs_seq_kv, values: {shorter: S_many, equal: S_many, longer: S_short}}
+  Sq_many: {by: seq_q_vs_seq_kv, values: {shorter: S_short, equal: S_many, longer: S_many, q_short: "17", kv_short: S_many}}
+  Skv_many: {by: seq_q_vs_seq_kv, values: {shorter: S_many, equal: S_many, longer: S_short, q_short: S_many, kv_short: "17"}}
   S_q: {by: seq_q, values: {one: "1", many: Sq_many}}
   S_kv: {by: seq_kv, values: {one: "1", many: Skv_many}}
   D_qk:

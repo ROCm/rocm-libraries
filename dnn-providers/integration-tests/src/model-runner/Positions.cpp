@@ -35,6 +35,47 @@ std::uint64_t parseCount(const std::string& text, const char* name)
 
 } // namespace
 
+TierCursor::TierCursor(const TierCounts& counts)
+    : _counts(counts)
+{
+    skipFilledTiers();
+}
+
+std::uint64_t TierCursor::share() const
+{
+    const std::uint64_t below = _tier == 0 ? 0 : _counts[_tier - 1];
+    return _counts[_tier] > below ? _counts[_tier] - below : 0;
+}
+
+bool TierCursor::advance()
+{
+    ++_used;
+    const bool filled = _used == share();
+    skipFilledTiers();
+    return filled;
+}
+
+bool TierCursor::endTier()
+{
+    if(_tier + 1 >= _counts.size())
+    {
+        return false;
+    }
+    ++_tier;
+    _used = 0;
+    skipFilledTiers();
+    return true;
+}
+
+void TierCursor::skipFilledTiers()
+{
+    while(_tier + 1 < _counts.size() && _used >= share())
+    {
+        ++_tier;
+        _used = 0;
+    }
+}
+
 PositionRange tierRange(const TierCounts& counts, std::string_view tier, bool increment)
 {
     for(std::size_t t = 0; t < TIER_NAMES.size(); ++t)

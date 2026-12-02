@@ -49,7 +49,15 @@ hipdnn_model_runner_tests --op sdpa_fwd --tier quick \
   generator. The default is `settings_stepwise_near_base`. `shapes_at_base` is the shapes
   generator. It needs `shape_axes` and `cost`. It prints `shape values:` and `shape pairs:` lines
   on stderr, and a `shape value never fits:` line for a value that no full-tier case can hold.
-  With `--report-dir` it also writes those values to `shapes-never-fit.txt`.
+  The line comes again when a smaller cost is found. The last line of a value holds the cost in
+  the file. With `--report-dir` it also writes those values to `shapes-never-fit.txt`. A run with
+  `--start` and `--count` stops the generator at its last position, so it reports only the values
+  found up to there.
+- A tier adds at most its count minus the count of the tier below. `shapes_at_base` ends a tier
+  sooner when no other case fits the tier's cost limit. The next tier then starts at the next
+  position, and the runner prints a `shortfall:` line for the tier. The end comes from the
+  generator at run time, so every run of the same model and base ends the tier at the same
+  position. `--increment` starts at that position.
 - `--list` prints the cases and runs nothing. `--list-file <path>` writes them to a file.
 - `--start S --count N` runs N positions from position S.
 - `--engine GPU_REF` runs the GPU reference as the engine under test.

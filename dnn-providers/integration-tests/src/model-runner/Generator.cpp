@@ -7,6 +7,7 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <ostream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -1382,6 +1383,56 @@ std::unique_ptr<CaseGenerator>
     throw std::invalid_argument(
         "unknown generator '" + name
         + "'; use settings_stepwise_near_base, shapes_at_base, plan or random");
+}
+
+void forEachGenerated(CaseGenerator& generator,
+                      const std::string& name,
+                      const TierCounts& counts,
+                      std::size_t tier,
+                      const PositionRange& range,
+                      const std::filesystem::path& reportDir,
+                      std::ostream& err,
+                      const std::function<bool(std::uint64_t, const Case&)>& visit)
+{
+    const std::uint64_t count = range.end - range.begin;
+    const std::uint64_t own = counts[tier] - (range.begin > 0 ? counts[tier - 1] : 0);
+    const bool pastTier = count > own;
+    TierCursor cursor(counts);
+    Case c;
+    for(std::uint64_t p = 0, j = 0; j < count && (pastTier || cursor.tier() <= tier);)
+    {
+        if(!generator.next(c))
+        {
+            const std::size_t ended = cursor.tier();
+            const std::uint64_t used = cursor.used();
+            const std::uint64_t share = cursor.share();
+            if(generator.tierEnded() && cursor.endTier())
+            {
+                err << "shortfall: generator " << name << " ends tier " << TIER_NAMES[ended]
+                    << " at position " << p << " with " << used << " of its " << share
+                    << " cases\n";
+                continue;
+            }
+            err << "shortfall: generator " << name << " gives " << p << " cases; the run needs "
+                << range.end << "\n";
+            break;
+        }
+        const std::size_t at = cursor.tier();
+        const bool filled = cursor.advance();
+        ++p;
+        if(range.begin > 0 && at < tier)
+        {
+            continue;
+        }
+        if(!visit(j++, c) || (!pastTier && at == tier && filled))
+        {
+            break;
+        }
+    }
+    if(!reportDir.empty() && !detail::writeNeverFitReport(reportDir, generator.neverFit()))
+    {
+        err << "cannot write shapes-never-fit.txt in " << reportDir.string() << "\n";
+    }
 }
 
 } // namespace hipdnn_integration_tests::model_runner

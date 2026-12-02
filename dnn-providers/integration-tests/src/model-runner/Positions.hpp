@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -22,6 +23,42 @@ struct PositionRange
 {
     std::uint64_t begin = 0;
     std::uint64_t end = 0;
+};
+
+// The tier of each generated position, from position 0. Tier t holds at most
+// counts[t] - counts[t - 1] positions of its own. A generator can end a tier sooner. The next tier
+// then starts at the next position. Positions past the full tier belong to the full tier.
+class TierCursor
+{
+public:
+    explicit TierCursor(const TierCounts& counts);
+
+    std::size_t tier() const
+    {
+        return _tier;
+    }
+
+    // Positions of the current tier so far.
+    std::uint64_t used() const
+    {
+        return _used;
+    }
+
+    // The most positions that the current tier can hold.
+    std::uint64_t share() const;
+
+    // Counts one position of the current tier. Returns true when the position fills the tier.
+    bool advance();
+
+    // Ends the current tier early. Returns false in the full tier, which does not end.
+    bool endTier();
+
+private:
+    void skipFilledTiers();
+
+    TierCounts _counts;
+    std::size_t _tier = 0;
+    std::uint64_t _used = 0;
 };
 
 // The positions of `tier`. With `increment`, only the positions that the tier below lacks.

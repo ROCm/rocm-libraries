@@ -93,6 +93,8 @@ struct ValueItem
     std::size_t value = 0;
     // The smallest cost of the item's case after a shrink that did not fit; 0 before.
     std::uint64_t minCost = 0;
+    // The cost of the item's case before the shrink; 0 before the first build.
+    std::int64_t rawCost = 0;
     bool done = false;
 };
 
@@ -102,6 +104,9 @@ struct Pass
     std::string value;
     Value context;
     std::uint64_t cases = 0;
+    // The index of the context setting in the span's shape settings and of its value, or -1.
+    int contextSetting = -1;
+    std::size_t contextValue = 0;
 };
 
 // The state of the tiers that share one set of settings.
@@ -128,6 +133,8 @@ struct Span
         state.assign(pairs->size(), 0);
         covered.assign(pairs->size(), false);
         minCost.assign(pairs->size(), 0);
+        rawCost.assign(pairs->size(), 0);
+        ceiling.assign(pairs->size(), 0);
         for(const auto& b : pairs->blocks())
         {
             for(std::uint64_t at = 0; at < b.size; ++at)
@@ -135,7 +142,11 @@ struct Span
                 const auto v = pairs->decode(b, at);
                 const Value fixed = joined(values[b.dims[0]][v[0]], values[b.dims[1]][v[1]]);
                 Case c;
-                state[b.offset + at] = builder.buildWithRetries(fixed, BuildLimits{}, 4, c) ? 1 : 0;
+                if(builder.buildWithRetries(fixed, BuildLimits{}, 4, c))
+                {
+                    state[b.offset + at] = 1;
+                    rawCost[b.offset + at] = caseCost(view, c);
+                }
             }
         }
         addItems(base);
@@ -320,7 +331,7 @@ struct Span
         }
         if(contexts.empty())
         {
-            passes.push_back({"none", "", {}, 0});
+            passes.push_back({"none", "", {}, 0, -1, 0});
             addPassItems(base, contexts, false);
             return;
         }
@@ -349,7 +360,8 @@ struct Span
                     const Value& context = values[idx(k)][i];
                     if(rank(i) == level)
                     {
-                        passes.push_back({settingName(idx(k)), valueName(context), context, 0});
+                        passes.push_back(
+                            {settingName(idx(k)), valueName(context), context, 0, k, i});
                         addPassItems(base, contexts, level > 0);
                     }
                 }
@@ -391,10 +403,16 @@ struct Span
     std::vector<bool> covered;
     // The smallest cost of the pair's case after a shrink that did not fit; 0 before.
     std::vector<std::uint64_t> minCost;
+    // The cost of the pair's case before the shrink.
+    std::vector<std::int64_t> rawCost;
+    // The ceiling under which the pair last got a case of its own; 0 before.
+    std::vector<std::uint64_t> ceiling;
     std::vector<Pass> passes;
     std::vector<ValueItem> items;
     std::size_t itemCursor = 0;
     bool valuesReported = false;
+    // 0 covers open pairs; 1 makes larger cases of covered pairs.
+    int sweep = 0;
     std::size_t block = 0;
     std::uint64_t local = 0;
 };
@@ -404,6 +422,7 @@ class ShapesGenerator final : public CaseGenerator
 public:
     ShapesGenerator(const Model& model, const Case& base)
         : _model(model)
+        , _cursor(model.tierCounts)
     {
         if(model.shapeAxes.empty() || !model.cost)
         {
@@ -424,11 +443,12 @@ public:
 
     bool next(Case& out) override
     {
+        _tierEnded = false;
         if(_ended)
         {
             return false;
         }
-        const std::size_t t = tierOf(_position);
+        const std::size_t t = _cursor.tier();
         if(t != _tier)
         {
             _tier = t;
@@ -438,25 +458,28 @@ public:
             }
             Span& s = *_spans[_span];
             s.itemCursor = 0;
+            s.sweep = 0;
             s.block = 0;
             s.local = 0;
         }
         Span& s = *_spans[_span];
         if(!nextValueCase(s, t, out) && !nextPairCase(s, t, out))
         {
-            for(std::size_t u = t; u < TIERS; ++u)
-            {
-                reportPairs(s, u);
-            }
-            _ended = true;
+            reportPairs(s, t);
+            _tierEnded = _cursor.endTier();
+            _ended = !_tierEnded;
             return false;
         }
-        ++_position;
-        if(_position == _model.tierCounts[t])
+        if(_cursor.advance())
         {
             reportPairs(s, t);
         }
         return true;
+    }
+
+    bool tierEnded() const override
+    {
+        return _tierEnded;
     }
 
     const char* phase() const override
@@ -476,24 +499,23 @@ public:
     }
 
 private:
-    std::size_t tierOf(std::uint64_t position) const
+    // True when the cost fits the ceiling of the tier below `t`. Every cost fits below quick.
+    bool fitsBelow(std::int64_t cost, std::size_t t) const
     {
-        for(std::size_t t = 0; t < TIERS; ++t)
-        {
-            if(position < _model.tierCounts[t])
-            {
-                return t;
-            }
-        }
-        return LAST_TIER;
+        return t == 0 || fits(cost, _model.costLimits[t - 1]);
     }
 
+    // Each item runs once per tier. An item with a case so far runs again only when its case
+    // before the shrink is above the ceiling of the tier below. Its new case must then be above
+    // that ceiling too.
     bool nextValueCase(Span& s, std::size_t t, Case& out)
     {
+        const std::uint64_t limit = _model.costLimits[t];
         for(; s.itemCursor < s.items.size(); ++s.itemCursor)
         {
             ValueItem& item = s.items[s.itemCursor];
-            if(item.done || item.minCost > _model.costLimits[t])
+            const bool grow = item.done && !fitsBelow(item.rawCost, t);
+            if((item.done && !grow) || item.minCost > limit)
             {
                 continue;
             }
@@ -507,8 +529,9 @@ private:
                 item.done = true;
                 continue;
             }
-            const std::int64_t cost = s.shrink(c, s.lockedAxes(fixed), _model.costLimits[t]);
-            if(!fits(cost, _model.costLimits[t]))
+            item.rawCost = caseCost(s.view, c);
+            const std::int64_t cost = s.shrink(c, s.lockedAxes(fixed), limit);
+            if(!fits(cost, limit))
             {
                 item.minCost = static_cast<std::uint64_t>(cost);
                 if(!fits(cost, _model.costLimits[LAST_TIER]))
@@ -518,11 +541,27 @@ private:
                 }
                 continue;
             }
+            if(grow && fitsBelow(cost, t))
+            {
+                continue;
+            }
             item.done = true;
+            const Pass& pass = s.passes[item.pass];
+            if(pass.contextSetting >= 0 && item.setting >= 0)
+            {
+                s.ceiling[s.pairIndex(idx(pass.contextSetting),
+                                      static_cast<int>(pass.contextValue),
+                                      idx(item.setting),
+                                      static_cast<int>(item.value))]
+                    = limit;
+            }
             s.cover(s.valueIndices(c));
             if(_seen.insert(caseKeyOf(_model, c)).second)
             {
-                ++s.passes[item.pass].cases;
+                if(!grow)
+                {
+                    ++s.passes[item.pass].cases;
+                }
                 _phase = "values";
                 out = c;
                 ++s.itemCursor;
@@ -549,45 +588,67 @@ private:
         return false;
     }
 
+    // The first sweep covers open pairs. Above quick, a second sweep takes the covered pairs
+    // whose case before the shrink is above the ceiling of the tier below, as the value step
+    // does. A pair gets at most one case of its own per tier.
+    bool admits(const Span& s, std::uint64_t i, std::size_t t) const
+    {
+        const std::uint64_t limit = _model.costLimits[t];
+        if(s.state[i] != 1 || s.minCost[i] > limit)
+        {
+            return false;
+        }
+        return s.sweep == 0 ? !s.covered[i]
+                            : s.covered[i] && s.ceiling[i] < limit && !fitsBelow(s.rawCost[i], t);
+    }
+
     bool nextPairCase(Span& s, std::size_t t, Case& out)
     {
         const std::uint64_t limit = _model.costLimits[t];
         const auto& blocks = s.pairs->blocks();
-        for(; s.block < blocks.size(); ++s.block, s.local = 0)
+        for(; s.sweep < (t == 0 ? 1 : 2); ++s.sweep, s.block = 0, s.local = 0)
         {
-            const auto& block = blocks[s.block];
-            for(; s.local < block.size; ++s.local)
+            for(; s.block < blocks.size(); ++s.block, s.local = 0)
             {
-                const std::uint64_t i = block.offset + s.local;
-                if(s.state[i] != 1 || s.covered[i] || s.minCost[i] > limit)
+                const auto& block = blocks[s.block];
+                for(; s.local < block.size; ++s.local)
                 {
-                    continue;
-                }
-                const auto v = s.pairs->decode(block, s.local);
-                const Value fixed
-                    = joined(s.values[block.dims[0]][v[0]], s.values[block.dims[1]][v[1]]);
-                Case c;
-                if(!s.builder.buildWithRetries(fixed, BuildLimits{}, 4, c))
-                {
-                    s.state[i] = 0;
-                    continue;
-                }
-                const std::vector<bool> locked = s.lockedAxes(fixed);
-                const std::int64_t cost = s.shrink(c, locked, limit);
-                if(!fits(cost, limit))
-                {
-                    s.minCost[i] = static_cast<std::uint64_t>(cost);
-                    continue;
-                }
-                std::vector<int> indices = s.valueIndices(c);
-                s.extend(c, indices, locked, limit);
-                s.cover(indices);
-                s.covered[i] = true;
-                if(_seen.insert(caseKeyOf(_model, c)).second)
-                {
-                    _phase = "pairs";
-                    out = c;
-                    return true;
+                    const std::uint64_t i = block.offset + s.local;
+                    if(!admits(s, i, t))
+                    {
+                        continue;
+                    }
+                    const auto v = s.pairs->decode(block, s.local);
+                    const Value fixed
+                        = joined(s.values[block.dims[0]][v[0]], s.values[block.dims[1]][v[1]]);
+                    Case c;
+                    if(!s.builder.buildWithRetries(fixed, BuildLimits{}, 4, c))
+                    {
+                        s.state[i] = 0;
+                        continue;
+                    }
+                    const std::vector<bool> locked = s.lockedAxes(fixed);
+                    const std::int64_t cost = s.shrink(c, locked, limit);
+                    if(!fits(cost, limit))
+                    {
+                        s.minCost[i] = static_cast<std::uint64_t>(cost);
+                        continue;
+                    }
+                    if(s.sweep == 1 && fitsBelow(cost, t))
+                    {
+                        continue;
+                    }
+                    std::vector<int> indices = s.valueIndices(c);
+                    s.extend(c, indices, locked, limit);
+                    s.cover(indices);
+                    s.covered[i] = true;
+                    s.ceiling[i] = limit;
+                    if(_seen.insert(caseKeyOf(_model, c)).second)
+                    {
+                        _phase = "pairs";
+                        out = c;
+                        return true;
+                    }
                 }
             }
         }
@@ -617,11 +678,11 @@ private:
             = item.setting < 0 ? pass.setting + " " + pass.value
                                : s.settingName(k) + " " + s.valueName(s.values[k][item.value]);
         const auto [at, added] = _neverFit.emplace(name, cost);
-        at->second = std::min(at->second, cost);
-        if(!added)
+        if(!added && cost >= at->second)
         {
             return;
         }
+        at->second = cost;
         std::cerr << "shape value never fits: " << name << " smallest cost " << cost
                   << " full ceiling " << _model.costLimits[LAST_TIER] << "\n";
     }
@@ -629,8 +690,10 @@ private:
     const Model& _model;
     std::vector<std::unique_ptr<Span>> _spans;
     std::size_t _span = 0;
-    std::size_t _tier = 0;
-    std::uint64_t _position = 0;
+    TierCursor _cursor;
+    // The tier that the spans were last set up for.
+    std::size_t _tier = TIERS;
+    bool _tierEnded = false;
     bool _ended = false;
     const char* _phase = "values";
     std::set<std::uint64_t> _seen;
