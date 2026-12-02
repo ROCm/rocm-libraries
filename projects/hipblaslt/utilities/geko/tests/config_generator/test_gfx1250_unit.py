@@ -135,17 +135,6 @@ def _mi_entry(mi: list) -> dict:
     return {"MatrixInstruction": ForkParameter(name="MatrixInstruction", values=mi)}
 
 
-def test_wave_tile_ok_short_mi_is_kept() -> None:
-    assert g1250_pp._wave_tile_ok(_mi_entry([1, 2, 3])) is True
-
-
-def test_wave_tile_ok_checks_both_components() -> None:
-    good = [16, 16, 32, 1, 1, 8, 8, 2, 2]
-    bad = [16, 16, 32, 1, 1, 1, 8, 2, 2]
-    assert g1250_pp._wave_tile_ok(_mi_entry(good)) is True
-    assert g1250_pp._wave_tile_ok(_mi_entry(bad)) is False
-
-
 def test_mi_wave_tile_and_wave_group() -> None:
     mi = [16, 16, 32, 1, 2, 8, 4, 2, 2]
     assert g1250_pp._mi_wave_tile(mi) == (8, 4)
@@ -162,37 +151,6 @@ def test_mis_keeps_only_nine_element_matrix_instructions() -> None:
     good = [16, 16, 32, 1, 1, 8, 8, 2, 2]
     groups = [_mi_entry(good), _mi_entry([1, 2, 3])]
     assert g1250_pp._mis(groups) == [good]
-
-
-# ---------------------------------------------------------------------------
-# _GFX1250WaveTileFilter
-# ---------------------------------------------------------------------------
-
-
-def test_filter_small_wave_tiles_drops_only_bad_entries() -> None:
-    good = _mi_entry([16, 16, 32, 1, 1, 8, 8, 2, 2])
-    bad = _mi_entry([16, 16, 32, 1, 1, 1, 8, 2, 2])
-    groups = [good, bad]
-    f = g1250_pp._GFX1250WaveTileFilter()
-    fork, kept = f.filter_small_wave_tiles({}, groups, SizeContext(M=1, N=1, B=1, K=1))
-    assert kept == [good]
-    assert fork == {}
-
-
-def test_filter_small_wave_tiles_keeps_all_when_every_entry_is_bad() -> None:
-    bad = _mi_entry([16, 16, 32, 1, 1, 1, 8, 2, 2])
-    groups = [bad, bad]
-    f = g1250_pp._GFX1250WaveTileFilter()
-    _, kept = f.filter_small_wave_tiles({}, groups, SizeContext(M=1, N=1, B=1, K=1))
-    assert kept is groups
-
-
-def test_filter_small_wave_tiles_keeps_all_when_every_entry_is_good() -> None:
-    good = _mi_entry([16, 16, 32, 1, 1, 8, 8, 2, 2])
-    groups = [good, good]
-    f = g1250_pp._GFX1250WaveTileFilter()
-    _, kept = f.filter_small_wave_tiles({}, groups, SizeContext(M=1, N=1, B=1, K=1))
-    assert kept is groups
 
 
 # ---------------------------------------------------------------------------

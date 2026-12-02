@@ -26,45 +26,6 @@ from geko.config_generator.fork_params.post_processor import (
 )
 from geko.config_generator.shared_utils import ForkParameter, GroupDimension, SizeContext
 
-MIN_MI_WAVE_TILE = 4
-
-_MI_WAVE_TILE_IDX = (5, 6)
-
-
-def _wave_tile_ok(entry: Dict[str, ForkParameter]) -> bool:
-    """True when both MIWaveTile components are >= :data:`MIN_MI_WAVE_TILE`.
-
-    Entries that are too short to carry a wave tile are kept: this filter should
-    narrow a known geometry, never silently discard something it cannot parse.
-    """
-    mi = entry["MatrixInstruction"].values
-    if len(mi) <= max(_MI_WAVE_TILE_IDX):
-        return True
-    return all(mi[i] >= MIN_MI_WAVE_TILE for i in _MI_WAVE_TILE_IDX)
-
-
-class _GFX1250WaveTileFilter:
-    """MIWaveTile filter for the gfx1250 generic post-processor."""
-
-    @mark_post_process
-    def filter_small_wave_tiles(
-        self,
-        fork_params: Dict[str, ForkParameter],
-        mi_groups: GroupDimension,
-        ctx: SizeContext,
-    ) -> Tuple[Dict[str, ForkParameter], GroupDimension]:
-        """Drop MI groups whose MIWaveTile has a component < MIN_MI_WAVE_TILE.
-
-        Never empties the group list. A shape whose every candidate is filtered out
-        would otherwise produce a config that generates no kernels at all, which is
-        strictly worse than tuning a narrow geometry -- so in that case the original
-        list is kept and the shape is left as it was.
-        """
-        kept = [e for e in mi_groups if _wave_tile_ok(e)]
-        if not kept or len(kept) == len(mi_groups):
-            return fork_params, mi_groups
-        return fork_params, kept
-
 
 def _mi_wave_tile(mi: Sequence[int]) -> Tuple[int, int]:
     """``MIWaveTile`` as Tensile derives it: ``[mi[5], mi[6]]``.
@@ -475,19 +436,15 @@ class _GFX1250ClusterDimCoupling:
 
 # Base order is load-bearing. ``BasePostProcessor.__init__`` collects steps by
 # walking ``reversed(type(self).__mro__)``, so the LAST base listed contributes
-# its steps FIRST. _GFX1250GeometryNarrowing must run after
-# _GFX1250WaveTileFilter -- it derives HalfPLR / LDSSegmentInterleave from the
-# surviving MI groups, and narrowing against groups the wave-tile filter is
-# about to drop would be needlessly conservative. Listing the narrowing first
-# here therefore runs it second. _GFX1250ClusterDimCoupling is listed first so
-# it runs last, on the final, de-duplicated MI groups. Before it, in run order:
+# its steps FIRST. _GFX1250ClusterDimCoupling is listed first so it runs last,
+# on the final, de-duplicated MI groups. Before it, in run order:
 # _GFX1250TDMFuseNarrowing, which runs after the geometry narrowing so Rule C
 # has already dropped an LDSSegmentInterleave=1 that no MI can build, and
 # _GFX1250SourceSwapSplit, which repeats every MI entry once per SourceSwap
 # value right before the coupling, so the coupling ranks each entry on the tile
 # it builds. TDMFuse, LDSSegmentInterleave and TemporalHintA/B stay flat. The
-# steps therefore run as: _GFX1250WaveTileFilter, _GFX1250GeometryNarrowing,
-# _GFX1250DropMIGroupGSU, _GFX1250TDMFuseNarrowing, _GFX1250SourceSwapSplit,
+# steps therefore run as: _GFX1250GeometryNarrowing, _GFX1250DropMIGroupGSU,
+# _GFX1250TDMFuseNarrowing, _GFX1250SourceSwapSplit,
 # _GFX1250ClusterDimCoupling.
 class GFX1250GAPostProcessor(
     GFX1250GAOrigamiPolicy,
@@ -496,7 +453,6 @@ class GFX1250GAPostProcessor(
     _GFX1250TDMFuseNarrowing,
     _GFX1250DropMIGroupGSU,
     _GFX1250GeometryNarrowing,
-    _GFX1250WaveTileFilter,
     BasePostProcessor,
 ):
     """gfx1250 generic (GA) post-processor (no MI augmentation, no CMS)."""
