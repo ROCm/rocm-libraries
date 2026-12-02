@@ -317,35 +317,47 @@ namespace hiptensor
 
     namespace
     {
-        // Whether the output has a mode of A (the M group) and a mode of B that is not a mode of
-        // A (the N group), grouped as normalizeTensorModes groups them: by mode, whatever the
-        // extent. The kernels need at least one mode in each group.
-        bool hasModesMAndN(ContractionProblem const& problem)
+        // Whether the problem's mode groups fit the kernels, grouped as normalizeTensorModes groups
+        // them (by mode, whatever the extent): 1 to MaxNumDimsM output modes of A (M), 1 to
+        // MaxNumDimsN other output modes with at least one of B (N), and at most MaxNumDimsK
+        // modes of A that are also modes of B (K).
+        bool fitsModeGroups(ContractionProblem const& problem)
         {
             auto isModeOf = [](std::vector<int32_t> const& modes, int32_t mode) {
                 return std::find(modes.begin(), modes.end(), mode) != modes.end();
             };
-            bool hasM = false;
-            bool hasN = false;
+            std::size_t numM = 0;
+            std::size_t numN = 0;
+            std::size_t numK = 0;
+            bool        hasN = false;
             for(auto mode : problem.eModes)
             {
                 if(isModeOf(problem.aModes, mode))
                 {
-                    hasM = true;
+                    numM++;
                 }
-                else if(isModeOf(problem.bModes, mode))
+                else
                 {
-                    hasN = true;
+                    numN++;
+                    hasN = hasN || isModeOf(problem.bModes, mode);
                 }
             }
-            return hasM && hasN;
+            for(auto mode : problem.aModes)
+            {
+                if(isModeOf(problem.bModes, mode))
+                {
+                    numK++;
+                }
+            }
+            return numM > 0 && numM <= MaxNumDimsM && hasN && numN <= MaxNumDimsN
+                   && numK <= MaxNumDimsK;
         }
     } // namespace
 
     std::optional<std::size_t> runnableWorkspaceSize(ContractionSolution const& solution,
                                                      ContractionProblem const&  problem)
     {
-        if(!hasModesMAndN(problem))
+        if(!fitsModeGroups(problem))
         {
             return std::nullopt;
         }

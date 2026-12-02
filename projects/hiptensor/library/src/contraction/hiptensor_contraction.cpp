@@ -1440,9 +1440,12 @@ hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t            
     auto DDataType   = desc->mDescD ? desc->mDescD->mType : hiptensor::NONE_TYPE;
     auto EDataType   = desc->mDescE->mType;
 
+    // The same kernel runs both steps, so its types must match step 1 (A * B -> T) and step 2
+    // (T * C + D -> E).
     auto solutionQ = hiptensor::ContractionSolutionRegistry::Query{allCandidates}
                          .query((hiptensor::ContractionOpId_t)desc->mContractionOpId)
-                         .query(ADataType, BDataType, DDataType, EDataType, computeType);
+                         .query(ADataType, BDataType, DDataType, EDataType, computeType)
+                         .query(tDataType, CDataType, DDataType, EDataType, computeType);
 
     bool hasUnaryOp = (desc->mOpA != HIPTENSOR_OP_IDENTITY) || (desc->mOpB != HIPTENSOR_OP_IDENTITY)
                       || (desc->mOpC != HIPTENSOR_OP_IDENTITY)
