@@ -1,16 +1,23 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 #
-# CTest enrolment of the library test suites in the installed test tree.
+# CTest enrolment of the library test suites in the installed test tree, and of
+# one build-tree entry (see below).
 #
-# Included by platform/CMakeLists.txt (inside if(ROCKE_INSTALL_PYTHON_TESTS),
-# only when this library tree sits beside platform/), so a library test is
+# Included by platform/CMakeLists.txt (inside if(ROCKE_INSTALL_TESTS) and
+# if(ROCKE_INSTALL_PYTHON_TESTS), only when this library tree sits beside
+# platform/), so a library test is
 # enrolled -- or a new lane added -- by editing this file alone. Each entry is
 # appended to _ROCKE_INSTALLED_CTEST_ENTRIES in the including scope. The library
 # tree is staged under tests/library of the install, and every path below is
 # relative to the CTestTestfile, hence the ROCKE_TEST_CTEST_REL prefix.
 #
 # A test that is in library/tests but in no list here does not run in CI.
+#
+# One entry is registered for the build tree instead, with add_test(NAME ...): the
+# A/B harness driver tests below, which need the rocKE source tree. As this file
+# is read only inside those two options, a build tree with BUILD_TESTING on but
+# either option off does not register it.
 #
 # A pytest entry starts its command with ${_ROCKE_INSTALLED_PYTEST}, which
 # platform/CMakeLists.txt defines. The explicit gates do not. The configure
@@ -207,60 +214,89 @@ else()
          "  TIMEOUT 600)\n")
 endif()
 
-# Library attention CPU tests (no GPU required): gfx950 LDS budget model,
-# dense block-order decodes, the dense paged launch checks, spec-wrapper
-# parity gate, the 3D decode split rule and K/V cache policy, the scalar
-# fallback's cache key and block-table stride kernarg, the unified attention running-max carry and keyless
-# guards on the emitted IR, the tiled 2D LSE store on the emitted IR, the
-# gfx950 tiled-2D K reads from LDS on the emitted IR, the
+# Library attention CPU tests (no GPU required): the gfx950 and gfx942 dense
+# additive-bias host contracts, gfx950 LDS budget model, dense block-order decodes,
+# the dense paged launch checks, spec-wrapper parity gate, the 3D decode split rule
+# and K/V cache policy, the scalar fallback's cache key and block-table stride
+# kernarg, the unified attention running-max carry and keyless guards on the
+# emitted IR, the tiled 2D LSE store on the emitted IR, the
+# gfx950 tiled-2D K reads from LDS on the emitted IR, the gfx950 additive-bias
+# route and cohort-knob pins, the
 # gfx942 cfvst V loader's i64 K/V addressing on the emitted IR, the
 # LDS alignment claims of the backward kernel with the slices dK / dV sink, the
 # backward/gfx1250 MMA accumulator-input versus result-role regressions, the
 # gfx1250 3D kernel's paged reads staying bounded to the sequence's last page, the
+# split-KV 3D segment workspace staying inside i32 element addressing, the
 # host-side SDPA sequence-length and padding-mask adapters/specs, the
 # fmha_mfma free-stride ABI and layout contracts, the 2D/3D mask_type spec
 # fields, the gfx942 2D head counts and batch being IR-neutral at a fixed GQA
 # ratio, the 3D segment+reduce module's pairing, the reduce's LDS segment
-# bound against the compiled code object, the tiled C++ entries' head-count
+# bound against the compiled code object, run_all.py's forwarding of the
+# installed-asset --rocke-require-* flags, the tiled C++ entries' head-count
 # and arch refusals, the dense segment-combine launch ABI, the drift guard
 # that pins the shared dense spec's C++ mirror to the Python, the
 # oracle-free uniform-probability checker and subject contracts, the gfx942
 # dense golden IR hashes (pure text lowering, a few seconds), the dense
-# varlen-keys host checks, the gfx950 dense varlen K/V buffer bound on the emitted
-# IR, and the backward-test memo bound in tests/conftest.py.
+# packed-offset host checks (test_attention_dense_varlen_keys.py), the dense
+# K/V buffer bounds on the emitted IR (gfx950 varlen, and the slab bound of the
+# strided bodies of both archs), which dense bodies read their stride kernargs
+# (on the emitted IR), the dense launch-time stride admission and its
+# torch-free runner, the dense A/B harness (its statistics and speed bar, and
+# the driver's pure functions: the driver tests run it in a subprocess that
+# exports a rocKE source tree, so they skip in the installed tree with that
+# reason; rocke_library_attention_strided_ab_dryrun below runs them in a build
+# tree), the tiled-2D spec validators' refusals (their engine-comparison cases
+# skip here, where rocke_engine is not built), the gfx942 sliced-K ring's slice width
+# and refusals (test_attn_k_slice_hd.py), and the backward-test memo bound in
+# tests/conftest.py.
 # File-list style (same pattern as conv_pytest) so PYTHONPATH resolves rocke/
 # correctly from the installed tree.
+# Quick runs this entry unsplit on one CI shard, so its TIMEOUT holds the S2
+# headroom of TESTING.md 5.0.3 (at least twice the longest run) over the whole
+# run, timed on a loaded host with ctest -R '^rocke_library_attention_cpu_pytest$'.
+# The strided tests lengthen the run, and the longest run is the one from a source
+# tree: re-time both before lowering the limit.
 set(_ROCKE_LIBRARY_ATTENTION_CPU_TEST_RELPATHS
     "tests/library/tests/test_attention_bwd_gemm.py"
     "tests/library/tests/test_attention_bwd_body.py"
     "tests/library/tests/test_attention_bwd_lds_alignment.py"
     "tests/library/tests/test_gfx1250_attention_operand_roles.py"
     "tests/library/tests/test_gfx1151_fmha_operand_roles.py"
+    "tests/library/tests/test_attention_dense_bias_gfx942.py"
+    "tests/library/tests/test_attention_dense_bias_gfx950.py"
     "tests/library/tests/test_attention_dense_decode.py"
     "tests/library/tests/test_attention_dense_gfx942_golden.py"
     "tests/library/tests/test_attention_dense_gfx950_lds.py"
     "tests/library/tests/test_attention_dense_paged_launch.py"
     "tests/library/tests/test_attention_dense_gfx950_varlen_kv_bound.py"
     "tests/library/tests/test_attention_dense_spec_vectors.py"
-    "tests/library/tests/test_attention_dense_gfx942_golden.py"
-    "tests/library/tests/test_attention_dense_varlen_keys.py"
+    "tests/library/tests/test_attention_dense_strided_admission.py"
+    "tests/library/tests/test_attention_dense_strided_runner.py"
+    "tests/library/tests/test_attention_dense_stride_reads.py"
+    "tests/library/tests/test_attention_ab_stats.py"
+    "tests/library/tests/test_attention_dense_strided_ab_dryrun.py"
     "tests/library/tests/test_attention_dense_varlen_keys.py"
     "tests/library/tests/test_attention_scalar_cache_key.py"
     "tests/library/tests/test_attention_spec_predicate_parity.py"
     "tests/library/tests/test_attention_tiled_2d_mask_type.py"
     "tests/library/tests/test_attention_tiled_2d_head_counts_gfx942.py"
     "tests/library/tests/test_attn_tiled_2d_gfx950_k_lds_read.py"
+    "tests/library/tests/test_attn_k_slice_hd.py"
     "tests/library/tests/test_attention_tiled_3d_decode_split.py"
+    "tests/library/tests/test_attention_3d_workspace_i32_guard.py"
     "tests/library/tests/test_attention_tiled_3d_kv_cache_policy.py"
     "tests/library/tests/test_attention_tiled_launch_signature.py"
     "tests/library/tests/test_attention_tiled_cpp_entry_guards.py"
+    "tests/library/tests/test_attention_binding_spec_fields.py"
     "tests/library/tests/test_attention_dense_kv_split_combine_abi.py"
     "tests/library/tests/test_attention_tiled_3d_mask_type.py"
     "tests/library/tests/test_attention_tiled_3d_module.py"
     "tests/library/tests/test_attention_tiled_3d_module_gfx942.py"
     "tests/library/tests/test_attention_tiled_3d_reduce_lds.py"
+    "tests/library/tests/test_run_all_asset_require_flags.py"
     "tests/library/tests/test_attention_unified_masked_tile_ir.py"
     "tests/library/tests/test_attention_unified_2d_lse_ir.py"
+    "tests/library/tests/test_attention_additive_bias_routes.py"
     "tests/library/tests/test_gfx942_cfvst_i64_kv_addr.py"
     "tests/library/tests/test_d256_gfx942_fast_routing.py"
     "tests/library/tests/test_gfx1250_tiled_3d_bounds.py"
@@ -269,29 +305,67 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TEST_RELPATHS
     "tests/library/tests/test_fmha_mfma_free_stride.py"
     "tests/library/tests/test_sdpa_free_stride_layouts.py"
     "tests/library/tests/test_bwd_memo_bound.py"
+    "tests/library/tests/test_attention_bwd_dq_refusal_rows.py"
+    "tests/library/tests/test_attention_bwd_layout_spill_rows.py"
     "tests/library/tests/oracle_free/test_contracts.py"
     "tests/library/tests/oracle_free/test_permutation_contracts.py"
     "tests/library/tests/test_attention_dense_gfx942.py"
     "tests/library/tests/test_attention_combo_sweep_fp8.py"
     "tests/library/tests/test_dense_prefill_emit_shapes.py"
     "tests/library/tests/dispatch/attention/test_review_followups.py"
-    # One node id, not the file: the rest of test_attention_builds.py
+    # Node ids, not the file: the rest of test_attention_builds.py
     # disassembles HSACO, so it needs the compiler tools this lane does not
     # inject, and its budget sentinel turns a missing-tool skip into a
-    # failure. This test is pure host-side signature/params mirroring.
-    "tests/library/tests/test_attention_builds.py::TestAttentionHelpers::test_gfx950_signature_matches_the_built_kernels_params")
+    # failure. These tests are pure host side: signature/params mirroring,
+    # and which runtime kernargs the gfx942 dense bodies read in their IR.
+    "tests/library/tests/test_attention_builds.py::TestAttentionHelpers::test_gfx950_signature_matches_the_built_kernels_params"
+    "tests/library/tests/test_attention_builds.py::TestAttentionDenseGfx942RuntimeShapeCollision::test_runtime_shape_body_reads_every_kernarg")
 set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS "")
 foreach(_t ${_ROCKE_LIBRARY_ATTENTION_CPU_TEST_RELPATHS})
   string(APPEND _ROCKE_LIBRARY_ATTENTION_CPU_TESTS
          " \"${ROCKE_TEST_CTEST_REL}${_t}\"")
 endforeach()
+# The rocKE umbrella sets the requirement when it stages the provider's pack
+# headers (tests/hkp_packs); standalone platform builds leave it disabled.
+if(ROCKE_REQUIRE_INSTALLED_HKP_PACK_HEADERS)
+  string(APPEND _ROCKE_LIBRARY_ATTENTION_CPU_TESTS " --rocke-require-hkp-pack-headers")
+endif()
+# test_attention_tiled_3d_reduce_lds.py compiles the reduce through comgr and
+# reads its LDS size with llvm-objdump, so the entry takes the compiler tool
+# discovery list; it also reads the requirement list (TESTING.md §5.1.4), so a
+# missing llvm-objdump fails the entry instead of silently skipping those cases.
 string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+       "set(_rocke_library_attention_cpu_pytest_environment \"PYTHONPATH=${ROCKE_TEST_CTEST_REL}tests/library\")\n"
+       "list(APPEND _rocke_library_attention_cpu_pytest_environment\n"
+       "     \${_rocke_compiler_tool_environment}\n"
+       "     \${_rocke_compiler_requirement_environment})\n"
        "add_test(rocke_library_attention_cpu_pytest ${_ROCKE_INSTALLED_PYTEST}${_ROCKE_LIBRARY_ATTENTION_CPU_TESTS} -v -rs --timeout=30)\n")
 string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
        "set_tests_properties(rocke_library_attention_cpu_pytest PROPERTIES\n"
        "  LABELS \"ckc\\;python\\;attention\\;host\\;quick\"\n"
-       "  ENVIRONMENT \"PYTHONPATH=${ROCKE_TEST_CTEST_REL}tests/library\"\n"
-       "  TIMEOUT 180)\n")
+       "  ENVIRONMENT \"\${_rocke_library_attention_cpu_pytest_environment}\"\n"
+       "  TIMEOUT 420)\n")
+
+# The A/B harness driver tests (test_attention_dense_strided_ab_dryrun.py) run the
+# driver in a subprocess that exports the rocKE source tree, which the installed
+# tree does not carry, so they skip in the CPU lane above. A build tree runs the
+# whole file from the source tree here; nothing installs this entry. A skip here
+# means the driver did not run, so the entry fails on one; -rs prints its reason.
+# The file runs in seconds, well inside its TIMEOUT, which stops a hung driver
+# subprocess long before the test's own 600 s subprocess limit.
+if(BUILD_TESTING)
+  add_test(
+    NAME rocke_library_attention_strided_ab_dryrun
+    COMMAND "${Python3_EXECUTABLE}" -m pytest
+            "${CMAKE_CURRENT_LIST_DIR}/test_attention_dense_strided_ab_dryrun.py" -v -rs)
+  set_tests_properties(
+    rocke_library_attention_strided_ab_dryrun
+    PROPERTIES
+      LABELS "ckc;python;host"
+      ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_LIST_DIR}/../../platform/python"
+      FAIL_REGULAR_EXPRESSION "[0-9]+ skipped"
+      TIMEOUT 120)
+endif()
 
 # The pure runner policy and the real subprocess/process-tree contracts run as
 # two entries, each with its own whole-entry budget.
@@ -367,6 +441,27 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
        "  LABELS \"ckc\\;python\\;attention\\;dispatch\\;host\\;standard\"\n"
        "  ENVIRONMENT \"PYTHONPATH=${ROCKE_TEST_CTEST_REL}tests/library\"\n"
        "  TIMEOUT 1500)\n")
+
+# Attention backward hipDNN lowering and plan tests (no GPU): the graph lowering and
+# verdicts hipkernel:AttentionGeneralBwd's C++ mirrors, its shipped catalog, the
+# backward plan and the host-side length checks.
+set(_ROCKE_LIBRARY_ATTENTION_BWD_HIPDNN_TEST_RELPATHS
+    "tests/library/tests/test_attention_bwd_hipdnn.py"
+    "tests/library/tests/test_attention_bwd_hipdnn_catalog.py"
+    "tests/library/tests/test_attention_bwd_plan.py"
+    "tests/library/tests/test_attention_bwd_host_checks.py")
+set(_ROCKE_LIBRARY_ATTENTION_BWD_HIPDNN_TESTS "")
+foreach(_t ${_ROCKE_LIBRARY_ATTENTION_BWD_HIPDNN_TEST_RELPATHS})
+  string(APPEND _ROCKE_LIBRARY_ATTENTION_BWD_HIPDNN_TESTS
+         " \"${ROCKE_TEST_CTEST_REL}${_t}\"")
+endforeach()
+string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+       "add_test(rocke_library_attention_bwd_hipdnn_pytest ${_ROCKE_INSTALLED_PYTEST}${_ROCKE_LIBRARY_ATTENTION_BWD_HIPDNN_TESTS} -v -rs --timeout=60)\n")
+string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+       "set_tests_properties(rocke_library_attention_bwd_hipdnn_pytest PROPERTIES\n"
+       "  LABELS \"ckc\\;python\\;attention\\;host\\;quick\"\n"
+       "  ENVIRONMENT \"PYTHONPATH=${ROCKE_TEST_CTEST_REL}tests/library\"\n"
+       "  TIMEOUT 180)\n")
 
 # Exhaustive counted-sync gates are intentionally outside normal pytest
 # discovery. The structural gate is host-only; the compiler gate additionally
@@ -596,19 +691,41 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
        "  ENVIRONMENT \"PYTHONPATH=${ROCKE_TEST_CTEST_REL}tests/library\"\n"
        "  TIMEOUT 1800)\n")
 
-# gfx950 additive-bias numeric lane. Its own entry (selected by name, like the
-# one above) so its runtime does not eat into that entry's timeout.
+# Additive-bias numeric lane (the gfx950 unified and dense kernels, the gfx942 dense
+# kernel). Its own entry (selected by name, like the one above) so its runtime does
+# not eat into that entry's timeout. The torch files skip without torch, each also
+# off its own arch; the device_numeric file runs one unified case per path without
+# torch. The dense kernels' torch-free subsets (test_attention_dense_bias_gfx950_gpu.py
+# and test_attention_dense_bias_gfx942_gpu.py) run in rocke_library_gpu_pytest below.
+# Without a GPU of the files' archs every gpu-marked case skips; report the entry as
+# skipped (77, below) rather than Passed on the host-only checks alone.
 string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
-       "add_test(rocke_library_attention_bias_gpu_pytest ${_ROCKE_INSTALLED_PYTEST} \"${ROCKE_TEST_CTEST_REL}tests/library/tests/test_attention_additive_bias_gfx950_numeric.py\" -v -rs)\n")
+       "add_test(rocke_library_attention_bias_gpu_pytest ${_ROCKE_INSTALLED_PYTEST} \"${ROCKE_TEST_CTEST_REL}tests/library/tests/test_attention_additive_bias_gfx950_numeric.py\" \"${ROCKE_TEST_CTEST_REL}tests/library/tests/test_attention_additive_bias_gfx950_device_numeric.py\" \"${ROCKE_TEST_CTEST_REL}tests/library/tests/test_attention_dense_bias_gfx950_numeric.py\" \"${ROCKE_TEST_CTEST_REL}tests/library/tests/test_attention_dense_bias_gfx942_numeric.py\" -v -rs --rocke-exit-77-if-gpu-skipped)\n")
 string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
        "set_tests_properties(rocke_library_attention_bias_gpu_pytest PROPERTIES\n"
+       "  LABELS \"ckc\\;python\\;attention\\;gpu\"\n"
+       "  ENVIRONMENT \"PYTHONPATH=${ROCKE_TEST_CTEST_REL}tests/library\"\n"
+       "  SKIP_RETURN_CODE 77\n"
+       "  TIMEOUT 1200)\n")
+
+# Strided dense attention numeric lane, gfx942 and gfx950 (torch-free, so it runs in
+# a GPU lane that has no torch). Its own entry, selected by name like the two above:
+# one test file with one launch matrix per body, and a GPU of the other arch (or none)
+# skips the device cases while the host cases still run.
+string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+       "add_test(rocke_library_attention_strided_gpu_pytest ${_ROCKE_INSTALLED_PYTEST} \"${ROCKE_TEST_CTEST_REL}tests/library/tests/test_attention_dense_strided_numeric.py\" -v -rs)\n")
+string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+       "set_tests_properties(rocke_library_attention_strided_gpu_pytest PROPERTIES\n"
        "  LABELS \"ckc\\;python\\;attention\\;gpu\"\n"
        "  ENVIRONMENT \"PYTHONPATH=${ROCKE_TEST_CTEST_REL}tests/library\"\n"
        "  TIMEOUT 1200)\n")
 
 # Library GPU numeric suites: convolution, attention, KDA, and GDN. The gfx950
 # dense numeric and extended-parity attention tests run only in
-# rocke_library_attention_gpu_pytest above, not again here.
+# rocke_library_attention_gpu_pytest above, not again here; the exception is
+# the dense additive-bias torch-free subsets (test_attention_dense_bias_gfx950_gpu.py
+# and test_attention_dense_bias_gfx942_gpu.py), which run here because this lane
+# has no torch.
 # Select files rather than the "gpu" pytest marker because several runtime
 # tests lack that marker. Their dependency and architecture checks report
 # skips when the required torch installation or GPU is unavailable; the
@@ -642,6 +759,8 @@ set(_ROCKE_LIBRARY_GPU_TEST_RELPATHS
     "tests/library/tests/test_conv_direct_nongrouped_tf32.py::TestNongroupedF32Gpu::test_one_binary_serves_every_shape"
     "tests/library/tests/test_attention_dense_gfx942_numeric.py"
     "tests/library/tests/test_attention_scalar_block_table_numeric.py"
+    "tests/library/tests/test_attention_dense_bias_gfx942_gpu.py"
+    "tests/library/tests/test_attention_dense_bias_gfx950_gpu.py"
     "tests/library/tests/test_attention_unified_lse_numeric.py"
     "tests/library/tests/test_fmha_mfma_free_stride_numeric.py"
     "tests/library/tests/sdpa/test_unified_sdpa_numeric.py"
@@ -657,6 +776,7 @@ set(_ROCKE_LIBRARY_GPU_TEST_RELPATHS
     "tests/library/tests/test_gfx942_cfvst_i64_kv_addr_numeric.py"
     "tests/library/tests/test_gfx942_4wgqa_bounds_numeric.py"
     "tests/library/tests/test_attention_gfx942_kv_pages.py"
+    "tests/library/tests/test_attention_kv_tail_numeric.py"
     "tests/library/tests/test_attention_tiled_runtime_shape_numeric.py"
     "tests/library/tests/test_attention_tiled_3d_kv_lds_swizzle.py"
     "tests/library/tests/test_attention_tiled_3d_running_max.py"

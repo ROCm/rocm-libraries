@@ -158,9 +158,11 @@ gfx950 dense is two algorithms, one per kernel body: `attention_dense_grid`
 block order the hipDNN kernel ingestor launches) and `attention_dense_persist`
 (`gfx950_dense_persist` and `gfx950_dense_persist_widedma`). The grid and
 persistent bodies serve different requests (only the grid body runs a moving
-bottom-right diagonal), wide DMA needs the persistent body, and the ingestor
-needs a fixed block order, so those four are the only frozen choices. The tile is a knob. The gate is the kernel's own
-`supports_attention_dense`: dispatch adds no eligibility rule of its own, so
+bottom-right diagonal or takes the additive bias), wide DMA needs the persistent
+body, and the ingestor needs a fixed block order, so those four are the only
+frozen choices. The tile is a knob. The gate is the kernel's own
+`supports_attention_dense`: dispatch adds no eligibility rule of its own (except
+refusing a non-fp32 `attn_bias_dtype`, which the spec cannot express), so
 wide DMA is offered on every shape the kernel accepts, including non-causal,
 sinks and sliding-window masks; `TestWideDmaFeatures` in
 `test_attention_dense_gfx950_numeric.py` checks those numerically. Wide DMA
@@ -207,6 +209,24 @@ mask, `pv_priority`, `pv_loop_order`, the bf16 O store width, and
 an otherwise invalid configuration can become valid before later knobs
 are considered. Only `lazy_rescale` is untunable on gfx942, because the
 kernel body does not read it.
+
+gfx942 dense also takes the additive bias (`use_attn_bias`, fp32 only) on both
+grids. The two spec fields it adds, `use_additive_bias` and `use_bias_x4` (the
+bias load width, which the kernel's policy resolves), are
+`DENSE_ARCH_PROBLEM_FIELDS`: sweeps never vary them and they stay out of the
+defaults fingerprint, so every `gfx942_dense` `tuning_id` is the one stored before
+they existed. Dispatch adds no eligibility rule beyond the fp32 refusal; the
+factory keeps the KV-segment split off a bias request's bottom-right chunk
+(the kernel refuses the combination), and the walk reaches only specs the kernel
+accepts, so a bias request is never offered the K double-buffer or V
+register-prefetch pipeline. It also gives a bias request over equal lengths (full or
+causal band, no sliding window, no sinks; not fp16 at D64 under a causal band, which
+keeps the default geometry) its own geometry
+(`gfx942_dense._bias_geometry_spec`): 128-row blocks on the non-persistent grid, a
+32-key tile at D128 and a 64-key tile at D64, a decode order that follows the mask
+and, at bf16 D64, the waves-per-eu of the other configs. That choice reads request
+fields only. The decode order is a recorded knob (`DenseSpace.recorded`) for those
+requests, so their tuning ids carry it; every other request's ids are unchanged.
 
 Two performance levers are **independent opt-ins** for supported BF16 D128
 causal attention (`sliding_window=0`, no sinks), with or without
@@ -554,8 +574,9 @@ without one, the architecture's full-part CU count.
 
 `attention_bwd/` is the dispatcher of the SDPA backward families (general,
 dense, unified; design doc `platform/dsl_docs/instances/attention_bwd.md`,
-sections 8 and 9). It is Python-only: the C++ engine has no backward (design
-doc 0.3, the C++-engine waiver).
+sections 8 and 9). It is Python-only. The C++ engine has twins of the backward
+kernel builders, but not of this registry, routing, tuning or the recorded
+refusal tables (design doc 0.3).
 
 * **Knob registry** (`tuning_common.py`). Every `AttnBwdSpec` tuning field,
   every plan runtime value (`RUNTIME_KNOBS`), every prep / convert tuning
@@ -614,15 +635,27 @@ doc 0.3, the C++-engine waiver).
   the registered order. Entry points: `dispatch_attention_bwd`,
   `dispatch_attention_bwd_all`, `launch_attention_bwd`, `run_attention_bwd`.
 
+* **hipDNN lowering** (`hipdnn.py`, `hipdnn_catalog.py`). The reference of
+  the native hipDNN engine `hipkernel:AttentionGeneralBwd`: `from_hipdnn_graph`
+  lowers an `SdpaBackward` graph (band, THD tables with per-tensor
+  multipliers, stats forms, smallest declared alignment; a graph it cannot
+  read raises `HipdnnLoweringError`, the engine's `LOWERING` code),
+  `engine_verdict` plans it under `engine_policy()` (the per-arch tuned
+  tables, no padding group, no dense pack), and `plan_record` is the engine's
+  expected tokens, workspace and launches. `hipdnn_catalog.catalog_rows` lists
+  every kernel the engine ships per arch. Its C++ port must apply the same
+  rules in the same order. Tests: `tests/test_attention_bwd_hipdnn*.py`.
+
 **Production status: dormant.** Like the forward registry, the backward
 dispatcher is not load-bearing for production yet: no provider calls it (the
-hip-kernel-provider serves rocKE kernels through the C++ engine, which has no
-backward), so hipDNN backward requests go to the provider's other engines.
+hip-kernel-provider serves rocKE kernels through the C++ engine, which has the
+backward kernel builders but not this dispatcher), so hipDNN backward requests
+go to the provider's other engines.
 Its callers are the CPU tests (`tests/dispatch/attention_bwd/test_registry.py`,
 `test_serving_policy.py`, which plans every accepted case with the shipped
 policy and no override). Follow-up: a provider backward
-engine that calls `run_attention_bwd` (with the C++ port of the backward, or a
-Python-serving path).
+engine that calls `run_attention_bwd` (a C++ port of this routing on top of the
+kernel builder twins, or a Python-serving path).
 
 `tests/test_attention_bwd_dispatch.py` checks that every accepted case-table
 request gets exactly one family and never the dense one when ineligible.

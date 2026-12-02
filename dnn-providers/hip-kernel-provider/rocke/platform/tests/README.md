@@ -98,7 +98,7 @@ do not all edit one central file:
 | `tests/cmake/InstanceTests.cmake` | Instance-layer native tests |
 | `tests/cmake/TestCategoryLabels.cmake` | Provider YAML category application after every test is registered |
 | `platform/CMakeLists.txt` | Installed Python CTest entries; includes `library/tests/ctest_lists.cmake`; not build-tree C++ ownership |
-| `library/tests/ctest_lists.cmake` | Installed library CTest entries (each library suite enrols its own pytest files) |
+| `library/tests/ctest_lists.cmake` | Installed library CTest entries (each library suite enrols its own pytest files), plus one build-tree entry, `rocke_library_attention_strided_ab_dryrun`, whose driver tests skip in an installed tree |
 | `library/cpp/tests/CMakeLists.txt` | Library C++ mirror host tests (`rocke_wgrad_streamk_host`, `rocke_conv_direct_dw_dgrad_host`) |
 
 Add a native target to its concern-owned fragment. Do not put registration back
@@ -138,7 +138,9 @@ artifact path.
 ## Execution categories
 
 Four platform-runner categories run here; don't conflate them. Installed
-library CTests add the explicit host-gate category described below.
+library CTests add the explicit host-gate category described below. To choose
+the tier and CTest entry of a new test, see
+[`TESTING.md` §5.0.3](../../TESTING.md#503-choosing-a-tier-and-an-entry-for-a-test).
 
 1. **Default developer pre-merge runner** (`python tests/run_all.py`):
    relative-path guard -> byte-identity gate (`tools/check_byte_identity.py`) ->
@@ -293,7 +295,9 @@ builds and installed provider CI.
   efficiency work now that CI supplies execution evidence for the standalone gate.
 ### Library unit and explicit host gates
 
-For new or migrated library cohorts, affordable `test_*.py` discovery is the quick tier.
+For new or migrated library cohorts, affordable `test_*.py` discovery is the
+source-runner default; the CTest tier follows
+[`TESTING.md` §5.0.3](../../TESTING.md#503-choosing-a-tier-and-an-entry-for-a-test).
 Exhaustive or compiler-dependent matrices use non-discovered modules, explicit
 stages in `library/tests/run_all.py`, and separately categorized installed
 CTests. Legacy violations remain tracked as TESTING.md gap G9.

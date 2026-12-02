@@ -51,6 +51,9 @@ const std::vector<IngestorPack>& ingestorPacks();
 void registerPointwiseSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetPointwiseModuleCache();
 
+void registerStandalonePointwiseSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetStandalonePointwiseModuleCache();
+
 /// @see packs/ConvNative.cpp
 void registerConvFwdSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetConvFwdModuleCache();
@@ -304,6 +307,15 @@ void setConvDgradAotBatchChunkByteLimitForTesting(int64_t limit);
 /// hipkernel:Gfx1250ConvDgradAot have made in this
 /// process, one per batch slice: how a test sees that a plan ran sliced. FOR TESTS ONLY.
 int64_t convDgradAotImplicitLaunchCountForTesting();
+
+/// The engine name attention_general_bwd.ued.json declares; read by the pack table, the
+/// pack's decline log lines and its descriptor census.
+inline constexpr std::string_view ATTENTION_GENERAL_BWD_ENGINE_NAME
+    = "hipkernel:AttentionGeneralBwd";
+
+/// @see packs/AttentionGeneralBwdNative.cpp
+void registerAttentionGeneralBwdSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetAttentionGeneralBwdModuleCache();
 
 /// Drops every pack's cached kpack modules and closes every kpack archive
 /// SharedKpackArchives retains, so the next dispatch re-reads its archive from disk. Leases

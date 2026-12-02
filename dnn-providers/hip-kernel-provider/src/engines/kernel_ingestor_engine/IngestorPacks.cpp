@@ -16,6 +16,9 @@ const std::vector<IngestorPack>& ingestorPacks()
     // in a way that matters before main().
     static const std::vector<IngestorPack> s_packs = {
         {"hipkernel:Pointwise", &registerPointwiseSymbols, &resetPointwiseModuleCache},
+        {"hipkernel:StandalonePointwise",
+         &registerStandalonePointwiseSymbols,
+         &resetStandalonePointwiseModuleCache},
         {"hipkernel:ConvFwd", &registerConvFwdSymbols, &resetConvFwdModuleCache},
 #ifdef HIPDNN_ENGINE_FLYDSL
         // Compiled only when FlyDSL staged a shard; see the gate in this directory's
@@ -74,6 +77,9 @@ const std::vector<IngestorPack>& ingestorPacks()
         {GFX942_ATTENTION_DENSE_ENGINE_NAME,
          &registerGfx942AttentionDenseSymbols,
          &resetGfx942AttentionDenseModuleCache},
+        {ATTENTION_GENERAL_BWD_ENGINE_NAME,
+         &registerAttentionGeneralBwdSymbols,
+         &resetAttentionGeneralBwdModuleCache},
         {"hipkernel:Gfx1151WmmaAttention",
          &registerGfx1151WmmaAttentionSymbols,
          &resetGfx1151WmmaAttentionModuleCache},
