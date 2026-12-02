@@ -48,6 +48,12 @@ axes:
     values:
       - {id: one, usage: common}
       - {id: many, usage: common}
+      - {id: b3, usage: rare, shapes_only: true}
+      - {id: b4, usage: common, shapes_only: true}
+      - {id: b5, usage: rare, shapes_only: true}
+      - {id: b9, usage: rare, shapes_only: true}
+      - {id: b16, usage: common, shapes_only: true}
+      - {id: b32, usage: common, shapes_only: true}
   - id: seq_q
     base: many
     values:
@@ -69,12 +75,35 @@ axes:
     values:
       - {id: one, usage: rare}
       - {id: many, usage: common}
+      - {id: h2, usage: common, shapes_only: true}
+      - {id: h3, usage: rare, shapes_only: true}
+      - {id: h4, usage: common, shapes_only: true}
+      - {id: h5, usage: rare, shapes_only: true}
+      - {id: h6, usage: common, shapes_only: true}
+      - {id: h7, usage: rare, shapes_only: true}
+      - {id: h12, usage: common, shapes_only: true}
+      - {id: h16, usage: common, shapes_only: true}
+      - {id: h24, usage: common, shapes_only: true}
+      - {id: h25, usage: rare, shapes_only: true}
+      - {id: h32, usage: common, shapes_only: true}
+      - {id: h48, usage: common, shapes_only: true}
+      - {id: h64, usage: common, shapes_only: true}
+      - {id: h96, usage: common, shapes_only: true}
+      - {id: h128, usage: common, shapes_only: true}
   - id: k_head_sharing
     base: mha
     values:
       - {id: mha, usage: common}
       - {id: gqa, usage: common}
       - {id: mqa, usage: common}
+      - {id: gqa_r2, usage: common, shapes_only: true}
+      - {id: gqa_r3, usage: rare, shapes_only: true}
+      - {id: gqa_r5, usage: rare, shapes_only: true}
+      - {id: gqa_r6, usage: rare, shapes_only: true}
+      - {id: gqa_r12, usage: rare, shapes_only: true}
+      - {id: gqa_r16, usage: common, shapes_only: true}
+      - {id: gqa_r24, usage: rare, shapes_only: true}
+      - {id: gqa_r64, usage: common, shapes_only: true}
   - id: v_head_sharing
     base: mha
     values:
@@ -95,6 +124,27 @@ axes:
       - {id: d128, usage: common}
       - {id: d192, usage: common}
       - {id: d256, usage: rare}
+      - {id: d5, usage: rare, shapes_only: true}
+      - {id: d8, usage: common, shapes_only: true}
+      - {id: d12, usage: rare, shapes_only: true}
+      - {id: d16, usage: common, shapes_only: true}
+      - {id: d20, usage: rare, shapes_only: true}
+      - {id: d24, usage: common, shapes_only: true}
+      - {id: d32, usage: common, shapes_only: true}
+      - {id: d48, usage: common, shapes_only: true}
+      - {id: d56, usage: common, shapes_only: true}
+      - {id: d59, usage: rare, shapes_only: true}
+      - {id: d72, usage: common, shapes_only: true}
+      - {id: d80, usage: common, shapes_only: true}
+      - {id: d85, usage: rare, shapes_only: true}
+      - {id: d88, usage: common, shapes_only: true}
+      - {id: d111, usage: rare, shapes_only: true}
+      - {id: d112, usage: common, shapes_only: true}
+      - {id: d160, usage: common, shapes_only: true}
+      - {id: d213, usage: rare, shapes_only: true}
+      - {id: d320, usage: common, shapes_only: true}
+      - {id: d512, usage: common, shapes_only: true}
+      - {id: d513, usage: rare, shapes_only: true}
   - {id: head_dim_v, base: d128, values: *head_dims}
 
   # Memory layout. other_permutation stores S, B, H, D from the outside in.
@@ -230,6 +280,65 @@ size_classes:
     - {id: small, usage: common, values: {B_many: "2", H_many: "8", S_many: "64", S_short: "32"}}
     - {id: medium, usage: rare, values: {B_many: "3", H_many: "16", S_many: "257", S_short: "129"}}
     - {id: large, usage: fringe, values: {B_many: "2", H_many: "16", S_many: "512", S_short: "192"}}
+    - {id: s63, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "63", S_short: "32"}}
+    - {id: s65, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "65", S_short: "33"}}
+    - {id: s127, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "127", S_short: "64"}}
+    - {id: s129, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "129", S_short: "65"}}
+    - {id: s255, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "255", S_short: "128"}}
+    - {id: s257, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "257", S_short: "129"}}
+    - {id: s511, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "511", S_short: "256"}}
+    - {id: s513, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "513", S_short: "257"}}
+    - {id: s1023, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "1023", S_short: "512"}}
+    - {id: s1024, usage: common, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "1024", S_short: "512"}}
+    - {id: s1025, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "1025", S_short: "513"}}
+    - {id: s2047, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "2047", S_short: "1024"}}
+    - {id: s2049, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "2049", S_short: "1025"}}
+    - {id: s4095, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "4095", S_short: "2048"}}
+    - {id: s4096, usage: common, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "4096", S_short: "2048"}}
+    - {id: s4097, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "4097", S_short: "2049"}}
+    - {id: s8191, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "8191", S_short: "4096"}}
+    - {id: s8192, usage: common, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "8192", S_short: "4096"}}
+    - {id: s8193, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "8193", S_short: "4097"}}
+    - {id: s16384, usage: common, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "16384", S_short: "8192"}}
+    - {id: s32768, usage: common, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "32768", S_short: "16384"}}
+    - {id: s32769, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "32769", S_short: "16385"}}
+    - {id: s65536, usage: common, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "65536", S_short: "32768"}}
+
+# The shapes generator changes only these axes. It takes the data types one at a time.
+shape_axes:
+  [dtype_io, sequence_lengths, per_seq_len_q, per_seq_len_kv, batch_size, q_heads, k_head_sharing,
+   v_head_sharing, k_heads_vs_v_heads, head_dim_qk, head_dim_v, seq_q, seq_kv, seq_q_vs_seq_kv,
+   size_class, dim_order_q, dim_order_k, dim_order_v, dim_order_o, dim_order_do, gradient_dim_order,
+   strides_q, strides_k, strides_v, strides_o, strides_do]
+shape_contexts: [dtype_io]
+
+# The cost of one case is the number of attention scores. Each tier has a largest cost.
+cost:
+  expression: "B * H_q * S_q * S_kv"
+  limits: {quick: 65536, standard: 81920000, comprehensive: 335544320, full: 536870912}
 
 rules:
   - id: D-REL-SEQ
@@ -239,16 +348,39 @@ rules:
       - {seq_q: one, seq_kv: one, seq_q_vs_seq_kv: [shorter, longer]}
   - id: D-REL-HEAD-SHARING
     forbid:
-      - {q_heads: one, k_head_sharing: [gqa, mqa]}
+      - {q_heads: one, k_head_sharing: [gqa, gqa_r2, gqa_r3, gqa_r5, gqa_r6, gqa_r12, gqa_r16, gqa_r24, gqa_r64, mqa]}
       - {q_heads: one, v_head_sharing: [gqa, mqa]}
   - id: D-REL-K-V-HEADS
     forbid:
       - {k_head_sharing: mha, v_head_sharing: mha, k_heads_vs_v_heads: differ}
       - {k_head_sharing: mqa, v_head_sharing: mqa, k_heads_vs_v_heads: differ}
       - {k_head_sharing: mha, v_head_sharing: [gqa, mqa], k_heads_vs_v_heads: equal}
-      - {k_head_sharing: [gqa, mqa], v_head_sharing: mha, k_heads_vs_v_heads: equal}
+      - {k_head_sharing: [gqa, gqa_r2, gqa_r3, gqa_r5, gqa_r6, gqa_r12, gqa_r16, gqa_r24, gqa_r64, mqa], v_head_sharing: mha, k_heads_vs_v_heads: equal}
       - {k_head_sharing: mqa, v_head_sharing: gqa, k_heads_vs_v_heads: equal}
-      - {k_head_sharing: gqa, v_head_sharing: mqa, k_heads_vs_v_heads: equal}
+      - {k_head_sharing: [gqa, gqa_r2, gqa_r3, gqa_r5, gqa_r6, gqa_r12, gqa_r16, gqa_r24, gqa_r64], v_head_sharing: mqa, k_heads_vs_v_heads: equal}
+  # Each shared head count is a whole number of at least 2 and keeps its head-sharing labels true.
+  - id: MR-GQA-HEADS
+    forbid:
+      - {q_heads: [h2, h3, h4, h5, h6, h7, h25], k_head_sharing: gqa}
+      - {q_heads: [h2, h3, h5, h7, h25], v_head_sharing: gqa, k_heads_vs_v_heads: differ}
+      - {k_head_sharing: gqa_r2, v_head_sharing: gqa, k_heads_vs_v_heads: differ}
+  # A K head ratio divides the Q head count.
+  - id: MR-GQA-R2-HEADS
+    requires: {when: {k_head_sharing: gqa_r2}, then: {q_heads: [h4, h6, h12, h16, h24, h32, h48, h64, h96, h128]}}
+  - id: MR-GQA-R3-HEADS
+    requires: {when: {k_head_sharing: gqa_r3}, then: {q_heads: [h6, h12, h24, h48, h96]}}
+  - id: MR-GQA-R5-HEADS
+    requires: {when: {k_head_sharing: gqa_r5}, then: {q_heads: [h25]}}
+  - id: MR-GQA-R6-HEADS
+    requires: {when: {k_head_sharing: gqa_r6}, then: {q_heads: [h12, h24, h48, h96]}}
+  - id: MR-GQA-R12-HEADS
+    requires: {when: {k_head_sharing: gqa_r12}, then: {q_heads: [h24, h48, h96]}}
+  - id: MR-GQA-R16-HEADS
+    requires: {when: {k_head_sharing: gqa_r16}, then: {q_heads: [h32, h48, h64, h96, h128]}}
+  - id: MR-GQA-R24-HEADS
+    requires: {when: {k_head_sharing: gqa_r24}, then: {q_heads: [h48, h96]}}
+  - id: MR-GQA-R64-HEADS
+    requires: {when: {k_head_sharing: gqa_r64}, then: {q_heads: [h128]}}
   - id: D-REL-PER-SEQ-LEN
     forbid:
       - {batch_size: one, per_seq_len_q: [mixed, some_zero]}
@@ -285,17 +417,58 @@ data_types:
   int32: int32
 
 variables:
-  B: {by: batch_size, values: {one: "1", many: B_many}}
-  H_q: {by: q_heads, values: {one: "1", many: H_many}}
-  gqa_v_divisor: {by: k_heads_vs_v_heads, values: {equal: "4", differ: "2"}}
-  H_k: {by: k_head_sharing, values: {mha: H_q, gqa: "H_q / 4", mqa: "1"}}
-  H_v: {by: v_head_sharing, values: {mha: H_q, gqa: "H_q / gqa_v_divisor", mqa: "1"}}
+  B:
+    by: batch_size
+    values: {one: "1", many: B_many, b3: "3", b4: "4", b5: "5", b9: "9", b16: "16", b32: "32"}
+  H_q:
+    by: q_heads
+    values:
+      {one: "1", many: H_many, h2: "2", h3: "3", h4: "4", h5: "5", h6: "6", h7: "7",
+       h12: "12", h16: "16", h24: "24", h25: "25", h32: "32", h48: "48", h64: "64", h96: "96",
+       h128: "128"}
+  H_k:
+    by: k_head_sharing
+    values:
+      {mha: H_q, gqa: "H_q / 4", mqa: "1",
+       gqa_r2: "H_q / 2", gqa_r3: "H_q / 3", gqa_r5: "H_q / 5", gqa_r6: "H_q / 6",
+       gqa_r12: "H_q / 12", gqa_r16: "H_q / 16", gqa_r24: "H_q / 24", gqa_r64: "H_q / 64"}
+  H_v_gqa: {by: k_heads_vs_v_heads, values: {equal: H_k, differ: "H_q / 2"}}
+  H_v: {by: v_head_sharing, values: {mha: H_q, gqa: H_v_gqa, mqa: "1"}}
   Sq_many: {by: seq_q_vs_seq_kv, values: {shorter: S_short, equal: S_many, longer: S_many}}
   Skv_many: {by: seq_q_vs_seq_kv, values: {shorter: S_many, equal: S_many, longer: S_short}}
   S_q: {by: seq_q, values: {one: "1", many: Sq_many}}
   S_kv: {by: seq_kv, values: {one: "1", many: Skv_many}}
-  D_qk: {by: head_dim_qk, values: {d40: "40", d64: "64", d96: "96", d128: "128", d192: "192", d256: "256"}}
-  D_v: {by: head_dim_v, values: {d40: "40", d64: "64", d96: "96", d128: "128", d192: "192", d256: "256"}}
+  D_qk:
+    by: head_dim_qk
+    values: &head_dim_sizes
+      d40: "40"
+      d64: "64"
+      d96: "96"
+      d128: "128"
+      d192: "192"
+      d256: "256"
+      d5: "5"
+      d8: "8"
+      d12: "12"
+      d16: "16"
+      d20: "20"
+      d24: "24"
+      d32: "32"
+      d48: "48"
+      d56: "56"
+      d59: "59"
+      d72: "72"
+      d80: "80"
+      d85: "85"
+      d88: "88"
+      d111: "111"
+      d112: "112"
+      d160: "160"
+      d213: "213"
+      d320: "320"
+      d512: "512"
+      d513: "513"
+  D_v: {by: head_dim_v, values: *head_dim_sizes}
   # Storage order, outermost first, as digits of the logical dimensions B=1, H=2, S=3, D=4.
   perm_q: {by: dim_order_q, values: {bhsd: "1234", bshd: "1324", other_permutation: "3124", bsdh: "1342"}}
   perm_k: {by: dim_order_k, values: {bhsd: "1234", bshd: "1324", other_permutation: "3124", bsdh: "1342"}}
