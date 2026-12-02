@@ -16,7 +16,7 @@
 namespace hipdnn_integration_tests
 {
 
-/// How --graph-capture replays one verified graph.
+/// How --graph-capture or --graph-capture-first-execute captures one verified graph.
 struct CaptureSettings
 {
     static constexpr int DEFAULT_REPLAYS = 3;
@@ -51,7 +51,8 @@ struct CaptureResolution
     std::optional<std::string> error;
 };
 
-/// Settings for --graph-capture, or the reason the flags cannot be used together.
+/// Settings for --graph-capture or --graph-capture-first-execute, or the reason the flags
+/// cannot be used together.
 ///
 /// --benchmark is refused because Graph::autotune() synchronizes and times with
 /// events, which cannot run in a capturing stream; the two lanes are separate runs.
@@ -114,7 +115,7 @@ struct ReplayHooks
     std::function<bool()> checkOutputs;
 };
 
-/// What one capture-and-replay of a verified graph came to.
+/// What one capture of a verified graph came to, under either capture flag.
 struct CaptureResult
 {
     enum class Status

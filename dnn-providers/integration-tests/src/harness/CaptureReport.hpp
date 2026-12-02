@@ -16,8 +16,8 @@ namespace hipdnn_integration_tests
 {
 
 /// Process-wide count of the capture states reportCapture() published, printed in the
-/// TEST COVERAGE SUMMARY. main() also reads it to fail a --graph-capture run that
-/// verified tests but replayed none of them.
+/// TEST COVERAGE SUMMARY. main() also reads it to fail a --graph-capture or
+/// --graph-capture-first-execute run that verified tests but replayed none of them.
 ///
 /// Like VerifierTally it covers one gtest iteration: CaptureTallyIterationReset clears
 /// it as each iteration starts, so it matches the gtest counts printed beside it.

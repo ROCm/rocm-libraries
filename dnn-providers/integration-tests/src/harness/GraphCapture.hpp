@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <functional>
@@ -116,6 +117,19 @@ inline void abandonCapture(hipStream_t stream)
 
 } // namespace detail
 
+/// Whether the free device memory readings taken around execute() show an allocation
+/// or free during capture. Only the first-execute lane measures memory, so this is false
+/// for any other lane whatever the readings are, and false when either reading is
+/// unknown (the call that takes it did not run or did not succeed).
+inline bool allocationObserved(const CaptureSettings& settings,
+                               bool beforeKnown,
+                               bool afterKnown,
+                               size_t freeBefore,
+                               size_t freeAfter)
+{
+    return settings.firstExecute && beforeKnown && afterKnown && freeBefore != freeAfter;
+}
+
 /// Captures one execution of the plan `graph` already built into a HIP graph on the
 /// handle's stream, then replays it `settings.replays` times.
 ///
@@ -174,6 +188,7 @@ inline CaptureResult captureGraph(hipdnn_frontend::graph::Graph& graph,
     }
 
     std::string executeError;
+    std::string memoryError;
     size_t freeBefore = 0;
     size_t freeAfter = 0;
     size_t totalMemory = 0;
@@ -181,27 +196,48 @@ inline CaptureResult captureGraph(hipdnn_frontend::graph::Graph& graph,
     bool memoryAfterKnown = false;
     try
     {
-        memoryBeforeKnown
-            = settings.firstExecute && hipMemGetInfo(&freeBefore, &totalMemory) == hipSuccess;
-        if(const auto status = graph.execute(handle, variantPack, workspace->get());
-           !status.is_good())
+        if(settings.firstExecute)
         {
-            executeError = status.get_message();
+            if(const auto status = hipMemGetInfo(&freeBefore, &totalMemory); status != hipSuccess)
+            {
+                memoryError = detail::hipFailure("hipMemGetInfo", status);
+            }
+            else
+            {
+                memoryBeforeKnown = true;
+            }
         }
-        else
+        if(memoryError.empty())
         {
-            memoryAfterKnown
-                = settings.firstExecute && hipMemGetInfo(&freeAfter, &totalMemory) == hipSuccess;
+            if(const auto status = graph.execute(handle, variantPack, workspace->get());
+               !status.is_good())
+            {
+                executeError = status.get_message();
+            }
+            else if(settings.firstExecute)
+            {
+                if(const auto memStatus = hipMemGetInfo(&freeAfter, &totalMemory);
+                   memStatus != hipSuccess)
+                {
+                    memoryError = detail::hipFailure("hipMemGetInfo", memStatus);
+                }
+                else
+                {
+                    memoryAfterKnown = true;
+                }
+            }
         }
     }
     catch(const std::exception& e)
     {
         executeError = e.what();
     }
-    if(!executeError.empty())
+    if(!executeError.empty() || !memoryError.empty())
     {
         detail::abandonCapture(stream);
-        return CaptureResult::failed("graph.execute during stream capture failed: " + executeError);
+        return CaptureResult::failed(
+            executeError.empty() ? memoryError
+                                 : "graph.execute during stream capture failed: " + executeError);
     }
 
     if(const auto status = hipStreamEndCapture(stream, captured.out()); status != hipSuccess)
@@ -223,8 +259,9 @@ inline CaptureResult captureGraph(hipdnn_frontend::graph::Graph& graph,
     // same GPU can change it too and fail a capture that allocated nothing. A kernel code
     // object loads in the first execute that needs it and stays loaded, so the check is
     // meaningful for the first capture that loads each code object in the process.
-    // Skipped when either hipMemGetInfo call failed.
-    const bool allocated = memoryBeforeKnown && memoryAfterKnown && freeBefore != freeAfter;
+    // A failed hipMemGetInfo fails the capture above rather than skipping the check.
+    const bool allocated
+        = allocationObserved(settings, memoryBeforeKnown, memoryAfterKnown, freeBefore, freeAfter);
     const auto annotate = [&](CaptureResult& result) {
         if(allocated)
         {

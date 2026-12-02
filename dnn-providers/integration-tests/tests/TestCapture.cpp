@@ -24,6 +24,7 @@
 #include "HarnessTestSupport.hpp"
 #include "harness/Capture.hpp"
 #include "harness/CaptureReport.hpp"
+#include "harness/GraphCapture.hpp"
 
 // NOLINTBEGIN(readability-identifier-naming)
 
@@ -161,6 +162,44 @@ TEST(TestDeclinedForMissingNote, NamesTheEngineAndTheIdTheRunnerReported)
     EXPECT_NE(result.message.find("(id " + std::to_string(ENGINE_ID) + ")"), std::string::npos)
         << result.message;
     EXPECT_NE(result.message.find("SUPPORTS_GRAPH_CAPTURE"), std::string::npos);
+}
+
+// ---- allocationObserved ---------------------------------------------------
+
+TEST(TestAllocationObserved, IsFalseOutsideTheFirstExecuteLaneWhateverTheReadings)
+{
+    CaptureSettings settings;
+    settings.firstExecute = false;
+
+    EXPECT_FALSE(allocationObserved(settings, true, true, 8192, 4096));
+    EXPECT_FALSE(allocationObserved(settings, true, true, 4096, 8192));
+}
+
+TEST(TestAllocationObserved, IsTrueWhenFreeMemoryChangedInTheFirstExecuteLane)
+{
+    CaptureSettings settings;
+    settings.firstExecute = true;
+
+    EXPECT_TRUE(allocationObserved(settings, true, true, 8192, 4096)) << "an allocation";
+    EXPECT_TRUE(allocationObserved(settings, true, true, 4096, 8192)) << "a free";
+}
+
+TEST(TestAllocationObserved, IsFalseWhenTheReadingsAreEqual)
+{
+    CaptureSettings settings;
+    settings.firstExecute = true;
+
+    EXPECT_FALSE(allocationObserved(settings, true, true, 4096, 4096));
+}
+
+TEST(TestAllocationObserved, IsFalseWhenEitherReadingIsUnknown)
+{
+    CaptureSettings settings;
+    settings.firstExecute = true;
+
+    EXPECT_FALSE(allocationObserved(settings, false, true, 0, 4096));
+    EXPECT_FALSE(allocationObserved(settings, true, false, 4096, 0));
+    EXPECT_FALSE(allocationObserved(settings, false, false, 0, 0));
 }
 
 // ---- bundle harness -------------------------------------------------------
@@ -349,6 +388,21 @@ protected:
         return session.engines.rankedIds.empty() ? -1 : session.engines.rankedIds.front();
     }
 
+    /// The state string the running test recorded under `key`, or "<absent>".
+    static std::string recordedProperty(const char* key)
+    {
+        const auto* result = ::testing::UnitTest::GetInstance()->current_test_info()->result();
+        for(int i = 0; i < result->test_property_count(); ++i)
+        {
+            const auto& property = result->GetTestProperty(i);
+            if(std::string(property.key()) == key)
+            {
+                return property.value();
+            }
+        }
+        return "<absent>";
+    }
+
     Replay replayFor(hipStreamCaptureMode mode) const
     {
         return !_replayOnlyIn.has_value() || *_replayOnlyIn == mode ? _replay : Replay::MATCHES;
@@ -493,6 +547,9 @@ TEST_P(TestBundleHarnessCapture, FirstExecuteCapturesAFreshPlanInEveryModeAndNev
         << "every capture must run on a plan built for it and not executed since";
     EXPECT_EQ(std::set<int64_t>(_sessionsCaptured.begin(), _sessionsCaptured.end()).size(), 3u);
     EXPECT_EQ(CaptureTally::get().counts().replayed, 3u);
+    EXPECT_EQ(recordedProperty("graph_capture_global"), "replayed");
+    EXPECT_EQ(recordedProperty("graph_capture_thread_local"), "replayed");
+    EXPECT_EQ(recordedProperty("graph_capture_relaxed"), "replayed");
     EXPECT_EQ(_verifiers, std::vector<Verifier>{GetParam().verifier});
 }
 
@@ -505,6 +562,9 @@ TEST_P(TestBundleHarnessCapture, FirstExecuteThreadLocalReplayThatTheOracleRejec
     EXPECT_EQ(_modesSeen.size(), 3u) << "a rejected replay must not stop the other modes";
     EXPECT_EQ(CaptureTally::get().counts().mismatch, 1u);
     EXPECT_EQ(CaptureTally::get().counts().replayed, 2u);
+    EXPECT_EQ(recordedProperty("graph_capture_global"), "replayed");
+    EXPECT_EQ(recordedProperty("graph_capture_thread_local"), "mismatch");
+    EXPECT_EQ(recordedProperty("graph_capture_relaxed"), "replayed");
 }
 
 TEST_P(TestBundleHarnessCapture, FirstExecuteRelaxedReplayThatTheOracleRejectsFails)
@@ -515,6 +575,7 @@ TEST_P(TestBundleHarnessCapture, FirstExecuteRelaxedReplayThatTheOracleRejectsFa
     EXPECT_TRUE(testing_support::anyFailed(results));
     EXPECT_EQ(CaptureTally::get().counts().mismatch, 1u);
     EXPECT_EQ(CaptureTally::get().counts().replayed, 2u);
+    EXPECT_EQ(recordedProperty("graph_capture_relaxed"), "mismatch");
 }
 
 TEST_P(TestBundleHarnessCapture, FirstExecuteAllocationFailsAndIsNotCountedAsReplayed)
@@ -526,8 +587,75 @@ TEST_P(TestBundleHarnessCapture, FirstExecuteAllocationFailsAndIsNotCountedAsRep
     const auto counts = CaptureTally::get().counts();
     EXPECT_EQ(counts.allocated, 1u);
     EXPECT_EQ(counts.replayed, 2u);
+    EXPECT_EQ(recordedProperty("graph_capture_global"), "replayed");
+    EXPECT_EQ(recordedProperty("graph_capture_thread_local"), "allocated");
+    EXPECT_EQ(recordedProperty("graph_capture_relaxed"), "replayed");
     EXPECT_EQ(counts.mismatch, 0u);
     EXPECT_EQ(counts.failed, 0u);
+}
+
+// The Global-mode capture is the verified run, so a fault in it is graded before any
+// other mode runs.
+TEST_P(TestBundleHarnessCapture, FirstExecuteGlobalAllocationFailsAndIsStillRecorded)
+{
+    ::testing::TestPartResultArray results;
+    runFirstExecuteWithFault(hipStreamCaptureModeGlobal, Replay::ALLOCATES, &results);
+
+    EXPECT_TRUE(testing_support::anyFailed(results));
+    EXPECT_FALSE(testing_support::anySkipped(results));
+    const auto counts = CaptureTally::get().counts();
+    EXPECT_EQ(counts.allocated, 1u);
+    EXPECT_EQ(counts.replayed, 2u);
+    EXPECT_EQ(counts.mismatch, 0u);
+    EXPECT_EQ(counts.failed, 0u);
+    EXPECT_EQ(_modesSeen.size(), 3u) << "the allocation does not change the verdict";
+    EXPECT_EQ(_verifiers, std::vector<Verifier>{GetParam().verifier})
+        << "the verified outcome must still be recorded";
+    EXPECT_EQ(recordedProperty("graph_capture_global"), "allocated");
+    EXPECT_EQ(recordedProperty("graph_capture_thread_local"), "replayed");
+    EXPECT_EQ(recordedProperty("graph_capture_relaxed"), "replayed");
+}
+
+TEST_P(TestBundleHarnessCapture, FirstExecuteGlobalReplayThatTheOracleRejectsFailsAndStopsThere)
+{
+    ::testing::TestPartResultArray results;
+    runFirstExecuteWithFault(hipStreamCaptureModeGlobal, Replay::WRITES_WRONG_VALUE, &results);
+
+    EXPECT_TRUE(testing_support::anyFailed(results));
+    EXPECT_FALSE(testing_support::anySkipped(results));
+    EXPECT_EQ(_modesSeen, std::vector<hipStreamCaptureMode>{hipStreamCaptureModeGlobal})
+        << "no other mode runs after a failed verdict";
+    EXPECT_EQ(CaptureTally::get().counts().replayed, 1u);
+    EXPECT_EQ(recordedProperty("graph_capture_global"), "replayed");
+    EXPECT_EQ(recordedProperty("graph_capture_thread_local"), "<absent>");
+    EXPECT_EQ(recordedProperty("graph_capture_relaxed"), "<absent>");
+}
+
+TEST_P(TestBundleHarnessCapture, FirstExecuteGlobalDeclineSkipsTheTestWithoutFailingIt)
+{
+    ::testing::TestPartResultArray results;
+    runFirstExecuteWithFault(hipStreamCaptureModeGlobal, Replay::DECLINES, &results);
+
+    EXPECT_FALSE(testing_support::anyFailed(results)) << testing_support::allMessages(results);
+    EXPECT_TRUE(testing_support::anySkipped(results));
+    EXPECT_NE(testing_support::allMessages(results).find("SUPPORTS_GRAPH_CAPTURE"),
+              std::string::npos)
+        << testing_support::allMessages(results);
+    EXPECT_EQ(_modesSeen, std::vector<hipStreamCaptureMode>{hipStreamCaptureModeGlobal});
+    EXPECT_EQ(recordedProperty("graph_capture_global"), "<absent>");
+}
+
+TEST_P(TestBundleHarnessCapture, FirstExecuteGlobalCaptureFailureFailsAndNamesTheStep)
+{
+    ::testing::TestPartResultArray results;
+    runFirstExecuteWithFault(hipStreamCaptureModeGlobal, Replay::FAILS, &results);
+
+    EXPECT_TRUE(testing_support::anyFailed(results));
+    EXPECT_FALSE(testing_support::anySkipped(results));
+    EXPECT_NE(testing_support::allMessages(results).find(FAILED_STEP), std::string::npos)
+        << testing_support::allMessages(results);
+    EXPECT_EQ(_modesSeen, std::vector<hipStreamCaptureMode>{hipStreamCaptureModeGlobal});
+    EXPECT_EQ(recordedProperty("graph_capture_global"), "<absent>");
 }
 
 INSTANTIATE_TEST_SUITE_P(Oracles,
