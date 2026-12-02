@@ -64,7 +64,9 @@ std::optional<MxScaleFormat>
 //    FP4_E2M1 or both FP8_E4M3, the only pairs hipBLASLt runs on its gfx950 Tensile
 //    MX kernels, and both packed K-contiguous (hipBLAS TN), the only operands the
 //    relayout kernel swizzles scales for. createMxMatmulPlan() falls back to NATURAL
-//    when that plan cannot be built.
+//    when that plan cannot be built. hipBLASLt runs these pre-swizzled requests on
+//    Tensile even with HIPBLASLT_USE_ROCROLLER=1 (it checks them before that
+//    variable), so the variable does not move these graphs to rocRoller.
 //  - NATURAL (rocRoller) otherwise.
 MxScaleFormat mxScaleFormatFor(
     std::string_view arch,

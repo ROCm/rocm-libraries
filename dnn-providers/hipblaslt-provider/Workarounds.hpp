@@ -74,7 +74,8 @@
 // To remove after the fix: `git grep WORKAROUND_ISSUE_14290` finds the macro and its
 // three call sites. Padded A and B are then still declined in the plan by
 // packedMxOrder (makeScaleOperand, HipblasltMxMatmulPlan.cpp), which also gives
-// each operand's order; take the order from the contiguous axis there instead. The
+// each operand's order; take the order from the contiguous axis there, and in
+// mxOperandsKContiguous (same file), which the gfx950 selector uses, instead. The
 // padded cases of IsApplicableRejectsNonPackedTensors,
 // IsApplicableRejectsNonPackedTensorsNt, DeclinesOutputThatIsNotPackedRowMajor and
 // DeclinesMatricesThatAreNotPacked then become accepted cases; keep a decline for a

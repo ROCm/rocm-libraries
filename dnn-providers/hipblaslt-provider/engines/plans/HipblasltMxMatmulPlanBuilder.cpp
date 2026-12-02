@@ -337,7 +337,8 @@ bool isRowOrColumnMajor(const TensorWrapper& tensor)
            && (strides.back() == 1 || strides[strides.size() - 2] == 1);
 }
 
-// hipBLASLt's own restrictions for the VEC32_UE8M0 scale mode.
+// hipBLASLt's own restrictions for the MX block-scale modes the plan requests
+// (VEC32_UE8M0 for natural scales, BLK32_UE8M0_32_8_EXT for the gfx950 Tensile format).
 void checkHipblasltConstraints(
     const BlockScaleDequantizeAttributes& deqAttrA,
     const BlockScaleDequantizeAttributes& deqAttrB,
@@ -346,7 +347,7 @@ void checkHipblasltConstraints(
     const TensorWrapper& tC,
     const std::unordered_map<int64_t, const TensorAttributes*>& tensorMap)
 {
-    // Output C must be FP32, FP16, or BF16 (VEC32_UE8M0 Dtype restriction)
+    // Output C must be FP32, FP16, or BF16 (the MX output types hipBLASLt supports)
     static constexpr std::array<DT, 3> VALID_OUT_TYPES = {DT::FLOAT, DT::HALF, DT::BFLOAT16};
     if(std::find(VALID_OUT_TYPES.begin(), VALID_OUT_TYPES.end(), tC.dataType())
        == VALID_OUT_TYPES.end())
@@ -355,8 +356,8 @@ void checkHipblasltConstraints(
             HIPDNN_PLUGIN_STATUS_BAD_PARAM, "MX matmul: output C must be FP32, FP16, or BF16");
     }
 
-    // Batch must be 1: hipBLASLt requires B==1 for VEC32_UE8M0, and there is no
-    // batch-stride attribute for the A/B scale pointers to advance per batch.
+    // Batch must be 1: hipBLASLt has no batch-stride attribute for the A/B scale
+    // pointers to advance per batch, in either scale mode.
     const auto& dimsA = tXA.dims();
     const auto& dimsB = tXB.dims();
     const auto& dimsC = tC.dims();
@@ -377,9 +378,10 @@ void checkHipblasltConstraints(
     checkNoBatch(dimsC, "C");
 
     // Layout: each MX operand must be a row- or column-major matrix and each scale a
-    // packed one. Scale order may differ from its operand's order; the plan then
-    // transposes it on device. The plan hands C to hipBLASLt as a row-major [M, N]
-    // matrix.
+    // packed one. Scale order may differ from its operand's order: with natural scales
+    // the plan then transposes that scale on the device; with a swizzled format the
+    // relayout kernel rewrites every scale. The plan hands C to hipBLASLt as a
+    // row-major [M, N] matrix.
     const auto tScaleA
         = hipblaslt_utils::findTensorAttributes(tensorMap, deqAttrA.scale_tensor_uid());
     const auto tScaleB
@@ -479,8 +481,8 @@ MxScaleFormat resolveScaleFormat(const HipdnnEnginePluginHandle& handle,
 }
 
 /// Run every applicability check in order. Plugin-specific limitations, compute
-/// types, and shape consistency are validated first; hipBLASLt's own
-/// VEC32_UE8M0 constraints are checked last. The current GPU's ability to run
+/// types, and shape consistency are validated first; hipBLASLt's own MX
+/// constraints are checked last. The current GPU's ability to run
 /// the MX GEMM is the authoritative gate and is enforced later when the plan
 /// constructor calls hipblasLtMatmulAlgoGetHeuristic.
 void checkConstraints(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& graph,
