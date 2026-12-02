@@ -92,7 +92,7 @@ from ..Toolchain.Component import Assembler
 from ..Components.CustomSchedule import hasCustomSchedule
 
 from ..Component import TensorDataMover
-from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreRejectReason, tdmStoreVectorRejectReason
+from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreLdsPads, tdmStoreRejectReason, tdmStoreVectorRejectReason
 from ..Components.TensorDataMover import TensorDataMoverLoad
 from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, roundupRatio, pvar
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
@@ -7969,14 +7969,7 @@ class Solution(collections.abc.Mapping):
     # written, the vectors, which every store batch reads. The tile lies over the main-loop buffers: every
     # wave is done with them before the tile is staged, and tdmStoreRejectReason rejects
     # PrefetchAcrossPersistent, whose next tile's loads would write them during the epilogue.
-    tdmStoreBytes = tdmStoreLdsBytes(state)
-    assert not (tdmStoreBytes and state["PrefetchAcrossPersistent"])
-    liveEnd = state["LdsOffsetBias"] + epilogueSize if epilogueSize else 0
-    state["_TDMStoreLdsOffset"] = int(math.ceil(liveEnd / 256) * 256) if tdmStoreBytes else 0
-    assert not tdmStoreBytes or state["_TDMStoreLdsOffset"] >= liveEnd
-    ldsNumBytes = max(ldsNumBytes, state["LdsOffsetBias"] + epilogueSize, state["_TDMStoreLdsOffset"] + tdmStoreBytes)
-
-    state["LdsBytesNoAmax"] = ldsNumBytes
+    ldsAmaxDBytes = 0
     if state["ProblemType"]["OutputAmaxD"]:
       # used in reduce inter wave
       # 4 data * half_wave_num * amax bytePerE
@@ -7984,7 +7977,27 @@ class Solution(collections.abc.Mapping):
       half_wave_size = state["WavefrontSize"] // 2
       amaxBPE = int(state["ProblemType"]["DataTypeAmaxD"].numBytes())
       ldsAmaxDBytes = 4 * (num_workItems // half_wave_size) * amaxBPE
-      ldsNumBytes += ldsAmaxDBytes
+    # _TDMStoreLdsPad, the pad of the staged D tile, is fixed at codegen and no parameter sets it: the first pad of
+    # tdmStoreLdsPads, stepping down that list while the padded tile alone takes the kernel past MaxLDS, so the pad never
+    # rejects a kernel that fits without one. Only TDMStoreInst kernels carry it; readers default it to 0.
+    state.pop("_TDMStoreLdsPad", None)
+    tdmStorePads = tdmStoreLdsPads(state)
+    if state["TDMStoreInst"]:
+      state["_TDMStoreLdsPad"] = tdmStorePads[0]
+    tdmStoreBytes = tdmStoreLdsBytes(state)
+    assert not (tdmStoreBytes and state["PrefetchAcrossPersistent"])
+    liveEnd = state["LdsOffsetBias"] + epilogueSize if epilogueSize else 0
+    state["_TDMStoreLdsOffset"] = int(math.ceil(liveEnd / 256) * 256) if tdmStoreBytes else 0
+    assert not tdmStoreBytes or state["_TDMStoreLdsOffset"] >= liveEnd
+    for pad in tdmStorePads[1:]:
+      if state["_TDMStoreLdsOffset"] + tdmStoreBytes + ldsAmaxDBytes <= state["MaxLDS"]:
+        break
+      state["_TDMStoreLdsPad"] = pad
+      tdmStoreBytes = tdmStoreLdsBytes(state)
+    ldsNumBytes = max(ldsNumBytes, state["LdsOffsetBias"] + epilogueSize, state["_TDMStoreLdsOffset"] + tdmStoreBytes)
+
+    state["LdsBytesNoAmax"] = ldsNumBytes
+    ldsNumBytes += ldsAmaxDBytes
 
     if state.get("WaveTileContiguousA"):
       pt = state["ProblemType"]
