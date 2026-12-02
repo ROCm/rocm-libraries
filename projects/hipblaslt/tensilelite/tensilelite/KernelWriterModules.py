@@ -186,7 +186,7 @@ def accToArchMapper(kernel):
   acc2arch = dict()
   arch2acc = dict()
 
-  if kernel.get("WaveTileContiguousA"):
+  if kernel.get("_WaveTileContiguousA"):
     wt, nt = kernel["MIWaveTile"]
     outputs = kernel["MatrixInstM"] * kernel["MatrixInstN"] // kernel["WavefrontSize"]
     for j in range(nt):

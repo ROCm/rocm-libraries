@@ -1078,7 +1078,7 @@ class KernelWriterAssembly(KernelWriter):
         localReadWidth = (self.states.lrvwUnrollB * tP["bpeDS"]) / bpr
       elif tChar == "MXSA":
         if self.states.asmCaps["HasWMMA_V3"] and kernel["MXScaleFormat"] == "InMemorySwizzle":
-          vectorWidth = mxReadVectorWidth(kernel, tChar) if kernel.get("WaveTileContiguousA") else kernel["VectorWidthA"]
+          vectorWidth = mxReadVectorWidth(kernel, tChar) if kernel.get("_WaveTileContiguousA") else kernel["VectorWidthA"]
           localReadWidth = (self.states.lrvwUnrollMXSA * vectorWidth * tP["bpeDS"]) / bpr
         else:
           localReadWidth = (self.states.lrvwUnrollMXSA * tP["bpeDS"]) / bpr
@@ -7432,7 +7432,7 @@ class KernelWriterAssembly(KernelWriter):
       module.add(vectorStaticMultiply(vgpr(tReg), vgpr(tReg), blockOff, tmpSgprInfo, "kM * (MI_N*innerK)"))
       module.add(vectorStaticRemainder(dummy, lReg, lReg, miN, tmpVgprRes, tmpSgprInfo, "nIdx = L mod MI_N"))
       vw = kernel["VectorWidth%s" % tP["tensorChar"]]
-      if vw > 1:
+      if vw > 1 and not geom.contiguous:
         # VectorWidth>1: a lane's per-tile N stride is VW, so its 16 columns span VW nO-tiles. Decompose
         # nVWB = VW*nIdx into nO_lane (//MI_N) and nI_lane (%MI_N):
         #   lro += nO_lane*nOStride + nI_lane*innerK   (eIdx phase + vIdx group are in the ds_load imm).
@@ -7463,10 +7463,11 @@ class KernelWriterAssembly(KernelWriter):
         # LraTileAssignment's [2,2] branch: stash wtid0*writeStrideBytes, added post-pad in lraFinalOffset,
         # and drop the wtid0*strideWaveN add. The write already deposits at wId*writeStrideBytes + ldsBaseB.
         segOffAB = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") == 1 else {}
-        segSpansComp = bool(segOffAB) and segOffAB.get("footprintPacked", False) \
-            and not segOffAB.get("bBaseline", False) \
-            and geom.mi * geom.stack * vw \
-                >= kernel["MacroTile%u" % tile01] // (kernel["NumWaves"] // 2)
+        # WTCA assigns an entire A component to each M-wave, even when B stays whole.
+        segSpansComp = bool(segOffAB) and segOffAB.get("footprintPacked", False) and (
+            geom.contiguous or (not segOffAB.get("bBaseline", False)
+                and geom.mi * geom.stack * vw
+                    >= kernel["MacroTile%u" % tile01] // (kernel["NumWaves"] // 2)))
         if segSpansComp:
           segOff = self.vgprPool.checkOut(1, "segWaveByteOffSwizTDM")   # checked in by lraFinalOffset
           module.add(vectorStaticMultiply(vgpr(segOff), vgpr(wReg), segOffAB["writeStrideBytes"], tmpSgprInfo,

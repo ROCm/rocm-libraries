@@ -409,6 +409,9 @@ namespace TensileLite
 
                 if(m_gpuInit && fastPathEligible)
                 {
+                    // The cached inputs point at the batched-pointer arrays, which still hold
+                    // the previous problem's batches; skipped when they are unchanged.
+                    initializeGPUBatchedInputs(problem);
                     if(m_elementsToValidate)
                     {
                         ScopedTimer timer(gpuInputCategory("gpu_input_reset_fast_reset_output",
