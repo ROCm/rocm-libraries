@@ -173,6 +173,8 @@ enum class FieldKind : uint8_t
     DQ_MODE,
     STATIC_SCALE,
     TUNING_KEY,
+    FAMILY,
+    LAYOUT,
 };
 
 struct SlotField
@@ -206,6 +208,12 @@ constexpr std::array<SlotField, generated::MAIN_TOKENS.size()> MAIN_FIELDS = {{
     {"main_block_n", FieldKind::INT},
     {"main_worklist", FieldKind::BOOL},
     {"main_static_scale", FieldKind::STATIC_SCALE},
+    {"family", FieldKind::FAMILY},
+    {"seqlen_q", FieldKind::INT},
+    {"seqlen_kv", FieldKind::INT},
+    {"num_query_heads", FieldKind::INT},
+    {"num_kv_heads", FieldKind::INT},
+    {"layout", FieldKind::LAYOUT},
 }};
 
 template <std::size_t N>
@@ -254,8 +262,19 @@ constexpr std::array<Spelling, 2> MASK_CLASS_SPELLINGS = {
     {{"none", codeOf(generated::MaskClass::NONE)}, {"band", codeOf(generated::MaskClass::BAND)}}};
 constexpr std::array<Spelling, 2> DQ_MODE_SPELLINGS = {
     {{"atomic", codeOf(generated::DqMode::ATOMIC)}, {"split", codeOf(generated::DqMode::SPLIT)}}};
+constexpr std::array<Spelling, 2> FAMILY_SPELLINGS
+    = {{{"general", codeOf(generated::Family::GENERAL)},
+        {"dense", codeOf(generated::Family::DENSE)}}};
+// "" is the layout a general kernel states: its strides are read from the request, so it
+// pins none. A dense kernel names the one its code object was built for.
+constexpr std::array<Spelling, 3> LAYOUT_SPELLINGS
+    = {{{"", codeOf(generated::Layout::NONE)},
+        {"bshd", codeOf(generated::Layout::BSHD)},
+        {"bhsd", codeOf(generated::Layout::BHSD)}}};
 
-std::optional<int64_t> spellingCode(const std::array<Spelling, 2>& spellings, std::string_view text)
+template <std::size_t N>
+std::optional<int64_t> spellingCode(const std::array<Spelling, N>& spellings,
+                                    std::string_view text)
 {
     for(const auto& spelling : spellings)
     {
@@ -331,6 +350,10 @@ std::optional<int64_t>
         return text != nullptr ? staticScaleCode(*text) : std::nullopt;
     case FieldKind::TUNING_KEY:
         return text != nullptr ? tuningKeyCode(*text, arch) : std::nullopt;
+    case FieldKind::FAMILY:
+        return text != nullptr ? spellingCode(FAMILY_SPELLINGS, *text) : std::nullopt;
+    case FieldKind::LAYOUT:
+        return text != nullptr ? spellingCode(LAYOUT_SPELLINGS, *text) : std::nullopt;
     default:
         return std::nullopt;
     }

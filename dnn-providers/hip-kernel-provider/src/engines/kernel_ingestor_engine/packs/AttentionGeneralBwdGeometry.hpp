@@ -1602,6 +1602,12 @@ inline constexpr std::array<MainTokenSource, generated::MAIN_TOKENS.size()> MAIN
     {"main_worklist",
      [](const generated::CatalogRow& r) { return int64_t{r.mainWorklist ? 1 : 0}; }},
     {"main_static_scale", [](const generated::CatalogRow& r) { return r.mainStaticScale; }},
+    {"family", [](const generated::CatalogRow& r) { return static_cast<int64_t>(r.family); }},
+    {"seqlen_q", [](const generated::CatalogRow& r) { return r.seqlenQ; }},
+    {"seqlen_kv", [](const generated::CatalogRow& r) { return r.seqlenKv; }},
+    {"num_query_heads", [](const generated::CatalogRow& r) { return r.numQueryHeads; }},
+    {"num_kv_heads", [](const generated::CatalogRow& r) { return r.numKvHeads; }},
+    {"layout", [](const generated::CatalogRow& r) { return static_cast<int64_t>(r.layout); }},
 }};
 
 constexpr bool mainTokenSourcesFollowTokens()
