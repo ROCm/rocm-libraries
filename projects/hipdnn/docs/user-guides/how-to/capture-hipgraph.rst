@@ -81,7 +81,7 @@ resources of the handle that it was captured on. Keep the plans of the graph, th
 workspace, and every variant-pack buffer alive until the last replay finishes and the
 ``hipGraphExec_t`` is destroyed. If you destroy any of them earlier, the replay is undefined.
 
-The workspace is not initialized. An engine must not assume that the workspace contains zeros.
+The workspace has undefined contents when ``execute()`` starts.
 
 The capture works in ``hipStreamCaptureModeGlobal`` (the PyTorch default),
 ``hipStreamCaptureModeThreadLocal``, and ``hipStreamCaptureModeRelaxed``.
@@ -175,6 +175,22 @@ tensors are read by the kernel at replay, so updating the tensors changes the ma
 To avoid a frozen value, use a compile-time constant, or capture the graph again after you change
 the value. See :ref:`pass-by-value-tensors`.
 
+Plan build on another thread
+----------------------------
+
+In ``hipStreamCaptureModeGlobal``, a device allocation, free or synchronization on any thread of
+the process can invalidate a capture that is in progress. Handle creation, plan build,
+applicability queries and plan destroy on another thread can therefore invalidate a Global-mode
+capture, for engines that allocate or synchronize at build. Create the handles and build the
+plans before any thread starts a capture, and destroy them after the capture ends.
+
+The ``HIPBLASLT_ENGINE`` loads its kernel code object when the plan is built. The plan build
+issues one warm-up GEMM on scratch device buffers: it allocates the buffers, runs the GEMM, frees
+the buffers and synchronizes the stream. A plan build therefore allocates device memory and
+synchronizes, and a build on another thread can invalidate a Global-mode capture. The warm-up is
+best effort: if it cannot run, the plan build still succeeds and the code object loads on the
+first ``execute()`` instead. ``execute()`` itself does not allocate.
+
 After a failed capture
 ----------------------
 
@@ -205,20 +221,26 @@ seen on weight-gradient convolutions. One run before the capture is then not eno
 free can fall inside the capture. Run the plan more than once before the capture, and wait
 briefly or synchronize the stream between the runs. Or use ``MIOPEN_FIND_MODE=FAST``.
 
-The fused convolution, bias, and activation plans (the fusion API) are not safe to capture on a
-fresh plan. The applicability query of this builder runs MIOpen's fusion Find fallback, which
-allocates and frees three tensors and synchronizes around each allocation. This repeats on every
-heuristic query, and it also invalidates the Global-mode capture of another thread. Build the
-plan, and run it before the capture, with the same discipline as for the other engines. The
-batchnorm inference plans are not affected and were captured on the first execution with no extra
-setup.
+The fused convolution, bias, and activation plans (the fusion API) allocate and synchronize when
+they are built, not when they execute. The MIOpen fused builder constructs and compiles a fusion
+plan during the applicability query and again during the plan build. When MIOpen has no fusion
+solver for the problem, the compile runs MIOpen's fusion Find fallback, which allocates and frees
+three tensors and synchronizes around each allocation. Whether this happens depends on the engine
+and on the problem. The applicability query repeats the compile on every heuristic query.
+
+The cause is the build stage, not the first execute of a fresh plan, so running the plan before
+the capture does not avoid it. Keep applicability queries and plan builds outside any capture, and
+see `Plan build on another thread`_ for the effect on a capture of another thread. The batchnorm
+inference plans are not affected and were captured on the first execution with no extra setup.
 
 Test an engine with the integration tests
 =========================================
 
-The provider integration tests have an opt-in ``--graph-capture`` flag. With it, each verified
-test captures one more execution of the plan into a hipGraph, replays it, and compares the result
-with the reference. The flag needs a GPU. Each engine in the list above that has a provider test
-lane also has a graph-capture lane, which runs a few quick test cases with the flag in the
-standard, comprehensive and full test tiers. For the full description and the other options,
-see ``dnn-providers/integration-tests/docs/running-tests.md`` in the repository.
+The provider integration tests have two opt-in flags. ``--graph-capture`` makes each verified
+test capture one more execution of the plan into a hipGraph, replay it, and compare the result
+with the reference. ``--graph-capture-first-execute`` captures the first execute of a freshly
+built plan in each stream capture mode (Global, ThreadLocal, Relaxed) and fails the test if free
+device memory changes. Each engine in the list above that has a provider test lane also has a lane
+for each flag, which run a few quick test cases in the standard, comprehensive and full test
+tiers. Both flags need a GPU. For the full description and the other options, see
+``dnn-providers/integration-tests/docs/running-tests.md`` in the repository.

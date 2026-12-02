@@ -8,12 +8,14 @@
 # verifies gets a freshly built plan whose first execute is captured, with no eager run
 # before it, in the Global, ThreadLocal and Relaxed stream capture modes, then replayed
 # and checked again with the same oracle. A change in free device memory across execute()
-# fails the test.
+# fails the test. The three capture modes run in one process, so the free-memory check is
+# meaningful for the first capture that loads each kernel code object in the process; the
+# ThreadLocal and Relaxed captures verify capturability and replay.
 #
 # The patterns name a few quick matmul bundle suites. The standard, comprehensive and full
-# tiers run the same short list; the lane stays out of quick and ffm-quick. Keep the
-# patterns in step with the graph-capture lane's GTEST_FILTER in CMakeLists.txt, which the
-# legacy-label build passes instead of this file.
+# tiers run the same short list; the lane stays out of quick and ffm-quick. The legacy-label
+# build passes this lane's GTEST_FILTER, in CMakeLists.txt next to the lane registration,
+# instead of this file. Keep the patterns in step with that filter.
 
 _graph_capture_first_execute_patterns: &graph_capture_first_execute_patterns
   - "quick_Matmul_Default.*"

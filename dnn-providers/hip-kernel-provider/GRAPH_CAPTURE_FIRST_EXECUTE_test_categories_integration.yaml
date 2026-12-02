@@ -9,7 +9,9 @@
 # verifies gets a freshly built plan whose first execute is captured, with no eager run
 # before it, in the Global, ThreadLocal and Relaxed stream capture modes, then replayed
 # and checked again with the same oracle. A change in free device memory across execute()
-# fails the test.
+# fails the test. The three capture modes run in one process, so the free-memory check is
+# meaningful for the first capture that loads each kernel code object in the process; the
+# ThreadLocal and Relaxed captures verify capturability and replay.
 #
 # The patterns name a few quick bundle suites that each claiming engine serves: the
 # HIP_MLOPS_ENGINE batchnorm, layernorm and RMSNorm suites, the FlyDSL RMSNorm forward
@@ -19,8 +21,8 @@
 #
 # The standard, comprehensive and full tiers run the same short list. The lane stays out of
 # quick and ffm-quick: pull requests run standard, nightly runs comprehensive. Keep the
-# patterns in step with HKP_GRAPH_CAPTURE_GTEST_FILTER in src/CMakeLists.txt, which the
-# legacy-label build passes instead of this file.
+# patterns in step with HKP_GRAPH_CAPTURE_GTEST_FILTER, which src/CMakeLists.txt defines
+# next to the lane registration and the legacy-label build passes instead of this file.
 
 _graph_capture_first_execute_patterns: &graph_capture_first_execute_patterns
   - "quick_Batchnorm_Default.*"
