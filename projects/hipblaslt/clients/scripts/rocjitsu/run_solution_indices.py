@@ -15,6 +15,11 @@ hardware predicate rejected it. --target picks the devices hipBLASLt's
 libraries need from rocjitsu's installed configs; --config names config
 files instead.
 
+Every requested index gets one outcome in results.json. The run fails unless
+each index PASSED or belongs to a kernel listed in --known-failures: a skip
+left after the last device, a missing result, a crash or a timeout is not a
+pass.
+
 Example, the third of eight shards of every gfx950 index::
 
     run_solution_indices.py --rocjitsu bin/rocjitsu --client bin/hipblaslt-test \\
@@ -89,7 +94,11 @@ def library_indices(args, config_path):
     command = [args.rocjitsu, "--config", config_path, "--", args.client]
     command += ["--gtest_filter=Library/SolutionIndexTest.*", "--gtest_list_tests"]
     listing = subprocess.run(command, env=env, capture_output=True, text=True, check=True)
-    return sorted({int(i) for i in re.findall(r"idx(\d+)", listing.stdout)})
+    indices = sorted({int(i) for i in re.findall(r"idx(\d+)", listing.stdout)})
+    if not indices:
+        # The test reports why in its Setup case.
+        raise SystemExit(f"hipblaslt-test listed no solution index of {args.library}")
+    return indices
 
 
 def indices_from(args, config_path):
@@ -151,7 +160,13 @@ def run_once(args, config_path, out, indices):
         outcomes = {}
         for suite in json.loads(report.read_text())["testsuites"]:
             for test in suite["testsuite"]:
-                index = int(re.search(r"idx(\d+)", test["name"])[1])
+                match = re.search(r"idx(\d+)", test["name"])
+                if not match:
+                    # The Setup case: the selection or library was unusable.
+                    detail = "\n".join(f["failure"] for f in test.get("failures", []))
+                    setup = {"outcome": "FAILED", "detail": f"setup: {detail}"}
+                    return {i: dict(setup) for i in indices}, None
+                index = int(match[1])
                 param = test.get("value_param", "")
                 if test["result"] == "SKIPPED":
                     outcomes[index] = {"outcome": "SKIPPED", "detail": param}
@@ -180,14 +195,18 @@ def run_once(args, config_path, out, indices):
 def reason(result):
     """A short label for why a case did not pass, for summaries."""
     detail, outcome = result["detail"], result["outcome"]
+    if outcome == "SKIPPED":
+        return "no device" if "hardware predicate" in detail else "unsupported"
     if outcome != "FAILED":
         return outcome.lower()
     for needle, label in (
+        ("setup: ", "setup"),
+        ("absent from the library", "absent"),
         ("reported races", "race"),
         ("NO solution found", "no solution"),
-        ("must run exactly once", "kernel not dispatched once"),
+        ("expected one dispatch", "kernel not dispatched once"),
         ("Special value mismatch", "numerical"),
-        ("norm_check", "numerical"),
+        (".passed())", "numerical"),
     ):
         if needle in detail:
             return label
@@ -208,7 +227,9 @@ def run_device(args, config_path, out, indices):
                 results[index] = {"outcome": "NOT_RUN", "detail": f"process ended ({failure})"}
             break
         if failure is None:
-            # Indices absent from the library generate no case.
+            # A completed run reports every requested index.
+            for index in remaining:
+                results[index] = {"outcome": "MISSING", "detail": "no result reported"}
             break
         attempt += 1
     return results
@@ -272,6 +293,8 @@ def main():
 
     configs = device_configs(args)
     results, pending = {}, indices_from(args, configs[0])
+    if not pending:
+        raise SystemExit("no solution index selected")
     for number, config_path in enumerate(configs):
         if not pending:
             break
@@ -294,7 +317,7 @@ def main():
     counts, reasons, new = {}, {}, 0
     for result in results.values():
         counts[result["outcome"]] = counts.get(result["outcome"], 0) + 1
-        if result["outcome"] not in ("PASSED", "SKIPPED"):
+        if result["outcome"] != "PASSED":
             result["reason"] = reason(result)
             reasons[result["reason"]] = reasons.get(result["reason"], 0) + 1
             result["known"] = result.get("kernel") in known
