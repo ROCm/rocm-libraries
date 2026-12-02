@@ -243,7 +243,7 @@ RppStatus hip_exec_to_decibels_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rp
                 ceil(static_cast<Rpp32f>((srcDescPtr->strides.hStride) / LOCAL_THREADS_X));
             Rpp32s gridDim_y = ceil(static_cast<Rpp32f>(srcDescPtr->h) / LOCAL_THREADS_Y);
             Rpp32s gridDim_z = ceil(static_cast<Rpp32f>(globalThreads_z) / LOCAL_THREADS_Z);
-            numBlocksPerSample = gridDim_x * gridDim_y * gridDim_z;
+            numBlocksPerSample = gridDim_x * gridDim_y;
             hipLaunchKernelGGL(max_reduction_2d_hip_tensor, dim3(gridDim_x, gridDim_y, gridDim_z),
                                dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0,
                                handle.GetStream(), srcPtr,
