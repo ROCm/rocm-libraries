@@ -53,6 +53,11 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   the 2 GiB bound are restored where the tuned config passes the new check. This restores
   ResNet-50/101 FP32 batch-1024 backward-weights speed. FP16/BF16 keep the 2 GiB bound, and so
   does the weight tensor in every case.
+* [Conv] On gfx942, `ConvAsmImplicitGemmGTCDynamicWrwXdlopsNHWC` now accepts FP32 NCHW or NHWC
+  activations up to 4 GiB (previously 2 GiB), as on gfx950. The FP32 gfx942 (MI300X) find-db rows
+  removed by the 2 GiB bound are restored where the tuned config passes the batch-padding check.
+  This restores ResNet-50 FP32 batch-1024 backward-weights speed on MI300X. FP16/BF16 keep the
+  2 GiB bound, and so does the weight tensor in every case.
 * [Conv] Fixed convolution solution queries trusting the workspace size stored in the find-db.
   `miopenConvolution*GetSolution`, Hybrid and Fast Find, and TrustVerify now use the size the
   solver requires: Find checks the buffer against the workspace of the configuration that runs
@@ -150,6 +155,12 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   [`src/hipconv/CHANGELOG.md`](src/hipconv/CHANGELOG.md) for the full list.
 
 ### Changed
+* [DB] Refreshed the system find-db and perf-db for gfx942, gfx950, gfx1100, gfx1151 and gfx1201
+  from current exhaustive tuning results (gfx950 also takes the `ConvHipConv` v0.5 results). New
+  results are merged per solver over the shipped entries, which are kept where they were recorded
+  faster, where the shipped choice measured faster on hardware, or where DBSync rejects the new
+  perf config. Each database passes DBSync on its architecture with a CI build of MIOpen and CK.
+  Winograd solvers that were recorded under the direct algorithm now carry the Winograd algorithm.
 * [Conv] The gfx942/gfx950 two-tower config-selection heuristic now ranks a shipped precomputed
   config-embedding table instead of running the per-candidate fdeep config tower at run time, then
   checks CK applicability lazily top-down; on a miss (no table, or nothing applicable) selection
