@@ -663,14 +663,13 @@ struct MxMoeLayerPlan
 
 // Picks the faster plan for a layer from crossovers measured on gfx1250 (7 shapes: 8 to 256
 // experts, top-k 2 to 8, hidden 2048 to 7168, intermediate 768 to 7168; 1 to 1024 tokens; worst
-// pick 6% slower than the best plan, 0.4% on average):
+// pick 4.5% slower than the best plan, 0.3% on average):
 // - Atomic combine for up to 128 (token, slot) pairs; past that its atomics cost more than the
 //   per-slot store and the combine launch.
-// - Persistent with the atomic combine when its tasks fit in half the resident grid (its
-//   synchronization then costs next to nothing, a launch is saved, and idle workgroups take K
-//   slices of the down projection), or with at most 8 experts, whose long tasks gain the most
-//   from overlapping the two projections.
-// - Persistent with the per-slot combine from 1024 pairs, with at most 16 experts or an
+// - Persistent with the atomic combine when its tasks fit in an eighth of the resident grid (a
+//   launch is saved and idle workgroups take K slices of the down projection), or with at most 8
+//   experts, whose long tasks gain the most from overlapping the two projections.
+// - Persistent with the per-slot combine from 2048 pairs, with at most 8 experts or an
 //   intermediate of 4096 or more.
 // Row tiles are estimated as one per active expert plus one per 32 pairs.
 inline MxMoeLayerPlan
@@ -690,9 +689,9 @@ choose_mx_moe_layer_plan(int experts, int num_tokens, int topk, int hidden, int 
         const int row_tiles = std::min(experts, pairs) + pairs / MXMoeFlatmmConfig::M_Tile;
         const int tasks     = row_tiles * (2 * inter / MXMoeFlatmmConfig::N_Tile +
                                        hidden / MXMoeFlatmmConfig::N_Tile);
-        return {false, experts <= 8 || 2 * tasks <= P::template MaxResidentWorkgroups<PKargs>()};
+        return {false, experts <= 8 || 8 * tasks <= P::template MaxResidentWorkgroups<PKargs>()};
     }
-    return {true, pairs >= 1024 && (experts <= 16 || inter >= 4096)};
+    return {true, pairs >= 2048 && (experts <= 8 || inter >= 4096)};
 }
 
 struct MxMoeLayerResult
