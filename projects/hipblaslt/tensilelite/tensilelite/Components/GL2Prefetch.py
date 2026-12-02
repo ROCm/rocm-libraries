@@ -312,7 +312,7 @@ class GL2PrefetchLoad(GL2Prefetch):
             tmpSgprIdx1 = tmpSgprRes.idx + 1
             tmpSgprIdx2 = tmpSgprRes.idx + 2
             tmpSgprIdx3 = tmpSgprRes.idx + 3
-            # K-index clamp limit and scratch (see foldKClampTmps)
+            # K-index clamp limit and scratch (MX: idx3 / idx0, see foldKClampMX above)
             kLimIdx, kTmpIdx = (tmpSgprIdx3, tmpSgprIdx0) if foldKClampMX else (tmpSgprIdx2, tmpSgprIdx3)
             # Cooperative thread index over the whole cluster. Flatten this
             # workgroup's cluster-local (tile, share) position into a single index

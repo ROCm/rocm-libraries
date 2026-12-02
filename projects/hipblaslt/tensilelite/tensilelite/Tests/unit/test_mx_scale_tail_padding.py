@@ -25,7 +25,7 @@ def test_mx_scale_tail_crosses_padding_blocks(
     # The K tail loop is kept (no tail folding) so its increments can be read.
     import sys
     import tensilelite.SolutionStructs.Solution  # noqa: F401
-    monkeypatch.setattr(sys.modules["tensilelite.SolutionStructs.Solution"], "tdmScaleSharesDataSet", lambda state: True)
+    monkeypatch.setattr(sys.modules["tensilelite.SolutionStructs.Solution"], "tailFoldable", lambda state: False)
     stride = 128
     block = 2 * stride
     sol, out = derive(

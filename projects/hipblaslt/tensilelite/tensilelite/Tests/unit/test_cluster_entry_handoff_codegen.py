@@ -79,7 +79,7 @@ def test_nonpersistent_cluster_entry_reuses_prefetch_join(tmp_path, monkeypatch,
     # after the entry wait.
     import sys
     import tensilelite.SolutionStructs.Solution  # noqa: F401
-    monkeypatch.setattr(sys.modules["tensilelite.SolutionStructs.Solution"], "tdmScaleSharesDataSet", lambda state: True)
+    monkeypatch.setattr(sys.modules["tensilelite.SolutionStructs.Solution"], "tailFoldable", lambda state: False)
     config = yaml.safe_load(_CONFIG.read_text())
     forks = config["BenchmarkProblems"][0][1]["ForkParameters"]
     overrides = {

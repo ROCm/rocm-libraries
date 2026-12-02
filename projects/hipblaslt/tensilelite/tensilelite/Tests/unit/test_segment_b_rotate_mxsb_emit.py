@@ -85,7 +85,7 @@ def _emit_asm(iim, assembler, vwb, rotate, tail=False):
 
     # tail=True keeps the K tail loop (no tail folding), whose increments a test reads
     solutionModule = sys.modules[Solution.__module__]
-    with unittest.mock.patch.object(solutionModule, "tdmScaleSharesDataSet", lambda state: True) if tail \
+    with unittest.mock.patch.object(solutionModule, "tailFoldable", lambda state: False) if tail \
             else contextlib.nullcontext():
         sol = Solution(_params(iim, vwb, rotate), False, True, False, assembler, iim)
     assert sol.get("Valid"), "solution did not validate"

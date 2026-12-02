@@ -1183,14 +1183,14 @@ def _oneSidedLiveSets(kernel, fuse, scale, numWaves):
 
 
 def _keepTailLoop(tail):
-    """Context that keeps the K tail loop of an MX TDMFuse 1-3 kernel (tail folding off) when tail is set."""
+    """Context that keeps the K tail loop of a TDMFuse 1-3 kernel (tail folding off) when tail is set."""
     import contextlib
     import sys
     import tensilelite.SolutionStructs.Solution  # noqa: F401
     if not tail:
         return contextlib.nullcontext()
     mp = pytest.MonkeyPatch()
-    mp.setattr(sys.modules["tensilelite.SolutionStructs.Solution"], "tailFoldMixedSets", lambda state: False)
+    mp.setattr(sys.modules["tensilelite.SolutionStructs.Solution"], "tailFoldable", lambda state: False)
 
     @contextlib.contextmanager
     def ctx():
