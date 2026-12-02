@@ -6743,6 +6743,14 @@ def _halo_pad_launch(
     return run, ws, ws_bytes
 
 
+def _halo_image(problem, ws, ws_bytes, group):
+    """The :class:`HaloImage` of ``problem``'s X held in the pre-pass workspace
+    ``ws`` (``ValueError`` if its size is not the haloed image's)."""
+    from kernels.common.conv_tf32_presplit import HaloImage
+
+    return HaloImage.plan(problem, ws, ws_bytes, group)
+
+
 def _cached_bind_halo_chunks(chunks, problem, ident, groups, flags, ptrs, sizes, rest):
     """:func:`_cached_bind_gps` of an ``x_halo_image`` binary whose haloed X
     image does not fit the kernels' i32 operand addressing as a whole: one
@@ -6795,6 +6803,7 @@ def _cached_bind_halo_chunks(chunks, problem, ident, groups, flags, ptrs, sizes,
             (n * a_image, ws_bytes, sizes[2]),
             *rest[7:],
             zero_dw=n0 == 0,
+            halo=_halo_image(pn, ws, ws_bytes, (groups[1] or 0) if flags[1] else 0),
         )
         if bound is None:
             return None
@@ -6829,6 +6838,7 @@ def _cached_bind_gps(batch_chunks, direction, problem, ident, *rest):
 
     groups = tf32_presplit_identity_groups(ident) if any(flags) else (None, None)
     pre, bufs, total = [], [], 0
+    halo_image = None
     new_ptrs = list(ptrs)
     new_sizes = tuple(sizes)
     kproblem = problem
@@ -6874,6 +6884,13 @@ def _cached_bind_gps(batch_chunks, direction, problem, ident, *rest):
         new_ptrs[1] = ws
         new_sizes = (sizes[0], ws_bytes, sizes[2])
         kproblem = halo_problem(problem)
+        try:
+            halo_image = _halo_image(
+                problem, ws, ws_bytes, (groups[1] or 0) if flags[1] else 0
+            )
+        except ValueError as e:
+            print(f"  [skip] {ident.label()}: {e}", flush=True)
+            return None
     for i in (0, 1):
         if not flags[i] or (halo and i == 1):
             continue
@@ -6917,6 +6934,7 @@ def _cached_bind_gps(batch_chunks, direction, problem, ident, *rest):
         new_sizes,
         *rest[7:],
         _gps_done=True,
+        halo=halo_image,
     )
     if bound is None:
         return None
@@ -6931,7 +6949,13 @@ def _cached_bind_gps(batch_chunks, direction, problem, ident, *rest):
 
 
 def _cached_bind_batch(
-    batch_chunks, direction, problem, ident, *rest, _gps_done: bool = False
+    batch_chunks,
+    direction,
+    problem,
+    ident,
+    *rest,
+    _gps_done: bool = False,
+    halo=None,
 ):
     """:func:`_cached_bind` over the batch slices of :func:`_batch_chunks`.
 
@@ -6948,7 +6972,7 @@ def _cached_bind_batch(
     ):
         return _cached_bind_gps(batch_chunks, direction, problem, ident, *rest)
     if len(batch_chunks) == 1:
-        return _cached_bind(direction, problem, ident, *rest)
+        return _cached_bind(direction, problem, ident, *rest, halo=halo)
     meta, rt, launcher, case_dtype, split_k, ptrs, sizes, *tail = rest
     runs = []
     if direction == "wgrad":
@@ -6999,6 +7023,42 @@ def _cached_bind_batch(
     return run, bound[1]
 
 
+def _wgrad_launch_contract_reason(direction, problem, ident, ptrs, sizes, halo):
+    """Why the wgrad binary ``ident`` must not launch ``problem`` on these
+    buffers, or None. The launch-time half of two contracts the kernels rest on:
+
+    * ``uniform_k_decode``: a K tile spans at most one output row, so the
+      launched Wo must be at least ``tile_k`` (the binary takes the extents as
+      kernargs; the spec check only saw the problem it was built for).
+    * ``x_halo_image``: the loader drops its bounds masks, so X must be the
+      halo image the launch plan built for this problem (``halo``), on the
+      haloed problem, as many bytes as that image.
+    """
+    if direction != "wgrad" or getattr(ident, "is_direct", False):
+        return None
+    from kernels.common.conv_implicit_gemm_wgrad import (
+        wgrad_uniform_k_decode_problem_reason,
+    )
+
+    if ident.uniform_k_decode:
+        why = wgrad_uniform_k_decode_problem_reason(ident.tile_k, problem)
+        if why is not None:
+            return why
+    if getattr(ident, "x_halo_image", False):
+        if halo is None:
+            return (
+                "x_halo_image reads X without bounds masks and needs the halo "
+                "image the launch plan builds (no HaloImage given)"
+            )
+        try:
+            halo.check_launch(problem, ptrs[1], sizes[1], ident)
+        except ValueError as e:
+            return str(e)
+    elif halo is not None:
+        return "a halo image was given to a kernel that does not read one"
+    return None
+
+
 def _cached_bind(
     direction,
     problem,
@@ -7016,8 +7076,14 @@ def _cached_bind(
     LaunchConfig,
     live_extras: list,
     zero_dw: bool = True,
+    halo=None,
 ):
     """``(run, label)`` of a cached (non-stream-K) binary at ``split_k``.
+
+    ``halo`` is the :class:`kernels.common.conv_tf32_presplit.HaloImage` the
+    X operand of an ``x_halo_image`` binary must be: that binary has no bounds
+    mask on its X loads, so it is refused without one, and the problem and
+    buffer launched are checked against it.
 
     ``zero_dw=False`` leaves out the dW clear of the packed-atomic split-K
     wgrad launch: the later batch slices of a sliced wgrad problem add into
@@ -7033,6 +7099,10 @@ def _cached_bind(
 
     from benchmarks.common.kernel_sweep import _launch_values_for
 
+    why = _wgrad_launch_contract_reason(direction, problem, ident, ptrs, sizes, halo)
+    if why is not None:
+        print(f"  [skip] {ident.label()}: {why}", flush=True)
+        return None
     try:
         extras, grid = _extras_and_grid(
             direction, problem, ident, rt, case_dtype, split_k=split_k
@@ -7071,14 +7141,20 @@ def _cached_bind(
         # In-kernel dW / dX clear: no memset. Every launch passes a token that
         # differs from the previous launch's on these ready words, so two
         # pre-packed launches alternate (zero_flag_tokens).
-        from kernels.common.conv_implicit_gemm_wgrad import zero_flag_tokens
+        from rocke.runtime.hip_module import _stream_is_capturing
 
+        zf_buffer = extras["zf_buffer"]
         runs = [
-            launcher.bind(dict(values, **t), config=cfg) for t in zero_flag_tokens(2)
+            launcher.bind(dict(values, **t), config=cfg) for t in zf_buffer.tokens(2)
         ]
         flip = [0]
+        zf_stream = resolve_stream(cfg.stream)
 
-        def run(runs=runs, flip=flip):
+        def run(runs=runs, flip=flip, zf_buffer=zf_buffer, zf_stream=zf_stream):
+            # Two pre-packed launches alternate their tokens, so consecutive
+            # launches on the ready words always differ. A captured replay or
+            # a second stream would break that: refuse (ZeroFlagBuffer).
+            zf_buffer.check_launch(zf_stream, _stream_is_capturing(zf_stream))
             runs[flip[0]]()
             flip[0] ^= 1
 
@@ -7272,6 +7348,7 @@ def _extras_and_grid(direction, problem, ident, rt, dtype, split_k=None):
             from kernels.common.conv_implicit_gemm_dgrad import (
                 dgrad_zero_flag_workspace_nbytes,
             )
+            from kernels.common.conv_implicit_gemm_wgrad import ZeroFlagBuffer
 
             if not _dx_fully_written(problem, sub_gemms, False):
                 raise ValueError(
@@ -7287,6 +7364,7 @@ def _extras_and_grid(direction, problem, ident, rt, dtype, split_k=None):
             rt.memset(zf, 0xA5, zf_bytes)
             extras["zf_flags"] = zf
             extras["zf_bytes"] = zf_bytes
+            extras["zf_buffer"] = ZeroFlagBuffer(zf, zf_bytes, zf_bytes)
         # The flat tile count is per group; the kernel reads its conv group
         # from blockIdx.y, as in the dispatcher's _dgrad_grid.
         return extras, (blocks, max(1, problem.groups), max(1, ident.split_k))
@@ -7314,6 +7392,7 @@ def _extras_and_grid(direction, problem, ident, rt, dtype, split_k=None):
             # The in-kernel clear's ready words. Never cleared, by contract;
             # filled with a pattern once so a launch cannot lean on zeros.
             from kernels.common.conv_implicit_gemm_wgrad import (
+                ZeroFlagBuffer,
                 wgrad_zero_flag_workspace_nbytes,
             )
 
@@ -7324,6 +7403,7 @@ def _extras_and_grid(direction, problem, ident, rt, dtype, split_k=None):
             rt.memset(zf, 0xA5, zf_bytes)
             extras["zf_flags"] = zf
             extras["zf_bytes"] = zf_bytes
+            extras["zf_buffer"] = ZeroFlagBuffer(zf, zf_bytes, zf_bytes)
         return extras, _grid_for(direction, problem, ident, split_k)
 
     if ident.two_stage:

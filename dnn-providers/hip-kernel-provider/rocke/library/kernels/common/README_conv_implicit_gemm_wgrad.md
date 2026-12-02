@@ -632,6 +632,32 @@ same buffer (`zero_flag_tokens`). fp32 dW, gfx950 wave64 MFMA; not with
 two-stage, stream-K, group merging or the tile remaps. See
 `builders/gfx950/conv_wgrad/wgrad_zero_flag_case_study.md`.
 
+Launch contract (`ZeroFlagBuffer`; C++: `rocke_wgrad_zero_flag_workspace_bytes`,
+`rocke_wgrad_zero_flag_buffer_ok`):
+
+- the buffer holds at least two i32 words per (group, M tile, N tile);
+- every launch on a buffer takes a token that differs from the previous
+  launch's, from the buffer's own monotonic 64-bit counter -- a launch that
+  replays a token (hipGraph capture / replay with frozen kernargs, one packed
+  argument buffer launched twice in a row) lets the waiting slices skip the
+  wait and lose partial sums without a fault; `ZeroFlagBuffer.check_launch`
+  refuses a launch on a stream that is being captured;
+- one launch in flight per buffer (the buffer is bound to one stream);
+- slice 0 of a tile has the lowest linear workgroup id of its tile and waits on
+  nothing, the waiters spin: forward progress needs per-XCD in-order dispatch,
+  not co-residency, which is why the tile remaps are refused.
+
+### Zero-halo X image (`x_halo_image`)
+
+With `uniform_k_decode` the per-tile decode needs `Wo >= tile_k`
+(`wgrad_uniform_k_decode_problem_reason`; checked by the spec validators of both
+engines, `identity_supports_problem` and the launch plan). `x_halo_image` then
+drops the loader's bounds masks, so the X kernarg must be the halo image built
+for the launched problem with its pads (`HaloImage`): the launch plan builds it
+with the halo pre-pass, checks its byte count against the haloed extents and the
+i32 bytes kernarg, launches on the haloed problem, and refuses an
+`x_halo_image` binary given any other buffer.
+
 ## Next steps
 
 ### K0-M-K1 LDS layout

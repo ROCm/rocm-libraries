@@ -657,7 +657,8 @@ class WgradConvSpec:
     # token that differs from the previous launch's on the same buffer (see
     # :func:`wgrad_zero_flag_workspace_nbytes`). Slice 0 of a tile precedes its
     # other slices in launch order and waits on nothing, so the waits always
-    # complete. fp32 dW (fp32 / TF32) on MFMA targets; rejected with
+    # complete. The launch contract (buffer size, unique tokens, no graph
+    # replay, one launch in flight, dispatch order) is :class:`ZeroFlagBuffer`. fp32 dW (fp32 / TF32) on MFMA targets; rejected with
     # two-stage, stream-K, group merging and the tile remaps.
     #
     # Default False: strictly additive, so every existing config emits
@@ -1554,6 +1555,34 @@ def _prefetch_global_regs_conflict(spec: "WgradConvSpec") -> str:
     return ""
 
 
+def wgrad_uniform_k_decode_problem_reason(tile_k: int, problem) -> Optional[str]:
+    """Why a ``uniform_k_decode`` wgrad kernel of K tile ``tile_k`` cannot serve
+    ``problem``, or ``None``.
+
+    The per-tile decode lets a K tile cross at most one output row: every row
+    of a tile sits on the tile base's output row or the next one, so the
+    problem needs ``Wo >= tile_k``. A narrower output would map rows two or
+    more apart onto the next row (a wrong dW), and under ``x_halo_image`` the
+    loader has no bounds mask left to contain the wrong address. The binary
+    takes N and the extents as kernargs, so the check runs against the problem
+    actually launched, at every place that admits a kernel to a problem:
+    :meth:`WgradConvSpec.validate` and :func:`is_valid_wgrad_spec` (the spec's
+    own problem), :func:`kernels.conv.kernel_identity.identity_supports_problem`
+    (a cached binary against a request) and the launch plan of the benchmark
+    (``_cached_bind``). The C++ mirror is
+    ``rocke_wgrad_uniform_k_decode_serves``.
+
+    A K tile that crosses a batch boundary needs no extra rule: the next row
+    of the last output row of image n is the first row of image n + 1, which
+    the ``n`` carry of the tile decode (and, with ``x_halo_image``, the
+    ``ho`` / ``do`` carry steps) addresses.
+    """
+    wo = int(problem.Wo)
+    if wo < tile_k:
+        return f"uniform_k_decode needs Wo >= tile_k; Wo={wo}, tile_k={tile_k}"
+    return None
+
+
 def _uniform_k_decode_conflict(spec: "WgradConvSpec") -> str:
     """Why ``spec.uniform_k_decode`` cannot be honoured, or ``""`` if it can.
 
@@ -1576,12 +1605,7 @@ def _uniform_k_decode_conflict(spec: "WgradConvSpec") -> str:
         return "uniform_k_decode is not supported with async_dma"
     if spec.wave_size != 64:
         return "uniform_k_decode is implemented for the wave64 MFMA loaders only"
-    if spec.problem.Wo < spec.tile_k:
-        return (
-            f"uniform_k_decode needs Wo >= tile_k; Wo={spec.problem.Wo}, "
-            f"tile_k={spec.tile_k}"
-        )
-    return ""
+    return wgrad_uniform_k_decode_problem_reason(spec.tile_k, spec.problem) or ""
 
 
 # Targets whose wgrad kernels can walk their tiles XCD-contiguous
@@ -1658,16 +1682,140 @@ def wgrad_zero_flag_workspace_nbytes(problem, tile_m: int, tile_n: int) -> int:
     )
 
 
-_ZF_TOKEN_STATE: Dict[str, int] = {}
+class ZeroFlagLaunchRefused(RuntimeError):
+    """A ``zero_flag`` launch the handshake cannot make safe (see
+    :class:`ZeroFlagBuffer`): a graph capture, or a second stream."""
 
 
-def zero_flag_tokens(n: int) -> List[Dict[str, int]]:
+_ZF_MASK64 = (1 << 64) - 1
+
+
+class ZeroFlagTokenCounter:
+    """Monotonic 64-bit launch-token counter of one ready-word buffer.
+
+    A token is the pair ``(zf_tok_lo, zf_tok_hi)`` = the low and high words of
+    the counter value. Every :meth:`take` advances the counter, so no two
+    tokens drawn from one counter are equal until it wraps after 2**64 draws,
+    and consecutive launches on the buffer always differ -- the property the
+    handshake needs: a waiting slice proceeds once both ready words equal the
+    launch's token, so a word left by the previous launch must never match.
+    The start is random (and never zero), so a buffer that holds some data
+    pattern, or words of another process, does not match the first token
+    either, save by a 2**-64 coincidence. Thread-safe.
+    """
+
+    def __init__(self) -> None:
+        import secrets
+        import threading
+
+        self._lock = threading.Lock()
+        self._value = secrets.randbits(64) | (1 << 32)
+
+    def take(self, n: int = 1) -> List[Dict[str, int]]:
+        def _i32(v: int) -> int:
+            v &= 0xFFFFFFFF
+            return v - (1 << 32) if v >= (1 << 31) else v
+
+        out = []
+        with self._lock:
+            for _ in range(n):
+                self._value = (self._value + 1) & _ZF_MASK64 or 1
+                out.append(
+                    {
+                        "zf_tok_lo": _i32(self._value),
+                        "zf_tok_hi": _i32(self._value >> 32),
+                    }
+                )
+        return out
+
+
+class ZeroFlagBuffer:
+    """The ready words (``zf_flags``) of ``zero_flag`` launches, with the
+    launch contract the in-kernel handshake rests on.
+
+    The kernel treats ``zf_flags[w] == token`` as proof that slice 0 of the
+    tile has stored its zeros. That holds only if:
+
+    1. **Size.** The buffer holds one pair of i32 words per output tile
+       (:func:`wgrad_zero_flag_workspace_nbytes`, 8 bytes; at least two words
+       per tile). A smaller buffer makes tiles share or overrun words:
+       ``__init__`` refuses it.
+    2. **Unique tokens.** Every launch on the buffer carries a token that
+       differs from the previous launch's: :meth:`tokens` draws them from the
+       buffer's own monotonic 64-bit counter (:class:`ZeroFlagTokenCounter`).
+       A launch that replays an earlier token -- a captured graph replayed
+       with frozen kernargs, a packed argument buffer launched twice in a
+       row -- lets the waiting slices see the previous launch's words, skip
+       the wait and run their atomics before or during slice 0's zero stores:
+       partial sums are lost silently. Pre-packed launches are safe only if
+       they alternate between at least two distinct tokens on one stream.
+       :meth:`check_launch` refuses a launch on a stream that is being
+       captured.
+    3. **One launch in flight.** Two launches in flight at once must not
+       share the buffer (the later token overwrites the earlier one before
+       its waiters read it: a hang). The buffer is bound to the first stream
+       it is launched on and :meth:`check_launch` refuses any other.
+    4. **Dispatch order.** Slice 0 of a tile has a lower linear workgroup id
+       than the tile's other slices and waits on nothing; the waiters only
+       spin. Forward progress needs the hardware to dispatch workgroups in
+       increasing id order on each XCD, not co-residency. This is why the
+       tile remaps (``xcd_tile_order``, ``chiplet_swizzle``), stream-K and
+       group merging are refused (:func:`_zero_flag_conflict`).
+    """
+
+    def __init__(self, ptr, nbytes: int, required_nbytes: int) -> None:
+        if required_nbytes < 8 or required_nbytes % 8:
+            raise ValueError(
+                f"zero_flag ready-word buffer needs two i32 words per tile; the "
+                f"launch asks for {required_nbytes} bytes"
+            )
+        if nbytes < required_nbytes or nbytes % 4:
+            raise ValueError(
+                f"zero_flag ready-word buffer holds {nbytes} bytes; the launch's "
+                f"tiles need {required_nbytes} (two i32 words per tile)"
+            )
+        self.ptr = ptr
+        self.nbytes = nbytes
+        self.required_nbytes = required_nbytes
+        self._counter = ZeroFlagTokenCounter()
+        self._stream = None
+
+    def tokens(self, n: int = 1) -> List[Dict[str, int]]:
+        """``n`` fresh launch tokens for this buffer."""
+        return self._counter.take(n)
+
+    def check_launch(self, stream, capturing: bool = False) -> None:
+        """Refuse a launch the handshake cannot make safe: on a stream that is
+        being captured into a graph (``capturing``), or on another stream than
+        the one the buffer was first launched on."""
+        if capturing:
+            raise ZeroFlagLaunchRefused(
+                "zero_flag launch on a stream that is being captured: a replay "
+                "reuses the captured token, so the waiting slices could run "
+                "their atomics before the clear; launch it outside the capture"
+            )
+        if self._stream is None:
+            self._stream = stream
+        elif self._stream != stream:
+            raise ZeroFlagLaunchRefused(
+                "zero_flag ready words are bound to one stream; a launch on "
+                "another stream could be in flight with the first one and "
+                "overwrite its token"
+            )
+
+
+_PROCESS_ZF_COUNTER: Optional[ZeroFlagTokenCounter] = None
+
+
+def zero_flag_tokens(
+    n: int, buffer: Optional[ZeroFlagBuffer] = None
+) -> List[Dict[str, int]]:
     """``n`` launch tokens for ``zero_flag`` kernels: ``zf_tok_lo`` / ``zf_tok_hi``.
 
-    The low word is a process-wide counter, so consecutive tokens (and so
-    consecutive launches on one ready-word buffer) always differ; the high
-    word is drawn at random once per process, so no data pattern a reused
-    buffer may hold lands on a token. Both are signed i32 kernargs.
+    With a ``buffer`` the tokens come from that buffer's own counter
+    (:meth:`ZeroFlagBuffer.tokens`), the form every launch helper uses; without
+    one they come from a process-wide :class:`ZeroFlagTokenCounter`, which also
+    never repeats a token within the process. Both are signed i32 kernargs.
 
     Callers must draw a token for every launch: a launch that replays an
     earlier launch's token on the same ready words (a captured graph replayed
@@ -1675,27 +1823,15 @@ def zero_flag_tokens(n: int) -> List[Dict[str, int]]:
     lets the waiting slices skip the wait and race the clear. And two
     launches in flight at the same time must not share a ready-word buffer:
     the later token can overwrite the earlier one before its waiters read it.
+    See :class:`ZeroFlagBuffer` for the whole contract.
     Shared by the wgrad and dgrad (DgradConvSpec.zero_flag) kernels.
     """
-    import secrets
-
-    def _i32(v: int) -> int:
-        v &= 0xFFFFFFFF
-        return v - (1 << 32) if v >= (1 << 31) else v
-
-    if not _ZF_TOKEN_STATE:
-        _ZF_TOKEN_STATE["hi"] = secrets.randbits(32) | 1
-        _ZF_TOKEN_STATE["lo"] = secrets.randbits(32)
-    out = []
-    for _ in range(n):
-        _ZF_TOKEN_STATE["lo"] += 1
-        out.append(
-            {
-                "zf_tok_lo": _i32(_ZF_TOKEN_STATE["lo"]),
-                "zf_tok_hi": _i32(_ZF_TOKEN_STATE["hi"]),
-            }
-        )
-    return out
+    global _PROCESS_ZF_COUNTER
+    if buffer is not None:
+        return buffer.tokens(n)
+    if _PROCESS_ZF_COUNTER is None:
+        _PROCESS_ZF_COUNTER = ZeroFlagTokenCounter()
+    return _PROCESS_ZF_COUNTER.take(n)
 
 
 # The register-prefetch loop carries every global load of the next tile as a

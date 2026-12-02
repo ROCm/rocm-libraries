@@ -901,7 +901,7 @@ def _launch_values_for(direction, problem, identity, ptrs, sizes, extras):
             from kernels.common.conv_implicit_gemm_wgrad import zero_flag_tokens
 
             values["zf_flags"] = extras["zf_flags"]
-            values.update(zero_flag_tokens(1)[0])
+            values.update(zero_flag_tokens(1, extras.get("zf_buffer"))[0])
         return values
     values = ConvArgs.from_problem(
         problem, direction="dgrad", tile_m=tm, tile_n=tn
@@ -916,7 +916,7 @@ def _launch_values_for(direction, problem, identity, ptrs, sizes, extras):
         from kernels.common.conv_implicit_gemm_wgrad import zero_flag_tokens
 
         values["zf_flags"] = extras["zf_flags"]
-        values.update(zero_flag_tokens(1)[0])
+        values.update(zero_flag_tokens(1, extras.get("zf_buffer"))[0])
     return values
 
 

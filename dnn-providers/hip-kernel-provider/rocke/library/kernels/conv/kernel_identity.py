@@ -757,12 +757,13 @@ def identity_supports_problem(
         and not identity.is_direct
         and identity.uniform_k_decode
     ):
-        wo = int(getattr(problem, "Wo", 0))
-        if wo < identity.tile_k:
-            return False, (
-                f"uniform_k_decode wgrad needs Wo >= tile_k; Wo={wo}, "
-                f"tile_k={identity.tile_k}"
-            )
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            wgrad_uniform_k_decode_problem_reason,
+        )
+
+        why = wgrad_uniform_k_decode_problem_reason(identity.tile_k, problem)
+        if why is not None:
+            return False, why
 
     # A wgrad binary on TF32 global pre-split operands pays for its pre-pass
     # (one more pass over each activation) only where the kernel would re-split

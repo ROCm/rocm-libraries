@@ -24,6 +24,26 @@ install(TARGETS rocke_wgrad_streamk_host
 set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
              rocke_wgrad_streamk_host)
 
+# The wgrad launch contracts (uniform_k_decode Wo >= tile_k, the zero_flag
+# ready-word buffer, the x_halo_image buffer): host-side predicates a launcher
+# calls, pinned to the Python reference values.
+add_executable(rocke_wgrad_launch_contract_host wgrad_launch_contract_host.cpp)
+target_include_directories(rocke_wgrad_launch_contract_host
+                           PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/parity")
+target_link_libraries(rocke_wgrad_launch_contract_host PRIVATE rocke_library_core)
+if(UNIX)
+  target_link_libraries(rocke_wgrad_launch_contract_host PRIVATE m)
+endif()
+add_test(NAME rocke_wgrad_launch_contract_host COMMAND rocke_wgrad_launch_contract_host)
+set_tests_properties(rocke_wgrad_launch_contract_host PROPERTIES LABELS "ckc;unit;host")
+rocke_cxx_test_installed_name(_rocke_installed_name rocke_wgrad_launch_contract_host)
+set_target_properties(rocke_wgrad_launch_contract_host
+                      PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+install(TARGETS rocke_wgrad_launch_contract_host
+        RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+             rocke_wgrad_launch_contract_host)
+
 # Wgrad accumulation floor (the smallest split-K degree a TF32 reduction stays
 # accurate at): a launch-degree rule the byte-identity gate cannot see, pinned to
 # Python reference vectors.

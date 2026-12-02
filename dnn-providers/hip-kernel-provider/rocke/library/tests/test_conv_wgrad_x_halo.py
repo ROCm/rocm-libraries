@@ -217,6 +217,10 @@ class TestXHaloGpu(unittest.TestCase):
             (_P3, "fp32", dict(split_k=3, two_stage=True, prefetch_global_regs=True,
                                pipeline="compv3")),
             (_P2, "fp32", dict(prefetch_addr=True)),
+            # several images whose reduction (N * Ho * Wo) is not a multiple of
+            # tile_k: K tiles cross the batch boundary, 2-D and 3-D
+            (replace(_P2, N=3, Hi=5, Wi=19), "fp32", dict(prefetch_addr=True)),
+            (replace(_P3, N=3, Di=3, Hi=5, Wi=19), "fp32", dict(prefetch_addr=True)),
             (replace(_P3, sD=2, sH=2, sW=2, Di=7, Hi=7, Wi=37), "fp32",
              dict(prefetch_addr=True)),
             (_P3R, "fp32", dict(split_k=3, two_stage=True, prefetch_addr=True)),
@@ -243,6 +247,13 @@ class TestXHaloGpu(unittest.TestCase):
                     torch.equal(got.view(torch.int32), want.view(torch.int32)),
                     "halo-image dW differs from the plain-image kernel",
                 )
+                if dt == "fp32":
+                    # and both are dW (K tiles that cross an image boundary
+                    # included), not just equal to each other
+                    ref = wc._wgrad_reference_nd(X, dY, p)
+                    torch.testing.assert_close(
+                        got.reshape(ref.shape).cpu(), ref.cpu(), rtol=1e-4, atol=1e-3
+                    )
 
 
 if __name__ == "__main__":

@@ -418,3 +418,88 @@ def halo_image_nbytes(problem) -> int:
     hp = halo_problem(problem)
     d = hp.Di if hp.is_3d else 1
     return halo_pad_image_nbytes(hp.N, d, hp.Hi, hp.Wi, hp.C)
+
+
+HALO_INT32_MAX = 2**31 - 1
+
+
+@dataclass(frozen=True)
+class HaloImage:
+    """The zero-halo X image an ``x_halo_image`` wgrad kernel reads, and the
+    launch contract that makes its unmasked loader safe.
+
+    The uniform-decode loader of an ``x_halo_image`` kernel emits no bounds
+    mask: every tap read of a valid output row must land inside the image.
+    That holds only if the X kernarg really is the image of the tensor
+    ``[N, D + 2 pD, H + 2 pH, W + 2 pW, C]`` built with the problem's own pads
+    (the BF16x3 pre-split image of it, with ``tf32_global_presplit_b``), and
+    the kernel launches on :func:`halo_problem`. A plain tensor, or an image
+    built with other pads, would give in-bounds but wrong interior reads and
+    reads past the allocation at the far edge, with no hardware containment
+    where the loads are plain global loads or fold an offset into a 64-bit
+    base.
+
+    The only way to a launchable X operand is therefore this object: the
+    launch plan builds the image with the halo pre-pass (``_halo_pad_launch``
+    of ``benchmark_implicit_gemm_conv``), wraps the workspace in a
+    ``HaloImage`` (:meth:`plan` checks the byte count against the haloed
+    extents and the i32 bytes kernarg), and ``_cached_bind`` refuses an
+    ``x_halo_image`` binary without one and re-checks the problem and buffer it
+    is about to launch (:meth:`check_launch`). Image sizes past the i32
+    kernarg are split into batch slices, one ``HaloImage`` each.
+    """
+
+    problem: object  # the un-haloed ConvProblem the image was built for
+    ptr: int
+    nbytes: int
+    presplit_group: int = 0  # 0: fp32 image; >0: pre-split in chunks of this
+
+    @classmethod
+    def plan(cls, problem, ptr, nbytes: int, presplit_group: int = 0) -> "HaloImage":
+        """The image of ``problem``'s X held in the ``nbytes`` at ``ptr``;
+        raises ``ValueError`` if that is not exactly the haloed image."""
+        want = halo_image_nbytes(problem)
+        if want > HALO_INT32_MAX:
+            raise ValueError(f"halo image of {want} bytes exceeds i32")
+        if nbytes != want:
+            raise ValueError(
+                f"X buffer of {nbytes} bytes is not the halo image of "
+                f"{problem.short()} ({want} bytes: [N, D+2pD, H+2pH, W+2pW, C] "
+                f"with pads ({problem.pD if problem.is_3d else 0}, {problem.pH}, "
+                f"{problem.pW}))"
+            )
+        return cls(problem, ptr, nbytes, presplit_group)
+
+    @property
+    def kernel_problem(self):
+        """The problem the kernel launches on."""
+        return halo_problem(self.problem)
+
+    def check_launch(self, kernel_problem, x_ptr, x_nbytes: int, identity=None) -> None:
+        """Raise ``ValueError`` unless a launch on ``kernel_problem`` with the
+        X operand ``(x_ptr, x_nbytes)`` reads exactly this image, pre-split as
+        ``identity`` expects (when given)."""
+        if kernel_problem != self.kernel_problem:
+            raise ValueError(
+                "x_halo_image kernel must launch on the haloed problem "
+                f"{self.kernel_problem.short()}, not {kernel_problem.short()}"
+            )
+        if x_ptr != self.ptr or x_nbytes != self.nbytes:
+            raise ValueError(
+                "x_halo_image kernel X operand is not the halo image "
+                f"({x_nbytes} bytes, image {self.nbytes})"
+            )
+        if identity is not None:
+            if bool(identity.tf32_global_presplit_b) != bool(self.presplit_group):
+                raise ValueError(
+                    "x_halo_image image and kernel disagree on the X pre-split: "
+                    f"kernel tf32_global_presplit_b={identity.tf32_global_presplit_b}, "
+                    f"image group={self.presplit_group}"
+                )
+            if self.presplit_group:
+                want = tf32_presplit_identity_groups(identity)[1]
+                if want != self.presplit_group:
+                    raise ValueError(
+                        f"x_halo_image X image is pre-split in chunks of "
+                        f"{self.presplit_group}, the kernel reads chunks of {want}"
+                    )

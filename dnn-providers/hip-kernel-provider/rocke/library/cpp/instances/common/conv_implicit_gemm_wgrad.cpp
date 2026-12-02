@@ -42,6 +42,7 @@
 #include "rocke/instance_conv_abi.h"
 #include "rocke/instance_conv_implicit_gemm.h"
 #include "rocke/instance_conv_implicit_gemm_internal.h"
+#include "rocke/instance_conv_tf32_presplit.h" /* rocke_tf32_presplit_image_nbytes */
 #include "rocke/ir.h"
 #include "rocke/ir_internal.h"
 #include "rocke/lower_llvm.h"
@@ -165,6 +166,81 @@ const char* rocke_wgrad_x_halo_reason(const rocke_implicit_gemm_conv_wgrad_spec_
     if(!s->uniform_k_decode)
         return "x_halo_image needs uniform_k_decode";
     return NULL;
+}
+
+bool rocke_wgrad_uniform_k_decode_serves(int tile_k, int wo, char* reason, size_t reason_cap)
+{
+    if(wo >= tile_k)
+        return true;
+    if(reason && reason_cap)
+        snprintf(reason,
+                 reason_cap,
+                 "uniform_k_decode needs Wo >= tile_k; Wo=%d, tile_k=%d",
+                 wo,
+                 tile_k);
+    return false;
+}
+
+size_t rocke_wgrad_zero_flag_workspace_bytes(const rocke_implicit_gemm_conv_wgrad_spec_t* s)
+{
+    if(!s)
+        return 0;
+    const size_t groups = s->problem.groups > 1 ? (size_t)s->problem.groups : 1;
+    const size_t m_tiles = ((size_t)rocke_wgrad_conv_spec_wg_M(s) + s->tile_m - 1) / s->tile_m;
+    const size_t n_tiles = ((size_t)rocke_wgrad_conv_spec_wg_N(s) + s->tile_n - 1) / s->tile_n;
+    return groups * m_tiles * n_tiles * 8;
+}
+
+bool rocke_wgrad_zero_flag_buffer_ok(const rocke_implicit_gemm_conv_wgrad_spec_t* s,
+                                     size_t have_bytes,
+                                     char* reason,
+                                     size_t reason_cap)
+{
+    const size_t need = rocke_wgrad_zero_flag_workspace_bytes(s);
+    if(need >= 8 && have_bytes >= need && have_bytes % 4 == 0)
+        return true;
+    if(reason && reason_cap)
+        snprintf(reason,
+                 reason_cap,
+                 "zero_flag ready-word buffer holds %zu bytes; the launch's tiles need %zu "
+                 "(two i32 words per tile)",
+                 have_bytes,
+                 need);
+    return false;
+}
+
+long long rocke_wgrad_x_halo_image_nbytes(const rocke_implicit_gemm_conv_wgrad_spec_t* s)
+{
+    if(!s)
+        return 0;
+    const rocke_conv_problem_t* p = &s->problem;
+    const long long d = p->is_3d ? p->Di + 2LL * p->pD : 1;
+    const long long elems
+        = (long long)p->N * d * (p->Hi + 2LL * p->pH) * (p->Wi + 2LL * p->pW) * p->C;
+    return rocke_tf32_presplit_image_nbytes(elems);
+}
+
+bool rocke_wgrad_x_halo_buffer_ok(const rocke_implicit_gemm_conv_wgrad_spec_t* s,
+                                  long long x_bytes,
+                                  char* reason,
+                                  size_t reason_cap)
+{
+    const long long want = rocke_wgrad_x_halo_image_nbytes(s);
+    if(want > 2147483647LL)
+    {
+        if(reason && reason_cap)
+            snprintf(reason, reason_cap, "halo image of %lld bytes exceeds i32", want);
+        return false;
+    }
+    if(x_bytes == want)
+        return true;
+    if(reason && reason_cap)
+        snprintf(reason,
+                 reason_cap,
+                 "X buffer of %lld bytes is not the halo image of the problem (%lld bytes)",
+                 x_bytes,
+                 want);
+    return false;
 }
 
 int rocke_wgrad_kouter_storage_pad(const rocke_implicit_gemm_conv_wgrad_spec_t* s,
@@ -1542,17 +1618,9 @@ bool rocke_implicit_gemm_conv_wgrad_is_valid_spec(const rocke_implicit_gemm_conv
                 snprintf(reason, reason_cap, "%s", why);
             return false;
         }
-        const int wo = rocke_conv_problem_wo(&s->problem);
-        if(wo < s->tile_k)
-        {
-            if(reason && reason_cap)
-                snprintf(reason,
-                         reason_cap,
-                         "uniform_k_decode needs Wo >= tile_k; Wo=%d, tile_k=%d",
-                         wo,
-                         s->tile_k);
+        if(!rocke_wgrad_uniform_k_decode_serves(
+               s->tile_k, rocke_conv_problem_wo(&s->problem), reason, reason_cap))
             return false;
-        }
     }
 
     /* XCD-contiguous tile walk. Mirrors Python _xcd_tile_order_conflict. */
