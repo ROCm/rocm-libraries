@@ -1,3 +1,0 @@
-Lua 5.4.7 (tag v5.4.7, commit 1ab3208 of https://github.com/lua/lua), *.c and *.h only, unmodified.
-MIT license: see LICENSE (copied from lua.h).
-Built as C++ by ../../CMakeLists.txt (JITKC_LUA_AS_CXX); lua.c, luac.c, onelua.c and ltests.c are excluded there.

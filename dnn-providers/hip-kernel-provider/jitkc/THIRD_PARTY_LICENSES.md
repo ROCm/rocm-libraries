@@ -1,6 +1,6 @@
 # Third-Party Licenses
 
-jitkc contains source code vendored from, and portions derived from, the following third-party project.
+jitkc contains portions derived from the following third-party project.
 
 ---
 
@@ -9,17 +9,13 @@ jitkc contains source code vendored from, and portions derived from, the followi
 - **Version:** 5.4.7 (tag `v5.4.7`, commit `1ab3208`)
 - **License:** MIT
 - **Project:** https://github.com/lua/lua
-- **Use:** The `*.c` and `*.h` files under `third_party/lua/` are vendored unmodified from
-  that tag. With `JITKC_FRONTEND=lua`, jitkc compiles them as C++ into the jitkc compiler library and
-  `jitkc-worker` to run kernel files. `third_party/lua/VENDORED.txt` records the version and the files the
-  build excludes.
-- **Portions derived from Lua 5.4.7** in jkl, jitkc's own kernel-language interpreter (`src/jkl`,
-  `JITKC_FRONTEND=jkl`); the rest of jkl is written for jitkc:
+- **Use:** portions of jkl, jitkc's kernel-language interpreter (`src/jkl`), are derived from Lua 5.4.7; the rest of
+  jkl is written for jitkc:
   - `src/jkl/sort_lua_derived.cpp`: `table.sort`, adapted from `ltablib.c` (`sort`, `auxsort`, `partition`,
     `sort_comp`). The sort is not stable, and the order it leaves equal elements in reaches kernel output, so jkl
     performs the same comparisons and swaps as Lua.
 
-Lua's license, as stated in `lua.h` and copied to `third_party/lua/LICENSE`:
+Lua's license, as stated in Lua 5.4.7's `lua.h`:
 
 ```
 Copyright (C) 1994-2024 Lua.org, PUC-Rio.

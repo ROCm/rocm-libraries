@@ -3,5 +3,3 @@
 *.json       text eol=lf
 *.lua        text eol=lf
 *.md         text eol=lf
-third_party/lua/*.c  text eol=lf
-third_party/lua/*.h  text eol=lf

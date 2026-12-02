@@ -293,11 +293,6 @@ Stage compilePrepared(const CompileRequest& req,
             diag = "kernel file language '" + language + "' is not supported (lua only)";
             return Stage::PARSE;
         }
-        if(!haveLua())
-        {
-            diag = "this jitkc build has no Lua front end";
-            return Stage::GENERATE;
-        }
         gen = luaGenerator(*req.kernelFile, d.kernelFile);
     }
     const auto tGen = std::chrono::steady_clock::now();

@@ -1,7 +1,7 @@
 # jkl: the kernel language and its interpreter
 
 Source: `src/jkl/` (the interpreter), `src/front/lua_front.cpp` (the `jitkc` builder functions, shared by both
-implementations), `tests/jkl/` (its tests), `tools/frontend_gate.py` (the identity gate).
+implementations), `tests/jkl/` (its tests), the adoption gate (the identity gate).
 
 A kernel file's `code:` section, the jitkc-std modules in `std/` and the test kernels are written in **jkl**, jitkc's
 kernel language. jkl is a Lua-inspired language: a source-compatible subset of Lua 5.4. Every kernel, module and
@@ -17,7 +17,7 @@ Two implementations run the language, chosen at build time with `JITKC_FRONTEND`
 
 Both run the same front end (`lua_front.cpp`). They give the same BIR, the same source locations, the same
 diagnostics, the same code objects and the same content keys for every kernel source in the tree, on every target.
-`tools/frontend_gate.py` checks this; see [Evidence](#evidence).
+the adoption gate checks this; see [Evidence](#evidence).
 
 A kernel file still says `language: lua`. That header value names the kernel language for both implementations,
 and it is part of each kernel's content key, so changing it would re-key every artifact.
@@ -169,7 +169,7 @@ removes one hazard outright, the varying `pairs` order (pitfall 25), without cha
 
 ## Evidence
 
-`tools/frontend_gate.py` builds a corpus from the tree: every descriptor under `kernels/`, `ported/`, `tests/`,
+the adoption gate builds a corpus from the tree: every descriptor under `kernels/`, `ported/`, `tests/`,
 `examples/` and `kb/gpu/probes` on every target in the target table, with its defaults, its catalog vectors, its
 fusion requests and up to 2,000 enumerated or sampled knob vectors per target, plus the cases in
 `tests/robust/regressions`. Gate A compares `jitkc bir --locations` (the BIR text with every op's location, the
@@ -208,4 +208,4 @@ jkl is jitkc's own code, written from the Lua 5.4 reference manual and Lua's obs
 - A new `jitkc` function or method: `lua_front.cpp` as before (`reference.md`); both implementations get it.
 - A language or library change: add a case to `tests/jkl/cases/semantics.cases` and regenerate
   `semantics.expected` with the Lua oracle (`tests/jkl/differential.py MOCK_JKL MOCK_ORACLE --cases-only
-  --write-expected ...`) while Lua is in the tree; run `tools/frontend_gate.py` on the corpus before merging.
+  --write-expected ...`) while Lua is in the tree; run the adoption gate on the corpus before merging.

@@ -106,9 +106,7 @@ if(JITKC_BUILD_TESTS)
 
   # jkl, the kernel language interpreter (src/jkl, kb/language/jkl.md):
   #   jitkc_jkl_unit          memory accounting and cap, close with cycles, budgets, limits, iteration order, threads
-  #   jitkc_jkl_semantics     tests/jkl/cases against the outputs Lua 5.4.7 gave (tests/jkl/cases/semantics.expected)
-  #   jitkc_jkl_differential  (while the vendored Lua is in the tree) every kernel and std path of the tree and the
-  #                           cases, through tests/jkl/mock_front.cpp built against jkl and against Lua
+  #   jitkc_jkl_semantics     tests/jkl/cases against their recorded outputs (tests/jkl/cases/semantics.expected)
   add_executable(jitkc_test_jkl ${_B}/tests/jkl/test_jkl.cpp)
   target_link_libraries(jitkc_test_jkl PRIVATE jitkc_jkl Threads::Threads)
   add_test(NAME jitkc_jkl_unit COMMAND jitkc_test_jkl)
@@ -120,19 +118,6 @@ if(JITKC_BUILD_TESTS)
              COMMAND ${Python3_EXECUTABLE} ${_B}/tests/jkl/differential.py $<TARGET_FILE:jitkc_jkl_mock_front>
                      --expected ${_B}/tests/jkl/cases/semantics.expected -j 4)
     set_tests_properties(jitkc_jkl_semantics PROPERTIES LABELS "nogpu" TIMEOUT 600)
-    if(EXISTS ${JITKC_LUA_SOURCE_DIR}/lapi.c)
-      file(GLOB _jitkc_oracle_c ${JITKC_LUA_SOURCE_DIR}/*.c)
-      list(FILTER _jitkc_oracle_c EXCLUDE REGEX ".*/(lua|luac|onelua|ltests)\\.c$")
-      set_source_files_properties(${_jitkc_oracle_c} PROPERTIES LANGUAGE CXX)
-      add_executable(jitkc_jkl_mock_oracle ${_B}/tests/jkl/mock_front.cpp ${_jitkc_oracle_c})
-      target_include_directories(jitkc_jkl_mock_oracle SYSTEM PRIVATE ${JITKC_LUA_SOURCE_DIR})
-      target_compile_definitions(jitkc_jkl_mock_oracle PRIVATE JKL_MOCK_ORACLE=1)
-      set_target_properties(jitkc_jkl_mock_oracle PROPERTIES CXX_CLANG_TIDY "")
-      add_test(NAME jitkc_jkl_differential
-               COMMAND ${Python3_EXECUTABLE} ${_B}/tests/jkl/differential.py $<TARGET_FILE:jitkc_jkl_mock_front>
-                       $<TARGET_FILE:jitkc_jkl_mock_oracle> -j 8)
-      set_tests_properties(jitkc_jkl_differential PROPERTIES LABELS "nogpu;slow" TIMEOUT 3600)
-    endif()
   endif()
   if(Python3_FOUND)
     # Needs Ninja: this build's when it uses Ninja, else ninja on PATH.

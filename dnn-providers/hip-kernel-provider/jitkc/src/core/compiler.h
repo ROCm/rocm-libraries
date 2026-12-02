@@ -178,6 +178,5 @@ const char* buildId();
 // Lua front end (front/lua_front.cpp). Returns a generator that runs the kernel file's code.
 // Modules come from GenContext::modules.
 Generator luaGenerator(const desc::KernelFile& kf, const std::string& chunkName);
-bool haveLua();
 
 } // namespace jitkc

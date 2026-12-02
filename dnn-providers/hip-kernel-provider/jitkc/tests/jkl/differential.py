@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Differential test of jkl against the Lua 5.4.7 oracle through jkl_mock_front (no GPU, no LLVM).
+"""Differential test of jkl through jkl_mock_front (no GPU, no LLVM).
 
-jkl_mock_front runs a kernel's code as jitkc's front end does, with recording stand-ins for the IR builder; built
-against jkl and against the vendored Lua (JKL_MOCK_ORACLE), the two must print identical traces: every builder
-call and device-value operation with its arguments and source location, print() output, and the error with its
-traceback. Covers every kernel source and std module the descriptors in the tree reach, on every target, with the
-descriptor defaults and knob vectors from a gate corpus (tools/frontend_gate.py corpus), plus the regression
-cases and the scripts in tests/jkl/cases/.
+jkl_mock_front runs a kernel's code as jitkc's front end does, with recording stand-ins for the IR builder, and
+prints a trace: every builder call and device-value operation with its arguments and source location, print()
+output, and the error with its traceback.
 
-  differential.py MOCK_JKL MOCK_ORACLE [--corpus corpus.jsonl] [--per-desc N] [-j N] [--show N]
-  differential.py MOCK_JKL --expected tests/jkl/cases/semantics.expected      # the cases against stored outputs
-  differential.py MOCK_JKL MOCK_ORACLE --cases-only --write-expected FILE     # store the oracle's outputs
-
-The stored outputs (semantics.expected, written from the oracle) keep the cases checkable without Lua in the tree.
+- The semantic cases (tests/jkl/cases) against their recorded outputs (semantics.expected; recorded from Lua 5.4.7,
+  which jkl matches):
+    differential.py MOCK --expected tests/jkl/cases/semantics.expected
+- Two builds of the mock (before and after an interpreter change) on every kernel source and std module the
+  descriptors in the tree reach, on every target, with the descriptor defaults and optionally knob vectors from a
+  corpus file (JSON lines with desc, target, knobs, kind), plus the regression cases and tests/jkl/cases:
+    differential.py MOCK_NEW MOCK_OLD [--corpus corpus.jsonl] [--per-desc N] [-j N] [--show N]
+- Record the cases' outputs of a build: differential.py MOCK_OLD MOCK_OLD --cases-only --write-expected FILE
 """
 import argparse
 import concurrent.futures as cf
@@ -89,15 +89,6 @@ def case_args(desc_path, desc, knobs, facts):
     return args
 
 
-# Lua names a host function reachable under several names (jitkc's one pattern stub is string.find, match, gmatch
-# and gsub) by whichever its seeded hash visits first, so the name varies from run to run; jkl names the first one.
-ALIAS = re.compile(r"in function 'string\.(find|match|gmatch|gsub)'")
-
-
-def normalize(text):
-    return ALIAS.sub("in function 'string.<pattern function>'", text)
-
-
 def run(exe, args):
     try:
         p = subprocess.run([exe] + args, capture_output=True, timeout=600)
@@ -122,14 +113,17 @@ def compare(tmp):
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("jkl")
-    ap.add_argument("oracle", nargs="?")
+    ap.add_argument("jkl", help="the mock to check")
     ap.add_argument(
-        "--expected",
-        help="compare the cases with these stored outputs instead of an oracle",
+        "reference", nargs="?", help="the reference mock (an earlier build)"
     )
     ap.add_argument(
-        "--write-expected", help="write the oracle's outputs of the cases to this file"
+        "--expected",
+        help="compare the cases with these stored outputs instead of a reference build",
+    )
+    ap.add_argument(
+        "--write-expected",
+        help="write the reference build's outputs of the cases to this file",
     )
     ap.add_argument("--corpus")
     ap.add_argument("--per-desc", type=int, default=40)
@@ -241,9 +235,9 @@ def compare(tmp):
 
     def one(c):
         if a.write_expected:
-            return c, "", run(a.oracle, c[3])
-        ref = stored[c[0]] if stored is not None else run(a.oracle, c[3])
-        return c, normalize(run(a.jkl, c[3])), normalize(ref)
+            return c, "", run(a.reference, c[3])
+        ref = stored[c[0]] if stored is not None else run(a.reference, c[3])
+        return c, run(a.jkl, c[3]), ref
 
     if a.write_expected:
         with cf.ThreadPoolExecutor(a.j) as ex:
@@ -277,7 +271,7 @@ def compare(tmp):
         print("args:", " ".join(c[3]))
         d = list(
             difflib.unified_diff(
-                oo.split("\n"), oj.split("\n"), "oracle", "jkl", lineterm="", n=2
+                oo.split("\n"), oj.split("\n"), "reference", "jkl", lineterm="", n=2
             )
         )
         print("\n".join(d[:40]))

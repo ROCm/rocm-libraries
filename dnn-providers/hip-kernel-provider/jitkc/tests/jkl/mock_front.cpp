@@ -2,19 +2,13 @@
 // SPDX-License-Identifier: MIT
 // jkl_mock_front: runs a kernel file's code the way front/lua_front.cpp does (the same sandbox, module loading,
 // location chains, print, traceback and budgets), with recording stand-ins for the IR builder: every jitkc.*
-// call, device-value operator and method prints one trace line with its arguments and source location. It
-// builds against jkl's embedding API, or (JKL_MOCK_ORACLE) against the vendored Lua 5.4.7, and
-// tests/jkl/differential.py compares the two traces on every kernel source and std module in the tree.
+// call, device-value operator and method prints one trace line with its arguments and source location.
+// tests/jkl/differential.py compares its output with recorded outputs, or the outputs of two builds (before and
+// after an interpreter change) on every kernel source and std module in the tree.
 //
 //   jkl_mock_front <kernel.jitkc | code.lua> --std DIR [--root DIR]... [--param NAME]... [--knob K=V]...
 //                  [--fact K=V]... [--chunk NAME]
-#if JKL_MOCK_ORACLE
-#include <lauxlib.h>
-#include <lua.h>
-#include <lualib.h>
-#else
 #include "jkl/lua_api.h"
-#endif
 
 #include <algorithm>
 #include <array>
