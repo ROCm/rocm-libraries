@@ -117,15 +117,8 @@ namespace
         // The solver writes only the unknowns, so both sentinels must stay as they were.
         expect_padding_untouched(got_padded);
 
-        std::vector<T> sol(got_padded.begin() + 1, got_padded.end() - 1);
-        if(!expect_finite(sol, "solution"))
-            return;
-        const double tol = is_single_precision<T> ? 1.0e-4 : 1.0e-8;
-        for(size_t j = 0; j < want.size(); ++j)
-        {
-            EXPECT_NEAR(re(sol[j]), re(want[j]), tol) << "x[" << j << "]";
-            EXPECT_NEAR(im(sol[j]), im(want[j]), tol) << "x[" << j << "]";
-        }
+        expect_solution(
+            std::vector<T>(got_padded.begin() + 1, got_padded.end() - 1), want, "solution");
     }
 
     template <typename T, typename... A>
@@ -494,6 +487,10 @@ TEST_F(PrecondGpsvInterleaved, uniform_scale_keeps_solution)
     // system stays nonsingular and the solution is known. Bits, from low to high, are
     // ds, dl, du, dw. ds = dl = 0 makes the first complex Givens rotation (0, 0), which
     // used to divide by a zero hypotenuse, and skips the real Householder reflector.
+    // Scale 1 does not guard the scaled rotation and reflector: squaring the raw entries is
+    // harmless there, so the unscaled kernels solve most of these systems too. They overflow
+    // at the large scales and underflow at the small ones, which are chosen per precision as
+    // above.
     for(const auto alg : algs)
     {
         for(int mask = 0; mask < 16; ++mask)
@@ -507,6 +504,17 @@ TEST_F(PrecondGpsvInterleaved, uniform_scale_keeps_solution)
             run_uniform_scale<double>(handle, alg, 4, 1.0, zero);
             run_uniform_scale<rocsparse_float_complex>(handle, alg, 4, 1.0, zero);
             run_uniform_scale<rocsparse_double_complex>(handle, alg, 4, 1.0, zero);
+
+            for(const double scale : {1.0e20, 1.0e-25})
+            {
+                run_uniform_scale<float>(handle, alg, 4, scale, zero);
+                run_uniform_scale<rocsparse_float_complex>(handle, alg, 4, scale, zero);
+            }
+            for(const double scale : {1.0e200, 1.0e-200})
+            {
+                run_uniform_scale<double>(handle, alg, 4, scale, zero);
+                run_uniform_scale<rocsparse_double_complex>(handle, alg, 4, scale, zero);
+            }
         }
     }
 }
@@ -558,27 +566,37 @@ namespace
         return s;
     }
 
-    // A diagonal system whose last unknown is finite, but only just: H / (0.6 + 0.6i) with
-    // H + iH on the right-hand side is the real number H / 0.6. A division that adds the
-    // two products of its numerator before the final scaling overflows on the way.
+    // A diagonal system whose last unknown is finite, but only just: the last equation is
+    // d * x = b with the quotient b / d close to the largest finite value. See
+    // large_quotient_cases for the choices of d and b.
     template <typename T>
-    scaled_system_t<T> make_large_quotient_system(double half_max)
+    scaled_system_t<T> make_large_quotient_system(const large_quotient_case& c)
     {
         scaled_system_t<T> s;
         s.ds = std::vector<T>(4, make_value<T>(0.0));
         s.dl = std::vector<T>(4, make_value<T>(0.0));
         s.du = std::vector<T>(4, make_value<T>(0.0));
         s.dw = std::vector<T>(4, make_value<T>(0.0));
-        s.d = {make_value<T>(1.0), make_value<T>(1.0), make_value<T>(1.0), make_value<T>(0.6, 0.6)};
-        s.rhs  = {make_value<T>(1.0),
-                 make_value<T>(1.0),
-                 make_value<T>(1.0),
-                 make_value<T>(half_max, half_max)};
-        s.want = {make_value<T>(1.0),
-                  make_value<T>(1.0),
-                  make_value<T>(1.0),
-                  make_value<T>(half_max / 0.6)};
+        s.d  = {make_value<T>(1.0), make_value<T>(1.0), make_value<T>(1.0), large_quotient_d<T>(c)};
+        s.rhs
+            = {make_value<T>(1.0), make_value<T>(1.0), make_value<T>(1.0), large_quotient_b<T>(c)};
+        s.want = {
+            make_value<T>(1.0), make_value<T>(1.0), make_value<T>(1.0), large_quotient_want<T>(c)};
         return s;
+    }
+
+    template <typename T>
+    void run_large_quotient(rocsparse_handle               handle,
+                            rocsparse_gpsv_interleaved_alg alg,
+                            const large_quotient_case&     c)
+    {
+        const scaled_system_t<T> s = make_large_quotient_system<T>(c);
+
+        std::vector<T> got;
+        solve_public_padded<T>(handle, alg, s, got);
+        ASSERT_EQ(got.size(), size_t(6));
+        expect_padding_untouched(got);
+        expect_close_near_largest_finite(std::vector<T>(got.begin() + 1, got.end() - 1), s.want);
     }
 }
 
@@ -606,35 +624,12 @@ TEST_F(PrecondGpsvInterleaved, complex_division_keeps_large_finite_quotient)
         = {rocsparse_gpsv_interleaved_alg_default, rocsparse_gpsv_interleaved_alg_qr};
     for(const auto alg : algs)
     {
-        SCOPED_TRACE("alg=" + std::to_string(static_cast<int>(alg)));
-
-        std::vector<rocsparse_float_complex> got_c;
-        solve_public_padded<rocsparse_float_complex>(
-            handle,
-            alg,
-            make_large_quotient_system<rocsparse_float_complex>(
-                0.5 * std::numeric_limits<float>::max()),
-            got_c);
-        ASSERT_EQ(got_c.size(), size_t(6));
-        expect_padding_untouched(got_c);
-        expect_close(std::vector<rocsparse_float_complex>(got_c.begin() + 1, got_c.end() - 1),
-                     make_large_quotient_system<rocsparse_float_complex>(
-                         0.5 * std::numeric_limits<float>::max())
-                         .want);
-
-        std::vector<rocsparse_double_complex> got_z;
-        solve_public_padded<rocsparse_double_complex>(
-            handle,
-            alg,
-            make_large_quotient_system<rocsparse_double_complex>(
-                0.5 * std::numeric_limits<double>::max()),
-            got_z);
-        ASSERT_EQ(got_z.size(), size_t(6));
-        expect_padding_untouched(got_z);
-        expect_close(std::vector<rocsparse_double_complex>(got_z.begin() + 1, got_z.end() - 1),
-                     make_large_quotient_system<rocsparse_double_complex>(
-                         0.5 * std::numeric_limits<double>::max())
-                         .want);
+        for(const auto& c : large_quotient_cases())
+        {
+            SCOPED_TRACE("alg=" + std::to_string(static_cast<int>(alg)) + " " + describe(c));
+            run_large_quotient<rocsparse_float_complex>(handle, alg, c);
+            run_large_quotient<rocsparse_double_complex>(handle, alg, c);
+        }
     }
 }
 
@@ -656,11 +651,11 @@ TEST_F(PrecondPentadiagonal, order3_does_not_write_before_x)
         // writes before x when the m - 4 update is not guarded.
         run_case<rocsparse_float_complex>(handle, alg, 3, 3, 5, true, true);
         run_case<rocsparse_double_complex>(handle, alg, 3, 3, 5, true, true);
-        // A diagonal complex order-3 matrix takes the same back-substitution.
-        // Its Givens rotations have a zero radius, which is a separate defect,
-        // so only the memory around x and the diagonals is checked here.
-        run_case<rocsparse_float_complex>(handle, alg, 3, 1, 1, false, false);
-        run_case<rocsparse_double_complex>(handle, alg, 3, 2, 2, false, false);
+        // A diagonal complex order-3 matrix takes the same back-substitution. Its Givens
+        // rotations have a zero radius, which the identity rotation handles, so the solution
+        // is checked too.
+        run_case<rocsparse_float_complex>(handle, alg, 3, 1, 1, false, true);
+        run_case<rocsparse_double_complex>(handle, alg, 3, 2, 2, false, true);
     }
 
     // Real precisions use the Householder kernel, whose back-substitution is

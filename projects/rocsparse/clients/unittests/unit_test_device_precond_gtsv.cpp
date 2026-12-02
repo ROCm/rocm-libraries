@@ -155,35 +155,6 @@ namespace
         return s;
     }
 
-    // Absolute error of the solution entries (about 1.0 .. 1.2), and residual relative to
-    // max|b|: about ten times the largest measured on gfx1201 over all tests of this
-    // file. Solution error: float/cfloat 1.31e-6 (the systems that force row swaps),
-    // double/cdouble 2.7e-15. Residual / max|b|: float/cfloat 1.36e-6, double/cdouble
-    // 2.25e-15.
-    template <typename T>
-    double solve_tolerance()
-    {
-        return is_single_precision<T> ? 1.5e-5 : 3.0e-14;
-    }
-
-    template <typename T>
-    void expect_solution(const std::vector<T>& got,
-                         const std::vector<T>& want,
-                         const std::string&    what)
-    {
-        ASSERT_EQ(got.size(), want.size()) << what;
-        if(!expect_finite(got, what) || !expect_finite(want, what + " reference"))
-            return;
-        const double tol = solve_tolerance<T>();
-        double       err = 0.0;
-        for(size_t i = 0; i < got.size(); ++i)
-        {
-            err = std::max(err, std::abs(re(got[i]) - re(want[i])));
-            err = std::max(err, std::abs(im(got[i]) - im(want[i])));
-        }
-        EXPECT_LT(err, tol) << what;
-    }
-
     enum class Solver
     {
         no_pivot,
@@ -834,30 +805,26 @@ namespace
             expect_solution(x, want, "solution");
     }
 
-    // A diagonal system whose last unknown is finite, but only just: H / (0.6 + 0.6i) with
-    // H + iH on the right-hand side is the real number H / 0.6. A division that adds the
-    // two products of its numerator before the final scaling overflows on the way.
+    // A diagonal system whose last unknown is finite, but only just: the last equation is
+    // d * x = b with the quotient b / d close to the largest finite value. See
+    // large_quotient_cases for the choices of d and b.
     template <typename T>
     void run_large_quotient(rocsparse_handle               handle,
                             rocsparse_gtsv_interleaved_alg alg,
-                            double                         half_max)
+                            const large_quotient_case&     c)
     {
         const std::vector<T> dl(4, make_value<T>(0.0)), du(4, make_value<T>(0.0));
         const std::vector<T> d
-            = {make_value<T>(1.0), make_value<T>(1.0), make_value<T>(1.0), make_value<T>(0.6, 0.6)};
-        const std::vector<T> rhs  = {make_value<T>(1.0),
-                                    make_value<T>(1.0),
-                                    make_value<T>(1.0),
-                                    make_value<T>(half_max, half_max)};
-        const std::vector<T> want = {make_value<T>(1.0),
-                                     make_value<T>(1.0),
-                                     make_value<T>(1.0),
-                                     make_value<T>(half_max / 0.6)};
+            = {make_value<T>(1.0), make_value<T>(1.0), make_value<T>(1.0), large_quotient_d<T>(c)};
+        const std::vector<T> rhs
+            = {make_value<T>(1.0), make_value<T>(1.0), make_value<T>(1.0), large_quotient_b<T>(c)};
+        const std::vector<T> want = {
+            make_value<T>(1.0), make_value<T>(1.0), make_value<T>(1.0), large_quotient_want<T>(c)};
 
         std::vector<T> x;
         solve_interleaved_padded<T>(handle, alg, dl, d, du, rhs, x);
         if(!x.empty())
-            expect_close(x, want);
+            expect_close_near_largest_finite(x, want);
     }
 }
 
@@ -889,6 +856,9 @@ TEST_F(PrecondTridiagonal, interleaved_qr_uniform_scale_keeps_solution)
 
     // Every subset of {dl, du} is dropped. The diagonal stays nonzero, so the system
     // stays nonsingular and the solution is known. Bits, from low to high, are dl, du.
+    // Scale 1 does not guard the scaled rotation: squaring the raw entries is harmless there,
+    // so the unscaled kernel solves these systems too. It overflows at the large scales and
+    // underflows at the small ones, which are chosen per precision as above.
     for(const auto alg : algs)
     {
         for(int mask = 0; mask < 4; ++mask)
@@ -899,6 +869,19 @@ TEST_F(PrecondTridiagonal, interleaved_qr_uniform_scale_keeps_solution)
             run_qr_uniform_scale<double>(handle, alg, 4, 1.0, zero_dl, zero_du);
             run_qr_uniform_scale<rocsparse_float_complex>(handle, alg, 4, 1.0, zero_dl, zero_du);
             run_qr_uniform_scale<rocsparse_double_complex>(handle, alg, 4, 1.0, zero_dl, zero_du);
+
+            for(const double scale : {1.0e20, 1.0e-25})
+            {
+                run_qr_uniform_scale<float>(handle, alg, 4, scale, zero_dl, zero_du);
+                run_qr_uniform_scale<rocsparse_float_complex>(
+                    handle, alg, 4, scale, zero_dl, zero_du);
+            }
+            for(const double scale : {1.0e200, 1.0e-200})
+            {
+                run_qr_uniform_scale<double>(handle, alg, 4, scale, zero_dl, zero_du);
+                run_qr_uniform_scale<rocsparse_double_complex>(
+                    handle, alg, 4, scale, zero_dl, zero_du);
+            }
         }
     }
 }
@@ -909,10 +892,11 @@ TEST_F(PrecondTridiagonal, interleaved_qr_complex_division_keeps_large_finite_qu
         = {rocsparse_gtsv_interleaved_alg_default, rocsparse_gtsv_interleaved_alg_qr};
     for(const auto alg : algs)
     {
-        SCOPED_TRACE("alg=" + std::to_string(static_cast<int>(alg)));
-        run_large_quotient<rocsparse_float_complex>(
-            handle, alg, 0.5 * std::numeric_limits<float>::max());
-        run_large_quotient<rocsparse_double_complex>(
-            handle, alg, 0.5 * std::numeric_limits<double>::max());
+        for(const auto& c : large_quotient_cases())
+        {
+            SCOPED_TRACE("alg=" + std::to_string(static_cast<int>(alg)) + " " + describe(c));
+            run_large_quotient<rocsparse_float_complex>(handle, alg, c);
+            run_large_quotient<rocsparse_double_complex>(handle, alg, c);
+        }
     }
 }
