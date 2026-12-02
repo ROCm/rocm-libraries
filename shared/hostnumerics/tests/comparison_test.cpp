@@ -54,6 +54,29 @@ TEST(Comparison, PackedSignedSentinelUsesTheFourBitMinimum) {
     EXPECT_EQ(report.reportedMismatches[0].index, 1u);
 }
 
+TEST(Comparison, BooleanStorageHasNoDefaultUnwrittenSentinel) {
+    using namespace roc::hostnumerics;
+    const std::array bytes{std::byte{0}, std::byte{1}};
+    const auto report =
+        checkUnwrittenSentinel(ScalarType::Boolean, bytes, 0, 2, SentinelRegion::Before, 0);
+    EXPECT_EQ(report.checked, 2u);
+    EXPECT_EQ(report.mismatches, 2u);
+}
+
+TEST(Comparison, ComplexSentinelsRequireBothComponentsToBeInfinite) {
+    using namespace roc::hostnumerics;
+    const auto inf = std::numeric_limits<float>::infinity();
+    const std::array<std::complex<float>, 3> values{{{inf, -inf}, {inf, 0}, {0, -inf}}};
+    const auto report =
+        checkUnwrittenSentinel(ScalarType::ComplexFloat32, std::as_bytes(std::span(values)), 0,
+                               values.size(), SentinelRegion::After, 2);
+    EXPECT_EQ(report.checked, 3u);
+    EXPECT_EQ(report.mismatches, 2u);
+    ASSERT_EQ(report.reportedMismatches.size(), 2u);
+    EXPECT_EQ(report.reportedMismatches[0].index, 1u);
+    EXPECT_EQ(report.reportedMismatches[1].index, 2u);
+}
+
 TEST(Comparison, UnusedStorageRequiresDistinctInRangeOffsetsForCompleteCoverage) {
     using namespace roc::hostnumerics;
     const std::array<float, 4> storage{};
