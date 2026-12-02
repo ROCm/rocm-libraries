@@ -82,14 +82,19 @@ engine:
   - use_transposed_invariant_hoist
   heuristic: native
   # Trained sort_kernel_catalog model (tflops) for gfx942, beside the native
-  # default, and the catalog it was trained on; retrain when it changes
-  # (tests/test_trained_rankers.py, README "Shipping a trained model").
+  # default, and the catalog and kernel code it was trained on; retrain when
+  # either changes (tests/test_trained_rankers.py, README "Shipping a trained
+  # model").
   heuristics:
     sort_kernel_catalog:
       gfx942:
       - a1332ef3-1a18-4777-91d6-0f4ddc5c9e7b
   trained_catalog_sha256:
     gfx942: 9885ca1a3195b820f6b58433a8acabe247cc62d80c269c52f2e3e4c0a6046862
+  trained_codegen:
+    gfx942:
+      llvm_flavor: llvm24
+      sha256: 59755a7655053ed5d19d7a50667da6b2261861a6b153b73003e06c673aee9832
 kmd_fields:
 - name: dtype
   type: string

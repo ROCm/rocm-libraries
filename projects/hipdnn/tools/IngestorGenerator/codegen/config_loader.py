@@ -466,6 +466,9 @@ def load_config(path: Path) -> IngestorConfig:
     config.engine.trained_catalog_sha256 = _load_trained_catalog_sha256(
         engine_raw, config.engine.heuristics
     )
+    config.engine.trained_codegen = _load_trained_codegen(
+        engine_raw, config.engine.heuristics
+    )
 
     _validate_config(config)
 
@@ -1469,6 +1472,48 @@ def _load_trained_catalog_sha256(engine_raw: dict, heuristics: dict) -> dict:
     return dict(raw)
 
 
+_LLVM_FLAVOR = re.compile(r"llvm[0-9]+")
+
+
+def _load_trained_codegen(engine_raw: dict, heuristics: dict) -> dict:
+    """Read ``engine.trained_codegen``: arch -> ``{llvm_flavor, sha256}``, the
+    `tools/codegen_fingerprint.py` hash of the LLVM IR the catalog's kernels lowered to, at
+    that flavor, when the ``engine.heuristics.sort_kernel_catalog`` models bound under that
+    arch were trained. When set, its keys must be exactly those arch keys. Absent is ``{}``,
+    which gates nothing: the catalog fingerprint does not see a codegen change."""
+    raw = engine_raw.get("trained_codegen")
+    if raw is None:
+        return {}
+    scope = "engine.trained_codegen"
+    trained = set(heuristics.get("sort_kernel_catalog", {}))
+    _require_mapping(raw, scope)
+    if set(raw) != trained:
+        raise ConfigError(
+            f"{scope} keys {sorted(raw)} must equal the arch keys bound under "
+            f"engine.heuristics.sort_kernel_catalog ({sorted(trained)})."
+        )
+    out = {}
+    for arch, entry in raw.items():
+        where = f"{scope}.{arch}"
+        _require_mapping(entry, where)
+        if set(entry) != {"llvm_flavor", "sha256"}:
+            raise ConfigError(
+                f"{where} must have exactly llvm_flavor and sha256; got {sorted(entry)}."
+            )
+        flavor, digest = entry["llvm_flavor"], entry["sha256"]
+        if not isinstance(flavor, str) or not _LLVM_FLAVOR.fullmatch(flavor):
+            raise ConfigError(
+                f"{where}.llvm_flavor must name an LLVM flavor (llvm24); got {flavor!r}."
+            )
+        if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
+            raise ConfigError(
+                f"{where}.sha256 must be 64 lowercase hex digits "
+                f"(tools/codegen_fingerprint.py); got {digest!r}."
+            )
+        out[arch] = {"llvm_flavor": flavor, "sha256": digest}
+    return out
+
+
 #: Every key each level of the config understands. Closed on purpose -- see
 #: `_reject_unknown_keys`.
 _KNOWN_TOP = frozenset(
@@ -1501,6 +1546,7 @@ _KNOWN_ENGINE = frozenset(
         "slug",
         "heuristics",
         "trained_catalog_sha256",
+        "trained_codegen",
     }
 )
 #: RFC 0021 §4's per-slot selection members, plus the slot's own ``specialization``.

@@ -494,6 +494,12 @@ class EngineSpec:
     #: that keeps them would leave a stale model ranking silently; the regeneration gates
     #: (tests/test_trained_rankers.py) fail instead.
     trained_catalog_sha256: dict[str, str] = field(default_factory=dict)
+    #: ``engine.trained_codegen``: arch -> ``{llvm_flavor, sha256}``, `tools/codegen_fingerprint.py`'s
+    #: hash of the LLVM IR the catalog's kernels lowered to when those models were trained.
+    #: The catalog fingerprint hashes descriptor fields only, so a builder or lowering edit
+    #: under unchanged specs would leave a stale model ranking silently; the regeneration
+    #: gates (tests/test_trained_rankers.py) fail instead.
+    trained_codegen: dict[str, dict[str, str]] = field(default_factory=dict)
 
     @property
     def namespace(self) -> str:
