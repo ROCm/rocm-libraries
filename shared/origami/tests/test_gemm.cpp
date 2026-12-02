@@ -3795,3 +3795,52 @@ TEST_CASE("GEMM: gfx115x charges DRAM channel camping by row stride", "[gemm][ca
   REQUIRE(gfx1152.dram_channels() == 0);
   REQUIRE(mem(gfx1152, 256, 96, 1536, 1536) == mem(gfx1152, 256, 96, 0, 0));
 }
+
+TEST_CASE("GEMM: gfx115X gives a workgroup alone on its WGP both CUs' SIMDs", "[gemm][coresidency]") {
+  using arch_t = origami::hardware_t::architecture_t;
+  using Catch::Approx;
+  const auto hw1150 = origami::hardware_t::get_hardware_for_arch(
+      arch_t::gfx1150, 16, 65536, 512 * 1024, 2 << 20, 2900000);
+  const auto hw1151 = origami::hardware_t::get_hardware_for_arch(
+      arch_t::gfx1151, 40, 65536, 512 * 1024, 2 << 20, 2900000);
+  // MT256x128, 8 waves, occupancy 2.
+  auto config = make_config(256, 128, 64, 16, 16, 16, false, 4, 2, 0, 0, 0);
+  origami::tensile_params_t t;
+  t.wave_group_m   = 4;
+  t.wave_group_n   = 2;
+  t.wavefront_size = 32;
+  config.backend   = t;
+  // The rule switches on the grid against the WGPs of the CU budget, so a budget one WGP short
+  // of the grid is the same launch without it.
+  auto tile = [&](const origami::hardware_t& hw, size_t m, size_t n, size_t cus) {
+    auto problem    = make_problem(m, n, 8192);
+    problem.num_cus = cus;
+    return origami::gemm::compute_tile_latency(problem, hw, config,
+                                               origami::gemm::context_t(problem, hw, config));
+  };
+  // gfx1150, 1024 x 256: 8 workgroups on 8 WGPs.  Each has both CUs' SIMDs; this grid is
+  // compute bound, so the tile takes about two thirds of the time it takes when two workgroups
+  // share a WGP (half the compute time in place of the old 1.5x charge).
+  const double alone = tile(hw1150, 1024, 256, 16) / tile(hw1150, 1024, 256, 14);
+  REQUIRE(alone < 0.72);
+  REQUIRE(alone > 0.62);
+  // The grid decides, not the occupancy.
+  config.occupancy = 1;
+  REQUIRE(tile(hw1150, 1024, 256, 16) / tile(hw1150, 1024, 256, 14) < 0.72);
+  config.occupancy = 2;
+  // gfx1152 and gfx1153 are WGP-mode gfx115X parts too.
+  for (auto arch : {arch_t::gfx1152, arch_t::gfx1153}) {
+    auto hw = hw1150;
+    hw.arch = arch;
+    REQUIRE(tile(hw, 1024, 256, 16) / tile(hw, 1024, 256, 14) == Approx(alone).epsilon(0.01));
+  }
+  // gfx1151, 40 CUs: 16 workgroups get it with a budget of 32 CUs and with all 40 (20 WGPs).
+  REQUIRE(tile(hw1151, 2048, 256, 32) < 0.72 * tile(hw1151, 2048, 256, 30));
+  REQUIRE(tile(hw1151, 2048, 256, 40) < 0.72 * tile(hw1151, 2048, 256, 30));
+  // A 2-wave workgroup cannot use the second CU's SIMDs: the budget changes nothing.
+  t.wave_group_m = 2;
+  t.wave_group_n = 1;
+  config.backend = t;
+  REQUIRE(tile(hw1150, 1024, 256, 16) == tile(hw1150, 1024, 256, 14));
+  REQUIRE(tile(hw1151, 2048, 256, 32) == tile(hw1151, 2048, 256, 30));
+}
