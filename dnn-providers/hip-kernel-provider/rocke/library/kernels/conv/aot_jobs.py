@@ -990,26 +990,13 @@ CACHE_DGRAD_SPLIT_K_GEOMETRIES_F32: Tuple[
 
 # Split-slice launch-order twins of the fp32-storage (fp32 / TF32) split-K
 # dgrad kernels (DgradConvSpec.split_order): the stride-1 (folded record)
-# binary, so only the stride-1 capability serves them. The geometries are those
-# of the fp32 split-K cover plus a 64 x 64 x 16 tile on 2 x 2 waves, each built
-# at every degree below; the slices of one tile run adjacent in launch order,
-# so with a degree that is a multiple of the XCD count each XCD owns one slice.
+# binary, so only the stride-1 capability serves them. Built for every
+# geometry up to 64 x 128 (the tiles a split reduction can fill the device
+# with) at each degree below; the slices of one tile run adjacent in launch
+# order, so with a degree that is a multiple of the XCD count each XCD owns
+# one slice.
 CACHE_DGRAD_SPLIT_ORDER_DEGREES: Tuple[int, ...] = (2, 4, 8, 16)
-CACHE_DGRAD_SPLIT_ORDER_EXTRA_F32: Tuple[
-    Tuple[int, int, int, int, int, int, str], ...
-] = (
-    (64, 64, 16, 2, 2, 16, "mem"),
-    (64, 64, 16, 2, 2, 16, "compv3"),
-    (64, 64, 16, 2, 2, 16, "compv4"),
-)
-
-
-def _dgrad_split_order_geometries_f32() -> Tuple[Tuple[int, int, int, int, int, int, str], ...]:
-    seen = dict.fromkeys(
-        tuple(g[:7]) for g in CACHE_DGRAD_SPLIT_K_GEOMETRIES_F32
-    )
-    seen.update(dict.fromkeys(CACHE_DGRAD_SPLIT_ORDER_EXTRA_F32))
-    return tuple(seen)
+CACHE_DGRAD_SPLIT_ORDER_MAX_TILE: Tuple[int, int] = (64, 128)
 
 
 def _dgrad_split_order_ks(
@@ -1025,9 +1012,10 @@ def _dgrad_split_order_ks(
     fp32_storage: bool = False,
 ) -> Tuple[int, ...]:
     """Split-K degrees a dgrad configuration is also built with in the
-    split-slice launch order: the stride-1 binary of a geometry of
-    :func:`_dgrad_split_order_geometries_f32` (fp32 storage, widest vectors,
-    cshuffle, wave64 MFMA)."""
+    split-slice launch order: the stride-1 binary of a geometry up to
+    :data:`CACHE_DGRAD_SPLIT_ORDER_MAX_TILE` (fp32 storage, widest vectors,
+    cshuffle, wave64 MFMA, no wavelet pipeline)."""
+    tile_m, tile_n = geometry[0], geometry[1]
     if not (
         fp32_storage
         and arch in CACHE_DGRAD_SPLIT_K_ARCHS
@@ -1035,14 +1023,11 @@ def _dgrad_split_order_ks(
         and (vec_a, vec_bc) == (4, 4)
         and epilogue == "cshuffle"
         and caps.get("stride", 0) == 1
-        and (tuple(geometry), pipeline) in _SPLIT_ORDER_GEO_SET()
+        and tile_m <= CACHE_DGRAD_SPLIT_ORDER_MAX_TILE[0]
+        and tile_n <= CACHE_DGRAD_SPLIT_ORDER_MAX_TILE[1]
     ):
         return ()
     return CACHE_DGRAD_SPLIT_ORDER_DEGREES
-
-
-def _SPLIT_ORDER_GEO_SET() -> frozenset:
-    return frozenset((g[:6], g[6]) for g in _dgrad_split_order_geometries_f32())
 
 
 def _wgrad_two_stages(split_k: int) -> Tuple[bool, ...]:
