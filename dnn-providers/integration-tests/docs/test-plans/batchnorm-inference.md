@@ -113,7 +113,7 @@ the sweep cannot express it yet).
 | F8 | Mixed layouts | x channels-first with y channels-last (the statistic tensors have no layout) | ready | PR |
 | F9 | Non-packed strides | on x and y: `np_row` pads the fastest dim by 3 (the rows of channels-first, the channel vector of channels-last); `np_chan` pads the outermost spatial dim by 1 (the channel stride of channels-first, the batch stride of channels-last) | ready (stride-based) | Q |
 | F10 | Alignment | declared alignment below 16 tested by placement, as in the convolution plan (F17 there) | **not run**: I3 | — |
-| F11 | 64-bit indexing | x with more than 2³¹ elements (X3) | to confirm (§6) | F |
+| F11 | 64-bit indexing | x with more than 2³¹ elements (X3) | ready (CPU reference; confirmed on MIOpen in CI, §9.1) | F |
 | F12 | Statistic rank below x rank | `[1, C]` statistics and affine tensors with a rank-4 x. Legal: the frontend checks `dims[0]`, `dims[1]` and the later dims, not the rank. | to confirm (§6) | PR |
 
 **Tensor kind.** All six tensors are device tensors in every case. A constant or runtime
@@ -290,7 +290,7 @@ widths, odd spatial extents, and batch sizes that real models use.
 | Size grows with level | Each level has a size ceiling (§3). PR proves a feature works; nightly proves it still works at medium size. |
 | Pair cover | The level rules loop over rank, layout and data type and rotate the other values by position (`PAIRS[(i + offset) % 6]` over the six layout × data type pairs, `UPAIRS[…]` over the four upcast pairs, `ACTS[k % 4]`). By the end of nightly every S shape has every pair of its rank, every upcast pair, and every claimed ReLU variant. |
 | Full | Complete products only where two features plausibly interact: ReLU variant × L × every pair, M × every pair. §4.3 lists what is deliberately not run. |
-| Probes | Every unsupported feature and awkward combination has a probe (§4.2). Every level from quick to nightly holds rejection probes; full holds X3. |
+| Probes | Every unsupported feature and awkward combination has a probe (§4.2). Every level from quick to nightly holds rejection probes. |
 | Regressions | None pinned yet. |
 | Concrete graphs | Each level runs checked-in graphs only. The generator is deterministic; random sampling belongs to the exhaustive tool (§7). |
 | Unsupported stays in | A feature that no engine supports today is still in the sweep. It is unclaimed and skipped, and it shows up as `unclaimed_support` once an engine adds it. |
@@ -306,7 +306,7 @@ graph; the levels cascade through each provider's tier YAML.
 | L | — | — | L1, L4–L6 × every pair | (upcast pairs above) |
 | H hazards | — | each H once (2D), pair rotated | each H × every pair (2D); 1D and 3D × 2 pairs | — |
 | Model (M) | — | M7 × 2 pairs | M1–M6 × 2 pairs; M7 × every pair | M1–M7 × every pair |
-| Stress (X) | — | — | — | X1, X2, X4 × 3 data types; X3 fp16 and bf16 (probe) |
+| Stress (X) | — | — | — | X1, X2, X4 × 3 data types; X3 fp16 and bf16 |
 | F17 values | default | constant × rank; zero scale (2D) | tiny variance and large magnitude × rank × data type; cancellation (2D) × data type | — |
 | Rejection probes (`plain`) | F15 (2D fp16); F9 `np_row` (2D) | F15 × rank × 2; F16 fp16 and bf16 (2D); F9 `np_row` and `np_chan` × rank; F8 × rank; F1 rank 2 × 3 data types and rank 6; F12 | F15 and F16 × rank × layout × (fp16, bf16); F9 and F8 × rank × data type | X3 |
 | Fused core (18) | S1 × every cell, plain ReLU | — | — | — |
@@ -325,7 +325,7 @@ Cases generated (own level / cumulative), from the generator's `--report`:
 | quick | 26 | 29 | **55** | 55 | 51 | 4 | 0 |
 | PR | 71 | 78 | **149** | 204 | 122 | 27 | 0 |
 | nightly | 448 | 189 | **637** | 841 | 588 | 49 | 0 |
-| full | 83 | 271 | **354** | 1,195 | 352 | 2 | 0 |
+| full | 83 | 271 | **354** | 1,195 | 354 | 0 | 0 |
 
 By size class: quick S 55. PR S 136, H 11, M 2. Nightly S 423, L 93, H 99, M 22. Full L 315, M 24,
 X 15. The rules build 178 more candidates that repeat a graph of a lower level or an earlier rule;
@@ -376,9 +376,8 @@ into `metadata.notes`:
 |---|---|
 | Unsupported feature | F1 rank 2 and rank 6; F15 statistics in the io type; F16 fp16 or bf16 compute; F20 leaky and `relu_lo0p1` |
 | Awkward combination | F8 mixed layouts; F9 non-packed strides; F12 statistic rank below x rank; F21 io-type intermediate |
-| Size | X3 (F11) |
 
-- **claim:** ranks 3–5, both layouts, fp32, fp16 and bf16, upcast, the S, L, M and H shapes, X1, X2 and X4, every value regime of F17, plain ReLU, `relu_lo0`, ReLU6, clamp and `relu_slope0`, and the golden cases. Hazard shapes are claims here, not probes as in the convolution plan (D2).
+- **claim:** ranks 3–5, both layouts, fp32, fp16 and bf16, upcast, the S, L, M and H shapes, X1 to X4 (X3 is a claim because MIOpen runs it, §9.1), every value regime of F17, plain ReLU, `relu_lo0`, ReLU6, clamp and `relu_slope0`, and the golden cases. Hazard shapes are claims here, not probes as in the convolution plan (D2).
 - **`relu_slope0`** is a claim: an explicit slope of 0 means plain ReLU. The engines disagree on it today (below); the case gives the accept side of that check a bundle.
 - **regression:** none yet. The exhaustive tool or an escaped bug adds them as concrete cases in the lowest affordable level, written after the rotated cases so they move no other case id.
 - When an engine adds a probe feature, the run reports `unclaimed_support`; the plan then moves those cases to `claim` and the generator is edited, not the bundles.
@@ -417,13 +416,13 @@ probe of a feature from any level.
 | Id | RFC rule | This plan | Why |
 |---|---|---|---|
 | D1 | §6: each rejection an engine can see is an `expected_rejection` bundle | The invalid problems of §2.7 are frontend unit tests. The harness never calls the frontend's `validate()`, so an engine that accepts an illegal graph (for example `HIP_MLOPS_ENGINE` with bare `[C]` scale and bias) is not caught by a bundle. | Same gap as the convolution plan's D1 (ALMIOPEN-3232). |
-| D2 | §9 (as applied by the convolution plan): hazard shapes are probes | H shapes, S8, S9 and X1, X2 and X4 are claims. | The op is elementwise: an engine that accepts the op is expected to run any legal shape, and today's `support.json` already claims `1 × 256 × 1 × 1` for both engines. |
+| D2 | §9 (as applied by the convolution plan): hazard shapes are probes | H shapes, S8, S9 and X1 to X4 are claims. | The op is elementwise: an engine that accepts the op is expected to run any legal shape, and today's `support.json` already claims `1 × 256 × 1 × 1` for both engines. |
 
 ### 4.4 Cost
 
 | Estimate | Value |
 |---|---|
-| Elements per case | quick ≤ 16K; PR ≤ 262K (M7); nightly ≤ 6.4M (M1, M2); full ≤ 25.7M (X1, X2), plus X3 at 2.1G (probe) |
+| Elements per case | quick ≤ 16K; PR ≤ 262K (M7); nightly ≤ 6.4M (M1, M2); full ≤ 25.7M (X1, X2), plus X3 at 2.1G |
 | Oracle | GPU reference first. The CPU reference is parallel but costs seconds on M and X shapes, so X shapes must find a GPU reference. |
 | Compile | Paid once per unique shape on a cold cache: HIP_MLOPS takes about 1.7 s per new shape on gfx1030 (§4.5). The other architectures are not timed yet (I9). |
 | Device memory | X3's x and y are about 8.6 GB in fp16. The generator sets `minimum_vram_mb` to twice the tensor bytes on every case whose tensors exceed 1 GiB, as the convolution generator does; X3 asks for 16,385 MB, so it skips on 16 GB cards. |
@@ -441,11 +440,11 @@ for the level's two directories.
 | nightly | 637 | 495 / 142 | 26 | 588 / 49 | 165 |
 | full | 354 | 304 / 50 | 9 | 352 / 2 | 98 |
 
-- No case failed. Every case runs on at least one engine exactly when its purpose is `claim`: 940
-  run on both, 171 on HIP_MLOPS only (the upcast cases MIOpen declines), 2 on MIOpen only (the
-  `relu_slope0` cases HIP_MLOPS declines), and the 82 probes on neither.
+- No case failed. Every case except X3 runs on at least one engine exactly when its purpose is
+  `claim`: 940 run on both, 171 on HIP_MLOPS only (the upcast cases MIOpen declines), 2 on MIOpen
+  only (the `relu_slope0` cases HIP_MLOPS declines), and the 80 probes on neither.
 - X3 (both data types) skips on this card: it sets `minimum_vram_mb` 16,385 and the device reports
-  16,368 MB. It is a probe either way, and runs only on cards with more memory.
+  16,368 MB. It runs only on cards with more memory; MIOpen ran it in CI (§9.1).
 - HIP_MLOPS compiles per shape: about 1.7 s per new shape cold, against milliseconds warm. A warm
   rerun of quick and PR takes under 10 s for both engines together.
 - The claims of all four levels were harvested from this run for gfx1030 Linux (2,053 cells, claim
@@ -550,7 +549,9 @@ ids are those of RFC 0022 §15.
 | Feature | Gap | Needed | RFC 0022 §15 |
 |---|---|---|---|
 | F1 rank 3 and rank 6 on the CPU reference | The document lists 4D and 5D layouts only; the plan builder accepts any rank ≥ 2 and indexes the statistics by `(0, c)`. | Confirm on a 1D bundle, then fix the document or the builder. | I6 |
-| F11 64-bit indexing | Not checked whether the GPU reference kernel indexes with 64 bits. | Read `GpuFpReferenceBatchnorm::fwdInference`; fix if needed. | I6 |
+| F11 64-bit indexing | Not checked whether the GPU reference kernel indexes with 64 bits; in CI the X3 cases were verified by the CPU reference (§9.1). | Read `GpuFpReferenceBatchnorm::fwdInference`; fix if needed. | I6 |
+| F11 on `HIP_MLOPS_ENGINE` | The engine accepts X3, then fails to finalize a plan (`engine -247`) instead of declining (§9.1). | An engine fix: decline graphs above 2³¹ elements, or index with 64 bits. | — |
+| F13 fp16 tolerance on gfx942 and gfx950 | Three fp16 claim cases differ from the GPU reference by one fp16 ULP, beyond the static tolerance (§9.1). | A tolerance decision in review: calibrated overrides in the engine TOMLs, or the dynamic inference tolerance. | — |
 | F12 statistic rank below x rank | Both references index the statistics through their own dims and strides; not checked with `[1, C]` against a rank-4 x. | Confirm both references before the probe can pass. | I6 |
 | F16 fp16 and bf16 compute | Only the CPU reference registers these signatures. | Add them to the GPU registry, or accept the CPU cost. | I6 |
 | F17 values | The fill recipes `free` and `fixed` are enough for every regime listed. | — | I4 |
@@ -620,6 +621,7 @@ The findings below come from these runs and baselines.
 | Engines | `MIOPEN_ENGINE` (MIOpen provider, `build/bin/miopen_plugin`) and `HIP_MLOPS_ENGINE` (hip kernel provider, `build/bin/hip_kernel_provider`). |
 | Code baseline | `origin/develop` at `94a668bfbfd`: the 462 captured cases of §4.6. |
 | CI baseline | [Run 45343234841](https://github.com/ROCm/rocm-libraries/actions/runs/45343234841) on commit `80255e5dda1` (Linux gfx94X, gfx950): the captured cases plus the first 5 plan cases. |
+| Full-level run | [Run 46904271717](https://github.com/ROCm/rocm-libraries/actions/runs/46904271717) on commit `82213bd0f8b` (dispatch; Linux gfx94X, gfx950, Windows gfx110X), `pr_labels=test:miopenprovider,test:hipkernelprovider,test_filter:full`, reusing the build of run 46665136062. `ctest -L ^full$` runs all four levels. |
 | Local reference | gfx1030 Linux, all four levels, both engines (§4.5). |
 
 ### 9.1 Findings
@@ -637,9 +639,9 @@ and data type cells of §4.1.
 | comprehensive, develop | 45 | 6 | 4 | 11 | 3–5 | 12 | 17 | 4 | 1 | 0 | 0 | 0 |
 | comprehensive, plan | 637 | 79 | 15 | 18 | 3–5 | 408 | 93 | 6 | 3 | 9 | 49 | 45 |
 | full, develop | 195 | 7 | 5 | 18 | 3–5 | 165 | 78 | 5 | 1 | 0 | 0 | 0 |
-| full, plan | 354 | 22 | 9 | 18 | 3–5 | 349 | 48 | 4 | 1 | 3 | 2 | 21 |
+| full, plan | 354 | 22 | 9 | 18 | 3–5 | 349 | 48 | 4 | 1 | 3 | 0 | 21 |
 | all levels, develop | 462 | 18 | 7 | 18 | 3–5 | 200 | 184 | 5 | 1 | 0 | 0 | 0 |
-| all levels, plan | 1,195 | 85 | 15 | 22 | 2–6 | 938 | 171 | 7 | 3 | 9 | 82 | 52 |
+| all levels, plan | 1,195 | 85 | 15 | 22 | 2–6 | 938 | 171 | 7 | 3 | 9 | 80 | 52 |
 
 Quick holds the S defaults only, so it has few shapes by design; shape breadth starts at
 standard. Standard has fewer cases than develop because develop repeated the same upcast
@@ -659,6 +661,42 @@ gfx1030 run (§4.5). Skips are the engine declines of §4.3; probes skip on both
 
 The CI baseline run ran 225 cases per architecture and engine: HIP_MLOPS passed 224 and skipped
 1; MIOpen passed 134 and skipped 91. It had no failures.
+
+The full-level run executed all 1,195 cases on each architecture, except 101 quick and standard
+cases on Linux MIOpen. Every job failed, for reasons outside this op:
+
+- **hip kernel provider:** the jobs hit the 30-minute job limit, because `full` runs every
+  operation's cases. All batchnorm cases had run by then.
+- **MIOpen provider:** the external integration suite aborted in a convolution or SDPA test.
+
+Batchnorm results of that run:
+
+| Architecture | Engine | comprehensive | full |
+|---|---|---|---|
+| gfx942, gfx950 Linux | HIP_MLOPS | 587 passed, 1 failed, 49 probes skipped | 350 passed, 2 failed, X3 failed |
+| gfx942, gfx950 Linux | MIOpen | 494 passed, 1 failed, 93 skipped, 49 probes skipped | 302 passed, 2 failed, 48 skipped, X3 passed |
+| gfx1101 Windows | HIP_MLOPS | 588 passed, 49 probes skipped | 352 passed, X3 failed |
+| gfx1101 Windows | MIOpen | 495 passed, 93 skipped, 49 probes skipped | 304 passed, 48 skipped, X3 passed |
+
+- **Finding 1: fp16 tolerance on gfx942 and gfx950.** Three fp16 claim cases fail on both
+  engines with identical output:
+  - `comprehensive` `s1_3d_i8x8x8_n2c16_fp16_cl_large`: 2 of 16,384 elements, worst
+    reference −5708 against −5704.
+  - `full` `m3_2d_i7x7_n32c2048_fp16_cl`: 2 of 3,211,264 elements, worst 2.064453 against
+    2.066406.
+  - `full` `m6_3d_i8x56x56_n2c64_fp16_cf`: 10 of 3,211,264 elements, worst −2.052734 against
+    −2.050781.
+
+  Each difference is exactly one fp16 ULP at that magnitude, and the static fp16 tolerance
+  (atol = rtol = 5e-4) is smaller than one ULP there. The engines agree with each other, so the
+  GPU reference rounds differently. The cases pass on gfx1101 and gfx1030. They are kept as they
+  are; the tolerance choice is question 9.
+- **Finding 2: 64-bit indexing (F11).** MIOpen runs both X3 cases (2,147,488,281 elements) and
+  matches the CPU reference on all three architectures, so X3 is a claim (§4.2).
+  `HIP_MLOPS_ENGINE` accepts X3, then fails to finalize a plan (`engine -247`) instead of
+  declining (§6).
+- **Finding 3: CI cannot run the full level for these providers today.** It needs a longer job
+  limit and a fix for the aborting convolution and SDPA tests, or a filter to one op.
 
 Support claims per level, gfx1030 Linux, both engines combined: quick 51, standard 122,
 comprehensive 588, full 352 (2,053 claims in total). No other architecture has claims yet.
@@ -687,6 +725,10 @@ Open questions for review. Each needs an answer before the plan is final.
 8. **Coverage in CI.** PR CI runs quick and standard only: 204 cases per architecture and engine,
    against 222 captured cases on develop (§9.1). Those 204 cases cover 41 distinct shapes against
    13, 181 cases with N, C and spatial all greater than 1 against 23, and 31 probes against none.
-   Comprehensive and full (991 cases) have not run in CI yet, so they have no claims on any
-   architecture except gfx1030. Is this coverage enough to gate PRs, and when do comprehensive and
-   full run nightly and weekly?
+   Comprehensive and full (991 cases) ran once in CI, in a dispatched full-level run that could
+   not finish for other operations (§9.1). They have no claims on any architecture except gfx1030.
+   Is this coverage enough to gate PRs, and when do comprehensive and full run nightly and weekly?
+9. **fp16 tolerance.** On gfx942 and gfx950, three fp16 claim cases differ from the GPU
+   reference by one fp16 ULP, beyond the static tolerance (§9.1, finding 1). Should we add
+   calibrated per-case overrides in the engine TOMLs, or switch batchnorm inference to the
+   dynamic tolerance (`calculateBatchnormInferenceTolerance`)?

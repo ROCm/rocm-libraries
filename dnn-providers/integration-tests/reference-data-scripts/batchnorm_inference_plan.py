@@ -244,8 +244,6 @@ def probe_reasons(c):
         why.append("F8 mixed layouts")
     if c["np"]:
         why.append(f"F9 non-packed strides ({c['np']})")
-    if "X3" in c["ids"]:
-        why.append("F11 64-bit indexing")
     if c["stats_rank"] != "full":
         why.append("F12 statistic rank below x rank")
     if c["pt"] != "float":

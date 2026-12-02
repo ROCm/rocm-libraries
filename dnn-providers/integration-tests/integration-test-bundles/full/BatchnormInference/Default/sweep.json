@@ -12609,7 +12609,7 @@
           "X3",
           "F11"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "X",
         "seed": 495687963,
         "inputs": {
@@ -12644,7 +12644,6 @@
             "seed": 1182887660
           }
         },
-        "notes": "probe: F11 64-bit indexing",
         "minimum_vram_mb": 16385
       }
     },
@@ -12764,7 +12763,7 @@
           "X3",
           "F11"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "X",
         "seed": 746015739,
         "inputs": {
@@ -12799,7 +12798,6 @@
             "seed": 1265503466
           }
         },
-        "notes": "probe: F11 64-bit indexing",
         "minimum_vram_mb": 16385
       }
     }
