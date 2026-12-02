@@ -386,14 +386,13 @@ namespace TensileLite
                                   size_t                  totalElements,
                                   hipMemcpyKind           kind)
         {
-            // First, fill entire buffer with NaN/Inf sentinels from "bad" buffer
+            // Fill padding and stride holes before copying the logical tensor.
             HIP_CHECK_EXC(
                 hipMemcpy(dst,
                           bad,
                           multiplyElementSize(totalElements,
                                               DataTypeInfo::Get(descriptor.dataType()).elementSize),
                           kind));
-            // Then, copy valid data to middle section, overwriting sentinel padding
             ptrdiff_t dPadding = totalElements - descriptor.totalAllocatedElements();
             dPadding           = multiplyElementSize(dPadding, descriptor.elementBytes());
 
@@ -1083,8 +1082,9 @@ namespace TensileLite
             allocNewCPUInputs();
             allocNewGPUInputs();
 
-            for(auto& it : m_vdata)
+            for(size_t i = 0; i < m_vdata.size(); ++i)
             {
+                auto& it = m_vdata[i];
                 for(auto& p : it.pristine)
                 {
                     auto  dataTypeSize = DataTypeInfo::Get(p.first).elementSize;
@@ -1110,18 +1110,32 @@ namespace TensileLite
                     // Init and copy bad from cpu to gpu
                     if(pUnit.gpuInput.bad && pUnit.cpuInput.bad)
                     {
-                        initArray(p.first,
-                                  InitMode::BadOutput,
-                                  pUnit.cpuInput.bad.get(),
-                                  pUnit.maxElements,
-                                  DataInitializationKey{
-                                      m_initializationSeed,
-                                      stableDataInitializationStream(it.name + ".bad-output")});
-                        HIP_CHECK_EXC(
-                            hipMemcpy(pUnit.gpuInput.bad.get(),
+                        const auto bytes = multiplyElementSize(pUnit.maxElements, dataTypeSize);
+                        const bool finiteOnly = p.first == rocisa::DataType::Float4
+                                                || p.first == rocisa::DataType::Float6
+                                                || p.first == rocisa::DataType::BFloat6;
+                        if((i == ContractionProblemGemm::TENSOR::A
+                            || i == ContractionProblemGemm::TENSOR::B)
+                           && finiteOnly)
+                        {
+                            // Packed FP4 and FP6 operands have no NaN or infinity. All ones
+                            // fills every input lane with its most negative finite value.
+                            std::memset(pUnit.cpuInput.bad.get(), 0xff, bytes);
+                        }
+                        else
+                        {
+                            initArray(p.first,
+                                      InitMode::BadOutput,
                                       pUnit.cpuInput.bad.get(),
-                                      multiplyElementSize(pUnit.maxElements, dataTypeSize),
-                                      hipMemcpyHostToDevice));
+                                      pUnit.maxElements,
+                                      DataInitializationKey{
+                                          m_initializationSeed,
+                                          stableDataInitializationStream(it.name + ".bad-output")});
+                        }
+                        HIP_CHECK_EXC(hipMemcpy(pUnit.gpuInput.bad.get(),
+                                                pUnit.cpuInput.bad.get(),
+                                                bytes,
+                                                hipMemcpyHostToDevice));
                     }
                 }
             }

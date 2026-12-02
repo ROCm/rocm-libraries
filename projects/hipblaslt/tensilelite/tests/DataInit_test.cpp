@@ -421,6 +421,22 @@ TEST(HostNumericsDataInitialization, TypeDerivedSpecialValuesMatchTensileEncodin
             rocisa::DataType::E8, mode, TensileLite::E8(static_cast<uint8_t>(0xff)));
 }
 
+TEST(HostNumericsDataInitialization, ExplicitNonfiniteModesRejectFiniteOnlyPackedTypes)
+{
+    std::array<std::byte, 24> storage{}; // 32 FP6 values
+    for(auto type : {rocisa::DataType::Float4, rocisa::DataType::Float6, rocisa::DataType::BFloat6})
+    {
+        SCOPED_TRACE(static_cast<int>(type));
+        for(auto mode : {InitMode::NaN, InitMode::Inf, InitMode::BadInput, InitMode::BadOutput})
+        {
+            SCOPED_TRACE(static_cast<int>(mode));
+            EXPECT_THROW(initializeHostBufferWithHostNumerics(
+                             type, mode, storage.data(), 32, fixedInitializationKey),
+                         std::runtime_error);
+        }
+    }
+}
+
 TEST(HostNumericsStructuredSparsity, TensileAdapterMatchesStandaloneComponent)
 {
     auto problem = makeProblem(rocisa::DataType::Int8,
@@ -1734,6 +1750,64 @@ namespace
         HIP_CHECK_EXC(
             hipMemcpy(bytes.data(), gemmInputs->mxsa, bytes.size(), hipMemcpyDeviceToHost));
         return bytes;
+    }
+}
+
+TEST(DataInitializationBoundsCheck, PackedMxOperandsPreserveHostDataAndFloatOutputGuards)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "DataInitialization allocates HIP buffers";
+
+    using Tensor = ContractionProblemGemm::TENSOR;
+    for(auto type : {rocisa::DataType::Float4, rocisa::DataType::Float6, rocisa::DataType::BFloat6})
+    {
+        SCOPED_TRACE(static_cast<int>(type));
+        // TN with a whole number of packs along K, and partial tiles along M and N.
+        auto args = makeMXLaunchArgs({{3, 5, 1, 64}});
+        setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+        setOption(args, "type", rocisa::DataType::Float);
+        for(auto name : {"a-type", "b-type", "compute-input-type-A", "compute-input-type-B"})
+            setOption(args, name, type);
+        for(auto name : {"init-a", "init-b", "init-mx-a", "init-mx-b"})
+            setOption(args, name, InitMode::Random);
+        setOption(args, "bounds-check", TensileLite::Client::BoundsCheckMode::NaN);
+        setOption(args, "init-d", InitMode::Zero);
+        setOption(args, "init-alpha", InitMode::One);
+        setOption(args, "init-beta", InitMode::Zero);
+        TensileLite::Client::ClientProblemFactory factory(args);
+        UploadCacheProbe                          init(args, factory);
+        auto const& problem = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+        auto        inputs  = init.prepareCPUInputs(problem);
+        auto const& data    = dynamic_cast<TensileLite::ContractionInputs const&>(*inputs);
+
+        for(auto tensor : {Tensor::A, Tensor::B})
+        {
+            auto const& desc = problem.tensors()[tensor];
+            ASSERT_EQ(desc.dataType(), type);
+            auto const& pristine = init.pristine(tensor, desc);
+            auto const* valid    = static_cast<uint8_t const*>(pristine.cpuInput.valid.get());
+            auto const* raw = static_cast<uint8_t const*>(tensor == Tensor::A ? data.a : data.b);
+            auto const* current = static_cast<uint8_t const*>(pristine.cpuInput.current.get());
+            const auto  bytes
+                = TensileLite::multiplyElementSize(pristine.maxElements, desc.elementBytes());
+            ASSERT_GT(raw, current);
+            const size_t front = static_cast<size_t>(raw - current);
+            const size_t after = front + desc.totalAllocatedBytes();
+            ASSERT_LT(after, bytes);
+            const auto isMarker = [](uint8_t byte) { return byte == 0xff; };
+            EXPECT_TRUE(std::all_of(current, raw, isMarker));
+            EXPECT_EQ(std::memcmp(raw, valid, desc.totalAllocatedBytes()), 0);
+            EXPECT_TRUE(std::all_of(current + after, current + bytes, isMarker));
+        }
+        auto const& output  = init.pristine(Tensor::D, problem.d());
+        auto const* current = static_cast<float const*>(output.cpuInput.current.get());
+        auto const* out     = static_cast<float const*>(data.d);
+        ASSERT_GT(out, current);
+        ASSERT_LT(out + problem.d().totalAllocatedElements(), current + output.maxElements);
+        EXPECT_EQ(out[0], 0.0f);
+        EXPECT_TRUE(std::isinf(out[-1]));
+        EXPECT_TRUE(std::isinf(out[problem.d().totalAllocatedElements()]));
     }
 }
 
