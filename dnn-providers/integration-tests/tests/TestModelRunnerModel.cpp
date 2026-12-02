@@ -2222,6 +2222,35 @@ TEST(TestModelRunnerShapesGenerator, EachPairStepChoiceCoversTheMostOpenPairs)
     }
 }
 
+TEST(TestModelRunnerShapesGenerator, ShrinkChangesTwoSettingsTogetherWhenARuleBlocksEachAlone)
+{
+    // The cheapest layout forbids one head. From there, each change of one setting costs more.
+    std::string text
+        = shapesModel("shape_axes: [dtype, dtype_out, heads, size_class, layout]\n"
+                      "shape_contexts: [dtype_out]\n"
+                      "cost: {expression: \"S * H * W\", limits: {quick: 200, standard: 400, "
+                      "comprehensive: 800, full: 4000}}\n",
+                      "{quick: 100, standard: 200, comprehensive: 300, full: 400}");
+    replaceOnce(text,
+                "  S: S_many\n",
+                "  S: S_many\n  W: {by: layout, values: {bhsd: \"8\", bshd: \"2\", sbhd: \"8\", "
+                "bsdh: \"3\"}}\n");
+    replaceOnce(
+        text, "rules:\n", "rules:\n  - id: R-BSHD-HEADS\n    forbid: {layout: bshd, heads: one}\n");
+    const mr::Model model = mr::parseModel(text, "unit");
+    const ShapesRun run = runShapes(model, model.baseCase());
+    const auto sizeClass = static_cast<std::size_t>(model.axisIndex("size_class"));
+    const int large = valueOf(model, "size_class", "large");
+    std::size_t p = 0;
+    while(p < run.cases.size() && (run.phases[p] != "values" || run.cases[p][sizeClass] != large))
+    {
+        ++p;
+    }
+    ASSERT_LT(p, run.cases.size());
+    EXPECT_EQ(run.tiers[p], 0u);
+    EXPECT_EQ(mr::caseCost(model, run.cases[p]), 64 * 1 * 3);
+}
+
 TEST(TestModelRunnerShapesGenerator, AnExplicitSeedReplacesTheModelSeed)
 {
     const mr::Model wideSeven = mr::parseModel(wideShapesModel(), "unit");

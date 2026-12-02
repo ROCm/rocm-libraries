@@ -54,6 +54,11 @@ axes:
       - {id: b9, usage: rare, shapes_only: true}
       - {id: b16, usage: common, shapes_only: true}
       - {id: b32, usage: common, shapes_only: true}
+      - {id: b8, usage: rare, shapes_only: true}
+      - {id: b64, usage: rare, shapes_only: true}
+      - {id: b128, usage: rare, shapes_only: true}
+      - {id: b256, usage: rare, shapes_only: true}
+      - {id: b512, usage: rare, shapes_only: true}
   - id: seq_q
     base: many
     values:
@@ -92,6 +97,23 @@ axes:
       - {id: h64, usage: common, shapes_only: true}
       - {id: h96, usage: common, shapes_only: true}
       - {id: h128, usage: common, shapes_only: true}
+      - {id: h9, usage: rare, shapes_only: true}
+      - {id: h10, usage: rare, shapes_only: true}
+      - {id: h14, usage: rare, shapes_only: true}
+      - {id: h15, usage: rare, shapes_only: true}
+      - {id: h18, usage: rare, shapes_only: true}
+      - {id: h20, usage: rare, shapes_only: true}
+      - {id: h28, usage: rare, shapes_only: true}
+      - {id: h30, usage: rare, shapes_only: true}
+      - {id: h36, usage: rare, shapes_only: true}
+      - {id: h38, usage: rare, shapes_only: true}
+      - {id: h40, usage: rare, shapes_only: true}
+      - {id: h52, usage: rare, shapes_only: true}
+      - {id: h55, usage: rare, shapes_only: true}
+      - {id: h56, usage: rare, shapes_only: true}
+      - {id: h71, usage: rare, shapes_only: true}
+      - {id: h80, usage: rare, shapes_only: true}
+      - {id: h112, usage: rare, shapes_only: true}
   - id: k_head_sharing
     base: mha
     values:
@@ -106,6 +128,11 @@ axes:
       - {id: gqa_r16, usage: common, shapes_only: true}
       - {id: gqa_r24, usage: rare, shapes_only: true}
       - {id: gqa_r64, usage: common, shapes_only: true}
+      - {id: gqa_r8, usage: rare, shapes_only: true}
+      - {id: gqa_r9, usage: rare, shapes_only: true}
+      - {id: gqa_r10, usage: rare, shapes_only: true}
+      - {id: gqa_r32, usage: rare, shapes_only: true}
+      - {id: gqa_r48, usage: rare, shapes_only: true}
   - id: v_head_sharing
     base: mha
     values:
@@ -147,6 +174,12 @@ axes:
       - {id: d320, usage: common, shapes_only: true}
       - {id: d512, usage: common, shapes_only: true}
       - {id: d513, usage: rare, shapes_only: true}
+      - {id: d10, usage: rare, shapes_only: true}
+      - {id: d18, usage: rare, shapes_only: true}
+      - {id: d100, usage: rare, shapes_only: true}
+      - {id: d104, usage: rare, shapes_only: true}
+      - {id: d224, usage: rare, shapes_only: true}
+      - {id: d576, usage: rare, shapes_only: true}
   - {id: head_dim_v, base: d128, values: *head_dims}
 
   # Memory layout. other_permutation stores S, B, H, D from the outside in.
@@ -328,6 +361,36 @@ size_classes:
        values: {B_many: "2", H_many: "8", S_many: "32769", S_short: "16385"}}
     - {id: s65536, usage: common, shapes_only: true,
        values: {B_many: "2", H_many: "8", S_many: "65536", S_short: "32768"}}
+    - {id: s77, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "77", S_short: "39"}}
+    - {id: s197, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "197", S_short: "99"}}
+    - {id: s448, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "448", S_short: "224"}}
+    - {id: s500, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "500", S_short: "250"}}
+    - {id: s576, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "576", S_short: "288"}}
+    - {id: s577, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "577", S_short: "289"}}
+    - {id: s1000, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "1000", S_short: "500"}}
+    - {id: s1026, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "1026", S_short: "513"}}
+    - {id: s1500, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "1500", S_short: "750"}}
+    - {id: s4352, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "4352", S_short: "2176"}}
+    - {id: s6144, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "6144", S_short: "3072"}}
+    - {id: s9216, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "9216", S_short: "4608"}}
+    - {id: s12100, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "12100", S_short: "6050"}}
+    - {id: s32760, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "32760", S_short: "16380"}}
+    - {id: s131072, usage: rare, shapes_only: true,
+       values: {B_many: "2", H_many: "8", S_many: "131072", S_short: "65536"}}
 
 # The shapes generator changes only these axes. It takes the data types one at a time.
 shape_axes:
@@ -350,37 +413,47 @@ rules:
       - {seq_q: one, seq_kv: one, seq_q_vs_seq_kv: [shorter, longer, q_short, kv_short]}
   - id: D-REL-HEAD-SHARING
     forbid:
-      - {q_heads: one, k_head_sharing: [gqa, gqa_r2, gqa_r3, gqa_r5, gqa_r6, gqa_r12, gqa_r16, gqa_r24, gqa_r64, mqa]}
+      - {q_heads: one, k_head_sharing: [gqa, gqa_r2, gqa_r3, gqa_r5, gqa_r6, gqa_r8, gqa_r9, gqa_r10, gqa_r12, gqa_r16, gqa_r24, gqa_r32, gqa_r48, gqa_r64, mqa]}
       - {q_heads: one, v_head_sharing: [gqa, mqa]}
   - id: D-REL-K-V-HEADS
     forbid:
       - {k_head_sharing: mha, v_head_sharing: mha, k_heads_vs_v_heads: differ}
       - {k_head_sharing: mqa, v_head_sharing: mqa, k_heads_vs_v_heads: differ}
       - {k_head_sharing: mha, v_head_sharing: [gqa, mqa], k_heads_vs_v_heads: equal}
-      - {k_head_sharing: [gqa, gqa_r2, gqa_r3, gqa_r5, gqa_r6, gqa_r12, gqa_r16, gqa_r24, gqa_r64, mqa], v_head_sharing: mha, k_heads_vs_v_heads: equal}
+      - {k_head_sharing: [gqa, gqa_r2, gqa_r3, gqa_r5, gqa_r6, gqa_r8, gqa_r9, gqa_r10, gqa_r12, gqa_r16, gqa_r24, gqa_r32, gqa_r48, gqa_r64, mqa], v_head_sharing: mha, k_heads_vs_v_heads: equal}
       - {k_head_sharing: mqa, v_head_sharing: gqa, k_heads_vs_v_heads: equal}
-      - {k_head_sharing: [gqa, gqa_r2, gqa_r3, gqa_r5, gqa_r6, gqa_r12, gqa_r16, gqa_r24, gqa_r64], v_head_sharing: mqa, k_heads_vs_v_heads: equal}
+      - {k_head_sharing: [gqa, gqa_r2, gqa_r3, gqa_r5, gqa_r6, gqa_r8, gqa_r9, gqa_r10, gqa_r12, gqa_r16, gqa_r24, gqa_r32, gqa_r48, gqa_r64], v_head_sharing: mqa, k_heads_vs_v_heads: equal}
   # Each shared head count is a whole number of at least 2 and keeps its head-sharing labels true.
   - id: MR-GQA-HEADS
     forbid:
-      - {q_heads: [h2, h3, h4, h5, h6, h7, h25], k_head_sharing: gqa}
-      - {q_heads: [h2, h3, h5, h7, h25], v_head_sharing: gqa, k_heads_vs_v_heads: differ}
+      - {q_heads: [h2, h3, h4, h5, h6, h7, h9, h10, h14, h15, h18, h25, h30, h38, h55, h71], k_head_sharing: gqa}
+      - {q_heads: [h2, h3, h5, h7, h9, h15, h25, h55, h71], v_head_sharing: gqa, k_heads_vs_v_heads: differ}
       - {k_head_sharing: gqa_r2, v_head_sharing: gqa, k_heads_vs_v_heads: differ}
   # A K head ratio divides the Q head count and leaves at least 2 K heads.
   - id: MR-GQA-R2-HEADS
-    requires: {when: {k_head_sharing: gqa_r2}, then: {q_heads: [h4, h6, h12, h16, h24, h32, h48, h64, h96, h128]}}
+    requires: {when: {k_head_sharing: gqa_r2}, then: {q_heads: [h4, h6, h10, h12, h14, h16, h18, h20, h24, h28, h30, h32, h36, h38, h40, h48, h52, h56, h64, h80, h96, h112, h128]}}
   - id: MR-GQA-R3-HEADS
-    requires: {when: {k_head_sharing: gqa_r3}, then: {q_heads: [h6, h12, h24, h48, h96]}}
+    requires: {when: {k_head_sharing: gqa_r3}, then: {q_heads: [h6, h9, h12, h15, h18, h24, h30, h36, h48, h96]}}
   - id: MR-GQA-R5-HEADS
-    requires: {when: {k_head_sharing: gqa_r5}, then: {q_heads: [h25]}}
+    requires: {when: {k_head_sharing: gqa_r5}, then: {q_heads: [h10, h15, h20, h25, h30, h40, h55, h80]}}
   - id: MR-GQA-R6-HEADS
-    requires: {when: {k_head_sharing: gqa_r6}, then: {q_heads: [h12, h24, h48, h96]}}
+    requires: {when: {k_head_sharing: gqa_r6}, then: {q_heads: [h12, h18, h24, h30, h36, h48, h96]}}
+  - id: MR-GQA-R8-HEADS
+    requires: {when: {k_head_sharing: gqa_r8}, then: {q_heads: [h16, h24, h32, h40, h48, h56, h64, h80, h96, h112, h128]}}
+  - id: MR-GQA-R9-HEADS
+    requires: {when: {k_head_sharing: gqa_r9}, then: {q_heads: [h18, h36]}}
+  - id: MR-GQA-R10-HEADS
+    requires: {when: {k_head_sharing: gqa_r10}, then: {q_heads: [h20, h30, h40, h80]}}
   - id: MR-GQA-R12-HEADS
-    requires: {when: {k_head_sharing: gqa_r12}, then: {q_heads: [h24, h48, h96]}}
+    requires: {when: {k_head_sharing: gqa_r12}, then: {q_heads: [h24, h36, h48, h96]}}
   - id: MR-GQA-R16-HEADS
-    requires: {when: {k_head_sharing: gqa_r16}, then: {q_heads: [h32, h48, h64, h96, h128]}}
+    requires: {when: {k_head_sharing: gqa_r16}, then: {q_heads: [h32, h48, h64, h80, h96, h112, h128]}}
   - id: MR-GQA-R24-HEADS
     requires: {when: {k_head_sharing: gqa_r24}, then: {q_heads: [h48, h96]}}
+  - id: MR-GQA-R32-HEADS
+    requires: {when: {k_head_sharing: gqa_r32}, then: {q_heads: [h64, h96, h128]}}
+  - id: MR-GQA-R48-HEADS
+    requires: {when: {k_head_sharing: gqa_r48}, then: {q_heads: [h96]}}
   - id: MR-GQA-R64-HEADS
     requires: {when: {k_head_sharing: gqa_r64}, then: {q_heads: [h128]}}
   - id: D-REL-PER-SEQ-LEN
@@ -421,19 +494,23 @@ data_types:
 variables:
   B:
     by: batch_size
-    values: {one: "1", many: B_many, b3: "3", b4: "4", b5: "5", b9: "9", b16: "16", b32: "32"}
+    values: {one: "1", many: B_many, b3: "3", b4: "4", b5: "5", b9: "9", b16: "16", b32: "32",
+             b8: "8", b64: "64", b128: "128", b256: "256", b512: "512"}
   H_q:
     by: q_heads
     values:
       {one: "1", many: H_many, h2: "2", h3: "3", h4: "4", h5: "5", h6: "6", h7: "7",
        h12: "12", h16: "16", h24: "24", h25: "25", h32: "32", h48: "48", h64: "64", h96: "96",
-       h128: "128"}
+       h128: "128", h9: "9", h10: "10", h14: "14", h15: "15", h18: "18", h20: "20", h28: "28",
+       h30: "30", h36: "36", h38: "38", h40: "40", h52: "52", h55: "55", h56: "56", h71: "71",
+       h80: "80", h112: "112"}
   H_k:
     by: k_head_sharing
     values:
       {mha: H_q, gqa: "H_q / 4", mqa: "1",
        gqa_r2: "H_q / 2", gqa_r3: "H_q / 3", gqa_r5: "H_q / 5", gqa_r6: "H_q / 6",
-       gqa_r12: "H_q / 12", gqa_r16: "H_q / 16", gqa_r24: "H_q / 24", gqa_r64: "H_q / 64"}
+       gqa_r12: "H_q / 12", gqa_r16: "H_q / 16", gqa_r24: "H_q / 24", gqa_r64: "H_q / 64",
+       gqa_r8: "H_q / 8", gqa_r9: "H_q / 9", gqa_r10: "H_q / 10", gqa_r32: "H_q / 32", gqa_r48: "H_q / 48"}
   H_v_gqa: {by: k_heads_vs_v_heads, values: {equal: H_k, differ: "H_q / 2"}}
   H_v: {by: v_head_sharing, values: {mha: H_q, gqa: H_v_gqa, mqa: "1"}}
   Sq_many: {by: seq_q_vs_seq_kv, values: {shorter: S_short, equal: S_many, longer: S_many, q_short: "17", kv_short: S_many}}
@@ -470,6 +547,12 @@ variables:
       d320: "320"
       d512: "512"
       d513: "513"
+      d10: "10"
+      d18: "18"
+      d100: "100"
+      d104: "104"
+      d224: "224"
+      d576: "576"
   D_v: {by: head_dim_v, values: *head_dim_sizes}
   # Storage order, outermost first, as digits of the logical dimensions B=1, H=2, S=3, D=4.
   perm_q: {by: dim_order_q, values: {bhsd: "1234", bshd: "1324", other_permutation: "3124", bsdh: "1342"}}

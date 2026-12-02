@@ -274,8 +274,54 @@ struct Span
                     }
                 }
             }
+            if(!changed && !fits(cost, limit))
+            {
+                changed = shrinkTwo(c, locked, cost);
+            }
         }
         return cost;
+    }
+
+    // Takes the cheapest change of two unlocked settings together if it lowers the cost. A rule
+    // can forbid each of the two changes alone and allow both together.
+    bool shrinkTwo(Case& c, const std::vector<bool>& locked, std::int64_t& cost) const
+    {
+        Case best;
+        std::int64_t bestCost = cost;
+        for(std::size_t k1 = 0; k1 < settings.size(); ++k1)
+        {
+            for(std::size_t k2 = k1 + 1; k2 < settings.size(); ++k2)
+            {
+                if(settingLocked(k1, locked) || settingLocked(k2, locked))
+                {
+                    continue;
+                }
+                for(const Value& first : values[k1])
+                {
+                    for(const Value& second : values[k2])
+                    {
+                        Case next = c;
+                        if(!apply(view, next, joined(first, second)))
+                        {
+                            continue;
+                        }
+                        const std::int64_t nextCost = caseCost(view, next);
+                        if(nextCost < bestCost)
+                        {
+                            best = std::move(next);
+                            bestCost = nextCost;
+                        }
+                    }
+                }
+            }
+        }
+        if(bestCost >= cost)
+        {
+            return false;
+        }
+        c = std::move(best);
+        cost = bestCost;
+        return true;
     }
 
     // Each unlocked setting takes the value that covers the most open pairs within the limit.

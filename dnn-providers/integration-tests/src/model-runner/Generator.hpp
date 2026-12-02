@@ -78,12 +78,12 @@ inline constexpr const char* SETTINGS_STEPWISE_NEAR_BASE = "settings_stepwise_ne
 // base. It first takes each shape value once per shape context value, then covers pairs of shape
 // values. The seed breaks ties between values that cover equal numbers of open pairs. Each case
 // stays within the cost limit of its tier. Each tier above quick runs both steps again under its
-// larger limit. A value or pair that had to shrink to fit the tier below
-// then gets a larger case. A tier ends when no other case fits, and the next tier starts at once.
-// The list ends with the full tier. No tier holds a walk case. The walk starts at the full tier's
-// count. Walk case k depends only on the seed, k and the keys of the list. Each walk case
-// takes one value per shape setting, drawn uniformly. It stays within the full tier's cost limit,
-// and its key is not in the list. The walk is robustness fuzzing, not production coverage.
+// larger limit. A value or pair that had to shrink to fit the tier below then gets a larger case.
+// A tier ends when no other case fits, and the next tier starts at once. The list ends with the
+// full tier. No tier holds a walk case. The walk starts at the full tier's count. Walk case k
+// depends only on the seed, k and the keys of the list. Each walk case takes one value per shape
+// setting, drawn uniformly. It stays within the full tier's cost limit, and its key is not in the
+// list. The walk is robustness fuzzing, not production coverage.
 inline constexpr const char* SHAPES_AT_BASE = "shapes_at_base";
 
 // The settings_stepwise_near_base generator. Goes through the tiers quick, standard, comprehensive
