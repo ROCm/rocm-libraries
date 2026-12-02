@@ -6,8 +6,6 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
 ## MIOpen 3.6.3 for ROCm 10.3.0
 
 ### Resolved Issues
-* [hipDNN] Fixed hipDNN-forwarded convolutions on a handle with no stream running on the caller's
-  current GPU instead of the GPU the handle was created on, which faulted when the two differed.
 * [Conv] Fixed an out-of-bounds shared-memory read in the CK depthwise forward and backward-data
   solvers (`ConvDepthwiseFwd2D`, `ConvDepthwiseBwdData2D`); LDS grows by up to 640 B for some instances.
 * [MultiMarginLoss] Fixed incorrect results and HIP kernel launch failures on Windows caused by
