@@ -562,6 +562,15 @@ _MIGRATED = {
     # hw-dependency-checking in kernelBody, subtile) are outside any region and stay
     # rocisa; only the in-region disableWmmaArbStall flips.
     "SSetRegIMM32B32",
+    # W2 width-neutral wave-mask ops. Each mirrors the flags/schedCategory of the
+    # explicit b32 form it replaces (SMovB32/SAndB32/SOrB32/SCMovB32 -- all already
+    # migrated above), and lowers to the identical hardware mnemonic (s_mov_b32 /
+    # s_and_b32 / s_or_b32 / s_cmov_b32 on gfx1250), so flipping a width-neutral
+    # site keeps the gfx1250 logical path byte-identical to the pre-W2 explicit op.
+    # The save-exec neutral forms (SAndSaveExecMask / SOrSaveExecMask) are NOT listed:
+    # their b32/b64 predecessors were never migrated (exec-mask dependency stays
+    # rocisa, see _flipInstructionsToLeaves skipExtra), so they stay rocisa too.
+    "SMovMask", "SAndMask", "SOrMask", "SCMovMask",
 }
 _MIGRATE_ALL = False
 

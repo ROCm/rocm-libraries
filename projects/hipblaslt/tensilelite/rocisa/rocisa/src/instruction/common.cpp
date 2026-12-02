@@ -562,6 +562,86 @@ void common_inst(nb::module_ m_common)
         .def("__deepcopy__",
              [](const rocisa::SSetMask& self, nb::dict&) { return new rocisa::SSetMask(self); });
 
+    nb::class_<rocisa::SMovMask, rocisa::CommonInstruction>(m_common, "SMovMask")
+        .def(nb::init<const std::shared_ptr<rocisa::Container>&,
+                      const InstructionInput&,
+                      const std::string&>(),
+             nb::arg("dst"),
+             nb::arg("src"),
+             nb::arg("comment") = "")
+        .def("__deepcopy__",
+             [](const rocisa::SMovMask& self, nb::dict&) { return new rocisa::SMovMask(self); });
+
+    nb::class_<rocisa::SAndMask, rocisa::CommonInstruction>(m_common, "SAndMask")
+        .def(nb::init<const std::shared_ptr<rocisa::Container>&,
+                      const InstructionInput&,
+                      const InstructionInput&,
+                      const std::string&>(),
+             nb::arg("dst"),
+             nb::arg("src0"),
+             nb::arg("src1"),
+             nb::arg("comment") = "")
+        .def("__deepcopy__",
+             [](const rocisa::SAndMask& self, nb::dict&) { return new rocisa::SAndMask(self); });
+
+    nb::class_<rocisa::SBfmMask, rocisa::CommonInstruction>(m_common, "SBfmMask")
+        .def(nb::init<const std::shared_ptr<rocisa::Container>&,
+                      const InstructionInput&,
+                      const InstructionInput&,
+                      const std::string&>(),
+             nb::arg("dst"),
+             nb::arg("src0"),
+             nb::arg("src1"),
+             nb::arg("comment") = "")
+        .def("__deepcopy__",
+             [](const rocisa::SBfmMask& self, nb::dict&) { return new rocisa::SBfmMask(self); });
+
+    nb::class_<rocisa::SOrMask, rocisa::CommonInstruction>(m_common, "SOrMask")
+        .def(nb::init<const std::shared_ptr<rocisa::Container>&,
+                      const InstructionInput&,
+                      const InstructionInput&,
+                      const std::string&>(),
+             nb::arg("dst"),
+             nb::arg("src0"),
+             nb::arg("src1"),
+             nb::arg("comment") = "")
+        .def("__deepcopy__",
+             [](const rocisa::SOrMask& self, nb::dict&) { return new rocisa::SOrMask(self); });
+
+    nb::class_<rocisa::SCMovMask, rocisa::CommonInstruction>(m_common, "SCMovMask")
+        .def(nb::init<const std::shared_ptr<rocisa::Container>&,
+                      const InstructionInput&,
+                      const std::string&>(),
+             nb::arg("dst"),
+             nb::arg("src"),
+             nb::arg("comment") = "")
+        .def("__deepcopy__",
+             [](const rocisa::SCMovMask& self, nb::dict&) { return new rocisa::SCMovMask(self); });
+
+    nb::class_<rocisa::SAndSaveExecMask, rocisa::CommonInstruction>(m_common, "SAndSaveExecMask")
+        .def(nb::init<const std::shared_ptr<rocisa::Container>&,
+                      const InstructionInput&,
+                      const std::string&>(),
+             nb::arg("dst"),
+             nb::arg("src"),
+             nb::arg("comment") = "")
+        .def("__deepcopy__",
+             [](const rocisa::SAndSaveExecMask& self, nb::dict&) {
+                 return new rocisa::SAndSaveExecMask(self);
+             });
+
+    nb::class_<rocisa::SOrSaveExecMask, rocisa::CommonInstruction>(m_common, "SOrSaveExecMask")
+        .def(nb::init<const std::shared_ptr<rocisa::Container>&,
+                      const InstructionInput&,
+                      const std::string&>(),
+             nb::arg("dst"),
+             nb::arg("src"),
+             nb::arg("comment") = "")
+        .def("__deepcopy__",
+             [](const rocisa::SOrSaveExecMask& self, nb::dict&) {
+                 return new rocisa::SOrSaveExecMask(self);
+             });
+
     nb::class_<rocisa::SMovB32, rocisa::CommonInstruction>(m_common, "SMovB32")
         .def(nb::init<const std::shared_ptr<rocisa::Container>&,
                       const InstructionInput&,

@@ -20,6 +20,7 @@ from rocisa.instruction import (
     BufferStoreB32,
     SAndSaveExecB32,
     SAndSaveExecB64,
+    SAndSaveExecMask,
     SLoadB32,
     SLoadB64,
     SMovB32,
@@ -92,9 +93,11 @@ def test_flag_store_preserves_fences_and_registers(isa, wave, scalar):
     assert len(stores) == 1
     if scalar:
         assert isinstance(items[stores[0]], SStoreB32)
-        assert not any(isinstance(item, (SAndSaveExecB32, SAndSaveExecB64)) for item in items)
+        assert not any(isinstance(item, (SAndSaveExecB32, SAndSaveExecB64, SAndSaveExecMask)) for item in items)
     else:
-        save = SAndSaveExecB32 if wave == 32 else SAndSaveExecB64
+        # W2: emitFlagStore now builds the width-neutral SAndSaveExecMask (picks
+        # s_and_saveexec_b32/b64 from the wave size), not the explicit b32/b64 form.
+        save = SAndSaveExecMask
         save_index = next(i for i, item in enumerate(items) if isinstance(item, save))
         restore = items[-1]
         assert (
