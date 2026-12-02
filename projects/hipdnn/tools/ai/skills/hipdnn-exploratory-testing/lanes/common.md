@@ -27,7 +27,7 @@ runner-facing scripts are in `harness-common/` of the run directory.
 2. **Known issues first.** Read every known source before probing. Mark each matching cell `known:<ref>` and do not probe it.
 3. **Probe** one row. Prefer a cheap compile-or-host check over a device run. Compare numerics with the CPU reference from
    the harness.
-4. **Red result.** Minimize it. Write the test (death test for a crash, timeout for a hang) and its draft finding, both
+4. **Red result.** Minimize it. Write the test (death test for a crash; for a hang, a deadline or watchdog inside the test that fails when hit, because the harness timeout gives `ERROR`, which is never promoted) and its draft finding, both
    under `drafts/` and both named by the draft `Issue_<lane>_<nn>_<slug>`: `<draft>.cpp` holding one gtest suite `<draft>`,
    or `test_<draft>.py` holding one pytest function `test_<draft>`. Set the cell `issue:<draft>`. A draft is ready only
    once the cell says so.
@@ -71,7 +71,7 @@ files. The `paths:` globs in your brief are scoring metadata, not permission to 
 - **Batch probes.** Every `submit` counts against the envelope. Put many probes in one test binary, select them with
   `<lane-dir>:<filter>`, submit once per batch, then keep probing host-side work while the job runs. Rows waiting on a job are
   `pending:<job>`.
-- Never build hipDNN. Build only your lane project against the install, at the core budget in `PIN.md`, under `nice -n 19`,
+- Never build hipDNN. Build only your lane project against the install, with `-j4` per tester harness build (the Cores budget), under `nice -n 19`,
   with output redirected to a log and only its tail read on failure.
 - Test a variant (`asan`, `tsan`) only when the lane brief or a focus row asks for it and the runner reports it.
 - A request outside your envelope returns `STOP: remote action needs approval: <action>`.

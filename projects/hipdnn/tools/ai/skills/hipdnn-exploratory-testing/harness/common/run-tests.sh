@@ -10,8 +10,9 @@
 #
 #   test      <lane>/<name>; <name> is `Suite.Name` for a gtest, the test function (with any
 #             parameter id) for a pytest
-#   outcome   PASS, FAIL, SKIP (the test skipped itself) or ERROR (timeout, no device, a test
-#             listing or collection that failed)
+#   outcome   PASS, FAIL, SKIP (the test skipped itself) or ERROR (timeout, no device, a pytest
+#             usage or internal error, a fixture setup or teardown error, a listing or collection
+#             that failed)
 #   log       the test's full stdout and stderr, relative to <out-dir>
 #
 # Every subdirectory of <build-dir> is a lane. Its gtests are the executables in <lane>/bin/; its
@@ -19,10 +20,13 @@
 # HIPDNN_CACHE_DIR, MIOPEN_USER_DB_PATH, MIOPEN_CUSTOM_CACHE_DIR and XDG_CACHE_HOME, under
 # LD_LIBRARY_PATH=<prefix>/lib and PYTHONPATH=<prefix>/python.
 #
+# A listing failure is recorded as <lane>/<D>.listing for the executable draft_<D> and as
+# <lane>/<exe>.listing for any other executable; a collection failure as <lane>/<file-stem>.collect.
+#
 # --filter <lane>/<pattern> narrows that lane to tests matching a gtest-style pattern
 # (`a*:b*-c*`: colon-separated globs, then `-` and globs to exclude); repeat it to add patterns.
 # A lane with no --filter runs every test. A pattern for a lane absent from <build-dir> is ignored.
-# --env K=V is set for every test. --timeout S bounds each test (default 600); a test that exceeds
+# --env K=V is set for every test. --timeout S bounds each test (default 60); a test that exceeds
 # it is recorded as ERROR and its log ends with `timeout after S s`.
 #
 # Environment (all optional): ROCM_PATH (default /opt/rocm), HARNESS_PYTHON (default python3),
@@ -49,7 +53,7 @@ out_dir=$2
 shift 2
 
 install= arch= variant= head=
-timeout_s=600
+timeout_s=60
 filter_lanes=() filter_pats=() env_args=()
 while [ $# -gt 0 ]; do
     [ $# -ge 2 ] || die "option $1 needs a value" 2
@@ -189,8 +193,10 @@ run_test() {
             else
                 outcome=PASS
             fi
-        elif [ $rc -eq 5 ]; then
+        elif [ $rc -eq 2 ] || [ $rc -eq 3 ] || [ $rc -eq 4 ] || [ $rc -eq 5 ]; then
             outcome=ERROR
+        elif ! grep -Eq '[0-9]+ failed' "$log" && grep -Eq '[0-9]+ errors?' "$log"; then
+            outcome=ERROR # a fixture setup or teardown error, not a failed assertion
         else
             outcome=FAIL
         fi
@@ -221,7 +227,8 @@ for lane_path in "$build_dir"/*/; do
         exe=$(basename "$bin")
         listing=$scratch/listing.txt
         if ! "$bin" --gtest_list_tests >"$listing" 2>&1; then
-            record_error "$lane" "$exe" "$listing"
+            case $exe in draft_*) lname=${exe#draft_} ;; *) lname=$exe ;; esac
+            record_error "$lane" "$lname.listing" "$listing"
             continue
         fi
         while IFS= read -r name; do
@@ -237,7 +244,7 @@ for lane_path in "$build_dir"/*/; do
         [ -f "$py" ] || continue
         listing=$scratch/listing.txt
         if ! (cd "$lane_path" && "$python" -m pytest --collect-only -q -p no:cacheprovider "$py") >"$listing" 2>&1; then
-            record_error "$lane" "$(basename "$py")" "$listing"
+            record_error "$lane" "$(basename "$py" .py).collect" "$listing"
             continue
         fi
         while IFS= read -r node; do

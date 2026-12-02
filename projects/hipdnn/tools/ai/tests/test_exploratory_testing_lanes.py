@@ -311,3 +311,15 @@ def test_policy_has_each_required_section():
     for severity in ("Critical", "High", "Medium", "Low"):
         assert re.search(rf"^\| {severity} \|", text, re.M)
     assert "at most Medium" in text
+
+
+def test_common_caps_tester_builds_and_bounds_hangs_inside_the_test():
+    text = (LANES_DIR / "common.md").read_text(encoding="utf-8")
+    assert "-j4" in text
+    assert "inside the test" in text
+
+
+def test_policy_reachable_is_yes_or_no_and_hangs_are_bounded_by_the_test():
+    text = (SKILL / "policy.md").read_text(encoding="utf-8")
+    assert "`reachable` column is `yes`" in text
+    assert "bounds the hang itself" in text

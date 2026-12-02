@@ -16,7 +16,7 @@
 #   CMAKE_PREFIX_PATH         extra prefixes for find_package, for example one that holds GTest
 #   CXXFLAGS, LDFLAGS         read by CMake at configure time; this script never overrides them
 #   CMAKE_BUILD_PARALLEL_LEVEL, HARNESS_JOBS
-#                             build parallelism (HARNESS_JOBS wins; otherwise CMake's own default)
+#                             build parallelism (HARNESS_JOBS wins, then CMAKE_BUILD_PARALLEL_LEVEL; with neither, 4)
 #
 # The build log is <build-dir>/<lane-id>/build.log; its tail goes to stderr on failure.
 # Exit: 0 built or staged, 2 bad usage, otherwise the failing step's status.
@@ -63,6 +63,8 @@ log=$out/build.log
 jobs_arg=()
 if [ -n "${HARNESS_JOBS:-}" ]; then
     jobs_arg=(--parallel "$HARNESS_JOBS")
+elif [ -z "${CMAKE_BUILD_PARALLEL_LEVEL:-}" ]; then
+    jobs_arg=(--parallel 4)
 fi
 
 {

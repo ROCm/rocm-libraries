@@ -18,8 +18,8 @@ Each draft states the severity with a one-line reason. A reviewer re-derives it 
 ## Reachability cap
 
 A finding that no public surface triggers is at most Medium. The public surfaces are the C++ frontend, the cuDNN-compat shim
-and the Python bindings (native and cuDNN-style). The ledger's `reachable` column says which surface reproduces it. A white-box
-finding is proved through a public surface or it is capped.
+and the Python bindings (native and cuDNN-style). The ledger's `reachable` column is `yes` when a public surface reproduces it and `no` otherwise; the issue file's entry point
+names the surface. A white-box finding is proved through a public surface or it is capped.
 
 ## Parity claims
 
@@ -32,7 +32,7 @@ v1.24.0 (graph API) and v0.x (builders). A divergence the repository documents i
 - It passes under any valid fix: a clean decline (`check_support` or `build` returning a not-supported error, or a
   `validate()` rejection) is accepted when it is a correct fix; only the defective behavior fails it.
 - It forces each engine in turn, so another engine cannot make it pass. An engine absent on the arch is a skip with a reason.
-- It is named `Issue_<lane>_<nn>_<slug>`; a crash uses a death test or subprocess check, a hang uses the timeout.
+- It is named `Issue_<lane>_<nn>_<slug>`; a crash uses a death test or subprocess check, a hang test bounds the hang itself (a watchdog or deadline inside the test) and fails when the bound is hit. The harness timeout yields `ERROR`, which is never promoted.
 - Numerics use an independent CPU reference, guard bytes and fresh cache directories.
 - A harness that scores a fault as a pass is a defect in the test. The gate reviewer audits the harness check (see
   [roles/gate-reviewer.md](roles/gate-reviewer.md)).

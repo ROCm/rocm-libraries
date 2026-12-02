@@ -90,7 +90,8 @@ def test_template_coverage_is_partial_and_parses(st):
     text = (HARNESS / "_TEMPLATE" / "COVERAGE.md").read_text(encoding="utf-8")
     cov = st.parse_coverage(text)
     assert cov.enumeration == "partial"
-    assert cov.rows
+    assert cov.rows == []
+    assert not re.search(r"gfx\d", text)
     assert not st.lane_closed(cov)
 
 
@@ -584,3 +585,92 @@ def test_staged_pytest_draft_runs_with_names_the_matcher_accepts(
     }
     mine = [n for n in got if st.draft_matches("Issue_P1_01_x", n)]
     assert mine == ["test_Issue_P1_01_x[a]", "test_Issue_P1_01_x[b]"]
+
+
+def test_run_tests_default_timeout_is_60s():
+    text = RUN_TESTS.read_text(encoding="utf-8")
+    assert "timeout_s=60\n" in text and "(default 60)" in text
+
+
+def test_run_tests_pytest_harness_faults_are_error_not_fail(tmp_path, st):
+    build = tmp_path / "build"
+    lane = build / "P2"
+    lane.mkdir(parents=True)
+    (lane / "test_faults.py").write_text(
+        "import pytest\n\n\n"
+        "@pytest.fixture\ndef broken():\n    raise RuntimeError('setup')\n\n\n"
+        "@pytest.fixture\ndef bad_teardown():\n    yield\n    raise RuntimeError('teardown')\n\n\n"
+        "def test_setup_error(broken):\n    pass\n\n\n"
+        "def test_teardown_error(bad_teardown):\n    pass\n\n\n"
+        "def test_assertion():\n    assert False\n\n\n"
+        "def test_usage():\n    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "install").mkdir()
+    out = tmp_path / "out"
+    r = run(
+        build_argv(build, out, tmp_path / "install"),
+        env={"HARNESS_PYTHON": sys.executable},
+    )
+    assert r.returncode == 0, r.stderr
+    got = {row["test"]: row["outcome"] for row in outcome_rows(st, out)}
+    assert got == {
+        "P2/test_setup_error": "ERROR",
+        "P2/test_teardown_error": "ERROR",
+        "P2/test_assertion": "FAIL",
+        "P2/test_usage": "PASS",
+    }
+
+
+def test_run_tests_listing_and_collection_failures_use_joinable_names(tmp_path, st):
+    build = tmp_path / "build"
+    for lane, exe in (("L5", "draft_Issue_L5_01_x"), ("L5", "probes")):
+        bindir = build / lane / "bin"
+        bindir.mkdir(parents=True, exist_ok=True)
+        path = bindir / exe
+        path.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+        path.chmod(0o755)
+    (build / "L5" / "test_Issue_L5_02_y.py").write_text(
+        "def test_Issue_L5_02_y(:\n", encoding="utf-8"
+    )
+    (tmp_path / "install").mkdir()
+    out = tmp_path / "out"
+    r = run(
+        build_argv(build, out, tmp_path / "install"),
+        env={"HARNESS_PYTHON": sys.executable},
+    )
+    assert r.returncode == 0, r.stderr
+    got = {row["test"]: row["outcome"] for row in outcome_rows(st, out)}
+    assert got == {
+        "L5/Issue_L5_01_x.listing": "ERROR",
+        "L5/probes.listing": "ERROR",
+        "L5/test_Issue_L5_02_y.collect": "ERROR",
+    }
+
+
+@pytest.mark.parametrize(
+    "extra, jobs",
+    [
+        ({}, "--parallel 4"),
+        ({"HARNESS_JOBS": "7"}, "--parallel 7"),
+        ({"CMAKE_BUILD_PARALLEL_LEVEL": "9"}, None),
+    ],
+    ids=["default", "harness-jobs", "cmake-env"],
+)
+def test_build_lane_caps_jobs(tmp_path, stub_bin, extra, jobs):
+    lane = tmp_path / "lanes" / "O2"
+    lane.mkdir(parents=True)
+    (lane / "CMakeLists.txt").write_text("project(x)\n", encoding="utf-8")
+    install = tmp_path / "install"
+    install.mkdir()
+    env = build_env(stub_bin, tmp_path, **extra)
+    for key in ("HARNESS_JOBS", "CMAKE_BUILD_PARALLEL_LEVEL"):
+        if key not in extra:
+            env[key] = ""
+    r = run([BUILD_LANE, lane, install, tmp_path / "build"], env=env)
+    assert r.returncode == 0, r.stderr
+    building = (tmp_path / "cmake.log").read_text().split("ARGS: ")[2]
+    if jobs:
+        assert jobs in building
+    else:
+        assert "--parallel" not in building
