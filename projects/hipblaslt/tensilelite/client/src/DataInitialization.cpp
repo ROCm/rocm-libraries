@@ -2351,9 +2351,9 @@ namespace TensileLite
                         offsets.emplace_back();
                         continue;
                     }
-                    auto& p    = it->second;
-                    auto& from = kind == hipMemcpyDeviceToDevice ? p.gpuInput : p.cpuInput;
-                    auto& to   = p.getInputByKind(kind);
+                    auto&        p    = it->second;
+                    auto&        from = kind == hipMemcpyDeviceToDevice ? p.gpuInput : p.cpuInput;
+                    auto&        to   = p.getInputByKind(kind);
                     size_t const allocationBytes
                         = multiplyElementSize(p.maxElements, desc.elementBytes());
                     if(kind == hipMemcpyDeviceToDevice && p.gpuSwizzle)
@@ -2641,12 +2641,12 @@ namespace TensileLite
                         auto       staged
                             = detail::stageSwizzledTensor(desc, p.cpuInput.valid.get(), geom);
                         invalidateGPUValid(p);
-                        ptr                    = copyInputBuffers(desc,
+                        ptr             = copyInputBuffers(desc,
                                                p.gpuInput.valid.get(),
                                                staged.data(),
                                                geom.totalNative,
                                                hipMemcpyHostToDevice);
-                        p.gpuValidEpoch        = m_inputEpoch;
+                        p.gpuValidEpoch = m_inputEpoch;
                         p.gpuSwizzle.emplace(desc, padTo64Bytes);
                     }
                 }
