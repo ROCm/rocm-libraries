@@ -205,7 +205,6 @@ class WorkAssignment(Component):
             fence.add(SWaitCnt(dscnt=0, comment="finish LDS reads before next persistent tile"))
         barrier = SBarrier(comment="hand epilogue LDS back to persistent compute" if epilogue
                            else "hand compute LDS back to persistent TDM prefetch" if tdm
-                           else "hand LDS back to the next persistent tile" if multiWave
                            else "Sync before persistent re-entry")
         if epilogue:
             barrier.setMemToken(MemTokenData([writer.states.memTokenEpilogue]))
