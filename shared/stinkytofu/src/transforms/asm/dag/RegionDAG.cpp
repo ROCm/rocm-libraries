@@ -344,10 +344,18 @@ static void pinGirWarPaths(RegionDAG& dag, const GirFrameHazardAnalysis::Result&
         for (const WarPathKey& key : pathKeys) {
             if (directBeforeSignal.contains(key)) continue;
             if (beforeSignal.contains(key) && afterWait.contains(key)) continue;
-            for (StinkyInstruction* read : beforeSignal[key])
+            // The split pair is one dependency point. Add both edges here, before
+            // ReadyQueue::onInitRegion() computes any barrier or ds-load plan.
+            for (StinkyInstruction* read : beforeSignal[key]) {
+                orderForwardInRegion(dag, read, signal,
+                                     "GIR WAR path cannot cross split fence signal");
                 orderForwardInRegion(dag, read, wait, "GIR WAR path cannot cross split fence wait");
-            for (StinkyInstruction* read : afterWait[key])
+            }
+            for (StinkyInstruction* read : afterWait[key]) {
+                orderForwardInRegion(dag, signal, read,
+                                     "GIR split fence signal cannot cross WAR path");
                 orderForwardInRegion(dag, wait, read, "GIR split fence wait cannot cross WAR path");
+            }
         }
     }
 }
@@ -372,33 +380,6 @@ static void chainGirFencePieces(RegionDAG& dag) {
             continue;
         }
         if (isBarrier(inst)) pendingSignal = nullptr;
-    }
-}
-
-void mirrorGirFenceWaitEdges(RegionDAG& dag) {
-    const SplitBarrierPairs pairs = splitBarrierPairs(dag);
-    std::vector<std::pair<unsigned, std::pair<StinkyInstruction*, StinkyInstruction*>>> ordered;
-    for (const auto& [anchor, pair] : pairs)
-        if (anchor == pair.first) ordered.emplace_back(dag.instToId.at(anchor), pair);
-    std::sort(ordered.begin(), ordered.end());
-
-    for (const auto& [_, pair] : ordered) {
-        const unsigned signalId = dag.instToId.at(pair.first);
-        const unsigned waitId = dag.instToId.at(pair.second);
-
-        std::vector<unsigned> predecessors;
-        for (unsigned id = 0; id < dag.graph.size(); ++id)
-            if (id != signalId && dag.graph[id].contains(waitId)) predecessors.push_back(id);
-        const std::vector<unsigned> successors(dag.graph[waitId].begin(), dag.graph[waitId].end());
-
-        for (unsigned id : predecessors)
-            orderInRegion(dag, dag.nodes[id].inst, pair.first,
-                          "GIR wait predecessor cannot cross the signal");
-        for (unsigned id : successors) {
-            if (id == signalId || id == waitId) continue;
-            orderInRegion(dag, pair.first, dag.nodes[id].inst,
-                          "GIR wait successor cannot cross the signal");
-        }
     }
 }
 
