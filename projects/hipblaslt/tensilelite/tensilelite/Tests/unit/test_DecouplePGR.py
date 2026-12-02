@@ -667,9 +667,9 @@ def _emitDerived(sol, assembler):
     from tensilelite.Common.Types import DebugConfig
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
     from tensilelite.SolutionStructs.Naming import getKernelFileBase
-    from tensilelite.TensileCreateLibrary.Run import (generateKernelObjectsFromSolutions,
+    from tensilelite.create_library.run import (generateKernelObjectsFromSolutions,
                                                   processKernelSource)
-    from tensilelite.Tests.rocisa_test_state import preserve_rocisa_kernel_state
+    from rocisa_test_state import preserve_rocisa_kernel_state
 
     with preserve_rocisa_kernel_state():
         kwa = KernelWriterAssembly(assembler, DebugConfig())
@@ -928,6 +928,11 @@ def test_solution_per_tensor_values_win_over_the_legacy_scalar(
 class _ThickWaitWriter:
     def __init__(self):
         self.states = types.SimpleNamespace(overflowedResources=0)
+
+    def setOverflowedResources(self, kernel, code):
+        # Record the code only; stopping on it is KernelWriter.stopOnOverflowedResources'
+        # job (test_overflowed_resources_fail_fast.py).
+        self.states.overflowedResources = code
 
 
 def _applyThickWait(kernel, asm):
@@ -1695,7 +1700,7 @@ PER_SITE = (                                       # gfx1250
 )
 
 
-MERGED = (                                         # gfx1250v0
+MERGED = (                                         # gfx1250-strict
     site(CLONE, MATH, ["s_branch label_%s" % TAIL]),
     ["label_LoopBeginL:"] + FILL,
     site(MAIN, MATH),

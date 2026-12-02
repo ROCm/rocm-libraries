@@ -80,6 +80,19 @@ class TestIngestorConfigDerivation:
         config = make_minimal_config(engine=make_engine(name="hipkernel:ConvFwd"))
         assert config.native_symbol_namespace == "hipkernel.conv_fwd"
 
+    def test_native_symbols_from_names_another_engines_symbols(self):
+        config = make_minimal_config(
+            engine=make_engine(
+                name="hipkernel:ConvFwdSeed", native_symbols_from="hipkernel.conv_fwd"
+            )
+        )
+        assert config.native_symbol_namespace == "hipkernel.conv_fwd"
+        assert config.score_symbol == "hipkernel.conv_fwd.score"
+        assert config.dispatch_symbol == "hipkernel.conv_fwd.dispatch"
+        # Everything else stays the engine's own.
+        assert config.engine.slug == "conv_fwd_seed"
+        assert config.register_symbols_fn == "registerConvFwdSeedSymbols"
+
     def test_native_symbols_follow_the_slug_override(self):
         config = make_minimal_config(
             engine=make_engine(
@@ -98,6 +111,29 @@ class TestIngestorConfigDerivation:
         )
         assert config.engine.slug == "attn-v2"
         assert config.native_symbol_namespace == "hipkernel.attn_v2"
+
+    @pytest.mark.parametrize("dims", ["2D", "3D"])
+    def test_a_borrower_names_a_slug_overridden_engines_namespace(self, dims):
+        """``native_symbols_from`` states the namespace whole, so a borrower of an
+        engine whose slug_override departs from its local name's naive snake_case
+        (``unified2_d``) names exactly what that engine registers."""
+        target = make_engine(
+            name=f"hipkernel:Gfx950AttentionUnified{dims}",
+            slug_override=f"gfx950_attention_unified_{dims.lower()}",
+        )
+        config = make_minimal_config(
+            engine=make_engine(
+                name=f"hipkernel:Gfx950AttentionUnified{dims}Seed",
+                native_symbols_from=target.own_native_symbol_namespace,
+            )
+        )
+        assert config.native_symbol_namespace == (
+            f"hipkernel.gfx950_attention_unified_{dims.lower()}"
+        )
+        assert config.native_symbol_namespace == target.own_native_symbol_namespace
+        assert config.engine.own_native_symbol_namespace == (
+            f"hipkernel.gfx950_attention_unified{dims[0]}_d_seed"
+        )
 
     def test_graph_match_symbol(self):
         config = make_minimal_config(engine=make_engine(name="hipkernel:ConvFwd"))
@@ -211,3 +247,25 @@ class TestWaveSizeForArch:
         is what every non-gfx10/11/12 AMD target has shipped."""
         assert wave_size_for_arch("gfx999") == 64
         assert wave_size_for_arch("") == 64
+
+
+class TestNumericalNotes:
+    def test_the_field_defaults_to_no_claim(self):
+        """``None`` is an absent key; ``[]`` is a claim, so the default is not a list."""
+        assert make_engine().numerical_notes is None
+
+    def test_the_vocabulary_is_the_ten_lowercase_names(self):
+        from codegen.models import NUMERICAL_NOTES
+
+        assert NUMERICAL_NOTES == (
+            "tensor_core",
+            "down_convert_inputs",
+            "reduced_precision_reduction",
+            "fft",
+            "nondeterministic",
+            "winograd",
+            "winograd_tile_4x4",
+            "winograd_tile_6x6",
+            "winograd_tile_13x13",
+            "strict_nan_prop",
+        )

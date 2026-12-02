@@ -78,6 +78,25 @@ TEST(TestIngestorKernelHeuristic, NamesTheDescriptorThatCouldNotResolve)
     }
 }
 
+TEST(TestIngestorKernelHeuristic, TiesOnScoreFallThroughToPriorityThenId)
+{
+    const ScopedTestSymbols symbols;
+    const TestGraph graph;
+    const auto properties = testDeviceProperties();
+    const MatchContext context{graph, 0, properties};
+
+    const std::vector<KernelDefinition> definitions{makeDefinition(testId(0x03), 64),
+                                                    makeDefinition(testId(0x01), 256),
+                                                    makeDefinition(testId(0x02), 64, 1),
+                                                    makeDefinition(testId(0x04), 256)};
+    Catalog catalog;
+    catalog.entries = pointersTo(definitions);
+
+    const NativeKernelHeuristic heuristic(SCORE_SYMBOL);
+    const auto ranked = heuristic.rank(catalog, context);
+    EXPECT_EQ(ranked.front()->kernelId, testId(0x01));
+}
+
 TEST(TestIngestorKernelHeuristic, RanksHigherScoringKernelsFirst)
 {
     const ScopedTestSymbols symbols;
@@ -614,7 +633,7 @@ TEST(TestIngestorKernelHeuristic, WarnsNamingTheEngineWhenNoHeuristicIsSupplied)
     // The warning is the whole point of allowing a missing UHD: it is what separates an
     // engine that meant to declare its order from one still waiting on a model. An
     // unnamed warning cannot tell an operator which engine to go look at.
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
 
     const auto heuristic = makeKernelHeuristic(std::nullopt, "engine 'test:unranked'");
@@ -744,7 +763,7 @@ TEST(TestIngestorKernelHeuristic, AThrowingScorerDegradesInsteadOfFailingTheRequ
 TEST(TestIngestorKernelHeuristic, AThrowingScorerIsReportedRatherThanSwallowed)
 {
     // Silent degradation would hide that the engine ranks on declared order (RFC 0019 §12).
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const TestGraph graph;

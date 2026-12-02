@@ -279,6 +279,9 @@ class _SetupNewTilePapTdmWriter:
     def calculateLoopNumIter(self, kernel, tpa, tpb, loop_idx):
         return self._module("calculateLoopNumIter")
 
+    def a2aSetupSegments(self, kernel, tpa, tpb):
+        return self._module("a2aSetupSegments")
+
     def localReadInitPointers(self, kernel, tpa, tpb):
         return self._module("localReadInitPointers_%s" % tpb["tensorChar"])
 
@@ -1096,6 +1099,44 @@ def test_classic_pap_saves_direct_to_lds_bank_state_after_priming():
     assert writer.states.ldsTensorTokenIdx == writer.states.memTokenLdsBuffer1
 
 
+@pytest.mark.parametrize(
+    "no_tail_loop, k_start, guarded",
+    [(False, "StreamKLocalStart", True), (True, "StreamKLocalStart", False), (False, None, False)],
+    ids=["streamk-tail", "streamk-no-tail-loop", "data-parallel"],
+)
+def test_classic_tdm_pap_skips_loads_for_next_range_without_full_iteration(no_tail_loop, k_start, guarded):
+    """A StreamK range holding only the partial last K iteration must not issue PAP loads.
+
+    Its first-PGR TDM read starts at the K-advanced base, where tensor dim1 no
+    longer clips K, so the full-DepthU read can run past the end of A/B.
+    """
+    from rocisa.code import Label
+
+    writer = _ClassicPapWriter(version=(12, 5, 0))
+    writer.labels = _StubLabels()
+    writer.loopCounterName = lambda kernel, loop_idx: "LoopCounterL"
+    writer.states.currentTileWork = SimpleNamespace(k_start=k_start)
+    kernel = _classic_kernel(enableTDMA=True, enableTDMB=True, NoTailLoop=no_tail_loop)
+    tpa, tpb = _tensor_parameters()
+
+    items = _module_items(writer.setupPrefetchAcrossPersistentLoads(kernel, tpa, tpb))
+    checks = _instruction_indices(items, kwa_module.SCmpEQU32, src_contains="LoopCounterL")
+    skips = [i for i, item in enumerate(items)
+             if isinstance(item, kwa_module.SCBranchSCC1) and "PapSkipZeroIterLoads" in str(item)]
+    joins = [i for i, item in enumerate(items)
+             if isinstance(item, Label) and "PapSkipZeroIterLoads" in str(item)]
+
+    if not guarded:
+        assert not checks and not skips and not joins
+        return
+    gr_a = _module_index(items, "globalReadDo_A")
+    gr_b = _module_index(items, "globalReadDo_B")
+    primed = _instruction_index(items, kwa_module.SMovB32, "s[sgprPersistentPrefetchState]", "1")
+    assert len(checks) == len(skips) == len(joins) == 1
+    assert checks[0] < skips[0] < gr_a
+    assert gr_b < joins[0] < primed
+
+
 def _assert_loop_counters_checkpointed_in_vgprs(writer, items):
     loop_vgpr = next(base for base, _, tag in writer.vgprPool.checked_out if tag == "PAP loop counters")
     orig_loop_vgpr = loop_vgpr + 1
@@ -1611,9 +1652,9 @@ def _emit_asm(gfx1250_iim, assembler, **overrides):
     from tensilelite.Common.Types import DebugConfig
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
     from tensilelite.SolutionStructs.Naming import getKernelFileBase
-    from tensilelite.TensileCreateLibrary.Run import (generateKernelObjectsFromSolutions,
+    from tensilelite.create_library.run import (generateKernelObjectsFromSolutions,
                                                   processKernelSource)
-    from tensilelite.Tests.rocisa_test_state import preserve_rocisa_kernel_state
+    from rocisa_test_state import preserve_rocisa_kernel_state
 
     sol = Solution(_make_params(gfx1250_iim, **overrides), False, True, False,
                    assembler, gfx1250_iim)
@@ -2129,3 +2170,241 @@ def test_rap_accepts_the_every_wave_pair(_gp_gfx1250, gfx1250_iim, assembler, ca
                        ProblemType={"MacDataTypeB": "F8", "MXBlockA": 0, "MXBlockB": 0})
     assert sol.get("Valid") is True, "TDMFuse=%d + RAP without scales was rejected: %r" % (fuse, out)
     assert sol.get("ReuseAcrossPersistent") == 1
+
+
+@pytest.mark.parametrize("pap,sia", [(0, 0), (0, 4), (1, 0), (1, 4)])
+def test_persistent_tdm_fences_final_lds_reads_before_next_tile(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pap, sia):
+    """The next tile may overwrite either bank before slower waves finish NLL."""
+    sol, asm = _emit_asm(gfx1250_iim, assembler,
+                        mi=[16, 16, 128, 1, 1, 1, 1, 2, 2], DepthU=256,
+                        ScheduleIterAlg=sia, PrefetchAcrossPersistent=pap,
+                        TDMLoadWaveSync=False, SuppressNoLoadLoop=False)
+    assert sol.get("Valid"), capsys.readouterr().out
+    assert asm
+    close = asm.index("label_PersistentLoopClose:")
+    backedge = asm.index("label_PersistentLoopStart", close)
+    handoff = asm[close:backedge]
+    _assert_lds_sync_at_barrier(handoff, "hand compute LDS back to persistent TDM prefetch")
+    # The last LDS reader must precede the handoff, and PAP may remain in flight.
+    assert asm.rfind("ds_load", 0, close) != -1
+    assert "ds_load" not in handoff
+    assert "s_wait_tensorcnt" not in handoff
+    # Exhaustion skips the fence using the same check as the backward branch.
+    closing = asm[close:].split("label_KernelEnd:", 1)[0]
+    assert closing.count("s_cmp_ge_u32") == 1
+    assert closing.count("s_cbranch_scc1") == 1
+    target = re.search(r"s_cbranch_scc1\s+(label_\w+)", closing).group(1)
+    exhausted = closing[:closing.index("s_cmp_ge_u32")] + closing[closing.index(target + ":"):]
+    assert "s_wait_dscnt" not in exhausted
+    assert "s_barrier" not in exhausted
+
+
+@pytest.mark.parametrize("vector", [False, True])
+def test_tdm_assignment_close_fences_each_backedge(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, vector):
+    # TDM PAP currently requires StaticGrid. Queue and Hybrid still need to
+    # finish the old tile's LDS reads before their next tile's first prefetch.
+    options = dict(mi=[16, 16, 128, 1, 1, 1, 1, 2, 2], DepthU=256)
+    if vector:
+        options.update(mi=[16, 16, 32, 1, 1, 4, 4, 2, 2], DepthU=128,
+                       ProblemType=dict(_BF16_VECTOR_EPILOGUE, UseBias=1, UseScaleAlphaVec=1))
+    sol, asm = _emit_asm(gfx1250_iim, assembler,
+                        **options,
+                        StreamK=5, StreamKForceDPOnly=0, ScheduleIterAlg=4,
+                        PrefetchAcrossPersistent=0, ForceDisableShadowInit=True,
+                        ClusterLocalRead=0, SuppressNoLoadLoop=False)
+    assert sol.get("Valid") and asm, capsys.readouterr().out
+    close = asm.split("label_PersistentLoopClose:", 1)[1].split("label_KernelEnd:", 1)[0]
+    # Hybrid exercises both concrete assignment closes, including any common fence.
+    common, branches = close.split("// Hybrid: static assignment selected", 1)
+    static, dynamic = branches.split("label_Hybrid_DynamicClose:", 1)
+    for path in (common + static, common + dynamic):
+        instructions = [line.partition("//")[0].strip() for line in path.splitlines()]
+        assert instructions.count("s_wait_dscnt 0") == 1
+        assert instructions.count("s_barrier_signal -1") == 1
+        assert instructions.count("s_barrier_wait -1") == 1
+        wait = instructions.index("s_wait_dscnt 0")
+        signal = instructions.index("s_barrier_signal -1")
+        barrier = instructions.index("s_barrier_wait -1")
+        assert wait < signal < barrier < next(
+            i for i, line in enumerate(instructions) if "label_PersistentLoopStart" in line)
+        assert "s_wait_tensorcnt" not in path
+    assert static.count("s_cmp_ge_u32") == 1
+    assert static.count("s_cbranch_scc1") == 1
+    target = re.search(r"s_cbranch_scc1\s+(label_\w+)", static).group(1)
+    exhausted = common + static[:static.index("s_cmp_ge_u32")] + static[static.index(target + ":"):]
+    # The vector epilogue retains its exit fence; compute alone needs none.
+    assert exhausted.count("s_wait_dscnt 0") == int(vector)
+    assert exhausted.count("s_barrier_wait -1") == int(vector)
+
+
+@pytest.mark.parametrize("debug,vector,single_wave", [
+    (False, False, False), (True, False, False), (False, True, False),
+    pytest.param(True, False, True, id="single-wave-debug"),
+])
+def test_cluster_close_handoff_covers_only_reachable_backedges(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, debug, vector, single_wave):
+    options = dict(mi=[16, 16, 128, 1, 1, 1, 1, 2, 2], DepthU=256)
+    if vector:
+        options.update(mi=[16, 16, 32, 1, 1, 4, 4, 2, 2], DepthU=128,
+                       ProblemType=dict(_BF16_VECTOR_EPILOGUE, UseBias=1, UseScaleAlphaVec=1))
+    elif single_wave:
+        options.update(mi=[16, 16, 32, 1, 1, 4, 4, 1, 1], DepthU=128,
+                       ProblemType=_BF16_VECTOR_EPILOGUE)
+    sol, asm = _emit_asm(gfx1250_iim, assembler,
+                        **options,
+                        ClusterDim=[2, 2], ScheduleIterAlg=4,
+                        PrefetchAcrossPersistent=0, ForceDisableShadowInit=True,
+                        ClusterLocalRead=0, SuppressNoLoadLoop=False,
+                        DebugPersistentKernelLoopForever=debug)
+    assert sol.get("Valid") and asm, capsys.readouterr().out
+    assert (sol["NumThreads"] == sol["WavefrontSize"]) == single_wave
+    close = asm.split("label_PersistentLoopClose:", 1)[1].split("label_KernelEnd:", 1)[0]
+    # One local fence serves compute, epilogue and cluster arrival. It must
+    # precede the cluster signal; debug/epilogue also retain it on exhaustion.
+    # Debug keeps the local fence even with one wave, but skips cluster arrival.
+    assert close.count("s_wait_dscnt 0") == 1
+    assert close.count("s_barrier_signal -1") == 1
+    assert close.count("s_barrier_wait -1") == 1
+    assert (close.index("s_wait_dscnt 0") < close.index("s_barrier_signal -1")
+            < close.index("s_barrier_wait -1") < close.index("s_barrier_signal -3"))
+    guard = close.index("s_cmp_ge_u32")
+    assert close.count("s_cmp_ge_u32") == 1
+    target = re.search(r"s_cbranch_scc1\s+(label_\w+)", close).group(1)
+    exhausted = close[:guard] + close[close.index(target + ":"):]
+    assert exhausted.count("s_wait_dscnt 0") == int(debug or vector)
+    assert exhausted.count("s_barrier_wait -1") == int(debug or vector)
+    assert "s_barrier_signal -3" not in exhausted
+    assert "s_wait_tensorcnt" not in close
+
+
+def test_cluster_pap_hands_off_the_prefetch_bank_across_the_cluster(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys):
+    """A peer's multicast load can land in this workgroup's LDS, so the PAP
+    prefetch waits for one full cluster phase, a primed tile still waits for
+    the tile-close arrive, and the current peer's phantom flag survives PAP."""
+    sol, asm = _emit_asm(gfx1250_iim, assembler, **_NO_MX_EMIT,
+                         ClusterDim=[2, 2], PrefetchAcrossPersistent=1,
+                         ForceDisableShadowInit=True, ClusterLocalRead=0)
+    assert sol.get("Valid") and asm, capsys.readouterr().out
+    barrier = r"s_barrier_(?:signal|wait) -[13]"
+    prefetch = asm[asm.index("Do not prefetch a reservation twice"):]
+    prefetch = prefetch[:prefetch.index("checkpoint WorkGroup0 for PAP restore")]
+    assert re.findall(barrier, prefetch) == [
+        "s_barrier_signal -1", "s_barrier_wait -1", "s_barrier_signal -3", "s_barrier_wait -3"]
+    primed = re.findall(r"s_cbranch_scc1\s+(\w+)\s*//\s*skip first PGR group if primed", asm)
+    assert primed
+    for target in primed:
+        entry = asm[asm.index(target + ":"):]
+        entry = entry[:re.search(r"^label_SK_PrefetchPrimedMerge\w*:", entry, re.M).start()]
+        assert re.findall(barrier, entry) == ["s_barrier_wait -3"]
+    assert "restore current PersistentPhantomTile after PAP" in asm
+
+
+@pytest.mark.parametrize("wave_group", [[2, 1], [2, 2]], ids=["4-waves", "8-waves"])
+def test_pap_local_split_u_reduction_follows_the_compute_banks(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, wave_group):
+    """PAP's next-tile banks are live during the epilogue, so the LocalSplitU
+    reduction is based past them instead of at LDS 0."""
+    common = dict(mi=_MI_W4[:-2] + wave_group, PrefetchAcrossPersistent=1)
+    ref, _ = _derive(gfx1250_iim, assembler, capsys, **common)
+    sol, asm = _emit_asm(gfx1250_iim, assembler, LocalSplitU=2, WorkGroup=[16, 16, 2], **common)
+    assert sol.get("Valid") and asm, capsys.readouterr().out
+    offset = sol["LdsOffsetLSU"]
+    assert offset == (ref["LdsNumBytes"] + 15) // 16 * 16
+    assert sol["LdsNumBytes"] >= offset + 2 * sol["MacroTile0"] * sol["MacroTile1"] * 4
+    for begin, op in (("LocalSplitU: local write", "ds_store"), ("LocalSplitU: local read", "ds_load")):
+        section = asm[asm.index(begin):]
+        assert re.search(r"v_add_nc_u32 v\d+, %s, v\d+" % hex(offset), section[:section.index(op)])
+
+
+@pytest.mark.parametrize("assignment,tdma,tdmb,threads,drains,barriers", [
+    (StaticGrid, False, False, 64, 0, 0),
+    (StaticGrid, True, False, 32, 0, 0),
+    (StaticGrid, True, False, 64, 1, 1),
+    (StaticGrid, False, True, 64, 1, 1),
+    (DynamicWorkQueue, False, False, 64, 0, 1),
+])
+def test_persistent_handoff_scope(assignment, tdma, tdmb, threads, drains, barriers):
+    from rocisa.instruction import SBarrier, SWaitCnt
+
+    kernel = dict(TileProcessingStrategy="DataParallel" if assignment is StaticGrid else "StreamK",
+                  WorkAssignment=assignment.__name__, ClusterDim=[1, 1],
+                  enableTDMA=tdma, enableTDMB=tdmb, NumThreads=threads, WavefrontSize=32)
+    if assignment is DynamicWorkQueue:
+        # Hybrid supplies its kernel configuration to the concrete dynamic emitter.
+        kernel["WorkAssignment"] = "Hybrid"
+    always, beforeReentry = assignment().splitPersistentTileHandoff(None, kernel)
+    assert not list(always.flatitems())
+    items = list(beforeReentry.flatitems())
+    assert sum(isinstance(item, SWaitCnt) for item in items) == drains
+    assert sum(isinstance(item, SBarrier) for item in items) == barriers
+
+
+# MT 64x512 F8: B's local reads span more than the 64 KB ds_load offset reach, so B has
+# three local-read bases (+0, +64K, +128K) and its reads go through +0 and +1.
+_WIDE_B_TILE = dict(mi=[16, 16, 128, 1, 1, 2, 16, 2, 2],
+                    ProblemType={"MacDataTypeB": "F8", "MXBlockA": 0, "MXBlockB": 0},
+                    PrefetchAcrossPersistent=1, SourceSwap=True, InitCIterWmma=1,
+                    ForceDisableShadowInit=True)
+_WIDE_B_LRAS = ("LocalReadAddrA", "LocalReadAddrB", "LocalReadAddrB+1", "LocalReadAddrB+2")
+
+
+def _lraShiftOperands(asm, name, what):
+    """(dst, src0, src1) of every v_add that moves `name` for `what`, by the instruction's comment."""
+    found = []
+    for line in asm.splitlines():
+        if "shift %s %s" % (name, what) not in line:
+            continue
+        m = re.match(r"v_add_nc_u32 v\[(vgpr\w+(?:\+\d+)?)(?:-\d+)?\], v\[(vgpr\w+(?:\+\d+)?)(?:-\d+)?\], (\S+)", line)
+        assert m, line
+        found.append(m.groups())
+    return found
+
+
+def _readsThrough(asm, name):
+    """ds_loads whose address operand is the local-read base `name`."""
+    return re.findall(r"^ds_load\S*\s+v\[[^\]]+\],\s*v\[vgpr%s(?:-\d+)?\]" % re.escape(name), asm, re.M)
+
+
+@pytest.mark.parametrize("rap", [0, 1], ids=["rap0", "rap1"])
+def test_pap_bank_restore_moves_every_local_read_address(_gp_gfx1250, gfx1250_iim, assembler, capsys, rap):
+    """Every local-read base of B moves to the PAP bank, each by itself plus the bank offset.
+
+    The next tile after a high-bank prefetch reads B through +0 and +1; shifting +0 alone left
+    the reads through +1 in the other buffer. +2 is allocated but unread at this tile and moves
+    too, so the three bases stay 64 KB apart.
+    """
+    sol, asm = _emit_asm(gfx1250_iim, assembler, ReuseAcrossPersistent=rap,
+                         AssertSummationElementMultiple=256, **_WIDE_B_TILE)
+    assert sol.get("Valid") and asm, capsys.readouterr().out
+    assert _readsThrough(asm, "LocalReadAddrB+1"), "B no longer reads past 64 KB; pick a wider tile"
+    bank = str(sol["LdsOffsetA_Blk"])
+    for name in _WIDE_B_LRAS:
+        shifts = _lraShiftOperands(asm, name, "to PAP bank")
+        # Once per copy of the compute section.
+        assert len(shifts) == (2 if rap else 1), name
+        assert all(op == ("vgpr" + name, "vgpr" + name, bank) for op in shifts), (name, shifts)
+
+
+def test_pap_tail_bank_shift_moves_every_local_read_address(_gp_gfx1250, gfx1250_iim, assembler, capsys):
+    """The tail loop's move to the TDM write bank covers every base of B, all by one bank SGPR.
+
+    K % DepthU != 0 at RAP 0 gives a separate tail loop, and its local reads go through B+1 too.
+    """
+    sol, asm = _emit_asm(gfx1250_iim, assembler, ReuseAcrossPersistent=0,
+                         AssertSummationElementMultiple=128, **_WIDE_B_TILE)
+    assert sol.get("Valid") and asm, capsys.readouterr().out
+    assert not sol["NoTailLoop"]
+    tail = asm.split("label_TailLoopBeginL:", 1)[1].split("label_TailLoopEndL:", 1)[0]
+    assert _readsThrough(tail, "LocalReadAddrB+1"), "the tail loop no longer reads past 64 KB"
+    banks = set()
+    for name in _WIDE_B_LRAS:
+        shifts = _lraShiftOperands(asm, "tail " + name, "to TDM write bank")
+        assert shifts, name
+        for dst, src0, src1 in shifts:
+            assert dst == src0 == "vgpr" + name, (name, dst, src0)
+            assert re.fullmatch(r"s\d+|s\[\w+\]", src1), (name, src1)
+            banks.add(src1)
+    assert len(banks) == 1, banks

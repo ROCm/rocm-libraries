@@ -51,7 +51,7 @@ struct RaggedSdpaFwdGraphOptions
     std::optional<int64_t> raggedOffsetVUid;
     std::optional<int64_t> raggedOffsetOUid;
     // Token-unit offsets, AITER's form: each ragged tensor's ragged_offset_multiplier is its seq
-    // stride (strides[2] = H*D, or H for a packed LSE), so the Q table also serves O and the K
+    // stride (strides[2] = H*D, or H for a ragged LSE), so the Q table also serves O and the K
     // table also serves V even when their widths differ. Default: element offsets (multiplier 1).
     bool tokenOffsets = false;
 };
@@ -250,7 +250,7 @@ inline flatbuffers::FlatBufferBuilder
         }
     }
 
-    auto sdpaAttrs = CreateSdpaAttributes(builder, &attrs);
+    const auto sdpaAttrs = CreateSdpaAttributes(builder, &attrs);
 
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(builder,
@@ -259,7 +259,7 @@ inline flatbuffers::FlatBufferBuilder
                                      NodeAttributes::SdpaAttributes,
                                      sdpaAttrs.Union()));
 
-    auto graph = CreateGraphDirect(
+    const auto graph = CreateGraphDirect(
         builder, "SdpaRaggedFwdTestGraph", dataType, dataType, DataType::FLOAT, &tensors, &nodes);
 
     builder.Finish(graph);

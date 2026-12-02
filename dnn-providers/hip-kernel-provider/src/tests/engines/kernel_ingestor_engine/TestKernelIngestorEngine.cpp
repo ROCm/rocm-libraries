@@ -172,7 +172,7 @@ TEST(TestKernelIngestorEngine, ACommittedScopeKeepsItsSymbols)
 TEST(TestKernelIngestorEngine, MakePointwiseAddEngineIsReachableWithTheDescriptorEngineId)
 {
     Container container;
-    auto& engineManager = container.getEngineManager();
+    const auto& engineManager = container.getEngineManager();
 
     const auto allEngineIds = engineManager.getAllEngineIds();
     EXPECT_NE(std::find(allEngineIds.begin(),
@@ -229,7 +229,7 @@ TEST(TestKernelIngestorEngine, GetMaxWorkspaceSizeReportsTheLargerBlocksRequirem
     SKIP_IF_NO_DEVICES();
 
     Container container;
-    auto& engineManager = container.getEngineManager();
+    const auto& engineManager = container.getEngineManager();
     const Handle handle;
 
     const auto graph = buildPointwiseGraph();
@@ -247,7 +247,7 @@ TEST(TestKernelIngestorEngine, InitializeExecutionContextBuildsAPlanForTheTopRan
     SKIP_IF_NO_DEVICES();
 
     Container container;
-    auto& engineManager = container.getEngineManager();
+    const auto& engineManager = container.getEngineManager();
     const Handle handle;
 
     const auto graph = buildPointwiseGraph();
@@ -613,14 +613,13 @@ TEST(TestKernelIngestorEngine, ReportsTheSerializationNoteOnlyOnSaveableEngines)
         EXPECT_EQ(std::count(pointwiseNotes.begin(), pointwiseNotes.end(), SERIALIZATION_NOTE), 0);
     };
 
-    // The first Container takes the state managers that discovery built; a later one builds
-    // its own. Both construction paths must report the note.
-    rediscoverStateManagersForTesting();
+    // Every Container reads the shared state discovery built, the first and a later one
+    // alike. Both must report the note.
+    rediscoverSharedStatesForTesting();
     {
         SCOPED_TRACE("first Container");
         Container container;
-        ASSERT_EQ(takeDiscoveredStateManager(loadedSet(CONV_FWD.engineName).engine.id).get(),
-                  nullptr);
+        ASSERT_NE(discoveredSharedState(loadedSet(CONV_FWD.engineName).engine.id), nullptr);
         expectTheNoteOnlyOnConvFwd(container);
     }
     {
@@ -647,12 +646,23 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
 
     const std::vector<std::string_view> packDispatchSymbols{
         "hipkernel.pointwise.dispatch",
+        "hipkernel.standalone_pointwise.dispatch.v1",
+        "hipkernel.batchnorm_inference_pointwise.dispatch",
+        // The HIP MLOps engines, one pack table row each.
+        "hipkernel.resample_fwd.dispatch",
+        "hipkernel.resample_bwd.dispatch",
+        "hipkernel.layernorm_fwd.dispatch",
+        "hipkernel.layernorm_bwd.dispatch",
+        "hipkernel.rms_norm_fwd.dispatch",
+        "hipkernel.rms_norm_bwd.dispatch",
+        "hipkernel.batchnorm_inference.dispatch",
+        "hipkernel.batchnorm_training.dispatch",
+        "hipkernel.batchnorm_backward.dispatch",
         "hipkernel.conv_fwd.dispatch",
-        "hipkernel.gfx950_attention_dense.dispatch",
-        "hipkernel.gfx950_attention_unified_2d.dispatch",
-        "hipkernel.gfx950_attention_unified_3d.dispatch",
-        "hipkernel.gfx1151_wmma_attention.dispatch",
-        "hipkernel.gfx1151_wmma_attention_decode.dispatch",
+        "hipkernel.gfx950_conv_dgrad_aot.dispatch",
+        "hipkernel.gfx1250_conv_dgrad_aot.dispatch",
+        "hipkernel.gfx942_attention_unified3d.dispatch",
+
 #ifdef HIPDNN_ENGINE_FLYDSL
         // FlyDSL's packs, compiled in whenever the production root has FlyDSL content.
         "hipkernel.flydsl_rmsnorm.dispatch",
@@ -663,10 +673,32 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.flydsl_sdpa_cdna.dispatch",
         "hipkernel.flydsl_sdpa_cdna_dualwave.dispatch",
         "hipkernel.flydsl_sdpa_cdna_decode.dispatch",
+        "hipkernel.flydsl_sdpa_dropout_mask.dispatch",
+        "hipkernel.flydsl_sdpa_head_pad.dispatch",
+        "hipkernel.flydsl_sdpa_bwd_merged.dispatch",
+        // The split engine is one pack with a handler per slot: the first slot stands for
+        // the pack above, the others are probed beside it.
+        "hipkernel.flydsl_sdpa_bwd_split.prep.dispatch",
 #endif
+        "hipkernel.gfx950_attention_dense.dispatch",
+        "hipkernel.gfx950_attention_unified_2d.dispatch",
+        "hipkernel.gfx950_attention_unified_3d.dispatch",
+        "hipkernel.gfx942_attention_unified_2d.dispatch",
+        "hipkernel.gfx950_conv_fwd_aot.dispatch",
+        "hipkernel.gfx942_attention_dense.dispatch",
+        "hipkernel.gfx1151_wmma_attention.dispatch",
+        "hipkernel.gfx1151_wmma_attention_decode.dispatch",
     };
     EXPECT_EQ(packDispatchSymbols.size(), ingestorPacks().size())
         << "add the dispatch symbol of each new pack to this list";
+#ifdef HIPDNN_ENGINE_FLYDSL
+    const std::vector<std::string_view> slotDispatchSymbols{
+        "hipkernel.flydsl_sdpa_bwd_split.dkdv.dispatch",
+        "hipkernel.flydsl_sdpa_bwd_split.dq.dispatch",
+    };
+#else
+    const std::vector<std::string_view> slotDispatchSymbols;
+#endif
 
     // Each handler once, with the first symbol that resolved to it.
     std::map<const IKernelDispatchHandler<Handle>*, std::string> handlers;
@@ -685,11 +717,14 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         }
     }
     registerNativeIngestorSymbols();
-    for(const auto symbol : packDispatchSymbols)
+    for(const auto& symbols : {packDispatchSymbols, slotDispatchSymbols})
     {
-        const auto* handler = DispatchRegistry<Handle>::tryResolve(std::string(symbol));
-        ASSERT_NE(handler, nullptr) << symbol;
-        handlers.emplace(handler, std::string(symbol));
+        for(const auto symbol : symbols)
+        {
+            const auto* handler = DispatchRegistry<Handle>::tryResolve(std::string(symbol));
+            ASSERT_NE(handler, nullptr) << symbol;
+            handlers.emplace(handler, std::string(symbol));
+        }
     }
 
     size_t saving = 0;
