@@ -240,7 +240,7 @@ RppStatus hip_exec_to_decibels_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rp
             HIP_CHECK_LAUNCH_RETURN();
         } else if (numDims == 2) {
             Rpp32s gridDim_x =
-                ceil(static_cast<Rpp32f>((srcDescPtr->strides.hStride) / LOCAL_THREADS_X));
+                ceil(static_cast<Rpp32f>(srcDescPtr->strides.hStride) / LOCAL_THREADS_X);
             Rpp32s gridDim_y = ceil(static_cast<Rpp32f>(srcDescPtr->h) / LOCAL_THREADS_Y);
             Rpp32s gridDim_z = ceil(static_cast<Rpp32f>(globalThreads_z) / LOCAL_THREADS_Z);
             numBlocksPerSample = gridDim_x * gridDim_y;
