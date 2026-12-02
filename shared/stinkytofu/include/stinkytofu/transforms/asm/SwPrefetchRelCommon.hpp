@@ -147,8 +147,10 @@ STINKYTOFU_EXPORT int insertSwPrefetchLabelsDynamic(
 /// (4 KiB) from its own PC, so a hint less than \p minBytes after the previous one mostly re-requests
 /// lines already on their way; in block-dense regions (loop tail, epilogue dispatch) one hint per
 /// block start otherwise piles up. Layout order stands in for execution order: a block entered by a
-/// jump may not have run the previous hint. Measured on gfx1250 (MXF4 GEMM, 2 KiB together with the
-/// entry window) as a net win; off by default.
+/// jump may not have run the previous hint. That approximation is deliberate: also keeping every hint
+/// whose block the previous hint does not dominate (epilogue arms, GSU and edge paths) measured worse
+/// on gfx1250 (MXF4 big kernels +4.6%, BF16 +0.6%), because those hints prefetch cold code. Measured
+/// as a net win with 2 KiB, together with the entry window.
 struct SwPrefetchSpacing {
     int64_t minBytes = 0;           ///< 0 = off
     int64_t lastInsertGlobal = -1;  ///< global layout byte of the last emitted hint; -1 = none yet
