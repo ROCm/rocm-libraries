@@ -78,3 +78,9 @@ target_compile_options(${GDPA_FWD_INSTANCES}
     -Wno-float-equal
     -DCK_TILE_FLOAT_TO_BFLOAT16_DEFAULT=5
 )
+
+set(EXAMPLE_GDPA_FWD "tile_example_gdpa_fwd")
+# not add_example_executable(): kept out of "make all/install/check" like tile_example_fmha_fwd
+add_executable(${EXAMPLE_GDPA_FWD} EXCLUDE_FROM_ALL example_gdpa_fwd.cpp)
+target_link_libraries(${EXAMPLE_GDPA_FWD} ${GDPA_FWD_INSTANCES})
+set_property(TARGET ${EXAMPLE_GDPA_FWD} PROPERTY HIP_ARCHITECTURES ${INST_TARGETS})
