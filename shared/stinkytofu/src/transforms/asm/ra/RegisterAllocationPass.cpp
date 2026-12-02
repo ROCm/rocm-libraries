@@ -242,7 +242,8 @@ std::string switchCountText(const std::optional<uint32_t>& switches) {
 }
 
 /// A line per loop: what fills its VGPRs where it peaks, then the waves \p vgprs
-/// registers run and how far that peak is from one wave more.
+/// registers run and how far that peak, or the kernel's outside the loop, is
+/// from one wave more.
 ///
 /// No colouring goes below a loop's peak, so the kinds say which values a lower
 /// register count would have to lose; see
@@ -253,6 +254,7 @@ std::string loopPressureLines(const Function& function, const SSALiveIntervals& 
     const bool occupancy = waves != std::numeric_limits<int>::max();
     const std::optional<int> next =
         occupancy ? getMaxVgprsForWaves(arch, waves + 1) : std::optional<int>();
+    const uint32_t kernelPeak = intervals.peakPressure(RegType::V);
     std::string text;
     for (const LoopPressure& loop : measureLoopPressure(function, intervals, loops)) {
         // Named as msb[...] names a loop, without the caret, so the line cannot
@@ -273,8 +275,15 @@ std::string loopPressureLines(const Function& function, const SSALiveIntervals& 
         }
         const uint32_t limit = static_cast<uint32_t>(*next);
         text +=
-            ", " + std::to_string(waves + 1) + " waves at " + std::to_string(limit) +
-            " VGPRs: " + (loop.peak > limit ? std::to_string(loop.peak - limit) + " over" : "fits");
+            ", " + std::to_string(waves + 1) + " waves at " + std::to_string(limit) + " VGPRs: ";
+        // A peak above this loop's is outside it, and blocks the wave as well.
+        if (loop.peak > limit)
+            text += std::to_string(loop.peak - limit) + " over";
+        else if (kernelPeak > limit)
+            text +=
+                "fits here, but the kernel peaks at " + std::to_string(kernelPeak) + " elsewhere";
+        else
+            text += "fits";
     }
     return text;
 }

@@ -1310,6 +1310,33 @@ TEST_F(RegisterAllocationPassTest, TheReportSaysHowFarALoopsPeakIsFromTheNextWav
         << report;
 }
 
+TEST_F(RegisterAllocationPassTest, TheReportSaysWhenAPeakOutsideTheLoopBlocksTheNextWave) {
+    // The loop needs little, but after it 520 values are live at once, so the
+    // second wave is out of reach although the loop alone would allow it.
+    BasicBlock* entry = block("entry");
+    BasicBlock* loop = block("loop");
+    BasicBlock* exit = block("exit");
+    func->addEdge(entry, loop);
+    func->addEdge(loop, loop);
+    func->addEdge(loop, exit);
+    vMov(loop, /*dest=*/600, /*src=*/601);
+    for (int i = 0; i < 520; ++i) vMov(exit, /*dest=*/i, /*src=*/700);
+    for (int i = 0; i < 520; ++i) vMov(exit, /*dest=*/800, /*src=*/i);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RegisterAllocationOptions options = legacyApply();
+    options.applyToOperands = false;
+    options.report = true;
+    LegacyIdentityAllocator allocator;
+    std::string report;
+    ASSERT_TRUE(allocateRegisters(*func, allocator, options, &report).hasValue());
+    EXPECT_TRUE(contains(report, "\n  pressure[loop]: peak 3 (") &&
+                contains(report,
+                         "), 1 wave, 2 waves at 512 VGPRs: fits here, but the kernel "
+                         "peaks at 520 elsewhere"))
+        << report;
+}
+
 TEST_F(RegisterAllocationPassTest, TheReportHasNoPressureLineWithoutALoop) {
     createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
     ASSERT_TRUE(liftForAllocation(*func));
