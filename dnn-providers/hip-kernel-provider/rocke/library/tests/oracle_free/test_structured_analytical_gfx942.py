@@ -28,6 +28,7 @@ import pytest
 from rocke.tests.gpu import current_device_arch_in
 
 from ._analytical import encode_bits
+from ._dense_subject import ResolvedDenseSubject, resolve_dense_subject
 from ._structured_analytical import (
     STRUCTURED_EXPOSURES,
     STRUCTURED_QUICK_CASES,
@@ -49,10 +50,9 @@ from ._structured_analytical import (
 )
 from ._structured_shapes import Observation
 from ._structured_subject import (
-    ResolvedDenseSubject,
     launched_code_object,
-    resolve_dense_subject,
     run_dense_case,
+    spec_fingerprint,
 )
 
 pytestmark = pytest.mark.gpu
@@ -159,7 +159,7 @@ def test_structured_logits(case: StructuredCase) -> None:
     arch = current_device_arch_in(
         ("gfx942",), subject="the gfx942 dense structured-logit gate"
     )
-    subject = resolve_dense_subject(case)
+    subject = resolve_dense_subject(arch, case)
     observation = _run_exposures(case, subject)
     deterministic = _same_bits(observation, _run_exposures(case, subject))
     control = analyze_structured_policy(case, observation)
@@ -215,7 +215,11 @@ def test_structured_logits(case: StructuredCase) -> None:
     assert not unrejected, "\n".join(unrejected)
     summary = f"deterministic={deterministic}; {format_structured_result(control)}"
     require_structured_calibration(
-        arch, subject.candidate_name, case, subject.fingerprint, detail=summary
+        arch,
+        subject.candidate_name,
+        case,
+        spec_fingerprint(subject.tuning_spec),
+        detail=summary,
     )
     assert deterministic, f"{case.case_id}: repeated launches differ; {summary}"
     assert control.compared > 0, f"{case.case_id}: nothing compared; {summary}"

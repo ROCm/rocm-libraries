@@ -22,21 +22,27 @@ derived on the CPU without evaluating attention (see "Prediction: Tier B").
 | `test_structured_contracts.py` | CPU contracts: primitives, fixtures, soundness of the prediction, mutation separation, IR and code-object path contracts, policy |
 | `test_structured_analytical_gfx942.py` | the launches on gfx942 |
 | `_structured_capture_audit.py` | replayable audit of saved raw outputs |
-| `_structured_shapes.py` | shapes and masks, the legal key interval, the V exposures |
-| `_structured_subject.py` | the raw-bit subject adapter: dispatch resolution and the launch |
+| `_structured_shapes.py` | the two quick shapes and their scope, the V exposures |
+| `_structured_subject.py` | what this check adds to the subject adapter: the fingerprint of a resolved spec, the launch with a scale override |
 
 The fixtures, the prediction and the analyzer are this check's own. What does
 not depend on the logits is shared with the other checks in this directory
-([README.md](README.md)) and has one home: the uniform-probability check, which
-covers the zero-Q case, for the first three rows, and the key-permutation
-relation for the last.
+([README.md](README.md)) and is read from the module that holds it there:
 
 | Shared | Home |
 |---|---|
 | the FP16/BF16 formats, exact encoding and decoding of raw bits, exact rounding of a rational target | `_analytical.py` |
 | the raw-bit observation: exposure names, one exposure per name, coverage of every key | `_analytical.py` |
-| the checks of the raw-bit host arrays and of the device buffers, the NaN prefill of the output | `_dense_subject.py` |
+| the masked case (`DenseShape` derives from `UniformCase`): its fields and their checks, the case identifier, the legal key interval of a row and its one-key mutations | `_analytical.py` |
+| the subject adapter: resolution of the spec dispatch ships, the refusal of a case outside its scope and of a resolved spec the lanes do not cover, the compile call of the code-object contracts | `_dense_subject.py` |
+| the checks of the raw-bit host arrays and of the device buffers, the NaN prefill of the output, the softmax scale | `_dense_subject.py` |
 | the parser of the lowered IR (SSA name to defining instruction), the constants the path contracts classify with, the one-edit IR mutator | `_permutation_path.py` |
+
+One part of the launch is not shared yet. The adapter's `run_dense_case` takes
+no scale, and the wrong-scale launch of this check needs one, so
+`_structured_subject.py` repeats its device steps (allocate, check, upload,
+launch, read back) with a `scale_override`. Every check before those steps is
+the adapter's own.
 
 ## Cases
 

@@ -44,7 +44,15 @@ import numpy as np
 import pytest
 from rocke.numeric.bf16 import f32_to_bf16
 
-from ._analytical import encode_bits, target_bits
+from ._analytical import UniformMutation, encode_bits, legal_interval, target_bits
+from ._dense_subject import (
+    ResolvedDenseSubject,
+    _resolve_tuning_spec,
+    _validate_supported_case,
+    _verify_resolved_spec,
+    compile_dense_subject,
+    resolve_dense_subject,
+)
 from ._permutation_path import (
     _BPERMUTE,
     _CAST_TYPE,
@@ -171,19 +179,10 @@ from ._structured_capture_audit import audit_case, audit_captures, format_audit
 from ._structured_shapes import (
     QUICK_SHAPES,
     DenseShape,
-    MaskMutation,
     Observation,
     exposure_values,
-    legal_interval,
 )
-from ._structured_subject import (
-    _resolve_tuning_spec,
-    _shape,
-    _validate_supported_case,
-    _verify_resolved_spec,
-    resolve_dense_subject,
-    run_dense_case,
-)
+from ._structured_subject import run_dense_case, spec_fingerprint
 from .test_contracts import _fake_tuning_spec
 
 _REDERIVE = "re-derive the path model"
@@ -688,7 +687,7 @@ def _lowered_quick_case(case: DenseShape) -> str:
         _resolve_llvm_flavor,
     )
 
-    spec = _resolve_tuning_spec(case).kernel_spec
+    spec = resolve_dense_subject("gfx942", case).tuning_spec.kernel_spec
     kernel = build_attention_dense(spec, arch="gfx942")
     return _lower_kernel_to_llvm_python(
         kernel, arch="gfx942", llvm_flavor=_resolve_llvm_flavor()
@@ -1301,7 +1300,8 @@ def test_ir_tile_loop_and_mask_are_the_modeled_ones(case: DenseShape) -> None:
     query row the kernel visits exactly the modeled tiles, scores all 64 keys of each
     and masks exactly the keys outside ``q - W < k <= q``. The resolved spec
     does not skip fully masked tiles per wave, which would drop their rescale."""
-    assert not _resolve_tuning_spec(case).kernel_spec.window_wave_skip
+    spec = resolve_dense_subject("gfx942", case).tuning_spec.kernel_spec
+    assert not spec.window_wave_skip
     violations = schedule_violations(_lowered_quick_case(case), case)
     assert not violations, f"{_REDERIVE}: " + "; ".join(violations[:6])
 
@@ -2285,18 +2285,9 @@ def _require_own_compiler() -> None:
 @cache
 def _compiled_quick_case(case: DenseShape):
     """Compile one quick case's dispatch-resolved spec with the loaded COMGR,
-    as ``run_attention_dense_torch`` does."""
-    from kernels.gfx942.attention_dense import build_attention_dense
-    from rocke.helpers.compile import compile_kernel
-
+    as ``run_attention_dense_torch`` does: the adapter's compile call."""
     _require_own_compiler()
-    spec = _resolve_tuning_spec(case).kernel_spec
-    return compile_kernel(
-        build_attention_dense(spec, arch="gfx942"),
-        arch="gfx942",
-        backend="python",
-        capture_ir_text=False,
-    )
+    return compile_dense_subject("gfx942", resolve_dense_subject("gfx942", case))
 
 
 @cache
@@ -2979,9 +2970,12 @@ def test_legal_interval_is_the_mask_rule_and_its_one_key_mutations() -> None:
         (1, 64),
         (192, 255),
     ]
-    assert legal_interval(causal, 3, MaskMutation.INCLUDE_FUTURE_KEY) == (0, 4)
+    assert legal_interval(causal, 3, UniformMutation.INCLUDE_FUTURE_KEY) == (0, 4)
     assert legal_interval(causal, 3, "exclude_last_key") == (0, 2)
-    assert legal_interval(window, 100, MaskMutation.INCLUDE_OLD_WINDOW_KEY) == (36, 100)
+    assert legal_interval(window, 100, UniformMutation.INCLUDE_OLD_WINDOW_KEY) == (
+        36,
+        100,
+    )
     assert legal_interval(window, 100, "exclude_oldest_window_key") == (38, 100)
     # The upper bound is clipped at the last key, and the lower one at key 0.
     assert legal_interval(causal, 255, "include_future_key") == (0, 255)
@@ -2992,7 +2986,7 @@ def test_legal_interval_reports_a_row_without_a_key_as_empty() -> None:
     """An interval whose bounds cross is returned as ``(0, -1)``, never as the
     crossed pair, so ``last - first + 1`` is the key count for every row."""
     causal, _ = QUICK_SHAPES
-    assert legal_interval(causal, 0, MaskMutation.EXCLUDE_LAST_KEY) == (0, -1)
+    assert legal_interval(causal, 0, UniformMutation.EXCLUDE_LAST_KEY) == (0, -1)
     one_key = DenseShape(1, 8, 8, 4, 4, 64, "bf16", "window", 1)
     assert legal_interval(one_key, 5) == (5, 5)
     assert legal_interval(one_key, 5, "exclude_oldest_window_key") == (0, -1)
@@ -3007,11 +3001,11 @@ def test_legal_interval_reports_a_row_without_a_key_as_empty() -> None:
     [
         (0, -1, None, IndexError, "-1"),
         (0, 256, None, IndexError, "256"),
-        (0, 0, "include_old_window_key", ValueError, "does not apply to causal"),
-        (0, 0, "exclude_oldest_window_key", ValueError, "does not apply to causal"),
-        (1, 0, "include_future_key", ValueError, "does not apply to window"),
-        (1, 0, "exclude_last_key", ValueError, "does not apply to window"),
-        (0, 0, "denominator_plus_one", ValueError, "not a valid MaskMutation"),
+        (0, 0, "include_old_window_key", ValueError, "requires a window case"),
+        (0, 0, "exclude_oldest_window_key", ValueError, "requires a window case"),
+        (1, 0, "include_future_key", ValueError, "requires a causal case"),
+        (1, 0, "exclude_last_key", ValueError, "requires a causal case"),
+        (0, 0, "include_past_key", ValueError, "unknown mutation 'include_past_key'"),
     ],
 )
 def test_legal_interval_refuses_a_row_or_mutation_outside_the_shape(
@@ -4995,13 +4989,22 @@ def test_structured_gpu_lane_scope_and_gate() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_adapter_accepts_structured_cases_through_the_shape_protocol() -> None:
+def test_adapter_accepts_structured_cases_through_the_case_protocol() -> None:
+    """A ``StructuredCase`` gives the directory's adapter what it reads from a
+    case: the shape, dtype, mask and scope of its base."""
     for case in STRUCTURED_QUICK_CASES:
-        _validate_supported_case(case)
-        shape = _shape(case)
-        assert (shape.batch, shape.seqlen_q, shape.nhead_q, shape.head_dim) == (
+        _validate_supported_case("gfx942", case)
+        assert (case.batch, case.seqlen_q, case.nhead_q, case.head_dim) == (
             case.output_shape
         )
+        assert (case.batch, case.seqlen_k, case.nhead_k, case.head_dim) == (
+            case.key_shape
+        )
+    outside = structured_quick_case(
+        DenseShape(1, 128, 256, 4, 4, 64, "fp16", "causal"), StructuredFixture.IDENTITY
+    )
+    with pytest.raises(ValueError, match="require query length 256"):
+        _validate_supported_case("gfx942", outside)
     parameter = inspect.signature(run_dense_case).parameters["scale_override"]
     assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
     assert parameter.default is None
@@ -5015,16 +5018,17 @@ def test_every_fixture_resolves_to_the_calibrated_dispatch_identity(
     shape resolves to the gfx942 dense candidate and to the fingerprint the
     calibration entry records for that dtype."""
     for case in (c for c in STRUCTURED_QUICK_CASES if c.base == base):
-        subject = resolve_dense_subject(case)
-        assert subject.case_id == case.case_id
+        subject = resolve_dense_subject("gfx942", case)
+        assert (subject.arch, subject.case_id) == ("gfx942", case.case_id)
         assert subject.candidate_name == "attention_gfx942_dense"
-        assert subject.fingerprint == STRUCTURED_QUICK_SPECS[base.dtype]
+        fingerprint = spec_fingerprint(subject.tuning_spec)
+        assert fingerprint == STRUCTURED_QUICK_SPECS[base.dtype]
 
 
 def test_adapter_resolves_the_default_spec_with_no_knob_pinned() -> None:
     """The check must launch the kernel dispatch ships, so the adapter may not
-    choose a configuration itself: it resolves ``gfx942_dense`` from the
-    request and the spec id alone, and a retune reaches the calibration gate."""
+    choose a configuration itself: it resolves the subject's spec id from the
+    request alone, and a retune reaches the calibration gate."""
     tree = ast.parse(inspect.getsource(_resolve_tuning_spec))
     calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
     names = [ast.unparse(call.func) for call in calls]
@@ -5047,21 +5051,17 @@ def test_adapter_resolves_the_default_spec_with_no_knob_pinned() -> None:
     ],
 )
 def test_adapter_refuses_shapes_outside_the_two_quick_shapes(shape, match) -> None:
+    """The scope is the shape's own ``require_scope``; the adapter applies it
+    before it resolves anything."""
     for quick in QUICK_SHAPES:
-        _validate_supported_case(quick)
+        quick.require_scope()
+        _validate_supported_case("gfx942", quick)
     with pytest.raises(ValueError, match=match):
-        _validate_supported_case(DenseShape(*shape))
+        DenseShape(*shape).require_scope()
     with pytest.raises(ValueError, match=match):
-        resolve_dense_subject(DenseShape(*shape))
-
-
-@pytest.mark.parametrize(
-    "key_shape", [(2, 256, 4, 64), (1, 256, 4, 32)], ids=["batch", "head_dim"]
-)
-def test_adapter_refuses_q_and_k_shapes_that_disagree(key_shape) -> None:
-    case = SimpleNamespace(output_shape=(1, 256, 4, 64), key_shape=key_shape)
-    with pytest.raises(ValueError, match="inconsistent Q/K shapes"):
-        _shape(case)
+        _validate_supported_case("gfx942", DenseShape(*shape))
+    with pytest.raises(ValueError, match=match):
+        resolve_dense_subject("gfx942", DenseShape(*shape))
 
 
 def _quick_tuning_spec(**overrides) -> SimpleNamespace:
@@ -5097,17 +5097,19 @@ def _quick_tuning_spec(**overrides) -> SimpleNamespace:
         ("sliding_window", 64, "sliding_window=64"),
     ],
 )
-def test_adapter_refuses_resolved_specs_it_cannot_launch(
+def test_a_launch_refuses_resolved_specs_the_adapter_cannot_launch(
     name: str, value, match: str
 ) -> None:
-    """Each refusal of ``_verify_resolved_spec`` on its own: a spec that needs
-    a buffer the adapter does not supply, reads K and V through another
-    layout, or does not echo the shape the host arrays are sized from."""
-    case = QUICK_SHAPES[0]
-    fingerprint = _verify_resolved_spec(case, _quick_tuning_spec())
-    assert fingerprint == STRUCTURED_QUICK_SPECS[case.dtype]
+    """The refusals are the shared adapter's. This pins that the structured
+    launch applies each of them to the subject it is handed, before a device
+    buffer exists: a spec that needs a buffer the adapter does not supply,
+    reads K and V through another layout, or does not echo the shape the host
+    arrays are sized from."""
+    case = STRUCTURED_QUICK_CASES[0]
+    _verify_resolved_spec("gfx942", case, _quick_tuning_spec())
+    assert spec_fingerprint(_quick_tuning_spec()) == STRUCTURED_QUICK_SPECS[case.dtype]
     with pytest.raises(AssertionError, match=match):
-        _verify_resolved_spec(case, _quick_tuning_spec(**{name: value}))
+        _launch_with_spec(_quick_tuning_spec(**{name: value}))
 
 
 @pytest.mark.parametrize(
@@ -5118,11 +5120,11 @@ def test_adapter_refuses_resolved_specs_it_cannot_launch(
         ("candidate_name", "attention_gfx942_dense_qbminor", "candidate="),
     ],
 )
-def test_adapter_refuses_another_path_arch_or_candidate(field, value, match) -> None:
+def test_a_launch_refuses_another_path_arch_or_candidate(field, value, match) -> None:
     other = _quick_tuning_spec()
     setattr(other, field, value)
     with pytest.raises(AssertionError, match=match):
-        _verify_resolved_spec(QUICK_SHAPES[0], other)
+        _launch_with_spec(other)
 
 
 def _launch_inputs(case: StructuredCase) -> dict[str, np.ndarray]:
@@ -5132,6 +5134,16 @@ def _launch_inputs(case: StructuredCase) -> dict[str, np.ndarray]:
         name: encode_bits(values, case.dtype)
         for name, values in (("q", q), ("k", k), ("v", v))
     }
+
+
+def _launch_with_spec(tuning_spec) -> None:
+    """Hand the structured launch a subject of the FP16 causal quick case whose
+    dispatch result is ``tuning_spec``."""
+    case = STRUCTURED_QUICK_CASES[0]
+    subject = ResolvedDenseSubject(
+        "gfx942", case.case_id, tuning_spec, "attention_gfx942_dense"
+    )
+    run_dense_case(case, **_launch_inputs(case), subject=subject)
 
 
 @pytest.mark.parametrize(
@@ -5163,14 +5175,14 @@ def test_a_launch_refuses_a_subject_it_was_not_resolved_for() -> None:
         for base in QUICK_SHAPES
     )
     arrays = _launch_inputs(causal)
-    with pytest.raises(ValueError, match="resolved subject case"):
-        run_dense_case(causal, **arrays, subject=resolve_dense_subject(window))
-    subject = resolve_dense_subject(causal)
-    drifted = dataclasses.replace(
-        subject, fingerprint=dataclasses.replace(subject.fingerprint, block_m=64)
+    other_case = resolve_dense_subject("gfx942", window)
+    with pytest.raises(ValueError, match="resolved subject gfx942/bf16-window64"):
+        run_dense_case(causal, **arrays, subject=other_case)
+    other_arch = dataclasses.replace(
+        resolve_dense_subject("gfx942", causal), arch="gfx950"
     )
-    with pytest.raises(AssertionError, match="fingerprint changed before launch"):
-        run_dense_case(causal, **arrays, subject=drifted)
+    with pytest.raises(ValueError, match="resolved subject gfx950/fp16-causal"):
+        run_dense_case(causal, **arrays, subject=other_arch)
 
 
 def test_subject_side_wrong_scale_is_the_omitted_sqrt_d_mutation() -> None:
@@ -5208,10 +5220,11 @@ config = json.loads(sys.argv[1])
 sys.path[:0] = config["path"]
 package = config["package"]
 lane = importlib.import_module(package + "._structured_analytical")
-subject = importlib.import_module(package + "._structured_subject")
+importlib.import_module(package + "._structured_subject")
+subject = importlib.import_module(package + "._dense_subject")
 importlib.import_module(package + ".test_structured_analytical_gfx942")
 for case in lane.STRUCTURED_QUICK_CASES:
-    subject.resolve_dense_subject(case)
+    subject.resolve_dense_subject("gfx942", case)
 loaded = sorted(name for name in sys.modules if name.split(".")[0] == "torch")
 assert not loaded, loaded
 print("torch-free import and resolution ok")
