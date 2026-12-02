@@ -14,9 +14,15 @@ sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
     cmake ninja-build git g++ python3-dev python3-venv \
     libmsgpack-cxx-dev libomp-dev zlib1g-dev
+# TensileLite's lockfile is what the hipBLASLt build imports. TheRock's
+# lockfile is what fetch_artifacts.py imports. The two files pin shared
+# packages on their own, so one pip transaction fails when those pins disagree.
 python3 -m venv "${VENV_DIR}"
-"${VENV_DIR}/bin/python" -m pip install -r "${ROOT}/TheRock/requirements.txt" \
-    -r "${ROOT}/projects/hipblaslt/tensilelite/requirements.txt"
+"${VENV_DIR}/bin/python" -m pip install -r "${ROOT}/projects/hipblaslt/tensilelite/requirements.txt"
+if [[ -f "${ROOT}/TheRock/requirements.txt" ]]; then
+    python3 -m venv "${THERROCK_VENV_DIR}"
+    "${THERROCK_VENV_DIR}/bin/python" -m pip install -r "${ROOT}/TheRock/requirements.txt"
+fi
 if [[ -n "${GITHUB_PATH:-}" ]]; then
     echo "${VENV_DIR}/bin" >> "${GITHUB_PATH}"
 fi

@@ -17,7 +17,11 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 mkdir -p "${JIT_LOG_DIR}"
 # A complete release tarball or blas artifact contains prebuilt hipBLASLt.
 # Fetch only these compiler/runtime/development dependency components.
-python "${ROOT}/TheRock/build_tools/fetch_artifacts.py" \
+sdk_python="${THERROCK_VENV_DIR}/bin/python"
+if [[ ! -x "${sdk_python}" ]]; then
+    sdk_python=python
+fi
+"${sdk_python}" "${ROOT}/TheRock/build_tools/fetch_artifacts.py" \
     --run-id "${SDK_RUN_ID}" --run-github-repo ROCm/TheRock \
     --artifact-group "${AMDGPU_FAMILY}" --amdgpu-targets "${JIT_ARCHITECTURE}" \
     --output-dir "${ROCM_PATH}" --flatten \

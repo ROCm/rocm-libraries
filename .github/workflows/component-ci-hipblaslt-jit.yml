@@ -87,17 +87,15 @@ jobs:
       - name: Checkout source under test
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          # The host build configures projects/hipblaslt, stages
-          # projects/hipblas-common, and adds shared/origami,
-          # shared/mxdatagenerator, and shared/stinkytofu. .github holds
-          # this workflow.
+          # The host configure adds in-tree projects from shared/. Checking
+          # out that tree whole keeps a new dependency from failing the lane.
+          # .github holds this workflow. cmake/ is the repo-root module path.
           sparse-checkout: |
             .github
+            cmake
             projects/hipblaslt
             projects/hipblas-common
-            shared/origami
-            shared/mxdatagenerator
-            shared/stinkytofu
+            shared
       - name: Checkout shared SDK installer and GPU cleanup
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -177,11 +175,10 @@ jobs:
         with:
           sparse-checkout: |
             .github
+            cmake
             projects/hipblaslt
             projects/hipblas-common
-            shared/origami
-            shared/mxdatagenerator
-            shared/stinkytofu
+            shared
       - name: Checkout shared SDK installer
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
