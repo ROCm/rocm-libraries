@@ -57,6 +57,7 @@ target_sources(tensilelite-host
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/MasterSolutionLibrary.hpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/MatchingLibrary.hpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/PerformanceMetricTypes.hpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/PersistentLaunchSettings.hpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/PlaceholderLibrary.hpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/PredicateDebugger.hpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/Predicates.hpp"
