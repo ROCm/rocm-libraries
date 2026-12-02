@@ -488,6 +488,16 @@ namespace TensileLite
         virtual std::string description() const;
 
         /**
+         * Create a single, non-transposed 1-by-k times k-by-1 GEMM with packed
+         * operands and scalar C/D. A/B and their compute-input types use
+         * inputType; C/D use outputType. Alpha/beta types are set separately.
+         */
+        static ContractionProblemGemm GEMM_InnerProduct(rocisa::DataType inputType,
+                                                        rocisa::DataType outputType,
+                                                        size_t           k,
+                                                        double           beta);
+
+        /**
         * Create a ContractionProblemGemm representing a batched GEMM, specifying
         * strides between matrices.
         */
@@ -1344,6 +1354,10 @@ namespace TensileLite
                          bool                padScaleTensorFreeDim = true,
                          int                 mxBlockFree           = 1);
 
+        /// Scales per row of an MX scale tensor: K in blocks of mxBlock, padded as
+        /// setMXScaleA and setMXScaleB pad the bound dimension.
+        static size_t mxScaleKBlocks(size_t k, int mxBlock, bool padScaleTensorFreeDim);
+
         rocisa::DataType mxTypeA() const
         {
             return m_mxTypeA;
@@ -1930,11 +1944,11 @@ namespace TensileLite
         ConstantVariant              beta  = static_cast<float>(0);
         std::vector<ConstantVariant> activationArgs;
 
-        std::vector<FusedA2APeerFields> fusedA2APeers;
-        void*                           fusedA2ACounter = nullptr;
-        uint32_t                        fusedA2AMyRank  = 0;
-        uint32_t                        fusedA2ADrain   = 0;
-        void*                           a2aBuf          = nullptr;
+        FusedA2APeerTable fusedA2APeers   = {};
+        void*             fusedA2ACounter = nullptr;
+        uint32_t          fusedA2AMyRank  = 0;
+        uint32_t          fusedA2ADrain   = 0;
+        void*             a2aBuf          = nullptr;
 
         // Workspace
         void* ws = nullptr;
