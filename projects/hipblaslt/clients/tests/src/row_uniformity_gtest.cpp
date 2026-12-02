@@ -2646,10 +2646,14 @@ namespace
     // AMDGPU constructor reads TENSILE_STREAMK_DYNAMIC_GRID (default 6 =
     // k_split_aware), so leaving the field at its post-construction value
     // would take getSKReduction into HipAMDGPU::analyticalHardware and abort.
-    TensileLite::AMDGPU probeHardware()
+    // The processor and CU count default to a 256-CU gfx950; the clustered
+    // Stream-K (PLAV2) cases pass gfx1250, the architecture those kernels ship
+    // for, at the CU counts of the parts they were validated on.
+    TensileLite::AMDGPU probeHardware(
+        TensileLite::AMDGPU::Processor processor    = TensileLite::AMDGPU::Processor::gfx950,
+        int                            computeUnits = 256)
     {
-        auto hardware = TensileLite::AMDGPU(
-            TensileLite::AMDGPU::Processor::gfx950, 256, "row_uniformity_probe");
+        auto hardware = TensileLite::AMDGPU(processor, computeUnits, "row_uniformity_probe");
         hardware.persistentDynamicGrid = 0;
         return hardware;
     }
@@ -4250,5 +4254,184 @@ namespace
             solution->getSKGrid(problem, device, tiles, origami::reduction_t::parallel), 3200u)
             << "parallel never reaches the flags; the bound must not shrink its grid";
     }
+
+    // =======================================================================
+    // Clustered Stream-K (PLAV2) on the host.
+    //
+    // The SplitRegime hardware cases above are the only other coverage of the
+    // clustered path, and they skip on every CI lane without gfx1250 PLAV2
+    // kernels. These cases build a clustered solution on a mock gfx1250 so the
+    // block-level schedule resolveStreamK() reports is checked everywhere.
+    //
+    // The schedule depends on the CU count: the SplitRegime failures showed
+    // up on 96-CU gfx1250 parts and not on 256-CU ones. Every cluster shape is
+    // therefore resolved at both counts. On 96 CUs the shapes that failed
+    // there (1x4, 2x4, 4x4) leave fewer clusters than blocks and fall back to
+    // whole blocks, while on 256 CUs they split K.
+    //
+    // resolveStreamK() reads its clustered fields from
+    // resolvePersistentSettings(), so comparing the two would be circular.
+    // Instead each case checks the prediction against facts that do not come
+    // from that call: the spatial block count worked out from the cluster
+    // shape, the regime the case is meant to sit in, and the library's own
+    // admission gate, uniformSummationOrderSupported().
+    //
+    // Not covered: the parallel-to-tree switch in
+    // resolveClusteredStreamKSettings(). getSKReduction() returns parallel only
+    // under k_split_aware grid selection, which needs analytical (origami)
+    // hardware. probeHardware() forces persistentDynamicGrid = 0, so every
+    // launch here starts, and stays, on tree reduction.
+    // =======================================================================
+
+    struct ClusterCase
+    {
+        const char*       name;
+        int               computeUnits;
+        TensileLite::dim3 clusterDim;
+        // divideUp(32, clusterDim.x) * divideUp(1, clusterDim.y): with the
+        // probe's 128x128 macro tile, 4096x32 is 32x1 tiles, all along M.
+        size_t blocks;
+        // True when K is split across workers; false when the schedule falls
+        // back to one worker per block.
+        bool splits;
+    };
+
+    void PrintTo(const ClusterCase& c, std::ostream* os)
+    {
+        *os << "{name=" << c.name << " computeUnits=" << c.computeUnits
+            << " clusterDim=" << c.clusterDim.x << "x" << c.clusterDim.y << " blocks=" << c.blocks
+            << " splits=" << c.splits << "}";
+    }
+
+    const ClusterCase kClusterCases[] = {
+        // 256 CUs (as on d05-4): every shape splits K.
+        // 1x4 spans N, where there is one tile, so blocks equal tiles; it pins
+        // a shape that failed but cannot tell blocks from tiles on its own.
+        {"Cus256_Cluster1x4", 256, TensileLite::dim3(1, 4, 1), 32, true},
+        {"Cus256_Cluster2x4", 256, TensileLite::dim3(2, 4, 1), 16, true},
+        {"Cus256_Cluster4x4", 256, TensileLite::dim3(4, 4, 1), 8, true},
+        // Clusters along M, where the 32 tiles are, so blocks != tiles.
+        {"Cus256_Cluster2x1", 256, TensileLite::dim3(2, 1, 1), 16, true},
+        {"Cus256_Cluster4x1", 256, TensileLite::dim3(4, 1, 1), 8, true},
+
+        // 96 CUs (as on f19-14). The shapes that failed there leave fewer
+        // clusters than blocks (96/4 = 24 < 32, 96/8 = 12 < 16, 96/16 = 6 < 8),
+        // so the schedule keeps every block whole.
+        {"Cus96_Cluster1x4", 96, TensileLite::dim3(1, 4, 1), 32, false},
+        {"Cus96_Cluster2x4", 96, TensileLite::dim3(2, 4, 1), 16, false},
+        {"Cus96_Cluster4x4", 96, TensileLite::dim3(4, 4, 1), 8, false},
+        // Narrow clusters still leave two clusters per block.
+        {"Cus96_Cluster2x1", 96, TensileLite::dim3(2, 1, 1), 16, true},
+        {"Cus96_Cluster4x1", 96, TensileLite::dim3(4, 1, 1), 8, true},
+    };
+
+    // The probe solution turned into a PLAV2 one: ABI2 persistent loop
+    // arguments with a spatial cluster, as PersistentArgumentLayout_test.cpp
+    // builds them.
+    std::shared_ptr<TensileLite::ContractionSolution>
+        probeClusterSolution(const TensileLite::dim3& clusterDim)
+    {
+        auto solution                                           = probeSolution();
+        solution->sizeMapping.clusterDim                        = clusterDim;
+        solution->sizeMapping.workspaceSizePerElemC             = 4;
+        solution->internalArgsSupport.version                   = 3;
+        solution->internalArgsSupport.persistentLoopArgsVersion = 2;
+        return solution;
+    }
+
+    // The SplitRegime_4096x32x10240 shape.
+    TensileLite::ContractionProblemGemm probeClusterProblem(size_t workspaceBytes)
+    {
+        auto problem = TensileLite::ContractionProblemGemm::GEMM(
+            false, false, 4096, 32, 10240, 4096, 10240, 4096, 0.0, false, 1);
+        problem.setComputeInputTypeA(rocisa::DataType::Float);
+        problem.setComputeInputTypeB(rocisa::DataType::Float);
+        problem.setParams().setUniformSummationOrder(1);
+        problem.setWorkspaceSize(workspaceBytes);
+        return problem;
+    }
+
+    class RowUniformityPLAV2Host_pre_checkin : public ::testing::TestWithParam<ClusterCase>
+    {
+    };
+
+    // With unlimited workspace the CU count alone decides the regime: a real
+    // K-split over spatial blocks (the regime the gate newly admits, and the
+    // one #16413 fixed), or whole blocks when there are fewer clusters than
+    // blocks.
+    TEST_P(RowUniformityPLAV2Host_pre_checkin, ResolvesRegimeAndMatchesGate)
+    {
+        const ClusterCase& c = GetParam();
+        const auto hardware  = probeHardware(TensileLite::AMDGPU::Processor::gfx1250, c.computeUnits);
+        const auto solution  = probeClusterSolution(c.clusterDim);
+        const auto problem   = probeClusterProblem(std::numeric_limits<size_t>::max());
+
+        ASSERT_TRUE(solution->usesStreamKSpatialCluster());
+        ASSERT_EQ(problem.getNumTiles(solution->sizeMapping, 1), 32u);
+
+        const auto launch   = solution->resolvePersistentSettings(problem, hardware);
+        const auto resolved = resolveStreamK(*solution, problem, hardware);
+
+        // Spatial blocks, not tiles, are what the clustered schedule splits.
+        EXPECT_EQ(resolved.tiles, c.blocks);
+
+        // Pin the regime so the case cannot quietly drift into another one.
+        EXPECT_EQ(launch.reduction, origami::reduction_t::tree)
+            << "the mock cannot reach parallel reduction; see the section comment";
+        EXPECT_EQ(launch.clusterSchedule.wholeBlocksOnly, !c.splits)
+            << "fallbackReason=" << launch.clusterSchedule.fallbackReason;
+        EXPECT_EQ(resolved.newlyAdmitted, c.splits)
+            << "blocks=" << resolved.tiles << " grid=" << resolved.grid
+            << " skTiles=" << resolved.split.args.skTiles;
+        if(!c.splits)
+        {
+            EXPECT_LT(resolved.grid, c.blocks) << "fewer clusters than blocks";
+            EXPECT_EQ(resolved.split.args.skTiles, 0u);
+        }
+        EXPECT_TRUE(resolved.rowUniform);
+
+        // Consistency check only: under uniform summation order the gate
+        // admits every case here. The block counts and regime checks above
+        // are what catch a wrong prediction.
+        EXPECT_EQ(resolved.rowUniform, solution->uniformSummationOrderSupported(problem, hardware));
+    }
+
+    // A workspace too small for the partials leaves every block whole. Where
+    // the schedule would have split K, that is
+    // wholeBlocks("insufficient-workspace"): the grid drops to the block count
+    // and the split empties. Where it already kept blocks whole, the workspace
+    // is never consulted. Either way nothing is newly admitted.
+    TEST_P(RowUniformityPLAV2Host_pre_checkin, InsufficientWorkspaceKeepsBlocksWhole)
+    {
+        const ClusterCase& c = GetParam();
+        const auto hardware  = probeHardware(TensileLite::AMDGPU::Processor::gfx1250, c.computeUnits);
+        const auto solution  = probeClusterSolution(c.clusterDim);
+        const auto problem   = probeClusterProblem(1);
+
+        ASSERT_TRUE(solution->usesStreamKSpatialCluster());
+
+        const auto launch   = solution->resolvePersistentSettings(problem, hardware);
+        const auto resolved = resolveStreamK(*solution, problem, hardware);
+
+        ASSERT_TRUE(launch.clusterSchedule.wholeBlocksOnly);
+        if(c.splits)
+        {
+            EXPECT_EQ(launch.clusterSchedule.fallbackReason, "insufficient-workspace");
+            EXPECT_EQ(resolved.grid, c.blocks);
+        }
+
+        EXPECT_EQ(resolved.tiles, c.blocks);
+        EXPECT_LE(resolved.grid, c.blocks);
+        EXPECT_EQ(resolved.split.args.skTiles, 0u);
+        EXPECT_FALSE(resolved.newlyAdmitted);
+        EXPECT_EQ(resolved.rowUniform, solution->uniformSummationOrderSupported(problem, hardware));
+    }
+
+    INSTANTIATE_TEST_SUITE_P(RowUniformity,
+                             RowUniformityPLAV2Host_pre_checkin,
+                             ::testing::ValuesIn(kClusterCases),
+                             [](const ::testing::TestParamInfo<ClusterCase>& info) {
+                                 return std::string(info.param.name);
+                             });
 
 } // namespace
