@@ -191,7 +191,7 @@ TEST(TestMxMatmulParams, TransposeInferenceColMajorB)
 // hipBLASLt writes C row-major only; a column-major C is declined at construction.
 TEST(TestMxMatmulParams, ThrowsOnColumnMajorOutput)
 {
-    auto fb = createValidMxMatmulGraph(
+    const auto fb = createValidMxMatmulGraph(
         {32, 128}, {1, 32}, {128, 32}, {32, 1}, {32, 32}, {1, 32}, {32, 4}, {4, 32});
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     const auto attrs = getMxNodeAttrs(graph);
