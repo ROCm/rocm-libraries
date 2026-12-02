@@ -130,6 +130,14 @@ def expr_names(text):
     }
 
 
+def shown(path, start):
+    """`path` relative to `start`, or absolute where it cannot be (Windows, another drive)."""
+    try:
+        return os.path.relpath(path, start)
+    except ValueError:
+        return os.path.abspath(path)
+
+
 def check_operations(root):
     sys.path.insert(0, HERE)
     from jitkc_run import ops  # noqa: E402
@@ -159,7 +167,7 @@ def check_operations(root):
                         % (
                             rel,
                             name,
-                            os.path.relpath(library[name], os.path.dirname(root)),
+                            shown(library[name], os.path.dirname(root)),
                             stem,
                             ops.SUFFIX,
                         )

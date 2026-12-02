@@ -6,6 +6,12 @@ if(NOT JITKC_HIP_LIB)
   return()
 endif()
 enable_language(C)
+if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+  # HIP's headers are not C under cl.exe (amd_hip_vector_types.h declares templates when _MSC_VER is set and
+  # __has_attribute is not); clang-cl compiles them as C.
+  message(STATUS "jitkc: the C API example needs a C compiler HIP's headers support (clang-cl, not cl); not built")
+  return()
+endif()
 
 add_executable(jitkc_example_c_api_vecadd c_api_vecadd/main.c)
 set_target_properties(jitkc_example_c_api_vecadd PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)

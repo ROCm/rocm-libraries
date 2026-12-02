@@ -490,7 +490,8 @@ def cli(build):
         .read()
         .replace("kernel: vadd", "kernel: nosuch")
     )
-    open(os.path.join(specdir, "nosuch.jitkc"), "w").write(src)
+    # Kernel files are LF (part of the content key); text mode would write CRLF on Windows.
+    open(os.path.join(specdir, "nosuch.jitkc"), "w", newline="\n").write(src)
     d["kernel"] = "nosuch.jitkc"
     json.dump(d, open(os.path.join(specdir, "nosuch.jitkcd.json"), "w"))
     try:

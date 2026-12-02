@@ -746,7 +746,7 @@ int bAtomic(jkl_State* l)
         {"fmax", RmwOp::F_MAX},
         {"fmin", RmwOp::F_MIN},
     });
-    const auto* found = std::ranges::find_if(NAMES, [&](const auto& n) { return o == n.first; });
+    const auto found = std::ranges::find_if(NAMES, [&](const auto& n) { return o == n.first; });
     if(found == NAMES.end())
     {
         return jklL_error(l,

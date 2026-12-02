@@ -83,7 +83,8 @@ if(Python3_FOUND)
   endif()
   add_test(NAME jitkc_client_no_llvm COMMAND ${Python3_EXECUTABLE} ${_B}/tests/worker/check_no_llvm.py $<TARGET_FILE:jitkc> ${_readobj})
   set_tests_properties(jitkc_client_no_llvm PROPERTIES LABELS "nogpu;worker" TIMEOUT 60)
-  # jitkc-worker and jitkc: the LLVM C API (shared) and comgr only; no LLD, no LLVM C++ symbol.
+  # jitkc-worker and jitkc: comgr and the LLVM C API only (Linux: libLLVM.so, no LLVM C++ symbol; Windows: LLVM
+  # linked statically, no LLVM DLL); no LLD.
   add_test(NAME jitkc_worker_linkage COMMAND ${Python3_EXECUTABLE} ${_B}/tests/worker/check_no_llvm.py --compiler
                                            $<TARGET_FILE:jitkc-worker> $<TARGET_FILE:jitkc_cli> ${_readobj})
   set_tests_properties(jitkc_worker_linkage PROPERTIES LABELS "nogpu;worker" TIMEOUT 60)

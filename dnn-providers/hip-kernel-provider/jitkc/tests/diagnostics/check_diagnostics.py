@@ -442,7 +442,8 @@ def check_modules(build, tmp, check, expect):
         False,
         None,
         "module 'std.shadowtest' not found",
-        "/std/shadowtest.lua",
+        # the module root searched, in native form
+        os.path.join(os.sep + "std", "shadowtest.lua"),
     )
     expect(
         "modules: std.wmma require",

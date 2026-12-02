@@ -38,41 +38,112 @@ if(NOT TARGET nlohmann_json::nlohmann_json)
   add_library(nlohmann_json::nlohmann_json ALIAS nlohmann_json)
 endif()
 
-# The code generator's two libraries, both from the ROCm SDK and both linked dynamically:
-# - LLVM, through its C API only (llvm-c/*; no LLVM C++ API anywhere in jitkc). Linux: libLLVM.so,
-#   the SDK's LLVM shared library. Windows: LLVM-C.dll (import library LLVM-C.lib), which exports
-#   exactly the C API.
-# - amd_comgr, for the final link only (relocatable -> executable code object; lld runs inside comgr).
-# No LLD library and no static LLVM component library is linked: tests/worker/check_no_llvm.py --compiler
-# checks jitkc-worker and jitkc.
+# The code generator's two libraries, both from the ROCm SDK:
+# - LLVM, through its C API only (llvm-c/*; no LLVM C++ API anywhere in jitkc). Linux: libLLVM.so, the SDK's
+#   LLVM shared library. Windows: the SDK's static LLVM component libraries (the Windows SDK ships no LLVM DLL),
+#   linked into jitkc-worker and jitkc, which then each carry their own copy of LLVM.
+# - amd_comgr, a shared library, for the final link only (relocatable -> executable code object; lld runs
+#   inside comgr).
+# No LLD library is linked, and on Linux no static LLVM component library: tests/worker/check_no_llvm.py
+# --compiler checks jitkc-worker and jitkc.
 # With ROCM_PATH set, both come from that SDK only (NO_DEFAULT_PATH: a system LLVM never mixes in). With an
 # empty ROCM_PATH (TheRock configures its hosts with -DROCM_PATH= and its prefixes on CMAKE_PREFIX_PATH), CMake's
-# own search finds them: <prefix>/lib/llvm/lib for LLVM (or LLVM_DIR's library directory), amd_comgr's
-# package config for comgr.
-if(WIN32)
-  set(_jitkc_llvm_names LLVM-C)
-  set(_jitkc_llvm_rocm_dirs ${ROCM_PATH}/lib/llvm/lib ${ROCM_PATH}/lib)
-else()
-  set(_jitkc_llvm_names libLLVM.so LLVM)
-  set(_jitkc_llvm_rocm_dirs ${ROCM_PATH}/lib/llvm/lib)
-endif()
+# own search finds them: <prefix>/lib/llvm for LLVM (or LLVM_DIR), amd_comgr's package config for comgr.
 if(ROCM_PATH)
-  find_library(JITKC_LLVM_LIB NAMES ${_jitkc_llvm_names} PATHS ${_jitkc_llvm_rocm_dirs} NO_DEFAULT_PATH REQUIRED)
   find_package(amd_comgr CONFIG REQUIRED PATHS ${ROCM_PATH}/lib/cmake/amd_comgr ${ROCM_PATH} NO_DEFAULT_PATH)
 else()
-  set(_jitkc_llvm_hints)
-  if(LLVM_DIR)
-    # <llvm>/lib/cmake/llvm -> <llvm>/lib
-    get_filename_component(_jitkc_llvm_hints "${LLVM_DIR}/../.." ABSOLUTE)
-  endif()
-  find_library(JITKC_LLVM_LIB NAMES ${_jitkc_llvm_names} HINTS ${_jitkc_llvm_hints}
-               PATH_SUFFIXES llvm/lib REQUIRED)
   find_package(amd_comgr CONFIG REQUIRED)
 endif()
-# The LLVM C API headers of the library found: <llvm>/include beside <llvm>/lib.
-get_filename_component(_jitkc_llvm_libdir "${JITKC_LLVM_LIB}" DIRECTORY)
-get_filename_component(JITKC_LLVM_INCLUDE_DIR "${_jitkc_llvm_libdir}/../include" ABSOLUTE)
-message(STATUS "jitkc: LLVM ${JITKC_LLVM_LIB}, comgr ${amd_comgr_DIR}")
+if(WIN32)
+  # The SDK's LLVM is a Release build on the release DLL C runtime (/MD, _ITERATOR_DEBUG_LEVEL=0), which its
+  # objects enforce with /FAILIFMISMATCH: anything that links it must use that runtime.
+  set(_jitkc_crt "${CMAKE_MSVC_RUNTIME_LIBRARY}")
+  if(NOT _jitkc_crt OR _jitkc_crt MATCHES "\\$<")
+    # CMake's default (MultiThreaded$<$<CONFIG:Debug>:Debug>DLL): a debug runtime in Debug only.
+    set(_jitkc_crt "MultiThreadedDLL")
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+      set(_jitkc_crt "MultiThreadedDebugDLL")
+    endif()
+  endif()
+  if(NOT _jitkc_crt STREQUAL "MultiThreadedDLL")
+    message(FATAL_ERROR "jitkc on Windows links the ROCm SDK's static LLVM libraries, built on the release DLL "
+                        "C runtime (/MD); this build uses ${_jitkc_crt}. Configure a Release or RelWithDebInfo "
+                        "build, without a debug or static CMAKE_MSVC_RUNTIME_LIBRARY.")
+  endif()
+  # LLVM is built with zlib and zstd: LLVMSupport links ZLIB::ZLIB and zstd::libzstd_static, which the SDK's LLVM
+  # package does not define. They are TheRock's static Windows sysdeps, <rocm>/lib/rocm_sysdeps, found here before
+  # LLVM's own (silent once disabled) lookups of them run.
+  if(ROCM_PATH)
+    set(_jitkc_sysdeps_search PATHS ${ROCM_PATH}/lib/rocm_sysdeps NO_DEFAULT_PATH)
+  else()
+    set(_jitkc_sysdeps_search PATH_SUFFIXES lib/rocm_sysdeps)
+  endif()
+  find_package(ZLIB CONFIG ${_jitkc_sysdeps_search})
+  find_package(zstd CONFIG ${_jitkc_sysdeps_search})
+  if(NOT TARGET ZLIB::ZLIB OR NOT TARGET zstd::libzstd_static)
+    message(FATAL_ERROR "jitkc on Windows links LLVM statically, and LLVM needs TheRock's static zlib and zstd "
+                        "(ZLIB::ZLIB, zstd::libzstd_static). They were not found under "
+                        "${ROCM_PATH}/lib/rocm_sysdeps: use a TheRock SDK that includes its sysdeps (the Python "
+                        "wheels do not), or pass -DZLIB_DIR=<rocm_sysdeps>/lib/cmake/ZLIB and "
+                        "-Dzstd_DIR=<rocm_sysdeps>/lib/cmake/zstd.")
+  endif()
+  set(CMAKE_DISABLE_FIND_PACKAGE_ZLIB TRUE)
+  set(CMAKE_DISABLE_FIND_PACKAGE_zstd TRUE)
+  if(ROCM_PATH)
+    find_package(LLVM CONFIG REQUIRED PATHS ${ROCM_PATH}/lib/llvm/lib/cmake/llvm NO_DEFAULT_PATH)
+  else()
+    find_package(LLVM CONFIG REQUIRED PATH_SUFFIXES lib/llvm/lib/cmake/llvm)
+  endif()
+  unset(CMAKE_DISABLE_FIND_PACKAGE_ZLIB)
+  unset(CMAKE_DISABLE_FIND_PACKAGE_zstd)
+  # LLVMDebugInfoPDB names the DIA SDK by its absolute path on the machine that built LLVM; jitkc uses nothing
+  # from it.
+  get_target_property(_jitkc_pdb_deps LLVMDebugInfoPDB INTERFACE_LINK_LIBRARIES)
+  list(FILTER _jitkc_pdb_deps EXCLUDE REGEX "diaguids\\.lib$")
+  set_target_properties(LLVMDebugInfoPDB PROPERTIES INTERFACE_LINK_LIBRARIES "${_jitkc_pdb_deps}")
+  # The components behind the llvm-c headers jitkc includes, and the AMDGPU target it initializes.
+  llvm_map_components_to_libnames(JITKC_LLVM_LIBS Core Analysis BitReader BitWriter Passes Target Support AMDGPU)
+  set(JITKC_LLVM_INCLUDE_DIR ${LLVM_INCLUDE_DIRS})
+  # The LLVM build id in the content key (codegen/toolchain.cpp, llvmIdentity): a digest of the SDK's LLVM
+  # component libraries, so it names the LLVM linked rather than the executable holding it. Recomputed only
+  # when a library's size or time changes (hashing them all takes seconds).
+  file(GLOB _jitkc_llvm_archives "${LLVM_LIBRARY_DIR}/LLVM*.lib")
+  set(_jitkc_llvm_stamp "")
+  foreach(_f IN LISTS _jitkc_llvm_archives)
+    file(SIZE "${_f}" _size)
+    file(TIMESTAMP "${_f}" _time "%s" UTC)
+    string(APPEND _jitkc_llvm_stamp "${_f}:${_size}:${_time};")
+  endforeach()
+  if(NOT _jitkc_llvm_stamp STREQUAL "${_JITKC_LLVM_STATIC_STAMP}")
+    set(_jitkc_llvm_digests "")
+    foreach(_f IN LISTS _jitkc_llvm_archives)
+      file(SHA256 "${_f}" _digest)
+      string(APPEND _jitkc_llvm_digests "${_digest}")
+    endforeach()
+    string(SHA256 _jitkc_llvm_digest "${_jitkc_llvm_digests}")
+    string(SUBSTRING "${_jitkc_llvm_digest}" 0 40 _jitkc_llvm_digest)
+    set(_JITKC_LLVM_STATIC_ID "lib-sha256 ${_jitkc_llvm_digest}" CACHE INTERNAL "jitkc: digest of the LLVM libraries")
+    set(_JITKC_LLVM_STATIC_STAMP "${_jitkc_llvm_stamp}" CACHE INTERNAL "jitkc: what _JITKC_LLVM_STATIC_ID covers")
+  endif()
+  set(_jitkc_llvm_found "${LLVM_PACKAGE_VERSION} static (${LLVM_DIR}; ${_JITKC_LLVM_STATIC_ID})")
+else()
+  if(ROCM_PATH)
+    find_library(JITKC_LLVM_LIB NAMES libLLVM.so LLVM PATHS ${ROCM_PATH}/lib/llvm/lib NO_DEFAULT_PATH REQUIRED)
+  else()
+    set(_jitkc_llvm_hints)
+    if(LLVM_DIR)
+      # <llvm>/lib/cmake/llvm -> <llvm>/lib
+      get_filename_component(_jitkc_llvm_hints "${LLVM_DIR}/../.." ABSOLUTE)
+    endif()
+    find_library(JITKC_LLVM_LIB NAMES libLLVM.so LLVM HINTS ${_jitkc_llvm_hints} PATH_SUFFIXES llvm/lib REQUIRED)
+  endif()
+  set(JITKC_LLVM_LIBS ${JITKC_LLVM_LIB})
+  # The LLVM C API headers of the library found: <llvm>/include beside <llvm>/lib.
+  get_filename_component(_jitkc_llvm_libdir "${JITKC_LLVM_LIB}" DIRECTORY)
+  get_filename_component(JITKC_LLVM_INCLUDE_DIR "${_jitkc_llvm_libdir}/../include" ABSOLUTE)
+  set(_jitkc_llvm_found "${JITKC_LLVM_LIB}")
+endif()
+message(STATUS "jitkc: LLVM ${_jitkc_llvm_found}, comgr ${amd_comgr_DIR}")
 
 # Two static libraries (every compile runs in the jitkc-worker process):
 # - jitkc_client: the C API (compile client, worker pool, launch helpers, in-process caches,
@@ -169,8 +240,12 @@ endif()
 if(JITKC_DEV_STD_DIR)
   target_compile_definitions(jitkc_client PRIVATE JITKC_DEV_STD_DIR="${CMAKE_CURRENT_SOURCE_DIR}/std")
 endif()
-target_link_libraries(jitkc_compiler PUBLIC jitkc_client ${JITKC_LLVM_LIB} amd_comgr)
+target_link_libraries(jitkc_compiler PUBLIC jitkc_client ${JITKC_LLVM_LIBS} amd_comgr)
 target_link_libraries(jitkc_compiler PUBLIC jitkc_jkl)
+if(WIN32)
+  set_property(SOURCE src/codegen/toolchain.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+               "JITKC_LLVM_STATIC_ID=\"${_JITKC_LLVM_STATIC_ID}\"")
+endif()
 set_target_properties(jitkc_compiler PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
 # libjitkc: the C API over jitkc_client only. No LLVM, no comgr, no interpreter: checked by the
@@ -206,9 +281,10 @@ endif()
 #   $ORIGIN-relative ones for an install into the SDK's own prefix (worker in <prefix>/lib, libLLVM in
 #   <prefix>/lib/llvm/lib, comgr in <prefix>/lib). jitkc_set_install_rpath(<target> <install dir>) does
 #   it for any other install directory (the HKP plugin directory).
-# - Windows: the DLLs in JITKC_WORKER_DLLS are delay-loaded and loaded at worker start by absolute path
-#   from the worker's directory, then <sdk>\bin and <sdk>\lib\llvm\bin of JITKC_ROCM_PATH / ROCM_PATH /
-#   HIP_PATH / the ROCM_PATH configured here (proc::loadWorkerLibraries), with PATH out of the search.
+# - Windows: comgr, the code generator's one DLL (LLVM is linked statically), is delay-loaded and loaded at
+#   worker start by absolute path from the worker's directory, then <sdk>\bin and <sdk>\lib\llvm\bin of
+#   JITKC_ROCM_PATH / ROCM_PATH / HIP_PATH / the ROCM_PATH configured here (proc::loadWorkerLibraries), with
+#   PATH out of the search.
 function(jitkc_set_install_rpath target install_dir)
   if(WIN32 OR APPLE)
     return()
@@ -229,25 +305,19 @@ function(jitkc_set_install_rpath target install_dir)
   list(REMOVE_DUPLICATES _rp)
   set_target_properties(${target} PROPERTIES INSTALL_RPATH "${_rp}" INSTALL_RPATH_USE_LINK_PATH TRUE)
 endfunction()
-# Exactly the DLLs jitkc_compiler imports: comgr (the final link) and LLVM-C (JITKC_LLVM_LIB).
-set(JITKC_WORKER_DLLS "amd_comgr.dll;LLVM-C.dll" CACHE STRING
-    "Windows: DLLs jitkc-worker delay-loads and loads by absolute path at start (beside the worker, else the SDK's bin dirs)")
 if(WIN32)
   target_compile_definitions(jitkc_client PRIVATE JITKC_DEFAULT_ROCM_PATH="${ROCM_PATH}")
 endif()
-# On Windows, makes the worker load LLVM-C and comgr by absolute path (delay-loaded DLLs).
+# On Windows, makes the worker load comgr by absolute path (a delay-loaded DLL). Its name comes from the
+# amd_comgr package: SDKs version it (amd_comgr0713.dll).
 function(jitkc_worker_dll_loading target)
   if(NOT WIN32)
     return()
   endif()
-  list(JOIN JITKC_WORKER_DLLS "," _defs)
-  target_compile_definitions(${target} PRIVATE "JITKC_WORKER_DLLS=\"${_defs}\"")
+  target_compile_definitions(${target} PRIVATE "JITKC_WORKER_DLLS=\"$<TARGET_FILE_NAME:amd_comgr>\"")
   if(MSVC)
-    foreach(_dll ${JITKC_WORKER_DLLS})
-      # A DLL the worker does not import only draws LNK4199; one it imports is bound at first call,
-      # after loadWorkerLibraries has loaded it by absolute path.
-      target_link_options(${target} PRIVATE "/DELAYLOAD:${_dll}")
-    endforeach()
+    # Bound at first call, after loadWorkerLibraries has loaded it by absolute path.
+    target_link_options(${target} PRIVATE "/DELAYLOAD:$<TARGET_FILE_NAME:amd_comgr>")
     target_link_libraries(${target} PRIVATE delayimp)
   endif()
 endfunction()
@@ -359,7 +429,7 @@ add_executable(jitkc_robust_concurrency EXCLUDE_FROM_ALL tests/robust/concurrenc
 target_link_libraries(jitkc_robust_concurrency PRIVATE jitkc Threads::Threads)
 #   ninja jitkc_robust_option_isolation && jitkc_robust_option_isolation <kernels-dir>
 add_executable(jitkc_robust_option_isolation EXCLUDE_FROM_ALL tests/robust/option_isolation.cpp)
-target_link_libraries(jitkc_robust_option_isolation PRIVATE jitkc ${JITKC_LLVM_LIB})
+target_link_libraries(jitkc_robust_option_isolation PRIVATE jitkc ${JITKC_LLVM_LIBS})
 target_include_directories(jitkc_robust_option_isolation SYSTEM PRIVATE ${JITKC_LLVM_INCLUDE_DIR})
 if(Python3_FOUND)
   set(_jitkc_robust ${CMAKE_CURRENT_SOURCE_DIR}/tests/robust)
@@ -386,6 +456,14 @@ if(JITKC_BUILD_TESTS)
   add_executable(jitkc_test_worker tests/worker/test_worker.cpp)
   target_link_libraries(jitkc_test_worker PRIVATE jitkc_compiler)
   add_dependencies(jitkc_test_worker jitkc-worker jitkc-worker-testfaults)
+  if(WIN32)
+    # The test compiles in process too, importing comgr: Windows looks for it in the executable's directory
+    # before System32, where the AMD driver installs an older amd_comgr.dll of the same name.
+    add_custom_command(TARGET jitkc_test_worker POST_BUILD
+                       COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:amd_comgr>
+                               $<TARGET_FILE_DIR:jitkc_test_worker>
+                       COMMENT "Copying the SDK's comgr beside jitkc_test_worker")
+  endif()
   # jitkc-std byte-identity harness, tier 1 (CPU only): front end to BIR, no LLVM (tests/std/bir_dump.cpp).
   add_executable(jitkc_bir_dump tests/std/bir_dump.cpp)
   target_link_libraries(jitkc_bir_dump PRIVATE jitkc_compiler)

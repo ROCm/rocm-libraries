@@ -7,9 +7,10 @@ executables use LLVM through its C API only.
   check_no_llvm.py <libjitkc.so | jitkc.dll> [--readobj llvm-readobj]
   check_no_llvm.py --compiler <jitkc-worker> [<jitkc> ...] [--readobj llvm-readobj]
 
---compiler: each executable links the LLVM shared library (libLLVM on Linux, LLVM-C.dll on Windows) and comgr,
-and no LLD, clang or LLVM component library; on Linux it also references no LLVM / lld C++ symbol (only LLVM*
-C functions and amd_comgr_*) and defines no LLVM / lld code.
+--compiler: on Linux each executable links the LLVM shared library (libLLVM) and comgr, and no LLD, clang or
+LLVM component library; it also references no LLVM / lld C++ symbol (only LLVM* C functions and amd_comgr_*)
+and defines no LLVM / lld code. On Windows, where the SDK ships LLVM only as static libraries, each executable
+links LLVM statically: it imports comgr and no LLVM, LLD or clang DLL.
 
 Linux (readelf, ldd, nm): no libLLVM / lld / comgr / HIP runtime in its DT_NEEDED or ldd closure, no LLVM / lld /
 kernel-language interpreter (jkl) symbol referenced or defined, and only the C API (jitkc[A-Z]*) exported.
@@ -120,7 +121,9 @@ def check_coff(lib, readobj):
         print("FAIL: jitkc.dll imports a GPU runtime: " + " ".join(bad))
         fail = True
     syms = re.findall(r"^\s*Symbol:\s*(\S+)", text, re.M)
-    und = [s for s in syms if re.search(r"llvm|lld|jkl_", s, re.I)]
+    # Case-sensitive: LLVM C functions (LLVM*), mangled LLVM / lld C++ names (@llvm@, @lld@), the kernel-language
+    # interpreter (jkl_*); not Windows names such as AddDllDirectory.
+    und = [s for s in syms if re.search(r"^LLVM|llvm|lld|jkl_", s)]
     print("imported LLVM/lld/jkl symbols: %d" % len(und))
     if und:
         print("FAIL: LLVM symbols imported: " + " ".join(und[:10]))
@@ -200,21 +203,12 @@ def check_compiler_coff(exe, readobj):
     fail = False
     text = sh([readobj, "--coff-imports", exe])
     dlls = re.findall(r"^\s*Name:\s*(\S+\.dll)\s*$", text, re.M | re.I)
-    print("== %s imports: %s" % (exe, " ".join(dlls)))
-    llvmish = [d for d in dlls if re.search(r"llvm|lld|clang|comgr", d, re.I)]
-    if not any(re.fullmatch(r"LLVM-C\.dll", d, re.I) for d in dlls):
-        print("FAIL: LLVM-C.dll is not imported")
-        fail = True
+    print("== %s (%d bytes) imports: %s" % (exe, os.path.getsize(exe), " ".join(dlls)))
     if not any(re.match(r"amd_comgr", d, re.I) for d in dlls):
         print("FAIL: comgr is not imported")
         fail = True
-    if bad := [
-        d
-        for d in llvmish
-        if not re.fullmatch(r"LLVM-C\.dll", d, re.I)
-        and not re.match(r"amd_comgr", d, re.I)
-    ]:
-        print("FAIL: imports another LLVM, LLD or clang DLL: " + " ".join(bad))
+    if bad := [d for d in dlls if re.search(r"llvm|lld|clang", d, re.I)]:
+        print("FAIL: imports an LLVM, LLD or clang DLL: " + " ".join(bad))
         fail = True
     return fail
 

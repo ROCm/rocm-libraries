@@ -252,8 +252,16 @@ const std::string& llvmIdentity()
         unsigned min = 0;
         unsigned pat = 0;
         LLVMGetVersion(&maj, &min, &pat);
-        return std::to_string(maj) + "." + std::to_string(min) + "." + std::to_string(pat) + " ("
+        return std::to_string(maj) + "." + std::to_string(min) + "." + std::to_string(pat)
+               + " ("
+#if defined(JITKC_LLVM_STATIC_ID)
+               // Linked statically (Windows): the identity of the LLVM libraries the build linked, not of
+               // the executable that now holds them (which changes on every relink, and differs between
+               // jitkc-worker and jitkc).
+               + std::string(JITKC_LLVM_STATIC_ID) + ")";
+#else
                + libraryBuildId(reinterpret_cast<const void*>(&LLVMGetVersion)) + ")";
+#endif
     }();
     return s_v;
 }
@@ -262,7 +270,7 @@ bool comgrSharesLlvm()
 {
     static const bool s_shared = [] {
 #if defined(_WIN32)
-        return false; // amd_comgr carries its own (static) LLVM; LLVM-C.dll is a separate copy
+        return false; // amd_comgr carries its own (static) LLVM; jitkc links a separate static copy
 #else
         // dlsym on comgr's own handle searches comgr and its dependencies: the LLVM C function it
         // resolves to is this process's only if comgr runs on the same LLVM library.

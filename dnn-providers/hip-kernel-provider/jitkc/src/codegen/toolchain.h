@@ -24,12 +24,13 @@ void pinComgrEnvironment();
 // "comgr <major>.<minor> (<library build id>)". Part of the toolchain identity in every content key.
 const std::string& comgrIdentity();
 
-// "<major>.<minor>.<patch> (<library build id>)" of the LLVM library the code generator calls.
+// "<major>.<minor>.<patch> (<library build id>)" of the LLVM library the code generator calls; with LLVM
+// linked statically (Windows), the build id is a digest of the LLVM libraries linked (JITKC_LLVM_STATIC_ID).
 const std::string& llvmIdentity();
 
 // True when comgr runs on this process's LLVM library (libamd_comgr.so depends on libLLVM.so, as in
-// TheRock's LLVM 23 Linux SDKs) rather than its own copy (Windows, where amd_comgr links LLVM statically
-// beside LLVM-C.dll; TheRock's LLVM 24 Linux SDKs, whose libamd_comgr.so links LLVM statically). comgr
+// TheRock's LLVM 23 Linux SDKs) rather than its own copy (Windows, where amd_comgr and jitkc each link LLVM
+// statically; TheRock's LLVM 24 Linux SDKs, whose libamd_comgr.so links LLVM statically). comgr
 // resets every LLVM option to its default before each job it runs, so on a shared library a link
 // also clears the options an earlier compile applied. The compile worker does not depend on this
 // (it exits after any compile that applied options); in-process test tools use it to know whether
