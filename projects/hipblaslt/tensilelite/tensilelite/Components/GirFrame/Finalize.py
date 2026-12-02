@@ -10,16 +10,40 @@ program order over the span StinkyTofu analyses and splits that span into the ba
 StinkyTofu's CFGBuilderPass makes: a block starts at every label and after every branch. It numbers
 the actions densely in program order, copies of one provisional action in different blocks being
 different actions, and gives every action of a block the block's first action as its anchor.
+
+The frame follows the swaps the recorder marked. Each stream of each operand's LDS address is a
+generation of `numLDSBlk` buffers, and its phase on entering a block is the number of its swaps
+control has run through, so a phase is what the hardware address says on every path. The tokens
+were chosen along the program-order path to a block, its reference path (`referencePredecessors`),
+so an access names its token as a delta from the swaps on that path, its block's text frame. Every
+anchor transition carries a relative incoming of the swaps in the block it leaves, and is declared
+as an edge.
+
 `LegacyFrame.install` hands the contract to StinkyTofu; for a kernel written without the loop model
 it is the only caller of `setGirFrameContract`.
 """
 
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
-from .Recorder import GirFrameCheckError
+from .Recorder import (OPERANDS, READ_STREAM, SWAP, TENSOR_STREAM, WRITE_STREAM,
+                       GirFrameCheckError)
+
+#: Generation ids follow the operands, then these streams.
+STREAMS = (READ_STREAM, TENSOR_STREAM, WRITE_STREAM)
 
 
-@dataclass
+class Generation(NamedTuple):
+    """One stream of one operand's LDS address, rotating through `ring` buffers; `entry` is its
+    phase where control enters the loop."""
+    id: int
+    operand: str
+    stream: str
+    ring: int
+    entry: int = 0
+
+
+@dataclass(eq=False)
 class Block:
     """One basic block of the analysed span, as StinkyTofu's CFGBuilderPass makes it."""
     index: int
@@ -27,6 +51,7 @@ class Block:
     instructions: list = field(default_factory=list)
     #: (action id, provisional id) of each stamped instruction, in program order.
     actions: list = field(default_factory=list)
+    successors: list = field(default_factory=list, repr=False)
 
     @property
     def anchor(self):
@@ -36,16 +61,29 @@ class Block:
 
 @dataclass
 class LegacyFrame:
-    """The blocks and actions of a recorded kernel's analysed span."""
+    """The blocks, actions and frame contract of a recorded kernel's analysed span."""
     kernelName: str
     blocks: list
     #: action id -> (its ActionRecord, its block).
     actions: dict
+    #: (operand, stream) -> Generation.
+    generations: dict = field(default_factory=dict)
+    #: (destination anchor, source anchor, generation id, phase advance); all relative.
+    incomings: list = field(default_factory=list)
+    #: (source anchor, destination anchor, crosses a back edge): every anchor transition.
+    edges: list = field(default_factory=list)
 
     def install(self, stModule):
         """Hand the contract to StinkyTofu."""
         from rocisa import GirFrameContract
-        stModule.setGirFrameContract(GirFrameContract())
+        contract = GirFrameContract()
+        for generation in sorted(self.generations.values()):
+            contract.addGeneration(id=generation.id, ring=generation.ring, entry=generation.entry)
+        for destination, source, gen, value in self.incomings:
+            contract.addIncoming(dst=destination, src=source, gen=gen, value=value, relative=True)
+        for source, destination, back in self.edges:
+            contract.addEdge(src=source, dst=destination, back=back)
+        stModule.setGirFrameContract(contract)
 
 
 def _walk(item, names=()):
@@ -92,10 +130,31 @@ def branchTarget(inst):
     return inst.labelName or getattr(inst, "longBranchLabel", "")
 
 
+def isBranch(inst):
+    """Whether `inst` ends a block. A call (s_swappc_b64) lowers to no branch, so control runs on
+    past it."""
+    from rocisa.instruction import BranchInstruction, SSwapPCB64
+    return isinstance(inst, BranchInstruction) and not isinstance(inst, SSwapPCB64)
+
+
+def fallsThrough(inst):
+    """Whether control can reach the next block after `inst`, the last instruction of a block, or
+    None for a block that holds only its label."""
+    from rocisa.instruction import (SCBranchExecNZ, SCBranchExecZ, SCBranchSCC0, SCBranchSCC1,
+                                    SCBranchVCCNZ, SCBranchVCCZ, SEndpgm)
+    conditional = (SCBranchSCC0, SCBranchSCC1, SCBranchVCCZ, SCBranchVCCNZ, SCBranchExecZ,
+                   SCBranchExecNZ)
+    if isinstance(inst, SEndpgm):
+        return False
+    return inst is None or not isBranch(inst) or isinstance(inst, conditional)
+
+
 def splitBlocks(span):
-    """The basic blocks of `span`: a block starts at every label and after every branch."""
+    """The basic blocks of `span`, linked: a block starts at every label and after every branch,
+    and its successors are its branch's target when that label lies in the span, then the next
+    block when control falls through."""
     from rocisa.code import Label
-    from rocisa.instruction import BranchInstruction, Instruction
+    from rocisa.instruction import Instruction
     blocks = [Block(0)]
     afterBranch = False
     for item in span:
@@ -110,8 +169,215 @@ def splitBlocks(span):
                 blocks.append(Block(len(blocks)))
                 afterBranch = False
             blocks[-1].instructions.append(item)
-            afterBranch = isinstance(item, BranchInstruction)
+            afterBranch = isBranch(item)
+    byLabel = {block.label: block for block in blocks if block.label}
+    for block in blocks:
+        last = block.instructions[-1] if block.instructions else None
+        if last is not None and isBranch(last) and branchTarget(last) in byLabel:
+            block.successors.append(byLabel[branchTarget(last)])
+    for block, after in zip(blocks, blocks[1:]):
+        if fallsThrough(block.instructions[-1] if block.instructions else None):
+            block.successors.append(after)
     return blocks
+
+
+def backEdges(blocks):
+    """`{(latch index, header index)}`: the edges StinkyTofu's loop detection takes for back edges,
+    those a depth-first walk from the entry, in successor order, finds into a block it has not
+    left."""
+    if not blocks:
+        return set()
+    onPath, done, back = set(), set(), set()
+    stack = [(blocks[0], iter(blocks[0].successors))]
+    onPath.add(blocks[0].index)
+    while stack:
+        block, successors = stack[-1]
+        successor = next(successors, None)
+        if successor is None:
+            stack.pop()
+            onPath.discard(block.index)
+            done.add(block.index)
+        elif successor.index in onPath:
+            back.add((block.index, successor.index))
+        elif successor.index not in done:
+            onPath.add(successor.index)
+            stack.append((successor, iter(successor.successors)))
+    return back
+
+
+def anchorTransitions(blocks, back):
+    """`{(source anchor, destination anchor, crosses a back edge)}`: every way control passes
+    from one anchored block to the next, through blocks with no action. StinkyTofu's edge check
+    refuses a contract that does not declare each of them."""
+    out = set()
+    for block in blocks:
+        if block.anchor is None:
+            continue
+        work = [(successor, (block.index, successor.index) in back)
+                for successor in block.successors]
+        seen = set()
+        while work:
+            here, crossed = work.pop()
+            if (here.index, crossed) in seen:
+                continue
+            seen.add((here.index, crossed))
+            if here.anchor is not None:
+                out.add((block.anchor, here.anchor, crossed))
+                continue
+            work.extend((successor, crossed or (here.index, successor.index) in back)
+                        for successor in here.successors)
+    return out
+
+
+def loops(blocks, back):
+    """`[(header index, body indices)]`, one natural loop per back edge as StinkyTofu's loop
+    detection collects it: the header, and every block that reaches the latch without passing
+    through the header."""
+    predecessors = {block.index: [] for block in blocks}
+    for block in blocks:
+        for successor in block.successors:
+            predecessors[successor.index].append(block.index)
+    out = []
+    for latch, header in sorted(back):
+        body = {header, latch}
+        work = [latch] if latch != header else []
+        while work:
+            for predecessor in predecessors[work.pop()]:
+                if predecessor not in body:
+                    body.add(predecessor)
+                    work.append(predecessor)
+        out.append((header, frozenset(body)))
+    return out
+
+
+def innermostLoops(blocks, natural):
+    """`{block index: loop}`: the smallest of `natural` holding each block that lies in one."""
+    out = {}
+    for block in blocks:
+        containing = [loop for loop in natural if block.index in loop[1]]
+        if containing:
+            out[block.index] = min(containing, key=lambda loop: len(loop[1]))
+    return out
+
+
+def rotatingLoop(blocks, loopOf, swaps, kernelName=""):
+    """The loop the marked swaps rotate the generations in.
+
+    StinkyTofu maps each generation to one loop and restarts the generation at `entry` wherever
+    control enters that loop's header. An incoming at the header itself overrides the restart, so
+    the header must hold an action. A loop the swaps do not run in, such as CompactLoopStore's in
+    the optimized no-load loop's global write, only holds storages that do not rotate."""
+    rotating = {loopOf[index] for index in swaps if index in loopOf}
+    if len(rotating) != 1:
+        raise GirFrameCheckError("%s: the marked swaps lie in %d loops, but each LDS address stream "
+                                 "is one generation and rotates in one StinkyTofu loop"
+                                 % (kernelName, len(rotating)))
+    loop = next(iter(rotating))
+    header = blocks[loop[0]]
+    if header.anchor is None:
+        raise GirFrameCheckError("%s: the loop at %s holds swaps but its header holds no action, "
+                                 "so StinkyTofu would restart every generation on entering it"
+                                 % (kernelName, header.label or "block %d" % header.index))
+    return loop
+
+
+def checkLoopMapping(generations, incomings, accessed, blockOf, loopOf, loop, kernelName=""):
+    """Refuse a contract StinkyTofu would map a generation of to another loop than `loop`.
+
+    StinkyTofu takes the one loop a generation's incomings land in, else the loop most of its
+    accesses lie in. `accessed` names the blocks of each generation's accesses."""
+    for generation in generations.values():
+        landing = {loopOf.get(blockOf[destination].index)
+                   for destination, _, gen, _ in incomings if gen == generation.id} - {None}
+        voters = {loopOf.get(index) for index in accessed.get(generation.id, ())} - {None}
+        if landing != {loop} and voters != {loop}:
+            raise GirFrameCheckError("%s: generation %s.%s lands in %d loops and its accesses do "
+                                     "not tie it to the loop its swaps rotate in"
+                                     % (kernelName, generation.operand, generation.stream,
+                                        len(landing)))
+
+
+def referencePredecessors(blocks, back):
+    """`{block index: predecessor index}`: the block each block's reference path comes from, of
+    its predecessors that do not reach it by a back edge the one latest in program order.
+
+    The reference path is the program-order path to a block. It runs every loop once, and past a
+    branch whose arms rejoin it comes down the arm written last; an arm that never reaches the
+    block, such as the optimized no-load loop that leaves through the global write, is not on
+    it."""
+    out = {}
+    for block in blocks:
+        for successor in block.successors:
+            if (block.index, successor.index) not in back:
+                out[successor.index] = max(out.get(successor.index, -1), block.index)
+    return out
+
+
+def reachable(blocks):
+    """The indices of the blocks control reaches from the span's entry."""
+    if not blocks:
+        return set()
+    seen, work = {0}, [blocks[0]]
+    while work:
+        for successor in work.pop().successors:
+            if successor.index not in seen:
+                seen.add(successor.index)
+                work.append(successor)
+    return seen
+
+
+def _swapsByBlock(actions):
+    """`{block index: {(operand, stream): swaps}}` of the swaps the recorder marked."""
+    swaps = {}
+    for record, block in actions.values():
+        if record.kind == SWAP:
+            counts = swaps.setdefault(block.index, {})
+            for member in record.members:
+                counts[(member, record.stream)] = counts.get((member, record.stream), 0) + 1
+    return swaps
+
+
+def _generationsOf(actions, stamped, ring):
+    """`{(operand, stream): Generation}` for every stream a swap moves or a rotating access
+    names."""
+    keys = {key for counts in _swapsByBlock(actions).values() for key in counts}
+    for block, pairs in stamped.items():
+        for (action, _), (_, data) in zip(block.actions, pairs):
+            record = actions[action][0]
+            if record.rotating:
+                keys.update((OPERANDS[access["operand"]], record.stream)
+                            for access in data["accesses"])
+    ordered = sorted(keys, key=lambda key: (OPERANDS.index(key[0]), STREAMS.index(key[1])))
+    return {key: Generation(index, key[0], key[1], ring) for index, key in enumerate(ordered)}
+
+
+def textFrames(blocks, references, swaps, generations, ring):
+    """`{block index: {generation id: phase}}`: the swaps of each generation on the reference
+    path to the block, before it."""
+    frames = {}
+    for block in blocks:
+        chain, index = [], block.index
+        while index not in frames and index in references and index not in chain:
+            chain.append(index)
+            index = references[index]
+        frames.setdefault(index, {generation.id: 0 for generation in generations.values()})
+        for index in reversed(chain):
+            reference = references[index]
+            frame = dict(frames[reference])
+            for key, count in swaps.get(reference, {}).items():
+                frame[generations[key].id] = (frame[generations[key].id] + count) % ring
+            frames[index] = frame
+    return frames
+
+
+def _framed(access, record, generations, frame):
+    """`access` named as a delta from `frame`, the text frame of its block, when its storage
+    rotates; a storage that does not rotate keeps its absolute slot."""
+    if not record.rotating:
+        return dict(access)
+    generation = generations[(OPERANDS[access["operand"]], record.stream)]
+    return dict(access, gen=generation.id, absolute=-1,
+                gdelta=(access["absolute"] - frame[generation.id]) % generation.ring)
 
 
 def _kindOf(value):
@@ -123,7 +389,8 @@ def _kindOf(value):
 
 
 def nameActions(writer, body):
-    """Name the actions the recorder stamped in `body` and their anchors; returns the frame."""
+    """Name the actions the recorder stamped in `body`, their anchors and their frames; returns
+    the frame and its contract."""
     from rocisa.instruction import Instruction
     span = analysedSpan(body)
     inSpan = {id(item) for item in span}
@@ -137,16 +404,60 @@ def nameActions(writer, body):
     blocks = splitBlocks(span)
     records = writer.states.girActions
     actions = {}
+    stamped = {}
     for block in blocks:
-        stamped = [(inst, inst.getGirActionData()) for inst in block.instructions]
-        stamped = [(inst, data) for inst, data in stamped if data is not None]
+        pairs = [(inst, inst.getGirActionData()) for inst in block.instructions]
+        stamped[block] = [(inst, data) for inst, data in pairs if data is not None]
         named = {}
-        for _, data in stamped:
+        for _, data in stamped[block]:
             provisional = data["action_id"]
             if provisional not in named:
                 named[provisional] = len(actions)
                 actions[named[provisional]] = (records[provisional], block)
             block.actions.append((named[provisional], provisional))
-        for (action, _), (inst, data) in zip(block.actions, stamped):
-            inst.setGirActionData(action, block.anchor, _kindOf(data["kind"]), data["accesses"])
-    return LegacyFrame(writer.states.kernelName, blocks, actions)
+    if not actions:
+        return LegacyFrame(writer.states.kernelName, blocks, actions)
+
+    reached = reachable(blocks)
+    unreached = [block for block in blocks if block.anchor is not None and block.index not in reached]
+    if unreached:
+        raise GirFrameCheckError("%s: control never reaches the actions at %s from the start of "
+                                 "the region StinkyTofu analyses"
+                                 % (writer.states.kernelName,
+                                    [block.label or block.index for block in unreached[:3]]))
+    ring = writer.states.numLDSBlk
+    back = backEdges(blocks)
+    generations = _generationsOf(actions, stamped, ring)
+    swaps = _swapsByBlock(actions)
+    frames = textFrames(blocks, referencePredecessors(blocks, back), swaps, generations, ring)
+    accessed = {}
+    for block in blocks:
+        for (action, _), (inst, data) in zip(block.actions, stamped[block]):
+            record = actions[action][0]
+            accesses = [_framed(access, record, generations, frames[block.index])
+                        for access in data["accesses"]]
+            for access in accesses:
+                accessed.setdefault(access["gen"], set()).add(block.index)
+            inst.setGirActionData(action, block.anchor, _kindOf(data["kind"]), accesses)
+
+    edges = sorted(anchorTransitions(blocks, back))
+    if not generations:
+        return LegacyFrame(writer.states.kernelName, blocks, actions, generations, [], edges)
+    loopOf = innermostLoops(blocks, loops(blocks, back))
+    loop = rotatingLoop(blocks, loopOf, swaps, writer.states.kernelName)
+    generations = {key: generation._replace(entry=frames[loop[0]][generation.id])
+                   for key, generation in generations.items()}
+    # A transition that moves no phase needs no incoming, except into the rotating loop: there it
+    # overrides the restart at the header, and it is what maps the generation to that loop.
+    blockOf = {block.anchor: block for block in blocks if block.anchor is not None}
+    incomings = set()
+    for source, destination, _ in edges:
+        into = loopOf.get(blockOf[destination].index)
+        for key, generation in generations.items():
+            value = swaps.get(blockOf[source].index, {}).get(key, 0) % ring
+            if value or into == loop:
+                incomings.add((destination, source, generation.id, value))
+    incomings = sorted(incomings)
+    checkLoopMapping(generations, incomings, accessed, blockOf, loopOf, loop,
+                     writer.states.kernelName)
+    return LegacyFrame(writer.states.kernelName, blocks, actions, generations, incomings, edges)

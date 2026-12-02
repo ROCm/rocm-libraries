@@ -1,7 +1,7 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Naming a recorded kernel's actions: the span StinkyTofu analyses, its blocks, and the actions and
-anchors in program order."""
+"""Naming a recorded kernel's actions: the span StinkyTofu analyses, its blocks and their edges, the
+actions and anchors in program order, and the frame the marked swaps give them."""
 
 import pathlib
 import re
@@ -10,11 +10,14 @@ import types
 import pytest
 from rocisa.code import Label, Module
 from rocisa.container import DSModifiers, sgpr, vgpr
-from rocisa.instruction import DSLoadB64, SBranch, SCBranchSCC1, SNop, SSetPCB64, TensorLoadToLds
+from rocisa.instruction import (DSLoadB64, SBranch, SCBranchSCC0, SCBranchSCC1, SEndpgm, SNop,
+                                SSetPCB64, SSwapPCB64, TensorLoadToLds)
 
 from tensilelite.Components.GirFrame import Finalize, Recorder
 
 pytestmark = pytest.mark.unit
+
+A = Recorder.OPERANDS.index("A")
 
 
 def _read(comment=""):
@@ -37,7 +40,47 @@ def _stamp(inst, provisional):
 
 
 def _writer(records):
-    return types.SimpleNamespace(states=types.SimpleNamespace(kernelName="k", girActions=records))
+    return types.SimpleNamespace(states=types.SimpleNamespace(kernelName="k", girActions=records,
+                                                              numLDSBlk=2))
+
+
+class _Recording:
+    """Stamps and records, as the recorder makes them, for a hand-written body."""
+
+    def __init__(self):
+        self.records = {}
+
+    def _new(self, record):
+        self.records[len(self.records)] = record
+        return len(self.records) - 1
+
+    def read(self, token, inst=None):
+        action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.READ_STREAM, True))
+        access = {"is_write": False, "operand": A, "ring": 2, "gen": -1, "gdelta": 0,
+                  "absolute": token, "cross_agent": True}
+        return Recorder.stamp(inst or _read(), Recorder.Stamp(action, "Ds", (access,)))
+
+    def fill(self, token):
+        action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.TENSOR_STREAM, True))
+        access = {"is_write": True, "operand": A, "ring": 2, "gen": -1, "gdelta": 0,
+                  "absolute": token, "cross_agent": True}
+        return Recorder.stamp(_load(), Recorder.Stamp(action, "Tensor", (access,)))
+
+    def swap(self, stream):
+        action = self._new(Recorder.ActionRecord(Recorder.SWAP, stream, True, ("A",)))
+        return Recorder.stamp(SNop(0, "swap"), Recorder.Stamp(action, "Other"))
+
+    def epilogueRead(self):
+        action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.READ_STREAM, False))
+        access = {"is_write": False, "operand": A, "ring": 2, "gen": -1, "gdelta": 0,
+                  "absolute": 0, "cross_agent": True}
+        return Recorder.stamp(_read(), Recorder.Stamp(action, "Ds", (access,)))
+
+
+def _named(inst):
+    data = inst.getGirActionData()
+    return data["action_id"], data["anchor_action"], [
+        {key: access[key] for key in ("gen", "gdelta", "absolute")} for access in data["accesses"]]
 
 
 def test_the_span_runs_from_the_first_load_through_the_last_no_load_loop_body():
@@ -63,6 +106,140 @@ def test_a_block_starts_at_every_label_and_after_every_branch():
     assert [(block.label, len(block.instructions)) for block in blocks] \
         == [("label_A", 2), ("", 1), ("label_B", 0), ("label_C", 1), ("", 2)]
     assert [Finalize.branchTarget(inst) for inst in (span[2], far)] == ["label_B", "label_Far"]
+
+
+def _successors(blocks):
+    return [[successor.index for successor in block.successors] for block in blocks]
+
+
+def test_successors_are_the_branch_target_then_the_next_block_when_control_falls_through():
+    span = [_read(), SSwapPCB64(dst=sgpr(0, 2), src=sgpr(2, 2)), _read(),
+            SCBranchSCC1(labelName="label_Out", comment=""),
+            Label("L", ""), _read(), SCBranchSCC0(labelName="label_L", comment=""),
+            _read(), SBranch(labelName="label_E", comment=""),
+            Label("E", ""), SEndpgm(), Label("Dead", "")]
+    blocks = Finalize.splitBlocks(span)
+    assert [(block.label, len(block.instructions)) for block in blocks] \
+        == [("", 4), ("label_L", 2), ("", 2), ("label_E", 1), ("label_Dead", 0)]
+    assert _successors(blocks) == [[1], [1, 2], [3], [], []]
+
+
+def test_the_walk_finds_the_back_edges_and_every_transition_between_anchors():
+    span = [Label("E", ""), _read(), SCBranchSCC1(labelName="label_X", comment=""),
+            Label("H", ""), _read(), SCBranchSCC0(labelName="label_H", comment=""),
+            Label("M", ""), SNop(0, ""), Label("X", ""), _read()]
+    blocks = Finalize.splitBlocks(span)
+    for index, anchor in ((0, 0), (1, 1), (3, 2)):
+        blocks[index].actions.append((anchor, anchor))
+    back = Finalize.backEdges(blocks)
+    assert _successors(blocks) == [[3, 1], [1, 2], [3], []]
+    assert back == {(1, 1)}
+    assert Finalize.loops(blocks, back) == [(1, frozenset({1}))]
+    assert Finalize.anchorTransitions(blocks, back) \
+        == {(0, 2, False), (0, 1, False), (1, 1, True), (1, 2, False)}
+
+
+def test_the_frame_counts_the_swaps_on_the_way_and_names_each_token_from_its_block():
+    rec = _Recording()
+    tensor, read = Recorder.TENSOR_STREAM, Recorder.READ_STREAM
+    fill0, swap0, fill1 = rec.fill(0), rec.swap(tensor), rec.fill(1)
+    read0, swap1, refill, swap2 = rec.read(0), rec.swap(read), rec.fill(0), rec.swap(tensor)
+    drain, swap3 = rec.read(1), rec.swap(read)
+    body = _module("body",
+                   _module("setupNewTile", fill0, swap0, fill1),
+                   _module("loopBody", Label("LoopBeginL", ""), read0, swap1, refill, swap2,
+                           SCBranchSCC0(labelName="label_LoopBeginL", comment="")),
+                   _module("noLoadLoop", _module("noLoadLoopBody", drain, swap3)))
+    frame = Finalize.nameActions(_writer(rec.records), body)
+    readGen, tensorGen = 0, 1
+    assert [_named(inst) for inst in (fill0, fill1, read0, refill, drain)] == [
+        (0, 0, [{"gen": tensorGen, "gdelta": 0, "absolute": -1}]),
+        (2, 0, [{"gen": tensorGen, "gdelta": 1, "absolute": -1}]),
+        (3, 3, [{"gen": readGen, "gdelta": 0, "absolute": -1}]),
+        (5, 3, [{"gen": tensorGen, "gdelta": 1, "absolute": -1}]),
+        (7, 7, [{"gen": readGen, "gdelta": 0, "absolute": -1}])]
+    assert frame.generations == {("A", read): Finalize.Generation(readGen, "A", read, 2, 0),
+                                 ("A", tensor): Finalize.Generation(tensorGen, "A", tensor, 2, 1)}
+    assert frame.edges == [(0, 3, False), (3, 3, True), (3, 7, False)]
+    assert frame.incomings == [(3, 0, readGen, 0), (3, 0, tensorGen, 1), (3, 3, readGen, 1),
+                               (3, 3, tensorGen, 1), (7, 3, readGen, 1), (7, 3, tensorGen, 1)]
+
+
+def test_an_arm_that_leaves_the_region_is_not_on_the_reference_path_to_a_later_block():
+    rec = _Recording()
+    read = Recorder.READ_STREAM
+    optimized, regular = rec.read(1), rec.read(1)
+    body = _module("body",
+                   _module("setupNewTile", rec.fill(0)),
+                   _module("loopBody", Label("LoopBeginL", ""), rec.read(0), rec.swap(read),
+                           SCBranchSCC0(labelName="label_LoopBeginL", comment="")),
+                   _module("noLoadLoop", SCBranchSCC1(labelName="label_Regular", comment=""),
+                           _module("noLoadLoopBody", optimized, rec.swap(read),
+                                   SBranch(labelName="label_GW_End", comment="")),
+                           Label("Regular", ""),
+                           _module("noLoadLoopBody", regular, rec.swap(read))))
+    Finalize.nameActions(_writer(rec.records), body)
+    assert [_named(inst)[2] for inst in (optimized, regular)] \
+        == [[{"gen": 0, "gdelta": 0, "absolute": -1}]] * 2
+
+
+def _loopBody(rec, *items):
+    return _module("body", _module("setupNewTile", rec.fill(0)), _module("loopBody", *items))
+
+
+def test_swaps_in_two_loops_or_under_a_header_without_an_action_are_refused():
+    rec = _Recording()
+    read = Recorder.READ_STREAM
+    twoLoops = _loopBody(rec, Label("L1", ""), rec.read(0), rec.swap(read),
+                         SCBranchSCC0(labelName="label_L1", comment=""),
+                         Label("L2", ""), rec.read(0), rec.swap(read),
+                         SCBranchSCC0(labelName="label_L2", comment=""))
+    with pytest.raises(Recorder.GirFrameCheckError, match="swaps lie in 2 loops"):
+        Finalize.nameActions(_writer(rec.records), twoLoops)
+    rec = _Recording()
+    emptyHeader = _loopBody(rec, Label("LoopBeginL", ""), SNop(0, ""), Label("Inner", ""),
+                            rec.read(0), rec.swap(read),
+                            SCBranchSCC0(labelName="label_LoopBeginL", comment=""))
+    with pytest.raises(Recorder.GirFrameCheckError, match="header holds no action"):
+        Finalize.nameActions(_writer(rec.records), emptyHeader)
+
+
+def _withStoreLoop(rec, *loopItems):
+    return _module("body",
+                   _module("setupNewTile", rec.fill(0)),
+                   _module("loopBody", Label("LoopBeginL", ""), *loopItems,
+                           SCBranchSCC0(labelName="label_LoopBeginL", comment="")),
+                   _module("noLoadLoop",
+                           _module("noLoadLoopBody", Label("CLS", ""), rec.epilogueRead(),
+                                   SCBranchSCC1(labelName="label_CLS", comment=""))))
+
+
+def test_a_loop_the_swaps_do_not_run_in_needs_no_generation():
+    rec = _Recording()
+    frame = Finalize.nameActions(_writer(rec.records), _withStoreLoop(
+        rec, rec.read(0), rec.swap(Recorder.READ_STREAM)))
+    assert frame.edges == [(0, 1, False), (1, 1, True), (1, 3, False), (3, 3, True)]
+    assert frame.incomings == [(1, 0, 0, 0), (1, 0, 1, 0), (1, 1, 0, 1), (1, 1, 1, 0),
+                               (3, 1, 0, 1)]
+
+
+def test_a_generation_its_accesses_do_not_tie_to_the_rotating_loop_is_refused():
+    rec = _Recording()
+    body = _withStoreLoop(rec, rec.read(0), rec.swap(Recorder.READ_STREAM),
+                          rec.swap(Recorder.TENSOR_STREAM))
+    with pytest.raises(Recorder.GirFrameCheckError, match="A.tensor lands in 2 loops"):
+        Finalize.nameActions(_writer(rec.records), body)
+
+
+def test_an_action_control_never_reaches_is_refused():
+    rec = _Recording()
+    body = _module("body",
+                   _module("setupNewTile", rec.fill(0),
+                           SBranch(labelName="label_LoopBeginL", comment=""), rec.read(0)),
+                   _module("loopBody", Label("LoopBeginL", ""), rec.read(0),
+                           SCBranchSCC0(labelName="label_LoopBeginL", comment="")))
+    with pytest.raises(Recorder.GirFrameCheckError, match="never reaches"):
+        Finalize.nameActions(_writer(rec.records), body)
 
 
 def test_actions_are_numbered_in_program_order_and_anchored_at_their_block():
