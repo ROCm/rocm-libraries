@@ -31,7 +31,7 @@
 #include "common.hpp"
 #include "config_types.hpp"
 #include "distributions.hpp"
-#include "generator_state.hpp"
+#include "generator_position.hpp"
 #include "generator_type.hpp"
 #include "system.hpp"
 #include "utils/cpp_utils.hpp"
@@ -94,11 +94,11 @@ struct generate_threefry
 {
     template<host::target_arch Arch = host::target_arch::unknown>
     __host__ __device__ __forceinline__
-    static void generate(dim3   block_idx,
-                         dim3   thread_idx,
-                         dim3   grid_dim,
-                         dim3   block_dim,
-                         generator_state_access<Engine, discard_engine> engine_state,
+    static void generate(dim3                                           block_idx,
+                         dim3                                           thread_idx,
+                         dim3                                           grid_dim,
+                         dim3                                           block_dim,
+                         generator_position_ref<Engine, discard_engine> engine_state,
                          T* __restrict__ data,
                          const size_t n,
                          Distribution distribution)
@@ -398,7 +398,7 @@ public:
             const auto num_applied_generators = (data_size + Distribution::output_width - 1)
                                                 / Distribution::output_width
                                                 * Distribution::input_width;
-            const auto engine_state = m_engine.access(discard_engine{num_applied_generators});
+            const auto engine_state = m_engine.ref(discard_engine{num_applied_generators});
 
             auto launch_with_lds = [&](auto possible_lds_usage)
             {
@@ -441,9 +441,9 @@ public:
                 return status;
             }
 
-            return m_engine.update(target_arch,
-                                   m_stream,
-                                   discard_engine{num_applied_generators});
+            return m_engine.advance_after_launch(target_arch,
+                                                 m_stream,
+                                                 discard_engine{num_applied_generators});
         }
     };
 
@@ -500,7 +500,7 @@ private:
     bool m_engines_initialized = false;
     // The position is kept in memory of the system so a generate call captured in a HIP graph
     // continues from it on every launch.
-    generator_state<system_type, engine_type> m_engine;
+    generator_position<system_type, engine_type> m_engine;
 
     unsigned long long m_seed;
 

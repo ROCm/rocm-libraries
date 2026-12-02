@@ -372,7 +372,7 @@ constexpr rocrand_rng_type replay_rng_types[] = {ROCRAND_RNG_PSEUDO_PHILOX4_32_1
                                                  ROCRAND_RNG_QUASI_SOBOL64,
                                                  ROCRAND_RNG_QUASI_SCRAMBLED_SOBOL64};
 
-// Generators whose whole state is a generator_state, which keeps its memory on
+// Generators whose whole state is a generator_position, which keeps its memory on
 // re-initialization. The others free and reallocate their engines when re-initialized.
 constexpr rocrand_rng_type reinit_replay_rng_types[] = {ROCRAND_RNG_PSEUDO_PHILOX4_32_10,
                                                         ROCRAND_RNG_PSEUDO_THREEFRY2_32_20,
@@ -517,7 +517,7 @@ class rocrand_hipgraph_reinit_replay_tests : public ::testing::TestWithParam<roc
 {};
 
 // Re-initializing a generator (here after changing the seed or offset) keeps the memory of its
-// generator_state, so launching a captured graph afterwards continues from the re-initialized
+// generator_position, so launching a captured graph afterwards continues from the re-initialized
 // state instead of from the position at capture time.
 TEST_P(rocrand_hipgraph_reinit_replay_tests, replay_after_reinitialization)
 {

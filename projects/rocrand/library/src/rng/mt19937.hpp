@@ -58,7 +58,7 @@
 #include "common.hpp"
 #include "config_types.hpp"
 #include "distributions.hpp"
-#include "generator_state.hpp"
+#include "generator_position.hpp"
 #include "generator_type.hpp"
 #include "mt19937_octo_engine.hpp"
 #include "system.hpp"
@@ -768,7 +768,7 @@ struct mt19937_advance_position
     size_t       used_inputs;
 
     __forceinline__ __host__ __device__
-    void operator()(mt19937_position& position) const
+    void         operator()(mt19937_position& position) const
     {
         const unsigned int start_input
             = mt19937_start_input(position, input_width, stride, full_stride);
@@ -788,27 +788,28 @@ struct generate_mt19937
 {
     template<host::target_arch Arch = host::target_arch::unknown>
     __forceinline__ __host__ __device__
-    static void generate(dim3 block_idx,
-                         dim3 thread_idx,
-                         dim3 grid_dim,
-                         dim3 block_dim,
-                         unsigned int* __restrict__ engines,
-                         generator_state_access<mt19937_position, mt19937_advance_position> position,
-                         T* __restrict__ data,
-                         const size_t size,
-                         VecT* __restrict__ vec_data,
-                         const size_t       vec_size,
-                         const unsigned int head_size,
-                         const unsigned int tail_size,
-                         Distribution       distribution)
+    static void
+        generate(dim3 block_idx,
+                 dim3 thread_idx,
+                 dim3 grid_dim,
+                 dim3 block_dim,
+                 unsigned int* __restrict__ engines,
+                 generator_position_ref<mt19937_position, mt19937_advance_position> position,
+                 T* __restrict__ data,
+                 const size_t size,
+                 VecT* __restrict__ vec_data,
+                 const size_t       vec_size,
+                 const unsigned int head_size,
+                 const unsigned int tail_size,
+                 Distribution       distribution)
     {
         constexpr generator_config config
             = ConfigProvider::template device_config<T, Arch>(IsDynamic);
-        constexpr unsigned int stride       = config.threads * config.blocks;
-        constexpr unsigned int input_width  = Distribution::input_width;
+        constexpr unsigned int stride      = config.threads * config.blocks;
+        constexpr unsigned int input_width = Distribution::input_width;
         constexpr unsigned int full_stride
-            = stride * ((mt19937_constants::n / mt19937_octo_engine::threads_per_generator)
-                        / input_width);
+            = stride
+              * ((mt19937_constants::n / mt19937_octo_engine::threads_per_generator) / input_width);
 
         const unsigned int start_input
             = mt19937_start_input(position.load(), input_width, stride, full_stride);
@@ -1165,7 +1166,7 @@ public:
         // Each iteration saves output_width values T as one vec_type.
         vec_type* vec_data = reinterpret_cast<vec_type*>(data + misalignment);
 
-        const auto position = m_position.access(
+        const auto position = m_position.ref(
             mt19937_advance_position{input_width, stride, full_stride, vec_size + extra});
 
         auto launch_with_lds = [&](auto possible_lds_usage)
@@ -1216,7 +1217,7 @@ public:
             return status;
         }
 
-        return m_position.update(target_arch, m_stream, position.update);
+        return m_position.advance_after_launch(target_arch, m_stream, position.step);
     }
 
     rocrand_status generate(unsigned long long* data, size_t data_size)
@@ -1277,7 +1278,7 @@ private:
     unsigned int* m_engines             = nullptr;
     // The position is kept in memory of the system so a generate call captured in a HIP graph
     // continues from it on every launch.
-    generator_state<system_type, mt19937_position> m_position;
+    generator_position<system_type, mt19937_position> m_position;
 
     unsigned long long m_seed;
 

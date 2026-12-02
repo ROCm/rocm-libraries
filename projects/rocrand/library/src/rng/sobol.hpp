@@ -24,7 +24,7 @@
 #include "common.hpp"
 #include "config_types.hpp"
 #include "distributions.hpp"
-#include "generator_state.hpp"
+#include "generator_position.hpp"
 #include "generator_type.hpp"
 #include "system.hpp"
 #include "utils/cpp_utils.hpp"
@@ -91,7 +91,7 @@ struct generate_sobol_host
                          const size_t,
                          const Constant*,
                          const Constant*,
-                         generator_state_access<unsigned long long, advance_offset>,
+                         generator_position_ref<unsigned long long, advance_offset>,
                          Distribution)
     {}
 };
@@ -108,8 +108,8 @@ void generate_sobol_kernel(T*              data,
                            const size_t    n,
                            const Constant* direction_vectors,
                            const Constant* scramble_constants,
-                           generator_state_access<unsigned long long, advance_offset> offset_state,
-                           Distribution                                              distribution)
+                           generator_position_ref<unsigned long long, advance_offset> offset_state,
+                           Distribution                                               distribution)
 #else
 template<unsigned int OutputPerThread,
          bool         Scrambled,
@@ -123,7 +123,7 @@ void generate_sobol_kernel(T*,
                            const size_t,
                            const Constant*,
                            const Constant*,
-                           generator_state_access<unsigned long long, advance_offset>,
+                           generator_position_ref<unsigned long long, advance_offset>,
                            Distribution)
 {}
 
@@ -141,11 +141,11 @@ struct generate_sobol_host
                          dim3 grid_dim,
                          dim3 block_dim,
                          T* __restrict__ data,
-                         const size_t             n,
-                         const Constant*          direction_vectors,
-                         const Constant*          scramble_constants,
-                         generator_state_access<unsigned long long, advance_offset> offset_state,
-                         Distribution distribution)
+                         const size_t    n,
+                         const Constant* direction_vectors,
+                         const Constant* scramble_constants,
+                         generator_position_ref<unsigned long long, advance_offset> offset_state,
+                         Distribution                                               distribution)
 #endif
 {
 #ifdef __HIP_DEVICE_COMPILE__
@@ -154,10 +154,10 @@ struct generate_sobol_host
     dim3 grid_dim   = gridDim;
     dim3 block_dim  = blockDim;
 #endif
-    constexpr unsigned int output_per_thread  = OutputPerThread;
-    constexpr bool         use_shared_vectors = Engine::uses_shared_vectors();
-    const unsigned long long offset           = offset_state.load();
-    using vec_type                            = aligned_vec_type<T, output_per_thread>;
+    constexpr unsigned int   output_per_thread  = OutputPerThread;
+    constexpr bool           use_shared_vectors = Engine::uses_shared_vectors();
+    const unsigned long long offset             = offset_state.load();
+    using vec_type                              = aligned_vec_type<T, output_per_thread>;
 
     const unsigned int dimension = block_idx.y;
     const unsigned int engine_id = block_idx.x * block_dim.x + thread_idx.x;
@@ -738,7 +738,7 @@ public:
             return status;
         }
 
-        const auto offset_state = m_current_offset.access(advance_offset{size});
+        const auto offset_state = m_current_offset.ref(advance_offset{size});
 
         // Bypass the generalized launching mechanism for host and device, as it would introduce a level of
         //   indirection for the device (the __global__ function calls a __device__ function). This causes
@@ -792,7 +792,7 @@ public:
             }
         }
 
-        return m_current_offset.update(target_arch, m_stream, advance_offset{size});
+        return m_current_offset.advance_after_launch(target_arch, m_stream, advance_offset{size});
     }
 
     template<class T>
@@ -944,7 +944,7 @@ private:
     unsigned int m_dimensions  = 1;
     // The offset is kept in memory of the system so a generate call captured in a HIP graph
     // continues from it on every launch.
-    generator_state<system_type, unsigned long long> m_current_offset;
+    generator_position<system_type, unsigned long long> m_current_offset;
 
     // For caching of Poisson for consecutive generations with the same lambda
     poisson_distribution_manager_t m_poisson;

@@ -22,15 +22,15 @@
 /// \brief Generator position kept in memory of the system.
 ///
 /// Generators that would otherwise keep their position (a counter or an offset) on the host
-/// and pass it to the generation kernel by value keep it in a `generator_state` instead.
+/// and pass it to the generation kernel by value keep it in a `generator_position` instead.
 /// Every block of the generation kernel reads the position at its start, and the last block
 /// to finish advances it (host generators advance it in a separate single-thread kernel).
 /// When the generate call is captured into a HIP graph, every launch of the graph therefore
 /// continues from where the previous launch (or eager call) stopped, like generators whose
 /// engines live in device memory.
 
-#ifndef ROCRAND_RNG_GENERATOR_STATE_H_
-#define ROCRAND_RNG_GENERATOR_STATE_H_
+#ifndef ROCRAND_RNG_GENERATOR_POSITION_H_
+#define ROCRAND_RNG_GENERATOR_POSITION_H_
 
 #include "config_types.hpp"
 #include "system.hpp"
@@ -44,37 +44,38 @@
 namespace rocrand_impl::host
 {
 
-template<class State>
-struct generator_state_storage
+template<class Position>
+struct generator_position_storage
 {
-    State state;
-    // Number of blocks of the running generation kernel that have finished reading the state.
+    Position position;
+    // Number of blocks of the running generation kernel that have finished reading the position.
     unsigned int finished_blocks;
 };
 
-/// \brief Kernel argument through which a generation kernel reads and advances the state.
-template<class State, class Update>
-struct generator_state_access
+/// \brief Kernel argument through which a generation kernel reads the position and advances it
+/// by \p step.
+template<class Position, class Step>
+struct generator_position_ref
 {
-    generator_state_storage<State>* storage;
-    Update                          update;
+    generator_position_storage<Position>* storage;
+    Step                                  step;
 
     __host__ __device__ __forceinline__
-    State load() const
+    Position                              load() const
     {
-        return storage->state;
+        return storage->position;
     }
 
     /// \brief Must be called by every thread of the generation kernel after it has finished
-    /// using the state. The last block to call it applies \p update to the state.
+    /// using the position. The last block to call it advances the position by \p step.
     ///
-    /// Host generators run blocks in parallel on the host, they apply the update in a separate
-    /// kernel instead (see `generator_state::update`).
+    /// Host generators run blocks in parallel on the host, they advance the position in a
+    /// separate kernel instead (see `generator_position::advance_after_launch`).
     __host__ __device__ __forceinline__
     void advance([[maybe_unused]] dim3 thread_idx, [[maybe_unused]] dim3 grid_dim) const
     {
 #ifdef __HIP_DEVICE_COMPILE__
-        // Every thread of the block has used its copy of the state.
+        // Every thread of the block has used its copy of the position.
         __syncthreads();
         if(thread_idx.x == 0 && thread_idx.y == 0 && thread_idx.z == 0)
         {
@@ -82,9 +83,9 @@ struct generator_state_access
             __threadfence();
             if(atomicAdd(&storage->finished_blocks, 1u) == blocks - 1)
             {
-                // Every block has read the state, the next kernel will read the updated one.
+                // Every block has read the position, the next kernel will read the advanced one.
                 __threadfence();
-                update(storage->state);
+                step(storage->position);
                 storage->finished_blocks = 0;
             }
         }
@@ -92,8 +93,8 @@ struct generator_state_access
     }
 };
 
-template<class State>
-struct store_generator_state
+template<class Position>
+struct store_generator_position
 {
     template<host::target_arch Arch = host::target_arch::unknown>
     __host__ __device__ __forceinline__
@@ -101,16 +102,16 @@ struct store_generator_state
                          dim3 /*thread_idx*/,
                          dim3 /*grid_dim*/,
                          dim3 /*block_dim*/,
-                         generator_state_storage<State>* storage,
-                         State                           value)
+                         generator_position_storage<Position>* storage,
+                         Position                              value)
     {
-        storage->state           = value;
+        storage->position        = value;
         storage->finished_blocks = 0;
     }
 };
 
-template<class State, class Update>
-struct update_generator_state
+template<class Position, class Step>
+struct advance_generator_position
 {
     template<host::target_arch Arch = host::target_arch::unknown>
     __host__ __device__ __forceinline__
@@ -118,14 +119,14 @@ struct update_generator_state
                          dim3 /*thread_idx*/,
                          dim3 /*grid_dim*/,
                          dim3 /*block_dim*/,
-                         generator_state_storage<State>* storage,
-                         Update                          update)
+                         generator_position_storage<Position>* storage,
+                         Step                                  step)
     {
-        update(storage->state);
+        step(storage->position);
     }
 };
 
-/// \brief Update that discards \p count values of an engine.
+/// \brief Step that discards \p count values of an engine.
 struct discard_engine
 {
     unsigned long long count;
@@ -138,62 +139,62 @@ struct discard_engine
     }
 };
 
-/// \brief Update that advances an offset by \p count.
+/// \brief Step that advances an offset by \p count.
 struct advance_offset
 {
     unsigned long long count;
 
     __host__ __device__ __forceinline__
-    void operator()(unsigned long long& offset) const
+    void               operator()(unsigned long long& offset) const
     {
         offset += count;
     }
 };
 
-/// \brief Owns one \p State in memory of \p System (device memory for device generators).
-template<class System, class State>
-class generator_state
+/// \brief Owns one \p Position in memory of \p System (device memory for device generators).
+template<class System, class Position>
+class generator_position
 {
 public:
-    generator_state() = default;
+    generator_position() = default;
 
-    generator_state(const generator_state&) = delete;
+    generator_position(const generator_position&) = delete;
 
-    generator_state(generator_state&& other) noexcept
-        : m_state(std::exchange(other.m_state, nullptr))
+    generator_position(generator_position&& other) noexcept
+        : m_storage(std::exchange(other.m_storage, nullptr))
     {}
 
-    generator_state& operator=(const generator_state&) = delete;
+    generator_position& operator=(const generator_position&) = delete;
 
-    generator_state& operator=(generator_state&& other) noexcept
+    generator_position& operator=(generator_position&& other) noexcept
     {
         if(this != &other)
         {
             free();
-            m_state = std::exchange(other.m_state, nullptr);
+            m_storage = std::exchange(other.m_storage, nullptr);
         }
         return *this;
     }
 
-    ~generator_state()
+    ~generator_position()
     {
         free();
     }
 
-    /// \brief Sets the state to \p value, allocating it on first use.
+    /// \brief Sets the position to \p value, allocating it on first use.
     ///
     /// The memory is allocated once and reused, so a graph that captured an earlier generate
-    /// call keeps a valid pointer and continues from the new state. Outside stream capture,
-    /// waits for work that may still read the old state, and for the new state to be stored,
-    /// so the generator may be used on another stream afterwards.
-    rocrand_status store(hipStream_t stream, const State& value)
+    /// call keeps a valid pointer and continues from the new position. Outside stream capture,
+    /// waits for work that may still read the old position, and for the new position to be
+    /// stored, so the generator may be used on another stream afterwards.
+    rocrand_status store(hipStream_t stream, const Position& value)
     {
-        if(m_state == nullptr)
+        if(m_storage == nullptr)
         {
-            const rocrand_status status = System::alloc(&m_state, 1);
+            const rocrand_status status = System::alloc(&m_storage, 1);
             if(status != ROCRAND_STATUS_SUCCESS)
             {
-                m_state = nullptr;
+                m_storage = nullptr;
                 return status;
             }
         }
@@ -216,13 +217,13 @@ public:
             return ROCRAND_STATUS_INTERNAL_ERROR;
         }
 
-        status = System::template launch<store_generator_state<State>>(target_arch,
-                                                                       dim3(1),
-                                                                       dim3(1),
-                                                                       0,
-                                                                       stream,
-                                                                       m_state,
-                                                                       value);
+        status = System::template launch<store_generator_position<Position>>(target_arch,
+                                                                             dim3(1),
+                                                                             dim3(1),
+                                                                             0,
+                                                                             stream,
+                                                                             m_storage,
+                                                                             value);
         if(status != ROCRAND_STATUS_SUCCESS)
         {
             return status;
@@ -235,51 +236,52 @@ public:
         return ROCRAND_STATUS_SUCCESS;
     }
 
-    /// \brief Returns the kernel argument through which the generation kernel reads the state
-    /// and applies \p update to it.
-    template<class Update>
-    generator_state_access<State, Update> access(Update update) const
+    /// \brief Returns the kernel argument through which the generation kernel reads the position
+    /// and advances it by \p step.
+    template<class Step>
+    generator_position_ref<Position, Step> ref(Step step) const
     {
-        return generator_state_access<State, Update>{m_state, update};
+        return generator_position_ref<Position, Step>{m_storage, step};
     }
 
-    /// \brief Applies \p update to the state after the generation kernel, for host generators.
-    /// Device generation kernels apply it themselves (see `generator_state_access::advance`).
-    template<class Update>
-    rocrand_status update(host::target_arch target_arch, hipStream_t stream, Update update)
+    /// \brief Advances the position by \p step after the generation kernel, for host generators.
+    /// Device generation kernels advance it themselves (see `generator_position_ref::advance`).
+    template<class Step>
+    rocrand_status
+        advance_after_launch(host::target_arch target_arch, hipStream_t stream, Step step)
     {
         if constexpr(System::is_device())
         {
             (void)target_arch;
             (void)stream;
-            (void)update;
+            (void)step;
             return ROCRAND_STATUS_SUCCESS;
         }
         else
         {
-            return System::template launch<update_generator_state<State, Update>>(target_arch,
-                                                                                  dim3(1),
-                                                                                  dim3(1),
-                                                                                  0,
-                                                                                  stream,
-                                                                                  m_state,
-                                                                                  update);
+            return System::template launch<advance_generator_position<Position, Step>>(target_arch,
+                                                                                       dim3(1),
+                                                                                       dim3(1),
+                                                                                       0,
+                                                                                       stream,
+                                                                                       m_storage,
+                                                                                       step);
         }
     }
 
 private:
     void free()
     {
-        if(m_state != nullptr)
+        if(m_storage != nullptr)
         {
-            System::free(m_state);
-            m_state = nullptr;
+            System::free(m_storage);
+            m_storage = nullptr;
         }
     }
 
-    generator_state_storage<State>* m_state = nullptr;
+    generator_position_storage<Position>* m_storage = nullptr;
 };
 
 } // namespace rocrand_impl::host
 
-#endif // ROCRAND_RNG_GENERATOR_STATE_H_
+#endif // ROCRAND_RNG_GENERATOR_POSITION_H_
