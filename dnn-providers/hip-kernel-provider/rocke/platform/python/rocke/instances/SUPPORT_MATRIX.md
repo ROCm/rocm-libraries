@@ -445,7 +445,7 @@ parity runs on the matching device and is not implied by the ✅ here.
     inference (`f16` / `bf16`). NHWC serves `f32` (vectors 1 / 2 / 4), any `C`
     (`vec = 1` geometries) and tiny tensors (fused plans); a training forward with
     `N * spatial == 1` is refused at the dispatch entry points. All per-channel parameters
-    and statistics are `f32` (ABI `hipkg-batchnorm2d/v4`). For an `f16` / `bf16`
+    and statistics are `f32` (ABI `hipkg-batchnorm2d/v5`). For an `f16` / `bf16`
     `X`, `Y` (every forward kind) and `dY` (every backward kind) may be `f32`
     (`out_dtype`, mixed output dtype, `dX` keeps the `X` dtype; an `f32` `X` with a
     narrower stream is refused). Training updates
@@ -453,8 +453,9 @@ parity runs on the matching device and is not implied by the ✅ here.
     running-statistics update (null `RunningMeanOut` skips it) and the saved
     mean / inverse standard deviation (null `SavedMean` skips them) are
     optional at run time, and the running In / Out buffers may alias.
-    Inference takes `stat_form` (`var_eps`: variance and `eps`; `inv_var`:
-    inverse standard deviation). A tensor of `N*C*H*W >= 2**31` elements is
+    Inference kernels take one `VarOrInvVar` statistic plus `eps` and a runtime
+    `inv_var` flag (variance with `eps`, or inverse standard deviation): one
+    kernel serves both forms. A tensor of `N*C*H*W >= 2**31` elements is
     refused (documented limit). Backward runs without
     saved statistics too (either saved tensor absent: both recomputed from `x`
     with a caller-supplied `eps`): an extra statistics pass, the training twin of

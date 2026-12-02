@@ -412,7 +412,7 @@ X: [N, C, H, W]   (NCHW)
 gamma: [C]        (f32)
 beta: [C]         (f32)
 Y: [N, C, H, W]   (X dtype, or f32 with `out_dtype`)
-inference: mean [C] and var [C] (stat_form var_eps) or inv_var [C] (stat_form inv_var), all f32, read only
+inference: mean [C] and var_or_inv_var [C] (variance, or inverse standard deviation when the runtime `inv_var` argument is non-zero), all f32, read only
 training:  running_mean_in / running_var_in [C] (f32, read), running_mean_out / running_var_out [C]
            (f32, written, may alias the inputs; null skips the update)
            optional saved mean [C] and inv_std [C] (f32; null skips the stores)
@@ -454,7 +454,7 @@ Pass 2 (N-loop of per-sample row writes):
 ```
 
 `training=False` (inference) skips the reduction entirely: no LDS, no sync —
-`mean` / `var` (or `inv_var`, per `stat_form`) are read directly from the supplied statistics, and the
+`mean` / `var_or_inv_var` are read directly from the supplied statistics, and the
 kernel degenerates to the elementwise pass-2 affine transform only. Gamma and
 Beta are per-channel scalars (constant for the whole CTA in both modes), so
 they're loaded once per kernel invocation rather than once per swept chunk
@@ -686,23 +686,26 @@ Dtypes: `f16`, `bf16` and `f32` for every kind except the flat inference kernel
 (`f16` / `bf16` only; `f32` inference is served by the one-block kernels). `f32` uses
 vector widths 2 and 4 (the NHWC kinds also 1); 16-bit data uses 2 to 8 (NHWC also 1). Only `X` / `Y` / `dY` / `dX` use a data dtype (see mixed output dtype
 below): `Gamma`, `Beta`, `Scale`
-and every statistic (inference `Mean` / `Var` / `InvVar`, running statistics, saved
+and every statistic (inference `Mean` / `VarOrInvVar`, running statistics, saved
 mean / inverse standard deviation of a training forward and those a backward reads)
 are always `f32`, the MIOpen / hipDNN contract. A tensor of `N*C*H*W >= 2**31`
 elements is refused by every kind (flat `i32` element indexes); this is a documented
 limit, not a gap.
 
-ABI of the forward kinds (`hipkg-batchnorm2d/v4`). Training: `X, Gamma, Beta, Y,
+ABI of the forward kinds (`hipkg-batchnorm2d/v5`). Training: `X, Gamma, Beta, Y,
 RunningMeanIn, RunningVarIn, RunningMeanOut, RunningVarOut, SavedMean, SavedInvStd,
 N, C, H, W, eps, momentum` (the multi-launch kinds add their workspace / geometry).
 The In and Out running buffers may alias (every channel is read, then written, by the
 same thread). A null `RunningMeanOut` skips the running update, a null `SavedMean`
 skips both saved-statistic stores; the pointers are tested at run time, so one binary
-serves all four combinations. Inference takes `stat_form` (a spec field): `var_eps`
-reads `Mean`, `Var` and computes `rsqrt(Var + eps)` (no `fabs`; takes `eps`), `inv_var`
-reads `Mean`, `InvVar` directly (no `eps`). Inference kernels have no `momentum`
-argument. Every ABI choice that changes the code (`stat_form`, mode) is part of the
-kernel name.
+serves all four combinations. Inference kernels take `Mean`, one `VarOrInvVar`
+statistic, and always `eps` followed by a uniform runtime `inv_var` (`i32`) argument:
+`inv_var == 0` computes `rsqrt(VarOrInvVar + eps)` (no `fabs`), non-zero reads
+`VarOrInvVar` as the inverse standard deviation. The choice is a per-channel select,
+so one kernel serves both statistic forms and the form is not part of any spec or
+kernel name (a request still carries `stat_form` and passes the flag at launch).
+Inference kernels have no `momentum` argument. Every ABI choice that changes the code
+(mode, output dtype) is part of the kernel name.
 
 | Kind | Spec | Direction | Launches |
 |---|---|---|---|
