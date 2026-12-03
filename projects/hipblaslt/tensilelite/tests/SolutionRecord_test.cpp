@@ -292,6 +292,7 @@ namespace
         add("debugKernel", jsonBool(solution.debugKernel));
         add("libraryLogicIndex", jsonNumber(solution.libraryLogicIndex));
         add("index", jsonNumber(solution.index));
+        add("solutionUid", jsonNumber(solution.solutionUid));
         if(solution.ideals.empty())
             add("ideals", "{}");
         for(auto const& [size, ideal] : solution.ideals)
