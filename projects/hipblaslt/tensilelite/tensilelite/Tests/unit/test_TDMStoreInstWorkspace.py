@@ -8,10 +8,12 @@ that reject as for the D tile, and the workspace stores they emit."""
 
 import importlib
 import re
+import sys
 from collections import Counter
 
 import pytest
 from rocisa.enum import CacheScope
+from rocisa.register import RegisterPool
 
 from tensilelite.Common.DataType import DataType
 from tensilelite.Common.GlobalParameters import defaultSolution
@@ -299,6 +301,30 @@ def test_partial_tile_store_takes_device_scope():
 
 
 _PARTIAL_STORE = r"^\s*buffer_store\S* [^\n]*sgprSrdWS"
+
+
+def test_partial_tile_staging_takes_its_vgprs_before_the_batch_is_sized(gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                                        monkeypatch):
+  """The TDM staging of a StreamK partial tile keeps its LDS address VGPRs through every batch. partialsWriteProcedure
+  takes them before it sizes the batch from the free VGPRs, as the D store takes tdmStoreLdsBase, so a batch that fills
+  the free VGPRs still has room for its last element and the pool does not grow past the VGPR budget."""
+  calls = []
+
+  def spy(name):
+    original = getattr(RegisterPool, name)
+
+    def wrapped(self, *args, **kwargs):
+      if sys._getframe(1).f_code.co_name == "partialsWriteProcedure":
+        calls.append(args[1] if name == "checkOut" and len(args) > 1 else name)
+      return original(self, *args, **kwargs)
+    monkeypatch.setattr(RegisterPool, name, wrapped)
+
+  spy("checkOut")
+  spy("availableBlock")
+  sol, _ = _emit_asm(gfx1250_iim, assembler, mi=_MT128, TDMStoreInst=True, StreamK=3)
+  assert sol.get("Valid") and sol.get("_TDMStoreWorkspace"), capsys.readouterr().out
+  assert "tdmStorePartials" in calls and "availableBlock" in calls, calls
+  assert calls.index("tdmStorePartials") < calls.index("availableBlock"), calls
 
 
 def test_streamk_partial_tiles_store_through_the_tdm_block(gp_gfx1250, gfx1250_iim, assembler, capsys):
