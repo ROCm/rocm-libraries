@@ -209,7 +209,7 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
         builder, RELU_OUT_UID, nullptr, spec.dtype, &dxStrides, &dxDims));
 
     std::vector<flatbuffers::Offset<data_objects::Node>> nodes;
-    auto dgrad = data_objects::CreateConvolutionBwdAttributesDirect(
+    const auto dgrad = data_objects::CreateConvolutionBwdAttributesDirect(
         builder,
         DY_UID,
         W_UID,
@@ -221,7 +221,7 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
         data_objects::ConvMode::CROSS_CORRELATION);
     if(spec.forwardConv)
     {
-        auto fprop = data_objects::CreateConvolutionFwdAttributesDirect(
+        const auto fprop = data_objects::CreateConvolutionFwdAttributesDirect(
             builder,
             DY_UID,
             W_UID,
@@ -250,8 +250,8 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
     if(!spec.dgradOnly)
     {
         const int64_t dgradSide = spec.addReadsDy ? DY_UID : DGRAD_OUT_UID;
-        auto add = spec.biasFirst ? pointwise(builder, spec.mode, B_UID, dgradSide, DX_UID)
-                                  : pointwise(builder, spec.mode, dgradSide, B_UID, DX_UID);
+        const auto add = spec.biasFirst ? pointwise(builder, spec.mode, B_UID, dgradSide, DX_UID)
+                                        : pointwise(builder, spec.mode, dgradSide, B_UID, DX_UID);
         nodes.push_back(
             data_objects::CreateNodeDirect(builder,
                                            "bias",
@@ -261,7 +261,7 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
     }
     if(spec.reluAfter)
     {
-        auto relu = pointwise(
+        const auto relu = pointwise(
             builder, data_objects::PointwiseMode::RELU_FWD, DX_UID, std::nullopt, RELU_OUT_UID);
         nodes.push_back(
             data_objects::CreateNodeDirect(builder,
@@ -271,9 +271,9 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
                                            relu.Union()));
     }
 
-    auto name = builder.CreateString("hip_conv_dgrad_bias_fma_2d_rdna_test");
-    auto tensorsVector = builder.CreateVector(tensors);
-    auto nodesVector = builder.CreateVector(nodes);
+    const auto name = builder.CreateString("hip_conv_dgrad_bias_fma_2d_rdna_test");
+    const auto tensorsVector = builder.CreateVector(tensors);
+    const auto nodesVector = builder.CreateVector(nodes);
     data_objects::GraphBuilder graphBuilder(builder);
     graphBuilder.add_name(name);
     graphBuilder.add_tensors(tensorsVector);
