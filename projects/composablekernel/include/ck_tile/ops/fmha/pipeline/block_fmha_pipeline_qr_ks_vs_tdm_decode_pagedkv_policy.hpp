@@ -593,8 +593,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKVPolicy
     }
 
     // The two main loops share one arena:
-    // - cooperative: [K x kStages][V x kStages]. A tile's K and V are staged kStages - 1 trips
-    //   ahead of the trip that reads them, into the buffers of stage (tile % kStages).
+    // - cooperative: [K x kStages][V x kStages], a stage per tile of the loop.
     // - wave split: a block per warp, [K x kWaveStages][V x kWaveStages], which holds the
     //   warp's O for the merge at the end.
     // Behind them the region of P and the row partials. Q goes straight from global memory into
@@ -605,7 +604,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKVPolicy
         static constexpr index_t kArenaAlignment  = 256;
         static constexpr index_t kRegionAlignment = 256;
 
-        static constexpr index_t kStages     = 3;
+        static constexpr index_t kStages     = 2;
         static constexpr index_t kWaveStages = 2;
         static constexpr index_t kNumWarps   = Problem::kBlockSize / get_warp_size();
 

@@ -19,8 +19,8 @@ namespace ck_tile {
 //   tile. The softmax runs on gemm_0's result as it is: a warp computes P for its own keys only.
 //   The warps exchange the row max and the row sum of the tile through LDS, and P reaches gemm_1
 //   as fp8 (the scores themselves never go to LDS). A warp copies the K of its own keys, so K
-//   takes no barrier. K and V have three LDS buffers each: a tile's transfers are issued two
-//   trips ahead of the gemms that read it, which covers their latency.
+//   takes no barrier. The loop takes one or two tiles (see kWaveSplitMinTiles): the transfers
+//   of both are issued ahead of it, into an LDS buffer of K and of V each.
 // - wave split (see RunWaveSplit): every warp runs whole tiles on its own, without barriers.
 template <typename Problem_, typename Policy_ = BlockFmhaPipelineQRKSVSTdmDecodePagedKVPolicy>
 struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
@@ -184,35 +184,21 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         }
     }
 
-    // Initial row max and row sum. sink_v is the kernel's sink logit over scale_s, -inf without
-    // a sink pointer; a finite one seeds the row max (log2 domain, of the scaled scores).
+    // Initial row max and row sum (there is no sink, see the static_assert above).
     template <typename RowTile>
-    CK_TILE_DEVICE static void InitRowMaxSum(RowTile& m, RowTile& l, float sink_v, float scale_s)
+    CK_TILE_DEVICE static void InitRowMaxSum(RowTile& m, RowTile& l)
     {
-        if(__builtin_isinf_sign(sink_v) >= 0)
-        {
-            set_tile(m, sink_v * scale_s * C_LOG2E);
-            set_tile(l, SMPLComputeDataType{1.0f});
-        }
-        else
-        {
-            set_tile(m, -numeric<SMPLComputeDataType>::infinity());
-            clear_tile(l);
-        }
+        set_tile(m, -numeric<SMPLComputeDataType>::infinity());
+        clear_tile(l);
     }
 
-    // LSE of a block with no K tile to visit: -inf, or the sink logit alone (see InitRowMaxSum).
+    // LSE of a block with no K tile to visit: -inf.
     template <typename LSEaccDramBlockWindowTmp, typename RowTile>
     CK_TILE_DEVICE static void StoreLseOfEmptyRows(LSEaccDramBlockWindowTmp& lse_acc_dram_window,
-                                                   const RowTile& m,
-                                                   float sink_v,
-                                                   float scale_s)
+                                                   const RowTile& m)
     {
         auto lse_acc = make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
-        if(__builtin_isinf_sign(sink_v) >= 0)
-            set_tile(lse_acc, SMPLComputeDataType{sink_v * scale_s});
-        else
-            set_tile(lse_acc, -numeric<SMPLComputeDataType>::infinity());
+        set_tile(lse_acc, -numeric<SMPLComputeDataType>::infinity());
         store_tile(lse_acc_dram_window, lse_acc);
     }
 
@@ -865,7 +851,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
                                         PositionEncoding position_encoding,
                                         float scale_s,
                                         void* smem_arena,
-                                        float sink_v,
+                                        float /* sink_v: there is no sink */,
                                         const PageNavigator& page_nav) const
     {
         using Nav = remove_cvref_t<PageNavigator>;
@@ -916,7 +902,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         auto m_base = MLBlockTileType{};
 
         clear_tile(o_acc);
-        InitRowMaxSum(m, l, sink_v, scale_s);
+        InitRowMaxSum(m, l);
         m_base = m;
 
         const auto q_origin = q_dram_block_window_tmp.get_window_origin();
@@ -933,7 +919,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         if(num_total_loop <= 0)
         {
             if constexpr(kStoreLSE)
-                StoreLseOfEmptyRows(lse_acc_dram_window_tmp, m, sink_v, scale_s);
+                StoreLseOfEmptyRows(lse_acc_dram_window_tmp, m);
             return o_acc;
         }
 
@@ -973,8 +959,8 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         {
             // The cooperative main loop: the warps share every tile, 16 keys each.
             index_t page_id = page_nav.page_id(i_page_start);
-            // a tile is staged Layout::kStages - 1 = 2 trips ahead: the second tile's id too
-            static_assert(Layout::kStages == 3);
+            // the loop has two tiles at most, a buffer each: the second tile's id too
+            static_assert(Layout::kStages == 2 && kWaveSplitMinTiles - 1 <= Layout::kStages);
             index_t page_id_1 = page_nav.page_id(i_page_start + 1);
 
             // the page ids' users, and so their wait, stay behind the loads above
@@ -1131,30 +1117,21 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
             const auto q_tile = MakeQTile(q_in, scale_s, row_scale);
 
             index_t i_total_loops = 0;
-            index_t stage         = 0;
 
             do
             {
-                // trip i reads the buffers of stage (i % kStages) and stages tile i + 2 into those
-                // of stage ((i + 2) % kStages), which trip i - 1 read
-                const index_t stage_ahead    = stage == 0 ? Layout::kStages - 1 : stage - 1;
-                KDataType* const k_read_ptr  = k_smem_buf0 + stage * kKStride;
-                KDataType* const k_write_ptr = k_smem_buf0 + stage_ahead * kKStride;
-                VDataType* const v_read_ptr  = v_smem_buf0 + stage * kVStride;
-                VDataType* const v_write_ptr = v_smem_buf0 + stage_ahead * kVStride;
+                // trip i reads the buffers of stage i
+                KDataType* const k_read_ptr = k_smem_buf0 + i_total_loops * kKStride;
+                VDataType* const v_read_ptr = v_smem_buf0 + i_total_loops * kVStride;
 
-                // tiles past the range are not staged
-                const bool has_next         = i_total_loops + 1 < num_total_loop;
-                const bool stage_ahead_tile = i_total_loops + 2 < num_total_loop;
+                const bool has_next = i_total_loops + 1 < num_total_loop;
 
                 // In flight: this trip's K and V, then the next tile's. The warp reads only the
-                // keys it copied, so K needs the wait and no barrier. The id of the page to stage
-                // is read under the gemm.
+                // keys it copied, so K needs the wait and no barrier.
                 if(has_next)
                     s_wait_tensorcnt<3>();
                 else
                     s_wait_tensorcnt<1>();
-                const index_t page_id_ahead = page_nav.page_id(i_page_start + i_total_loops + 2);
                 const index_t kv_tile_start = physical_seqlen_k_start + i_total_loops * kN0;
 
                 // STAGE 1, QK gemm
@@ -1178,11 +1155,6 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
                            i_total_loops == num_total_loop - 1,
                            physical_seqlen_k_end);
 
-                // K two tiles ahead
-                const long_index_t page_off_ahead = page_nav.page_offset(page_id_ahead);
-                if(stage_ahead_tile)
-                    issue_k(page_off_ahead, k_write_ptr);
-
                 // STAGE 3, softmax on the warp's own keys. The row max of the tile first.
                 const auto s = cast_tile<SMPLComputeDataType>(s_acc);
                 {
@@ -1193,10 +1165,6 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
                 }
                 store_tile(max_lds_write_window, row_partial);
                 block_sync_lds();
-                // V two tiles ahead, into the buffer the last trip's gemm_1 read: every warp is
-                // past those reads here.
-                if(stage_ahead_tile)
-                    issue_v(i_total_loops + 2, page_off_ahead, v_write_ptr);
                 {
                     const auto partials        = load_tile(max_lds_read_window);
                     SMPLComputeDataType m_tile = partials.get_thread_buffer()[0];
@@ -1246,11 +1214,9 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
                 store_tile(sum_lds_write_window, row_partial);
                 store_tile(p_lds_write_window, cast_tile<PDataType>(p_compute));
 
-                // In flight: V, then the K and V of the tiles ahead. This retires V and leaves
+                // In flight: V, then the K and V of the next tile. This retires V and leaves
                 // the rest running under the PV gemm; the barrier publishes V, P and the row sums.
-                if(stage_ahead_tile)
-                    s_wait_tensorcnt<4>();
-                else if(has_next)
+                if(has_next)
                     s_wait_tensorcnt<2>();
                 else
                     s_wait_tensorcnt<0>();
@@ -1267,7 +1233,6 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
                 // STAGE 4, PV gemm
                 v_lds_read_window.set_bottom_tensor_view_data_ptr(v_read_ptr);
                 gemm_1(o_acc, load_tile(p_lds_read_window), load_tile(v_lds_read_window));
-                stage = stage + 1 == Layout::kStages ? 0 : stage + 1;
             } while(++i_total_loops < num_total_loop);
             // the sums are of kPScale * p
             l.get_thread_buffer()(0) *= 1.f / kPScale;

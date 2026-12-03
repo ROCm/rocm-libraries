@@ -1186,9 +1186,9 @@ fwd_result fmha_fwd_run(mode_enum mode,
         //   the last tile are empty);
         // - up to 2 S tiles: S / 2 splits, and beyond S splits. Splits of three tiles and more
         //   run every warp on tiles of its own, which is the faster the fewer tiles a warp has;
-        // - 512 workgroups while a split has 10 to 72 tiles (longer splits are bound by
-        //   memory, which more workgroups do not help) and would have 28 or more on the
-        //   narrower grid;
+        // - 512 workgroups while a split would have 28 tiles or more on the narrower grid and
+        //   has 72 or fewer on the wider one (longer splits are bound by memory, which more
+        //   workgroups do not help);
         // - very long ranges of a few sequences leave most of that grid idle: there they take
         //   several clusters a tile, with 8 tiles or more a split.
         // The linear instances have the cooperative loop of qr_tdm_pingpong only: they take
@@ -1203,8 +1203,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
             constexpr int kMaxWorkgroup      = 512;
             constexpr int kLongWorkgroup     = 256;
             constexpr int kLongTiles         = 8;  // a split
-            constexpr int kWideTiles         = 10; // a split, from which the grid may be wide
-            constexpr int kWideTilesEnd      = 72;
+            constexpr int kWideTilesEnd      = 72; // a split on the 512-workgroup grid
             constexpr int kWideFromLongTiles = 28; // a split on the 256-workgroup grid
             constexpr int kGroupedTiles      = 512;
             constexpr int kMaxClusters       = 8; // a tile
@@ -1240,8 +1239,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
                                        num_kv_tiles / (kLongTiles * max_cluster)}));
             if(kv_vectorized && 1 < clusters && kGroupedTiles <= num_kv_tiles)
                 num_splits = clusters * max_cluster;
-            else if(kv_vectorized && kWideTiles * wide_splits <= num_kv_tiles &&
-                    kWideFromLongTiles * long_splits <= num_kv_tiles &&
+            else if(kv_vectorized && kWideFromLongTiles * long_splits <= num_kv_tiles &&
                     num_kv_tiles <= kWideTilesEnd * wide_splits)
                 num_splits = wide_splits;
             else if(kv_vectorized)

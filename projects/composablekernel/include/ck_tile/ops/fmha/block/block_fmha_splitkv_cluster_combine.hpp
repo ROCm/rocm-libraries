@@ -120,11 +120,15 @@ struct BlockFmhaSplitKVClusterCombine
         CombineRows<kShares, kShares, false, false>(
             parts, out, i_m0, i_first, 1, count, i_local, count, num_group_rows, hdim_v);
 
-        // Every store of the rows here and every load of them by the last cluster is device scope
-        // (SCOPE_DEV), and each wave's stores are acknowledged before the workgroup counts, so the
-        // count needs no release / acquire (their global_wb / global_inv cost more than the
-        // combine). This rests on the hardware memory model: an access of narrower scope here, or
-        // a dropped store fence, would read stale rows without failing any build.
+        // The last cluster reads the rows at device scope (SCOPE_DEV) with no release / acquire
+        // around the count (their global_wb / global_inv cost more than the combine). That holds
+        // because the rows it reads are stored at device scope above, each wave's stores are
+        // acknowledged before the workgroup counts, and the split's own store of slot i_first,
+        // of workgroup scope, was acknowledged ahead of the cluster barrier: gfx1250 keeps its
+        // L2s coherent (no MTYPE NC), so an acknowledged store of any scope is ahead of a later
+        // one of device scope. The relaxed count orders nothing in the memory model; a target
+        // with L2s that are not coherent, a narrower scope here, or a dropped store fence would
+        // read stale rows without failing any build.
         buffer_store_fence(0);
         int32_t* const is_last = static_cast<int32_t*>(smem);
         block_sync_lds();
