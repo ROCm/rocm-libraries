@@ -21,6 +21,7 @@ from ._analytical import encode_bits
 from ._dense_subject import (
     ResolvedDenseSubject,
     compile_dense_subject,
+    launch_arguments,
     launch_geometry,
     resolve_dense_subject,
     run_dense_case,
@@ -82,6 +83,7 @@ def _checked_artifact(
         head_size=int(spec.head_size),
         grid=grid,
         threads=threads,
+        arguments=launch_arguments(arch, subject),
     )
     path = verified_masked_path(artifact.llvm_text, case.dtype, **scope)
     mode = fp_mode_violations(artifact.hsaco, artifact.kernel_name)

@@ -26,11 +26,13 @@ import pytest
 from rocke.core.llvm_profile import LLVM_FLAVORS
 from rocke.numeric.bf16 import bf16_to_f32, f32_to_bf16
 
+from . import _masked_poison
 from ._analytical import _legal_bounds, decode_bits, encode_bits, legal_interval
 from ._dense_subject import (
     DENSE_SUBJECTS,
     MASKED_POISON_QUICK_SUBJECT_CASES,
     MASKED_POISON_STANDARD_SUBJECT_CASES,
+    launch_arguments,
     launch_geometry,
     resolve_dense_subject,
 )
@@ -84,7 +86,12 @@ from ._masked_poison_path import (
     verified_masked_path,
     visited_tiles,
 )
-from ._permutation_path import _F32_INITIAL_MAX, REDERIVE
+from ._permutation_path import (
+    _F32_INITIAL_MAX,
+    REDERIVE,
+    expected_path_counts,
+    expected_tile_counts,
+)
 
 _ALL_SUBJECT_CASES = (
     *MASKED_POISON_QUICK_SUBJECT_CASES,
@@ -133,6 +140,8 @@ def test_matrices_split_the_four_cases_between_the_tiers() -> None:
     "arguments,match",
     [
         ((1, 256, 128, 8, 2, 64, "fp16", "causal"), "not self-attention"),
+        ((1, 65537, 65537, 8, 2, 64, "fp16", "causal"), "at most 65536 keys"),
+        ((1, 256, 256, 8, 2, 80, "fp16", "causal"), "power of four"),
         ((1, 256, 256, 8, 2, 32, "fp16", "causal"), "power of four"),
         ((1, 256, 256, 8, 2, 128, "fp16", "causal"), "power of four"),
         ((1, 256, 256, 8, 2, 64, "fp16", "window", 2), "cannot hold"),
@@ -160,6 +169,17 @@ def test_case_rejects_an_unknown_mask_and_a_stray_window() -> None:
 @pytest.mark.parametrize("case", _ALL_CASES, ids=_case_id)
 def test_quick_and_standard_cases_are_in_scope(case: MaskedPoisonCase) -> None:
     case.require_scope()
+
+
+def test_key_count_limit_is_inclusive(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A case with exactly the largest key count the limits are derived for is
+    in scope; one key more is not."""
+    case = POISON_CAUSAL_FP16
+    monkeypatch.setattr(_masked_poison, "_MAX_SEQLEN", case.seqlen_k)
+    case.require_scope()
+    monkeypatch.setattr(_masked_poison, "_MAX_SEQLEN", case.seqlen_k - 1)
+    with pytest.raises(ValueError, match=f"at most {case.seqlen_k - 1} keys"):
+        case.require_scope()
 
 
 # ---------------------------------------------------------------------------
@@ -191,9 +211,39 @@ def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
 def test_positions_and_unaffected_rows_of_the_worked_example(
     case: MaskedPoisonCase, anchor: int, positions: tuple, unaffected: list
 ) -> None:
-    """The four rows of the write-up's numerical example."""
+    """A worked example: the poisoned tokens and the runs of unaffected rows
+    of four (case, anchor) pairs, written out by hand."""
     assert poison_positions(case, anchor) == positions
     assert _runs(~sees_token(case, positions)) == unaffected
+
+
+# The shipped cases have 256 rows and keys, four target rows per anchor and a
+# window of 64 keys.
+@pytest.mark.parametrize(
+    "case,anchor,match",
+    [
+        (POISON_CAUSAL_FP16, -1, "leaves no room"),
+        (POISON_CAUSAL_FP16, 253, "leaves no room"),
+        (POISON_CAUSAL_FP16, 252, "leave the key range"),
+        (POISON_CAUSAL_FP16, 251, "coincide"),
+        (POISON_WINDOW_FP16, 63, "leave the key range"),
+        (POISON_WINDOW_FP16, 252, "leave the key range"),
+    ],
+)
+def test_poison_positions_refuse_an_anchor_without_room(
+    case: MaskedPoisonCase, anchor: int, match: str
+) -> None:
+    """Target rows past either end of the query rows, a poisoned token past
+    either end of the keys, and two poisoned tokens on one key are refused."""
+    with pytest.raises(ValueError, match=match):
+        poison_positions(case, anchor)
+
+
+def test_poison_positions_accept_the_anchors_next_to_each_refusal() -> None:
+    assert poison_positions(POISON_CAUSAL_FP16, 0) == (4, 255)
+    assert poison_positions(POISON_CAUSAL_FP16, 250) == (254, 255)
+    assert poison_positions(POISON_WINDOW_FP16, 64) == (0, 68)
+    assert poison_positions(POISON_WINDOW_FP16, 251) == (187, 255)
 
 
 @pytest.mark.parametrize("case", _ALL_CASES, ids=_case_id)
@@ -201,8 +251,8 @@ def test_positions_and_unaffected_rows_of_the_worked_example(
 def test_unaffected_rows_follow_the_closed_forms(
     case: MaskedPoisonCase, anchor: int
 ) -> None:
-    """The row set comes from the mask rule key by key; the write-up's closed
-    forms must agree with it, and with the scalar rule of the uniform gate."""
+    """The row set comes from the mask rule key by key; the closed forms below
+    must agree with it, and with the scalar rule of the uniform gate."""
     rows = np.arange(case.seqlen_q)
     group = case.group
     if case.mask == "causal":
@@ -421,7 +471,7 @@ def test_limits_bracket_the_exact_arithmetic_levels() -> None:
     """In exact arithmetic a baseline output is at most 1 and an activity row
     stores at least ``16 Pi - (1 - Pi)`` with ``Pi = 1 / (1 + 255 e**-8)``. The
     derived limits lie on the conservative side of both, within the allowances
-    the write-up states."""
+    asserted here."""
     share = 1.0 / (1.0 + 255.0 * math.exp(-8.0))
     level = POISON_VALUE_SCALE * share - (1.0 - share)
     assert 14.66 < level < 14.661
@@ -838,7 +888,7 @@ def test_modeled_leak_fails_the_relation_with_its_signature(
     case: MaskedPoisonCase, anchor: int, leak: _Leak, label: LeakClass
 ) -> None:
     """Each mask defect changes a target row, and the stored bits of that row
-    carry the signature the write-up's taxonomy gives the defect."""
+    carry the signature its kind predicts."""
     result = _model_result(case, anchor, leak=leak)
     assert result.relation, format_masked_poison_result(result)
     targets = set(_fixture(case, anchor).targets.tolist())
@@ -915,6 +965,7 @@ def _lowered_subject(
         head_size=int(spec.head_size),
         grid=grid,
         threads=threads,
+        arguments=launch_arguments(arch, subject),
     )
     kernel = build_attention_dense(spec, arch=arch)
     return lower_kernel_to_llvm(kernel, arch=arch, llvm_flavor=llvm_flavor), spec, scope
@@ -981,6 +1032,23 @@ def test_modeled_counts_at_the_shipped_tile() -> None:
         "output_product": 32,
         "cast_output": 32,
     }
+
+
+def test_masked_and_unmasked_paths_share_the_tile_counts() -> None:
+    """The counts every dense key tile has are written once; the masked and the
+    unmasked path each add only their own."""
+    shared = expected_tile_counts(64, 64)
+    assert shared == {
+        "score": 32,
+        "lane_chain": 32,
+        "combine": 1,
+        "exp2_alpha": 1,
+        "rescale_normalizer": 1,
+        "rescale_accumulator": 32,
+        "mfma": 32,
+    }
+    assert shared.items() <= expected_loop_counts(64, 64).items()
+    assert shared.items() <= expected_path_counts(64, 64).items()
 
 
 @pytest.mark.parametrize("llvm_flavor", LLVM_FLAVORS)
@@ -1125,13 +1193,13 @@ _EDITS = [
     (
         "one accumulator element is not rescaled",
         _CAUSAL,
-        _substitute_once(r"(= fmul float %e\d+), %exp2f\d+$", rf"\1, {_ONE}"),
+        _substitute_once(r"(= fmul float %e_?\d+), %exp2f_?\d+$", rf"\1, {_ONE}"),
         "unmodeled fmul",
     ),
     (
         "normalizer is not rescaled",
         _CAUSAL,
-        _substitute_once(r"(= fmul float %l), %exp2f\d+$", rf"\1, {_ONE}"),
+        _substitute_once(r"(= fmul float %l), %exp2f_?\d+$", rf"\1, {_ONE}"),
         "unmodeled fmul",
     ),
     (
@@ -1145,14 +1213,17 @@ _EDITS = [
     (
         "fast-math flag on a score",
         _CAUSAL,
-        _substitute_once(r"= fmul float (%e\d+, %fmul\d+)$", r"= fmul fast float \1"),
+        _substitute_once(
+            r"= fmul float (%e_?\d+, %fmul_?\d+)$", r"= fmul fast float \1"
+        ),
         "fast-math flags",
     ),
     (
         "key loop stops one tile early",
         _CAUSAL,
         _substitute_once(
-            r"(add nsw i32 %mul\d+), 2(\n  %lt\d+ = icmp slt i32 %add\d+, %div\d+)",
+            r"(add nsw i32 %mul_?\d+), 2"
+            r"(\n  %lt_?\d+ = icmp slt i32 %add_?\d+, %div_?\d+)",
             r"\1, 1\2",
         ),
         "not left unmasked exactly once",
@@ -1160,7 +1231,7 @@ _EDITS = [
     (
         "window one key short",
         _WINDOW,
-        _substitute_once(r"(= sub nsw i32 %add\d+), 64$", r"\1, 63"),
+        _substitute_once(r"(= sub nsw i32 %add_?\d+), 64$", r"\1, 63"),
         "window bounds use",
     ),
     (
@@ -1244,6 +1315,55 @@ entry:
         "data-dependent icmp: icmp sle i32 %bad, %g",
         "data-dependent select: select i1 %c, i32 %n, i32 -1",
     ]
+
+
+def test_index_evaluator_refuses_what_it_cannot_evaluate() -> None:
+    """A kernel argument without a value, a phi that is not a running loop
+    counter, an unsigned compare of a negative value and a division by zero
+    stop the evaluation; none of them gets a default value."""
+    ir = """
+define void @f(i32 %n, i32 %d) {
+entry:
+  %t = call i32 @llvm.amdgcn.workitem.id.x()
+  %a = sub nsw i32 %t, 1
+  %below = icmp ult i32 %t, %n
+  %wrapped = icmp ult i32 %a, %n
+  %quotient = sdiv i32 %n, %d
+  %remainder = urem i32 %n, %d
+  br label %loop
+
+loop:
+  %k = phi i32 [ 0, %entry ], [ %next, %loop ]
+  %next = add nsw i32 %k, 1
+  %done = icmp sge i32 %next, %n
+  br i1 %done, label %exit, label %loop
+
+exit:
+  ret void
+}
+"""
+    _, named, _ = _parse_function(ir)
+
+    def evaluator(arguments: dict[str, int]) -> _IndexEvaluator:
+        return _IndexEvaluator(named, arguments, (1, 1, 1), 4)
+
+    complete = evaluator({"%n": 7, "%d": 2})
+    assert complete.full("%below").tolist() == [[True] * 4]
+    assert complete.full("%quotient").tolist() == [[3] * 4]
+    assert complete.full("%remainder").tolist() == [[1] * 4]
+    with pytest.raises(ValueError, match="unsigned compare of a negative value"):
+        complete.value("%wrapped")
+    with pytest.raises(ValueError, match="not an active loop counter"):
+        complete.value("%next")
+    complete.set_counter("%k", 5)
+    assert complete.full("%next").tolist() == [[6] * 4]
+    assert complete.full("%done").tolist() == [[False] * 4]
+
+    with pytest.raises(ValueError, match="no value for kernel argument %d"):
+        evaluator({"%n": 7}).value("%quotient")
+    for name in ("%quotient", "%remainder"):
+        with pytest.raises(ValueError, match="division by zero"):
+            evaluator({"%n": 7, "%d": 0}).value(name)
 
 
 # ---------------------------------------------------------------------------
@@ -1339,3 +1459,27 @@ def test_launch_geometry_is_the_launchers() -> None:
         assert threads == attention_dense_block(spec)[0] == 64 * (spec.block_m // 32)
         blocks = case.seqlen_q // spec.block_m
         assert math.prod(grid) == blocks * case.nhead_q * case.batch
+
+
+def test_launch_arguments_are_the_launchers() -> None:
+    """The position arithmetic is evaluated on the integer arguments the dense
+    launcher packs, read from the runner's own helper. For these cases they
+    carry the case's shape, and the path scope passes them on unchanged."""
+    from kernels.gfx942.attention_dense import attention_dense_runtime_args
+
+    for arch, case in _ALL_SUBJECT_CASES:
+        subject = resolve_dense_subject(arch, case)
+        spec = subject.tuning_spec.kernel_spec
+        arguments = launch_arguments(arch, subject)
+        assert arguments == attention_dense_runtime_args(spec)
+        assert set(spec.runtime_param_fields) <= set(arguments)
+        shape = {
+            "batch": case.batch,
+            "seqlen_q": case.seqlen_q,
+            "seqlen_kv": case.seqlen_k,
+            "num_query_heads": case.nhead_q,
+            "num_kv_heads": case.nhead_k,
+        }
+        assert shape.items() <= arguments.items()
+        _, _, scope = _lowered_subject(arch, case)
+        assert scope["arguments"] == arguments

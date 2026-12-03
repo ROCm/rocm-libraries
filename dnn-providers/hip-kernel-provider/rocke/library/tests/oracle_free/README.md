@@ -555,9 +555,10 @@ check does not hold:
 - Every MFMA operand is traced to its tensor, per key loop, as in the
   key-permutation lane.
 - The kernel's position arithmetic is executed on the host for every work
-  group, thread, key-tile iteration and lane of the launch, with the grid and
-  block the launcher uses. The keys each row leaves unmasked must be exactly its
-  legal keys, each once. A key loop without mask selects must not run at all.
+  group, thread, key-tile iteration and lane of the launch, with the grid, the
+  block and the integer kernel arguments the launcher uses. The keys each row
+  leaves unmasked must be exactly its legal keys, each once. A key loop without
+  mask selects must not run at all.
 - The kernel descriptor selects round-to-nearest-even and keeps subnormals.
 
 The lane prints the SHA-256 of the code object, the compiler, the launch

@@ -35,8 +35,6 @@ from ._permutation_path import (
     _F32_LOG2E,
     _F32_ONE,
     _F32_ZERO,
-    _FP_FLAGS,
-    _FP_MODE_ATTRIBUTES,
     _FP_TYPE,
     _MAXNUM,
     _MFMA_ATOM,
@@ -44,6 +42,9 @@ from ._permutation_path import (
     _VALUE,
     REDERIVE,
     expected_chain_counts,
+    expected_tile_counts,
+    fp_policy_violations,
+    lane_output_elements,
     trace_mfma_operands,
 )
 
@@ -264,17 +265,9 @@ def classify_masked_path(
                 found.append(user)
         return found
 
+    violations.extend(fp_policy_violations(ir))
     for line in ir.splitlines():
         stripped = line.strip()
-        match = re.search(r"= (?:f\w+|call|select|phi) ((?:\w+ )*)", stripped)
-        if match and set(match.group(1).split()) & set(_FP_FLAGS):
-            violations.append(f"fast-math flags: {stripped}")
-        if "!fpmath" in stripped:
-            violations.append(f"!fpmath metadata: {stripped}")
-        if stripped.startswith("attributes #"):
-            for attribute in _FP_MODE_ATTRIBUTES:
-                if f'"{attribute}' in stripped:
-                    violations.append(f"FP mode attribute {attribute}: {stripped}")
         declared = _DECLARE.match(stripped)
         if declared:
             returned, callee, arguments = declared.groups()
@@ -756,31 +749,24 @@ def classify_masked_path(
 
 
 def expected_loop_counts(block_n: int, head_size: int) -> dict[str, int]:
-    """Instruction counts of one key-tile loop of the modeled path, per lane.
-
-    Two lane halves share a key tile; a lane holds 16 accumulator elements per
-    32 output columns; an MFMA call takes eight products."""
+    """Instruction counts of one key-tile loop of the modeled path, per lane:
+    those every dense path has, the masked row maximum, the weights and the
+    partner sum of the normalizer."""
     lane_keys = block_n // 2
     return {
-        "score": lane_keys,
+        **expected_tile_counts(block_n, head_size),
         "max_chain": lane_keys,
         "max_partner": 1,
         "max_running": 1,
         "exp2_weight": lane_keys,
-        "exp2_alpha": 1,
-        "rescale_normalizer": 1,
-        "rescale_accumulator": 16 * (head_size // 32),
-        "lane_chain": lane_keys,
         "partner_sum": 1,
-        "combine": 1,
         "cast_weight": lane_keys,
-        "mfma": (block_n // 32) * (head_size // 8) + (head_size // 32) * (block_n // 8),
     }
 
 
 def expected_epilogue_counts(head_size: int) -> dict[str, int]:
     """Instruction counts of the modeled epilogue, per lane."""
-    output_elements = 16 * (head_size // 32)
+    output_elements = lane_output_elements(head_size)
     return {
         "reciprocal": 1,
         "output_product": output_elements,
@@ -1210,10 +1196,12 @@ def masked_path_violations(
     return violations
 
 
-def path_scope(case, *, block_n: int, head_size: int, grid, threads: int) -> dict:
+def path_scope(
+    case, *, block_n: int, head_size: int, grid, threads: int, arguments
+) -> dict:
     """The scope arguments of :func:`masked_path_violations` for one case and
-    one launch geometry: the case's legal bounds by its own mask rule, the
-    kernel's integer arguments, the tile and the grid."""
+    one launch: the case's legal bounds by its own mask rule, the tile, and the
+    grid, block and integer kernel arguments the launcher launches with."""
     first, last = _legal_bounds(case, None)
     return {
         "block_n": int(block_n),
@@ -1221,13 +1209,7 @@ def path_scope(case, *, block_n: int, head_size: int, grid, threads: int) -> dic
         "first": first,
         "last": last,
         "window": int(case.window),
-        "arguments": {
-            "batch": case.batch,
-            "seqlen_q": case.seqlen_q,
-            "seqlen_kv": case.seqlen_k,
-            "num_query_heads": case.nhead_q,
-            "num_kv_heads": case.nhead_k,
-        },
+        "arguments": {name: int(value) for name, value in arguments.items()},
         "grid": tuple(int(item) for item in grid),
         "threads": int(threads),
     }

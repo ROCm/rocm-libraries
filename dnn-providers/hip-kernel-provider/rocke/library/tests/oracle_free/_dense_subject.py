@@ -338,6 +338,17 @@ def launch_geometry(
     return grid, threads
 
 
+def launch_arguments(arch: str, resolved: ResolvedDenseSubject) -> dict[str, int]:
+    """The integer kernel arguments a resolved subject is launched with, by
+    name, from the helper the runner's launcher packs them with. A lane that
+    executes the kernel's position arithmetic on the host evaluates it on these
+    values, so the adapter keeps no copy of the argument list."""
+    runner = importlib.import_module(DENSE_SUBJECTS[arch].runner_module)
+    spec = resolved.tuning_spec.kernel_spec
+    arguments = runner.attention_dense_runtime_args(spec)
+    return {str(name): int(value) for name, value in arguments.items()}
+
+
 def run_dense_case(
     arch: str,
     case: DenseCase,
