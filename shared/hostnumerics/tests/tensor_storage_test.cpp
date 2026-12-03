@@ -37,11 +37,15 @@ TEST(TensorStorage, MovingAHandleKeepsItsViewAlive) {
         Tensor assigned(false);
         assigned = std::move(moved);
         EXPECT_EQ(assigned.loadAs<int>({0}, truncateAndWrap), 23);
+        // Tensor keeps the source view usable after either form of move.
+        // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
         EXPECT_EQ(moved.layout(), reversed);
     }
     ASSERT_FALSE(lifetime.expired());
+    // NOLINTBEGIN(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
     ASSERT_EQ(source.layout(), reversed);
     EXPECT_EQ(source.loadAs<int>({1}, truncateAndWrap), 11);
+    // NOLINTEND(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
 }
 
 TEST(TensorCore, TensorStorageOwnership) {
