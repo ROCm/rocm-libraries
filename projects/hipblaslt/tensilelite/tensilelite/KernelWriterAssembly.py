@@ -7919,24 +7919,32 @@ class KernelWriterAssembly(KernelWriter):
   ##############################################################################
   # Local Read Addresses: fill LocalReadAddr+1.. from +0 (each +64K)
   ##############################################################################
+  @staticmethod
+  def _lraRotated(kernel, tc):
+    """B-rotate: LocalReadAddr+1 = +0 + a per-wave delta, set in lraDeclareAddresses."""
+    return (tc == "B" and bool(kernel.get("LDSSegmentBRotate"))) or (tc == "MXSB" and mxsbRotateSplit(kernel))
+
+  def _lraRotatedKeepDelta(self, kernel, tc, update):
+    """Run update (a Module changing LocalReadAddr+0 through a per-lane mask) and move +1
+    by the same amount: +1 holds the delta (+1 - +0) while +0 changes."""
+    module = Module("lraRotatedKeepDelta")
+    module.add(VSubU32(dst=vgpr("LocalReadAddr%s+1" % tc), src0=vgpr("LocalReadAddr%s+1" % tc),
+                       src1=vgpr("LocalReadAddr%s+0" % tc), comment="B-rotate: +1 - +0"))
+    module.add(update)
+    module.add(VAddU32(dst=vgpr("LocalReadAddr%s+1" % tc), src0=vgpr("LocalReadAddr%s+1" % tc),
+                       src1=vgpr("LocalReadAddr%s+0" % tc), comment="B-rotate: +1 = +0 + delta"))
+    return module
+
   def _lraFanOut(self, kernel, tc, numLra):
     module = Module("lraFanOut")
     if tc in ("MXSA", "MXSB") and mxFreePhase(kernel, tc):
       # 2D phase: +1.. are per-vector addresses, not +64K copies of +0. Every
       # LRA update (swap, reset, inc) loops over all of them instead.
       return module
+    if self._lraRotated(kernel, tc):
+      # +1 is set once by lraDeclareAddresses and then updated alongside +0.
+      return module
     maxOff = self.states.regCaps["maxLDSConstOffset"]
-    if tc == "B" and kernel.get("LDSSegmentBRotate"):
-      # +0 already carries the pair offset; +1 = +0 + per-wave delta (see lraDeclareAddresses).
-      assert numLra == 2 and maxOff == 65536, "LDSSegmentBRotate needs exactly 2 B local-read addresses"
-      module.add(VAddU32(dst=vgpr("LocalReadAddrB+1"), src0=sgpr("BRotateLRDelta"), src1=vgpr("LocalReadAddrB+0"), \
-                         comment="B-rotate: other component"))
-      return module
-    if tc == "MXSB" and mxsbRotateSplit(kernel):
-      assert numLra == 2, "LDSSegmentBRotate: split MXSB needs exactly 2 local-read addresses"
-      module.add(VAddU32(dst=vgpr("LocalReadAddrMXSB+1"), src0=sgpr("MXSBRotateLRDelta"), \
-                         src1=vgpr("LocalReadAddrMXSB+0"), comment="MXSB-rotate: other vIdx half"))
-      return module
     windows = (kernel.get("LDSSegInterleaveOffsets") or {}).get("readAddressWindows" + tc)
     if windows is not None:
       assert len(windows) == numLra and windows[0] == 0
@@ -8044,37 +8052,45 @@ class KernelWriterAssembly(KernelWriter):
         # Pair p needs +0 = root + p*S and +1 = +0 + S - (R % 64K) - p*2S.
         compStride = _segOff["writeStrideBytes"]
         readStride = _segOff.get("readStrideBytesB", compStride)
+        assert self.states.b.numVgprLocalReadAddr == 2 and self.states.regCaps["maxLDSConstOffset"] == 65536, \
+          "LDSSegmentBRotate needs exactly 2 B local-read addresses"
         baseDelta = compStride - readStride % self.states.regCaps["maxLDSConstOffset"]
-        with self.allocTmpSgpr(1, tag="bRotatePair") as tmpSgprInfo:
+        with self.allocTmpSgpr(2, tag="bRotatePair") as tmpSgprInfo:
           pairSgpr = sgpr(tmpSgprInfo.idx)
+          deltaSgpr = sgpr(tmpSgprInfo.idx + 1)
           module.add(VReadfirstlaneB32(dst=pairSgpr, src=vgpr("Serial"), comment="B-rotate: tId"))
           module.add(SLShiftRightB32(dst=pairSgpr, shiftHex=log2(kernel["WavefrontSize"]), src=pairSgpr, \
                                      comment="B-rotate: wave id"))
           module.add(SAndB32(dst=pairSgpr, src0=pairSgpr, src1=1, comment="B-rotate: pair = wave id & 1"))
-          module.add(SMulI32(dst=sgpr("BRotateLRDelta"), src0=pairSgpr, src1=2 * compStride, \
+          module.add(SMulI32(dst=deltaSgpr, src0=pairSgpr, src1=2 * compStride, \
                              comment="B-rotate: pair * 2S"))
-          module.add(SSubU32(dst=sgpr("BRotateLRDelta"), src0=baseDelta, \
-                             src1=sgpr("BRotateLRDelta"), comment="B-rotate: component delta minus pair*2S"))
+          module.add(SSubU32(dst=deltaSgpr, src0=baseDelta, \
+                             src1=deltaSgpr, comment="B-rotate: component delta minus pair*2S"))
           module.add(SMulI32(dst=pairSgpr, src0=pairSgpr, src1=compStride, comment="B-rotate: pair * S"))
           module.add(VAddU32(dst=vgpr("LocalReadAddrB+0"), src0=pairSgpr, src1=vgpr("LocalReadAddrB+0"), \
                              comment="B-rotate: pair 1 reads the other component first"))
+          module.add(VAddU32(dst=vgpr("LocalReadAddrB+1"), src0=deltaSgpr, src1=vgpr("LocalReadAddrB+0"), \
+                             comment="B-rotate: other component"))
       if tc == "MXSB" and mxsbRotateSplit(kernel):
         # Split MXSB: vIdx half h reads +h at the in-half immediate (localReadMX). The scales
         # follow the rotated B halves: pair p needs +0 = root + p*H and +1 = +0 + H - p*2H.
         halfStride = Component.LocalRead.find(self).getMxsbRotateHalfStride(kernel)
-        with self.allocTmpSgpr(1, tag="mxsbRotatePair") as tmpSgprInfo:
+        with self.allocTmpSgpr(2, tag="mxsbRotatePair") as tmpSgprInfo:
           pairSgpr = sgpr(tmpSgprInfo.idx)
+          deltaSgpr = sgpr(tmpSgprInfo.idx + 1)
           module.add(VReadfirstlaneB32(dst=pairSgpr, src=vgpr("Serial"), comment="MXSB-rotate: tId"))
           module.add(SLShiftRightB32(dst=pairSgpr, shiftHex=log2(kernel["WavefrontSize"]), src=pairSgpr, \
                                      comment="MXSB-rotate: wave id"))
           module.add(SAndB32(dst=pairSgpr, src0=pairSgpr, src1=1, comment="MXSB-rotate: pair = wave id & 1"))
-          module.add(SMulI32(dst=sgpr("MXSBRotateLRDelta"), src0=pairSgpr, src1=2 * halfStride, \
+          module.add(SMulI32(dst=deltaSgpr, src0=pairSgpr, src1=2 * halfStride, \
                              comment="MXSB-rotate: pair * 2H"))
-          module.add(SSubU32(dst=sgpr("MXSBRotateLRDelta"), src0=halfStride, \
-                             src1=sgpr("MXSBRotateLRDelta"), comment="MXSB-rotate: H - pair*2H"))
+          module.add(SSubU32(dst=deltaSgpr, src0=halfStride, \
+                             src1=deltaSgpr, comment="MXSB-rotate: H - pair*2H"))
           module.add(SMulI32(dst=pairSgpr, src0=pairSgpr, src1=halfStride, comment="MXSB-rotate: pair * H"))
           module.add(VAddU32(dst=vgpr("LocalReadAddrMXSB+0"), src0=pairSgpr, src1=vgpr("LocalReadAddrMXSB+0"), \
                              comment="MXSB-rotate: pair 1 reads the other vIdx half first"))
+          module.add(VAddU32(dst=vgpr("LocalReadAddrMXSB+1"), src0=deltaSgpr, \
+                             src1=vgpr("LocalReadAddrMXSB+0"), comment="MXSB-rotate: other vIdx half"))
 
     if tP["isA"]:
       numVgpr = self.states.a.numVgprLocalReadAddr
@@ -11710,7 +11726,9 @@ class KernelWriterAssembly(KernelWriter):
                 stmp = tmpSgprInfo.idx
                 module.add(SMovB32(dst=sgpr(stmp), src=int(inc), comment="tailloop lds offset"))
                 module.add(SMulI32(dst=sgpr(stmp), src0=sgpr("OrigLoopCounter"), src1=sgpr(stmp), comment="scale by mul"))
-                module.add(VSubU32(dst=vgpr("LocalReadAddr%s"%tc), src0=vgpr("LocalReadAddr%s"%tc), src1=sgpr(stmp), comment="remove lro damage"))
+                # The tail loop advanced a rotated +1 with +0 (localReadInc), so undo both.
+                for i in range(2 if self._lraRotated(kernel, tc) else 1):
+                  module.add(VSubU32(dst=vgpr("LocalReadAddr%s+%u"%(tc, i)), src0=vgpr("LocalReadAddr%s+%u"%(tc, i)), src1=sgpr(stmp), comment="remove lro damage"))
           # if LWA is backed-up before, we simply restore the addr
           if self.oriLwaA != None:
             module.add(VMovB32(dst=vgpr("LocalWriteAddrA"), src=vgpr(self.oriLwaA), comment="restore LWA"))
@@ -17218,8 +17236,9 @@ class KernelWriterAssembly(KernelWriter):
       raise Exception(f"unsupport tc %s{tc}")
 
     mxPhase = tc in ("MXSA", "MXSB") and mxFreePhase(kernel, tc)
-    assert not (mxPhase and self.states.IncLdsBufSwitch), \
-      "MXS 2D phase: per-vector LocalReadAddr does not support 3+ LDS buffers"
+    rotated = self._lraRotated(kernel, tc)
+    assert not ((mxPhase or rotated) and self.states.IncLdsBufSwitch), \
+      "per-vector or rotated LocalReadAddr does not support 3+ LDS buffers"
     if self.states.IncLdsBufSwitch:
       # IncLdsBufSwitch case, we do not use xor. Instead, use add and max check for round back
       # (numLDSBlk>=3 is for DTL (and LocalWriteUseSgpr) and the non-DTL TDM TDMPlusLdsBuf path)
@@ -17249,18 +17268,24 @@ class KernelWriterAssembly(KernelWriter):
         module.addComment1("local read swap internal offset -> %u" % tP["localReadSwapByteOffset"])
       else:
         n = self._numLraPhase(kernel, tc)
+        swap = Module("swap")
         for i in range(n):
-          module.add(VXorB32(
+          swap.add(VXorB32(
             dst=self._lraVgpr("LocalReadAddr", tc, i, n), \
             src0=self._lraVgpr("LocalReadSwapAddr", tc, i, n), \
             src1=self._lraVgpr("LocalReadAddr", tc, i, n), \
             comment="swap Red Blk"))
+        # The swap mask is built from +0 only; a rotated +1 follows +0 by the delta.
+        module.add(self._lraRotatedKeepDelta(kernel, tc, swap) if rotated else swap)
     else:
-      for i in range(numLra if mxPhase else 1):
+      # Rotated +0 and +1 are both >= 0 and below the power-of-two LdsOffsetA_Blk in buffer 0
+      # (lraDeclareAddresses; b_rotate_reason keeps pair 1's +1 non-negative), so the xor moves them alike.
+      perLra = mxPhase or rotated
+      for i in range(numLra if perLra else 1):
         module.add(VXorB32(
-          dst=vgpr("LocalReadAddr%s+%u"%(tc, i)) if mxPhase else vgpr("LocalReadAddr%s"%tc), \
+          dst=vgpr("LocalReadAddr%s+%u"%(tc, i)) if perLra else vgpr("LocalReadAddr%s"%tc), \
           src0=hex(kernel["LdsOffsetA_Blk"]), \
-          src1=vgpr("LocalReadAddr%s+%u"%(tc, i)) if mxPhase else vgpr("LocalReadAddr%s"%tc), \
+          src1=vgpr("LocalReadAddr%s+%u"%(tc, i)) if perLra else vgpr("LocalReadAddr%s"%tc), \
           comment="swap Red Blk"))
 
     module.add(self._lraFanOut(kernel, tc, numLra))
@@ -17315,19 +17340,22 @@ class KernelWriterAssembly(KernelWriter):
       # Reset offset, by picking smaller of the two
       tmpvgpr = self.vgprPool.checkOut(1, tag="localReadResetOffsets_tmpvgpr") # contains other offsets
       n = self._numLraPhase(kernel, tc)
+      reset = Module("reset")
       for i in range(n):
         lra = self._lraVgpr("LocalReadAddr", tc, i, n)
-        module.add(VXorB32(
+        reset.add(VXorB32(
           dst=vgpr(tmpvgpr), \
           src0=self._lraVgpr("LocalReadSwapAddr", tc, i, n), \
           src1=lra, \
           comment="Get other lds buffer offset value"))
-        module.add(VMinI32(dst=lra, src0=lra, src1=vgpr(tmpvgpr),
+        reset.add(VMinI32(dst=lra, src0=lra, src1=vgpr(tmpvgpr),
                         comment="Set LRA to first buffer offset"))
+      module.add(self._lraRotatedKeepDelta(kernel, tc, reset) if self._lraRotated(kernel, tc) else reset)
       self.vgprPool.checkIn(tmpvgpr)
     else:
       mxPhase = tc in ("MXSA", "MXSB") and mxFreePhase(kernel, tc)
-      for i in range(numLra if mxPhase else 1):
+      # As in the swap: rotated +0 and +1 lie in the same power-of-two buffer.
+      for i in range(numLra if mxPhase or self._lraRotated(kernel, tc) else 1):
         module.add(VAndB32(
           dst=vgpr("LocalReadAddr%s+%u"%(tP["tensorChar"], i)), \
           src0=hex(kernel["LdsOffsetA_Blk"]-1), \
@@ -17341,8 +17369,6 @@ class KernelWriterAssembly(KernelWriter):
       numLra = self.states.b.numVgprLocalReadAddr
     elif tP["isM"]:
       numLra = self.states.m.numVgprLocalReadAddr
-    elif tP["isMXSB"] and mxsbRotateSplit(kernel):
-      numLra = self.states.mxsb.numVgprLocalReadAddr
 
     module.add(self._lraFanOut(kernel, tc, numLra))
 
@@ -17372,12 +17398,15 @@ class KernelWriterAssembly(KernelWriter):
       elif tP["isM"]:
         numLra = self.states.m.numVgprLocalReadAddr
       mxPhase = tc in ("MXSA", "MXSB") and mxFreePhase(kernel, tc)
+      init = Module("init")
       for i in range(numLra if mxPhase else 1):
-        module.add(VAndB32(
+        init.add(VAndB32(
           dst=vgpr("LocalReadAddr%s+%u"%(tP["tensorChar"], i)), \
           src0=hex(kernel["LdsOffset%s_Blk"%tP["tensorChar"]]-1), \
           src1=vgpr("LocalReadAddr%s+%u"%(tP["tensorChar"], i)), \
           comment="init Red,Blk -> Red"))
+      # LdsOffset<tc>_Blk need not be a power of two, so a rotated +1 follows +0 by the delta.
+      module.add(self._lraRotatedKeepDelta(kernel, tc, init) if self._lraRotated(kernel, tc) else init)
       module.add(self._lraFanOut(kernel, tc, numLra))
     return module
 
@@ -17403,7 +17432,7 @@ class KernelWriterAssembly(KernelWriter):
         # compile-time immediate would re-read the same K block every trip. Advance the address VGPR
         # instead (like the normal reader); nothing reads it after the tail loop.
         # Every LocalReadAddr+i advances: with LDSSegmentInterleave the reads of component h go through
-        # LocalReadAddr+h (+1 is a fan-out of +0, or the B-rotate delta), not just +0.
+        # LocalReadAddr+h (+1 is a fan-out of +0, or the rotated other B half), not just +0.
         incBytes = int(round(inc * tP["bpeDS"]))
         numLra = self.states.a.numVgprLocalReadAddr if tP["isA"] else self.states.b.numVgprLocalReadAddr
         for i in range(numLra):

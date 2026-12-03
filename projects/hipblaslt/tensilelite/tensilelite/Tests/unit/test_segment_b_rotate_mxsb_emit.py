@@ -5,7 +5,7 @@
 # with SourceSwap=True (effective MatrixInstN == wave size), where the MXSB scales have
 # no half-wave select to flip. The kernel keeps two MXSB read addresses
 # (LocalReadAddrMXSB+0/+1) that address the two vIdx halves; per SIMD pair they are
-# swapped through MXSBRotateLRDelta so the scales follow the rotated B columns.
+# swapped (+1 = +0 + a per-wave delta, set once) so the scales follow the rotated B columns.
 # CPU-only gfx1250 codegen (stinkytofu); no GPU is touched.
 ################################################################################
 
@@ -128,10 +128,12 @@ def _mxsb_loads(asm):
 @pytest.mark.parametrize("vwb, nV", [(2, 2), (1, 4)])
 def test_split_mxsb_rotate_uses_two_read_addresses(asm_cache, vwb, nV):
     asm = asm_cache(vwb, 1)
-    assert re.search(r"^\.set sgprMXSBRotateLRDelta,", asm, re.M)
-    # Pair p reads the vIdx halves in order (p, 1-p): delta = H - p*2H.
-    assert re.search(r"s_mul_i32 s\[sgprMXSBRotateLRDelta\], \S+, \d+ +// MXSB-rotate: pair \* 2H", asm)
-    assert re.search(r"s_sub_u32 s\[sgprMXSBRotateLRDelta\], \d+, s\[sgprMXSBRotateLRDelta\]", asm)
+    assert "RotateLRDelta" not in asm
+    # Pair p reads the vIdx halves in order (p, 1-p): delta = H - p*2H, in a temporary SGPR.
+    delta = re.search(r"s_mul_i32 (s\d+), \S+, \d+ +// MXSB-rotate: pair \* 2H", asm).group(1)
+    assert re.search(r"s_sub_u32 %s, \d+, %s " % (delta, delta), asm)
+    assert re.search(r"v_add_nc_u32 v\[vgprLocalReadAddrMXSB\+1[^\]]*\], %s, "
+                     r"v\[vgprLocalReadAddrMXSB\+0[^\]]*\] +// MXSB-rotate: other vIdx half" % delta, asm)
     loads = _mxsb_loads(asm)
     # The first half of the vIdx range reads +0, the second half reads +1.
     assert set(loads) == {"0", "1"}
@@ -139,13 +141,15 @@ def test_split_mxsb_rotate_uses_two_read_addresses(asm_cache, vwb, nV):
 
 
 @pytest.mark.parametrize("vwb", [2, 1])
-def test_split_mxsb_fan_out_rebuilds_second_address(asm_cache, vwb):
+def test_split_mxsb_second_address_moves_with_first(asm_cache, vwb):
     asm = asm_cache(vwb, 1, tail=True)
-    fan_outs = re.findall(
-        r"v_add_nc_u32 v\[vgprLocalReadAddrMXSB\+1[^\]]*\], s\[sgprMXSBRotateLRDelta\], "
-        r"v\[vgprLocalReadAddrMXSB\+0[^\]]*\]", asm)
-    # Init plus one rebuild after every LDS buffer swap in the loops.
-    assert len(fan_outs) >= 3
+    # Every LDS buffer swap and reset moves +1 with the same constant as +0.
+    for comment in ("swap Red Blk", "reset Red,Blk -> Red"):
+        ops = {reg: set(re.findall(r"^(v_\w+) v\[vgprLocalReadAddrMXSB\+%s[^\]]*\], (0x[0-9a-f]+), "
+                                   r"v\[vgprLocalReadAddrMXSB\+%s[^\]]*\] +// %s" % (reg, reg, re.escape(comment)),
+                                   asm, re.M)) for reg in "01"}
+        assert ops["0"] == ops["1"], comment
+        assert ops["0"] or comment != "swap Red Blk"
     # The tail increment moves both addresses by the same step, so the delta stays valid.
     incs = re.findall(r"v_add_co_u32 v\[vgprLocalReadAddrMXSB\+(\d)[^\]]*\], vcc_lo, \S+, "
                       r"v\[vgprLocalReadAddrMXSB\+\1[^\]]*\] +// lrMXSB \+=", asm)
