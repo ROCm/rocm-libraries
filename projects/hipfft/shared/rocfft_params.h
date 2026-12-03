@@ -139,6 +139,16 @@ public:
     std::vector<size_t> vram_footprint() override
     {
         auto footprint = io_vram_footprint();
+        // the probing plan has no work buffers, so it can't be executed
+        struct plan_guard
+        {
+            rocfft_params_base& params;
+            ~plan_guard()
+            {
+                params.destroy_plan();
+            }
+        } guard{*this};
+        destroy_plan();
         if(setup_structs() != fft_status_success)
         {
             throw std::runtime_error("Struct setup failed");
@@ -155,13 +165,13 @@ public:
     // Convert the generic fft_field structure to a rocfft_field
     // structure that can be passed to rocFFT.  In particular, we need
     // to convert from row-major to column-major.
-    rocfft_field fft_field_to_rocfft_field(const fft_field& f) const
+    rocfft_field_runtime_wrapper_t fft_field_to_rocfft_field(const fft_field& f) const
     {
-        rocfft_field rfield = nullptr;
+        rocfft_field_runtime_wrapper_t rfield{rocfft.field_destroy};
         if(f.bricks.empty())
             return rfield;
 
-        if(rocfft.field_create(&rfield) != rocfft_status_success)
+        if(rfield.alloc_with_err_using(rocfft.field_create) != rocfft_status_success)
             throw std::runtime_error("rocfft_field_create failed");
         const auto proc_rank = get_process_rank();
         for(const auto& b : f.bricks)
@@ -180,20 +190,18 @@ public:
             std::vector<size_t> stride_cm;
             std::copy(b.stride.rbegin(), b.stride.rend(), std::back_inserter(stride_cm));
 
-            rocfft_brick rbrick = nullptr;
-            if(rocfft.brick_create(&rbrick,
-                                   lower_cm.data(), // field_lower
-                                   upper_cm.data(), // field_upper
-                                   stride_cm.data(), // brick_stride
-                                   lower_cm.size(), // dim
-                                   b.device) // deviceID
+            rocfft_brick_runtime_wrapper_t rbrick{rocfft.brick_destroy};
+            if(rbrick.alloc_with_err_using(rocfft.brick_create,
+                                           lower_cm.data(), // field_lower
+                                           upper_cm.data(), // field_upper
+                                           stride_cm.data(), // brick_stride
+                                           lower_cm.size(), // dim
+                                           b.device) // deviceID
                != rocfft_status_success)
                 throw std::runtime_error("rocfft_brick_create failed");
 
             if(rocfft.field_add_brick(rfield, rbrick) != rocfft_status_success)
                 throw std::runtime_error("rocfft_field_add_brick failed");
-
-            rocfft.brick_destroy(rbrick);
         }
         return rfield;
     }
@@ -238,18 +246,16 @@ public:
 
             for(const auto& ifield : ifields)
             {
-                rocfft_field infield = fft_field_to_rocfft_field(ifield);
+                const auto infield = fft_field_to_rocfft_field(ifield);
                 if(rocfft.plan_description_add_infield(desc, infield) != rocfft_status_success)
                     throw std::runtime_error("rocfft_description_add_infield failed");
-                rocfft.field_destroy(infield);
             }
 
             for(const auto& ofield : ofields)
             {
-                rocfft_field outfield = fft_field_to_rocfft_field(ofield);
+                const auto outfield = fft_field_to_rocfft_field(ofield);
                 if(rocfft.plan_description_add_outfield(desc, outfield) != rocfft_status_success)
                     throw std::runtime_error("rocfft_description_add_outfield failed");
-                rocfft.field_destroy(outfield);
             }
 
             if(mp_lib == fft_mp_lib_mpi)
