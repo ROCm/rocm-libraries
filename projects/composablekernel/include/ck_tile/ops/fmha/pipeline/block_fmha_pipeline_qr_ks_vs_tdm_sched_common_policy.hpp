@@ -161,7 +161,12 @@ struct BlockFmhaPipelineQRKSVSTdmSchedCommonPolicy : BlockFmhaPipelineQRKSVSTdmD
             merge_sequences(sequence<1, 1>{}, b_warp_y_lengths));
     }
 
-    // One QK WMMA of a K group; with scales, K64 runs as Derived's zero-padded K128 WMMA.
+    // Scaled D192 runs K64 steps 0+1 as one K128 WMMA; step 2 stays zero-padded.
+    template <typename BlockGemm>
+    static constexpr bool kPairsScaledK64 =
+        BlockGemm::WarpGemm::kK != 128 && BlockGemm::KIterPerWarp == 3;
+
+    // One QK WMMA of a K group; with scales, K64 runs as Derived's paired or zero-padded K128.
     template <index_t WmmaOrdinal,
               typename BlockGemm,
               typename CBlockTensor,
@@ -198,6 +203,11 @@ struct BlockFmhaPipelineQRKSVSTdmSchedCommonPolicy : BlockFmhaPipelineQRKSVSTdmD
             (WmmaOrdinal / BlockGemm::MIterPerWarp) % BlockGemm::KIterPerWarp;
         constexpr index_t m_iter = WmmaOrdinal % BlockGemm::MIterPerWarp;
 
+        constexpr bool kPairedK64 =
+            !std::is_same_v<AScaleFn, NoScale> && kPairsScaledK64<BlockGemm>;
+        if constexpr(kPairedK64 && k_iter == 0)
+            return;
+
         AWarpTensor a_warp_tensor;
         a_warp_tensor.get_thread_buffer() = a_block_tensor.get_y_sliced_thread_data(
             merge_sequences(sequence<m_iter, k_iter>{}, a_warp_y_index_zeros),
@@ -219,6 +229,23 @@ struct BlockFmhaPipelineQRKSVSTdmSchedCommonPolicy : BlockFmhaPipelineQRKSVSTdmD
                        b_warp_tensor,
                        a_scale(number<m_iter>{}, number<k_iter>{}),
                        b_scale(number<n_iter>{}, number<k_iter>{}));
+        else if constexpr(kPairedK64 && k_iter == 1)
+        {
+            AWarpTensor a_lo_tensor;
+            a_lo_tensor.get_thread_buffer() = a_block_tensor.get_y_sliced_thread_data(
+                merge_sequences(sequence<m_iter, 0>{}, a_warp_y_index_zeros),
+                merge_sequences(sequence<1, 1>{}, a_warp_y_lengths));
+            BWarpTensor b_lo_tensor;
+            b_lo_tensor.get_thread_buffer() =
+                GetQkBSlice<WmmaOrdinal - BlockGemm::MIterPerWarp, BlockGemm>(b_block_tensor);
+            Derived::RunPairedScaledWmma(c_warp_tensor,
+                                         a_lo_tensor,
+                                         a_warp_tensor,
+                                         b_lo_tensor,
+                                         b_warp_tensor,
+                                         a_scale(number<m_iter>{}, number<k_iter>{}),
+                                         b_scale(number<n_iter>{}, number<k_iter>{}));
+        }
         else
             Derived::RunPaddedScaledWmma(c_warp_tensor,
                                          a_warp_tensor,

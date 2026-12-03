@@ -219,6 +219,13 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                                QuantScale::kMxStepScaleBytes * QuantScale::kMxQkScaleDwords &&
                            QuantScale::kPScaleGranularity == QuantScale::kMxGranularity),
                   "MX needs whole K64/K128 QK steps and a 32-element P/V scale block");
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
+    static_assert(
+        !kMx || QuantScale::kMxPairedK64 ==
+                    Policy::template kPairsScaledK64<
+                        remove_cvref_t<decltype(Policy::template GetQKBlockGemmSu<Problem>())>>,
+        "MX Q/K scale pairing must match the paired K128 QK WMMA");
+#endif
     // Read by the kernel's host-side argument checks.
     static constexpr index_t kKVScaleAlign   = QuantScale::kKVScaleAlign;
     static constexpr index_t kMxQkScaleAlign = QuantScale::kMxQkScaleAlign;
@@ -864,6 +871,8 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
         {
             mx_copy = QuantScale::MakeMxCopyOffsets(mx, kv_load_start, kv_last);
             QuantScale::IssueMxScalesToLds(mx, mx_copy, MxScaleLds(0), kv_load_start, kv_last);
+            if constexpr(QuantScale::kMxPairedK64)
+                QuantScale::PairMxQkScales(q_scales);
             Pins::PinEachToVgpr(q_scales);
         }
         // MX scale loads above do not touch Q's LDS, so they overlap the Q transfer.
