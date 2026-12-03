@@ -278,6 +278,151 @@ def test_the_jitkc_descriptor_is_not_read_as_a_descriptor(catalog, source_root):
     assert {Path(d.rel_dir).as_posix() for d in flat.descriptors} == {FOLDER}
 
 
+# --- Auxiliary bundles (hipdnn.auxiliaries) -------------------------------------------
+AUX_NAME = "helper"
+AUX_DESCRIPTOR = f"aux/{AUX_NAME}/{AUX_NAME}.jitkcd.json"
+AUX_BUNDLE = (
+    AUX_DESCRIPTOR,
+    f"aux/{AUX_NAME}/{AUX_NAME}.jitkc",
+    f"aux/{AUX_NAME}/jitkc_modules/digests.json",
+    f"aux/{AUX_NAME}/jitkc_modules/std/math.lua",
+)
+
+
+def _add_auxiliary(catalog, value=None):
+    """Writes an auxiliary bundle under aux/helper/ (a renamed copy of the main one) and
+    names it on every UKD of both KDPs, as `jitkc hipdnn` does for `hipdnn.auxiliaries`.
+    """
+    aux = catalog / "aux" / AUX_NAME
+    (aux / "jitkc_modules" / "std").mkdir(parents=True)
+    desc = _read(catalog / DESCRIPTOR)
+    desc["name"] = AUX_NAME
+    desc["kernel"] = f"{AUX_NAME}.jitkc"
+    _write(aux / f"{AUX_NAME}.jitkcd.json", desc)
+    shutil.copyfile(catalog / f"{NAME}.jitkc", aux / f"{AUX_NAME}.jitkc")
+    for rel in ("digests.json", "std/math.lua"):
+        shutil.copyfile(catalog / "jitkc_modules" / rel, aux / "jitkc_modules" / rel)
+    field = json.dumps({AUX_NAME: AUX_DESCRIPTOR}) if value is None else value
+    kmd = _read(catalog / f"{NAME}.kmd.json")
+    kmd["fields"].append(
+        {"name": "jitkc_auxiliaries", "type": "string", "default_value": ""}
+    )
+    _write(catalog / f"{NAME}.kmd.json", kmd)
+    for kdp in (JIT_KDP, AOT_KDP):
+        doc = _read(catalog / kdp)
+        for ukd in doc["kernelDescriptors"]:
+            ukd["metadata"]["jitkc_auxiliaries"] = field
+        # The AOT KDP's specialization contract lists the field as matcher-only, as the CLI writes it.
+        for consumer in (
+            doc.get("provenance", {})
+            .get("specialization_contract", {})
+            .get("consumers", [])
+        ):
+            consumer["matcher_only_fields"].append("jitkc_auxiliaries")
+        _write(catalog / kdp, doc)
+
+
+def test_the_auxiliaries_a_ukd_names_ship_as_bundles_beside_it(
+    tmp_path, source_root, catalog, rocm_kpack_dir
+):
+    """Every auxiliary bundle `jitkc_auxiliaries` names ships byte for byte at its
+    authored path in each shard that ships a UKD naming it, JIT or AOT."""
+    _add_auxiliary(catalog)
+
+    _pack(
+        tmp_path,
+        source_root,
+        [AOT_ARCH, JIT_ONLY_ARCH],
+        {FOLDER: catalog},
+        rocm_kpack_dir=rocm_kpack_dir,
+    )
+
+    for arch in (AOT_ARCH, JIT_ONLY_ARCH):
+        shard = _shard(tmp_path, arch)
+        for rel in AUX_BUNDLE + BUNDLE:
+            assert (shard / rel).read_bytes() == (catalog / rel).read_bytes(), (
+                arch,
+                rel,
+            )
+
+
+def test_an_auxiliary_bundle_no_ukd_names_does_not_ship(
+    tmp_path, source_root, catalog, rocm_kpack_dir
+):
+    """A stray aux/ folder is not a bundle: nothing names it, so nothing ships it."""
+    _add_auxiliary(catalog)
+    for kdp in (JIT_KDP, AOT_KDP):
+        doc = _read(catalog / kdp)
+        for ukd in doc["kernelDescriptors"]:
+            ukd["metadata"]["jitkc_auxiliaries"] = ""
+        _write(catalog / kdp, doc)
+
+    _pack(
+        tmp_path,
+        source_root,
+        [JIT_ONLY_ARCH],
+        {FOLDER: catalog},
+        rocm_kpack_dir=rocm_kpack_dir,
+    )
+
+    assert not (_shard(tmp_path, JIT_ONLY_ARCH) / "aux").exists()
+
+
+def test_a_missing_auxiliary_bundle_file_fails_the_load(source_root, catalog):
+    _add_auxiliary(catalog)
+    (catalog / "aux" / AUX_NAME / f"{AUX_NAME}.jitkc").unlink()
+
+    with pytest.raises(
+        HkpPackError, match="jitkc kernel file 'helper.jitkc' not found"
+    ):
+        load_flat_input(
+            SourceTree.mount(source_root, {FOLDER: catalog}),
+            GENERIC_TARGETS,
+            log=_silent,
+        )
+
+
+@pytest.mark.parametrize(
+    "value, message",
+    [
+        ("not json", "is not JSON"),
+        (json.dumps([AUX_DESCRIPTOR]), "must be a JSON object"),
+        (
+            json.dumps({AUX_NAME: "../x.jitkcd.json"}),
+            r"must not contain a '\.\.' segment",
+        ),
+        (
+            json.dumps({AUX_NAME: "aux/helper/helper.json"}),
+            r"must name a '\*\.jitkcd\.json' file",
+        ),
+    ],
+    ids=["not-json", "not-object", "parent", "not-descriptor"],
+)
+def test_a_malformed_auxiliaries_field_is_refused(source_root, catalog, value, message):
+    _add_auxiliary(catalog, value)
+
+    with pytest.raises(HkpPackError, match=message):
+        load_flat_input(
+            SourceTree.mount(source_root, {FOLDER: catalog}),
+            GENERIC_TARGETS,
+            log=_silent,
+        )
+
+
+def test_a_non_string_auxiliaries_field_is_refused(source_root, catalog):
+    _add_auxiliary(catalog)
+    doc = _read(catalog / JIT_KDP)
+    doc["kernelDescriptors"][0]["metadata"]["jitkc_auxiliaries"] = 7
+    _write(catalog / JIT_KDP, doc)
+
+    with pytest.raises(HkpPackError, match="'jitkc_auxiliaries' must be a string"):
+        load_flat_input(
+            SourceTree.mount(source_root, {FOLDER: catalog}),
+            GENERIC_TARGETS,
+            log=_silent,
+        )
+
+
 # --- Missing bundle files -----------------------------------------------------------
 @pytest.mark.parametrize(
     "missing, message",

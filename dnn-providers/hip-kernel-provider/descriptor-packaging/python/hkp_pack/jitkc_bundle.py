@@ -9,6 +9,11 @@ A UKD names a jitkc descriptor (`<name>.jitkcd.json`) in one of two ways:
 - an AOT UKD (kind `hsaco`, shipped as `kpack`) names it in the string metadata
   field `jitkc_descriptor`; the provider compiles from it only for a fused graph.
 
+A UKD may also name the descriptors of its engine's auxiliary kernels (pre-passes,
+reductions) in the string metadata field `jitkc_auxiliaries`, a JSON object
+{name: path}; each is a bundle of its own (`jitkc hipdnn` writes them under
+`aux/<name>/`).
+
 Either path is relative to the descriptor holding the UKD. The bundle is that
 jitkc descriptor, the kernel file it names (`kernel`, defaulting to
 `<name>.jitkc`) and every file under the `jitkc_modules/` folder beside it. A
@@ -37,6 +42,9 @@ DIGESTS = "digests.json"
 DESCRIPTOR_FIELD = "jitkc_descriptor"
 #: The KMD string field an AOT UKD carries its launch metadata in.
 ARTIFACT_FIELD = "jitkc_artifact"
+#: The KMD string field naming an engine's auxiliary kernel descriptors: a JSON object
+#: {name: path}, each path relative to the UKD's descriptor (`hipdnn.auxiliaries`).
+AUXILIARIES_FIELD = "jitkc_auxiliaries"
 
 # jitkc's validModuleName (J/src/core/modules.cpp).
 _MODULE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*\Z")
@@ -86,8 +94,11 @@ def descriptor_refs(ukd, where="UKD"):
     """The jitkc descriptors a UKD document names, in a stable order.
 
     `kernel_source.descriptor` for kind `jitkc`, then a non-empty
-    `metadata.jitkc_descriptor`. A `jitkc_descriptor` that is not a string is
-    refused; an empty one names nothing.
+    `metadata.jitkc_descriptor`, then each path of a non-empty
+    `metadata.jitkc_auxiliaries` in name order (the engine's auxiliary kernels, which
+    ship as bundles of their own). A `jitkc_descriptor` that is not a string, or a
+    `jitkc_auxiliaries` that is not a JSON object of descriptor paths, is refused; an
+    empty one names nothing.
     """
     refs = []
     kernel_source = ukd.get("kernel_source")
@@ -105,6 +116,34 @@ def descriptor_refs(ukd, where="UKD"):
             validate_descriptor_ref(value, where, f"metadata '{DESCRIPTOR_FIELD}'")
             if value not in refs:
                 refs.append(value)
+    if isinstance(metadata, dict) and metadata.get(AUXILIARIES_FIELD):
+        for ref in auxiliary_refs(metadata[AUXILIARIES_FIELD], where).values():
+            if ref not in refs:
+                refs.append(ref)
+    return refs
+
+
+def auxiliary_refs(value, where="UKD"):
+    """The {name: path} map a `jitkc_auxiliaries` field holds, in name order.
+
+    Refuses a value that is not a string holding a JSON object whose values are
+    descriptor references (validate_descriptor_ref).
+    """
+    label = f"metadata '{AUXILIARIES_FIELD}'"
+    if not isinstance(value, str):
+        raise HkpPackError(
+            f"{where} {label} must be a string, not {type(value).__name__}"
+        )
+    try:
+        parsed = json.loads(value)
+    except ValueError as exc:
+        raise HkpPackError(f"{where} {label} is not JSON: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise HkpPackError(f"{where} {label} must be a JSON object of name: path")
+    refs = {}
+    for name in sorted(parsed):
+        validate_descriptor_ref(parsed[name], where, f"{label} entry {name!r}")
+        refs[name] = parsed[name]
     return refs
 
 
