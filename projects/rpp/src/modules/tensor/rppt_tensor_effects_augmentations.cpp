@@ -1949,8 +1949,8 @@ RppStatus rppt_posterize(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPt
                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                          RppBackend executionBackend) {
     rpp::Handle& handle = rpp::deref(rppHandle);
-    RPP_RETURN_IF_ERROR(rpp::validate_image_descs<rpp::PosterizeSpec>(srcDescPtr, dstDescPtr,
-                                                                      handle.GetBatchSize()));
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::PosterizeSpec>(
+        {rpp::view(srcDescPtr), rpp::view(dstDescPtr)}, handle.GetBatchSize()));
     for (Rpp32u i = 0; i < srcDescPtr->n; i++)
         if (posterizeLevelBits[i] > 8) return RPP_ERROR_INVALID_ARGUMENTS;
     return rpp::dispatch_dtype(srcDescPtr->dataType, [&](auto tag) {
