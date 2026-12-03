@@ -1699,12 +1699,25 @@ static std::shared_ptr<StinkyAsmModule> toStinkyTofuModule(
                 realized->addModifier<GirActionData>(girActionOf(*girAction));
         }
 
+        // Same rule as the logical-IR path (LowerLogicalModulePipeline): an instruction inside
+        // the noDsSpread group carries NoDsSpreadData.
+        const bool noDsSpread = std::any_of(
+            moduleNames.begin(), moduleNames.end(),
+            [](const std::string* name) { return name && *name == kNoDsSpreadGroupName; });
+        if (noDsSpread) {
+            for (StinkyInstruction* realized : stinkyInsts)
+                realized->addModifier<NoDsSpreadData>(NoDsSpreadData{});
+        }
+
         Legalized legalizedInsts =
             legalizeInstruction(stinkyInst, inst, irBuilder, archId, asmCaps, archCaps, hasVgprMsb);
 
         if (legalizedInsts.first != nullptr) {
             StinkyInstruction* currentStinkyInst = legalizedInsts.first;
             while (currentStinkyInst != legalizedInsts.last->getNext()) {
+                if (noDsSpread && currentStinkyInst->getModifier<NoDsSpreadData>() == nullptr) {
+                    currentStinkyInst->addModifier<NoDsSpreadData>(NoDsSpreadData{});
+                }
                 if (girAction) {
                     if (auto* existing = currentStinkyInst->getModifier<GirActionData>()) {
                         *existing = girActionOf(*girAction);
