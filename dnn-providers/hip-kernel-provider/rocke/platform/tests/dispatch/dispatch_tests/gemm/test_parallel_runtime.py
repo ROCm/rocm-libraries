@@ -66,7 +66,7 @@ def _compile_and_run(req: GemmRequest, shape: tuple[int, int, int]) -> str:
     if req.spec_id == "auto":
         hsaco = work_dir / f"{artifact.kernel_name}.hsaco"
         hsaco.write_bytes(artifact.hsaco)
-        # same hermetic launch as the manifest path below (#14778): the child
+        # same hermetic launch as the manifest path below: the child
         # imports this process's rocke package first
         cmd = rocke_python_command(
             "-c",

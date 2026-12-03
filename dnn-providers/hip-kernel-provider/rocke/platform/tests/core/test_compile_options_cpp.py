@@ -9,8 +9,10 @@ different code object than rocKE's own build_hsaco_from_llvm_ir. CPU-only: the
 kernels go through their serialized IR, at every LLVM flavor.
 
 The ``llvm_options`` attr (a tuple of strings, the tensor GETT ``llvm_opts``
-knob) is not covered: the C++ IR importer does not read a list of strings, so
-such a kernel does not cross the serialized-IR seam at all yet.
+knob) is not compared: the C++ IR importer does not read a list of strings, so
+such a kernel does not cross the serialized-IR seam at all yet. The Python side
+is held to the C++ rule instead: a list or tuple of strings, else refused with
+the C++ message.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from rocke.core.ir import IRBuilder
 from rocke.core.ir_serialize import serialize
 from rocke.helpers.compile import _comgr_options_for_kernel
 
-FLAVORS = ("llvm20", "llvm22", "llvm23")
+FLAVORS = ("llvm20", "llvm22", "llvm23", "llvm24")
 
 
 def _kernel(**attrs):
@@ -81,3 +83,33 @@ def test_cpp_refuses_unknown_flavor():
         pytest.skip("rocke_engine predates comgr_options_for_ir")
     with pytest.raises(RuntimeError):
         engine.comgr_options_for_ir(serialize(_kernel()), "llvm19")
+
+
+def test_llvm_options_pass_each_string_entry():
+    k = _kernel(llvm_options=("-amdgpu-a=1", "-amdgpu-b"))
+    assert _comgr_options_for_kernel(k, llvm_flavor="llvm22") == [
+        "-O3",
+        "-mllvm",
+        "-amdgpu-a=1",
+        "-mllvm",
+        "-amdgpu-b",
+    ]
+    for empty in (None, (), [], ""):
+        k = _kernel(llvm_options=empty)
+        assert _comgr_options_for_kernel(k, llvm_flavor="llvm22") == ["-O3"]
+
+
+@pytest.mark.parametrize(
+    "value, message",
+    [
+        # a bare string would pass one option per character
+        ("-amdgpu-a", r"llvm_options must be a list of strings"),
+        (7, r"llvm_options must be a list of strings"),
+        (("-amdgpu-a", 3), r"llvm_options: every entry must be a string"),
+        ([b"-amdgpu-a"], r"llvm_options: every entry must be a string"),
+    ],
+)
+def test_llvm_options_refuses_what_cpp_refuses(value, message):
+    # the C++ twin's messages (cpp/core/compile_options.cpp)
+    with pytest.raises(TypeError, match=message):
+        _comgr_options_for_kernel(_kernel(llvm_options=value), llvm_flavor="llvm22")

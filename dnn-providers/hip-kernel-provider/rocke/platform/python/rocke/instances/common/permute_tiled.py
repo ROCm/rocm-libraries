@@ -54,7 +54,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
-import math
+import numbers
 from dataclasses import dataclass
 from typing import Dict, List, Literal, Optional, Sequence, Tuple
 
@@ -83,6 +83,19 @@ def _is_pow2(x: int) -> bool:
     return x > 0 and (x & (x - 1)) == 0
 
 
+def _is_int(x) -> bool:
+    """An integer that is not a bool (``True`` would read as an extent of 1)."""
+    return isinstance(x, numbers.Integral) and not isinstance(x, bool)
+
+
+def _non_int(name: str, xs) -> Optional[str]:
+    """The reason ``xs`` is not a sequence of integers, or ``None``."""
+    for i, x in enumerate(xs):
+        if not _is_int(x):
+            return f"{name}[{i}]={x!r}, expected an int"
+    return None
+
+
 # ---------------------------------------------------------------------------
 # canonicalisation
 # ---------------------------------------------------------------------------
@@ -98,6 +111,9 @@ def canonicalize_permute(
     canonicalises to a rank-1 ``(N,)`` / ``(0,)``.
     """
     n = len(x_shape)
+    why = _non_int("x_shape", x_shape) or _non_int("perm", perm)
+    if why:
+        raise TypeError(f"canonicalize_permute failed - {why}")
     if sorted(perm) != list(range(n)):
         raise ValueError(f"perm {list(perm)} is not a permutation of range({n})")
     keep = [a for a in range(n) if int(x_shape[a]) != 1]
@@ -251,7 +267,8 @@ class PermuteTiledSpec:
             self.name,
             self.dtype,
             "s" + "x".join(str(d) for d in self.x_shape),
-            "p" + "".join(str(d) for d in self.perm),
+            # separated: past rank 10 an axis takes two digits
+            "p" + "x".join(str(d) for d in self.perm),
             "t" + "x".join(str(d) for d in self.tile),
             f"b{self.block_size}",
             self.stage,
@@ -305,6 +322,16 @@ def is_valid_spec(spec: PermuteTiledSpec, arch: str = "gfx950") -> Tuple[bool, s
     n = spec.rank
     if n < 1 or n > MAX_RANK:
         return False, f"rank {n} outside 1..{MAX_RANK}"
+    why = (
+        _non_int("x_shape", spec.x_shape)
+        or _non_int("perm", spec.perm)
+        or _non_int("tile", spec.tile)
+    )
+    if why:
+        return False, why
+    for knob in ("block_size", "swizzle_k", "swizzle_shift", "tiles_per_cta"):
+        if not _is_int(getattr(spec, knob)):
+            return False, f"{knob}={getattr(spec, knob)!r}, expected an int"
     if sorted(spec.perm) != list(range(n)):
         return False, f"perm {list(spec.perm)} is not a permutation of range({n})"
     if len(spec.tile) != n:
@@ -482,6 +509,67 @@ def _tile_coords(b: IRBuilder, spec: PermuteTiledSpec, tile_id, g, order):
     return tc
 
 
+def _unit(b: IRBuilder, spec: PermuteTiledSpec, tid, it: int, total: int):
+    """``(u, guard)`` of phase iteration ``it`` over ``total`` units.
+
+    ``guard`` is the in-range predicate of a guarded tail iteration, else None.
+    """
+    BS = spec.block_size
+    u = tid if it == 0 else b.add(tid, b.const_i32(it * BS))
+    if (it + 1) * BS > total:
+        if spec.tail == "guard":
+            return u, b.cmp_lt(u, b.const_i32(total))
+        # threads past the last unit redo the last one (identical data, benign)
+        u = b.smin(u, b.const_i32(total - 1))
+    return u, None
+
+
+def _tile_ptrs(b: IRBuilder, spec: PermuteTiledSpec, X, Y, tile_id, g, order):
+    """``(Xt, Yt)``: ``X`` / ``Y`` advanced to the tile's first element.
+
+    The tile base is folded into 64-bit pointers once per tile, so in-tile
+    offsets stay 32-bit for tensors past 2^31 elements.
+    """
+    _, _, _, st_in, st_out, t, _ = _geometry(spec)
+    es = spec.elem_bytes
+    tc = _tile_coords(b, spec, tile_id, g, order)
+    in_base = out_base = None
+    for a in range(spec.rank):
+        if tc[a] is None:
+            continue
+        c64 = b.sext(tc[a], I64)
+        ti = b.mul(c64, b.const_i64(t[a] * st_in[a] * es))
+        to = b.mul(c64, b.const_i64(t[a] * st_out[a] * es))
+        in_base = ti if in_base is None else b.add(in_base, ti)
+        out_base = to if out_base is None else b.add(out_base, to)
+    Xt = X if in_base is None else b.global_ptr_add(X, in_base)
+    Yt = Y if out_base is None else b.global_ptr_add(Y, out_base)
+    return Xt, Yt
+
+
+def _tile_loop(b: IRBuilder, spec: PermuteTiledSpec, one_tile) -> None:
+    """Run ``one_tile(tile_id)`` over the CTA's ``tiles_per_cta`` tiles.
+
+    A barrier separates consecutive tiles of a stage that stages through LDS,
+    so the next tile's stores cannot overwrite data still being read.
+    """
+    bid = b.block_id_x()
+    tpc = spec.tiles_per_cta
+    if tpc == 1:
+        one_tile(bid)
+        return
+    first = b.mul(bid, b.const_i32(tpc))
+    for k in range(tpc):
+        tile_id = first if k == 0 else b.add(first, b.const_i32(k))
+        if spec.n_tiles % tpc:
+            with b.scf_if(b.cmp_lt(tile_id, b.const_i32(spec.n_tiles))):
+                one_tile(tile_id)
+        else:
+            one_tile(tile_id)
+        if spec.stage in ("lds", "gather") and k + 1 < tpc:
+            b.sync()
+
+
 def build_permute_tiled(spec: PermuteTiledSpec, arch: str = "gfx950") -> KernelDef:
     """Build the IR. Signature ``(X: ptr<carrier>, Y: ptr<carrier>)``; grid ``(n_ctas, 1, 1)``."""
     ok, why = is_valid_spec(spec, arch)
@@ -538,32 +626,10 @@ def build_permute_tiled(spec: PermuteTiledSpec, arch: str = "gfx950") -> KernelD
     it1 = -(-u1n // BS)
     it2 = -(-u2n // BS)
 
-    def unit(it, total):
-        """``(u, guard)``: guard is the in-range predicate of a guarded tail iteration, else None."""
-        u = tid if it == 0 else b.add(tid, b.const_i32(it * BS))
-        if (it + 1) * BS > total:
-            if spec.tail == "guard":
-                return u, b.cmp_lt(u, b.const_i32(total))
-            # threads past the last unit redo the last one (identical data, benign)
-            u = b.smin(u, b.const_i32(total - 1))
-        return u, None
-
     order = grid_walk(spec)
 
     def one_tile(tile_id):
-        tc = _tile_coords(b, spec, tile_id, g, order)
-        in_base = None
-        out_base = None
-        for a in range(n):
-            if tc[a] is None:
-                continue
-            c64 = b.sext(tc[a], I64)
-            ti = b.mul(c64, b.const_i64(t[a] * st_in[a] * es))
-            to = b.mul(c64, b.const_i64(t[a] * st_out[a] * es))
-            in_base = ti if in_base is None else b.add(in_base, ti)
-            out_base = to if out_base is None else b.add(out_base, to)
-        Xt = X if in_base is None else b.global_ptr_add(X, in_base)
-        Yt = Y if out_base is None else b.global_ptr_add(Y, out_base)
+        Xt, Yt = _tile_ptrs(b, spec, X, Y, tile_id, g, order)
 
         # ---- phase 1: loads (all iterations first) ----
         def p1_load(u):
@@ -621,7 +687,10 @@ def build_permute_tiled(spec: PermuteTiledSpec, arch: str = "gfx950") -> KernelD
                         ch = _swz(b, _divc(b, e, V), spec.swizzle_k, spec.swizzle_shift)
                         b.smem_store_vN(lds, [b.mul(ch, b.const_i32(V))], vv, V)
                     else:
-                        b.smem_store_vN(lds, [e], vv, 1)
+                        # one element per chunk: phase 2 reads chunk swz(u), so
+                        # the store swizzles the element index the same way
+                        ch = _swz(b, e, spec.swizzle_k, spec.swizzle_shift)
+                        b.smem_store_vN(lds, [ch], vv, 1)
             else:
                 base = _lin(b, cb, w_out)
                 for vv, (_, do) in zip(vecs, steps):
@@ -633,7 +702,7 @@ def build_permute_tiled(spec: PermuteTiledSpec, arch: str = "gfx950") -> KernelD
 
         regs, tails = [], []
         for it in range(it1):
-            u, guard = unit(it, u1n)
+            u, guard = _unit(b, spec, tid, it, u1n)
             if guard is None:
                 regs.append(p1_load(u))
             else:
@@ -663,7 +732,7 @@ def build_permute_tiled(spec: PermuteTiledSpec, arch: str = "gfx950") -> KernelD
 
             vals, tails2 = [], []
             for it in range(it2):
-                u, guard = unit(it, u2n)
+                u, guard = _unit(b, spec, tid, it, u2n)
                 if guard is None:
                     vals.append((u, p2_load(u)))
                 else:
@@ -674,21 +743,7 @@ def build_permute_tiled(spec: PermuteTiledSpec, arch: str = "gfx950") -> KernelD
                 with b.scf_if(guard):
                     p2_store(u, p2_load(u))
 
-    bid = b.block_id_x()
-    if spec.tiles_per_cta == 1:
-        one_tile(bid)
-    else:
-        tpc = spec.tiles_per_cta
-        first = b.mul(bid, b.const_i32(tpc))
-        for k in range(tpc):
-            tile_id = first if k == 0 else b.add(first, b.const_i32(k))
-            if spec.n_tiles % tpc:
-                with b.scf_if(b.cmp_lt(tile_id, b.const_i32(spec.n_tiles))):
-                    one_tile(tile_id)
-            else:
-                one_tile(tile_id)
-            if spec.stage == "lds" and k + 1 < tpc:
-                b.sync()
+    _tile_loop(b, spec, one_tile)
     return b.kernel
 
 
@@ -699,7 +754,6 @@ def _build_gather(b, spec, X, Y, tid, lds, ct, hint_ld, hint_st):
     store. Works whenever both run lengths are multiples of ``vec``, whatever
     the individual axis extents (odd modes, short innermost axes)."""
     n = spec.rank
-    es = spec.elem_bytes
     V = spec.vec
     BS = spec.block_size
     s, p, pinv, st_in, st_out, t, so = _geometry(spec)
@@ -715,27 +769,8 @@ def _build_gather(b, spec, X, Y, tid, lds, ct, hint_ld, hint_st):
     in_dims = [(a, t[a]) for a in range(n)]
     out_dims = [(p[d], t[p[d]]) for d in range(n)]
 
-    def unit(it, total):
-        u = tid if it == 0 else b.add(tid, b.const_i32(it * BS))
-        if (it + 1) * BS > total:
-            if spec.tail == "guard":
-                return u, b.cmp_lt(u, b.const_i32(total))
-            u = b.smin(u, b.const_i32(total - 1))
-        return u, None
-
     def one_tile(tile_id):
-        tc = _tile_coords(b, spec, tile_id, g, order)
-        in_base = out_base = None
-        for a in range(n):
-            if tc[a] is None:
-                continue
-            c64 = b.sext(tc[a], I64)
-            ti = b.mul(c64, b.const_i64(t[a] * st_in[a] * es))
-            to = b.mul(c64, b.const_i64(t[a] * st_out[a] * es))
-            in_base = ti if in_base is None else b.add(in_base, ti)
-            out_base = to if out_base is None else b.add(out_base, to)
-        Xt = X if in_base is None else b.global_ptr_add(X, in_base)
-        Yt = Y if out_base is None else b.global_ptr_add(Y, out_base)
+        Xt, Yt = _tile_ptrs(b, spec, X, Y, tile_id, g, order)
 
         def g_load(u):
             e = b.mul(u, b.const_i32(V)) if V > 1 else u
@@ -750,7 +785,7 @@ def _build_gather(b, spec, X, Y, tid, lds, ct, hint_ld, hint_st):
 
         loads, tails = [], []
         for it in range(it1):
-            u, guard = unit(it, u1n)
+            u, guard = _unit(b, spec, tid, it, u1n)
             if guard is None:
                 loads.append(g_load(u))
             else:
@@ -786,7 +821,7 @@ def _build_gather(b, spec, X, Y, tid, lds, ct, hint_ld, hint_st):
 
         outs, tails2 = [], []
         for it in range(it2):
-            u, guard = unit(it, u2n)
+            u, guard = _unit(b, spec, tid, it, u2n)
             if guard is None:
                 outs.append(g_gather(u))
             else:
@@ -797,21 +832,7 @@ def _build_gather(b, spec, X, Y, tid, lds, ct, hint_ld, hint_st):
             with b.scf_if(guard):
                 g_store(*g_gather(u))
 
-    bid = b.block_id_x()
-    tpc = spec.tiles_per_cta
-    if tpc == 1:
-        one_tile(bid)
-    else:
-        first = b.mul(bid, b.const_i32(tpc))
-        for k in range(tpc):
-            tile_id = first if k == 0 else b.add(first, b.const_i32(k))
-            if spec.n_tiles % tpc:
-                with b.scf_if(b.cmp_lt(tile_id, b.const_i32(spec.n_tiles))):
-                    one_tile(tile_id)
-            else:
-                one_tile(tile_id)
-            if k + 1 < tpc:
-                b.sync()
+    _tile_loop(b, spec, one_tile)
     return b.kernel
 
 
@@ -874,7 +895,7 @@ def lds_bank_cost(spec: PermuteTiledSpec, banks: int = 64, wave: int = 64) -> in
                 mul = V if (a == ai or (moving and a == ao)) else 1
                 e += cb[a] * mul * so[a]
             e += i * so[ai] if moving else 0
-            addrs.append(swz(e // V) if V > 1 else e)
+            addrs.append(swz(e // V))
         for g0 in range(0, len(addrs), group):
             grp = addrs[g0 : g0 + group]
             hist: Dict[int, int] = {}
