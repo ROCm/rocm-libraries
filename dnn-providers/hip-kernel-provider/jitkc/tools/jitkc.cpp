@@ -1215,6 +1215,50 @@ int runHipdnn(const Args& a,
     {
         ued["sdk_version"] = hd["sdk_version"];
     }
+    // hipdnn.behavior_notes / hipdnn.numerical_notes: the engine's notes, copied to the UED as written, in
+    // hipDNN's vocabulary (plugin SDK DescriptorLoader.hpp, behaviorNoteFromString / numericalNoteFromString),
+    // whose loader drops the whole engine on an unknown name, so an unknown name fails here instead. A present
+    // numerical_notes, even empty, is the engine's claim (an exact engine says []); absent says nothing.
+    static const std::map<std::string, std::vector<std::string>> s_noteVocabulary
+        = {{"behavior_notes", {"runtime_compilation", "supports_graph_capture"}},
+           {"numerical_notes",
+            {"tensor_core",
+             "down_convert_inputs",
+             "reduced_precision_reduction",
+             "fft",
+             "nondeterministic",
+             "winograd",
+             "winograd_tile_4x4",
+             "winograd_tile_6x6",
+             "winograd_tile_13x13",
+             "strict_nan_prop"}}};
+    for(const auto& [key, vocabulary] : s_noteVocabulary)
+    {
+        if(!hd.contains(key))
+        {
+            continue;
+        }
+        const json& notes = hd[key];
+        if(!notes.is_array())
+        {
+            return fail("hipdnn." + key + " must be an array of note names");
+        }
+        std::set<std::string> seen;
+        for(const json& note : notes)
+        {
+            if(!note.is_string()
+               || std::ranges::find(vocabulary, note.get<std::string>()) == vocabulary.end())
+            {
+                return fail("hipdnn." + key + ": unknown note " + note.dump()
+                            + " (hipDNN's loader would drop the engine)");
+            }
+            if(!seen.insert(note.get<std::string>()).second)
+            {
+                return fail("hipdnn." + key + ": " + note.dump() + " is listed twice");
+            }
+        }
+        ued[key] = notes;
+    }
     const json umd = {{"version", "1.0"},
                       {"id", umdId},
                       {"name", engine + " kernel match"},
@@ -1870,7 +1914,11 @@ int runHipdnn(const Args& a,
             ukds.push_back(jitUkd(variants[idx], idFor(engine + "/" + variants[idx].tag)));
             ++nUkd;
         }
-        put(name + ".kdp.json", kdpOf(idFor(engine + "/kdp"), engine, std::move(ukds)));
+        // `arch` is written, empty: the KDP is arch-independent (hipDNN's loader reads an empty list that
+        // way), and the hip kernel provider's packer requires the key on every KDP (empty = wildcard).
+        json kdp = kdpOf(idFor(engine + "/kdp"), engine, std::move(ukds));
+        kdp["arch"] = json::array();
+        put(name + ".kdp.json", kdp);
     }
     // The generic descriptors: every run writes them, whatever the variants. They carry the manifest's mtime
     // (see where it is written).

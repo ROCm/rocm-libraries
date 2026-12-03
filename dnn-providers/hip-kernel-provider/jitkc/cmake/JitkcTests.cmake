@@ -70,6 +70,9 @@ if(Python3_FOUND)
   add_test(NAME jitkc_targets_sync COMMAND ${_py} ${_B}/tests/unit/check_targets_sync.py
                                            ${_B}/src/desc/descriptor.cpp ${_jitkc_targets_csv})
   set_tests_properties(jitkc_targets_sync PROPERTIES LABELS "nogpu" TIMEOUT 60)
+  # cmake/build_id.cmake in a source archive (no git): a hash of the sources, or a configure error.
+  add_test(NAME jitkc_build_id COMMAND ${_py} ${_B}/tests/unit/check_build_id.py ${CMAKE_COMMAND})
+  set_tests_properties(jitkc_build_id PROPERTIES LABELS "nogpu" TIMEOUT 120)
 endif()
 
 if(Python3_FOUND)

@@ -176,10 +176,20 @@ add_custom_command(
   COMMENT "Embedding jitkc-std")
 
 # The build id (jitkcBuildId(), artifact keys, the worker handshake): the last git commit that touched this
-# tree plus "-dirty" for uncommitted changes, "unknown" without git; -DJITKC_BUILD_ID=<id> sets it (packagers).
-# Commits elsewhere in the repository leave it, and every AOT object's key, unchanged. The step runs at every
-# build and rewrites the file only when the id changes.
-set(JITKC_BUILD_ID "" CACHE STRING "Build id baked into the compiler (default: last commit touching jitkc + -dirty, or unknown)")
+# tree plus "-dirty" for uncommitted changes; without git (a source archive) "src-" and a hash of the compiler's
+# sources; -DJITKC_BUILD_ID=<id> sets it (packagers). Commits elsewhere in the repository leave it, and every AOT
+# object's key, unchanged. The step runs at every build and rewrites the file only when the id changes; configure
+# runs it once so a tree it cannot identify fails here, with the remedy (docs/building.md, "Build id").
+set(JITKC_BUILD_ID "" CACHE STRING "Build id baked into the compiler (default: last commit touching jitkc + -dirty, else a hash of the sources)")
+execute_process(COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR} -DBUILD_ID=${JITKC_BUILD_ID} -DPRINT_ONLY=ON
+                        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_id.cmake
+                RESULT_VARIABLE _jitkc_id_rc OUTPUT_VARIABLE _jitkc_id_out ERROR_VARIABLE _jitkc_id_err
+                OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT _jitkc_id_rc EQUAL 0)
+  message(FATAL_ERROR "${_jitkc_id_err}")
+endif()
+string(REGEX REPLACE "^-- " "" _jitkc_id_out "${_jitkc_id_out}")
+message(STATUS "${_jitkc_id_out}")
 add_custom_target(jitkc_build_id
   BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/jitkc_build_id.cpp
   COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/jitkc_build_id.cpp

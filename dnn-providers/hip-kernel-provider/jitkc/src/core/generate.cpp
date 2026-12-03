@@ -378,8 +378,11 @@ Stage compilePrepared(const CompileRequest& req,
                             * op->result->type.lanes;
             }
         }
-        const uint64_t regBytes
-            = (ti->isCdna && ti->waveSize == 64) ? 2048 : 1024; // 512 VGPR+AGPR / 256 VGPR x 4 B
+        // gfx90a+: 512 VGPR+AGPR (one file); gfx908: 256 VGPRs, its AGPRs hold only MFMA operands
+        // and copies (v_accvgpr_read / write); others: 256 VGPRs. x 4 B.
+        const bool unifiedAgprs
+            = ti->isCdna && ti->waveSize == 64 && std::string(ti->name) != "gfx908";
+        const uint64_t regBytes = unifiedAgprs ? 2048 : 1024;
         if(varBytes > maxLane)
         {
             diag = "resource limit: scratch: the kernel's jitkc.var storage is "

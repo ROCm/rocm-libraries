@@ -205,8 +205,10 @@ instruction the target lacks with no error (`v_cvt_scalef32_pk_f32_fp8` on gfx90
 Re-measure after an LLVM update: `JITKC_EXPERIMENT_NO_INTRINSIC_TABLE=1 fuzz.py BUILD --intrinsic-matrix --probes
 --matrix-json M.json` then `probe_verify.py BUILD M.json V.json`. Rows include the gfx1250 WMMA (16x16x32,
 fp8 x64/x128, scaled f8f6f4) / tensor-data-mover / async / named-barrier rows, gfx950 scaled MFMA and i8 shapes,
-gfx942 XF32, mixed fp8 x bf8 MFMA, `global.load.lds` (1/2/4 bytes; 12/16 on gfx950), `ds.read.tr{4,6,8}`,
-`wave.reduce.*`, `alignbyte`, `s.wqm`, the gfx12 split `s.wait.*` counters and `s.wait.event`.
+gfx942 XF32, mixed fp8 x bf8 MFMA, CDNA1's bf16 MFMAs (`32x32x4bf16`, `16x16x8bf16`, `32x32x2bf16`, `16x16x2bf16`,
+`4x4x2bf16`: gfx908 and gfx90a; gfx942 dropped them), the small i8 shapes (`32x32x4i8`, `16x16x4i8`, `4x4x4i8`),
+`global.load.lds` (1/2/4 bytes; 12/16 on gfx950), `ds.read.tr{4,6,8}`, `wave.reduce.*`, `alignbyte`, `s.wqm`, the gfx12
+split `s.wait.*` counters and `s.wait.event`.
 
 ## Cross-lane recipes (gfx11 wave32 and CDNA wave64)
 

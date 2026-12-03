@@ -143,7 +143,7 @@ const auto ROWS = std::to_array<Row>({
     {.family="raw.ptr.buffer.load.lds", .targets=CDNA | R10 | G906 | G908 | G94G},
     // ds_read_b64_tr_b16 (transposing LDS read, gfx950)
     {.family="ds.read.tr16.b64", .targets=G950},
-    {.family="implicitarg.ptr", .targets=CDNA | RDNA | R1250}, {.family="dispatch.ptr", .targets=CDNA | RDNA | R1250}, {.family="kernarg.segment.ptr", .targets=CDNA | RDNA | R1250}, {.family="dispatch.id", .targets=ALL},
+    {.family="implicitarg.ptr", .targets=ALL}, {.family="dispatch.ptr", .targets=ALL}, {.family="kernarg.segment.ptr", .targets=ALL}, {.family="dispatch.id", .targets=ALL},
     // WMMA, gfx11 / gfx12 shapes (wave32)
     {.family="wmma.f32.16x16x16.f16", .targets=R11 | R12, .wmmaABitsGfx11=256}, {.family="wmma.f32.16x16x16.bf16", .targets=R11 | R12, .wmmaABitsGfx11=256},
     {.family="wmma.f16.16x16x16.f16", .targets=R11 | R12, .wmmaABitsGfx11=256}, {.family="wmma.bf16.16x16x16.bf16", .targets=R11 | R12, .wmmaABitsGfx11=256},
@@ -158,6 +158,13 @@ const auto ROWS = std::to_array<Row>({
     {.family="mfma.f32.32x32x4bf16.1k", .targets=CDNA | G94G}, {.family="mfma.f32.16x16x4bf16.1k", .targets=CDNA | G94G}, {.family="mfma.f32.4x4x4bf16.1k", .targets=CDNA | G94G},
     {.family="mfma.f64.16x16x4f64", .targets=CDNA | G94G}, {.family="mfma.f64.4x4x4f64", .targets=CDNA | G94G},
     {.family="mfma.i32.32x32x8i8", .targets=G90A | G908}, {.family="mfma.i32.16x16x16i8", .targets=G90A | G908},
+    // CDNA1's bf16 MFMAs (two bf16 per operand register; gfx90a keeps them beside the .1k forms, gfx942 drops
+    // them) and the small i8 shapes. Measured by intrinsic_probes.py + probe_verify.py (LLVM 24).
+    {.family="mfma.f32.32x32x4bf16", .targets=G90A | G908}, {.family="mfma.f32.16x16x8bf16", .targets=G90A | G908},
+    {.family="mfma.f32.32x32x2bf16", .targets=G90A | G908}, {.family="mfma.f32.16x16x2bf16", .targets=G90A | G908},
+    {.family="mfma.f32.4x4x2bf16", .targets=G90A | G908},
+    {.family="mfma.i32.32x32x4i8", .targets=CDNA | G908 | G94G}, {.family="mfma.i32.16x16x4i8", .targets=CDNA | G908 | G94G},
+    {.family="mfma.i32.4x4x4i8", .targets=CDNA | G908 | G94G},
     {.family="mfma.i32.32x32x16.i8", .targets=G942 | G950 | G94G}, {.family="mfma.i32.16x16x32.i8", .targets=G942 | G950 | G94G},
     {.family="mfma.f32.16x16x32.fp8.fp8", .targets=G942 | G950}, {.family="mfma.f32.16x16x32.bf8.bf8", .targets=G942 | G950},
     {.family="mfma.f32.32x32x16.fp8.fp8", .targets=G942 | G950}, {.family="mfma.f32.32x32x16.bf8.bf8", .targets=G942 | G950},

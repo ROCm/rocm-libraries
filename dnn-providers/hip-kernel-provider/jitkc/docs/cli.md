@@ -170,6 +170,8 @@ The jitkc descriptor needs a `hipdnn` section. Its fields:
 | `sdk_version` | The newest hipDNN graph schema version the engine's graph matcher handles |
 | `catalog` | Optional filter: which enumerated vectors ship. Each entry names some knobs with one value or a list |
 | `metadata_knobs` | Optional: which knobs appear in the KMD (default all). Not allowed with `--aot --artifact-fields` |
+| `behavior_notes` | Optional: the UED's behavior notes, copied as written (`runtime_compilation`, `supports_graph_capture`). An engine that compiles at plan build says `runtime_compilation`, so a caller who deselects that note does not get it |
+| `numerical_notes` | Optional: the UED's numerical notes, copied as written (hipDNN's ten cuDNN names, such as `nondeterministic`, `tensor_core`). Present, even empty, it is the engine's claim; absent, the engine makes none. An unknown or repeated note in either list is an error, since hipDNN's loader would drop the engine |
 
 A descriptor may also name a per-target catalog file (`"catalog"` at the top level) that lists the variants to
 ship on each target, with names and priorities; without one, `jitkc` ships every valid vector the `hipdnn.catalog`
@@ -197,7 +199,9 @@ build/jitkc hipdnn kernels/norm/rmsnorm/rmsnorm.jitkcd.json -o out/rmsnorm-jit -
   It applies to the JIT UKDs of `--aot` too; prebuilt (`hsaco`) UKDs never carry `knobs`. Without the flag the
   output is unchanged.
 - `--arch` lists the targets; a vector ships when it is valid on at least one of them. An unknown target is an
-  error.
+  error. The KDP itself is arch-free: it carries `"arch": []` (the empty list hipDNN's loader and the hip kernel
+  provider's packer read as every arch), and a UKD that a device cannot take is declined at matching by the
+  descriptor's constraints.
 - The output directory is self-contained: it holds copies of the descriptor and kernel file and, under
   `jitkc_modules/`, every module the kernel imports, so it compiles without the source tree.
 
@@ -311,7 +315,7 @@ jitkc_add_aot_catalog(NAME rmsnorm_aot
 | `ARCHS` | Targets to compile for. `JITKC_TARGETS` lists every target `jitkc` knows |
 | `OUTPUT_DIR` | Where to write; relative paths are under the current binary directory |
 | `MANIFEST` | Optional: passed as `--manifest`; relative paths are under the current binary directory. Default: in `OUTPUT_DIR` |
-| `AOT_SELECT` | Optional: `all` (default) or `defaults`, passed as `--aot-select` |
+| `AOT_SELECT` | Optional: `all` (default) or `defaults`, passed as `--aot-select`; or `none`, which runs `jitkc hipdnn` without `--aot`: every shipped variant becomes a JIT UKD in `<kernel>.kdp.json`, with the descriptor bundle, and nothing is compiled. `none` takes neither `ARTIFACT_FIELDS` nor `VERIFY` (a configure error) |
 | `ARTIFACT_FIELDS` | Optional: `ON` (default) or `OFF`, passed as `--artifact-fields` or `--no-artifact-fields`. Any other value is a configure error |
 | `VERIFY` | Optional: run `--verify` in the build step, and register a CTest (labels `nogpu;jitkc`) that runs `--verify-only` |
 | `TEST_NAME` | Optional: the name of that CTest. Default: `jitkc_aot_verify_<NAME>` |

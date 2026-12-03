@@ -4,7 +4,7 @@ The descriptor is the single source of truth for a kernel's params, knobs, const
 launch geometry and fusion hooks. The kernel file uses these names and never redeclares them. Anything the
 compiler observes (kernarg offsets, resources) is derived and lands in the artifact metadata.
 Unknown keys are rejected in every section the loader parses (top level, params, fields, knobs, launch, fusion,
-hooks, tensor, op). Source: `src/desc/descriptor.{h,cpp}`, `src/desc/expr.{h,cpp}`, `src/core/fusion.cpp` (`parseHooks`),
+hooks, tensor, op, hipdnn, hipdnn.symbols). Source: `src/desc/descriptor.{h,cpp}`, `src/desc/expr.{h,cpp}`, `src/core/fusion.cpp` (`parseHooks`),
 `tools/jitkc.cpp` (`hipdnn`).
 
 The descriptor holds only what the compiler and the kernel's consumers use; its text is part of the artifact
@@ -36,7 +36,7 @@ key. A kernel's test policy (its own tolerance rows and resource budgets) lives 
 | Key | Meaning |
 |---|---|
 | `name` | identifier visible in the kernel code and in expressions. Must differ from every knob name. |
-| `type` | type string; may reference knobs as `${knob}`, e.g. `"ptr<${dtype},global>"`. Scalars: `i32` (bind with `jitkcArgsSetInt`) and `f32` (`jitkcArgsSetFloat`, e.g. a norm's `eps`); only integer params may appear in expressions. Binding: `language/c-api.md`. |
+| `type` | type string; may reference knobs as `${knob}`, e.g. `"ptr<${dtype},global>"`. Scalars: `i32` and `i64` (bind with `jitkcArgsSetInt`; a value that does not fit the param's width, read as signed or unsigned, is refused by the argument check and by packing, never cut to its low bits: declare an extent, stride or offset that can pass 2^31 `i64`) and `f32` (`jitkcArgsSetFloat`, e.g. a norm's `eps`); only integer params may appear in expressions (64-bit there whatever the param's width). Binding: `language/c-api.md`. |
 | `noalias`, `readonly`, `writeonly` | LLVM pointer attributes. They are promises: `noalias` on aliasing buffers is undefined behavior. |
 | `align` | pointer alignment promise in bytes; lets wide loads be emitted without a runtime check |
 | `facts` | boolean expressions over integer params and knobs (e.g. `"n >= 1"`, `"P == (H + 2*pad - dil*(R-1) - 1)/stride + 1"`). The host checks them before launch (`jitkcArtifactCheckArgs`); codegen does not use them today. |
@@ -157,7 +157,9 @@ Cartesian product; a catalog variant that fails the constraints is an error.
 ```
 
 All four symbols are required by `jitkc hipdnn`. Optional: `metadata_knobs` (the knob names that become KMD fields / UKD
-metadata; default all knobs). By default a JIT UKD's `kernel_source` has only `kind` and `descriptor`, its metadata
+metadata; default all knobs), `behavior_notes` and `numerical_notes` (copied to the UED in hipDNN's vocabulary: a JIT-only
+engine says `runtime_compilation`; an exact engine claims `numerical_notes: []`; an unknown or repeated note is an
+error). By default a JIT UKD's `kernel_source` has only `kind` and `descriptor`, its metadata
 is its knob vector, and a JIT provider compiles knobs left out of `metadata_knobs` at their defaults. With
 `jitkc hipdnn --emit-knobs` (opt-in) every JIT UKD also carries its full knob vector in `kernel_source.knobs`, and the
 provider compiles that vector instead of the metadata; the metadata may then hold only the KMD fields, for example

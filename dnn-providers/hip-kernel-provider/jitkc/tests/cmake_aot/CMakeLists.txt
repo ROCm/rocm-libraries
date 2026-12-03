@@ -7,7 +7,8 @@
 #   processor and a generic target.
 # - vaddcat: a vadd copy with a catalog file and an imported module (run.py writes them), so its rule depends on
 #   both through jitkc's depfile only.
-# All write their manifests outside the descriptor trees and register jitkc_aot_verify_<NAME> (VERIFY).
+# - vaddjit: vadd again with AOT_SELECT none: JIT UKDs only, no object, no verify test.
+# All write their manifests outside the descriptor trees; all but vaddjit register jitkc_aot_verify_<NAME> (VERIFY).
 # Configure with -DJITKC=<path to jitkc> -DKERNELS_DIR=<copied kernels dir>.
 cmake_minimum_required(VERSION 3.25)
 project(jitkc_cmake_aot LANGUAGES NONE)
@@ -22,3 +23,6 @@ jitkc_add_aot_catalog(NAME aot_vadd DESCRIPTOR ${KERNELS_DIR}/vadd/vadd.jitkcd.j
 jitkc_add_aot_catalog(NAME aot_vaddcat DESCRIPTOR ${KERNELS_DIR}/vaddcat/vadd.jitkcd.json
                     ARCHS gfx1151 OUTPUT_DIR aot/vaddcat MANIFEST stamps/vaddcat.manifest.json
                     VERIFY JITKC ${JITKC})
+jitkc_add_aot_catalog(NAME jit_vadd DESCRIPTOR ${KERNELS_DIR}/vadd/vadd.jitkcd.json
+                    ARCHS gfx1151 gfx942 OUTPUT_DIR aot/vaddjit MANIFEST stamps/vaddjit.manifest.json
+                    AOT_SELECT none JITKC ${JITKC})

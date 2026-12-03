@@ -204,6 +204,40 @@ HAND = {
         "<32 x float>",
         ["<4 x i16>", "<4 x i16>", "<32 x float>", "i32=0", "i32=0", "i32=0"],
     ),
+    # gfx908 (CDNA1) forms: the original bf16 MFMAs (two bf16 per operand register, raw bits) and
+    # the small i8 shapes
+    "mfma.f32.32x32x2bf16": (
+        "<32 x float>",
+        ["<2 x i16>", "<2 x i16>", "<32 x float>", "i32=0", "i32=0", "i32=0"],
+    ),
+    "mfma.f32.16x16x2bf16": (
+        "<16 x float>",
+        ["<2 x i16>", "<2 x i16>", "<16 x float>", "i32=0", "i32=0", "i32=0"],
+    ),
+    "mfma.f32.4x4x2bf16": (
+        "<4 x float>",
+        ["<2 x i16>", "<2 x i16>", "<4 x float>", "i32=0", "i32=0", "i32=0"],
+    ),
+    "mfma.f32.32x32x4bf16": (
+        "<16 x float>",
+        ["<2 x i16>", "<2 x i16>", "<16 x float>", "i32=0", "i32=0", "i32=0"],
+    ),
+    "mfma.f32.16x16x8bf16": (
+        "<4 x float>",
+        ["<2 x i16>", "<2 x i16>", "<4 x float>", "i32=0", "i32=0", "i32=0"],
+    ),
+    "mfma.i32.32x32x4i8": (
+        "<32 x i32>",
+        ["i32", "i32", "<32 x i32>", "i32=0", "i32=0", "i32=0"],
+    ),
+    "mfma.i32.16x16x4i8": (
+        "<16 x i32>",
+        ["i32", "i32", "<16 x i32>", "i32=0", "i32=0", "i32=0"],
+    ),
+    "mfma.i32.4x4x4i8": (
+        "<4 x i32>",
+        ["i32", "i32", "<4 x i32>", "i32=0", "i32=0", "i32=0"],
+    ),
     "mfma.i32.32x32x8i8": (
         "<16 x i32>",
         ["i32", "i32", "<16 x i32>", "i32=0", "i32=0", "i32=0"],
@@ -375,6 +409,13 @@ HAND = {
     "groupstaticsize": ("i32", []),
 }
 
+# Forms the generator cannot write (a pointer result): name -> snippet as is.
+RAW = {
+    "implicitarg.ptr": "local p = jitkc.intrinsic('llvm.amdgcn.implicitarg.ptr', 'ptr<i32,constant>') c:bitcast('ptr<i32,global>'):store(0, p:load(1, 'i32', 4))",
+    "dispatch.ptr": "local p = jitkc.intrinsic('llvm.amdgcn.dispatch.ptr', 'ptr<i32,constant>') c:bitcast('ptr<i32,global>'):store(0, p:load(1, 'i32', 4))",
+    "kernarg.segment.ptr": "local p = jitkc.intrinsic('llvm.amdgcn.kernarg.segment.ptr', 'ptr<i32,constant>') c:bitcast('ptr<i32,global>'):store(0, p:load(1, 'i32', 4))",
+}
+
 
 def jitkc_type(t):
     t = t.strip()
@@ -538,7 +579,9 @@ def main():
     if "--corpus" in sys.argv:
         for k, v in corpus_forms(sys.argv[sys.argv.index("--corpus") + 1]).items():
             forms.setdefault(k, v)
-    probes = [{"name": k, "snippet": snippet(k, *v)} for k, v in sorted(forms.items())]
+    snippets = {k: snippet(k, *v) for k, v in forms.items()}
+    snippets.update(RAW)
+    probes = [{"name": k, "snippet": v} for k, v in sorted(snippets.items())]
     json.dump(probes, open(OUT, "w"), indent=1)
     print("%d probes -> %s" % (len(probes), OUT))
     return 0

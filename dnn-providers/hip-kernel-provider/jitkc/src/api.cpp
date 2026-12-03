@@ -1279,6 +1279,37 @@ jitkcStatus_t jitkcArgsSetFloat(jitkcArgs_t* a, const char* name, double v)
     return JITKC_STATUS_SUCCESS;
 }
 
+// Empty when the integer value of `name` fits its scalar integer param type (as a signed or an unsigned
+// value of that width), else why not. A wider value would be cut to its low bits in the kernarg segment:
+// an element offset or extent past 2^31 bound to an i32 param would silently address the wrong memory.
+static std::string
+    integerFitError(const std::string& name, const jitkc::ir::Type& type, const jitkcArgs_t& args)
+{
+    if(type.isPointer() || type.isVoid() || type.isFloatElem())
+    {
+        return {};
+    }
+    const auto it = args.values.find(name);
+    if(it == args.values.end() || it->second.kind != jitkcArgs_t::V::INT)
+    {
+        return {};
+    }
+    const uint32_t bits = jitkc::ir::scalarBits(type.scalar);
+    if(bits >= 64)
+    {
+        return {};
+    }
+    const int64_t v = it->second.i;
+    const int64_t lo = -(int64_t(1) << (bits - 1));
+    const int64_t hi = (int64_t(1) << bits) - 1;
+    if(v >= lo && v <= hi)
+    {
+        return {};
+    }
+    return "param '" + name + "' = " + std::to_string(v) + " does not fit its type "
+           + jitkc::ir::scalarName(type.scalar) + " (declare it i64)";
+}
+
 jitkcStatus_t
     jitkcArtifactCheckArgs(const jitkcArtifact_t* art, const jitkcArgs_t* args, jitkcDiag_t** diag)
 {
@@ -1306,6 +1337,18 @@ jitkcStatus_t
                 return fail(diag,
                             JITKC_STATUS_INVALID_ARGUMENT,
                             "missing value for param '" + p.name + "'");
+            }
+            if(const auto e = integerFitError(p.name, p.type, *args);
+               p.fields.empty() && !e.empty())
+            {
+                return fail(diag, JITKC_STATUS_UNSUPPORTED, e);
+            }
+            for(const jitkc::ArgField& f : p.fields)
+            {
+                if(const auto e = integerFitError(f.name, f.type, *args); !e.empty())
+                {
+                    return fail(diag, JITKC_STATUS_UNSUPPORTED, e);
+                }
             }
             for(const std::string& f : p.facts)
             {
@@ -1844,6 +1887,10 @@ static jitkcStatus_t packKernargs(const jitkc::Artifact& a,
             if(v.kind != jitkcArgs_t::V::INT)
             {
                 return "param '" + name + "' needs an integer";
+            }
+            if(auto e = integerFitError(name, type, *args); !e.empty())
+            {
+                return e;
             }
             int64_t i = v.i;
             std::memcpy(dst, &i, std::min<size_t>(size, 8));

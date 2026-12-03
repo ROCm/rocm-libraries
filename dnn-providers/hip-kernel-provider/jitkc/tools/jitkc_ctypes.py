@@ -33,7 +33,9 @@ class CompileOptions(ctypes.Structure):
 
 
 def library_path(build_dir):
-    """The shared library in a build directory or an install prefix."""
+    """The shared library: $JITKC_LIB, else in a build directory or an install prefix."""
+    if os.environ.get("JITKC_LIB"):
+        return os.environ["JITKC_LIB"]
     name = "jitkc.dll" if os.name == "nt" else "libjitkc.so"
     for sub in ("", "lib", "lib64", "bin"):
         p = os.path.join(build_dir, sub, name)
@@ -43,7 +45,9 @@ def library_path(build_dir):
 
 
 def jitkc_path(build_dir):
-    """jitkc in a build directory or an install prefix."""
+    """jitkc: $JITKC_CLI, else in a build directory or an install prefix."""
+    if os.environ.get("JITKC_CLI"):
+        return os.environ["JITKC_CLI"]
     name = "jitkc.exe" if os.name == "nt" else "jitkc"
     for sub in ("", "bin"):
         p = os.path.join(build_dir, sub, name)

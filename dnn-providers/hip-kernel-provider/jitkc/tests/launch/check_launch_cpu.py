@@ -107,5 +107,34 @@ check(
     L.jitkcArtifactPrepare(art, -1, None) == 1,
 )
 check("still no HIP runtime in the process", not hip_loaded())
+
+# An integer that does not fit its param type (vadd's n is i32) would be cut to its low 32 bits in the
+# kernarg segment: the argument check declines it and packing refuses it. Either reading of 32 bits fits.
+L.jitkcArtifactPackKernargs.argtypes = [vp, vp, vp, ctypes.c_size_t, vp, vp]
+for value, fits in (
+    (2**31 - 1, True),
+    (2**32 - 1, True),
+    (-1, True),
+    (2**31 * 2, False),
+):
+    L.jitkcArgsSetInt(args, b"n", ctypes.c_int64(value))
+    d = vp()
+    s = L.jitkcArtifactCheckArgs(art, args, ctypes.byref(d))
+    msg = (L.jitkcDiagMessage(d) or b"").decode() if s else ""
+    size = ctypes.c_size_t()
+    buf = ctypes.create_string_buffer(256)
+    p = L.jitkcArtifactPackKernargs(art, args, buf, 256, ctypes.byref(size), None)
+    if fits:
+        check(
+            "i32 param takes %d" % value,
+            p == 0 and s in (0, 3),
+            "%d %d %s" % (s, p, msg),
+        )
+    else:
+        check(
+            "i32 param refuses %d (check unsupported, pack fails)" % value,
+            s == 3 and "does not fit its type i32" in msg and p == 1,
+            "%d %d %s" % (s, p, msg),
+        )
 print("%d failure(s)" % len(fails))
 sys.exit(1 if fails else 0)

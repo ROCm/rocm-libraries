@@ -170,6 +170,13 @@ def main():
         j.get("ok") is True and j.get("archs") == ["gfx1151"],
         json.dumps(j)[:300],
     )
+    kdp_path = os.path.join(tmp, "h1", "rownorm.kdp.json")
+    kdp = json.load(open(kdp_path)) if os.path.isfile(kdp_path) else {}
+    check(
+        "hipdnn: JIT KDP arch [] (arch-free)",
+        kdp.get("arch") == [],
+        json.dumps({k: v for k, v in kdp.items() if k != "kernelDescriptors"})[:300],
+    )
     j, _ = jitkc(
         build, "hipdnn", rms, "-o", os.path.join(tmp, "h2"), "--arch", "gfx1151,gfx950"
     )
@@ -182,6 +189,7 @@ def main():
         build, "hipdnn", rms, "-o", os.path.join(tmp, "h3"), "--arch", "gfx9999"
     )
     expect("hipdnn: unknown arch rejected", j, False, None, "unknown target 'gfx9999'")
+    check_hipdnn_notes(build, tmp, rms, check, expect)
 
     # 7. Integer `//` and the unsigned ops lower to the expected LLVM instructions.
     j, _ = compile_case("intops", "gfx1151", "--emit", "llvm")
@@ -564,6 +572,53 @@ def check_modules(build, tmp, check, expect):
         and any("does not pin" in w for w in jn.get("warnings", [])),
         json.dumps(jn)[:300],
     )
+
+
+def check_hipdnn_notes(build, tmp, rms, check, expect):
+    """hipdnn.behavior_notes / numerical_notes reach the UED as written; an unknown or repeated note fails."""
+    src = os.path.dirname(rms)
+
+    def with_notes(tag, notes):
+        d = os.path.join(tmp, "notes_" + tag)
+        shutil.copytree(src, d)
+        p = os.path.join(d, os.path.basename(rms))
+        desc = json.load(open(p))
+        desc["hipdnn"].update(notes)
+        json.dump(desc, open(p, "w"), indent=2)
+        return jitkc(build, "hipdnn", p, "-o", os.path.join(d, "out"))[0], d
+
+    j, _ = jitkc(build, "hipdnn", rms, "-o", os.path.join(tmp, "notes_none"))
+    ued = json.load(open(os.path.join(tmp, "notes_none", "rownorm.ued.json")))
+    check(
+        "hipdnn: no notes, no UED notes",
+        j.get("ok") is True
+        and "behavior_notes" not in ued
+        and "numerical_notes" not in ued,
+        json.dumps(ued)[:300],
+    )
+    j, d = with_notes(
+        "ok",
+        {"behavior_notes": ["runtime_compilation"], "numerical_notes": []},
+    )
+    ued = (
+        json.load(open(os.path.join(d, "out", "rownorm.ued.json")))
+        if j.get("ok")
+        else {}
+    )
+    check(
+        "hipdnn: notes copied to the UED",
+        ued.get("behavior_notes") == ["runtime_compilation"]
+        and ued.get("numerical_notes") == [],
+        json.dumps(j)[:300],
+    )
+    j, _ = with_notes("unknown", {"numerical_notes": ["deterministic"]})
+    expect(
+        "hipdnn: unknown note rejected", j, False, None, 'unknown note "deterministic"'
+    )
+    j, _ = with_notes(
+        "twice", {"behavior_notes": ["runtime_compilation", "runtime_compilation"]}
+    )
+    expect("hipdnn: repeated note rejected", j, False, None, "listed twice")
 
 
 def check_hipdnn_bundle(build, tmp, check):
