@@ -530,6 +530,36 @@ rocke_value_t* rocke_bn_inv_std(rocke_ir_builder_t* b,
     return rocke_b_select(b, rocke_bn_inv_flag_set(b, inv_flag), var_or_inv, rs);
 }
 
+/* Per-channel shift of the training statistics: the channel's first sample
+ * (sample 0, pixel 0). The training sums are accumulated as sum(x - shift) and
+ * sum((x - shift)^2), which keeps the variance free of the cancellation
+ * E[x^2] - E[x]^2 suffers when the mean dwarfs the spread. Every thread and
+ * every block of one channel reads the same element, so split partials of a
+ * channel share the shift. Mirrors Python's bn_channel_shift: ``hw_dyn`` is
+ * the runtime H*W Value, or NULL to use the compile-time ``hw_static``. */
+static rocke_value_t* bn_channel_shift(rocke_ir_builder_t* b,
+                                       const char* dtype,
+                                       rocke_value_t* X,
+                                       rocke_value_t* channel,
+                                       rocke_value_t* hw_dyn,
+                                       int hw_static)
+{
+    rocke_value_t* hw = hw_dyn != NULL ? hw_dyn : rocke_b_const_i32(b, hw_static);
+    rocke_value_t* flat = rocke_b_mul(b, channel, hw);
+    return rocke_b_load_scalar_as_f32(b, X, flat, dtype);
+}
+
+/* x - shift, then 0 outside the row: the masked scalar tail of pass 1. */
+static rocke_value_t* bn_masked_shifted(rocke_ir_builder_t* b,
+                                        rocke_value_t* valid,
+                                        rocke_value_t* x_raw,
+                                        rocke_value_t* shift)
+{
+    rocke_value_t* d = rocke_b_fsub(b, x_raw, shift);
+    rocke_value_t* zero_f = rocke_b_const_f32(b, 0.0);
+    return rocke_b_select(b, valid, d, zero_f);
+}
+
 /* ------------------------------------------------------------------ *
  * pass-1 / pass-2 body contexts (Python closures over nonlocal state).
  * ------------------------------------------------------------------ */
@@ -538,6 +568,7 @@ typedef struct bn_pass1_ctx
 {
     rocke_value_t* sum_p;
     rocke_value_t* sumsq_p;
+    rocke_value_t* shift; /* channel shift (training) */
 } bn_pass1_ctx_t;
 
 static void bn_pass1_body(rocke_ir_builder_t* b,
@@ -561,8 +592,11 @@ static void bn_pass1_body(rocke_ir_builder_t* b,
 
     for(i = 0; i < vec; ++i)
     {
-        xs[i] = x_scalars[i];
-        sq[i] = rocke_b_fmul(b, x_scalars[i], x_scalars[i]);
+        xs[i] = rocke_b_fsub(b, x_scalars[i], ctx->shift);
+    }
+    for(i = 0; i < vec; ++i)
+    {
+        sq[i] = rocke_b_fmul(b, xs[i], xs[i]);
     }
 
     part_sum = rocke_tree_reduce(b, bn_fadd_combine, NULL, xs, vec);
@@ -644,19 +678,28 @@ static void bn_dyn_pass1_body(rocke_ir_builder_t* b,
                               rocke_value_t** new_iter_vals,
                               void* user)
 {
+    rocke_value_t* shift = (rocke_value_t*)user; /* channel shift */
+    rocke_value_t* ds[8];
     rocke_value_t* sq[8];
     rocke_value_t* part_sum;
     rocke_value_t* part_sumsq;
     int i;
     (void)n_off;
     (void)num_iter_vars;
-    (void)user;
 
+    if(vec > 8)
+    {
+        return;
+    }
     for(i = 0; i < vec; ++i)
     {
-        sq[i] = rocke_b_fmul(b, x_scalars[i], x_scalars[i]);
+        ds[i] = rocke_b_fsub(b, x_scalars[i], shift);
     }
-    part_sum = rocke_tree_reduce(b, bn_fadd_combine, NULL, x_scalars, vec);
+    for(i = 0; i < vec; ++i)
+    {
+        sq[i] = rocke_b_fmul(b, ds[i], ds[i]);
+    }
+    part_sum = rocke_tree_reduce(b, bn_fadd_combine, NULL, ds, vec);
     new_iter_vals[0] = rocke_b_fadd(b, iter_vars[0], part_sum);
     part_sumsq = rocke_tree_reduce(b, bn_fadd_combine, NULL, sq, vec);
     new_iter_vals[1] = rocke_b_fadd(b, iter_vars[1], part_sumsq);
@@ -821,6 +864,7 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
         {
             if(spec->training)
             {
+                rocke_value_t* shift = bn_channel_shift(b, spec->dtype, X, channel, HW, 0);
                 rocke_iter_arg_t outer_iter_args[3];
                 rocke_for_t outer_for;
                 rocke_value_t *sum_p, *sumsq_p, *tail_count_p;
@@ -874,7 +918,7 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
                                                                2,
                                                                NULL,
                                                                bn_dyn_pass1_body,
-                                                               NULL,
+                                                               shift,
                                                                "hw0");
                     sp = sweep_res.final_iter_vals[0];
                     sqp = sweep_res.final_iter_vals[1];
@@ -892,8 +936,7 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
                             = rocke_b_smin(b, idx_col, rocke_b_sub(b, HW, rocke_b_const_i32(b, 1)));
                         rocke_value_t* flat = rocke_b_add(b, rocke_b_mul(b, row_n, HW), idx_safe);
                         rocke_value_t* x_raw = rocke_b_load_scalar_as_f32(b, X, flat, spec->dtype);
-                        rocke_value_t* zero_f = rocke_b_const_f32(b, 0.0);
-                        rocke_value_t* x_masked = rocke_b_select(b, valid, x_raw, zero_f);
+                        rocke_value_t* x_masked = bn_masked_shifted(b, valid, x_raw, shift);
                         rocke_value_t* one_f2 = rocke_b_const_f32(b, 1.0);
                         rocke_value_t* zero_f2 = rocke_b_const_f32(b, 0.0);
                         rocke_value_t* valid_f = rocke_b_select(b, valid, one_f2, zero_f2);
@@ -954,6 +997,7 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
                                                       &mean,
                                                       &var);
                 }
+                mean = rocke_b_fadd(b, mean, shift);
 
                 {
                     rocke_if_t iff
@@ -1068,6 +1112,7 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
 
             if(spec->training)
             {
+                rocke_value_t* shift = bn_channel_shift(b, spec->dtype, X, channel, HW, 0);
                 rocke_iter_arg_t outer_iter_args_ng[3];
                 rocke_for_t outer_for_ng;
                 rocke_value_t *sum_p, *sumsq_p, *tail_count_p;
@@ -1123,7 +1168,7 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
                                                                2,
                                                                NULL,
                                                                bn_dyn_pass1_body,
-                                                               NULL,
+                                                               shift,
                                                                "hw0_ng");
                     sp = sweep_res.final_iter_vals[0];
                     sqp = sweep_res.final_iter_vals[1];
@@ -1142,8 +1187,7 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
                             = rocke_b_smin(b, idx_col, rocke_b_sub(b, HW, rocke_b_const_i32(b, 1)));
                         rocke_value_t* flat = rocke_b_add(b, rocke_b_mul(b, row_n, HW), idx_safe);
                         rocke_value_t* x_raw = rocke_b_load_scalar_as_f32(b, X, flat, spec->dtype);
-                        rocke_value_t* zero_f = rocke_b_const_f32(b, 0.0);
-                        rocke_value_t* x_masked = rocke_b_select(b, valid, x_raw, zero_f);
+                        rocke_value_t* x_masked = bn_masked_shifted(b, valid, x_raw, shift);
                         rocke_value_t* one_f2 = rocke_b_const_f32(b, 1.0);
                         rocke_value_t* zero_f2 = rocke_b_const_f32(b, 0.0);
                         rocke_value_t* valid_f = rocke_b_select(b, valid, one_f2, zero_f2);
@@ -1202,6 +1246,7 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
                                                       &mean,
                                                       &var);
                 }
+                mean = rocke_b_fadd(b, mean, shift);
 
                 {
                     rocke_if_t iff
@@ -1535,6 +1580,8 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                 p1.sum_p = rocke_b_const_f32(b, 0.0);
                 p1.sumsq_p = rocke_b_const_f32(b, 0.0);
                 rocke_value_t* tail_count_p = tail_chunks ? rocke_b_const_f32(b, 0.0) : NULL;
+                p1.shift = spec->training ? bn_channel_shift(b, spec->dtype, X, channel, NULL, HW)
+                                          : NULL;
 
                 for(n = 0; n < N; ++n)
                 {
@@ -1582,7 +1629,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                                 rocke_value_t* x_raw
                                     = rocke_b_load_scalar_as_f32(b, X, flat, spec->dtype);
                                 rocke_value_t* x_masked
-                                    = rocke_b_select(b, valid, x_raw, rocke_b_const_f32(b, 0.0));
+                                    = bn_masked_shifted(b, valid, x_raw, p1.shift);
                                 rocke_value_t* valid_f = rocke_b_select(
                                     b, valid, rocke_b_const_f32(b, 1.0), rocke_b_const_f32(b, 0.0));
                                 p1.sum_p = rocke_b_fadd(b, p1.sum_p, x_masked);
@@ -1665,6 +1712,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                                                           &mean,
                                                           &var);
                     }
+                    mean = rocke_b_fadd(b, mean, p1.shift);
 
                     {
                         rocke_if_t iff
@@ -1835,6 +1883,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
 
                     p1ng.sum_p = rocke_b_const_f32(b, 0.0);
                     p1ng.sumsq_p = rocke_b_const_f32(b, 0.0);
+                    p1ng.shift = bn_channel_shift(b, spec->dtype, X, channel, NULL, HW);
 
                     for(og = 0; og < num_og; ++og)
                     {
@@ -1871,7 +1920,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                                 rocke_value_t* x_raw
                                     = rocke_b_load_scalar_as_f32(b, X, flat, spec->dtype);
                                 rocke_value_t* x_masked
-                                    = rocke_b_select(b, valid, x_raw, rocke_b_const_f32(b, 0.0));
+                                    = bn_masked_shifted(b, valid, x_raw, p1ng.shift);
                                 rocke_value_t* valid_f = rocke_b_select(
                                     b, valid, rocke_b_const_f32(b, 1.0), rocke_b_const_f32(b, 0.0));
                                 p1ng.sum_p = rocke_b_fadd(b, p1ng.sum_p, x_masked);
@@ -1944,6 +1993,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                                                           &mean,
                                                           &var);
                     }
+                    mean = rocke_b_fadd(b, mean, p1ng.shift);
 
                     {
                         rocke_if_t iff
@@ -2643,6 +2693,7 @@ rocke_kernel_def_t*
         rocke_value_t* sum_p;
         rocke_value_t* sumsq_p;
         rocke_value_t* count_p;
+        rocke_value_t* shift;
         int n;
 
         if(CPB == 1)
@@ -2663,6 +2714,7 @@ rocke_kernel_def_t*
         sum_p = rocke_b_const_f32(b, 0.0);
         sumsq_p = rocke_b_const_f32(b, 0.0);
         count_p = rocke_b_const_f32(b, 0.0);
+        shift = bn_channel_shift(b, spec->dtype, X, channel, NULL, HW);
 
         for(n = 0; n < N; ++n)
         {
@@ -2691,8 +2743,7 @@ rocke_kernel_def_t*
                         = rocke_b_smin(b, idx_local, rocke_b_const_i32(b, HW - 1));
                     rocke_value_t* flat = rocke_b_add(b, row_base, idx_safe);
                     rocke_value_t* x_raw = rocke_b_load_scalar_as_f32(b, X, flat, spec->dtype);
-                    rocke_value_t* x_masked
-                        = rocke_b_select(b, valid, x_raw, rocke_b_const_f32(b, 0.0));
+                    rocke_value_t* x_masked = bn_masked_shifted(b, valid, x_raw, shift);
                     rocke_value_t* c_one = rocke_b_const_f32(b, 1.0);
                     rocke_value_t* c_zero = rocke_b_const_f32(b, 0.0);
                     rocke_value_t* valid_f = rocke_b_select(b, valid, c_one, c_zero);
@@ -2751,7 +2802,9 @@ rocke_kernel_def_t*
                     slot = rocke_b_mul(b, slot_base, c_three);
                 }
                 m2_out = rocke_b_fmul(b, var, total_count);
-                rocke_b_global_store(b, Workspace, slot, mean, 1);
+                /* ``mean`` is relative to the channel shift: the workspace
+                 * holds the true mean so the combine merge needs no shift. */
+                rocke_b_global_store(b, Workspace, slot, rocke_b_fadd(b, mean, shift), 1);
                 rocke_b_global_store(
                     b, Workspace, rocke_b_add(b, slot, rocke_b_const_i32(b, 1)), m2_out, 1);
                 rocke_b_global_store(
@@ -3854,7 +3907,7 @@ rocke_kernel_def_t*
     int BS, VEC, tc;
     rocke_param_opts_t opts;
     rocke_value_t *X, *Workspace, *p_n, *p_c, *p_h, *p_w, *p_nch, *p_hwch, *p_sh, *p_sn;
-    rocke_value_t *HW, *tid, *channel, *seg_last;
+    rocke_value_t *HW, *tid, *channel, *seg_last, *shift;
     rocke_value_t* lds[3];
     rocke_tensor_view_t x_view;
     rocke_stride_t row_stride[2];
@@ -3918,6 +3971,7 @@ rocke_kernel_def_t*
         rocke_value_t* s_m1 = rocke_b_sub(b, g.seg_len, rocke_b_const_i32(b, 1));
         seg_last = rocke_b_smax(b, s_m1, rocke_b_const_i32(b, 0));
     }
+    shift = bn_channel_shift(b, spec->dtype, X, channel, HW, 0);
 
     {
         rocke_value_t* step = rocke_b_const_i32(b, 1);
@@ -3961,7 +4015,7 @@ rocke_kernel_def_t*
                                                    2,
                                                    NULL,
                                                    bn_dyn_pass1_body,
-                                                   NULL,
+                                                   shift,
                                                    "hw0");
         sp = sweep_res.final_iter_vals[0];
         sqp = sweep_res.final_iter_vals[1];
@@ -3978,7 +4032,7 @@ rocke_kernel_def_t*
             rocke_value_t* rb = rocke_b_add(b, rocke_b_mul(b, row_n, HW), g.hw_lo);
             rocke_value_t* flat = rocke_b_add(b, rb, idx_safe);
             rocke_value_t* x_raw = rocke_b_load_scalar_as_f32(b, X, flat, spec->dtype);
-            rocke_value_t* x_masked = rocke_b_select(b, valid, x_raw, rocke_b_const_f32(b, 0.0));
+            rocke_value_t* x_masked = bn_masked_shifted(b, valid, x_raw, shift);
             rocke_value_t* one_f = rocke_b_const_f32(b, 1.0);
             rocke_value_t* zero_f = rocke_b_const_f32(b, 0.0);
             rocke_value_t* valid_f = rocke_b_select(b, valid, one_f, zero_f);
@@ -4008,7 +4062,12 @@ rocke_kernel_def_t*
 
     total_count = rocke_b_sitofp_f32(b, rocke_b_mul(b, g.n_cnt, g.seg_len));
     is_empty = rocke_b_fcmp(b, "oeq", total_count, rocke_b_const_f32(b, 0.0));
-    mean_out = rocke_b_select(b, is_empty, rocke_b_const_f32(b, 0.0), mean);
+    /* the merge ran relative to the channel shift; the workspace holds the true mean */
+    {
+        rocke_value_t* zero_m = rocke_b_const_f32(b, 0.0);
+        rocke_value_t* true_mean = rocke_b_fadd(b, mean, shift);
+        mean_out = rocke_b_select(b, is_empty, zero_m, true_mean);
+    }
     {
         rocke_value_t* zero_f = rocke_b_const_f32(b, 0.0);
         rocke_value_t* m2_tot = rocke_b_fmul(b, var, total_count);

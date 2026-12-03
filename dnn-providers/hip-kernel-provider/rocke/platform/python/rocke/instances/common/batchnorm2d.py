@@ -230,6 +230,20 @@ def bn_if_saved(b, st: BnStatPtrs):
     return b.scf_if(bn_ptr_nonnull(b, st.saved_mean))
 
 
+def bn_channel_shift(b, spec, X, channel, hw):
+    """Per-channel shift of the training statistics: the channel's first sample.
+
+    The training sums are accumulated as ``sum(x - shift)`` and
+    ``sum((x - shift)^2)``, which keeps the variance free of the cancellation
+    ``E[x^2] - E[x]^2`` suffers when the mean dwarfs the spread. Every thread
+    and every block of one channel reads the same element (sample 0, pixel 0),
+    so split partials of a channel share the shift."""
+    flat = (
+        b.mul(channel, b.const_i32(hw)) if isinstance(hw, int) else b.mul(channel, hw)
+    )
+    return load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
+
+
 def bn_unbias_factor(b, count):
     """``count / max(count - 1, 1)``, the Bessel correction of the running variance."""
     return b.fdiv(count, b.fmax(b.fsub(count, b.const_f32(1.0)), b.const_f32(1.0)))
@@ -725,17 +739,21 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
             # Each sweep_row_chunks call reduces one (n, c) row's H*W
             # elements into the SAME sum_p / sumsq_p accumulators every
             # other n also feeds, so after the loop they hold the sum /
-            # sum-of-squares over all N*H*W elements this channel owns --
-            # exactly what welford_block_reduce_stable below expects, with
+            # sum-of-squares of (x - shift) over all N*H*W elements this channel
+            # owns -- shift = the channel's first sample, so the per-thread M2
+            # does not cancel at a large mean; welford_block_reduce_stable
+            # below merges the shifted triples, with
             # count = spec.elems_per_thread (N*H*W/block_size).
             sum_p = b.const_f32(0.0)
             sumsq_p = b.const_f32(0.0)
             tail_count_p = b.const_f32(0.0) if tail_chunks else None
+            shift = bn_channel_shift(b, spec, X, channel, HW) if spec.training else None
 
             def pass1_body(_n_off, x_scalars):
                 nonlocal sum_p, sumsq_p
-                sq_scalars = [b.fmul(xi, xi) for xi in x_scalars]
-                sum_p = b.fadd(sum_p, tree_reduce(b, b.fadd, list(x_scalars)))
+                d_scalars = [b.fsub(xi, shift) for xi in x_scalars]
+                sq_scalars = [b.fmul(di, di) for di in d_scalars]
+                sum_p = b.fadd(sum_p, tree_reduce(b, b.fadd, d_scalars))
                 sumsq_p = b.fadd(sumsq_p, tree_reduce(b, b.fadd, sq_scalars))
 
             row_values: List = []
@@ -777,7 +795,9 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                         idx_safe = b.smin(idx_col, b.const_i32(HW - 1))
                         flat = b.add(b.mul(row_n, b.const_i32(HW)), idx_safe)
                         x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
-                        x_masked = b.select(valid, x_raw, b.const_f32(0.0))
+                        x_masked = b.select(
+                            valid, b.fsub(x_raw, shift), b.const_f32(0.0)
+                        )
                         valid_f = b.select(valid, b.const_f32(1.0), b.const_f32(0.0))
                         sum_p = b.fadd(sum_p, x_masked)
                         sumsq_p = b.fadd(sumsq_p, b.fmul(x_masked, x_masked))
@@ -827,6 +847,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                         block_size=BS,
                         wave_size=spec.wave_size,
                     )
+                    mean = b.fadd(mean, shift)
                 else:
                     welford_count = count_val if tail_chunks else b.const_f32(count_p)
                     mean, var = welford_block_reduce_stable(
@@ -840,6 +861,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                         tid,
                         block_size=BS,
                     )
+                    mean = b.fadd(mean, shift)
 
                 with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
                     bn_emit_stat_outputs(
@@ -979,11 +1001,13 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                 sum_p = b.const_f32(0.0)
                 sumsq_p = b.const_f32(0.0)
                 tail_count_p = b.const_f32(0.0) if tail_chunks_ng else None
+                shift = bn_channel_shift(b, spec, X, channel, HW)
 
                 def pass1_body_ng(_n_off, x_scalars):
                     nonlocal sum_p, sumsq_p
-                    sq_scalars = [b.fmul(xi, xi) for xi in x_scalars]
-                    sum_p = b.fadd(sum_p, tree_reduce(b, b.fadd, list(x_scalars)))
+                    d_scalars = [b.fsub(xi, shift) for xi in x_scalars]
+                    sq_scalars = [b.fmul(di, di) for di in d_scalars]
+                    sum_p = b.fadd(sum_p, tree_reduce(b, b.fadd, d_scalars))
                     sumsq_p = b.fadd(sumsq_p, tree_reduce(b, b.fadd, sq_scalars))
 
                 for row_n, x_tile_n in zip(og_rows, og_x_tiles):
@@ -1011,7 +1035,9 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                         idx_safe = b.smin(idx_col, b.const_i32(HW - 1))
                         flat = b.add(b.mul(row_n, b.const_i32(HW)), idx_safe)
                         x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
-                        x_masked = b.select(valid, x_raw, b.const_f32(0.0))
+                        x_masked = b.select(
+                            valid, b.fsub(x_raw, shift), b.const_f32(0.0)
+                        )
                         valid_f = b.select(valid, b.const_f32(1.0), b.const_f32(0.0))
                         sum_p = b.fadd(sum_p, x_masked)
                         sumsq_p = b.fadd(sumsq_p, b.fmul(x_masked, x_masked))
@@ -1065,6 +1091,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                         block_size=BS,
                         wave_size=spec.wave_size,
                     )
+                    mean = b.fadd(mean, shift)
                 else:
                     mean, var = welford_block_reduce_stable(
                         b,
@@ -1077,6 +1104,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                         tid,
                         block_size=BS,
                     )
+                    mean = b.fadd(mean, shift)
 
                 with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
                     bn_emit_stat_outputs(
@@ -1305,11 +1333,14 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
 
         if NG == 1:
             if spec.training:
+                shift = bn_channel_shift(b, spec, X, channel, HW)
+
                 # --- Pass 1: runtime N-loop of runtime-trip-count row sweeps -
                 def pass1_body(_n_off, x_scalars, iter_vars):
                     sum_p, sumsq_p = iter_vars
-                    sq_scalars = [b.fmul(xi, xi) for xi in x_scalars]
-                    sum_p = b.fadd(sum_p, tree_reduce(b, b.fadd, list(x_scalars)))
+                    d_scalars = [b.fsub(xi, shift) for xi in x_scalars]
+                    sq_scalars = [b.fmul(di, di) for di in d_scalars]
+                    sum_p = b.fadd(sum_p, tree_reduce(b, b.fadd, d_scalars))
                     sumsq_p = b.fadd(sumsq_p, tree_reduce(b, b.fadd, sq_scalars))
                     return [sum_p, sumsq_p]
 
@@ -1336,7 +1367,9 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                         idx_safe = b.smin(idx_col, b.sub(HW, b.const_i32(1)))
                         flat = b.add(b.mul(row_n, HW), idx_safe)
                         x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
-                        x_masked = b.select(valid, x_raw, b.const_f32(0.0))
+                        x_masked = b.select(
+                            valid, b.fsub(x_raw, shift), b.const_f32(0.0)
+                        )
                         valid_f = b.select(valid, b.const_f32(1.0), b.const_f32(0.0))
                         sum_p = b.fadd(sum_p, x_masked)
                         sumsq_p = b.fadd(sumsq_p, b.fmul(x_masked, x_masked))
@@ -1386,6 +1419,7 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                         block_size=BS,
                         wave_size=spec.wave_size,
                     )
+                    mean = b.fadd(mean, shift)
                 else:
                     mean, var = welford_block_reduce_stable(
                         b,
@@ -1398,6 +1432,7 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                         tid,
                         block_size=BS,
                     )
+                    mean = b.fadd(mean, shift)
 
                 with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
                     bn_emit_stat_outputs(
@@ -1481,11 +1516,13 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
             n_outer_trip = b.div(p_n, b.const_i32(NG))
 
             if spec.training:
+                shift = bn_channel_shift(b, spec, X, channel, HW)
 
                 def pass1_body_ng(_n_off, x_scalars, iter_vars):
                     sum_p, sumsq_p = iter_vars
-                    sq_scalars = [b.fmul(xi, xi) for xi in x_scalars]
-                    sum_p = b.fadd(sum_p, tree_reduce(b, b.fadd, list(x_scalars)))
+                    d_scalars = [b.fsub(xi, shift) for xi in x_scalars]
+                    sq_scalars = [b.fmul(di, di) for di in d_scalars]
+                    sum_p = b.fadd(sum_p, tree_reduce(b, b.fadd, d_scalars))
                     sumsq_p = b.fadd(sumsq_p, tree_reduce(b, b.fadd, sq_scalars))
                     return [sum_p, sumsq_p]
 
@@ -1516,7 +1553,9 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                         idx_safe = b.smin(idx_col, b.sub(HW, b.const_i32(1)))
                         flat = b.add(b.mul(row_n, HW), idx_safe)
                         x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
-                        x_masked = b.select(valid, x_raw, b.const_f32(0.0))
+                        x_masked = b.select(
+                            valid, b.fsub(x_raw, shift), b.const_f32(0.0)
+                        )
                         valid_f = b.select(valid, b.const_f32(1.0), b.const_f32(0.0))
                         sum_p = b.fadd(sum_p, x_masked)
                         sumsq_p = b.fadd(sumsq_p, b.fmul(x_masked, x_masked))
@@ -1568,6 +1607,7 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                         block_size=BS,
                         wave_size=spec.wave_size,
                     )
+                    mean = b.fadd(mean, shift)
                 else:
                     mean, var = welford_block_reduce_stable(
                         b,
@@ -1580,6 +1620,7 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                         tid,
                         block_size=BS,
                     )
+                    mean = b.fadd(mean, shift)
 
                 with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
                     bn_emit_stat_outputs(
@@ -1956,6 +1997,7 @@ def build_batchnorm2d_reduce_partial(spec: BatchNorm2DSplitSpec) -> KernelDef:
         sum_p = b.const_f32(0.0)
         sumsq_p = b.const_f32(0.0)
         count_p = b.const_f32(0.0)
+        shift = bn_channel_shift(b, spec, X, channel, HW)
 
         for n in range(N):
             row_n = b.add(b.const_i32(n * C), channel)
@@ -1973,7 +2015,7 @@ def build_batchnorm2d_reduce_partial(spec: BatchNorm2DSplitSpec) -> KernelDef:
                     idx_safe = b.smin(idx_local, b.const_i32(HW - 1))
                     flat = b.add(row_base, idx_safe)
                     x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
-                    x_masked = b.select(valid, x_raw, b.const_f32(0.0))
+                    x_masked = b.select(valid, b.fsub(x_raw, shift), b.const_f32(0.0))
                     valid_f = b.select(valid, b.const_f32(1.0), b.const_f32(0.0))
                     sum_p = b.fadd(sum_p, x_masked)
                     sumsq_p = b.fadd(sumsq_p, b.fmul(x_masked, x_masked))
@@ -2026,7 +2068,9 @@ def build_batchnorm2d_reduce_partial(spec: BatchNorm2DSplitSpec) -> KernelDef:
             # input matches build_batchnorm2d's pass-1 shape exactly,
             # (mean, M2, count), not (mean, variance, count).
             m2_out = b.fmul(var, total_count)
-            b.global_store(Workspace, slot, mean)
+            # ``mean`` is relative to the channel shift: the workspace holds
+            # the true mean so the combine merge needs no shift.
+            b.global_store(Workspace, slot, b.fadd(mean, shift))
             b.global_store(Workspace, b.add(slot, b.const_i32(1)), m2_out)
             b.global_store(Workspace, b.add(slot, b.const_i32(2)), total_count)
 
@@ -2673,11 +2717,13 @@ def build_batchnorm2d_split_dyn_reduce(spec: BatchNorm2DSplitDynSpec) -> KernelD
         for nm in ("lds_mean", "lds_m2", "lds_count")
     )
     seg_last = b.smax(b.sub(seg_len, b.const_i32(1)), b.const_i32(0))
+    shift = bn_channel_shift(b, spec, X, channel, HW)
 
     def pass1_body(_n_off, x_scalars, iter_vars):
         sum_p, sumsq_p = iter_vars
-        sq_scalars = [b.fmul(xi, xi) for xi in x_scalars]
-        sum_p = b.fadd(sum_p, tree_reduce(b, b.fadd, list(x_scalars)))
+        d_scalars = [b.fsub(xi, shift) for xi in x_scalars]
+        sq_scalars = [b.fmul(di, di) for di in d_scalars]
+        sum_p = b.fadd(sum_p, tree_reduce(b, b.fadd, d_scalars))
         sumsq_p = b.fadd(sumsq_p, tree_reduce(b, b.fadd, sq_scalars))
         return [sum_p, sumsq_p]
 
@@ -2702,7 +2748,7 @@ def build_batchnorm2d_split_dyn_reduce(spec: BatchNorm2DSplitDynSpec) -> KernelD
             idx_safe = b.smin(idx_col, seg_last)
             flat = b.add(b.add(b.mul(row_n, HW), hw_lo), idx_safe)
             x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
-            x_masked = b.select(valid, x_raw, b.const_f32(0.0))
+            x_masked = b.select(valid, b.fsub(x_raw, shift), b.const_f32(0.0))
             valid_f = b.select(valid, b.const_f32(1.0), b.const_f32(0.0))
             sum_p = b.fadd(sum_p, x_masked)
             sumsq_p = b.fadd(sumsq_p, b.fmul(x_masked, x_masked))
@@ -2735,7 +2781,8 @@ def build_batchnorm2d_split_dyn_reduce(spec: BatchNorm2DSplitDynSpec) -> KernelD
 
     total_count = b.sitofp_f32(b.mul(n_cnt, seg_len))
     is_empty = b.fcmp("oeq", total_count, b.const_f32(0.0))
-    mean_out = b.select(is_empty, b.const_f32(0.0), mean)
+    # the merge ran relative to the channel shift; the workspace holds the true mean
+    mean_out = b.select(is_empty, b.const_f32(0.0), b.fadd(mean, shift))
     m2_out = b.select(is_empty, b.const_f32(0.0), b.fmul(var, total_count))
     with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
         split_idx = b.add(b.mul(sn_id, p_sh), sh_id)

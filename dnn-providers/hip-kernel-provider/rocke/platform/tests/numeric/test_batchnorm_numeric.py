@@ -44,6 +44,41 @@ _STAT_TOL = (3e-4, 3e-4)
 
 _ARTIFACTS = {}
 
+# Mean of the batch statistics inputs: a large mean with a small spread is where a variance
+# computed as E[x^2] - E[x]^2 loses every significant bit.  0 is the plain O(1) data.
+OFFSETS = pytest.mark.parametrize(
+    "offset", (0.0, 1e3, 1e4, 1e5), ids=lambda o: f"off{o:g}"
+)
+
+
+def _ulp(value, dtype):
+    """Spacing of ``dtype`` just above ``value`` (``dtype`` in f16 / bf16 / f32)."""
+    mant = {"f16": 10, "bf16": 7, "f32": 23}[dtype]
+    return 2.0 ** (np.floor(np.log2(max(abs(value), 1.0))) - mant)
+
+
+def _skip_offset(dtype, offset):
+    if offset and dtype == "f16" and offset > 3e4:
+        pytest.skip("beyond the f16 range")
+
+
+def _x_data(rng, shape, dtype, offset):
+    """``x`` in [offset - spread, offset + spread] rounded to ``dtype``; the spread is a few
+    dozen steps of the dtype at ``offset`` (at least 1), so x keeps many distinct values.
+    """
+    if not offset:
+        return round_to_dtype(rng.uniform(-1.0, 1.0, shape), dtype)
+    spread = max(1.0, 24 * _ulp(offset, dtype))
+    return round_to_dtype(offset + spread * rng.uniform(-1.0, 1.0, shape), dtype)
+
+
+def _offset_slack(offset, scale):
+    """Absolute slack of an output ``scale`` * (x - mean): the mean is an f32 value, so it
+    is off by half a step of f32 at ``offset``; the slack is two steps (``scale`` = the
+    largest ``invstd * gamma`` of the case)."""
+    return 2.0 * _ulp(offset, "f32") * scale if offset else 0.0
+
+
 # ``Y`` / ``dY`` stream dtype of a case: ``None`` = same as ``x``, ``"f32"`` = the mixed
 # (upcast) form that only an f16 / bf16 ``x`` has.
 OUTS = pytest.mark.parametrize("out", (None, "f32"), ids=("same", "of32"))
@@ -102,6 +137,7 @@ class _Fwd:
     def __init__(
         self, shape, dtype, training, layout="NCHW", seed=0xBA7C,
         stat_form="var_eps", running=True, saved=True, alias=True, out=None,
+        offset=0.0,
     ):  # fmt: skip
         rng = np.random.default_rng(seed)
         self.dtype, self.training = dtype, training
@@ -118,7 +154,8 @@ class _Fwd:
         f32 = lambda lo, hi: round_to_dtype(
             rng.uniform(lo, hi, (c,)), "f32"
         )  # noqa: E731
-        self.x = r(-1.0, 1.0, mem)
+        self.offset = offset
+        self.x = _x_data(rng, mem, dtype, offset)
         self.gamma = f32(0.5, 1.5)
         self.beta = f32(-0.5, 0.5)
         self.rm = f32(-0.3, 0.3)
@@ -181,6 +218,8 @@ class _Fwd:
     def check(self, saved=True):
         rtol, atol = _Y_TOL[self.out]
         ref = self.ref
+        if self.training:
+            atol += _offset_slack(self.offset, np.max(ref["invstd"] * self.gamma))
         _close(self.bufs["y"].read(), ref["y"], rtol, atol, "y")
         if not self.training:
             return
@@ -205,7 +244,7 @@ class _Fwd:
 
 
 class _Bwd:
-    def __init__(self, shape, dtype, layout="NCHW", seed=0xBA7D, out=None):
+    def __init__(self, shape, dtype, layout="NCHW", seed=0xBA7D, out=None, offset=0.0):
         rng = np.random.default_rng(seed)
         self.dtype, self.layout = dtype, layout
         self.out = out or dtype
@@ -213,7 +252,8 @@ class _Bwd:
         n, c, h, w = shape
         mem = (n, c, h, w) if layout == "NCHW" else (n, h, w, c)
         self.n, self.c, self.h, self.w = n, c, h, w
-        self.x = round_to_dtype(rng.uniform(-1, 1, mem), dtype)
+        self.offset = offset
+        self.x = _x_data(rng, mem, dtype, offset)
         self.dy = round_to_dtype(rng.uniform(-1, 1, mem), self.out)
         f32 = (
             lambda lo, hi: rng.uniform(lo, hi, (c,))
@@ -253,9 +293,20 @@ class _Bwd:
 
     def check(self):
         rtol, atol = _Y_TOL[self.dtype]
-        _close(self.bufs["dx"].read(), self.ref["dx"], rtol, 2 * atol, "dx")
+        # recomputed statistics (an offset case): xhat is off by the f32 step of the mean
+        # times invstd, which reaches dx through the scale and dscale through sum(dy)
+        slack = _offset_slack(self.offset, float(np.max(self.ref["invstd"])))
+        _close(
+            self.bufs["dx"].read(), self.ref["dx"], rtol,
+            2 * atol + 4 * slack * float(np.max(self.scale) * np.max(self.ref["invstd"])),
+            "dx",
+        )  # fmt: skip
         for k in ("dscale", "dbias"):
-            _close(self.bufs[k].read(), self.ref[k], *_sum_tol(self.ref[k]), k)
+            rt, at = _sum_tol(self.ref[k])
+            _close(
+                self.bufs[k].read(), self.ref[k], rt,
+                at + (slack * float(np.max(np.abs(self.ref["dbias"]))) if k == "dscale" else 0.0), k,
+            )  # fmt: skip
 
 
 def _launch(launcher, values, grid, block):
@@ -296,14 +347,18 @@ _STAT_COMBOS = (
     ),
     ids=lambda m: "_".join(m),
 )
+@OFFSETS
 @OUTS
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize(
     "variant", _DYN_VARIANTS, ids=lambda v: "b%d_v%d_cpb%d_ng%d_fr%d" % v
 )
-def test_dynamic_forward(arch, dtype, mode, variant, out):
+def test_dynamic_forward(arch, dtype, mode, variant, out, offset):
     _skip_unmixable(dtype, out)
+    _skip_offset(dtype, offset)
     training, stat_form = mode[0] == "train", mode[1]
+    if offset and not training:
+        pytest.skip("the offset exercises the batch statistics (training)")
     bs, vec, cpb, ng, fr = variant
     if fr and not training:
         pytest.skip("fast_reduce is training-only")
@@ -321,7 +376,7 @@ def test_dynamic_forward(arch, dtype, mode, variant, out):
         for running, saved, alias in combos:
             case = _Fwd(
                 shape, dtype, training, stat_form=stat_form,
-                running=running, saved=saved, alias=alias, out=out,
+                running=running, saved=saved, alias=alias, out=out, offset=offset,
             )  # fmt: skip
             _launch(launcher, case.values(), bn.batchnorm2d_grid(case.c, spec), bs)
             case.check()
@@ -389,11 +444,13 @@ def _geom(plan, case):
     }  # fmt: skip
 
 
+@OFFSETS
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("fast_reduce", (False, True), ids=("flat", "fr"))
 @OUTS
-def test_split_forward(arch, dtype, fast_reduce, out):
+def test_split_forward(arch, dtype, fast_reduce, out, offset):
     _skip_unmixable(dtype, out)
+    _skip_offset(dtype, offset)
     vec = 4
     spec = bn.BatchNorm2DSplitDynSpec(
         block_size=128, vec=vec, dtype=dtype, fast_reduce=fast_reduce,
@@ -405,7 +462,7 @@ def test_split_forward(arch, dtype, fast_reduce, out):
     red = _launcher(bn.build_batchnorm2d_split_dyn_reduce(spec), arch)
     app = _launcher(bn.build_batchnorm2d_split_dyn_apply(spec), arch)
     for case, plan in _split_cases(
-        spec, lambda sh: _Fwd(sh, dtype, training=True, out=out)
+        spec, lambda sh: _Fwd(sh, dtype, training=True, out=out, offset=offset)
     ):
         ws = NormBuffer(
             (bn.batchnorm2d_split_dyn_workspace_floats(case.c, plan),), "f32"
@@ -506,12 +563,16 @@ def _recompute_reference(case, eps):
 
 @pytest.mark.parametrize("eps", (1e-5, 0.1))
 @OUTS
+@OFFSETS
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize(
     "variant", _BWD_VARIANTS, ids=lambda v: "b%d_v%d_cpb%d_ng%d_fr%d" % v
 )
-def test_backward_single_launch_without_saved_stats(arch, dtype, variant, eps, out):
+def test_backward_single_launch_without_saved_stats(
+    arch, dtype, variant, eps, out, offset
+):
     _skip_unmixable(dtype, out)
+    _skip_offset(dtype, offset)
     bs, vec, cpb, ng, fr = variant
     kw = dict(
         block_size=bs, vec=vec, dtype=dtype, channels_per_block=cpb, n_groups=ng,
@@ -530,7 +591,7 @@ def test_backward_single_launch_without_saved_stats(arch, dtype, variant, eps, o
     stats = _launcher(bn.build_batchnorm2d(twin), arch)
     bwd = _launcher(bn.build_batchnorm2d_bwd_dynamic(bwd_spec), arch)
     for shape in ((4, 8, 3, 5), (4, 8, 8, 8)):
-        case = _Bwd(shape, dtype, out=out)
+        case = _Bwd(shape, dtype, out=out, offset=offset)
         _recompute_reference(case, eps)
         n, c, h, w = shape
         ws = NormBuffer((2 * c,), "f32")
@@ -554,9 +615,11 @@ def test_backward_single_launch_without_saved_stats(arch, dtype, variant, eps, o
 
 @pytest.mark.parametrize("eps", (1e-5, 0.1))
 @OUTS
+@OFFSETS
 @pytest.mark.parametrize("dtype", DTYPES)
-def test_split_backward_without_saved_stats(arch, dtype, eps, out):
+def test_split_backward_without_saved_stats(arch, dtype, eps, out, offset):
     _skip_unmixable(dtype, out)
+    _skip_offset(dtype, offset)
     kw = dict(
         block_size=128, vec=4, dtype=dtype, fast_reduce=False, wave_size=_wave(arch)
     )
@@ -570,7 +633,9 @@ def test_split_backward_without_saved_stats(arch, dtype, eps, out):
     t_app = _launcher(bn.build_batchnorm2d_split_dyn_apply(twin), arch)
     red = _launcher(bn.build_batchnorm2d_bwd_split_reduce(bwd_spec), arch)
     app = _launcher(bn.build_batchnorm2d_bwd_split_apply(bwd_spec), arch)
-    for case, plan in _split_cases(bwd_spec, lambda sh: _Bwd(sh, dtype, out=out)):
+    for case, plan in _split_cases(
+        bwd_spec, lambda sh: _Bwd(sh, dtype, out=out, offset=offset)
+    ):
         _recompute_reference(case, eps)
         c = case.c
         scratch = max(
@@ -642,8 +707,12 @@ def _nhwc_runs(arch, mode, dtype, out=None):
 )
 @pytest.mark.parametrize("dtype", ("f16", "bf16", "f32"))
 @OUTS
-def test_nhwc(arch, mode, stat_form, dtype, out):
+@OFFSETS
+def test_nhwc(arch, mode, stat_form, dtype, out, offset):
     _skip_unmixable(dtype, out)
+    _skip_offset(dtype, offset)
+    if offset and mode != "train":
+        pytest.skip("the offset exercises the batch statistics (training)")
     runs = list(_nhwc_runs(arch, mode, dtype, out))
     if not runs:
         pytest.skip("no shipped NHWC geometry admits the shape")
@@ -674,7 +743,7 @@ def test_nhwc(arch, mode, stat_form, dtype, out):
         else:
             case = _Fwd(
                 _NHWC_SHAPE, dtype, training=(mode == "train"), layout="NHWC",
-                stat_form=stat_form, out=out,
+                stat_form=stat_form, out=out, offset=offset,
             )  # fmt: skip
             full = case.values()
             if mode == "infer":
@@ -715,8 +784,12 @@ def _mcw_shapes(cand, spec, arch):
 @pytest.mark.parametrize("mode", ("train", "bwd"))
 @pytest.mark.parametrize("dtype", DTYPES)
 @OUTS
-def test_mcw_shipped(arch, mode, dtype, out):
+@OFFSETS
+def test_mcw_shipped(arch, mode, dtype, out, offset):
     _skip_unmixable(dtype, out)
+    _skip_offset(dtype, offset)
+    if offset and mode != "train":
+        pytest.skip("the offset exercises the batch statistics (training)")
     d = {"f16": "fp16", "f32": "fp32"}.get(dtype, dtype)
     cands = dispatch_bn.shipped_batchnorm_mcw_candidates(mode, d)
     assert cands, "empty shipped multi-channel-per-wave set"
@@ -728,7 +801,7 @@ def test_mcw_shipped(arch, mode, dtype, out):
             case = (
                 _Bwd(shape, dtype, out=out)
                 if mode == "bwd"
-                else _Fwd(shape, dtype, True, out=out)
+                else _Fwd(shape, dtype, True, out=out, offset=offset)
             )
             _launch(
                 launcher,
@@ -774,8 +847,12 @@ _RO_SHAPE = (4, 8, 8, 8)
 @pytest.mark.parametrize("dtype", ("f16", "bf16", "f32"))
 @pytest.mark.parametrize("geom", _RO_GEOMS, ids=lambda g: "b%d_v%d_r%d" % g)
 @OUTS
-def test_read_once(arch, dtype, backward, geom, out):
+@OFFSETS
+def test_read_once(arch, dtype, backward, geom, out, offset):
     _skip_unmixable(dtype, out)
+    _skip_offset(dtype, offset)
+    if offset and backward:
+        pytest.skip("the offset exercises the batch statistics (training)")
     bs, vec, regs = geom
     if dtype == "f32":
         vec //= 2
@@ -810,7 +887,7 @@ def test_read_once(arch, dtype, backward, geom, out):
         case = (
             _Bwd(_RO_SHAPE, dtype, out=out)
             if backward
-            else _Fwd(_RO_SHAPE, dtype, True, out=out)
+            else _Fwd(_RO_SHAPE, dtype, True, out=out, offset=offset)
         )
         sync = NormBuffer((ro.batchnorm2d_ro_sync_ints(c) + 64,), "i32")
         err = NormBuffer((1,), "i32")
