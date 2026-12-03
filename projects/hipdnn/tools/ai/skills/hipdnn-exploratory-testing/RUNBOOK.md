@@ -92,10 +92,13 @@ A failure stops the run; report it. Set `STATUS` to `cycle 0 scope` after smoke 
 
 Only when earlier runs exist. Per runner, one batch (orchestrator share) re-runs the carried `probe:` tests and every
 ledger test from earlier runs, `FIXED` included, at this head. Submit with `xt_runner.py submit`, fetch with
-`xt_runner.py fetch`, then `xt_ledger.py update $EVIDENCE/LEDGER.md <outcomes.tsv> --head <head> --repo <clone>`.
-Reopen a carried `probe:` cell only if its outcome changed. An `ERROR` row of `<lane>/build` (the lane no longer builds at
-this head), or a `.listing` or `.collect` row, is a changed outcome: `update` gives the lane's ledger entries `NOT-RUN
-error`, and you reopen every carried probe of that lane the row covers. Then rewrite `known-blackbox.md`:
+`xt_runner.py fetch`, then one `xt_ledger.py update $EVIDENCE/LEDGER.md <outcomes.tsv>... --head <head> --repo <clone>`
+with the `outcomes.tsv` of every fetched job of the batch, so each entry's status is computed from all archs at once.
+Reopen carried `probe:` cells per lane: `xt_gate.py reopen-changed <run-dir> <lane> --earlier <earlier-run-dir>
+<outcomes.tsv>...` with the same files. It reopens a cell only if its probe's outcome differs from the latest in the
+earlier run. An `ERROR` row of `<lane>/build` (the lane no longer builds at this head), or a `.listing` or `.collect` row, is
+a changed outcome: `update` gives the lane's ledger entries `NOT-RUN error`, and `reopen-changed` reopens every `probe:`
+cell of that lane on that arch. Then rewrite `known-blackbox.md`:
 `xt_ledger.py known-blackbox $EVIDENCE/LEDGER.md <run-dir>/known-blackbox.md`.
 
 **Gate:** the ledger and cells reflect the batch, and `known-blackbox.md` matches the ledger. Set `STATUS` to `cycle 1
@@ -156,18 +159,19 @@ Per lane that returned:
    within `wave-time / 2`, to audit severity, reachability, dedup and the test's assertion, and the harness check itself.
    For each audited `FAIL`: `xt_ledger.py add $EVIDENCE/LEDGER.md --title ... --severity ... --reachable yes|no --lane <lane>
    --test <draft> --arch <arch> --head <head>`, write `issues/XT-NNN.md`, and apply fetched outcomes with
-   `xt_ledger.py update $EVIDENCE/LEDGER.md <outcomes.tsv> --head <head> --repo <clone>`.
+   one `xt_ledger.py update $EVIDENCE/LEDGER.md <outcomes.tsv>... --head <head> --repo <clone>` with all of the batch's
+   `outcomes.tsv` files.
 4. Resolve every other draft: `xt_gate.py dispose <run-dir> <lane> <draft> --outcome pass|duplicate|bad-assertion|error|skip`
    (with `--arch`, `--ref`, `--entry-point`, `--observation` or `--note` as that outcome needs). Use `error` for a draft
    whose outcomes are `ERROR` (and no `FAIL`) and `skip` when every case was `SKIP`. The first `error` prints `pending`
    and changes nothing: the draft keeps its `issue:` cell and is submitted again at the next gate (step 2, whose
    `progress ... queued` appends the retry). The second `error` writes a `CANDIDATES.md` row marked `not confirmed:` and
-   reopens the cell; `skip` does that at once. Attempts are counted from `gate/progress.tsv` ([report.md](report.md) *Gate*).
+   reopens the cell; `skip` does that at once. A resolved draft's files move to `<lane>/disposed/`. Attempts are counted from `gate/progress.tsv` ([report.md](report.md) *Gate*).
 5. `xt_gate.py reconcile <run-dir> <runner>` for each runner; it compares the runner's list with the jobs of every cycle. An
    `unlisted:` job that matches a `submit` of this runner counted as failed in this cycle (the submit's `xt_runner.py`
    call failed, and its job time is within that call's window) is that failed submit's job: report it to the user as the
    counted failed submit and continue. Any other `unlisted:` job means someone submitted outside `xt_runner.py`: stop and
-   report it. Reconciled jobs become `reconciled` in `gate/progress.tsv`.
+   report it. Reconciled jobs become `reconciled` in `gate/progress.tsv`, and the result is kept in `c<N>/gate/reconcile-<runner>.txt`.
 6. `xt_ledger.py known-blackbox $EVIDENCE/LEDGER.md <run-dir>/known-blackbox.md`.
 
 **Gate:** every ready draft is promoted, disposed or `PENDING-DEVICE`; `reconcile` is clean; `known-blackbox.md` is

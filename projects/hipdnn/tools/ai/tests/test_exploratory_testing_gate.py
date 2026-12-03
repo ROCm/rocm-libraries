@@ -697,3 +697,225 @@ def test_reconcile_sees_jobs_recorded_in_earlier_cycles(xg, tmp_path, listing, c
     (listing.parent / "listing").write_text("prep-1\nj1\nj2\nj7\n")
     assert gate(xg, "reconcile", run, "alpha") == 1
     assert capsys.readouterr().out == "unlisted: j7\n"
+
+
+# probe cells need an executed config
+def fetched_job(run, job, rows, submitted, cycle=1, lanes="A1"):
+    """A fetched job whose `outcomes.tsv` holds rows (test, arch, outcome)."""
+    write_job(run, job, cycle=cycle, state="fetched", lanes=lanes)
+    d = run / f"c{cycle}" / "jobs" / job
+    with (d / "JOB").open("a", encoding="utf-8") as f:
+        f.write(f"submitted: {submitted}\n")
+    (d / "outcomes.tsv").write_text(outcome_tsv(rows), encoding="utf-8")
+
+
+def outcome_tsv(rows):
+    return "".join(f"{t}\thead\t{a}\tdefault\t{o}\t1.0\tlog\n" for t, a, o in rows)
+
+
+def probe_row(state="gfx942=probe:Probe.All"):
+    return [("item one", "A1.1", state, "gfx942=open", "gfx942=open")]
+
+
+def test_an_all_declined_probe_cell_fails_coverage_and_an_executed_one_passes(
+    xg, env, capsys
+):
+    run, lanes = env
+    write_cov(run, probe_row() + full_rows()[1:], "partial")
+    fetched_job(run, "j1", [("A1/Probe.All", "gfx942", "SKIP")], "2026-01-01T01:00:00Z")
+    assert gate(xg, "coverage", run, "A1", "--lanes-dir", lanes) == 1
+    cap = capsys.readouterr()
+    assert cap.out == (
+        "item one gfx942 probe:Probe.All: latest outcome is SKIP, no config executed on gfx942\n"
+    )
+    assert "1 probe cell(s) rest on a SKIP" in cap.err
+    assert gate(xg, "checkpoint", run, "A1", "--lanes-dir", lanes) == 1
+    assert "item one gfx942 probe:Probe.All" in capsys.readouterr().out
+    # a later job in which a config executed supersedes the SKIP
+    fetched_job(run, "j2", [("A1/Probe.All", "gfx942", "PASS")], "2026-01-01T02:00:00Z")
+    assert gate(xg, "coverage", run, "A1", "--lanes-dir", lanes) == 0
+    assert capsys.readouterr().out.startswith("enumeration: partial")
+
+
+def test_skip_check_ignores_host_cells_other_lanes_and_cells_without_outcome(
+    xg, env, capsys
+):
+    run, lanes = env
+    rows = [
+        ("host probe", "A1.1", "host=probe:Host.One", "gfx950=probe:Probe.New", "-"),
+        ("dev probe", "A1.2", "gfx942=probe:Probe.Other", "gfx942=open", "gfx942=open"),
+    ]
+    write_cov(
+        run, [(i, s, e, g, r if r != "-" else "gfx942=open") for i, s, e, g, r in rows]
+    )
+    fetched_job(
+        run,
+        "j1",
+        [("A1/Host.One", "host", "SKIP"), ("A1/Probe.Other", "gfx942", "PASS")],
+        "2026-01-01T01:00:00Z",
+    )
+    fetched_job(
+        run,
+        "j2",
+        [("A1/Probe.Other", "gfx942", "SKIP")],
+        "2026-01-01T02:00:00Z",
+        lanes="B2",
+    )
+    assert gate(xg, "coverage", run, "A1", "--lanes-dir", lanes) == 0
+
+
+# reconcile artifact
+def test_reconcile_writes_its_result_to_the_cycle_gate_dir(xg, tmp_path, listing):
+    run = reconcile_run(tmp_path, listing)
+    out = run / "c1" / "gate" / "reconcile-alpha.txt"
+    (listing.parent / "listing").write_text("")
+    assert gate(xg, "reconcile", run, "alpha") == 0
+    assert out.read_text() == "unreported: j1\nok\n"
+    (listing.parent / "listing").write_text("j1\nj9\n")
+    assert gate(xg, "reconcile", run, "alpha") == 1
+    assert out.read_text() == "unlisted: j9\n"
+
+
+# dispose moves the draft
+def test_dispose_moves_the_drafts_files_and_leaves_promoted_drafts(xg, env):
+    run, _ = env
+    write_cov(
+        run,
+        [("item one", "A1.1", "gfx942=issue:D1", "gfx942=issue:D2", "gfx942=open")],
+        "partial",
+    )
+    drafts = run / "lanes" / "A1" / "drafts"
+    for name in (
+        "D1.md",
+        "D1.cpp",
+        "test_D1.py",
+        "D1.helper.py",
+        "D2.md",
+        "D2.cpp",
+        "D10.md",
+    ):
+        (drafts / name).write_text("x\n")
+    assert gate(xg, *dispose_args(run, "pass")) == 0
+    moved = run / "lanes" / "A1" / "disposed"
+    assert sorted(p.name for p in moved.iterdir()) == [
+        "D1.cpp",
+        "D1.helper.py",
+        "D1.md",
+        "test_D1.py",
+    ]
+    assert sorted(p.name for p in drafts.iterdir()) == ["D10.md", "D2.cpp", "D2.md"]
+
+
+def test_a_pending_error_leaves_the_draft_in_place(xg, env):
+    run, _ = env
+    write_cov(
+        run,
+        [("item one", "A1.1", "gfx942=issue:D1", "gfx942=open", "gfx942=open")],
+        "partial",
+    )
+    draft(run, "D1")
+    assert gate(xg, *dispose_args(run, "error")) == 0
+    assert (run / "lanes" / "A1" / "drafts" / "D1.md").exists()
+    assert not (run / "lanes" / "A1" / "disposed").exists()
+
+
+# reopen-changed
+@pytest.fixture
+def reopen_env(tmp_path, env, xs):
+    run, _ = env
+    earlier = tmp_path / "earlier"
+    earlier.mkdir()
+    (earlier / "c1" / "jobs").mkdir(parents=True)
+    fetched_job(
+        earlier,
+        "e1",
+        [
+            ("A1/Probe.Same", "gfx942", "PASS"),
+            ("A1/Probe.Moves", "gfx942", "PASS"),
+            ("A1/Probe.Same", "gfx950", "PASS"),
+        ],
+        "2025-12-01T01:00:00Z",
+    )
+    write_cov(
+        run,
+        [
+            (
+                "item one",
+                "A1.1",
+                "gfx942=probe:Probe.Same;gfx950=probe:Probe.Same",
+                "gfx942=probe:Probe.Moves",
+                "gfx942=known:XT-001",
+            ),
+            ("item two", "A1.2", "gfx942=N/A:x", "gfx942=open", "gfx942=open"),
+        ],
+    )
+    return run, earlier
+
+
+def read_cov_rows(xs, run):
+    cov = xs.parse_coverage((run / "lanes" / "A1" / "COVERAGE.md").read_text())
+    return cov.rows
+
+
+def test_reopen_changed_reopens_a_changed_probe_and_keeps_an_unchanged_one(
+    xg, xs, reopen_env, tmp_path, capsys
+):
+    run, earlier = reopen_env
+    new = tmp_path / "new.tsv"
+    new.write_text(
+        outcome_tsv(
+            [
+                ("A1/Probe.Same", "gfx942", "PASS"),
+                ("A1/Probe.Moves", "gfx942", "FAIL"),
+                ("A1/Probe.Same", "gfx950", "PASS"),
+            ]
+        )
+    )
+    assert gate(xg, "reopen-changed", run, "A1", "--earlier", earlier, new) == 0
+    assert capsys.readouterr().out == (
+        "reopened: item one gfx942 probe:Probe.Moves: PASS -> FAIL\n"
+    )
+    rows = read_cov_rows(xs, run)
+    assert rows[0].expected == {
+        "gfx942": "probe:Probe.Same",
+        "gfx950": "probe:Probe.Same",
+    }
+    assert rows[0].edge == {"gfx942": "open"}
+    assert rows[0].error == {"gfx942": "known:XT-001"}
+
+
+def test_reopen_changed_reads_several_files_and_a_skip_is_a_change(
+    xg, xs, reopen_env, tmp_path, capsys
+):
+    run, earlier = reopen_env
+    a, b = tmp_path / "a.tsv", tmp_path / "b.tsv"
+    a.write_text(outcome_tsv([("A1/Probe.Same", "gfx942", "PASS")]))
+    b.write_text(outcome_tsv([("A1/Probe.Same", "gfx950", "SKIP")]))
+    assert gate(xg, "reopen-changed", run, "A1", "--earlier", earlier, a, b) == 0
+    assert capsys.readouterr().out == (
+        "reopened: item one gfx950 probe:Probe.Same: PASS -> SKIP\n"
+    )
+    assert read_cov_rows(xs, run)[0].expected["gfx950"] == "open"
+
+
+@pytest.mark.parametrize(
+    "name", ["build", "Issue_A1_01_x.listing", "test_Issue_A1_01_x.collect"]
+)
+def test_reopen_changed_reopens_every_probe_of_the_lane_on_a_lane_error(
+    xg, xs, reopen_env, tmp_path, capsys, name
+):
+    run, earlier = reopen_env
+    new = tmp_path / "new.tsv"
+    new.write_text(outcome_tsv([(f"A1/{name}", "gfx942", "ERROR")]))
+    assert gate(xg, "reopen-changed", run, "A1", "--earlier", earlier, new) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [
+        ln.split(":")[0] + ":" + ln.split(":")[1].split(" probe")[0] for ln in lines
+    ] == [
+        "reopened: item one gfx942",
+        "reopened: item one gfx942",
+    ]
+    rows = read_cov_rows(xs, run)
+    assert rows[0].expected == {"gfx942": "open", "gfx950": "probe:Probe.Same"}
+    assert rows[0].edge == {"gfx942": "open"}
+    assert rows[0].error == {"gfx942": "known:XT-001"}

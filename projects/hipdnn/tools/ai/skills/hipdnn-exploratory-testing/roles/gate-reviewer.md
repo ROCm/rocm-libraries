@@ -6,7 +6,8 @@ runs inside the gate's time budget (half the wave time).
 
 ## Inputs
 
-- The lane's `drafts/` (each `<draft>.md` with its test), `COVERAGE.md` and `NOTES.md`.
+- The lane's `drafts/` (each `<draft>.md` with its test), `COVERAGE.md` and `NOTES.md`. Drafts the gate has already
+  disposed are in `<lane>/disposed/`; they are not built or run again.
 - The fetched job outputs of the drafts' device runs (`c<N>/jobs/<job>/`), including `outcomes.tsv` and logs.
 - The known sources: `PIN.md` `known:`, the ledger, `known-blackbox.md`, the repository's divergence, shim and testing-gap
   documents, open issues, `DECISIONS.md`.
@@ -37,7 +38,9 @@ A harness oracle can be wrong in either direction. For every draft, and once per
 - guard bytes surround every buffer and are checked;
 - caches are cold: fresh cache directories per test process;
 - an intermittent result has a control: a run with one variable changed, repeated, that shows the effect is not noise;
-- a skip carries a reason and is not counted as coverage.
+- a skip carries a reason and is not counted as coverage;
+- every `<arch>=probe:<name>` cell of the lane has at least one config of that probe executed on that arch (the probe's
+  `harness::ProbeTally` line shows `executed` above zero); otherwise the cell is `N/A:<decline reason>` or `open`.
 
 A harness defect makes every draft that depends on it a `bad-assertion` until the harness is fixed.
 

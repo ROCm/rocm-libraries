@@ -11,9 +11,9 @@ $EVIDENCE/
     PIN.md, STATUS, STATE.tsv, CANDIDATES.md, DEVICE-QUEUE.md, known-blackbox.md
     scope/           digest.md, focus-<group>.md (one per scout), focus.md (merged)
     harness-common/                                        copy of harness/common/, made at pin
-    lanes/<lane>/    COVERAGE.md, NOTES.md, harness project, drafts/
+    lanes/<lane>/    COVERAGE.md, NOTES.md, harness project, drafts/, disposed/
     lanes/SMOKE/                                           copy of harness/SMOKE, made at pin; the smoke lane
-    c<N>/            ENVELOPE.md, REPORT.md, gate/progress.tsv, jobs/<job>/, out/
+    c<N>/            ENVELOPE.md, REPORT.md, gate/progress.tsv, gate/reconcile-<runner>.txt, jobs/<job>/, out/
 ```
 
 `YYYYMMDD` in a run id is the run date.
@@ -103,7 +103,7 @@ enumeration: partial
 
 - `enumeration` is `partial` or `complete`. `complete` is valid only when every section id from the lane brief appears in the `section` column of at least one row. A section that does not apply gets a row whose cells are `N/A:<reason>`. A row with no section uses `-`.
 - `expected`, `edge` and `error` are the three probe cells. Each holds one state per selected runner, `<arch>=<state>` joined by `;`; host-only probes use `host=`.
-- States: `open`, `probe:<name>` (the test name, no lane prefix), `pending:<job>`, `issue:<draft>`, `known:<ref>`, `decision:<id>`, `N/A:<reason>`. Reasons and refs contain no `;` or `|`.
+- States: `open`, `probe:<name>` (the test name, no lane prefix; valid on an arch only when at least one config of the probe executed there, otherwise the cell is `N/A:<reason>` or `open`; `xt_gate.py coverage` fails it when the probe's latest fetched outcome on that arch is `SKIP`), `pending:<job>`, `issue:<draft>`, `known:<ref>`, `decision:<id>`, `N/A:<reason>`. Reasons and refs contain no `;` or `|`.
 - A cell is closed only when every runner's state is neither `open` nor `pending:`. `gfx942=probe:x;gfx950=open` is not closed. A row is closed when its three cells are.
 - Row counts: a row is `open` unless closed; a closed row is `na` when every state is `N/A:`, `known` when every state is `known:`, else `closed`. `focus_open` counts open rows tagged `[focus] `.
 - A lane is closed only when `COVERAGE.md` exists, is `enumeration: complete`, and has no open row. A missing file or `partial` counts as open.
@@ -113,7 +113,7 @@ enumeration: partial
 | State | Becomes |
 |---|---|
 | `open` | `open` |
-| `probe:` | kept; the setup `regress` phase re-runs it and reopens the cell only if its outcome changed |
+| `probe:` | kept; the setup `regress` phase re-runs it and reopens the cell only if its outcome changed (`xt_gate.py reopen-changed`) |
 | `pending:` | `open` |
 | `issue:<draft>` | `known:<XT-id>` when a non-`FIXED` ledger entry's `test` is that draft (the draft was promoted); otherwise `open` |
 | `known:XT-<n>` | kept while that ledger entry exists and is not `FIXED`; otherwise `open`. Other refs are kept |
@@ -162,7 +162,8 @@ Outcome rules. Per arch, `FAIL` gives `OPEN`, `PASS` gives `PASS`, and `SKIP` or
 | `known-blackbox.md` | `LEDGER.md` without the `introduced` and `window` columns; written at pin (from the earlier ledger) and after `regress`, so it exists before wave 1, and rewritten after each gate |
 | `DEVICE-QUEUE.md` | Table `request lane test arch variant runner status job`. A row is open until its `status` is `done` |
 | `lanes/<lane>/NOTES.md` | One line per probe, `- <UTC> <item>: <result>`; a `## Decisions needed` section holds `- <id>: <question>` |
-| `lanes/<lane>/drafts/` | `<draft>.md`, a draft finding in the `issues/` section layout, beside the test: `<draft>.cpp` (gtest suite `<draft>`) or `test_<draft>.py` (function `test_<draft>`), plus any helper modules; `build-lane.sh` builds and stages them with the lane |
+| `lanes/<lane>/drafts/` | `<draft>.md`, a draft finding in the `issues/` section layout, beside the test: `<draft>.cpp` (gtest suite `<draft>`) or `test_<draft>.py` (function `test_<draft>`), plus any helper modules; `build-lane.sh` builds and stages them with the lane. `xt_gate.py dispose` moves a resolved draft's files to `lanes/<lane>/disposed/`, which no build or run reads; promoted drafts stay |
+| `c<N>/gate/reconcile-<runner>.txt` | The last `xt_gate.py reconcile` result for the runner in cycle `N` (`unlisted:` and `unreported:` lines, or `ok`), overwritten on each call |
 
 ## Gate
 

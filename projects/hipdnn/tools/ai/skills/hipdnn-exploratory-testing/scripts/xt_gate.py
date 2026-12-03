@@ -12,11 +12,16 @@ Usage: xt_gate.py coverage   <run dir> <lane> [LANE OPTIONS]
                              [--arch A] [--ref R] [--entry-point E --observation O] [--note N]
        xt_gate.py progress   <run dir> <draft> <runner> <variant> <state> [--job J] [--cycle N]
        xt_gate.py reconcile  <run dir> <runner> [--cycle N]
+       xt_gate.py reopen-changed <run dir> <lane> --earlier <earlier run dir> <outcomes.tsv>...
 LANE OPTIONS: [--lanes-dir D] [--hazard-dir D] [--operation-support F]
 Every command also takes [--now UTC] (or `XT_NOW`).
 
   coverage    `enumeration: complete` must name every checklist section of the lane brief
               (`<lanes-dir>/<lane>.md`, default `lanes/` of the skill); prints a summary line.
+              A `<arch>=probe:<P>` cell fails when the latest fetched outcome of probe `P` on that
+              arch, over this run's jobs for the lane (newest `submitted` last), is `SKIP`: no config
+              of the probe executed there. One line per such cell names the row, arch and probe.
+              `host=` cells and cells with no outcome yet are not checked.
   checkpoint  `coverage`, plus: NOTES.md exists, every `issue:<draft>` cell has its draft and
               test, every `pending:<job>` cell has a job in the `c<N>/jobs/` of any cycle.
               Prints `unmarked: <job>` for a tester job of the lane that is neither fetched nor
@@ -33,13 +38,22 @@ Every command also takes [--now UTC] (or `XT_NOW`).
               confirmed`; `error` -> the first time only reports `pending` (the draft keeps its
               `issue:` cell and is retried at the next gate), the second time as `skip`. The
               attempts of a draft are the most `progress.tsv` rows one (runner, variant) holds
-              for it across all cycles.
+              for it across all cycles. A resolved draft's files (`drafts/<draft>.*`,
+              `drafts/test_<draft>.*`) move to `<lane>/disposed/`; promoted drafts stay in `drafts/`.
   progress    Updates the newest `c<N>/gate/progress.tsv` row of (draft, runner, variant); a
               `queued` state after that row is `reconciled` appends a new row (a retry).
   reconcile   Compares the runner's `list` with the jobs recorded in every cycle; prints
               `unlisted: <job>` for a job submitted outside `xt_runner.py` and fails,
               `unreported: <job>` for a recorded job the runner no longer lists. Without an
-              unlisted job, the runner's `done` progress rows of this cycle become `reconciled`.
+              unlisted job, the runner's `done` progress rows of this cycle become `reconciled`. The result is also written to
+              `c<N>/gate/reconcile-<runner>.txt` (`N` is the cycle of STATUS, or `--cycle`),
+              overwritten on each call.
+  reopen-changed  Compares the probe outcomes in the given `outcomes.tsv` files with the latest
+              outcome of the same probe on the same arch in the fetched jobs of the earlier run for
+              the lane. A `probe:` cell whose outcome differs becomes `open`; a probe with no outcome
+              on either side is left alone. A `<lane>/build` `ERROR` row, or a `.listing` or
+              `.collect` `ERROR` row, on an arch reopens every `probe:` cell of the lane on that
+              arch. Prints one `reopened:` line per cell and rewrites COVERAGE.md.
 
 Formats are in `report.md`; parsing lives in `xt_state.py`.
 """
@@ -156,12 +170,69 @@ def attempts(run, draft):
     return max((len(j) for j in jobs.values()), default=0)
 
 
+def fetched_outcomes(run, lane):
+    """Parsed `outcomes.tsv` rows of each fetched job of `lane` in the run, oldest `submitted` first."""
+    found = []
+    for cdir in xr.cycle_dirs(run):
+        jobs = cdir / "jobs"
+        for d in sorted(jobs.iterdir()) if jobs.is_dir() else []:
+            meta_path, out = d / "JOB", d / "outcomes.tsv"
+            if not (meta_path.is_file() and out.is_file()):
+                continue
+            meta = xs.parse_pin(xs.read_text(meta_path, f"job {d.name}"))
+            if lane in meta.get("lanes", "").split(","):
+                found.append(
+                    (
+                        meta.get("submitted", ""),
+                        xs.parse_outcomes(xs.read_text(out, "outcomes.tsv")),
+                    )
+                )
+    return [rows for _, rows in sorted(found, key=lambda f: f[0])]
+
+
+def latest_outcomes(batches, lane):
+    """{(arch, name): outcome} of `lane` rows over `batches` of outcome rows, later batches winning.
+
+    Rows of one name and arch inside a batch combine as `xt_ledger.combine`.
+    """
+    latest = {}
+    for rows in batches:
+        per = {}
+        for o in rows:
+            o_lane, name = xs.split_test(o["test"])
+            if o_lane == lane:
+                per.setdefault((o["arch"], name), set()).add(o["outcome"])
+        latest.update({k: xl.combine(v) for k, v in per.items()})
+    return latest
+
+
+def skipped_probes(run, lane, cov):
+    """One line per device probe cell whose latest outcome on its arch is `SKIP`."""
+    latest = latest_outcomes(fetched_outcomes(run, lane), lane)
+    return [
+        f"{row.item} {arch} {state}: latest outcome is SKIP, no config executed on {arch}"
+        for row in cov.rows
+        for cell in row.cells()
+        for arch, state in cell.items()
+        if arch != "host"
+        and state.startswith("probe:")
+        and latest.get((arch, state[len("probe:") :])) == "SKIP"
+    ]
+
+
 # Subcommands
 def cmd_coverage(a):
     """Check `enumeration: complete` against the lane brief's checklist sections."""
-    summary, problem = coverage_problem(read_coverage(a.run_dir, a.lane), a)
-    if problem:
-        raise xs.XtError(problem)
+    cov = read_coverage(a.run_dir, a.lane)
+    summary, problem = coverage_problem(cov, a)
+    skipped = skipped_probes(a.run_dir, a.lane, cov)
+    for line in skipped:
+        print(line)
+    problems = ([problem] if problem else []) + (
+        [f"{len(skipped)} probe cell(s) rest on a SKIP"] if skipped else []
+    )
+    if problems:
+        raise xs.XtError("; ".join(problems))
     print(summary)
 
 
@@ -207,6 +278,11 @@ def cmd_checkpoint(a):
         problems.append(problem)
     if not notes.exists():
         problems.append(f"{a.lane} has no NOTES.md")
+    skipped = skipped_probes(run, a.lane, cov)
+    for line in skipped:
+        print(line)
+    if skipped:
+        problems.append(f"{len(skipped)} probe cell(s) rest on a SKIP")
     issues = issue_cells(cov)
     for draft, reason in draft_status(drafts, issues):
         if draft in issues and reason:
@@ -317,6 +393,11 @@ def cmd_dispose(a):
         xs.atomic_write(
             notes_path, f"{old}{sep}- {stamp} {a.draft}: bad assertion: {a.note}\n"
         )
+    disposed = run / "lanes" / a.lane / "disposed"
+    for p in sorted(lane_paths(run, a.lane)[2].glob("*")):
+        if p.name.startswith((f"{a.draft}.", f"test_{a.draft}.")):
+            disposed.mkdir(exist_ok=True)
+            os.replace(p, disposed / p.name)
     print(f"{a.outcome}: {changed} cell(s) of {a.draft}")
 
 
@@ -352,10 +433,14 @@ def cmd_reconcile(a):
     listed = [job for job, _ in xr.listed_jobs(ctx)]
     recorded = {job for job, _ in ctx.own_jobs()}
     unlisted = [j for j in listed if j not in recorded]
-    for j in unlisted:
-        print(f"unlisted: {j}")
-    for j in sorted(recorded - set(listed)):
-        print(f"unreported: {j}")
+    lines = [f"unlisted: {j}" for j in unlisted]
+    lines += [f"unreported: {j}" for j in sorted(recorded - set(listed))]
+    if not unlisted:
+        lines.append("ok")
+    xs.atomic_write(
+        ctx.cdir / "gate" / f"reconcile-{a.runner}.txt", "\n".join(lines) + "\n"
+    )
+    print("\n".join(lines))
     if unlisted:
         raise xs.XtError(
             f"{len(unlisted)} job(s) listed by {a.runner} were not submitted through xt_runner.py"
@@ -368,7 +453,40 @@ def cmd_reconcile(a):
             if r["runner"] == a.runner and r["state"] == "done":
                 r["state"], r["updated"] = "reconciled", stamp
         xs.atomic_write(path, xs.write_progress(rows))
-    print("ok")
+
+
+def cmd_reopen_changed(a):
+    """Reopen `probe:` cells whose outcome differs from the earlier run's, or whose lane did not build."""
+    cov_path = lane_paths(a.run_dir, a.lane)[0]
+    cov = xs.parse_coverage(xs.read_text(cov_path, "COVERAGE.md"))
+    new_rows = [
+        o
+        for f in a.outcomes
+        for o in xs.parse_outcomes(xs.read_text(f, "outcomes.tsv"))
+    ]
+    new = latest_outcomes([new_rows], a.lane)
+    old = latest_outcomes(fetched_outcomes(a.earlier, a.lane), a.lane)
+    broken = {
+        arch
+        for (arch, name), out in new.items()
+        if out == "ERROR"
+        and (name == "build" or name.endswith((".listing", ".collect")))
+    }
+    for row in cov.rows:
+        for cell in row.cells():
+            for arch, state in cell.items():
+                if not state.startswith("probe:"):
+                    continue
+                key = (arch, state[len("probe:") :])
+                if arch in broken:
+                    why = f"{a.lane} did not build or list on {arch}"
+                elif key in new and key in old and new[key] != old[key]:
+                    why = f"{old[key]} -> {new[key]}"
+                else:
+                    continue
+                cell[arch] = "open"
+                print(f"reopened: {row.item} {arch} {state}: {why}")
+    xs.atomic_write(cov_path, xs.write_coverage(cov))
 
 
 def main(argv=None):
@@ -409,6 +527,9 @@ def main(argv=None):
     s = add("progress", cmd_progress, "draft", "runner", "variant", "state", cycle=True)
     s.add_argument("--job")
     add("reconcile", cmd_reconcile, "runner", cycle=True)
+    s = add("reopen-changed", cmd_reopen_changed, "lane")
+    s.add_argument("--earlier", required=True)
+    s.add_argument("outcomes", nargs="+")
     args = p.parse_args(argv)
     try:
         args.fn(args)

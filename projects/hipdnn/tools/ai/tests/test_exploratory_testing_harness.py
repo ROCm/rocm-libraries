@@ -73,7 +73,15 @@ def test_every_file_has_spdx_header():
 
 
 def test_common_files_exist():
-    for name in ("DeviceBuffer", "Fill", "Skip", "Compare", "Handle", "DeviceHealth"):
+    for name in (
+        "DeviceBuffer",
+        "Fill",
+        "Skip",
+        "Compare",
+        "Handle",
+        "DeviceHealth",
+        "ProbeTally",
+    ):
         assert (COMMON / "include" / "harness" / f"{name}.hpp").is_file()
     assert (COMMON / "HarnessCommon.cmake").is_file()
     assert not (COMMON / "run-gpu.sh").exists()
@@ -96,6 +104,28 @@ def test_device_health_check_is_declared_and_required_by_the_lane_rule():
     rule = (fx.SKILL / "lanes" / "common.md").read_text(encoding="utf-8")
     assert "harness::deviceHealthy()" in rule
     assert "not run: device fault earlier in this process" in rule
+
+
+def test_probe_tally_is_used_by_the_template_and_required_by_the_lane_rule():
+    header = (COMMON / "include" / "harness" / "ProbeTally.hpp").read_text(
+        encoding="utf-8"
+    )
+    for needle in (
+        "class ProbeTally",
+        "noEngine",
+        "notRun",
+        "GTEST_SKIP",
+        "HARNESS_REPORT_PROBE_TALLY",
+    ):
+        assert needle in header
+    template = (HARNESS / "_TEMPLATE" / "ProbesTest.cpp").read_text(encoding="utf-8")
+    assert "harness/ProbeTally.hpp" in template
+    assert "HARNESS_REPORT_PROBE_TALLY(tally)" in template
+    rule = (fx.SKILL / "lanes" / "common.md").read_text(encoding="utf-8")
+    assert "harness::ProbeTally" in rule
+    assert "at least one config" in rule
+    gate = (fx.SKILL / "roles" / "gate-reviewer.md").read_text(encoding="utf-8")
+    assert "probe:<name>" in gate and "executed" in gate
 
 
 def test_cmake_takes_paths_from_arguments_and_fetches_nothing():

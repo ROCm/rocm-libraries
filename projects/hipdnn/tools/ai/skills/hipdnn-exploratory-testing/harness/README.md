@@ -31,6 +31,7 @@ and appends `<lane>/<name>` rows to `<out-dir>/outcomes.tsv` (format in `../repo
 | `Fill.hpp` | deterministic `randomFloats`, `iotaFloats`, `fillRandom` |
 | `Compare.hpp` | `Dtype`, `defaultTolerance`, `compare`, `allClose` (gtest `AssertionResult`) |
 | `Handle.hpp` | `makeHandle()`, `good(Error)` |
+| `ProbeTally.hpp` | `ProbeTally`, `HARNESS_REPORT_PROBE_TALLY(tally)`: counts a probe's configs (executed, declined, no engine, not run after a fault), prints one summary line and skips when none executed |
 | `Skip.hpp` | `HARNESS_SKIP_IF_NO_DEVICE()`; a device arch sets `HARNESS_REQUIRE_DEVICE=1` so it fails instead |
 
 The CPU reference is `hipdnn_test_sdk` (`CpuFpReference*.hpp`), linked by `harness_add_test`; see

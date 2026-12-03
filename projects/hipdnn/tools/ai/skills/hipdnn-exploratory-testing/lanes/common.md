@@ -106,6 +106,12 @@ reopened.
   `harness::deviceHealthy()` (`harness/DeviceHealth.hpp`) after each one; the first fault fails the test and stops the loop,
   and the remaining configs are reported as `not run: device fault earlier in this process`. A decline or a pass observed
   after a fault in the same process is never evidence and never closes a cell.
+- **A `probe:` cell needs an executed config.** A `probe:<name>` cell on an arch is valid only when at least one config of
+  that probe executed on that arch; otherwise the cell is `N/A:<decline reason>` or stays `open`. A probe that loops over
+  configs counts them with `harness::ProbeTally` (`harness/ProbeTally.hpp`; example in `harness/_TEMPLATE/ProbesTest.cpp`)
+  and ends with `HARNESS_REPORT_PROBE_TALLY(tally)`: it prints one summary line (executed, declined, no engine, not run after
+  a device fault) and, when no config executed, ends the test with `GTEST_SKIP` and that summary. `xt_gate.py coverage`
+  fails a `probe:` cell whose latest fetched outcome on its arch is `SKIP`.
 
 ## Contract questions and `## Decisions needed`
 

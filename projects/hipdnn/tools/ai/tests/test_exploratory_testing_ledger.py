@@ -579,3 +579,22 @@ def test_a_build_error_beats_a_pass_of_the_same_arch_but_not_a_fail(xl, xs, tmp_
     )
     update(xl, ledger, out, H2)
     assert row(xs, ledger)["status"] == "OPEN"
+
+
+def test_update_takes_several_outcome_files_and_never_writes_a_transient_status(
+    xl, xs, tmp_path, capsys
+):
+    ledger = tmp_path / "LEDGER.md"
+    add_entry(xl, ledger, arches=("gfx942", "gfx950"))
+    capsys.readouterr()
+    p942 = outcomes(tmp_path, [("A1/Issue_A1_01_x", "gfx942", "PASS")], "p942.tsv")
+    p950 = outcomes(tmp_path, [("A1/Issue_A1_01_x", "gfx950", "PASS")], "p950.tsv")
+    assert xl.main(["update", str(ledger), str(p942), str(p950), "--head", H1]) == 0
+    h = H1[:12]
+    assert capsys.readouterr().out == f"XT-001\tOPEN\tFIXED@{h}\n"
+    assert row(xs, ledger)["arches"] == f"gfx942:PASS@{h},gfx950:PASS@{h}"
+    # one file keeps working
+    other = tmp_path / "LEDGER2.md"
+    add_entry(xl, other, arches=("gfx942", "gfx950"))
+    assert update(xl, other, p942, H1) == 0
+    assert row(xs, other)["status"] == "UNCONFIRMED"

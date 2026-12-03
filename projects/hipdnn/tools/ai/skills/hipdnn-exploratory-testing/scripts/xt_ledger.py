@@ -7,7 +7,7 @@ Usage: xt_ledger.py run-id <evidence dir> --head H [--date D]
        xt_ledger.py next-id <ledger>
        xt_ledger.py add <ledger> --title T --severity S --reachable yes|no --lane L --test NAME
                     [--arch ARCH]... --head H [--status PENDING-DEVICE|UNVERIFIED] [--known-ref R]
-       xt_ledger.py update <ledger> <outcomes.tsv> --head H [--repo DIR]
+       xt_ledger.py update <ledger> <outcomes.tsv>... --head H [--repo DIR]
        xt_ledger.py known-blackbox <ledger> <out>
        xt_ledger.py runs-append <RUNS.tsv> --run ID --head H [--since S] [--window-start W]
                     [--date D] --cycles N --lanes-worked L --findings N
@@ -15,7 +15,8 @@ Usage: xt_ledger.py run-id <evidence dir> --head H [--date D]
 `--date` (or `XT_TODAY`) takes `YYYYMMDD` or `YYYY-MM-DD` and defaults to today in UTC.
 Formats and the outcome rules are in `report.md`; parsing lives in `xt_state.py`.
 
-`update` joins `outcomes.tsv` rows to a ledger entry: `lane` is the prefix of the row's test and
+`update` takes one or more `outcomes.tsv` files and applies all their rows in one pass, so an
+entry's summary status is computed once from every arch. It joins the rows to a ledger entry: `lane` is the prefix of the row's test and
 the ledger holds the draft name in `test`. A row belongs to the draft when its name is a case of
 the gtest suite `<draft>` or the pytest function `test_<draft>`, a listing or collection failure
 of either (`<draft>.listing`, `test_<draft>.collect`) or the lane's `build` row
@@ -252,9 +253,13 @@ def cmd_add(a):
 
 
 def cmd_update(a):
-    """Update per-arch states and summary statuses from an `outcomes.tsv`."""
+    """Update per-arch states and summary statuses from one or more `outcomes.tsv` files."""
     rows = _ledger_rows(a.ledger)
-    outcomes = xs.parse_outcomes(xs.read_text(a.outcomes, "outcomes.tsv"))
+    outcomes = [
+        o
+        for f in a.outcomes
+        for o in xs.parse_outcomes(xs.read_text(f, "outcomes.tsv"))
+    ]
     changed = update_ledger(rows, outcomes, a.head, a.repo)
     xs.atomic_write(a.ledger, xs.write_ledger(rows))
     for entry in changed:
@@ -319,7 +324,7 @@ def main(argv=None):
     s.add_argument("--known-ref")
     s = add("update", cmd_update)
     s.add_argument("ledger")
-    s.add_argument("outcomes")
+    s.add_argument("outcomes", nargs="+")
     s.add_argument("--head", required=True)
     s.add_argument(
         "--repo", default=".", help="git checkout used for ancestry (default: cwd)"
