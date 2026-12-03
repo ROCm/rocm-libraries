@@ -260,14 +260,14 @@ std::shared_ptr<Graph> buildGraph(const ResidualCase& residualCase,
             .set_data_type(dtype);
         return t;
     };
-    auto x = tensor(X_UID, "X", xDims, residualCase.channelsLast, residualCase.dtype);
-    auto w = tensor(W_UID, "W", wDims, residualCase.channelsLast, residualCase.dtype);
-    auto b = tensor(B_UID, "B", bDims, residualCase.channelsLast, residualCase.dtype);
+    const auto x = tensor(X_UID, "X", xDims, residualCase.channelsLast, residualCase.dtype);
+    const auto w = tensor(W_UID, "W", wDims, residualCase.channelsLast, residualCase.dtype);
+    const auto b = tensor(B_UID, "B", bDims, residualCase.channelsLast, residualCase.dtype);
     const auto residualDims = alteration.residualDims.value_or(yDims);
     const bool residualChannelsLast = residualCase.channelsLast != alteration.residualOtherLayout;
     const auto residualDtype = alteration.residualDtype.value_or(residualCase.dtype);
-    auto r = tensor(R_UID, "R", residualDims, residualChannelsLast, residualDtype);
-    auto r2 = tensor(R2_UID, "R2", residualDims, residualChannelsLast, residualDtype);
+    const auto r = tensor(R_UID, "R", residualDims, residualChannelsLast, residualDtype);
+    const auto r2 = tensor(R2_UID, "R2", residualDims, residualChannelsLast, residualDtype);
 
     ConvFpropAttributes convAttrs;
     convAttrs.set_name("conv_fwd")
@@ -470,7 +470,7 @@ TEST_P(IntegrationGpuHipConvFwdResidualFmaIgemmRdna, MatchesTheCpuReference)
 {
     const auto& residualCase = GetParam();
     std::shared_ptr<TensorAttributes> y;
-    auto graph = buildGraph(residualCase, &y);
+    const auto graph = buildGraph(residualCase, &y);
     graph->set_preferred_engine_id_ext(engineId());
 
     auto result = graph->build_operation_graph(_handle);
@@ -665,7 +665,7 @@ TEST_P(IntegrationGpuHipConvFwdResidualFmaIgemmRdna, SavedPlanReproducesTheOutpu
         std::vector<uint8_t> bytes;
         std::vector<uint8_t> expected;
         {
-            auto graph = buildGraph(residualCase);
+            const auto graph = buildGraph(residualCase);
             graph->set_preferred_engine_id_ext(engineId());
             auto result = graph->build(_handle);
             ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;

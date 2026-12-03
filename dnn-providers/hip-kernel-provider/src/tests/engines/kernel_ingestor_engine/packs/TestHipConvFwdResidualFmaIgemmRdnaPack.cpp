@@ -201,7 +201,7 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
     }
 
     std::vector<flatbuffers::Offset<data_objects::Node>> nodes;
-    auto conv = data_objects::CreateConvolutionFwdAttributesDirect(
+    const auto conv = data_objects::CreateConvolutionFwdAttributesDirect(
         builder,
         X_UID,
         W_UID,
@@ -243,7 +243,7 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
             attributes.add_in_1_tensor_uid(spec.operandFirst ? in : operand);
         }
         attributes.add_out_0_tensor_uid(out);
-        auto node = attributes.Finish();
+        const auto node = attributes.Finish();
         nodes.push_back(
             data_objects::CreateNodeDirect(builder,
                                            ("pointwise" + std::to_string(i)).c_str(),
@@ -257,7 +257,7 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
         attributes.add_operation(data_objects::PointwiseMode::RELU_FWD);
         attributes.add_in_0_tensor_uid(CONV_OUT_UID + 1);
         attributes.add_out_0_tensor_uid(EXTRA_UID);
-        auto node = attributes.Finish();
+        const auto node = attributes.Finish();
         nodes.push_back(
             data_objects::CreateNodeDirect(builder,
                                            "extra_reader",
@@ -266,9 +266,9 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
                                            node.Union()));
     }
 
-    auto name = builder.CreateString("hip_conv_fwd_residual_fma_igemm_rdna_test");
-    auto tensorsVector = builder.CreateVector(tensors);
-    auto nodesVector = builder.CreateVector(nodes);
+    const auto name = builder.CreateString("hip_conv_fwd_residual_fma_igemm_rdna_test");
+    const auto tensorsVector = builder.CreateVector(tensors);
+    const auto nodesVector = builder.CreateVector(nodes);
     data_objects::GraphBuilder graphBuilder(builder);
     graphBuilder.add_name(name);
     graphBuilder.add_tensors(tensorsVector);
