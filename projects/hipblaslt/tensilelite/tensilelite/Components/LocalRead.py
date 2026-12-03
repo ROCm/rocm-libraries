@@ -42,6 +42,13 @@ from ..Common.LdsReadPlan import (
 import itertools
 from math import ceil
 
+
+def tdmSplitBlockStraddles(macroTile: int, blockStart: int, blockRows: int) -> bool:
+    """True if tile rows [blockStart, blockStart + blockRows) cross the TDMSplit
+    boundary at macroTile // 2, so the block reads rows written by both half loads."""
+    half = macroTile // 2
+    return blockStart < half < blockStart + blockRows
+
 class LocalReadVALU(LocalRead):
     kernel = {"EnableMatrixInstruction": False}
 
@@ -1898,6 +1905,7 @@ class LocalReadMFMA(LocalRead):
                                         "UnrollMajorLDS%s" % tP["tensorChar"]],
                                     isMXS=("MXS" in tc))
 
+                            tdmBlockStraddles = False
                             for oIdx in range(0, numOffsets):
                                 # segment-interleave: a vIdx group can cross the LDS component
                                 # boundary. Split it into within-component (vCols) + component jump
@@ -1932,6 +1940,14 @@ class LocalReadMFMA(LocalRead):
                                     vCols = (vIdx * numOffsets + oIdx) * (MIWaveGroupShape[tile01] // _wavesPerComp)
                                 else:
                                     vCols = (vIdx * numOffsets + oIdx) * MIWaveGroupShape[tile01]
+                                    # The block spans MIWaveGroupShape tile rows, one slice per wave of
+                                    # MIWaveGroup, each wave at its own LocalReadAddr base. The half
+                                    # classifier sees only this constant offset (wave 0's slice), so a
+                                    # block that crosses MT/2 also reads rows of the half1 tensor_load.
+                                    if (kernel["TDMSplit"] and not tP.get("tlu", True)
+                                            and kernel.get("LDSSegmentInterleave") != 1):
+                                        tdmBlockStraddles |= tdmSplitBlockStraddles(
+                                            kernel["MacroTile%u" % tile01], vCols, MIWaveGroupShape[tile01])
                                     _segActiveLR = (kernel.get("LDSSegmentInterleave") == 1
                                         and ((tc == "A" and not kernel["LDSSegInterleaveOffsets"].get("aBaseline", False))
                                           or (tc == "B" and not kernel["LDSSegInterleaveOffsets"].get("bBaseline", False))))
@@ -2060,10 +2076,11 @@ class LocalReadMFMA(LocalRead):
                             # When numVectorsPerTile==1 the per-wave reads never cross the TDMSplit
                             # half boundary (only vIdx=0 exists), so the byte-offset half classifier
                             # would tag every read half0 and leave the half1 tensor_load un-waited.
+                            # The same holds for a vIdx block that straddles MT/2 across waves.
                             # Such reads' combined region depends on BOTH half loads -> carry both
                             # half tokens.
-                            tdmBothHalves = (kernel["TDMSplit"]
-                                             and not tP.get("isM", False) and numVectorsPerTile == 1)
+                            tdmBothHalves = (kernel["TDMSplit"] and not tP.get("isM", False)
+                                             and (numVectorsPerTile == 1 or tdmBlockStraddles))
                             self._emitLdsRead(writer, kernel, tP, LocalReadX, dst=destVgpr, src=srcAddr, ds=ds, module=localReadCodeT, ldsByteOffset=tdmFullLdsOffset, bothHalves=tdmBothHalves, comment=comment)
                             # TODO - handle vector-load
                             with writer.allocTmpSgpr(1, tag="LocalReadVALU_tmpSgprInfo2") as tmpSgprInfo:
