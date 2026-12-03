@@ -344,10 +344,6 @@ _MXFP8_DATA_DS_READ_OVERFLOW = 3
 # with a direct-to-LDS load. SALU per gap stays under the follower cap.
 _MXFP8_MAX_DTL_RUN = 5
 
-# A scale-source VGPR is rewritten only after its last reader has issued.
-# Program order is the whole constraint: once the reading MFMA has issued,
-# the direct write may follow it in the same gap.
-
 def _registerIndex(register):
     """Return a concrete VGPR index, or None for a symbolic/non-VGPR operand."""
     if register is None or getattr(register, "regType", None) != "v":
@@ -445,7 +441,6 @@ def selectScaleShadowPlan(
             entry for entry in entries
             if entry["canonicalVgpr"] not in selectedSet
         ],
-        "totalMfmas": c1Rank,
     }
 
 
@@ -545,9 +540,9 @@ def placeScaleShadowReads(
     already.  A local-read
     wait is taken to follow the last gap: the next C0 entry, or the head
     of the next partition.  Reads go in first-C0-use order, SA before SB,
-    and each takes the earliest gap at or after ``start`` and its WAR
-    floor in the first tier that has room.  The floor is the gap after
-    the scale's last C1 consumer, so the direct write never precedes a
+    and each takes the earliest gap at or after ``start`` and its floor
+    in the first tier that has room.  The floor is the gap after the
+    scale's last C1 consumer, so the direct write never precedes a
     reader of the value it replaces.
     Returns ``([(index, entry)], unplaced)``.
     """
@@ -603,17 +598,16 @@ def appendC1ScaleShadowReads(schedule, plan, finalPartitionMfmas):
     """Refresh C0-entry scales in dependency-safe C1 tail MFMA shadows.
 
     The tail is the last ``finalPartitionMfmas`` MFMAs, from their last
-    barrier on.  placeScaleShadowReads puts each read at its WAR floor or
-    the first gap after it that keeps the two-read cap, holds no load,
+    barrier on.  placeScaleShadowReads puts each read in the gap after its
+    last C1 reader or the first gap after it that keeps the two-read cap, holds no load,
     barrier or VMEM wait, is not the back-edge gap and leaves the next
     local-read wait a few MFMAs away.  Only when no such gap is left does
     it give up the wait distance, then the load, the back-edge gap, the
     barrier or VMEM wait, and the two-read cap, in that order.
 
     Returns ``None`` when the final partition has no barrier to hang the
-    reads on.  Otherwise returns the unplaced entries.  Those
-    entries are past the last C1 shadow or do not fit in it; the caller
-    spills those into the next C0.
+    reads on.  Otherwise returns the entries no tail gap had room
+    for; the caller spills those into the next C0.
     """
     if not plan:
         return None

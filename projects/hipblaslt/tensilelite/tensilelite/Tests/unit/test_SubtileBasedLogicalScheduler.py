@@ -5594,9 +5594,9 @@ class TestMxfp8BodyPasses:
         swap_at = next(index for index, inst in enumerate(spilled) if inst is swap)
         assert refresh_at < wait_at < use_at < swap_at
 
-    def test_spilled_refresh_for_mfma_0_takes_the_prologue_unpadded(self):
-        """mfma 0's refresh issues ahead of the entry wait with no padding,
-        however late its last C1 reader; it gets no drain of its own."""
+    def test_spilled_refresh_for_mfma_0_takes_the_prologue(self):
+        """mfma 0's refresh issues directly ahead of the entry wait, however
+        late its last C1 reader; it gets no drain of its own."""
         from rocisa.code import Module
         from rocisa.container import DSModifiers, vgpr
         from rocisa.enum import InstType
@@ -7114,7 +7114,7 @@ class TestHalfDisjointHalf:
 
     def test_half_leaves_the_scale_refresh_gap_to_the_refresh(self):
         # Without the refresh the cross-cell plan puts a load in gap 10,
-        # the WAR floor of a scale last read by MFMA 10.
+        # the first gap a refresh of a scale last read by MFMA 10 can take.
         for crossCellReads in (False, True):
             shadows = [TestC1ScaleShadowReads._entry(17, "SA", 10, 0)]
             scheduled = self._half(self._twoCells(reads=2, loads=2),
@@ -7130,7 +7130,7 @@ class TestHalfDisjointHalf:
         memory = lambda gap: [c for c in gap if c.startswith(("B MT=n tile", "A MT=n+2"))]
         for crossCellReads in (False, True):
             # Two loads and two reads a cell leave the half gaps to spare:
-            # the refresh keeps gap 1, its WAR floor.
+            # the refresh keeps gap 1.
             shadows = [TestC1ScaleShadowReads._entry(17, "SA", 0, 0)]
             sparse = self._half(self._twoCells(reads=2, loads=2), scaleShadows=shadows,
                                 crossCellReads=crossCellReads)
