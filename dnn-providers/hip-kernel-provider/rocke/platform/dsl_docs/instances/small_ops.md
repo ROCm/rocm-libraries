@@ -724,7 +724,20 @@ unbiased variance (every kind), `var * M / max(M - 1, 1)` for `M = N*H*W` sample
 per channel, and the running mean with the batch mean. Every forward kind can save
 `Mean` / `InvStd` in `f32` and every backward kind reads them as `f32`, so the saved buffers of a forward launch feed backward directly. A thread that owns no elements
 contributes an empty Welford partial (not NaN). Backward takes the saved `Mean` / `InvStd` and
-produces `dX`, `dScale`, `dBias`:
+produces `dX`, `dScale`, `dBias`.
+
+Stable batch variance: no training kind computes the variance as
+`E[x^2] - E[x]^2` of raw values, which loses every significant bit when the mean dwarfs
+the spread. The sums are taken of `x - s`, where `s` is the first sample of the channel
+(sample 0, pixel 0; one broadcast load, identical in every thread and block of the channel).
+The per-thread `(mean, M2, count)` triples are merged in the shifted frame (Welford /
+Chan merge), and the true mean is `s` plus the merged shifted mean. Split kinds store the
+true mean of each partial in the workspace, so the combine kernel is unchanged. The NHWC,
+multi-channel-per-wave and read-once kinds use the same shift. The backward kinds read
+the statistics and compute none (without saved statistics they run the training twin).
+The remaining error at a large mean is the `f32` rounding of the mean itself.
+
+Backward:
 
 ```text
 xhat   = (x - mean) * invstd
