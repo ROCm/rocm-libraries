@@ -67,16 +67,18 @@ GFX1250_LDS = 320 * 1024
 # test_full_dtype_layout_set checks the two halves are the same kernels.
 # comp_tdm_pc also counts a cshuffle twin of every tdm instance (the split-K
 # capable pairing, see vu.tdm_epilogue_allowed), so it splits in thirds.
+# The full config lists persistent on/off, which gemm_universal takes with every
+# pipeline, TDM included: each TDM count is half persistent.
 FULL_COUNTS = {
-    ("fp16", "rcr"): (28041, 348, 348, 174, 291),
-    ("fp16", "rrr"): (27693, 0, 348, 174, 291),
-    ("bf16", "rcr"): (28041, 348, 348, 174, 291),
-    ("bf16", "rrr"): (27693, 0, 348, 174, 291),
+    ("fp16", "rcr"): (28854, 348, 696, 348, 582),
+    ("fp16", "rrr"): (28506, 0, 696, 348, 582),
+    ("bf16", "rcr"): (28854, 348, 696, 348, 582),
+    ("bf16", "rrr"): (28506, 0, 696, 348, 582),
     # fp8/bf8 comp_async keeps only warp_tile_k=128 (the 16x16x64 set is gated).
-    ("fp8", "rcr"): (48177, 288, 720, 360, 729),
-    ("fp8", "rrr"): (47889, 0, 720, 360, 729),
-    ("bf8", "rcr"): (48177, 288, 720, 360, 729),
-    ("bf8", "rrr"): (47889, 0, 720, 360, 729),
+    ("fp8", "rcr"): (49986, 288, 1440, 720, 1458),
+    ("fp8", "rrr"): (49698, 0, 1440, 720, 1458),
+    ("bf8", "rcr"): (49986, 288, 1440, 720, 1458),
+    ("bf8", "rrr"): (49698, 0, 1440, 720, 1458),
 }
 
 
@@ -206,7 +208,8 @@ class _ConfigLintMixin:
             self.assertTrue(
                 vu.tdm_epilogue_allowed(pipeline, epilogue, "gemm_universal"), name
             )
-            self.assertEqual((scheduler, persistent), ("intrawave", False), name)
+            # Intrawave only; gemm_universal takes the persistent kernel or not.
+            self.assertEqual(scheduler, "intrawave", name)
             self.assertEqual((pad_m, pad_n, pad_k), (False, False, False), name)
             c_bytes = t["tile_m"] * t["tile_n"] * vu.element_size(_c_dtype(dtype))
             self.assertLessEqual(c_bytes, GFX1250_LDS, name)
@@ -708,15 +711,54 @@ class TestDispatcherGolden(unittest.TestCase):
         for dtype in DTYPES:
             for layout in LAYOUTS:
                 bridge = {
-                    (c.pipeline, c.epilogue, c.pad_m, c.pad_n, c.pad_k)
+                    (c.pipeline, c.epilogue, c.pad_m, c.pad_n, c.pad_k, c.persistent)
                     for c in expand_sweep(str(_CI_CONFIG), "gfx1250", dtype, layout)
                 }
                 te = {
-                    k["trait_combo"][:2] + k["trait_combo"][3:6]
+                    tuple(k["trait_combo"][:2]) + tuple(k["trait_combo"][3:7])
                     for k in _kernels("gfx1250", dtype, layout, _CI_CONFIG)
                 }
                 self.assertEqual(bridge, te, (dtype, layout))
         self.assertEqual(expand_sweep(str(_CI_CONFIG), "gfx942", "fp16", "rcr"), [])
+
+    def test_expand_sweep_matches_tile_engine_persistent_tdm(self):
+        # The full config lists persistent on/off, so both sides keep the persistent
+        # TDM kernels of gemm_universal, and the same ones. The config is cut down to
+        # its TDM pipelines and the check to a 16-bit and an 8-bit dtype with row- and
+        # column-major A: the bridge expands each (dtype, layout) in seconds.
+        from gemm_utils import expand_sweep
+
+        cfg = json.loads(_FULL_CONFIG.read_text())
+        pipelines = cfg["trait_config"]["pipeline"]
+        values = pipelines["values"] if isinstance(pipelines, dict) else pipelines
+        tdm_values = [p for p in values if p in TDM_PIPELINES]
+        self.assertTrue(tdm_values)
+        if isinstance(pipelines, dict):
+            pipelines["values"] = tdm_values
+        else:
+            cfg["trait_config"]["pipeline"] = tdm_values
+        tmp = Path(tempfile.mkdtemp(prefix="gu_gfx1250_tdm_"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        path = tmp / "tdm_config.json"
+        path.write_text(json.dumps(cfg))
+
+        for dtype, layout in (("fp16", "rcr"), ("bf16", "ccr"), ("fp8", "rcr")):
+            bridge = {
+                (c.pipeline, c.epilogue, c.pad_m, c.pad_n, c.pad_k, c.persistent)
+                for c in expand_sweep(str(path), "gfx1250", dtype, layout)
+            }
+            te = {
+                tuple(k["trait_combo"][:2]) + tuple(k["trait_combo"][3:7])
+                for k in _kernels("gfx1250", dtype, layout, path)
+            }
+            self.assertEqual(bridge, te, (dtype, layout))
+            # Every TDM pipeline/epilogue pair comes persistent and not.
+            pairs = collections.defaultdict(set)
+            for combo in te:
+                pairs[combo[:2]].add(combo[-1])
+            self.assertTrue(pairs, (dtype, layout))
+            for pair, persistent in pairs.items():
+                self.assertEqual(persistent, {False, True}, (dtype, layout, pair))
 
 
 if __name__ == "__main__":
