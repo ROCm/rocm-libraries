@@ -120,7 +120,8 @@ bool isSupportedTypedInstruction(const std::string& mnemonic) {
     static const std::unordered_set<std::string> supported = {
         // T00 FMHA typed forms. Packed v_pk_fma_f32/v_pk_mul_f32 remain audited custom words.
         // buffer_atomic_add_f32 is accepted only in its ::noret form (see selectForm).
-        "buffer_atomic_add_f32",
+        "buffer_atomic_add_f32", "buffer_load_b128", "buffer_load_b32", "buffer_store_b128",
+        "buffer_store_b32", "buffer_store_b64",
         "ds_load_b128", "ds_load_tr16_b128", "ds_store_b128", "ds_store_b32",
         "flat_load_b32", "flat_store_b32", "global_prefetch_b8", "s_add_co_ci_u32",
         "s_add_co_i32", "s_add_co_u32", "s_add_i32", "s_add_u32",
@@ -138,9 +139,11 @@ bool isSupportedTypedInstruction(const std::string& mnemonic) {
         "tensor_load_to_lds", "tensor_store_from_lds", "v_add_co_ci_u32", "v_add_co_u32",
         "v_add_f32", "v_add_nc_i32", "v_add_nc_u32", "v_add_nc_u64", "v_and_b32",
         "v_cmp_eq_f32", "v_cmp_gt_i32", "v_cmp_le_u32", "v_cmp_lt_i32",
-        "v_cmp_lt_u32", "v_cndmask_b32", "v_cvt_f32_u32", "v_cvt_pk_bf16_f32",
+        "v_cmp_lt_u32", "v_cndmask_b32", "v_cvt_f32_bf16", "v_cvt_f32_i32", "v_cvt_f32_u32",
+        "v_cvt_pk_bf16_f32",
         "v_cvt_u32_f32", "v_exp_f32", "v_fma_f32", "v_log_f32", "v_lshlrev_b32",
-        "v_lshrrev_b32", "v_mad_co_u64_u32", "v_max3_num_f32", "v_max_num_f32", "v_mov_b32",
+        "v_lshrrev_b32", "v_mad_co_u64_u32", "v_max3_num_f32", "v_max_i32", "v_max_num_f32",
+        "v_mov_b32",
         "v_mov_b64",
         "v_mul_f32", "v_mul_hi_u32", "v_mul_i32_i24", "v_mul_lo_u32",
         "v_mul_u32_u24", "v_nop", "v_permlane16_swap_b32", "v_permlanex16_b32",
@@ -180,15 +183,20 @@ std::vector<StinkyRegister> parseOperands(const nb::dict& record, const char* ke
 // gfx1250 buffer instructions encode an unsigned 23-bit immediate offset.
 constexpr int64_t kMaxMubufOffset = (int64_t{1} << 23) - 1;
 
+bool isMubufInstruction(const StinkyInstruction& inst) {
+    return inst.is(IF_MUBUFLoad) || inst.is(IF_MUBUFStore) || inst.is(IF_MUBUFAtomic);
+}
+
 void addModifiers(StinkyInstruction& inst, const nb::dict& record, size_t itemIndex) {
-    // The typed buffer atomic always carries a VGPR vaddr, so it needs the offen addressing
+    // Typed MUBUF instructions always carry a VGPR vaddr, so they need the offen addressing
     // mode; without the modifier the emitter would print a line that does not assemble.
-    const bool requiresMubuf =
-        std::string_view(inst.getHwInstDesc()->mnemonic) == "buffer_atomic_add_f32";
+    const bool requiresMubuf = isMubufInstruction(inst);
+    const std::string missingMubuf = std::string("MUBUF instruction '") +
+                                     inst.getHwInstDesc()->mnemonic +
+                                     "' requires modifier 'mubuf' with offen=True";
     nb::handle value = find(record, "modifiers");
     if (!value.is_valid()) {
-        if (requiresMubuf)
-            fail(itemIndex, "buffer_atomic_add_f32 requires modifier 'mubuf' with offen=True");
+        if (requiresMubuf) fail(itemIndex, missingMubuf);
         return;
     }
     if (!PyDict_Check(value.ptr())) fail(itemIndex, "field 'modifiers' must be a dict");
@@ -197,8 +205,7 @@ void addModifiers(StinkyInstruction& inst, const nb::dict& record, size_t itemIn
                       {"ds", "global", "mubuf", "smem", "vop3p", "mfma", "swaitcnt",
                        "swaittensorcnt", "waitalu"},
                       itemIndex);
-    if (requiresMubuf && !find(modifiers, "mubuf").is_valid())
-        fail(itemIndex, "buffer_atomic_add_f32 requires modifier 'mubuf' with offen=True");
+    if (requiresMubuf && !find(modifiers, "mubuf").is_valid()) fail(itemIndex, missingMubuf);
 
     if (nb::handle dsValue = find(modifiers, "ds"); dsValue.is_valid()) {
         if (!(inst.is(IF_DSRead) || inst.is(IF_DSStore) || inst.is(IF_DSAtomic)))
@@ -274,8 +281,7 @@ void addModifiers(StinkyInstruction& inst, const nb::dict& record, size_t itemIn
     }
 
     if (nb::handle value = find(modifiers, "mubuf"); value.is_valid()) {
-        if (std::string_view(inst.getHwInstDesc()->mnemonic) != "buffer_atomic_add_f32")
-            fail(itemIndex, "modifier 'mubuf' is only valid on buffer_atomic_add_f32");
+        if (!requiresMubuf) fail(itemIndex, "modifier 'mubuf' is only valid on MUBUF instructions");
         if (!PyDict_Check(value.ptr())) fail(itemIndex, "modifier 'mubuf' must be a dict");
         nb::dict data = nb::borrow<nb::dict>(value);
         rejectUnknownKeys(data, {"offen", "offset", "scope"}, itemIndex);
@@ -294,7 +300,8 @@ void addModifiers(StinkyInstruction& inst, const nb::dict& record, size_t itemIn
             fail(itemIndex, "unknown MUBUF scope '" + scope + "'");
         inst.addModifier(MUBUFModifiers(/*offen=*/true, static_cast<int>(offset), /*glc=*/false,
                                         /*slc=*/false, /*nt=*/false, /*lds=*/false,
-                                        /*isStore=*/false, /*hasGLCModifier=*/false,
+                                        /*isStore=*/inst.is(IF_MUBUFStore),
+                                        /*hasGLCModifier=*/false,
                                         /*hasSC0Modifier=*/false, parsedScope));
     }
 
