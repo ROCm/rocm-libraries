@@ -3280,6 +3280,34 @@ class LogicalScheduler:
                             getattr(counts, gr.tensor) + self._count_gr_atoms(gr))
         return counts
 
+    def _half_loads_behind_scales(self, body: int, h: int) -> WaitGRCounts:
+        """GR atoms one half of unroll body ``body`` issues after its last
+        scale load; all of the half's when it loads no scale.
+
+        Issue order is the logical one: partitions in sequence, each slot's
+        GRs by _gr_sort_key.  The instruction scheduler keeps it.
+        """
+        cfg = self.config
+        half = cfg.numPartitions // 2
+        parts = range(half) if h == 0 else range(half, cfg.numPartitions)
+        counts = WaitGRCounts()
+        for pi in parts:
+            for slot in self._partitions[pi]:
+                for gr in sorted(slot.grs, key=self._gr_sort_key):
+                    if gr.tensor in ('SA', 'SB'):
+                        if body == 0:
+                            counts = WaitGRCounts()
+                        continue
+                    setattr(counts, gr.tensor,
+                            getattr(counts, gr.tensor) + self._count_gr_atoms(gr))
+        return counts
+
+    def _entry_scale_bodies(self) -> set:
+        """Unroll bodies whose second half reads the next epoch's entry scales."""
+        return {lr.unrollBody
+                for slot in self._partitions[-1] for lr in slot.lrs
+                if lr.entryScale is not None}
+
     def _apply_half_disjoint_sync(self):
         """Open each half with one VMEM wait, local-read drain, and barrier.
 
@@ -3288,6 +3316,11 @@ class LogicalScheduler:
         opening a half leaves the previous two halves' loads in flight;
         every older load wrote a tile this half reads.  Dual-period scale
         requests exist only in body 0, so each body keeps its own count.
+
+        A second half that reads the next epoch's entry scales
+        (_place_scale_LRs_epoch) reads what the previous half's scale loads
+        wrote.  vmcnt is one in-order counter, so its wait leaves in flight
+        only the loads issued behind the last of them.
         """
         cfg = self.config
         half = cfg.numPartitions // 2
@@ -3309,6 +3342,7 @@ class LogicalScheduler:
                                    for t in ('A', 'B', 'SA', 'SB')})
 
         num_bodies = cfg.scaleReuse
+        entry_bodies = self._entry_scale_bodies()
         for h, opener in ((0, 0), (1, half)):
             by_unroll = []
             for body in range(num_bodies):
@@ -3316,6 +3350,9 @@ class LogicalScheduler:
                 if h == 0:
                     by_unroll.append(_sum(self._half_loads(prev, 0),
                                           self._half_loads(prev, 1)))
+                elif body in entry_bodies:
+                    by_unroll.append(_sum(self._half_loads_behind_scales(prev, 1),
+                                          self._half_loads(body, 0)))
                 else:
                     by_unroll.append(_sum(self._half_loads(prev, 1),
                                           self._half_loads(body, 0)))
@@ -5480,7 +5517,7 @@ class LogicalScheduler:
             readInOpeningBarrierGap,
             dropDominatedLgkmWaits,
             relaxWaitGrForOutstandingStores,
-            retireScaleLoadsBeforeShadowReads,
+            scaleLoadsRetireBeforeEntryReads,
             spillC0ScaleRefreshes,
             _isDsRead,
             _registerIndex,
@@ -5723,7 +5760,9 @@ class LogicalScheduler:
         module = relaxWaitGrForOutstandingStores(module)
         if (shadow_entries and label.startswith("MAINLOOP")
                 and self._mainloopC0Schedule is not None):
-            retireScaleLoadsBeforeShadowReads(
+            # The second-half opener's logical count (_apply_half_disjoint_sync)
+            # retires the scale loads; this checks it against the final order.
+            scaleLoadsRetireBeforeEntryReads(
                 self._mainloopC0Schedule, module,
                 {entry["canonicalVgpr"] for entry in shadow_entries})
         # SCHED_MODE 2: guard the LR offset-swap -> ds_read RAW hazard once, against

@@ -3574,23 +3574,24 @@ def instructionSchedule(emittedModules, multiDU: bool = False,
     return scheduled
 
 
-def retireScaleLoadsBeforeShadowReads(c0Schedule, c1Module, entryRegisters):
-    """Make the wait ahead of the C1 scale refreshes retire the scale loads.
+def scaleLoadsRetireBeforeEntryReads(c0Schedule, c1Module, entryRegisters):
+    """Check the wait ahead of the C0-entry scale reads retires the scale loads.
 
     Under a dual period the preloop seeds one scale epoch, so the load C0
-    issues is the epoch the C0-entry refreshes read: in the C1 tail, or in
-    the next C0 prologue ahead of the entry wait.  vmcnt is one in-order
+    issues is the epoch the C0-entry reads take: in the C1 tail, or in the
+    next C0 prologue ahead of the entry wait.  vmcnt is one in-order
     counter, so the last VMEM wait before the first of those reads covers
     the scale loads only if its count is at most the number of VMEM ops
-    issued after the last scale load.  Cap it there.  The refreshes are
-    the ds_reads into entryRegisters, the C0-entry scale VGPRs.
+    issued after the last scale load.  The logical schedule sizes that
+    wait; this raises when the final order needs a lower count.  The reads
+    are the ds_reads into entryRegisters, the C0-entry scale VGPRs.
 
-    Returns the (old, new) count when a wait was tightened, else None.
+    Returns (the wait's count, the most it may be).
     """
     c0 = list(c0Schedule.flatitems())
     scaleLoads = [i for i, inst in enumerate(c0) if _isScaleLoad(inst)]
     if not scaleLoads:
-        raise RuntimeError("C0 issues no scale load for the C0-entry scale refreshes")
+        raise RuntimeError("C0 issues no scale load for the C0-entry scale reads")
     issued = sum(
         1 for inst in c0[scaleLoads[-1] + 1:]
         if _isBufferLoad(inst) or _isBufferStore(inst))
@@ -3605,18 +3606,18 @@ def retireScaleLoadsBeforeShadowReads(c0Schedule, c1Module, entryRegisters):
             wait, synced = (inst, issued), False
         elif _isBarrier(inst):
             synced = True
-    assert wait is not None, "no VMEM wait ahead of the C1 scale refreshes"
+    if wait is None:
+        raise RuntimeError("no VMEM wait ahead of the C0-entry scale reads")
     # The scale loads write LDS directly; other waves' bytes need the barrier too.
-    assert synced, "no barrier between the last VMEM wait and the C1 scale refreshes"
+    if not synced:
+        raise RuntimeError(
+            "no barrier between the last VMEM wait and the C0-entry scale reads")
     inst, limit = wait
-    if inst.vlcnt <= limit:
-        return None
-    old = inst.vlcnt
-    inst.vlcnt = limit
-    inst.comment = (
-        f"{getattr(inst, 'comment', '') or ''}; capped {old}->{limit}: "
-        "retire the scale loads before the C0-entry scale refreshes")
-    return old, limit
+    if inst.vlcnt > limit:
+        raise RuntimeError(
+            f"vmcnt({inst.vlcnt}) ahead of the C0-entry scale reads leaves a "
+            f"scale load in flight; at most {limit} VMEM ops follow the last one")
+    return inst.vlcnt, limit
 
 
 def relaxWaitGrForOutstandingStores(module):

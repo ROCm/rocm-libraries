@@ -1284,9 +1284,9 @@ def _vmcnt_sequence(src):
 
 
 def test_8x10_balance_keeps_the_vmcnt_sequence(balanced_8x10, unbalanced_8x10_src):
-    """The last wait is the one retireScaleLoadsBeforeShadowReads caps at the
-    VMEM ops issued after the scale loads.  Balancing moves loads across that
-    point, so its count is positional; the test below checks it."""
+    """The last wait retires the scale loads ahead of the entry scale reads,
+    so it counts only the loads issued behind them.  Balancing moves loads
+    across that point, so its count is positional; the test below checks it."""
     balanced = _vmcnt_sequence(balanced_8x10[0])
     assert balanced
     assert balanced[:-1] == _vmcnt_sequence(unbalanced_8x10_src)[:-1]
