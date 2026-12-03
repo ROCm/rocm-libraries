@@ -187,6 +187,18 @@ static_assert(MarkersOf<Sched16D64>() == Expect("111000000001", Order::kBatchLoc
 static_assert(MarkersOf<SchedFp8>() == Expect("111010110001", Order::kGlobalLongestFirst));
 static_assert(MarkersOf<SchedMxFp8>() == Expect("111011110001", Order::kGlobalLongestFirst));
 
+// qr_tdm_sched picks the FP8 body for fp8 Q/K/V and inherits its markers.
+static_assert(
+    std::is_base_of_v<SchedFp8,
+                      ck_tile::BlockFmhaPipelineQRKSVSTdmSched<
+                          Fp8Problem<FmhaFwdFp8, BlockAttentionQuantScaleEnum::PERTENSOR>>>);
+static_assert(MarkersOf<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<
+                  Fp8Problem<FmhaFwdFp8, BlockAttentionQuantScaleEnum::PERTENSOR>>>() ==
+              MarkersOf<SchedFp8>());
+static_assert(MarkersOf<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<
+                  Fp8Problem<FmhaFwdMxFp8Bf16, BlockAttentionQuantScaleEnum::MX>>>() ==
+              MarkersOf<SchedMxFp8>());
+
 TEST(TestCkTileFmhaFwdPipelineMarkers, CompileTime) { SUCCEED(); }
 
 } // namespace

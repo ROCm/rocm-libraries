@@ -68,13 +68,16 @@ FP8 and the split-KV/paged-KV APIs retain their separate inventories.
 ### Scheduled TDM forward pipeline
 
 `qr_tdm_sched` shares the gfx125 TDM architecture requirements with `qr_tdm`.
-Its generated configurations use FP16 or BF16 Q/K/V with D64/V64, D128/V128,
+Its FP16/BF16 configurations use D64/V64, D128/V128,
 or D192/V128, and row-major V. They use no bias, dropout, logits
 soft cap, quantization, or sink tokens; LSE output is optional. Other configurations retain
 the existing pipeline candidates.
-Generated `qr_tdm_sched` requires a null runtime `sink_ptr`; a finite virtual-sink
+Generated FP16/BF16 `qr_tdm_sched` requires a null runtime `sink_ptr`; a finite virtual-sink
 logit uses the existing `qr_tdm` fallback. This runtime pointer is independent
-of the compile-time sink-token flag.
+of the compile-time sink-token flag. FP8 `qr_tdm_sched` instances built with the
+sink flag take a finite virtual-sink logit themselves.
+FP8 Q/K/V (`fp8`, `fp8bf16`, `mxfp8`, `mxfp8bf16`) instances of `qr_tdm_sched` run a
+separate FP8 main loop with its own head dimensions, quantization, bias, and sink support.
 
 The generated API tries matching scheduled traits first, ordered by ascending
 query tile height (`bm0`). In group mode, D64/V64 and D128/V128 first try a
@@ -92,8 +95,9 @@ achieved workgroup residency. Aligned batch K lengths use unpadded sequence
 traits; tails and group mode use padded traits. Every scheduled geometry forms
 row maxima by pairwise two-wide vector reductions (`PairLocalMax`); D64's
 128-by-64 tile places each next-stage LDS read before the current WMMA,
-preserving read counts and stage-tail waits. Generated D64/D128/D192 scheduled
-sources enable expert scheduling mode. D128/V128 uses a 128-by-128 Q/K sequence
+preserving read counts and stage-tail waits. Generated FP16/BF16 D64/D128/D192
+scheduled sources enable expert scheduling mode, as do all FP8 scheduled sources
+(MX ones only with Clang 24 or later). D128/V128 uses a 128-by-128 Q/K sequence
 tile when its group-mode 64-by-128 tile does not apply (in batch mode yielding
 queries shorter than 640 rows on large grids to `qr_tdm_pingpong`, while in
 group mode `qr_tdm_sched` runs from 128 rows and unsupported features fall
@@ -108,8 +112,8 @@ WG indexing follows the existing shared kernel rules. For batch BHSD square
 causal attention with one V tile and no dropout, including top-left/bottom-right
 finite left windows with right window 0, sched D64/D128 visit the longest
 Q tile across heads within each batch first, subject to the grouped XCD path
-described below, while `qr_tdm_fp8_sched` visits the longest Q tile across all
-batches and heads first. Sched D192 keeps the existing
+described below, while the FP8 `qr_tdm_sched` instances visit the longest Q tile
+across all batches and heads first. Sched D192 keeps the existing
 head-major remap; group mode does not enter these batch-mode causal orders. The XCC
 mode 5/tm5r experiment remains disabled unless `CK_TILE_FMHA_PAIRED_XCC_ORDER`
 is explicitly defined to a nonzero value. Its eight-XCC mapping assumptions
