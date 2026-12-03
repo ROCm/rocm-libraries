@@ -11,23 +11,22 @@ after the loop's ``vmcnt`` wait and barrier, before QK reads LDS, behind
 catalog's 128/64 tile only: the default 256/64 tile measured slower grouped (LLVM 22)
 and keeps its loads where they were.
 
-Three guards, one per layer the loss could come back through:
+This module guards the IR (no compiler): in every KV loop body of the D128 bias
+kernels at the 128/64 tile the eight loads precede the first ``sched.barrier(i32 0)``,
+which precedes the first LDS load; the kernels that must not change (D64, D128 LSE,
+ragged, baked shape, the 256/64 and 128/128 tiles, an explicit ``iglp_opt`` mode) get
+no extra ``sched.barrier(i32 0)``, and their x4 loads still come after QK. The x4
+helpers keep their one-group-of-four contract.
 
-* IR (no compiler): in every KV loop body of the c8192 D128 bias kernel the eight
-  loads precede the first ``sched.barrier(i32 0)``, which precedes the first LDS
-  load; the kernels that must not change (D64, D128 LSE, ragged, baked shape, the
-  default 256/64 tile) get no extra ``sched.barrier(i32 0)``, and the non-grouped x4
-  kernels still load after QK.
-* ISA (the gate toolchain, LLVM 22 with torch's COMGR, plus ``llvm-objdump``; skips
-  otherwise): in the steady loop exactly one ``s_waitcnt`` waits for ``vmcnt(0)``,
-  the eight loads precede the first ``ds_read``, and the kernel neither spills nor
-  uses scratch. Instruction counts are not asserted. LLVM 23 and 24 were not slow
-  before the change and are neutral after it, so they are not asserted either.
-* The device numerics are ``test_attention_dense_bias_gfx950_last_tile_gpu.py``.
+Not here: the device numerics are
+``test_attention_dense_bias_gfx950_last_tile_gpu.py``. The ISA effect (one
+``s_waitcnt vmcnt(0)`` in the steady loop instead of eight or nine on LLVM 20 and 22)
+is not asserted by any test: it needs comgr and a disassembler, which TESTING.md keeps
+out of ``test_*.py`` host modules. Check it by hand, or enrol an explicit compiler gate
+for it.
 
 Without the change the IR guard fails, because the loads and the first
-``sched.barrier(i32 0)`` come after QK's LDS reads, and so does the ISA guard, because
-the steady loop carries eight ``vmcnt(0)``.
+``sched.barrier(i32 0)`` come after QK's LDS reads.
 """
 
 from __future__ import annotations
@@ -36,15 +35,18 @@ import re
 from dataclasses import replace
 
 import pytest
+from rocke.core.ir import F32, IRBuilder, PtrType
 
+from kernels.common._attention_additive_bias import (
+    add_additive_bias_x4_at,
+    apply_additive_bias_x4,
+    load_additive_bias_x4_at,
+)
 from kernels.gfx950.attention_dense import (
     Gfx950AttentionDenseSpec,
     build_attention_dense,
     supports_attention_dense,
 )
-
-from . import _attention_bwd_resources as R
-from ._compiler_test_utils import require_tools_or_skip
 
 # The catalog candidate gfx950_dense_qbminor at the c8192 cohort shape: bf16 D128
 # GQA-8, causal, the 128/64 tile hipDNN ships the bias at, runtime shape (one binary
@@ -78,9 +80,10 @@ _GROUPED = {
 
 # Kernels the grouping must leave alone, and whether the bias there uses x4 loads:
 # D64 (any dtype), D128 with LSE (scalar loads: the x4 form spills it), the ragged
-# body (masked scalar loads), a baked shape (bottom-right with Sq != Skv), and the
-# default 256/64 tile of the library dispatch (the golden ``bias_sq512``), runtime
-# shape and D128 like the grouped kernels.
+# body (masked scalar loads), a baked shape (bottom-right with Sq != Skv), the
+# default 256/64 tile of the library dispatch (the golden ``bias_sq512``) and a
+# 128/128 tile, and an explicit ``iglp_opt`` mode (it owns the loop's scheduling),
+# the last three runtime shape and D128 like the grouped kernels.
 _UNTOUCHED = {
     "d128_default_tile_256_64": ({"block_m": 256}, True),
     "d128_default_tile_256_64_auto_decode": (
@@ -90,6 +93,11 @@ _UNTOUCHED = {
             "seqlen_q": 512,
             "seqlen_kv": 512,
         },
+        True,
+    ),
+    "d128_tile_128_128": ({"block_n": 128}, True),
+    "d128_explicit_iglp": (
+        {"iglp_mode": 1, "pv_sched_fence": False, "pv_sched_group_template": False},
         True,
     ),
     "d64_fp16": ({"head_size": 64, "dtype": "fp16"}, True),
@@ -207,59 +215,17 @@ def test_bias_off_has_no_bias_loads_to_group():
     assert not _X4_GLOBAL.search(_llvm(replace(_spec(), use_additive_bias=False)))
 
 
-# --------------------------------------------------------------------------- ISA
-def _steady_loop(instrs, group):
-    """The steady loop: of the back-edge loops with an MFMA and ``group``
-    ``global_load_dwordx4`` (the bias loads: the K/V DMA is another opcode), the one
-    with the fewest ``v_cndmask`` (no causal mask; the diagonal loop has more), ties
-    to the longer. Its instructions."""
-    best = None
-    for lp in R.find_loops(instrs):
-        body = list(lp.instructions(instrs))
-        mn = [i.mnemonic for i in body]
-        if (
-            not any(R._is_mfma(m) for m in mn)
-            or mn.count("global_load_dwordx4") != group
-        ):
-            continue
-        key = (sum(m.startswith("v_cndmask") for m in mn), -len(body))
-        if best is None or key < best[0]:
-            best = (key, body)
-    assert best is not None, "no loop with an MFMA and the bias loads"
-    return best[1]
-
-
-def test_the_steady_loop_waits_for_its_bias_loads_once():
-    gap = R.gate_toolchain_gap("gfx950")
-    if gap is not None:
-        pytest.skip(
-            f"the ISA guard is the gate toolchain's (LLVM 22, torch COMGR): {gap}"
-        )
-    if R.find_objdump() is None:
-        require_tools_or_skip("llvm-objdump not found")
-    spec = _spec()
-    art = R.compile_or_skip(
-        build_attention_dense(spec, arch="gfx950"), arch="gfx950", backend="python"
+def test_the_x4_bias_helpers_take_exactly_four_scores():
+    b = IRBuilder("x4_probe")
+    ptr = b.param("bias", PtrType(F32, "global"))
+    scale = b.const_f32(1.0)
+    score = b.const_f32(0.0)
+    vec = load_additive_bias_x4_at(b, ptr, offset=0)
+    with pytest.raises(ValueError, match="exactly 4 scores, got 3"):
+        apply_additive_bias_x4(b, [score] * 3, vec, rcp_ln2=scale)
+    with pytest.raises(ValueError, match="exactly 4 scores, got 5"):
+        add_additive_bias_x4_at(b, [score] * 5, ptr, offset=0, rcp_ln2=scale)
+    assert len(apply_additive_bias_x4(b, [score] * 4, vec, rcp_ln2=scale)) == 4
+    assert (
+        len(add_additive_bias_x4_at(b, [score] * 4, ptr, offset=0, rcp_ln2=scale)) == 4
     )
-    res = R.read_code_object_resources(art.hsaco, arch="gfx950")
-    assert res.vgpr_spill == 0 and res.scratch_bytes == 0
-    try:
-        text = R.disassemble(art.hsaco, arch="gfx950")
-    except FileNotFoundError as exc:  # the ISA probe module is not where ctest says
-        require_tools_or_skip(str(exc))
-    instrs = R.parse_disassembly(text)
-    if not instrs:
-        # The first llvm-objdump on PATH may predate gfx950 and print nothing.
-        require_tools_or_skip(
-            f"{R.find_objdump()} did not disassemble the gfx950 code object "
-            "(set LLVM_OBJDUMP to the ROCm one)"
-        )
-    group = spec.block_n // 32 * 4
-    body = _steady_loop(instrs, group)
-    waits0 = [i for i in body if i.mnemonic == "s_waitcnt" and "vmcnt(0)" in i.operands]
-    assert len(waits0) == 1, [f"{i.addr:#x} {i.operands}" for i in waits0]
-    loads = [k for k, i in enumerate(body) if i.mnemonic == "global_load_dwordx4"]
-    first_lds_read = next(
-        k for k, i in enumerate(body) if i.mnemonic.startswith("ds_read")
-    )
-    assert loads[-1] < first_lds_read

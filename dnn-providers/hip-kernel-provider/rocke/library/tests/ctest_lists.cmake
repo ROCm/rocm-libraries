@@ -335,12 +335,9 @@ endif()
 # reads its LDS size with llvm-objdump, so the entry takes the compiler tool
 # discovery list; it also reads the requirement list (TESTING.md §5.1.4), so a
 # missing llvm-objdump fails the entry instead of silently skipping those cases.
-# test_attention_dense_bias_gfx950_load_grouping.py reads the steady loop's ISA through
-# the staged probe_isa_inspect.py module (the counted gate's ROCKE_ISA_INSPECT_PROBE).
 string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
        "set(_rocke_library_attention_cpu_pytest_environment \"PYTHONPATH=${ROCKE_TEST_CTEST_REL}tests/library\")\n"
        "list(APPEND _rocke_library_attention_cpu_pytest_environment\n"
-       "     \"ROCKE_ISA_INSPECT_PROBE=${ROCKE_TEST_CTEST_REL}tests/support/probe_isa_inspect.py\"\n"
        "     \${_rocke_compiler_tool_environment}\n"
        "     \${_rocke_compiler_requirement_environment})\n"
        "add_test(rocke_library_attention_cpu_pytest ${_ROCKE_INSTALLED_PYTEST}${_ROCKE_LIBRARY_ATTENTION_CPU_TESTS} -v -rs --timeout=30)\n")
