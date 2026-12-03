@@ -4,8 +4,12 @@ import re
 import platform
 import argparse
 import contextlib
+from pathlib import Path
 
-from parse_test_categories import install_timeout_lines
+# Python leaves the script's directory off sys.path when PYTHONSAFEPATH is set,
+# and a failed import here would silently drop the Catch2 suites.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from parse_test_categories import install_timeout_lines  # noqa: E402
 
 # Allowlist patterns for YAML-sourced values
 _TAG_RE = re.compile(r"^~?\[[\w\-\.\*\/]*\]$")

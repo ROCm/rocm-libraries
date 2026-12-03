@@ -139,13 +139,19 @@ def install_timeout_lines(timeout):
 
     ctest evaluates the install tree's test file when the tests run, so the
     timeout can honour TIMEOUT_MULTIPLIER_ENV from the environment the tests run
-    in. An unset or invalid value leaves the timeout unchanged.
+    in. Only 1 to 4 digit positive integers count; any other value leaves the
+    timeout unchanged.
+
+    The value is tested through a variable, unquoted: the generated file sets no
+    CMake policies, so on ctest 3.x (CMP0054 unset) a quoted value that names a
+    variable or an if() keyword would be expanded. CMake regexes have no {m,n},
+    so the digit limit, which keeps math() in range, is spelled out.
     """
-    env = f"$ENV{{{TIMEOUT_MULTIPLIER_ENV}}}"
     return (
         f"set(_rocm_test_timeout {timeout})\n"
-        f'if("{env}" MATCHES "^[1-9][0-9]*$")\n'
-        f'  math(EXPR _rocm_test_timeout "{timeout} * {env}")\n'
+        f'set(_rocm_timeout_mult "$ENV{{{TIMEOUT_MULTIPLIER_ENV}}}")\n'
+        'if(_rocm_timeout_mult MATCHES "^[1-9][0-9]?[0-9]?[0-9]?$")\n'
+        f'  math(EXPR _rocm_test_timeout "{timeout} * ${{_rocm_timeout_mult}}")\n'
         "endif()\n"
     )
 
