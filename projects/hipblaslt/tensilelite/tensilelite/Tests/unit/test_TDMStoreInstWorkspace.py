@@ -18,12 +18,12 @@ from tensilelite.Common.GlobalParameters import defaultSolution
 from tensilelite.Common.ValidParameters import checkParametersAreValid, validParameters
 from tensilelite.Components.TDMStoreInst import DS_OFFSET_MAX, TDM_TILE_DIM_MAX, storesWorkspace, tdmStoreBlocks, \
   tdmStoreCoherentModifiers, tdmStoreLdsBytes, tdmStoreLdsPads, tdmStorePitch, tdmStoreRejectReason, \
-  tdmStoreSinglePath, tdmStoreWorkspaceBypassReason, tdmStoreWorkspaceLdsBytes, tdmStoreWorkspaceLdsPads, \
-  tdmStoreWorkspaceVectorBypassReason
+  tdmStoreSinglePath, tdmStoreVectorRejectReason, tdmStoreWorkspaceBypassReason, tdmStoreWorkspaceLdsBytes, \
+  tdmStoreWorkspaceLdsPads, tdmStoreWorkspaceVectorBypassReason
 from tensilelite.SolutionStructs.Naming import getKernelNameMin
 
-from test_TDMStoreInst import _CLOSE, _FLUSH_BARRIER, _LABEL, _MT128, _code, _descriptorTile0, _emit_asm, _kernel, \
-  _state, _stores
+from test_TDMStoreInst import _CLOSE, _FLUSH_BARRIER, _INT32, _LABEL, _MT128, _SIDE_EFFECTS, _code, _descriptorTile0, \
+  _emit_asm, _kernel, _state, _stores
 
 pytestmark = pytest.mark.unit
 # The module, not the Solution class of the same name the package exports.
@@ -68,12 +68,12 @@ def test_takes_the_streamk_parallel_reduction_copy(assignment, rap):
   assert tdmStoreWorkspaceBypassReason(state) is None
 
 
-_COMPUTE = "the TDM block stages fp32 workspace partials only"
+_COMPUTE = "the workspace TDM block is built for fp32 partials"
 _STREAMK_COPY = "the parallel-reduction copy of a StreamK kernel is a MultipleBuffer slice only with " \
   "GlobalSplitUAlgorithm MultipleBuffer and without AdaptiveGemmGSUA"
 _ATOMIC = "GlobalSplitUAlgorithm %s adds the GSU slices atomically, and the TDM has no atomic store"
 _MBSK = "the MultipleBufferSingleKernel slots keep buffer_store, whose read-back by the reducing workgroup hits in L2"
-_SIDE_EFFECTS = "outputs beyond C and D (UseE, Gradient, UseGateResidual or OutputAmaxD) keep the masked edge blocks"
+_EXTRA_OUTPUTS = "outputs beyond C and D (UseE, Gradient, UseGateResidual or OutputAmaxD) keep the masked edge blocks"
 
 
 @pytest.mark.parametrize("overrides, reason", [
@@ -89,11 +89,11 @@ _SIDE_EFFECTS = "outputs beyond C and D (UseE, Gradient, UseGateResidual or Outp
   ({"GlobalSplitUAlgorithm": "AtomicDest"}, _ATOMIC % "AtomicDest"),
   ({"GlobalSplitUAlgorithm": "MultipleBufferSingleKernel"}, _MBSK),
   ({"GlobalSplitU": 2, "GlobalSplitUAlgorithm": "MultipleBufferSingleKernel"}, _MBSK),
-  ({"AdaptiveGemmGSUA": 1}, "the GSU>1 pass of AdaptiveGemmGSUA also holds the MultipleBufferSingleKernel store"),
-  ({"UseE": True}, _SIDE_EFFECTS),
-  ({"Gradient": True}, _SIDE_EFFECTS),
-  ({"UseGateResidual": True}, _SIDE_EFFECTS),
-  ({"OutputAmaxD": True}, _SIDE_EFFECTS),
+  ({"AdaptiveGemmGSUA": 1}, "the GSU>1 pass of AdaptiveGemmGSUA picks MultipleBufferSingleKernel at run time as well"),
+  ({"UseE": True}, _EXTRA_OUTPUTS),
+  ({"Gradient": True}, _EXTRA_OUTPUTS),
+  ({"UseGateResidual": True}, _EXTRA_OUTPUTS),
+  ({"OutputAmaxD": True}, _EXTRA_OUTPUTS),
 ])
 def test_bypasses_what_it_does_not_cover(overrides, reason):
   """Every workspace write the block does not take keeps buffer_store with the reason, while TDMStoreInst still takes
@@ -107,6 +107,17 @@ def test_bypasses_what_it_does_not_cover(overrides, reason):
 def test_stages_whole_fp32_vectors(svw):
   """fp32 vectors of 4, 8, 16, 32 and 64 bytes, staged as 4-, 8- or 16-byte DS stores or 32-byte pieces."""
   assert tdmStoreWorkspaceVectorBypassReason(_inst(StoreVectorWidth=svw, _TDMStoreWorkspace=True)) is None
+
+
+@pytest.mark.parametrize("dest", ["f8", "b", "h", "s"])
+def test_an_unstageable_workspace_vector_has_an_unstageable_d_vector(dest):
+  """With D of 1, 2 or 4 bytes, every store vector width whose fp32 workspace vector the staging cannot write also
+  gives a D vector it cannot write, so tdmStoreVectorRejectReason turns the solution away before the workspace check
+  would keep the workspace on buffer_store."""
+  for svw in range(1, 65):
+    state = _inst(DestDataType=DataType(dest), StoreVectorWidth=svw, _TDMStoreWorkspace=True)
+    if tdmStoreWorkspaceVectorBypassReason(state):
+      assert tdmStoreVectorRejectReason(state), (dest, svw)
 
 
 @pytest.mark.parametrize("svw", [5, 6, 12])
@@ -191,17 +202,29 @@ def test_dynamic_gsu_stores_the_workspace_through_the_tdm_block(gp_gfx1250, gfx1
     assert stores[("GSU1", beta)]["tdm"], beta
 
 
-@pytest.mark.parametrize("overrides", [
-  {"GlobalSplitUAlgorithm": "SingleBuffer"},
-  {"GlobalSplitUAlgorithm": "MultipleBufferSingleKernel", "MbskPrefetchMethod": 0},
-], ids=["single_buffer", "mbsk"])
+# Workspaces the block does not take, one per kind of reason: each keeps buffer_store as in a kernel without one.
+_KEPT_ON_BUFFER_STORE = {
+  "single_buffer": {"GlobalSplitU": -1, "GlobalSplitUAlgorithm": "SingleBuffer"},
+  "mbsk": {"GlobalSplitU": -1, "GlobalSplitUAlgorithm": "MultipleBufferSingleKernel", "MbskPrefetchMethod": 0},
+  "adaptive_gemm_gsua": {"GlobalSplitU": -1, "AdaptiveGemmGSUA": 1},
+  "gate_residual": {"GlobalSplitU": -1, "ProblemType": _SIDE_EFFECTS["gate_residual"]},
+  "int32_compute": {"GlobalSplitU": -1, "mi": [16, 16, 64, 1, 1, 2, 2, 2, 2], "StoreVectorWidth": 1,
+                    "ProblemType": _INT32},
+  "streamk_compact_loop_store": {"StreamK": 3, "CompactLoopStore": True, "mi": _MT128},
+}
+
+
+@pytest.mark.parametrize("overrides", list(_KEPT_ON_BUFFER_STORE.values()), ids=list(_KEPT_ON_BUFFER_STORE))
 def test_a_bypassed_workspace_keeps_the_solution(gp_gfx1250, gfx1250_iim, assembler, capsys, overrides):
-  """A GlobalSplitU=-1 kernel whose workspace writes the block does not take stays valid with TDMStoreInst, without
-  _TDMStoreWorkspace, and still stores D through the block."""
-  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, GlobalSplitU=-1, **overrides)
+  """A kernel whose workspace writes the block does not take stays valid with TDMStoreInst, without _TDMStoreWorkspace:
+  D goes through the block and the workspace keeps buffer_store, exactly as in a kernel without a workspace."""
+  args = dict(overrides)
+  mi = args.pop("mi", None)
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=mi, TDMStoreInst=True, **args)
   assert sol.get("Valid"), capsys.readouterr().out
   assert "_TDMStoreWorkspace" not in sol
   assert "tensor_store_from_lds" in asm
+  assert re.search(r"^\s*buffer_(store|atomic)\S* ", asm, re.M)
 
 
 def test_a_workspace_tile_that_does_not_fit_is_rejected(gp_gfx1250, gfx1250_iim, assembler, capsys):
