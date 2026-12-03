@@ -330,20 +330,49 @@ target_sources(rocke_core_objects PRIVATE "${_rocke_cxx_keywords_inc}")
 # this engine gets an X-macro copy generated from them at build time, in the
 # build tree and never committed. cpp/instances/common/gemm_dispatch_skinny.cpp
 # includes it.
+#
+# Without `dvc pull` (and ROCKE_REQUIRE_DVC_DATA OFF) the build warns and leaves
+# the skinny path out: the included file has no rows, and
+# ROCKE_GD_NO_SKINNY_TABLES tells the C++ dispatcher the tables are absent. The
+# Python dispatcher does the same at run time (its skinny candidates refuse with
+# a warning, or raise under the ROCKE_REQUIRE_DVC_DATA environment variable).
 set(_rocke_skinny_json_dir "${CMAKE_CURRENT_SOURCE_DIR}/python/rocke/dispatch/gemm")
-rocke_require_dvc_data("${_rocke_skinny_json_dir}/skinny_table.json"
-                       "${_rocke_skinny_json_dir}/skinny_native_table.json")
 set(_rocke_skinny_tables_inc "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_dispatch_skinny_tables.inc")
-add_custom_command(
-  OUTPUT "${_rocke_skinny_tables_inc}"
-  COMMAND "${Python3_EXECUTABLE}" -I
-          "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_gemm_skinny_tables_cpp.py"
-          --out "${_rocke_skinny_tables_inc}"
-  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_gemm_skinny_tables_cpp.py"
-          "${_rocke_skinny_json_dir}/skinny_table.json"
-          "${_rocke_skinny_json_dir}/skinny_native_table.json"
-  COMMENT "Generating the C++ gemm_skinny tables from the DVC-tracked JSON"
-  VERBATIM)
+set(_rocke_skinny_tables_stub_marker "ROCKE_GD_NO_SKINNY_TABLES stub")
+rocke_check_dvc_data(ROCKE_HAVE_SKINNY_TABLES
+                     "the C++ gemm_skinny dispatch path (no configuration tables)"
+                     "${_rocke_skinny_json_dir}/skinny_table.json"
+                     "${_rocke_skinny_json_dir}/skinny_native_table.json")
+if(ROCKE_HAVE_SKINNY_TABLES)
+  # a stub left by an earlier configure without the data is not a generated
+  # table: remove it so the command below writes the real one
+  if(EXISTS "${_rocke_skinny_tables_inc}")
+    file(STRINGS "${_rocke_skinny_tables_inc}" _rocke_skinny_stub
+         LIMIT_COUNT 1 REGEX "${_rocke_skinny_tables_stub_marker}")
+    if(_rocke_skinny_stub)
+      file(REMOVE "${_rocke_skinny_tables_inc}")
+    endif()
+  endif()
+  add_custom_command(
+    OUTPUT "${_rocke_skinny_tables_inc}"
+    COMMAND "${Python3_EXECUTABLE}" -I
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_gemm_skinny_tables_cpp.py"
+            --out "${_rocke_skinny_tables_inc}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_gemm_skinny_tables_cpp.py"
+            "${_rocke_skinny_json_dir}/skinny_table.json"
+            "${_rocke_skinny_json_dir}/skinny_native_table.json"
+    COMMENT "Generating the C++ gemm_skinny tables from the DVC-tracked JSON"
+    VERBATIM)
+else()
+  # written at configure time, and only when its content changes
+  set(_rocke_skinny_stub_tmp "${CMAKE_CURRENT_BINARY_DIR}/gemm_dispatch_skinny_tables.inc.tmp")
+  file(WRITE "${_rocke_skinny_stub_tmp}"
+       "/* ${_rocke_skinny_tables_stub_marker}: skinny_table.json and\n"
+       " * skinny_native_table.json were not pulled (dvc pull), so the tables have\n"
+       " * no rows. Written by CMakeLists.txt -- do not edit. */\n")
+  configure_file("${_rocke_skinny_stub_tmp}" "${_rocke_skinny_tables_inc}" COPYONLY)
+  target_compile_definitions(rocke_core_objects PRIVATE ROCKE_GD_NO_SKINNY_TABLES=1)
+endif()
 target_sources(rocke_core_objects PRIVATE "${_rocke_skinny_tables_inc}")
 
 # --- Portable-IR bundle freshness / provenance stamp -------------------------

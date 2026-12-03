@@ -23,6 +23,7 @@ from rocke.dispatch.gemm import common as C
 from rocke.dispatch.gemm import g5_native as GN
 from rocke.dispatch.gemm import g5_plan as GP
 from rocke.dispatch.gemm import selector as S
+from rocke.dispatch.gemm import vgpr_staged as VS
 from rocke.dispatch.gemm import skinny as SK
 from rocke.instances.common.gemm_universal import is_valid_spec, launch_shape_error
 
@@ -60,7 +61,7 @@ class TestDefaults(unittest.TestCase):
     def test_merge_knob_defaults(self):
         self.assertIs(GN.R3M_G5N_MAINLOOP_SCALE, True)
         self.assertIs(C.R3M_KPROXY_RING_SPLIT_FALLBACK, True)
-        self.assertEqual(SK._R3_RING_SPLIT_BYPASS[0], 0)
+        self.assertEqual(SK._R3_RING_SPLIT_BYPASS.get(), 0)
 
 
 class TestTiles2LongK(_Clean):
@@ -156,7 +157,7 @@ class TestNativeRankingUnscaled(_Clean):
             seen.append(mainloop)
             return real(r, mainloop=mainloop)
 
-        with mock.patch.object(C, "_g5p_ranked", spy):
+        with mock.patch.object(VS, "_g5p_ranked", spy):
             GN._RANK_CACHE.clear()
             GN.rank_native(req)
         self.assertTrue(seen)
@@ -258,7 +259,7 @@ class TestKproxyRingSplit(_Clean):
             self.assertTrue(r.spec.trait.dtl_k_tail)
             self.assertTrue(is_valid_spec(r.spec, arch="gfx950")[0])
             self.assertIsNone(launch_shape_error(r.spec, M, N, K))
-            self.assertEqual(SK._R3_RING_SPLIT_BYPASS[0], 0)
+            self.assertEqual(SK._R3_RING_SPLIT_BYPASS.get(), 0)
 
     def test_knob_off_keeps_the_normal_dispatch(self):
         with mock.patch.object(C, "R3M_KPROXY_RING_SPLIT_FALLBACK", False):
@@ -266,22 +267,22 @@ class TestKproxyRingSplit(_Clean):
                 _clear()
                 r = dispatch_gemm_fp16(_req(M, N, K, arch="gfx950"))
                 self.assertFalse(any("k-proxy" in e for e in r.explanation), (M, N, K))
-                self.assertEqual(SK._R3_RING_SPLIT_BYPASS[0], 0)
+                self.assertEqual(SK._R3_RING_SPLIT_BYPASS.get(), 0)
 
     def test_reentry_guard(self):
         req = _req(1024, 1024, 8200, arch="gfx950")
         self.assertIsNotNone(C.r3_kproxy_dispatch(req, dispatch_gemm_fp16))
-        self.assertEqual(C._R3_KPROXY_ACTIVE[0], 0)
-        C._R3_KPROXY_ACTIVE[0] += 1
+        self.assertEqual(C._R3_KPROXY_ACTIVE.get(), 0)
+        token = C._R3_KPROXY_ACTIVE.set(1)
         try:
             self.assertIsNone(C.r3_kproxy_dispatch(req, dispatch_gemm_fp16))
         finally:
-            C._R3_KPROXY_ACTIVE[0] -= 1
+            C._R3_KPROXY_ACTIVE.reset(token)
         # the rounded-K dispatch inside a K-proxy never re-applies it
         seen = []
 
         def spy(r):
-            seen.append(C._R3_KPROXY_ACTIVE[0])
+            seen.append(C._R3_KPROXY_ACTIVE.get())
             return dispatch_gemm_fp16(r)
 
         _clear()
@@ -298,12 +299,9 @@ class TestKproxyRingSplit(_Clean):
         req = _req(1024, 1024, 8192, arch="gfx950")
         spec = dispatch_gemm_fp16(req).spec
         self.assertTrue(SK.r3_ring_split_admit(req, spec)[0])
-        SK._R3_RING_SPLIT_BYPASS[0] += 1
-        try:
+        with SK.r3_ring_split_bypass():
             self.assertFalse(SK.r3_ring_split_admit(req, spec)[0])
             self.assertFalse(SK.r3_ring_split_state())
-        finally:
-            SK._R3_RING_SPLIT_BYPASS[0] -= 1
         self.assertTrue(SK.r3_ring_split_state())
 
     def test_selector_cache_key_tracks_ring_state(self):
@@ -311,11 +309,8 @@ class TestKproxyRingSplit(_Clean):
 
         req = _req(1024, 1024, 8192, arch="gfx950")
         k0 = S._cache_key(req, GEMM_FP16_REGISTRY)
-        SK._R3_RING_SPLIT_BYPASS[0] += 1
-        try:
+        with SK.r3_ring_split_bypass():
             k1 = S._cache_key(req, GEMM_FP16_REGISTRY)
-        finally:
-            SK._R3_RING_SPLIT_BYPASS[0] -= 1
         with mock.patch.object(SK, "R3_RING_SPLIT", False):
             k2 = S._cache_key(req, GEMM_FP16_REGISTRY)
         self.assertNotEqual(k0, k1)

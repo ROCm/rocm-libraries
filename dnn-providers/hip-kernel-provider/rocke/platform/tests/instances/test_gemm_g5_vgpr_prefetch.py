@@ -230,9 +230,9 @@ class TestG5Dispatch(unittest.TestCase):
     def test_knob_off_restores_the_base_picks(self):
         from unittest import mock
 
-        from rocke.dispatch.gemm import common as C
+        from rocke.dispatch.gemm import vgpr_staged as VS
 
-        with mock.patch.object(C, "G5_VGPR", False):
+        with mock.patch.object(VS, "G5_VGPR", False):
             r = self._pick("fp16", 8192, 8192, 8192)
         self.assertEqual(r.kernel_id.spec_id, "cdna_dtl_pingpong_256x256")
 

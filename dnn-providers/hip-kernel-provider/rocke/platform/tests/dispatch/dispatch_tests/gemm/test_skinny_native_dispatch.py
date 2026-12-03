@@ -225,12 +225,12 @@ class TestSkinnyOverVgpr(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def test_region_with_model_knob(self):
-        from rocke.dispatch.gemm import common as C
         from rocke.dispatch.gemm import g5_plan
+        from rocke.dispatch.gemm import vgpr_staged as VS
 
         req = _req(24, 1856, 23104, "bf16", "RCR", "gfx942")
         with mock.patch.object(g5_plan, "G5P_ON", True):
-            with mock.patch.object(C, "MERGE2_SKINNY_OVER_VGPR_WITH_MODEL", True):
+            with mock.patch.object(VS, "MERGE2_SKINNY_OVER_VGPR_WITH_MODEL", True):
                 self.assertIn("cdna_skinny", dispatch_gemm_bf16(req).candidate.name)
                 with mock.patch.dict(SK.SKINNY_OVER_VGPR, clear=True):
                     with mock.patch.object(g5_plan, "G5P_SKINNY_ARB", False):

@@ -333,7 +333,8 @@ class TestEmission(unittest.TestCase):
 
 class TestDispatch(unittest.TestCase):
     def setUp(self):
-        from rocke.dispatch.gemm import common as C
+        # the knobs live in vgpr_staged (common re-exports them for reads)
+        from rocke.dispatch.gemm import vgpr_staged as C
 
         self.C = C
         self.saved = (C.R2_VP_MN, C.R2_VP_MN_WRAP)

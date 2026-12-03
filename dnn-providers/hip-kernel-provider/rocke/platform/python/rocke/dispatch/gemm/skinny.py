@@ -24,6 +24,10 @@ Both are knobs (``SKINNY_DISPATCH`` turns the candidate off).
 from __future__ import annotations
 
 import struct
+from collections.abc import Iterator
+from pathlib import Path
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from typing import Any, Optional, Tuple
 
@@ -47,7 +51,7 @@ from ..core import (
     selector_matches,
 )
 from ...instances.common.gemm_mn_operand import GEMM_LAYOUTS
-from .common import GemmRequest, rcr_request_errors
+from .common import GemmRequest, normalize_dtype, rcr_request_errors
 
 # Knobs -----------------------------------------------------------------------
 SKINNY_DISPATCH = True
@@ -294,6 +298,43 @@ def skinny_native(spec: SkinnyGemmSpec, req: GemmRequest) -> SkinnyGemmSpec:
     return out
 
 
+# the DVC-tracked configuration tables every gemm_skinny plan reads
+# (skinny_table.py, skinny_native_table.py), and the directory they sit in
+SKINNY_DATA_DIR = Path(__file__).parent
+SKINNY_DATA_FILES: Tuple[str, ...] = ("skinny_table.json", "skinny_native_table.json")
+
+
+def skinny_tables_ok() -> bool:
+    """Whether the gemm_skinny configuration tables are here. When one was not
+    pulled the gemm_skinny path is left out (every skinny candidate and
+    deferral refuses) with a one-time warning, or the FileNotFoundError naming
+    ``dvc pull`` is raised under ``ROCKE_REQUIRE_DVC_DATA``
+    (:func:`.selector.missing_dvc_data`); the engine build does the same."""
+    from ...assets import require_dvc_data
+    from .selector import missing_dvc_data
+
+    for name in SKINNY_DATA_FILES:
+        try:
+            require_dvc_data(Path(SKINNY_DATA_DIR) / name)
+        except FileNotFoundError as err:
+            missing_dvc_data(err, "the gemm_skinny candidates refuse every request")
+            return False
+    return True
+
+
+_NO_TABLES = "the gemm_skinny tables were not pulled (dvc pull)"
+
+
+def skinny_dtype(dtype: str) -> str:
+    """The gemm_skinny element dtype (``fp16`` / ``bf16``) of a request dtype.
+
+    Every alias :func:`.common.normalize_dtype` knows (``"half"``, ``"FP16"``,
+    ``"F16"``, ...) maps to ``fp16``: the fp16 family admits them, so a test of
+    the raw string would hand fp16 data a bf16 kernel.
+    """
+    return "fp16" if normalize_dtype(dtype) == "fp16" else "bf16"
+
+
 def _ld_odd(req: GemmRequest) -> bool:
     """An MN-contiguous operand's leading dimension (M of A, N of B) is not a
     multiple of 8 (the native DTL bodies cannot read it in place)."""
@@ -321,7 +362,7 @@ def skinny_native_table_plan(req: GemmRequest) -> Optional[SkinnyGemmSpec]:
         return None
     ma, na, wm, wn, wk, kc, pf, tw, _r, _rx = e
     spec = SkinnyGemmSpec(
-        dtype="fp16" if req.dtype in ("fp16", "f16") else "bf16",
+        dtype=skinny_dtype(req.dtype),
         wave_m_atoms=ma,
         wave_n_atoms=na,
         warp_m=wm,
@@ -349,7 +390,7 @@ def skinny_plan(req: GemmRequest) -> SkinnyGemmSpec:
     from .skinny_table import skinny_table_plan
 
     M, N, K = int(req.M), int(req.N), int(req.K)
-    dtype = "fp16" if req.dtype in ("fp16", "f16") else "bf16"
+    dtype = skinny_dtype(req.dtype)
     spec = skinny_native_table_plan(req) if _native_table_on(req) else None
     if spec is None:
         spec = skinny_table_plan(req.arch, M, N, K, dtype)
@@ -439,11 +480,13 @@ def _plan_ok(spec: SkinnyGemmSpec, arch: str, M: int, N: int, K: int) -> bool:
 
 
 def skinny_admit_region(req: GemmRequest) -> Tuple[bool, str]:
-    from .skinny_table import skinny_table_entry
-
     reg = SKINNY_REGION.get(req.arch)
     if reg is None:
         return False, f"no gemm_skinny region for {req.arch}"
+    if not skinny_tables_ok():
+        return False, _NO_TABLES
+    from .skinny_table import skinny_table_entry
+
     s = min(int(req.M), int(req.N))
     if _native_table_on(req):
         return _native_admit(req, reg, s)
@@ -507,6 +550,8 @@ def skinny_native_over_vgpr(req: GemmRequest) -> bool:
     if not rule or not SKINNY_DISPATCH or not SKINNY_NATIVE:
         return False
     if str(getattr(req, "layout", "RCR")).upper() == "RCR":
+        return False
+    if not skinny_tables_ok():
         return False
     M, N, K = int(req.M), int(req.N), int(req.K)
     tiles = -(-M // 128) * -(-N // 128)
@@ -645,6 +690,8 @@ def skinny_takes_over_vgpr(req: GemmRequest) -> bool:
     M, N = int(req.M), int(req.N)
     if min(M, N) >= rule["max_small"] or max(M, N) >= rule["max_big"]:
         return False
+    if not skinny_tables_ok():
+        return False
     spec = skinny_plan(req)
     return _plan_ok(spec, req.arch, M, N, int(req.K))
 
@@ -663,7 +710,7 @@ def _ring_small_takes(req: GemmRequest) -> bool:
 
     if req.arch not in DTL_RING_SMALL_ARCHES:
         return False
-    dt = "fp16" if req.dtype in ("fp16", "f16") else "bf16"
+    dt = skinny_dtype(req.dtype)
     try:
         tile, trait = dtl_ring_small_tile_trait(req.arch, req.K, req.M, req.N, dtype=dt)
         spec = UniversalGemmSpec(
@@ -758,6 +805,8 @@ def make_skinny_candidate(
         if errors:
             return False, "; ".join(errors)
         assert isinstance(req, GemmRequest)
+        if not skinny_tables_ok():
+            return False, _NO_TABLES
         if str(req.layout).upper() != "RCR" and not SKINNY_NATIVE:
             return False, "SKINNY_NATIVE is off (RCR only)"
         ok, why = selector_matches(req, candidate)
@@ -838,6 +887,8 @@ def make_selected_skinny_candidate(
         errors = rcr_request_errors(req, dtype=dtype)
         if errors:
             return False, "; ".join(errors)
+        if not skinny_tables_ok():
+            return False, _NO_TABLES
         ok, why = selector_matches(req, candidate)
         if not ok:
             return False, why
@@ -953,7 +1004,6 @@ def _ring_k_floor(req: GemmRequest, spec: Any) -> Optional[str]:
         DTL_RING_SMALL_RAGGED_MAX_K,
         _aligned_to_default,
     )
-    from .common import normalize_dtype
 
     if not _aligned_to_default(req):
         return None
@@ -1006,14 +1056,27 @@ R3_RING_SPLIT_MIN_TILES = 12
 R3_RING_SPLIT_MAX_TILES = 200
 R3_RING_SPLIT_MIN_SMALL = 64
 # >0 while common.r3_kproxy_dispatch re-dispatches a K-rounded
-# request without the split ring (a split-K ring cannot run the K tail)
-_R3_RING_SPLIT_BYPASS = [0]
+# request without the split ring (a split-K ring cannot run the K tail). A
+# context variable, not a module global: each thread (and asyncio task) sees
+# only its own re-dispatch, so a concurrent dispatch keeps the split ring.
+_R3_RING_SPLIT_BYPASS: ContextVar[int] = ContextVar("_R3_RING_SPLIT_BYPASS", default=0)
+
+
+@contextmanager
+def r3_ring_split_bypass() -> Iterator[None]:
+    """Refuse the split-K ring candidate in the current context for the
+    duration of the ``with`` block (nests; other threads are unaffected)."""
+    token = _R3_RING_SPLIT_BYPASS.set(_R3_RING_SPLIT_BYPASS.get() + 1)
+    try:
+        yield
+    finally:
+        _R3_RING_SPLIT_BYPASS.reset(token)
 
 
 def r3_ring_split_state() -> bool:
     """Whether the split-K ring candidate can admit right now (the knob and no
-    K-proxy bypass); part of the selector's decision-cache key."""
-    return bool(R3_RING_SPLIT) and not _R3_RING_SPLIT_BYPASS[0]
+    K-proxy bypass in this context); part of the selector's decision-cache key."""
+    return bool(R3_RING_SPLIT) and not _R3_RING_SPLIT_BYPASS.get()
 
 
 def r3_ring_split_degree(
@@ -1069,7 +1132,7 @@ def r3_ring_split_admit(req: GemmRequest, spec: Any) -> Tuple[bool, str]:
 
     if not R3_RING_SPLIT:
         return False, "R3_RING_SPLIT is off"
-    if _R3_RING_SPLIT_BYPASS[0]:
+    if _R3_RING_SPLIT_BYPASS.get():
         return False, "K-proxy re-dispatch without the split ring"
     if req.arch not in R3_RING_SPLIT_ARCHES:
         return False, f"no r3 ring split rule for {req.arch}"
@@ -1141,8 +1204,12 @@ __all__ = [
     "skinny_admit_region",
     "skinny_plan",
     "skinny_split",
+    "skinny_dtype",
+    "skinny_tables_ok",
+    "SKINNY_DATA_DIR",
     "RING_ANY",
     "ring_small_any_spec",
     "ring_small_any_admit",
     "ring_any_split",
+    "r3_ring_split_bypass",
 ]

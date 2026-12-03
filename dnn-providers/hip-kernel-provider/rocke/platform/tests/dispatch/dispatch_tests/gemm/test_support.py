@@ -80,6 +80,15 @@ class TestGemmSupportPredicates(unittest.TestCase):
                 self.assertFalse(ok)
                 self.assertIn("LDS budget", why)
 
+    def test_rejects_unknown_layout(self):
+        for arch in COVERED_ARCHES:
+            with self.subTest(arch=arch):
+                ok, why = gemm_config_supported(
+                    replace(self._cdna_query(arch), layout="RXR")
+                )
+                self.assertFalse(ok)
+                self.assertIn("unsupported GEMM layout", why)
+
     def test_rejects_wmma_pipeline_and_epilogue_restrictions(self):
         rdna = dispatch_gemm_fp16(GemmRequest(M=64, N=32, K=16, arch="gfx1151"))
         q = support_query_from_universal_spec(rdna.spec, arch="gfx1151")
@@ -94,7 +103,9 @@ class TestGemmSupportPredicates(unittest.TestCase):
         for arch in COVERED_ARCHES:
             with self.subTest(arch=arch):
                 result = dispatch_gemm_fp16(
-                    GemmRequest(M=128, N=128, K=32, arch=arch, algorithm="universal_gemm")
+                    GemmRequest(
+                        M=128, N=128, K=32, arch=arch, algorithm="universal_gemm"
+                    )
                 )
                 req = GemmRequest(M=130, N=128, K=32, arch=arch)
                 ok, why = request_shape_supported(req, result.spec)

@@ -429,7 +429,12 @@ class TestRingAny(unittest.TestCase):
         # under half a wave of 128x128 tiles: a smaller ring tile
         req = GemmRequest(M=968, N=816, K=1880, arch="gfx950", dtype="bf16")
         r = dispatch_gemm_bf16(req)
-        self.assertEqual(r.candidate.name, "universal_gemm_bf16_cdna_dtl_ring_any")
+        # K % 64 != 0: the K-proxy candidate serves the ring_any pick of K 1920
+        self.assertEqual(r.candidate.name, "universal_gemm_bf16_cdna_kproxy")
+        self.assertIn(
+            "r3 k-proxy: rounded-K pick universal_gemm_bf16_cdna_dtl_ring_any",
+            r.explanation,
+        )
         self.assertLess(r.spec.tile.tile_m * r.spec.tile.tile_n, 128 * 128)
         self.assertIsNone(launch_shape_error(r.spec, 968, 816, 1880))
         with mock.patch.object(_gc, "G1_RING_ANY_TILES", ()):
@@ -439,7 +444,12 @@ class TestRingAny(unittest.TestCase):
             r1 = dispatch_gemm_bf16(
                 GemmRequest(M=504, N=216, K=23624, arch="gfx950", dtype="bf16")
             )
-            self.assertEqual(r1.candidate.name, "universal_gemm_bf16_cdna_dtl_ring_any")
+            # (K 23624 % 64 != 0: through the K-proxy candidate)
+            self.assertEqual(r1.candidate.name, "universal_gemm_bf16_cdna_kproxy")
+            self.assertIn(
+                "r3 k-proxy: rounded-K pick universal_gemm_bf16_cdna_dtl_ring_any",
+                r1.explanation,
+            )
 
 
 class TestAdaptModes(unittest.TestCase):

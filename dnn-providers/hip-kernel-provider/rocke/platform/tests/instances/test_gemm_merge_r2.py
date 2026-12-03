@@ -5,7 +5,7 @@
 
 * gfx942 RCR: the plan model (g5_plan) and the gemm_skinny region rule (skinny.SKINNY_OVER_VGPR) both
   arbitrate gemm_skinny vs the register-staged body; the model decides when it is on
-  (common.MERGE2_SKINNY_OVER_VGPR_WITH_MODEL = True applies the region rule too);
+  (vgpr_staged.MERGE2_SKINNY_OVER_VGPR_WITH_MODEL = True applies the region rule too);
 * the native (NN / TN / TT) selector ships off on gfx942 (its model does not score the register-staged native forms);
 * the selector's model kinds: RCR models accept every supported feature version, native models only their own;
   a native request keeps a gemm_skinny rule pick;
@@ -33,6 +33,7 @@ from rocke.dispatch.gemm import g5_plan as GP
 from rocke.dispatch.gemm import plan as P
 from rocke.dispatch.gemm import selector as S
 from rocke.dispatch.gemm import skinny as SK
+from rocke.dispatch.gemm import vgpr_staged as VS
 from rocke.instances.common.gemm_universal import is_valid_spec, launch_shape_error
 
 GEMM_SELECTOR_TESTS = True  # conftest: keep the shipped selector defaults
@@ -71,7 +72,7 @@ class TestSkinnyVsG5Arbitration(_Clean):
         self.assertIn("cdna_vgpr", r.candidate.name)
 
     def test_region_rule_with_model_knob(self):
-        with mock.patch.object(C, "MERGE2_SKINNY_OVER_VGPR_WITH_MODEL", True):
+        with mock.patch.object(VS, "MERGE2_SKINNY_OVER_VGPR_WITH_MODEL", True):
             r = dispatch_gemm_bf16(_req(*self.REQ))
         self.assertIn("cdna_skinny", r.candidate.name)
 
@@ -291,7 +292,7 @@ class TestPlanRouting(_Clean):
         # NN through a plan-model body (MERGE2_NATIVE_G5P): calibrated plan-model
         # time of the RCR body x the native cost factor
         req = _req(3072, 3072, 3072, "RRR")
-        with mock.patch.object(C, "MERGE2_NATIVE_G5P_COMPARE", False):
+        with mock.patch.object(VS, "MERGE2_NATIVE_G5P_COMPARE", False):
             res = dispatch_gemm_fp16(req)
         self.assertIn("RRR", tuple(C.MERGE2_NATIVE_G5P))
         t = res.spec.tile
@@ -336,13 +337,13 @@ class TestNativeG5pForms(_Clean):
         # TN (CRR) keeps the fitted 18-geometry plan
         req = _req(4096, 4096, 4096, "CRR")
         a = dispatch_gemm_fp16(req).spec
-        with mock.patch.object(C, "MERGE2_NATIVE_G5P", ()):
+        with mock.patch.object(VS, "MERGE2_NATIVE_G5P", ()):
             b = dispatch_gemm_fp16(req).spec
         self.assertEqual(a, b)
 
     def setUp(self):
         super().setUp()
-        p = mock.patch.object(C, "MERGE2_NATIVE_G5P_COMPARE", False)
+        p = mock.patch.object(VS, "MERGE2_NATIVE_G5P_COMPARE", False)
         p.start()
         self.addCleanup(p.stop)
         # these tests pin the native machinery without the native-form model;
@@ -357,7 +358,7 @@ class TestNativeG5pForms(_Clean):
     def test_guards(self):
         # 8-wave 256x192 plan-model bodies had only 2-element MN loads
         # natively; the guards keep the fitted-menu form there
-        with mock.patch.object(C, "MERGE2_NATIVE_G5P_COMPARE", True):
+        with mock.patch.object(VS, "MERGE2_NATIVE_G5P_COMPARE", True):
             for lay, M, N, K in (
                 ("RRR", 8704, 13568, 4864),
                 ("CCR", 13056, 7680, 8192),
@@ -372,7 +373,7 @@ class TestNativeG5pForms(_Clean):
         if tt is not None:
             r = dispatch_gemm_fp16(req)
             self.assertGreaterEqual(r.spec.trait.mn_vec, C.MERGE2_NATIVE_G5P_MIN_VEC)
-        with mock.patch.object(C, "MERGE2_NATIVE_G5P_COMPARE", True):
+        with mock.patch.object(VS, "MERGE2_NATIVE_G5P_COMPARE", True):
             with mock.patch.object(P, "_g5p_native_est", lambda *a, **k: 1e9):
                 self.assertIsNone(
                     C.merge2_g5p_native_tile_trait(_req(1440, 4104, 7176, "RRR"))
@@ -388,7 +389,7 @@ class TestNativeG5pForms(_Clean):
         for lay in ("RRR", "CRR", "CCR"):
             for M, N, K in self.SHAPES:
                 req = _req(M, N, K, lay)
-                with mock.patch.object(C, "MERGE2_NATIVE_G5P", self.ALL):
+                with mock.patch.object(VS, "MERGE2_NATIVE_G5P", self.ALL):
                     tt = C.merge2_g5p_native_tile_trait(req)
                     r = dispatch_gemm_fp16(req)
                 if tt is None:  # no plan-model form with >= MIN_VEC-element MN loads
@@ -415,16 +416,16 @@ class TestNativeG5pForms(_Clean):
         req = _req(4096, 4096, 4096, "RRR")
         with mock.patch.object(GP, "G5P_ON", False):
             self.assertIsNone(C.merge2_g5p_native_tile_trait(req))
-            with mock.patch.object(C, "MERGE2_NATIVE_G5P", self.ALL):
+            with mock.patch.object(VS, "MERGE2_NATIVE_G5P", self.ALL):
                 a = dispatch_gemm_fp16(req).spec
-            with mock.patch.object(C, "MERGE2_NATIVE_G5P", ()):
+            with mock.patch.object(VS, "MERGE2_NATIVE_G5P", ()):
                 b = dispatch_gemm_fp16(req).spec
         self.assertEqual(a, b)
 
     def test_rcr_untouched(self):
         req = _req(4096, 4096, 4096)
         a = dispatch_gemm_fp16(req).spec
-        with mock.patch.object(C, "MERGE2_NATIVE_G5P", self.ALL):
+        with mock.patch.object(VS, "MERGE2_NATIVE_G5P", self.ALL):
             b = dispatch_gemm_fp16(req).spec
         self.assertEqual(a, b)
 
@@ -442,7 +443,7 @@ class TestMergeR2Edges(_Clean):
         self.assertTrue(any(p.serial for p in top))
         # (with R3_NATIVE_G5P_SERIAL off they are skipped; on, they are served natively, tested in
         # test_gemm_r3_fewtile)
-        with mock.patch.object(C, "R3_NATIVE_G5P_SERIAL", False):
+        with mock.patch.object(VS, "R3_NATIVE_G5P_SERIAL", False):
             tt = C.merge2_g5p_native_tile_trait(req)
         self.assertTrue(tt is None or not int(getattr(tt[1], "split_k_serial", 0)))
 
@@ -482,7 +483,7 @@ class TestMergeR2Edges(_Clean):
         self.assertTrue(C.MERGE2_NATIVE_G5P_COMPARE)
         # the fitted-menu plan is modelled cheaper here: the comparison keeps it
         self.assertIsNone(C.merge2_g5p_native_tile_trait(_req(2048, 6144, 4096, "RRR")))
-        with mock.patch.object(C, "MERGE2_NATIVE_G5P_COMPARE", False):
+        with mock.patch.object(VS, "MERGE2_NATIVE_G5P_COMPARE", False):
             self.assertIsNotNone(
                 C.merge2_g5p_native_tile_trait(_req(2048, 6144, 4096, "RRR"))
             )

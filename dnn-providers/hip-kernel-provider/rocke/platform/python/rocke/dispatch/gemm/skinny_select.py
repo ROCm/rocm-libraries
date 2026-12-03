@@ -36,6 +36,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from ...assets import require_dvc_data
+
 SKINNY_SELECT = True
 SKINNY_SELECT_ARCHES: Tuple[str, ...] = ("gfx950", "gfx942")
 # mean predicted gain (fraction) the menu's pick needs over the table plan
@@ -251,9 +253,10 @@ def _load(
         raise ValueError(f"{meta_p}: feature list disagrees with this tree")
     models = []
     for nm in [meta.get("model", "")] + list(meta.get("bags", ())):
-        p = Path(model_dir) / nm
-        if not nm or not p.is_file():
-            raise ValueError(f"{p}: model file named by the sidecar is missing")
+        if not nm:
+            raise ValueError(f"{meta_p}: the sidecar names an empty model file")
+        # the sidecar (in git) names the models; the model files are DVC-tracked
+        p = require_dvc_data(Path(model_dir) / nm)
         ens = TreeEnsemble.from_text(p.read_text())
         if ens.feature_names and ens.feature_names != list(FEATURES):
             raise ValueError(f"{p}: feature names disagree with this tree")
@@ -264,8 +267,16 @@ def _load(
 
 
 def load(arch: str):
-    """``(meta, model, bags)`` of the arch's configuration model, or None."""
-    return _load(arch, str(_model_dir()))
+    """``(meta, model, bags)`` of the arch's configuration model, or None (none
+    shipped, or its DVC-tracked files were not pulled: the table plan stands,
+    see :func:`.selector.missing_dvc_data`)."""
+    from .selector import missing_dvc_data
+
+    try:
+        return _load(arch, str(_model_dir()))
+    except FileNotFoundError as err:
+        missing_dvc_data(err, f"gemm_skinny keeps its table plans on {arch}")
+        return None
 
 
 def _base_key(spec: Any) -> Tuple[int, ...]:
@@ -288,7 +299,7 @@ def menu(req: Any, plan: Any, meta: Dict[str, Any]) -> List[Any]:
     from . import skinny as SKM
 
     M, N, K = int(req.M), int(req.N), int(req.K)
-    dt = "fp16" if req.dtype in ("fp16", "f16") else "bf16"
+    dt = SKM.skinny_dtype(req.dtype)
     out = [plan]
     seen = {(_base_key(plan), int(plan.split))}
     bases = [tuple(b) for b in meta.get("menu", ())]
@@ -345,7 +356,7 @@ def select(req: Any, plan: Any) -> Tuple[Any, str]:
         return plan, f"no gemm_skinny configuration model for {req.arch}"
     key = (
         req.arch,
-        str(req.dtype),
+        str(plan.dtype),
         str(getattr(req, "layout", "RCR")).upper(),
         int(req.M),
         int(req.N),

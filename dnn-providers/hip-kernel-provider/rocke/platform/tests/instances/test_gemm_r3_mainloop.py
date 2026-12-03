@@ -108,10 +108,19 @@ class TestKProxy(unittest.TestCase):
         self.assertIsNone(C.r3_kproxy_dispatch(req, dispatch_gemm_fp16))
 
     def test_proxy_failure_falls_back(self):
+        # a refusal of the rounded request (ValueError, PinRefused included)
+        def boom(_req):
+            raise ValueError("x")
+
+        self.assertIsNone(C.r3_kproxy_dispatch(_req(4104, 4104, 4104), boom))
+
+    def test_proxy_error_propagates(self):
+        # anything but a refusal is a bug, not a reason to fall back
         def boom(_req):
             raise RuntimeError("x")
 
-        self.assertIsNone(C.r3_kproxy_dispatch(_req(4104, 4104, 4104), boom))
+        with self.assertRaises(RuntimeError):
+            C.r3_kproxy_dispatch(_req(4104, 4104, 4104), boom)
 
     def test_short_k_keeps_measured_bodies(self):
         # K < R3_KPROXY_MIN_K keeps the short-K tile_k 32 bodies; at the bound the proxy applies
