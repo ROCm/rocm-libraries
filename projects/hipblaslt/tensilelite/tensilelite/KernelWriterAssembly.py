@@ -16382,7 +16382,7 @@ class KernelWriterAssembly(KernelWriter):
 
     if (kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"):
       module = Module("TDM LDS swap (paired buffers)")
-      swapMask = "PairedTDMScaleSwap" if tc.startswith("MXS") else "PairedTDMSwap"
+      swapMask = self._papPairedSwapMask(ldsAddrSgprName)
       module.add(SXorB32(sgpr(ldsAddrSgprName), sgpr(ldsAddrSgprName), sgpr(swapMask),
                          "Swap the owning wave's paired TDM buffers"))
       return module
@@ -26736,7 +26736,7 @@ class KernelWriterAssembly(KernelWriter):
       mod.add(comp.setLdsAddr(descSgprName(0), sgpr(waveOffsetSgprIdx)))
       if (kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"):
         # Each descriptor set has one per-wave mask; scales own a separate set.
-        swapMask = "PairedTDMScaleSwap" if isMX else "PairedTDMSwap"
+        swapMask = self._papPairedSwapMask(descSgprName(0))
         mod.add(SAddU32(sgpr(swapMask), sgpr(waveOffsetSgprIdx),
                          kernel["LDSSegInterleaveOffsets"]["bufferStride" + tc], "Paired TDM buffer base"))
         mod.add(SXorB32(sgpr(swapMask), sgpr(swapMask), sgpr(waveOffsetSgprIdx),
@@ -27556,6 +27556,31 @@ class KernelWriterAssembly(KernelWriter):
   ##############################################################################
   # PAP TDM/DTL LDS-bank helpers.
   ##############################################################################
+  @staticmethod
+  def _papPairedLds(kernel: Mapping) -> bool:
+    return bool((kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"))
+
+  @staticmethod
+  def _papPairedSwapMask(ldsAddrSgprName: str) -> str:
+    """The per-wave paired swap mask of a TDM descriptor set; scales own a separate one."""
+    return "PairedTDMScaleSwap" if ldsAddrSgprName.startswith("tdmMXS") else "PairedTDMSwap"
+
+  @classmethod
+  def _papBankStride(cls, kernel: Mapping, tc: str) -> int:
+    """Ping-to-pong distance of tc's local reads: per tensor when paired, else one block."""
+    if cls._papPairedLds(kernel):
+      return kernel["LDSSegInterleaveOffsets"]["bufferStride" + tc]
+    return kernel["LdsOffsetA_Blk"]
+
+  @staticmethod
+  def _papLdsReadTcs(kernel: Mapping, tPA: Mapping, tPB: Mapping) -> list:
+    tcs = [tPA["tensorChar"], tPB["tensorChar"]]
+    if kernel["ProblemType"]["MXBlockA"]:
+      tcs.append(tPA["MX"]["tensorChar"])
+    if kernel["ProblemType"]["MXBlockB"]:
+      tcs.append(tPB["MX"]["tensorChar"])
+    return tcs
+
   def _shiftLocalReadAddrs(self, tc: str, bank, what: str, prefix: str = "") -> Module:
     """Move every local-read address of tc into the LDS bank `bank` names.
 
@@ -27667,27 +27692,45 @@ class KernelWriterAssembly(KernelWriter):
     if tdmSeparateABDescriptors(kernel):
       bankSgprs = [comp.getLdsAddrSgprName(f"tdm{tc}Group0")
                    for tc in self.papTdmDescriptorSetOwners(kernel)]
-    # LdsOffsetA_Blk is a byte offset, not a power of two, so the high bank has
-    # to be detected by comparison and reapplied by addition. Masking with it
-    # aliases whichever descriptor base shares bits with it: the MX scale base
-    # (ldsConstOffset + wId * mxBytes) does for odd wId, which silently moved
+    # Unpaired: LdsOffsetA_Blk is a byte offset, not a power of two, so the high
+    # bank has to be detected by comparison and reapplied by addition. Masking
+    # with it aliases whichever descriptor base shares bits with it: the MX scale
+    # base (ldsConstOffset + wId * mxBytes) does for odd wId, which silently moved
     # the next tile's scale writes into the A region.
+    # Paired: pong is the higher address of each pair, so the set is in pong when
+    # its swap is lower; the restore XORs each set's own swap mask, selected by
+    # an all-ones flag.
+    # Paired layouts keep LdsOffsetA_Blk non-zero; zero means one LDS bank.
     blkOffset: int = kernel["LdsOffsetA_Blk"]
     with self.allocTmpSgpr(1) as waveIdxSgprRes:
       waveIdxSgpr = waveIdxSgprRes.idx
       mod.add(self.papTdmRecomputeWaveIdx(kernel, waveIdxSgpr))
       if preservePapBank and blkOffset != 0:
+        paired = self._papPairedLds(kernel)
         with self.allocTmpSgpr(1) as tmpSgprRes:
           papBankSgpr = tmpSgprRes.idx
-          mod.add(SCmpGeU32(src0=sgpr(ldsAddrSgpr), src1=blkOffset,
-                  comment=f"descriptor in high LDS bank ({blkOffset:#x})?"))
-          mod.add(SCSelectB32(dst=sgpr(papBankSgpr), src0=blkOffset, src1=0,
+          if paired:
+            # The refresh rebuilds every set in ping; pong is the higher address of each pair.
+            mod.add(SXorB32(dst=sgpr(papBankSgpr), src0=sgpr(ldsAddrSgpr),
+                    src1=sgpr(self._papPairedSwapMask(ldsAddrSgpr)), comment="other paired buffer of the descriptor"))
+            mod.add(SCmpLtU32(src0=sgpr(papBankSgpr), src1=sgpr(ldsAddrSgpr), comment="descriptor in paired pong buffer?"))
+          else:
+            mod.add(SCmpGeU32(src0=sgpr(ldsAddrSgpr), src1=blkOffset,
+                    comment=f"descriptor in high LDS bank ({blkOffset:#x})?"))
+          mod.add(SCSelectB32(dst=sgpr(papBankSgpr), src0=-1 if paired else blkOffset, src1=0,
                   comment="preserve PAP LDS bank before descriptor refresh"))
           for pairA, pairB in pairs:
             mod.add(self.initTDMDescriptorWaveSeparated(kernel, pairA, pairB, waveIdxSgpr))
           for bankSgpr in bankSgprs:
-            mod.add(SAddU32(dst=sgpr(bankSgpr), src0=sgpr(bankSgpr), src1=sgpr(papBankSgpr),
-                    comment="restore PAP LDS bank after descriptor refresh"))
+            if paired:
+              with self.allocTmpSgpr(1, tag="papTdmRefreshPaired") as swapRes:
+                mod.add(SAndB32(dst=sgpr(swapRes.idx), src0=sgpr(self._papPairedSwapMask(bankSgpr)),
+                        src1=sgpr(papBankSgpr), comment="paired swap if the descriptor was in pong"))
+                mod.add(SXorB32(dst=sgpr(bankSgpr), src0=sgpr(bankSgpr), src1=sgpr(swapRes.idx),
+                        comment="restore PAP LDS bank after descriptor refresh"))
+            else:
+              mod.add(SAddU32(dst=sgpr(bankSgpr), src0=sgpr(bankSgpr), src1=sgpr(papBankSgpr),
+                      comment="restore PAP LDS bank after descriptor refresh"))
       else:
         for pairA, pairB in pairs:
           mod.add(self.initTDMDescriptorWaveSeparated(kernel, pairA, pairB, waveIdxSgpr))
@@ -27709,8 +27752,15 @@ class KernelWriterAssembly(KernelWriter):
       return mod
     with self.allocTmpSgpr(1) as tmpSgprRes:
       papBankSgpr = tmpSgprRes.idx
-      mod.add(SCmpGeU32(src0=sgpr(ldsAddrSgpr), src1=blkOffset,
-              comment=f"PAP descriptor in high LDS bank ({blkOffset:#x})?"))
+      if self._papPairedLds(kernel):
+        # Paired ping is the lower address: the descriptor is in pong when its swap is lower.
+        mod.add(SXorB32(dst=sgpr(papBankSgpr), src0=sgpr(ldsAddrSgpr), src1=sgpr(self._papPairedSwapMask(ldsAddrSgpr)),
+                comment="other paired buffer of the PAP descriptor"))
+        mod.add(SCmpLtU32(src0=sgpr(papBankSgpr), src1=sgpr(ldsAddrSgpr),
+                comment="PAP descriptor in paired pong buffer?"))
+      else:
+        mod.add(SCmpGeU32(src0=sgpr(ldsAddrSgpr), src1=blkOffset,
+                comment=f"PAP descriptor in high LDS bank ({blkOffset:#x})?"))
       mod.add(SCSelectB32(dst=sgpr(papBankSgpr), src0=2, src1=0,
               comment="encode PAP high-bank flag in bit 1"))
       mod.add(SOrB32(dst=sgpr("PersistentPrefetchState"), src0=sgpr("PersistentPrefetchState"), src1=sgpr(papBankSgpr),
@@ -27737,28 +27787,26 @@ class KernelWriterAssembly(KernelWriter):
       mod.add(SCmpEQU32(src0=sgpr(papBankSgpr), src1=0, comment="PAP wrote to bank 0?"))
       mod.add(SCBranchSCC1(labelName=skipLbl.getLabelName(), comment="bank 0, no adjustment needed"))
 
-      ldsAddrSgpr: str = comp.getLdsAddrSgprName("tdmAGroup0")
-      mod.add(SAddU32(dst=sgpr(ldsAddrSgpr), src0=sgpr(ldsAddrSgpr), src1=blkOffset,
-              comment="shift A/B descriptor to PAP bank"))
+      def shiftDescriptor(name: str, comment: str):
+        ldsAddrSgpr: str = comp.getLdsAddrSgprName(name)
+        if self._papPairedLds(kernel):
+          # The set starts in ping; its per-wave mask moves it to pong.
+          mod.add(SXorB32(dst=sgpr(ldsAddrSgpr), src0=sgpr(ldsAddrSgpr),
+                  src1=sgpr(self._papPairedSwapMask(ldsAddrSgpr)), comment=comment))
+        else:
+          mod.add(SAddU32(dst=sgpr(ldsAddrSgpr), src0=sgpr(ldsAddrSgpr), src1=blkOffset, comment=comment))
+
+      shiftDescriptor("tdmAGroup0", "shift A/B descriptor to PAP bank")
 
       if tdmSeparateABDescriptors(kernel):
         # A's set moved above; the scales alias a data set or own a set listed here.
         for owner in self.papTdmDescriptorSetOwners(kernel)[1:]:
-          setLdsAddrSgpr: str = comp.getLdsAddrSgprName(f"tdm{owner}Group0")
-          mod.add(SAddU32(dst=sgpr(setLdsAddrSgpr), src0=sgpr(setLdsAddrSgpr), src1=blkOffset,
-                  comment=f"shift tdm{owner}Group0 descriptor set to PAP bank"))
+          shiftDescriptor(f"tdm{owner}Group0", f"shift tdm{owner}Group0 descriptor set to PAP bank")
       elif kernel["ProblemType"]["MXBlockA"] and kernel["ProblemType"]["MXBlockB"]:
-        mxLdsAddrSgpr: str = comp.getLdsAddrSgprName("tdmMXSAGroup0")
-        mod.add(SAddU32(dst=sgpr(mxLdsAddrSgpr), src0=sgpr(mxLdsAddrSgpr), src1=blkOffset,
-                comment="shift MX descriptor to PAP bank"))
+        shiftDescriptor("tdmMXSAGroup0", "shift MX descriptor to PAP bank")
 
-      for tP in (tPA, tPB):
-        mod.add(self._shiftLocalReadAddrs(tP["tensorChar"], blkOffset, "to PAP bank"))
-
-      if kernel["ProblemType"]["MXBlockA"]:
-        mod.add(self._shiftLocalReadAddrs(tPA["MX"]["tensorChar"], blkOffset, "to PAP bank"))
-      if kernel["ProblemType"]["MXBlockB"]:
-        mod.add(self._shiftLocalReadAddrs(tPB["MX"]["tensorChar"], blkOffset, "to PAP bank"))
+      for tc in self._papLdsReadTcs(kernel, tPA, tPB):
+        mod.add(self._shiftLocalReadAddrs(tc, self._papBankStride(kernel, tc), "to PAP bank"))
 
     mod.add(skipLbl)
     return mod
@@ -27837,11 +27885,13 @@ class KernelWriterAssembly(KernelWriter):
 
   def papTdmSelectTailLdsBank(self, kernel: Mapping, dstSgpr: int) -> Module:
     mod = Module("TDM select tail LDS bank")
-    blkOffset: int = kernel["LdsOffsetA_Blk"]
+    # Unpaired layouts select the block offset. Paired layouts select an all-ones
+    # mask: each buffer has its own ping-to-pong stride, which callers AND with it.
+    tailBank: int = -1 if self._papPairedLds(kernel) else kernel["LdsOffsetA_Blk"]
     mod.add(SAndB32(dst=sgpr(dstSgpr), src0=sgpr("PersistentPrefetchState"), src1=2,
                     comment="extract PAP high-bank flag"))
     mod.add(SCmpEQU32(src0=sgpr(dstSgpr), src1=0, comment="PAP wrote bank 0?"))
-    mod.add(SCSelectB32(dst=sgpr(dstSgpr), src0=blkOffset, src1=0,
+    mod.add(SCSelectB32(dst=sgpr(dstSgpr), src0=tailBank, src1=0,
                        comment="tail uses opposite physical LDS bank"))
     mod.add(SBitcmp1B32(src0=sgpr("PersistentPrefetchState"), src1=0, comment="PAP data ready?"))
     mod.add(SCSelectB32(dst=sgpr(dstSgpr), src0=sgpr(dstSgpr), src1=0, comment="no primed PAP, keep tail in bank 0"))
@@ -27849,6 +27899,14 @@ class KernelWriterAssembly(KernelWriter):
 
   def papTdmSetTailLdsBank(self, kernel: Mapping, ldsAddrSgprName: str, tailBankSgpr: int) -> Module:
     mod = Module("TDM set tail LDS bank")
+    if self._papPairedLds(kernel):
+      mod.add(self.tdmResetTailLdsBuffer(kernel, ldsAddrSgprName))
+      with self.allocTmpSgpr(1, tag="papTdmSetTailPaired") as tmpSgprRes:
+        mod.add(SAndB32(dst=sgpr(tmpSgprRes.idx), src0=sgpr(self._papPairedSwapMask(ldsAddrSgprName)),
+                        src1=sgpr(tailBankSgpr), comment="paired swap if the tail uses pong"))
+        mod.add(SXorB32(dst=sgpr(ldsAddrSgprName), src0=sgpr(ldsAddrSgprName), src1=sgpr(tmpSgprRes.idx),
+                        comment="set TDM tail write buffer opposite PAP"))
+      return mod
     blkOffset: int = kernel["LdsOffsetA_Blk"]
     descriptorInBank0 = Label(self.labels.getNameInc("PapTailDescriptorInBank0"), "")
     mod.add(SCmpLtU32(src0=sgpr(ldsAddrSgprName), src1=blkOffset,
@@ -27884,7 +27942,7 @@ class KernelWriterAssembly(KernelWriter):
       # The per-wave mask exchanges this descriptor's ping/pong addresses, including
       # its component offset. Ping is always the lower address. Taking the minimum
       # resets either phase to ping and leaves repeated resets unchanged.
-      swapMask = "PairedTDMScaleSwap" if ldsAddrSgprName.startswith("tdmMXS") else "PairedTDMSwap"
+      swapMask = self._papPairedSwapMask(ldsAddrSgprName)
       with self.allocTmpSgpr(1, tag="tdmResetTailPaired") as tmpSgprRes:
         mod.add(SXorB32(dst=sgpr(tmpSgprRes.idx), src0=sgpr(ldsAddrSgprName), src1=sgpr(swapMask),
                         comment="Compute the other paired LDS buffer address"))
@@ -27914,17 +27972,20 @@ class KernelWriterAssembly(KernelWriter):
 
   def papTdmShiftTailLdsBank(self, kernel: Mapping, tPA: Mapping, tPB: Mapping) -> Module:
     mod = Module("TDM shift tail local-read LDS bank")
+    # Paired layouts keep LdsOffsetA_Blk non-zero; zero means one LDS bank.
     if kernel["LdsOffsetA_Blk"] == 0:
       return mod
-    with self.allocTmpSgpr(1) as tmpSgprRes:
+    # Paired layouts AND the bank mask with each tensor's stride in a second SGPR.
+    with self.allocTmpSgpr(2 if self._papPairedLds(kernel) else 1) as tmpSgprRes:
       tailBankSgpr = tmpSgprRes.idx
       mod.add(self.papTdmSelectTailLdsBank(kernel, tailBankSgpr))
-      for tP in (tPA, tPB):
-        mod.add(self._shiftLocalReadAddrs(tP["tensorChar"], sgpr(tailBankSgpr), "to TDM write bank", "tail "))
-      if kernel["ProblemType"]["MXBlockA"]:
-        mod.add(self._shiftLocalReadAddrs(tPA["MX"]["tensorChar"], sgpr(tailBankSgpr), "to TDM write bank", "tail "))
-      if kernel["ProblemType"]["MXBlockB"]:
-        mod.add(self._shiftLocalReadAddrs(tPB["MX"]["tensorChar"], sgpr(tailBankSgpr), "to TDM write bank", "tail "))
+      for tc in self._papLdsReadTcs(kernel, tPA, tPB):
+        bank = sgpr(tailBankSgpr)
+        if self._papPairedLds(kernel):
+          mod.add(SAndB32(dst=sgpr(tailBankSgpr + 1), src0=sgpr(tailBankSgpr),
+                          src1=self._papBankStride(kernel, tc), comment=f"tail {tc} paired buffer stride"))
+          bank = sgpr(tailBankSgpr + 1)
+        mod.add(self._shiftLocalReadAddrs(tc, bank, "to TDM write bank", "tail "))
     return mod
 
   def tdmIncrementAB(self, kernel, tP, loopIdx=None, prefetchIndex=0) -> Module:

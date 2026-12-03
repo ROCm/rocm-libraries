@@ -504,14 +504,20 @@ def separateEpilogueLdsOverlap(state, epilogueSize):
   epilogue runs) and the AmaxD reduction region [LdsBytesNoAmax, LdsNumBytes).
   An overlap rejects the solution rather than stopping kernel generation.
 
-  A bank's data ends where TDM stops writing B: LdsOffsetB + ldsNumBytesB,
-  padding included. The alignment round-up to LdsNumElementsAlignedB after
-  bank 1 is never written, and the append fallback may start inside it."""
+  Unpaired, bank 1 repeats bank 0 at LdsOffsetA_Blk, and a bank's data ends
+  where TDM stops writing B: LdsOffsetB + ldsNumBytesB, padding included. The
+  alignment round-up to LdsNumElementsAlignedB after bank 1 is never written,
+  and the append fallback may start inside it. Paired buffers interleave both
+  banks below pairedUsedBytes instead, so that whole range is checked."""
   start = state["LdsOffsetBias"]
   end = start + int(epilogueSize)
   stride = state["LdsOffsetA_Blk"]
   bankSize = state["LdsOffsetB"] + state["ldsNumBytesB"]
   ranges = [("compute bank %u" % bank, bank * stride, bank * stride + bankSize) for bank in (0, 1)]
+  segOffsets = state.get("LDSSegInterleaveOffsets") or {}
+  if segOffsets.get("pairedBuffers"):
+    # Paired buffers interleave both banks below pairedUsedBytes.
+    ranges = [("paired compute buffers", 0, segOffsets["pairedUsedBytes"])]
   ranges.append(("AmaxD reduction", state["LdsBytesNoAmax"], state["LdsNumBytes"]))
   for name, lo, hi in ranges:
     if start < hi and lo < end:
