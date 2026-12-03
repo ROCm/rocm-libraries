@@ -10,6 +10,7 @@ tensor's lengths live only on its ``TensorDesc``.
 The door, one line per concept (``graph.py`` unless noted):
     ``make_transform_graph`` + ``inputs`` / ``outputs``   assemble and check a graph from
         declarations in read -> write order.
+    ``chain_graphs``   run one graph, then feed its outputs to the inputs of another.
     ``embed`` / ``merge`` / ``unmerge`` / ``offset`` / ``slice_window`` / ``freeze`` / ``xor`` /
         ``broadcast``   one builder per kind (``merge`` combines N -> 1, ``unmerge`` splits 1 -> N;
         CK and V4 use the opposite names).
@@ -76,6 +77,7 @@ from .graph import (
     embed,
     freeze,
     inputs,
+    chain_graphs,
     make_transform_graph,
     merge,
     offset,
@@ -123,6 +125,7 @@ __all__ = [
     "freeze",
     "graph_injective",
     "inputs",
+    "chain_graphs",
     "make_transform_graph",
     "merge",
     "offset",

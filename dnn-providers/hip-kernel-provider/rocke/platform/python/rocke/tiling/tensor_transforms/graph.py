@@ -685,3 +685,78 @@ def identity_graph(lengths: tuple[int | Value | None, ...]) -> TransformGraph:
         for name, length in zip(names, lengths)
     }
     return TransformGraph(domains, names, ())
+
+
+def chain_graphs(first: TransformGraph, second: TransformGraph) -> TransformGraph:
+    """The graph that runs ``first``, then feeds its outputs to ``second``'s inputs.
+
+    The ``i``-th output of ``first`` is read as the ``i``-th input of ``second`` (their orders are the
+    ``outputs(...)`` and ``inputs(...)`` orders). The result takes ``first``'s inputs and gives
+    ``second``'s outputs, so a layout built in two pieces (for example a swizzle after a tile split)
+    is one graph the emitters read.
+
+    Refused, each with a message:
+
+    - the counts differ (``first`` has ``n`` outputs, ``second`` has ``m`` inputs);
+    - a coordinate that ``second`` writes has a name that ``first`` already uses (rename it in one
+      of the two graphs: the names are what error messages show);
+    - a declared input domain of ``second`` is not guaranteed by ``first``. A domain on both sides
+      must be equal. When the output of ``first`` has no domain (it comes from ``embed``,
+      ``offset``, ``slice_window`` or ``freeze``), its range, computed from the domains of
+      ``first``'s inputs, must lie inside the domain of ``second``'s input.
+    """
+    if len(first.outputs) != len(second.inputs):
+        raise ValueError(
+            f"chain_graphs: the first graph has {len(first.outputs)} outputs {first.outputs}, "
+            f"the second has {len(second.inputs)} inputs {tuple(second.inputs)}"
+        )
+    link = dict(zip(second.inputs, first.outputs))
+    taken = set(first.inputs) | {w for node in first.nodes for w in node.write}
+    for node in second.nodes:
+        for w in node.write:
+            if w in taken:
+                raise ValueError(
+                    f"chain_graphs: the second graph writes '{w}', a name the first graph already "
+                    f"uses -- rename it in one of the graphs"
+                )
+    ranges = None
+    for sname, fname in link.items():
+        want = second.inputs[sname]
+        if want is None:
+            continue
+        have = first.edge(fname).domain
+        if have is not None:
+            if have != want:
+                raise ValueError(
+                    f"chain_graphs: output '{fname}' of the first graph has domain {have}, but "
+                    f"input '{sname}' of the second graph declares {want}"
+                )
+            continue
+        if ranges is None:
+            if any(d is None for d in first.inputs.values()):
+                raise ValueError(
+                    f"chain_graphs: output '{fname}' of the first graph has no domain and an input of "
+                    f"the first graph has a runtime length, so '{sname}' (domain {want}) cannot be proven"
+                )
+            from .ranges import value_ranges
+
+            ranges = value_ranges(first, tuple((0, d) for d in first.inputs.values()))
+        lo, hi = ranges[fname]
+        if not (isinstance(lo, int) and isinstance(hi, int) and lo >= 0 and hi <= want):
+            raise ValueError(
+                f"chain_graphs: output '{fname}' of the first graph ranges over [{lo}, {hi}), outside "
+                f"the domain [0, {want}) of input '{sname}' of the second graph"
+            )
+
+    def renamed(name: str) -> str:
+        return link.get(name, name)
+
+    moved = tuple(
+        Node(n.kind, tuple(renamed(r) for r in n.read), n.write, n.params)
+        for n in second.nodes
+    )
+    return TransformGraph(
+        dict(first.inputs),
+        tuple(renamed(o) for o in second.outputs),
+        tuple(first.nodes) + moved,
+    )

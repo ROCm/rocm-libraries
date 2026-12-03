@@ -108,6 +108,46 @@ class TensorDesc:
             self.dtype,
         )
 
+    def reinterpret(self, dtype: Any) -> "TensorDesc":
+        """The same bytes viewed as another element type: lengths and strides in the new element.
+
+        The last axis must be contiguous (stride 1). Its length and every other stride are in
+        elements, so they scale by ``old element bytes / new element bytes``: an f8 ``(M, K)`` tensor
+        with row stride ``lda`` is an f16 ``(M, K / 2)`` tensor with row stride ``lda / 2``. A scaled
+        number must stay a whole number: an odd K cannot become f16 pairs. Nothing else changes, so
+        the view addresses the bytes the original does.
+
+        Movement code that depends only on bytes (a copy through LDS, a swizzle) then runs on one
+        element type for every dtype of the same width. The operand packing and the epilogue
+        are the only places a dtype matters.
+        """
+        from ..core.ir import type_bytes
+
+        if self.rank == 0:
+            raise ValueError("reinterpret needs a tensor with at least one axis")
+        if self.strides[-1] != 1:
+            raise ValueError(
+                f"reinterpret needs a contiguous last axis (stride 1), got strides {self.strides}"
+            )
+        old, new = type_bytes(self.dtype), type_bytes(dtype)
+
+        def scale(value: int, what: str) -> int:
+            scaled, rest = divmod(value * old, new)
+            if rest:
+                raise ValueError(
+                    f"reinterpret {self.dtype.name} -> {dtype.name}: {what} {value} does not "
+                    f"divide into whole {dtype.name} elements ({old} -> {new} bytes per element)"
+                )
+            return scaled
+
+        lengths = self.lengths[:-1] + (
+            scale(self.lengths[-1], f"length of the last axis"),
+        )
+        strides = tuple(
+            scale(st, f"stride of axis {i}") for i, st in enumerate(self.strides[:-1])
+        )
+        return TensorDesc(lengths, strides + (1,), dtype)
+
 
 def make_tensor_desc(
     lengths: tuple[int, ...],
