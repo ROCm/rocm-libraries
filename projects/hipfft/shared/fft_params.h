@@ -2466,6 +2466,10 @@ public:
         throw std::logic_error("fft_params::create_plan requires a library-specific derived class");
     }
 
+    // Destroys the plan and all other data that create_plan() produces.
+    // All other data (e.g., parameters, test data, JIT callback states) is left untouched.
+    virtual void destroy_plan() {}
+
     // Change a forward transform to it's inverse
     void inverse_from_forward(fft_params& params_forward)
     {

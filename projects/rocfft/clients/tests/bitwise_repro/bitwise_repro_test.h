@@ -256,8 +256,8 @@ inline void bitwise_repro_impl(Tparams& params, Tparams& params_comp)
     auto obuffer_hash_out_comp = hash_output<size_t>();
     compute_hash(fft_output_comp, obuffer_hash_in_comp, obuffer_hash_out_comp);
 
-    params.free();
-    params_comp.free();
+    params.destroy_plan();
+    params_comp.destroy_plan();
 
     // FFT params are not identical and, therefore,
     // must also have different fft outputs.
@@ -302,7 +302,7 @@ inline void bitwise_repro_impl(Tparams& params)
     repro_db->check_hash_valid(
         ibuffer_hash_out, obuffer_hash_out, params.token(), hash_entry_found, hash_valid);
 
-    params.free();
+    params.destroy_plan();
 
     if(hash_entry_found)
         ASSERT_TRUE(hash_valid) << "FFT result is not bitwise reproducible.";
