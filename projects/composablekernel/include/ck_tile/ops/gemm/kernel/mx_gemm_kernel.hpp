@@ -1108,20 +1108,69 @@ struct MxGemmKernel
         int32_t* counters = TilePartitioner::GetSplitKCoopCounters(kargs);
         const long_index_t slice = static_cast<long_index_t>(M) * N;
 
-        // 1. this split's partial tile into its slice, with the epilogue. kargs_tile and
-        // block_idx_m_tile carry the per-M-tile pointer shift (kOffsetPtrsByTileCoords), so the
-        // slice base is shifted the same way as e_ptr.
-        {
-            EDataType* slice_ptr = ws + k_id * slice;
-            if constexpr(kOffsetPtrsByTileCoords)
-                slice_ptr += static_cast<std::ptrdiff_t>(block_idx_m) * kargs.stride_E;
-            auto c_block_window =
-                BaseKernel::template MakeCBlockWindows<memory_operation_enum::set>(
-                    slice_ptr, kargs_tile, block_idx_m_tile, block_idx_n);
-            EpiloguePipeline{}(c_block_window, c_block_tile, ds_block_window, smem_ptr);
-            // the TDM store (if any) has landed before the arrive
+        // 1. this split's partial tile into its slice. For the common k_batch values: staged into
+        // LDS (dense row-major, as the TDM epilogue does) and stored with TDM except for this
+        // split's own rows, which only this split reads (from LDS) and so never go to memory.
+        // Otherwise the epilogue stores the whole tile. kargs_tile and block_idx_m_tile carry the
+        // per-M-tile pointer shift (kOffsetPtrsByTileCoords) for the epilogue path.
+        const auto store_partial = [&](auto kb_c) {
+            constexpr index_t kB = decltype(kb_c)::value;
+            if constexpr(kB > 0 && is_tdm_epilogue_v<EpiloguePipeline>)
+            {
+                constexpr index_t kR     = kM / kB; // rows per split
+                constexpr index_t kBlock = BlockGemmShape::NumWarps * get_warp_size();
+                static_assert(kM % kB == 0 && kR % BlockGemmShape::NumWarps == 0,
+                              "split-K coop: whole wave row bands per split");
+                auto lds_view = impl::tdm_row_major_lds_view<EDataType, kM, kN>(smem_ptr);
+                auto in_lds   = make_tile_window(lds_view,
+                                               make_tuple(number<kM>{}, number<kN>{}),
+                                                 {0, 0},
+                                               c_block_tile.get_tile_distribution());
+                s_wait_tensorcnt_barrier<0, 0>(); // the pipeline's LDS use is over
+                auto acc = c_block_tile;
+                EpiloguePipeline{}.cast_lds_tile(acc, in_lds);
+                block_sync_lds();
+                const auto g_view =
+                    make_naive_tensor_view<address_space_enum::global>(ws + k_id * slice,
+                                                                       make_tuple(M, N),
+                                                                       make_tuple(N, 1),
+                                                                       number<1>{},
+                                                                       number<1>{});
+                const TDMConfig cfg{};
+                static_for<0, kB, 1>{}([&](auto b) {
+                    if(b.value == k_id)
+                        return; // own rows: read from LDS by this split
+                    auto out_lds = make_tile_window(lds_view,
+                                                    make_tuple(number<kR>{}, number<kN>{}),
+                                                    {b.value * kR, 0},
+                                                    impl::tdm_wave_linear_distr<kBlock, kR, kN>());
+                    auto out_g   = make_tile_window(g_view,
+                                                  make_tuple(number<kR>{}, number<kN>{}),
+                                                    {block_idx_m + b.value * kR, block_idx_n});
+                    store_tile_tdm(cfg, out_g, out_lds);
+                });
+            }
+            else
+            {
+                EDataType* slice_ptr = ws + k_id * slice;
+                if constexpr(kOffsetPtrsByTileCoords)
+                    slice_ptr += static_cast<std::ptrdiff_t>(block_idx_m) * kargs.stride_E;
+                auto c_block_window =
+                    BaseKernel::template MakeCBlockWindows<memory_operation_enum::set>(
+                        slice_ptr, kargs_tile, block_idx_m_tile, block_idx_n);
+                EpiloguePipeline{}(c_block_window, c_block_tile, ds_block_window, smem_ptr);
+            }
+            // the TDM stores have landed before the arrive
             __builtin_amdgcn_s_wait_tensorcnt(0);
-        }
+        };
+        if(k_batch == 2)
+            store_partial(number<2>{});
+        else if(k_batch == 4)
+            store_partial(number<4>{});
+        else if(k_batch == 8)
+            store_partial(number<8>{});
+        else
+            store_partial(number<0>{});
 
         // 2. arrive, and wait until every split of this tile has stored its slice. The counter
         // only grows (k_batch per tile and launch): the tile is complete when it reaches the next
