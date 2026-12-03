@@ -1343,6 +1343,27 @@ void hipblaslt_init_device(ABC_dims                 abc,
                                << std::endl;
             }
             break;
+        case hipblaslt_initialization::inf_neg_inf:
+            if constexpr(std::is_floating_point_v<T> || std::is_same_v<T, hipblasLtHalf>
+                         || std::is_same_v<T, hip_bfloat16>)
+            {
+                if(abc == ABC_dims::B)
+                    fill_batch(A, M, N, lda, stride, batch_count, [](size_t idx) -> T {
+                        return T(-std::numeric_limits<float>::infinity());
+                    });
+                else
+                    fill_batch(A, M, N, lda, stride, batch_count, [](size_t idx) -> T {
+                        return T(std::numeric_limits<float>::infinity());
+                    });
+            }
+            else
+            {
+                hipblaslt_cerr
+                    << "hipblaslt_init_device: inf_neg_inf initialization only supported "
+                       "for floating-point types"
+                    << std::endl;
+            }
+            break;
         case hipblaslt_initialization::nan:
             if constexpr(std::is_floating_point_v<T> || std::is_same_v<T, hipblasLtHalf>
                          || std::is_same_v<T, hip_bfloat16>)
