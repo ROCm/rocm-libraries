@@ -171,8 +171,8 @@ TEST(TestAllocationObserved, IsFalseOutsideTheFirstExecuteLaneWhateverTheReading
     CaptureSettings settings;
     settings.firstExecute = false;
 
-    EXPECT_FALSE(allocationObserved(settings, true, true, 8192, 4096));
-    EXPECT_FALSE(allocationObserved(settings, true, true, 4096, 8192));
+    EXPECT_FALSE(allocationObserved(settings, 8192, 4096));
+    EXPECT_FALSE(allocationObserved(settings, 4096, 8192));
 }
 
 TEST(TestAllocationObserved, IsTrueWhenFreeMemoryChangedInTheFirstExecuteLane)
@@ -180,8 +180,8 @@ TEST(TestAllocationObserved, IsTrueWhenFreeMemoryChangedInTheFirstExecuteLane)
     CaptureSettings settings;
     settings.firstExecute = true;
 
-    EXPECT_TRUE(allocationObserved(settings, true, true, 8192, 4096)) << "an allocation";
-    EXPECT_TRUE(allocationObserved(settings, true, true, 4096, 8192)) << "a free";
+    EXPECT_TRUE(allocationObserved(settings, 8192, 4096)) << "an allocation";
+    EXPECT_TRUE(allocationObserved(settings, 4096, 8192)) << "a free";
 }
 
 TEST(TestAllocationObserved, IsFalseWhenTheReadingsAreEqual)
@@ -189,17 +189,7 @@ TEST(TestAllocationObserved, IsFalseWhenTheReadingsAreEqual)
     CaptureSettings settings;
     settings.firstExecute = true;
 
-    EXPECT_FALSE(allocationObserved(settings, true, true, 4096, 4096));
-}
-
-TEST(TestAllocationObserved, IsFalseWhenEitherReadingIsUnknown)
-{
-    CaptureSettings settings;
-    settings.firstExecute = true;
-
-    EXPECT_FALSE(allocationObserved(settings, false, true, 0, 4096));
-    EXPECT_FALSE(allocationObserved(settings, true, false, 4096, 0));
-    EXPECT_FALSE(allocationObserved(settings, false, false, 0, 0));
+    EXPECT_FALSE(allocationObserved(settings, 4096, 4096));
 }
 
 // ---- bundle harness -------------------------------------------------------
@@ -239,6 +229,9 @@ enum class Replay
     WRITES_NOTHING,
     /// Like MATCHES, but the result reports a device allocation inside execute().
     ALLOCATES,
+    /// Like WRITES_WRONG_VALUE, and the result also reports a device allocation inside
+    /// execute().
+    ALLOCATES_AND_WRONG,
     DECLINES,
     FAILS,
     THROWS,
@@ -321,7 +314,8 @@ protected:
                 {
                     std::fill(output, output + fixtures::K_OUTPUT_ELEMS, fixtures::K_OUTPUT_VALUE);
                 }
-                else if(replay == Replay::WRITES_WRONG_VALUE)
+                else if(replay == Replay::WRITES_WRONG_VALUE
+                        || replay == Replay::ALLOCATES_AND_WRONG)
                 {
                     std::fill(output,
                               output + fixtures::K_OUTPUT_ELEMS,
@@ -330,7 +324,7 @@ protected:
 
                 auto result = CaptureResult::replayed();
                 result.outputsMismatched = !hooks.checkOutputs();
-                if(replay == Replay::ALLOCATES)
+                if(replay == Replay::ALLOCATES || replay == Replay::ALLOCATES_AND_WRONG)
                 {
                     result.allocatedDuringCapture = true;
                     result.message = "free device memory changed by 4096 bytes";
@@ -417,6 +411,25 @@ protected:
         _replayOnlyIn = mode;
         run(fixtures::K_OUTPUT_VALUE, firstExecute(2), results);
     }
+
+    static constexpr const char* BUILD_FAILURE = "plan compilation exploded";
+
+    /// A first-execute run in which the `failingBuild`th buildPlans() call fails: the
+    /// first is the Global-mode plan, the second the ThreadLocal one, the third the
+    /// Relaxed one.
+    void runFirstExecuteWithBuildFailure(size_t failingBuild,
+                                         ::testing::TestPartResultArray* results)
+    {
+        using ::testing::_;
+        ON_CALL(_mocks.engineRunner, buildPlans(_, _))
+            .WillByDefault([this, failingBuild](GraphSession& session,
+                                                const std::optional<LoadedEngine>&) {
+                _sessionsBuilt.push_back(sessionTag(session));
+                return _sessionsBuilt.size() == failingBuild ? EngineOpResult::failed(BUILD_FAILURE)
+                                                             : EngineOpResult::succeeded();
+            });
+        run(fixtures::K_OUTPUT_VALUE, firstExecute(2), results);
+    }
 };
 
 } // namespace
@@ -466,6 +479,29 @@ TEST_P(TestBundleHarnessCapture, AReplayThatWritesAWrongValueFails)
     EXPECT_NE(testing_support::allMessages(results).find("graph-capture replay"), std::string::npos)
         << "the failure must say it came from the replay: "
         << testing_support::allMessages(results);
+}
+
+// The replay's value is wrong and the engine allocated: both facts must reach the report
+// and the tally, which counts the capture as neither replayed nor only mismatched.
+TEST_P(TestBundleHarnessCapture, AReplayThatWritesAWrongValueAndAllocatesReportsBoth)
+{
+    _replay = Replay::ALLOCATES_AND_WRONG;
+
+    ::testing::TestPartResultArray results;
+    run(fixtures::K_OUTPUT_VALUE, replays(3), &results);
+
+    EXPECT_EQ(_captureCalls, 1);
+    EXPECT_TRUE(testing_support::anyFailed(results));
+    EXPECT_NE(
+        testing_support::allMessages(results).find("free device memory changed by 4096 bytes"),
+        std::string::npos)
+        << testing_support::allMessages(results);
+    EXPECT_EQ(recordedProperty("graph_capture"), "mismatch,allocated");
+    const auto counts = CaptureTally::get().counts();
+    EXPECT_EQ(counts.mismatch, 1u);
+    EXPECT_EQ(counts.allocated, 1u);
+    EXPECT_EQ(counts.replayed, 0u);
+    EXPECT_EQ(counts.failed, 0u);
 }
 
 // The eager run already left the right values in the buffer, so a replay that writes
@@ -546,6 +582,9 @@ TEST_P(TestBundleHarnessCapture, FirstExecuteCapturesAFreshPlanInEveryModeAndNev
     EXPECT_EQ(_sessionsBuilt, _sessionsCaptured)
         << "every capture must run on a plan built for it and not executed since";
     EXPECT_EQ(std::set<int64_t>(_sessionsCaptured.begin(), _sessionsCaptured.end()).size(), 3u);
+    EXPECT_EQ(_settingsSeen, (std::vector<int>{1, 2, 2}))
+        << "the Global-mode capture replays once to produce the verified outputs; the other "
+           "modes replay the lane's configured count";
     EXPECT_EQ(CaptureTally::get().counts().replayed, 3u);
     EXPECT_EQ(recordedProperty("graph_capture_global"), "replayed");
     EXPECT_EQ(recordedProperty("graph_capture_thread_local"), "replayed");
@@ -631,7 +670,7 @@ TEST_P(TestBundleHarnessCapture, FirstExecuteGlobalReplayThatTheOracleRejectsFai
     EXPECT_EQ(recordedProperty("graph_capture_relaxed"), "<absent>");
 }
 
-TEST_P(TestBundleHarnessCapture, FirstExecuteGlobalDeclineSkipsTheTestWithoutFailingIt)
+TEST_P(TestBundleHarnessCapture, FirstExecuteGlobalDeclineSkipsWithoutFailing)
 {
     ::testing::TestPartResultArray results;
     runFirstExecuteWithFault(hipStreamCaptureModeGlobal, Replay::DECLINES, &results);
@@ -656,6 +695,186 @@ TEST_P(TestBundleHarnessCapture, FirstExecuteGlobalCaptureFailureFailsAndNamesTh
         << testing_support::allMessages(results);
     EXPECT_EQ(_modesSeen, std::vector<hipStreamCaptureMode>{hipStreamCaptureModeGlobal});
     EXPECT_EQ(recordedProperty("graph_capture_global"), "<absent>");
+}
+
+// A mode after the Global one cannot change the verdict the Global capture decided, and
+// a decline there is recorded, not turned into a skip. An engine without the note
+// declines every mode alike, so the remaining modes are not tried.
+TEST_P(TestBundleHarnessCapture, FirstExecuteThreadLocalDeclineIsRecordedAndStopsTheLaterModes)
+{
+    ::testing::TestPartResultArray results;
+    runFirstExecuteWithFault(hipStreamCaptureModeThreadLocal, Replay::DECLINES, &results);
+
+    EXPECT_FALSE(testing_support::anyFailed(results)) << testing_support::allMessages(results);
+    EXPECT_FALSE(testing_support::anySkipped(results));
+    EXPECT_EQ(_modesSeen,
+              (std::vector<hipStreamCaptureMode>{hipStreamCaptureModeGlobal,
+                                                 hipStreamCaptureModeThreadLocal}))
+        << "no Relaxed capture runs after a decline";
+    const auto counts = CaptureTally::get().counts();
+    EXPECT_EQ(counts.replayed, 1u);
+    EXPECT_EQ(counts.declined, 1u);
+    EXPECT_EQ(counts.failed, 0u);
+    EXPECT_EQ(counts.mismatch, 0u);
+    EXPECT_EQ(recordedProperty("graph_capture_global"), "replayed");
+    EXPECT_EQ(recordedProperty("graph_capture_thread_local"), "declined");
+    EXPECT_EQ(recordedProperty("graph_capture_relaxed"), "<absent>");
+    EXPECT_EQ(_verifiers, std::vector<Verifier>{GetParam().verifier});
+}
+
+TEST_P(TestBundleHarnessCapture, FirstExecuteRelaxedDeclineIsRecordedWithoutFailing)
+{
+    ::testing::TestPartResultArray results;
+    runFirstExecuteWithFault(hipStreamCaptureModeRelaxed, Replay::DECLINES, &results);
+
+    EXPECT_FALSE(testing_support::anyFailed(results)) << testing_support::allMessages(results);
+    EXPECT_FALSE(testing_support::anySkipped(results));
+    EXPECT_EQ(_modesSeen.size(), 3u);
+    const auto counts = CaptureTally::get().counts();
+    EXPECT_EQ(counts.replayed, 2u);
+    EXPECT_EQ(counts.declined, 1u);
+    EXPECT_EQ(counts.failed, 0u);
+    EXPECT_EQ(recordedProperty("graph_capture_global"), "replayed");
+    EXPECT_EQ(recordedProperty("graph_capture_thread_local"), "replayed");
+    EXPECT_EQ(recordedProperty("graph_capture_relaxed"), "declined");
+    EXPECT_EQ(_verifiers, std::vector<Verifier>{GetParam().verifier});
+}
+
+TEST_P(TestBundleHarnessCapture, FirstExecuteThreadLocalCaptureFailureFailsAndKeepsTheVerdict)
+{
+    ::testing::TestPartResultArray results;
+    runFirstExecuteWithFault(hipStreamCaptureModeThreadLocal, Replay::FAILS, &results);
+
+    EXPECT_TRUE(testing_support::anyFailed(results));
+    EXPECT_FALSE(testing_support::anySkipped(results));
+    EXPECT_NE(testing_support::allMessages(results).find(
+                  std::string("graph capture failed: first execute, ThreadLocal: ") + FAILED_STEP),
+              std::string::npos)
+        << testing_support::allMessages(results);
+    EXPECT_EQ(_modesSeen.size(), 3u) << "a failed capture must not stop the other modes";
+    const auto counts = CaptureTally::get().counts();
+    EXPECT_EQ(counts.failed, 1u);
+    EXPECT_EQ(counts.replayed, 2u);
+    EXPECT_EQ(recordedProperty("graph_capture_global"), "replayed");
+    EXPECT_EQ(recordedProperty("graph_capture_thread_local"), "failed");
+    EXPECT_EQ(recordedProperty("graph_capture_relaxed"), "replayed");
+    EXPECT_EQ(_verifiers, std::vector<Verifier>{GetParam().verifier});
+}
+
+TEST_P(TestBundleHarnessCapture, FirstExecuteRelaxedCaptureFailureFailsAndKeepsTheVerdict)
+{
+    ::testing::TestPartResultArray results;
+    runFirstExecuteWithFault(hipStreamCaptureModeRelaxed, Replay::FAILS, &results);
+
+    EXPECT_TRUE(testing_support::anyFailed(results));
+    EXPECT_FALSE(testing_support::anySkipped(results));
+    EXPECT_NE(testing_support::allMessages(results).find(
+                  std::string("graph capture failed: first execute, Relaxed: ") + FAILED_STEP),
+              std::string::npos)
+        << testing_support::allMessages(results);
+    EXPECT_EQ(_modesSeen.size(), 3u);
+    const auto counts = CaptureTally::get().counts();
+    EXPECT_EQ(counts.failed, 1u);
+    EXPECT_EQ(counts.replayed, 2u);
+    EXPECT_EQ(recordedProperty("graph_capture_global"), "replayed");
+    EXPECT_EQ(recordedProperty("graph_capture_thread_local"), "replayed");
+    EXPECT_EQ(recordedProperty("graph_capture_relaxed"), "failed");
+    EXPECT_EQ(_verifiers, std::vector<Verifier>{GetParam().verifier});
+}
+
+// A throw from the runner in a later mode must not reach TestBody()'s catch, which would
+// replace the verified PASS the Global-mode capture decided with a harness failure.
+TEST_P(TestBundleHarnessCapture, FirstExecuteThreadLocalThrowFailsWithoutEscapingTheVerdict)
+{
+    ::testing::TestPartResultArray results;
+    runFirstExecuteWithFault(hipStreamCaptureModeThreadLocal, Replay::THROWS, &results);
+
+    EXPECT_TRUE(testing_support::anyFailed(results));
+    EXPECT_FALSE(testing_support::anySkipped(results));
+    EXPECT_NE(testing_support::allMessages(results).find(
+                  "graph capture failed: first execute, ThreadLocal: "
+                  "hipStreamBeginCapture exploded"),
+              std::string::npos)
+        << testing_support::allMessages(results);
+    EXPECT_EQ(_modesSeen.size(), 3u) << "a throwing capture must not stop the other modes";
+    const auto counts = CaptureTally::get().counts();
+    EXPECT_EQ(counts.failed, 1u);
+    EXPECT_EQ(counts.replayed, 2u);
+    EXPECT_EQ(recordedProperty("graph_capture_global"), "replayed");
+    EXPECT_EQ(recordedProperty("graph_capture_thread_local"), "failed");
+    EXPECT_EQ(recordedProperty("graph_capture_relaxed"), "replayed");
+    EXPECT_EQ(_verifiers, std::vector<Verifier>{GetParam().verifier});
+}
+
+TEST_P(TestBundleHarnessCapture, FirstExecuteRelaxedThrowFailsWithoutEscapingTheVerdict)
+{
+    ::testing::TestPartResultArray results;
+    runFirstExecuteWithFault(hipStreamCaptureModeRelaxed, Replay::THROWS, &results);
+
+    EXPECT_TRUE(testing_support::anyFailed(results));
+    EXPECT_FALSE(testing_support::anySkipped(results));
+    EXPECT_NE(
+        testing_support::allMessages(results).find("graph capture failed: first execute, Relaxed: "
+                                                   "hipStreamBeginCapture exploded"),
+        std::string::npos)
+        << testing_support::allMessages(results);
+    EXPECT_EQ(_modesSeen.size(), 3u);
+    const auto counts = CaptureTally::get().counts();
+    EXPECT_EQ(counts.failed, 1u);
+    EXPECT_EQ(counts.replayed, 2u);
+    EXPECT_EQ(recordedProperty("graph_capture_global"), "replayed");
+    EXPECT_EQ(recordedProperty("graph_capture_thread_local"), "replayed");
+    EXPECT_EQ(recordedProperty("graph_capture_relaxed"), "failed");
+    EXPECT_EQ(_verifiers, std::vector<Verifier>{GetParam().verifier});
+}
+
+// The fresh plan of a later mode is built after the Global verdict, and a build that
+// fails there fails that mode's capture without running it.
+TEST_P(TestBundleHarnessCapture, FirstExecuteThreadLocalBuildFailureFailsAndSkipsItsCapture)
+{
+    ::testing::TestPartResultArray results;
+    runFirstExecuteWithBuildFailure(2, &results);
+
+    EXPECT_TRUE(testing_support::anyFailed(results));
+    EXPECT_FALSE(testing_support::anySkipped(results));
+    EXPECT_NE(testing_support::allMessages(results).find(
+                  std::string("building a fresh plan failed: ") + BUILD_FAILURE),
+              std::string::npos)
+        << testing_support::allMessages(results);
+    EXPECT_EQ(_modesSeen,
+              (std::vector<hipStreamCaptureMode>{hipStreamCaptureModeGlobal,
+                                                 hipStreamCaptureModeRelaxed}))
+        << "no capture runs on the plan that failed to build";
+    const auto counts = CaptureTally::get().counts();
+    EXPECT_EQ(counts.failed, 1u);
+    EXPECT_EQ(counts.replayed, 2u);
+    EXPECT_EQ(recordedProperty("graph_capture_global"), "replayed");
+    EXPECT_EQ(recordedProperty("graph_capture_thread_local"), "failed");
+    EXPECT_EQ(recordedProperty("graph_capture_relaxed"), "replayed");
+    EXPECT_EQ(_verifiers, std::vector<Verifier>{GetParam().verifier});
+}
+
+TEST_P(TestBundleHarnessCapture, FirstExecuteRelaxedBuildFailureFailsAndSkipsItsCapture)
+{
+    ::testing::TestPartResultArray results;
+    runFirstExecuteWithBuildFailure(3, &results);
+
+    EXPECT_TRUE(testing_support::anyFailed(results));
+    EXPECT_FALSE(testing_support::anySkipped(results));
+    EXPECT_NE(testing_support::allMessages(results).find(
+                  std::string("building a fresh plan failed: ") + BUILD_FAILURE),
+              std::string::npos)
+        << testing_support::allMessages(results);
+    EXPECT_EQ(_modesSeen,
+              (std::vector<hipStreamCaptureMode>{hipStreamCaptureModeGlobal,
+                                                 hipStreamCaptureModeThreadLocal}));
+    const auto counts = CaptureTally::get().counts();
+    EXPECT_EQ(counts.failed, 1u);
+    EXPECT_EQ(counts.replayed, 2u);
+    EXPECT_EQ(recordedProperty("graph_capture_global"), "replayed");
+    EXPECT_EQ(recordedProperty("graph_capture_thread_local"), "replayed");
+    EXPECT_EQ(recordedProperty("graph_capture_relaxed"), "failed");
+    EXPECT_EQ(_verifiers, std::vector<Verifier>{GetParam().verifier});
 }
 
 INSTANTIATE_TEST_SUITE_P(Oracles,

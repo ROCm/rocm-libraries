@@ -119,15 +119,11 @@ inline void abandonCapture(hipStream_t stream)
 
 /// Whether the free device memory readings taken around execute() show an allocation
 /// or free during capture. Only the first-execute lane measures memory, so this is false
-/// for any other lane whatever the readings are, and false when either reading is
-/// unknown (the call that takes it did not run or did not succeed).
-inline bool allocationObserved(const CaptureSettings& settings,
-                               bool beforeKnown,
-                               bool afterKnown,
-                               size_t freeBefore,
-                               size_t freeAfter)
+/// for any other lane whatever the readings are. captureGraph() fails the capture when
+/// either reading cannot be taken, so both readings are always real here.
+inline bool allocationObserved(const CaptureSettings& settings, size_t freeBefore, size_t freeAfter)
 {
-    return settings.firstExecute && beforeKnown && afterKnown && freeBefore != freeAfter;
+    return settings.firstExecute && freeBefore != freeAfter;
 }
 
 /// Captures one execution of the plan `graph` already built into a HIP graph on the
@@ -192,8 +188,6 @@ inline CaptureResult captureGraph(hipdnn_frontend::graph::Graph& graph,
     size_t freeBefore = 0;
     size_t freeAfter = 0;
     size_t totalMemory = 0;
-    bool memoryBeforeKnown = false;
-    bool memoryAfterKnown = false;
     try
     {
         if(settings.firstExecute)
@@ -201,10 +195,6 @@ inline CaptureResult captureGraph(hipdnn_frontend::graph::Graph& graph,
             if(const auto status = hipMemGetInfo(&freeBefore, &totalMemory); status != hipSuccess)
             {
                 memoryError = detail::hipFailure("hipMemGetInfo", status);
-            }
-            else
-            {
-                memoryBeforeKnown = true;
             }
         }
         if(memoryError.empty())
@@ -220,10 +210,6 @@ inline CaptureResult captureGraph(hipdnn_frontend::graph::Graph& graph,
                    memStatus != hipSuccess)
                 {
                     memoryError = detail::hipFailure("hipMemGetInfo", memStatus);
-                }
-                else
-                {
-                    memoryAfterKnown = true;
                 }
             }
         }
@@ -260,8 +246,7 @@ inline CaptureResult captureGraph(hipdnn_frontend::graph::Graph& graph,
     // object loads in the first execute that needs it and stays loaded, so the check is
     // meaningful for the first capture that loads each code object in the process.
     // A failed hipMemGetInfo fails the capture above rather than skipping the check.
-    const bool allocated
-        = allocationObserved(settings, memoryBeforeKnown, memoryAfterKnown, freeBefore, freeAfter);
+    const bool allocated = allocationObserved(settings, freeBefore, freeAfter);
     const auto annotate = [&](CaptureResult& result) {
         if(allocated)
         {

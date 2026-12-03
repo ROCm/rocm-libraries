@@ -238,7 +238,9 @@ int main(int argc, char** argv) noexcept
                   "three captures run in one process, so the free-memory check is "
                   "meaningful for the first capture that loads each kernel code object "
                   "in the process; the ThreadLocal and Relaxed captures verify "
-                  "capturability and replay. A decline or failure of the Global-mode "
+                  "capturability and replay. This lane does not stage a bundle's "
+                  "start_offsets: bundles that have them are captured on aligned "
+                  "(unstaged) buffers. A decline or failure of the Global-mode "
                   "capture shows as a skipped or failed test. Engines that do not report "
                   "the SUPPORTS_GRAPH_CAPTURE behavior note are skipped. Needs a GPU; "
                   "cannot be combined with --graph-capture or --benchmark.");
@@ -796,7 +798,7 @@ int main(int argc, char** argv) noexcept
                           << captures.failed << ", allocated " << captures.allocated << "\n";
 
                 // A pass that never reached the capture step (an enforcement-level rung,
-                // or a C++ graph test) checks nothing --graph-capture asked for. A run
+                // or a C++ graph test) checks nothing the capture flag asked for. A run
                 // whose passes were all of that kind would otherwise report success
                 // having captured nothing. A run where every test skipped is left
                 // alone: on another architecture an engine-pinned lane skips by design.

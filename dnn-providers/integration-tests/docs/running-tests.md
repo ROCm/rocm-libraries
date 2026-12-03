@@ -256,8 +256,8 @@ build/bin/hipdnn_integration_tests \
 - The test fails with `graph capture failed: …` when a HIP step fails. The
   message names the step and the `hip` error. The harness ends the capture
   before it returns, so the stream is never left capturing.
-- A replay output that differs from the oracle fails the test. The failure is
-  tagged `graph-capture replay`.
+- Under `--graph-capture`, a replay output that differs from the oracle fails
+  the test. The failure is tagged `graph-capture replay`.
 - Only a test that verifies its outputs and reaches the capture step prints a
   `[ CAPTURE ]` line. A pass at an enforcement-level rung (APPLICABLE or
   BUILDABLE) and a skip are not captured, so count the `[ CAPTURE ]` lines.
@@ -324,6 +324,15 @@ build/bin/hipdnn_integration_tests \
   meaningful for the first capture that loads each kernel code object in the
   process. The `ThreadLocal` and `Relaxed` captures verify capturability and
   replay.
+- A replay output that differs from the oracle fails the test. A mismatch in
+  the `Global`-mode capture, which is the verified run, fails as an ordinary
+  verification mismatch, with no capture tag and no `[ CAPTURE ] …: mismatch`
+  line. A mismatch in the `ThreadLocal` or `Relaxed` capture is tagged
+  `graph-capture first-execute replay` and prints `[ CAPTURE ] …: mismatch`.
+- This lane does not stage a bundle's [`start_offsets`](file-formats.md#tensors-that-start-past-an-aligned-address--start_offsets).
+  A bundle that has them is captured on aligned (unstaged) buffers in all three
+  modes, unlike a normal run, which moves those tensors past the aligned
+  address before the engine runs.
 - It cannot be combined with `--graph-capture`: that flag replays an
   already-executed plan, this one captures a freshly built plan. Run the two
   lanes separately. The other conflicts are those of `--graph-capture`.

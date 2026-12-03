@@ -111,7 +111,8 @@ struct ReplayHooks
     /// Puts the output buffers back to the sentinel, in place: a captured graph has
     /// the buffer addresses baked in.
     std::function<void()> resetOutputs;
-    /// Verifies the outputs the replay just wrote. False stops the replays.
+    /// Accepts or rejects the outputs the replay just wrote (the first-execute Global
+    /// capture only records them; its caller compares). False stops the replays.
     std::function<bool()> checkOutputs;
 };
 
