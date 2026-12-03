@@ -225,7 +225,7 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
         builder, Y_UID, nullptr, spec.dtype, &yStrides, &yDims));
 
     std::vector<flatbuffers::Offset<data_objects::Node>> nodes;
-    auto conv = data_objects::CreateConvolutionFwdAttributesDirect(
+    const auto conv = data_objects::CreateConvolutionFwdAttributesDirect(
         builder,
         X_UID,
         W_UID,
@@ -243,7 +243,7 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
                                        conv.Union()));
     if(!spec.noBias)
     {
-        auto bias = biasNode(builder, spec);
+        const auto bias = biasNode(builder, spec);
         nodes.push_back(
             data_objects::CreateNodeDirect(builder,
                                            "bias",
@@ -253,7 +253,7 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
     }
     if(!spec.noActivation)
     {
-        auto activation = activationNode(builder, spec);
+        const auto activation = activationNode(builder, spec);
         nodes.push_back(
             data_objects::CreateNodeDirect(builder,
                                            "activation",
@@ -262,9 +262,9 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
                                            activation.Union()));
     }
 
-    auto name = builder.CreateString("hip_conv_fwd_bias_act_fma_igemm_rdna_test");
-    auto tensorsVector = builder.CreateVector(tensors);
-    auto nodesVector = builder.CreateVector(nodes);
+    const auto name = builder.CreateString("hip_conv_fwd_bias_act_fma_igemm_rdna_test");
+    const auto tensorsVector = builder.CreateVector(tensors);
+    const auto nodesVector = builder.CreateVector(nodes);
     data_objects::GraphBuilder graphBuilder(builder);
     graphBuilder.add_name(name);
     graphBuilder.add_tensors(tensorsVector);
