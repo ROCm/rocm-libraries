@@ -6313,7 +6313,8 @@ namespace TensileLite
                     .size  = {x, y, z},
                     .batch = batchSz,
                     // CU budget hint; 0 = use all CUs.
-                    .num_cus = static_cast<size_t>(problem.getParams().smCountTarget()),
+                    .num_cus            = static_cast<size_t>(problem.getParams().smCountTarget()),
+                    .contention_unknown = problem.getParams().cuContentionUnknown(),
                 };
                 origami::config_t origami_config = {
                     .mt = {static_cast<size_t>(sizeMapping.macroTile.x),

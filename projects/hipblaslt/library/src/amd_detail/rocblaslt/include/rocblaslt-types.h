@@ -685,7 +685,8 @@ struct RocblasltContractionProblem
     // StreamKSettings::streamKTileSchedulingMode. Tri-state:
     //   0 = OFF  (default; SK3 static unless sm_count_target > 0),
     //   1 = ON   (SK4 dynamic per-XCD work-queue on SK5 kernels),
-    //   2 = AUTO (always delegate to origami::streamk::select_hybrid_mode).
+    //   2 = AUTO (always delegate to origami::streamk::select_hybrid_mode;
+    //             sm_count_target <= 0 means contention is unknown).
     // Ignored for non-StreamK=5 solutions.
     int32_t streamk_tile_scheduling_ext = 0;
     // Effective sm_count_target after the (pref > desc > handle)

@@ -299,7 +299,8 @@ TEST(PersistentDataParallelTest, DoesNotRequestPartialWorkspace)
 
 // StreamK5HybridModeTest -- streamK5EffectiveDynamic drives grid sizing and
 // host arg packing. OFF (0, default) is static unless smCountTarget()>0;
-// AUTO (2) always uses origami::streamk::select_hybrid_mode;
+// AUTO (2) always uses origami::streamk::select_hybrid_mode, judging every CU
+// when smCountTarget()<=0;
 // threshold/smCountTarget cases live in origami/tests/test_streamk.cpp.
 
 namespace
@@ -554,9 +555,7 @@ TEST_P(StreamK5AutoOrigamiTest, ResolvesViaOrigamiAndHostPack)
     StreamK5AnalyticalEnv env;
     auto                  problem = makeGemmProblem(param.m, param.n, 64);
     problem.setParams().setStreamKTileSchedulingMode(2);
-    // A non-zero smCountTarget signals a cotenant sharing the device, which is
-    // required for the tiles-per-cu heuristic to engage (see the cotenant gate
-    // in origami::streamk::select_hybrid_mode).
+    // A CU hint of 128 leaves only the tile-count gate in play for these sizes.
     problem.setParams().setSmCountTarget(128);
 
     EXPECT_EQ(env.solution.streamK5EffectiveDynamic(problem, env.device), param.expectDynamic)
@@ -570,7 +569,7 @@ TEST_P(StreamK5AutoOrigamiTest, ResolvesViaOrigamiAndHostPack)
 INSTANTIATE_TEST_SUITE_P(
     StreamK5HybridModeTest,
     StreamK5AutoOrigamiTest,
-    ::testing::Values(StreamK5AutoOrigamiParam{2560, 2560, false, "BelowMinTilesGate"},
+    ::testing::Values(StreamK5AutoOrigamiParam{2304, 2304, false, "BelowMinTilesGate"},
                       StreamK5AutoOrigamiParam{4096, 4096, true, "AboveMinTilesGate"}),
     [](::testing::TestParamInfo<StreamK5AutoOrigamiParam> const& info) {
         return info.param.suffix;
@@ -609,6 +608,35 @@ TEST(StreamK5HybridModeTest, OffWithSmCountTargetEngagesHeuristic)
     EXPECT_EQ(env.solution.streamK5EffectiveDynamic(problemOffLow, env.device),
               env.solution.streamK5EffectiveDynamic(problemAutoLow, env.device))
         << "OFF + smCountTarget>0 must match AUTO heuristic for the same problem";
+}
+
+TEST(StreamK5HybridModeTest, AutoWithoutSmCountTargetJudgesEveryCu)
+{
+    StreamK5AnalyticalEnv env;
+
+    // 400 tiles: dynamic over a 128-CU hint, static over all 256 CUs.
+    auto problemAutoNoTarget = makeGemmProblem(2560, 2560, 64);
+    problemAutoNoTarget.setParams().setStreamKTileSchedulingMode(2);
+    EXPECT_TRUE(problemAutoNoTarget.getParams().cuContentionUnknown());
+    EXPECT_FALSE(env.solution.streamK5EffectiveDynamic(problemAutoNoTarget, env.device))
+        << "AUTO without smCountTarget must judge all 256 CUs (400 / 256 tiles per CU)";
+
+    auto problemAutoWithTarget = problemAutoNoTarget;
+    problemAutoWithTarget.setParams().setSmCountTarget(128);
+    EXPECT_FALSE(problemAutoWithTarget.getParams().cuContentionUnknown());
+    EXPECT_TRUE(env.solution.streamK5EffectiveDynamic(problemAutoWithTarget, env.device))
+        << "AUTO with smCountTarget=128 must judge the hint (400 / 128 tiles per CU)";
+
+    // 1024 tiles clear the floor over all 256 CUs: AUTO goes dynamic without a
+    // hint, OFF stays static and ON is always dynamic.
+    for(auto [mode, expectDynamic] : {std::pair{0, false}, std::pair{1, true}, std::pair{2, true}})
+    {
+        auto problem = makeGemmProblem(4096, 4096, 64);
+        problem.setParams().setStreamKTileSchedulingMode(mode);
+        EXPECT_EQ(problem.getParams().cuContentionUnknown(), mode == 2);
+        EXPECT_EQ(env.solution.streamK5EffectiveDynamic(problem, env.device), expectDynamic)
+            << "mode " << mode << " without smCountTarget";
+    }
 }
 
 // smCountTarget heuristic threshold behavior is covered by origami/tests/test_streamk.cpp.
