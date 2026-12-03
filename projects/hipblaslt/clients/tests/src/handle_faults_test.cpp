@@ -180,15 +180,25 @@ namespace
     // HIPBLASLT_CHECK_NUMERICS=1 the handle owns a third device buffer, which
     // its destructor frees, so that buffer being freed shows that
     // hipblasLtDestroy destroyed the host side of the handle too.
+    // Returns NULL, after recording a failure and releasing what was allocated,
+    // when the handle or its three buffers can't be set up.
     hipblasLtHandle_t createTracked()
     {
         state                    = State{};
         state.active             = true;
         hipblasLtHandle_t handle = nullptr;
-        EXPECT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
-        EXPECT_EQ(state.allocated.size(), 3u)
-            << "expected the Synchronizer, StreamKFlags and check-numerics buffers";
-        return handle;
+        const auto        status = hipblasLtCreate(&handle);
+        if(status == HIPBLAS_STATUS_SUCCESS && state.allocated.size() == 3)
+            return handle;
+        ADD_FAILURE() << "hipblasLtCreate returned " << int(status) << " with "
+                      << state.allocated.size()
+                      << " buffers; expected success with the Synchronizer, StreamKFlags and "
+                         "check-numerics buffers";
+        state.active = false;
+        if(status == HIPBLAS_STATUS_SUCCESS)
+            static_cast<void>(hipblasLtDestroy(handle));
+        releaseLive();
+        return nullptr;
     }
 
     struct CreateCase
@@ -279,6 +289,8 @@ namespace
     TEST(HandleFaults_Destroy, NoFaultFreesEverything)
     {
         hipblasLtHandle_t handle = createTracked();
+        if(handle == nullptr)
+            return;
         arm();
         EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
         EXPECT_TRUE(state.live.empty()) << state.live.size() << " device buffer(s) leaked";
@@ -303,7 +315,9 @@ namespace
     {
         const DestroyCase& c      = GetParam();
         hipblasLtHandle_t  handle = createTracked();
-        void* const        kept   = state.allocated[c.nth - 1];
+        if(handle == nullptr)
+            return;
+        void* const kept = state.allocated[c.nth - 1];
         arm({"hipFree", c.nth, c.error});
         EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_INTERNAL_ERROR);
         EXPECT_EQ(state.injected, 1);
