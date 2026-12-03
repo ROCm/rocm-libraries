@@ -1179,7 +1179,7 @@ TEST(TestSdpaBwdPlanMask, DanglingMaskUidIsNotApplicable)
     CpuReferenceGraphExecutor executor;
     EXPECT_FALSE(executor.isApplicable(graphBuilder.GetBufferPointer(), graphBuilder.GetSize()));
     EXPECT_THROW(executor.execute(graphBuilder.GetBufferPointer(), graphBuilder.GetSize(), {}),
-                 std::out_of_range);
+                 CpuReferenceNotApplicableError);
 }
 
 // The builder takes the mask dtype from the graph: FLOAT and HALF masks and no mask are

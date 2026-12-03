@@ -224,7 +224,7 @@ TEST(TestGpuPointwiseDataTypeParity, ExecutorsFollowTheRuleForEveryModeClass)
 
 // Every mode has a data-type combination the rule accepts. The CPU reference accepts that graph; the
 // GPU reference does exactly when the mode has a kernel.
-TEST(TestPointwiseReferenceParity, EveryModeIsAcceptedByTheCpuAndByTheGpuWhereItHasAKernel)
+TEST(TestPointwiseReferenceParity, EveryModeIsAcceptedByEachExecutorWithAKernel)
 {
     CpuReferenceGraphExecutorAdapter cpuExecutor;
     GpuReferenceGraphExecutor gpuExecutor;
@@ -381,7 +381,7 @@ class TestGpuPointwiseDataTypeParityDevice : public ::testing::TestWithParam<siz
 
 } // namespace
 
-TEST_P(TestGpuPointwiseDataTypeParityDevice, CpuAndGpuAgree)
+TEST_P(TestGpuPointwiseDataTypeParityDevice, ExecutorsAgree)
 {
     const auto& testCase = agreementCases()[GetParam()];
     const std::vector<int64_t> dims = {2, 3, 4, 4};

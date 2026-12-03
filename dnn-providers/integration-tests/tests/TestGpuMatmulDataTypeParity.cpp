@@ -191,7 +191,7 @@ TEST(TestGpuMatmulDataTypeParity, MatmulBothExecutorsFollowRule)
 // The CPU executor accepts a forward MoE grouped matmul graph exactly when the shared rule
 // accepts its data types; the GPU executor has no plan and accepts none. A combination is
 // (token, weight, output, first_token_offset, compute).
-TEST(TestGpuMatmulDataTypeParity, MoeGroupedMatmulCpuFollowsRuleGpuHasNoPlan)
+TEST(TestGpuMatmulDataTypeParity, MoeGroupedMatmulCpuOnlyFollowsRule)
 {
     const auto accepted = expectExecutorsFollowRule(
         {probedTypes(), probedTypes(), probedTypes(), probedRoutingTypes(), probedTypes()},
@@ -215,7 +215,7 @@ TEST(TestGpuMatmulDataTypeParity, MoeGroupedMatmulCpuFollowsRuleGpuHasNoPlan)
 
 // As above for the backward node. A combination is (doutput, token, dweight, first_token_offset,
 // compute).
-TEST(TestGpuMatmulDataTypeParity, MoeGroupedMatmulBwdCpuFollowsRuleGpuHasNoPlan)
+TEST(TestGpuMatmulDataTypeParity, MoeGroupedMatmulBwdCpuOnlyFollowsRule)
 {
     const auto accepted = expectExecutorsFollowRule(
         {probedTypes(), probedTypes(), probedTypes(), probedRoutingTypes(), probedTypes()},
