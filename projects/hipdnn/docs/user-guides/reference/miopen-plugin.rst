@@ -82,7 +82,7 @@ This table lists all operations supported in hipDNN:
    * - Layer Norm Forward (standalone)
      - ``FP16``, ``BFP16``, ``FP32``
      - Packed row-major
-     - Single-node graph¹⁰
+     - Single-node graph¹¹
    * - Pointwise Activation (standalone)
      - ``FP16``, ``FP32``
      - NCHW, NHWC
@@ -95,10 +95,14 @@ This table lists all operations supported in hipDNN:
      - ``FP16``, ``FP32``
      - Any, rank 1-5
      - Single-node graph⁸
+   * - Resample Forward (pooling, standalone)
+     - ``FP16``, ``BFP16``, ``FP32``
+     - NCHW, NHWC, NCDHW, NDHWC
+     - Single-node graph¹⁰
 
 .. note::
 
-  - For annotations ¹ through ⁴ and ⁶ through ¹⁰, see :ref:`operations`.
+  - For annotations ¹ through ⁴ and ⁶ through ¹¹, see :ref:`operations`.
   - For annotation ⁵, see :ref:`detailed` for more information.
 
 .. _detailed:
@@ -160,9 +164,9 @@ Operation notes
 - ⁴ **Batchnorm Training Running Statistics**: Batchnorm training can update running statistics. Supply the previous running mean and variance (read-only inputs), the momentum and the next running mean and variance (write-only outputs). All five must be present together; hipDNN rejects a partial set of running statistics, or running statistics without the momentum, when the graph is built. A momentum given without the running statistics is ignored, as in cuDNN. Training that updates running statistics also requires the saved mean and inverse variance as non-virtual outputs, and so does Batchnorm Training + Activation. Training without running statistics or a fused activation can leave both saved statistics virtual, and then they are not computed, or make both non-virtual outputs; the plugin declines a graph that outputs only one of them.
 - ⁶ **Convolution Backward Output Dimensions**: Convolution Dgrad requires explicit ``dx`` dimensions matching the original forward input tensor. Convolution Wgrad requires explicit ``dw`` dimensions matching the original forward weights tensor. These dimensions aren't inferred from ``dy`` and the other convolution tensors because floor division in the forward spatial formula can make multiple input or kernel shapes map to the same output-gradient shape. Output strides may still be inferred once explicit dimensions are present.
 
-- **Activation Functions (fused)**: Supports ReLU, Clipped ReLU (with configurable upper clip), and CLAMP (with a configurable lower clip and an optional upper clip). Leaky ReLU (non-zero ``relu_lower_clip_slope``), Sigmoid and Tanh are not supported when fused onto a producer op; use a standalone activation node for those.
+- **Activation Functions (fused)**: Supports ReLU, Clipped ReLU (with configurable upper clip), and CLAMP (with a configurable lower clip and an optional upper clip; a batchnorm fusion needs the upper clip, see ReLU Parameters). Leaky ReLU (non-zero ``relu_lower_clip_slope``), Sigmoid and Tanh are not supported when fused onto a producer op; use a standalone activation node for those.
 - **Standalone Activation**: A single-node pointwise graph supports ReLU, Clipped ReLU (configurable upper clip), CLAMP (configurable lower clip and optional upper clip), Leaky ReLU (configurable negative slope), Sigmoid and Tanh.
-- **ReLU Parameters**: An unset ``relu_lower_clip`` is treated as 0, an unset ``relu_upper_clip`` as no upper bound, and an unset ``relu_lower_clip_slope`` or a slope of exactly 0 as no leaky slope, so equivalent encodings select the same MIOpen activation. A non-zero ``relu_lower_clip`` without an upper clip runs as CLAMP with the float maximum as its upper bound, as the hipDNN reference does. Leaky ReLU with a non-zero ``relu_lower_clip`` is not supported.
+- **ReLU Parameters**: An unset ``relu_lower_clip`` is treated as 0, an unset ``relu_upper_clip`` as no upper bound, and an unset ``relu_lower_clip_slope`` or a slope of exactly 0 as no leaky slope, so equivalent encodings select the same MIOpen activation. A non-zero ``relu_lower_clip`` without an upper clip runs as CLAMP with the float maximum as its upper bound, as the hipDNN reference does, in a standalone activation and in a convolution + (bias) + activation fusion. A batchnorm fusion (training, inference and backward) declines it because of `MIOpen issue 16803 <https://github.com/ROCm/rocm-libraries/issues/16803>`_: MIOpen reuses a cached fused batchnorm kernel without comparing the activation clips, so a later graph can run with an earlier graph's clips. Leaky ReLU with a non-zero ``relu_lower_clip`` is not supported.
 - ⁷ **Standalone Binary Elementwise**: A single-node pointwise graph supports ADD, SUB, MUL, MAX and MIN across ranks 3-5, with packed channels-first strides and ``FP16``/``FP32`` datatypes only. ``in_0`` must be the full-shape operand; only ``in_1`` may broadcast per-axis at matching rank, and all three tensors must share one datatype. In-place execution (``out_0`` aliasing an input) isn't supported.
 - ⁸ **Standalone Reduction**: A single-node reduction graph supports ADD, MUL, MIN, MAX, AMAX, AVG, NORM1 and NORM2 with an ``FP32`` compute type. Input and output share one datatype and one rank (1-5), and each output dimension is either 1 (reduced) or equal to the input dimension, with at least one dimension reduced. MUL_NO_ZEROS, ``BFP16``, deterministic reduction (``is_deterministic``) and in-place execution aren't supported; reduction is only available through the default (non-deterministic) engine.
 - ⁹ **Convolution Applicability**: The plugin declines the convolution graphs below. A declined graph falls to another engine, or no engine is found for it. These are limits of the plugin's MIOpen-backed convolution engines, not errors in the graph: for graphs of these kinds MIOpen can return wrong output or fault. The rules are conservative and also decline some graphs MIOpen computes correctly. The data type, layout, packing and size rules apply to the plain Convolution Forward, Dgrad and Wgrad rows; the fused row is subject to the last rule only.
@@ -174,13 +178,14 @@ Operation notes
   - **Size, plain Convolution Dgrad**: ``dy`` and ``dx`` must each have at most 2^31 - 1 elements.
   - **Fused Convolution Forward + (Bias) + Activation**: none of the rules above is applied to its ``x``, ``w`` and ``y``. The graph is declined when the bias operand does not meet the requirements under :ref:`detailed` (dims, channel stride and data type), or when the final activation output does not have the data type of ``x`` and the dims of the convolution output, packed in the same layout as ``x``. An ADD with any other operand, for example a residual of the output's shape, is not treated as a bias and the graph is declined.
 
-- ¹⁰ **Standalone Layer Norm Forward**: A single node with ``FP32`` compute and no shape override.
+- ¹⁰ **Standalone Resample Forward**: A single-node graph supports ``MAXPOOL``, ``AVGPOOL_EXCLUDE_PADDING`` and ``AVGPOOL_INCLUDE_PADDING`` across ranks 4-5, with packed X and Y sharing one datatype and layout, and an ``FP32`` compute type. Padding must be symmetric and smaller than the window, and each spatial input size plus its padding may not exceed INT_MAX (a known MIOpen limitation); unless the padding is all zero, ``MAXPOOL`` needs ``NEG_INF_PAD`` and the average modes need ``ZERO_PAD``. An ``AVGPOOL_INCLUDE_PADDING`` window may hold at most UINT32_MAX positions (a known MIOpen limitation). Y must have the floor-mode output size, and its spatial sizes may not exceed INT_MAX - 127 (a known MIOpen limitation). The index output (``generate_index``) is supported for ``MAXPOOL`` in NCHW/NCDHW only, as ``INT8`` or ``INT32``; with ``INT8`` the input spatial size may not exceed 128, and on ``BFLOAT16`` tensors the padding must be zero (a known MIOpen limitation). The index tensor needs ``generate_index``, Y's dimensions and packed NCHW/NCDHW strides, and must not alias X or Y. On channels-last tensors, graphs whose window, stride, datatype and rank need a per-thread tile above the scratch limit of MIOpen's tiled kernels (about 128 KiB) aren't supported; on channels-first tensors, graphs whose window and stride overflow the tile-size estimate of those kernels aren't supported (a known MIOpen limitation). Pass-by-value and ragged tensors, in-place execution and override-shape graphs aren't supported.
+
+- ¹¹ **Standalone Layer Norm Forward**: A single node with ``FP32`` compute and no shape override.
 
   - ``x``, ``scale``, ``bias``, ``y`` and any stored statistics must share one datatype and be non-virtual, packed row-major tensors (strides on size-1 dims are ignored). Mixed precision and pass-by-value data tensors are not supported.
   - ``scale`` and ``bias`` have the normalized dims of ``x``, optionally preceded by size-1 dims; stored ``mean`` and ``inv_variance`` have its leading dims followed by size-1 dims. Each of ``mean`` and ``inv_variance`` is optional and may be virtual.
   - Epsilon is a single-element pass-by-value scalar within float range, baked into the graph or supplied at run time. In-place execution is not supported: ``y`` and the stored statistics must not share a UID with another tensor, and their buffers must not overlap any other tensor (not checked).
-  - Due to MIOpen limits, 2^22 or more rows (the product of the non-normalized dims) or more than 2^32 − 8192 elements are declined. MIOpen computes the variance as E[x²] − E[x]² without clamping, so rows whose mean is large relative to their spread lose precision. Benchmarking can store another tuning configuration and change rounding, including in the deterministic engine.
-
+  - 2^22 or more rows (the product of the non-normalized dims) or more than 2^32 − 8192 elements are declined (a known MIOpen limitation). MIOpen computes the variance as E[x²] − E[x]² without clamping, so rows whose mean is large relative to their spread lose precision. Benchmarking can store another tuning configuration and change rounding, including in the deterministic engine.
 - **Sparse Support**: All operations only work with dense tensors.
 
 Knobs

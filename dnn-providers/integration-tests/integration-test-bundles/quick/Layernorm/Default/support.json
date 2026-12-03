@@ -1,6 +1,19 @@
 {
   "claims": {
-    "HIP_MLOPS_ENGINE": [
+    "MIOPEN_ENGINE": [
+      {
+        "cases": [
+          "2_2_3_2_2_fp16_ncdhw_normalized_dim_count3_8f0dac",
+          "2_2_3_2_fp32_nchw_normalized_dim_count2_47c149"
+        ],
+        "support": {
+          "gfx90a": [
+            "linux"
+          ]
+        }
+      }
+    ],
+    "hipkernel:LayernormFwd": [
       {
         "cases": [
           "2_2_3_2_2_bfp16_ndhwc_normalized_dim_count4_a2d513",
@@ -35,19 +48,6 @@
             "linux"
           ],
           "gfx950": [
-            "linux"
-          ]
-        }
-      }
-    ],
-    "MIOPEN_ENGINE": [
-      {
-        "cases": [
-          "2_2_3_2_2_fp16_ncdhw_normalized_dim_count3_8f0dac",
-          "2_2_3_2_fp32_nchw_normalized_dim_count2_47c149"
-        ],
-        "support": {
-          "gfx90a": [
             "linux"
           ]
         }
