@@ -4,10 +4,15 @@
 #include <algorithm>
 #include <array>
 #include <complex>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <numeric>
 #include <roc/hostnumerics/tensor.hpp>
+#include <span>
+#include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "detail/layout_analysis.hpp"
