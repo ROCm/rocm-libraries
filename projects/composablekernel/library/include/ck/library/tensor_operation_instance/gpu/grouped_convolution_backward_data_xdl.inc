@@ -1067,10 +1067,6 @@ void add_device_grouped_conv2d_bwd_data_xdl_cshuffle_v1_nhwgk_gkyxc_nhwgc_f32_in
 
 #endif
 
-// Tuned instances (f16, tuned_v1)
-#ifdef CK_ENABLE_FP16
-#endif
-
 } // namespace instance
 } // namespace device
 } // namespace tensor_operation

@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 #include "ck/library/tensor_operation_instance/add_device_operation_instance.hpp"
-#include "ck/library/tensor_operation_instance/gpu/grouped_conv_fwd/device_grouped_conv_fwd_wavelet_xdl_tuned_v1_instance.hpp"
+#include "ck/library/tensor_operation_instance/gpu/grouped_conv_fwd/device_grouped_conv_fwd_wmma_cshufflev3_instance.hpp"
 
 namespace ck {
 namespace tensor_operation {
 namespace device {
 namespace instance {
 
-void add_device_grouped_conv2d_fwd_wavelet_xdl_tuned_v1_nhwgc_gkyxc_nhwgk_f16_instances_part1(
+void add_device_grouped_conv2d_fwd_wmma_cshufflev3_nhwgc_gkyxc_nhwgk_f16_cv_instances(
     std::vector<std::unique_ptr<DeviceGroupedConvFwdMultipleABD<2,
                                                                 NHWGC,
                                                                 GKYXC,
@@ -25,12 +25,23 @@ void add_device_grouped_conv2d_fwd_wavelet_xdl_tuned_v1_nhwgc_gkyxc_nhwgk_f16_in
 {
     add_device_operation_instances(
         instances,
-        device_grouped_conv_fwd_wavelet_xdl_tuned_v1_f16_instances_part1<2,
-                                                                         NHWGC,
-                                                                         GKYXC,
-                                                                         Empty_Tuple,
-                                                                         NHWGK,
-                                                                         ConvFwdDefault>{});
+        device_grouped_conv_fwd_wmma_cshufflev3_instances_part5<2,
+                                                                NHWGC,
+                                                                GKYXC,
+                                                                Empty_Tuple,
+                                                                NHWGK,
+                                                                F16,
+                                                                ConvFwdDefault>{});
+
+    add_device_operation_instances(
+        instances,
+        device_grouped_conv_fwd_wmma_cshufflev3_instances_part7<2,
+                                                                NHWGC,
+                                                                GKYXC,
+                                                                Empty_Tuple,
+                                                                NHWGK,
+                                                                F16,
+                                                                ConvFwdDefault>{});
 }
 
 } // namespace instance
