@@ -109,18 +109,30 @@ void workerSetup(const WorkerArgs& args);
 // Blocking channel I/O for frames. readChannel returns false on EOF or error.
 bool readChannel(uint8_t* p, size_t n);
 bool writeChannel(const uint8_t* p, size_t n);
-// Windows: where the worker loads its DLLs from, in order: its own directory, then <sdk>\bin and
-// <sdk>\lib\llvm\bin for each SDK root (JITKC_ROCM_PATH, ROCM_PATH, HIP_PATH from the environment, then
-// the ROCm path the worker was built against). Empty elsewhere.
-std::vector<std::filesystem::path> workerDllDirectories();
-// Windows: restricts this process's DLL search to the system directories plus workerDllDirectories()
-// (SetDefaultDllDirectories: no PATH, no current directory), then loads each DLL in `names`
-// (comma- or semicolon-separated, e.g. "amd_comgr0713.dll,LLVM-C.dll") that the executable delay-imports
-// (its delay-import table; others are skipped) by absolute path from the first of those
-// directories that has it, so a delay-loaded import binds to that file and never to an older copy
-// elsewhere (System32, PATH). Returns a diagnostic naming the DLL and the directories searched when
-// one is missing. Call first thing in main (jitkc-worker, jitkc). Elsewhere a no-op: on Linux RUNPATH does this.
-std::string loadWorkerLibraries(const char* names);
+// Computes the absolute DLL search directories in priority order:
+//   1. selfDir (DLLs shipped beside the executable win);
+//   2. <sdk>/bin and <sdk>/lib/llvm/bin for each non-empty root in envRoots;
+//   3. each pipe-separated relative path in relativeDirs, resolved against selfDir (relocated installs);
+//   4. each pipe-separated absolute path in defaultDirs (build-time SDK DLL directories).
+// Every returned path is an existing, normalized, absolute directory (never CWD-relative), deduplicated.
+std::vector<std::filesystem::path>
+    resolveWorkerDllDirectories(const std::filesystem::path& selfDir,
+                                const std::vector<std::filesystem::path>& envRoots,
+                                const char* relativeDirs,
+                                const char* defaultDirs);
+// Windows: where this executable loads its DLLs from (resolveWorkerDllDirectories with this
+// executable's directory, JITKC_ROCM_PATH / ROCM_PATH / HIP_PATH from the environment, relativeDirs,
+// and the build-time SDK DLL directories). Empty elsewhere.
+std::vector<std::filesystem::path> workerDllDirectories(const char* relativeDirs = nullptr);
+// Windows: restricts this process's DLL search to the system directories plus
+// workerDllDirectories(relativeDirs) (SetDefaultDllDirectories: no PATH, no current directory), then
+// loads each DLL in `names` (comma- or semicolon-separated, e.g. "amd_comgr0713.dll,LLVM-C.dll") that
+// the executable delay-imports (its delay-import table; others are skipped) by absolute path from the
+// first of those directories that has it, so a delay-loaded import binds to that file and never to an
+// older copy elsewhere (System32, PATH). Returns a diagnostic naming the DLL and the directories
+// searched when one is missing. Call first thing in main (jitkc-worker, jitkc). Elsewhere a no-op: on
+// Linux RUNPATH does this.
+std::string loadWorkerLibraries(const char* names, const char* relativeDirs = nullptr);
 // Ends the worker immediately (no static destructors: state may be corrupt after a recovered error).
 [[noreturn]] void quickExit(int code);
 // Peak resident set of this process in KiB (0 if unknown).

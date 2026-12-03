@@ -79,7 +79,7 @@ if(Python3_FOUND)
   # Linux: readelf / ldd / nm. Windows: llvm-readobj (imports and exports of jitkc.dll).
   set(_readobj)
   if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    find_program(JITKC_LLVM_READOBJ llvm-readobj HINTS ${ROCM_PATH}/lib/llvm/bin ${ROCM_PATH}/llvm/bin)
+    find_program(JITKC_LLVM_READOBJ llvm-readobj HINTS ${_jitkc_llvm_dll_dir} ${ROCM_PATH}/lib/llvm/bin ${ROCM_PATH}/llvm/bin)
     if(JITKC_LLVM_READOBJ)
       set(_readobj --readobj ${JITKC_LLVM_READOBJ})
     endif()
@@ -96,10 +96,23 @@ if(Python3_FOUND)
   set_tests_properties(jitkc_launch_no_hip PROPERTIES LABELS "nogpu" TIMEOUT 300)
 endif()
 
-# Installed jitkc / jitkc-worker carry a RUNPATH and compile with no LD_LIBRARY_PATH.
-jitkc_linux_only_test(jitkc_install_runpath "ELF RUNPATH and LD_LIBRARY_PATH; Windows loads DLLs from the executable's directory"
-                    bash ${_B}/tests/worker/check_install.sh ${CMAKE_BINARY_DIR} ${_K} ${CMAKE_BINARY_DIR}/ctest-install)
-set_tests_properties(jitkc_install_runpath PROPERTIES LABELS "nogpu;worker" TIMEOUT 300)
+# Installed jitkc / jitkc-worker find the SDK's LLVM and comgr with no environment search path:
+# - Linux: ELF RUNPATH, no LD_LIBRARY_PATH (check_install.sh);
+# - Windows: delay-loaded DLLs from executable-relative and build-time dirs, no ROCM_PATH/HIP_PATH/PATH
+#   (check_install_win.py).
+if(WIN32)
+  if(Python3_FOUND)
+    add_test(NAME jitkc_install_dlls
+             COMMAND ${Python3_EXECUTABLE} ${_B}/tests/worker/check_install_win.py
+                     ${CMAKE_COMMAND} ${CMAKE_BINARY_DIR} ${_K} ${CMAKE_BINARY_DIR}/ctest-install
+                     ${JITKC_LLVM_DLL} $<TARGET_FILE:amd_comgr>)
+    set_tests_properties(jitkc_install_dlls PROPERTIES LABELS "nogpu;worker" TIMEOUT 300)
+  endif()
+else()
+  jitkc_linux_only_test(jitkc_install_runpath "ELF RUNPATH and LD_LIBRARY_PATH"
+                      bash ${_B}/tests/worker/check_install.sh ${CMAKE_BINARY_DIR} ${_K} ${CMAKE_BINARY_DIR}/ctest-install)
+  set_tests_properties(jitkc_install_runpath PROPERTIES LABELS "nogpu;worker" TIMEOUT 300)
+endif()
 
 if(JITKC_BUILD_TESTS)
   # Checked int64 arithmetic and f32 -> f16 (src/core/portable_math.h) against the GCC/Clang extensions they replace.
@@ -145,7 +158,7 @@ if(JITKC_BUILD_TESTS)
                                         ${CMAKE_BINARY_DIR}/ctest-cmake-aot ${_ninja})
     set_tests_properties(jitkc_cmake_aot PROPERTIES LABELS "nogpu;slow" TIMEOUT 1800)
   endif()
-  foreach(m faults gating unavailable fds junk cache shared hostdeath equivalence concurrency)
+  foreach(m faults gating unavailable fds junk cache shared hostdeath dll_dirs equivalence concurrency)
     add_test(NAME jitkc_worker_${m} COMMAND jitkc_test_worker ${m} ${_K})
     set_tests_properties(jitkc_worker_${m} PROPERTIES LABELS "nogpu;worker" TIMEOUT 900)
   endforeach()

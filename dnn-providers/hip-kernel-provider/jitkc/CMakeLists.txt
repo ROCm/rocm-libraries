@@ -80,6 +80,7 @@ if(WIN32)
   if(NOT EXISTS "${JITKC_LLVM_DLL}")
     message(FATAL_ERROR "jitkc: ${JITKC_LLVM_LIB} found, but not the DLL it imports, ${JITKC_LLVM_DLL}.")
   endif()
+  get_filename_component(_jitkc_llvm_dll_dir "${JITKC_LLVM_DLL}" DIRECTORY)
   set(_jitkc_llvm_found "${JITKC_LLVM_DLL}")
 endif()
 message(STATUS "jitkc: LLVM ${_jitkc_llvm_found}, comgr ${amd_comgr_DIR}")
@@ -235,10 +236,29 @@ endif()
 #   <prefix>/lib/llvm/lib, comgr in <prefix>/lib). jitkc_set_install_rpath(<target> <install dir>) does
 #   it for any other install directory (the HKP plugin directory).
 # - Windows: the code generator's DLLs, comgr and LLVM-C.dll, are delay-loaded and loaded at start by absolute
-#   path from the executable's directory, then <sdk>\bin and <sdk>\lib\llvm\bin of JITKC_ROCM_PATH / ROCM_PATH /
-#   HIP_PATH / the ROCM_PATH configured here (proc::loadWorkerLibraries), with PATH out of the search.
+#   path (proc::loadWorkerLibraries), with PATH and the current directory out of the search: the executable's
+#   own directory, then <sdk>\bin and <sdk>\lib\llvm\bin of JITKC_ROCM_PATH / ROCM_PATH / HIP_PATH, then
+#   executable-relative SDK directories for relocated installs (recorded by jitkc_set_install_rpath), then the
+#   build-time SDK DLL directories (comgr and LLVM-C.dll may sit in separate stage trees, e.g. TheRock with
+#   -DROCM_PATH=).
 function(jitkc_set_install_rpath target install_dir)
-  if(WIN32 OR APPLE)
+  if(APPLE)
+    return()
+  endif()
+  if(WIN32)
+    # Appends: a target installed to two places (jitkc-worker: <bindir> and the HKP plugin directory) keeps both.
+    get_target_property(_dirs ${target} JITKC_INSTALL_DLL_DIRS)
+    if(NOT _dirs)
+      set(_dirs)
+    endif()
+    foreach(_d "${CMAKE_INSTALL_BINDIR}" "${CMAKE_INSTALL_LIBDIR}/llvm/bin")
+      file(RELATIVE_PATH _rel "/p/${install_dir}" "/p/${_d}")
+      if(NOT _rel STREQUAL "")
+        list(APPEND _dirs "${_rel}")
+      endif()
+    endforeach()
+    list(REMOVE_DUPLICATES _dirs)
+    set_target_properties(${target} PROPERTIES JITKC_INSTALL_DLL_DIRS "${_dirs}")
     return()
   endif()
   # Appends: a target installed to two places (jitkc-worker: <libdir> and the HKP plugin directory) keeps both.
@@ -258,7 +278,9 @@ function(jitkc_set_install_rpath target install_dir)
   set_target_properties(${target} PROPERTIES INSTALL_RPATH "${_rp}" INSTALL_RPATH_USE_LINK_PATH TRUE)
 endfunction()
 if(WIN32)
-  target_compile_definitions(jitkc_client PRIVATE JITKC_DEFAULT_ROCM_PATH="${ROCM_PATH}")
+  # Build-time SDK DLL directories (pipe-separated: '|' is illegal in Windows paths and never splits CMake lists).
+  target_compile_definitions(
+    jitkc_client PRIVATE "JITKC_DEFAULT_DLL_DIRS=\"$<TARGET_FILE_DIR:amd_comgr>|${_jitkc_llvm_dll_dir}\"")
 endif()
 # On Windows, makes an executable that runs the code generator (jitkc-worker, jitkc) load comgr and LLVM-C.dll by
 # absolute path (delay-loaded DLLs, loaded by proc::loadWorkerLibraries first thing in main). comgr's name comes
@@ -272,15 +294,21 @@ function(jitkc_worker_dll_loading target)
     return()
   endif()
   get_filename_component(_llvm_dll "${JITKC_LLVM_DLL}" NAME)
-  target_compile_definitions(${target} PRIVATE "JITKC_WORKER_DLLS=\"$<TARGET_FILE_NAME:amd_comgr>,${_llvm_dll}\"")
+  target_compile_definitions(
+    ${target}
+    PRIVATE "JITKC_WORKER_DLLS=\"$<TARGET_FILE_NAME:amd_comgr>,${_llvm_dll}\""
+            "JITKC_WORKER_REL_DIRS=\"$<JOIN:$<TARGET_PROPERTY:${target},JITKC_INSTALL_DLL_DIRS>,|>\"")
   # Bound at first call, after loadWorkerLibraries has loaded them by absolute path.
   target_link_options(${target} PRIVATE "LINKER:/DELAYLOAD:$<TARGET_FILE_NAME:amd_comgr>"
                                         "LINKER:/DELAYLOAD:${_llvm_dll}")
   target_link_libraries(${target} PRIVATE delayimp)
 endfunction()
 jitkc_worker_dll_loading(jitkc-worker)
-jitkc_set_install_rpath(jitkc-worker "${CMAKE_INSTALL_LIBDIR}")
-
+if(WIN32)
+  jitkc_set_install_rpath(jitkc-worker "${CMAKE_INSTALL_BINDIR}")
+else()
+  jitkc_set_install_rpath(jitkc-worker "${CMAKE_INSTALL_LIBDIR}")
+endif()
 # The command line (target jitkc_cli, program jitkc) compiles through jitkc-worker: beside itself, else
 # <prefix>/<libdir> (installed), else this build's. It links the compiler library only for `jitkc bir`
 # (the front end, in process). On Windows the program and the library (jitkc.exe, jitkc.dll) share a

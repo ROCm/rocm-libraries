@@ -76,7 +76,7 @@ plugin). `JITKC_WORKER_PATH` overrides this.
 | | Linux | Windows |
 |---|---|---|
 | Worker | `jitkc-worker`, in `<prefix>/lib` beside `libjitkc.so` | `jitkc-worker.exe`, in `<prefix>\bin` beside `jitkc.dll` and `jitkc.exe` |
-| Code generator libraries | `libLLVM` and comgr from the ROCm SDK, found through the worker's `RUNPATH`: the SDK directories the build linked against, and `$ORIGIN`-relative directories for an install into the SDK's own prefix | LLVM is linked into the worker statically. comgr (`amd_comgr<version>.dll`) is loaded by absolute path when the worker starts: from the worker's own directory, otherwise from `<sdk>\bin` and `<sdk>\lib\llvm\bin`, where `<sdk>` is `JITKC_ROCM_PATH`, `ROCM_PATH` or `HIP_PATH`, or the SDK the worker was built against |
+| Code generator libraries | `libLLVM` and comgr from the ROCm SDK, found through the worker's `RUNPATH`: the SDK directories the build linked against, and `$ORIGIN`-relative directories for an install into the SDK's own prefix | `LLVM-C.dll` and comgr (`amd_comgr<version>.dll`), delay-loaded and loaded by absolute path at start: from the executable's own directory, `<sdk>\bin` and `<sdk>\lib\llvm\bin` for `JITKC_ROCM_PATH` / `ROCM_PATH` / `HIP_PATH`, executable-relative SDK directories for relocated installs, then the build-time SDK DLL directories |
 
 The worker never searches `PATH` or `LD_LIBRARY_PATH` for these libraries, so an older copy elsewhere on the
 system (for example an `amd_comgr.dll` in `System32`) is never loaded in their place. On Windows, if a DLL is

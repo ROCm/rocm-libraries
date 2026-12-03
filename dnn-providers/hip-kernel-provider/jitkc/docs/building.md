@@ -137,10 +137,11 @@ ninja -C build-kernels && ctest --test-dir build-kernels
   `libLLVM.so` on Linux; comgr keeps its own separate copy of LLVM inside `amd_comgr<version>.dll`. The content
   key names the LLVM by the loaded `LLVM-C.dll`'s PE time stamp and image size.
 - **DLLs.** `jitkc-worker.exe` and `jitkc.exe` delay-load comgr and `LLVM-C.dll` and load them first thing, by
-  absolute path, from their own directory, `<SDK>\bin` and `<SDK>\lib\llvm\bin`. The SDK root comes from
-  `JITKC_ROCM_PATH`, `ROCM_PATH`, `HIP_PATH` or the `ROCM_PATH` the build was configured with. They do not search
-  `PATH`, so an older comgr, or another LLVM install's `LLVM-C.dll`, cannot be picked up. If one reports a missing
-  DLL, check that it is in one of those directories.
+  absolute path, from their own directory, `<SDK>\bin` and `<SDK>\lib\llvm\bin` for `JITKC_ROCM_PATH` /
+  `ROCM_PATH` / `HIP_PATH`, executable-relative SDK directories for relocated installs (`..\lib\llvm\bin`, and
+  from the hipDNN plugin directory `..\..` and `..\..\..\lib\llvm\bin`), and finally the build-time SDK DLL
+  directories. They do not search `PATH` or the current directory, so an older comgr, or another LLVM install's
+  `LLVM-C.dll`, cannot be picked up. If one reports a missing DLL, check that it is in one of those directories.
 - **The driver's comgr.** The AMD driver installs an older `amd_comgr.dll` in `System32`, which Windows searches
   before `PATH`. Executables that compile in process (`jitkc_test_worker`) therefore get the SDK's comgr and
   `LLVM-C.dll` beside them: both copied in a standalone build; inside the hip kernel provider comgr is staged by

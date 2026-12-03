@@ -15,6 +15,7 @@
 //   jitkc_test_worker env         <kernels-dir>   the worker's environment: essentials + JITKC_* (+ JITKC_WORKER_ENV_PASS) only (Linux)
 //   jitkc_test_worker cache       <kernels-dir>   the in-process artifact cache: hits, clear, emit bypass
 //   jitkc_test_worker shared      <kernels-dir>   contexts with the same settings share one pool
+//   jitkc_test_worker dll_dirs    <kernels-dir>   Windows DLL directory resolution: priority, relocated installs, no CWD leak
 //   jitkc_test_worker overhead    <kernels-dir>   start latency, round-trip overhead
 //   jitkc_test_worker all         <kernels-dir>
 //
@@ -1446,6 +1447,160 @@ int testOverhead()
     return 0;
 }
 
+// ---- DLL directory resolution ------------------------------------------------------------------
+
+// Verifies proc::resolveWorkerDllDirectories: priority order (selfDir > envRoots > relativeDirs >
+// defaultDirs), multi-stage defaultDirs (-DROCM_PATH=), relocated SDK and plugin-dir installs,
+// deduplication, and never leaking CWD when defaultDirs or envRoots contain empty/relative paths.
+int testDllDirs()
+{
+    std::printf("== dll_dirs\n");
+    namespace proc = jitkc::worker::proc;
+    const fs::path root
+        = fs::temp_directory_path()
+          / ("jitkc-test-dlldirs-" + std::to_string(proc::currentPid()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const fs::path origCwd = fs::current_path(ec);
+    struct Cleanup
+    {
+        fs::path rootDir;
+        fs::path savedCwd;
+        ~Cleanup()
+        {
+            std::error_code ce;
+            if(!savedCwd.empty())
+            {
+                fs::current_path(savedCwd, ce);
+            }
+            fs::remove_all(rootDir, ce);
+        }
+    };
+    const Cleanup guard{.rootDir = root, .savedCwd = origCwd};
+
+    const fs::path cwdDir = root / "cwd";
+    const fs::path cwdBin = cwdDir / "bin";
+    const fs::path cwdLlvmBin = cwdDir / "lib" / "llvm" / "bin";
+    const fs::path buildBin = root / "build" / "bin";
+    const fs::path comgrStageBin = root / "stage-comgr" / "bin";
+    const fs::path llvmStageBin = root / "stage-llvm" / "lib" / "llvm" / "bin";
+    const fs::path relocPrefix = root / "reloc-sdk";
+    const fs::path relocBin = relocPrefix / "bin";
+    const fs::path relocPlugin = relocBin / "hipdnn_plugins" / "engines";
+    const fs::path relocLlvmBin = relocPrefix / "lib" / "llvm" / "bin";
+    const fs::path envSdk = root / "env-sdk";
+    const fs::path envBin = envSdk / "bin";
+    const fs::path envLlvmBin = envSdk / "lib" / "llvm" / "bin";
+    for(const fs::path& d : {cwdBin,
+                             cwdLlvmBin,
+                             buildBin,
+                             comgrStageBin,
+                             llvmStageBin,
+                             relocPlugin,
+                             relocLlvmBin,
+                             envBin,
+                             envLlvmBin})
+    {
+        fs::create_directories(d);
+    }
+
+    const auto eqList = [](const std::vector<fs::path>& got,
+                           const std::vector<fs::path>& want) -> bool {
+        if(got.size() != want.size())
+        {
+            return false;
+        }
+        std::error_code ce;
+        for(size_t i = 0; i < got.size(); ++i)
+        {
+            if(!got[i].is_absolute() || !fs::equivalent(got[i], want[i], ce))
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    // 1. Empty or relative defaultDirs / empty envRoots never leak CWD even when CWD has bin/.
+    fs::current_path(cwdDir);
+    {
+        const auto got = proc::resolveWorkerDllDirectories(buildBin, {fs::path{}}, "", "");
+        CHECK(eqList(got, {buildBin}), "empty defaultDirs/envRoots leaked CWD (got %zu dirs)", got.size());
+    }
+    {
+        const auto got = proc::resolveWorkerDllDirectories(
+            buildBin, {}, "|", "|bin|lib/llvm/bin");
+        CHECK(eqList(got, {buildBin}), "relative defaultDirs leaked CWD (got %zu dirs)", got.size());
+    }
+
+    // 2. Multi-stage TheRock build (-DROCM_PATH=, separate comgr and llvm stage trees).
+    const std::string stageDefaults = comgrStageBin.string() + "|" + llvmStageBin.string();
+    {
+        const auto got = proc::resolveWorkerDllDirectories(
+            buildBin, {}, "../lib/llvm/bin", stageDefaults.c_str());
+        CHECK(eqList(got, {buildBin, comgrStageBin, llvmStageBin}),
+              "multi-stage defaults mismatch (got %zu dirs)",
+              got.size());
+    }
+
+    // 3. Relocated SDK install (<prefix>/bin): relative ../lib/llvm/bin precedes build-time defaults.
+    {
+        const auto got = proc::resolveWorkerDllDirectories(
+            relocBin, {}, "../lib/llvm/bin", stageDefaults.c_str());
+        CHECK(eqList(got, {relocBin, relocLlvmBin, comgrStageBin, llvmStageBin}),
+              "relocated bin install mismatch (got %zu dirs)",
+              got.size());
+    }
+
+    // 4. Relocated plugin-dir worker (<prefix>/bin/hipdnn_plugins/engines): relative dirs find both.
+    {
+        const auto got = proc::resolveWorkerDllDirectories(
+            relocPlugin,
+            {},
+            "../lib/llvm/bin|../..|../../../lib/llvm/bin",
+            stageDefaults.c_str());
+        CHECK(eqList(got, {relocPlugin, relocBin, relocLlvmBin, comgrStageBin, llvmStageBin}),
+              "relocated plugin-dir worker mismatch (got %zu dirs)",
+              got.size());
+    }
+
+    // 5. Env roots override relative and default dirs; duplicates are collapsed.
+    {
+        const std::string dupDefaults = stageDefaults + "|" + envBin.string();
+        const auto got = proc::resolveWorkerDllDirectories(
+            relocBin,
+            {envSdk, envSdk},
+            "../lib/llvm/bin|../lib/llvm/bin",
+            dupDefaults.c_str());
+        CHECK(eqList(got, {relocBin, envBin, envLlvmBin, relocLlvmBin, comgrStageBin, llvmStageBin}),
+              "env precedence / dedup mismatch (got %zu dirs)",
+              got.size());
+    }
+
+#if defined(_WIN32)
+    // 6. Live workerDllDirectories() returns only existing absolute directories, selfDir first.
+    {
+        const auto live = proc::workerDllDirectories("../lib/llvm/bin");
+        CHECK(!live.empty(), "workerDllDirectories() returned empty on Windows");
+        if(!live.empty())
+        {
+            std::error_code ce;
+            CHECK(fs::equivalent(live[0], gBuildDir, ce),
+                  "workerDllDirectories()[0] is not executable dir: %s",
+                  live[0].string().c_str());
+        }
+        for(const fs::path& d : live)
+        {
+            std::error_code ce;
+            CHECK(d.is_absolute() && fs::is_directory(d, ce),
+                  "workerDllDirectories() returned non-absolute or missing dir: %s",
+                  d.string().c_str());
+        }
+    }
+#endif
+    return 0;
+}
+
 int run(int argc, char** argv)
 {
     if(argc < 3)
@@ -1453,7 +1608,7 @@ int run(int argc, char** argv)
         std::fprintf(stderr,
                      "usage: jitkc_test_worker "
                      "{faults|gating|equivalence|concurrency|unavailable|hostdeath|fds|junk|env|"
-                     "cache|shared|overhead|all} "
+                     "cache|shared|dll_dirs|overhead|all} "
                      "<kernels-dir> [args]\n");
         return 2;
     }
@@ -1508,6 +1663,10 @@ int run(int argc, char** argv)
     if(all || cmd == "shared")
     {
         testShared();
+    }
+    if(all || cmd == "dll_dirs")
+    {
+        testDllDirs();
     }
     if(all || cmd == "hostdeath")
     {

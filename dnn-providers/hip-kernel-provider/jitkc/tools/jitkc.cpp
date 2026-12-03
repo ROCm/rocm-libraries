@@ -2586,11 +2586,16 @@ int runCli(int argc, char** argv)
 #ifndef JITKC_WORKER_DLLS
 #define JITKC_WORKER_DLLS ""
 #endif
+#ifndef JITKC_WORKER_REL_DIRS
+#define JITKC_WORKER_REL_DIRS ""
+#endif
 
 int main(int argc, char** argv)
 {
     // Windows: comgr and LLVM-C.dll, delay-loaded, from the SDK by absolute path (a no-op elsewhere).
-    if(const auto e = jitkc::worker::proc::loadWorkerLibraries(JITKC_WORKER_DLLS); !e.empty())
+    if(const auto e
+       = jitkc::worker::proc::loadWorkerLibraries(JITKC_WORKER_DLLS, JITKC_WORKER_REL_DIRS);
+       !e.empty())
     {
         std::fprintf(stderr, "jitkc: %s\n", e.c_str());
         return 1;

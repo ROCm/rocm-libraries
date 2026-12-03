@@ -535,6 +535,9 @@ ResultMsg handle(const CompileMsg& m, bool armed)
 #ifndef JITKC_WORKER_DLLS
 #define JITKC_WORKER_DLLS ""
 #endif
+#ifndef JITKC_WORKER_REL_DIRS
+#define JITKC_WORKER_REL_DIRS ""
+#endif
 
 namespace
 {
@@ -542,7 +545,8 @@ namespace
 int run(int argc, char** argv)
 {
     // Before anything can touch a delay-loaded DLL (Windows; a no-op elsewhere).
-    if(const auto e = proc::loadWorkerLibraries(JITKC_WORKER_DLLS); !e.empty())
+    if(const auto e = proc::loadWorkerLibraries(JITKC_WORKER_DLLS, JITKC_WORKER_REL_DIRS);
+       !e.empty())
     {
         std::fprintf(stderr, "jitkc-worker: %s\n", e.c_str());
         return 2;
