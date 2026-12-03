@@ -174,7 +174,8 @@ def test_non_power_of_two_store_vector_width_is_rejected(
     sol, out = _derive(gfx1250_iim, assembler, capsys, mi=[16, 16, 128, 1, 1, 12, 4, 2, 2],
                        problem_type_overrides={"DataType": "F4", "DestDataType": "S"},
                        VectorWidthA=6, VectorWidthB=2, StoreVectorWidth=3, SourceSwap=False,
-                       WaveTileContiguousA=True, HalfPLR=1, LDSSegmentBRotate=1)
+                       LDSSegmentInterleave=1, LDSTrInst=False, HalfPLR=1, LDSSegmentBRotate=1)
     assert sol.get("Valid") is False
+    assert sol["_WaveTileContiguousA"] is True
     assert "VectorWidthA 6 is not a power of two" not in out, out
     assert "StoreVectorWidth 3 is not a power of two" in out, out
