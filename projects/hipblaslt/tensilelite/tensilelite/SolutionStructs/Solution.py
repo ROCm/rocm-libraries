@@ -59,10 +59,11 @@ from ..Components.DecouplePGR import pgrLevelsForTensors, ldsBlocksForPgrLevel, 
                                        pgrAutoPairRequested, \
                                        resolvePrefetchGlobalReadSpecialValues
 from ..Components.TDMFuse import TDM_FUSE_GROUPING, TDM_SCALE_TENSORS, tdmBothTensors, \
-                                       tdmGroupingName, tdmKDimStepsInElements, tdmKDimTrackable, tdmLiveScales, \
+                                       tdmGroupingName, tdmKDimTrackable, tdmLiveScales, tdmTailFoldKDimField, \
                                        tdmABShareOneLoad, tdmPairOnEveryWave, \
-                                       tdmPapRejectReason, tdmSeparateABDescriptors, tdmWavePartition, \
-                                       tdmWaveSeparated
+                                       tdmPapRejectReason, tdmScaleSharesDataSet, tdmSeparateABDescriptors, \
+                                       tdmSharedScaleSetActive, tdmFusePaired, \
+                                       tdmWavePartition, tdmWaveSeparated
 from ..Components.NonTemporal import ntBitIgnored, tdmAbsentHints, tdmIgnoredHints
 from ..Common.TypeValidationErrors import ConfigTypeError
 from ..CustomKernels import isCustomKernelConfig, supportsUserSgprKernargPreload, validateCustomPersistentArgs
@@ -943,6 +944,52 @@ def _defaultVectorWidth(regPerElem):
   while vw & (vw - 1):
     vw //= 2
   return vw
+
+
+def tailFoldMixedSets(state):
+  """TDMFuse 1-3 with MX scales seat a scale on a data tensor's descriptor set. Each wave carries one member,
+  so tail folding shrinks that member's own K field by its own step (KernelWriterAssembly.tailFoldMixedSet)."""
+  pt = state["ProblemType"]
+  return bool(pt["MXBlockA"] or pt["MXBlockB"]) and tdmWaveSeparated(state) \
+    and (tdmSharedScaleSetActive(state) or tdmFusePaired(state))
+
+
+def tailFoldable(state):
+  """Tail folding (fixed at codegen) is possible for this kernel; see Solution's tail folding block."""
+  du = state["DepthU"]
+  pt = state["ProblemType"]
+  isMX = bool(pt["MXBlockA"] or pt["MXBlockB"])
+  mixedSets = tailFoldMixedSets(state)
+  elemBytes = {pt["DataType%s" % tc].numBytes() for tc in ("A", "B")}
+  unsupported = (
+    state["NoTailLoop"]                                        # no K tail to fold
+    or not (state["enableTDMA"] and state["enableTDMB"])       # the K dim lives in the TDM descriptor
+    or state["PrefetchGlobalRead"] not in (1, 2)
+    # PGR1 without a NoLoadLoop and without HalfPLR's TDM disable loads one k-tile past K (its TDM kernel does
+    # not assemble on develop either: the last-iteration SrdA/SrdB limit write)
+    or (state["SuppressNoLoadLoop"] and not state["HalfPLR"])
+    or isPersistent(state)                                     # DataParallel / StreamK tiles start mid-K
+    or du & (du - 1) != 0
+    # one wave holds one descriptor per tensor (MX scales fold on the wave-separated sets only)
+    or (not tdmWaveSeparated(state) and (state.get("NumWaves", 1) != 1 or isMX))
+    # separate A/B sets step by their own increments: every-wave pairs (TDMFuse 1-3 without MX), mixed sets
+    or (tdmSeparateABDescriptors(state) and not mixedSets and not tdmPairOnEveryWave(state, "A", "B"))
+    # every live member keeps K in one descriptor field (a dim1 K is not tracked in TDMIterateMode)
+    or any(tdmTailFoldKDimField(state, tc) is None for tc in ("A", "B") + tdmLiveScales(state))
+    or (isMX and (state.get("MXLoadInst") != "TDM"             # the scale K dim lives in its TDM descriptor
+                  or (tdmScaleSharesDataSet(state) and not mixedSets)))
+    or state["ProblemType"]["Sparse"]
+    or state.get("TDMSplit", 0) or state["DirectToVgprA"] or state["DirectToVgprB"]
+    or state.get("UseSubtileImpl", False)
+    or not state["BufferLoad"]                                 # global read increments in VGPRs
+    or pt["SwizzleTensorA"] or pt["SwizzleTensorB"]
+    or pt["UseInitialStridesAB"]                               # runtime (non-unit) K stride
+    # K in dim0 (K-contiguous) or dim1 (NN / NT / TT), unmirrored
+    or any(pt["IndexAssignments%s" % tc][1 if pt["TLU%s" % tc] else 0] != pt["IndexUnroll"]
+           or pt["IndexUnroll"] in pt["MirrorDims%s" % tc] for tc in ("A", "B"))
+    # K dim units of a power-of-2 size: bytes for <= 1-byte types (F8/F6/F4), elements otherwise
+    or any(b > 1 and b not in (2, 4, 8, 16) for b in elemBytes))
+  return not unsupported
 
 
 class Solution(collections.abc.Mapping):
@@ -4526,37 +4573,16 @@ class Solution(collections.abc.Mapping):
     # Tail folding (fixed at codegen): every kernel whose structure allows it folds a K tail into the
     # unroll loop -- ceil(K/DepthU) unroll iterations, TDM zero-fills the partial last k-tile -- and
     # emits no tail loop (NoTailLoop), the way RAP folds (RAP sets its own _TailFolding above). Any
-    # other kernel keeps the tail loop -- this never rejects a kernel. MX scales, sparse metadata and
-    # packed sub-byte types (F4/F6, whose TDM K dim does not step in elements) keep the tail loop.
-    # The K dim step is derived from the TDM address increment (KernelWriterAssembly.tailFoldStepShift),
-    # so A and B must also keep K contiguous at unit stride, unmirrored and unswizzled, with one
-    # power-of-2 element size, and the increments must stay in SGPRs (BufferLoad).
+    # other kernel keeps the tail loop -- this never rejects a kernel. Sparse metadata keeps the tail loop.
+    # A K-contiguous data tensor's K dim step is derived from its TDM address increment
+    # (KernelWriterAssembly.tailFoldTensorShift): K at unit stride, unmirrored and unswizzled, K dim units of
+    # a power-of-2 size (bytes for F8/F6/F4, elements otherwise), increments in SGPRs (BufferLoad). A data
+    # tensor with K in dim1 (NN / NT / TT) counts rows and MX scales count MatrixInstK groups; both step
+    # (GSUC ? 1 : GSU) k-tiles (tailFoldScaleKDim). Members of one descriptor set that step differently
+    # update on their own waves (tailFoldSplitPair, tailFoldMixedSet).
     if not state["ReuseAcrossPersistent"]:
       state.pop("_TailFolding", None)
-      du = state["DepthU"]
-      pt = state["ProblemType"]
-      elemBytes = {pt["DataType%s" % tc].numBytes() for tc in ("A", "B")}
-      unsupported = (
-        state["NoTailLoop"]                                        # no K tail to fold
-        or not (state["enableTDMA"] and state["enableTDMB"])       # the K dim lives in the TDM descriptor
-        or state["PrefetchGlobalRead"] not in (1, 2)
-        # PGR1 without a NoLoadLoop and without HalfPLR's TDM disable loads one k-tile past K
-        or (state["SuppressNoLoadLoop"] and not state["HalfPLR"])
-        or isPersistent(state)                                     # DataParallel / StreamK tiles start mid-K
-        or du & (du - 1) != 0
-        or not tdmWaveSeparated(state) or tdmSeparateABDescriptors(state) or tdmPairOnEveryWave(state, "A", "B")
-        or not tdmKDimTrackable(state, allowIterate=True)          # TDMIterateMode walks dim1, K stays in dim0
-        or not tdmKDimStepsInElements(state, allowIterate=True)    # packed sub-byte F4/F6
-        or state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"] or state["ProblemType"]["Sparse"]
-        or state.get("TDMSplit", 0) or state["DirectToVgprA"] or state["DirectToVgprB"]
-        or state.get("UseSubtileImpl", False)
-        or not state["BufferLoad"]                                 # global read increments in VGPRs
-        or pt["SwizzleTensorA"] or pt["SwizzleTensorB"]
-        or pt["UseInitialStridesAB"]                               # runtime (non-unit) K stride
-        or any(pt["IndexAssignments%s" % tc][0] != pt["IndexUnroll"] or pt["IndexUnroll"] in pt["MirrorDims%s" % tc]
-               for tc in ("A", "B"))
-        or len(elemBytes) != 1 or next(iter(elemBytes)) not in (1, 2, 4, 8, 16))
-      if not unsupported:
+      if tailFoldable(state):
         state["_TailFolding"] = True
         state["NoTailLoop"] = True
 
