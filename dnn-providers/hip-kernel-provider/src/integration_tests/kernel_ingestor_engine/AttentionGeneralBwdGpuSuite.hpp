@@ -690,7 +690,7 @@ protected:
     /// Allocates the buffers and the workspace of the planned @p built.
     void allocate(const GpuCase& c, Built& built)
     {
-        auto& graph = *built.graph;
+        const auto& graph = *built.graph;
         ASSERT_TRUE(ok(graph.get_workspace_size(built.workspaceBytes)));
         if(fullDevice())
         {

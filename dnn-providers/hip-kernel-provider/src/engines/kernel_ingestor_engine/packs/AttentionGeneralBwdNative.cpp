@@ -1035,6 +1035,9 @@ public:
                                               const BoundTokens& bound,
                                               const KernelDefinition& kernel) const override
     {
+        // Mutated only in the MAIN instantiation (if constexpr below), which the PREP
+        // instantiation's misc-const-correctness does not see.
+        // NOLINTNEXTLINE(misc-const-correctness)
         auto graphPlan = graphPlanOf(context);
         const auto expected = general_bwd::tokensFor(graphPlan.plan);
         requireTokens(bound, expected);
