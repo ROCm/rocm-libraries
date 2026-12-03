@@ -260,10 +260,11 @@ The hermetic suite
 changes only logic YAML triggers no TensileLite lane, and the build-wired `--check-all` is scoped to
 the architectures that pull-request builds target. `Component CI: hipBLASLt Logic Corpus`
 ([`component-ci-logic-corpus.yml`](../../../.github/workflows/component-ci-logic-corpus.yml)) closes
-both gaps. It runs on any change under `Tensile/Logic/`, the `TensileLogic` validators, the code
-outside `logic/` that they import to accept or reject an entry (listed in `hipblaslt_logic_corpus`
-in [`component_ci.py`](../../../.github/scripts/component_ci.py), from `SolutionStructs/Problem.py`
-to rocisa's `hardware_caps.hpp`), the corpus test plumbing, or the SolutionUID codec
+both gaps. It runs on any change under `Tensile/Logic/`, the `TensileLogic` validators, every
+module outside `logic/` that they import (listed in `hipblaslt_logic_corpus` in
+[`component_ci.py`](../../../.github/scripts/component_ci.py), plus rocisa's `hardware_caps.hpp`;
+`test_run_tensile_logic_check.py` fails when an import is missing from that list or from the check
+script's), the corpus test plumbing, or the SolutionUID codec
 (`tensilelite/SolutionIdGen.py`), and runs
 `tox -e logic-corpus`: `TensileLogic --check-all --strict-known-bugs`, then
 every `@needs_logic_corpus` test with `HIPBLASLT_REQUIRE_LOGIC_CORPUS=1`. The check covers the

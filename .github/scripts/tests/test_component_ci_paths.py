@@ -53,8 +53,8 @@ class LogicCorpusSelectionTest(unittest.TestCase):
     # Code outside logic/ that TensileLogic --check-all decides with. A change
     # to one can reject or accept logic for an architecture that no
     # pull-request build targets (ROCM-33914). Mirrors the validators in
-    # run_tensile_logic_check.py, which test_run_tensile_logic_check.py checks
-    # against what logic/ imports.
+    # run_tensile_logic_check.py. test_run_tensile_logic_check.py checks both
+    # lists against what logic/ imports, in the logic-corpus lane.
     CHECK_ALL_DEPENDENCIES = [
         "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Validators/"
         "MatrixInstruction.py",
@@ -62,12 +62,17 @@ class LogicCorpusSelectionTest(unittest.TestCase):
         "WorkGroup.py",
         "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Problem.py",
         "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Utilities.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/__init__.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/Architectures.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/Capabilities.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/DataType.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/GlobalParameters.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/MatrixInstructionNaming.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/Parallel.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/Types.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/Utilities.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/ValidParameters.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Toolchain/Validators.py",
         "projects/hipblaslt/tensilelite/tensilelite/CustomKernels.py",
         "projects/hipblaslt/tensilelite/tensilelite/CustomKernels/RuntimeGroup_Cijk_"
         "Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT128x128x64_MI16x16x1_SK_gfx1151.s",

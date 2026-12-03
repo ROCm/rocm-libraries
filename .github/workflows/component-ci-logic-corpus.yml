@@ -62,6 +62,7 @@ jobs:
           # such as tox.ini are included with them.
           sparse-checkout: |
             .github/actions
+            .github/scripts
             cmake
             projects/hipblaslt/library/src/amd_detail/rocblaslt/src/Tensile/Logic
             projects/hipblaslt/scripts

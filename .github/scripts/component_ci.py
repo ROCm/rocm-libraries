@@ -62,23 +62,29 @@ COMPONENTS = {
         "projects/hipblaslt/scripts/run_tensile_logic_check.py",
         "projects/hipblaslt/tensilelite/tensilelite/logic/**",
         "projects/hipblaslt/tensilelite/tensilelite/CustomYamlLoader.py",
-        # What --check-all decides with outside logic/: what logic/ and the two
-        # validators it calls import to accept or reject an entry. Keep in step
-        # with the validators in run_tensile_logic_check.py, which check the
-        # whole corpus when one of these changes. The lane's daily run on
-        # develop covers the rest of what logic/ imports.
+        # What --check-all decides with outside logic/: every module logic/
+        # and the two validators it calls import. Keep in step with the
+        # validators in run_tensile_logic_check.py, which check the whole
+        # corpus when one of these changes; test_run_tensile_logic_check.py
+        # checks both lists against those imports. The lane's daily run on
+        # develop covers what those modules import in turn.
         "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Validators/"
         "MatrixInstruction.py",
         "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Validators/"
         "WorkGroup.py",
         "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Problem.py",
         "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Utilities.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/__init__.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/Architectures.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/Capabilities.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/DataType.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/GlobalParameters.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/MatrixInstructionNaming.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/Parallel.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/Types.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/Utilities.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/ValidParameters.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Toolchain/Validators.py",
         "projects/hipblaslt/tensilelite/tensilelite/CustomKernels.py",
         "projects/hipblaslt/tensilelite/tensilelite/CustomKernels/**",
         "projects/hipblaslt/tensilelite/tensilelite/LibraryIO.py",

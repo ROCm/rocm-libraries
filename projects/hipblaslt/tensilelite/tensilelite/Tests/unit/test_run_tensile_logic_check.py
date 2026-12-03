@@ -14,6 +14,7 @@ before any logic is read.
 
 import ast
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -106,12 +107,17 @@ def test_paths_outside_logic_and_validators_select_nothing(script, project, tmp_
         "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Validators/WorkGroup.py",
         "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Problem.py",
         "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Utilities.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/__init__.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/Architectures.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/Capabilities.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/DataType.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/GlobalParameters.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/MatrixInstructionNaming.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/Parallel.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/Types.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/Utilities.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/ValidParameters.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Toolchain/Validators.py",
         "projects/hipblaslt/tensilelite/tensilelite/CustomKernels.py",
         "projects/hipblaslt/tensilelite/tensilelite/CustomKernels/"
         "RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT128x128x64_MI16x16x1_SK_gfx1151.s",
@@ -126,44 +132,144 @@ def test_a_changed_validator_checks_everything(script, tmp_path, validator):
     assert script._changed_architectures(root, _changed(tmp_path, validator)) is None
 
 
-# Modules logic/ or its validators import that do not decide whether a logic
-# entry passes: print and line-number helpers, the re-exports in Common, and the
-# compiler lookup.
-_NOT_DECIDING = {"Common/__init__.py", "Common/Utilities.py", "Toolchain/Validators.py"}
+_COMPONENT_CI = _SCRIPT.parents[3] / ".github" / "scripts" / "component_ci.py"
 
 
-def _relative_imports(path):
-    pkg = path.parent
-    for node in ast.walk(ast.parse(path.read_text())):
-        if isinstance(node, ast.ImportFrom) and node.level and node.module:
-            base = pkg.parents[node.level - 2] if node.level > 1 else pkg
-            target = base.joinpath(*node.module.split("."))
-            for candidate in (target.with_suffix(".py"), target / "__init__.py"):
-                if candidate.is_file():
-                    yield candidate
+@pytest.fixture(scope="module")
+def component_ci():
+    """.github/scripts/component_ci.py, which decides whether the lane runs."""
+    if not _COMPONENT_CI.is_file():
+        # The logic-corpus lane checks it out and sets this, so it cannot skip there.
+        if os.environ.get("HIPBLASLT_REQUIRE_LOGIC_CORPUS"):
+            pytest.fail(f"{_COMPONENT_CI} is missing")
+        pytest.skip(".github/scripts is not in this tree")
+    sys.path.insert(0, str(_COMPONENT_CI.parent))
+    try:
+        spec = importlib.util.spec_from_file_location("component_ci", _COMPONENT_CI)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(_COMPONENT_CI.parent))
+    return module
 
 
-def test_every_module_logic_decides_with_checks_everything(script, tmp_path):
-    # A new import in logic/ or its validators must either check the whole
-    # corpus or be named in _NOT_DECIDING. component_ci.py's
-    # hipblaslt_logic_corpus paths must list it too, so the lane runs at all.
+def _module_file(package, parts):
+    target = package.joinpath(*parts)
+    for candidate in (target.with_suffix(".py"), target / "__init__.py"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _defines(path, name):
+    for node in ast.parse(path.read_text()).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.name == name:
+                return True
+        elif isinstance(node, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
+                return True
+        elif isinstance(node, ast.AnnAssign):
+            if isinstance(node.target, ast.Name) and node.target.id == name:
+                return True
+    return False
+
+
+def _star_sources(package, init, name):
+    """The modules a package __init__.py star-imports that define name."""
+    parts = list(init.parent.relative_to(package).parts)
+    for node in ast.parse(init.read_text()).body:
+        if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module:
+            if any(alias.name == "*" for alias in node.names):
+                source = _module_file(package, parts + node.module.split("."))
+                if source and _defines(source, name):
+                    yield source
+
+
+def _tensilelite_imports(package, path, text=None):
+    """The TensileLite modules a file imports: relative imports, including
+    `from .. import X`; absolute `tensilelite.` imports; and, for a name taken
+    from a package __init__.py, the module it star-imports that name from."""
+    here = list(path.parent.relative_to(package).parts)
+    for node in ast.walk(ast.parse(path.read_text() if text is None else text)):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                parts = alias.name.split(".")
+                if parts[0] == "tensilelite":
+                    found = _module_file(package, parts[1:])
+                    if found:
+                        yield found
+            continue
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        dotted = node.module.split(".") if node.module else []
+        if node.level:
+            parts = here[: len(here) - (node.level - 1)] + dotted
+        elif dotted and dotted[0] == "tensilelite":
+            parts = dotted[1:]
+        else:
+            continue
+        found = _module_file(package, parts)
+        for alias in node.names:
+            submodule = _module_file(package, parts + [alias.name]) if alias.name != "*" else None
+            if submodule:
+                yield submodule
+                continue
+            # A name defined in, or re-exported by, the module itself.
+            if found:
+                yield found
+                if found.name == "__init__.py" and alias.name != "*":
+                    yield from _star_sources(package, found, alias.name)
+
+
+def test_every_module_logic_decides_with_runs_the_lane_and_checks_everything(
+    script, component_ci, tmp_path
+):
+    # A new import in logic/ or its validators must reach both selectors:
+    # component_ci.py must run the lane, and the wrapper must check the whole
+    # corpus. Either alone lets a change to that module skip validation.
     root = _SCRIPT.parents[1]
     package = root / "tensilelite" / "tensilelite"
     sources = sorted((package / "logic").glob("*.py")) + [
         package / "SolutionStructs" / "Validators" / "MatrixInstruction.py",
         package / "SolutionStructs" / "Validators" / "WorkGroup.py",
     ]
-    imported = {p.relative_to(package).as_posix() for s in sources for p in _relative_imports(s)}
-    assert "SolutionStructs/Problem.py" in imported, "the import scan found nothing"
-    unchecked = sorted(
-        rel
-        for rel in imported - _NOT_DECIDING
-        if script._changed_architectures(
-            root, _changed(tmp_path, f"projects/hipblaslt/tensilelite/tensilelite/{rel}")
-        )
-        is not None
+    imported = {
+        p.relative_to(package).as_posix() for s in sources for p in _tensilelite_imports(package, s)
+    }
+    assert {"SolutionStructs/Problem.py", "Common/Utilities.py"} <= imported, imported
+    lane_skipped, wrapper_scoped = [], []
+    for rel in sorted(imported):
+        path = f"projects/hipblaslt/tensilelite/tensilelite/{rel}"
+        if not component_ci.detect_changed_components({path})["hipblaslt_logic_corpus"]:
+            lane_skipped.append(rel)
+        if script._changed_architectures(root, _changed(tmp_path, path)) is not None:
+            wrapper_scoped.append(rel)
+    assert (lane_skipped, wrapper_scoped) == ([], []), (
+        f"Imported by logic/ but missing from component_ci.py's hipblaslt_logic_corpus: "
+        f"{lane_skipped}; missing from run_tensile_logic_check.py's validators: {wrapper_scoped}"
     )
-    assert unchecked == [], f"Imported by logic/ but not checked as validators: {unchecked}"
+
+
+@pytest.mark.parametrize(
+    "importLine,expected",
+    [
+        ("from ..Common.Types import IsaVersion", "Common/Types.py"),
+        ("from .. import Contractions", "Contractions.py"),
+        ("from ..Common import IsaVersion", "Common/Types.py"),
+        ("import tensilelite.Hardware", "Hardware.py"),
+        ("from tensilelite.Hardware import parseDeviceNameToHex", "Hardware.py"),
+        ("from ..Common import elineno", "Common/Utilities.py"),
+    ],
+)
+def test_import_scan_resolves_each_import_form(importLine, expected):
+    package = _SCRIPT.parents[1] / "tensilelite" / "tensilelite"
+    if not (package / expected).is_file():
+        pytest.skip(f"{expected} is not in this tree")
+    # Scanned as if the line sat in a file in logic/; nothing is written there.
+    probe = package / "logic" / "probe.py"
+    found = {p.relative_to(package).as_posix() for p in _tensilelite_imports(package, probe, importLine)}
+    assert expected in found
 
 
 @pytest.mark.parametrize(
