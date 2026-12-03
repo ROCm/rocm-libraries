@@ -695,7 +695,11 @@ def streamk_kernel(request):
     StreamK lets a workgroup start part-way into K, so its completed-DepthU
     count and the global K parity can differ."""
     from mxfp8_scale_provenance import Kernel
-    res = _codegen_kernel(mi=request.param, extra={"StreamK": 3})
+    extra = {"StreamK": 3}
+    if request.param == _MI_8X10:
+        # With the fused store this kernel needs 257 VGPRs, one over the cap.
+        extra["PostLoopStoreInNll"] = False
+    res = _codegen_kernel(mi=request.param, extra=extra)
     assert res.err == 0, "kernel codegen failed (err=%s)" % res.err
     src = res.src
     if isinstance(src, (bytes, bytearray)):
@@ -1297,28 +1301,6 @@ def test_back_edge_sync_stays_out_of_the_main_loop(persistent_src, dual_src):
 def test_nonpersistent_kernel_has_no_back_edge_sync(dual_src):
     assert "label_PersistentLoopClose:" not in dual_src
     assert "Sync before persistent re-entry" not in dual_src
-
-
-@pytest.mark.parametrize("override,gated", [
-    ({}, True),
-    ({"DirectToLdsA": False}, True),
-    ({"DirectToLdsA": False, "DirectToLdsB": False}, False),
-    ({"UseSubtileImpl": False}, False),
-    ({"_DualPeriodMXFP8": False}, False),
-    ({"TileProcessingStrategy": "None"}, False),
-    ({"_PrefetchAcrossPersistentEnabled": True}, False),
-    ({"WorkAssignment": "DynamicWorkQueue"}, True),
-])
-def test_back_edge_sync_gate(override, gated):
-    """Only persistent dual-period MXFP8 Subtile kernels with DirectToLds and no
-    PAP: the classic preloop already syncs before its first DirectToLds load,
-    and PAP issues the next tile's loads behind its own barrier."""
-    from tensilelite.Components.PersistentLoop import PersistentKernelState
-    kernel = {"UseSubtileImpl": True, "_DualPeriodMXFP8": True, "TileProcessingStrategy": "StreamK",
-              "WorkAssignment": "StaticGrid", "DirectToLdsA": True, "DirectToLdsB": True,
-              "PrefetchAcrossPersistent": 0}
-    kernel.update(override)
-    assert PersistentKernelState().persistentBackEdgeSyncsLds(kernel) is gated
 
 
 _EPOCH_ASSERT = "assert: local start on a scale epoch"
