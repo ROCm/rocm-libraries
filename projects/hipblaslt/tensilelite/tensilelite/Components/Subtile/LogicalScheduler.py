@@ -41,7 +41,7 @@ from .ScheduleTypes import (
     LogicalSchedule,
     PartitionSchedule,
 )
-from rocisa.instruction import Instruction, SAddCU32, SSubBU32, SCSelectB32, SCSelectB64, \
+from rocisa.instruction import Instruction, \
     MFMAInstruction, MXMFMAInstruction, VCvtPkF32toBF16, VCvtPkF32toFP16
 
 from ...Common.GlobalParameters import globalParameters
@@ -7796,13 +7796,10 @@ class LogicalScheduler:
                 woven.add(inst)
             return woven
 
-        def _readsScc(inst):
-            # SCC-consuming scalar carry / cond-select ops (s_addc/s_subb/s_cselect):
-            # a gap must not end right before one so an add/addc carry chain is never
-            # split across MFMA gaps. Type-based instead of a class-name substring so a
-            # rename fails loudly. VALU carry (VAddCOU32/VAddCCOU32) reads VCC, not SCC,
-            # and never appears in the pure-SALU store-init units, so it is excluded.
-            return isinstance(inst, (SAddCU32, SSubBU32, SCSelectB32, SCSelectB64))
+        # A gap must not end right before an SCC-consuming carry or select, so an
+        # add/addc chain is never split across MFMA gaps. VALU carries read VCC and
+        # never appear in the pure-SALU store-init units.
+        from .InstructionScheduler import readsSccCarry as _readsScc
 
         def _emitUnit(uidx, woven):
             """Emit units[uidx] (a 'block' drops contiguously; an 'alu' drops one, then
