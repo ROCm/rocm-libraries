@@ -49,9 +49,10 @@ namespace
 {
     // HIP refuses hipMalloc and hipFree while a stream captures in global mode,
     // so both calls fail inside the library and each function must return a
-    // status. Direct hipMalloc and hipFree calls after the library calls decide
-    // whether this runtime refuses them, so a library that hides the failure
-    // cannot skip.
+    // status. The refused destroy keeps the handle, and destroying it again after
+    // the capture frees its memory, so the child exits with nothing allocated.
+    // Direct hipMalloc and hipFree calls after the library calls decide whether
+    // this runtime refuses them, so a library that hides the failure cannot skip.
     void createAndDestroyWhileCapturingAndExit()
     {
         hipblasLtHandle_t handle = nullptr;
@@ -84,18 +85,24 @@ namespace
         const bool otherLeftSet = created != HIPBLAS_STATUS_SUCCESS && other != nullptr;
         if(created == HIPBLAS_STATUS_SUCCESS)
             static_cast<void>(hipblasLtDestroy(other));
+        const auto retried = destroyed == HIPBLAS_STATUS_NOT_SUPPORTED ? hipblasLtDestroy(handle)
+                                                                       : HIPBLAS_STATUS_SUCCESS;
         static_cast<void>(hipStreamDestroy(stream));
         std::fprintf(stderr,
-                     "during capture: hipblasLtCreate returned %d, hipblasLtDestroy returned %d; "
-                     "expected HIPBLAS_STATUS_INTERNAL_ERROR (%d) for both\n",
+                     "during capture: hipblasLtCreate returned %d (expected %d), "
+                     "hipblasLtDestroy returned %d (expected %d); "
+                     "after capture: hipblasLtDestroy returned %d (expected %d)\n",
                      int(created),
+                     int(HIPBLAS_STATUS_INTERNAL_ERROR),
                      int(destroyed),
-                     int(HIPBLAS_STATUS_INTERNAL_ERROR));
+                     int(HIPBLAS_STATUS_NOT_SUPPORTED),
+                     int(retried),
+                     int(HIPBLAS_STATUS_SUCCESS));
 
         if(mallocAllowed || freeAllowed)
             std::exit(kChildCaptureAllowed);
         if(created != HIPBLAS_STATUS_INTERNAL_ERROR || otherLeftSet
-           || destroyed != HIPBLAS_STATUS_INTERNAL_ERROR)
+           || destroyed != HIPBLAS_STATUS_NOT_SUPPORTED || retried != HIPBLAS_STATUS_SUCCESS)
             std::exit(kChildFailed);
         std::exit(kChildReturnedStatus);
     }

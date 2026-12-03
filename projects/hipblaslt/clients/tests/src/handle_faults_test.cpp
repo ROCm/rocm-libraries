@@ -301,16 +301,26 @@ namespace
     {
         const char* name;
         int         nth;
-        hipError_t  error;
+    };
+
+    // Frees are made in this order: Synchronizer, StreamKFlags, then the
+    // check-numerics buffer, which rocblaslt_destroy frees just before it deletes
+    // the handle.
+    const auto kDestroyCases   = ::testing::Values(DestroyCase{"Synchronizer", 1},
+                                                 DestroyCase{"StreamKFlags", 2},
+                                                 DestroyCase{"CheckNumerics", 3});
+    auto       destroyCaseName = [](const ::testing::TestParamInfo<DestroyCase>& info) {
+        return std::string(info.param.name);
     };
 
     class HandleFaults_Destroy_Failed : public ::testing::TestWithParam<DestroyCase>
     {
     };
 
-    // A failed free leaves only that buffer allocated. The other buffer is freed,
-    // and the host side of the handle is destroyed, which frees its
-    // check-numerics buffer. A capture refusal is handled like any other failure.
+    // A free that fails for any reason other than a capture leaves only that
+    // buffer allocated, frees the others, and destroys the handle. The
+    // check-numerics buffer is freed only when the handle is deleted, so it being
+    // gone shows the host side was destroyed.
     TEST_P(HandleFaults_Destroy_Failed, LeavesOnlyThatBufferAndDestroysHandle)
     {
         const DestroyCase& c      = GetParam();
@@ -318,7 +328,7 @@ namespace
         if(handle == nullptr)
             return;
         void* const kept = state.allocated[c.nth - 1];
-        arm({"hipFree", c.nth, c.error});
+        arm({"hipFree", c.nth, hipErrorInvalidValue});
         EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_INTERNAL_ERROR);
         EXPECT_EQ(state.injected, 1);
         EXPECT_EQ(state.live, std::vector<void*>{kept})
@@ -326,14 +336,109 @@ namespace
         releaseLive();
     }
 
-    INSTANTIATE_TEST_SUITE_P(
-        Fault,
-        HandleFaults_Destroy_Failed,
-        ::testing::Values(DestroyCase{"FirstFreeRefused", 1, hipErrorStreamCaptureUnsupported},
-                          DestroyCase{"SecondFreeRefused", 2, hipErrorStreamCaptureUnsupported},
-                          DestroyCase{"FirstFreeInvalid", 1, hipErrorInvalidValue},
-                          DestroyCase{"SecondFreeInvalid", 2, hipErrorInvalidValue}),
-        [](const ::testing::TestParamInfo<DestroyCase>& info) { return info.param.name; });
+    INSTANTIATE_TEST_SUITE_P(Fault, HandleFaults_Destroy_Failed, kDestroyCases, destroyCaseName);
+
+    class HandleFaults_Destroy_Refused : public ::testing::TestWithParam<DestroyCase>
+    {
+    };
+
+    // HIP refuses a free because a stream capture is in progress. The call returns
+    // NOT_SUPPORTED, and the kept handle still owns that buffer and, since it was
+    // not deleted, its check-numerics buffer. Destroying it again frees those
+    // without freeing the others twice: a second hipFree of a freed buffer fails,
+    // which would make the retry fail.
+    TEST_P(HandleFaults_Destroy_Refused, KeepsHandleAndRetryFreesTheRest)
+    {
+        const DestroyCase& c      = GetParam();
+        hipblasLtHandle_t  handle = createTracked();
+        if(handle == nullptr)
+            return;
+        void* const kept = state.allocated[c.nth - 1];
+        arm({"hipFree", c.nth, hipErrorStreamCaptureUnsupported});
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_NOT_SUPPORTED);
+        EXPECT_EQ(state.injected, 1);
+        std::vector<void*> owned{kept};
+        if(kept != state.allocated[2])
+            owned.push_back(state.allocated[2]);
+        EXPECT_EQ(state.live, owned)
+            << "the handle should keep the refused buffer and its check-numerics buffer";
+
+        arm();
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_TRUE(state.live.empty()) << state.live.size() << " device buffer(s) leaked";
+        releaseLive();
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Fault, HandleFaults_Destroy_Refused, kDestroyCases, destroyCaseName);
+
+    // A capture refusal keeps the handle even when another free failed for a
+    // different reason. That other buffer stays allocated and the retry doesn't
+    // touch it again.
+    TEST(HandleFaults_Destroy, RefusalKeepsHandleDespiteAnotherFailure)
+    {
+        hipblasLtHandle_t handle = createTracked();
+        if(handle == nullptr)
+            return;
+        void* const sync = state.allocated[0];
+        void* const sk   = state.allocated[1];
+        arm({"hipFree", 1, hipErrorStreamCaptureUnsupported}, {"hipFree", 2, hipErrorInvalidValue});
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_NOT_SUPPORTED);
+        EXPECT_EQ(state.injected, 2);
+        EXPECT_EQ(state.live, (std::vector<void*>{sync, sk, state.allocated[2]}));
+
+        arm();
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(state.live, std::vector<void*>{sk});
+        releaseLive();
+    }
+
+    // The same refusal from HIP itself, during a real global-mode capture. After
+    // the capture ends, the second destroy must leave nothing allocated, which is
+    // what HandleCreateErrors.smoke_CreateAndDestroyDuringCaptureReturnStatus
+    // relies on under LeakSanitizer.
+    TEST(HandleFaults_Destroy, RealCaptureRefusalKeepsHandle)
+    {
+        hipblasLtHandle_t handle = createTracked();
+        if(handle == nullptr)
+            return;
+        state.active       = false;
+        void*       probe  = nullptr;
+        hipStream_t stream = nullptr;
+        ASSERT_EQ(hipMalloc(&probe, 256), hipSuccess);
+        ASSERT_EQ(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), hipSuccess);
+        ASSERT_EQ(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal), hipSuccess);
+        arm();
+        state.active           = true;
+        const auto destroyed   = hipblasLtDestroy(handle);
+        state.active           = false;
+        const bool freeAllowed = hipFree(probe) == hipSuccess;
+        hipGraph_t graph       = nullptr;
+        static_cast<void>(hipStreamEndCapture(stream, &graph));
+        if(graph != nullptr)
+            static_cast<void>(hipGraphDestroy(graph));
+        static_cast<void>(hipGetLastError());
+        static_cast<void>(hipStreamDestroy(stream));
+        if(!freeAllowed)
+            static_cast<void>(hipFree(probe));
+        if(freeAllowed)
+        {
+            if(destroyed == HIPBLAS_STATUS_NOT_SUPPORTED)
+                static_cast<void>(hipblasLtDestroy(handle));
+            releaseLive();
+            GTEST_SKIP() << "this HIP runtime allows hipFree during global capture";
+        }
+
+        EXPECT_EQ(destroyed, HIPBLAS_STATUS_NOT_SUPPORTED);
+        EXPECT_EQ(state.live, state.allocated) << "HIP should have refused every free";
+        if(destroyed == HIPBLAS_STATUS_NOT_SUPPORTED)
+        {
+            state.active = true;
+            EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+            state.active = false;
+        }
+        EXPECT_TRUE(state.live.empty()) << state.live.size() << " device buffer(s) leaked";
+        releaseLive();
+    }
 } // namespace
 
 int main(int argc, char** argv)

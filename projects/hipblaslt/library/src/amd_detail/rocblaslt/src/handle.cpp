@@ -234,15 +234,13 @@ _rocblaslt_handle::_rocblaslt_handle()
 
 _rocblaslt_handle::~_rocblaslt_handle()
 {
-    if(!check_numerics_flag)
-        return;
+    static_cast<void>(releaseCheckNumerics());
+}
 
-    // The dtor does NOT relaunch a scanner for the unscanned tail: the user's
-    // last.D pointer may already have been hipFree'd, making any kernel launch
-    // a use-after-free.
-    const uint32_t every = check_numerics_scan_every ? check_numerics_scan_every : 1u;
-    const uint32_t call_id_snapshot
-        = check_numerics_call_id.load(std::memory_order_relaxed);
+hipError_t _rocblaslt_handle::releaseCheckNumerics()
+{
+    if(!check_numerics_flag)
+        return hipSuccess;
 
     // Pin the thread to this handle's device: drain runs hipDeviceSynchronize
     // + hipMemcpy on the current device, and the dtor may run on any thread.
@@ -250,27 +248,48 @@ _rocblaslt_handle::~_rocblaslt_handle()
     static_cast<void>(hipGetDevice(&prev_device));
     if(prev_device != device)
         static_cast<void>(hipSetDevice(device));
-    const uint32_t first_nan
-        = hipblaslt_drain_check_numerics_window(check_numerics_flag,
-                                                check_numerics,
-                                                1u,
-                                                call_id_snapshot,
-                                                every,
-                                                check_numerics_scan_from,
-                                                check_numerics_scan_until,
-                                                "handle teardown",
-                                                check_numerics_stop_on_first,
-                                                &check_numerics_short_circuit);
+
+    if(!check_numerics_drained)
+    {
+        check_numerics_drained = true;
+        // The dtor does NOT relaunch a scanner for the unscanned tail: the user's
+        // last.D pointer may already have been hipFree'd, making any kernel launch
+        // a use-after-free.
+        const uint32_t every = check_numerics_scan_every ? check_numerics_scan_every : 1u;
+        const uint32_t call_id_snapshot = check_numerics_call_id.load(std::memory_order_relaxed);
+        const uint32_t first_nan
+            = hipblaslt_drain_check_numerics_window(check_numerics_flag,
+                                                    check_numerics,
+                                                    1u,
+                                                    call_id_snapshot,
+                                                    every,
+                                                    check_numerics_scan_from,
+                                                    check_numerics_scan_until,
+                                                    "handle teardown",
+                                                    check_numerics_stop_on_first,
+                                                    &check_numerics_short_circuit);
+        reportCheckNumericsTail(call_id_snapshot, every, first_nan);
+    }
+
     // Free while this handle's device is current. The flag is device memory.
-    if(check_numerics_flag_host)
-        static_cast<void>(hipHostFree(check_numerics_flag_host));
-    static_cast<void>(hipFree(check_numerics_flag));
-    check_numerics_flag_host     = nullptr;
-    check_numerics_flag_host_dev = nullptr;
-    check_numerics_flag          = nullptr;
+    if(check_numerics_flag_host
+       && hipHostFree(check_numerics_flag_host) != hipErrorStreamCaptureUnsupported)
+    {
+        check_numerics_flag_host     = nullptr;
+        check_numerics_flag_host_dev = nullptr;
+    }
+    const hipError_t e = hipFree(check_numerics_flag);
+    if(e != hipErrorStreamCaptureUnsupported)
+        check_numerics_flag = nullptr;
     if(prev_device != -1 && prev_device != device)
         static_cast<void>(hipSetDevice(prev_device));
+    return e;
+}
 
+void _rocblaslt_handle::reportCheckNumericsTail(uint32_t call_id_snapshot,
+                                                uint32_t every,
+                                                uint32_t first_nan)
+{
     // Tail report: the slice of [scan_from..min(call_id, scan_until)] that
     // never had a scanner fire. Under STOP_ON_FIRST we report the deliberately
     // skipped post-NaN range instead so the user isn't told to chase calls

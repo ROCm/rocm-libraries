@@ -1172,6 +1172,19 @@ rocblaslt_status rocblaslt_destroy(const rocblaslt_handle handle)
         return rocblaslt_status_invalid_value;
     }
     log_api(__func__, "handle", handle);
+    // HIP refuses hipFree while a stream capture is in progress. The handle then
+    // keeps the check-numerics buffer for a later rocblaslt_destroy, and
+    // hipblasLtDestroy reports NOT_SUPPORTED. Any other failure is returned after
+    // the handle is destroyed.
+    const hipError_t freed = handle->releaseCheckNumerics();
+    if(freed != hipSuccess)
+        log_error(__func__,
+                  "hipFree(check_numerics_flag)",
+                  hipGetErrorString(freed),
+                  "hipError",
+                  int(freed));
+    if(freed == hipErrorStreamCaptureUnsupported)
+        return rocblaslt_status_not_supported;
 // Destruct
 #ifdef HIPBLASLT_USE_ROCROLLER
     if(handle->rocroller_handle)
@@ -1185,7 +1198,8 @@ rocblaslt_status rocblaslt_destroy(const rocblaslt_handle handle)
     {
         return status;
     }
-    return rocblaslt_status_success;
+    return freed == hipSuccess ? rocblaslt_status_success
+                               : get_rocblaslt_status_for_hip_status(freed);
 }
 
 /********************************************************************************

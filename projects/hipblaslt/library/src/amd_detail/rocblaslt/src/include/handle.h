@@ -110,6 +110,14 @@ struct _rocblaslt_handle
     // destructor
     ~_rocblaslt_handle();
 
+    // Drains the check-numerics window once and frees its buffers, returning the
+    // device buffer's hipFree error. When HIP refuses that free because a stream
+    // capture is in progress, the buffer stays with the handle for a later call.
+    hipError_t releaseCheckNumerics();
+
+    // The teardown report for matmul calls the check-numerics scanner skipped.
+    void reportCheckNumericsTail(uint32_t call_id_snapshot, uint32_t every, uint32_t first_nan);
+
     // device id
     int device;
     // device properties
@@ -168,6 +176,7 @@ struct _rocblaslt_handle
     bool                  check_numerics_stop_on_first = false;
     // Sticky bypass for scan_D once any caller observes a NaN.
     std::atomic<bool>     check_numerics_short_circuit{false};
+    bool                  check_numerics_drained = false;
 
     // HIPBLASLT_CHECK_SYNCHRONIZER state, read once in the ctor. See
     // check_synchronizer.hpp for the checker protocol.
