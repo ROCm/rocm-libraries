@@ -463,7 +463,7 @@ rocblas_status rocsolver_lasr_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     auto const nthreads = LASR_MAX_NTHREADS;
     auto const mn = (is_side_left) ? n : m;

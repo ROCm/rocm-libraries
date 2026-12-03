@@ -134,7 +134,7 @@ rocblas_status rocsolver_orgtr_ungtr_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     rocblas_stride strideW = rocblas_stride(n - 1) * n / 2; // number of elements to copy
     rocblas_int ldw = n - 1;

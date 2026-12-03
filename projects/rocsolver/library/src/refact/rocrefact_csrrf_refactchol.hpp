@@ -196,18 +196,18 @@ rocblas_status rocsolver_csrrf_refactchol_template(rocblas_handle handle,
     // check state of rfinfo
     if(!rfinfo->analyzed || rfinfo->analyzed_mode != rocsolver_rfinfo_mode_cholesky
        || rfinfo->mode != rocsolver_rfinfo_mode_cholesky)
-        return rocblas_status_internal_error;
+        throw rocblas_status_internal_error;
 
     hipStream_t stream;
-    ROCBLAS_CHECK(rocblas_get_stream(handle, &stream));
-    ROCSPARSE_CHECK(rocsparse_set_stream(rfinfo->sphandle, stream));
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
+    THROW_IF_ROCSPARSE_ERROR(rocsparse_set_stream(rfinfo->sphandle, stream));
 
     rocblas_int nblocks = (n - 1) / BS2 + 1;
     ROCSOLVER_LAUNCH_KERNEL(rf_ipvec_kernel<T>, dim3(nblocks), dim3(BS2), 0, stream, n, pivQ,
                             (rocblas_int*)work);
 
     // set T to zero
-    HIP_CHECK(hipMemsetAsync((void*)valT, 0, sizeof(T) * nnzT, stream));
+    THROW_IF_HIP_ERROR(hipMemsetAsync((void*)valT, 0, sizeof(T) * nnzT, stream));
 
     // --------------------------------------------------------------
     // copy Q'*A*Q into T
@@ -219,8 +219,9 @@ rocblas_status rocsolver_csrrf_refactchol_template(rocblas_handle handle,
                             pivQ, (rocblas_int*)work, alpha, ptrA, indA, valA, ptrT, indT, valT);
 
     // perform incomplete factorization of T
-    ROCSPARSE_CHECK(rocsparseCall_csric0(rfinfo->sphandle, n, nnzT, rfinfo->descrT, valT, ptrT,
-                                         indT, rfinfo->infoT, rocsparse_solve_policy_auto, work));
+    THROW_IF_ROCSPARSE_ERROR(rocsparseCall_csric0(rfinfo->sphandle, n, nnzT, rfinfo->descrT, valT,
+                                                  ptrT, indT, rfinfo->infoT,
+                                                  rocsparse_solve_policy_auto, work));
 
     return rocblas_status_success;
 }

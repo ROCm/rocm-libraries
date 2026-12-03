@@ -130,7 +130,7 @@ try
     if(size_ipiv > 0)
     {
         hipStream_t stream;
-        rocblas_get_stream(handle, &stream);
+        THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
         rocblas_int blocks = (strideP - 1) / 32 + 1;
         ROCSOLVER_LAUNCH_KERNEL(copy_array_to_ptrs, dim3(blocks, batch_count), dim3(32, 1), 0,

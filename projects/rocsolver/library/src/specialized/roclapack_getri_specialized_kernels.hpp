@@ -196,7 +196,7 @@ rocblas_status getri_run_small(rocblas_handle handle,
     dim3 block(TRTRI_MAX_COLS, 1, 1);
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // instantiate cases to make number of columns n known at compile time
     // this should allow loop unrolling.

@@ -171,7 +171,7 @@ rocblas_status rocsolver_sy2sb_he2hb_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // Symmetrize A if only one triangle is provided.
     if(uplo != rocblas_fill_full)

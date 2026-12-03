@@ -93,7 +93,7 @@ void hermitianize_band(rocblas_handle handle,
         return;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     dim3 block(BS2, BS2 / 4, 1);
     dim3 grid(ceildiv(n, I(block.x)), ceildiv(ku, I(block.y)), batch_count);
@@ -774,7 +774,7 @@ rocblas_status rocsolver_sb2st_hb2st_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     const T zero = 0;
 
@@ -804,7 +804,7 @@ rocblas_status rocsolver_sb2st_hb2st_template(rocblas_handle handle,
 
     if(s_mem_size > props->sharedMemPerBlock)
     {
-        return rocblas_status_internal_error;
+        throw rocblas_status_internal_error;
     }
 
     // Sweep s starts in round r/2 and has ceil( (n - s - 1) / kd ) - 1 tasks,

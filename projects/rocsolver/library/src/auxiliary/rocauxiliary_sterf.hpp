@@ -380,10 +380,10 @@ rocblas_status rocsolver_sterf_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     rocsolver_alg_mode alg_mode;
-    ROCBLAS_CHECK(rocsolver_get_alg_mode(handle, rocsolver_function_sterf, &alg_mode));
+    THROW_IF_ROCBLAS_ERROR(rocsolver_get_alg_mode(handle, rocsolver_function_sterf, &alg_mode));
 
     I blocksReset = (batch_count - 1) / BS1 + 1;
     dim3 gridReset(blocksReset, 1, 1);
@@ -408,20 +408,20 @@ rocblas_status rocsolver_sterf_template(rocblas_handle handle,
         rocsolver_hybrid_storage<T, I, U> hE;
         rocsolver_hybrid_storage<I, I, I*> hInfo;
 
-        ROCBLAS_CHECK(hD.init_async(n, D, shiftD, strideD, batch_count, stream));
-        ROCBLAS_CHECK(hE.init_async(n - 1, E, shiftE, strideE, batch_count, stream));
-        ROCBLAS_CHECK(hInfo.init_async(1, info, 0, 1, batch_count, stream));
-        HIP_CHECK(hipStreamSynchronize(stream));
+        hD.init_async(n, D, shiftD, strideD, batch_count, stream);
+        hE.init_async(n - 1, E, shiftE, strideE, batch_count, stream);
+        hInfo.init_async(1, info, 0, 1, batch_count, stream);
+        THROW_IF_HIP_ERROR(hipStreamSynchronize(stream));
 
         for(I b = 0; b < batch_count; b++)
         {
             run_sterf<T>(n, hD[b], hE[b], hInfo[b], (I*)nullptr, 30 * n, eps, ssfmin, ssfmax);
         }
 
-        ROCBLAS_CHECK(hD.write_to_device_async(stream));
-        ROCBLAS_CHECK(hE.write_to_device_async(stream));
-        ROCBLAS_CHECK(hInfo.write_to_device_async(stream));
-        HIP_CHECK(hipStreamSynchronize(stream));
+        hD.write_to_device_async(stream);
+        hE.write_to_device_async(stream);
+        hInfo.write_to_device_async(stream);
+        THROW_IF_HIP_ERROR(hipStreamSynchronize(stream));
     }
     else
     {

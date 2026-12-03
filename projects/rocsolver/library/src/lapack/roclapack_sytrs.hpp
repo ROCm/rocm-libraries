@@ -1064,8 +1064,7 @@ rocblas_status rocsolver_sytrs_getMemorySize(rocblas_handle handle,
     if(use_sytrs2<T>(n, nrhs, batch_count))
     {
         size_t size_sytrs2 = 0;
-        ROCBLAS_CHECK(rocsolver_sytrs2_getMemorySize<T, I>(handle, n, nrhs, batch_count, lda, ldb,
-                                                           &size_sytrs2));
+        rocsolver_sytrs2_getMemorySize<T, I>(handle, n, nrhs, batch_count, lda, ldb, &size_sytrs2);
 
         size_work += size_sytrs2;
     }
@@ -1104,7 +1103,7 @@ rocblas_status rocsolver_sytrs_template(rocblas_handle handle,
                     "bc:", batch_count);
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // quick return
     if(n == 0 || nrhs == 0 || batch_count == 0)
@@ -1124,7 +1123,7 @@ rocblas_status rocsolver_sytrs_template(rocblas_handle handle,
         if((work != nullptr) && (size_work > 0))
         {
             int value = 0xFF;
-            HIP_CHECK(hipMemsetAsync(work, value, size_work, stream));
+            THROW_IF_HIP_ERROR(hipMemsetAsync(work, value, size_work, stream));
         }
     }
 #endif

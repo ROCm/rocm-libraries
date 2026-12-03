@@ -147,7 +147,7 @@ rocblas_status rocsolver_csrrf_sumlu_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    ROCBLAS_CHECK(rocblas_get_stream(handle, &stream));
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // quick return with matrix zero
     if(nnzL == n && nnzU == 0)

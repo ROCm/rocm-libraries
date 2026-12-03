@@ -135,7 +135,7 @@ rocblas_status rocsolver_gehd2_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     const I dim = ihi - ilo;
     for(I i = ilo - 1; i < ihi - 1; ++i)

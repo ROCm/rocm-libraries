@@ -90,10 +90,10 @@ void rocsolver_syevd_heevd_getMemorySize(rocblas_handle handle,
     }
 
     rocsolver_alg_mode alg_mode;
-    rocsolver_get_alg_mode(handle, rocsolver_function_sterf, &alg_mode);
+    THROW_IF_ROCBLAS_ERROR(rocsolver_get_alg_mode(handle, rocsolver_function_sterf, &alg_mode));
 
     rocsolver_alg_mode hetrd_mode;
-    rocsolver_get_alg_mode(handle, rocsolver_function_hetrd, &hetrd_mode);
+    THROW_IF_ROCBLAS_ERROR(rocsolver_get_alg_mode(handle, rocsolver_function_hetrd, &hetrd_mode));
 
     size_t unused;
     size_t w11 = 0, w12 = 0, w13 = 0;
@@ -281,10 +281,10 @@ void rocsolver_syevd_heevd_getMemorySize(rocblas_handle handle,
     }
 
     rocsolver_alg_mode alg_mode;
-    rocsolver_get_alg_mode(handle, rocsolver_function_sterf, &alg_mode);
+    THROW_IF_ROCBLAS_ERROR(rocsolver_get_alg_mode(handle, rocsolver_function_sterf, &alg_mode));
 
     rocsolver_alg_mode hetrd_mode;
-    rocsolver_get_alg_mode(handle, rocsolver_function_hetrd, &hetrd_mode);
+    THROW_IF_ROCBLAS_ERROR(rocsolver_get_alg_mode(handle, rocsolver_function_hetrd, &hetrd_mode));
 
     size_t unused;
     size_t w11 = 0, w12 = 0, w13 = 0;
@@ -431,7 +431,7 @@ rocblas_status rocsolver_syevd_heevd_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // size for constants in rocblas calls
     size_t size_scalars;
@@ -457,19 +457,19 @@ rocblas_status rocsolver_syevd_heevd_template(rocblas_handle handle,
             &size_Aband, &size_he2hb_work, &size_V_hb2st, &size_tau_hb2st);
 
         // Memory in `scalars` has already been initialized at this point
-        HIP_CHECK(hipMemsetAsync((void*)work1, 0, size_work1, stream));
-        HIP_CHECK(hipMemsetAsync((void*)work2, 0, size_work2, stream));
-        HIP_CHECK(hipMemsetAsync((void*)work3, 0, size_work3, stream));
-        HIP_CHECK(hipMemsetAsync((void*)tmptau_W, 0, size_tmptau_W, stream));
-        HIP_CHECK(hipMemsetAsync((void*)tau, 0, size_tau, stream));
-        HIP_CHECK(hipMemsetAsync((void*)workArr, 0, size_workArr, stream));
+        THROW_IF_HIP_ERROR(hipMemsetAsync((void*)work1, 0, size_work1, stream));
+        THROW_IF_HIP_ERROR(hipMemsetAsync((void*)work2, 0, size_work2, stream));
+        THROW_IF_HIP_ERROR(hipMemsetAsync((void*)work3, 0, size_work3, stream));
+        THROW_IF_HIP_ERROR(hipMemsetAsync((void*)tmptau_W, 0, size_tmptau_W, stream));
+        THROW_IF_HIP_ERROR(hipMemsetAsync((void*)tau, 0, size_tau, stream));
+        THROW_IF_HIP_ERROR(hipMemsetAsync((void*)workArr, 0, size_workArr, stream));
     }
 
     rocsolver_alg_mode sterf_mode;
-    ROCBLAS_CHECK(rocsolver_get_alg_mode(handle, rocsolver_function_sterf, &sterf_mode));
+    THROW_IF_ROCBLAS_ERROR(rocsolver_get_alg_mode(handle, rocsolver_function_sterf, &sterf_mode));
 
     rocsolver_alg_mode hetrd_mode;
-    ROCBLAS_CHECK(rocsolver_get_alg_mode(handle, rocsolver_function_hetrd, &hetrd_mode));
+    THROW_IF_ROCBLAS_ERROR(rocsolver_get_alg_mode(handle, rocsolver_function_hetrd, &hetrd_mode));
 
     I blocksReset = (batch_count - 1) / BS1 + 1;
     dim3 gridReset(blocksReset, 1, 1);
@@ -532,24 +532,24 @@ rocblas_status rocsolver_syevd_heevd_template(rocblas_handle handle,
 
         // Stage 1: reduce dense Hermitian to band form (he2hb)
         // tau (size n) stores the he2hb Householder scalars; A stores the Householder vectors
-        ROCBLAS_CHECK(rocsolver_sy2sb_he2hb_template<BATCHED, STRIDED, T, I>(
-            handle, uplo, n, kd, nb, // opts
-            A, shiftA, lda, strideA, // A
-            Aband, ldab, strideAband, // Aband
-            tau, n, // tau
-            batch_count, scalars, he2hb_D, he2hb_V, he2hb_W, he2hb_X, he2hb_Z, he2hb_work2,
-            he2hb_workArr));
+        rocsolver_sy2sb_he2hb_template<BATCHED, STRIDED, T, I>(handle, uplo, n, kd, nb, // opts
+                                                               A, shiftA, lda, strideA, // A
+                                                               Aband, ldab, strideAband, // Aband
+                                                               tau, n, // tau
+                                                               batch_count, scalars, he2hb_D,
+                                                               he2hb_V, he2hb_W, he2hb_X, he2hb_Z,
+                                                               he2hb_work2, he2hb_workArr);
 
         // Stage 2: reduce band to tridiagonal form (hb2st)
         // V_hb2st and tau_hb2st store the hb2st Householder data
-        ROCBLAS_CHECK(rocsolver_sb2st_hb2st_template<BATCHED, STRIDED, T, I>(
-            handle, rocblas_fill_lower, n, kd, // opts
-            Aband, 0, ldab, strideAband, // Aband
-            D, strideD, // D
-            E, strideE, // E
-            V_hb2st, ldv_hb2st, strideV_hb2st, // V
-            tau_hb2st, strideTau_hb2st, // tau
-            batch_count));
+        rocsolver_sb2st_hb2st_template<BATCHED, STRIDED, T, I>(handle, rocblas_fill_lower, n,
+                                                               kd, // opts
+                                                               Aband, 0, ldab, strideAband, // Aband
+                                                               D, strideD, // D
+                                                               E, strideE, // E
+                                                               V_hb2st, ldv_hb2st, strideV_hb2st, // V
+                                                               tau_hb2st, strideTau_hb2st, // tau
+                                                               batch_count);
 
         if(sterf_mode == rocsolver_alg_mode_hybrid && evect != rocblas_evect_original)
         {
@@ -589,13 +589,13 @@ rocblas_status rocsolver_syevd_heevd_template(rocblas_handle handle,
 
                 // Back-transform stage 2: apply Q_hb2st to eigenvector matrix (unmtr_hb2st)
                 // C = Q_hb2st * tmptau_W (tmptau_W holds the eigenvectors from stedc)
-                ROCBLAS_CHECK(rocsolver_ormtr_unmtr_hb2st_template<BATCHED, STRIDED, T, T*>(
+                rocsolver_ormtr_unmtr_hb2st_template<BATCHED, STRIDED, T, T*>(
                     handle, rocblas_side_left, rocblas_operation_none, n, n, kd, // opts
                     V_hb2st, 0, ldv_hb2st, strideV_hb2st, // V
                     tau_hb2st, strideTau_hb2st, // tau
                     tmptau_W, 0, ldw, strideW, // W
                     batch_count, max_parallel_2stage, scalars, unmtr_Tr, unmtr_W, unmtr_Z,
-                    unmtr_work, unmtr_workArr));
+                    unmtr_work, unmtr_workArr);
 
                 // Back-transform stage 1: apply Q_he2hb to eigenvector matrix (unmqr)
                 // Q_he2hb is stored in lower part of A (below diagonal kd) and in tau
@@ -628,13 +628,13 @@ rocblas_status rocsolver_syevd_heevd_template(rocblas_handle handle,
                 }
                 else
                 {
-                    ROCBLAS_CHECK(rocsolver_ormqr_unmqr_template<BATCHED, STRIDED, T>(
+                    rocsolver_ormqr_unmqr_template<BATCHED, STRIDED, T>(
                         handle, rocblas_side_left, rocblas_operation_none, n_kd, n, n_kd, // opts
                         A, shiftA + idx2D(kd, 0, lda), lda, strideA, // A
                         tau, n, // tau
                         tmptau_W, idx2D(kd, 0, ldw), ldw, strideW, // W
                         batch_count, scalars, unmqr_AbyxORwork, unmqr_diagORtmptr, unmqr_trfact,
-                        unmqr_workArr));
+                        unmqr_workArr);
                 }
 
                 // copy matrix product into A
@@ -733,7 +733,7 @@ rocblas_status rocsolver_syevd_heevd_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // size for constants in rocblas calls
     size_t size_scalars;
@@ -760,20 +760,20 @@ rocblas_status rocsolver_syevd_heevd_template(rocblas_handle handle,
             &size_workArr, &size_Aband, &size_he2hb_work, &size_V_hb2st, &size_tau_hb2st, &optim_mem);
 
         // Memory in `scalars` has already been initialized at this point
-        HIP_CHECK(hipMemsetAsync((void*)work1, 0, size_work1, stream));
-        HIP_CHECK(hipMemsetAsync((void*)work2, 0, size_work2, stream));
-        HIP_CHECK(hipMemsetAsync((void*)work3, 0, size_work3, stream));
-        HIP_CHECK(hipMemsetAsync((void*)work4, 0, size_work4, stream));
-        HIP_CHECK(hipMemsetAsync((void*)tmptau_W, 0, size_tmptau_W, stream));
-        HIP_CHECK(hipMemsetAsync((void*)tau, 0, size_tau, stream));
-        HIP_CHECK(hipMemsetAsync((void*)workArr, 0, size_workArr, stream));
+        THROW_IF_HIP_ERROR(hipMemsetAsync((void*)work1, 0, size_work1, stream));
+        THROW_IF_HIP_ERROR(hipMemsetAsync((void*)work2, 0, size_work2, stream));
+        THROW_IF_HIP_ERROR(hipMemsetAsync((void*)work3, 0, size_work3, stream));
+        THROW_IF_HIP_ERROR(hipMemsetAsync((void*)work4, 0, size_work4, stream));
+        THROW_IF_HIP_ERROR(hipMemsetAsync((void*)tmptau_W, 0, size_tmptau_W, stream));
+        THROW_IF_HIP_ERROR(hipMemsetAsync((void*)tau, 0, size_tau, stream));
+        THROW_IF_HIP_ERROR(hipMemsetAsync((void*)workArr, 0, size_workArr, stream));
     }
 
     rocsolver_alg_mode sterf_mode;
-    ROCBLAS_CHECK(rocsolver_get_alg_mode(handle, rocsolver_function_sterf, &sterf_mode));
+    THROW_IF_ROCBLAS_ERROR(rocsolver_get_alg_mode(handle, rocsolver_function_sterf, &sterf_mode));
 
     rocsolver_alg_mode hetrd_mode;
-    ROCBLAS_CHECK(rocsolver_get_alg_mode(handle, rocsolver_function_hetrd, &hetrd_mode));
+    THROW_IF_ROCBLAS_ERROR(rocsolver_get_alg_mode(handle, rocsolver_function_hetrd, &hetrd_mode));
 
     I blocksReset = (batch_count - 1) / BS1 + 1;
     dim3 gridReset(blocksReset, 1, 1);
@@ -836,24 +836,24 @@ rocblas_status rocsolver_syevd_heevd_template(rocblas_handle handle,
 
         // Stage 1: reduce dense Hermitian to band form (he2hb)
         // tau (size n) stores the he2hb Householder scalars; A stores the Householder vectors
-        ROCBLAS_CHECK(rocsolver_sy2sb_he2hb_template<BATCHED, STRIDED, T, I>(
-            handle, uplo, n, kd, nb, // opts
-            A, shiftA, lda, strideA, // A
-            Aband, ldab, strideAband, // Aband
-            tau, n, // tau
-            batch_count, scalars, he2hb_D, he2hb_V, he2hb_W, he2hb_X, he2hb_Z, he2hb_work2,
-            he2hb_workArr));
+        rocsolver_sy2sb_he2hb_template<BATCHED, STRIDED, T, I>(handle, uplo, n, kd, nb, // opts
+                                                               A, shiftA, lda, strideA, // A
+                                                               Aband, ldab, strideAband, // Aband
+                                                               tau, n, // tau
+                                                               batch_count, scalars, he2hb_D,
+                                                               he2hb_V, he2hb_W, he2hb_X, he2hb_Z,
+                                                               he2hb_work2, he2hb_workArr);
 
         // Stage 2: reduce band to tridiagonal form (hb2st)
         // V_hb2st and tau_hb2st store the hb2st Householder data
-        ROCBLAS_CHECK(rocsolver_sb2st_hb2st_template<BATCHED, STRIDED, T, I>(
-            handle, rocblas_fill_lower, n, kd, // opts
-            Aband, 0, ldab, strideAband, // Aband
-            D, strideD, // D
-            E, strideE, // E
-            V_hb2st, ldv_hb2st, strideV_hb2st, // V
-            tau_hb2st, strideTau_hb2st, // tau
-            batch_count));
+        rocsolver_sb2st_hb2st_template<BATCHED, STRIDED, T, I>(handle, rocblas_fill_lower, n,
+                                                               kd, // opts
+                                                               Aband, 0, ldab, strideAband, // Aband
+                                                               D, strideD, // D
+                                                               E, strideE, // E
+                                                               V_hb2st, ldv_hb2st, strideV_hb2st, // V
+                                                               tau_hb2st, strideTau_hb2st, // tau
+                                                               batch_count);
 
         if(sterf_mode == rocsolver_alg_mode_hybrid && evect != rocblas_evect_original)
         {
@@ -893,13 +893,13 @@ rocblas_status rocsolver_syevd_heevd_template(rocblas_handle handle,
 
                 // Back-transform stage 2: apply Q_hb2st to eigenvector matrix (unmtr_hb2st)
                 // C = Q_hb2st * tmptau_W (tmptau_W holds the eigenvectors from stedc)
-                ROCBLAS_CHECK(rocsolver_ormtr_unmtr_hb2st_template<BATCHED, STRIDED, T, T*>(
+                rocsolver_ormtr_unmtr_hb2st_template<BATCHED, STRIDED, T, T*>(
                     handle, rocblas_side_left, rocblas_operation_none, n, n, kd, // opts
                     V_hb2st, I(0), ldv_hb2st, strideV_hb2st, // V
                     tau_hb2st, strideTau_hb2st, // tau
                     tmptau_W, I(0), ldw, strideW, // W
                     batch_count, max_parallel_2stage, scalars, unmtr_Tr, unmtr_W, unmtr_Z,
-                    unmtr_work, unmtr_workArr));
+                    unmtr_work, unmtr_workArr);
 
                 // Back-transform stage 1: apply Q_he2hb to eigenvector matrix (unmqr)
                 // Q_he2hb is stored in lower part of A (below diagonal kd) and in tau
@@ -932,13 +932,13 @@ rocblas_status rocsolver_syevd_heevd_template(rocblas_handle handle,
                 }
                 else
                 {
-                    ROCBLAS_CHECK(rocsolver_ormqr_unmqr_template<BATCHED, STRIDED, T>(
+                    rocsolver_ormqr_unmqr_template<BATCHED, STRIDED, T>(
                         handle, rocblas_side_left, rocblas_operation_none, n_kd, n, n_kd, // opts
                         A, shiftA + idx2D(kd, 0, lda), lda, strideA, // A
                         tau, n, // tau
                         tmptau_W, idx2D(kd, 0, ldw), ldw, strideW, // W
                         batch_count, scalars, unmqr_AbyxORwork, unmqr_diagORtmptr, unmqr_trfact,
-                        unmqr_workArr));
+                        unmqr_workArr);
                 }
 
                 // copy matrix product into A
