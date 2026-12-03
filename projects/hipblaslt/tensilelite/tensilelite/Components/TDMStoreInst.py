@@ -59,10 +59,12 @@ compute type's elements, and tdmStoreLdsBytes reserves the larger of the two sta
 StreamK kernel, thread-linear slots, have their own emitters (emitTDMStorePartialsSetup, emitTDMStorePartialElement,
 emitTDMStorePartialsFlush). Solution sets _TDMStoreWorkspace where tdmStoreWorkspaceBypassReason and
 tdmStoreWorkspaceVectorBypassReason let the block take the workspace writes; elsewhere they keep buffer_store and
-TDMStoreInst stores only D. Resource limits are not a bypass: the staged workspace tile shares the LDS region of the
-D tile, which tdmStoreLdsBytes sizes for the larger of the two, and its descriptor takes SGPRs as the D store's does,
-so a kernel they do not fit is rejected, or fails to generate on an SGPR overflow, as with D alone. The
-MultipleBufferSingleKernel slots and every other workspace write keep buffer_store.
+TDMStoreInst stores only D. The staged workspace tile shares the LDS region of the D tile, which tdmStoreLdsBytes
+sizes for the larger of the two, so the kernel degrades in steps: where the workspace tile does not fit even unpadded,
+Solution leaves the workspace writes on buffer_store and stages D alone, and only a D tile that does not fit rejects the
+kernel. Registers are not a bypass: the workspace descriptor takes SGPRs as the D store's does, so a kernel that runs
+out of SGPRs or VGPRs fails to generate, as with D alone. The MultipleBufferSingleKernel slots and every other
+workspace write keep buffer_store.
 """
 
 from math import log2
@@ -244,8 +246,10 @@ def tdmStoreWorkspaceBypassReason(state):
     final).
 
   The staged workspace tile has D's columns and, in data_size units, D's tile_dim0 before any pad, which
-  tdmStoreRejectReason bounds. LDS and SGPRs are not a bypass: a kernel the staged workspace tile or its descriptor
-  does not fit is rejected, or fails to generate, as with D alone.
+  tdmStoreRejectReason bounds. Solution also keeps the workspace writes on buffer_store when the staged workspace tile
+  does not fit in LDS even unpadded, which leaves D staged alone, so only a D tile that does not fit rejects the
+  kernel. Registers are not a bypass: a kernel the workspace stores do not fit in SGPRs or VGPRs fails to generate, as
+  with D alone.
   """
   if not state["TDMStoreInst"]:
     return "TDMStoreInst is off"
@@ -422,8 +426,8 @@ def tdmStoreWorkspaceLdsPads(state):
   """The pads, in compute-type elements, that Solution may give the staged workspace tile as _TDMStoreWorkspaceLdsPad,
   best first: those of tdmStoreLdsPads for the compute type's elements, which the block stages with the lanes and
   vectors it stages D with. Only a kernel whose TDM block stages a workspace tile at a pitch (_stagesWorkspaceTile)
-  has one. Solution steps the pad down like _TDMStoreLdsPad, and a kernel whose workspace tile does not fit even
-  without a pad is rejected like one whose D tile does not."""
+  has one. Solution steps the pad down like _TDMStoreLdsPad, before it, and where the workspace tile does not fit even
+  without a pad, the workspace writes keep buffer_store and D is staged alone."""
   if not _stagesWorkspaceTile(state):
     return [0]
   return tdmStoreLdsPads(state, int(state["ProblemType"]["ComputeDataType"].numBytes()))

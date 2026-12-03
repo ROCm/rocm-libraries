@@ -7989,8 +7989,9 @@ class Solution(collections.abc.Mapping):
     # rejects a kernel that fits without one. Only TDMStoreInst kernels carry it; readers default it to 0.
     # _TDMStoreWorkspaceLdsPad, the pad of the staged workspace tile, comes from tdmStoreWorkspaceLdsPads, the rule of
     # tdmStoreLdsPads for its elements, and steps down that list first, the same way. The staged D and workspace tiles
-    # share one region, so a kernel whose larger tile does not fit even unpadded is rejected below, whichever tile it
-    # is. Only _TDMStoreWorkspace kernels carry the workspace pad.
+    # share one region sized for the larger, so the kernel degrades in steps: a workspace tile that does not fit even
+    # unpadded leaves the workspace writes on buffer_store and D staged alone, and only a D tile that does not fit
+    # either rejects the kernel below. Only _TDMStoreWorkspace kernels carry the workspace pad.
     state.pop("_TDMStoreLdsPad", None)
     state.pop("_TDMStoreWorkspaceLdsPad", None)
     tdmStorePads = tdmStoreLdsPads(state)
@@ -8008,6 +8009,12 @@ class Solution(collections.abc.Mapping):
       if state["_TDMStoreLdsOffset"] + tdmStoreWorkspaceLdsBytes(state) + ldsAmaxDBytes <= state["MaxLDS"]:
         break
       state["_TDMStoreWorkspaceLdsPad"] = pad
+    if state.get("_TDMStoreWorkspace", False) \
+        and state["_TDMStoreLdsOffset"] + tdmStoreWorkspaceLdsBytes(state) + ldsAmaxDBytes > state["MaxLDS"]:
+      # The staged fp32 workspace tile takes at least the bytes of the D tile, so it degrades first: its writes keep
+      # buffer_store as in a kernel without a workspace, and the D tile is then sized alone, as without one.
+      del state["_TDMStoreWorkspace"]
+      del state["_TDMStoreWorkspaceLdsPad"]
     tdmStoreBytes = tdmStoreLdsBytes(state)
     for pad in tdmStorePads[1:]:
       if state["_TDMStoreLdsOffset"] + tdmStoreBytes + ldsAmaxDBytes <= state["MaxLDS"]:
