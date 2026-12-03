@@ -22,8 +22,12 @@ configure_file(
     @ONLY
 )
 
-# Scalar and layout APIs, including the generic physical-layout descriptor.
-add_library(hostnumerics-core STATIC src/reshape_permutation.cpp)
+# Scalar, layout and Tensor APIs, including the generic physical-layout descriptor.
+add_library(hostnumerics-core STATIC
+    src/reshape_permutation.cpp
+    src/tensor.cpp
+    src/tensor_transformations.cpp
+)
 add_library(roc::hostnumerics-core ALIAS hostnumerics-core)
 target_compile_features(hostnumerics-core PUBLIC cxx_std_20)
 target_link_libraries(hostnumerics-core PRIVATE OpenMP::OpenMP_CXX)
@@ -47,6 +51,7 @@ target_sources(hostnumerics-core
             include/roc/hostnumerics/expected.hpp
             include/roc/hostnumerics/layout.hpp
             include/roc/hostnumerics/reshape_permutation.hpp
+            include/roc/hostnumerics/tensor.hpp
 )
 
 set_target_properties(hostnumerics-core
