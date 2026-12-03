@@ -31,7 +31,7 @@ authored_subpath: rocKE/gfx942_attention_dense
 engine:
   name: hipkernel:Gfx942AttentionDense
   census_name_symbol: GFX942_ATTENTION_DENSE_ENGINE_NAME
-  sdk_version: 1.0.0
+  sdk_version: 1.2.0
   numerical_notes: []
   knobs:
   - block_m

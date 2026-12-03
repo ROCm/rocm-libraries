@@ -515,6 +515,16 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context, const Atten
         }
         return std::nullopt;
     }
+    // The schema these engines declare for a dropout seed and offset passed by value also
+    // admits override-shape graphs; launch arguments are bound from the graph's shapes at
+    // prepare, so those are declined.
+    if(context.graph.getGraph().is_override_shape_enabled())
+    {
+        HIPDNN_PLUGIN_LOG_INFO(declined(arch, "override_shape")
+                               << "the graph enables override shapes, which this engine does "
+                                  "not read");
+        return std::nullopt;
+    }
     const auto& attributes = *attributesPtr;
 
     // --- 2. Operands. Q/K/V/O are the four the shipped ABI has pointers for.

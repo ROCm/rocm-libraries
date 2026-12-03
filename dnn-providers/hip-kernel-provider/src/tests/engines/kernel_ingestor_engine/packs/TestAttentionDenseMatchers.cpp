@@ -501,6 +501,14 @@ TEST_P(TestAttentionDenseMatch, ServesEachDropoutFormWithACandidateOfThatForm)
     EXPECT_EQ(boundDropoutForm(arch(), baseGraph()), int64_t{0});
 }
 
+TEST_P(TestAttentionDenseMatch, DeclinesAnOverrideShapeGraph)
+{
+    auto spec = withPhiloxDropout(baseGraph(), /*byValue=*/true);
+    ASSERT_TRUE(matchGraph(arch(), spec).has_value());
+    spec.overrideShape = true;
+    EXPECT_EQ(loggedDecline(arch(), spec).cause, "override_shape");
+}
+
 TEST_P(TestAttentionDenseMatch, PairsACandidateOnlyWithAGraphOfItsDropoutForm)
 {
     const auto plain = baseGraph();

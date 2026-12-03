@@ -60,6 +60,9 @@ struct FrontendDropout
     int64_t offset = 0x40;
     /// Device tensors (PyTorch-ROCm's placement); host scalars passed by value when false.
     bool onDevice = true;
+    /// Passed by value without a default in the graph, so the plan reads the variant pack at
+    /// each execute (a new seed per training step) instead of the value baked at build.
+    bool valueAtExecute = false;
     /// The hipDNN CPU reference serves Philox dropout only through the dump.
     bool withRngDump = true;
 };
@@ -257,13 +260,25 @@ inline std::shared_ptr<hipdnn_frontend::graph::TensorAttributes>
 }
 
 /// A Philox seed or offset: INT64 [1, 1, 1, 1] on the device, or an INT64 scalar passed by
-/// value at execute (a host pointer in the variant pack, RFC 0016).
-inline std::shared_ptr<hipdnn_frontend::graph::TensorAttributes>
-    philoxTensor(int64_t uid, const std::string& name, int64_t value, bool onDevice)
+/// value (a host pointer in the variant pack, RFC 0016) whose graph default is @p value, or
+/// that has none with @p valueAtExecute.
+inline std::shared_ptr<hipdnn_frontend::graph::TensorAttributes> philoxTensor(
+    int64_t uid, const std::string& name, int64_t value, bool onDevice, bool valueAtExecute = false)
 {
     if(onDevice)
     {
         return packedTensor(uid, name, hipdnn_frontend::DataType::INT64, {1, 1, 1, 1});
+    }
+    if(valueAtExecute)
+    {
+        auto tensor = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
+        tensor->set_uid(uid)
+            .set_name(name)
+            .set_data_type(hipdnn_frontend::DataType::INT64)
+            .set_dim({1, 1, 1, 1})
+            .set_stride({1, 1, 1, 1})
+            .set_as_runtime_parameter();
+        return tensor;
     }
     auto tensor = std::make_shared<hipdnn_frontend::graph::TensorAttributes>(
         value, hipdnn_frontend::graph::ScalarType::RUNTIME_PARAM);
@@ -545,8 +560,10 @@ inline FrontendSdpaGraph buildFrontendSdpaGraph(const FrontendSdpaSpec& spec)
     if(spec.dropout.has_value())
     {
         const auto& dropout = *spec.dropout;
-        result.seed = philoxTensor(SEED_UID, "Seed", dropout.seed, dropout.onDevice);
-        result.offset = philoxTensor(OFFSET_UID, "Offset", dropout.offset, dropout.onDevice);
+        result.seed = philoxTensor(
+            SEED_UID, "Seed", dropout.seed, dropout.onDevice, dropout.valueAtExecute);
+        result.offset = philoxTensor(
+            OFFSET_UID, "Offset", dropout.offset, dropout.onDevice, dropout.valueAtExecute);
         attributes.set_dropout(dropout.probability, result.seed, result.offset);
         if(dropout.withRngDump)
         {
@@ -779,6 +796,11 @@ protected:
         const auto bytes = engineDump.elementSpace() * engineDump.elementSize();
         ASSERT_EQ(bytes, referenceDump.elementSpace() * referenceDump.elementSize());
         referenceDump.fillWithData(engineDump.rawHostData(), bytes);
+        if(_dumpCapture != nullptr)
+        {
+            const auto* first = static_cast<const uint8_t*>(engineDump.rawHostData());
+            _dumpCapture->assign(first, first + bytes);
+        }
     }
 
     /// An RNG dump is the reference's input, not a result: every element 0 or 1, the keep rate
@@ -946,6 +968,8 @@ protected:
     std::string _arch;
     /// The case being verified, for the bundle's lengths, seed and offset.
     const FrontendSdpaGraph* _current = nullptr;
+    /// When set, receives the bytes of the engine's rng_dump.
+    std::vector<uint8_t>* _dumpCapture = nullptr;
     /// No winner record another case measured.
     hipdnn_test_sdk::utilities::ScopedTestCacheDir _cacheDir{
         "flydsl-sdpa-frontend-case", hipdnn_test_sdk::utilities::ScopedTestCacheDir::Scope::TEST};

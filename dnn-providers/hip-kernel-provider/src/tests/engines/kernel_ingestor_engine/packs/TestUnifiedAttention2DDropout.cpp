@@ -231,6 +231,14 @@ TYPED_TEST(TestUnifiedAttention2DDropout, ServesPhiloxGivenByValue)
     EXPECT_EQ(tokenValue(*bound, TypeParam::FORM_TOKEN), 1);
 }
 
+TYPED_TEST(TestUnifiedAttention2DDropout, DeclinesAnOverrideShapeGraph)
+{
+    auto spec = dropoutSpec<TypeParam>(DropoutForm::PHILOX, true);
+    ASSERT_TRUE(TypeParam::match(typename TypeParam::Graph(spec)).has_value());
+    spec.overrideShape = true;
+    EXPECT_FALSE(TypeParam::match(typename TypeParam::Graph(spec)).has_value());
+}
+
 TYPED_TEST(TestUnifiedAttention2DDropout, ServesAnExplicitMask)
 {
     const typename TypeParam::Graph graph(dropoutSpec<TypeParam>(DropoutForm::MASK));

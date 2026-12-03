@@ -4,9 +4,11 @@
 #if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENABLE_SDPA)
 
 #include <algorithm>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -101,6 +103,14 @@ std::vector<DropoutDumpCase> dropoutDumpCases()
     causal.seqKv = 512;
     cases.push_back({"DenseCausal", causal, DENSE});
     cases.push_back({"Unified2DCausal", unified2D(causal), UNIFIED_2D});
+
+    // A seed and offset passed by value raise the graph's schema, which the engines must
+    // declare to be offered it.
+    FrontendSdpaSpec causalByValue = causal;
+    causalByValue.name = "dropout_dump_causal_seed_by_value";
+    causalByValue.dropout->onDevice = false;
+    cases.push_back({"DenseCausalSeedByValue", causalByValue, DENSE});
+    cases.push_back({"Unified2DCausalSeedByValue", unified2D(causalByValue), UNIFIED_2D});
     return cases;
 }
 
@@ -178,6 +188,63 @@ TEST_P(IntegrationGpuAttentionDropoutDumpSave, SavesTheDenseGraphWithoutItsPlan)
 INSTANTIATE_TEST_SUITE_P(Philox,
                          IntegrationGpuAttentionDropoutDumpSave,
                          ::testing::ValuesIn(denseCases()),
+                         caseName);
+
+namespace
+{
+
+/// The device-seed causal cases: the reference drops by the dump, so a seed or offset the
+/// launch misreads passes it; the mask of the same seed read on the device exposes it.
+std::vector<DropoutDumpCase> deviceSeedCausalCases()
+{
+    std::vector<DropoutDumpCase> cases;
+    for(const auto& testCase : dropoutDumpCases())
+    {
+        if(std::string(testCase.name) == "DenseCausal"
+           || std::string(testCase.name) == "Unified2DCausal")
+        {
+            cases.push_back(testCase);
+        }
+    }
+    return cases;
+}
+
+} // namespace
+
+using IntegrationGpuAttentionDropoutDumpAtExecute
+    = IntegrationGpuFlydslFrontendLane<DropoutDumpCase>;
+
+TEST_P(IntegrationGpuAttentionDropoutDumpAtExecute, DrawsTheMaskOfTheSeedGivenAtExecute)
+{
+    if(_arch != "gfx942" && _arch != "gfx950")
+    {
+        GTEST_SKIP() << "rocKE's attention dropout ships for gfx942 and gfx950 only";
+    }
+    const auto onDevice = pinnedSpec(GetParam(), _arch);
+    auto atExecute = onDevice;
+    atExecute.name += "_seed_at_execute";
+    atExecute.dropout->onDevice = false;
+    atExecute.dropout->valueAtExecute = true;
+
+    std::vector<uint8_t> deviceDump;
+    std::vector<uint8_t> atExecuteDump;
+    using Run = std::pair<const FrontendSdpaSpec*, std::vector<uint8_t>*>;
+    for(const auto& [spec, dump] : {Run{&onDevice, &deviceDump}, Run{&atExecute, &atExecuteDump}})
+    {
+        SCOPED_TRACE(spec->name);
+        auto sdpa = buildFrontendSdpaGraph(*spec);
+        _dumpCapture = dump;
+        ASSERT_NO_FATAL_FAILURE(validateServeAndVerify(sdpa, spec->dataType));
+        _dumpCapture = nullptr;
+    }
+    ASSERT_FALSE(deviceDump.empty());
+    EXPECT_TRUE(deviceDump == atExecuteDump)
+        << "the dump of the seed and offset given at execute differs from the device one's";
+}
+
+INSTANTIATE_TEST_SUITE_P(Philox,
+                         IntegrationGpuAttentionDropoutDumpAtExecute,
+                         ::testing::ValuesIn(deviceSeedCausalCases()),
                          caseName);
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::integration

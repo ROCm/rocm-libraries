@@ -256,6 +256,16 @@ inline std::optional<MatchedOperands> matchOperands(const MatchContext& context,
         }
         return std::nullopt;
     }
+    // A schema that admits a dropout seed and offset passed by value (the 2D engines declare
+    // one) also admits override-shape graphs; launch arguments are bound from the graph's
+    // shapes at prepare, so those are declined.
+    if(context.graph.getGraph().is_override_shape_enabled())
+    {
+        HIPDNN_PLUGIN_LOG_INFO((DeclinedBy{engine, "override_shape"})
+                               << "the graph enables override shapes, which this engine does "
+                                  "not read");
+        return std::nullopt;
+    }
 
     // --- 2. Operands. Q/K/V/O are the four buffers the launch resolves.
     const auto* q = findTensor(context, attributes->q_tensor_uid());
