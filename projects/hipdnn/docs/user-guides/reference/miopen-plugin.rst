@@ -91,10 +91,14 @@ This table lists all operations supported in hipDNN:
      - ``FP16``, ``FP32``
      - Any, rank 1-5
      - Single-node graph⁸
+   * - RMSNorm Forward (standalone)
+     - ``FP16``, ``BFP16``, ``FP32``
+     - Packed row-major, rank 2 or more
+     - Single-node graph¹⁰
 
 .. note::
 
-  - For annotations ¹ through ⁴ and ⁶ through ⁹, see :ref:`operations`.
+  - For annotations ¹ through ⁴ and ⁶ through ¹⁰, see :ref:`operations`.
   - For annotation ⁵, see :ref:`detailed` for more information.
 
 .. _detailed:
@@ -169,6 +173,15 @@ Operation notes
   - **Packing, plain Convolution Dgrad and Wgrad**: a channels-first non-packed tensor is accepted; a channels-last non-packed tensor is declined.
   - **Size, plain Convolution Dgrad**: ``dy`` and ``dx`` must each have at most 2^31 - 1 elements.
   - **Fused Convolution Forward + (Bias) + Activation**: none of the rules above is applied to its ``x``, ``w`` and ``y``. The graph is declined when the bias operand does not meet the requirements under :ref:`detailed` (dims, channel stride and data type), or when the final activation output does not have the data type of ``x`` and the dims of the convolution output, packed in the same layout as ``x``. An ADD with any other operand, for example a residual of the output's shape, is not treated as a bias and the graph is declined.
+- ¹⁰ **Standalone RMSNorm Forward**: A single-node graph is served by MIOpen's ``miopenT5LayerNormForward`` with ``FP32`` compute. The input has rank 2 or more; the normalized dimensions are the longest trailing run where ``scale`` matches ``x``, never including the first dimension. ``scale`` has the same rank as ``x`` and is 1 on the batch and other leading dimensions; ``y`` has ``x``'s dimensions. All dimensions must be positive and element and byte counts must fit in int64.
+
+  Override shapes are not supported. The ``x``, ``scale``, ``y``, ``epsilon`` and optional ``inv_rms`` operands must have distinct tensor UIDs.
+
+  ``x``, ``scale`` and ``y`` must share ``FP16``, ``BFP16`` or ``FP32`` datatype. ``inv_rms`` is optional and may be virtual; a non-virtual ``inv_rms`` has ``y``'s datatype and ``x``'s dimensions with the normalized dimensions set to 1, and requires a non-null device buffer at execute. Mixed-precision scale and ``inv_rms`` are not supported. Device tensors must be non-ragged and packed row-major (strides on size-1 dimensions are ignored); channels-last, padded and overlapping layouts are not supported. Data tensors must not be passed by value, and ``x``, ``scale``, ``y`` and ``epsilon`` must be non-virtual.
+  Execution requires non-null device buffers for ``x``, ``scale`` and ``y``.
+
+  Epsilon is a single-element pass-by-value ``FLOAT``, ``DOUBLE``, ``HALF`` or ``BFLOAT16`` scalar, fixed in the graph or supplied at run time. A finite value outside float range is rejected, including at execute time for a runtime value. Bias and in-place execution are not supported. The ``y`` and ``inv_rms`` buffers must not overlap any other device buffer; this is not checked at execute. The graph is declined at 2^24 rows or more, where rows are the product of the non-normalized dimensions, due to a known MIOpen limitation.
+
 - **Sparse Support**: All operations only work with dense tensors.
 
 Knobs
