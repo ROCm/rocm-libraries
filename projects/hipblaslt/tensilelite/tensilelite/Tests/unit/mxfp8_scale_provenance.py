@@ -150,10 +150,18 @@ class Kernel:
         self.prog, self.labels, self.syms = _parse(src)
         assert self.syms is not None, "kernel has no main loop"
         self.lr = _local_read_bases(src)
+        # A PostLoopStoreInNll kernel parks ItersPerTile in a VGPR and reads it
+        # back with v_readfirstlane.
+        parked = re.search(r"v_mov_b32 v(\d+), s\[sgprItersPerTile\]", src)
+        self.itersPerTileVgpr = int(parked.group(1)) if parked else None
         self.strides = _load_strides(self.prog, self.syms)
 
     def run(self, K, start=0, max_steps=400000):
         """The scaled MFMAs on the path for (K, start).
+
+        A PostLoopStoreInNll kernel picks its fused or plain exit bodies at run
+        time. Only the plain bodies are followed: the fused ones weave in the
+        store setup, which branches on kernel arguments not modelled here.
 
         Returns (checks, unresolved): one dict per scale operand with the
         DepthU it serves ('du') and the (epoch, half) it reads ('got'; epoch
@@ -166,6 +174,9 @@ class Kernel:
         nIter = -(-K // DEPTHU)
         S = {syms["sgprStreamKLocalEnd"]: nIter, syms["sgprStreamKLocalStart"]: start,
              syms["sgprItersPerTile"]: nIter, syms["sgprSizesSum"]: K}
+        fusedFlag = syms.get("sgprPostLoopFusedStore")
+        if fusedFlag is not None:
+            S[fusedFlag] = 0
         scc = None
         lwPhase = {t: 0 for t in TENSORS}
         lrPhase = {v: 0 for v in self.lr}
@@ -205,7 +216,14 @@ class Kernel:
                     npc = self.labels[a[0]]
             elif op == "s_cbranch_vccz":
                 npc = self.labels[a[0]]    # alpha != 0
-            elif op.startswith("s_cbranch") or op == "s_setpc_b64":
+            elif op == "s_setpc_b64":
+                # A long branch: s_getpc, s_add_i32 tmp, <label>, 4, two adds, s_setpc.
+                target = next((x.args[1] for x in prog[pc - 3:pc]
+                               if x.op == "s_add_i32" and len(x.args) > 1
+                               and x.args[1] in self.labels), None)
+                assert target is not None, f"line {ins.line}: unmodelled s_setpc_b64"
+                npc = self.labels[target]
+            elif op.startswith("s_cbranch"):
                 raise AssertionError(f"line {ins.line}: unmodelled branch {op}")
             elif op == "s_endpgm":
                 return checks, unresolved
@@ -274,7 +292,7 @@ class Kernel:
                               r"ashr|bfe|min|max|abs|bcnt|absdiff)", op):
                     newScc = None
                 if dst is not None and sreg(dst) is not None:
-                    S[sreg(dst)] = res
+                    S[sreg(dst)] = 0 if sreg(dst) == fusedFlag else res
                 if newScc != "keep":
                     scc = newScc
             elif op.startswith("buffer_load") and ins.mod("lds"):
@@ -320,6 +338,11 @@ class Kernel:
                 if op.startswith("v_mfma_scale"):
                     unresolved += self._check(ids, ins.mods, start, checks, ins.line)
             elif op.startswith("v_"):
+                if op.startswith(("v_readfirstlane", "v_readlane")):
+                    # Only the parked ItersPerTile is known; any other lane read
+                    # leaves the SGPR unknown rather than stale.
+                    src = [i for f, i in _regs(a[1]) if f == "v"]
+                    S[sreg(a[0])] = (nIter if src == [self.itersPerTileVgpr] else None)
                 if op.startswith(("v_cmp", "v_readfirstlane", "v_readlane")):
                     dsts = []
                 else:
