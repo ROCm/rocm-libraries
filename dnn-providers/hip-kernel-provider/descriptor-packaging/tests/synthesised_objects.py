@@ -93,8 +93,16 @@ def _arg(kind, size, offset, name=None):
     return argument
 
 
-def _kernel(name, args):
-    return {".name": name, ".symbol": name + ".kd", ".args": args}
+def _kernel(name, args, *, max_flat_workgroup_size=1024, group_segment_fixed_size=0):
+    """One `amdhsa.kernels` entry. Every real one records both launch limits; the
+    defaults are a kernel without `__launch_bounds__` or static LDS."""
+    return {
+        ".name": name,
+        ".symbol": name + ".kd",
+        ".args": args,
+        ".max_flat_workgroup_size": max_flat_workgroup_size,
+        ".group_segment_fixed_size": group_segment_fixed_size,
+    }
 
 
 def _object(kernels):

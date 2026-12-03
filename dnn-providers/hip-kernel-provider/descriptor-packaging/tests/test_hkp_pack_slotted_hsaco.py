@@ -108,7 +108,7 @@ def test_dq_ships_two_launches_of_one_object_and_prep_and_dkdv_one_each(
 
     (kernel,) = bundles["dq"].entries
     assert "kernel_source" not in kernel.ukd
-    assert kernel.ukd["version"] == "1.1"
+    assert kernel.ukd["version"] == "1.2"
     sources = kernel.ukd["sources"]
     assert {name: s["symbol"] for name, s in sources.items()} == LAUNCH_SYMBOLS
     assert len({s["toc_key"] for s in sources.values()}) == 1

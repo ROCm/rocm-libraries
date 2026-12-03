@@ -397,6 +397,8 @@ def test_a_single_kernel_ukd_ships_exactly_the_historical_shape(
         "sha256",
         "identity",
         "signature",
+        "max_flat_workgroup_size",
+        "group_segment_fixed_size",
     }
     assert ukd["kernel_source"]["identity"] == _identity("toy_scale_a")
     provenance = ukd["provenance"]

@@ -14,6 +14,8 @@
 
 #include <gtest/gtest.h>
 
+#include <hipdnn_plugin_sdk/ingestor/CompiledCriteria.hpp>
+#include <hipdnn_plugin_sdk/ingestor/CompiledLaunch.hpp>
 #include <hipdnn_plugin_sdk/ingestor/DescriptorLoader.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 
@@ -277,16 +279,16 @@ TEST(TestIngestorDescriptors, HeuristicDescriptorDefaultsToStaticOrder)
             = EngineDescriptor{};
     }
     {
-        [[maybe_unused]] const auto& [f0, f1, f2, f3, f4] = MatchDescriptor{};
+        [[maybe_unused]] const auto& [f0, f1, f2, f3, f4, f5, f6] = MatchDescriptor{};
     }
     {
-        [[maybe_unused]] const auto& [f0, f1, f2] = DispatchDescriptor{};
+        [[maybe_unused]] const auto& [f0, f1, f2, f3, f4] = DispatchDescriptor{};
     }
     {
         [[maybe_unused]] const auto& [f0, f1, f2, f3] = KernelArgument{};
     }
     {
-        [[maybe_unused]] const auto& [f0, f1, f2, f3, f4, f5, f6, f7, f8] = KernelSource{};
+        [[maybe_unused]] const auto& [f0, f1, f2, f3, f4, f5, f6, f7, f8, f9] = KernelSource{};
     }
     {
         [[maybe_unused]] const auto& [f0, f1, f2, f3, f4, f5, f6, f7, f8] = KernelDescriptor{};
@@ -378,6 +380,7 @@ KernelSource populatedSource()
     source.sha256 = "0123abcd";
     source.signature = {populatedArgument()};
     source.identity = "4567cdef";
+    source.launchLimits = {256, 4096};
     return source;
 }
 
@@ -692,6 +695,24 @@ std::vector<EqualityCase> allEqualityCases()
              fieldRow(type, "MatchSymbol", true, baseline, [](auto& v) { v.matchSymbol += "!"; }),
              fieldRow(
                  type, "Revision", true, baseline, [](auto& v) { v.revision = OTHER_VERSION; })});
+
+        // A declarative copy: two files with the same `criteria` compile to distinct
+        // CompiledCriteria instances, which must still compare equal.
+        auto declarative = baseline;
+        declarative.matchSymbol.clear();
+        declarative.criteriaJson = nlohmann::json::parse(R"({"==": ["$kernel.dtype", "FP32"]})");
+        declarative.criteria
+            = compileCriteria(declarative.criteriaJson, declarative.scope, "baseline criteria");
+        append({fieldRow(type,
+                         "CriteriaRecompiled",
+                         false,
+                         declarative,
+                         [](auto& v) {
+                             v.criteria = compileCriteria(v.criteriaJson, v.scope, "copy criteria");
+                         }),
+                fieldRow(type, "CriteriaJson", true, declarative, [](auto& v) {
+                    v.criteriaJson = nlohmann::json::parse(R"({"==": ["$kernel.dtype", "FP16"]})");
+                })});
     }
     {
         const DispatchDescriptor baseline{testId(0x71), "dispatch", "dispatch.symbol"};
@@ -700,6 +721,27 @@ std::vector<EqualityCase> allEqualityCases()
                 fieldRow(type, "Name", true, baseline, [](auto& v) { v.name += "!"; }),
                 fieldRow(type, "DispatchSymbol", true, baseline, [](auto& v) {
                     v.dispatchSymbol += "!";
+                })});
+
+        // A declarative copy: two files with the same formulas compile to distinct
+        // CompiledLaunch instances, which must still compare equal.
+        auto declarative = baseline;
+        declarative.dispatchSymbol = std::string(DECLARATIVE_LAUNCH_SYMBOL);
+        declarative.launch = compileLaunch(
+            nlohmann::json::parse(
+                R"({"grid": {"x": 1, "y": 1, "z": 1}, "block": {"x": 64, "y": 1, "z": 1},
+                    "args_signature": []})"),
+            "dispatch",
+            "baseline launch");
+        declarative.launchJson = declarative.launch->source();
+        append({fieldRow(
+                    type,
+                    "LaunchRecompiled",
+                    false,
+                    declarative,
+                    [](auto& v) { v.launch = compileLaunch(v.launchJson, v.name, "copy launch"); }),
+                fieldRow(type, "LaunchJson", true, declarative, [](auto& v) {
+                    v.launchJson["block"]["x"] = 128;
                 })});
     }
     {
@@ -731,6 +773,16 @@ std::vector<EqualityCase> allEqualityCases()
                      baseline,
                      [](auto& v) { v.signature.push_back(KernelArgument{}); }),
             fieldRow(type, "Identity", true, baseline, [](auto& v) { v.identity += "!"; }),
+            fieldRow(type,
+                     "MaxFlatWorkgroupSize",
+                     true,
+                     baseline,
+                     [](auto& v) { ++v.launchLimits.maxFlatWorkgroupSize; }),
+            fieldRow(type,
+                     "StaticSharedMemBytes",
+                     true,
+                     baseline,
+                     [](auto& v) { ++v.launchLimits.staticSharedMemBytes; }),
         });
     }
     {
