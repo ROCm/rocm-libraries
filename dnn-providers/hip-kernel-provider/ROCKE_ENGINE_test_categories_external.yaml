@@ -282,6 +282,7 @@ test_categories:
     test_patterns:
       - "rocke_arch_domain_reproducibility"
       - "rocke_compiler_options_reproducibility"
+      - "rocke_gemm_universal_rule_home"
     labels:
       - "host"
       - "toolchain"
@@ -329,6 +330,12 @@ test_categories:
       # rocke/platform/tests/cmake/CoreTests.cmake).
       - "rocke_arch_table_engine_parity"
       - "rocke_gemm_spec_dict_binding_parity"
+      # Registered only in the build tree: they read the selector models, the
+      # parity vectors and the generator from this source tree (see
+      # rocke/platform/tests/cmake/InstanceTests.cmake).
+      - "rocke_gemm_dispatch_parity"
+      - "rocke_gemm_dispatch_no_skinny_tables"
+      - "rocke_gemm_dispatch_data_check"
       # Registered only in the build tree: they run from this source tree, which
       # the installed test artifact does not carry (see
       # rocke/platform/tests/cmake/CoreTests.cmake).

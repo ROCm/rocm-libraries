@@ -757,7 +757,7 @@ void problem_features(const std::string& dtype, int64_t M, int64_t N, int64_t K,
     p[4] = ln((double)std::min(M, N));
     p[5] = ln((double)std::max(M, N));
     p[6] = ln((double)M) - ln((double)N);
-    p[7] = (dtype == "bf16" || dtype == "bfloat16") ? 1.0 : 0.0;
+    p[7] = model_dtype(dtype) == "bf16" ? 1.0 : 0.0;
     p[8] = (double)(pmod(M, 8) == 0);
     p[9] = (double)(pmod(M, 64) == 0);
     p[10] = (double)(pmod(M, 256) == 0);
@@ -1286,7 +1286,10 @@ bool library_spec(const Request& req, const std::string& cfg, UGemm* out)
     Trait trait;
     if(!parse_config(cfg, &tile, &trait, nullptr))
         return false;
-    std::string dt = (req.dtype == "fp16" || req.dtype == "f16") ? "fp16" : "bf16";
+    /* a library entry with a zero extent would divide by zero in the rules */
+    if(!tile_extents_ok(tile))
+        return false;
+    std::string dt = model_dtype(req.dtype);
     UGemm s;
     s.name = "selector_library";
     s.tile = tile;
@@ -1657,10 +1660,12 @@ using namespace detail;
 
 bool predicted_us(const Request& req, const UGemm& spec, const Context& ctx, double* out)
 {
+    if(!request_in_bounds(req, ctx.cus, nullptr) || !tile_extents_ok(spec.tile))
+        return false;
     const SelectorModel* m = load_model(ctx, req.arch, "native");
     if(m == nullptr)
         return false;
-    std::string dtype = (req.dtype == "bf16" || req.dtype == "bfloat16") ? "bf16" : "fp16";
+    std::string dtype = model_dtype(req.dtype);
     Spec sp;
     sp.u = spec;
     double s = m->ensemble.predict(feature_row(*m, dtype, req.M, req.N, req.K, sp));

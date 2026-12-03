@@ -17,8 +17,9 @@
  * ROCKE_GEMM_RILV_HB_LOOP, ROCKE_GEMM_SKINNY_SELECT) are not read: the C++ dispatcher is the
  * Python one at their defaults. The CU count (helpers.split_k.arch_num_cus) is a Context field.
  *
- * Arithmetic: integer extents are int64 (callers keep M, N, K < 2^31 and their pairwise
- * products < 2^62); float features follow the Python evaluation order in double precision.
+ * Arithmetic: integer extents are int64; dispatch_gemm refuses M, N, K outside [1, 2^31) or a
+ * pairwise product >= 2^56, so every integer expression of the rules stays inside int64. Float
+ * features follow the Python evaluation order in double precision.
  */
 #ifndef ROCKE_GEMM_DISPATCH_H
 #define ROCKE_GEMM_DISPATCH_H
@@ -275,12 +276,15 @@ struct Pick
     Spec spec;
 };
 
-/* dispatch_gemm_fp16 / dispatch_gemm_bf16 (by req.dtype): false with the reason when no
- * candidate supports the request (the Python ValueError) */
+/* dispatch_gemm_fp16 / dispatch_gemm_bf16 (by req.dtype, after common.normalize_dtype:
+ * "half", "F16", "FP16", "BF16", ... are fp16 / bf16): false with the reason when no
+ * candidate supports the request (the Python ValueError), and up front when the request is
+ * outside the Arithmetic bounds above or ctx.cus <= 0 */
 bool dispatch_gemm(const Request& req, const Context& ctx, Pick* out, std::string* why);
 
 /* dispatch.gemm.plan.predicted_us(req, spec): the native selector model's time prediction
- * (microseconds); false when there is no native model */
+ * (microseconds); false when there is no native model, the request is outside the Arithmetic
+ * bounds or a tile extent is not positive */
 bool predicted_us(const Request& req, const UGemm& spec, const Context& ctx, double* out);
 
 /* instances.common.gemm_universal.is_valid_spec / launch_shape_error ("" = none) */
@@ -289,14 +293,19 @@ std::string launch_shape_error(const UGemm& spec, int64_t M, int64_t N, int64_t 
 /* instances.common.gemm_mn_operand.mn_layout_letters (false: unsupported layout) */
 bool mn_layout_letters(const std::string& layout, bool* a_mn, bool* b_mn);
 
-/* dispatch.gemm.selector.config_string / parse_config (over the TraitSpec defaults) */
+/* dispatch.gemm.selector.config_string / parse_config (over the TraitSpec defaults). The one
+ * C++ parser of the config strings (rocke/instance_gemm_config.h builds on it): Python's
+ * grammar (int(v) / float(v) literals with underscores and surrounding whitespace), refusing
+ * an unknown field, a value of another kind and an integer outside int64. */
 std::string config_string(const UGemm& spec);
 /* config_string of a dispatched spec (a gemm_skinny configuration: "sk|k=v,...,split=n") */
 std::string config_string(const Spec& spec);
 bool parse_config(const std::string& cfg, Tile* tile, Trait* trait, std::string* why);
 
 /* the Python repr-free JSON of dataclasses.asdict(TraitSpec) / asdict(TileSpec)
- * (json.dumps(sort_keys=True), separators ", " / ": ") */
+ * (json.dumps(sort_keys=True), separators ", " / ": "); trait_json leaves out the TraitSpec
+ * fields added after its first release while they hold their defaults (a kernel-name hash
+ * input that stays stable as TraitSpec grows) */
 std::string trait_json(const Trait& t);
 std::string tile_json(const Tile& t);
 /* every TraitSpec field (name, value) in dataclass order */

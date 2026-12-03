@@ -166,6 +166,27 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/gemm_universal_spec_guards.cpp"
                rocke_gemm_universal_spec_guards)
 endif()
 
+# The one C++ home of the universal GEMM validity rules through both callers
+# (the engine validator and the C++ dispatcher), and the staged builder's DTL
+# issue spread on a 512-MFMA K tile. The pybind differential test that compares
+# the engine validator with Python skips in CI, where the binding is not built.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/gemm_universal_rule_home.cpp")
+  add_executable(rocke_gemm_universal_rule_home instances/gemm_universal_rule_home.cpp)
+  target_link_libraries(rocke_gemm_universal_rule_home PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_gemm_universal_rule_home PRIVATE m)
+  endif()
+  add_test(NAME rocke_gemm_universal_rule_home COMMAND rocke_gemm_universal_rule_home)
+  set_tests_properties(rocke_gemm_universal_rule_home PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_gemm_universal_rule_home)
+  set_target_properties(rocke_gemm_universal_rule_home
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_gemm_universal_rule_home
+          RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_gemm_universal_rule_home)
+endif()
+
 # Two spec refusals of the C++ engine with their reason strings (pooling bf16,
 # a multi-D GEMM whose D dtype is not the C dtype), which the byte-identity
 # gate cannot see because neither engine builds those specs.
@@ -286,3 +307,72 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/wmma_fmha_decode_host.cpp")
   set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
                rocke_wmma_fmha_decode_host)
 endif()
+
+# The C++ GEMM dispatcher (rocke/gemm_dispatch.h), its config-string parsers and
+# the cf32 constants against the Python package: both are pinned to
+# golden/gemm_dispatch_parity_vectors.json, which
+# dispatch/dispatch_tests/gemm/test_gemm_dispatch_cpp_parity.py checks against
+# the current Python and regenerates. The decisions read the selector models and
+# the gemm_skinny tables (DVC data) from this source tree, which the installed
+# test tree does not carry, so the entry is registered in the build tree only and
+# only when the data was pulled.
+set(_rocke_gd_models "${CMAKE_CURRENT_SOURCE_DIR}/../python/rocke/dispatch/gemm/selector_models")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/test_gemm_dispatch_parity.cpp"
+   AND EXISTS "${_rocke_gd_models}/gemm_rcr_gfx950.model.txt"
+   AND (NOT DEFINED ROCKE_HAVE_SKINNY_TABLES OR ROCKE_HAVE_SKINNY_TABLES))
+  add_executable(rocke_gemm_dispatch_parity instances/test_gemm_dispatch_parity.cpp)
+  target_link_libraries(rocke_gemm_dispatch_parity PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_gemm_dispatch_parity PRIVATE m)
+  endif()
+  add_test(NAME rocke_gemm_dispatch_parity
+           COMMAND rocke_gemm_dispatch_parity
+                   "${CMAKE_CURRENT_SOURCE_DIR}/golden/gemm_dispatch_parity_vectors.json"
+                   "${_rocke_gd_models}")
+  set_tests_properties(rocke_gemm_dispatch_parity PROPERTIES LABELS "ckc;unit;host")
+endif()
+
+# The dispatcher built as a configure without the gemm_skinny tables builds it
+# (ROCKE_GD_NO_SKINNY_TABLES and an empty table): its skinny candidates refuse.
+# The dispatcher's sources are compiled into the binary with the macro, whatever
+# this build's own data; the rest of the engine comes from rocke_core.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/test_gemm_dispatch_no_skinny_tables.cpp")
+  set(_rocke_gd_stub_dir "${CMAKE_CURRENT_BINARY_DIR}/generated/no_skinny_tables")
+  file(MAKE_DIRECTORY "${_rocke_gd_stub_dir}")
+  file(WRITE "${_rocke_gd_stub_dir}/gemm_dispatch_skinny_tables.inc.tmp"
+       "/* no rows: the build without the gemm_skinny tables */\n")
+  configure_file("${_rocke_gd_stub_dir}/gemm_dispatch_skinny_tables.inc.tmp"
+                 "${_rocke_gd_stub_dir}/gemm_dispatch_skinny_tables.inc" COPYONLY)
+  set(_rocke_gd_src "${CMAKE_CURRENT_SOURCE_DIR}/../cpp/instances/common")
+  add_executable(rocke_gemm_dispatch_no_skinny_tables
+                 instances/test_gemm_dispatch_no_skinny_tables.cpp
+                 "${_rocke_gd_src}/gemm_dispatch_rules.cpp"
+                 "${_rocke_gd_src}/gemm_dispatch_selector.cpp"
+                 "${_rocke_gd_src}/gemm_dispatch_skinny.cpp"
+                 "${_rocke_gd_src}/gemm_dispatch_spec.cpp"
+                 "${_rocke_gd_src}/gemm_dispatch_valid.cpp")
+  # the stub directory first, so the sources include the empty table
+  target_include_directories(rocke_gemm_dispatch_no_skinny_tables BEFORE
+                             PRIVATE "${_rocke_gd_stub_dir}" "${_rocke_gd_src}")
+  target_compile_definitions(rocke_gemm_dispatch_no_skinny_tables
+                             PRIVATE ROCKE_GD_NO_SKINNY_TABLES=1)
+  target_link_libraries(rocke_gemm_dispatch_no_skinny_tables PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_gemm_dispatch_no_skinny_tables PRIVATE m)
+  endif()
+  add_test(NAME rocke_gemm_dispatch_no_skinny_tables
+           COMMAND rocke_gemm_dispatch_no_skinny_tables)
+  set_tests_properties(rocke_gemm_dispatch_no_skinny_tables
+                       PROPERTIES LABELS "ckc;unit;host")
+endif()
+
+# The committed tables of the C++ GEMM dispatcher (gemm_dispatch_fields.inc,
+# gemm_dispatch_consts.inc) are current with the Python dataclasses and
+# dispatcher constants they are generated from. Registered in the build tree
+# only: the generator reads this source tree.
+add_test(NAME rocke_gemm_dispatch_data_check
+         COMMAND "${Python3_EXECUTABLE}" -u
+                 "${CMAKE_CURRENT_SOURCE_DIR}/../tools/gen_gemm_dispatch_data.py" --check)
+set_tests_properties(rocke_gemm_dispatch_data_check
+                     PROPERTIES LABELS "ckc;python;host;generated-artifact"
+                                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")

@@ -6,9 +6,10 @@
  * constants of its body rules (gfx950 "waves", gfx942 "cost"), the gfx942
  * operand split modes and native-route thresholds, and the launch limits of a
  * body (gemm_launch_limits), for C++ callers that build those kernels without
- * the Python dispatch layer (hipTensor's kernel pack). The gemm_cf32 parity
- * family builds every body through this API and through cf32.py and compares
- * the IR.
+ * the Python dispatch layer. The gemm_cf32 parity family builds every body
+ * through this API and through cf32.py and compares the IR; the
+ * rocke_gemm_dispatch_parity test holds the constants, costs and limits to
+ * cf32.py.
  */
 #ifndef ROCKE_INSTANCE_GEMM_CF32_H
 #define ROCKE_INSTANCE_GEMM_CF32_H
@@ -61,8 +62,8 @@ const char* rocke_gemm_cf32_split_mode(const char* arch, const char* route);
 double rocke_gemm_cf32_native_first(const char* arch, const char* route);
 
 /* Python gemm_launch_limits(spec): the launch limits of a body launched on
- * extents padded to tile multiples (the limit_* attributes of hipTensor's
- * kernel pack): operand bytes (all batches) below operand_bytes, C (all
+ * extents padded to tile multiples (what a kernel pack records with a body):
+ * operand bytes (all batches) below operand_bytes, C (all
  * batches) at most c_elements; the 64-bit-address form: one tile's operand
  * rows at most tile_operand_bytes, one tile's C rows at most c_tile_elements;
  * rows of tiles and batches at most grid_yz. */

@@ -357,11 +357,9 @@ void rocke_gemm_spec_swizzle_params(const rocke_gemm_universal_spec_t* spec,
                                     int* out_w,
                                     int* out_l);
 
-/* DTL_BUFFER_NUM_RECORDS (gemm_universal.py): num_records of the A/B buffer
- * resources of the direct-to-LDS load path. Loads past it return 0, so a DTL
- * kernel is only correct while each operand is at most this many bytes (the
- * dispatcher enforces it per request). */
-#define ROCKE_GEMM_DTL_BUFFER_NUM_RECORDS 0x7FFF0000
+/* The builders' short name of ROCKE_GEMM_UNIVERSAL_DTL_BUFFER_NUM_RECORDS
+ * (instance_gemm_universal.h holds the value). */
+#define ROCKE_GEMM_DTL_BUFFER_NUM_RECORDS ROCKE_GEMM_UNIVERSAL_DTL_BUFFER_NUM_RECORDS
 
 /* hb_sched helpers (gemm_universal.py _hb_k_atoms / hb_last_read_slot /
  * hb_slots) and mfma_order_perm (`even` / `odd`: mfmas_m * mfmas_n entries) */
