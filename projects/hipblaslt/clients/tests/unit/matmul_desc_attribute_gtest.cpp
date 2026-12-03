@@ -95,6 +95,7 @@ namespace
             ATTRIBUTE_CASE(HIPBLASLT_MATMUL_DESC_FUSED_EPILOGUE, fakePointer(0x8000)),
             ATTRIBUTE_CASE(HIPBLASLT_MATMUL_DESC_FUSED_PROLOGUE, fakePointer(0x9000)),
 #endif
+            ATTRIBUTE_CASE(HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR, fakePointer(0xA000)),
         };
     }
 
@@ -118,33 +119,61 @@ namespace
         hipblasLtMatmulDesc_t desc = nullptr;
     };
 
-    TEST_F(HostUnitMatmulDescAttribute, smoke_SetThenGetRoundTripsEveryAttribute)
+    // The size query must not decode the stored value: A_SCALE_MODE and B_SCALE_MODE have
+    // no readable value until they or their scale pointers are set.
+    TEST_F(HostUnitMatmulDescAttribute, smoke_SizeQueryOnFreshDescriptorReportsEverySize)
     {
         for(const auto& c : settableAttributes())
         {
             SCOPED_TRACE(c.name);
-            const size_t size = c.value.size();
-
-            ASSERT_EQ(hipblasLtMatmulDescSetAttribute(desc, c.attr, c.value.data(), size),
+            size_t sizeWritten = 0;
+            EXPECT_EQ(hipblasLtMatmulDescGetAttribute(desc, c.attr, nullptr, 0, &sizeWritten),
                       HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(sizeWritten, c.value.size());
+        }
+    }
+
+    TEST_F(HostUnitMatmulDescAttribute, smoke_SetThenGetRoundTripsEveryAttribute)
+    {
+        const auto cases = settableAttributes();
+
+        // Every attribute is set before any is read, so a getter that reads another
+        // attribute's field returns that attribute's value instead of a matching default.
+        for(const auto& c : cases)
+        {
+            SCOPED_TRACE(c.name);
+            ASSERT_EQ(hipblasLtMatmulDescSetAttribute(desc, c.attr, c.value.data(), c.value.size()),
+                      HIPBLAS_STATUS_SUCCESS);
+        }
+
+        for(const auto& c : cases)
+        {
+            SCOPED_TRACE(c.name);
+            const size_t size = c.value.size();
 
             size_t sizeWritten = 0;
             EXPECT_EQ(hipblasLtMatmulDescGetAttribute(desc, c.attr, nullptr, 0, &sizeWritten),
                       HIPBLAS_STATUS_SUCCESS);
             EXPECT_EQ(sizeWritten, size);
 
-            std::vector<uint8_t> out(size, 0xA5);
-            sizeWritten = 0;
+            const std::vector<uint8_t> untouched(size, 0xA5);
+            std::vector<uint8_t>       out = untouched;
+            sizeWritten                    = 0;
             EXPECT_EQ(
                 hipblasLtMatmulDescGetAttribute(desc, c.attr, out.data(), size - 1, &sizeWritten),
                 HIPBLAS_STATUS_INVALID_VALUE);
             EXPECT_EQ(sizeWritten, size);
+            EXPECT_EQ(out, untouched);
 
-            std::fill(out.begin(), out.end(), 0xA5);
             sizeWritten = 0;
             EXPECT_EQ(hipblasLtMatmulDescGetAttribute(desc, c.attr, out.data(), size, &sizeWritten),
                       HIPBLAS_STATUS_SUCCESS);
             EXPECT_EQ(sizeWritten, size);
+            EXPECT_EQ(out, c.value);
+
+            out = untouched;
+            EXPECT_EQ(hipblasLtMatmulDescGetAttribute(desc, c.attr, out.data(), size, nullptr),
+                      HIPBLAS_STATUS_SUCCESS);
             EXPECT_EQ(out, c.value);
         }
     }
