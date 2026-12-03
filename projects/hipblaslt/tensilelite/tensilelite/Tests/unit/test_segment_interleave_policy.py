@@ -569,7 +569,7 @@ def test_streamk_pairs_unless_mx_with_shadow_init(derive, mode, mx, shadow_init,
 @pytest.mark.parametrize("mode", [-1, 1])
 @pytest.mark.parametrize("mx", [False, True], ids=["fp8", "mxfp8"])
 @pytest.mark.parametrize("strategy", ["StreamK", "DataParallel"])
-def test_persistent_prefetch_keeps_unpaired_interleave(derive, mode, mx, strategy):
+def test_persistent_prefetch_pairs_interleave(derive, mode, mx, strategy):
     # Disable shadow init so MX kernels exercise the pairing attempt too.
     sol, out = _derive_shipped_streamk(
         derive, mode, mx, ForceDisableShadowInit=True, PrefetchAcrossPersistent=1,
@@ -578,24 +578,20 @@ def test_persistent_prefetch_keeps_unpaired_interleave(derive, mode, mx, strateg
     assert sol["LDSSegmentInterleave"] == 1
     assert sol["TileProcessingStrategy"] == strategy
     assert sol["NumLdsBlk"] == 2
-    assert sol["StoreSwapAddr"] is False
-    expected = {
-        "ldsBaseB": 8448, "writeStrideBytes": 92928, "footprintPacked": True,
-        "bBaseline": True,
-    }
-    if mx:
-        expected.update(ldsBaseMXSA=101376, ldsBaseMXSB=101888)
-    assert sol["LDSSegInterleaveOffsets"] == expected
-    assert sol["LdsNumBytes"] == (235520 if mx else 232448)
+    assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"] is True
+    assert sol["StoreSwapAddr"] is True
 
 
 @pytest.mark.parametrize("mode", [-1, 1])
 def test_persistent_paired_budget_failure_keeps_unpaired_interleave(derive, monkeypatch, mode):
     import importlib
     solution_module = importlib.import_module("tensilelite.SolutionStructs.Solution")
-    # The same persistent geometry can keep its existing layout if pairing exceeds MaxLDS.
-    reference, out = _derive_shipped_streamk(derive, mode, mx=False, PrefetchAcrossPersistent=1)
+    # The same persistent geometry keeps the layout of an unsupported pairing if pairing exceeds MaxLDS.
+    with monkeypatch.context() as unsupported:
+        unsupported.setattr(solution_module, "segPairedReason", lambda state: "unsupported")
+        reference, out = _derive_shipped_streamk(derive, mode, mx=False)
     assert reference["Valid"], out
+    assert not reference["LDSSegInterleaveOffsets"].get("pairedBuffers")
     monkeypatch.setattr(solution_module, "segPairedOffsets", lambda state: None)
     sol, out = _derive_shipped_streamk(derive, mode, mx=False)
     assert sol["Valid"], out
@@ -644,6 +640,36 @@ def test_persistent_yaml_reaches_paired_tail_reset(problem_index):
             assert mask == f"s[sgpr{expected_mask}]", swap
         if problem_index == 2:
             assert any(reset[1].startswith("s[sgprtdmMXS") for _, reset in resets), name
+
+
+def test_pap_yaml_moves_primed_tiles_with_the_paired_swap():
+    from pathlib import Path
+    from config_harness import emit_kernels_from_config
+
+    config = (Path(__file__).resolve().parents[1] / "common" / "streamk" /
+              "gfx1250" / "core" / "paired_lds_pap.yaml")
+    emitted = emit_kernels_from_config(config, arch="gfx1250", limit=None, canonical=False,
+                                       problem_index=2, expected_fork_count=4)
+    assert len(emitted) == 4
+    for name, source, error in emitted:
+        assert error == 0, name
+        lines = [line.split("//", 1)[0].replace(",", " ").split() for line in source.splitlines()]
+        lines = [inst for inst in lines if inst]
+        # The PAP bank is recorded from the descriptor's paired swap, not a block offset.
+        # The scheduler may move independent work between the two; the next reader decides.
+        save = [i for i, inst in enumerate(lines) if inst[0] == "s_xor_b32"
+                and inst[2:] == ["s[sgprtdmAGroup0+1]", "s[sgprPairedTDMSwap]"]
+                and next(n for n in lines[i + 1:] if inst[1] in n[1:])
+                == ["s_cmp_lt_u32", inst[1], "s[sgprtdmAGroup0+1]"]]
+        assert save, name
+        # A primed tile moves each descriptor set with its own mask and each local read by its buffer stride.
+        restore = next(i for i, inst in enumerate(lines) if inst[:2] == ["s_cbranch_scc1", "label_SkipPapBankRestore"])
+        assert lines[restore + 1] == ["s_xor_b32", "s[sgprtdmAGroup0+1]", "s[sgprtdmAGroup0+1]",
+                                      "s[sgprPairedTDMSwap]"], name
+        assert ["s_xor_b32", "s[sgprtdmMXSAGroup0+1]", "s[sgprtdmMXSAGroup0+1]",
+                "s[sgprPairedTDMScaleSwap]"] in lines[restore + 2:restore + 4], name
+        assert not [inst for inst in lines if inst[0] == "s_add_u32" and inst[1].startswith("s[sgprtdm")
+                    and inst[1].endswith("Group0+1]")], name
 
 
 @pytest.mark.parametrize("wave_tile,width", [(7, 1), (6, 1), (6, 2)])
