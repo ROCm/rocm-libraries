@@ -26,6 +26,7 @@ import re
 import shutil
 
 from pathlib import Path
+from textwrap import shorten
 from timeit import default_timer as timer
 from typing import List, NamedTuple, Sequence, Union
 
@@ -168,9 +169,10 @@ def _warnChunkedCompileFallback(err: Exception):
     if _chunkedCompileFallbackWarned:
         return
     _chunkedCompileFallbackWarned = True
+    reason = shorten(str(err).partition("\n")[0], width=160, placeholder="...")
     printWarning(
         "Helper kernels compiled in one piece: the chunked compile failed where the one-piece"
-        f" compile succeeded ({err}). Later fallbacks in this process are not reported."
+        f" compile succeeded ({reason}). Later fallbacks in this process are not reported."
     )
 
 
