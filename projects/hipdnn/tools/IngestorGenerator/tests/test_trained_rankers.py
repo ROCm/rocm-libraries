@@ -30,7 +30,8 @@ _ROOT = Path(__file__).resolve().parents[1]
 
 sys.path.insert(0, str(_ROOT / "tools"))
 
-from catalog_fingerprint import catalog_fingerprint  # noqa: E402
+import catalog_fingerprint as catalog_fingerprint_tool  # noqa: E402
+from catalog_fingerprint import catalog_fingerprint, kdp_files_fingerprint  # noqa: E402
 
 _REPO = _ROOT.parents[3]
 _DESCRIPTORS = (
@@ -233,6 +234,45 @@ def test_the_fingerprint_covers_multi_launch_specs():
     )
 
 
+def _write_kdp(path: Path, *kernels) -> Path:
+    path.write_text(json.dumps(_kdp(*kernels)))
+    return path
+
+
+def _cli_fingerprint(capsys, *paths) -> str:
+    assert catalog_fingerprint_tool.main([str(p) for p in paths]) == 0
+    return capsys.readouterr().out.strip()
+
+
+def test_the_cli_fingerprints_one_kdp_as_the_function_does(tmp_path, capsys):
+    kdp = _write_kdp(tmp_path / "a.kdp.json", _kernel("a"), _kernel("b"))
+    assert _cli_fingerprint(capsys, kdp) == catalog_fingerprint(
+        _kdp(_kernel("a"), _kernel("b"))
+    )
+
+
+def test_the_cli_fingerprints_shards_as_their_kernels_together(tmp_path, capsys):
+    """A catalog sharded over several KDPs hashes as one KDP of all their kernels,
+    in any shard order."""
+    a = _write_kdp(tmp_path / "a.kdp.json", _kernel("a"))
+    b = _write_kdp(tmp_path / "b.kdp.json", _kernel("b"), _kernel("c"))
+    whole = catalog_fingerprint(_kdp(_kernel("a"), _kernel("b"), _kernel("c")))
+    assert _cli_fingerprint(capsys, a, b) == whole
+    assert _cli_fingerprint(capsys, b, a) == whole
+    assert _cli_fingerprint(capsys, a) != whole
+
+
+def test_a_kdp_named_twice_counts_once(tmp_path, capsys):
+    """The same file passed twice, directly or through another spelling of its path
+    (overlapping globs), is still the catalog's fingerprint."""
+    a = _write_kdp(tmp_path / "a.kdp.json", _kernel("a"))
+    b = _write_kdp(tmp_path / "b.kdp.json", _kernel("b"))
+    whole = _cli_fingerprint(capsys, a, b)
+    assert _cli_fingerprint(capsys, a, a, b) == whole
+    assert _cli_fingerprint(capsys, a, tmp_path / "." / "a.kdp.json", b) == whole
+    assert kdp_files_fingerprint([b, a, b]) == whole
+
+
 # ---------------------------------------------------------------------------
 # the shipped rankers: trained on the shipped catalog, bound as configured
 # ---------------------------------------------------------------------------
@@ -276,20 +316,28 @@ class TestShippedRankers:
         )
 
     def test_trained_on_the_shipped_catalog(self, config, bundle):
-        for pack in config.packs:
-            kdp = bundle / "artifacts" / f"{config.kdp_stem(pack)}.kdp.json"
+        """The catalog is every pack's kernels together, as catalog_fingerprint.py
+        hashes the KDPs it is given: one ranker serves the engine's whole catalog,
+        however many packs shard it."""
+        kdps = [
+            bundle / "artifacts" / f"{config.kdp_stem(pack)}.kdp.json"
+            for pack in config.packs
+        ]
+        for kdp in kdps:
             if not kdp.is_file():
                 pytest.skip(f"shipped KDP not in this checkout (dvc pull): {kdp}")
-            shipped = catalog_fingerprint(json.loads(kdp.read_text()))
-            bound = config.engine.heuristics["sort_kernel_catalog"]
-            for arch, trained in config.engine.trained_catalog_sha256.items():
-                assert shipped == trained, (
-                    f"{config.engine.name}'s {arch} ranker(s) {bound[arch]} were trained on "
-                    f"catalog {trained}, but {kdp.name} is now {shipped}. "
-                    f"The loader would keep using the stale model silently: retrain on the new "
-                    f"catalog (hipdnn-uhd skill) and record the new fingerprint "
-                    f"(tools/catalog_fingerprint.py), or remove the binding."
-                )
+        shipped = kdp_files_fingerprint(kdps)
+        bound = config.engine.heuristics["sort_kernel_catalog"]
+        names = " ".join(kdp.name for kdp in kdps)
+        for arch, trained in config.engine.trained_catalog_sha256.items():
+            assert shipped == trained, (
+                f"{config.engine.name}'s {arch} ranker(s) {bound[arch]} were trained on "
+                f"catalog {trained}, but {names} is now {shipped}. "
+                f"The loader would keep using the stale model silently: retrain on the new "
+                f"catalog (hipdnn-uhd skill) and record the new fingerprint "
+                f"(tools/catalog_fingerprint.py over every pack's KDP), or remove the "
+                f"binding."
+            )
 
     def test_the_shipped_ued_binds_the_configured_ids(self, config, bundle):
         ued = json.loads((bundle / f"{config.engine.slug}.ued.json").read_text())

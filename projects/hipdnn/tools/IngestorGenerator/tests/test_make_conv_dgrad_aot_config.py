@@ -31,7 +31,7 @@ _TOOLS = Path(__file__).resolve().parent.parent / "tools"
 sys.path.insert(0, str(_TOOLS))
 
 import enumerate_conv_dgrad_aot_instances as enumerate_tool  # noqa: E402
-from catalog_fingerprint import catalog_fingerprint  # noqa: E402
+from catalog_fingerprint import kdp_files_fingerprint  # noqa: E402
 import launch_surface  # noqa: E402
 import conv_aot_common  # noqa: E402
 import make_conv_dgrad_aot_config as tool  # noqa: E402
@@ -345,12 +345,7 @@ def test_the_shipped_ranker_was_trained_on_the_shipped_catalog(arch):
     kdps = sorted(artifacts.glob("*.kdp.json"))
     if not kdps:
         pytest.skip(f"shipped KDPs not in this checkout (dvc pull): {artifacts}")
-    kernels = [
-        kernel
-        for kdp in kdps
-        for kernel in json.loads(kdp.read_text())["kernelDescriptors"]
-    ]
-    shipped = catalog_fingerprint({"kernelDescriptors": kernels})
+    shipped = kdp_files_fingerprint(kdps)
     ranker = document(arch, "ued")["sort_kernel_catalog"]["default"][1:]
     assert shipped == trained, (
         f"{tool.product_engine(arch)}'s ranker(s) {ranker} were trained on catalog "
