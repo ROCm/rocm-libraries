@@ -51,6 +51,7 @@ target_sources(hostnumerics-core
             include/roc/hostnumerics/expected.hpp
             include/roc/hostnumerics/layout.hpp
             include/roc/hostnumerics/reshape_permutation.hpp
+            include/roc/hostnumerics/storage_size.hpp
             include/roc/hostnumerics/tensor.hpp
 )
 

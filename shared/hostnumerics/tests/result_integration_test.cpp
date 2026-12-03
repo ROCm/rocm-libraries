@@ -6,7 +6,7 @@
 #include <cstddef>
 #include <limits>
 #include <roc/hostnumerics/layout.hpp>
-#include <roc/hostnumerics/tensor.hpp>
+#include <roc/hostnumerics/storage_size.hpp>
 #include <variant>
 
 namespace {

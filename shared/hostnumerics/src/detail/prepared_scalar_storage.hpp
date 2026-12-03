@@ -47,6 +47,14 @@ Target preparedDecodeScalarKnown(std::span<const std::byte> storage, ptrdiff_t o
         std::memcpy(&code, storage.data() + static_cast<size_t>(bits / 8), sizeof(code));
     return decodeScalarCode<Tag, Target>(code, options);
 }
+template <typename Tag, NativeScalar Source>
+ScalarCode<Tag> encodeCheckedScalarCode(Source value, const ScalarConversionOptions& options) {
+    if constexpr (Tag::type == ScalarType::E4M3 || Tag::type == ScalarType::E5M3 ||
+                  Tag::type == ScalarType::E8M0)
+        requireEncodableValue(Tag::type, value);
+    return encodeScalarCode<Tag>(value, options);
+}
+
 template <typename Tag, typename Source>
 void preparedEncodeScalarKnown(std::span<std::byte> storage, ptrdiff_t offset, Source value,
                                const ScalarConversionOptions& options) {
