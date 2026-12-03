@@ -526,12 +526,12 @@ struct UniversalGemmKernel
         index_t splitted_k;
     };
 
-    // Stream-K: a tile partitioner that defines GetStreamKWork(kargs) gives each workgroup its
-    // tile (i_m, i_n, in elements) and K-tile range [it0, it1) instead of the grid coordinates and
-    // the equal k_batch split.
+    // Stream-K: a tile partitioner that defines GetStreamKNumSegments(kargs) and
+    // GetStreamKSegment(kargs, s) gives each workgroup its segments (a tile and a K-tile range
+    // each); the kernel's RunStreamK runs them instead of the grid's tile and k_batch split.
     template <typename T>
-    using has_streamk_work_t       = decltype(T::GetStreamKWork(std::declval<const KernelArgs&>()));
-    static constexpr bool kStreamK = is_detected<has_streamk_work_t, TilePartitioner>::value;
+    using has_streamk_t = decltype(T::GetStreamKNumSegments(std::declval<const KernelArgs&>()));
+    static constexpr bool kStreamK = is_detected<has_streamk_t, TilePartitioner>::value;
 
     template <typename T>
     using has_ksplit_check_type = decltype(&T::IsSupportedKSplit);
@@ -1918,20 +1918,15 @@ struct UniversalGemmKernel
     template <bool U = !PersistentKernel, typename = std::enable_if_t<U>, typename KArgs>
     CK_TILE_DEVICE void operator()(KArgs kargs) const
     {
-        const auto [i_m, i_n, splitk_batch_offset] = [&]() {
-            if constexpr(kStreamK)
-            {
-                const auto w         = TilePartitioner::GetStreamKWork(kargs);
-                constexpr index_t kK = TilePartitioner::KPerBlock;
-                return make_tuple(
-                    w.i_m, w.i_n, SplitKBatchOffset(kargs, w.it0 * kK, (w.it1 - w.it0) * kK));
-            }
-            else
-            {
-                const auto [m, n] = GetTileCoordinates(kargs);
-                return make_tuple(m, n, SplitKBatchOffset(kargs));
-            }
-        }();
+        if constexpr(kStreamK)
+        {
+            __shared__ char sk_smem[GetSmemSize()];
+            SelfType::RunStreamK(kargs, sk_smem);
+            return;
+        }
+        const auto [i_m, i_n] = GetTileCoordinates(kargs);
+
+        const SplitKBatchOffset splitk_batch_offset(kargs);
 
         // options
         std::array<const ADataType*, NumATensor> as_ptr;

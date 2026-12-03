@@ -135,9 +135,9 @@ struct SplitKCoopPartitioner : Base
 
 // -DCK_EX55_STREAMK=1 (with CK_EX55_SPLITK_COOP): cluster-level Stream-K. A group is the
 // ClusterM x ClusterN tiles of one cluster; the flattened (group, K tile) space is dealt in
-// contiguous ranges, one per cluster (-sk_clusters, default CUs / cluster size). A tile's pieces
-// are the clusters that overlap its group; the in-kernel reduction sums them. Milestone 1: every
-// cluster's range lies within one group (the host refuses other decompositions).
+// contiguous ranges, one per cluster (-sk_clusters, default CUs / cluster size); a range that
+// crosses groups is cut into segments (at most 3). A tile's pieces are the clusters that overlap
+// its group; the in-kernel reduction sums them.
 #if defined(CK_EX55_STREAMK)
 constexpr bool kStreamK = CK_EX55_STREAMK != 0;
 #else
@@ -154,45 +154,87 @@ struct StreamKPartitioner : SplitKCoopPartitioner<Base, CData>
     {
         ck_tile::index_t i_m, i_n, it0, it1, piece, pieces;
     };
-    // the decomposition for C clusters (host and device)
-    CK_TILE_HOST_DEVICE static Work MakeWork(ck_tile::index_t M,
-                                             ck_tile::index_t N,
-                                             ck_tile::index_t K,
-                                             ck_tile::index_t c,
-                                             ck_tile::index_t C,
-                                             ck_tile::index_t wm,
-                                             ck_tile::index_t wn)
+    static constexpr ck_tile::index_t kMaxSegments = 3; // per cluster
+    // Cluster c of C: its range [a, b) of the flattened (group, K tile) space, cut at group
+    // boundaries into segments; segment s's tile is the group's tile at (wm, wn).
+    CK_TILE_HOST_DEVICE static void Range(ck_tile::index_t M,
+                                          ck_tile::index_t N,
+                                          ck_tile::index_t K,
+                                          ck_tile::index_t c,
+                                          ck_tile::index_t C,
+                                          ck_tile::index_t& a,
+                                          ck_tile::index_t& b,
+                                          ck_tile::index_t& iters,
+                                          ck_tile::long_index_t& T,
+                                          ck_tile::index_t& gn)
     {
-        constexpr ck_tile::index_t kM = Base::MPerBlock, kN = Base::NPerBlock, kK = Base::KPerBlock;
-        const ck_tile::index_t gn     = ck_tile::integer_divide_ceil(N, kN) / CN;
-        const ck_tile::index_t groups = ck_tile::integer_divide_ceil(M, kM) / CM * gn;
-        const ck_tile::index_t iters  = K / kK;
-        const ck_tile::long_index_t T = static_cast<ck_tile::long_index_t>(groups) * iters;
-        const ck_tile::index_t a      = static_cast<ck_tile::index_t>(T * c / C);
-        const ck_tile::index_t b      = static_cast<ck_tile::index_t>(T * (c + 1) / C);
-        const auto owner              = [&](ck_tile::long_index_t p) {
+        gn                            = ck_tile::integer_divide_ceil(N, Base::NPerBlock) / CN;
+        const ck_tile::index_t groups = ck_tile::integer_divide_ceil(M, Base::MPerBlock) / CM * gn;
+        iters                         = K / Base::KPerBlock;
+        T                             = static_cast<ck_tile::long_index_t>(groups) * iters;
+        a                             = static_cast<ck_tile::index_t>(T * c / C);
+        b                             = static_cast<ck_tile::index_t>(T * (c + 1) / C);
+    }
+    CK_TILE_HOST_DEVICE static ck_tile::index_t NumSegments(ck_tile::index_t M,
+                                                            ck_tile::index_t N,
+                                                            ck_tile::index_t K,
+                                                            ck_tile::index_t c,
+                                                            ck_tile::index_t C)
+    {
+        ck_tile::index_t a, b, iters, gn;
+        ck_tile::long_index_t T;
+        Range(M, N, K, c, C, a, b, iters, T, gn);
+        return b > a ? (b - 1) / iters - a / iters + 1 : 0;
+    }
+    CK_TILE_HOST_DEVICE static Work MakeSegment(ck_tile::index_t M,
+                                                ck_tile::index_t N,
+                                                ck_tile::index_t K,
+                                                ck_tile::index_t c,
+                                                ck_tile::index_t C,
+                                                ck_tile::index_t s,
+                                                ck_tile::index_t wm,
+                                                ck_tile::index_t wn)
+    {
+        ck_tile::index_t a, b, iters, gn;
+        ck_tile::long_index_t T;
+        Range(M, N, K, c, C, a, b, iters, T, gn);
+        const ck_tile::index_t g  = a / iters + s;
+        const ck_tile::index_t g0 = g * iters;
+        const auto owner          = [&](ck_tile::long_index_t p) {
             return static_cast<ck_tile::index_t>(((p + 1) * C - 1) / T);
         };
-        const ck_tile::index_t g     = a / iters;
-        const ck_tile::index_t first = owner(static_cast<ck_tile::long_index_t>(g) * iters);
-        const ck_tile::index_t last =
-            owner(static_cast<ck_tile::long_index_t>(g) * iters + iters - 1);
+        const ck_tile::index_t first = owner(g0);
+        const ck_tile::index_t last  = owner(static_cast<ck_tile::long_index_t>(g0) + iters - 1);
         Work w;
-        w.it0    = a - g * iters;
-        w.it1    = b - g * iters < iters ? b - g * iters : iters;
+        w.it0    = (a > g0 ? a : g0) - g0;
+        w.it1    = (b < g0 + iters ? b : g0 + iters) - g0;
         w.piece  = c - first;
         w.pieces = last - first + 1;
-        w.i_m    = ((g / gn) * CM + wm) * kM;
-        w.i_n    = ((g % gn) * CN + wn) * kN;
+        w.i_m    = ((g / gn) * CM + wm) * Base::MPerBlock;
+        w.i_n    = ((g % gn) * CN + wn) * Base::NPerBlock;
         return w;
     }
+    // grid: x = CM, y = CN x clusters (one cluster per CN rows of the grid)
     template <typename KernelArgs>
-    CK_TILE_DEVICE static Work GetStreamKWork(const KernelArgs& kargs)
+    CK_TILE_DEVICE static ck_tile::index_t GetStreamKNumSegments(const KernelArgs& kargs)
     {
-        // grid: x = CM, y = CN x clusters (one cluster per CN rows of the grid)
-        const ck_tile::index_t c = ck_tile::amd_wave_read_first_lane(blockIdx.y / CN);
-        const ck_tile::index_t C = ck_tile::amd_wave_read_first_lane(gridDim.y / CN);
-        return MakeWork(kargs.M, kargs.N, kargs.K, c, C, blockIdx.x % CM, blockIdx.y % CN);
+        return NumSegments(kargs.M,
+                           kargs.N,
+                           kargs.K,
+                           ck_tile::amd_wave_read_first_lane(blockIdx.y / CN),
+                           ck_tile::amd_wave_read_first_lane(gridDim.y / CN));
+    }
+    template <typename KernelArgs>
+    CK_TILE_DEVICE static Work GetStreamKSegment(const KernelArgs& kargs, ck_tile::index_t s)
+    {
+        return MakeSegment(kargs.M,
+                           kargs.N,
+                           kargs.K,
+                           ck_tile::amd_wave_read_first_lane(blockIdx.y / CN),
+                           ck_tile::amd_wave_read_first_lane(gridDim.y / CN),
+                           s,
+                           blockIdx.x % CM,
+                           blockIdx.y % CN);
     }
     // counters after kMaxPieces workspace slices (kargs.k_batch is 1 for Stream-K)
     template <typename KernelArgs>
@@ -732,17 +774,18 @@ int run_impl(const ck_tile::ArgParser& arg, const std::string& bench_name)
         bool ok = tiles_m % CM == 0 && tiles_n % CN == 0 && p.K % Inst::TileShape::kK == 0;
         for(int c = 0; ok && c < C; ++c)
         {
-            const auto w                 = P::MakeWork(p.M, p.N, p.K, c, C, 0, 0);
-            const ck_tile::index_t iters = p.K / Inst::TileShape::kK;
-            const ck_tile::long_index_t T =
-                static_cast<ck_tile::long_index_t>(tiles_m / CM) * (tiles_n / CN) * iters;
-            const ck_tile::long_index_t len = T * (c + 1) / C - T * c / C;
-            ok = w.it1 - w.it0 == len && w.pieces <= P::kMaxPieces && len > 0;
+            const ck_tile::index_t ns = P::NumSegments(p.M, p.N, p.K, c, C);
+            ok                        = ns >= 1 && ns <= P::kMaxSegments;
+            for(ck_tile::index_t sg = 0; ok && sg < ns; ++sg)
+            {
+                const auto w = P::MakeSegment(p.M, p.N, p.K, c, C, sg, 0, 0);
+                ok           = w.it1 > w.it0 && w.pieces <= P::kMaxPieces;
+            }
         }
         if(!ok)
         {
             std::printf("{\"type\":\"reject\",\"bench\":\"%s\",\"reason\":\"Stream-K: %d "
-                        "clusters need ranges that cross groups (milestone 2) or > 8 pieces\"}\n",
+                        "clusters: more than 3 segments per cluster or 8 pieces per tile\"}\n",
                         bench_name.c_str(),
                         C);
             return 2;
