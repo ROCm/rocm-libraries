@@ -354,98 +354,6 @@ def _registerIndex(register):
     return index if isinstance(index, int) else None
 
 
-def selectScaleShadowPlan(
-        c0Instructions, c1Instructions, firstPartitionMfmas,
-        expectedScaleReads):
-    """Select the canonical scales needed before C0 partition zero can issue.
-
-    The count is whatever this macrotile consumes inside partition zero.  It
-    is not a fixed two-ScaleA plus two-ScaleB split.  Those values are seeded
-    in the preloop and refreshed directly in the prior C1 tail.  Every other
-    scale read stays in C0 and overlaps compute that already has its operands.
-    """
-    c0Reads = {}
-    tensorByRegister = {}
-    scaleTensors = _scaleOperandTensors(c0Instructions)
-    for inst in c0Instructions:
-        if not isinstance(inst, LocalReadInstruction):
-            continue
-        destination = _registerIndex(getattr(inst, "dst", None))
-        tensor = scaleTensors.get(destination)
-        if tensor is None:
-            continue
-        c0Reads.setdefault(destination, copy.deepcopy(inst))
-        tensorByRegister[destination] = tensor
-
-    c0FirstUse = {}
-    c1LastUse = {}
-    c0Rank = 0
-    for inst in c0Instructions:
-        if not isinstance(inst, MXMFMAInstruction):
-            continue
-        for register in (inst.mxsa, inst.mxsb):
-            index = _registerIndex(register)
-            if index is not None:
-                c0FirstUse.setdefault(index, c0Rank)
-        c0Rank += 1
-
-    c1Rank = 0
-    for inst in c1Instructions:
-        if not isinstance(inst, MXMFMAInstruction):
-            continue
-        for register in (inst.mxsa, inst.mxsb):
-            index = _registerIndex(register)
-            if index is not None:
-                c1LastUse[index] = c1Rank
-        c1Rank += 1
-
-    selected = [
-        register for register in c0Reads
-        if c0FirstUse.get(register, firstPartitionMfmas) < firstPartitionMfmas
-        and register in c1LastUse
-    ]
-    selected.sort(
-        key=lambda register: (
-            0 if tensorByRegister[register] == "SA" else 1,
-            c0FirstUse[register],
-            register))
-    expectedSA, expectedSB = expectedScaleReads
-    if len(selected) != expectedSA + expectedSB:
-        return []
-    if [tensorByRegister[register] for register in selected].count("SA") != expectedSA:
-        return []
-    if [tensorByRegister[register] for register in selected].count("SB") != expectedSB:
-        return []
-
-    entries = [
-        {
-            "canonicalVgpr": register,
-            "tensor": tensorByRegister[register],
-            "readTemplate": c0Reads[register],
-            "firstC0Mfma": c0FirstUse[register],
-            "lastC1Mfma": c1LastUse[register],
-        }
-        for register in c0Reads
-        if register in c0FirstUse and register in c1LastUse
-    ]
-    entries.sort(
-        key=lambda entry: (
-            entry["firstC0Mfma"],
-            0 if entry["tensor"] == "SA" else 1,
-            entry["canonicalVgpr"]))
-    selectedSet = set(selected)
-    return {
-        "entry": [
-            entry for entry in entries
-            if entry["canonicalVgpr"] in selectedSet
-        ],
-        "deferred": [
-            entry for entry in entries
-            if entry["canonicalVgpr"] not in selectedSet
-        ],
-    }
-
-
 def lateScaleReadsPrecedeSecondHalf(module, registers, firstHalfMfmas):
     """Whether every scale read of ``registers`` issues before the barrier
     that opens the second half.
@@ -747,16 +655,6 @@ def _isScaleLoad(inst) -> bool:
         for param in inst.getParams())
 
 
-def _scaleOperandTensors(instructions):
-    """VGPR index -> 'SA' or 'SB' for each scale operand of the scaled MFMAs."""
-    tensors = {}
-    for inst in instructions:
-        if isinstance(inst, MXMFMAInstruction):
-            for tensor, register in (("SA", inst.mxsa), ("SB", inst.mxsb)):
-                index = _registerIndex(register)
-                if index is not None:
-                    tensors[index] = tensor
-    return tensors
 # Waits _relaxCrossedFences turned into lgkmcnt(N). Instruction objects cannot
 # carry a Python attribute, so they are recorded by id. emitMainAndExitLoops
 # clears the set around each kernel.
