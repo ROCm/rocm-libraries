@@ -18,7 +18,11 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
-#include "../../../shared/hip_object_wrapper.h"
+#ifndef ROCFFT_WRAPPER_H
+#define ROCFFT_WRAPPER_H
+
+#include "hip_object_wrapper.h"
+#include "rocfft/rocfft.h"
 
 // RAII for rocFFT types
 
@@ -51,3 +55,15 @@ typedef hip_object_wrapper_t<rocfft_brick,
                              rocfft_brick_destroy,
                              rocfft_status_success>
     rocfft_brick_wrapper_t;
+
+// RAII for rocFFT types, with rocFFT functions only known at runtime (e.g., loaded from a library)
+template <typename T>
+using rocfft_runtime_wrapper_t = hip_object_wrapper_t<T, nullptr, nullptr, rocfft_status_success>;
+
+typedef rocfft_runtime_wrapper_t<rocfft_plan>             rocfft_plan_runtime_wrapper_t;
+typedef rocfft_runtime_wrapper_t<rocfft_plan_description> rocfft_plan_description_runtime_wrapper_t;
+typedef rocfft_runtime_wrapper_t<rocfft_execution_info>   rocfft_execution_info_runtime_wrapper_t;
+typedef rocfft_runtime_wrapper_t<rocfft_field>            rocfft_field_runtime_wrapper_t;
+typedef rocfft_runtime_wrapper_t<rocfft_brick>            rocfft_brick_runtime_wrapper_t;
+
+#endif // ROCFFT_WRAPPER_H

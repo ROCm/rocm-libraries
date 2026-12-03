@@ -23,8 +23,8 @@
 #include "../../../shared/client_data_layout_helpers.h"
 #include "../../../shared/environment.h"
 #include "../../../shared/rocfft_enums_vs_fft_enums.h"
+#include "../../../shared/rocfft_wrapper.h"
 #include "rocfft/rocfft.h"
-#include "rocfft_wrapper.h"
 #include <algorithm>
 #include <array>
 #include <cstdint> // std::int64_t

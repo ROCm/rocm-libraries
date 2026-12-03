@@ -24,7 +24,6 @@
 #include "hipfft/hipfftMp.h"
 #endif
 #include "rocfft/rocfft.h"
-#include "rocfft_wrapper.h"
 #include <algorithm>
 #include <cstring> // std::memset
 #include <functional>
@@ -44,6 +43,7 @@
 #include "../../../shared/hipfft_object_wrapper.h"
 #include "../../../shared/rocfft_enums_vs_fft_enums.h"
 #include "../../../shared/rocfft_hip.h"
+#include "../../../shared/rocfft_wrapper.h"
 
 // Helper macro to check for errors: the status is thrown if not successful.
 // handle_exception catches it and
