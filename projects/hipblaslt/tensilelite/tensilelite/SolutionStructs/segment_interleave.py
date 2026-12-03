@@ -51,9 +51,9 @@ Insert a gap before A1 only if that complete span leaves A1 in A0's segment
 (aligned). Otherwise the one-buffer order needs no gap (tight).
 Pairing can still add gaps; "tight" describes the one-buffer order, not the final
 ping/pong allocation. See paired_buffer_reason() for supported buffering settings.
-StreamK and Persistent DataParallel use paired placement when supported and keep
-separate ping/pong blocks otherwise, including when prefetching across persistent
-tiles. Persistent MX kernels with shadow init keep separate blocks to avoid extra
+StreamK and Persistent DataParallel, with or without prefetching across persistent
+tiles, use paired placement when supported and keep separate ping/pong blocks
+otherwise. Persistent MX kernels with shadow init keep separate blocks to avoid extra
 SGPRs (see persistent_keeps_unpaired()).
 For WTCA, unpaired fallback is rejected in forced mode; auto instead selects
 an ordinary solution with interleave and WTCA off.
@@ -649,7 +649,7 @@ def paired_buffer_reason(state):
     for key in ("ExpandPointerSwap", "TDMSplit", "UseSubtileImpl", "DirectToVgprA",
                 "DirectToVgprB", "DirectToLdsA", "DirectToLdsB", "enableLDSTrA",
                 "enableLDSTrB", "UseDotInstruction", "UseCustomMainLoopSchedule",
-                "PrefetchAcrossPersistent", "TDMFuse"):
+                "TDMFuse"):
         v = state.get(key)
         if v is True or (isinstance(v, int) and v > 0):
             return "%s is not supported" % key
