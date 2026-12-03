@@ -5085,15 +5085,18 @@ class Solution(collections.abc.Mapping):
       # DU256 while selecting geometry, but DU256 has ScaleReuse=1 and must
       # retain its existing partition eligibility.
       if dualPeriodMXFP8:
-        # Kernel.mainLoop splits each even MIWaveTile axis at the scale-LR
-        # granularity (2 MFMA tiles), rounding the half upward.  An axis of
-        # length 2 therefore stays whole; any larger supported even axis
-        # becomes two normalized partitions.  Partition-directed prefetch
-        # needs at least two partitions to have a distinct next partition.
-        miwtM, miwtN = state["MIWaveTile"]
-        numPartitionsM = 1 if miwtM <= 2 else 2
-        numPartitionsN = 1 if miwtN <= 2 else 2
-        if numPartitionsM * numPartitionsN < 2:
+        # Kernel.mainLoop splits each MIWaveTile axis at the scale-LR
+        # granularity (2 MFMA tiles) with the scheduler's own rule, so count
+        # the partitions with that rule.  Partition-directed prefetch needs
+        # at least two partitions to have a distinct next partition.
+        from ..Components.Subtile.LogicalScheduler import SchedulerConfig
+        SCALE_LR_TILES = 2
+        numPartitions = 1
+        for axis, tiles in zip("MN", state["MIWaveTile"]):
+          numPartitions *= len(SchedulerConfig._normalize_partition_sizes(
+              SchedulerConfig._even_split_size(tiles, SCALE_LR_TILES),
+              tiles, axis, SCALE_LR_TILES))
+        if numPartitions < 2:
           reject(state, printRejectionReason,
                  "dual-period MXFP8 requires at least two normalized partitions")
           state["_DualPeriodMXFP8"] = False
