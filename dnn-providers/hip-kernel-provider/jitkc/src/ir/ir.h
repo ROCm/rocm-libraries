@@ -209,8 +209,9 @@ enum class OpKind : uint16_t
     FOR, // lo, hi, step, init...; region[0] body with block arguments iv, carried...; results = finals
     IF, // cond; region[0] then, region[1] optional else; with results (both bodies end in a YIELD): one per pair
     RETURN,
-    YIELD, // last op of a FOR body with iter_args (the next carried values), of a REPEAT body (its exit i1)
-    // or of both bodies of an IF with results (that body's values)
+    YIELD, // last op of a FOR body with iter_args (the next carried values), of a REPEAT body (its exit i1),
+    // of both bodies of an IF with results (that body's values), of a WHILE condition (its i1) and of a
+    // WHILE body with carried values (the next values). A body that ends in BREAK or CONTINUE has no YIELD.
     GEP, // ptr, idx...: multi-index address over an aggregate type (strAttr, canonical text) -> ptr
     // Memory model. Ordering, scope and memory metadata live in Op::mem.
     ATOMIC_RMW, // ptr, value -> old value; intAttr = RmwOp
@@ -223,7 +224,17 @@ enum class OpKind : uint16_t
     // Device functions (jitkc.func). CALL: args... -> result (one) or results (several);
     // intAttr = index into Kernel::funcs. FUNC_RET: the values a function returns; ends its body.
     CALL,
-    FUNC_RET
+    FUNC_RET,
+    // Loops with a data-dependent end and early exits (appended: existing kinds keep their values).
+    // WHILE: inits...; region[0] the condition (block arguments = the carried values; ends in a YIELD of one
+    // i1), region[1] the body (the same block arguments; ends in a YIELD of the next values when the loop
+    // carries values and the body falls through); results = the values after the loop. Test at the top.
+    WHILE,
+    // BREAK / CONTINUE: the last op of a body region (directly, or through nested IF bodies) of the
+    // innermost enclosing FOR or WHILE. BREAK leaves the loop: operands = the loop's results. CONTINUE starts
+    // the next iteration: operands = the next carried values. One operand per carried value, same types.
+    BREAK,
+    CONTINUE
 };
 
 // Atomic read-modify-write operations (LLVM atomicrmw); the F* forms take float elements.
@@ -342,9 +353,10 @@ struct Region
     std::vector<Op*> ops;
     const Region* parent = nullptr;
     Value* arg = nullptr; // loop induction variable for FOR bodies
-    // Loop-carried values of a FOR body (iter_args, scf.for style): one block argument per init, in
-    // declaration order. Each becomes a header phi, created in this order right after the
-    // induction variable's: the order reaches register allocation, so it is the author's.
+    // Loop-carried values of a FOR body (iter_args, scf.for style) or of a WHILE condition and body: one
+    // block argument per init, in declaration order. Each becomes a header phi, created in this order
+    // (for a FOR right after the induction variable's): the order reaches register allocation, so it is the
+    // author's. A WHILE's two regions have their own arguments, bound to the same header phis.
     std::vector<Value*> iterArgs;
 };
 
@@ -596,7 +608,8 @@ public:
     // Structured control flow. beginFor returns the induction variable; endFor closes the body.
     // With inits (iter_args), *carried receives the body's block arguments (one per init, same
     // types), and endFor(yields) closes the body with the next iteration's values and returns the
-    // loop's results. Arity and type mismatches are diagnostics naming the loop's source line.
+    // loop's results (no values when the body ends in a break or continue). Arity and type mismatches are
+    // diagnostics naming the loop's source line.
     Value* beginFor(Value* lo,
                     Value* hi,
                     Value* step,
@@ -629,11 +642,31 @@ public:
     void endIf();
     // An if with results (scf.if, the counterpart of iter_args), closing the else body: thenYields are
     // values the then body built (or outer values), elseYields the else body's; equal in count and types.
+    // A body that ends in a break or continue gives no values; the other body's then give the results.
     // Returns one result per pair, each an if.end phi, created in this order. Mismatches are diagnostics
     // (no location: the front end adds the if's line and the bodies' lines).
     std::vector<Value*> endIf(const std::vector<Value*>& thenYields,
                               const std::vector<Value*>& elseYields);
     void ret();
+    // A while loop (scf.while style, test at the top). beginWhile opens the condition region and returns its
+    // carried values (one per init, same types); beginWhileBody(cond) closes it with the i1 `cond` and opens
+    // the body, returning the body's carried values; endWhile(yields) closes the body with the next values
+    // (none when the loop carries none, or when the body ends in a break or continue) and returns the
+    // loop's results.
+    std::vector<Value*> beginWhile(const std::vector<Value*>& inits);
+    std::vector<Value*> beginWhileBody(Value* cond);
+    std::vector<Value*> endWhile(const std::vector<Value*>& yields);
+    // Early exits from the innermost enclosing for or while body, also from inside if bodies in it.
+    // loopExitTypes: the types a break or continue there passes (the loop's carried values), or a diagnostic
+    // when there is no such loop (outside a loop, in a device function without a loop of its own, in a
+    // repeat body or a while condition). loopExit(BREAK or CONTINUE, values) ends the current region: any
+    // op built after it in the same region is a diagnostic.
+    bool loopExitTypes(OpKind k, std::vector<Type>* types);
+    void loopExit(OpKind k, const std::vector<Value*>& values);
+    // True when the current region ends in a break or continue (its body returns nothing).
+    bool terminated() const;
+    // The break or continue that ends the current region (terminated()), else nullptr.
+    const Op* terminator() const;
 
     void setWorkgroupSize(uint32_t x, uint32_t y, uint32_t z);
     // Called for every new op and value to stamp its source location (e.g. the jkl front end
@@ -683,6 +716,7 @@ private:
     std::vector<Region*> _stack;
     std::vector<OpKind> _openKinds;
     std::vector<Op*> _forOps; // the open FOR ops, innermost last
+    std::vector<Op*> _whileOps; // the open WHILE ops, innermost last
     std::vector<Op*> _ifOps; // the open IF ops, innermost last
     std::vector<int32_t> _funcStack; // device functions being built, innermost last
     std::string _error;

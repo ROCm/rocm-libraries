@@ -685,6 +685,266 @@ private:
         return {};
     }
 
+    // ---- loops with early exits ----
+    // An edge into a loop's exit (break) or next iteration (continue): the block it leaves and its values.
+    struct LoopEdge
+    {
+        LLVMBasicBlockRef from;
+        std::vector<LLVMValueRef> vals;
+    };
+    struct LoopCtx
+    {
+        LLVMBasicBlockRef cont; // FOR: the latch; WHILE: the header
+        LLVMBasicBlockRef exit;
+        std::vector<LoopEdge> breaks, conts;
+    };
+
+    // Whether a loop body leaves through a break or continue of its own (nested loops own theirs).
+    static void loopExits(const Region& r, bool* brk, bool* cont)
+    {
+        for(const Op* o : r.ops)
+        {
+            if(o->kind == OpKind::BREAK)
+            {
+                *brk = true;
+            }
+            else if(o->kind == OpKind::CONTINUE)
+            {
+                *cont = true;
+            }
+            else if(o->kind == OpKind::IF)
+            {
+                for(const auto& sub : o->regions)
+                {
+                    loopExits(*sub, brk, cont);
+                }
+            }
+        }
+    }
+
+    // One phi per carried value in the current block, in declaration order, from the given edges; a value
+    // no edge reaches (the block is unreachable) is poison.
+    std::vector<LLVMValueRef> edgePhis(const std::vector<Value*>& types,
+                                       const std::vector<LoopEdge>& edges)
+    {
+        std::vector<LLVMValueRef> out;
+        for(size_t i = 0; i < types.size(); ++i)
+        {
+            if(edges.empty())
+            {
+                out.push_back(LLVMGetPoison(type(types[i]->type)));
+                continue;
+            }
+            LLVMValueRef phi = LLVMBuildPhi(_b, type(types[i]->type), "");
+            for(const LoopEdge& e : edges)
+            {
+                LLVMValueRef val = e.vals[i];
+                LLVMBasicBlockRef from = e.from;
+                LLVMAddIncoming(phi, &val, &from, 1);
+            }
+            out.push_back(phi);
+        }
+        return out;
+    }
+
+    // The exit block's results: the header's values when the loop ends at its test (`fromHead`, the block
+    // that tests), merged with every break's values.
+    void exitResults(const Op& op,
+                     LLVMBasicBlockRef fromHead,
+                     const std::vector<LLVMValueRef>& headVals,
+                     const std::vector<LoopEdge>& breaks)
+    {
+        if(breaks.empty())
+        {
+            for(size_t i = 0; i < op.results.size(); ++i)
+            {
+                _vals[op.results[i]->id] = headVals[i];
+            }
+            return;
+        }
+        std::vector<LoopEdge> edges;
+        edges.push_back({.from = fromHead, .vals = headVals});
+        edges.insert(edges.end(), breaks.begin(), breaks.end());
+        const std::vector<LLVMValueRef> phis = edgePhis(op.results, edges);
+        for(size_t i = 0; i < op.results.size(); ++i)
+        {
+            _vals[op.results[i]->id] = phis[i];
+        }
+    }
+
+    // A FOR whose body breaks or continues. Blocks: for.head (iv and carried phis, the test), for.body,
+    // for.latch (only with a continue: the carried values of every continue and of the fall-through end
+    // meet in latch phis, then the step), for.exit (phis merging the test's exit with every break when the
+    // loop carries values). Default layout creates latch and exit before the body's blocks; program order
+    // moves them after the body, latch first.
+    std::string forWithExits(const Op& op, bool hasCont)
+    {
+        const auto a = [&](size_t i) { return v(op.operands[i]); };
+        LLVMBasicBlockRef pre = LLVMGetInsertBlock(_b);
+        LLVMBasicBlockRef head = LLVMAppendBasicBlockInContext(_ctx, _fn, "for.head");
+        LLVMBasicBlockRef body = LLVMAppendBasicBlockInContext(_ctx, _fn, "for.body");
+        LLVMBasicBlockRef latch
+            = hasCont ? LLVMAppendBasicBlockInContext(_ctx, _fn, "for.latch") : nullptr;
+        LLVMBasicBlockRef exit = LLVMAppendBasicBlockInContext(_ctx, _fn, "for.exit");
+        LLVMBuildBr(_b, head);
+        LLVMPositionBuilderAtEnd(_b, head);
+        LLVMValueRef iv = LLVMBuildPhi(_b, type(op.operands[0]->type), "iv");
+        _vals[op.regions[0]->arg->id] = iv;
+        const std::vector<Value*>& carried = op.regions[0]->iterArgs;
+        std::vector<LLVMValueRef> cphis;
+        for(const Value* c : carried)
+        {
+            cphis.push_back(LLVMBuildPhi(_b, type(c->type), ""));
+            _vals[c->id] = cphis.back();
+        }
+        LLVMBuildCondBr(_b, LLVMBuildICmp(_b, LLVMIntSLT, iv, a(1), ""), body, exit);
+        LLVMPositionBuilderAtEnd(_b, body);
+        _loops.push_back({.cont = latch, .exit = exit, .breaks = {}, .conts = {}});
+        if(auto e = region(*op.regions[0]); !e.empty())
+        {
+            return e;
+        }
+        LoopCtx ctx = std::move(_loops.back());
+        _loops.pop_back();
+        if(_k.programOrderBlocks)
+        {
+            if(latch != nullptr)
+            {
+                LLVMMoveBasicBlockAfter(latch, LLVMGetLastBasicBlock(_fn));
+            }
+            LLVMMoveBasicBlockAfter(exit, LLVMGetLastBasicBlock(_fn));
+        }
+        // The fall-through end of the body (no exit op ends it): its YIELD gives the next values.
+        LLVMBasicBlockRef end = LLVMGetInsertBlock(_b);
+        const bool open = LLVMGetBasicBlockTerminator(end) == nullptr;
+        std::vector<LLVMValueRef> fallVals;
+        if(open)
+        {
+            const Op* yield = op.regions[0]->ops.empty() ? nullptr : op.regions[0]->ops.back();
+            for(size_t i = 0; i < carried.size(); ++i)
+            {
+                fallVals.push_back(v(yield->operands[i]));
+            }
+        }
+        // The step's block and the carried values it passes to the header.
+        LLVMBasicBlockRef stepFrom = nullptr;
+        std::vector<LLVMValueRef> nextVals;
+        if(latch != nullptr)
+        {
+            if(open)
+            {
+                LLVMBuildBr(_b, latch);
+                ctx.conts.push_back({.from = end, .vals = fallVals});
+            }
+            LLVMPositionBuilderAtEnd(_b, latch);
+            nextVals = edgePhis(carried, ctx.conts);
+            stepFrom = latch;
+        }
+        else if(open)
+        {
+            nextVals = fallVals;
+            stepFrom = end;
+        }
+        LLVMValueRef next = nullptr;
+        if(stepFrom != nullptr)
+        {
+            next = LLVMBuildAdd(_b, iv, a(2), "iv.next");
+            // jitkc.ir_flags around the jitkc.for_ call: the induction step gets the wrap flags.
+            if((LLVMIsAInstruction(next) != nullptr) && ((op.irFlags & 1) != 0))
+            {
+                LLVMSetNSW(next, 1);
+            }
+            if((LLVMIsAInstruction(next) != nullptr) && ((op.irFlags & 2) != 0))
+            {
+                LLVMSetNUW(next, 1);
+            }
+            LLVMBuildBr(_b, head);
+        }
+        std::array<LLVMValueRef, 2> inV = {a(0), next};
+        std::array<LLVMBasicBlockRef, 2> inB = {pre, stepFrom};
+        const unsigned nIn = (next != nullptr) ? 2 : 1;
+        LLVMAddIncoming(iv, inV.data(), inB.data(), nIn);
+        for(size_t i = 0; i < carried.size(); ++i)
+        {
+            std::array<LLVMValueRef, 2> cv = {a(3 + i), (next != nullptr) ? nextVals[i] : nullptr};
+            LLVMAddIncoming(cphis[i], cv.data(), inB.data(), nIn);
+        }
+        LLVMPositionBuilderAtEnd(_b, exit);
+        exitResults(op, head, cphis, ctx.breaks);
+        return {};
+    }
+
+    // WHILE: while.head (one phi per carried value, in init order, then the condition region's code),
+    // while.body, while.exit. The fall-through end of the body and every continue branch to the header with
+    // the next values; the test's exit and every break meet in exit phis when the loop carries values.
+    // Default layout creates the exit block before the condition's and the body's blocks; program order moves
+    // it after them.
+    std::string whileLoop(const Op& op)
+    {
+        LLVMBasicBlockRef pre = LLVMGetInsertBlock(_b);
+        LLVMBasicBlockRef head = LLVMAppendBasicBlockInContext(_ctx, _fn, "while.head");
+        LLVMBasicBlockRef body = LLVMAppendBasicBlockInContext(_ctx, _fn, "while.body");
+        LLVMBasicBlockRef exit = LLVMAppendBasicBlockInContext(_ctx, _fn, "while.exit");
+        LLVMBuildBr(_b, head);
+        LLVMPositionBuilderAtEnd(_b, head);
+        const Region& cond = *op.regions[0];
+        const Region& bodyR = *op.regions[1];
+        std::vector<LLVMValueRef> phis;
+        for(size_t i = 0; i < op.operands.size(); ++i)
+        {
+            phis.push_back(LLVMBuildPhi(_b, type(op.operands[i]->type), ""));
+            _vals[cond.iterArgs[i]->id] = phis.back();
+            _vals[bodyR.iterArgs[i]->id] = phis.back();
+        }
+        if(auto e = region(cond); !e.empty())
+        {
+            return e;
+        }
+        LLVMBasicBlockRef testFrom = LLVMGetInsertBlock(_b);
+        LLVMBuildCondBr(_b, v(cond.ops.back()->operands[0]), body, exit);
+        LLVMPositionBuilderAtEnd(_b, body);
+        _loops.push_back({.cont = head, .exit = exit, .breaks = {}, .conts = {}});
+        if(auto e = region(bodyR); !e.empty())
+        {
+            return e;
+        }
+        LoopCtx ctx = std::move(_loops.back());
+        _loops.pop_back();
+        if(_k.programOrderBlocks)
+        {
+            LLVMMoveBasicBlockAfter(exit, LLVMGetLastBasicBlock(_fn));
+        }
+        LLVMBasicBlockRef end = LLVMGetInsertBlock(_b);
+        if(LLVMGetBasicBlockTerminator(end) == nullptr)
+        {
+            std::vector<LLVMValueRef> vals;
+            vals.reserve(phis.size());
+            const Op* yield = bodyR.ops.empty() ? nullptr : bodyR.ops.back();
+            for(size_t i = 0; i < phis.size(); ++i)
+            {
+                vals.push_back(v(yield->operands[i]));
+            }
+            LLVMBuildBr(_b, head);
+            ctx.conts.push_back({.from = end, .vals = std::move(vals)});
+        }
+        // Header incoming values: the preheader's inits, then every continue and the fall-through end, in
+        // program order.
+        for(size_t i = 0; i < phis.size(); ++i)
+        {
+            LLVMValueRef init = v(op.operands[i]);
+            LLVMAddIncoming(phis[i], &init, &pre, 1);
+            for(const LoopEdge& e : ctx.conts)
+            {
+                LLVMValueRef val = e.vals[i];
+                LLVMBasicBlockRef from = e.from;
+                LLVMAddIncoming(phis[i], &val, &from, 1);
+            }
+        }
+        LLVMPositionBuilderAtEnd(_b, exit);
+        exitResults(op, testFrom, phis, ctx.breaks);
+        return {};
+    }
+
     void branchIfOpen(LLVMBasicBlockRef to)
     {
         if(LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(_b)) == nullptr)
@@ -1311,6 +1571,13 @@ private:
         }
         case OpKind::FOR:
         {
+            bool brk = false;
+            bool cont = false;
+            loopExits(*op.regions[0], &brk, &cont);
+            if(brk || cont)
+            {
+                return forWithExits(op, cont);
+            }
             LLVMBasicBlockRef pre = LLVMGetInsertBlock(_b);
             LLVMBasicBlockRef head = LLVMAppendBasicBlockInContext(_ctx, _fn, "for.head");
             LLVMBasicBlockRef body = LLVMAppendBasicBlockInContext(_ctx, _fn, "for.body");
@@ -1485,8 +1752,30 @@ private:
             }
             return {};
         }
+        case OpKind::WHILE:
+            return whileLoop(op);
+        case OpKind::BREAK:
+        case OpKind::CONTINUE:
+        {
+            // The innermost loop being emitted is the target (the verifier checked the nesting). The edge's
+            // values become incoming values of the exit phis (break) or of the latch / header phis
+            // (continue). The block ends here; the region has no further ops.
+            LoopCtx& c = _loops.back();
+            std::vector<LLVMValueRef> vals;
+            vals.reserve(op.operands.size());
+            for(size_t i = 0; i < op.operands.size(); ++i)
+            {
+                vals.push_back(a(i));
+            }
+            const bool isBreak = op.kind == OpKind::BREAK;
+            (isBreak ? c.breaks : c.conts)
+                .push_back({.from = LLVMGetInsertBlock(_b), .vals = std::move(vals)});
+            LLVMBuildBr(_b, isBreak ? c.exit : c.cont);
+            return {};
+        }
         case OpKind::YIELD:
-            return {}; // consumed by the enclosing FOR (latch phi inputs), REPEAT (exit condition) or IF (merge phis)
+            return {}; // consumed by the enclosing FOR (latch phi inputs), WHILE (condition, next values),
+        // REPEAT (exit condition) or IF (merge phis)
         case OpKind::RETURN:
         {
             LLVMBuildRetVoid(_b);
@@ -1534,6 +1823,7 @@ private:
     std::vector<LLVMValueRef> _funcs; // per Kernel::funcs
     std::vector<LLVMTypeRef> _funcTypes;
     int32_t _curFunc = FUNC_KERNEL;
+    std::vector<LoopCtx> _loops; // the FOR / WHILE loops with exits being emitted, innermost last
 };
 
 std::string takeError(LLVMErrorRef err)

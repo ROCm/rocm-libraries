@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <ranges>
 #include <sstream>
 #include <unordered_map>
 #include <utility>
@@ -373,6 +374,12 @@ const char* opName(OpKind k)
         return "call";
     case OpKind::FUNC_RET:
         return "func_ret";
+    case OpKind::WHILE:
+        return "while";
+    case OpKind::BREAK:
+        return "break";
+    case OpKind::CONTINUE:
+        return "continue";
     }
     return "?";
 }
@@ -585,6 +592,18 @@ Op* Builder::newOp(OpKind kind, bool inRegion)
     {
         fail("kernel too large: more than " + std::to_string(MAX_OPS) + " BIR ops"
              + " (a jkl loop is unrolling too much; use jitkc.for_ for device loops)");
+    }
+    if(inRegion && ok())
+    {
+        if(const Op* t = terminator())
+        {
+            fail(std::string("code after jitkc.")
+                 + (t->kind == OpKind::BREAK ? "break_" : "continue_")
+                 + (t->loc.empty() ? "" : " (at " + t->loc + ")")
+                 + " in the same body is unreachable; end the body there (put a conditional exit "
+                   "in a "
+                   "jitkc.if_)");
+        }
     }
     auto op = std::make_unique<Op>();
     op->kind = kind;
@@ -1878,6 +1897,18 @@ Value* Builder::intrinsic(const std::string& name,
     return op->result;
 }
 
+// The diagnostic for a body that ends in a break or continue but also returns values.
+static std::string exitBodyReturns(const char* what, const Op* t, size_t n)
+{
+    return std::string(what) + ": the body ends in jitkc."
+           + (t->kind == OpKind::BREAK ? "break_" : "continue_")
+           + (t->loc.empty() ? "" : " (at " + t->loc + ")") + " but also returns "
+           + std::to_string(n)
+           + " value(s); a body that ends in break_ or continue_ returns nothing (the exit passes "
+             "the "
+             "values)";
+}
+
 Value* Builder::beginFor(Value* lo,
                          Value* hi,
                          Value* step,
@@ -1990,6 +2021,25 @@ std::vector<Value*> Builder::endFor(const std::vector<Value*>& yields)
     }
     const std::vector<Value*>& carried = f->regions[0]->iterArgs;
     // Diagnostics name no location here: the front end adds the loop's line (and the body's lines).
+    if(const Op* t = terminator())
+    {
+        // The body ends in a break or continue: its exits supply the values, and nothing falls through.
+        if(!yields.empty())
+        {
+            fail(exitBodyReturns("for", t, yields.size()));
+            return poisonAll();
+        }
+        _openKinds.pop_back();
+        _stack.pop_back();
+        _forOps.pop_back();
+        for(Value* a : carried)
+        {
+            Value* r = newValue(a->type, a->hint);
+            f->results.push_back(r);
+            out.push_back(r);
+        }
+        return out;
+    }
     if(yields.size() != carried.size())
     {
         fail("for: the body returns " + std::to_string(yields.size())
@@ -2089,8 +2139,16 @@ std::vector<Value*> Builder::endIf(const std::vector<Value*>& thenYields,
 {
     std::vector<Value*> out;
     Op* ifOp = (!_openKinds.empty() && _openKinds.back() == OpKind::IF) ? _ifOps.back() : nullptr;
+    // A body that ends in a break or continue returns nothing: the other body's values give the results.
+    const Op* thenExit = (ifOp != nullptr) && !ifOp->regions[0]->ops.empty()
+                                 && (ifOp->regions[0]->ops.back()->kind == OpKind::BREAK
+                                     || ifOp->regions[0]->ops.back()->kind == OpKind::CONTINUE)
+                             ? ifOp->regions[0]->ops.back()
+                             : nullptr;
+    const Op* elseExit = (ifOp != nullptr) && ifOp->regions.size() == 2 ? terminator() : nullptr;
+    const std::vector<Value*>& shape = (thenExit != nullptr) ? elseYields : thenYields;
     const auto poisonAll = [&] {
-        for(Value* t : thenYields)
+        for(Value* t : shape)
         {
             out.push_back(poison(t ? t->type : Type::scalarTy(Scalar::I32)));
         }
@@ -2112,7 +2170,17 @@ std::vector<Value*> Builder::endIf(const std::vector<Value*>& thenYields,
                "each body)");
         return poisonAll();
     }
-    if(thenYields.size() != elseYields.size())
+    if(thenExit != nullptr && !thenYields.empty())
+    {
+        fail(exitBodyReturns("if (then body)", thenExit, thenYields.size()));
+        return poisonAll();
+    }
+    if(elseExit != nullptr && !elseYields.empty())
+    {
+        fail(exitBodyReturns("if (else body)", elseExit, elseYields.size()));
+        return poisonAll();
+    }
+    if(thenExit == nullptr && elseExit == nullptr && thenYields.size() != elseYields.size())
     {
         fail("if: the then body returns " + std::to_string(thenYields.size())
              + " value(s) but the else body " + std::to_string(elseYields.size())
@@ -2122,18 +2190,19 @@ std::vector<Value*> Builder::endIf(const std::vector<Value*>& thenYields,
     const auto at = [](const Value* v) {
         return v->loc.empty() ? std::string() : " (built at " + v->loc + ")";
     };
-    for(size_t i = 0; i < thenYields.size(); ++i)
+    for(size_t i = 0; i < shape.size(); ++i)
     {
-        if(!check(thenYields[i], "if: then value") || !check(elseYields[i], "if: else value"))
+        if((thenExit == nullptr && !check(thenYields[i], "if: then value"))
+           || (elseExit == nullptr && !check(elseYields[i], "if: else value")))
         {
             return poisonAll();
         }
-        if(thenYields[i]->type.isVoid())
+        if(shape[i]->type.isVoid())
         {
             fail("if: result #" + std::to_string(i + 1) + " has no value (void)");
             return poisonAll();
         }
-        if(thenYields[i]->type != elseYields[i]->type)
+        if(thenExit == nullptr && elseExit == nullptr && thenYields[i]->type != elseYields[i]->type)
         {
             fail("if: result #" + std::to_string(i + 1) + " is " + thenYields[i]->type.str()
                  + " in the then body" + at(thenYields[i]) + " but " + elseYields[i]->type.str()
@@ -2142,15 +2211,22 @@ std::vector<Value*> Builder::endIf(const std::vector<Value*>& thenYields,
         }
     }
     // The else body is open: its YIELD goes there; the then body's YIELD is appended to the closed then
-    // region (it is that region's last op, as the verifier requires).
-    newOp(OpKind::YIELD)->operands = elseYields;
-    Op* ty = newOp(OpKind::YIELD, false);
-    ty->operands = thenYields;
-    ifOp->regions[0]->ops.push_back(ty);
+    // region (it is that region's last op, as the verifier requires). A body that ends in a break or
+    // continue gets none.
+    if(elseExit == nullptr)
+    {
+        newOp(OpKind::YIELD)->operands = elseYields;
+    }
+    if(thenExit == nullptr)
+    {
+        Op* ty = newOp(OpKind::YIELD, false);
+        ty->operands = thenYields;
+        ifOp->regions[0]->ops.push_back(ty);
+    }
     _openKinds.pop_back();
     _stack.pop_back();
     _ifOps.pop_back();
-    for(Value* t : thenYields)
+    for(Value* t : shape)
     {
         Value* r = newValue(t->type, t->hint);
         ifOp->results.push_back(r);
@@ -2176,12 +2252,305 @@ bool Builder::straightLineSince(size_t mark) const
     const Region* r = _stack.back();
     for(size_t i = mark; i < r->ops.size(); ++i)
     {
-        if(!r->ops[i]->regions.empty() || r->ops[i]->kind == OpKind::RETURN)
+        if(!r->ops[i]->regions.empty() || r->ops[i]->kind == OpKind::RETURN
+           || r->ops[i]->kind == OpKind::BREAK || r->ops[i]->kind == OpKind::CONTINUE)
         {
             return false;
         }
     }
     return true;
+}
+
+const Op* Builder::terminator() const
+{
+    if(_stack.empty() || _stack.back()->ops.empty())
+    {
+        return nullptr;
+    }
+    const Op* last = _stack.back()->ops.back();
+    return (last->kind == OpKind::BREAK || last->kind == OpKind::CONTINUE) ? last : nullptr;
+}
+
+bool Builder::terminated() const
+{
+    return terminator() != nullptr;
+}
+
+std::vector<Value*> Builder::beginWhile(const std::vector<Value*>& inits)
+{
+    std::vector<Value*> out;
+    const auto poisonAll = [&] {
+        for(Value* x : inits)
+        {
+            out.push_back(poison((x != nullptr) ? x->type : Type::scalarTy(Scalar::I32)));
+        }
+        return out;
+    };
+    if(!ok())
+    {
+        return poisonAll();
+    }
+    for(size_t i = 0; i < inits.size(); ++i)
+    {
+        if(!check(inits[i], "while: carried init"))
+        {
+            return poisonAll();
+        }
+        if(inits[i]->type.isVoid())
+        {
+            fail("while: carried init #" + std::to_string(i + 1) + " has no value (void)");
+            return poisonAll();
+        }
+    }
+    Op* op = newOp(OpKind::WHILE);
+    op->operands = inits;
+    op->regions.push_back(std::make_unique<Region>());
+    Region* cond = op->regions[0].get();
+    cond->parent = _stack.back();
+    _stack.push_back(cond);
+    _openKinds.push_back(OpKind::WHILE);
+    _whileOps.push_back(op);
+    for(Value* x : inits)
+    {
+        cond->iterArgs.push_back(newValue(x->type, x->hint.empty() ? "carry" : x->hint));
+        out.push_back(cond->iterArgs.back());
+    }
+    return out;
+}
+
+std::vector<Value*> Builder::beginWhileBody(Value* cond)
+{
+    std::vector<Value*> out;
+    Op* w
+        = (!_openKinds.empty() && _openKinds.back() == OpKind::WHILE) ? _whileOps.back() : nullptr;
+    const auto poisonAll = [&] {
+        if(w != nullptr)
+        {
+            for(Value* a : w->regions[0]->iterArgs)
+            {
+                out.push_back(poison(a->type));
+            }
+        }
+        return out;
+    };
+    if(!ok())
+    {
+        return poisonAll();
+    }
+    if(w == nullptr || w->regions.size() != 1)
+    {
+        fail("while: body without a matching while condition");
+        return out;
+    }
+    if(!check(cond, "while: condition"))
+    {
+        return poisonAll();
+    }
+    if(cond->type != Type::scalarTy(Scalar::I1))
+    {
+        fail("while: the condition must be an i1 device value, got " + cond->type.str()
+             + (cond->loc.empty() ? "" : " (built at " + cond->loc + ")"));
+        return poisonAll();
+    }
+    newOp(OpKind::YIELD)->operands = {cond};
+    _stack.pop_back();
+    w->regions.push_back(std::make_unique<Region>());
+    Region* body = w->regions[1].get();
+    body->parent = _stack.back();
+    _stack.push_back(body);
+    for(Value* a : w->regions[0]->iterArgs)
+    {
+        body->iterArgs.push_back(newValue(a->type, a->hint));
+        out.push_back(body->iterArgs.back());
+    }
+    return out;
+}
+
+std::vector<Value*> Builder::endWhile(const std::vector<Value*>& yields)
+{
+    std::vector<Value*> out;
+    Op* w
+        = (!_openKinds.empty() && _openKinds.back() == OpKind::WHILE) ? _whileOps.back() : nullptr;
+    const auto poisonAll = [&] {
+        if(w != nullptr)
+        {
+            for(Value* a : w->regions[0]->iterArgs)
+            {
+                out.push_back(poison(a->type));
+            }
+        }
+        return out;
+    };
+    if(!ok())
+    {
+        return poisonAll();
+    }
+    if(w == nullptr || w->regions.size() != 2)
+    {
+        fail("end_while without a matching while body");
+        return out;
+    }
+    const std::vector<Value*>& carried = w->regions[1]->iterArgs;
+    // Diagnostics name no location here: the front end adds the loop's line (and the body's lines).
+    if(const Op* t = terminator())
+    {
+        if(!yields.empty())
+        {
+            fail(exitBodyReturns("while", t, yields.size()));
+            return poisonAll();
+        }
+    }
+    else
+    {
+        if(yields.size() != carried.size())
+        {
+            fail("while: the body returns " + std::to_string(yields.size())
+                 + " value(s) but the loop carries " + std::to_string(carried.size())
+                 + " (one per init, in order)");
+            return poisonAll();
+        }
+        for(size_t i = 0; i < yields.size(); ++i)
+        {
+            if(!check(yields[i], "while: yielded value"))
+            {
+                return poisonAll();
+            }
+            if(yields[i]->type != carried[i]->type)
+            {
+                fail("while: carried value #" + std::to_string(i + 1) + " is "
+                     + carried[i]->type.str() + " (its init's type) but the body returns "
+                     + yields[i]->type.str()
+                     + (yields[i]->loc.empty() ? "" : " (built at " + yields[i]->loc + ")"));
+                return poisonAll();
+            }
+        }
+        if(!carried.empty())
+        {
+            newOp(OpKind::YIELD)->operands = yields;
+        }
+    }
+    _openKinds.pop_back();
+    _stack.pop_back();
+    _whileOps.pop_back();
+    for(Value* a : carried)
+    {
+        Value* r = newValue(a->type, a->hint);
+        w->results.push_back(r);
+        out.push_back(r);
+    }
+    return out;
+}
+
+bool Builder::loopExitTypes(OpKind k, std::vector<Type>* types)
+{
+    if(!ok())
+    {
+        return false;
+    }
+    const std::string what = k == OpKind::BREAK ? "jitkc.break_" : "jitkc.continue_";
+    // The innermost open construct other than an if decides: a for or while body is the target.
+    for(const OpKind open : std::ranges::reverse_view(_openKinds))
+    {
+        switch(open)
+        {
+        case OpKind::IF:
+            continue;
+        case OpKind::FOR:
+            for(const Value* c : _forOps.back()->regions[0]->iterArgs)
+            {
+                types->push_back(c->type);
+            }
+            return true;
+        case OpKind::WHILE:
+            if(_whileOps.back()->regions.size() == 1)
+            {
+                fail(what
+                     + " inside a jitkc.while_ condition: the condition only decides whether the "
+                       "loop runs again; exits belong in the body");
+                return false;
+            }
+            for(const Value* c : _whileOps.back()->regions[1]->iterArgs)
+            {
+                types->push_back(c->type);
+            }
+            return true;
+        case OpKind::REPEAT:
+            fail(
+                what
+                + " inside a jitkc.repeat_until body: break_ and continue_ apply to jitkc.for_ and "
+                  "jitkc.while_ loops (repeat_until leaves on its body's result; use "
+                  "jitkc.while_)");
+            return false;
+        case OpKind::FUNC_RET:
+            fail(what
+                 + " inside a jitkc.func body outside any loop of its own: break_ and continue_ "
+                   "cannot leave a device function");
+            return false;
+        default:
+            fail(what + ": no enclosing device loop");
+            return false;
+        }
+    }
+    fail(what
+         + " outside a device loop: break_ and continue_ act on the innermost enclosing jitkc.for_ "
+           "or "
+           "jitkc.while_ body (jkl's own for/while loops run at compile time and use jkl's break)");
+    return false;
+}
+
+void Builder::loopExit(OpKind k, const std::vector<Value*>& values)
+{
+    std::vector<Type> types;
+    if(!loopExitTypes(k, &types))
+    {
+        return;
+    }
+    const std::string what = k == OpKind::BREAK ? "jitkc.break_" : "jitkc.continue_";
+    // The target loop: the innermost open for or while (loopExitTypes found one).
+    const Op* loop = nullptr;
+    for(auto it = _openKinds.rbegin(); it != _openKinds.rend() && loop == nullptr; ++it)
+    {
+        if(*it == OpKind::FOR)
+        {
+            loop = _forOps.back();
+        }
+        else if(*it == OpKind::WHILE)
+        {
+            loop = _whileOps.back();
+        }
+    }
+    const std::string loopName = std::string(loop->kind == OpKind::FOR ? "for_" : "while_")
+                                 + " loop" + (loop->loc.empty() ? "" : " at " + loop->loc);
+    if(values.size() != types.size())
+    {
+        fail(what + " passes " + std::to_string(values.size()) + " value(s) but the " + loopName
+             + " carries " + std::to_string(types.size())
+             + (k == OpKind::BREAK ? " (one per carried value, in init order: the loop's results)"
+                                   : " (one per carried value, in init order: the next iteration's "
+                                     "values)"));
+        return;
+    }
+    for(size_t i = 0; i < values.size(); ++i)
+    {
+        if(!check(values[i], what.c_str()))
+        {
+            return;
+        }
+        if(values[i]->type != types[i])
+        {
+            std::string msg = what;
+            msg += ": value #" + std::to_string(i + 1) + " is " + values[i]->type.str();
+            if(!values[i]->loc.empty())
+            {
+                msg += " (built at " + values[i]->loc + ")";
+            }
+            msg += " but the " + loopName + " carries " + types[i].str()
+                   + " there (its init's type)";
+            fail(msg);
+            return;
+        }
+    }
+    newOp(k)->operands = values;
 }
 
 std::vector<Value*> Builder::beginFunc(const std::string& name,
@@ -2547,6 +2916,21 @@ static void printOps(std::ostringstream& os,
             printRegion(os, *op->regions[0], indent + 1, k, locations);
             os << pad << "}";
         }
+        else if(op->kind == OpKind::WHILE)
+        {
+            // while %init... -> %carried... { condition } do -> %carried... { body }
+            for(size_t r = 0; r < op->regions.size(); ++r)
+            {
+                os << (r == 0 ? "" : " do");
+                for(size_t i = 0; i < op->regions[r]->iterArgs.size(); ++i)
+                {
+                    os << (i == 0 ? " -> " : ", ") << vname(op->regions[r]->iterArgs[i]);
+                }
+                os << " {\n";
+                printRegion(os, *op->regions[r], indent + 1, k, locations);
+                os << pad << "}";
+            }
+        }
         else if(op->kind == OpKind::REPEAT)
         {
             os << " {\n";
@@ -2667,7 +3051,14 @@ static bool visibleIn(const Value* v, const Region* use)
     return false;
 }
 
-static std::string verifyRegion(const Region& r, const Kernel& k, int32_t owner)
+static bool isLoopExit(const Op* op)
+{
+    return op != nullptr && (op->kind == OpKind::BREAK || op->kind == OpKind::CONTINUE);
+}
+
+// loop: the FOR or WHILE whose body r is (directly or through IF bodies), the target of a BREAK or CONTINUE
+// in r; nullptr when there is none (outside loops, in a REPEAT body or a WHILE condition).
+static std::string verifyRegion(const Region& r, const Kernel& k, int32_t owner, const Op* loop)
 {
     for(const Op* op : r.ops)
     {
@@ -2730,7 +3121,8 @@ static std::string verifyRegion(const Region& r, const Kernel& k, int32_t owner)
             const size_t n = body.iterArgs.size();
             const Op* last = body.ops.empty() ? nullptr : body.ops.back();
             const bool yields = (last != nullptr) && last->kind == OpKind::YIELD;
-            if(op->operands.size() != 3 + n || op->results.size() != n || (n > 0) != yields
+            if(op->operands.size() != 3 + n || op->results.size() != n
+               || (!isLoopExit(last) && (n > 0) != yields)
                || (yields && last->operands.size() != n))
             {
                 return (op->loc.empty() ? "" : op->loc + ": ")
@@ -2740,7 +3132,7 @@ static std::string verifyRegion(const Region& r, const Kernel& k, int32_t owner)
             {
                 if(op->operands[3 + i]->type != body.iterArgs[i]->type
                    || op->results[i]->type != body.iterArgs[i]->type
-                   || last->operands[i]->type != body.iterArgs[i]->type)
+                   || (yields && last->operands[i]->type != body.iterArgs[i]->type))
                 {
                     return (op->loc.empty() ? "" : op->loc + ": ")
                            + std::string("for: iter_args types differ");
@@ -2758,6 +3150,10 @@ static std::string verifyRegion(const Region& r, const Kernel& k, int32_t owner)
             for(const auto& reg : op->regions)
             {
                 const Op* last = reg->ops.empty() ? nullptr : reg->ops.back();
+                if(isLoopExit(last))
+                {
+                    continue; // the body leaves through a break or continue: no values
+                }
                 if((last == nullptr) || last->kind != OpKind::YIELD || last->operands.size() != n)
                 {
                     return (op->loc.empty() ? "" : op->loc + ": ")
@@ -2802,10 +3198,66 @@ static std::string verifyRegion(const Region& r, const Kernel& k, int32_t owner)
                 return (op->loc.empty() ? "" : op->loc + ": ") + e;
             }
         }
+        if(op->kind == OpKind::WHILE)
+        {
+            const size_t n = op->operands.size();
+            const std::string at = op->loc.empty() ? "" : op->loc + ": ";
+            if(op->regions.size() != 2 || op->results.size() != n
+               || op->regions[0]->iterArgs.size() != n || op->regions[1]->iterArgs.size() != n)
+            {
+                return at + "while: malformed loop";
+            }
+            const Op* cl = op->regions[0]->ops.empty() ? nullptr : op->regions[0]->ops.back();
+            if((cl == nullptr) || cl->kind != OpKind::YIELD || cl->operands.size() != 1
+               || cl->operands[0]->type != Type::scalarTy(Scalar::I1))
+            {
+                return at + "while: the condition must end in a yield of one i1";
+            }
+            const Op* bl = op->regions[1]->ops.empty() ? nullptr : op->regions[1]->ops.back();
+            const bool yields = (bl != nullptr) && bl->kind == OpKind::YIELD;
+            if((!isLoopExit(bl) && (n > 0) != yields) || (yields && bl->operands.size() != n))
+            {
+                return at + "while: malformed carried values";
+            }
+            for(size_t i = 0; i < n; ++i)
+            {
+                const Type& t = op->operands[i]->type;
+                if(op->results[i]->type != t || op->regions[0]->iterArgs[i]->type != t
+                   || op->regions[1]->iterArgs[i]->type != t
+                   || (yields && bl->operands[i]->type != t))
+                {
+                    return at + "while: carried value types differ";
+                }
+            }
+        }
+        if(op->kind == OpKind::BREAK || op->kind == OpKind::CONTINUE)
+        {
+            const std::string at = op->loc.empty() ? "" : op->loc + ": ";
+            if(loop == nullptr)
+            {
+                return at + opName(op->kind) + ": not inside a for or while body";
+            }
+            if(r.ops.back() != op)
+            {
+                return at + opName(op->kind) + ": must end its body";
+            }
+            const std::vector<Value*>& carried = loop->kind == OpKind::FOR
+                                                     ? loop->regions[0]->iterArgs
+                                                     : loop->regions[1]->iterArgs;
+            bool same = op->operands.size() == carried.size();
+            for(size_t i = 0; same && i < carried.size(); ++i)
+            {
+                same = op->operands[i]->type == carried[i]->type;
+            }
+            if(!same)
+            {
+                return at + opName(op->kind) + ": does not match the loop's carried values";
+            }
+        }
         if(op->kind == OpKind::YIELD && (r.ops.empty() || r.ops.back() != op))
         {
             return (op->loc.empty() ? "" : op->loc + ": ")
-                   + std::string("yield: must end a for, repeat or if body");
+                   + std::string("yield: must end a for, while, repeat or if body");
         }
         if(op->kind == OpKind::FUNC_RET
            && (owner == FUNC_KERNEL || r.parent != nullptr || r.ops.back() != op))
@@ -2840,9 +3292,18 @@ static std::string verifyRegion(const Region& r, const Kernel& k, int32_t owner)
                        + "call: does not match the signature of '" + fn.name + "'";
             }
         }
-        for(const auto& sub : op->regions)
+        for(size_t ri = 0; ri < op->regions.size(); ++ri)
         {
-            if(auto e = verifyRegion(*sub, k, owner); !e.empty())
+            const Op* inner = nullptr; // REPEAT bodies and WHILE conditions take no exits
+            if(op->kind == OpKind::FOR || (op->kind == OpKind::WHILE && ri == 1))
+            {
+                inner = op;
+            }
+            else if(op->kind == OpKind::IF)
+            {
+                inner = loop;
+            }
+            if(auto e = verifyRegion(*op->regions[ri], k, owner, inner); !e.empty())
             {
                 return e;
             }
@@ -2863,7 +3324,7 @@ std::string verify(const Kernel& k)
     {
         return "workgroup size must be in 1..1024 threads";
     }
-    if(auto e = verifyRegion(k.body, k, FUNC_KERNEL); !e.empty())
+    if(auto e = verifyRegion(k.body, k, FUNC_KERNEL, nullptr); !e.empty())
     {
         return e;
     }
@@ -2876,7 +3337,7 @@ std::string verify(const Kernel& k)
         {
             return "device function '" + f.name + "' has no matching func_ret";
         }
-        if(auto e = verifyRegion(f.body, k, static_cast<int32_t>(i)); !e.empty())
+        if(auto e = verifyRegion(f.body, k, static_cast<int32_t>(i), nullptr); !e.empty())
         {
             return e;
         }
