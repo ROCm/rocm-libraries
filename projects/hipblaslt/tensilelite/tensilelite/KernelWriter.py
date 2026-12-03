@@ -300,6 +300,9 @@ class StateValues:
   papIssueAfterSync: Optional[Tuple[int, int]] = None
   papDeferredIssue: Optional[Module]     = None
   papDeferredZeroIterGuard: bool         = False
+  # (kernel body, empty module after endSummation): where the tile-close cluster
+  # arrive goes when the store path does not touch LDS (WorkAssignment.earlyTileCloseArrive).
+  tileCloseArriveSite: Optional[Tuple[Module, Module]] = None
   # Diagnostic carried alongside overflowedResources == 9.
   rapStoreNeutralityMsg: str             = ""
   numVgprBufferPackA: int                = 0
@@ -7670,6 +7673,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     module.add(self.endSummation(kernel, tensorParametersA, tensorParametersB))
     if isPersistent(kernel):
+      self.states.tileCloseArriveSite = (module, Module("Early tile-close cluster arrive"))
+      module.add(self.states.tileCloseArriveSite[1])
       module.add(Component.TileProcessingStrategy.find(self).skipPhantomTileStore(self, kernel))
     if not self.states.doShadowInit:
       module.add(self.globalWriteWorkGroupInit(kernel))
