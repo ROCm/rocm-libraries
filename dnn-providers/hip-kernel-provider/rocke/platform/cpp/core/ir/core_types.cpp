@@ -393,6 +393,33 @@ int64_t rocke_i_align_attr(const rocke_op_t* op)
     return align;
 }
 
+/* Mirrors core/ir.py::buffer_rsrc_word3; the refusal texts are the Python
+ * engine's. */
+uint32_t rocke_i_buffer_rsrc_word3(const rocke_op_t* op, uint32_t dflt)
+{
+    const rocke_attr_value_t* attr = rocke_attr_get(&op->attrs, "word3");
+    if(!attr)
+    {
+        return dflt;
+    }
+    /* A non-integer word3 (a bool, a float, ...) is refused, never read as
+     * missing: the backend default is a different descriptor. */
+    if(attr->kind != ROCKE_ATTR_INT)
+    {
+        throw ckc::TypeError(ckc::format_error("%s failed - word3=%s, expected an integer",
+                                               rocke_opcode_name(op->opcode),
+                                               rocke_attr_kind_name(attr)));
+    }
+    const int64_t word3 = attr->u.i;
+    if(word3 < 0 || word3 > (int64_t)UINT32_MAX)
+    {
+        throw ckc::ValueError(ckc::format_error("%s failed - word3=%lld, expected a u32",
+                                                rocke_opcode_name(op->opcode),
+                                                (long long)word3));
+    }
+    return (uint32_t)word3;
+}
+
 /* Mirrors core/ir.py::claimed_align. */
 int64_t rocke_i_claimed_align(const rocke_op_t* op, int64_t lanes, const rocke_type_t* elem)
 {

@@ -364,7 +364,11 @@ class Autotuner:
         config list instead: each config's spec (and ``extra``) is flattened
         to fields,
         the strategy moves through field space, and at most ``budget``
-        configs are measured. Requires ``check_fn``.
+        configs are measured. Requires ``check_fn``, and
+        ``import rocke.dispatch.tuning.search`` before :meth:`select`: that
+        import registers the search engine (see
+        :func:`register_search_engine`), and ``select`` raises
+        ``RuntimeError`` without it.
     budget
         Measurements a strategy may spend per key (default: a quarter of the
         configs, at least 8).
