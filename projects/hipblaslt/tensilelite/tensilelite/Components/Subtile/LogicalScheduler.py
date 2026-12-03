@@ -214,8 +214,8 @@ class MFMATileRange:
 class HalfDisjointPlanRefused(RuntimeError):
     """A uniformPgrEpoch schedule has no half-disjoint load plan.
 
-    Kernel.mainLoop skips the partition candidate, and rejects the kernel when
-    no candidate is left.
+    Kernel.mainLoop skips the partition candidate, and fails the kernel's
+    codegen when no candidate is left.
     """
 
 
@@ -341,7 +341,8 @@ class SchedulerConfig:
     # direct-to-LDS load goes in the half that does not read it, and one VMEM
     # wait and barrier open each half.  Every A/B tile must be read in a
     # single half: place_LRs raises HalfDisjointPlanRefused for any other
-    # schedule.
+    # schedule, so a built schedule has halfDisjoint set exactly when this
+    # is.  The plan also needs a dual scale period.
     uniformPgrEpoch: bool = False
     # Buffer loads one GR atom issues, per tensor.  A tensor missing here
     # issues one load per atom.
@@ -1170,8 +1171,7 @@ class LogicalScheduler:
         cfg = self.config
         first = self._partition_tile_range(0)
         candidate = (
-            tuple(self._kernel.get("ISA", (9, 5, 0))) == (9, 5, 0)
-            and cfg.dualPeriodScale
+            cfg.dualPeriodScale
             and cfg.scaleReuse == 2
             and cfg.pgr == 2
             and cfg.prefetchNextPartition
@@ -1186,6 +1186,8 @@ class LogicalScheduler:
             and cfg.lrSA.mn == 2
             and cfg.lrSB.mn == 2
             and self.unroll_factor == 2
+            # Read last: only a dual-period kernel has to name its ISA.
+            and tuple(self._kernel["ISA"]) == (9, 5, 0)
         )
         if not candidate:
             self._scaleShadowPlan = []
@@ -4719,22 +4721,16 @@ class LogicalScheduler:
         epoch ahead of the data it belongs to for the rest of the kernel --
         every later epoch load inherits the extra SRD advance that came with
         it.  Single-period scales carry one epoch per data iteration and do
-        need the MT1 copy; uniform-epoch mode keeps that at the legacy
-        partition prefix, since only the prefix seeds scales.
+        need the MT1 copy.
         """
-        if tensor not in ('SA', 'SB'):
-            return False
-        if self.config.dualPeriodScale:
-            return True
-        return (self.config.uniformPgrEpoch
-                and pi >= self.config.offsetPartition)
+        return tensor in ('SA', 'SB') and self.config.dualPeriodScale
 
     def _make_preloop_mt1_grs(self) -> List[GRPlacement]:
         """Create MT1 GRs for the PGR=2 preloop, ordered to match the mainloop.
 
         Covers partitions 0..offsetPartition-1 in legacy mode.  Uniform PGR
-        epoch mode covers every partition for A/B and keeps the scale range
-        at the legacy prefix; a dual period drops the scale copy entirely.
+        epoch mode covers every partition for A/B and, being dual-period,
+        drops the scale copy.
         Each unique (tensor, uid, tile-range, k-range) appears exactly once.
 
         For multi-DU data tensors (numUnroll > 1), each uid only emits GRs
@@ -5810,9 +5806,7 @@ class LogicalScheduler:
                 raise RuntimeError(
                     f"{label}: the balanced current-cell reads could not leave "
                     "partition 0's prefix (deferBalancedCurrentCellWait refused)")
-        if (bodyPasses
-                and self.config.uniformPgrEpoch
-                and self.config.dualPeriodScale):
+        if bodyPasses and self.halfDisjoint:
             dropDominatedLgkmWaits(module)
         if self.halfDisjoint and bodyPasses:
             barrier_gap_reads = (label == "MAINLOOP_C1" and self.config.dualPeriodScale
@@ -8136,7 +8130,7 @@ class LogicalScheduler:
         nothing proven, so a wait right after a region's entry label stays.
         """
         from .InstructionScheduler import _isCodeModule, dropDominatedLgkmWaits
-        if not (self.config.uniformPgrEpoch and self.config.dualPeriodScale):
+        if not self.halfDisjoint:
             return
 
         def walk(container):
@@ -8161,7 +8155,7 @@ class LogicalScheduler:
         """
         from rocisa.code import Label
         from .InstructionScheduler import dropRedundantExitSyncs
-        if not (self.config.uniformPgrEpoch and self.config.dualPeriodScale):
+        if not self.halfDisjoint:
             return
         papPreloop = (kernel.get("UseSubtileImpl")
                       and kernel.get("PrefetchAcrossPersistent")
