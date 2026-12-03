@@ -23,6 +23,7 @@ on every graph of a compact grid.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from itertools import product
 from pathlib import Path
@@ -408,4 +409,14 @@ def test_every_instance_is_matched_and_no_graph_enumerates_a_knob_tuple_twice(
 
 
 def test_the_sweep_imports_neither_torch_nor_flydsl() -> None:
-    assert not {m for m in sys.modules if m.split(".")[0] in ("torch", "flydsl")}
+    code = (
+        "import sys\n"
+        f"sys.path.insert(0, {str(Path(__file__).parent)!r})\n"
+        "import test_sdpa_fwd_enumeration as t\n"
+        "op = t.SWEEP_OPS[0]\n"
+        "arch = t._archs(op)[0]\n"
+        "t._sweep(op, arch)\n"
+        "bad = sorted(m for m in sys.modules if m.split('.')[0] in ('torch', 'flydsl'))\n"
+        "assert not bad, bad\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=60)

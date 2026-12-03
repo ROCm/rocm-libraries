@@ -3906,6 +3906,65 @@ std::vector<int32_t> sequenceLengths(int64_t batch, const Length& length)
     return lengths;
 }
 
+/// Fills the workspace with NaN (0xFF bytes) on the launch's own stream when @p spec asks, so
+/// what a rebase or split reads before writing shows in the answer.
+void poisonWorkspaceWithNan(const SdpaGraphSpec& spec,
+                            bool readsZeroBias,
+                            const GuardedWorkspace& workspace,
+                            size_t workspaceBytes,
+                            const Handle& handle)
+{
+    if(spec.nanWorkspace && !readsZeroBias && workspace.get() != nullptr)
+    {
+        ASSERT_EQ(hipSuccess,
+                  hipMemsetAsync(workspace.get(), 0xFF, workspaceBytes, handle.getStream()));
+        ASSERT_EQ(hipSuccess, hipGetLastError());
+    }
+}
+
+/// Writes the masked bias values the spec asks for into @p biasValues: every third row at
+/// @p biasLowest, as a padding mask writes it (the row's scores stay finite, so its softmax is
+/// uniform over its keys rather than keyless), and leading keys or whole rows at -inf.
+template <typename BiasOffset>
+void writeCdnaBiasMasks(const SdpaGraphSpec& spec,
+                        const std::array<int64_t, 4>& extents,
+                        float biasLowest,
+                        BiasOffset biasOffset,
+                        std::vector<float>& biasValues)
+{
+    if(!spec.withBias
+       || (!spec.biasMasksRows && spec.biasNegativeInfinityLeadingKeys <= 0
+           && !spec.biasNegativeInfinityRows))
+    {
+        return;
+    }
+    const auto [b, h, s, skv] = extents;
+    const float negativeInfinity = -std::numeric_limits<float>::infinity();
+    for(int64_t bi = 0; bi < b; ++bi)
+    {
+        for(int64_t hi = 0; hi < h; ++hi)
+        {
+            for(int64_t si = 0; si < s; ++si)
+            {
+                if(spec.biasMasksRows && si % 3 == 0)
+                {
+                    for(int64_t j = 0; j < skv; ++j)
+                    {
+                        biasValues[biasOffset(bi, hi, si, j)] = biasLowest;
+                    }
+                }
+                const int64_t masked = spec.biasNegativeInfinityRows && si % 3 == 0
+                                           ? skv
+                                           : std::min(spec.biasNegativeInfinityLeadingKeys, skv);
+                for(int64_t j = 0; j < masked; ++j)
+                {
+                    biasValues[biasOffset(bi, hi, si, j)] = negativeInfinity;
+                }
+            }
+        }
+    }
+}
+
 template <typename T>
 void expectCandidatesMatchReference(const MatchContext& context,
                                     const BoundTokens& bound,
@@ -4080,39 +4139,7 @@ void expectCandidatesMatchReference(const MatchContext& context,
     }
     const float biasLowest = biasF32 ? std::numeric_limits<float>::lowest()
                                      : static_cast<float>(std::numeric_limits<T>::lowest());
-    if(spec.withBias
-       && (spec.biasMasksRows || spec.biasNegativeInfinityLeadingKeys > 0
-           || spec.biasNegativeInfinityRows))
-    {
-        const float negativeInfinity = -std::numeric_limits<float>::infinity();
-        for(int64_t bi = 0; bi < b; ++bi)
-        {
-            for(int64_t hi = 0; hi < h; ++hi)
-            {
-                for(int64_t si = 0; si < s; ++si)
-                {
-                    // Every third row at the dtype's lowest finite value, as a padding mask
-                    // writes it: the row's scores stay finite, so its softmax is uniform over
-                    // its keys rather than keyless.
-                    if(spec.biasMasksRows && si % 3 == 0)
-                    {
-                        for(int64_t j = 0; j < skv; ++j)
-                        {
-                            biasValues[biasOffset(bi, hi, si, j)] = biasLowest;
-                        }
-                    }
-                    const int64_t masked
-                        = spec.biasNegativeInfinityRows && si % 3 == 0
-                              ? skv
-                              : std::min(spec.biasNegativeInfinityLeadingKeys, skv);
-                    for(int64_t j = 0; j < masked; ++j)
-                    {
-                        biasValues[biasOffset(bi, hi, si, j)] = negativeInfinity;
-                    }
-                }
-            }
-        }
-    }
+    writeCdnaBiasMasks(spec, {b, h, s, skv}, biasLowest, biasOffset, biasValues);
     if(spec.withBias && (spec.biasNanRows || spec.biasNanPastKeys))
     {
         writeCdnaBiasNans(spec, biasDims, {b, h, s, skv}, biasOffset, biasValues);
@@ -4467,14 +4494,8 @@ void expectCandidatesMatchReference(const MatchContext& context,
         }
         workspace.poisonForTheZeroBias(readsZeroBias);
         const Handle handle;
-        // The workspace starts as NaN in every dtype (0xFF bytes), written on the launch's own
-        // stream, so what a rebase or split reads before writing shows in the answer.
-        if(spec.nanWorkspace && !readsZeroBias && workspace.get() != nullptr)
-        {
-            ASSERT_EQ(hipSuccess,
-                      hipMemsetAsync(workspace.get(), 0xFF, workspaceBytes, handle.getStream()));
-            ASSERT_EQ(hipSuccess, hipGetLastError());
-        }
+        ASSERT_NO_FATAL_FAILURE(
+            poisonWorkspaceWithNan(spec, readsZeroBias, workspace, workspaceBytes, handle));
         handler.launch(handle,
                        *prepared,
                        buffers.data(),

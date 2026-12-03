@@ -179,7 +179,7 @@ inline constexpr BiasStrides ZERO_BIAS_STRIDES{0, 0, 0, 0};
 /// is read through a 32-bit buffer descriptor per slice whose byte size, elements times the
 /// element size (4 for f32, 2 for the 16-bit types), must stay below 2^32 with room for the
 /// 32-bit element offsets inside it.
-inline constexpr int64_t biasSliceElementLimit(data_objects::DataType biasType)
+constexpr int64_t biasSliceElementLimit(data_objects::DataType biasType)
 {
     return biasType == data_objects::DataType::FLOAT ? (1LL << 29) - 1 : (1LL << 30) - 1;
 }
@@ -249,7 +249,7 @@ inline bool isServableOperand(const data_objects::TensorAttributes& tensor)
             return false;
         }
         if(dims->Get(axis) > 1 && strides->Get(axis) <= 0
-           && !(axis == BATCH_AXIS && isRaggedTensor(tensor)))
+           && (axis != BATCH_AXIS || !isRaggedTensor(tensor)))
         {
             return false;
         }
@@ -323,7 +323,7 @@ inline bool isServableStats(const data_objects::TensorAttributes& stats,
     for(flatbuffers::uoffset_t axis = 0; axis < SDPA_RANK; ++axis)
     {
         if(dims->Get(axis) > 1 && strides->Get(axis) <= 0
-           && !(axis == BATCH_AXIS && raggedOffsetQ != NO_SEQ_LEN))
+           && (axis != BATCH_AXIS || raggedOffsetQ == NO_SEQ_LEN))
         {
             return false;
         }

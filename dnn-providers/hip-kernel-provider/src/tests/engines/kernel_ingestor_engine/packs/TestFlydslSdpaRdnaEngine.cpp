@@ -10718,7 +10718,7 @@ TEST(TestFlydslSdpaRdnaF32BiasLimit, ServesASliceAt2Pow29MinusOneElementsAndName
             HIPDNN_SEV_INFO, "past the 32-bit buffer limit of 536870911 elements"));
 
         // The same slice in a 16-bit bias is half the bytes, and served.
-        auto sixteenBit = pitchedBiasSpec(4227329, 99);
+        const auto sixteenBit = pitchedBiasSpec(4227329, 99);
         EXPECT_TRUE(engineServes(*engine, sixteenBit));
     }
 }

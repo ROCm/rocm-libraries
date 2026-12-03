@@ -1919,7 +1919,7 @@ TEST(TestFlydslSdpaHeadPad, LaunchesMoreThan65535PlanesWithBatchAndHeadsOnTheirO
     EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, context).has_value());
     const auto plan = flydsl_sdpa::headPadPlan(context, *padded, 0);
     ASSERT_EQ(plan.inputs.size(), 3U);
-    for(const auto* operand : {&plan.inputs[0], &plan.inputs[1], &plan.inputs[2], &plan.output})
+    for(const auto* operand : {plan.inputs.data(), &plan.inputs[1], &plan.inputs[2], &plan.output})
     {
         const auto grid = flydsl_sdpa::headPadCopyGrid(*operand, 256);
         EXPECT_EQ(grid.x, 1) << operand->uid;
@@ -2107,6 +2107,7 @@ TEST(TestFlydslSdpaHeadPad, IgnoresThePackedBatchStrideOfEveryOperandAndTheLse)
 {
     const auto operandOf = [](const flydsl_sdpa::HeadPadPlan& plan, int64_t uid) {
         std::vector<const flydsl_sdpa::HeadPadOperand*> all;
+        all.reserve(plan.inputs.size() + 2);
         for(const auto& input : plan.inputs)
         {
             all.push_back(&input);
