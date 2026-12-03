@@ -708,8 +708,8 @@ RppStatus rppt_exposure(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr
                         RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                         RppBackend executionBackend) {
     rpp::Handle& handle = rpp::deref(rppHandle);
-    RPP_RETURN_IF_ERROR(rpp::validate_image_descs<rpp::ExposureSpec>(srcDescPtr, dstDescPtr,
-                                                                     handle.GetBatchSize()));
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::ExposureSpec>(
+        {rpp::view(srcDescPtr), rpp::view(dstDescPtr)}, handle.GetBatchSize()));
     return rpp::dispatch_dtype(srcDescPtr->dataType, [&](auto tag) {
         using T = typename decltype(tag)::type;
         T* src = rpp::tensor_ptr<T>(srcPtr, srcDescPtr);

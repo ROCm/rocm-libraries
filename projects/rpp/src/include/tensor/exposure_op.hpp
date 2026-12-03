@@ -33,11 +33,9 @@ SOFTWARE.
 namespace rpp {
 
 struct ExposureSpec {
-    static constexpr DTypeSet dtypes{U8, F16, F32, I8};
-    static constexpr LayoutSet layouts{NCHW, NHWC};
-    static constexpr ChannelSet channels{1, 3};
-    static constexpr bool layoutToggle = true;  // PKD3 <-> PLN3
-    static constexpr bool sameDType = true;
+    static constexpr auto supported =
+        configs(config(src(DTypes{U8, F16, F32, I8}, Layouts{NCHW, NHWC}, Channels{1, 3}),
+                       dst(kSameDType, Layouts{NCHW, NHWC}, kSameChannels)));
 };
 
 // dst = src * 2^exposureFactor, in the working range.
