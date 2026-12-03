@@ -139,15 +139,15 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
     tensors.push_back(data_objects::CreateTensorAttributesDirect(
         builder, Y_UID, nullptr, spec.dtype, &yStrides, &yDims));
 
-    auto attributes = data_objects::CreateConvolutionFwdAttributesDirect(builder,
-                                                                         X_UID,
-                                                                         W_UID,
-                                                                         Y_UID,
-                                                                         &spec.prePad,
-                                                                         &spec.postPad,
-                                                                         &spec.stride,
-                                                                         &spec.dilation,
-                                                                         spec.mode);
+    const auto attributes = data_objects::CreateConvolutionFwdAttributesDirect(builder,
+                                                                               X_UID,
+                                                                               W_UID,
+                                                                               Y_UID,
+                                                                               &spec.prePad,
+                                                                               &spec.postPad,
+                                                                               &spec.stride,
+                                                                               &spec.dilation,
+                                                                               spec.mode);
     std::vector<flatbuffers::Offset<data_objects::Node>> nodes;
     nodes.push_back(
         data_objects::CreateNodeDirect(builder,
@@ -156,9 +156,9 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
                                        data_objects::NodeAttributes::ConvolutionFwdAttributes,
                                        attributes.Union()));
 
-    auto name = builder.CreateString("hip_conv_fwd_fma_igemm_rdna_test");
-    auto tensorsVector = builder.CreateVector(tensors);
-    auto nodesVector = builder.CreateVector(nodes);
+    const auto name = builder.CreateString("hip_conv_fwd_fma_igemm_rdna_test");
+    const auto tensorsVector = builder.CreateVector(tensors);
+    const auto nodesVector = builder.CreateVector(nodes);
     data_objects::GraphBuilder graphBuilder(builder);
     graphBuilder.add_name(name);
     graphBuilder.add_tensors(tensorsVector);

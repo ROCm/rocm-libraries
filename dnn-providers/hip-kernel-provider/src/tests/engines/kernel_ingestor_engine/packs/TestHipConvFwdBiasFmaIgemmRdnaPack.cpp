@@ -182,7 +182,7 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
         builder, RELU_OUT_UID, nullptr, spec.dtype, &yStrides, &yDims));
 
     std::vector<flatbuffers::Offset<data_objects::Node>> nodes;
-    auto conv = data_objects::CreateConvolutionFwdAttributesDirect(
+    const auto conv = data_objects::CreateConvolutionFwdAttributesDirect(
         builder,
         X_UID,
         W_UID,
@@ -201,8 +201,8 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
     if(!spec.convOnly)
     {
         const int64_t convSide = spec.addReadsX ? X_UID : CONV_OUT_UID;
-        auto add = spec.biasFirst ? pointwise(builder, spec.mode, B_UID, convSide, Y_UID)
-                                  : pointwise(builder, spec.mode, convSide, B_UID, Y_UID);
+        const auto add = spec.biasFirst ? pointwise(builder, spec.mode, B_UID, convSide, Y_UID)
+                                        : pointwise(builder, spec.mode, convSide, B_UID, Y_UID);
         nodes.push_back(
             data_objects::CreateNodeDirect(builder,
                                            "bias",
@@ -212,7 +212,7 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
     }
     if(spec.reluAfter)
     {
-        auto relu = pointwise(
+        const auto relu = pointwise(
             builder, data_objects::PointwiseMode::RELU_FWD, Y_UID, std::nullopt, RELU_OUT_UID);
         nodes.push_back(
             data_objects::CreateNodeDirect(builder,
@@ -222,9 +222,9 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
                                            relu.Union()));
     }
 
-    auto name = builder.CreateString("hip_conv_fwd_bias_fma_igemm_rdna_test");
-    auto tensorsVector = builder.CreateVector(tensors);
-    auto nodesVector = builder.CreateVector(nodes);
+    const auto name = builder.CreateString("hip_conv_fwd_bias_fma_igemm_rdna_test");
+    const auto tensorsVector = builder.CreateVector(tensors);
+    const auto nodesVector = builder.CreateVector(nodes);
     data_objects::GraphBuilder graphBuilder(builder);
     graphBuilder.add_name(name);
     graphBuilder.add_tensors(tensorsVector);
