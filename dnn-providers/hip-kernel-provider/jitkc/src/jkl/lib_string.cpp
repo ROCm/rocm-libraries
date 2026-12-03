@@ -10,8 +10,10 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -206,6 +208,124 @@ const char* get2digits(const char* s)
     return s;
 }
 
+// A validated %a / %A conversion (flags "-+#0 ", width, .precision) as glibc prints it, which Lua's recorded
+// semantics follow: the shortest fraction unless a precision is given ("0x1p-1"). The C library's %a differs by
+// platform (the MSVC runtime always prints 13 fraction digits: "0x1.0000000000000p-1"), and the same kernel must
+// give the same text everywhere.
+std::string formatHexFloat(const std::string& form, double v)
+{
+    const char* p = form.c_str() + 1;
+    bool left = false;
+    bool plus = false;
+    bool space = false;
+    bool alt = false;
+    bool zero = false;
+    for(; std::strchr("-+ #0", *p) != nullptr && *p != '\0'; ++p)
+    {
+        left = left || *p == '-';
+        plus = plus || *p == '+';
+        space = space || *p == ' ';
+        alt = alt || *p == '#';
+        zero = zero || *p == '0';
+    }
+    int width = 0;
+    for(; std::isdigit(static_cast<unsigned char>(*p)) != 0; ++p)
+    {
+        width = width * 10 + (*p - '0');
+    }
+    int prec = -1;
+    if(*p == '.')
+    {
+        prec = 0;
+        for(++p; std::isdigit(static_cast<unsigned char>(*p)) != 0; ++p)
+        {
+            prec = prec * 10 + (*p - '0');
+        }
+    }
+    const bool upper = *p == 'A';
+    const char* const hex = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+
+    std::string sign;
+    if(std::signbit(v))
+    {
+        sign = "-";
+    }
+    else if(plus)
+    {
+        sign = "+";
+    }
+    else if(space)
+    {
+        sign = " ";
+    }
+    std::string body;
+    if(std::isinf(v) || std::isnan(v))
+    {
+        body = std::isinf(v) ? (upper ? "INF" : "inf") : (upper ? "NAN" : "nan");
+        zero = false;
+    }
+    else
+    {
+        const auto bits = std::bit_cast<uint64_t>(std::fabs(v));
+        const int biased = static_cast<int>((bits >> 52) & 0x7ff);
+        uint64_t frac = bits & ((uint64_t{1} << 52) - 1);
+        uint64_t lead = biased == 0 ? 0 : 1;
+        const int exp = biased == 0 ? (frac == 0 ? 0 : -1022) : biased - 1023;
+        int digits = 13;
+        if(prec >= 0 && prec < 13)
+        {
+            // Round to `prec` hex digits, to nearest, ties to even; a carry can make the leading digit 2.
+            const int drop = (13 - prec) * 4;
+            uint64_t full = (lead << 52) | frac;
+            const uint64_t rem = full & ((uint64_t{1} << drop) - 1);
+            const uint64_t half = uint64_t{1} << (drop - 1);
+            full >>= drop;
+            if(rem > half || (rem == half && (full & 1) != 0))
+            {
+                ++full;
+            }
+            lead = full >> (prec * 4);
+            frac = full & ((uint64_t{1} << (prec * 4)) - 1);
+            digits = prec;
+        }
+        std::string fd;
+        for(int i = digits - 1; i >= 0; --i)
+        {
+            fd += hex[(frac >> (i * 4)) & 0xf];
+        }
+        if(prec < 0)
+        {
+            fd.erase(fd.find_last_not_of('0') + 1);
+        }
+        else if(prec > 13)
+        {
+            fd.append(static_cast<size_t>(prec - 13), '0');
+        }
+        body = std::string(upper ? "0X" : "0x") + hex[lead];
+        if(!fd.empty() || alt)
+        {
+            body += "." + fd;
+        }
+        body += std::string(upper ? "P" : "p") + (exp < 0 ? "-" : "+")
+                + std::to_string(std::abs(exp));
+    }
+    const int len = static_cast<int>(sign.size() + body.size());
+    if(width <= len)
+    {
+        return sign + body;
+    }
+    const auto pad = static_cast<size_t>(width - len);
+    if(left)
+    {
+        return sign + body + std::string(pad, ' ');
+    }
+    if(zero)
+    {
+        return sign + body.substr(0, 2) + std::string(pad, '0') + body.substr(2);
+    }
+    return std::string(pad, ' ') + sign + body;
+}
+
 void checkFormat(jkl_State* l, const std::string& form, const char* flags, bool precision)
 {
     const char* spec = form.c_str() + 1;
@@ -279,8 +399,7 @@ void addQuoted(jkl_State* l, std::string& b, int arg)
             }
             else
             {
-                std::snprintf(buf.data(), buf.size(), "%a", n);
-                b += buf.data();
+                b += formatHexFloat("%a", n);
             }
         }
         else
@@ -375,6 +494,12 @@ int strFormat(jkl_State* l)
         }
         case 'a':
         case 'A':
+        {
+            const jkl_Number n = jklL_checknumber(l, arg);
+            checkFormat(l, form, "-+#0 ", true);
+            b += formatHexFloat(form, n);
+            break;
+        }
         case 'f':
         case 'e':
         case 'E':

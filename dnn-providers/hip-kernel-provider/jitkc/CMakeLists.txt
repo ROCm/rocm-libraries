@@ -226,6 +226,14 @@ set(JITKC_JKL_SOURCES
 add_library(jitkc_jkl STATIC ${JITKC_JKL_SOURCES})
 target_include_directories(jitkc_jkl PUBLIC src)
 set_target_properties(jitkc_jkl PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+if(WIN32)
+  # jkl walks the syntax tree: every language call nests C++ frames, and its limits (MAX_LUA_DEPTH,
+  # MAX_C_LEVELS in src/jkl/interp.h) assume Linux's 8 MiB default stack. Windows gives threads 1 MiB, so a
+  # deep kernel would end the process with a stack overflow instead of jkl's "stack overflow" diagnostic.
+  # Every executable that links the interpreter (jitkc-worker, jitkc, the tests) gets Linux's size; the
+  # option sets the main thread's stack and the default for threads created without one.
+  target_link_options(jitkc_jkl INTERFACE "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:LINKER:/STACK:8388608>")
+endif()
 
 find_package(Threads REQUIRED)
 add_library(jitkc_client STATIC ${JITKC_CLIENT_SOURCES})

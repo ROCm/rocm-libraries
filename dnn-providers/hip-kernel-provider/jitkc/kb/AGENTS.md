@@ -30,6 +30,7 @@ appends journal entries as it works and promotes findings at the end (`policy/no
 | A hardware fact (lanes, LDS, occupancy, caches, WMMA/MFMA, power and clocks) | `gpu/gfx1151.md`, `gpu/gfx942.md`, `gpu/gfx950.md`, `gpu/cdna-common.md` (MFMA latency and hazards, buffer limits, LLC policy, LDS swizzle rules shared by gfx942 and gfx950), `gpu/matrix-instructions.md`, `gpu/cdna-profiling.md` |
 | Verify a hardware fact | `gpu/probes/README.md` |
 | Change the `jitkc` builder API | `B/src/front/jkl_front.cpp`, then update `language/reference.md` and run `python3 kb/tools/check_reference.py` |
+| Change jitkc's own code: C++, CMake, the interpreter, tools, tests, harnesses | `B/docs/code-organization.md` → `B/docs/building.md` (§Windows, §Writing code that also runs on Windows) |
 
 ## Tools (artifact-level; never in the compile path)
 
@@ -55,6 +56,9 @@ appends journal entries as it works and promotes findings at the end (`policy/no
 
 ## Rules that apply to every task
 
+- jitkc's own code runs on Linux and Windows (MSVC, `clang-cl`, the ROCm SDK's `clang++`). Before changing C++,
+  CMake, the interpreter, a tool, a test or a harness, read `B/docs/building.md` §Writing code that also runs on
+  Windows. Build and test on both, or state in the change which platform was not built or tested.
 - The descriptor is the single source of truth; the kernel file never redeclares params, knobs or launch.
 - Every claim is labeled by evidence: numerical (test), compiler (ISA/resources), physical (timed run). Hardware
   facts are VERIFIED / SOURCED(file) / UNVERIFIED; do not upgrade a label without a probe.

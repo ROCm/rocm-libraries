@@ -157,8 +157,8 @@ ninja -C build-kernels && ctest --test-dir build-kernels
   `nlohmann_json.natvis` it does not ship, and generation fails with `Cannot find source file`. Pass
   `-DCMAKE_DISABLE_FIND_PACKAGE_nlohmann_json=ON -DJITKC_NLOHMANN_INCLUDE_DIR=%ROCM_PATH%\include` to use the
   headers alone.
-- **The C API example needs clang-cl.** HIP's headers do not compile as C under `cl.exe`, so with MSVC the
-  example `jitkc_example_c_api_vecadd` is not built; with `clang-cl` it is.
+- **The C API example needs clang.** HIP's headers do not compile as C under `cl.exe`, so with MSVC the
+  example `jitkc_example_c_api_vecadd` is not built; with the SDK's `clang` or `clang-cl` it is.
 - **The GPU lock.** Windows has no `flock`, so each GPU test takes the lock through `tools\gpu_lock.py`, on
   `JITKC_GPU_LOCK` (default `%TEMP%\jitkc-gpu.lock`). Do not wrap `ctest` itself in a lock.
 - **Line endings.** Kernel sources, descriptors, catalogs and standard-library modules are part of the content
@@ -170,6 +170,36 @@ ninja -C build-kernels && ctest --test-dir build-kernels
   run-path check. On Windows they report `skipped: Linux-only (<reason>)`.
 - **hipDNN on Windows.** When running hipDNN's tests against a build that includes jitkc, put that build's own
   `bin` and `lib` directories first on `PATH`, so an older `hipdnn_backend` from the SDK does not shadow it.
+
+### Writing code that also runs on Windows
+
+jitkc's C++, CMake, Python tools and tests run on Windows as well as Linux, built with MSVC, `clang-cl` and the
+ROCm SDK's `clang++` (whose GNU-style driver leaves CMake's `MSVC` unset). Each item below broke a Windows build
+or test once:
+
+- **Toolchain checks.** Test `WIN32`, not `MSVC`, for anything every Windows toolchain needs (delay-loading,
+  linker options, runtime libraries); pass linker options as `LINKER:` so both drivers accept them. Linux GCC
+  accepts code MSVC rejects (an iterator used as a pointer, compiler extensions); build with MSVC too.
+- **Stack.** Windows gives each thread 1 MiB, Linux 8 MiB. Recursive code (jkl walks the syntax tree) must fit
+  its limits in 8 MiB, which CMake sets for every executable that links `jitkc_jkl` (`/STACK`). A new thread
+  that runs jkl must not ask for a smaller stack.
+- **C library output.** The MSVC runtime's `printf` differs from glibc's (`%a` always prints 13 fraction digits).
+  Output that is compared with Linux recordings or that reaches a content key must not come from `printf`
+  conversions that differ: format it in jitkc (jkl's `%a` and `%q` do).
+- **Paths.** Accept both `/` and `\`: `find_last_of("/\\")` or `std::filesystem`, never `find_last_of('/')`. In
+  Python, `os.path.relpath` fails across drives (`C:` and `D:`); fall back to the absolute path.
+- **Line endings.** Python's text mode writes CRLF on Windows: write files jitkc parses or compares with
+  `newline="\n"`. A C or C++ program whose stdout a harness compares byte for byte sets it to binary
+  (`_setmode(_fileno(stdout), _O_BINARY)`).
+- **DLLs.** System32 comes before `PATH`, and the AMD driver keeps an older `amd_comgr.dll` there: the worker
+  delay-loads comgr and loads it by absolute path, and in-process executables get the SDK's copy beside them.
+  Identify a delay-loaded library by the module that exports a symbol, not by the address of an imported one
+  (that can be the executable's own delay-load stub).
+- **Process exit.** `abort()` exits with 3 under the runtime's default handler and with `STATUS_BREAKPOINT`
+  under LLVM's; `raise(SIGSEGV)` does not fault (it exits with 3). Only a real access violation gives
+  `0xc0000005`.
+- **Windows-only APIs.** Some have no import library in the Windows SDK (`CompareObjectHandles`): resolve them
+  with `GetProcAddress`. Include `windows.h` before headers that need its types (`tlhelp32.h`, `psapi.h`).
 
 ## Inside hipDNN
 
