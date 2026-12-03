@@ -1624,6 +1624,12 @@ _LLVM_24 = Compilers(llvm_major=24)
 _LLVM_24_THEROCK_38FAAE6 = Compilers(
     llvm_major=24, llvm_commits=(_LLVM_24_THEROCK_38FAAE6_COMMIT,)
 )
+# The LLVM 24 builds of the ROCm 10.1 and 10.2 releases. A kernel measured on several
+# builds gets one record per build, each with that build's own count.
+_LLVM_24_ROCM_10_1 = Compilers(
+    llvm_major=24, llvm_commits=(_LLVM_24_ROCM_INSTALL_COMMIT,)
+)
+_LLVM_24_ROCM_10_2 = Compilers(llvm_major=24, llvm_commits=(_LLVM_24_ROCM_10_2_COMMIT,))
 _BWD_ACCESS = "library/tests/test_attention_bwd_access.py"
 _DENSE_BWD_IR = "library/tests/test_attention_dense_bwd_ir.py"
 _BWD_MIRROR = "library/tests/test_attention_bwd_mirror.py"
@@ -1840,29 +1846,27 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
         ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_e090c50c61", 16),
     ),
     *_measured_sgpr_spills(
-        _BWD_ACCESS,
-        Compilers(llvm_major=24, llvm_commits=(_LLVM_24_ROCM_INSTALL_COMMIT,)),
-        "gfx942 d64 band main kernels with the new access values (slice sinks, slab carry): the ROCm 10.1 release's LLVM 24 builds spill up to this many SGPRs, with "
-        "no scratch",
-        ("rocke_attn_bwd_main_bf16_d64_thd_atomic_band_sv8_507520fcc7", 1),
+        _BWD_MIRROR,
+        _LLVM_24_THEROCK_38FAAE6,
+        "gfx942 fp16 band mirror-pairing main kernels of the default configuration (d32, d64, "
+        "and the d64 one-tile twin at edge tiles): "
+        "CI's LLVM 24 build spills this many SGPRs, with no scratch",
+        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_104442001d", 1),
+        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_c261cca1bd", 1),
+        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_d8d6de58be", 3),
     ),
     *_measured_sgpr_spills(
         _BWD_ACCESS,
-        Compilers(
-            llvm_major=24,
-            llvm_commits=(
-                _LLVM_24_ROCM_INSTALL_COMMIT,
-                _LLVM_24_ROCM_10_2_COMMIT,
-            ),
-        ),
-        "gfx942 d64 band main kernels with the new access values (slice sinks, slab carry): the ROCm 10.1 release's and the ROCm 10.2 release's LLVM 24 builds spill up to this many SGPRs, with "
-        "no scratch",
+        _LLVM_24_ROCM_10_1,
+        "gfx942 d64 band main kernels with the new access values (slice sinks, slab carry): "
+        "the ROCm 10.1 release's LLVM 24 build spills this many SGPRs, with no scratch",
         ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_507520fcc7", 5),
         ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_6f852f38e2", 5),
         ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_c1c3e0a155", 5),
         ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_f0472d6de6", 5),
         ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_f33e88f6fe", 3),
         ("rocke_attn_bwd_main_bf16_d64_batched_direct_band_sv8_b53f69bd0c", 5),
+        ("rocke_attn_bwd_main_bf16_d64_thd_atomic_band_sv8_507520fcc7", 1),
         ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_507520fcc7", 3),
         ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_6f852f38e2", 3),
         ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_c1c3e0a155", 3),
@@ -1872,40 +1876,44 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
     ),
     *_measured_sgpr_spills(
         _BWD_MIRROR,
-        Compilers(
-            llvm_major=24,
-            llvm_commits=(
-                _LLVM_24_ROCM_INSTALL_COMMIT,
-                _LLVM_24_ROCM_10_2_COMMIT,
-            ),
-        ),
-        "gfx942 fp16 band mirror-pairing main kernels of the default configuration (d32, d64): the ROCm 10.1 release's and the ROCm 10.2 release's LLVM 24 builds spill up to this many SGPRs, with "
-        "no scratch",
-        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_5ba4b1ae75", 2),
-    ),
-    *_measured_sgpr_spills(
-        _BWD_MIRROR,
-        Compilers(
-            llvm_major=24,
-            llvm_commits=(
-                _LLVM_24_THEROCK_38FAAE6_COMMIT,
-                _LLVM_24_ROCM_INSTALL_COMMIT,
-                _LLVM_24_ROCM_10_2_COMMIT,
-            ),
-        ),
-        "gfx942 fp16 band mirror-pairing main kernels of the default configuration (d32, d64): CI's (TheRock 38faae63e02b), the ROCm 10.1 release's and the ROCm 10.2 release's LLVM 24 builds spill up to this many SGPRs, with "
-        "no scratch",
+        _LLVM_24_ROCM_10_1,
+        "gfx942 fp16 band mirror-pairing main kernels of the default configuration (d32, d64, "
+        "and the d64 one-tile twin at edge tiles): "
+        "the ROCm 10.1 release's LLVM 24 build spills this many SGPRs, with no scratch",
         ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_104442001d", 1),
         ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_c261cca1bd", 1),
+        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_5ba4b1ae75", 2),
         ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_d8d6de58be", 5),
+        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_e14da34697", 1),
+    ),
+    *_measured_sgpr_spills(
+        _BWD_ACCESS,
+        _LLVM_24_ROCM_10_2,
+        "gfx942 d64 band main kernels with the new access values (slice sinks, slab carry): "
+        "the ROCm 10.2 release's LLVM 24 build spills this many SGPRs, with no scratch",
+        ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_507520fcc7", 4),
+        ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_6f852f38e2", 4),
+        ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_c1c3e0a155", 4),
+        ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_f0472d6de6", 4),
+        ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_f33e88f6fe", 2),
+        ("rocke_attn_bwd_main_bf16_d64_batched_direct_band_sv8_b53f69bd0c", 1),
+        ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_507520fcc7", 2),
+        ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_6f852f38e2", 2),
+        ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_c1c3e0a155", 2),
+        ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_f0472d6de6", 2),
+        ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_f33e88f6fe", 2),
+        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_b53f69bd0c", 1),
     ),
     *_measured_sgpr_spills(
         _BWD_MIRROR,
-        Compilers(llvm_major=24, llvm_commits=(_LLVM_24_ROCM_INSTALL_COMMIT,)),
-        "gfx942 fp16 band mirror kernel's one-tile twin of the default configuration "
-        "(d64, edge tiles): the ROCm 10.1 release's LLVM 24 build spills up to this "
-        "many SGPRs, with no scratch",
-        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_e14da34697", 1),
+        _LLVM_24_ROCM_10_2,
+        "gfx942 fp16 band mirror-pairing main kernels of the default configuration (d32, d64, "
+        "and the d64 one-tile twin at edge tiles): "
+        "the ROCm 10.2 release's LLVM 24 build spills this many SGPRs, with no scratch",
+        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_104442001d", 1),
+        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_c261cca1bd", 1),
+        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_5ba4b1ae75", 1),
+        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_d8d6de58be", 4),
     ),
 )
 
