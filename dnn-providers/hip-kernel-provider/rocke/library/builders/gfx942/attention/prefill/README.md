@@ -40,12 +40,14 @@ Q, K, V and O are logical `[B, S, H, D]` views of any storage layout the host ad
 every kernel takes twelve trailing `i32` arguments, a batch, head and token element stride
 per tensor (the head-dim stride is 1), so BSHD, BHSD, batch slices and packed QKV views
 launch without a copy. The default and persistent grids and the KV-segment grid read them.
-Three kinds of body take the arguments and ignore them: the opt-in `v_reg_prefetch=1` and
-`lds_num_buffers=2` pipelines, the paged body, and the additive-bias bodies
-(`use_additive_bias`). `run_attention_dense_torch` admits packed tensors only for those
+Four kinds of body take the arguments and ignore them: the opt-in `v_reg_prefetch=1` and
+`lds_num_buffers=2` pipelines, the paged body, the additive-bias bodies
+(`use_additive_bias`), and the fp8 K/V-cache bodies (`kv_storage_dtype`), whose
+sync-dequant loader reads a flat `base + row * token_stride` offset and whose K/V are
+1 byte per element. `run_attention_dense_torch` admits packed tensors only for those
 (`body_serves_strides`) and raises `ValueError` for any other layout; serving strides
-there is open work, per body family: additive bias, paged, and the K double-buffer and
-V register-prefetch pipelines. The strides are not
+there is open work, per body family: additive bias, paged, fp8 K/V, and the K
+double-buffer and V register-prefetch pipelines. The strides are not
 a spec field: the kernel name and the cache key do not change. The admission rules
 (stride multiples, alignment, overlap, size limits) are in
 `kernels/common/_attention_dense_strides.py`; it also refuses an O whose bytes meet those

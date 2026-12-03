@@ -296,6 +296,7 @@ test_categories:
     test_patterns:
       - "rocke_arch_domain_reproducibility"
       - "rocke_library_attention_cache_key_sweep_pytest"
+      - "rocke_library_attention_fp8_kv_load_pytest"
       - "rocke_compiler_options_reproducibility"
     labels:
       - "host"
