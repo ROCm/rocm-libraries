@@ -1471,15 +1471,15 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                     min((li % kLpr) * kLine +
                                             k_el * static_cast<index_t>(sizeof(ADataType)),
                                         k_end_byte - 1);
-                                __builtin_amdgcn_global_prefetch(
-                                    base + (static_cast<long_index_t>(row) * stride + k_byte), 9);
+                                amd_global_prefetch<kGl2PrefetchCoherence>(
+                                    base + (static_cast<long_index_t>(row) * stride + k_byte));
                             }
                             else
                             {
                                 const long_index_t off =
                                     static_cast<long_index_t>(row) * stride + (li % kLpr) * kLine +
                                     k_el * static_cast<index_t>(sizeof(ADataType));
-                                __builtin_amdgcn_global_prefetch(base + off, 9);
+                                amd_global_prefetch<kGl2PrefetchCoherence>(base + off);
                             }
                         });
                         if constexpr(kMx && Policy::kReadAheadGl2Scales)
@@ -1516,7 +1516,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                                            sb_view.get_buffer_view().p_data_)
                                                      : reinterpret_cast<const char*>(
                                                            sa_view.get_buffer_view().p_data_);
-                            __builtin_amdgcn_global_prefetch(sbase + soff, 9);
+                            amd_global_prefetch<kGl2PrefetchCoherence>(sbase + soff);
                         }
 #else
                         ignore = t;
