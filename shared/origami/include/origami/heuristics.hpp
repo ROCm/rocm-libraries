@@ -237,6 +237,15 @@ struct heuristic_defaults_t {
   /// cycles.  Fitted to memory-only kernel timings at 2100 MHz (tests/test_gemm.cpp, gfx1151
   /// L_mem reference); a shader-clock sweep of one of them kept the cycles nearly constant.
   static constexpr double GFX1151_LOAD_LATENCY_CYCLES = 1050.0;
+  // gfx1150: compute cycles per wave of a workgroup charged once per tile round, on top of the
+  // prologue and epilogue terms.  It is a fitted per-round cost, not a measured missing term: on
+  // gfx1150 ATT traces (2200 MHz) the time outside the main loop is ~40k cycles per 8-wave
+  // workgroup for MT256x128 and MT192x128 alike (about half for 4 waves), while those terms
+  // charge 61k and 48k, i.e. they shrink with the tile faster than the hardware does.  Fitted to
+  // the bf16/fp16 TN timing database of the 341 tracked shapes at padded strides; checked at
+  // recorded strides.  Not on gfx1151: with it, the modelled time outside the main loop of the
+  // same kernels is 1.55x the measured one there (0.80x without).
+  static constexpr double GFX1150_TILE_FIXED_CYCLES_PER_WAVE = 2500.0;
 };
 
 /**

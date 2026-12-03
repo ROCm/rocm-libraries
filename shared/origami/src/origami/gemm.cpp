@@ -2714,6 +2714,23 @@ static double compute_resident_wgs(const problem_t& problem,
   return std::min(wgs_per_cu, occupancy);
 }
 
+// gfx1150: a per-round cost per wave of the workgroup (see GFX1150_TILE_FIXED_CYCLES_PER_WAVE),
+// scaled by the share of the grid's tile area inside the problem.  The share is a grid average,
+// chosen so that problems with a few output rows or columns (N = 1) are not pushed to bigger tiles.
+double compute_tile_fixed_latency(const problem_t& problem,
+                                  const hardware_t& hardware,
+                                  const config_t& config,
+                                  const context_t& context) {
+  if (hardware.arch != hardware_t::architecture_t::gfx1150 || is_w4a16(problem, hardware)) return 0.0;
+  if (context.grid_m == 0 || context.grid_n == 0 || config.mt.m == 0 || config.mt.n == 0) return 0.0;
+  const dim3_t& waves       = context.wave_group;
+  const double waves_per_wg = static_cast<double>(waves.m * waves.n * waves.k);
+  const double active =
+      std::min(1.0, static_cast<double>(problem.size.m) / static_cast<double>(context.grid_m * config.mt.m)) *
+      std::min(1.0, static_cast<double>(problem.size.n) / static_cast<double>(context.grid_n * config.mt.n));
+  return heuristic_defaults_t::GFX1150_TILE_FIXED_CYCLES_PER_WAVE * waves_per_wg * active;
+}
+
 // Compute the latency to compute a tile.
 //
 // Kernel structure (per WG):
@@ -3236,7 +3253,9 @@ double compute_tile_latency(const problem_t& problem,
   }
   // LocalSplitU LDS reduction, charged once per tile (0 when lsu <= 1).
   const double L_lsu_reduce = compute_lsu_reduction_latency(problem, hardware, config, context);
-  double L_tile_total = (L_prologue + L_mainloop + L_epilogue + L_lsu_reduce) * weight_tile_total;
+  const double L_tile_fixed = compute_tile_fixed_latency(problem, hardware, config, context);
+  double L_tile_total =
+      (L_prologue + L_mainloop + L_epilogue + L_lsu_reduce + L_tile_fixed) * weight_tile_total;
   // gfx1250: work outside the tile model that every tile round repeats, growing with the output tile and one
   // K-iteration of A and B (time vs tile rounds of real kernels).
   if (hardware.is_cdna5()) {
@@ -3325,6 +3344,7 @@ double compute_tile_latency(const problem_t& problem,
     // Both hand-tuning discounts, to check for double-counting on hand-opt tiles.
     OLOG_DEBUG("eff_scale (main_loop_efficiency): " << eff_scale);
     OLOG_DEBUG("weight_tile_total: " << weight_tile_total);
+    OLOG_DEBUG("L_tile_fixed: " << L_tile_fixed);
     OLOG_DEBUG("L_tile_total: " << L_tile_total);
   }
 

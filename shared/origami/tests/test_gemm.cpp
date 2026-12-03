@@ -3844,3 +3844,46 @@ TEST_CASE("GEMM: gfx115X gives a workgroup alone on its WGP both CUs' SIMDs", "[
   REQUIRE(tile(hw1150, 1024, 256, 16) == tile(hw1150, 1024, 256, 14));
   REQUIRE(tile(hw1151, 2048, 256, 32) == tile(hw1151, 2048, 256, 30));
 }
+
+TEST_CASE("GEMM: gfx1150 charges a per-round cost per wave of a tile", "[gemm][tile_fixed]") {
+  using arch_t      = origami::hardware_t::architecture_t;
+  using Catch::Approx;
+  const auto hw1150 = origami::hardware_t::get_hardware_for_arch(
+      arch_t::gfx1150, 16, 65536, 512 * 1024, 2 << 20, 2900000);
+  const double per_wave = origami::heuristic_defaults_t::GFX1150_TILE_FIXED_CYCLES_PER_WAVE;
+  auto make = [&](size_t m, size_t n, size_t mt_m, size_t mt_n, size_t wg_m, size_t wg_n, bool w4) {
+    auto problem = make_problem(m, n, 768);
+    if (w4) {
+      problem.a_dtype  = origami::data_type_t::Int4;
+      problem.mi_dtype = origami::data_type_t::BFloat16;
+    }
+    auto config = make_config(mt_m, mt_n, 64, 16, 16, 16, false, 4, 2, 0, 0, 0);
+    origami::tensile_params_t t;
+    t.wave_group_m   = wg_m;
+    t.wave_group_n   = wg_n;
+    t.wavefront_size = 32;
+    config.backend   = t;
+    return std::make_pair(problem, config);
+  };
+  auto fixed = [&](const origami::hardware_t& hw, size_t m, size_t n, size_t mt_m, size_t mt_n, size_t wg_m,
+                   size_t wg_n, bool w4 = false) {
+    auto [problem, config] = make(m, n, mt_m, mt_n, wg_m, wg_n, w4);
+    return origami::gemm::compute_tile_fixed_latency(problem, hw, config,
+                                                     origami::gemm::context_t(problem, hw, config));
+  };
+  // Per wave: 8 waves for MT256x128 and MT192x128 alike, 4 and 2 waves in proportion.
+  REQUIRE(fixed(hw1150, 768, 2560, 256, 128, 4, 2) == Approx(8 * per_wave));
+  REQUIRE(fixed(hw1150, 768, 2560, 192, 128, 4, 2) == Approx(8 * per_wave));
+  REQUIRE(fixed(hw1150, 768, 2560, 96, 128, 2, 2) == Approx(4 * per_wave));
+  REQUIRE(fixed(hw1150, 768, 2560, 64, 32, 2, 1) == Approx(2 * per_wave));
+  // Scaled by the grid's active area: M = 384 fills 3/4 of two 256-row tiles, N = 2520 63/64 of
+  // 20 columns; one token fills 1/32 of a 32-column tile.
+  REQUIRE(fixed(hw1150, 384, 2520, 256, 128, 4, 2) == Approx(8 * per_wave * 0.75 * 2520.0 / 2560.0));
+  REQUIRE(fixed(hw1150, 4096, 1, 256, 32, 4, 2) == Approx(8 * per_wave / 32.0));
+  // gfx1150 only, and not W4A16.
+  const auto hw1151 = origami::hardware_t::get_hardware_for_arch(
+      arch_t::gfx1151, 40, 65536, 512 * 1024, 2 << 20, 2900000);
+  REQUIRE(fixed(hw1151, 768, 2560, 256, 128, 4, 2) == 0.0);
+  REQUIRE(fixed(hw1150, 768, 2560, 256, 128, 4, 2, true) == 0.0);
+  REQUIRE(fixed(make_hardware(950), 768, 2560, 256, 128, 4, 2) == 0.0);
+}
