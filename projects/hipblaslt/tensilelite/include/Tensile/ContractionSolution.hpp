@@ -311,6 +311,7 @@ namespace TensileLite
         size_t                  synchronizerSizePerWG      = 0;
         int                     TDMFuse                    = 0;
         int                     TDMInst                    = 0;
+        bool                    tdmStoreInst               = false;
         int                     temporalHintA              = 0;
         int                     temporalHintB              = 0;
         int                     temporalHintD              = 0;

@@ -32,6 +32,11 @@ from .Common import INDEX_CHARS, IsaInfo
 from .Common.DataType import DataType
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
 
+# ContractionSolution::outputConversionKernelName appends the same suffix when sizeMapping.tdmStoreInst is set.
+TDM_STORE_INST_SUFFIX = "_TDMStoreInst"
+# generateOutputConversionCall and calculateConversionCallWorkGroupItems launch 256 threads per workgroup.
+POSTGSU_WORKGROUP_SIZE = 256
+
 class KernelWriterConversion(KernelWriterBase):
 
   def __init__(self, state, load_vw, isaInfoMap: Dict[str, IsaInfo]):
@@ -44,6 +49,7 @@ class KernelWriterConversion(KernelWriterBase):
     self.state["GlobalSplitU"] = state["GlobalSplitU"]
 
     self.state["UnrollOnly"] = state["UnrollOnly"]
+    self.state["TDMStoreInst"] = state.get("TDMStoreInst", False)
 
     self.actGradientPrefix = ""
     if self.state["ProblemType"]["Gradient"]:
@@ -901,18 +907,11 @@ class KernelWriterConversion(KernelWriterBase):
     for vIdx in range(self.num_dword_load):
       kStr += "  %s[%d] = (%s)%s[%d];%s" % (resultStr, vIdx, destTypeStr, accumStr, vIdx, self.endLine)
 
-    # kStr += "  *(%s *)(arg.D+idxD) = *(%s *)%s;%s" % (storeTypeStr, storeTypeStr, resultStr, self.endLine)
-    kStr += "  %s byteOffsetD = idxD * sizeof(%s);%s" % (self.uint64Str, destTypeStr, self.endLine)
-    if not self.state["ProblemType"]["GroupedGemm"]:
-      kStr += "  if(batch_mode == 0) {" + self.endLine
-      kStr += "    buffer_store<%s, sizeof(%s), CacheOperation::Kind::Always>(*(%s *)%s, arg.D, byteOffsetD, 0);%s" % (storeTypeStr, storeTypeStr, storeTypeStr, resultStr, self.endLine)
-      kStr += "  } else {" + self.endLine
-      # Dereference D pointer array and apply the batch offset (in bytes).
-      kStr += "    %s *ptr = *(reinterpret_cast<%s **>(((char *)arg.D) + (8*batchIdx))) + batchOffsetD/sizeof(%s);" % (destTypeStr, destTypeStr, destTypeStr) + self.endLine
-      kStr += "    buffer_store<%s, sizeof(%s), CacheOperation::Kind::Always>(*(%s *)%s, ptr, byteOffsetD, 0);%s" % (storeTypeStr, storeTypeStr, storeTypeStr, resultStr, self.endLine)
-      kStr += "  }" + self.endLine
+    storeD = self.bufferStoreD(storeTypeStr, destTypeStr, resultStr)
+    if self.state.get("TDMStoreInst", False):
+      kStr += self.tdmStoreD(storeTypeStr, destTypeStr, resultStr, storeD)
     else:
-      kStr += "    buffer_store<%s, sizeof(%s), CacheOperation::Kind::Always>(*(%s *)%s, arg.D, byteOffsetD, 0);%s" % (storeTypeStr, storeTypeStr, storeTypeStr, resultStr, self.endLine)
+      kStr += storeD
     ########################################
     # end
     kStr += "}%s" % self.endLine
@@ -937,6 +936,148 @@ class KernelWriterConversion(KernelWriterBase):
     if self.state["ProblemType"]["UseE"]:
       kStr += "#undef GLOBAL_E%s" % (self.endLine)
 
+    return kStr
+
+
+  def bufferStoreD(self, storeTypeStr, destTypeStr, resultStr):
+    """The buffer_store of this thread's D vector."""
+    kStr = ""
+    # kStr += "  *(%s *)(arg.D+idxD) = *(%s *)%s;%s" % (storeTypeStr, storeTypeStr, resultStr, self.endLine)
+    kStr += "  %s byteOffsetD = idxD * sizeof(%s);%s" % (self.uint64Str, destTypeStr, self.endLine)
+    if not self.state["ProblemType"]["GroupedGemm"]:
+      kStr += "  if(batch_mode == 0) {" + self.endLine
+      kStr += "    buffer_store<%s, sizeof(%s), CacheOperation::Kind::Always>(*(%s *)%s, arg.D, byteOffsetD, 0);%s" % (storeTypeStr, storeTypeStr, storeTypeStr, resultStr, self.endLine)
+      kStr += "  } else {" + self.endLine
+      # Dereference D pointer array and apply the batch offset (in bytes).
+      kStr += "    %s *ptr = *(reinterpret_cast<%s **>(((char *)arg.D) + (8*batchIdx))) + batchOffsetD/sizeof(%s);" % (destTypeStr, destTypeStr, destTypeStr) + self.endLine
+      kStr += "    buffer_store<%s, sizeof(%s), CacheOperation::Kind::Always>(*(%s *)%s, ptr, byteOffsetD, 0);%s" % (storeTypeStr, storeTypeStr, storeTypeStr, resultStr, self.endLine)
+      kStr += "  }" + self.endLine
+    else:
+      kStr += "    buffer_store<%s, sizeof(%s), CacheOperation::Kind::Always>(*(%s *)%s, arg.D, byteOffsetD, 0);%s" % (storeTypeStr, storeTypeStr, storeTypeStr, resultStr, self.endLine)
+    return kStr
+
+
+  def ldsFlush(self, indent):
+    """The LDS flush of a wave: gfx1250 can report a DS store complete while it is still buffered, so a tensor
+    instruction after s_wait_dscnt 0 could read stale LDS bytes. Six lanes OR 0 into one LDS dword, and the
+    s_wait_dscnt 0 for that atomic returns only once the stores before it reached LDS. The zero is set inside the asm,
+    after EXEC is switched, so no lane outside the original EXEC uses a stale address or value; the kernel's LDS starts
+    at the staged tile, so address 0 lies in it, and OR 0 leaves its bytes as they are. gfx1250 runs wave32, so
+    exec_lo is the whole EXEC."""
+    el = self.endLine
+    kStr = indent + "{" + el
+    kStr += indent + "  uint32_t tdmExec, tdmZero;" + el
+    kStr += indent + '  asm volatile("s_mov_b32 %0, exec_lo\\n\\ts_mov_b32 exec_lo, 0x3f\\n\\tv_mov_b32 %1, 0\\n\\t"' + el
+    kStr += indent + '               "ds_or_b32 %1, %1\\n\\ts_mov_b32 exec_lo, %0\\n\\ts_wait_dscnt 0x0"' + el
+    kStr += indent + '               : "=&s"(tdmExec), "=&v"(tdmZero) :: "memory");' + el
+    kStr += indent + "}" + el
+    return kStr
+
+
+  def tdmStoreD(self, storeTypeStr, destTypeStr, resultStr, storeD):
+    """The D store with TDMStoreInst on. On an architecture with TDM each wave stages the D vectors of its lanes in LDS,
+    in thread order, and stores the elements of each column they reach with one tensor_store_from_lds of one row, the
+    bytes storeD writes; storeD stays the store of the other architectures.
+
+    The descriptor is the two-group one of TensorDataMoverStore, with tile_dim0 = tensor_dim0 = the elements of the
+    column in data_size units and tile_dim1 = tensor_dim1 = 1, so the transfer writes no byte outside them. A tensor
+    instruction ignores EXEC and is unordered with the LDS stores. Before its first transfer the wave runs the LDS
+    flush (ldsFlush), whose wait also covers its staging stores; after its transfers it waits for them, since a DS
+    write before that could change bytes they have not read yet, and flushes again, so that no store of the wave is
+    still buffered when the next workgroup on the CU reads that LDS with a tensor instruction. A wave reads only the
+    vectors of its own lanes, so no barrier is needed. With a general batch the wave ends with its batch, whose D the
+    pointer array holds; the descriptors take the first lane's values, read with readfirstlane."""
+    pt = self.state["ProblemType"]
+    el = self.endLine
+    bpe = int(pt["DestDataType"].numBytes())
+    assert bpe in (1, 2, 4, 8, 16), "TDM moves elements of 1, 2, 4 or 8 bytes, and a 16-byte element as two"
+    dataBytes = min(bpe, 8)
+    units = bpe // dataBytes
+    dataSize = {1: 0, 2: 1, 4: 2, 8: 3}[dataBytes]
+    numIndices = pt["NumIndicesC"]
+    last = numIndices - 1
+    sizes = ["tdmSize%d" % i for i in range(numIndices)]
+    macros = [m for isa in self.isaInfoMap if self.isaInfoMap[isa].asmCaps.get("HasTDM", False)
+              for m in archMacroNames(isa)]
+    guard = ("#if " + " || ".join("defined(%s)" % m for m in macros)) if macros else "#if 0"
+
+    def nextColumn(i, indent):
+      if i == last:
+        return "%s++tdmC%d;%s" % (indent, i, el)
+      s = "%sif(++tdmC%d == tdmSize%d)%s" % (indent, i, i, el)
+      s += indent + "{" + el
+      s += "%s  tdmC%d = 0;%s" % (indent, i, el)
+      s += nextColumn(i + 1, indent + "  ")
+      s += indent + "}" + el
+      return s
+
+    first = "tdmC%d" % last
+    for i in range(last - 1, 0, -1):
+      first = "tdmC%d + (uint64_t)tdmSize%d * (%s)" % (i, i, first)
+    offset = "tdmX" + "".join(" + (uint64_t)tdmC%d * tdmStride%d" % (i, i) for i in range(1, numIndices))
+
+    kStr = guard + " // TDMStoreInst: store D with tensor_store_from_lds" + el
+    kStr += "  {" + el
+    kStr += "    typedef uint32_t tdmV4 __attribute__((ext_vector_type(4)));" + el
+    kStr += "    typedef uint32_t tdmV8 __attribute__((ext_vector_type(8)));" + el
+    kStr += "    __shared__ __attribute__((aligned(16))) unsigned char tdmStageD[%d * sizeof(%s)];%s" \
+            % (POSTGSU_WORKGROUP_SIZE, storeTypeStr, el)
+    kStr += "    *(%s *)(tdmStageD + threadIdx.x * sizeof(%s)) = *(%s *)%s;%s" \
+            % (storeTypeStr, storeTypeStr, storeTypeStr, resultStr, el)
+    kStr += "    // The lanes past the end of D returned and are the last lanes of their wave, so the first lane holds" + el
+    kStr += "    // the first element of the wave." + el
+    kStr += "    uint32_t tdmT0 = (uint32_t)__builtin_amdgcn_readfirstlane(threadIdx.x);" + el
+    kStr += "    uint32_t tdmX = (uint32_t)__builtin_amdgcn_readfirstlane((uint32_t)id0);" + el
+    for i in range(1, numIndices):
+      kStr += "    uint32_t tdmC%d = (uint32_t)__builtin_amdgcn_readfirstlane((uint32_t)id%d);%s" % (i, i, el)
+    for i in range(numIndices):
+      kStr += "    uint32_t tdmSize%d = (uint32_t)__builtin_amdgcn_readfirstlane(arg.size%s);%s" % (i, self.indexChars[i], el)
+    for i in range(1, numIndices):
+      kStr += "    uint32_t tdmStride%d = (uint32_t)__builtin_amdgcn_readfirstlane(arg.strideD%s);%s" \
+              % (i, self.indexChars[i], el)
+    kStr += "    %s *tdmD = arg.D;%s" % (destTypeStr, el)
+    kStr += "    uint64_t tdmEnd = (uint64_t)%s;%s" % (" * ".join(sizes), el)
+    if not pt["GroupedGemm"]:
+      kStr += "    if(batch_mode != 0) {" + el
+      kStr += "      tdmD = *(reinterpret_cast<%s **>(((char *)arg.D) + (8*batchIdx))) + batchOffsetD/sizeof(%s);%s" \
+              % (destTypeStr, destTypeStr, el)
+      kStr += "      tdmStride%d = 0;%s" % (last, el)
+      kStr += "      tdmEnd = (uint64_t)%s * (tdmC%d + 1);%s" % (" * ".join(sizes[:last]), last, el)
+      kStr += "    }" + el
+    kStr += "    uint64_t tdmBase = ((uint64_t)(uint32_t)__builtin_amdgcn_readfirstlane((uint32_t)((uint64_t)tdmD >> 32)) << 32)" + el
+    kStr += "                     | (uint32_t)__builtin_amdgcn_readfirstlane((uint32_t)(uint64_t)tdmD);" + el
+    kStr += "    uint64_t tdmFirst = tdmX + (uint64_t)tdmSize0 * (%s);%s" % (first, el)
+    kStr += "    uint64_t tdmLeft = tdmEnd - tdmFirst;" + el
+    kStr += "    uint64_t tdmWave = (uint64_t)__builtin_amdgcn_wavefrontsize() * NUM_ELEMENT_LOAD;" + el
+    kStr += "    if(tdmLeft > tdmWave) tdmLeft = tdmWave;" + el
+    kStr += "    uint32_t tdmLds = (uint32_t)(size_t)((__attribute__((address_space(3))) unsigned char *)(tdmStageD + tdmT0 * sizeof(%s)));%s" \
+            % (storeTypeStr, el)
+    kStr += self.ldsFlush("    ")
+    kStr += "    while(tdmLeft > 0)" + el
+    kStr += "    {" + el
+    kStr += "      uint32_t tdmLen = (uint64_t)(tdmSize0 - tdmX) < tdmLeft ? tdmSize0 - tdmX : (uint32_t)tdmLeft;" + el
+    kStr += "      uint64_t tdmAddr = tdmBase + (%s) * sizeof(%s);%s" % (offset, destTypeStr, el)
+    kStr += "      uint32_t tdmUnits = tdmLen%s;%s" % ((" * %d" % units) if units > 1 else "", el)
+    kStr += "      // The asm reads the descriptor from SGPRs, and the compiler leaves a uniform value in a VGPR when it computes" + el
+    kStr += "      // it with VALU, so every word that is not a constant goes through readfirstlane. tile_dim0 = tensor_dim0" + el
+    kStr += "      // holds at most a wave's elements, so the upper half of tensor_dim0 is 0." + el
+    kStr += "      tdmV4 tdmG0 = {1u, (uint32_t)__builtin_amdgcn_readfirstlane(tdmLds), (uint32_t)__builtin_amdgcn_readfirstlane((uint32_t)tdmAddr)," + el
+    kStr += "                     (uint32_t)__builtin_amdgcn_readfirstlane(((uint32_t)(tdmAddr >> 32) & 0x1FFFFFFu) | (2u << 30))};" + el
+    kStr += "      uint32_t tdmDim = (uint32_t)__builtin_amdgcn_readfirstlane(tdmUnits);" + el
+    kStr += "      uint32_t tdmDimHi = (uint32_t)__builtin_amdgcn_readfirstlane(tdmUnits << 16);" + el
+    kStr += "      tdmV8 tdmG1 = {%du << 16, tdmDimHi, 1u << 16, tdmDimHi, 1u, tdmDim, 0u, 0u};%s" % (dataSize, el)
+    kStr += '      asm volatile("tensor_store_from_lds %0, %1" :: "s"(tdmG0), "s"(tdmG1) : "memory");' + el
+    kStr += "      tdmLeft -= tdmLen;" + el
+    kStr += "      tdmLds += tdmLen * sizeof(%s);%s" % (destTypeStr, el)
+    kStr += "      tdmX = 0;" + el
+    kStr += nextColumn(1, "      ")
+    kStr += "    }" + el
+    kStr += '    asm volatile("s_wait_tensorcnt 0x0" ::: "memory");' + el
+    kStr += self.ldsFlush("    ")
+    kStr += "  }" + el
+    kStr += "#else // TDMStoreInst" + el
+    kStr += storeD
+    kStr += "#endif // TDMStoreInst" + el
     return kStr
 
 
@@ -1004,6 +1145,8 @@ class KernelWriterConversion(KernelWriterBase):
       name += "_VW" + str(num_elements_load)
     if state["ProblemType"]["UseGateResidual"]:
       name += "_GateR"
+    if state.get("TDMStoreInst", False):
+      name += TDM_STORE_INST_SUFFIX
     return name
 
 
