@@ -6,7 +6,7 @@
 # scales, and whether each built (built) or failed (failed, or the pass that failed).
 # write renders unbuildable_configs.def from them; build --configs rebuilds them.
 # Source: in-tree enumeration of getTileListForKernelType (35 tiles, plus FP4xFP4 swizzle-only tiles), MX type pairs FP4/FP6/BF6/FP8/BF8 x {Half,BFloat16,Float} x TN/NN/NT/TT x {DP, DP+WGM, SK}, temporal loads, ROCm 7.14
-# rocRoller tree: add310c22d671debdae73eec116ac914f8cf1f57
+# rocRoller tree: 60581de9bd2be8322a8a4be620876530faab3be2
 layout,typeA,typeB,typeC,typeD,tile,wgm,streamK,result
 TN,FP4,FP4,Half,Half,16x16x128,0,0,built
 TN,FP4,FP4,Half,Half,16x16x128,0,1,AddPrefetch

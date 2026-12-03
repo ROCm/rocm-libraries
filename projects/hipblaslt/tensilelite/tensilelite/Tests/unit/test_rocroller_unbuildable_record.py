@@ -17,8 +17,8 @@ Its rocRoller tree line names the ``shared/rocroller`` the records were built
 with; once that tree changes, a recorded configuration may build, and the
 build without rocRoller would pass over a tile rocRoller now runs. A changed
 tree skips the check with the commands that rebuild the records, so a
-rocRoller update does not fail unrelated changes; ``HIPBLASLT_REQUIRE_ROCROLLER_RECORD_TREE=1``
-makes it a failure, for maintainers (scripts/README.md).
+rocRoller update fails this test. ``HIPBLASLT_REQUIRE_ROCROLLER_RECORD_TREE=0``
+skips the comparison (scripts/README.md).
 """
 
 import importlib.util
@@ -127,7 +127,9 @@ _STRICT_TREE = "HIPBLASLT_REQUIRE_ROCROLLER_RECORD_TREE"
 
 
 def _strict_tree():
-    return os.environ.get(_STRICT_TREE) == "1"
+    # CI runs this unset and must fail when shared/rocroller moves. Set the
+    # variable to 0 to skip the comparison.
+    return os.environ.get(_STRICT_TREE) != "0"
 
 
 def _check_record_tree(recorded, current, strict):

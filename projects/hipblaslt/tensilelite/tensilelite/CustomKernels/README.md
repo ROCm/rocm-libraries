@@ -228,8 +228,8 @@ made on a rocRoller JIT build; `scripts/README.md` gives the commands.
 `Tests/unit/test_rocroller_unbuildable_record.py` checks that no recorded
 configuration is checked in, that the table is what the records render, and
 that `shared/rocroller` is still the tree the records were built with. A
-changed tree skips that check with the commands that rebuild the records;
-`HIPBLASLT_REQUIRE_ROCROLLER_RECORD_TREE=1` makes it fail (`scripts/README.md`).
+changed tree fails that check. `HIPBLASLT_REQUIRE_ROCROLLER_RECORD_TREE=0`
+skips it (`scripts/README.md`).
 
 ## Validation
 

@@ -6,7 +6,7 @@
 // scales. A build without rocRoller passes over these ranked tiles, as rocRoller does.
 // Each was built with temporal loads; its non-temporal variants are taken to build alike.
 // Source: in-tree enumeration of getTileListForKernelType (35 tiles, plus FP4xFP4 swizzle-only tiles), MX type pairs FP4/FP6/BF6/FP8/BF8 x {Half,BFloat16,Float} x TN/NN/NT/TT x {DP, DP+WGM, SK}, temporal loads, ROCm 7.14
-// rocRoller tree: add310c22d671debdae73eec116ac914f8cf1f57
+// rocRoller tree: 60581de9bd2be8322a8a4be620876530faab3be2
 // 12174 configurations; failing pass: WaitcntObserver 3390, LoadStoreTileGenerator 3327, AddTransposeLoadCT 2214, InProcessAssembler 1308, SwizzleScale 720, RegisterAllocator_impl 483, LDSAllocator 471, AddPrefetch 261.
 //
 // X(transA, transB, typeA, typeB, typeC, typeD, tileM, tileN, tileK, workgroupMapping, streamK)
