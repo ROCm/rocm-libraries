@@ -186,7 +186,7 @@ target_compile_definitions(jitkc_client PUBLIC JITKC_BUILDING)
 target_link_libraries(jitkc_client PUBLIC nlohmann_json::nlohmann_json Threads::Threads ${CMAKE_DL_LIBS})
 set_target_properties(jitkc_client PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 # The client library also builds with MSVC (hipDNN's hip kernel provider on Windows): no GNU extensions. GCC and
-# Clang reject the ones -Wpedantic knows; tests/portability/check_client_portable.py catches the rest.
+# Clang reject the ones -Wpedantic knows; tests/portability/check_portable.py catches the rest.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
   target_compile_options(jitkc_client PRIVATE -Wpedantic -Werror=pedantic)
 endif()

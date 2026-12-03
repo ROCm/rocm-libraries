@@ -75,9 +75,11 @@ if(Python3_FOUND)
   set_tests_properties(jitkc_check_lang PROPERTIES LABELS "nogpu" TIMEOUT 600)
   add_test(NAME jitkc_lds COMMAND ${_py} ${_B}/kb/tools/jitkc_lds.py --self-test)
   set_tests_properties(jitkc_lds PROPERTIES LABELS "nogpu" TIMEOUT 120)
-  # The client library and the public header use no extension MSVC rejects (scan; the proof is a Windows build).
-  add_test(NAME jitkc_client_portable COMMAND ${_py} ${_B}/tests/portability/check_client_portable.py)
-  set_tests_properties(jitkc_client_portable PROPERTIES LABELS "nogpu" TIMEOUT 60)
+  # All of jitkc's C and C++ builds and behaves the same on every compiler and OS: no compiler extensions, platform
+  # code only in the platform layer, the environment through its wrapper, no locale, no '/'-only paths, no C
+  # runtime text for doubles; std's jkl uses only exact generation-time math (a scan; the proof is a Windows build).
+  add_test(NAME jitkc_portable COMMAND ${_py} ${_B}/tests/portability/check_portable.py)
+  set_tests_properties(jitkc_portable PROPERTIES LABELS "nogpu" TIMEOUT 60)
   # JITKC_TARGETS (cmake/Jitkc.cmake, what hosts intersect their arch lists with) equals the target table.
   string(REPLACE ";" "," _jitkc_targets_csv "${JITKC_TARGETS}")
   add_test(NAME jitkc_targets_sync COMMAND ${_py} ${_B}/tests/unit/check_targets_sync.py

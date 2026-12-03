@@ -302,8 +302,10 @@ Each item has a size (S, M or L). The [plan](plan.md) schedules them in its long
     - Run a watchdog for GPU tests.
     - Declare each test's source-tree or installed-package mode.
 18. **Windows lane and smoke tier (M)** before jitkc joins Windows CI.
-    - Done: the client library and public header are MSVC-clean (`jitkc_client_portable` scans for the
-      extensions `-Wpedantic` misses; `jitkc_portable_math` tests the portable replacements). Every test is
+    - Done: all of jitkc's C and C++ is MSVC-clean and platform-neutral outside the platform layer
+      (`jitkc_portable` scans for the extensions `-Wpedantic` misses, platform code, the environment, locale, paths
+      and C runtime text for doubles; `jitkc_portable_math` tests the portable replacements). Doubles print the same
+      on every platform (`jitkc_float_text`, the `float_text_*` jkl cases). Every test is
       registered on Windows. Tests that need Linux report `skipped: Linux-only (<reason>)` and are the only
       skips allowed on that lane.
     - What runs on Windows: `nogpu` (diagnostics, language, budgets, `jitkc-tools run` unit, KB, LDS, launch without

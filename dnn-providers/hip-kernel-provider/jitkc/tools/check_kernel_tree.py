@@ -16,6 +16,9 @@
    <name>.run.py beside it (the operation, its references and its problems live in the library); an operation
    not in the library is defined by the run file beside the descriptor. The binding reads only the operation's
    roles, the kernel's knobs and target facts, and every pointer param reads one of the operation's tensors.
+6. Generation-time math is exact: no math.exp/log/sin/cos/tan/asin/acos/atan, and '^' only as a power of two
+   (2 ^ n), in kernel and module code. The C libraries compute these differently in the last bit, so a constant
+   computed with them could differ between platforms (std/ gets the same check from check_portable.py).
 """
 import argparse
 import glob
@@ -224,6 +227,81 @@ def check_operations(root):
     return bad
 
 
+def jkl_code(text, is_kernel_file):
+    """jkl source with comments and string literals blanked (line structure kept). In a kernel file (.jitkc)
+    everything up to its "code:" line is the header, not jkl."""
+    if is_kernel_file:
+        m = re.search(r"^code:[ \t]*$", text, re.M)
+        head = text[: m.end()] if m else text
+        text = re.sub(r"[^\n]", " ", head) + (text[m.end() :] if m else "")
+    out, i, n = [], 0, len(text)
+    while i < n:
+        long_open = re.match(r"(--)?\[(=*)\[", text[i:])
+        if long_open and (long_open.group(1) or text[i] == "["):
+            close = "]" + long_open.group(2) + "]"
+            j = text.find(close, i + long_open.end())
+            j = n if j < 0 else j + len(close)
+            out.append(re.sub(r"[^\n]", " ", text[i:j]))
+            i = j
+        elif text.startswith("--", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(" " * (j - i))
+            i = j
+        elif text[i] in "\"'":
+            j = i + 1
+            while j < n and text[j] != text[i] and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            out.append(re.sub(r"[^\n]", " ", text[i : j + 1]))
+            i = j + 1
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
+# Generation-time math the C libraries compute differently in the last bit (docs/building.md, "Writing code that
+# also runs on Windows"): a constant computed with it can differ between platforms. Powers of two are exact.
+GEN_MATH = re.compile(r"(?<![\w.])math\.(exp|log|sin|cos|tan|asin|acos|atan)\b")
+EXACT_POW = re.compile(r"(?<![\w.])2(?:\.0*)?\s*\^\s*-?\s*\d+(?![\w.])")
+
+
+def generation_math(text, is_kernel_file):
+    """(line, what) for each use of math whose result differs between platforms' C libraries."""
+    bad = []
+    for no, line in enumerate(jkl_code(text, is_kernel_file).split("\n"), 1):
+        for m in GEN_MATH.finditer(line):
+            bad.append(
+                (
+                    no,
+                    "math.%s: differs between C libraries in the last bit" % m.group(1),
+                )
+            )
+        exact = [m.span() for m in EXACT_POW.finditer(line)]
+        for k, c in enumerate(line):
+            if c == "^" and not any(a <= k < b for a, b in exact):
+                bad.append(
+                    (
+                        no,
+                        "'^' other than an exact power of two (2 ^ n): pow differs between C libraries",
+                    )
+                )
+    return bad
+
+
+def check_generation_math(root):
+    bad = []
+    for d, files in walk(root):
+        for f in files:
+            if f.endswith((".jitkc", ".lua")):
+                p = os.path.join(d, f)
+                for no, what in generation_math(
+                    open(p, encoding="utf-8").read(), f.endswith(".jitkc")
+                ):
+                    bad.append("%s:%d: %s" % (os.path.relpath(p, root), no, what))
+    return bad
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -247,6 +325,7 @@ def main():
         ("kernel test files", policy),
         ("NOTES.md sections and paths", check_notes(root, bases)),
         ("operations stated once", check_operations(root)),
+        ("generation-time math is exact", check_generation_math(root)),
     ]
     fails = 0
     for name, problems in checks:
