@@ -193,7 +193,6 @@ public:
     // transform with this object's configuration.
     // Externally-allocated buffers are ignored herein as they can always be (and
     // are) cleared at plan creation if found excessively large.
-    // Destroys any existing plan.
     std::vector<size_t> vram_footprint() override
     {
         // No device allocation should be attempted in this function: if one occurs and
