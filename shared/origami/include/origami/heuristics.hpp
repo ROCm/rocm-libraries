@@ -271,18 +271,15 @@ struct dequant_params_t {
   /// W4A16 kernels: symmetric scales; zero-point kernels take 12-14% more).
   static constexpr double INT4_TO_BF16_VALU_PER_ELEM = 3.5;
   static constexpr double INT4_TO_F16_VALU_PER_ELEM  = 2.25;
-  /// Cycles per byte of the ds_write of the converted tile: 4.5 per 512-byte wave32 ds_write.
-  static constexpr double LDS_WRITE_CYCLES_PER_BYTE = 4.5 / 512.0;
+  /// Cycles per byte of the ds_write of the converted tile: about 5 per 512-byte wave32 ds_write
+  /// (DebugDisableInstrMask, gfx1151/gfx1150 at 2200 MHz: 3.1-8.1 depending on type and arch).
+  static constexpr double LDS_WRITE_CYCLES_PER_BYTE = 5.0 / 512.0;
   /// Cycles a dequantize VALU instruction costs the K-loop, in units of the kernel's VALU issue
-  /// cycles.  DebugDisableInstrMask measures a throughput of 1.6 (bf16) and 2.2 (fp16) cycles per
-  /// instruction.  These are larger: they keep the per-element dequantize cost the rest of the
-  /// W4A16 tile model was fitted with (10 and 5 cycles per 32 elements of a gfx115x CU, wave32,
-  /// 2 SIMDs).  With the measured throughput, or one shared factor (4.3), gfx1150/gfx1151 W4A16
-  /// kernel picks changed and up to 12 problems got slower (worst 0.69x on gfx1150).
-  static constexpr double INT4_TO_BF16_VALU_CYCLES =
-      (10.0 / 32.0 - 2.0 * LDS_WRITE_CYCLES_PER_BYTE / 2.0) * (32.0 * 2.0) / INT4_TO_BF16_VALU_PER_ELEM;
-  static constexpr double INT4_TO_F16_VALU_CYCLES =
-      (5.0 / 32.0 - 2.0 * LDS_WRITE_CYCLES_PER_BYTE / 2.0) * (32.0 * 2.0) / INT4_TO_F16_VALU_PER_ELEM;
+  /// cycles: the DebugDisableInstrMask regression of compute-only kernel time per wave and
+  /// K-iteration on WMMA, VALU, ds_write and ds_read counts (gfx1151, 2200 MHz, median error
+  /// 4.7-5.1%): 1.56 (bf16) and 2.05 (fp16); gfx1150 gives 2.3 and 1.7.
+  static constexpr double INT4_TO_BF16_VALU_CYCLES = 1.6;
+  static constexpr double INT4_TO_F16_VALU_CYCLES  = 2.1;
 };
 
 /**
