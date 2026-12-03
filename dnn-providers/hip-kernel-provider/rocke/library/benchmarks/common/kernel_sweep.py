@@ -634,6 +634,8 @@ def compile_jobs(
 
     ``limit`` caps how many jobs go through steps 2-3 (smoke tests).
     """
+    from rocke.runtime.code_object import compiler_identity
+
     digest = current_emitter_digest()
     compiler_id = current_compiler_id()
     # Only the directions these jobs live in: a shared cache can hold ~10^6
@@ -643,11 +645,13 @@ def compile_jobs(
 
     def _up_to_date(job) -> bool:
         meta = index.get(job.identity.stable_hash())
-        return (
-            meta is not None
-            and meta.get("emitter_digest") == digest
-            and meta.get("compiler_id", meta.get("comgr_id")) == compiler_id
-        )
+        if meta is None or meta.get("emitter_digest") != digest:
+            return False
+        # A label pinned to another backend (ship list) is current when it
+        # carries that backend's identity; compile-all must not recompile it.
+        pinned = meta.get("pinned_backend")
+        want = compiler_identity(pinned) if pinned else compiler_id
+        return meta.get("compiler_id", meta.get("comgr_id")) == want
 
     pending = [j for j in all_jobs if not _up_to_date(j)]
     up_to_date = len(all_jobs) - len(pending)

@@ -31,11 +31,12 @@ import re
 from dataclasses import replace
 from typing import Callable, Dict, List, Optional, Sequence
 
-from ..core.ir import F32, I32, I64, KernelDef, Op, PtrType, Region, Value, VectorType
+from ..core.ir import BF16, F16, F32, I8, I32, I64, KernelDef, Op, PtrType, Region, SmemType, Value, VectorType
 
 __all__ = ["LIFT_ENV", "lift", "lift_enabled", "lifted_templates"]
 
 LIFT_ENV = "ROCKE_DIRECT_LIFT"
+CARRY = os.environ.get("ROCKE_DIRECT_LIFT_CARRY", "1") == "1"
 
 CPOL_SC0, CPOL_NT, CPOL_SC1 = 1, 2, 16
 
@@ -125,6 +126,45 @@ def _ptr(c: _Ctx, op: Op, t: str, cons: str):
             c.emit("tile.int_to_ptr", op.operands, [r])
             return []
     return None
+
+
+@_rule
+def _dma_lds(c: _Ctx, op: Op, t: str, cons: str):
+    # conv LDS-DMA helpers: ``s_mov_b32 m0, $3`` / ``s_add_u32 m0, $3, IMM`` then a 16-byte
+    # ``buffer_load_dwordx4 $0, $1, $2 offen lds`` (operands voff, rsrc, soff, wave-uniform LDS base).
+    if op.results or len(op.operands) != 4:
+        return None
+    m = re.fullmatch(
+        r"(?:s_mov_b32 m0, \$3|s_add_u32 m0, \$3, (\d+))\nbuffer_load_dwordx4 \$0, \$1, \$2 offen lds", t
+    )
+    if not m:
+        return None
+    voff, rsrc, soff, base = op.operands
+    if base.type != I32:
+        return None
+    if m.group(1) and int(m.group(1)):
+        base = c.op1("arith.add", [base, c.const_i32(int(m.group(1)))], I32)
+    lds = c.op1("arith.zext", [base], I64)
+    c.emit("tile.async_buffer_load_lds_addr", [rsrc, lds, voff, soff], dwords=4, aux=0)
+    return []
+
+
+@_rule
+def _dma_lds_m0(c: _Ctx, op: Op, t: str, cons: str):
+    # conv_direct_fwd_rowstream_mfma._DMA_ASM: ``s_mov_b32 m0, $0`` / ``s_nop 0`` / a 16-byte offen LDS-DMA load with
+    # soffset 0 (operands: wave-uniform LDS base, voff, rsrc).
+    if op.results or len(op.operands) != 3 or t != "s_mov_b32 m0, $0\ns_nop 0\nbuffer_load_dwordx4 $1, $2, 0 offen lds":
+        return None
+    base, voff, rsrc = op.operands
+    if base.type != I32:
+        return None
+    lds = c.op1("arith.zext", [base], I64)
+    # the asm's "s" constraint makes the resource wave-uniform (the compiler reads it first-lane); the IR op wants that stated
+    words = [c.op1("tile.readfirstlane", [c.op1("vector.extract", [rsrc], I32, index=i)], I32) for i in range(4)]
+    uni = c.value(rsrc.type)
+    c.emit("vector.pack", words, [uni], elem="i32", vec=4)
+    c.emit("tile.async_buffer_load_lds_addr", [uni, lds, voff, c.const_i32(0)], dwords=4, aux=0)
+    return []
 
 
 @_rule
@@ -555,9 +595,117 @@ def _fenced(c: _Ctx, t: str, cons: str, ops: List[Op]) -> List[Op]:
     return [fence(), *ops, *tail, fence()]
 
 
+def _is_yield_of_outer(region: Region) -> bool:
+    """A branch that is only ``scf.yield`` of values defined outside it."""
+    return len(region.ops) == 1 and region.ops[0].name == "scf.yield"
+
+
+def _zero(c: _Ctx, ty) -> Optional[Value]:
+    if isinstance(ty, VectorType):
+        return c.op1("arith.constant_vec", [], ty, fill=0.0, elem=ty.elem.name, vec=ty.count)
+    if ty == I32:
+        return c.const_i32(0)
+    return None
+
+
+def _subst(region: Region, m: Dict[str, Value]) -> Region:
+    ops = []
+    for op in region.ops:
+        ops.append(replace(op, operands=[m.get(v.name, v) for v in op.operands], regions=[_subst(r, m) for r in op.regions]))
+    return Region(label=region.label, ops=ops)
+
+
+def _trip_loop(c: _Ctx, trips: Value, init: Sequence[Value], body: Region, results: Sequence[Value], carry: bool = False) -> None:
+    """``for i in [0, trips) carrying init`` with ``body`` (ending in ``scf.yield``), results ``results``.
+    ``carry``: the body's uses of the init values are the loop-carried arguments (one copy of an accumulator
+    live, not two)."""
+    zero, one = c.const_i32(0), c.const_i32(1)
+    iv = c.value(I32)
+    args = [c.value(v.type) for v in init]
+    if carry:
+        m: Dict[str, Value] = {}
+        for v, a in zip(init, args):
+            m.setdefault(v.name, a)
+        body = _subst(body, m)
+    op = Op(
+        name="scf.for",
+        operands=[zero, trips, one, *init],
+        results=list(results),
+        regions=[body],
+        attrs={
+            "iv": iv.name,
+            "iv_type": "i32",
+            "iter_args": [{"name": a.name, "type": a.type.name} for a in args],
+            "num_iter_args": len(args),
+            "unroll": False,
+            "elide_trailing_barrier": False,
+        },
+    )
+    c.out.append(op)
+
+
+def _if_else_results(c: _Ctx, op: Op) -> Optional[List[Op]]:
+    """``scf.if_else`` with results (the direct compiler wants none) as 0/1-trip ``scf.for`` loops carrying the
+    results: ``if c { A; yield a } else { yield x }`` is ``for i in [0, c) carrying x { A; yield a }``; two
+    non-trivial branches are two such loops (the first with a zero placeholder init), the second one taking
+    the first's results."""
+    if not op.results or os.environ.get("ROCKE_DIRECT_LIFT_IFELSE", "1") != "1":
+        return None
+    then_r, else_r = op.regions
+    cond = op.operands[0]
+    c.out = []
+    one, zero = c.const_i32(1), c.const_i32(0)
+    c_then = c.op1("arith.select", [cond, one, zero], I32)
+    c_else = c.op1("arith.select", [cond, zero, one], I32)
+    if _is_yield_of_outer(else_r):
+        _trip_loop(c, c_then, else_r.ops[0].operands, then_r, op.results, carry=CARRY)
+    elif _is_yield_of_outer(then_r):
+        _trip_loop(c, c_else, then_r.ops[0].operands, else_r, op.results, carry=CARRY)
+    else:
+        init = [_zero(c, r.type) for r in op.results]
+        if any(v is None for v in init):
+            return None
+        mid = [c.value(r.type) for r in op.results]
+        _trip_loop(c, c_then, init, then_r, mid)
+        _trip_loop(c, c_else, mid, else_r, op.results)
+    return c.out
+
+
+def _bpermute64(c: _Ctx, op: Op) -> List[Op]:
+    addr, data = op.operands
+    c.out = []
+    k32 = c.op1("arith.constant", [], I64, value=32, ity="i64")
+    lo = c.op1("arith.trunc", [data], I32)
+    hi = c.op1("arith.trunc", [c.op1("arith.lshr", [data, k32], I64)], I32)
+    plo = c.op1("tile.ds_bpermute", [addr, lo], I32)
+    phi = c.op1("tile.ds_bpermute", [addr, hi], I32)
+    wlo = c.op1("arith.zext", [plo], I64)
+    whi = c.op1("arith.shl", [c.op1("arith.zext", [phi], I64), k32], I64)
+    c.emit("arith.or", [wlo, whi], op.results)
+    return c.out
+
+
 def _lift_region(c: _Ctx, region: Region) -> Region:
     new_ops: List[Op] = []
     for op in region.ops:
+        if op.name == "tile.global_ptr_offset":
+            # the direct compiler's global_ptr_add is a plain 64-bit add with no in-bounds assumption
+            new_ops.append(replace(op, name="tile.global_ptr_add"))
+            c.lifted["global_ptr_offset"] = c.lifted.get("global_ptr_offset", 0) + 1
+            continue
+        if op.name == "tile.ds_bpermute_b64":
+            new_ops.extend(_bpermute64(c, op))
+            c.lifted["ds_bpermute_b64"] = c.lifted.get("ds_bpermute_b64", 0) + 1
+            continue
+        if op.name == "scf.if_else" and op.results:
+            op = replace(op, regions=[_lift_region(c, r) for r in op.regions])
+            got = _if_else_results(c, op)
+            if got is not None:
+                new_ops.extend(got)
+                c.lifted["if_else_results"] = c.lifted.get("if_else_results", 0) + 1
+            else:
+                new_ops.append(op)
+            continue
         if op.name == "tile.inline_asm":
             t, cons = _norm(str(op.attrs.get("template", ""))), str(op.attrs.get("constraints", ""))
             done = False
@@ -585,13 +733,77 @@ def _lift_region(c: _Ctx, region: Region) -> Region:
     return Region(label=region.label, ops=new_ops)
 
 
+def _smem_users(region: Region, users: Dict[str, List[Op]]) -> None:
+    for op in region.ops:
+        for v in op.operands:
+            users.setdefault(v.name, []).append(op)
+        for r in op.regions:
+            _smem_users(r, users)
+
+
+def _retype_tr16_smem(region: Region, c: _Ctx, new: Dict[str, Value], users: Dict[str, List[Op]]) -> Region:
+    """``tile.smem_alloc`` of bytes (i8) that only ``tile.ds_read_tr16_b64`` (byte index) and
+    ``tile.smem_addr_of`` use becomes an allocation of the 16-bit element type with the index halved: the
+    direct compiler's transpose read wants a 16-bit allocation (the LLVM lowering GEPs the element type)."""
+    out: List[Op] = []
+    for op in region.ops:
+        if op.name == "tile.smem_alloc" and isinstance(op.results[0].type, SmemType) and op.results[0].type.elem == I8:
+            r = op.results[0]
+            us = users.get(r.name, [])
+            tr = [u for u in us if u.name == "tile.ds_read_tr16_b64"]
+            etypes = {u.attrs.get("elem_type") for u in tr}
+            if tr and etypes <= {"f16", "bf16"} and len(etypes) == 1 and all(
+                u.name in ("tile.ds_read_tr16_b64", "tile.smem_addr_of") for u in us
+            ):
+                st = r.type
+                et = F16 if "f16" in etypes else BF16
+                nv = Value(r.name, SmemType(et, (*st.shape[:-1], st.shape[-1] // 2), exclusive=st.exclusive))
+                new[r.name] = nv
+                out.append(replace(op, results=[nv]))
+                continue
+        if op.name == "tile.ds_read_tr16_b64" and op.operands[0].name in new:
+            c.out = []
+            one = c.const_i32(1)
+            idx = list(op.operands[1:])
+            idx[-1] = c.op1("arith.lshr", [idx[-1], one], I32)
+            out.extend(c.out)
+            out.append(replace(op, operands=[new[op.operands[0].name], *idx]))
+            c.lifted["tr16_smem"] = c.lifted.get("tr16_smem", 0) + 1
+            continue
+        ops = [new.get(v.name, v) for v in op.operands]
+        regs = [_retype_tr16_smem(r, c, new, users) for r in op.regions]
+        out.append(replace(op, operands=ops, regions=regs) if (op.regions or any(a is not b for a, b in zip(ops, op.operands))) else op)
+    return Region(label=region.label, ops=out)
+
+
+def _mark_manual_dma(region: Region, c: _Ctx) -> Region:
+    """``ROCKE_DIRECT_DMA_MANUAL=1`` (with the direct lever ``dmamanual``): every ``tile.smem_alloc`` gets
+    ``dma_sync = "manual"`` so the direct compiler no longer drains ``vmcnt`` before each LDS read of a buffer that
+    LDS-DMA writes; the kernels order their DMAs with their own explicit ``vmcnt`` waits and barriers, as under COMGR."""
+    out: List[Op] = []
+    for op in region.ops:
+        regs = [_mark_manual_dma(r, c) for r in op.regions]
+        if op.name == "tile.smem_alloc":
+            op = replace(op, attrs={**op.attrs, "dma_sync": "manual"}, regions=regs)
+            c.lifted["dma_manual"] = c.lifted.get("dma_manual", 0) + 1
+        elif op.regions:
+            op = replace(op, regions=regs)
+        out.append(op)
+    return Region(label=region.label, ops=out)
+
+
 def lift(kernel: KernelDef) -> KernelDef:
     """A copy of ``kernel`` with every recognized inline-asm idiom replaced
     by rocKE IR ops (see the module docstring); ``kernel`` is not changed.
     The copy's ``lifted`` attribute (a Python attribute, not a kernel
     attribute) counts the lifted statements per rule."""
     c = _Ctx(kernel)
-    body = _lift_region(c, kernel.body)
+    users: Dict[str, List[Op]] = {}
+    _smem_users(kernel.body, users)
+    body = _retype_tr16_smem(kernel.body, c, {}, users)
+    body = _lift_region(c, body)
+    if os.environ.get("ROCKE_DIRECT_DMA_MANUAL", "0") == "1":
+        body = _mark_manual_dma(body, c)
     out = replace(kernel, body=body, attrs=dict(kernel.attrs), params=list(kernel.params))
     out.lifted = dict(c.lifted)  # type: ignore[attr-defined]
     return out
