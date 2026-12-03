@@ -392,7 +392,7 @@ def _kernelCode(coPath):
 def _realBuilder(tmp_path, monkeypatch, writeHelperFiles):
     """Writes the helpers with writeHelperFiles(tmp_path) (-> chunk sources) next to the static
     headers, and returns (chunks, build): build(name, chunkPaths) compiles them for gfx950 with
-    the real compiler and bundler (no helper cache, no PCH) and returns _kernelCode."""
+    the real compiler and bundler (no helper cache or PCH by default) and returns the code object."""
     monkeypatch.setenv("TENSILE_DISABLE_HELPER_CACHE", "1")
     monkeypatch.setenv("TENSILE_DISABLE_HELPER_PCH", "1")
     copyStaticFiles(tmp_path)
@@ -411,7 +411,7 @@ def _realBuilder(tmp_path, monkeypatch, writeHelperFiles):
             ["gfx950"],
             chunkPaths,
         )
-        return _kernelCode(coPath)
+        return Path(coPath)
 
     return chunks, build
 
@@ -437,23 +437,64 @@ needsRocm = pytest.mark.skipif(
 def test_real_compiler_chunked_kernels_are_identical(realBuild, capsys):
     chunks, build = realBuild
     assert [p.name for p in chunks] == ["Kernels_chunk1.cpp", "Kernels_chunk2.cpp"]
-    onePiece = build("one", [])
-    chunked = build("chunked", chunks)
+    onePiece = _kernelCode(build("one", []))
+    chunked = _kernelCode(build("chunked", chunks))
     assert "chunked compile failed" not in capsys.readouterr().out
     assert len(onePiece) == 21
     assert chunked == onePiece
 
 
 @needsRocm
-def test_real_compiler_falls_back_when_a_chunk_does_not_compile(realBuild, capsys):
+def test_library_helper_matches_clean_build_after_chunked_benchmark(
+    realBuild, tmp_path, monkeypatch
+):
     chunks, build = realBuild
-    onePiece = build("one", [])
+    monkeypatch.setenv("TENSILE_HELPER_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.delenv("TENSILE_DISABLE_HELPER_CACHE")
+
+    benchmark = build("benchmark", chunks).read_bytes()
+    library = build("library", []).read_bytes()
+    assert library != benchmark
+
+    for name, inputs, expected in [
+        ("warm_benchmark", chunks, benchmark),
+        ("warm_library", [], library),
+        ("single_populated_chunk", chunks[:1], library),
+    ]:
+        assert build(name, inputs).read_bytes() == expected
+        assert not (tmp_path / f"obj_{name}" / "Kernels.o").exists()
+
+    # Clang's compilation-unit ID includes the object path. Compare with a cache-disabled
+    # build at the same path so only the cache history differs.
+    monkeypatch.setenv("TENSILE_DISABLE_HELPER_CACHE", "1")
+    assert build("library", []).read_bytes() == library
+
+
+@needsRocm
+def test_real_compiler_falls_back_when_a_chunk_does_not_compile(
+    realBuild, tmp_path, monkeypatch, capsys
+):
+    chunks, build = realBuild
+    onePiece = _kernelCode(build("one", []))
+    monkeypatch.setenv("TENSILE_HELPER_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.delenv("TENSILE_DISABLE_HELPER_CACHE")
+    original = chunks[-1].read_bytes()
     with open(chunks[-1], "a") as chunk:
         chunk.write("this does not compile;\n")
-    assert build("chunked", chunks) == onePiece
+    fallback = build("fallback", chunks)
+    assert _kernelCode(fallback) == onePiece
     assert "# Helper kernel chunked compile failed, compiling in one piece" in (
         capsys.readouterr().out
     )
+    assert build("library", []).read_bytes() == fallback.read_bytes()
+    assert not (tmp_path / "obj_library" / "Kernels.o").exists()
+    assert build("warm_fallback", chunks).read_bytes() == fallback.read_bytes()
+    assert not (tmp_path / "obj_warm_fallback" / "Kernels.o").exists()
+    chunks[-1].write_bytes(original)
+    capsys.readouterr()
+    retry = build("retry", chunks)
+    assert "chunked compile failed" not in capsys.readouterr().out
+    assert retry.read_bytes() != fallback.read_bytes()
 
 
 # I8_GSU: Int8 GEMM with GSU and hipblaslt_all activation; its helpers are the real writers
@@ -501,8 +542,8 @@ def test_real_writers_conversion_kernels_compile_in_chunks_without_the_activatio
 
     chunks, build = _realBuilder(tmp_path, monkeypatch, writeHelperFiles)
     assert len(chunks) == 2
-    onePiece = build("one", [])
-    chunked = build("chunked", chunks)
+    onePiece = _kernelCode(build("one", []))
+    chunked = _kernelCode(build("chunked", chunks))
     assert "chunked compile failed" not in capsys.readouterr().out
     assert sum("PostGSU16" in name for name in onePiece) == 6  # GroupedGemm on and off
     assert chunked == onePiece

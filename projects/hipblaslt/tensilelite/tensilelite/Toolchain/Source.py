@@ -214,14 +214,18 @@ def buildSourceCodeObjectFiles(
         coPathsRaw = []
         coPaths= []
 
-    # Try to restore pre-built code objects from the helper-kernel cache.
-    # On a hit we skip compilation/unbundling entirely and return early.
-    # The cache restore routes each file to its per-base subdir under destRoot.
-    with timing_context("python_kernel_build_src_co.cache_check"):
-        hit, coPaths = cache.restore(kernelPath, includeDir, cmdlineArchs, compiler, destRoot)
+    def restore(*, chunked):
+        with timing_context("python_kernel_build_src_co.cache_check"):
+            hit, paths = cache.restore(
+                kernelPath, includeDir, cmdlineArchs, compiler, destRoot, chunked=chunked
+            )
+        if hit:
+            print1(f"buildSourceCodeObjectFile time (s): {(timer()-start):3.2f}  [cache hit]")
+        return hit, paths
+
+    chunked = len(chunkPaths) >= 2 and supportsChunkedCompile(compiler, cmdlineArchs)
+    hit, coPaths = restore(chunked=chunked)
     if hit:
-        stop = timer()
-        print1(f"buildSourceCodeObjectFile time (s): {(stop-start):3.2f}  [cache hit]")
         return coPaths
 
     objPath = str(tmpObjDir / objFilename)
@@ -229,12 +233,17 @@ def buildSourceCodeObjectFiles(
     with timing_context("python_kernel_build_src_co.pch"):
         pchPath = pch.get(compiler, cmdlineArchs, includeDir)
     with timing_context("python_kernel_build_src_co.compile"):
-        chunked = len(chunkPaths) >= 2 and supportsChunkedCompile(compiler, cmdlineArchs)
         chunkError = None
         if chunked:
             chunkError = _compileHelperChunks(
                 compiler, pchPath, str(includeDir), cmdlineArchs, chunkPaths, objPath
             )
+            if chunkError is not None:
+                # Retry under the one-piece key, both for this lookup and the store on a miss.
+                hit, coPaths = restore(chunked=False)
+                if hit:
+                    _warnChunkedCompileFallback(chunkError)
+                    return coPaths
         if not chunked or chunkError is not None:
             _compileHelperSource(
                 compiler, pch, pchPath, str(includeDir), cmdlineArchs, str(kernelPath), objPath
