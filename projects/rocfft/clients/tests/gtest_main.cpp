@@ -678,11 +678,10 @@ int main(int argc, char* argv[])
     std::string no_repro_filter;
     if(repro_db_path.empty())
     {
-        auto it = std::find_if(remaining_args.begin(),
-                               remaining_args.end(),
-                               [](const std::string& s) {
-                                   return s.rfind("--gtest_filter=", 0) == 0;
-                               });
+        auto it
+            = std::find_if(remaining_args.begin(), remaining_args.end(), [](const std::string& s) {
+                  return s.rfind("--gtest_filter=", 0) == 0;
+              });
         if(it != remaining_args.end())
         {
             // gtest_filter format: positive[-negative], only one '-' separator allowed.
