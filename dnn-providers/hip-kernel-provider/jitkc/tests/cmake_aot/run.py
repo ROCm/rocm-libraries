@@ -32,6 +32,7 @@ itself, relative to the files the build wrote, never to "now".
 """
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -540,6 +541,79 @@ def check_emit_knobs(jitkc, K, W):
         "partial",
         lambda u: u["kernel_source"]["knobs"].pop("block"),
         "is not the descriptor's full knob vector",
+    )
+
+
+def check_catalog_filter(jitkc, K, W):
+    """hipdnn.catalog walks only its entries' sub-products, and ships exactly the vectors (in the same order,
+    with the same outside_catalog count) that filtering the full walk gives: a list, a scalar, an entry naming
+    every knob, overlapping entries and a value outside a knob's domain."""
+    F = os.path.join(W, "filter")
+    shutil.rmtree(F, ignore_errors=True)
+    os.makedirs(F)
+    src = os.path.join(F, "rownorm")
+    shutil.copytree(os.path.join(K, "rownorm"), src)
+    desc = os.path.join(src, "rownorm.jitkcd.json")
+    d = load(desc)
+    rc, schema = jitkc_json(jitkc, "schema", desc)
+    if rc != 0:
+        fail("catalog filter: schema: %s" % json.dumps(schema)[:400])
+    domains = [(k["name"], k["values"]) for k in schema["knobs"]]
+    first, second = domains[0], domains[-1]
+    entries = [
+        {first[0]: first[1][:2]},
+        {second[0]: second[1][-1]},
+        {n: v[0] for n, v in domains},
+        {first[0]: [first[1][0]], second[0]: [second[1][-1], "not-in-the-domain"]},
+        {first[0]: "not-in-the-domain"},
+    ]
+    rc, full = jitkc_json(
+        jitkc, "hipdnn", desc, "-o", os.path.join(F, "full"), "--arch", "gfx1151"
+    )
+    if rc != 0:
+        fail("catalog filter: unfiltered hipdnn: %s" % json.dumps(full)[:400])
+    d["hipdnn"]["catalog"] = entries
+    with open(desc, "w", encoding="utf-8") as f:
+        json.dump(d, f, indent=2)
+    rc, kept = jitkc_json(
+        jitkc, "hipdnn", desc, "-o", os.path.join(F, "kept"), "--arch", "gfx1151"
+    )
+    if rc != 0:
+        fail("catalog filter: hipdnn: %s" % json.dumps(kept)[:400])
+
+    def admitted(kv):
+        return any(
+            all(kv[n] in (v if isinstance(v, list) else [v]) for n, v in e.items())
+            for e in entries
+        )
+
+    want = [
+        u["name"]
+        for u in load(os.path.join(F, "full", "rownorm.kdp.json"))["kernelDescriptors"]
+        if admitted(u["metadata"])
+    ]
+    got = [
+        u["name"]
+        for u in load(os.path.join(F, "kept", "rownorm.kdp.json"))["kernelDescriptors"]
+    ]
+    if got != want:
+        fail("catalog filter: shipped %s, the filtered full walk %s" % (got, want))
+    space = 1
+    for _, v in domains:
+        space *= len(v)
+    in_filter = sum(
+        1
+        for combo in itertools.product(*[v for _, v in domains])
+        if admitted(dict(zip([n for n, _ in domains], combo)))
+    )
+    if kept.get("outside_catalog") != space - in_filter:
+        fail(
+            "catalog filter: outside_catalog %s, expected %d"
+            % (kept.get("outside_catalog"), space - in_filter)
+        )
+    print(
+        "catalog filter: %d of %d vectors ship, in enumeration order"
+        % (len(got), len(want))
     )
 
 
@@ -1054,6 +1128,9 @@ def main():
 
     print("== --emit-knobs")
     check_emit_knobs(jitkc, K, W)
+
+    print("== hipdnn.catalog filter")
+    check_catalog_filter(jitkc, K, W)
 
     print("== CLI rejections")
     check_rejections(jitkc, K, W)

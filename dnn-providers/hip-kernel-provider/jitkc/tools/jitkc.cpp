@@ -1354,9 +1354,87 @@ int runHipdnn(const Args& a,
         size_t total = 1;
         for(auto& [n, v] : dims)
         {
-            total *= std::max<size_t>(v.size(), 1);
+            if(__builtin_mul_overflow(total, std::max<size_t>(v.size(), 1), &total))
+            {
+                return fail("the knob space has more vectors than a size_t counts");
+            }
         }
-        for(size_t idx = 0; idx < total; ++idx)
+        // The candidate vectors, as mixed-radix indices into the knob product (the first knob
+        // fastest). With a hipdnn.catalog filter, only the sub-product each entry spans is
+        // walked (a knob an entry names takes its listed values, the others their whole domain),
+        // so a descriptor whose knob product is far larger than its catalog (one knob set per
+        // variant, the unused ones pinned by constraints) costs the catalog, not the product.
+        // The vectors and their order are those of the full walk.
+        std::vector<size_t> candidates;
+        if(filter.empty())
+        {
+            candidates.resize(total);
+            for(size_t idx = 0; idx < total; ++idx)
+            {
+                candidates[idx] = idx;
+            }
+        }
+        else
+        {
+            std::set<size_t> kept;
+            for(const json& entry : filter)
+            {
+                // Per knob, the digits (domain positions) the entry allows.
+                std::vector<std::vector<size_t>> digits;
+                bool empty = false;
+                for(auto& [n, v] : dims)
+                {
+                    std::vector<size_t> allowed;
+                    for(size_t d = 0; d < std::max<size_t>(v.size(), 1); ++d)
+                    {
+                        if(v.empty() || !entry.contains(n))
+                        {
+                            allowed.push_back(d);
+                            continue;
+                        }
+                        const json& want = entry.at(n);
+                        if(want.is_array() ? std::ranges::find(want, v[d]) != want.end()
+                                           : want == v[d])
+                        {
+                            allowed.push_back(d);
+                        }
+                    }
+                    empty |= allowed.empty();
+                    digits.push_back(std::move(allowed));
+                }
+                if(empty)
+                {
+                    continue;
+                }
+                std::vector<size_t> at(digits.size(), 0);
+                for(bool more = true; more;)
+                {
+                    size_t idx = 0;
+                    size_t radix = 1;
+                    for(size_t i = 0; i < digits.size(); ++i)
+                    {
+                        idx += digits[i][at[i]] * radix;
+                        radix *= std::max<size_t>(dims[i].second.size(), 1);
+                    }
+                    kept.insert(idx);
+                    more = false;
+                    for(size_t i = 0; i < digits.size() && !more; ++i)
+                    {
+                        if(++at[i] < digits[i].size())
+                        {
+                            more = true;
+                        }
+                        else
+                        {
+                            at[i] = 0;
+                        }
+                    }
+                }
+            }
+            candidates.assign(kept.begin(), kept.end());
+            outsideCatalog = total - candidates.size();
+        }
+        for(const size_t idx : candidates)
         {
             json kv = json::object();
             size_t r = idx;
