@@ -375,6 +375,13 @@ HAND = {
     "groupstaticsize": ("i32", []),
 }
 
+# Forms the generator cannot write (a pointer result): name -> snippet as is.
+RAW = {
+    "implicitarg.ptr": "local p = jitkc.intrinsic('llvm.amdgcn.implicitarg.ptr', 'ptr<i32,constant>') c:bitcast('ptr<i32,global>'):store(0, p:load(1, 'i32', 4))",
+    "dispatch.ptr": "local p = jitkc.intrinsic('llvm.amdgcn.dispatch.ptr', 'ptr<i32,constant>') c:bitcast('ptr<i32,global>'):store(0, p:load(1, 'i32', 4))",
+    "kernarg.segment.ptr": "local p = jitkc.intrinsic('llvm.amdgcn.kernarg.segment.ptr', 'ptr<i32,constant>') c:bitcast('ptr<i32,global>'):store(0, p:load(1, 'i32', 4))",
+}
+
 
 def jitkc_type(t):
     t = t.strip()
@@ -538,7 +545,9 @@ def main():
     if "--corpus" in sys.argv:
         for k, v in corpus_forms(sys.argv[sys.argv.index("--corpus") + 1]).items():
             forms.setdefault(k, v)
-    probes = [{"name": k, "snippet": snippet(k, *v)} for k, v in sorted(forms.items())]
+    snippets = {k: snippet(k, *v) for k, v in forms.items()}
+    snippets.update(RAW)
+    probes = [{"name": k, "snippet": v} for k, v in sorted(snippets.items())]
     json.dump(probes, open(OUT, "w"), indent=1)
     print("%d probes -> %s" % (len(probes), OUT))
     return 0

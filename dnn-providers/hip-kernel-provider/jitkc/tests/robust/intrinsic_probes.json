@@ -92,6 +92,10 @@
   "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.dispatch.id', 'i64') c:bitcast('ptr<i64,global>'):store(0, r)"
  },
  {
+  "name": "dispatch.ptr",
+  "snippet": "local p = jitkc.intrinsic('llvm.amdgcn.dispatch.ptr', 'ptr<i32,constant>') c:bitcast('ptr<i32,global>'):store(0, p:load(1, 'i32', 4))"
+ },
+ {
   "name": "div.fixup.f32",
   "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.div.fixup.f32', 'f32', jitkc.thread_id(0):cast('f32'), jitkc.thread_id(0):cast('f32'), jitkc.thread_id(0):cast('f32')) c:bitcast('ptr<f32,global>'):store(0, r)"
  },
@@ -266,6 +270,14 @@
  {
   "name": "iglp.opt",
   "snippet": "jitkc.intrinsic('llvm.amdgcn.iglp.opt', 'void', 0)"
+ },
+ {
+  "name": "implicitarg.ptr",
+  "snippet": "local p = jitkc.intrinsic('llvm.amdgcn.implicitarg.ptr', 'ptr<i32,constant>') c:bitcast('ptr<i32,global>'):store(0, p:load(1, 'i32', 4))"
+ },
+ {
+  "name": "kernarg.segment.ptr",
+  "snippet": "local p = jitkc.intrinsic('llvm.amdgcn.kernarg.segment.ptr', 'ptr<i32,constant>') c:bitcast('ptr<i32,global>'):store(0, p:load(1, 'i32', 4))"
  },
  {
   "name": "ldexp.f32",

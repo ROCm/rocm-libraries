@@ -143,7 +143,7 @@ const auto ROWS = std::to_array<Row>({
     {.family="raw.ptr.buffer.load.lds", .targets=CDNA | R10 | G906 | G908 | G94G},
     // ds_read_b64_tr_b16 (transposing LDS read, gfx950)
     {.family="ds.read.tr16.b64", .targets=G950},
-    {.family="implicitarg.ptr", .targets=CDNA | RDNA | R1250}, {.family="dispatch.ptr", .targets=CDNA | RDNA | R1250}, {.family="kernarg.segment.ptr", .targets=CDNA | RDNA | R1250}, {.family="dispatch.id", .targets=ALL},
+    {.family="implicitarg.ptr", .targets=ALL}, {.family="dispatch.ptr", .targets=ALL}, {.family="kernarg.segment.ptr", .targets=ALL}, {.family="dispatch.id", .targets=ALL},
     // WMMA, gfx11 / gfx12 shapes (wave32)
     {.family="wmma.f32.16x16x16.f16", .targets=R11 | R12, .wmmaABitsGfx11=256}, {.family="wmma.f32.16x16x16.bf16", .targets=R11 | R12, .wmmaABitsGfx11=256},
     {.family="wmma.f16.16x16x16.f16", .targets=R11 | R12, .wmmaABitsGfx11=256}, {.family="wmma.bf16.16x16x16.bf16", .targets=R11 | R12, .wmmaABitsGfx11=256},
