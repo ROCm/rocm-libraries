@@ -7,6 +7,27 @@
 using roc::hostnumerics::test::truncateAndWrap;
 
 namespace tensor_core_test {
+TEST(TensorStorage, MovingAHandleKeepsItsViewAlive) {
+    using namespace roc::hostnumerics;
+    static_assert(std::is_nothrow_copy_assignable_v<Tensor>);
+    auto owner = std::make_shared<std::array<int32_t, 2>>(std::array<int32_t, 2>{11, 23});
+    const std::weak_ptr<void> lifetime = owner;
+    const Layout reversed(Shape{2}, {-1}, 1);
+    Tensor source = Tensor::shareExternalMutableBackingStorage(
+        ScalarType::Int32, reversed, owner, std::as_writable_bytes(std::span(*owner)));
+    owner.reset();
+    {
+        Tensor moved(std::move(source));
+        Tensor assigned(false);
+        assigned = std::move(moved);
+        EXPECT_EQ(assigned.loadAs<int>({0}, truncateAndWrap), 23);
+        EXPECT_EQ(moved.layout(), reversed);
+    }
+    ASSERT_FALSE(lifetime.expired());
+    ASSERT_EQ(source.layout(), reversed);
+    EXPECT_EQ(source.loadAs<int>({1}, truncateAndWrap), 11);
+}
+
 void testTensorStorageOwnership() {
     using namespace roc::hostnumerics;
     Tensor tensor(ScalarType::Float32, Shape{2, 3});

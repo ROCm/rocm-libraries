@@ -99,8 +99,9 @@ Expected<size_t, StorageFailure> getStorageBytesForLayout(ScalarType type,
 size_t storageBytesForLayout(ScalarType type, const Layout& layout);
 
 // Runtime tensor handle consisting of a ScalarType, Layout, and owner-anchored
-// storage. Copies share storage. deepCopy() duplicates the complete backing storage,
-// while shareStorageWithLayout() applies another layout to the same bytes. Const
+// storage. Copying or moving a handle shares the same view. deepCopy() duplicates
+// the complete backing storage. shareStorageWithLayout() applies another layout to
+// the same bytes, with its offset measured from the start of the backing storage. Const
 // Tensor handles retain shallow mutability, so writes are visible through every
 // shared handle.
 //
@@ -108,12 +109,15 @@ size_t storageBytesForLayout(ScalarType type, const Layout& layout);
 // retains a caller-supplied lifetime anchor and performs no copy.
 class Tensor {
    public:
+    Tensor(const Tensor&) noexcept = default;
+    Tensor& operator=(const Tensor&) noexcept = default;
+
     // A rank-zero tensor whose ScalarType is the native mapping of Source.
     template <typename Source>
         requires NativeScalar<Source>
     explicit Tensor(Source value) : Tensor(nativeScalarType<std::remove_cvref_t<Source>>, Shape{}) {
-        encodeScalar(m_type, rawEncodedBackingStorage(), 0, value,
-                     detail::operationStoreOptions(m_type));
+        encodeScalar(type(), rawEncodedBackingStorage(), 0, value,
+                     detail::operationStoreOptions(type()));
     }
 
     // Allocates storage with every bit zero. The shape form uses
@@ -203,20 +207,20 @@ class Tensor {
         return copyNativeStorage(std::span<const Source>(values));
     }
 
-    ScalarType type() const {
-        return m_type;
+    ScalarType type() const noexcept {
+        return m_view->type;
     }
 
-    const Shape& shape() const {
-        return m_layout.shape();
+    const Shape& shape() const noexcept {
+        return layout().shape();
     }
 
-    const Layout& layout() const {
-        return m_layout;
+    const Layout& layout() const noexcept {
+        return m_view->layout;
     }
 
-    size_t elementCount() const {
-        return m_layout.shape().elementCount();
+    size_t elementCount() const noexcept {
+        return shape().elementCount();
     }
 
     // Element reads and writes convert with the caller's options, as decodeScalar and
@@ -230,13 +234,15 @@ class Tensor {
             static_cast<size_t>(checkedElementOffset(std::span<const size_t>{})), options);
     }
 
-    std::span<std::byte> rawEncodedBackingStorage() const {
-        return m_storage.bytes;
+    // Borrows the entire allocation, including gaps and padding. Keep a handle
+    // to this storage alive while using the span.
+    std::span<std::byte> rawEncodedBackingStorage() const noexcept {
+        return m_view->bytes;
     }
 
     template <typename Target>
     Target loadAs(std::span<const size_t> indices, const ScalarConversionOptions& options) const {
-        return decodeScalar<Target>(m_type, rawEncodedBackingStorage(),
+        return decodeScalar<Target>(type(), rawEncodedBackingStorage(),
                                     static_cast<size_t>(checkedElementOffset(indices)), options);
     }
 
@@ -249,8 +255,8 @@ class Tensor {
     template <typename Source>
     void storeFrom(std::span<const size_t> indices, Source value,
                    const ScalarConversionOptions& options) const {
-        detail::requireEncodableValue(m_type, value);
-        encodeScalar(m_type, rawEncodedBackingStorage(),
+        detail::requireEncodableValue(type(), value);
+        encodeScalar(type(), rawEncodedBackingStorage(),
                      static_cast<size_t>(checkedElementOffset(indices)), value, options);
     }
 
@@ -294,8 +300,9 @@ class Tensor {
     // Inserts a singleton dimension without copying storage.
     Tensor expandDims(size_t axis) const;
 
-    // Returns a shallow NumPy-style broadcast view. Missing leading
-    // dimensions and expanded singleton dimensions receive stride zero.
+    // Follows NumPy's trailing-axis broadcasting rules. Expanded axes have
+    // stride zero. The view is writable, so a write changes every coordinate
+    // that addresses the same element.
     Tensor broadcastTo(Shape shape) const;
 
     // New storage bits are zero; existing logical elements retain their encodings.
@@ -311,32 +318,22 @@ class Tensor {
 
    private:
     ptrdiff_t checkedElementOffset(std::span<const size_t> indices) const {
-        const auto result = m_layout.elementOffset(indices);
+        const auto result = layout().elementOffset(indices);
         if (!result) throw std::runtime_error(result.error().message());
         return *result;
     }
 
-    struct SharedStorage {
-        SharedStorage() = default;
-
-        SharedStorage(std::shared_ptr<void> lifetimeAnchor, std::span<std::byte> bytes);
-
+    struct View {
+        ScalarType type;
+        Layout layout;
         std::shared_ptr<void> lifetimeAnchor;
         std::span<std::byte> bytes;
     };
 
-    Tensor(ScalarType type, Layout layout, SharedStorage storage);
-
-    static SharedStorage allocateZeroInitializedStorage(size_t bytes);
-
-    static SharedStorage allocateUninitializedStorage(size_t bytes);
-
-    static SharedStorage storageFromVector(std::vector<std::byte> storage);
-
-    void validateStorage();
-
-    ScalarType m_type;
-    Layout m_layout;
-    SharedStorage m_storage;
+    enum class Initialization { Zero, Uninitialized };
+    Tensor(ScalarType type, Layout layout, Initialization initialization);
+    Tensor(ScalarType type, Layout layout, std::shared_ptr<void> lifetimeAnchor,
+           std::span<std::byte> bytes);
+    std::shared_ptr<const View> m_view;
 };
 }  // namespace roc::hostnumerics
