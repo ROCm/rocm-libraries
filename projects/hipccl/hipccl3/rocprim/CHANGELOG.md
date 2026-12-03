@@ -16,6 +16,7 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 * Added `rocprim::warp_scan::scan` variant without initial value.
 * Added support for predicated `rocprim::device_transform`.
 * Added support for nullary transform `rocprim::device_generate`.
+* `rocprim::radix_sort_keys`, `rocprim::radix_sort_pairs` and their `_desc` variants accept `begin_bit` and `end_bit` for floating-point keys (`float`, `double`, `half`, `bfloat16`), as CUB does. The range selects bits of the order-preserving encoding of the key, and -0.0 and +0.0 are equal. Previously these calls returned `hipErrorInvalidValue`.
 
 ### Changed
 * Changed the following in the kernel tuner (`tuning/`):
@@ -53,6 +54,7 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 * Fixed incorrect results from device algorithms when the `temporary_storage` pointer was not aligned.
 * Fixed an issue for ROCm 7.2.0 where `device_merge_inplace` could return an unsorted array due to out-of-order stream commands.
 * Fixed `rocprim::radix_sort_keys`, `rocprim::radix_sort_pairs` and the segmented radix sorts ordering 32-bit and 64-bit keys by the wrong bits when `end_bit` is the key width and `begin_bit` is greater than 0.
+* `rocprim::segmented_radix_sort_keys` and `rocprim::segmented_radix_sort_pairs` ignored `begin_bit` and `end_bit` for floating-point keys in short segments, which are sorted with a warp sort, and ordered those segments by the whole key.
 
 ## rocPRIM 5.1.0 for ROCm 10.3.0
 
