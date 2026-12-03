@@ -74,12 +74,14 @@ constexpr std::string_view PROBLEM_TOKEN = "_gfx942_conv_dgrad.problem";
 constexpr std::string_view GFX950_GRAPH_MATCHER = "hipkernel.gfx950_conv_dgrad_aot.graph_match";
 constexpr std::string_view GFX1250_GRAPH_MATCHER = "hipkernel.gfx1250_conv_dgrad_aot.graph_match";
 
-DeviceProperties deviceProperties(std::string arch = "gfx942", int warpSize = 64)
+DeviceProperties
+    deviceProperties(std::string arch = "gfx942", int warpSize = 64, int computeUnits = 0)
 {
     // By value: matcher tests run on CPU-only and non-gfx942 hosts.
     DeviceProperties properties;
     properties.gcnArchName = std::move(arch);
     properties.warpSize = warpSize;
+    properties.multiProcessorCount = computeUnits;
     return properties;
 }
 
@@ -515,6 +517,40 @@ TEST(TestGfx942ConvDgradScore, DirectPipelinesThenMfmaThenImplicitGemmAndRefusal
     EXPECT_GE(mfma.at(2).first, 2.0);
     EXPECT_LT(mfma.at(2).second, 3.0);
     EXPECT_GT(mfma.at(2).first, mfma.at(0).second);
+}
+
+TEST(TestGfx942ConvDgradScore, TheFallbackScoreReadsTheDevicesComputeUnits)
+{
+    // The engine hands planScore the device's own CU count: one CU fills every grid, as an
+    // unknown count does, while a count no grid reaches lowers the scores. An engine passing
+    // a constant (0, or another device's count) scores both devices alike.
+    auto kernels = catalogPack("fp16", 131);
+    for(const auto& shape : {depthwiseShape(), groupedShape(16, 8), mfmaShape()})
+    {
+        const auto unknown = fixtureOf(shape);
+        const auto oneCu
+            = fixtureOf(shape, data_objects::DataType::HALF, deviceProperties("gfx942", 64, 1));
+        const auto manyCus = fixtureOf(
+            shape, data_objects::DataType::HALF, deviceProperties("gfx942", 64, 1 << 30));
+        const auto bound = matchesGraph(GFX942_CONV_DGRAD_AOT, unknown.context());
+        ASSERT_TRUE(bound) << shape;
+        size_t served = 0;
+        for(const auto& kernel : kernels)
+        {
+            if(!matchesKernel(GFX942_CONV_DGRAD_AOT, unknown.context(), kernel, *bound))
+            {
+                continue;
+            }
+            ++served;
+            const auto full = scoreKernel(GFX942_CONV_DGRAD_AOT, oneCu.context(), kernel, *bound);
+            EXPECT_DOUBLE_EQ(full,
+                             scoreKernel(GFX942_CONV_DGRAD_AOT, unknown.context(), kernel, *bound))
+                << kernel.name << " on " << shape;
+            EXPECT_LT(scoreKernel(GFX942_CONV_DGRAD_AOT, manyCus.context(), kernel, *bound), full)
+                << kernel.name << " on " << shape;
+        }
+        EXPECT_GT(served, 0U) << shape;
+    }
 }
 
 TEST(TestGfx942ConvDgradDispatch, WorkspaceAndPrepareAgreeWithThePlan)
