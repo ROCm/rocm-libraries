@@ -219,28 +219,39 @@ def tdmStoreWorkspaceBypassReason(state):
   its store before the release fence that publishes the tile; whether that release also publishes a TDM write to a
   workgroup on another CU is still to be confirmed by a cross-CU stress test.
 
-  Where the configuration keeps the block from the workspace writes they keep buffer_store, and the solution keeps
-  its TDM store of D. The TDM has no atomic store (its instructions are TENSOR_LOAD_TO_LDS,
-  TENSOR_STORE_FROM_LDS, TENSOR_SAVE and TENSOR_STOP), so SingleBuffer and AtomicDest, which add their GSU slices
-  atomically, keep buffer_store, and a DataParallel or GlobalSplitU=1 kernel writes no workspace. A StreamK kernel
-  with CompactLoopStore stores its partial tiles in a runtime loop, and the copy of a StreamK kernel with
-  AdaptiveGemmGSUA or another GlobalSplitUAlgorithm is not a MultipleBuffer slice; both keep buffer_store, as does
-  the GSU>1 pass of AdaptiveGemmGSUA, which also holds the MultipleBufferSingleKernel store. The
-  MultipleBufferSingleKernel slots keep buffer_store as a known performance workaround: the workgroup that reduces a
-  tile reads its slots back right after they are written, one dependent load at a time, and slots written by
-  tensor_store_from_lds miss in L2 on that read-back where buffer_store's hit, so every step of the chain waits on
-  memory. Per-element outputs beyond C and D (hasEpilogueSideEffects) would need the masked edge blocks TDMStoreInst
-  keeps for them; without them the workspace store is one TDM block (tdmStoreSinglePath). A compute type other than
-  fp32 keeps buffer_store as well. The staged workspace tile has D's columns and, in data_size units, D's tile_dim0
-  before any pad, which tdmStoreRejectReason bounds. The workspace vectors are checked later
-  (tdmStoreWorkspaceVectorBypassReason) and keep buffer_store the same way. LDS and SGPRs are not a bypass: a kernel
-  the staged workspace tile or its descriptor does not fit is rejected, or fails to generate, as with D alone.
+  Wherever the block cannot take the workspace writes they keep buffer_store, exactly as in a kernel without a
+  workspace, and D still goes through the block: a workspace never makes TDMStoreInst reject a solution. The cases and
+  their technical reasons:
+
+  - No workspace: a GlobalSplitU=1 or DataParallel kernel writes none, so only D goes through the block.
+  - SingleBuffer and AtomicDest add the GSU slices atomically, and the TDM has no atomic store (its instructions are
+    TENSOR_LOAD_TO_LDS, TENSOR_STORE_FROM_LDS, TENSOR_SAVE and TENSOR_STOP).
+  - MultipleBufferSingleKernel, a known performance workaround: the workgroup that reduces a tile reads its slots back
+    right after they are written, one dependent load at a time, and slots written by tensor_store_from_lds miss in L2
+    on that read-back where buffer_store's hit, so every step of the chain waits on memory.
+  - AdaptiveGemmGSUA: its GSU>1 pass picks MultipleBuffer or MultipleBufferSingleKernel at run time, so it also holds
+    the MultipleBufferSingleKernel store above, while the block is built for a pass that is a MultipleBuffer slice.
+  - The copy of a StreamK kernel with another GlobalSplitUAlgorithm or with AdaptiveGemmGSUA is not a MultipleBuffer
+    slice, which is what the block stores for the copy.
+  - StreamK with CompactLoopStore runs its partial-tile batches in a runtime loop, while the partial-tile emitters
+    stage every element at an LDS offset fixed at code generation and store the tile once, after the last batch.
+  - Per-element outputs beyond C and D (hasEpilogueSideEffects) keep the store-width cascade with its masked edge
+    blocks, while the workspace block is built as the one unmasked block that replaces the cascade
+    (tdmStoreSinglePath), with tensor_dim bounding the slice.
+  - A compute type other than fp32: the staging, the pad and the descriptors of the workspace block are built for the
+    4-byte partials of a MultipleBuffer workspace.
+  - Workspace vectors the staging cannot write whole (tdmStoreWorkspaceVectorBypassReason, asked once the widths are
+    final).
+
+  The staged workspace tile has D's columns and, in data_size units, D's tile_dim0 before any pad, which
+  tdmStoreRejectReason bounds. LDS and SGPRs are not a bypass: a kernel the staged workspace tile or its descriptor
+  does not fit is rejected, or fails to generate, as with D alone.
   """
   if not state["TDMStoreInst"]:
     return "TDMStoreInst is off"
   pt = state["ProblemType"]
   if not pt["ComputeDataType"].isSingle():
-    return "the TDM block stages fp32 workspace partials only"
+    return "the workspace TDM block is built for fp32 partials"
   if isPersistentDataParallel(state):
     return "a DataParallel kernel writes no workspace"
   if isPersistent(state):
@@ -257,7 +268,7 @@ def tdmStoreWorkspaceBypassReason(state):
   elif state["GlobalSplitUAlgorithm"] != "MultipleBuffer":
     return "the MultipleBufferSingleKernel slots keep buffer_store, whose read-back by the reducing workgroup hits in L2"
   elif state["AdaptiveGemmGSUA"]:
-    return "the GSU>1 pass of AdaptiveGemmGSUA also holds the MultipleBufferSingleKernel store"
+    return "the GSU>1 pass of AdaptiveGemmGSUA picks MultipleBufferSingleKernel at run time as well"
   if hasEpilogueSideEffects(pt):
     return "outputs beyond C and D (UseE, Gradient, UseGateResidual or OutputAmaxD) keep the masked edge blocks"
   return None
@@ -290,7 +301,9 @@ def tdmStoreWorkspaceVectorBypassReason(state):
   tdmStoreVectorRejectReason for the compute-type elements the block stages in the GSU>1 pass, which Solution asks
   at the same point. That pass builds its store-width cascade without the cap of maxGwvw, which caps atomic stores
   only, so the block stages at the first width of _stagedVectorWidths; tdmStoreWorkspaceBypassReason keeps the
-  per-element outputs that would stage at every width on buffer_store.
+  per-element outputs that would stage at every width on buffer_store. With D of 1, 2 or 4 bytes a workspace vector
+  of 4-byte elements the staging cannot write implies a D vector it cannot write either, which
+  tdmStoreVectorRejectReason rejects first, so this check only guards the other D types.
   """
   if not state.get("_TDMStoreWorkspace", False):
     return None
