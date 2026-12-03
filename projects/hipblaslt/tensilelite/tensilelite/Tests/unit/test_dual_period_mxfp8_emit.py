@@ -962,6 +962,61 @@ def test_main_loop_lds_checks_run_during_a_half_disjoint_build():
     assert seen == {"reads", "overwrites"}
 
 
+def _exit_path_check_with(mutate):
+    """Emit the 8x4 kernel with ``mutate(name, body)`` applied to each exit
+    body just before the exit-path LDS read check; returns the path names."""
+    from tensilelite.Components.Subtile.LogicalScheduler import LogicalScheduler
+    real = LogicalScheduler._exitPaths
+    seen = []
+
+    def paths(self, bodies, module):
+        found = real(self, bodies, module)
+        for path in found:
+            seen.append([name for name, _body in path])
+            for name, body in path[-2:]:
+                mutate(name, body)
+        return found
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(LogicalScheduler, "_exitPaths", paths)
+        res = _codegen_kernel()
+    return res, seen
+
+
+def test_exit_bodies_are_checked_for_reads_ahead_of_their_loads():
+    """The LDS read check runs over both loop exits, C0 and C1, each through
+    its NGLL and NLL."""
+    res, seen = _exit_path_check_with(lambda name, body: None)
+    assert res.err == 0
+    assert sorted(path[-2:] for path in seen) == [
+        ["NGLL_C0", "NLL_C0"], ["NGLL_C1", "NLL_C1"]]
+    assert all(path[:4] == ["MAINLOOP_C0", "MAINLOOP_C1"] * 2 for path in seen)
+
+
+def test_an_exit_body_that_reads_before_its_barrier_fails_codegen():
+    """Without NGLL_C0's opening barrier its reads see LDS that C1's loads
+    have not published to every wave: the exit-path check refuses it."""
+    from rocisa.instruction import SBarrier
+
+    def dropFirstBarrier(name, body):
+        if name != "NGLL_C0":
+            return
+
+        def walk(container):
+            for item in container.items():
+                if isinstance(item, SBarrier):
+                    container.removeItem(item)
+                    return True
+                if hasattr(item, "items") and walk(item):
+                    return True
+            return False
+
+        assert walk(body)
+
+    res, _seen = _exit_path_check_with(dropFirstBarrier)
+    assert res.err != 0
+
+
 def test_idle_partition_b_loads_follow_a_drain_and_barrier_after_their_reads(
         idle_partition_src):
     """Each B MT=n+2 load comes after lgkmcnt(0) and s_barrier, in that order,
