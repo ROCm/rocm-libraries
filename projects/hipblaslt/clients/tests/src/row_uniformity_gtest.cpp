@@ -266,14 +266,6 @@ namespace
         return hardware;
     }
 
-    // The CU count library logic is selected by, or 0 when the device cannot
-    // be described.
-    int currentCUCount()
-    {
-        const auto* gpu = dynamic_cast<const TensileLite::AMDGPU*>(currentHardware().get());
-        return gpu != nullptr ? gpu->computeUnitCount : 0;
-    }
-
     // The solution record behind an enumerated algorithm, or null with a
     // populated reason. This is metadata only: getSolutionByIndex pulls in a
     // placeholder's .dat on demand and never touches the code objects.
@@ -627,33 +619,9 @@ namespace
         {
             std::vector<hipblasLtMatmulHeuristicResult_t> supported;
 
-            hipblasLtMatmulPreference_t preference     = nullptr;
-            uint64_t                    workspaceBytes = kWorkspaceBytes;
-            hipblasLtMatmulPreferenceCreate(&preference);
-            hipblasLtMatmulPreferenceSetAttribute(preference,
-                                                  HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
-                                                  &workspaceBytes,
-                                                  sizeof(workspaceBytes));
-
             // The default heuristic picks go first: the regression shapes were
             // measured as non-uniform on exactly that path.
-            hipblasLtMatmulHeuristicResult_t heuristic[4]{};
-            int                              heuristicCount = 0;
-            hipblasLtMatmulAlgoGetHeuristic(m_handle,
-                                            m_desc,
-                                            m_layoutA,
-                                            m_layoutB,
-                                            m_layoutD,
-                                            m_layoutD,
-                                            preference,
-                                            4,
-                                            heuristic,
-                                            &heuristicCount);
-            hipblasLtMatmulPreferenceDestroy(preference);
-
-            const std::vector<hipblasLtMatmulHeuristicResult_t> defaults(
-                heuristic, heuristic + heuristicCount);
-            appendSupported(defaults, 0, 1, kMaxHeuristicCandidates, supported);
+            appendSupported(heuristicPicks(4), 0, 1, kMaxHeuristicCandidates, supported);
 
             std::vector<hipblasLtMatmulHeuristicResult_t> enumerated;
             hipblaslt_ext::getAllAlgos(m_handle,
@@ -681,6 +649,19 @@ namespace
             return supported;
         }
 
+        // The heuristic's first pick with the mode either off or on, or false
+        // when it has none.
+        bool defaultPick(bool uniformMode, hipblasLtMatmulHeuristicResult_t& pick)
+        {
+            if(setUniformMode(uniformMode) != HIPBLAS_STATUS_SUCCESS)
+                return false;
+            const auto picks = heuristicPicks(1);
+            if(picks.empty())
+                return false;
+            pick = picks.front();
+            return true;
+        }
+
         std::string solutionName(const hipblasLtMatmulHeuristicResult_t& candidate)
         {
             hipblasLtMatmulAlgo_t algo = candidate.algo;
@@ -691,13 +672,7 @@ namespace
         // the result in the host copy inspected by firstNonUniformRowOfLastRun.
         hipblasStatus_t run(const hipblasLtMatmulHeuristicResult_t& candidate, bool uniformMode)
         {
-            const int32_t mode      = uniformMode ? 1 : 0;
-            const auto    setStatus = hipblasLtMatmulDescSetAttribute(
-                m_desc, HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT, &mode, sizeof(mode));
-            // Distinguished from a matmul-level refusal, which the caller is
-            // allowed to accept: setting a legal mode value must always work.
-            EXPECT_EQ(setStatus, HIPBLAS_STATUS_SUCCESS)
-                << "Setting UNIFORM_SUMMATION_ORDER_EXT to " << mode << " must succeed";
+            const auto setStatus = setUniformMode(uniformMode);
             if(setStatus != HIPBLAS_STATUS_SUCCESS)
                 return setStatus;
 
@@ -760,6 +735,47 @@ namespace
         }
 
     private:
+        hipblasStatus_t setUniformMode(bool uniformMode)
+        {
+            const int32_t mode   = uniformMode ? 1 : 0;
+            const auto    status = hipblasLtMatmulDescSetAttribute(
+                m_desc, HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT, &mode, sizeof(mode));
+            // Distinguished from a matmul-level refusal, which the caller is
+            // allowed to accept: setting a legal mode value must always work.
+            EXPECT_EQ(status, HIPBLAS_STATUS_SUCCESS)
+                << "Setting UNIFORM_SUMMATION_ORDER_EXT to " << mode << " must succeed";
+            return status;
+        }
+
+        // The heuristic's picks, best first, under whichever mode the
+        // descriptor holds: candidateAlgos does not set one.
+        std::vector<hipblasLtMatmulHeuristicResult_t> heuristicPicks(int requested)
+        {
+            hipblasLtMatmulPreference_t preference     = nullptr;
+            uint64_t                    workspaceBytes = kWorkspaceBytes;
+            hipblasLtMatmulPreferenceCreate(&preference);
+            hipblasLtMatmulPreferenceSetAttribute(preference,
+                                                  HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
+                                                  &workspaceBytes,
+                                                  sizeof(workspaceBytes));
+
+            std::vector<hipblasLtMatmulHeuristicResult_t> picks(requested);
+            int                                           count = 0;
+            hipblasLtMatmulAlgoGetHeuristic(m_handle,
+                                            m_desc,
+                                            m_layoutA,
+                                            m_layoutB,
+                                            m_layoutD,
+                                            m_layoutD,
+                                            preference,
+                                            requested,
+                                            picks.data(),
+                                            &count);
+            hipblasLtMatmulPreferenceDestroy(preference);
+            picks.resize(static_cast<size_t>(std::max(count, 0)));
+            return picks;
+        }
+
         // Records the workspace this algorithm needs, or says why the library
         // cannot run it on this problem.
         bool runnable(hipblasLtMatmulHeuristicResult_t& candidate, std::string& reason)
@@ -1191,38 +1207,70 @@ namespace
 
         // Unlike checkRowUniformity, needs no witness with the mode off: the
         // default heuristic picks run once with the mode on and must either be
-        // row-uniform or refused cleanly. With gfx950Pick, the first pick on a
-        // 256-CU gfx950 must be a kernel whose name starts with it; elsewhere a
-        // problem with no pick is skipped.
-        void checkDefaultPicksUniform(const Problem& problem, const char* gfx950Pick = nullptr)
+        // row-uniform or refused cleanly. When the default pick with the mode
+        // off is a kernel whose custom.config declares uniformSummationOrder,
+        // the mode must keep it as the pick: when uniform summation order
+        // refused such kernels (#14010), nothing failed, they just stopped
+        // being picked. The check keys on the declaration rather than on a
+        // device, CU count or kernel name, so it follows the logic files
+        // instead of copying them, and rather than on
+        // uniformSummationOrderSupported(), which is the filter under test. A
+        // problem the mode leaves without a pick fails; one with no pick either
+        // way is skipped.
+        void checkDefaultPicksUniform(const Problem& problem)
         {
             RowUniformityHarness harness(problem);
             prepare(harness);
             if(IsSkipped() || HasFailure())
                 return;
 
-            int        enumeratedCount = 0;
+            int enumeratedCount = 0;
+            // Asked before defaultPick sets the mode, so these are the picks under
+            // the handle's default: uniform summation order on.
             const auto candidates = harness.candidateAlgos(enumeratedCount, /*sweepBudget=*/0);
-            // The logic that routes these shapes to the gfx950 skinny kernels
-            // declares CUCount: 256, so other CU counts (MI350P, compute
-            // partitions) keep the Tensile picks. Rows for another CU count in
-            //   asm_full/gfx950/gfx950/Range/gfx950_Cijk_Alik_Bljk_BBS_BH_UserArgs.yaml
-            //   asm_full/gfx950/gfx950/Range/gfx950_Cijk_Alik_Bljk_HHS_BH_UserArgs.yaml
-            // that route here need expectPick to cover that count too.
-            const bool gfx950 = gpuArchName().rfind("gfx950", 0) == 0;
-            if(gfx950Pick != nullptr && gfx950)
-                ASSERT_NE(currentCUCount(), 0)
-                    << "TensileLite cannot describe this gfx950, so the test cannot tell whether "
-                       "the skinny-kernel logic applies";
-            const bool expectPick = gfx950Pick != nullptr && gfx950 && currentCUCount() == 256;
-            if(candidates.empty() && gfx950Pick != nullptr && !expectPick)
-                GTEST_SKIP() << "No heuristic pick for this problem on " << gpuArchName();
-            ASSERT_FALSE(candidates.empty()) << "No heuristic pick for this problem";
-            if(expectPick)
+
+            hipblasLtMatmulHeuristicResult_t pickOff{};
+            const bool        hasPickOff = harness.defaultPick(/*uniformMode=*/false, pickOff);
+            const std::string nameOff = hasPickOff ? harness.solutionName(pickOff) : std::string();
+            if(hasPickOff)
             {
-                const std::string pick = harness.solutionName(candidates.front());
-                ASSERT_EQ(pick.rfind(gfx950Pick, 0), 0u)
-                    << "The default pick is " << pick << ", not a " << gfx950Pick << " kernel";
+                std::string       unresolved;
+                const auto        solution = solutionForAlgo(pickOff, unresolved);
+                ASSERT_TRUE(solution) << "Cannot tell whether " << nameOff
+                                      << " declares uniformSummationOrder: " << unresolved;
+                const bool declared = solution->customKernel.uniformSummationOrder;
+                RecordProperty("default_pick_mode_off", nameOff);
+                RecordProperty("declares_uniform_order", declared ? 1 : 0);
+
+                if(declared)
+                {
+                    hipblasLtMatmulHeuristicResult_t pickOn{};
+                    const std::string nameOn = harness.defaultPick(/*uniformMode=*/true, pickOn)
+                                                   ? harness.solutionName(pickOn)
+                                                   : std::string("<none>");
+                    RecordProperty("default_pick_mode_on", nameOn);
+                    if(nameOn != nameOff)
+                    {
+                        const bool runs
+                            = harness.run(pickOff, /*uniformMode=*/true) == HIPBLAS_STATUS_SUCCESS;
+                        ADD_FAILURE()
+                            << nameOff << " declares uniformSummationOrder and is the default "
+                            << "pick with the mode off, but with the mode on the default pick is "
+                            << nameOn << ". "
+                            << (runs ? "The library still runs it with the mode on, so the mode "
+                                       "cost it its rank."
+                                     : "The library refuses to run it with the mode on.");
+                    }
+                }
+            }
+
+            if(candidates.empty())
+            {
+                ASSERT_FALSE(hasPickOff)
+                    << "With the mode off the default pick is " << nameOff
+                    << ", but with the mode on the heuristic offers nothing this test can run";
+                GTEST_SKIP() << "No heuristic pick for this problem on " << gpuArchName()
+                             << ", with the mode on or off";
             }
 
             for(const auto& candidate : candidates)
@@ -1240,49 +1288,44 @@ namespace
         }
     };
 
-    // Uniform summation order keeps a mapping-1 StaggerU on Hybrid StreamK
-    // kernels (perTileExtraIters). A CU budget makes the heuristic pick the
-    // dynamic work-queue sub-mode; with tiles > grid one workgroup runs several
-    // whole tiles, and declareStaggerParms masks sgpr StaggerU to its low 8 bits
-    // on the first tile, so later tiles stagger by mapping 0 (M tile index).
+    // A CU budget makes the heuristic pick the dynamic work-queue sub-mode of
+    // Hybrid StreamK (perTileExtraIters); with tiles > grid one workgroup runs
+    // several whole tiles, and every one of them must reduce in the same
+    // order. Uniform summation order turns StaggerU off; a stagger that reached
+    // only the later tiles a workgroup picks up would still show up here, as
+    // rows of one tile reducing differently from rows of another.
     // gfx950: MT96x32x128 Hybrid, 768 tiles on a 512-workgroup grid.
-    TEST_F(RowUniformity_pre_checkin, HybridDynamicStagger_1536x1536x2048_SmCount160)
+    TEST_F(RowUniformity_pre_checkin, HybridDynamicMultiTile_1536x1536x2048_SmCount160)
     {
         checkDefaultPicksUniform({1536, 1536, 2048, HIP_R_32F, 160});
     }
 
-    // The gfx950 skinny TN custom kernels declare uniformSummationOrder in their
-    // custom.config. Library logic routes these shapes to them on 256-CU gfx950,
-    // so there the default pick must be one of them: when uniform summation
-    // order refused them (#14010), nothing failed, they just stopped being
-    // picked. Other devices check that their default picks keep rows uniform.
+    // Shapes the logic files route to the gfx950 skinny TN custom kernels, which
+    // declare uniformSummationOrder in their custom.config; where one of them is
+    // the default pick, checkDefaultPicksUniform requires the mode to keep it.
     // A is TN and D takes A's type, as the kernels require.
     TEST_F(RowUniformity_pre_checkin, SkinnyTnBf16_4096x1x4096)
     {
-        checkDefaultPicksUniform({4096, 1, 4096, HIP_R_16BF, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
-                                 "wvSplitK_vllm_bf16_tn_n1_");
+        checkDefaultPicksUniform({4096, 1, 4096, HIP_R_16BF, 0, false, HIPBLAS_OP_T, HIP_R_16BF});
     }
 
     // m % 3 != 0: the last YTILE = 3 row tile shifts down over rows the
     // previous one wrote.
     TEST_F(RowUniformity_pre_checkin, SkinnyTnF16Tail_8191x5x1024)
     {
-        checkDefaultPicksUniform({8191, 5, 1024, HIP_R_16F, 0, false, HIPBLAS_OP_T, HIP_R_16F},
-                                 "wvSplitK_vllm_f16_tn_n5_y3");
+        checkDefaultPicksUniform({8191, 5, 1024, HIP_R_16F, 0, false, HIPBLAS_OP_T, HIP_R_16F});
     }
 
     // n * K past the 80K-element LDS stage: K is staged in chunks.
     TEST_F(RowUniformity_pre_checkin, SkinnyTnBf16LdsChunked_1024x3x28672)
     {
-        checkDefaultPicksUniform({1024, 3, 28672, HIP_R_16BF, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
-                                 "wvSplitK_vllm_bf16_tn_n3_");
+        checkDefaultPicksUniform({1024, 3, 28672, HIP_R_16BF, 0, false, HIPBLAS_OP_T, HIP_R_16BF});
     }
 
     // The rocBLAS kernel that reads n from its arguments.
     TEST_F(RowUniformity_pre_checkin, SkinnyTnBf16Rocblas_4096x3x256)
     {
-        checkDefaultPicksUniform({4096, 3, 256, HIP_R_16BF, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
-                                 "wvSpltK_bf16_tn_m4");
+        checkDefaultPicksUniform({4096, 3, 256, HIP_R_16BF, 0, false, HIPBLAS_OP_T, HIP_R_16BF});
     }
 
     // OCP FP6 code of halves / 2. Every |halves| <= 8 is exact in both E2M3 and E3M2.
@@ -2135,57 +2178,49 @@ namespace
     TEST_F(RowUniformity_pre_checkin, SkinnyTnMxfp8_1152x4x5120)
     {
         checkDefaultPicksUniform(
-            {1152, 4, 5120, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
-            "gemm_BM16_TN1_LANES_K64_WAVES2_UP_ITERS0_PF4_GROUP1_NUM_XCDS8_GRID_3D0_USE_BETA1_MFMA1_LDS1");
+            {1152, 4, 5120, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16BF});
     }
 
     TEST_F(RowUniformity_pre_checkin, SkinnyTnMxfp8_4x1152x5120)
     {
         checkDefaultPicksUniform(
-            {4, 1152, 5120, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
-            "gemm_BM16_TN1_LANES_K64_WAVES2_UP_ITERS0_PF4_GROUP1_NUM_XCDS8_GRID_3D0_USE_BETA1_MFMA1_LDS1");
+            {4, 1152, 5120, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16BF});
     }
 
     TEST_F(RowUniformity_pre_checkin, SkinnyTnMxfp8_16384x3x25600)
     {
         checkDefaultPicksUniform(
-            {16384, 3, 25600, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
-            "gemm_BM16_TN2_LANES_K64_WAVES1_UP_ITERS0_PF3_GROUP8_NUM_XCDS1_GRID_3D0_USE_BETA1_MFMA1_LDS1");
+            {16384, 3, 25600, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16BF});
     }
 
     TEST_F(RowUniformity_pre_checkin, SkinnyTnMxfp8_2x32768x14336)
     {
         checkDefaultPicksUniform(
-            {2, 32768, 14336, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
-            "gemm_BM16_TN2_LANES_K64_WAVES1_UP_ITERS0_PF3_GROUP8_NUM_XCDS1_GRID_3D0_USE_BETA1_MFMA1_LDS1");
+            {2, 32768, 14336, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16BF});
     }
 
     TEST_F(RowUniformity_pre_checkin, SkinnyTnMxfp8_10240x1x5120)
     {
         checkDefaultPicksUniform(
-            {10240, 1, 5120, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
-            "gemm_BM1_TN1_LANES_K16_WAVES1_UP_ITERS0_PF2_GROUP1_NUM_XCDS1_GRID_3D1_USE_BETA1");
+            {10240, 1, 5120, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16BF});
     }
 
     TEST_F(RowUniformity_pre_checkin, SkinnyTnMxfp8_4096x4x1280)
     {
         checkDefaultPicksUniform(
-            {4096, 4, 1280, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
-            "gemm_BM16_TN2_LANES_K64_WAVES1_UP_ITERS0_PF4_GROUP1_NUM_XCDS8_GRID_3D0_USE_BETA1_MFMA1_LDS1");
+            {4096, 4, 1280, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16BF});
     }
 
     TEST_F(RowUniformity_pre_checkin, SkinnyTnMxfp8_4x4096x1280)
     {
         checkDefaultPicksUniform(
-            {4, 4096, 1280, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
-            "gemm_BM16_TN2_LANES_K64_WAVES1_UP_ITERS0_PF4_GROUP1_NUM_XCDS8_GRID_3D0_USE_BETA1_MFMA1_LDS1");
+            {4, 4096, 1280, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16BF});
     }
 
     TEST_F(RowUniformity_pre_checkin, SkinnyTnMxfp8_3x16384x25600)
     {
         checkDefaultPicksUniform(
-            {3, 16384, 25600, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
-            "gemm_BM16_TN2_LANES_K64_WAVES1_UP_ITERS0_PF4_GROUP8_NUM_XCDS1_GRID_3D0_USE_BETA1_MFMA1_LDS1");
+            {3, 16384, 25600, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16BF});
     }
 
     // Measured non-uniform on gfx950 with the default heuristic path.
@@ -2611,10 +2646,14 @@ namespace
     // AMDGPU constructor reads TENSILE_STREAMK_DYNAMIC_GRID (default 6 =
     // k_split_aware), so leaving the field at its post-construction value
     // would take getSKReduction into HipAMDGPU::analyticalHardware and abort.
-    TensileLite::AMDGPU probeHardware()
+    // The processor and CU count default to a 256-CU gfx950; the clustered
+    // Stream-K (PLAV2) cases pass gfx1250, the architecture those kernels ship
+    // for, at the CU counts of the parts they were validated on.
+    TensileLite::AMDGPU probeHardware(
+        TensileLite::AMDGPU::Processor processor    = TensileLite::AMDGPU::Processor::gfx950,
+        int                            computeUnits = 256)
     {
-        auto hardware = TensileLite::AMDGPU(
-            TensileLite::AMDGPU::Processor::gfx950, 256, "row_uniformity_probe");
+        auto hardware = TensileLite::AMDGPU(processor, computeUnits, "row_uniformity_probe");
         hardware.persistentDynamicGrid = 0;
         return hardware;
     }
@@ -2855,7 +2894,10 @@ namespace
                "reaches it and a declared StaggerU must not refuse it";
     }
 
-    TEST(RowUniformityStreamKRejection_pre_checkin, UsoKeepsStaggerOnlyWhenMappingIsAlready1)
+    // Uniform summation order turns StaggerU off whatever its mapping, and the
+    // solution stays admitted because the clamp settles the launch. Mapping 1
+    // staggers by the N tile index, which keeps rows uniform but not columns.
+    TEST(RowUniformityStreamKRejection_pre_checkin, UsoTurnsStaggerOffForEveryMapping)
     {
         const auto hardware                    = probeHardware();
         auto       solution                    = probeSolution();
@@ -2865,13 +2907,27 @@ namespace
         solution->sizeMapping.staggerU         = 16;
         auto problem                           = probeProblem();
         {
+            // With the mode off the declared stagger survives, so the zeros
+            // below are the clamp's doing and not the probe's.
+            auto off = problem;
+            off.setParams().setUniformSummationOrder(0);
+            const int32_t autoWGM
+                = std::get<0>(solution->calculateAutoWGM(off, &hardware, /*skgrid=*/0));
+            const auto [mapping, stagger, shift]
+                = solution->calculateAutoStaggerU(off, &hardware, 0, autoWGM);
+            ASSERT_EQ(mapping, 1u);
+            ASSERT_EQ(stagger, 16u);
+        }
+        {
             const int32_t autoWGM
                 = std::get<0>(solution->calculateAutoWGM(problem, &hardware, /*skgrid=*/0));
             const auto [mapping, stagger, shift]
                 = solution->calculateAutoStaggerU(problem, &hardware, 0, autoWGM);
-            EXPECT_EQ(mapping, 1u);
-            EXPECT_EQ(stagger, 16u);
-            EXPECT_TRUE(solution->uniformSummationOrderSupported(problem, hardware));
+            EXPECT_EQ(mapping, 0u);
+            EXPECT_EQ(stagger, 0u);
+            EXPECT_EQ(shift, 0u);
+            EXPECT_TRUE(solution->uniformSummationOrderSupported(problem, hardware))
+                << "mapping 1 is zeroed too, and the solution stays admitted";
         }
 
         auto remap = probeSolution();
@@ -2914,7 +2970,8 @@ namespace
             << "StreamK remains enabled, staggeru gets disabled";
     }
 
-    TEST(RowUniformityStreamKRejection_pre_checkin, StreamKWithPerTileKeepsMapping1Stagger)
+    // The per-tile extra-iters capability does not bring StaggerU back.
+    TEST(RowUniformityStreamKRejection_pre_checkin, StreamKWithPerTileDisablesStagger)
     {
         const auto hardware                             = probeHardware();
         auto       solution                             = probeSolution();
@@ -2931,9 +2988,11 @@ namespace
         const auto [mapping, stagger, shift]
             = solution->calculateAutoStaggerU(problem, &hardware, grid, autoWGM);
 
-        EXPECT_EQ(mapping, 1u);
-        EXPECT_EQ(stagger, 16u);
-        EXPECT_TRUE(solution->uniformSummationOrderSupported(problem, hardware));
+        EXPECT_EQ(mapping, 0u);
+        EXPECT_EQ(stagger, 0u);
+        EXPECT_EQ(shift, 0u);
+        EXPECT_TRUE(solution->uniformSummationOrderSupported(problem, hardware))
+            << "StreamK remains enabled, staggeru gets disabled";
     }
 
     // The other half of the same rule: frozen hand-written assembly can bake a
@@ -3729,7 +3788,10 @@ namespace
         EXPECT_EQ(solution->getSKReduction(problem, device), origami::reduction_t::tree);
     }
 
-    TEST(RowUniformityGridSteering_pre_checkin, NonDivisorGridBelowTilesSnapsToTiles)
+    // A grid below the tile count keeps its size under uniform summation order
+    // and runs all data-parallel (skTiles == 0), so every workgroup still loops
+    // over several whole tiles instead of the launch widening to one tile each.
+    TEST(RowUniformityGridSteering_pre_checkin, NonDivisorGridBelowTilesRunsAllDataParallel)
     {
         auto solution = uniformitySteeringSolution();
         auto device   = uniformitySteeringDevice();
@@ -3742,12 +3804,14 @@ namespace
 
         problem.setParams().setUniformSummationOrder(0);
         EXPECT_EQ(solution->getSKGrid(problem, device, tiles, origami::reduction_t::tree), 10u);
+        EXPECT_FALSE(solution->streamKUniformOrderDataParallel(problem, device, tiles, 10, nullptr));
 
         problem.setParams().setUniformSummationOrder(1);
-        EXPECT_EQ(solution->getSKGrid(problem, device, tiles, origami::reduction_t::tree), tiles);
+        EXPECT_EQ(solution->getSKGrid(problem, device, tiles, origami::reduction_t::tree), 10u);
+        EXPECT_TRUE(solution->streamKUniformOrderDataParallel(problem, device, tiles, 10, nullptr));
     }
 
-    TEST(RowUniformityGridSteering_pre_checkin, DivisorGridBelowTilesSnapsToTiles)
+    TEST(RowUniformityGridSteering_pre_checkin, DivisorGridBelowTilesRunsAllDataParallel)
     {
         auto solution = uniformitySteeringSolution();
         auto device   = uniformitySteeringDevice();
@@ -3759,8 +3823,10 @@ namespace
         ASSERT_EQ(tiles, 16u);
 
         problem.setParams().setUniformSummationOrder(1);
-        EXPECT_EQ(solution->getSKGrid(problem, device, tiles, origami::reduction_t::tree), tiles)
-            << "mixed GridDividesTiles (g0 | T, g0 < T) must snap up to all-full";
+        EXPECT_EQ(solution->getSKGrid(problem, device, tiles, origami::reduction_t::tree), 8u)
+            << "g0 | T, g0 < T keeps g0 and drops the StreamK section";
+        EXPECT_TRUE(solution->streamKUniformOrderDataParallel(problem, device, tiles, 8, nullptr))
+            << "the mixed GridDividesTiles split must not be packed";
     }
 
     TEST(RowUniformityGridSteering_pre_checkin, AllPartialNonDivisorFRequiresCapability)
@@ -4188,5 +4254,184 @@ namespace
             solution->getSKGrid(problem, device, tiles, origami::reduction_t::parallel), 3200u)
             << "parallel never reaches the flags; the bound must not shrink its grid";
     }
+
+    // =======================================================================
+    // Clustered Stream-K (PLAV2) on the host.
+    //
+    // The SplitRegime hardware cases above are the only other coverage of the
+    // clustered path, and they skip on every CI lane without gfx1250 PLAV2
+    // kernels. These cases build a clustered solution on a mock gfx1250 so the
+    // block-level schedule resolveStreamK() reports is checked everywhere.
+    //
+    // The schedule depends on the CU count: the SplitRegime failures showed
+    // up on 96-CU gfx1250 parts and not on 256-CU ones. Every cluster shape is
+    // therefore resolved at both counts. On 96 CUs the shapes that failed
+    // there (1x4, 2x4, 4x4) leave fewer clusters than blocks and fall back to
+    // whole blocks, while on 256 CUs they split K.
+    //
+    // resolveStreamK() reads its clustered fields from
+    // resolvePersistentSettings(), so comparing the two would be circular.
+    // Instead each case checks the prediction against facts that do not come
+    // from that call: the spatial block count worked out from the cluster
+    // shape, the regime the case is meant to sit in, and the library's own
+    // admission gate, uniformSummationOrderSupported().
+    //
+    // Not covered: the parallel-to-tree switch in
+    // resolveClusteredStreamKSettings(). getSKReduction() returns parallel only
+    // under k_split_aware grid selection, which needs analytical (origami)
+    // hardware. probeHardware() forces persistentDynamicGrid = 0, so every
+    // launch here starts, and stays, on tree reduction.
+    // =======================================================================
+
+    struct ClusterCase
+    {
+        const char*       name;
+        int               computeUnits;
+        TensileLite::dim3 clusterDim;
+        // divideUp(32, clusterDim.x) * divideUp(1, clusterDim.y): with the
+        // probe's 128x128 macro tile, 4096x32 is 32x1 tiles, all along M.
+        size_t blocks;
+        // True when K is split across workers; false when the schedule falls
+        // back to one worker per block.
+        bool splits;
+    };
+
+    void PrintTo(const ClusterCase& c, std::ostream* os)
+    {
+        *os << "{name=" << c.name << " computeUnits=" << c.computeUnits
+            << " clusterDim=" << c.clusterDim.x << "x" << c.clusterDim.y << " blocks=" << c.blocks
+            << " splits=" << c.splits << "}";
+    }
+
+    const ClusterCase kClusterCases[] = {
+        // 256 CUs (as on d05-4): every shape splits K.
+        // 1x4 spans N, where there is one tile, so blocks equal tiles; it pins
+        // a shape that failed but cannot tell blocks from tiles on its own.
+        {"Cus256_Cluster1x4", 256, TensileLite::dim3(1, 4, 1), 32, true},
+        {"Cus256_Cluster2x4", 256, TensileLite::dim3(2, 4, 1), 16, true},
+        {"Cus256_Cluster4x4", 256, TensileLite::dim3(4, 4, 1), 8, true},
+        // Clusters along M, where the 32 tiles are, so blocks != tiles.
+        {"Cus256_Cluster2x1", 256, TensileLite::dim3(2, 1, 1), 16, true},
+        {"Cus256_Cluster4x1", 256, TensileLite::dim3(4, 1, 1), 8, true},
+
+        // 96 CUs (as on f19-14). The shapes that failed there leave fewer
+        // clusters than blocks (96/4 = 24 < 32, 96/8 = 12 < 16, 96/16 = 6 < 8),
+        // so the schedule keeps every block whole.
+        {"Cus96_Cluster1x4", 96, TensileLite::dim3(1, 4, 1), 32, false},
+        {"Cus96_Cluster2x4", 96, TensileLite::dim3(2, 4, 1), 16, false},
+        {"Cus96_Cluster4x4", 96, TensileLite::dim3(4, 4, 1), 8, false},
+        // Narrow clusters still leave two clusters per block.
+        {"Cus96_Cluster2x1", 96, TensileLite::dim3(2, 1, 1), 16, true},
+        {"Cus96_Cluster4x1", 96, TensileLite::dim3(4, 1, 1), 8, true},
+    };
+
+    // The probe solution turned into a PLAV2 one: ABI2 persistent loop
+    // arguments with a spatial cluster, as PersistentArgumentLayout_test.cpp
+    // builds them.
+    std::shared_ptr<TensileLite::ContractionSolution>
+        probeClusterSolution(const TensileLite::dim3& clusterDim)
+    {
+        auto solution                                           = probeSolution();
+        solution->sizeMapping.clusterDim                        = clusterDim;
+        solution->sizeMapping.workspaceSizePerElemC             = 4;
+        solution->internalArgsSupport.version                   = 3;
+        solution->internalArgsSupport.persistentLoopArgsVersion = 2;
+        return solution;
+    }
+
+    // The SplitRegime_4096x32x10240 shape.
+    TensileLite::ContractionProblemGemm probeClusterProblem(size_t workspaceBytes)
+    {
+        auto problem = TensileLite::ContractionProblemGemm::GEMM(
+            false, false, 4096, 32, 10240, 4096, 10240, 4096, 0.0, false, 1);
+        problem.setComputeInputTypeA(rocisa::DataType::Float);
+        problem.setComputeInputTypeB(rocisa::DataType::Float);
+        problem.setParams().setUniformSummationOrder(1);
+        problem.setWorkspaceSize(workspaceBytes);
+        return problem;
+    }
+
+    class RowUniformityPLAV2Host_pre_checkin : public ::testing::TestWithParam<ClusterCase>
+    {
+    };
+
+    // With unlimited workspace the CU count alone decides the regime: a real
+    // K-split over spatial blocks (the regime the gate newly admits, and the
+    // one #16413 fixed), or whole blocks when there are fewer clusters than
+    // blocks.
+    TEST_P(RowUniformityPLAV2Host_pre_checkin, ResolvesRegimeAndMatchesGate)
+    {
+        const ClusterCase& c = GetParam();
+        const auto hardware  = probeHardware(TensileLite::AMDGPU::Processor::gfx1250, c.computeUnits);
+        const auto solution  = probeClusterSolution(c.clusterDim);
+        const auto problem   = probeClusterProblem(std::numeric_limits<size_t>::max());
+
+        ASSERT_TRUE(solution->usesStreamKSpatialCluster());
+        ASSERT_EQ(problem.getNumTiles(solution->sizeMapping, 1), 32u);
+
+        const auto launch   = solution->resolvePersistentSettings(problem, hardware);
+        const auto resolved = resolveStreamK(*solution, problem, hardware);
+
+        // Spatial blocks, not tiles, are what the clustered schedule splits.
+        EXPECT_EQ(resolved.tiles, c.blocks);
+
+        // Pin the regime so the case cannot quietly drift into another one.
+        EXPECT_EQ(launch.reduction, origami::reduction_t::tree)
+            << "the mock cannot reach parallel reduction; see the section comment";
+        EXPECT_EQ(launch.clusterSchedule.wholeBlocksOnly, !c.splits)
+            << "fallbackReason=" << launch.clusterSchedule.fallbackReason;
+        EXPECT_EQ(resolved.newlyAdmitted, c.splits)
+            << "blocks=" << resolved.tiles << " grid=" << resolved.grid
+            << " skTiles=" << resolved.split.args.skTiles;
+        if(!c.splits)
+        {
+            EXPECT_LT(resolved.grid, c.blocks) << "fewer clusters than blocks";
+            EXPECT_EQ(resolved.split.args.skTiles, 0u);
+        }
+        EXPECT_TRUE(resolved.rowUniform);
+
+        // Consistency check only: under uniform summation order the gate
+        // admits every case here. The block counts and regime checks above
+        // are what catch a wrong prediction.
+        EXPECT_EQ(resolved.rowUniform, solution->uniformSummationOrderSupported(problem, hardware));
+    }
+
+    // A workspace too small for the partials leaves every block whole. Where
+    // the schedule would have split K, that is
+    // wholeBlocks("insufficient-workspace"): the grid drops to the block count
+    // and the split empties. Where it already kept blocks whole, the workspace
+    // is never consulted. Either way nothing is newly admitted.
+    TEST_P(RowUniformityPLAV2Host_pre_checkin, InsufficientWorkspaceKeepsBlocksWhole)
+    {
+        const ClusterCase& c = GetParam();
+        const auto hardware  = probeHardware(TensileLite::AMDGPU::Processor::gfx1250, c.computeUnits);
+        const auto solution  = probeClusterSolution(c.clusterDim);
+        const auto problem   = probeClusterProblem(1);
+
+        ASSERT_TRUE(solution->usesStreamKSpatialCluster());
+
+        const auto launch   = solution->resolvePersistentSettings(problem, hardware);
+        const auto resolved = resolveStreamK(*solution, problem, hardware);
+
+        ASSERT_TRUE(launch.clusterSchedule.wholeBlocksOnly);
+        if(c.splits)
+        {
+            EXPECT_EQ(launch.clusterSchedule.fallbackReason, "insufficient-workspace");
+            EXPECT_EQ(resolved.grid, c.blocks);
+        }
+
+        EXPECT_EQ(resolved.tiles, c.blocks);
+        EXPECT_LE(resolved.grid, c.blocks);
+        EXPECT_EQ(resolved.split.args.skTiles, 0u);
+        EXPECT_FALSE(resolved.newlyAdmitted);
+        EXPECT_EQ(resolved.rowUniform, solution->uniformSummationOrderSupported(problem, hardware));
+    }
+
+    INSTANTIATE_TEST_SUITE_P(RowUniformity,
+                             RowUniformityPLAV2Host_pre_checkin,
+                             ::testing::ValuesIn(kClusterCases),
+                             [](const ::testing::TestParamInfo<ClusterCase>& info) {
+                                 return std::string(info.param.name);
+                             });
 
 } // namespace
