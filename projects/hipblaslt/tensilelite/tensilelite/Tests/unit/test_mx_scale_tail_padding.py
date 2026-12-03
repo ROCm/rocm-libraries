@@ -22,12 +22,16 @@ def test_mx_scale_tail_crosses_padding_blocks(
 
     # One K step covers half a padding block, so the second increment must
     # include padding even when the generated tail body has only one iteration.
+    # The K tail loop is kept (no tail folding) so its increments can be read.
+    import sys
+    import tensilelite.SolutionStructs.Solution  # noqa: F401
+    monkeypatch.setattr(sys.modules["tensilelite.SolutionStructs.Solution"], "tailFoldable", lambda state: False)
     stride = 128
     block = 2 * stride
     sol, out = derive(
         interleave, mi=[16, 16, 128, 1, 1, 2 if interleave else 1, 1, 2, 2],
         VectorWidthA=2 if interleave else 1, VectorWidthB=1, DepthU=512, HalfPLR=0,
-        SourceSwap=source_swap, WaveTileContiguousA=False,
+        SourceSwap=source_swap, _WaveTileContiguousA=False,
         LDSSegmentBRotate=0, NumElementsPerBatchStore=16,
         ProblemType={"DataType": "F8", "DestDataType": "S",
                      "MXBlockA": 32, "MXBlockB": 32},
