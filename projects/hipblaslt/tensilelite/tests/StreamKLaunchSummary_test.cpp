@@ -33,6 +33,7 @@
 #include <Tensile/ContractionSolution.hpp>
 #include <Tensile/ContractionTaskPredicates.hpp>
 #include <Tensile/Debug.hpp>
+#include <Tensile/KernelArguments.hpp>
 #include <Tensile/hip/HipHardware.hpp>
 #include <origami/hardware.hpp>
 #include <origami/streamk.hpp>
@@ -80,7 +81,7 @@ namespace
     {
         solution.sizeMapping.tileProcessingStrategy = streamK == 0
             ? TensileLite::TileProcessingStrategy::None : TensileLite::TileProcessingStrategy::StreamK;
-        solution.sizeMapping.workAssignment = (streamK == 4 ? TensileLite::WorkAssignment::DynamicWorkQueue : streamK == 5 ? TensileLite::WorkAssignment::Hybrid : TensileLite::WorkAssignment::StaticGrid);
+        solution.sizeMapping.workAssignment = (streamK == 4 ? TensileLite::StreamK::WorkAssignment::DynamicWorkQueue : streamK == 5 ? TensileLite::StreamK::WorkAssignment::Hybrid : TensileLite::StreamK::WorkAssignment::StaticGrid);
         solution.sizeMapping.streamKAtomic         = 0;
 
         solution.sizeMapping.macroTile             = TensileLite::dim3(128, 128, 1);
@@ -199,7 +200,7 @@ namespace
     };
 } // namespace
 
-TEST(StreamKLaunchSummaryTest, UniformSummationStaggerRespectsPersistentCapability)
+TEST(StreamKLaunchSummaryTest, UniformSummationTurnsStaggerOff)
 {
     struct Case
     {
@@ -211,11 +212,11 @@ TEST(StreamKLaunchSummaryTest, UniformSummationStaggerRespectsPersistentCapabili
         size_t                 expectedStagger;
     };
     const Case cases[] = {
-        {TileProcessingStrategy::None, false, true, 1, 1, 16},
+        {TileProcessingStrategy::None, false, true, 1, 1, 0},
         {TileProcessingStrategy::DataParallel, false, true, 1, 1, 0},
         {TileProcessingStrategy::StreamK, false, true, 1, 1, 0},
-        {TileProcessingStrategy::DataParallel, true, true, 1, 1, 16},
-        {TileProcessingStrategy::StreamK, true, true, 1, 1, 16},
+        {TileProcessingStrategy::DataParallel, true, true, 1, 1, 0},
+        {TileProcessingStrategy::StreamK, true, true, 1, 1, 0},
         {TileProcessingStrategy::StreamK, true, true, 0, 1, 0},
         {TileProcessingStrategy::None, false, false, 1, 1, 0},
         {TileProcessingStrategy::StreamK, false, true, 1, 0, 16},
@@ -251,6 +252,58 @@ TEST(StreamKLaunchSummaryTest, UniformSummationStaggerRespectsPersistentCapabili
         if(test.uniformOrder)
             EXPECT_TRUE(solution.uniformSummationOrderSupported(problem, env.device));
     }
+}
+
+// A grouped launch packs one StaggerU for the whole group, so a group with any
+// problem under uniform summation order packs it off, in either order.
+TEST(StreamKLaunchSummaryTest, GroupedUniformSummationTurnsStaggerOff)
+{
+    AnalyticalEnv       env;
+    ContractionSolution solution;
+    // The grouped gate admits uniform summation order only for a non-StreamK
+    // solution, since the grouped path resolves no StreamK grid.
+    initStreamKSolution(solution, 0);
+    solution.sizeMapping.workGroupMapping            = 1;
+    solution.sizeMapping.workGroupMappingXCC         = 0;
+    solution.sizeMapping.globalSplitU                = 1;
+    solution.sizeMapping.globalAccumulation          = 0;
+    solution.sizeMapping.staggerU                    = 16;
+    solution.sizeMapping.staggerUMapping             = 1;
+    solution.sizeMapping.staggerStrideShift          = 2;
+    solution.internalArgsSupport.staggerU            = true;
+    solution.problemType.supportDeviceUserArguments = true;
+    // Keeps argument names so the packed word can be looked up.
+    solution.kernelArgsLog = true;
+
+    auto off = makeGemmProblem(1024, 1024, 1024);
+    auto on  = makeGemmProblem(1024, 1024, 1024);
+    off.setParams().setUniformSummationOrder(0);
+    on.setParams().setUniformSummationOrder(1);
+
+    // solveGroupedGemmGPU() builds the launch through the same
+    // generateSingleCallGroupedGemm() as solveGroupedGemm() but, unlike it,
+    // copies nothing to the device.
+    const auto packed = [&](std::vector<ContractionProblemGemm> const& group) {
+        ContractionGroupedInputs inputs;
+        inputs.grouped.resize(group.size());
+        const auto launches
+            = solution.solveGroupedGemmGPU(group, inputs, env.device, nullptr, nullptr, nullptr);
+        KernelArguments const& args = launches.at(0).args;
+        auto                   arg  = KernelArguments::const_iterator(args, "internalArgs");
+        if(arg == args.end())
+        {
+            ADD_FAILURE() << "no internalArgs in the grouped launch";
+            return ~0u;
+        }
+        uint32_t internalArg0 = 0;
+        std::memcpy(&internalArg0, (*arg).first, sizeof(internalArg0));
+        return internalArg0;
+    };
+    constexpr uint32_t shift = ContractionSolution::kInternalArg0StaggerUShift;
+    // StaggerU, its stride shift and its mapping fill the word from the shift up.
+    EXPECT_EQ(packed({off, on}) >> shift, 0u);
+    EXPECT_EQ(packed({on, off}) >> shift, 0u);
+    EXPECT_EQ((packed({off, off}) >> shift) & ContractionSolution::kInternalArg0StaggerUMask, 16u);
 }
 
 // ---------------------------------------------------------------------------
@@ -532,8 +585,8 @@ TEST_P(StreamKArgumentLayoutTest, PacksPartialWorkIntoKernelInvocation)
     ASSERT_EQ(launch.tileProcessingStrategy, TileProcessingStrategy::StreamK);
     ASSERT_EQ(launch.reduction, test.parallel ? origami::reduction_t::parallel
                                               : origami::reduction_t::tree);
-    ASSERT_EQ(launch.effectiveWorkAssignment, test.dynamic ? WorkAssignment::DynamicWorkQueue
-                                                          : WorkAssignment::StaticGrid);
+    ASSERT_EQ(launch.effectiveWorkAssignment, test.dynamic ? StreamK::WorkAssignment::DynamicWorkQueue
+                                                          : StreamK::WorkAssignment::StaticGrid);
     ASSERT_EQ(launch.grid, test.parallel ? 256u : 64u);
     ASSERT_GT(launch.workspaceBytes, 0u);
 
@@ -657,7 +710,7 @@ TEST_P(StreamKDynamicGridCoversQueuesTest, FixedGridIsRaisedToCoverEveryQueue)
     env.device.skSplit               = test.skSplit;
 
     auto launch = solution.resolvePersistentSettings(problem, env.device);
-    ASSERT_EQ(launch.effectiveWorkAssignment, WorkAssignment::DynamicWorkQueue);
+    ASSERT_EQ(launch.effectiveWorkAssignment, StreamK::WorkAssignment::DynamicWorkQueue);
     EXPECT_EQ(launch.grid, test.expectedGrid);
 
     std::array<uint32_t, 4> workspace{}, flags{};
@@ -709,8 +762,8 @@ TEST(PersistentLaunchSummaryTest, DataParallelHasNoReductionOrWorkspace)
     EXPECT_EQ(launch.workspaceBytes, 0u);
     EXPECT_EQ(solution.requiredWorkspaceSize(problem, device), 0u);
     EXPECT_EQ(launch.tileProcessingStrategy, TileProcessingStrategy::DataParallel);
-    EXPECT_EQ(launch.workAssignment, WorkAssignment::StaticGrid);
-    EXPECT_EQ(launch.effectiveWorkAssignment, WorkAssignment::StaticGrid);
+    EXPECT_EQ(launch.workAssignment, StreamK::WorkAssignment::StaticGrid);
+    EXPECT_EQ(launch.effectiveWorkAssignment, StreamK::WorkAssignment::StaticGrid);
 }
 
 // ---------------------------------------------------------------------------
@@ -986,22 +1039,22 @@ TEST(StreamKLaunchSummaryTest, SummaryReportsNamedPolicyAndEffectiveAssignment)
     struct Case
     {
         TileProcessingStrategy strategy;
-        WorkAssignment assignment;
+        StreamK::WorkAssignment assignment;
         bool dynamic;
         const char* expectedPolicy;
     };
     const Case cases[] = {
-        {TileProcessingStrategy::None, WorkAssignment::StaticGrid, false,
+        {TileProcessingStrategy::None, StreamK::WorkAssignment::StaticGrid, false,
          "TileProcessingStrategy=None WorkAssignment=StaticGrid EffectiveWorkAssignment=StaticGrid"},
-        {TileProcessingStrategy::DataParallel, WorkAssignment::StaticGrid, false,
+        {TileProcessingStrategy::DataParallel, StreamK::WorkAssignment::StaticGrid, false,
          "TileProcessingStrategy=DataParallel WorkAssignment=StaticGrid EffectiveWorkAssignment=StaticGrid"},
-        {TileProcessingStrategy::StreamK, WorkAssignment::StaticGrid, false,
+        {TileProcessingStrategy::StreamK, StreamK::WorkAssignment::StaticGrid, false,
          "TileProcessingStrategy=StreamK WorkAssignment=StaticGrid EffectiveWorkAssignment=StaticGrid"},
-        {TileProcessingStrategy::StreamK, WorkAssignment::DynamicWorkQueue, true,
+        {TileProcessingStrategy::StreamK, StreamK::WorkAssignment::DynamicWorkQueue, true,
          "TileProcessingStrategy=StreamK WorkAssignment=DynamicWorkQueue EffectiveWorkAssignment=DynamicWorkQueue"},
-        {TileProcessingStrategy::StreamK, WorkAssignment::Hybrid, false,
+        {TileProcessingStrategy::StreamK, StreamK::WorkAssignment::Hybrid, false,
          "TileProcessingStrategy=StreamK WorkAssignment=Hybrid EffectiveWorkAssignment=StaticGrid"},
-        {TileProcessingStrategy::StreamK, WorkAssignment::Hybrid, true,
+        {TileProcessingStrategy::StreamK, StreamK::WorkAssignment::Hybrid, true,
          "TileProcessingStrategy=StreamK WorkAssignment=Hybrid EffectiveWorkAssignment=DynamicWorkQueue"},
     };
     auto problem = makeGemmProblem(4096, 4224, 64);
@@ -1142,10 +1195,10 @@ TEST(PersistentLaunchSummaryTest, ClusterDataParallelGridRoundsToClustersAndBloc
 }
 
 // ---------------------------------------------------------------------------
-// PrefetchAcrossPersistent issues the next tile's multicast loads while cluster
-// partners may still read LDS, so it keeps one cluster per tile block.
+// PrefetchAcrossPersistent synchronizes the next-tile multicast handoff, so
+// clusters can keep processing multiple spatial blocks.
 // ---------------------------------------------------------------------------
-TEST(PersistentLaunchSummaryTest, ClusterDataParallelPrefetchAcrossPersistentUsesOneBlockPerCluster)
+TEST(PersistentLaunchSummaryTest, ClusterDataParallelPrefetchAcrossPersistentPreservesPersistentGrid)
 {
     ContractionSolution solution;
     initStreamKSolution(solution, 3);
@@ -1156,8 +1209,10 @@ TEST(PersistentLaunchSummaryTest, ClusterDataParallelPrefetchAcrossPersistentUse
     auto device = makeDevice(_MI350_CHIP_ID, _CPX_CU, "mi350cpx");
     device.persistentDynamicGrid = 0;
     auto launch = solution.resolvePersistentSettings(problem, device);
-    EXPECT_TRUE(launch.clusterGridClamp);
-    EXPECT_EQ(launch.grid, 16u * 17u * 4u);
+    EXPECT_FALSE(launch.clusterGridClamp);
+    EXPECT_EQ(launch.grid, _CPX_CU / 4 * 4);
+    solution.sizeMapping.prefetchAcrossPersistent = 0;
+    EXPECT_EQ(launch.grid, solution.resolvePersistentSettings(problem, device).grid);
 }
 
 // Padded peers count toward the kernel's 32-bit scheduling bound even when the
@@ -1231,8 +1286,9 @@ TEST(PersistentLaunchSummaryTest, ClusterDataParallelInvocationsUseWholeClusterR
         auto launch = solution.resolvePersistentSettings(problem, device);
         const size_t blockCount = cluster.x == 1 ? 15 : cluster.y == 1 ? 27 : cluster.y == 2 ? 18 : 9;
         const size_t clusterSize = cluster.x * cluster.y;
-        const size_t clusters = prefetch ? blockCount
-            : std::min(blockCount, std::max(size_t{1}, size_t(selected) / clusterSize));
+        const size_t clusters
+            = std::min(blockCount, std::max(size_t{1}, size_t(selected) / clusterSize));
+        EXPECT_FALSE(launch.clusterGridClamp);
         ASSERT_EQ(launch.grid, clusters * clusterSize);
         ASSERT_EQ(launch.totalTiles, 45u);
         ContractionInputs inputs;
