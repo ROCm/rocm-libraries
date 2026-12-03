@@ -435,8 +435,8 @@ class _StubWriter:
     def accVgprReadWriteFunction(self, kernel, idx, read):
         return self._read if read else self._write
 
-    def accVgprReadWriteIndex(self, kernel, idx):
-        return self._accvgpr(idx)
+    def accVgprReadWriteIndex(self, kernel, idx, sz=1):
+        return self._accvgpr(idx, sz)
 
 
 @pytest.fixture(scope="module")
@@ -1129,3 +1129,113 @@ def test_group_k_offset_refuses_tdm(_gp_gfx950, _rocisa_gfx950):
     kernel["enableTDMA"] = True
     with pytest.raises(AssertionError, match="TDM"):
         emitLsuGroupKOffset(_StubGRWriter(), kernel)
+
+
+class _StubAccWriter(_StubWriter):
+    """_StubWriter whose accumulators can be AGPRs, arch VGPRs, or both.
+
+    Mirrors KernelWriterAssembly.accVgprReadWrite*: accumulators below
+    ``agprLimit`` are AGPRs and the rest are arch VGPRs, and ``MIArchVgpr``
+    puts all of them in arch VGPRs.  The reduction asks the writer rather than
+    reading the kernel, so this is the whole surface it depends on.
+    """
+
+    def __init__(self, num_acc, agpr_limit=None):
+        super().__init__(num_acc)
+        from rocisa.container import vgpr as _vgpr
+        self._vgpr = _vgpr
+        self._agprLimit = num_acc if agpr_limit is None else agpr_limit
+
+    def accVgprReadWriteFunction(self, kernel, idx, read):
+        from rocisa.instruction import VMovB32
+
+        if idx >= self._agprLimit:
+            return VMovB32
+        return self._read if read else self._write
+
+    def accVgprReadWriteIndex(self, kernel, idx, sz=1):
+        if idx >= self._agprLimit:
+            return self._vgpr("ValuC+%u" % (idx - self._agprLimit), sz)
+        return self._accvgpr(idx, sz)
+
+
+
+def _stage_write_operands(asm):
+    """The ds_write instructions of a reduction, comments stripped.
+
+    Every stage write is commented with the accumulators it publishes, so an
+    assertion about its data operand has to read the instruction alone.
+    """
+    return [l.split("//")[0].strip()
+            for l in asm.splitlines() if l.startswith("ds_write")]
+
+
+def _acc_reduction_asm(lsu, miwt, num_acc=_NUM_ACC, agpr_limit=None):
+    from tensilelite.Components.Subtile.SubtileLsu import emitLsuTileReduction
+
+    kernel = {
+        "LocalSplitU": lsu,
+        "MIWaveGroup": [1, 1],
+        "MIWaveTile": list(miwt),
+        "WavefrontSize": _WAVE_SIZE,
+        "ProblemType": {"ComputeDataType": type("T", (), {"isSingle": lambda s: True})()},
+    }
+    return str(emitLsuTileReduction(_StubAccWriter(num_acc, agpr_limit), kernel))
+
+
+def test_the_stage_writes_the_accumulators_to_lds_without_copying_them(
+        _gp_gfx950, _rocisa_gfx950):
+    """ds_write sources the accumulators, so staging them costs no copy.
+
+    A sliced reduction takes every term of its sum from LDS, so nothing reads
+    the staged registers afterwards and there is no reason to fill them.
+    """
+    asm = _acc_reduction_asm(2, _SLICED_MIWT)
+    writes = _stage_write_operands(asm)
+    assert writes, "the reduction has to publish this group's partial"
+    assert all("acc[" in w for w in writes), \
+        "every stage write should read the accumulators directly:\n" + "\n".join(writes)
+    assert "stage acc[" not in asm, "no accumulator should be copied to stage it"
+
+
+def test_a_reused_stage_is_still_copied_once(_gp_gfx950, _rocisa_gfx950):
+    """When the add reuses the staged copy, filling it is not a wasted read.
+
+    The whole-tile reduction adds the other groups into this group's own
+    partial, so the copy the stage write would avoid is one the add needs.
+    """
+    asm = _acc_reduction_asm(2, _WHOLE_MIWT)
+    assert "stage acc[" in asm
+
+
+def test_the_sum_lands_in_the_accumulator_when_it_is_an_arch_vgpr(
+        _gp_gfx950, _rocisa_gfx950):
+    """An arch VGPR accumulator is a legal VALU destination, so no copy back."""
+    asm = _acc_reduction_asm(2, _SLICED_MIWT, agpr_limit=0)
+    adds = [l for l in asm.splitlines() if l.startswith("v_add_f32")]
+    assert adds, "the reduction has to add the groups together"
+    assert all("v[vgprValuC" in l.split(",")[0] for l in adds), \
+        "each sum should land straight in its accumulator:\n" + "\n".join(adds)
+    assert "is now the whole K" not in asm, "no separate write-back should remain"
+
+
+def test_an_agpr_accumulator_still_gets_an_explicit_write_back(
+        _gp_gfx950, _rocisa_gfx950):
+    """VALU cannot write an AGPR, so that sum has to be copied into place."""
+    asm = _acc_reduction_asm(2, _SLICED_MIWT)
+    assert "is now the whole K" in asm
+    assert "v_accvgpr_write" in asm
+
+
+def test_a_chunk_straddling_the_agpr_limit_is_staged_instead(
+        _gp_gfx950, _rocisa_gfx950):
+    """No operand spans both register files, so a split chunk takes the copy.
+
+    With the limit two registers into a four-register chunk, the first chunk
+    is half AGPR and half arch VGPR and cannot be one ds_write source.
+    """
+    asm = _acc_reduction_asm(2, _SLICED_MIWT, agpr_limit=2)
+    assert "stage acc[" in asm, "a straddling chunk has to fall back to staging"
+    writes = _stage_write_operands(asm)
+    assert all("acc[" not in w for w in writes), \
+        "the fallback should write from the staged registers:\n" + "\n".join(writes)

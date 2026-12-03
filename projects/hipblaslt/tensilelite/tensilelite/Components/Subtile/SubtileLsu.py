@@ -25,7 +25,7 @@ from rocisa.instruction import (
     SAddCU32, SAddU32, SCmpLeI32, SCSelectB32, SMovB32,
     SMulI32,
     SNop, SSubU32, SWaitCnt, VAddF32, VAddU32, VAndB32, VLShiftLeftB32,
-    VLShiftRightB32, VMulLOU32, VReadfirstlaneB32, VXorB32,
+    VLShiftRightB32, VMovB32, VMulLOU32, VReadfirstlaneB32, VXorB32,
 )
 
 # VGPRs the reduction may hold at once, for the loads it runs ahead of their
@@ -35,6 +35,31 @@ from rocisa.instruction import (
 # reduction uses a shorter window and re-reads the accumulators instead of
 # growing the kernel's register footprint.
 MAX_LSU_REDUCE_INFLIGHT_VGPRS = 64
+
+
+def _accIsVgpr(writer, kernel, idx: int) -> bool:
+  """Whether accumulator ``idx`` lives in an arch VGPR rather than an AGPR.
+
+  VALU cannot read or write an AGPR on this architecture, so this is what
+  decides whether the reduction can add straight into the accumulator or has
+  to land in a VGPR and copy.  Asking the writer for the move it would emit
+  keeps the rule that decides it in KernelWriterAssembly alone.
+  """
+  return writer.accVgprReadWriteFunction(kernel, idx, False) is VMovB32
+
+
+def _accOperand(writer, kernel, first: int, count: int):
+  """``count`` accumulators from ``first`` as one operand, or None.
+
+  ``ds_write`` takes the accumulators as its data source directly, so the
+  reduction can publish a chunk without copying it through VGPRs first.  That
+  needs the chunk to be a single contiguous operand, which it is not when it
+  straddles the AGPR limit: below the limit the accumulators are AGPRs and
+  above it they are arch VGPRs, and no operand spans both files.
+  """
+  if _accIsVgpr(writer, kernel, first) != _accIsVgpr(writer, kernel, first + count - 1):
+    return None
+  return writer.accVgprReadWriteIndex(kernel, first, count)
 
 
 def lsuGroupCount(kernel) -> int:
@@ -469,32 +494,48 @@ def emitLsuTileReduction(writer, kernel):
   # cannot be indexed at runtime.  Nothing reuses the staged copy there, so it
   # is always the cheap double buffer.
   keepStaged = slices == 1 and numAcc <= MAX_LSU_REDUCE_INFLIGHT_VGPRS
-  stage = writer.vgprPool.checkOutAligned(numAcc if keepStaged else 2 * regsPerStep, 4,
-                                          tag="lsuReduceStage")
 
-  def stageSlot(c):
-    return stage + (c * regsPerStep if keepStaged else (c % 2) * regsPerStep)
+  # When nothing reads the staged copy afterwards, the write needs no copy at
+  # all: ds_write sources the accumulators themselves.  That drops one
+  # accvgpr_read per accumulator, the wait states they need, and the staging
+  # registers, and it unchains the write from the read it used to wait for.
+  accChunks = [_accOperand(writer, kernel, c * regsPerStep, regsPerStep)
+               for c in range(numChunks)]
+  writeFromAcc = not keepStaged and all(c is not None for c in accChunks)
 
-  def stageChunk(c):
-    for r in range(regsPerStep):
-      i = c * regsPerStep + r
-      readInst = writer.accVgprReadWriteFunction(kernel, i, True)
-      module.add(readInst(dst=vgpr(stageSlot(c) + r), src=writer.accVgprReadWriteIndex(kernel, i),
-                 comment="LSU reduction: stage acc[%u]" % i))
+  if writeFromAcc:
+    stage = None
+    for c in range(numChunks):
+      module.add(DSStoreBX(dstAddr=vgpr(wrAddr), src=accChunks[c],
+                 ds=DSModifiers(offset=c * chunkBytes),
+                 comment="acc[%u:%u]" % (c * regsPerStep, c * regsPerStep + regsPerStep - 1)))
+  else:
+    stage = writer.vgprPool.checkOutAligned(numAcc if keepStaged else 2 * regsPerStep, 4,
+                                            tag="lsuReduceStage")
 
-  stageChunk(0)
-  for c in range(numChunks):
-    if c + 1 < numChunks:
-      stageChunk(c + 1)          # also supplies this chunk's wait states
-    else:
-      # Nothing follows the last chunk's reads but the previous ds_write, so
-      # this is the one place the wait states have to be spelled out.
-      module.add(SNop(waitState=1, comment="2 wait states before reading the vgpr"))
-    module.add(DSStoreBX(dstAddr=vgpr(wrAddr), src=vgpr(stageSlot(c), regsPerStep),
-               ds=DSModifiers(offset=c * chunkBytes),
-               comment="acc[%u:%u]" % (c * regsPerStep, c * regsPerStep + regsPerStep - 1)))
-  if not keepStaged:
-    writer.vgprPool.checkIn(stage)
+    def stageSlot(c):
+      return stage + (c * regsPerStep if keepStaged else (c % 2) * regsPerStep)
+
+    def stageChunk(c):
+      for r in range(regsPerStep):
+        i = c * regsPerStep + r
+        readInst = writer.accVgprReadWriteFunction(kernel, i, True)
+        module.add(readInst(dst=vgpr(stageSlot(c) + r), src=writer.accVgprReadWriteIndex(kernel, i),
+                   comment="LSU reduction: stage acc[%u]" % i))
+
+    stageChunk(0)
+    for c in range(numChunks):
+      if c + 1 < numChunks:
+        stageChunk(c + 1)          # also supplies this chunk's wait states
+      else:
+        # Nothing follows the last chunk's reads but the previous ds_write, so
+        # this is the one place the wait states have to be spelled out.
+        module.add(SNop(waitState=1, comment="2 wait states before reading the vgpr"))
+      module.add(DSStoreBX(dstAddr=vgpr(wrAddr), src=vgpr(stageSlot(c), regsPerStep),
+                 ds=DSModifiers(offset=c * chunkBytes),
+                 comment="acc[%u:%u]" % (c * regsPerStep, c * regsPerStep + regsPerStep - 1)))
+    if not keepStaged:
+      writer.vgprPool.checkIn(stage)
   module.add(SWaitCnt(dscnt=0, comment="LSU reduction: writes landed"))
   module.add(writer._syncThreads(kernel, "post-LSU-reduction-write"))
 
@@ -553,13 +594,21 @@ def emitLsuTileReduction(writer, kernel):
             module.add(SNop(waitState=1, comment="2 wait states before reading the vgpr"))
       for r in range(regsPerStep):
         i = c * regsPerStep + r
+        dst = writer.accVgprReadWriteIndex(kernel, i)
+        # When the accumulator is an arch VGPR the last add can land in it, so
+        # the sum never passes through a register the accumulator then copies.
+        # An AGPR accumulator cannot be a VALU destination, so there the sum
+        # still ends in a VGPR and accvgpr_write publishes it.
+        inPlace = _accIsVgpr(writer, kernel, i)
+        last = len(srcs) - 1
         for k in range(first, len(srcs)):
-          module.add(VAddF32(dst=vgpr(sum_ + r), src0=vgpr(sum_ + r),
-                     src1=vgpr(partReg(j, k) + r),
+          module.add(VAddF32(dst=dst if inPlace and k == last else vgpr(sum_ + r),
+                     src0=vgpr(sum_ + r), src1=vgpr(partReg(j, k) + r),
                      comment="acc[%u] += %s" % (i, srcs[k][2])))
-        writeInst = writer.accVgprReadWriteFunction(kernel, i, False)
-        module.add(writeInst(dst=writer.accVgprReadWriteIndex(kernel, i), src=vgpr(sum_ + r),
-                   comment="LSU reduction: acc[%u] is now the whole K" % i))
+        if not inPlace:
+          writeInst = writer.accVgprReadWriteFunction(kernel, i, False)
+          module.add(writeInst(dst=dst, src=vgpr(sum_ + r),
+                     comment="LSU reduction: acc[%u] is now the whole K" % i))
 
   if keepStaged:
     writer.vgprPool.checkIn(stage)
