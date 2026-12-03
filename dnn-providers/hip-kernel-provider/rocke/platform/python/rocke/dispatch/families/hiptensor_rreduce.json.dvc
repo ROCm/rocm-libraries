@@ -1,0 +1,5 @@
+outs:
+- md5: 293b6a3e7d0903009c96d490539de6bd
+  size: 758550
+  hash: md5
+  path: hiptensor_rreduce.json
