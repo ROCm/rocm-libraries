@@ -22,12 +22,12 @@
 #include <hipdnn_plugin_sdk/ingestor/NativeHooks.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
 
+#include "compilation/HiprtcKernelCompiler.hpp"
 #include "compilation/IKernelCompiler.hpp"
 #include "compilation/KernelCompileOptions.hpp"
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
-#include "engines/hip_mlops_engine/HipMlopsKernelCompiler.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorLaunchRestore.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
@@ -471,7 +471,7 @@ private:
 
 const HipConvDgradBiasFma3dRdnaDispatchHandler& dispatchHandler()
 {
-    static const HipMlopsKernelCompiler s_kernelCompiler;
+    static const compilation::HiprtcKernelCompiler s_kernelCompiler;
     static const compilation::KpackKernelLoader s_kpackLoader(
         hipConvDgradBiasFma3dRdnaKpackModuleCache());
     static const HipConvDgradBiasFma3dRdnaDispatchHandler s_dispatchHandler(s_kernelCompiler,
