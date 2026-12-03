@@ -66,6 +66,8 @@ GEMM_RAGGED_MNK = (15360, 13440, 1536)
 GEMM_FEWTILE_LONGK_MNK = (448, 128, 14912)
 # a mid-tile long-K shape the gfx950 split-K ring exists for
 GEMM_SPLIT_RING_MNK = (2304, 256, 28416)
+# the K-proxy candidate takes K % 64 != 0 at K >= 512 (common.R3_KPROXY)
+GEMM_KTAIL_MNK = (1024, 1024, 8200)
 NORM_WIDE_SHAPE = dict(rows=4096, cols=8192)
 
 
@@ -78,6 +80,7 @@ def _gemm_reqs(arch, spec_id, dtype):
         GEMM_RAGGED_MNK,
         GEMM_FEWTILE_LONGK_MNK,
         GEMM_SPLIT_RING_MNK,
+        GEMM_KTAIL_MNK,
     ):
         yield GemmRequest(M=m, N=n, K=k, arch=arch, dtype=dtype, spec_id=spec_id)
 

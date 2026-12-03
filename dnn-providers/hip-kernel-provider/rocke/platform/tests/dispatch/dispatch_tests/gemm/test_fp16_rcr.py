@@ -41,6 +41,13 @@ from rocke.instances.common.gemm_universal import (
     is_valid_spec,
     mono_data_spec,
 )
+from rocke.tests.arch_marks import COVERED_ARCHES
+
+# The 32x32 fp16 MFMA intrinsic that the cdna_cshuffle candidate lowers to.
+_MFMA_32X32_FP16 = {
+    "gfx942": "@llvm.amdgcn.mfma.f32.32x32x8f16",
+    "gfx950": "@llvm.amdgcn.mfma.f32.32x32x16.f16",
+}
 
 
 class TestGemmFp16Dispatch(unittest.TestCase):
@@ -772,9 +779,9 @@ class TestGemmFp16Dispatch(unittest.TestCase):
         # pins the ping-pong rules underneath it.
         from unittest import mock
 
-        from rocke.dispatch.gemm import common as _common
+        from rocke.dispatch.gemm import vgpr_staged as _vs
 
-        with mock.patch.object(_common, "G5_VGPR", False):
+        with mock.patch.object(_vs, "G5_VGPR", False):
             self._check_dtl_pingpong_gfx942()
 
     def _check_dtl_pingpong_gfx942(self):
@@ -846,140 +853,172 @@ class TestGemmFp16Dispatch(unittest.TestCase):
         self.assertTrue(ok, why)
 
     def test_kernel_id_is_deterministic(self):
-        req = GemmRequest(M=1024, N=2048, K=512, arch="gfx950")
-        a = dispatch_gemm_fp16(req).kernel_id
-        b = dispatch_gemm_fp16(req).kernel_id
-        self.assertEqual(a, b)
-        self.assertEqual(a.cache_key, b.cache_key)
+        for arch in COVERED_ARCHES:
+            with self.subTest(arch=arch):
+                req = GemmRequest(M=1024, N=2048, K=512, arch=arch)
+                a = dispatch_gemm_fp16(req).kernel_id
+                b = dispatch_gemm_fp16(req).kernel_id
+                self.assertEqual(a, b)
+                self.assertEqual(a.cache_key, b.cache_key)
 
     def test_rejects_unsupported_dtype_and_layout(self):
-        # dtype and layout are declared coverage, so the capability prefilter
-        # rejects them before the residual predicate is consulted.
-        with self.assertRaisesRegex(ValueError, r"dtype 'bf16' not in \('fp16',\)"):
-            dispatch_gemm_fp16(GemmRequest(M=1, N=1, K=1, arch="gfx950", dtype="bf16"))
-        # (native NN / TN / TT: RRR / CRR / CCR are supported with the matching
-        # trans flags; any other layout string is not)
-        with self.assertRaisesRegex(
-            ValueError, "layout RRR expects trans_a=False, trans_b=False"
-        ):
-            dispatch_gemm_fp16(GemmRequest(M=1, N=1, K=1, arch="gfx950", layout="RRR"))
-        with self.assertRaisesRegex(ValueError, "layout 'CCC' not in"):
-            dispatch_gemm_fp16(GemmRequest(M=1, N=1, K=1, arch="gfx950", layout="CCC"))
-        with self.assertRaisesRegex(ValueError, "algorithm"):
-            dispatch_gemm_fp16(
-                GemmRequest(M=1, N=1, K=1, arch="gfx950", algorithm="direct_gemm")
-            )
+        for arch in COVERED_ARCHES:
+            with self.subTest(arch=arch):
+                # dtype and layout are declared coverage, so the capability prefilter
+                # rejects them before the residual predicate is consulted.
+                with self.assertRaisesRegex(
+                    ValueError, r"dtype 'bf16' not in \('fp16',\)"
+                ):
+                    dispatch_gemm_fp16(
+                        GemmRequest(M=1, N=1, K=1, arch=arch, dtype="bf16")
+                    )
+                # (native NN / TN / TT: RRR / CRR / CCR are supported with the matching
+                # trans flags; any other layout string is not)
+                with self.assertRaisesRegex(
+                    ValueError, "layout RRR expects trans_a=False, trans_b=False"
+                ):
+                    dispatch_gemm_fp16(
+                        GemmRequest(M=1, N=1, K=1, arch=arch, layout="RRR")
+                    )
+                with self.assertRaisesRegex(ValueError, "layout 'CCC' not in"):
+                    dispatch_gemm_fp16(
+                        GemmRequest(M=1, N=1, K=1, arch=arch, layout="CCC")
+                    )
+                with self.assertRaisesRegex(ValueError, "algorithm"):
+                    dispatch_gemm_fp16(
+                        GemmRequest(M=1, N=1, K=1, arch=arch, algorithm="direct_gemm")
+                    )
 
     def test_rejects_shapes_without_required_tile_granularity(self):
-        # Registered phase-1 variants have pad_m/n/k disabled, so the problem
-        # shape must be an exact multiple of the selected CTA tile. This mirrors
-        # tile_engine's split between config validity and problem-shape support.
-        with self.assertRaisesRegex(ValueError, "M=130 is not divisible"):
-            dispatch_gemm_fp16(
-                GemmRequest(
-                    M=130,
-                    N=128,
-                    K=32,
-                    arch="gfx950",
-                    spec_id="cdna_cshuffle_default",
-                )
-            )
-        # no unpadded UniversalGemm body admits M=130; the no-refusal path
-        # serves it with bounded padded bodies only: ring_any / the padded
-        # fallback (pad_row_clamp or dtl_tight_rsrc), gemm_skinny and its
-        # padded small ring, the universal fallback (kc_row_guard)
-        from unittest import mock
-
-        from rocke.dispatch.gemm import common as _gc
-
-        req = GemmRequest(M=130, N=128, K=32, arch="gfx950")
-        self.assertEqual(
-            tuple(
-                s
-                for s in gemm_fp16_sweep_space(
-                    GemmRequest(
-                        M=130, N=128, K=32, arch="gfx950", algorithm="universal_gemm"
+        for arch in COVERED_ARCHES:
+            with self.subTest(arch=arch):
+                # Registered phase-1 variants have pad_m/n/k disabled, so the problem
+                # shape must be an exact multiple of the selected CTA tile. This mirrors
+                # tile_engine's split between config validity and problem-shape support.
+                with self.assertRaisesRegex(ValueError, "M=130 is not divisible"):
+                    dispatch_gemm_fp16(
+                        GemmRequest(
+                            M=130,
+                            N=128,
+                            K=32,
+                            arch=arch,
+                            spec_id="cdna_cshuffle_default",
+                        )
                     )
+                # no unpadded UniversalGemm body admits M=130; the no-refusal path
+                # serves it with bounded padded bodies only: ring_any / the padded
+                # fallback (pad_row_clamp or dtl_tight_rsrc), gemm_skinny and its
+                # padded small ring, the universal fallback (kc_row_guard)
+                from unittest import mock
+
+                from rocke.dispatch.gemm import common as _gc
+
+                req = GemmRequest(M=130, N=128, K=32, arch=arch)
+                self.assertEqual(
+                    tuple(
+                        s
+                        for s in gemm_fp16_sweep_space(
+                            GemmRequest(
+                                M=130,
+                                N=128,
+                                K=32,
+                                arch=arch,
+                                algorithm="universal_gemm",
+                            )
+                        )
+                        if not s.trait.pad_m
+                    ),
+                    (),
                 )
-                if not s.trait.pad_m
-            ),
-            (),
-        )
-        space = gemm_fp16_sweep_space(req)
-        self.assertTrue(space)
-        for s in space:
-            if isinstance(s, SkinnyGemmSpec):
-                continue
-            self.assertTrue(s.trait.pad_m)
-            self.assertTrue(
-                s.trait.pad_row_clamp or s.trait.dtl_tight_rsrc or s.trait.kc_row_guard
-            )
-        names = {s.name for s in space}
-        with mock.patch.object(_gc, "G1_PAD_FALLBACK", False), mock.patch.object(
-            _gc, "G1_RING_ANY", False
-        ):
-            off = {s.name for s in gemm_fp16_sweep_space(req)}
-        self.assertNotIn("universal_gemm_fp16_cdna_pad", off)
-        self.assertNotIn("universal_gemm_fp16_cdna_dtl_ring_any", off)
-        self.assertLessEqual(off, names)
+                space = gemm_fp16_sweep_space(req)
+                self.assertTrue(space)
+                for s in space:
+                    if isinstance(s, SkinnyGemmSpec):
+                        continue
+                    self.assertTrue(s.trait.pad_m)
+                    self.assertTrue(
+                        s.trait.pad_row_clamp
+                        or s.trait.dtl_tight_rsrc
+                        or s.trait.kc_row_guard
+                    )
+                names = {s.name for s in space}
+                with mock.patch.object(
+                    _gc, "G1_PAD_FALLBACK", False
+                ), mock.patch.object(_gc, "G1_RING_ANY", False):
+                    off = {s.name for s in gemm_fp16_sweep_space(req)}
+                self.assertNotIn("universal_gemm_fp16_cdna_pad", off)
+                self.assertNotIn("universal_gemm_fp16_cdna_dtl_ring_any", off)
+                self.assertLessEqual(off, names)
 
     def test_config_support_uses_arch_mma_and_tile_knobs(self):
-        result = dispatch_gemm_fp16(
-            GemmRequest(M=128, N=128, K=32, arch="gfx950", algorithm="universal_gemm")
-        )
-        query = support_query_from_universal_spec(result.spec, arch="gfx950")
-        ok, why = gemm_config_supported(query)
-        self.assertTrue(ok, why)
+        for arch in COVERED_ARCHES:
+            with self.subTest(arch=arch):
+                result = dispatch_gemm_fp16(
+                    GemmRequest(
+                        M=128, N=128, K=32, arch=arch, algorithm="universal_gemm"
+                    )
+                )
+                query = support_query_from_universal_spec(result.spec, arch=arch)
+                ok, why = gemm_config_supported(query)
+                self.assertTrue(ok, why)
 
-        # Same CTA shape with an unsupported warp tile must be rejected by the
-        # arch-backed MMA catalog, independent of problem shape.
-        bad_query = type(query)(
-            **{
-                **query.__dict__,
-                "warp_tile": (64, 64, 16),
-            }
-        )
-        ok, why = gemm_config_supported(bad_query)
-        self.assertFalse(ok)
-        self.assertIn("unsupported", why)
+                # Same CTA shape with an unsupported warp tile must be rejected by the
+                # arch-backed MMA catalog, independent of problem shape.
+                bad_query = type(query)(
+                    **{
+                        **query.__dict__,
+                        "warp_tile": (64, 64, 16),
+                    }
+                )
+                ok, why = gemm_config_supported(bad_query)
+                self.assertFalse(ok)
+                self.assertIn("unsupported", why)
 
     def test_request_shape_granularity_is_separate_from_config_support(self):
-        result = dispatch_gemm_fp16(
-            GemmRequest(M=128, N=128, K=32, arch="gfx950", algorithm="universal_gemm")
-        )
-        ok, why = request_shape_supported(
-            GemmRequest(M=130, N=128, K=32, arch="gfx950"), result.spec
-        )
-        self.assertFalse(ok)
-        self.assertIn("M=130", why)
+        for arch in COVERED_ARCHES:
+            with self.subTest(arch=arch):
+                result = dispatch_gemm_fp16(
+                    GemmRequest(
+                        M=128, N=128, K=32, arch=arch, algorithm="universal_gemm"
+                    )
+                )
+                ok, why = request_shape_supported(
+                    GemmRequest(M=130, N=128, K=32, arch=arch), result.spec
+                )
+                self.assertFalse(ok)
+                self.assertIn("M=130", why)
 
     def test_registered_variants_can_be_selected_by_spec_id(self):
-        cdna = dispatch_gemm_fp16(
-            GemmRequest(
-                M=1024,
-                N=2048,
-                K=512,
-                arch="gfx950",
-                algorithm="universal_gemm",
-                spec_id="cdna_mem_64x128",
-            )
-        )
-        self.assertEqual(cdna.candidate.name, "universal_gemm_fp16_cdna_mem")
-        self.assertEqual(cdna.spec.trait.pipeline, "mem")
-        self.assertEqual(cdna.spec.trait.epilogue, "default")
-        self.assertEqual(cdna.grid, (16, 16, 1))
+        for arch in COVERED_ARCHES:
+            with self.subTest(arch=arch):
+                cdna = dispatch_gemm_fp16(
+                    GemmRequest(
+                        M=1024,
+                        N=2048,
+                        K=512,
+                        arch=arch,
+                        algorithm="universal_gemm",
+                        spec_id="cdna_mem_64x128",
+                    )
+                )
+                self.assertEqual(cdna.candidate.name, "universal_gemm_fp16_cdna_mem")
+                self.assertEqual(cdna.spec.trait.pipeline, "mem")
+                self.assertEqual(cdna.spec.trait.epilogue, "default")
+                self.assertEqual(cdna.grid, (16, 16, 1))
 
-        rdna = dispatch_gemm_fp16(
-            GemmRequest(
-                M=128,
-                N=128,
-                K=64,
-                arch="gfx1151",
-                spec_id="rdna_wmma_32x32",
-            )
-        )
-        self.assertEqual(rdna.candidate.name, "universal_gemm_fp16_rdna_wmma_small")
-        self.assertEqual(rdna.grid, (4, 4, 1))
+                rdna = dispatch_gemm_fp16(
+                    GemmRequest(
+                        M=128,
+                        N=128,
+                        K=64,
+                        arch="gfx1151",
+                        spec_id="rdna_wmma_32x32",
+                    )
+                )
+                self.assertEqual(
+                    rdna.candidate.name, "universal_gemm_fp16_rdna_wmma_small"
+                )
+                self.assertEqual(rdna.grid, (4, 4, 1))
 
     def test_registry_exposes_multiple_variants(self):
         candidates = gemm_fp16_candidates()
@@ -988,15 +1027,20 @@ class TestGemmFp16Dispatch(unittest.TestCase):
         self.assertIn("rdna_wmma_default", {c.spec_id for c in candidates})
 
     def test_ranker_can_override_auto_priority(self):
-        def prefer_mem(_request, candidates):
-            return sorted(candidates, key=lambda c: c.spec_id != "cdna_mem_64x128")
+        for arch in COVERED_ARCHES:
+            with self.subTest(arch=arch):
 
-        result = dispatch_gemm_fp16(
-            GemmRequest(M=1024, N=2048, K=512, arch="gfx950"),
-            ranker=prefer_mem,
-        )
-        self.assertEqual(result.kernel_id.spec_id, "cdna_mem_64x128")
-        self.assertEqual(result.candidate.name, "universal_gemm_fp16_cdna_mem")
+                def prefer_mem(_request, candidates):
+                    return sorted(
+                        candidates, key=lambda c: c.spec_id != "cdna_mem_64x128"
+                    )
+
+                result = dispatch_gemm_fp16(
+                    GemmRequest(M=1024, N=2048, K=512, arch=arch),
+                    ranker=prefer_mem,
+                )
+                self.assertEqual(result.kernel_id.spec_id, "cdna_mem_64x128")
+                self.assertEqual(result.candidate.name, "universal_gemm_fp16_cdna_mem")
 
     def test_sweep_space_is_bounded_and_valid(self):
         from rocke.dispatch.gemm import common as _common
@@ -1019,21 +1063,27 @@ class TestGemmFp16Dispatch(unittest.TestCase):
                 self.assertTrue(ok, f"{arch}: {why}")
 
     def test_dispatch_all_enumerates_every_eligible_variant(self):
-        req = GemmRequest(M=512, N=512, K=512, arch="gfx950")
-        winner = dispatch_gemm_fp16(req)
-        results = dispatch_gemm_fp16_all(req)
-        self.assertGreater(len(results), 1)
-        self.assertEqual(results[0].candidate.name, winner.candidate.name)
-        self.assertEqual(len(results), len(gemm_fp16_sweep_space(req)))
-        self.assertEqual(len(results), len(registered_gemm_fp16_combos(req)))
+        for arch in COVERED_ARCHES:
+            with self.subTest(arch=arch):
+                req = GemmRequest(M=512, N=512, K=512, arch=arch)
+                winner = dispatch_gemm_fp16(req)
+                results = dispatch_gemm_fp16_all(req)
+                self.assertGreater(len(results), 1)
+                self.assertEqual(results[0].candidate.name, winner.candidate.name)
+                self.assertEqual(len(results), len(gemm_fp16_sweep_space(req)))
+                self.assertEqual(len(results), len(registered_gemm_fp16_combos(req)))
 
     def test_selected_kernel_lowers_to_llvm(self):
-        req = GemmRequest(M=128, N=128, K=64, arch="gfx950", algorithm="universal_gemm")
-        result = dispatch_gemm_fp16(req)
-        kernel = build_kernel(result)
-        llvm = lower_kernel_to_llvm(kernel, arch=req.arch)
-        self.assertIn("define amdgpu_kernel void", llvm)
-        self.assertIn("@llvm.amdgcn.mfma.f32.32x32x16.f16", llvm)
+        for arch in COVERED_ARCHES:
+            with self.subTest(arch=arch):
+                req = GemmRequest(
+                    M=128, N=128, K=64, arch=arch, algorithm="universal_gemm"
+                )
+                result = dispatch_gemm_fp16(req)
+                kernel = build_kernel(result)
+                llvm = lower_kernel_to_llvm(kernel, arch=req.arch)
+                self.assertIn("define amdgpu_kernel void", llvm)
+                self.assertIn(_MFMA_32X32_FP16[arch], llvm)
 
 
 if __name__ == "__main__":

@@ -30,6 +30,7 @@ from rocke.dispatch.gemm import common as C
 from rocke.dispatch.gemm import g5_native as GN
 from rocke.dispatch.gemm import g5_plan as GP
 from rocke.dispatch.gemm import plan as P
+from rocke.dispatch.gemm import vgpr_staged as VS
 from rocke.instances.common.gemm_universal import (
     DataSpec,
     UniversalGemmSpec,
@@ -464,7 +465,7 @@ class TestDispatch(_Clean):
                 self.assertLess(GN.predict_spec(req, r2), best[0] * GN.G5N_MARGIN)
 
     def test_compare_r2_off_takes_model_best(self):
-        with mock.patch.object(C, "G5N_COMPARE_R2", False):
+        with mock.patch.object(VS, "G5N_COMPARE_R2", False):
             for M, N, K in SHAPES[:4]:
                 for lay in LAYS:
                     req = _req(M, N, K, lay)
@@ -492,24 +493,18 @@ class TestDispatch(_Clean):
                     _clear()
                     off = _disp(req).spec
                     tt_off = C.g5_vgpr_tile_trait(req)
-                C._G5N_BYPASS[0] += 1
-                try:
+                with C.g5n_bypass():
                     _clear()
                     byp = _disp(req).spec
                     tt_byp = C.g5_vgpr_tile_trait(req)
-                finally:
-                    C._G5N_BYPASS[0] -= 1
                 self.assertEqual(GN.body_key(off), GN.body_key(byp))
                 self.assertEqual(tt_off, tt_byp)
 
     def test_r2_cache_keyed_by_model_state(self):
         req = _req(4096, 4096, 4096, "CRR")
         a = C.r2_vp_mn_plans(req)
-        C._G5N_BYPASS[0] += 1
-        try:
+        with C.g5n_bypass():
             b = C.r2_vp_mn_plans(req)
-        finally:
-            C._G5N_BYPASS[0] -= 1
         self.assertEqual(len(C._R2_PLAN_CACHE), 2)
         # the bypassed costs are the model-off costs
         with mock.patch.object(GN, "G5N_ON", False):

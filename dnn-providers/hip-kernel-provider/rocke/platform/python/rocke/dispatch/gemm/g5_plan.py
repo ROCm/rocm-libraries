@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ...assets import require_dvc_data
+from . import selector as _sel
 
 G5P_ON = True
 G5P_ARCHES = ("gfx942",)
@@ -144,10 +145,24 @@ def load_menu(arch: str) -> Dict[str, Dict[str, float]]:
     return json.loads(p.read_text())
 
 
-@lru_cache(maxsize=8)
 def load_model(arch: str):
-    p = MODEL_DIR / f"g5_plan_{arch}.model.txt"
-    m = MODEL_DIR / f"g5_plan_{arch}.meta.json"
+    """The arch's plan model, or None: none shipped, or its DVC-tracked tree
+    was not pulled -- then the analytic model ranks the plans, with a one-time
+    warning, or the FileNotFoundError under ``ROCKE_REQUIRE_DVC_DATA``
+    (:func:`.selector.missing_dvc_data`)."""
+    from .selector import missing_dvc_data
+
+    try:
+        return _load_model(arch, str(MODEL_DIR))
+    except FileNotFoundError as err:
+        missing_dvc_data(err, f"the g5 plans on {arch} are ranked analytically")
+        return None
+
+
+@lru_cache(maxsize=8)
+def _load_model(arch: str, model_dir: str):
+    p = Path(model_dir) / f"g5_plan_{arch}.model.txt"
+    m = Path(model_dir) / f"g5_plan_{arch}.meta.json"
     # The sidecar (in git) says a model ships; the tree file is DVC-tracked.
     if not m.exists():
         return None
@@ -333,7 +348,7 @@ def rank_plans(
         return []
     menu = load_menu(arch)
     cus = G5P_CUS.get(arch, 304)
-    bf16 = dtype in ("bf16",)
+    bf16 = _sel.model_dtype(dtype) == "bf16"
     xs = [plan_features(M, N, K, bf16, p, menu, cus) for p in plans]
     ys = model.predict(xs)
     out = sorted(

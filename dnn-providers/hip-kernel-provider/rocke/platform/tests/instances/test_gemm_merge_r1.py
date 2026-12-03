@@ -32,6 +32,7 @@ from rocke.dispatch.gemm import (
 )
 from rocke.dispatch.gemm import common as _gc
 from rocke.dispatch.gemm import skinny as _sk
+from rocke.dispatch.gemm import vgpr_staged as _vs
 from rocke.instances.common.gemm_mn_operand import mn_launch_error
 from rocke.instances.common.gemm_skinny import SkinnyGemmSpec
 from rocke.instances.common.gemm_universal import (
@@ -324,7 +325,7 @@ class TestRegistryOrder(unittest.TestCase):
             GemmRequest(M=8, N=4096, K=4096, arch="gfx942", dtype="fp16")
         )
         self.assertIn("skinny", r.candidate.name)
-        with mock.patch.object(_gc, "G5_VGPR", False):
+        with mock.patch.object(_vs, "G5_VGPR", False):
             r = dispatch_gemm_fp16(
                 GemmRequest(M=64, N=4096, K=4096, arch="gfx942", dtype="fp16")
             )

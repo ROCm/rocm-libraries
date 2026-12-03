@@ -42,6 +42,7 @@ import json
 import math
 import os
 import re
+import warnings
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
@@ -176,8 +177,18 @@ _TILE_FIELDS = (
 # the compute : memory balance of a FEATURE (and the shape-only normaliser of
 # the regression target); the model learns the rest. Units: per clock.
 ARCH_CONSTANTS: Dict[str, Dict[str, float]] = {
-    "gfx950": dict(cus=256.0, lds=160.0 * 1024, flops_clk_cu=4096.0, bytes_clk=3300.0),
-    "gfx942": dict(cus=304.0, lds=64.0 * 1024, flops_clk_cu=2048.0, bytes_clk=2600.0),
+    "gfx950": dict(
+        cus=256.0,
+        lds=160.0 * 1024,
+        flops_clk_cu=4096.0,
+        bytes_clk=3300.0,
+    ),
+    "gfx942": dict(
+        cus=304.0,
+        lds=64.0 * 1024,
+        flops_clk_cu=2048.0,
+        bytes_clk=2600.0,
+    ),
 }
 
 _PIPELINE_CODE = {"mem": 0.0, "compv3": 1.0, "compv4": 2.0}
@@ -640,6 +651,15 @@ def _skinny_features(
     }
 
 
+def model_dtype(dtype: str) -> str:
+    """The model's dtype (``fp16`` / ``bf16``) of a request dtype: every alias
+    :func:`.common.normalize_dtype` knows (``"half"``, ``"F16"``, ``"BF16"``,
+    ...) is folded first, so no alias reaches a raw-string test."""
+    from .common import normalize_dtype
+
+    return "bf16" if normalize_dtype(str(dtype)) in ("bf16", "bfloat16") else "fp16"
+
+
 def _problem(
     arch: str, dtype: str, M: int, N: int, K: int, cold: float
 ) -> Dict[str, float]:
@@ -654,7 +674,7 @@ def _problem(
         "p_ln_min_mn": _ln(min(M, N)),
         "p_ln_max_mn": _ln(max(M, N)),
         "p_ln_aspect": _ln(M) - _ln(N),
-        "p_bf16": 1.0 if dtype in ("bf16", "bfloat16") else 0.0,
+        "p_bf16": 1.0 if model_dtype(dtype) == "bf16" else 0.0,
         "p_m_a8": float(M % 8 == 0),
         "p_m_a64": float(M % 64 == 0),
         "p_m_a256": float(M % 256 == 0),
@@ -1016,9 +1036,8 @@ def _load_model_cached(
         raise ValueError(f"{txt}: feature names disagree with the sidecar")
     bags = []
     for nm in m.get("guard", {}).get("bags", ()):
-        bp = Path(model_dir) / nm
-        if not bp.is_file():
-            raise ValueError(f"{bp}: guard bag named by the sidecar is missing")
+        # the sidecar names the bags; the bag files are DVC-tracked, as the tree
+        bp = require_dvc_data(Path(model_dir) / nm)
         b = TreeEnsemble.from_text(bp.read_text())
         if b.feature_names and b.feature_names != list(m["features"]):
             raise ValueError(f"{bp}: feature names disagree with the sidecar")
@@ -1028,8 +1047,13 @@ def _load_model_cached(
 
 def load_model(arch: str, kind: str = "rcr") -> Optional[SelectorModel]:
     """The arch's selector model of ``kind`` (``rcr`` / ``native``), or None
-    (no such model shipped for it)."""
-    return _load_model_cached(arch, str(_model_dir()), kind)
+    (no such model shipped for it, or -- see :func:`missing_dvc_data` -- its
+    DVC-tracked files were not pulled: the rule pick then stands)."""
+    try:
+        return _load_model_cached(arch, str(_model_dir()), kind)
+    except FileNotFoundError as err:
+        missing_dvc_data(err, f"the {kind} GEMM selector is off on {arch}")
+        return None
 
 
 def _env_switch(name: str) -> Optional[bool]:
@@ -1039,6 +1063,39 @@ def _env_switch(name: str) -> Optional[bool]:
     if v in ("1", "on", "true", "yes"):
         return True
     return None
+
+
+# ``1`` / ``on`` / ``true`` / ``yes``: DVC-tracked dispatch data that was not
+# pulled is an error (the FileNotFoundError naming ``dvc pull``); otherwise the
+# GEMM dispatcher warns once and leaves out what needs it (the gemm_skinny
+# candidates, a selector model). The engine build's ROCKE_REQUIRE_DVC_DATA
+# option is the CMake counterpart.
+REQUIRE_DVC_DATA_ENV = "ROCKE_REQUIRE_DVC_DATA"
+_DVC_WARNED: set = set()
+
+
+def dvc_data_required() -> bool:
+    """Whether :data:`REQUIRE_DVC_DATA_ENV` makes missing DVC data an error."""
+    return _env_switch(REQUIRE_DVC_DATA_ENV) is True
+
+
+def missing_dvc_data(err: FileNotFoundError, left_out: str) -> None:
+    """Handle DVC-tracked data that is not here (``err``, from
+    :func:`rocke.assets.require_dvc_data`): raise it under
+    :data:`REQUIRE_DVC_DATA_ENV`, else warn once per missing file that
+    ``left_out`` -- the dispatch never changes silently."""
+    if dvc_data_required():
+        raise err
+    key = str(err)
+    if key in _DVC_WARNED:
+        return
+    _DVC_WARNED.add(key)
+    warnings.warn(
+        f"{err} Without it {left_out}. Set {REQUIRE_DVC_DATA_ENV}=1 to make this "
+        "an error.",
+        RuntimeWarning,
+        stacklevel=3,
+    )
 
 
 def native_selector_enabled(arch: str = "") -> bool:
@@ -1316,7 +1373,7 @@ def library_spec(
     known = {f.name for f in dataclasses.fields(TraitSpec)}
     if any(k not in known for k in trait):
         return None
-    dt = "fp16" if dtype in ("fp16", "f16") else "bf16"
+    dt = model_dtype(dtype)
     spec = UniversalGemmSpec(
         name="selector_library",
         tile=TileSpec(**tile),
@@ -1365,7 +1422,11 @@ def selector_candidates(
         registered.append(rule_pick)
     try:
         registered.extend(registry.combos(req, include_opt_in=False))
-    except Exception:  # noqa: BLE001
+    except ValueError:
+        # a registry refusal (PinRefused and the candidates' "does not support
+        # request" errors are ValueErrors): rank the rule pick alone. Anything
+        # else -- DVC data that was never pulled (FileNotFoundError), a bug --
+        # reaches the caller rather than reading as "no candidates".
         pass
     skinny_on = (
         SELECTOR_SKINNY
@@ -1494,7 +1555,7 @@ def native_candidates(
         registered.append(rule_pick)
     try:
         registered.extend(registry.combos(req, include_opt_in=False))
-    except Exception:  # noqa: BLE001
+    except ValueError:  # a registry refusal only (see selector_candidates)
         pass
     for cand, spec in registered:
         if _universal(spec):
@@ -1502,7 +1563,7 @@ def native_candidates(
     if "form" in sources:
         try:
             rcombos = registry.combos(_rcr_view(req), include_opt_in=False)
-        except Exception:  # noqa: BLE001
+        except ValueError:  # a registry refusal only (see selector_candidates)
             rcombos = ()
         for cand, spec in rcombos:
             if not _universal(spec):
@@ -1516,7 +1577,7 @@ def native_candidates(
     bases = list(out)
     nb = int(SELECTOR_NATIVE_NEIGHBOUR_BASES)
     if "neighbour" in sources and model is not None and nb > 0 and len(bases) > nb:
-        dtype = "bf16" if req.dtype in ("bf16", "bfloat16") else "fp16"
+        dtype = model_dtype(req.dtype)
         sc = model.score(
             dtype,
             int(req.M),
@@ -1600,7 +1661,7 @@ def rank(
     )
     if not cands:
         return []
-    dtype = "bf16" if req.dtype in ("bf16", "bfloat16") else "fp16"
+    dtype = model_dtype(req.dtype)
     scores = model.score(
         dtype, int(req.M), int(req.N), int(req.K), [flatten_spec(c.spec) for c in cands]
     )
@@ -1640,7 +1701,7 @@ def select(
             f"keep rule pick (class {cls}, margin {margin})",
         )
     if SELECTOR_PORTFOLIO_GUARD and model.guard_enabled:
-        dtype = "bf16" if req.dtype in ("bf16", "bfloat16") else "fp16"
+        dtype = model_dtype(req.dtype)
         bs = model.bag_scores(
             dtype,
             int(req.M),

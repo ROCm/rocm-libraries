@@ -31,6 +31,7 @@ from rocke.dispatch.gemm import common as C
 from rocke.dispatch.gemm import fp16_rcr as F16
 from rocke.dispatch.gemm import selector as S
 from rocke.dispatch.gemm import skinny as SK
+from rocke.dispatch.gemm import vgpr_staged as VS
 from rocke.dispatch.gemm import skinny_select as SS
 from rocke.instances.common import gemm_universal as GU
 from rocke.instances.common.gemm_universal import is_valid_spec, launch_shape_error
@@ -435,7 +436,7 @@ class TestNativeG5pSerial(_Clean):
         tt = C.merge2_g5p_native_tile_trait(req)
         self.assertIsNotNone(tt)
         self.assertEqual(int(tt[1].split_k_serial), 2)
-        with mock.patch.object(C, "R3_NATIVE_G5P_SERIAL", False):
+        with mock.patch.object(VS, "R3_NATIVE_G5P_SERIAL", False):
             tt0 = C.merge2_g5p_native_tile_trait(req)
             self.assertTrue(tt0 is None or int(tt0[1].split_k_serial) == 0)
 

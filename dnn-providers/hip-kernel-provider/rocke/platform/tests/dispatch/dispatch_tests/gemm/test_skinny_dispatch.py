@@ -4,15 +4,25 @@
 
 from __future__ import annotations
 
+import os
 import random
 import struct
+import tempfile
+import threading
 import unittest
+import warnings
 from unittest import mock
 
 from rocke.dispatch import GemmRequest, dispatch_gemm_bf16, dispatch_gemm_fp16
 from rocke.dispatch.gemm import common as _GC
+from rocke.dispatch.gemm import selector as S
 from rocke.dispatch.gemm import skinny as SK
-from rocke.dispatch.gemm.skinny_table import SKINNY_TABLE, skinny_table_entry
+from rocke.dispatch.gemm import skinny_select as SS
+from rocke.dispatch.gemm.skinny_table import (
+    SKINNY_TABLE,
+    skinny_table_entry,
+    skinny_table_plan,
+)
 from rocke.instances.common.gemm_skinny import (
     SkinnyGemmSpec,
     is_valid_spec,
@@ -309,3 +319,166 @@ class TestSkinnyRulesDetail(unittest.TestCase):
             self.assertFalse(ok)
             found += 1
         self.assertGreater(found, 0)
+
+
+# every spelling of fp16 the fp16 family admits (common.normalize_dtype)
+_FP16_ALIASES = ("half", "Half", "HALF", "FP16", "F16", "f16")
+
+
+class TestFp16Aliases(unittest.TestCase):
+    """An fp16 alias the fp16 family admits gets the fp16 skinny kernel; a
+    raw-string dtype test used to hand it the bf16 one."""
+
+    def test_skinny_dtype(self):
+        for alias in _FP16_ALIASES + ("fp16",):
+            self.assertEqual(SK.skinny_dtype(alias), "fp16", alias)
+        for alias in ("bf16", "BF16"):
+            self.assertEqual(SK.skinny_dtype(alias), "bf16", alias)
+
+    def test_dispatch_picks_the_fp16_kernel_for_every_alias(self):
+        for arch in ("gfx942", "gfx950"):
+            for M, N, K in ((1, 4096, 4096), (7, 192, 26816), (32, 1000, 1001)):
+                ref = dispatch_gemm_fp16(_req(M, N, K, "fp16", arch))
+                self.assertEqual(ref.spec.dtype, "fp16")
+                for alias in _FP16_ALIASES:
+                    with self.subTest(arch=arch, shape=(M, N, K), dtype=alias):
+                        r = dispatch_gemm_fp16(_req(M, N, K, alias, arch))
+                        self.assertEqual(r.candidate.spec_id, ref.candidate.spec_id)
+                        self.assertIsInstance(r.spec, SkinnyGemmSpec)
+                        self.assertEqual(r.spec.dtype, "fp16")
+                        self.assertEqual(r.spec, ref.spec)
+
+    def test_planners_fold_the_alias(self):
+        M, N, K = 64, 4096, 4096
+        ref_req = _req(M, N, K, "fp16")
+        for alias in _FP16_ALIASES:
+            with self.subTest(dtype=alias):
+                req = _req(M, N, K, alias)
+                self.assertEqual(
+                    skinny_table_entry(M, N, K, alias),
+                    skinny_table_entry(M, N, K, "fp16"),
+                )
+                self.assertEqual(
+                    skinny_table_plan("gfx950", M, N, K, alias).dtype, "fp16"
+                )
+                self.assertEqual(SK.skinny_plan(req), SK.skinny_plan(ref_req))
+                plan = SK.skinny_table_plan_of(req)
+                self.assertEqual(plan.dtype, "fp16")
+                loaded = SS.load("gfx950")
+                self.assertIsNotNone(loaded)
+                self.assertTrue(
+                    all(c.dtype == "fp16" for c in SS.menu(req, plan, loaded[0]))
+                )
+
+    def test_native_table_plan_folds_the_alias(self):
+        kw = {"layout": "RRR", "trans_a": False, "trans_b": False}
+        ref = SK.skinny_native_table_plan(_req(64, 4096, 4096, "fp16", **kw))
+        self.assertIsNotNone(ref)
+        for alias in _FP16_ALIASES:
+            spec = SK.skinny_native_table_plan(_req(64, 4096, 4096, alias, **kw))
+            self.assertEqual(spec, ref, alias)
+
+
+class TestRingSplitBypass(unittest.TestCase):
+    """The K-proxy re-dispatch refuses the split ring in its own context only."""
+
+    def test_bypass_is_per_thread_and_nests(self):
+        self.assertTrue(SK.r3_ring_split_state())
+        seen = []
+        with SK.r3_ring_split_bypass():
+            self.assertFalse(SK.r3_ring_split_state())
+            with SK.r3_ring_split_bypass():
+                self.assertEqual(SK._R3_RING_SPLIT_BYPASS.get(), 2)
+            self.assertEqual(SK._R3_RING_SPLIT_BYPASS.get(), 1)
+            t = threading.Thread(target=lambda: seen.append(SK.r3_ring_split_state()))
+            t.start()
+            t.join()
+        self.assertEqual(seen, [True])
+        self.assertTrue(SK.r3_ring_split_state())
+        self.assertEqual(SK._R3_RING_SPLIT_BYPASS.get(), 0)
+
+    def test_admit_refuses_only_inside_the_bypass(self):
+        req = _req(1024, 1024, 8192, "fp16")
+        spec = dispatch_gemm_fp16(req).spec
+        self.assertTrue(SK.r3_ring_split_admit(req, spec)[0])
+        other = []
+        with SK.r3_ring_split_bypass():
+            ok, why = SK.r3_ring_split_admit(req, spec)
+            t = threading.Thread(
+                target=lambda: other.append(SK.r3_ring_split_admit(req, spec)[0])
+            )
+            t.start()
+            t.join()
+        self.assertFalse(ok)
+        self.assertIn("K-proxy", why)
+        self.assertEqual(other, [True])
+        with self.assertRaises(RuntimeError), SK.r3_ring_split_bypass():
+            raise RuntimeError("boom")
+        self.assertEqual(SK._R3_RING_SPLIT_BYPASS.get(), 0)
+
+
+class TestSkinnySelectMenuGate(unittest.TestCase):
+    def test_menu_drops_configurations_that_do_not_launch(self):
+        # a sidecar base whose workgroup is too large (4 x 4 x 2 waves = 2048
+        # threads): the menu keeps only valid, launchable configurations
+        req = _req(64, 4096, 4096, "fp16")
+        plan = SK.skinny_table_plan_of(req)
+        bad = (4, 4, 4, 4, 2, 16, 2)
+        rows = SS.menu(req, plan, {"menu": [list(bad)]})
+        self.assertEqual(rows[0], plan)
+        self.assertNotIn(bad, [SS._base_key(c) for c in rows])
+        for c in rows:
+            self.assertTrue(SK._plan_ok(c, "gfx950", 64, 4096, 4096), c)
+
+
+class TestTablesNotPulled(unittest.TestCase):
+    """Without the DVC-tracked skinny tables the gemm_skinny path is left out
+    with a one-time warning (the engine build does the same); under
+    ROCKE_REQUIRE_DVC_DATA the dispatch raises the FileNotFoundError."""
+
+    SHAPES = ((8, 4096, 4096), (7, 192, 26816), (4096, 3, 333), (4096, 4096, 4096))
+
+    def setUp(self):
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop(S.REQUIRE_DVC_DATA_ENV, None)
+        empty = tempfile.TemporaryDirectory()
+        self.addCleanup(empty.cleanup)
+        for patch in (
+            mock.patch.object(SK, "SKINNY_DATA_DIR", empty.name),
+            mock.patch.object(S, "_DVC_WARNED", set()),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        S.clear_cache()
+        self.addCleanup(S.clear_cache)
+
+    def test_dispatch_works_without_skinny_and_warns_once(self):
+        with self.assertWarnsRegex(RuntimeWarning, r"skinny_table\.json.*dvc pull"):
+            SK.skinny_tables_ok()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # once per missing file
+            for arch in ("gfx942", "gfx950"):
+                for dt in ("fp16", "bf16"):
+                    for M, N, K in self.SHAPES:
+                        with self.subTest(arch=arch, dt=dt, shape=(M, N, K)):
+                            r = _DISPATCH[dt](_req(M, N, K, dt, arch))
+                            self.assertNotIsInstance(r.spec, SkinnyGemmSpec)
+                            self.assertNotIn("skinny", r.candidate.spec_id)
+        ok, why = SK.skinny_admit_region(_req(8, 4096, 4096, "fp16"))
+        self.assertFalse(ok)
+        self.assertIn("dvc pull", why)
+        self.assertFalse(SK.skinny_takes_over_vgpr(_req(8, 4096, 4096, "fp16")))
+
+    def test_require_env_raises(self):
+        for v in ("1", "on", "True", "yes"):
+            os.environ[S.REQUIRE_DVC_DATA_ENV] = v
+            with self.assertRaisesRegex(
+                FileNotFoundError, r"skinny_table\.json.*dvc pull"
+            ):
+                dispatch_gemm_fp16(_req(8, 4096, 4096, "fp16"))
+        os.environ[S.REQUIRE_DVC_DATA_ENV] = "0"
+        with self.assertWarnsRegex(RuntimeWarning, "dvc pull"):
+            r = dispatch_gemm_fp16(_req(8, 4096, 4096, "fp16"))
+        self.assertNotIsInstance(r.spec, SkinnyGemmSpec)

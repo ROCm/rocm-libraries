@@ -12,9 +12,15 @@ autotune entry point with a synthetic measurement.
 from __future__ import annotations
 
 import dataclasses
+import json
 import math
 import os
+import re
+import shutil
+import tempfile
 import unittest
+import warnings
+from pathlib import Path
 from unittest import mock
 
 from rocke.dispatch.gemm import (
@@ -479,6 +485,299 @@ class TestAutotune(unittest.TestCase):
         )
         self.assertNotEqual(S._spec_key(r.spec), bad)
         self.assertTrue(math.isfinite(1.0))
+
+
+class TestLaunchSafetyFilters(unittest.TestCase):
+    """Each launch-safety filter of the generated set, pinned on its own."""
+
+    def test_dtl_partial_k_tile_needs_the_parents_k_tiling(self):
+        req = GemmRequest(M=8192, N=8192, K=8192, arch="gfx950", dtype="fp16")
+        rule = GEMM_FP16_REGISTRY.select(req).select_spec(req)
+        self.assertTrue(rule.trait.direct_to_lds)
+        # K % 8 == 0 but not a whole number of K tiles
+        rk = GemmRequest(M=8192, N=8192, K=8192 + 8, arch="gfx950", dtype="fp16")
+        spec = S._fix_pads(rule, 8192, 8192, 8192 + 8)
+        self.assertEqual(
+            S.generated_spec_error(rk, spec, None),
+            "direct_to_lds with a partial K tile",
+        )
+        other = dataclasses.replace(
+            spec, trait=dataclasses.replace(spec.trait, pad_k=False)
+        )
+        self.assertEqual(
+            S.generated_spec_error(rk, spec, other),
+            "direct_to_lds with a partial K tile",
+        )
+        # the parent's own K tiling and pad_k: this rule admits it
+        self.assertIsNone(S.generated_spec_error(rk, spec, spec))
+
+    def test_library_specs_pass_the_generated_rules(self):
+        # M = 1008: a multiple of 8, ragged on the library's 32 / 64 row tiles
+        req = GemmRequest(M=1008, N=1024, K=1024, arch="gfx950", dtype="fp16")
+        model = S.load_model("gfx950")
+        refused = set()
+        for cfg in model.meta.get("library", ()):
+            spec = S.library_spec("gfx950", "fp16", cfg, 1008, 1024, 1024)
+            if spec is None or S._gate(req, spec) is not None:
+                continue
+            if S.generated_spec_error(req, spec, None) is not None:
+                refused.add(S._spec_key(spec))
+        # specs the dispatcher's gates admit but the generated rules refuse
+        self.assertTrue(refused)
+        offered = [
+            c
+            for c in S.selector_candidates(
+                req, GEMM_FP16_REGISTRY, model=model, sources=("library",)
+            )
+            if c.origin == "library"
+        ]
+        self.assertTrue(offered)
+        for c in offered:
+            self.assertNotIn(S._spec_key(c.spec), refused)
+            self.assertIsNone(S.generated_spec_error(req, c.spec, None))
+
+
+class _RaisingRegistry:
+    """A registry whose combos raise ``exc`` (the selector's only call)."""
+
+    family = "test_raising"
+
+    def __init__(self, exc):
+        self.exc = exc
+
+    def combos(self, req, **_kw):
+        raise self.exc
+
+    def candidates(self):
+        return ()
+
+
+class TestRegistryErrors(unittest.TestCase):
+    """Only refusals (ValueError, PinRefused among them) read as "no candidates";
+    anything else reaches the caller."""
+
+    def _reqs(self):
+        yield GemmRequest(M=1024, N=1024, K=1024, arch="gfx950", dtype="fp16")
+        yield GemmRequest(
+            M=1024,
+            N=1024,
+            K=1024,
+            arch="gfx950",
+            dtype="fp16",
+            layout="RRR",
+            trans_a=False,
+            trans_b=False,
+        )
+
+    def test_refusal_is_no_candidates(self):
+        from rocke.dispatch.core import PinRefused
+
+        for req in self._reqs():
+            for exc in (ValueError("refused"), PinRefused(req, "x", {})):
+                out = S.selector_candidates(req, _RaisingRegistry(exc))
+                # the generated sources still run; nothing comes from the registry
+                self.assertEqual(
+                    [c.origin for c in out if c.origin in ("registered", "form")],
+                    [],
+                    (req.layout, exc),
+                )
+
+    def test_other_errors_propagate(self):
+        for req in self._reqs():
+            with self.assertRaisesRegex(FileNotFoundError, "dvc pull"):
+                S.selector_candidates(
+                    req,
+                    _RaisingRegistry(FileNotFoundError("x is not here; dvc pull x")),
+                )
+            with self.assertRaises(KeyError):
+                S.selector_candidates(req, _RaisingRegistry(KeyError("bug")))
+
+
+class TestDvcData(unittest.TestCase):
+    """A model file a sidecar names but that was not pulled: a one-time
+    RuntimeWarning naming `dvc pull` and no model (the rule pick / table plan),
+    or the FileNotFoundError under ROCKE_REQUIRE_DVC_DATA; never a bare
+    ValueError."""
+
+    MODELS = Path(S.__file__).with_name("selector_models")
+
+    def setUp(self):
+        self._dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self._dir, True)
+        self._env = mock.patch.dict(os.environ)
+        self._env.start()
+        self.addCleanup(self._env.stop)
+        os.environ.pop(S.REQUIRE_DVC_DATA_ENV, None)
+        warned = mock.patch.object(S, "_DVC_WARNED", set())
+        warned.start()
+        self.addCleanup(warned.stop)
+        S.clear_cache()
+        self.addCleanup(S.clear_cache)
+
+    def _check(self, load, pattern):
+        with self.assertWarnsRegex(RuntimeWarning, pattern):
+            self.assertIsNone(load())
+        # once per missing file
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            self.assertIsNone(load())
+        for v in ("1", "on", "TRUE", "yes"):
+            os.environ[S.REQUIRE_DVC_DATA_ENV] = v
+            with self.assertRaisesRegex(FileNotFoundError, pattern):
+                load()
+        os.environ[S.REQUIRE_DVC_DATA_ENV] = "0"
+        self.assertIsNone(load())
+
+    def test_missing_guard_bag(self):
+        for name in ("gemm_rcr_gfx950.meta.json", "gemm_rcr_gfx950.model.txt"):
+            shutil.copy(self.MODELS / name, self._dir)
+        os.environ[S.MODEL_DIR_ENV] = self._dir
+        bag = json.loads((self.MODELS / "gemm_rcr_gfx950.meta.json").read_text())[
+            "guard"
+        ]["bags"][0]
+        self._check(lambda: S.load_model("gfx950"), rf"{re.escape(bag)}.*dvc pull")
+
+    def test_missing_skinny_cfg_models(self):
+        from rocke.dispatch.gemm import skinny_select as SS
+
+        self.addCleanup(SS.clear_cache)
+        for arch in ("gfx950", "gfx942"):
+            os.environ.pop(S.REQUIRE_DVC_DATA_ENV, None)
+            S._DVC_WARNED.clear()
+            shutil.copy(self.MODELS / f"skinny_cfg_{arch}.meta.json", self._dir)
+            os.environ[SS.MODEL_DIR_ENV] = self._dir
+            self._check(
+                lambda arch=arch: SS.load(arch),
+                r"skinny_cfg\.main\.model\.txt.*dvc pull",
+            )
+
+    def test_dispatch_keeps_the_rule_pick_without_the_models(self):
+        # every sidecar (in git), no model file: the selector is off with a
+        # warning; under ROCKE_REQUIRE_DVC_DATA the dispatch raises
+        for meta in self.MODELS.glob("*.meta.json"):
+            shutil.copy(meta, self._dir)
+        req = GemmRequest(M=4096, N=2048, K=1024, arch="gfx950", dtype="fp16")
+        os.environ[S.SELECTOR_ENV] = "0"
+        rule = dispatch_gemm_fp16(req)
+        os.environ.pop(S.SELECTOR_ENV)
+        os.environ[S.MODEL_DIR_ENV] = self._dir
+        S.clear_cache()
+        with self.assertWarnsRegex(RuntimeWarning, "gemm_rcr_gfx950.*dvc pull"):
+            r = dispatch_gemm_fp16(req)
+        self.assertEqual(r.candidate.name, rule.candidate.name)
+        self.assertEqual(r.spec, rule.spec)
+        S.clear_cache()
+        os.environ[S.REQUIRE_DVC_DATA_ENV] = "1"
+        with self.assertRaisesRegex(FileNotFoundError, "dvc pull"):
+            dispatch_gemm_fp16(req)
+
+
+class TestG5ModelsNotPulled(unittest.TestCase):
+    """gfx942's g5 plan / native models (DVC-tracked) not pulled: the plans are
+    ranked analytically and the native forms keep the rule order, with a
+    one-time warning; under ROCKE_REQUIRE_DVC_DATA the dispatch raises."""
+
+    MODELS = Path(S.__file__).with_name("selector_models")
+
+    def setUp(self):
+        from rocke.dispatch.gemm import common as C
+        from rocke.dispatch.gemm import g5_native as GN
+        from rocke.dispatch.gemm import g5_plan as GP
+
+        self.GP, self.GN = GP, GN
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        # the sidecars and the plan menu are in git; the model trees are not here
+        for pat in ("g5_*.meta.json", "g5_*.menu.json"):
+            for f in self.MODELS.glob(pat):
+                shutil.copy(f, d)
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop(S.REQUIRE_DVC_DATA_ENV, None)
+        for patch in (
+            mock.patch.object(GP, "MODEL_DIR", Path(d)),
+            mock.patch.object(GN, "MODEL_DIR", Path(d)),
+            mock.patch.object(S, "_DVC_WARNED", set()),
+            mock.patch.dict(C._G5P_CACHE, clear=True),
+            mock.patch.dict(C._R2_PLAN_CACHE, clear=True),
+            mock.patch.dict(GN._RANK_CACHE, clear=True),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        S.clear_cache()
+        self.addCleanup(S.clear_cache)
+
+    def _clear_caches(self):
+        from rocke.dispatch.gemm import common as C
+
+        for cache in (C._G5P_CACHE, C._R2_PLAN_CACHE, self.GN._RANK_CACHE):
+            cache.clear()
+        S.clear_cache()
+
+    def _reqs(self):
+        for lay in ("RCR", "RRR", "CCR"):
+            for M, N, K in ((4096, 4096, 4096), (1000, 712, 3000), (64, 4096, 4096)):
+                yield GemmRequest(
+                    M=M,
+                    N=N,
+                    K=K,
+                    arch="gfx942",
+                    dtype="fp16",
+                    layout=lay,
+                    trans_a=lay[0] == "C",
+                    trans_b=lay[1] == "C",
+                )
+
+    def test_models_are_absent_with_a_warning(self):
+        with self.assertWarnsRegex(RuntimeWarning, r"g5_plan_gfx942.*dvc pull"):
+            self.assertIsNone(self.GP.load_model("gfx942"))
+        with self.assertWarnsRegex(RuntimeWarning, r"g5_native_gfx942.*dvc pull"):
+            self.assertIsNone(self.GN.load_model("gfx942"))
+        rrr = next(r for r in self._reqs() if r.layout == "RRR")
+        self.assertFalse(self.GN.active(rrr))
+        # the analytic ranking still orders the plans
+        self.assertTrue(self.GP.rank_plans(4096, 4096, 4096, "fp16", "gfx942"))
+
+    def test_dispatch_works_and_raises_under_the_env_var(self):
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            for req in self._reqs():
+                r = dispatch_gemm_fp16(req)
+                if not S._skinny(r.spec):
+                    self.assertIsNone(
+                        launch_shape_error(r.spec, req.M, req.N, req.K),
+                        (req.layout, req.M, req.N, req.K),
+                    )
+        msgs = [str(w.message) for w in seen if w.category is RuntimeWarning]
+        self.assertTrue(any("g5_plan_gfx942" in m for m in msgs), msgs)
+        self.assertTrue(any("g5_native_gfx942" in m for m in msgs), msgs)
+        # (the plan caches hold the analytic picks of the loop above)
+        self._clear_caches()
+        os.environ[S.REQUIRE_DVC_DATA_ENV] = "1"
+        for req in self._reqs():
+            with self.assertRaisesRegex(
+                FileNotFoundError,
+                r"g5_(plan|native)_gfx942.*dvc pull",
+                msg=(req.layout, req.M, req.N, req.K),
+            ):
+                dispatch_gemm_fp16(req)
+
+
+class TestDtypeAliases(unittest.TestCase):
+    def test_model_dtype_folds_every_alias(self):
+        for alias in ("fp16", "f16", "half", "Half", "FP16", "F16"):
+            self.assertEqual(S.model_dtype(alias), "fp16", alias)
+        for alias in ("bf16", "BF16", "bfloat16"):
+            self.assertEqual(S.model_dtype(alias), "bf16", alias)
+
+    def test_library_spec_keeps_fp16_for_an_alias(self):
+        cfg = S.load_model("gfx950").meta["library"][0]
+        ref = S.library_spec("gfx950", "fp16", cfg, 1024, 1024, 1024)
+        for alias in ("half", "FP16", "F16"):
+            spec = S.library_spec("gfx950", alias, cfg, 1024, 1024, 1024)
+            self.assertEqual(spec.data.dtype_a, "fp16", alias)
+            self.assertEqual(spec, ref, alias)
 
 
 if __name__ == "__main__":

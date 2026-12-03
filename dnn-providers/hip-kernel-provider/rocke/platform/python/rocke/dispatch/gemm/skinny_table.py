@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Optional
 
 from ...assets import require_dvc_data
+from .skinny import skinny_dtype
 
 
 def _load_entries(name: str) -> list:
@@ -45,7 +46,7 @@ def skinny_table_entry(M: int, N: int, K: int, dtype: str) -> Optional[tuple]:
         return None
     bg = min(15, max(7, int(math.floor(math.log2(max(1, g))))))
     bk = min(15, max(6, int(math.floor(math.log2(max(1, int(K)))))))
-    dt = "f16" if dtype in ("fp16", "f16") else "bf16"
+    dt = "f16" if skinny_dtype(dtype) == "fp16" else "bf16"
     return SKINNY_TABLE.get((dt, int(M <= N), bs, bg, bk))
 
 
@@ -63,7 +64,7 @@ def skinny_table_plan(arch: str, M: int, N: int, K: int, dtype: str):
     ma, na, wm, wn, wk, kc, pf, tw, _r = e
     K = int(K)
     spec = SkinnyGemmSpec(
-        dtype="fp16" if dtype in ("fp16", "f16") else "bf16",
+        dtype=skinny_dtype(dtype),
         wave_m_atoms=ma,
         wave_n_atoms=na,
         warp_m=wm,

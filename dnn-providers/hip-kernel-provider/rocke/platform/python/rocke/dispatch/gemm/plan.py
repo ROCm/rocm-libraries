@@ -44,6 +44,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from . import selector as _sel
+from .common import normalize_dtype
 
 GEMM_PLAN_PREPASS_ENV = "ROCKE_GEMM_PLAN_PREPASS"
 GEMM_PLAN_PREPASS = "auto"
@@ -185,6 +186,12 @@ def plan_policy() -> str:
     return p
 
 
+def _bf16(req: Any) -> bool:
+    """Whether ``req`` is a bf16 problem; every fp16 alias of
+    :func:`.common.normalize_dtype` (``"half"``, ``"F16"``, ...) is fp16."""
+    return normalize_dtype(str(req.dtype)) in ("bf16", "bfloat16")
+
+
 def _rcr_request(req: Any) -> Any:
     return _sel._rcr_view(req)
 
@@ -196,7 +203,7 @@ def transpose_steps(req: Any) -> Optional[Tuple[TransposeStep, ...]]:
     from ...instances.common.transpose import Transpose2DSpec, transpose2d_grid
 
     a_mn, b_mn = mn_layout_letters(str(req.layout))
-    dt = "bf16" if str(req.dtype) in ("bf16", "bfloat16") else "f16"
+    dt = "bf16" if _bf16(req) else "f16"
     spec = Transpose2DSpec(
         tile_m=TRANSPOSE_TILE, tile_n=TRANSPOSE_TILE, vec=8, dtype=dt, lds_pad=8
     )
@@ -233,7 +240,7 @@ def predicted_us(req: Any, spec: Any) -> Optional[float]:
     m = _sel.load_model(str(req.arch), "native")
     if m is None:
         return None
-    dtype = "bf16" if str(req.dtype) in ("bf16", "bfloat16") else "fp16"
+    dtype = "bf16" if _bf16(req) else "fp16"
     M, N, K = int(req.M), int(req.N), int(req.K)
     s = m.score(dtype, M, N, K, [_sel.flatten_spec(spec)])[0]
     return math.exp(s + _sel._ln(_sel.roofline_cycles(str(req.arch), M, N, K)))
@@ -379,7 +386,7 @@ def plan_gemm_bf16(req: Any) -> GemmPlan:
 def _tp_spec(rows: int, cols: int, dtype: str):
     from ...instances.common.transpose import Transpose2DSpec
 
-    dt = "f16" if dtype == "fp16" else "bf16"
+    dt = "f16" if normalize_dtype(dtype) == "fp16" else "bf16"
     for t in R2_TP_TILES:
         if rows % t == 0 and cols % t == 0:
             return Transpose2DSpec(
@@ -400,7 +407,7 @@ def r2_transpose_cost_us(rows: int, cols: int, fast: bool = True) -> float:
 def _dispatch(req: Any):
     from . import dispatch_gemm_bf16, dispatch_gemm_fp16
 
-    return (dispatch_gemm_fp16 if req.dtype == "fp16" else dispatch_gemm_bf16)(req)
+    return (dispatch_gemm_bf16 if _bf16(req) else dispatch_gemm_fp16)(req)
 
 
 def _g5_est(req: Any, res) -> Optional[float]:
@@ -507,7 +514,13 @@ def _g5p_cal(req: Any) -> Optional[float]:
         fitted = _geo_est(req, geo, s)
         # the fitted estimate is of the body without the main-loop traits: unscaled
         pr = _gp.rank_plans(
-            M, N, K, str(req.dtype), req.arch, [_gp.G5Plan(key, s)], mainloop=False
+            M,
+            N,
+            K,
+            "bf16" if _bf16(req) else "fp16",
+            req.arch,
+            [_gp.G5Plan(key, s)],
+            mainloop=False,
         )
         pred = next((float(t) for t, p in pr if p.geo == key and p.split == s), None)
         if fitted is None or not pred:
@@ -519,7 +532,7 @@ def _g5p_cal(req: Any) -> Optional[float]:
 def _g5p_plan_pred(rreq: Any, spec: Any) -> Optional[float]:
     """The g5 plan model's predicted time of the ranked plan whose body is
     ``spec`` (tile, waves, mode, swizzle, split-K; any data layout), or None."""
-    from .common import _g5p_ranked
+    from .vgpr_staged import _g5p_ranked
     from .g5_plan import plan_tile_trait
 
     t, tr = spec.tile, spec.trait
@@ -547,7 +560,7 @@ def _g5p_est(req: Any, res) -> Optional[float]:
     """The pre-pass RCR estimate from the g5 plan model (:data:`R2_PLAN_G5P_RCR`)
     for the dispatched RCR pick (its g5 body or the gemm_skinny plan it
     ranked), or None (model off for ``req`` / knob off / no calibration)."""
-    from .common import _g5p_ranked
+    from .vgpr_staged import _g5p_ranked
 
     if str(getattr(req, "layout", "RCR")).upper() != "RCR":
         return None

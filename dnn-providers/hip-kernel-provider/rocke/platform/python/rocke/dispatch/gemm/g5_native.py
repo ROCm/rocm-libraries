@@ -38,6 +38,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ...assets import require_dvc_data
 from . import g5_plan as _gp
+from . import selector as _sel
 
 G5N_ON = True
 G5N_ARCHES = ("gfx942",)
@@ -100,10 +101,22 @@ def active(req: Any) -> bool:
     )
 
 
-@lru_cache(maxsize=8)
 def load_model(arch: str):
-    p = MODEL_DIR / f"g5_native_{arch}.model.txt"
-    m = MODEL_DIR / f"g5_native_{arch}.meta.json"
+    """The arch's native model, or None: none shipped, or its DVC-tracked tree
+    was not pulled -- then :func:`active` is False and the rule order serves
+    the native layouts, with a one-time warning, or the FileNotFoundError under
+    ``ROCKE_REQUIRE_DVC_DATA`` (:func:`.selector.missing_dvc_data`)."""
+    try:
+        return _load_model(arch, str(MODEL_DIR))
+    except FileNotFoundError as err:
+        _sel.missing_dvc_data(err, f"the g5 native forms on {arch} keep the rule order")
+        return None
+
+
+@lru_cache(maxsize=8)
+def _load_model(arch: str, model_dir: str):
+    p = Path(model_dir) / f"g5_native_{arch}.model.txt"
+    m = Path(model_dir) / f"g5_native_{arch}.meta.json"
     # The sidecar (in git) says a model ships; the tree file is DVC-tracked.
     if not m.exists():
         return None
@@ -208,8 +221,7 @@ def plan_forms(req: Any, plan: "_gp.G5Plan") -> List[Any]:
 
     lay = str(req.layout).upper()
     M, N, K = int(req.M), int(req.N), int(req.K)
-    dt = str(getattr(req, "dtype", "fp16"))
-    dt = dt if dt in ("fp16", "bf16") else "fp16"
+    dt = _sel.model_dtype(str(getattr(req, "dtype", "fp16")))
     tile, trait = _gp.plan_tile_trait(plan, M, N, K)
     tr0 = replace(
         trait,
@@ -296,12 +308,12 @@ def rank_native(req: Any) -> List[Tuple[float, "_gp.G5Plan", Any]]:
         return []
     lay = str(req.layout).upper()
     M, N, K = int(req.M), int(req.N), int(req.K)
-    dt = str(getattr(req, "dtype", "fp16"))
+    dt = _sel.model_dtype(str(getattr(req, "dtype", "fp16")))
     key = (M, N, K, dt, req.arch, lay, _knob_key())
     hit = _RANK_CACHE.get(key)
     if hit is not None:
         return list(hit)
-    from .common import _g5p_ranked
+    from .vgpr_staged import _g5p_ranked
 
     rreq = replace(req, layout="RCR", trans_a=False, trans_b=True)
     # the plan model's ranked RCR plans; a serial split-K plan contributes its atomic-reduction twin (and itself
@@ -407,7 +419,7 @@ def predict_spec(req: Any, spec: Any) -> Optional[float]:
     menu = _gp.load_menu(req.arch)
     cus = _gp.G5P_CUS.get(req.arch, 304)
     M, N, K = int(req.M), int(req.N), int(req.K)
-    bf16 = str(getattr(req, "dtype", "fp16")) == "bf16"
+    bf16 = _sel.model_dtype(str(getattr(req, "dtype", "fp16"))) == "bf16"
     ln_rcr = _plan_ln_rcr(M, N, K, bf16, [plan], menu, cus, req.arch)[0]
     lay = str(getattr(spec.data, "layout", "RCR")).upper()
     row = form_features(

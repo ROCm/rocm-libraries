@@ -137,9 +137,24 @@ class TestPlan(unittest.TestCase):
         self.assertLess(a, b)
         self.assertIsNone(P.transpose_cost_us("gfx1151", ()))
 
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_fp16_aliases_plan_as_fp16(self):
+        # "half" / "F16" / "FP16" are fp16: the fp16 dispatch, f16 transposes
+        for alias in ("half", "F16", "FP16", "f16"):
+            with self.subTest(dtype=alias):
+                req = _req(4096, 2048, 1024, "RRR", alias)
+                ref = _req(4096, 2048, 1024, "RRR")
+                self.assertEqual(P._dispatch(req).spec, P._dispatch(ref).spec)
+                self.assertEqual(P._dispatch(req).spec.data.dtype_a, "fp16")
+                self.assertEqual(
+                    [t.spec.dtype for t in P.transpose_steps(req)], ["f16"]
+                )
+                self.assertEqual(P._tp_spec(1024, 4096, alias).dtype, "f16")
+                pl, pref = P.plan_gemm_fp16(req), P.plan_gemm_fp16(ref)
+                self.assertEqual(pl.kind, pref.kind)
+                self.assertEqual(pl.gemm.spec, pref.gemm.spec)
+        self.assertEqual(P._tp_spec(1024, 4096, "bf16").dtype, "bf16")
+        bf = _req(4096, 2048, 1024, "RRR", "BF16")
+        self.assertEqual(P._dispatch(bf).spec.data.dtype_a, "bf16")
 
 
 class TestTailSplitRows(unittest.TestCase):
@@ -191,3 +206,7 @@ class TestTailSplitRows(unittest.TestCase):
             ),
             0,
         )
+
+
+if __name__ == "__main__":
+    unittest.main()

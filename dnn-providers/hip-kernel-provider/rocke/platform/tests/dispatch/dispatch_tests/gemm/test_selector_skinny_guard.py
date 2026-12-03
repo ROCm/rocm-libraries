@@ -491,12 +491,16 @@ class TestPortfolioGuardMinGain(_ModelDir):
 
 class TestMissingBagFile(unittest.TestCase):
     def test_sidecar_naming_a_missing_bag_raises(self):
+        """Guard bags are DVC-tracked like the tree: a missing one names the
+        fetch command."""
         d = tempfile.mkdtemp(prefix="rocke_sel_")
         try:
             _write_model(d, "gfx950", _PREFER_SKINNY, bags=(_BAG_FOR,))
             os.remove(os.path.join(d, "gemm_rcr_gfx950.bag0.model.txt"))
             S.clear_cache()
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(
+                FileNotFoundError, r"gemm_rcr_gfx950\.bag0\.model\.txt.*dvc pull"
+            ):
                 S._load_model_cached("gfx950", d)
         finally:
             S.clear_cache()
