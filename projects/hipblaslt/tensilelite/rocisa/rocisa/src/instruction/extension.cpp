@@ -27,6 +27,7 @@
 #include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/variant.h>
+#include <nanobind/stl/vector.h>
 
 namespace nb = nanobind;
 
@@ -144,4 +145,47 @@ void ext_inst(nb::module_ m)
           nb::arg("vgprMask").none(),
           nb::arg("vi"),
           nb::arg("comment") = "");
+
+    // Logical-IR neutral pack op (W5-S3): emitted caps-free by LocalRead and
+    // expanded in place to the arch-specific convert chain via getInstructions().
+    nb::class_<rocisa::CvtFp8ToF16Pack, rocisa::CompositeInstruction>(m, "CvtFp8ToF16Pack")
+        .def(nb::init<const std::shared_ptr<rocisa::Container>&,
+                      const std::shared_ptr<rocisa::Container>&,
+                      const std::shared_ptr<rocisa::Container>&,
+                      const std::shared_ptr<rocisa::Container>&,
+                      const std::string&>(),
+             nb::arg("dstLo"),
+             nb::arg("dstHi"),
+             nb::arg("src"),
+             nb::arg("cvtTemp").none() = nullptr,
+             nb::arg("comment")        = "")
+        .def("__deepcopy__", [](const rocisa::CvtFp8ToF16Pack& self, nb::dict&) {
+            return new rocisa::CvtFp8ToF16Pack(self);
+        });
+
+    nb::class_<rocisa::CvtFp8ToF16Single, rocisa::CompositeInstruction>(m, "CvtFp8ToF16Single")
+        .def(nb::init<const std::shared_ptr<rocisa::Container>&,
+                      const std::shared_ptr<rocisa::Container>&,
+                      bool,
+                      const std::string&>(),
+             nb::arg("dst"),
+             nb::arg("src"),
+             nb::arg("isEven")  = true,
+             nb::arg("comment") = "")
+        .def("__deepcopy__", [](const rocisa::CvtFp8ToF16Single& self, nb::dict&) {
+            return new rocisa::CvtFp8ToF16Single(self);
+        });
+
+    nb::class_<rocisa::CvtFp8ToF16PkInplace, rocisa::CompositeInstruction>(m, "CvtFp8ToF16PkInplace")
+        .def(nb::init<const std::shared_ptr<rocisa::Container>&,
+                      const std::shared_ptr<rocisa::Container>&,
+                      const std::vector<int>&,
+                      const std::string&>(),
+             nb::arg("dst"),
+             nb::arg("cvtTemp").none() = nullptr,
+             nb::arg("sfOpSel")        = std::vector<int>{},
+             nb::arg("comment")        = "")
+        .def("__deepcopy__", [](const rocisa::CvtFp8ToF16PkInplace& self, nb::dict&) {
+            return new rocisa::CvtFp8ToF16PkInplace(self);
+        });
 }

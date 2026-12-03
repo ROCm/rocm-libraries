@@ -23,6 +23,7 @@
 ################################################################################
 
 from .ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isPersistentDataParallel, isStreamK, hasStaticAssignment, hasDynamicAssignment, hasHybridAssignment
+from .CostModel import CostModel
 from .CustomKernels import magicSizeSemantic
 from .AsmMemoryHelpers import isTensorLoadNoopAtomic, tensorLoadNoopAtomic
 from rocisa import rocIsa, countInstruction, countGlobalRead, \
@@ -1494,14 +1495,16 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # interleave pack code
       # BF16 or FP16: each packCode is for one 32-bit reg,  1 packing inst: half-to-single x1
       # INT8        : each packCode is for one 32-bit regs, 3 packing inst: byte-to-half x2 + half-to-single x1
-      if self.states.archCaps["HasEccHalf"] or not self.states.asmCaps["HasWMMA_V1"]:
-        instPerRegPackA = 1 / kernel["ProblemType"]["MacDataTypeA"].numRegisters() - 1
-        instPerRegPackB = 1 / kernel["ProblemType"]["MacDataTypeB"].numRegisters() - 1
-      else:
-        instPerRegPackA = 1 if (kernel["ProblemType"]["MacDataTypeA"].numRegisters() == 0.25) else 0
-        instPerRegPackB = 1 if (kernel["ProblemType"]["MacDataTypeB"].numRegisters() == 0.25) else 0
-      instPerPackA    = 0 if kernel["UnrollMajorLDSA"] else int(kernel["MIInputPerThreadA"] * kernel["ProblemType"]["MacDataTypeA"].numRegisters() * instPerRegPackA)
-      instPerPackB    = 0 if kernel["UnrollMajorLDSB"] else int(kernel["MIInputPerThreadB"] * kernel["ProblemType"]["MacDataTypeB"].numRegisters() * instPerRegPackB)
+      packCounts = CostModel.packInstructionsPerIter(
+        kernel, self.states.asmCaps, self.states.archCaps,
+        iteration=iteration,
+        lrvwTileA=self.states.lrvwTileA, lrvwTileB=self.states.lrvwTileB,
+        numReadsIterCoalescedA=self.states.numReadsIterCoalescedA,
+        numReadsIterCoalescedB=self.states.numReadsIterCoalescedB,
+        lrvwTileMetadata=self.states.lrvwTileMetadata,
+        applyConvertAfterDS=False, computeMXMeta=False)
+      instPerPackA = packCounts.A
+      instPerPackB = packCounts.B
       packItems = []
       for iui in range(kernel["InnerUnroll"]):
         packINtems = [ [] for j in range(max(self.states.numReadsIterCoalescedA,self.states.numReadsIterCoalescedB)) ]
@@ -1703,99 +1706,24 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # BF16 or FP16: each packCode is for one 32-bit reg,  1 packing inst: half-to-single x1
       # INT8        : each packCode is for one 32-bit regs, 3 packing inst: byte-to-half x2 + half-to-single x1
       ####
-      if self.states.archCaps["HasEccHalf"] or not self.states.asmCaps["HasWMMA_V1"]:
-        instPerRegPackA = 1 / kernel["ProblemType"]["MacDataTypeA"].numRegisters() - 1
-        instPerRegPackB = 1 / kernel["ProblemType"]["MacDataTypeB"].numRegisters() - 1
-        instPerRegPackMX = 4 - 1
-      else:
-        instPerRegPackA = 1 if (kernel["ProblemType"]["MacDataTypeA"].numRegisters() == 0.25) else 0
-        instPerRegPackB = 1 if (kernel["ProblemType"]["MacDataTypeB"].numRegisters() == 0.25) else 0
-        instPerRegPackMX = 1
-      instPerPackMXSA = 0
-      instPerPackMXSB = 0
+      # mxUnit{A,B} are also consumed by the pack-scheduling loop below
+      # (packMXS{A,B}Idx gating), so keep them in the writer; the cost model
+      # recomputes them internally for the MX-scale pack counts.
       mxUnitA = kernel["MatrixInstK"] // kernel["ProblemType"]["MXBlockA"] if kernel["ProblemType"]["MXBlockA"] else 0
       mxUnitB = kernel["MatrixInstK"] // kernel["ProblemType"]["MXBlockB"] if kernel["ProblemType"]["MXBlockB"] else 0
-      # MXBlock=MI_K splat v_perm is JIT'd next to the WMMA in mfmaIter, so it
-      # is not a pack item for SIA3. 1D: packed last-used. 2D: in-place first-use.
-      if kernel["ProblemType"]["MXBlockA"] and mxUnitA == 1:
-        instPerPackMXSA = 0
-      elif kernel["ProblemType"]["MXBlockA"] and (not kernel["UnrollMajorLDSMXSA"]):
-        instPerPackMXSA = int(kernel["MIInputPerThreadMXSA"] * kernel["ProblemType"]["DataTypeMXSA"].numRegisters() * instPerRegPackMX)
-      if kernel["ProblemType"]["MXBlockB"] and mxUnitB == 1:
-        instPerPackMXSB = 0
-      elif kernel["ProblemType"]["MXBlockB"] and (not kernel["UnrollMajorLDSMXSB"]):
-        instPerPackMXSB = int(kernel["MIInputPerThreadMXSB"] * kernel["ProblemType"]["DataTypeMXSB"].numRegisters() * instPerRegPackMX)
-
-      instPerPackA    = 0 if kernel["UnrollMajorLDSA"] else int(kernel["MIInputPerThreadA"] * kernel["ProblemType"]["MacDataTypeA"].numRegisters() * instPerRegPackA)
-      instPerPackB    = 0 if kernel["UnrollMajorLDSB"] else int(kernel["MIInputPerThreadB"] * kernel["ProblemType"]["MacDataTypeB"].numRegisters() * instPerRegPackB)
-      if kernel["ConvertAfterDS"]:
-        if kernel["ProblemType"]["DataTypeA"].isAnyFloat8():
-          if kernel["UnrollMajorLDSA"]:
-            if self.states.asmCaps["Hascvtf16_fp8_sf32"]:
-              instPerPackA = 2 * self.states.numReadsIterCoalescedA if(iteration % self.states.numReadsIterCoalescedA == 0) else 0
-            else:
-              instPerPackA = 6 * self.states.numReadsIterCoalescedA if(iteration % self.states.numReadsIterCoalescedA == 0) else 0
-          elif self.states.lrvwTileA == 1:
-            if self.states.asmCaps["Hascvtf16_fp8_sf32"]:
-              instPerPackA = 4
-            else:
-              instPerPackA = 8
-          elif self.states.lrvwTileA == 2:
-            if self.states.asmCaps["Hascvtf16_fp8_sf32"]:
-              instPerPackA = 8
-            else:
-              instPerPackA = 16
-          elif self.states.lrvwTileA == 4:
-            if self.states.asmCaps["Hascvtf16_fp8_sf32"]:
-              instPerPackA = 20
-            else:
-              instPerPackA = 36
-          elif self.states.lrvwTileA == 8:
-            if self.states.asmCaps["Hascvtf16_fp8_sf32"]:
-              instPerPackA = 44
-            else:
-              instPerPackA = 76
-        if kernel["ProblemType"]["DataTypeB"].isAnyFloat8():
-          if kernel["UnrollMajorLDSB"]:
-            if self.states.asmCaps["Hascvtf16_fp8_sf32"]:
-              instPerPackB = 2 * self.states.numReadsIterCoalescedB if(iteration % self.states.numReadsIterCoalescedB == 0) else 0
-            else:
-              instPerPackB = 6 * self.states.numReadsIterCoalescedB if(iteration % self.states.numReadsIterCoalescedB == 0) else 0
-          elif self.states.lrvwTileB == 1:
-            if self.states.asmCaps["Hascvtf16_fp8_sf32"]:
-              instPerPackB = 4
-            else:
-              instPerPackB = 8
-          elif self.states.lrvwTileB == 2:
-            if self.states.asmCaps["Hascvtf16_fp8_sf32"]:
-              instPerPackB = 8
-            else:
-              instPerPackB = 16
-          elif self.states.lrvwTileB == 4:
-            if self.states.asmCaps["Hascvtf16_fp8_sf32"]:
-              instPerPackB = 20
-            else:
-              instPerPackB = 36
-          elif self.states.lrvwTileB == 8:
-            if self.states.asmCaps["Hascvtf16_fp8_sf32"]:
-              instPerPackB = 44
-            else:
-              instPerPackB = 76
-
-      instPerPackM = 0
-      if kernel["ProblemType"]["Sparse"] and not kernel["DirectToVgprSparseMetadata"] and not kernel["UnrollMajorLDSMetadata"]:
-        instPerPackM = 1
-        if self.states.lrvwTileMetadata > 1:
-          if kernel["MIInputPerThreadMetadata"] == 1:
-            instPerPackM = 1.5
-          elif kernel["MIInputPerThreadMetadata"] == 4:
-            instPerPackM = 3
-          elif kernel["MIInputPerThreadMetadata"] == 8:
-            instPerPackM = 6
-        elif kernel["MIInputPerThreadMetadata"] == 4:
-          instPerPackM = 3
-        elif kernel["MIInputPerThreadMetadata"] == 8:
-          instPerPackM = 6
+      packCounts = CostModel.packInstructionsPerIter(
+        kernel, self.states.asmCaps, self.states.archCaps,
+        iteration=iteration,
+        lrvwTileA=self.states.lrvwTileA, lrvwTileB=self.states.lrvwTileB,
+        numReadsIterCoalescedA=self.states.numReadsIterCoalescedA,
+        numReadsIterCoalescedB=self.states.numReadsIterCoalescedB,
+        lrvwTileMetadata=self.states.lrvwTileMetadata,
+        applyConvertAfterDS=True, computeMXMeta=True)
+      instPerPackA = packCounts.A
+      instPerPackB = packCounts.B
+      instPerPackMXSA = packCounts.mxsA
+      instPerPackMXSB = packCounts.mxsB
+      instPerPackM = packCounts.m
       packItems = []
       packItemsA = []
       packItemsB = []
