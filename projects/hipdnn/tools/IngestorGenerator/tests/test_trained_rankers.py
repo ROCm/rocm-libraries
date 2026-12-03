@@ -301,9 +301,11 @@ def stub_lowering(monkeypatch):
     ir = {}
 
     def lower(source, arch, flavor):
-        return ir.get(source["spec"]["tile_size"], f"{arch}/{flavor}/{source['spec']}")
+        return (
+            ir.get(source["spec"]["tile_size"], f"{arch}/{flavor}/{source['spec']}"),
+        )
 
-    monkeypatch.setattr(codegen_fingerprint, "kernel_ir", lower)
+    monkeypatch.setattr(codegen_fingerprint, "kernel_irs", lower)
     return ir
 
 
@@ -324,6 +326,37 @@ def test_the_codegen_fingerprint_moves_with_the_ir_and_the_flavor(stub_lowering)
     assert catalog_fingerprint(kdp) == catalog_fingerprint(
         _kdp(_kernel("a", spec_tile=32), _kernel("b", spec_tile=64))
     )
+
+
+def test_a_modules_digest_moves_with_any_kernel_and_the_link_order():
+    digest = codegen_fingerprint._kernel_digest
+    assert digest(("p", "m")) != digest(("p", "m2"))
+    assert digest(("p", "m")) != digest(("m", "p"))
+    assert digest(("p",)) == codegen_fingerprint._sha256("p")
+
+
+def test_the_codegen_fingerprint_builds_through_the_packer(monkeypatch):
+    """The tool builds each kernel with the packer's `build_rocke_kernel`, so a variant
+    the packer refuses fails the fingerprint instead of being hashed anyway."""
+    codegen_fingerprint._import_paths()
+    rocke_compile = pytest.importorskip("hkp_pack.rocke_compile")
+    calls = []
+
+    def refuse(source, builder, spec, arch, target):
+        calls.append((source, builder, spec, arch, target))
+        raise rocke_compile.HkpPackError("refused by the packer")
+
+    monkeypatch.setattr(rocke_compile, "build_rocke_kernel", refuse)
+    source = dict(
+        _kernel("a", spec_tile=32)["kernel_source"],
+        source="kernels/gfx942/attention_tiled_2d.py",
+        builder="build_unified_attention_2d_tiled",
+    )
+    with pytest.raises(rocke_compile.HkpPackError, match="refused by the packer"):
+        codegen_fingerprint.kernel_irs(source, "gfx942", "llvm24")
+    assert calls == [
+        (source["source"], source["builder"], source["spec"], "gfx942", "native")
+    ]
 
 
 # ---------------------------------------------------------------------------

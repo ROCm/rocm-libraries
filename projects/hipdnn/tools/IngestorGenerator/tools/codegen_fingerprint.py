@@ -5,8 +5,8 @@
 
 `catalog_fingerprint.py` hashes the KDP's descriptor fields, so a change to the code a kernel's
 builder emits under an unchanged spec leaves it as it was. This hashes the LLVM IR each rocke
-kernel of a KDP lowers to, built from its `kernel_source` (module, builder, spec) the way the
-packer builds it (`hkp_pack.rocke_compile`), at one LLVM flavor: the IR is what the packer's
+kernel of a KDP lowers to, built from its `kernel_source` by the packer's own `hkp_pack.rocke_compile.build_rocke_kernel`
+(every check the packer applies before it compiles), at one LLVM flavor: the IR is what the packer's
 `code_object_identity` digests besides the COMGR ISA name and options, so a compiler update
 within the flavor leaves the fingerprint as it is, while an edit to the builder, a helper it
 calls or rocKE's lowering moves it. Lowering only: no COMGR, no device.
@@ -24,7 +24,6 @@ import hashlib
 import json
 import os
 import sys
-from importlib import import_module
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[5]
@@ -44,23 +43,39 @@ def _import_paths() -> None:
     os.environ["ROCKE_BACKEND"] = "python"
 
 
-def kernel_ir(kernel_source: dict, arch: str, llvm_flavor: str) -> str:
-    """The LLVM IR text of one rocke `kernel_source`, built as the packer builds it."""
+def kernel_irs(kernel_source: dict, arch: str, llvm_flavor: str) -> tuple[str, ...]:
+    """The LLVM IR texts of one rocke `kernel_source`, built by the packer's own
+    `build_rocke_kernel`: one per kernel, in link order for a `KernelModule`."""
     _import_paths()
     from hkp_pack import rocke_compile
     from rocke.core.lower_llvm import lower_kernel_to_llvm
+    from rocke.helpers import KernelModule
 
     if kernel_source.get("kind") != "rocke":
         raise ValueError(f"not a rocke kernel_source: {kernel_source.get('kind')!r}")
-    compile_arch = rocke_compile.rocke_compile_arch(
-        arch, kernel_source.get("target", rocke_compile.ROCKE_TARGET_NATIVE)
+    kernel, compile_arch = rocke_compile.build_rocke_kernel(
+        kernel_source["source"],
+        kernel_source["builder"],
+        kernel_source["spec"],
+        arch,
+        kernel_source.get("target", rocke_compile.ROCKE_TARGET_NATIVE),
     )
-    module = import_module(rocke_compile._module_from_source(kernel_source["source"]))
-    builder = getattr(module, kernel_source["builder"])
-    spec_cls = rocke_compile._resolve_spec_class(module, builder)
-    spec = rocke_compile.build_spec(spec_cls, kernel_source["spec"])
-    kernel = builder(spec, arch=compile_arch)
-    return lower_kernel_to_llvm(kernel, llvm_flavor=llvm_flavor, arch=compile_arch)
+    kernels = kernel.kernels if isinstance(kernel, KernelModule) else (kernel,)
+    return tuple(
+        lower_kernel_to_llvm(k, llvm_flavor=llvm_flavor, arch=compile_arch)
+        for k in kernels
+    )
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _kernel_digest(irs: tuple[str, ...]) -> str:
+    # A single kernel digests its IR; a module digests its kernels' digests in link order.
+    if len(irs) == 1:
+        return _sha256(irs[0])
+    return _sha256(",".join(_sha256(ir) for ir in irs))
 
 
 def codegen_fingerprint(kdp: dict, arch: str, llvm_flavor: str) -> str:
@@ -69,18 +84,12 @@ def codegen_fingerprint(kdp: dict, arch: str, llvm_flavor: str) -> str:
     kernels = sorted(
         (
             descriptor["name"],
-            hashlib.sha256(
-                kernel_ir(descriptor["kernel_source"], arch, llvm_flavor).encode(
-                    "utf-8"
-                )
-            ).hexdigest(),
+            _kernel_digest(kernel_irs(descriptor["kernel_source"], arch, llvm_flavor)),
         )
         for descriptor in kdp["kernelDescriptors"]
     )
     document = {"arch": arch, "llvm_flavor": llvm_flavor, "kernels": kernels}
-    return hashlib.sha256(
-        json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+    return _sha256(json.dumps(document, sort_keys=True, separators=(",", ":")))
 
 
 def main(argv: list[str] | None = None) -> int:
