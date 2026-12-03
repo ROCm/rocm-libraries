@@ -455788,6 +455788,8 @@ ExactLogic:
   - [1009, 0.0]
 - - [524288, 17, 1, 105]
   - [2014, 0.0]
+- - [5120, 1, 1, 1024]
+  - [899, 0.0]
 RangeLogic: null
 TileSelectionIndices: null
 PerfMetric: DeviceEfficiency
