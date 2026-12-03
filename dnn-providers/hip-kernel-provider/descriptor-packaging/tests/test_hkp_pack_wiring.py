@@ -566,6 +566,40 @@ hkp_product_shard_arches(_arches)
     assert evaluate(shipped, "TRUE", labels="other") == ""
 
 
+def test_the_product_shipped_engines_are_the_packers_answer_or_unknown(consumer):
+    """The census holds an engine the product pack ships to being in its shard, so this
+    answer is the packer's per wired architecture, in wiring order, and is unknown (no
+    pairs) when the probe could not answer or `product` is not wired, never a guess."""
+
+    def evaluate(shipped, probe_ok, labels="product"):
+        consumer._write(
+            f"""set_property(GLOBAL PROPERTY HKP_PACK_LABELS {labels})
+set_property(GLOBAL PROPERTY HKP_PACK_ARCHES_product "gfx1201;gfx1100;gfx1030")
+set_property(GLOBAL PROPERTY HKP_PACK_PROBE_OK_product {probe_ok})
+set_property(GLOBAL PROPERTY HKP_PACK_SHIPPED_ENGINES_product
+    "{_cmake_string(json.dumps(shipped))}")
+hkp_product_shipped_engines(_known _pairs)
+if(_known)
+    set(_known TRUE)
+else()
+    set(_known FALSE)
+endif()
+{_report("known", "${_known}")}
+{_report("pairs", "${_pairs}")}
+"""
+        )
+        output = consumer.configure()
+        return _reported(output, "known"), _reported(output, "pairs")
+
+    shipped = {"gfx1100": ["x:A", "x:B"], "gfx1201": ["x:A"], "gfx1030": []}
+    assert evaluate(shipped, "TRUE") == (
+        "TRUE",
+        "gfx1201=x:A;gfx1100=x:A;gfx1100=x:B",
+    )
+    assert evaluate(shipped, "FALSE") == ("FALSE", "")
+    assert evaluate(shipped, "TRUE", labels="other") == ("FALSE", "")
+
+
 def test_a_probe_failure_prints_the_packers_reason_and_wires_the_root(consumer):
     """A root the packer cannot load is still wired, so the pack reports the
     problem, and configure says why the probe could not answer."""

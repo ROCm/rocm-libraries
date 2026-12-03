@@ -407,6 +407,18 @@ inline std::string
     return message.str();
 }
 
+/// What expectBoundPredictorMatchesThisBuild did with the L1 a UED binds under one key.
+enum class PredictorCheck
+{
+    /// The UED binds no L1 there (and none loaded).
+    NONE_BOUND,
+    /// One is bound but its revision was not compared, and the case said why: a failure (no
+    /// model survived the loader) or a NOTE (its model or a bound L2 was not pulled).
+    REPORTED,
+    /// A loaded model's revision was compared with this build's (a mismatch has failed).
+    COMPARED,
+};
+
 /// The L1 predict_engine model @p set's UED binds under @p archKey, checked the way every
 /// ModelBinding census checks it: with none bound, none loaded; with one bound and the packed
 /// tree obliging it to load (packedTreeObligesLoad), one for @p metric survived the loader's
@@ -419,10 +431,9 @@ inline std::string
 /// A compiler that only rebuilt the code objects moves the codegen revision, which the engine
 /// warns about and still binds; this prints a note so the team can decide when to retrain.
 ///
-/// Returns whether a loaded model's revision was compared, so a census can count what it
-/// actually checked; false when none is bound, none had to load, or the comparison was
-/// skipped for an un-pulled L2.
-inline bool
+/// Returns what it did (PredictorCheck), so a census can hold every trained binding to having
+/// been compared or reported.
+inline PredictorCheck
     expectBoundPredictorMatchesThisBuild(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set,
                                          const std::string& metric,
                                          const std::string& archKey)
@@ -435,11 +446,11 @@ inline bool
         // hold it to the revision this build computes.
         EXPECT_EQ(findModel(set.enginePredictionsByMetric, metric, archKey), nullptr)
             << "the UED binds no " << archKey << " predict_engine model, yet one loaded";
-        return false;
+        return PredictorCheck::NONE_BOUND;
     }
     if(!packedTreeObligesLoad(ids, ROLE))
     {
-        return false;
+        return PredictorCheck::REPORTED;
     }
 
     const auto* model = findModel(set.enginePredictionsByMetric, metric, archKey);
@@ -447,7 +458,7 @@ inline bool
     {
         ADD_FAILURE() << "no " << metric << " predict_engine model under " << archKey
                       << " survived the loader's pre-flight; the engine reports no prediction";
-        return false;
+        return PredictorCheck::REPORTED;
     }
     expectModelArtifactPresent(*model, ROLE);
 
@@ -464,7 +475,7 @@ inline bool
             std::cout << "[  NOTE    ] the L2 sort_kernel_catalog model " << ranker
                       << " was not pulled, so this build's selector revision cannot match the "
                          "L1's and the engine runs with the L1 off too\n";
-            return false;
+            return PredictorCheck::REPORTED;
         }
     }
 
@@ -474,7 +485,7 @@ inline bool
     if(model->trainedAgainstSelectorRevision != revision)
     {
         ADD_FAILURE() << describeRevisionMismatch(set, *model, metric, archKey, revision, dump);
-        return true;
+        return PredictorCheck::COMPARED;
     }
 
     const auto codegenRevision = hipdnn_plugin_sdk::ingestor::engineCodegenRevision(set);
@@ -487,7 +498,7 @@ inline bool
                   << "); the engine still binds it and warns. Retrain it when the compiler "
                      "change matters.\n";
     }
-    return true;
+    return PredictorCheck::COMPARED;
 }
 
 /// Every code object in @p set's packs carries the packager's compiler-independent identity,

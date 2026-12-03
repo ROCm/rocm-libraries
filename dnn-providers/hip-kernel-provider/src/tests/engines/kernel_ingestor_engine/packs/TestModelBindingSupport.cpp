@@ -30,6 +30,7 @@ namespace
 namespace ingestor = hipdnn_plugin_sdk::ingestor;
 using hip_kernel_provider::kernel_ingestor_engine::testing::describeRevisionMismatch;
 using hip_kernel_provider::kernel_ingestor_engine::testing::expectBoundPredictorMatchesThisBuild;
+using hip_kernel_provider::kernel_ingestor_engine::testing::PredictorCheck;
 using hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter;
 
 constexpr const char* ARCH = "gfx1151";
@@ -82,17 +83,17 @@ protected:
 
 TEST_F(TestModelBindingSupport, AnL1RecordingTheRevisionThisBuildComputesPasses)
 {
-    EXPECT_TRUE(expectBoundPredictorMatchesThisBuild(_set, METRIC, ARCH));
+    EXPECT_EQ(expectBoundPredictorMatchesThisBuild(_set, METRIC, ARCH), PredictorCheck::COMPARED);
 }
 
 TEST_F(TestModelBindingSupport, AnL1RecordingAnotherRevisionFails)
 {
     model().trainedAgainstSelectorRevision = STALE;
 
-    bool compared = false;
-    EXPECT_NONFATAL_FAILURE(compared = expectBoundPredictorMatchesThisBuild(_set, METRIC, ARCH),
+    auto check = PredictorCheck::NONE_BOUND;
+    EXPECT_NONFATAL_FAILURE(check = expectBoundPredictorMatchesThisBuild(_set, METRIC, ARCH),
                             "records another selector revision");
-    EXPECT_TRUE(compared);
+    EXPECT_EQ(check, PredictorCheck::COMPARED);
 }
 
 TEST_F(TestModelBindingSupport, ARestampIsOfferedOnlyWhenTheCodeObjectsAreUnchanged)

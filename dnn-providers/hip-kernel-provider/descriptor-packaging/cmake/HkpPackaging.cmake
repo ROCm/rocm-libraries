@@ -1577,6 +1577,37 @@ function(hkp_product_shard_arches out_var)
 endfunction()
 
 # ---------------------------------------------------------------------------
+# hkp_product_shipped_engines(<out_known> <out_pairs>)
+#   What the `product` pack target ships, from the packer's own answer: <out_pairs> is a
+#   list of `<arch>=<engine name>`, every engine for every architecture it is wired for, in
+#   wiring order. <out_known> is TRUE when that answer exists, FALSE when `product` is not
+#   wired or its probe could not answer; <out_pairs> is then empty. A census holding an
+#   engine to being in its shard reads this rather than mirroring the packer's filters.
+# ---------------------------------------------------------------------------
+function(hkp_product_shipped_engines out_known out_pairs)
+    set(${out_known} FALSE PARENT_SCOPE)
+    set(${out_pairs} "" PARENT_SCOPE)
+
+    get_property(_labels GLOBAL PROPERTY HKP_PACK_LABELS)
+    get_property(_probe_ok GLOBAL PROPERTY HKP_PACK_PROBE_OK_product)
+    if(NOT "product" IN_LIST _labels OR NOT _probe_ok)
+        return()
+    endif()
+
+    get_property(_wired GLOBAL PROPERTY HKP_PACK_ARCHES_product)
+    get_property(_shipped GLOBAL PROPERTY HKP_PACK_SHIPPED_ENGINES_product)
+    set(_pairs "")
+    foreach(_arch IN LISTS _wired)
+        _hkp_shipped_engines_for_arch(_engines "${_shipped}" "${_arch}")
+        foreach(_engine IN LISTS _engines)
+            list(APPEND _pairs "${_arch}=${_engine}")
+        endforeach()
+    endforeach()
+    set(${out_known} TRUE PARENT_SCOPE)
+    set(${out_pairs} "${_pairs}" PARENT_SCOPE)
+endfunction()
+
+# ---------------------------------------------------------------------------
 # hkp_gfx950_attention_dense_available(<out>)
 #   hkp_product_ships_engine_for_arch() for hipkernel:Gfx950AttentionDense on gfx950.
 # ---------------------------------------------------------------------------
