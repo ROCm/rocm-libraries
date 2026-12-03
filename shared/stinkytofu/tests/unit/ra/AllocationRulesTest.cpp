@@ -26,7 +26,10 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -115,6 +118,43 @@ AllocationRules earlyClobberOf(const StinkyInstruction* target,
     return AllocationRules({rule});
 }
 
+/// An overlap rule on \p target: it reads source \p late after it starts
+/// writing, and writes its first destination unit over source \p inPlace.
+AllocationRules overlapOf(const StinkyInstruction* target, std::optional<size_t> late,
+                          std::optional<size_t> inPlace = std::nullopt,
+                          RuleStatus status = RuleStatus::Active) {
+    AllocationRule rule;
+    rule.name = "ReadsLate";
+    rule.description = "this instruction reads a source after it starts writing";
+    rule.status = status;
+    rule.limitsOverlap = [target, late, inPlace](const StinkyInstruction& inst,
+                                                 const OperandValues& values,
+                                                 OperandOverlap& overlap) {
+        if (&inst != target) return;
+        if (late.has_value()) {
+            for (const SSAValueID id : values(*late, /*isDest=*/false))
+                overlap.readLate.push_back(id);
+        }
+        if (inPlace.has_value()) {
+            const std::span<const SSAValueID> dest = values(0, /*isDest=*/true);
+            const std::span<const SSAValueID> source = values(*inPlace, /*isDest=*/false);
+            if (!dest.empty() && !source.empty()) overlap.inPlace.emplace_back(dest[0], source[0]);
+        }
+    };
+    return AllocationRules({rule});
+}
+
+/// Does any affinity set name both \p a and \p b?
+bool tiedTogether(const AllocationConstraints& constraints, SSAValueID a, SSAValueID b) {
+    for (const AffinitySet& set : constraints.affinitySets()) {
+        const auto has = [&](SSAValueID id) {
+            return std::find(set.members.begin(), set.members.end(), id) != set.members.end();
+        };
+        if (has(a) && has(b)) return true;
+    }
+    return false;
+}
+
 /// A preference, not a veto: every base is legal, odd ones just cost more.
 AllocationRules prefersEvenBases(RuleStatus status = RuleStatus::Active) {
     AllocationRule rule;
@@ -196,6 +236,7 @@ TEST_F(AllocationRulesTest, KindIsDerivedFromWhichFunctionIsSet) {
     // actually does.
     EXPECT_EQ(evenVBasesOnly().all()[0].kind(), RuleKind::Placement);
     EXPECT_EQ(earlyClobberOf(nullptr).all()[0].kind(), RuleKind::Interference);
+    EXPECT_EQ(overlapOf(nullptr, 0).all()[0].kind(), RuleKind::Overlap);
     EXPECT_EQ(forcedAffinity(1, 2).all()[0].kind(), RuleKind::Offset);
     EXPECT_EQ(prefersEvenBases().all()[0].kind(), RuleKind::Preference);
 }
@@ -553,6 +594,98 @@ TEST_F(AllocationRulesTest, TheVerifierRejectsAnEarlyClobberOverlap) {
     const AllocationVerificationResult checked = verifyAllocation(*func, sharing, strict.context());
     EXPECT_FALSE(checked.ok());
     EXPECT_TRUE(contains(checked.toString(), "overlaps")) << checked.toString();
+}
+
+// ---------------------------------------------------------------------------
+// Overlap rules
+// ---------------------------------------------------------------------------
+
+TEST_F(AllocationRulesTest, ReadingLateMakesOnlyTheNamedSourceOverlapTheDestination) {
+    // Both sources die at the add. An early clobber would make both overlap the
+    // destination; reading src0 late makes src0 overlap it and leaves src1 free
+    // to share.
+    BasicBlock* entry = block("entry");
+    createDsReadB128InBlock(entry, kRaTestArch, 4, 0);
+    StinkyInstruction* add = createVAddInBlock(entry, kRaTestArch, 8, 4, 5);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    const StinkySSAValue* src0 = ssaSourceValue(*add, 0);
+    const StinkySSAValue* src1 = ssaSourceValue(*add, 1);
+    const StinkySSAValue* defined = ssaDefinedValue(*add);
+    ASSERT_NE(src0, nullptr);
+    ASSERT_NE(src1, nullptr);
+    ASSERT_NE(defined, nullptr);
+
+    const SSALiveIntervals base = computeSSALiveIntervals(*func);
+    ASSERT_FALSE(base.overlap(src0->valueId(), defined->valueId()));
+    ASSERT_FALSE(base.overlap(src1->valueId(), defined->valueId()));
+
+    const SSALiveIntervals widened = applyEarlyClobber(*func, base, overlapOf(add, 0));
+    EXPECT_TRUE(widened.overlap(src0->valueId(), defined->valueId()));
+    EXPECT_FALSE(widened.overlap(src1->valueId(), defined->valueId()));
+    EXPECT_EQ(base.toString(), computeSSALiveIntervals(*func).toString());
+}
+
+TEST_F(AllocationRulesTest, AnInPlaceSourceIsTiedToTheDestination) {
+    BasicBlock* entry = block("entry");
+    createDsReadB128InBlock(entry, kRaTestArch, 4, 0);
+    StinkyInstruction* add = createVAddInBlock(entry, kRaTestArch, 8, 4, 5);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    const StinkySSAValue* src1 = ssaSourceValue(*add, 1);
+    const StinkySSAValue* defined = ssaDefinedValue(*add);
+    ASSERT_NE(src1, nullptr);
+    ASSERT_NE(defined, nullptr);
+
+    AllocationSetup setup(*func, RegClassSet::only(RegType::V), {},
+                          overlapOf(add, std::nullopt, /*inPlace=*/1));
+    EXPECT_TRUE(tiedTogether(setup.constraints(), defined->valueId(), src1->valueId()))
+        << setup.constraints().toString();
+    const AllocationResult coloured = colour(setup);
+    EXPECT_EQ(coloured.assignmentOf(defined->valueId()), coloured.assignmentOf(src1->valueId()));
+}
+
+TEST_F(AllocationRulesTest, AnOverlapRuleAtAuditWidensAndTiesNothing) {
+    BasicBlock* entry = block("entry");
+    createDsReadB128InBlock(entry, kRaTestArch, 4, 0);
+    StinkyInstruction* add = createVAddInBlock(entry, kRaTestArch, 8, 4, 5);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    const AllocationRules audit = overlapOf(add, 0, 1, RuleStatus::Audit);
+    EXPECT_FALSE(audit.separates());
+    const SSALiveIntervals base = computeSSALiveIntervals(*func);
+    EXPECT_EQ(applyEarlyClobber(*func, base, audit).toString(), base.toString());
+
+    AllocationSetup plain(*func);
+    AllocationSetup audited(*func, RegClassSet::only(RegType::V), {}, audit);
+    EXPECT_EQ(audited.constraints().affinitySets().size(),
+              plain.constraints().affinitySets().size());
+}
+
+TEST_F(AllocationRulesTest, AuditFindsADestinationOnASourceReadLate) {
+    BasicBlock* entry = block("entry");
+    // v2 = v_add(v2, v1): the producer writes over the source it reads late.
+    StinkyInstruction* add = createVAddInBlock(entry, kRaTestArch, 2, 2, 1);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    const std::vector<std::string> findings = auditRules(
+        *func, createLegacyColoring(*func), overlapOf(add, 0, std::nullopt, RuleStatus::Off));
+    ASSERT_FALSE(findings.empty());
+    EXPECT_TRUE(contains(findings.front(), "ReadsLate")) << findings.front();
+    EXPECT_TRUE(contains(findings.front(), "after it starts writing")) << findings.front();
+    EXPECT_TRUE(auditRules(*func, createLegacyColoring(*func), overlapOf(add, 1)).empty());
+}
+
+TEST_F(AllocationRulesTest, AuditFindsAnInPlaceSourceTheProducerPutElsewhere) {
+    BasicBlock* entry = block("entry");
+    // v3 = v_add(v0, v2), said to write v3 over v2 in place.
+    StinkyInstruction* add = createVAddInBlock(entry, kRaTestArch, 3, 0, 2);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    const std::vector<std::string> findings =
+        auditRules(*func, createLegacyColoring(*func), overlapOf(add, std::nullopt, 1));
+    ASSERT_FALSE(findings.empty());
+    EXPECT_TRUE(contains(findings.front(), "writes it over")) << findings.front();
 }
 
 // ---------------------------------------------------------------------------

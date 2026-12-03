@@ -31,6 +31,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "AllocationTestUtils.hpp"
@@ -55,6 +56,7 @@ bool contains(const std::string& text, const std::string& needle) {
 constexpr const char* kSmemRule = "SmemSelfOverlapUnderXnackReplay";
 constexpr const char* kAlignRule = "ScalarTupleAlignment";
 constexpr const char* kVectorAlignRule = "VectorTupleAlignment";
+constexpr const char* kOverlapRule = "MatrixDestinationOverlap";
 constexpr const char* kWmmaRule = "WmmaAccumulatorReuse";
 constexpr const char* kPinRule = "ProducerPinMatrix";
 constexpr const char* kShapeRule = "ProducerShapeMatrix";
@@ -145,6 +147,13 @@ TEST_F(Gfx1250AllocationRulesTest, DeclaresEveryRuleWithTheRightKind) {
         EXPECT_EQ(align->kind(), RuleKind::Placement) << name;
     }
 
+    // Overlap, not interference: an early clobber of every source would keep
+    // the accumulator off the destination too.
+    const AllocationRule* overlap = findRule(rules, kOverlapRule);
+    ASSERT_NE(overlap, nullptr) << rules.toString();
+    EXPECT_FALSE(overlap->description.empty());
+    EXPECT_EQ(overlap->kind(), RuleKind::Overlap);
+
     const AllocationRule* wmma = findRule(rules, kWmmaRule);
     ASSERT_NE(wmma, nullptr) << rules.toString();
     EXPECT_FALSE(wmma->description.empty());
@@ -187,7 +196,7 @@ TEST_F(Gfx1250AllocationRulesTest, TheThreeMatrixRulesCarryTheRolesMatrixChooses
     EXPECT_EQ(findRule(rules, kPinRule)->role, MatrixRole::Pin);
     EXPECT_EQ(findRule(rules, kShapeRule)->role, MatrixRole::Shape);
     EXPECT_EQ(findRule(rules, kPinAccumulatorRule)->role, MatrixRole::PinAccumulator);
-    for (const char* name : {kSmemRule, kAlignRule, kVectorAlignRule, kWmmaRule}) {
+    for (const char* name : {kSmemRule, kAlignRule, kVectorAlignRule, kOverlapRule, kWmmaRule}) {
         ASSERT_NE(findRule(rules, name), nullptr) << name;
         EXPECT_EQ(findRule(rules, name)->role, MatrixRole::None) << name;
     }
@@ -197,10 +206,11 @@ TEST_F(Gfx1250AllocationRulesTest, TheThreeMatrixRulesCarryTheRolesMatrixChooses
 
 TEST_F(Gfx1250AllocationRulesTest, EveryRuleIsActive) {
     // The SMEM one was promoted after its audit came back silent; both alignment
-    // rows are encoding requirements that were never optional. Demoting any of
-    // them should have to change this line and say why.
+    // rows are encoding requirements that were never optional, and so is the
+    // matrix overlap row. Demoting any of them should have to change this line
+    // and say why.
     const AllocationRules rules = gfx1250Rules(/*xnack=*/true);
-    for (const char* name : {kSmemRule, kAlignRule, kVectorAlignRule, kPinRule}) {
+    for (const char* name : {kSmemRule, kAlignRule, kVectorAlignRule, kOverlapRule, kPinRule}) {
         ASSERT_NE(findRule(rules, name), nullptr) << name;
         EXPECT_EQ(findRule(rules, name)->status, RuleStatus::Active) << name;
     }
@@ -215,8 +225,9 @@ TEST_F(Gfx1250AllocationRulesTest, WithoutXnackReplayOnlyTheGatedRuleGoesInert) 
     EXPECT_EQ(findRule(rules, kSmemRule)->status, RuleStatus::Off);
 
     // Both alignment rows are encoding requirements of every gfx1250 module, so
-    // no capability can switch either off. The pin row is ungated the same way.
-    for (const char* name : {kAlignRule, kVectorAlignRule, kPinRule}) {
+    // no capability can switch either off. The overlap and pin rows are
+    // ungated the same way.
+    for (const char* name : {kAlignRule, kVectorAlignRule, kOverlapRule, kPinRule}) {
         ASSERT_NE(findRule(rules, name), nullptr) << name;
         EXPECT_EQ(findRule(rules, name)->status, RuleStatus::Active) << name;
     }
@@ -589,8 +600,11 @@ AllocationRules gfx1250RulesWithAccumulatorReuse(bool on = true) {
     else
         forced.disable = {kWmmaRule};
     // ProducerPinMatrix would freeze dest at its producer index and so hide the
-    // reuse the rest of this block is about.
+    // reuse the rest of this block is about. MatrixDestinationOverlap would
+    // too: these chains do not accumulate in place, so it keeps each C off
+    // its D.
     forced.disable.push_back(kPinRule);
+    forced.disable.push_back(kOverlapRule);
     rules.force(forced);
     return rules;
 }
@@ -933,8 +947,9 @@ AllocationRules gfx1250RulesWithProducerPin(bool on = true) {
 
 TEST_F(Gfx1250AllocationRulesTest, CompactionKeepsAPinnedMatrixDestinationAtTheProducerRegister) {
     // Dest is defined by the WMMA, so it is free to move. Compaction without the
-    // pin takes v0. The pin is what keeps v[100:107]. The add is not a matrix
-    // instruction, so it stays free to pack.
+    // pin packs A, B and C into v[0:23] and takes v24, the first base clear of
+    // all three, which the WMMA reads late. The pin is what keeps v[100:107].
+    // The add is not a matrix instruction, so it stays free to pack.
     BasicBlock* entry = block("entry");
     StinkyInstruction* wmma = createWmmaBf16(entry, /*dst=*/100, /*a=*/300, /*b=*/320, /*c=*/340);
     StinkyInstruction* add =
@@ -951,7 +966,7 @@ TEST_F(Gfx1250AllocationRulesTest, CompactionKeepsAPinnedMatrixDestinationAtTheP
                         gfx1250RulesWithProducerPin(/*on=*/false));
     Expected<AllocationResult> without = allocator.allocate(off.context());
     ASSERT_TRUE(without.hasValue()) << without.getError();
-    EXPECT_EQ(without->assignmentOf(dest->valueId()).idx, 0u) << without->toString();
+    EXPECT_EQ(without->assignmentOf(dest->valueId()).idx, 24u) << without->toString();
 
     AllocationSetup on(*func, RegClassSet::only(RegType::V), {}, gfx1250RulesWithProducerPin());
     EXPECT_TRUE(on.constraints().isPinned(dest->valueId())) << on.constraints().toString();
@@ -968,14 +983,15 @@ TEST_F(Gfx1250AllocationRulesTest, CompactionKeepsAPinnedMatrixDestinationAtTheP
 
 namespace {
 
-/// The shipped table with \p activate on and ProducerPinMatrix and the
-/// accumulator pairing off, so nothing but the rules named holds a matrix
-/// operand in place.
+/// The shipped table with \p activate on and ProducerPinMatrix, the
+/// accumulator pairing and MatrixDestinationOverlap off, so nothing but the
+/// rules named holds a matrix operand in place. The last ties an in-place
+/// accumulator to its destination.
 AllocationRules gfx1250RulesWith(std::vector<std::string> activate) {
     AllocationRules rules = gfx1250Rules(/*xnack=*/true);
     RuleOverrides forced;
     forced.activate = std::move(activate);
-    forced.disable = {kPinRule, kWmmaRule};
+    forced.disable = {kPinRule, kWmmaRule, kOverlapRule};
     rules.force(forced);
     return rules;
 }
@@ -1154,5 +1170,275 @@ TEST_F(Gfx1250AllocationRulesTest, TheAuditIsSilentOnTheProducerShape) {
 
     const AllocationRules rules = gfx1250RulesWith({kShapeRule, kPinAccumulatorRule});
     const std::vector<std::string> findings = auditRules(*func, createLegacyColoring(*func), rules);
+    EXPECT_TRUE(findings.empty()) << findings.front();
+}
+
+// ---------------------------------------------------------------------------
+// MatrixDestinationOverlap
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// `v_wmma_scale16_f32_16x16x128_f8f6f4 dst, a, b, 0, scaleA, scaleB`, whose
+/// scales are 64-bit VGPR operands with no MSB slot.
+StinkyInstruction* createWmmaScale16(BasicBlock* bb, int dst, int a, int b, int scaleA,
+                                     int scaleB) {
+    AsmIRBuilder builder(*bb, kRaTestArch);
+    StinkyInstruction* wmma =
+        builder.create(getMCIDByUOp(GFX::v_wmma_scale16_f32_16x16x128_f8f6f4, kRaTestArch));
+    wmma->addDestReg(StinkyRegister("v", dst, 8));
+    wmma->addSrcReg(StinkyRegister("v", a, 8));
+    wmma->addSrcReg(StinkyRegister("v", b, 8));
+    wmma->addSrcReg(StinkyRegister(0));
+    wmma->addSrcReg(StinkyRegister("v", scaleA, 2));
+    wmma->addSrcReg(StinkyRegister("v", scaleB, 2));
+    return wmma;
+}
+
+/// `v_swmmac_f32_16x16x64_f16 dst, a, b, index`. The destination is
+/// read-write, so it is also the accumulator, and src2 is the sparse index.
+StinkyInstruction* createSwmmacF16(BasicBlock* bb, int dst, int a, int b, int index) {
+    AsmIRBuilder builder(*bb, kRaTestArch);
+    StinkyInstruction* swmmac =
+        builder.create(getMCIDByUOp(GFX::v_swmmac_f32_16x16x64_f16, kRaTestArch));
+    swmmac->addDestReg(StinkyRegister("v", dst, 8));
+    swmmac->addSrcReg(StinkyRegister("v", a, 8));
+    swmmac->addSrcReg(StinkyRegister("v", b, 16));
+    swmmac->addSrcReg(StinkyRegister("v", index, 1));
+    return swmmac;
+}
+
+/// What the shipped table's overlap rule says of \p inst.
+OperandOverlap overlapOf(const Function& function, const StinkyInstruction& inst) {
+    const OperandGroups groups = operandGroupsOf(inst, function.ssaArena().liftedClasses());
+    const OperandValues values = [&groups](size_t operand, bool isDest) {
+        return groups.at(operand, isDest);
+    };
+    OperandOverlap overlap;
+    gfx1250Rules(/*xnack=*/true).limitsOverlap(inst, values, overlap);
+    return overlap;
+}
+
+/// The value IDs of each listed source operand of \p inst, in operand order.
+std::vector<SSAValueID> sourceIds(const StinkyInstruction& inst, std::vector<size_t> operands) {
+    std::vector<SSAValueID> ids;
+    for (const size_t operand : operands) {
+        for (const StinkySSAValue* value : ssaSourceUnits(inst, operand)) {
+            if (value != nullptr) ids.push_back(value->valueId());
+        }
+    }
+    return ids;
+}
+
+/// The shipped table with ProducerPinMatrix and the accumulator pairing off,
+/// so the overlap rule is the only one holding a matrix operand.
+AllocationRules gfx1250RulesWithOnlyTheOverlapRule(bool on = true) {
+    AllocationRules rules = gfx1250Rules(/*xnack=*/true);
+    RuleOverrides forced;
+    forced.disable = {kPinRule, kWmmaRule};
+    if (!on) forced.disable.push_back(kOverlapRule);
+    rules.force(forced);
+    return rules;
+}
+
+}  // namespace
+
+TEST_F(Gfx1250AllocationRulesTest, AnInPlaceAccumulatorIsTiedAndAAndBAreReadLate) {
+    // The producer writes D over C, as TensileLite does along every chain, so
+    // each unit of D is tied to the unit of C under it. A and B must stay off D.
+    BasicBlock* entry = block("entry");
+    StinkyInstruction* wmma = createWmmaBf16(entry, /*dst=*/100, /*a=*/300, /*b=*/320, /*c=*/100);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    const OperandOverlap overlap = overlapOf(*func, *wmma);
+    EXPECT_EQ(overlap.readLate, sourceIds(*wmma, {0, 1}));
+    const std::vector<SSAValueID> c = sourceIds(*wmma, {2});
+    ASSERT_EQ(c.size(), 8u);
+    ASSERT_EQ(overlap.inPlace.size(), 8u);
+    for (size_t unit = 0; unit < 8; ++unit) {
+        const StinkySSAValue* dest = ssaDefinedValue(*wmma, unit);
+        ASSERT_NE(dest, nullptr) << "unit " << unit;
+        EXPECT_EQ(overlap.inPlace[unit], std::make_pair(dest->valueId(), c[unit]))
+            << "unit " << unit;
+    }
+}
+
+TEST_F(Gfx1250AllocationRulesTest, AnAccumulatorTheProducerKeptApartIsReadLateLikeAAndB) {
+    // C may be all of D or none of it, never part. The producer chose none, so
+    // the allocator is held to that rather than left free to choose part.
+    BasicBlock* entry = block("entry");
+    StinkyInstruction* wmma = createWmmaBf16(entry, /*dst=*/100, /*a=*/300, /*b=*/320, /*c=*/340);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    const OperandOverlap overlap = overlapOf(*func, *wmma);
+    EXPECT_EQ(overlap.readLate, sourceIds(*wmma, {0, 1, 2}));
+    EXPECT_TRUE(overlap.inPlace.empty());
+}
+
+TEST_F(Gfx1250AllocationRulesTest, AWmmaScaleReadsItsScalesLate) {
+    // The scales have no MSB slot, but they are sources like any other, and the
+    // destination may not take them either.
+    BasicBlock* entry = block("entry");
+    StinkyInstruction* wmma = createWmmaScale16(entry, /*dst=*/100, /*a=*/300, /*b=*/320,
+                                                /*scaleA=*/10, /*scaleB=*/12);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    const OperandOverlap overlap = overlapOf(*func, *wmma);
+    EXPECT_EQ(overlap.readLate, sourceIds(*wmma, {0, 1, 3, 4}));
+    EXPECT_EQ(sourceIds(*wmma, {3, 4}).size(), 4u);
+    EXPECT_TRUE(overlap.inPlace.empty());
+}
+
+TEST_F(Gfx1250AllocationRulesTest, ASwmmacReadsItsIndexLateAndTiesNothing) {
+    // src2 of a v_swmmac is the sparse index, not an accumulator: the
+    // accumulator is the read-write destination, which the lift ties itself.
+    BasicBlock* entry = block("entry");
+    StinkyInstruction* swmmac = createSwmmacF16(entry, /*dst=*/100, /*a=*/300, /*b=*/320,
+                                                /*index=*/400);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    const OperandOverlap overlap = overlapOf(*func, *swmmac);
+    EXPECT_EQ(overlap.readLate, sourceIds(*swmmac, {0, 1, 2}));
+    EXPECT_EQ(sourceIds(*swmmac, {2}).size(), 1u);
+    EXPECT_TRUE(overlap.inPlace.empty());
+}
+
+TEST_F(Gfx1250AllocationRulesTest, ASwmmacIndexIsNoAccumulatorToPair) {
+    // The pairing rule finds its accumulator the same way, so it no longer
+    // asks a v_swmmac destination to share the index register.
+    BasicBlock* entry = block("entry");
+    createSwmmacF16(entry, /*dst=*/100, /*a=*/300, /*b=*/320, /*index=*/400);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    AllocationSetup setup(*func, RegClassSet::only(RegType::V), {},
+                          gfx1250RulesWithAccumulatorReuse());
+    EXPECT_TRUE(setup.constraints().preferences().empty()) << setup.constraints().toString();
+}
+
+TEST_F(Gfx1250AllocationRulesTest, WithoutTheRuleCompactionWritesTheDestinationOverA) {
+    // Why the rule exists, stated as a test. A, B and C are packed into
+    // v[0:23] and all die at the WMMA, so half-open ranges let the destination
+    // start on v0, over A, which the WMMA may still be reading.
+    BasicBlock* entry = block("entry");
+    StinkyInstruction* wmma = createWmmaBf16(entry, /*dst=*/100, /*a=*/300, /*b=*/320, /*c=*/340);
+    createVAddInBlock(entry, kRaTestArch, /*dest=*/40, /*src0=*/100, /*src1=*/101);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    const StinkySSAValue* dest = ssaDefinedValue(*wmma, 0);
+    const std::vector<StinkySSAValue*> a = ssaSourceUnits(*wmma, 0);
+    ASSERT_NE(dest, nullptr);
+    ASSERT_EQ(a.size(), 8u);
+    CompactingGreedyAllocator allocator;
+
+    AllocationSetup off(*func, RegClassSet::only(RegType::V), {},
+                        gfx1250RulesWithOnlyTheOverlapRule(/*on=*/false));
+    Expected<AllocationResult> without = allocator.allocate(off.context());
+    ASSERT_TRUE(without.hasValue()) << without.getError();
+    EXPECT_EQ(without->assignmentOf(dest->valueId()), without->assignmentOf(a[0]->valueId()))
+        << "if this stops overlapping, the rule may have become redundant";
+
+    AllocationSetup on(*func, RegClassSet::only(RegType::V), {},
+                       gfx1250RulesWithOnlyTheOverlapRule());
+    Expected<AllocationResult> with = allocator.allocate(on.context());
+    ASSERT_TRUE(with.hasValue()) << with.getError();
+    EXPECT_TRUE(verifyAllocation(*func, *with, on.context()).ok());
+    EXPECT_EQ(with->assignmentOf(dest->valueId()).idx, 24u) << with->toString();
+}
+
+TEST_F(Gfx1250AllocationRulesTest, TheOverlapRuleKeepsAnInPlaceChainOnOneTuple) {
+    // The ties are what keep D from landing part way over C. Along a chain they
+    // hold it on one tuple, as ProducerShapeMatrix does, while compaction still
+    // chooses which.
+    BasicBlock* entry = block("entry");
+    std::vector<StinkyInstruction*> chain;
+    buildCompetedInPlaceChain(entry, chain);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    const std::vector<StinkySSAValue*> head = ssaSourceUnits(*chain.front(), 2);
+    ASSERT_EQ(head.size(), 8u);
+    ASSERT_NE(head[0], nullptr);
+    CompactingGreedyAllocator allocator;
+
+    AllocationSetup on(*func, RegClassSet::only(RegType::V), {},
+                       gfx1250RulesWithOnlyTheOverlapRule());
+    Expected<AllocationResult> coloured = allocator.allocate(on.context());
+    ASSERT_TRUE(coloured.hasValue()) << coloured.getError();
+    EXPECT_TRUE(verifyAllocation(*func, *coloured, on.context()).ok());
+    EXPECT_EQ(basesUsedBy(*coloured, head[0], chain), 1u) << coloured->toString();
+    EXPECT_NE(coloured->assignmentOf(head[0]->valueId()).idx, 100u) << coloured->toString();
+}
+
+TEST_F(Gfx1250AllocationRulesTest, TheVerifierRefusesADestinationOnASourceItReadsLate) {
+    BasicBlock* entry = block("entry");
+    StinkyInstruction* wmma = createWmmaBf16(entry, /*dst=*/100, /*a=*/300, /*b=*/320, /*c=*/100);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    const std::vector<StinkySSAValue*> a = ssaSourceUnits(*wmma, 0);
+    ASSERT_EQ(a.size(), 8u);
+    AllocationResult onA = createLegacyColoring(*func);
+    for (size_t unit = 0; unit < 8; ++unit) {
+        const StinkySSAValue* dest = ssaDefinedValue(*wmma, unit);
+        ASSERT_NE(dest, nullptr);
+        onA.assign(dest->valueId(), onA.assignmentOf(a[unit]->valueId()));
+    }
+
+    AllocationSetup off(*func, RegClassSet::only(RegType::V), {},
+                        gfx1250RulesWithOnlyTheOverlapRule(/*on=*/false));
+    EXPECT_TRUE(verifyAllocation(*func, onA, off.context()).ok());
+
+    AllocationSetup on(*func, RegClassSet::only(RegType::V), {},
+                       gfx1250RulesWithOnlyTheOverlapRule());
+    const AllocationVerificationResult checked = verifyAllocation(*func, onA, on.context());
+    EXPECT_FALSE(checked.ok());
+    EXPECT_TRUE(contains(checked.toString(), "overlaps")) << checked.toString();
+}
+
+TEST_F(Gfx1250AllocationRulesTest, TheVerifierRefusesADestinationPartWayOverItsAccumulator) {
+    // Two units up: D's first six units sit on C's last six. Legal registers,
+    // no range overlap, and still what the hardware forbids.
+    BasicBlock* entry = block("entry");
+    StinkyInstruction* wmma = createWmmaBf16(entry, /*dst=*/100, /*a=*/300, /*b=*/320, /*c=*/100);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    AllocationResult shifted = createLegacyColoring(*func);
+    for (size_t unit = 0; unit < 8; ++unit) {
+        const StinkySSAValue* dest = ssaDefinedValue(*wmma, unit);
+        ASSERT_NE(dest, nullptr);
+        shifted.assign(dest->valueId(),
+                       RegKey{RegType::V, 102 + static_cast<uint32_t>(unit), RegHalf::NONE});
+    }
+
+    AllocationSetup off(*func, RegClassSet::only(RegType::V), {},
+                        gfx1250RulesWithOnlyTheOverlapRule(/*on=*/false));
+    EXPECT_TRUE(verifyAllocation(*func, shifted, off.context()).ok());
+
+    AllocationSetup on(*func, RegClassSet::only(RegType::V), {},
+                       gfx1250RulesWithOnlyTheOverlapRule());
+    const AllocationVerificationResult checked = verifyAllocation(*func, shifted, on.context());
+    EXPECT_FALSE(checked.ok());
+    EXPECT_TRUE(contains(checked.toString(), "must share one colour")) << checked.toString();
+}
+
+TEST_F(Gfx1250AllocationRulesTest, TheAuditFindsAProducerThatWritesDOverA) {
+    BasicBlock* entry = block("entry");
+    createWmmaBf16(entry, /*dst=*/300, /*a=*/300, /*b=*/320, /*c=*/340);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    const std::vector<std::string> findings =
+        auditRules(*func, createLegacyColoring(*func), gfx1250RulesWithOnlyTheOverlapRule());
+    ASSERT_FALSE(findings.empty());
+    EXPECT_TRUE(contains(findings.front(), kOverlapRule)) << findings.front();
+    EXPECT_TRUE(contains(findings.front(), "after it starts writing")) << findings.front();
+}
+
+TEST_F(Gfx1250AllocationRulesTest, TheAuditIsSilentOnAnInPlaceChain) {
+    // What lets the rule ship Active: the producer's own colouring keeps it.
+    BasicBlock* entry = block("entry");
+    std::vector<StinkyInstruction*> chain;
+    buildCompetedInPlaceChain(entry, chain);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    const std::vector<std::string> findings =
+        auditRules(*func, createLegacyColoring(*func), gfx1250RulesWithOnlyTheOverlapRule());
     EXPECT_TRUE(findings.empty()) << findings.front();
 }

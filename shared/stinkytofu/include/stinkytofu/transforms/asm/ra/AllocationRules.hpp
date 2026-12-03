@@ -30,6 +30,8 @@
 //
 //   forbidsBase    a value may not sit at some index         (hard)
 //   clobbersEarly  an instruction writes before it reads     (hard)
+//   limitsOverlap  some sources outlive the write, one may   (hard)
+//                  be written over in place
 //   addRelations   two values sit at a fixed offset          (hard)
 //   pinToProducer  a value keeps the producer's register     (hard)
 //   baseCost       an index is legal but worse               (soft)
@@ -50,6 +52,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "stinkytofu/Export.hpp"
@@ -88,6 +91,7 @@ enum class RuleKind : uint8_t {
     Empty,         ///< Nothing filled in; the rule does nothing.
     Placement,     ///< forbidsBase
     Interference,  ///< clobbersEarly
+    Overlap,       ///< limitsOverlap
     Offset,        ///< addRelations
     Pin,           ///< pinToProducer
     Preference,    ///< baseCost
@@ -105,9 +109,20 @@ enum class MatrixRole : uint8_t {
     PinAccumulator,  ///< The accumulators keep the producer's registers; A and B do not.
 };
 
+/// How one instruction's destinations may share registers with its sources,
+/// as an LLVM operand constraint string says it with `@earlyclobber` and a tie.
+struct OperandOverlap {
+    /// Sources the instruction may still read after it starts writing. None may
+    /// share a register with any destination of the instruction.
+    std::vector<SSAValueID> readLate;
+    /// Destination units paired with the source unit each one writes over in
+    /// place. The two must share a register.
+    std::vector<std::pair<SSAValueID, SSAValueID>> inPlace;
+};
+
 /// One architecture rule.
 ///
-/// Fill in exactly one of the six functions. A rule that is both a veto and a
+/// Fill in exactly one of the seven functions. A rule that is both a veto and a
 /// price would be invisible to diagnostics and to the lifecycle, so the table
 /// rejects it.
 struct AllocationRule {
@@ -133,6 +148,19 @@ struct AllocationRule {
     /// Does \p inst write its results before it has finished reading its
     /// sources? Its destinations then conflict with the sources dying there.
     std::function<bool(const StinkyInstruction& inst)> clobbersEarly;
+
+    /// Say which sources of \p inst it still reads after it starts writing, and
+    /// which destination units it writes over a source in place. \p values is
+    /// the same helper pairing uses.
+    ///
+    /// clobbersEarly for chosen sources. That one makes every source dying at
+    /// \p inst conflict with its destinations; this names the ones that do, so
+    /// a source the instruction overwrites unit for unit, like an accumulator,
+    /// can still share the destination's registers. Such a source is tied to
+    /// them, since sharing only some of them is what the hardware forbids.
+    std::function<void(const StinkyInstruction& inst, const OperandValues& values,
+                       OperandOverlap& overlap)>
+        limitsOverlap;
 
     /// Append the offset relations this architecture requires. These reach
     /// OffsetUnion and the verifier by exactly the path an IR-derived relation
@@ -237,6 +265,10 @@ class AllocationRules {
     /// First Active rule under which \p inst clobbers early; nullptr when none.
     const AllocationRule* clobbersEarly(const StinkyInstruction& inst) const;
 
+    /// Append what every Active overlap rule says of \p inst.
+    void limitsOverlap(const StinkyInstruction& inst, const OperandValues& values,
+                       OperandOverlap& overlap) const;
+
     /// Append the relations every Active rule requires.
     void addRelations(const Function& function, std::vector<TupleRun>& tupleRuns,
                       std::vector<AffinitySet>& affinitySets) const;
@@ -270,6 +302,12 @@ class AllocationRules {
     /// AllocationConstraints::build() can skip the walk on a chip with none.
     bool pins() const {
         return pins_;
+    }
+
+    /// True when any Active rule limits how an instruction's destinations
+    /// overlap its sources, so the walks that apply it can be skipped.
+    bool separates() const {
+        return separates_;
     }
 
     /// Names \p overrides asks to activate and to disable at once. Refused for
@@ -314,21 +352,26 @@ class AllocationRules {
     bool prices_ = false;
     bool pairs_ = false;
     bool pins_ = false;
+    bool separates_ = false;
 };
 
 /// "off", "audit" or "active".
 STINKYTOFU_EXPORT const char* ruleStatusName(RuleStatus status);
 
-/// "placement", "interference", "offset", "pin", "preference", "pairing" or "empty".
+/// "placement", "interference", "overlap", "offset", "pin", "preference",
+/// "pairing" or "empty".
 STINKYTOFU_EXPORT const char* ruleKindName(RuleKind kind);
 
 /// \p base with every early-clobber destination made live from its
 /// instruction's 'u' point, so it overlaps the sources dying there and
-/// PhysRegMatrix refuses to share a register between them.
+/// PhysRegMatrix refuses to share a register between them; and with every
+/// source an overlap rule says is read late made live at its instruction's
+/// 'd' point, so it overlaps that instruction's destinations the same way.
 ///
-/// Returns \p base unchanged when no clobbersEarly rule is Active. Build this
-/// beside the pure intervals rather than in place of them: widening raises peak
-/// pressure, and the shadow report presents that as a property of the program.
+/// Returns \p base unchanged when no clobbersEarly or limitsOverlap rule is
+/// Active. Build this beside the pure intervals rather than in place of them:
+/// widening raises peak pressure, and the shadow report presents that as a
+/// property of the program.
 STINKYTOFU_EXPORT SSALiveIntervals applyEarlyClobber(const Function& function,
                                                      const SSALiveIntervals& base,
                                                      const AllocationRules& rules);

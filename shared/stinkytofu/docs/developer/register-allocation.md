@@ -108,7 +108,7 @@ Everything but `function` is rebuilt on each call, in this order — `constraint
 | `target` | `AsmTargetRegisters::forFunction(function)` |
 | `constraints` | `AllocationConstraints::build(function, target, rules)` |
 | `loops` | `detectLoops(function)` |
-| allocator / verifier intervals | `applyEarlyClobber(function, intervals, rules)` — identical until a `clobbersEarly` rule is Active |
+| allocator / verifier intervals | `applyEarlyClobber(function, intervals, rules)` — identical until a `clobbersEarly` or `limitsOverlap` rule is Active |
 | `scope` | `AllocationScope::wholeFunction`, or `upTo` when `regionEnd` is set, over the allocator intervals |
 
 A policy decides two things: which value to colour next, and which candidate to take when the first is occupied. It does not derive legality from operands, does not verify, and does not apply. It also never learns which chip it is running on: it queries `context.rules`, and that is what keeps every present and future policy subject to whatever table applies. Section 14 is the rules themselves.
@@ -505,7 +505,7 @@ Only allocatable classes have storage. EXEC, VCC, SCC, M0, literals, and memtoke
 
 The matrix is a utility rather than part of the interface: a linear-scan or graph-colouring policy may want a different structure and should not pay for this one.
 
-When a `clobbersEarly` rule is Active, the allocator and the verifier see the widened ranges from `applyEarlyClobber`, so `available()` refuses the reuse the rule forbids without the matrix knowing what a rule is.
+When a `clobbersEarly` or `limitsOverlap` rule is Active, the allocator and the verifier see the widened ranges from `applyEarlyClobber`, so `available()` refuses the reuse the rule forbids without the matrix knowing what a rule is.
 
 ## 7. Target registers
 
@@ -1125,7 +1125,7 @@ The kernel name records only the mode: no tag for mode 0, so a kernel that does 
 | `LiveRegMatrix` | `PhysRegMatrix` |
 | `TargetRegisterInfo` subclass per target | `AsmTargetRegisters` for the file, plus one `AllocationRules` table per triple |
 | `TargetSubtargetInfo` feature bits | `AsmCapsConfig`, the rules factory argument |
-| `MCOI::EARLY_CLOBBER` / `MCOI::TIED_TO` | `clobbersEarly` / `addRelations`. LLVM puts both on the operand; this IR has no operand flags, so both are derived from `InstFlag` plus operand shape |
+| `MCOI::EARLY_CLOBBER` / `MCOI::TIED_TO` | `clobbersEarly` / `addRelations`, or `limitsOverlap` for both at once, as a WMMA's `"@earlyclobber $vdst,$vdst = $src2"` says. LLVM puts both on the operand; this IR has no operand flags, so both are derived from `InstFlag` plus operand shape |
 | `SlotIndex::Slot_EarlyClobber` | the widening in `applyEarlyClobber` (section 14.4). LLVM has 4 sub-slots, this has 2 |
 | `TRI::getCostPerUse`, `AllocationOrder` | `baseCost`, honoured in `Greedy::pickBase` |
 | `VirtRegMap` | `AllocationResult` |
@@ -1165,12 +1165,13 @@ Which function follows from what the hardware fact is *about*:
 |---|---|---|
 | `forbidsBase` | which indexes are legal for a value | hard |
 | `clobbersEarly` | an instruction writes before it finishes reading | hard |
+| `limitsOverlap` | an instruction reads some sources after it starts writing, and may write over another in place | hard |
 | `addRelations` | two values must sit a fixed distance apart | hard |
 | `pinToProducer` | a value must keep the register the producer assigned | hard |
 | `baseCost` | an index is legal but worse | soft |
 | `addPreferences` | two values would rather share a register | soft |
 
-Reads like a register rule but is really about *when* an instruction reads versus writes? `clobbersEarly`. A fixed displacement two values *must* keep? `addRelations`. An operand that must sit on the producer's own register? `pinToProducer`. A sharing the chip would merely *like*? `addPreferences`. Otherwise it is about which indexes are acceptable, and the only question left is whether a bad one is illegal (`forbidsBase`) or merely slow (`baseCost`).
+Reads like a register rule but is really about *when* an instruction reads versus writes? `clobbersEarly`, or `limitsOverlap` when only some sources are read late, or one may be shared all at once but not in part. A fixed displacement two values *must* keep? `addRelations`. An operand that must sit on the producer's own register? `pinToProducer`. A sharing the chip would merely *like*? `addPreferences`. Otherwise it is about which indexes are acceptable, and the only question left is whether a bad one is illegal (`forbidsBase`) or merely slow (`baseCost`).
 
 `addPreferences` is the one row that needs a second function. It collects the pairs, and `satisfiedBy` judges them:
 
@@ -1200,7 +1201,7 @@ A rule that is one way of placing matrix operands also sets `role`: `MatrixRole:
 
 Each preference carries a `benefit`, and that number must never be negative: `pickBase` stops scanning as soon as a base costs nothing, which is only sound while penalties cannot go below zero.
 
-Then hand the table to the registry from a per-arch TU. Nothing else changes for a new *row*: no policy is edited, no allocator learns the rule exists. A new *kind* is the exception — `pinToProducer` is one, and it is the hook that lets a row name an absolute producer index.
+Then hand the table to the registry from a per-arch TU. Nothing else changes for a new *row*: no policy is edited, no allocator learns the rule exists. A new *kind* is the exception — `pinToProducer` is one, and it is the hook that lets a row name an absolute producer index; `limitsOverlap` is another, which says of one instruction what `clobbersEarly` and `addRelations` can only say apart.
 
 ```cpp
 // src/transforms/asm/ra/target/<Arch>AllocationRules.cpp
@@ -1265,6 +1266,7 @@ Each already had exactly one honouring site and one checking site:
 | `forbidsBase` | `Greedy::reachableAt()` | the per-value loop in `verifyAllocation` |
 | `addRelations` | `OffsetUnion` in `Greedy::buildBlocks()` | the `tupleRuns()` / `affinitySets()` loops in `verifyAllocation` |
 | `clobbersEarly` | `PhysRegMatrix::available()`, via widened ranges | the overlap check inside the per-value loop |
+| `limitsOverlap` | `PhysRegMatrix::available()`, via widened ranges, and `OffsetUnion` for its ties | the overlap check inside the per-value loop, and the `affinitySets()` loop |
 | `pinToProducer` | `AllocationConstraints::build()` → `isPinned()` | the pin check in `verifyAllocation`, and `Greedy::pinReasonOf()` |
 | `baseCost` | `Greedy::pickBase()` | **nothing** — paying a price is legal |
 | `addPreferences` | `Greedy::foldPairs()` and `Greedy::pickBase()` | **nothing** — an unmet wish is legal |
@@ -1282,6 +1284,8 @@ flowchart TD
     table -->|"addRelations"| cons["AllocationConstraints::build"] --> offs["OffsetUnion"]
     table -->|"pinToProducer"| cons
     table -->|"clobbersEarly"| adj["applyEarlyClobber"] --> mat["PhysRegMatrix::available"]
+    table -->|"limitsOverlap: read late"| adj
+    table -->|"limitsOverlap: in place"| cons
 
     place --> ver{"verifyAllocation"}
     offs --> ver
@@ -1301,7 +1305,7 @@ The dotted edge into the verifier is the whole difference between hard and soft:
 
 `reachableAt()` is the single funnel every candidate base passes through — placement, eviction, and hint-following all reach it — so one call subjects all three to the rule. `checkFeasible()` also consults it, so a block that can never be placed names the rule instead of exhausting every base.
 
-**`addRelations` goes through `build()`.** The architecture contributes through `AllocationConstraints::build()`, which calls every Active rule with its own private vectors just before returning. `tupleRuns()` and `affinitySets()` stay the only vocabulary, and the object stays immutable once built. `addRelations` holds only equalities. A disequality — "these two must differ" — is what `clobbersEarly` is for. `OffsetUnion::relate()` already reports a contradiction, so a rule that conflicts with an operand's own requirement produces a named error.
+**`addRelations` goes through `build()`.** The architecture contributes through `AllocationConstraints::build()`, which calls every Active rule with its own private vectors just before returning. `tupleRuns()` and `affinitySets()` stay the only vocabulary, and the object stays immutable once built. `addRelations` holds only equalities. A disequality — "these two must differ" — is what `clobbersEarly` is for, or `limitsOverlap` for chosen sources. `OffsetUnion::relate()` already reports a contradiction, so a rule that conflicts with an operand's own requirement produces a named error. The ties `limitsOverlap` names reach the same vectors there, one `AffinitySet` per pair of units.
 
 **`pinToProducer` also goes through `build()`.** It sets `isPinned()` on the values it names, so `hintFor()` is a requirement. Live-ins already used that bit; a rule pin is the same obligation for a defined value. `Greedy::pinReasonOf()` reads the reason (`"a function live-in"` or the rule name) and places those blocks first at their hint, even under `greedy-compact`. The verifier checks the assignment against the hint and names the reason. A value with no recorded register is skipped rather than pinned into a hole.
 
@@ -1318,6 +1322,8 @@ The only newly-conflicting values are those dying at `I`. That is the definition
 Two sets of ranges, on purpose. `applyEarlyClobber` derives a second set beside the pure one; the allocator, the scope, and the verifier read the widened ranges, while the shadow report reads the pure ones. Widening raises peak pressure, and the report presents that as the program's pressure floor, so a rule-adjusted peak would report a floor the program does not have. `SSALiveIntervals::withEarlierStarts` takes value/slot pairs and knows nothing about rules. Widening is monotone — a value already live by its override slot is untouched.
 
 This is a modelling shortcut with a stated expiry. Widening asserts something false about liveness (the destination is not readable at the `u` point) in order to get the right answer about interference, and it works only because range overlap *is* the interference model. If a real conflict relation ever appears, early clobber belongs there and this widening should be deleted. A required tie that contradicts early clobber is a rule-authoring error: `addRelations` demands they share while `clobbersEarly` demands they do not, and the colouring is refused.
+
+**`limitsOverlap` widens a source instead.** Early clobber cannot single out one source: every source dying at `I` ends at the same point, so a destination starting earlier overlaps them all. A source `limitsOverlap` reads late is made live at `I`'s `d` point instead, with `SSALiveIntervals::withLiveAt`, which conflicts it with every destination `I` writes there and with nothing else, since a value live across `I` already overlapped it at the `u` point. A source the rule names as written over in place is left alone and tied to its destination unit instead, which is how a WMMA's C may be all of D but no part of it. The widening goes into the same second set of ranges, and the ties into `affinitySets()`.
 
 **`baseCost` is consulted in one place**, `Greedy::pickBase()`, shared by placement and eviction. [The greedy allocator](register-allocation-GreedyAllocator.md) section 5.1 is that site. A hint still wins outright when it is available and hints are on. Costs from several Active rules simply sum.
 
@@ -1363,6 +1369,18 @@ Ungated, for the same reason as its scalar sibling: it is a property of the inst
 
 The row was added after enabling VGPR lifting, and its absence is worth remembering as a category of bug rather than a one-off. `Gfx1250Backend` lifted SGPRs alone for as long as this table had only scalar rows, so every allocated multi-DWORD range was covered by the one rule that existed. Widening the lift scope to `RegType::V` moved allocation into a class the table said nothing about, and because the verifier reads the same table as the allocator, both agreed there was nothing to check and a `v[3:10]` WMMA destination reached the assembler. See `st_register_allocation.md`, "Multi-DWORD VGPR ranges were placed at odd bases". `tests/filecheck/allocation_rule_vector_alignment.stir` pins the fixed colouring.
 
+#### `MatrixDestinationOverlap` — overlap, `Active` always
+
+LLVM's `VOP3PInstructions.td` states it: "Matrices A and B cannot overlap with D. C cannot partially overlap with D, but it is OK for them to be the same." A matrix instruction reads its sources over several passes while it writes D, so a register both name could be read after it was written. LLVM keeps it with `@earlyclobber $vdst`, and ties D to C (`$vdst = $src2`) where C dies at the instruction.
+
+**Why `limitsOverlap` and not `clobbersEarly`.** An early clobber of every source would keep C off D too, and so forbid the in-place accumulation every chain runs on. The rule reads every VGPR source but C late: A, B, the scales of a `v_wmma_scale`, and the index of a `v_swmmac`. C may be all of D, unit for unit, or none of it, and the allocator can only be told one of the two, so the producer chooses: a C it wrote D over is tied to D unit by unit, and any other C is read late like A and B. A `v_swmmac` leaves nothing to choose, since its destination is read-write and the lift already ties the value it reads there to the one it writes. Its src2 is the index, so the accumulator operand is found the same way for `WmmaAccumulatorReuse`, which no longer asks a `v_swmmac` destination to share the index register.
+
+Ungated: it is true of every gfx1250 module. It ships `Active` because the producer's colouring keeps it: in the five gfx1250 `maf` kernels, every WMMA whose C is a register writes D over it, and none writes D over A or B. What it prevents is what colourings without `ProducerPinMatrix` did before it: 13 of the 125 configurations of [live-range splitting](register-allocation-live-range-splitting.md), section 3.10, all of them without the pin, wrote a destination over A or B 132 times and part way over C 31 times. No colouring with the pin, or under a kernel's defaults, did either.
+
+What it changes, measured through TensileLite. Under a kernel's defaults, the 33 gfx1250 perf YAMLs build as they did, each kernel coloured on its first attempt; the widening lengthens A's and B's ranges by one point, which moves some other values, and five of the 32 kernels end 4 to 8 VGPRs lower, at the same occupancy. Of the 125 `maf` configurations, only those without the pin change outcome, and only for the better: the ties keep their accumulator chains whole, so three that needed splitting and six that needed a bank choice colour without, and none of the 66,688 WMMAs they build writes D over a source. The five kernels it moved under the defaults, and every configuration without the pin whose outcome it changed, validate on the GPU over 1024 elements.
+
+While it is Active, `WmmaAccumulatorReuse` adds nothing: an in-place pair is tied, and any other C is kept off D. `tests/filecheck/allocation_rule_matrix_destination_overlap_test.stir` is the end-to-end check, and its comment shows the colouring it prevents.
+
 #### `ProducerPinMatrix` — pin, `Active`
 
 VGPR operands of a matrix instruction keep the registers the producer assigned. Compaction otherwise packs dest and sources, which changes the packed `s_set_vgpr_msb` word those instructions need.
@@ -1402,7 +1420,7 @@ It is meant to run with `ProducerShapeMatrix`, which keeps each A and B tile tog
 
 The `pref[...]` breakdown splits the unmet pairings into two kinds, because the bare ratio does not say whether the remaining ones were ever available. **Blocked** means a third value held the register in both directions, so the wish was impossible. **Missed** means a register was free and placement simply did not take it, which is an ordering problem and therefore the part worth working on.
 
-### 14.7. What the six functions cannot say
+### 14.7. What the seven functions cannot say
 
 - **Pairwise facts as a hard rule.** A rule relating two *different* instructions' operands — which is what a hazard pass's group rules are — is not one instruction's timing, so `clobbersEarly` cannot express it. `addPreferences` relates two values but only as a wish, and only within one instruction. Real pairwise *exclusion* needs two-phase placement, because a partner may be unplaced when the pair needs checking.
 - **Pairings across instructions.** `addPreferences` is handed one instruction with its operands resolved, so a wish spanning two of them has no hook.

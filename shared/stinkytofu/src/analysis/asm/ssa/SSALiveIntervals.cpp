@@ -560,6 +560,31 @@ SSALiveIntervals SSALiveIntervals::withEarlierStarts(
     return adjusted;
 }
 
+SSALiveIntervals SSALiveIntervals::withLiveAt(
+    const SSALiveIntervals& base, std::span<const std::pair<SSAValueID, SlotIndex>> liveAt) {
+    SSALiveIntervals adjusted = base;
+    if (liveAt.empty()) return adjusted;
+
+    bool changed = false;
+    for (const auto& [id, slot] : liveAt) {
+        if (id == kInvalidSSAValueID || id >= adjusted.byValue_.size()) continue;
+        const LiveRange& range = adjusted.byValue_[id];
+        if (range.empty() || range.covers(slot)) continue;
+
+        LiveRange widened;
+        for (const LiveSegment& segment : range.segments()) {
+            widened.addSegment(segment.start, segment.end);
+        }
+        widened.addSegment(slot, slot + 1);
+        widened.finalize();
+        adjusted.byValue_[id] = std::move(widened);
+        changed = true;
+    }
+
+    if (changed) adjusted.recomputePeakPressure();
+    return adjusted;
+}
+
 SSALiveIntervals computeSSALiveIntervals(const Function& function) {
     return SSALiveIntervalsBuilder::build(function, postOrderBlocks(function));
 }

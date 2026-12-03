@@ -424,15 +424,27 @@ AllocationConstraints AllocationConstraints::build(const Function& function,
                                        constraints.unreadPartialWrites_);
             collectBankReachableCeilings(*instruction, groups, constraints.maxIndexByValue_);
 
-            // Soft pairings and producer pins, per instruction because that is
-            // where an operand means anything. Skipped entirely on a chip with
-            // neither, so nothing here costs a std::function on the common path.
-            if (rules.pairs() || rules.pins()) {
+            // Soft pairings, producer pins and in-place ties, per instruction
+            // because that is where an operand means anything. Skipped entirely
+            // on a chip with none, so nothing here costs a std::function on the
+            // common path.
+            if (rules.pairs() || rules.pins() || rules.separates()) {
                 const OperandValues values = [&groups](size_t operand, bool isDest) {
                     return groups.at(operand, isDest);
                 };
                 if (rules.pairs())
                     rules.addPreferences(*instruction, values, constraints.preferences_);
+                if (rules.separates()) {
+                    // The half of an overlap rule that is an equality. The
+                    // sources it reads late are applyEarlyClobber's.
+                    OperandOverlap overlap;
+                    rules.limitsOverlap(*instruction, values, overlap);
+                    for (const auto& [dest, source] : overlap.inPlace) {
+                        if (dest == kInvalidSSAValueID || source == kInvalidSSAValueID) continue;
+                        constraints.affinitySets_.push_back(
+                            AffinitySet{{std::min(dest, source), std::max(dest, source)}});
+                    }
+                }
                 if (rules.pins()) {
                     // Tagged here rather than by the rule, so a rule cannot name
                     // the wrong row and have its pins reported as somebody else's.
