@@ -34,7 +34,7 @@ from ..Component import LraTileAssignment, LraTileProperties, LocalRead
 from ..Common import roundUp, log2, ceilDivide
 from ..Common.DataType import DataType
 from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxLraFreeShift, mxSegmentSplit
-from ..SolutionStructs.segment_interleave import wave_tile_span
+from ..SolutionStructs.segment_interleave import num_components as segNumComponents, wave_tile_span
 from ..Common.LdsReadPlan import local_read_input_per_thread
 from dataclasses import dataclass
 
@@ -871,7 +871,7 @@ class LraTileAssignmentMFMA(LraTileAssignment):
         else:
             dividedForBlkId  = (matrixInstTO * kernel["MatrixInstBN"]) if (tile01 == 0) else matrixInstTO
         dividedForWaveId = waveWidth if (tile01 == 0) else (waveWidth * kernel["MIWaveGroup"][0])
-        contiguousA = kernel.get("WaveTileContiguousA", False) and tc in ("A", "MXSA")
+        contiguousA = kernel.get("_WaveTileContiguousA", False) and tc in ("A", "MXSA")
         vectorWidth      = 1 if enableLDSTr or contiguousA else kernel["VectorWidth%s"%tc]
         if isDTVAB:
             if tP["tlu"]:
@@ -960,7 +960,7 @@ class LraTileAssignmentMFMA(LraTileAssignment):
                 (tc == "A" and not _segOff.get("aBaseline", False)) or
                 (tc == "B" and not _segOff.get("bBaseline", False)))
         if segILActive:
-            _compCols  = kernel["MacroTile%u" % tile01] // (kernel["NumWaves"] // 2)
+            _compCols  = kernel["MacroTile%u" % tile01] // segNumComponents(kernel)
             segILWaveSpansComp = contiguousA or wave_tile_span(kernel, tc, vectorWidth) >= _compCols
             # portSplitA (VWA==WaveTileA/2): the A0->A1 segment jump is carried on the wave stride, so force it on.
             if tc == "A" and _segOff.get("portSplitA", False):
@@ -1127,7 +1127,7 @@ class LraTileAssignmentMFMA(LraTileAssignment):
                     "7. wave offset in M dimen: wtid0 = wtid / num1DWaves(%u)" % num1DWaves))
                 _segPacked = kernel.get("LDSSegmentInterleave") == 1 \
                     and kernel["LDSSegInterleaveOffsets"].get("footprintPacked") and segILActive
-                _segWavesPerComp = (num1DWaves // (kernel["NumWaves"] // 2)) if _segPacked else 1
+                _segWavesPerComp = (num1DWaves // segNumComponents(kernel)) if _segPacked else 1
                 if _segPacked and _segWavesPerComp > 1:
                     # [4,1]/[1,4]: wtid0 = segment jump + within-comp offset. portSplit jumps on the
                     # read port (wtid0 & 1), otherwise on the component (wtid0 // 2). wavesPerComp == 2.
