@@ -20,7 +20,8 @@ namespace jitkc
 
 using json = nlohmann::json;
 
-// cmake/build_id.cmake: the git commit of the source tree (+ "-dirty"), "unknown", or -DJITKC_BUILD_ID.
+// cmake/build_id.cmake: -DJITKC_BUILD_ID, the git commit of the source tree (+ "-dirty"), or "src-" and a
+// hash of the compiler's sources (a source archive).
 extern const char* const BUILD_ID_SUFFIX;
 
 // Part of every content key (and of the worker handshake): a compiler built from other sources gives

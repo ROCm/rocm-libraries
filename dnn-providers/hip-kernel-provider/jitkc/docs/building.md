@@ -153,6 +153,21 @@ The hip kernel provider builds jitkc when configured with `-DHIPKERNELPROVIDER_E
 (which needs `-DHIPDNN_ENABLE_KERNEL_INGESTOR=ON`), with `JITKC_BUILD_TESTS` off, so neither kernel tree is built.
 The provider ships `jitkc-worker` beside its plugin. See [hipDNN integration](hipdnn-integration.md).
 
+## Build id
+
+Every artifact key and the worker handshake carry the compiler's build id. Configure prints it
+(`-- jitkc build id: ...`) and picks the first of these that applies:
+
+1. `-DJITKC_BUILD_ID=<id>`: packagers, for example a release version or the commit a source archive was made from.
+2. A git checkout: the last commit that touched the jitkc tree (12 hex digits). The id gets `-dirty` when tracked
+   files under it differ from that commit. Commits elsewhere in the repository do not change the id.
+3. No git, or a tree outside a checkout (a source archive): `src-` and 12 hex digits of a SHA-256 over the
+   compiler's sources. Those are every file under `src/`, `std/`, `include/` and `cmake/`, plus `CMakeLists.txt`
+   and `tools/*.cpp`. Two archives of the same tree get the same id, and any edit to those files changes it.
+
+A tree with none of those sources fails at configure and names `-DJITKC_BUILD_ID` as the fix. It never gets a
+shared id like `unknown`, so two different compilers cannot hand out each other's artifact keys.
+
 ## Common problems
 
 | Message | Cause and fix |
