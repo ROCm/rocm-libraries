@@ -252,26 +252,6 @@ ground_truth:
 
 # Launch-surface audit (`tools/launch_surface.py --check <this file>`).
 launch_surface:
-  - name: grid
-    python_source: kernels/gfx950/attention_dense.py:attention_dense_grid
-    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx950AttentionDenseGeometry.hpp
-    kmd_fields: [block_m, seqlen_q, batch]
-    guard: >
-      gfx950AttentionDenseGeometry() throws HipdnnPluginException for
-      non-positive dimensions (seqlen_q, num_query_heads or batch <= 0).
-      Grid is (ceil(Sq/block_m), Hq, B) from the candidate's own block_m; Hq is
-      the graph's query head count (no head field in the metadata).
-    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestAttentionDenseGeometry.cpp
-
-  - name: block
-    python_source: kernels/gfx950/attention_dense.py:attention_dense_block
-    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx950AttentionDenseGeometry.hpp
-    kmd_fields: [block_m]
-    guard: >
-      block_m / GFX950_ROWS_PER_WAVE(32) * GFX950_WAVE_LANES(64) threads:
-      256 for block_m=128, 512 for block_m=256.
-    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestAttentionDenseGeometry.cpp
-
   # The tile-legality and static-LDS rules are restated by hand from the rocKE Python.
   # Matching and dispatch are shared with gfx942 (AttentionDenseNative.cpp);
   # Gfx950AttentionDenseNative.cpp binds them to the gfx950 tile and geometry hooks.
@@ -290,37 +270,6 @@ launch_surface:
       seqlen_kv are build inputs of a shape-generic kernel and are never
       compared; the graph's shape enters only through seqlen_q % block_m == 0
       and seqlen_kv % block_n == 0 per candidate.
-    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx950AttentionDenseMatchers.cpp
-
-  - name: kernargs
-    python_source: kernels/gfx950/attention_dense.py:build_attention_dense
-    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/AttentionDenseNative.cpp
-    kmd_fields: [ragged, seqlen_q, batch]
-    guard: >
-      kernelSignature(RUNTIME_HEAD_COUNTS), the catalog's dispatch.v2 contract,
-      returns the 10-arg form
-      (q,k,v,o,scale,batch,seqlen_q,seqlen_kv,num_query_heads,num_kv_heads):
-      the runtime-shape grid body reads the shape and both head counts as
-      kernargs, all taken from the graph at launch (the metadata carries no head
-      fields). kernelSignature(BAKED_HEAD_COUNTS), the 8-arg form, is used only
-      to restore plans saved under dispatch.v1. Every variant is non-persistent
-      and on the runtime-shape path, which enumerate.pin and the aligned catalog
-      keep true. use_sinks=False; no sink_ptr slot. Validated at prepare() time
-      by buildIngestorKernelCode(..., expectedSignature).
-    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestAttentionDenseSignature.cpp
-
-  # The cold ranking reads only the tile, through the shared candidateTile().
-  - name: score
-    python_source: kernels/gfx950/attention_dense.py:build_attention_dense
-    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx950AttentionDenseNative.cpp
-    kmd_fields: [head_size, causal, block_m, block_n]
-    guard: >
-      scoreKernel() returns 0 for a record without a launchable tile; otherwise a
-      distinct positive score per tile, ordered by closeness to preferredTile()
-      for the graph's (head_size, causal) cohort and seqlen_q, with the
-      historical ascending (block_m, block_n) order as the remainder. causal is
-      read from the candidate's own metadata, which kernelMatches has already
-      required to agree with the graph.
     test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx950AttentionDenseMatchers.cpp
 
   # A dropout kernel's form and its launch block (dispatch.dropout.v1 / .dropout_mask.v1).

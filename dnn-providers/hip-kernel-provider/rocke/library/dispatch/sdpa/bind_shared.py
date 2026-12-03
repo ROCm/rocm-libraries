@@ -364,7 +364,7 @@ def _dropout_dump_rejects(req: SdpaRequest, family: str, p: float):
             f"dropout: the rng_dump must be FLOAT of dims {expected} "
             f"([B, H_q, Sq, Skv]), got {dump.dtype} of dims {dump.dims}"
         )
-    row_major = tuple(int(np.prod(expected[i + 1 :], dtype=np.int64)) for i in range(4))
+    row_major = dense_strides(expected)
     if any(d > 1 and s != r for d, s, r in zip(dump.dims, dump.strides, row_major)):
         return False, (
             f"dropout: the {family} launch writes a contiguous rng_dump, got "

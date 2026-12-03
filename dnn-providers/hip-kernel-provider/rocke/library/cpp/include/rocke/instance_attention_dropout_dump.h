@@ -11,7 +11,7 @@
  *   AttentionDropoutDumpSpec      -> rocke_attention_dropout_dump_spec_t
  *   spec.__post_init__            -> checked by rocke_build_attention_dropout_dump
  *   spec.kernel_name()            -> ROCKE_ATTENTION_DROPOUT_DUMP_NAME
- *   _round_forms                  -> rocke_attention_dropout_dump_is_valid_arch
+ *   dropout_round_forms(arch)     -> rocke_attention_dropout_dump_is_valid_arch
  *   build_attention_dropout_dump  -> rocke_build_attention_dropout_dump(_new)
  * Not ported: the signature, grid, check and launch helpers (host side, no C
  * caller).

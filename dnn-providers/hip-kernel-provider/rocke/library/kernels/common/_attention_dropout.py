@@ -53,6 +53,32 @@ DROPOUT_PARAMS = (
     ("dropout_scale", "f32"),
 )
 
+# The declared extents (max_sq, max_sk) of the mask, after DROPOUT_PARAMS, for
+# the kernels without both in their own shape params (tiled 2D).
+DROPOUT_EXTENT_PARAMS = (
+    ("dropout_max_seqlen_q", "i32"),
+    ("dropout_max_seqlen_k", "i32"),
+)
+
+
+# Philox round forms (xor3, mad64) of the dropout kernels per arch
+# (rocke.helpers.rng.PhiloxCall): xor3 needs v_bitop3_b32; mad64 pays only where
+# v_mad_u64_u32 is full rate. Every form draws the same words.
+DROPOUT_ROUND_FORMS = {"gfx942": (False, False), "gfx950": (True, True)}
+
+
+def dropout_round_forms(
+    arch: str, *, who: str = "attention dropout"
+) -> tuple[bool, bool]:
+    """``(xor3, mad64)`` of ``arch``; ``who`` prefixes the refusal."""
+    forms = DROPOUT_ROUND_FORMS.get(arch)
+    if forms is None:
+        raise ValueError(
+            f"{who}: arch must be one of "
+            f"{', '.join(sorted(DROPOUT_ROUND_FORMS))}, got {arch!r}"
+        )
+    return forms
+
 
 @dataclass(frozen=True)
 class DropoutState:
@@ -64,10 +90,10 @@ class DropoutState:
     offset_hi: object
     threshold: object
     scale: object
-    # Philox round forms (rocke.helpers.rng.PhiloxCall): xor3 needs v_bitop3_b32
-    # (gfx950); mad64 pays only where v_mad_u64_u32 is full rate (gfx950).
-    xor3: bool = False
-    mad64: bool = False
+    xor3: bool
+    mad64: bool
+    max_seqlen_q: object = None
+    max_seqlen_k: object = None
 
 
 def _value_or_load(b, ptr, value, ty=I64, align=8):
@@ -83,10 +109,11 @@ def _value_or_load(b, ptr, value, ty=I64, align=8):
     return result
 
 
-def declare_dropout_params(
-    b, *, xor3: bool = False, mad64: bool = False
-) -> DropoutState:
-    """Declare the params of :data:`DROPOUT_PARAMS` and resolve seed and offset."""
+def declare_dropout_params(b, *, arch: str, extents: bool = False) -> DropoutState:
+    """Declare the params of :data:`DROPOUT_PARAMS` (then, with ``extents``,
+    :data:`DROPOUT_EXTENT_PARAMS`) and resolve seed and offset; ``arch`` picks
+    the Philox round forms."""
+    xor3, mad64 = dropout_round_forms(arch)
     seed_ptr = b.param(
         "dropout_seed_ptr", PtrType(I64, "global"), noalias=True, readonly=True, align=8
     )
@@ -104,15 +131,18 @@ def declare_dropout_params(
     seed = _value_or_load(b, seed_ptr, seed_val)
     offset = _value_or_load(b, offset_ptr, offset_val)
     shift = b.const_i64(32)
-    return DropoutState(
+    fields = dict(
         seed_lo=b.to_sgpr_u32(b.trunc(seed, I32)),
         seed_hi=b.to_sgpr_u32(b.trunc(b.lshr(seed, shift), I32)),
         offset_lo=b.to_sgpr_u32(b.trunc(offset, I32)),
         offset_hi=b.to_sgpr_u32(b.trunc(b.lshr(offset, shift), I32)),
-        threshold=threshold,
-        scale=scale,
-        xor3=xor3,
-        mad64=mad64,
+    )
+    if extents:
+        fields["max_seqlen_q"], fields["max_seqlen_k"] = (
+            b.param(name, I32) for name, _ty in DROPOUT_EXTENT_PARAMS
+        )
+    return DropoutState(
+        **fields, threshold=threshold, scale=scale, xor3=xor3, mad64=mad64
     )
 
 
@@ -124,6 +154,14 @@ def dropout_form(spec):
     if spec.dropout:
         return "dropout"
     return "dropout_mask" if spec.dropout_mask else None
+
+
+def fold_dropout_scale(b, x, drop, dmask):
+    """``x`` times the scale of the active form (``drop`` or ``dmask``, at most
+    one not None): the epilogue folds it into ``1 / l``, so the LSE keeps the
+    pre-dropout l."""
+    state = drop if drop is not None else dmask
+    return x if state is None else b.fmul(x, state.scale)
 
 
 def dropout_row_coords(b, row, *, nqk, kv_head_idx, qb_start_pos):
@@ -218,9 +256,10 @@ def apply_dropout_tile(
     return out
 
 
-def dropout_signature(sig):
-    """Append the dropout params to a ``SignatureBuilder`` (ABI order)."""
-    for name, ty in DROPOUT_PARAMS:
+def dropout_signature(sig, *, extents: bool = False):
+    """Append the dropout params (with ``extents``, also
+    :data:`DROPOUT_EXTENT_PARAMS`) to a ``SignatureBuilder`` (ABI order)."""
+    for name, ty in DROPOUT_PARAMS + (DROPOUT_EXTENT_PARAMS if extents else ()):
         sig = sig.ptr(name, "i64") if ty == "ptr" else sig.scalar(name, ty)
     return sig
 
@@ -265,15 +304,32 @@ def _seed_or_offset(name: str, value, q) -> tuple[object, int]:
     return value, 0
 
 
+def dropout_mask_shape(problem_or_spec) -> tuple:
+    """The SEM-015 mask extents ``(B, Hq, max_sq, max_sk)`` of a unified
+    problem or a dense spec; the dump and the counters must use the same."""
+    p = problem_or_spec
+    if hasattr(p, "num_seqs"):
+        return (p.num_seqs, p.num_query_heads, p.max_seqlen_q, p.max_seqlen_k)
+    return (p.batch, p.num_query_heads, p.seqlen_q, p.seqlen_kv)
+
+
 def dropout_launch_args(
-    enabled: bool, *, dropout_seed, dropout_offset, dropout_p, q, mask_shape
+    enabled: bool,
+    *,
+    dropout_seed,
+    dropout_offset,
+    dropout_p,
+    q,
+    mask_shape,
+    extents: bool = False,
 ) -> dict:
     """Kernargs of the dropout params, or ``{}`` when the spec has dropout off.
 
     ``dropout_seed`` / ``dropout_offset``: an ``int`` each, or a device int64
     array of one element on ``q``'s device (see :func:`_seed_or_offset`);
     ``dropout_p`` in ``(0, 1)``. ``mask_shape`` is the mask's
-    ``(B, Hq, max_sq, max_sk)``. Inputs that disagree with the spec raise
+    ``(B, Hq, max_sq, max_sk)``; ``extents`` adds its last two as
+    :data:`DROPOUT_EXTENT_PARAMS`. Inputs that disagree with the spec raise
     rather than launch a kernel whose ABI has (or lacks) the dropout params.
     """
     from rocke.numeric.philox_dropout import dropout_scale, dropout_threshold
@@ -309,7 +365,7 @@ def dropout_launch_args(
         )
     seed_ptr, seed = _seed_or_offset("dropout_seed", dropout_seed, q)
     offset_ptr, offset = _seed_or_offset("dropout_offset", dropout_offset, q)
-    return {
+    args = {
         "dropout_seed_ptr": seed_ptr,
         "dropout_offset_ptr": offset_ptr,
         "dropout_seed": seed,
@@ -317,6 +373,9 @@ def dropout_launch_args(
         "dropout_threshold": dropout_threshold(p),
         "dropout_scale": dropout_scale(p),
     }
+    if extents:
+        args.update(zip((n for n, _ty in DROPOUT_EXTENT_PARAMS), (max_sq, max_sk)))
+    return args
 
 
 # ----- Explicit mask -------------------------------------------------------
@@ -616,3 +675,155 @@ def dropout_mask_launch_args(
         "dropout_scale_ptr": scale_ptr,
         "dropout_scale": scale,
     }
+
+
+# ----- Body blocks shared by several kernels --------------------------------
+
+
+def tiled_dropout_counters(
+    b, st: DropoutState, in_warp_rows, *, wave_row_base, batch, num_heads, **coords
+):
+    """Row counters of a tiled 2D body, once per CTA: one per in-warp row of
+    ``in_warp_rows`` (the arch's lane map), against the declared extents.
+    ``coords``: :func:`dropout_row_coords`'s."""
+    rows = []
+    for in_warp in in_warp_rows:
+        head, query = dropout_row_coords(b, b.add(wave_row_base, in_warp), **coords)
+        rows.append(
+            dropout_query_counter(
+                b,
+                st,
+                batch=batch,
+                head=head,
+                query=query,
+                num_heads=num_heads,
+                seqlen_q=st.max_seqlen_q,
+                seqlen_kv=st.max_seqlen_k,
+            )
+        )
+    return rows
+
+
+def tiled_dropout_mask_rows(
+    b, st: DropoutMaskState, in_warp_rows, *, wave_row_base, batch, seqlen_q, **coords
+):
+    """Mask row pointers of a tiled 2D body, as :func:`tiled_dropout_counters`.
+    Positions are the sequence's, so its query length bounds the query."""
+    rows = []
+    for in_warp in in_warp_rows:
+        head, query = dropout_row_coords(b, b.add(wave_row_base, in_warp), **coords)
+        rows.append(
+            dropout_mask_row(
+                b, st, batch=batch, head=head, query=query, seqlen_q=seqlen_q
+            )
+        )
+    return rows
+
+
+def apply_tiled_dropout(
+    b, drop, dmask, drop_rows, dmask_rows, tiles, tile_keys, *, seqlen_kv, **tile
+):
+    """The active form on the P tiles of a body with one row per lane (row 0 of
+    ``drop_rows`` / ``dmask_rows``); tile ``i`` starts at key ``tile_keys[i]``.
+    ``tile``: ``slot_key`` and ``sub_keys`` of the tile helpers."""
+    if drop is not None:
+        tiles = [
+            apply_dropout_tile(b, drop, drop_rows[0], p, tile_key0=key0, **tile)
+            for p, key0 in zip(tiles, tile_keys)
+        ]
+    if dmask is not None:
+        tiles = [
+            apply_dropout_mask_tile(
+                b, dmask_rows[0], p, tile_key0=key0, seqlen_kv=seqlen_kv, **tile
+            )
+            for p, key0 in zip(tiles, tile_keys)
+        ]
+    return tiles
+
+
+def pv_a_operand_row(b, lane_col, atom: int):
+    """In-warp P row of a lane's 16x16 PV A operand in atom ``atom`` (tiled 2D).
+    The PV loads and the keep flags share it, so each flag lands on its element."""
+    return b.add(b.const_i32(atom * 16), lane_col)
+
+
+def pv_a_operand_key(b, lane_rg, pv_k_step: int, slot: int):
+    """Key, within its PV K step, of slot ``slot`` of a lane's 16x16 A operand."""
+    key0 = b.mul(lane_rg, b.const_i32(pv_k_step // 4))
+    return key0 if slot == 0 else b.add(key0, b.const_i32(slot))
+
+
+def pv_a_keep_flags(
+    b, st: DropoutState, rows, *, tile_key0, slot_key, k_iters, pv_k_step
+):
+    """Keep flags of each ``(k, atom)`` PV A operand of a tiled 2D body, drawn
+    once per KV tile and shared by the N tiles; ``rows``: one counter per atom."""
+    keep = {}
+    run = dict(slot_key=slot_key, sub_keys=pv_k_step)
+    for atom, row_ctr in enumerate(rows):
+        tile_ctr = dropout_tile_counter(b, row_ctr, tile_key0, slot_key)
+        for k in range(k_iters):
+            keep[k, atom] = [
+                flag
+                for g in range(pv_k_step // 16)
+                for flag in dropout_keep_run(b, st, tile_ctr, nsub=k, g=g, **run)
+            ]
+    return keep
+
+
+def dropout_select_vec(b, vec, keep, dtype):
+    """``vec`` with the elements whose flag in ``keep`` is false zeroed."""
+    zero = b.cast_f32_to(b.const_f32(0.0), dtype)
+    return b.vec_pack(
+        [b.select(f, b.vec_extract(vec, e), zero) for e, f in enumerate(keep)], dtype
+    )
+
+
+def dense_dropout_hook(
+    b,
+    drop,
+    dmask,
+    *,
+    batch,
+    head,
+    query,
+    num_heads,
+    seqlen_q,
+    seqlen_kv,
+    tile_keys,
+    **tile,
+):
+    """``with_dropout(p, tile_idx)`` of a dense body with one row per lane: the
+    active form on P tile ``tile_idx`` (``tile_keys`` keys each). ``tile``:
+    ``slot_key`` and ``sub_keys`` of the tile helpers.
+
+    ``query``, ``num_heads``, ``seqlen_q`` and ``seqlen_kv`` are getters, called
+    only by the form that reads them: some emit IR (constants, the query add).
+    """
+    if drop is not None:
+        drop_row = dropout_query_counter(
+            b,
+            drop,
+            batch=batch,
+            head=head,
+            query=query(),
+            num_heads=num_heads(),
+            seqlen_q=seqlen_q(),
+            seqlen_kv=seqlen_kv(),
+        )
+    if dmask is not None:
+        dmask_row = dropout_mask_row(
+            b, dmask, batch=batch, head=head, query=query(), seqlen_q=seqlen_q()
+        )
+
+    def with_dropout(p, tile_idx):
+        if drop is None and dmask is None:
+            return p
+        key0 = b.mul(tile_idx, b.const_i32(tile_keys))
+        if dmask is not None:
+            return apply_dropout_mask_tile(
+                b, dmask_row, p, tile_key0=key0, seqlen_kv=seqlen_kv(), **tile
+            )
+        return apply_dropout_tile(b, drop, drop_row, p, tile_key0=key0, **tile)
+
+    return with_dropout

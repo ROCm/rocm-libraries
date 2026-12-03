@@ -184,11 +184,7 @@ typedef struct rocke_gfx950_attn2d_build_ctx
     rocke_value_t* num_kv_p;
     rocke_value_t* sliding_window_p;
     rocke_value_t* lse; /* lse_ptr (spec->emit_lse only, else NULL) */
-    /* spec->dropout only: the resolved dropout state and the declared extents
-     * (dropout_max_seqlen_q / _k kernargs). */
     rocke_dropout_state_t drop;
-    rocke_value_t* drop_max_sq;
-    rocke_value_t* drop_max_sk;
     /* spec->dropout_mask only: the mask pointer, strides and resolved scale. */
     rocke_dropout_mask_state_t dmask;
 
@@ -264,7 +260,6 @@ typedef struct rocke_gfx950_attn2d_build_ctx
      * masks, one per PV A atom (16x16 body) or one for the transposed 32x32
      * body's S^T column (Python drop_rows). */
     rocke_value_t* drop_rows[ROCKE_GFX950_ATTN2D_MAX_REGS_PER_LANE / 4][2];
-    int drop_rows_count;
     /* spec->dropout_mask only: mask row pointers, one per 16x16 C slot or one
      * for the transposed 32x32 body's S^T column (Python dmask_rows). */
     rocke_value_t* dmask_rows[ROCKE_GFX950_ATTN2D_MAX_REGS_PER_LANE];

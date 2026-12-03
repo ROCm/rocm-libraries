@@ -310,7 +310,6 @@ extern const char* const ROCKE_DENSE_SEGMENT_PARAMS[3];
 bool rocke_attention_dense_check_kv_segments(const rocke_attention_dense_spec_t* spec,
                                              int segments,
                                              bool emit_lse,
-                                             bool dropout,
                                              char* reason,
                                              size_t reason_cap);
 

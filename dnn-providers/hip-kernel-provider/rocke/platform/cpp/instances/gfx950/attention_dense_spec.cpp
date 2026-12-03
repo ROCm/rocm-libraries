@@ -653,8 +653,7 @@ bool rocke_gfx950_supports_attention_dense(const rocke_gfx950_attention_dense_sp
                         b.head_size,
                         b.block_n,
                         capacity);
-    if(!rocke_attention_dense_check_kv_segments(
-           &b, s->kv_segments, s->emit_lse, s->dropout, reason, cap))
+    if(!rocke_attention_dense_check_kv_segments(&b, s->kv_segments, s->emit_lse, reason, cap))
         return false;
     if(s->kv_storage_dtype != NULL)
     {

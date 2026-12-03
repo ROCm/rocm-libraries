@@ -166,10 +166,7 @@ void rocke_gfx942_attn2d_emit_loop_bounds_and_inits(rocke_gfx942_attn2d_build_ct
     ctx->lane_rg_is2_v = rocke_b_cmp_eq(B, lane_rg, rocke_b_const_i32(B, 2));
 
     /* ---- dropout row counters (Python drop_rows) ----
-     * Mask row counters, once per CTA, for the rows this lane masks: one per
-     * PV A atom, or the transposed 32x32x8 body's S^T column. All in-warp rows
-     * first, as Python's list. */
-    ctx->drop_rows_count = 0;
+     * One per PV A atom, or the transposed 32x32x8 body's S^T column. */
     if(ctx->spec->dropout)
     {
         rocke_value_t* in_warp_rows[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE / 4];
@@ -188,30 +185,21 @@ void rocke_gfx942_attn2d_emit_loop_bounds_and_inits(rocke_gfx942_attn2d_build_ct
                 in_warp_rows[atom] = rocke_b_add(B, atom_row, ctx->lane_col_v);
             }
         }
-        for(int i = 0; i < n_rows; ++i)
-        {
-            rocke_value_t* row = rocke_b_add(B, ctx->wave_row_base, in_warp_rows[i]);
-            rocke_value_t* head;
-            rocke_value_t* query;
-            rocke_dropout_row_coords(
-                B, row, ctx->NQK, ctx->kv_head_idx, ctx->qb_start_pos, &head, &query);
-            rocke_dropout_query_counter(B,
-                                        &ctx->drop,
-                                        ctx->seq_idx,
-                                        head,
-                                        query,
-                                        ctx->num_qh_p,
-                                        ctx->drop_max_sq,
-                                        ctx->drop_max_sk,
-                                        ctx->drop_rows[i]);
-        }
-        ctx->drop_rows_count = n_rows;
+        rocke_tiled_dropout_counters(B,
+                                     &ctx->drop,
+                                     in_warp_rows,
+                                     n_rows,
+                                     ctx->wave_row_base,
+                                     ctx->NQK,
+                                     ctx->kv_head_idx,
+                                     ctx->qb_start_pos,
+                                     ctx->seq_idx,
+                                     ctx->num_qh_p,
+                                     ctx->drop_rows);
     }
 
     /* ---- explicit dropout mask row pointers (Python dmask_rows) ----
-     * Once per CTA: the transposed 32x32x8 body's S^T column, or the row of
-     * each 16x16 C slot. All in-warp rows first, as Python's list; the query is
-     * bounded by the sequence's query length. */
+     * The transposed 32x32x8 body's S^T column, or the row of each 16x16 C slot. */
     if(ctx->spec->dropout_mask)
     {
         rocke_value_t* in_warp_rows[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
@@ -227,16 +215,17 @@ void rocke_gfx942_attn2d_emit_loop_bounds_and_inits(rocke_gfx942_attn2d_build_ct
             for(int reg = 0; reg < n_rows; ++reg)
                 in_warp_rows[reg] = sc_in_warp_row(ctx, lane_rg, reg);
         }
-        for(int i = 0; i < n_rows; ++i)
-        {
-            rocke_value_t* row = rocke_b_add(B, ctx->wave_row_base, in_warp_rows[i]);
-            rocke_value_t* head;
-            rocke_value_t* query;
-            rocke_dropout_row_coords(
-                B, row, ctx->NQK, ctx->kv_head_idx, ctx->qb_start_pos, &head, &query);
-            ctx->dmask_rows[i] = rocke_dropout_mask_row(
-                B, &ctx->dmask, ctx->seq_idx, head, query, ctx->cur_batch_q_len);
-        }
+        rocke_tiled_dropout_mask_rows(B,
+                                      &ctx->dmask,
+                                      in_warp_rows,
+                                      n_rows,
+                                      ctx->wave_row_base,
+                                      ctx->NQK,
+                                      ctx->kv_head_idx,
+                                      ctx->qb_start_pos,
+                                      ctx->seq_idx,
+                                      ctx->cur_batch_q_len,
+                                      ctx->dmask_rows);
     }
 
     /* ---- m_inits / l_inits (2113-2136) ---- */

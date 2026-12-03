@@ -100,13 +100,6 @@ def test_tuning_signature_carries_the_form_params(form):
     assert not set(want) & {a["name"] for a in off.signature}
 
 
-@pytest.mark.parametrize("bad", ["false", 0, 1, None])
-def test_attention_spec_rejects_non_boolean_dropout(bad):
-    spec = dispatch_attention(_prefill_request("gfx950")).spec
-    with pytest.raises(ValueError, match=r"dropout=.*, expected a bool"):
-        dataclasses.replace(spec, dropout=bad)
-
-
 @pytest.mark.parametrize("arch", _ARCHES)
 @pytest.mark.parametrize("form", _FORMS)
 @pytest.mark.parametrize(
@@ -211,7 +204,8 @@ def test_pinned_gfx942_4warp_spec_refuses_dropout():
         dispatch_attention(_pinned(req, _GFX942_4WARP_SPEC))
 
 
-def test_explicit_4warp_spec_builder_refuses_dropout():
+@pytest.mark.parametrize("form", _FORMS)
+def test_explicit_4warp_spec_builder_refuses_dropout(form):
     from dispatch.attention.common import _tuning_problem
     from dispatch.attention.tuning_specs import (
         ExplicitAttention2DConfig,
@@ -219,7 +213,7 @@ def test_explicit_4warp_spec_builder_refuses_dropout():
     )
 
     problem = _tuning_problem(
-        _prefill_request("gfx942", hdim_q=256, hdim_v=256, dropout_p=0.1)
+        _prefill_request("gfx942", hdim_q=256, hdim_v=256, **_FORMS[form])
     )
     config = ExplicitAttention2DConfig(
         num_warps=1,
@@ -234,14 +228,15 @@ def test_explicit_4warp_spec_builder_refuses_dropout():
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
-def test_explicit_split_kv_spec_builder_refuses_dropout(arch):
+@pytest.mark.parametrize("form", _FORMS)
+def test_explicit_split_kv_spec_builder_refuses_dropout(arch, form):
     from dispatch.attention.common import _tuning_problem
     from dispatch.attention.tuning_specs import (
         ExplicitAttention3DConfig,
         make_explicit_attention_3d_specs,
     )
 
-    problem = _tuning_problem(_decode_request(arch, dropout_p=0.1))
+    problem = _tuning_problem(_decode_request(arch, **_FORMS[form]))
     with pytest.raises(
         ValueError, match="dropout is not implemented on the split-KV attention path"
     ):
@@ -251,16 +246,17 @@ def test_explicit_split_kv_spec_builder_refuses_dropout(arch):
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
-def test_sweep_offers_only_tiled_2d_dropout_kernels(arch):
+@pytest.mark.parametrize("form", _FORMS)
+def test_sweep_offers_only_tiled_2d_dropout_kernels(arch, form):
     results = dispatch_attention_all(
-        _prefill_request(arch, dropout_p=0.1), candidate_prefix="attention_"
+        _prefill_request(arch, **_FORMS[form]), candidate_prefix="attention_"
     )
     unified = [
         r for r in results if hasattr(r.spec, "kernel_spec") and r.spec.path != "dense"
     ]
     assert unified, "no tiled 2D configuration was enumerated"
     assert {r.spec.path for r in unified} == {"2d"}
-    assert {r.spec.kernel_spec.dropout for r in unified} == {True}
+    assert {getattr(r.spec.kernel_spec, form) for r in unified} == {True}
     assert not [r for r in unified if r.spec.builder_kind == "gfx942_4warp_gqa"]
 
 
@@ -304,11 +300,14 @@ def runner(monkeypatch):
     return calls
 
 
-def _bound(arch, dropout_p, **extra):
+_MASK = {"dropout_mask": True}
+
+
+def _bound(arch, request_kw, **extra):
     from dispatch.attention.common import _tuning_problem
 
     request = _pinned(
-        _prefill_request(arch, dropout_p=dropout_p), _NARROW_2D_SPEC.format(arch=arch)
+        _prefill_request(arch, **request_kw), _NARROW_2D_SPEC.format(arch=arch)
     )
     tensors = _paged_tensors(_tuning_problem(request), **extra)
     return dispatch_attention(request).bind_torch(tensors)
@@ -317,7 +316,7 @@ def _bound(arch, dropout_p, **extra):
 @pytest.mark.parametrize("arch", _ARCHES)
 def test_binding_forwards_seed_offset_and_p(arch, runner):
     seed = object()
-    _bound(arch, 0.25, dropout_seed=seed, dropout_offset=5).launch()
+    _bound(arch, {"dropout_p": 0.25}, dropout_seed=seed, dropout_offset=5).launch()
     (call,) = runner
     assert call["dropout_seed"] is seed and call["dropout_offset"] == 5
     assert call["dropout_p"] == 0.25
@@ -326,7 +325,7 @@ def test_binding_forwards_seed_offset_and_p(arch, runner):
 
 @pytest.mark.parametrize("arch", _ARCHES)
 def test_launch_kwargs_give_each_call_its_seed(arch, runner):
-    binding = _bound(arch, 0.25)
+    binding = _bound(arch, {"dropout_p": 0.25})
     binding.launch(dropout_seed=1, dropout_offset=0)
     binding.launch(dropout_seed=2, dropout_offset=64)
     assert [(c["dropout_seed"], c["dropout_offset"]) for c in runner] == [
@@ -337,14 +336,14 @@ def test_launch_kwargs_give_each_call_its_seed(arch, runner):
 
 @pytest.mark.parametrize("arch", _ARCHES)
 def test_dropout_off_passes_no_dropout_inputs(arch, runner):
-    _bound(arch, 0.0).launch()
+    _bound(arch, {"dropout_p": 0.0}).launch()
     (call,) = runner
     assert not {"dropout_seed", "dropout_offset", "dropout_p"} & call.keys()
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
 def test_dropout_without_seed_and_offset_is_refused(arch, runner):
-    binding = _bound(arch, 0.25, dropout_seed=1)
+    binding = _bound(arch, {"dropout_p": 0.25}, dropout_seed=1)
     with pytest.raises(
         ValueError, match="dropout_p=0.25 requires dropout_seed and dropout_offset"
     ):
@@ -358,7 +357,7 @@ def test_seed_bound_with_dropout_off_is_refused(arch, runner):
         ValueError,
         match="dropout_seed, dropout_offset given but request.dropout_p is 0",
     ):
-        _bound(arch, 0.0, dropout_seed=1, dropout_offset=0)
+        _bound(arch, {"dropout_p": 0.0}, dropout_seed=1, dropout_offset=0)
 
 
 def _dump_shape(arch):
@@ -389,7 +388,9 @@ def test_rng_dump_is_written_after_attention_over_its_mask(arch, runner, monkeyp
 
     monkeypatch.setattr(attention_dropout_dump, "prepare_dropout_dump", prepare)
     dump = _array(_dump_shape(arch), "fp32")
-    _bound(arch, 0.25, rng_dump=dump).launch(dropout_seed=3, dropout_offset=8)
+    _bound(arch, {"dropout_p": 0.25}, rng_dump=dump).launch(
+        dropout_seed=3, dropout_offset=8
+    )
     attention, written = runner
     assert "problem" in attention and written["rng_dump"] is dump
     assert written["mask_shape"] == _dump_shape(arch) and written["arch"] == arch
@@ -407,7 +408,9 @@ def test_rng_dump_is_written_after_attention_over_its_mask(arch, runner, monkeyp
 @pytest.mark.parametrize("arch", _ARCHES)
 def test_rng_dump_of_another_shape_is_refused_before_the_attention_launch(arch, runner):
     b, h, s_q, s_kv = _dump_shape(arch)
-    binding = _bound(arch, 0.25, rng_dump=_array((b, h, s_q, s_kv + 1), "fp32"))
+    binding = _bound(
+        arch, {"dropout_p": 0.25}, rng_dump=_array((b, h, s_q, s_kv + 1), "fp32")
+    )
     with pytest.raises(ValueError, match="rng_dump shape .* != the attention mask's"):
         binding.launch(dropout_seed=1, dropout_offset=0)
     assert not runner
@@ -416,7 +419,7 @@ def test_rng_dump_of_another_shape_is_refused_before_the_attention_launch(arch, 
 @pytest.mark.parametrize("arch", _ARCHES)
 def test_rng_dump_with_dropout_off_is_refused(arch, runner):
     with pytest.raises(ValueError, match="rng_dump given but request.dropout_p is 0"):
-        _bound(arch, 0.0, rng_dump=_array(_dump_shape(arch), "fp32"))
+        _bound(arch, {"dropout_p": 0.0}, rng_dump=_array(_dump_shape(arch), "fp32"))
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
@@ -498,51 +501,19 @@ def test_every_dropout_carrier_is_listed():
     names = {f"{type(c).__module__}.{type(c).__name__}" for c in found}
     assert names == _DROPOUT_CARRIERS
     for carrier in found:
-        with pytest.raises(ValueError, match=r"dropout=.*, expected a bool"):
-            dataclasses.replace(carrier, dropout=1)
+        for flag in ("dropout", "dropout_mask"):
+            if hasattr(carrier, flag):
+                with pytest.raises(ValueError, match=rf"{flag}=1, expected a bool"):
+                    dataclasses.replace(carrier, **{flag: 1})
 
 
 # --- explicit dropout mask ----------------------------------------------------
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
-def test_unpinned_prefill_is_served_on_tiled_2d_with_a_mask(arch):
-    on = dispatch_attention(_prefill_request(arch, dropout_mask=True))
-    off = dispatch_attention(_prefill_request(arch))
-    assert on.spec.path == "2d" and on.spec.dropout_mask and not on.spec.dropout
-    assert on.spec.kernel_name() == off.spec.kernel_name() + "_dmask"
-    assert on.kernel_id.spec_hash != off.kernel_id.spec_hash
-    assert "dropout_mask" not in off.spec.identity()
-
-
-@pytest.mark.parametrize("arch", _ARCHES)
 def test_mask_with_a_probability_is_declined(arch):
     with pytest.raises(ValueError, match="dropout_p and dropout_mask are exclusive"):
         dispatch_attention(_prefill_request(arch, dropout_p=0.1, dropout_mask=True))
-
-
-def test_explicit_split_kv_and_4warp_builders_refuse_a_mask():
-    from dispatch.attention.common import _tuning_problem
-    from dispatch.attention.tuning_specs import (
-        ExplicitAttention2DConfig,
-        ExplicitAttention3DConfig,
-        make_explicit_attention_2d_spec,
-        make_explicit_attention_3d_specs,
-    )
-
-    problem = _tuning_problem(_decode_request("gfx942", dropout_mask=True))
-    with pytest.raises(ValueError, match="split-KV attention path"):
-        make_explicit_attention_3d_specs(
-            problem, ExplicitAttention3DConfig(num_segments=16), arch="gfx942"
-        )
-    config = ExplicitAttention2DConfig(
-        num_warps=1,
-        block_m_per_warp=32,
-        tile_policy="64",
-        builder_kind="gfx942_4warp_gqa",
-    )
-    with pytest.raises(ValueError, match="gfx942 4-warp GQA builder"):
-        make_explicit_attention_2d_spec(problem, config, arch="gfx942")
 
 
 def test_tuning_knobs_cannot_toggle_the_mask():
@@ -555,36 +526,9 @@ def test_tuning_knobs_cannot_toggle_the_mask():
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
-@pytest.mark.parametrize("mask", [False, True])
-def test_sweep_keeps_the_requested_mask(arch, mask):
-    results = dispatch_attention_all(
-        _prefill_request(arch, dropout_mask=mask), candidate_prefix="attention_"
-    )
-    unified = [
-        r for r in results if hasattr(r.spec, "kernel_spec") and r.spec.path != "dense"
-    ]
-    assert unified
-    assert {getattr(r.spec.kernel_spec, "dropout_mask", False) for r in unified} == {
-        mask
-    }
-    if mask:
-        assert {r.spec.path for r in unified} == {"2d"}
-
-
-def _bound_mask(arch, mask, **extra):
-    from dispatch.attention.common import _tuning_problem
-
-    request = _pinned(
-        _prefill_request(arch, dropout_mask=mask), _NARROW_2D_SPEC.format(arch=arch)
-    )
-    tensors = _paged_tensors(_tuning_problem(request), **extra)
-    return dispatch_attention(request).bind_torch(tensors)
-
-
-@pytest.mark.parametrize("arch", _ARCHES)
 def test_binding_forwards_mask_and_scale_per_launch(arch, runner):
     mask = object()
-    binding = _bound_mask(arch, True, dropout_mask=mask)
+    binding = _bound(arch, _MASK, dropout_mask=mask)
     binding.launch(dropout_scale=1.5)
     binding.launch(dropout_scale=2.0)
     assert [c["dropout_scale"] for c in runner] == [1.5, 2.0]
@@ -595,15 +539,15 @@ def test_binding_forwards_mask_and_scale_per_launch(arch, runner):
 @pytest.mark.parametrize("arch", _ARCHES)
 def test_mask_binding_refusals(arch, runner):
     with pytest.raises(ValueError, match="requires dropout_mask and dropout_scale"):
-        _bound_mask(arch, True, dropout_mask=object()).launch()
+        _bound(arch, _MASK, dropout_mask=object()).launch()
     with pytest.raises(
         ValueError, match="dropout_mask given but request.dropout_mask is off"
     ):
-        _bound_mask(arch, False, dropout_mask=object())
+        _bound(arch, {"dropout_mask": False}, dropout_mask=object())
     with pytest.raises(ValueError, match="given but the request takes a dropout_mask"):
-        _bound_mask(arch, True, dropout_seed=1, dropout_offset=0)
+        _bound(arch, _MASK, dropout_seed=1, dropout_offset=0)
     with pytest.raises(
         ValueError, match="rng_dump given but the request takes a dropout_mask"
     ):
-        _bound_mask(arch, True, rng_dump=object())
+        _bound(arch, _MASK, rng_dump=object())
     assert not runner

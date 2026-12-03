@@ -17,9 +17,10 @@
  *   mul_lo_u32_const        -> rocke_b_mul_lo_u32_const
  *   _mulhilo32              -> rocke_b_mulhilo_u32 (out-params hi, lo)
  *   mulhilo_u32_wide        -> rocke_b_mulhilo_u32_wide (out-params hi, lo)
- *   philox4x32_10           -> rocke_b_philox4x32_10 (out[4])
  *   philox_counter_add      -> rocke_b_philox_counter_add (out-params lo, hi)
  *   PhiloxCall              -> rocke_philox_call_t + _init / _done / _step / _finish
+ * Not ported: philox4x32_10 and PhiloxCall's ctr2 / ctr3 (the Python
+ * known-answer test's entry; every kernel counter has zero words 2 and 3).
  *
  * An errored builder makes every rocke_b_* call a NULL no-op, so these helpers
  * need no error handling of their own.
@@ -59,16 +60,6 @@ void rocke_b_mulhilo_u32(
 /* (hi, lo) of a * c from one u64 product (one v_mad_u64_u32). */
 void rocke_b_mulhilo_u32_wide(
     rocke_ir_builder_t* b, rocke_value_t* a, uint32_t c, rocke_value_t** hi, rocke_value_t** lo);
-
-/* Philox4x32-10 of counter words c0..c3 and key words k0, k1 (i32 as u32). */
-void rocke_b_philox4x32_10(rocke_ir_builder_t* b,
-                           rocke_value_t* c0,
-                           rocke_value_t* c1,
-                           rocke_value_t* c2,
-                           rocke_value_t* c3,
-                           rocke_value_t* k0,
-                           rocke_value_t* k1,
-                           rocke_value_t* out[4]);
 
 /* Words (lo, hi) of the u64 counter base + k (k an i32 read as u32), mod 2**64. */
 void rocke_b_philox_counter_add(rocke_ir_builder_t* b,

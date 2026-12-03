@@ -53,6 +53,7 @@ RDNA / gfx1250 WMMA forward:
 Helpers (all under `platform/python/rocke/helpers/`):
 - `rotary.py` -- RoPE (interleaved + half layouts)
 - `rng.py` -- Philox4x32-10 RNG for dropout
+- `attention_dropout.py` -- the SDPA dropout mask (SEM-015) the dense and unified tiled 2D forward kernels draw
 - `attention.py` (ext) -- alibi_bias_log2, alibi_bias_matrix, custom_mask
 - `mfma_attention.py`, `mfma_attention_bwd.py` -- dtype-specific MFMA dispatch; `wmma_attention.py` -- the wave32 WMMA forward body (re-exported from `mfma_attention.py`)
 
@@ -148,7 +149,8 @@ CK Tile ``01_fmha`` family parity:
 - FP8 KV cache with per-tensor `k_scale` / `v_scale` (`fmha_fwd_fp8.py`);
 - additional mask families: alibi-bias-log2, alibi-bias-matrix, custom-mask (i8);
 - rotary position embedding helpers: interleaved + LLaMA-half layouts;
-- Philox4x32-10 RNG for dropout (CK Tile bit-for-bit compatible).
+- Philox4x32-10 RNG for dropout (`rng.py`; the SDPA dropout mask of SdpaSemanticsRegister SEM-015 is
+  `attention_dropout.py`, not CK Tile's).
 
  kernels are v1 scalar-inner correctness oracles -- the body is shared
 across every variant via `_fmha_common.fmha_fwd_inner_body`. The v2 MFMA

@@ -32,9 +32,11 @@ from rocke.helpers.rng import philox_counter_add
 from rocke.helpers.spec import SignatureBuilder
 
 from ._attention_dropout import (
+    DROPOUT_ROUND_FORMS,
     KEYS_PER_CALL,
     declare_dropout_params,
     dropout_launch_args,
+    dropout_round_forms,
     dropout_signature,
 )
 
@@ -48,9 +50,6 @@ __all__ = [
     "run_dropout_dump",
     "supports_attention_dropout_dump",
 ]
-
-# (xor3, mad64) Philox round forms per arch, as its attention kernels draw them.
-_ROUND_FORMS = {"gfx942": (False, False), "gfx950": (True, True)}
 
 
 @dataclass(frozen=True)
@@ -81,23 +80,13 @@ class AttentionDropoutDumpSpec:
         return "rocke_attention_dropout_dump"
 
 
-def _round_forms(arch: str) -> tuple[bool, bool]:
-    forms = _ROUND_FORMS.get(arch)
-    if forms is None:
-        raise ValueError(
-            f"attention dropout dump: arch must be one of "
-            f"{', '.join(sorted(_ROUND_FORMS))}, got {arch!r}"
-        )
-    return forms
-
-
 def supports_attention_dropout_dump(
     spec: AttentionDropoutDumpSpec, *, arch: str
 ) -> tuple[bool, str]:
     """Whether the dump builds for ``arch``; the spec checks its own fields. The
     descriptor packer asks before it builds."""
     del spec
-    if arch not in _ROUND_FORMS:
+    if arch not in DROPOUT_ROUND_FORMS:
         return False, f"no Philox round forms for {arch!r}"
     return True, ""
 
@@ -105,14 +94,14 @@ def supports_attention_dropout_dump(
 def build_attention_dropout_dump(
     spec: AttentionDropoutDumpSpec, *, arch: str
 ) -> KernelDef:
-    xor3, mad64 = _round_forms(arch)
+    dropout_round_forms(arch, who="attention dropout dump")
     b = IRBuilder(spec.kernel_name())
     block = spec.block_threads
     b.kernel.attrs["max_workgroup_size"] = block
     dump = b.param(
         "rng_dump", PtrType(F32, "global"), noalias=True, writeonly=True, align=4
     )
-    st = declare_dropout_params(b, xor3=xor3, mad64=mad64)
+    st = declare_dropout_params(b, arch=arch)
     seqlen_kv = b.param("seqlen_kv", I32)
 
     row = b.zext(b.block_id_x(), I64)
@@ -138,8 +127,8 @@ def build_attention_dropout_dump(
                 seed_hi=st.seed_hi,
                 ctr_lo=c_lo,
                 ctr_hi=c_hi,
-                xor3=xor3,
-                mad64=mad64,
+                xor3=st.xor3,
+                mad64=st.mad64,
             )
             key0 = b.mul(call, b.const_i32(KEYS_PER_CALL))
             for w, word in enumerate(words):
@@ -253,7 +242,7 @@ def prepare_dropout_dump(rng_dump, *, arch: str, mask_shape=None, others=None):
     from rocke.runtime import LaunchConfig
 
     arch = str(arch)
-    _round_forms(arch)
+    dropout_round_forms(arch, who="attention dropout dump")
     shape = check_dropout_dump(rng_dump, mask_shape=mask_shape, others=others)
     launcher = _dropout_dump_launcher(arch)
     grid, block = attention_dropout_dump_grid(AttentionDropoutDumpSpec(), shape)

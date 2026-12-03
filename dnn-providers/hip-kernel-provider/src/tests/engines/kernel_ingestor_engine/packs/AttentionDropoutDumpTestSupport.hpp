@@ -20,9 +20,10 @@
 
 /**
  * @file AttentionDropoutDumpTestSupport.hpp
- * @brief Shards that ship the dropout dump op beside an attention bundle, for the kernel
- *        matchers that require it and for the pack lookup (AttentionDropoutDump.hpp). The
- *        packs name an archive that is not there: nothing here loads a kernel.
+ * @brief Dropout candidates for the attention kernel matchers: the catalog fields of a
+ *        dropout form, and shards that ship the dropout dump op beside an attention bundle
+ *        (AttentionDropoutDump.hpp). The packs name an archive that is not there: nothing
+ *        here loads a kernel.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
 {
@@ -86,6 +87,23 @@ inline const std::filesystem::path& shardWithDropoutDump()
     static const std::filesystem::path s_bundle = writeDropoutDumpShard(
         s_tree.path(), dropoutDumpPack({"gfx942", "gfx950"}, {dropoutDumpPackEntry()}).dump(2));
     return s_bundle;
+}
+
+/// @p kernel as a dropout catalog records it: `dropout: 1` for PHILOX, `dropout_mask: 1` for
+/// MASK. A plain catalog records neither, which reads as 0.
+inline hipdnn_plugin_sdk::ingestor::KernelDefinition
+    withDropoutForm(hipdnn_plugin_sdk::ingestor::KernelDefinition kernel,
+                    attention_dropout::DropoutForm form)
+{
+    if(form == attention_dropout::DropoutForm::PHILOX)
+    {
+        kernel.metadata[std::string(attention_dropout::DROPOUT_FIELD)] = int64_t{1};
+    }
+    else if(form == attention_dropout::DropoutForm::MASK)
+    {
+        kernel.metadata[std::string(attention_dropout::DROPOUT_MASK_FIELD)] = int64_t{1};
+    }
+    return kernel;
 }
 
 /// @p kernel in shardWithDropoutDump(): a candidate whose shard can write a graph's dump.

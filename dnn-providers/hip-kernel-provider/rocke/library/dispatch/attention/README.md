@@ -349,6 +349,12 @@ Selection pins a spec the same way for dense and unified:
   The caller passes the buffer to `bind_torch` as `tensors["lse"]`; the runner
   validates its shape, dtype, device and overlap. The unified layout is
   `[total_q, Hq, 1]`.
+- `dropout_p > 0` (Philox) or `dropout_mask=True` (a caller-owned mask) asks
+  for dropout on P; candidates that serve it declare `DROPOUT_FEATURES`. Like
+  `emit_lse`, the fields are semantic, so sweeps never vary them. Seed, offset,
+  mask and scale are launch inputs, not request fields, read on every launch,
+  so one kernel serves every training step; `tensors["rng_dump"]` also writes
+  the keep mask.
 
 A candidate resolves a request once: `support` and `select_spec` share a
 per-candidate cache, so a pin is not resolved twice.

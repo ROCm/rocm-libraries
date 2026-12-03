@@ -78,13 +78,13 @@ constexpr attention_dense::AttentionDenseArch gfx950Arch()
     // asks for one. Bound anyway, so a variant built with a window is never matched.
     arch.tokens.slidingWindow = "gfx950_attention_dense.sliding_window";
     arch.tokens.scaleBits = "gfx950_attention_dense.scale_bits";
-    arch.tokens.dropoutForm = "gfx950_attention_dense.dropout.form";
-    arch.tokens.dropoutProbabilityBits = "gfx950_attention_dense.dropout.probability_bits";
-    arch.tokens.dropoutSeed = "gfx950_attention_dense.dropout.seed.uid";
-    arch.tokens.dropoutOffset = "gfx950_attention_dense.dropout.offset.uid";
-    arch.tokens.dropoutMask = "gfx950_attention_dense.dropout.mask.uid";
-    arch.tokens.dropoutScale = "gfx950_attention_dense.dropout.scale.uid";
-    arch.tokens.dropoutDump = "gfx950_attention_dense.dropout.dump.uid";
+    arch.tokens.dropout.form = "gfx950_attention_dense.dropout.form";
+    arch.tokens.dropout.probabilityBits = "gfx950_attention_dense.dropout.probability_bits";
+    arch.tokens.dropout.seed = "gfx950_attention_dense.dropout.seed.uid";
+    arch.tokens.dropout.offset = "gfx950_attention_dense.dropout.offset.uid";
+    arch.tokens.dropout.mask = "gfx950_attention_dense.dropout.mask.uid";
+    arch.tokens.dropout.scale = "gfx950_attention_dense.dropout.scale.uid";
+    arch.tokens.dropout.dump = "gfx950_attention_dense.dropout.dump.uid";
     arch.isSupportedTile = &isSupportedGfx950AttentionDenseTile;
     arch.geometry = &gfx950Geometry;
     // No catalog variant carries a non-zero sliding_window, so a windowed mask has no

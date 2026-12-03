@@ -2683,21 +2683,6 @@ class TestDenseDropoutNumericGfx950:
             1.0 / (1.0 - p),
         )
 
-    @requires_gfx950_gpu
-    @pytest.mark.gpu
-    def test_paged_matches_contiguous(self):
-        shipped = _spec("bf16", 128, 8, 2, False, sq=512, kv_block_size=16)
-        paged = replace(shipped, dropout=True)
-        contiguous = replace(paged, paged=False, block_size=0, num_kv_blocks=0)
-        check_paged(
-            run_attention_dense_torch,
-            paged,
-            contiguous,
-            form="mixed",
-            p=0.3,
-            tol=attention_tolerance("bf16"),
-        )
-
 
 class TestDenseDropoutMaskNumericGfx950:
     """Explicit-mask dropout on the grid, persistent and wide-DMA bodies, the
@@ -2747,21 +2732,27 @@ class TestDenseDropoutMaskNumericGfx950:
             spec, q, k, v, cu, (q_off, kv_off), drop, mask, drop_scale, factor
         )
 
-    @requires_gfx950_gpu
-    @pytest.mark.gpu
-    def test_paged_matches_contiguous(self):
-        shipped = _spec("bf16", 128, 8, 2, False, sq=512, kv_block_size=16)
-        paged = replace(shipped, dropout_mask=True)
-        contiguous = replace(paged, paged=False, block_size=0, num_kv_blocks=0)
-        check_paged(
-            run_attention_dense_torch,
-            paged,
-            contiguous,
-            form="value",
-            p=0.3,
-            tol=attention_tolerance("bf16"),
-            explicit=True,
-        )
+
+@requires_gfx950_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "flag,form,explicit",
+    [("dropout", "mixed", False), ("dropout_mask", "value", True)],
+    ids=["philox", "mask"],
+)
+def test_dropout_paged_matches_contiguous(flag, form, explicit):
+    shipped = _spec("bf16", 128, 8, 2, False, sq=512, kv_block_size=16)
+    paged = replace(shipped, **{flag: True})
+    contiguous = replace(paged, paged=False, block_size=0, num_kv_blocks=0)
+    check_paged(
+        run_attention_dense_torch,
+        paged,
+        contiguous,
+        form=form,
+        p=0.3,
+        tol=attention_tolerance("bf16"),
+        explicit=explicit,
+    )
 
 
 if __name__ == "__main__":

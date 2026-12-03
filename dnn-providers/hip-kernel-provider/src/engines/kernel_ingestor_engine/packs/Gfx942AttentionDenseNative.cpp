@@ -206,13 +206,13 @@ constexpr attention_dense::AttentionDenseArch gfx942Arch()
     arch.tokens.slidingWindow = "gfx942_attention_dense.sliding_window";
     arch.tokens.scaleBits = "gfx942_attention_dense.scale_bits";
     arch.tokens.stats = "gfx942_attention_dense.stats.uid";
-    arch.tokens.dropoutForm = "gfx942_attention_dense.dropout.form";
-    arch.tokens.dropoutProbabilityBits = "gfx942_attention_dense.dropout.probability_bits";
-    arch.tokens.dropoutSeed = "gfx942_attention_dense.dropout.seed.uid";
-    arch.tokens.dropoutOffset = "gfx942_attention_dense.dropout.offset.uid";
-    arch.tokens.dropoutMask = "gfx942_attention_dense.dropout.mask.uid";
-    arch.tokens.dropoutScale = "gfx942_attention_dense.dropout.scale.uid";
-    arch.tokens.dropoutDump = "gfx942_attention_dense.dropout.dump.uid";
+    arch.tokens.dropout.form = "gfx942_attention_dense.dropout.form";
+    arch.tokens.dropout.probabilityBits = "gfx942_attention_dense.dropout.probability_bits";
+    arch.tokens.dropout.seed = "gfx942_attention_dense.dropout.seed.uid";
+    arch.tokens.dropout.offset = "gfx942_attention_dense.dropout.offset.uid";
+    arch.tokens.dropout.mask = "gfx942_attention_dense.dropout.mask.uid";
+    arch.tokens.dropout.scale = "gfx942_attention_dense.dropout.scale.uid";
+    arch.tokens.dropout.dump = "gfx942_attention_dense.dropout.dump.uid";
     // The head fields of the KMD are canonical build inputs, never compared.
     arch.isSupportedTile = &isSupportedGfx942AttentionDenseTile;
     arch.geometry = &gfx942Geometry;

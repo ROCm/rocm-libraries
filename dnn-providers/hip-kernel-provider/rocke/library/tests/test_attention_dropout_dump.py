@@ -10,8 +10,7 @@ import pytest
 
 from kernels.common import attention_dropout_dump as dump
 from kernels.common._attention_dropout import DROPOUT_PARAMS
-from rocke.core.lower_llvm import lower_kernel_to_llvm
-from rocke.tests.engines import skip_without_cpp_engine
+from rocke.tests.engines import lower_with_both_engines
 from rocke.tests.host_arrays import HostArray
 
 ARCHES = ("gfx942", "gfx950")
@@ -73,17 +72,10 @@ def test_block_threads_sets_the_workgroup_size(block_threads):
 
 @pytest.mark.parametrize("arch", ARCHES)
 def test_cpp_engine_lowers_the_same_ir(arch):
-    from rocke.core.backend import BackendError
-    from rocke.helpers.compile import _lower_llvm_via_backend
-
     kernel = dump.build_attention_dropout_dump(
         dump.AttentionDropoutDumpSpec(), arch=arch
     )
-    try:
-        cpp = _lower_llvm_via_backend(kernel, arch=arch, backend="cpp", spec=None)
-    except BackendError as e:
-        skip_without_cpp_engine(e, f"C++ engine not importable: {str(e)[:200]}")
-    assert cpp == lower_kernel_to_llvm(kernel, arch=arch)
+    lower_with_both_engines(kernel, arch)
 
 
 def _run(rng_dump, **kw):

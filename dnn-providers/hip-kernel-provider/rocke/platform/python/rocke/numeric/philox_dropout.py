@@ -21,24 +21,15 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..helpers.rng import PHILOX_M0, PHILOX_M1, PHILOX_ROUNDS, PHILOX_W0, PHILOX_W1
+
 __all__ = [
-    "PHILOX_KEY_A",
-    "PHILOX_KEY_B",
-    "PHILOX_MUL_A",
-    "PHILOX_MUL_B",
-    "PHILOX_ROUNDS",
     "dropout_scale",
     "dropout_threshold",
     "philox4x32_10",
     "philox_counter_row_base",
     "philox_keep_mask",
 ]
-
-PHILOX_MUL_A = 0xD2511F53
-PHILOX_MUL_B = 0xCD9E8D57
-PHILOX_KEY_A = 0x9E3779B9
-PHILOX_KEY_B = 0xBB67AE85
-PHILOX_ROUNDS = 10
 
 _M32 = np.uint64(0xFFFFFFFF)
 _M64 = 0xFFFFFFFFFFFFFFFF
@@ -57,8 +48,8 @@ def philox4x32_10(c0, c1, c2, c3, k0: int, k1: int):
     c0, c1, c2, c3 = (np.asarray(c, dtype=np.uint64) & _M32 for c in (c0, c1, c2, c3))
     k0 &= 0xFFFFFFFF
     k1 &= 0xFFFFFFFF
-    mul_a = np.uint64(PHILOX_MUL_A)
-    mul_b = np.uint64(PHILOX_MUL_B)
+    mul_a = np.uint64(PHILOX_M0)
+    mul_b = np.uint64(PHILOX_M1)
     for _ in range(PHILOX_ROUNDS):
         p0 = c0 * mul_a
         p1 = c2 * mul_b
@@ -68,8 +59,8 @@ def philox4x32_10(c0, c1, c2, c3, k0: int, k1: int):
             (p0 >> _SH32) ^ c3 ^ np.uint64(k1),
             p0 & _M32,
         )
-        k0 = (k0 + PHILOX_KEY_A) & 0xFFFFFFFF
-        k1 = (k1 + PHILOX_KEY_B) & 0xFFFFFFFF
+        k0 = (k0 + PHILOX_W0) & 0xFFFFFFFF
+        k1 = (k1 + PHILOX_W1) & 0xFFFFFFFF
     return c0, c1, c2, c3
 
 

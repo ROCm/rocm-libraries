@@ -117,13 +117,13 @@ constexpr unified_attention::BoundTokenNames tokenNames()
     names.scaleBits = SCALE_BITS_TOKEN;
     names.stats = STATS_TOKEN;
     names.dispatchLabel = "gfx950 attention_unified_2d";
-    names.dropoutForm = DROPOUT_FORM_TOKEN;
-    names.dropoutProbabilityBits = DROPOUT_PROBABILITY_BITS_TOKEN;
-    names.dropoutSeed = DROPOUT_SEED_TOKEN;
-    names.dropoutOffset = DROPOUT_OFFSET_TOKEN;
-    names.dropoutMask = DROPOUT_MASK_TOKEN;
-    names.dropoutScale = DROPOUT_SCALE_TOKEN;
-    names.dropoutDump = DROPOUT_DUMP_TOKEN;
+    names.dropout.form = DROPOUT_FORM_TOKEN;
+    names.dropout.probabilityBits = DROPOUT_PROBABILITY_BITS_TOKEN;
+    names.dropout.seed = DROPOUT_SEED_TOKEN;
+    names.dropout.offset = DROPOUT_OFFSET_TOKEN;
+    names.dropout.mask = DROPOUT_MASK_TOKEN;
+    names.dropout.scale = DROPOUT_SCALE_TOKEN;
+    names.dropout.dump = DROPOUT_DUMP_TOKEN;
     return names;
 }
 

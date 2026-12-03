@@ -159,6 +159,29 @@ int main()
                 "unsupported gfx950 attention_dense spec: invalid Gfx950AttentionDenseSpec: "
                 "dropout is not supported with kv_segments > 1"))
         return 1;
+    const char* const invalid_prefix = "unsupported gfx950 attention_dense spec: invalid "
+                                       "Gfx950AttentionDenseSpec: ";
+    Spec both_forms = dropout;
+    both_forms.dropout_mask = true;
+    if(!refused(b,
+                &both_forms,
+                nullptr,
+                ROCKE_ERR_VALUE,
+                (std::string(invalid_prefix) + "dropout and dropout_mask are exclusive").c_str()))
+        return 1;
+    for(const Spec* form : {&dropout, &dropout_mask})
+    {
+        Spec fp8 = *form;
+        fp8.kv_storage_dtype = "fp8e4m3";
+        const char* name = form->dropout_mask ? "dropout_mask" : "dropout";
+        if(!refused(b,
+                    &fp8,
+                    nullptr,
+                    ROCKE_ERR_VALUE,
+                    (std::string(invalid_prefix) + name + " is not supported with fp8 KV storage")
+                        .c_str()))
+            return 1;
+    }
     for(const Spec* spec : {&dropout, &dropout_mask})
     {
         const bool mask = spec->dropout_mask;

@@ -165,13 +165,12 @@ def _kept_tolerance(tol: Tolerance, p: float) -> Tolerance:
     return _scaled_tolerance(tol, 1.0 / (1.0 - p))
 
 
-def check_output_and_lse(
-    run_dense, spec, *, form: str, p: float, tol: Tolerance
-) -> None:
-    """O against the reference with the oracle mask; LSE equal to dropout off.
+def _check_o_and_lse(run_dense, spec, *, seed, drop_for, off_flag, tol, label):
+    """O against the reference, LSE equal to the launch with ``off_flag`` off.
 
-    ``spec`` has ``emit_lse``; ``tol`` is the dropout-off tolerance, its absolute part
-    scaled here by ``1 / (1 - p)`` as the kept probabilities are.
+    ``drop_for(rng)`` runs after the operands are drawn and returns the dropout
+    keywords of the launch, the reference's mask and scale, and the largest
+    factor P is multiplied by (the absolute tolerance grows with it).
     """
     b, sq, sk, hq, hkv, d = (
         spec.batch,
@@ -181,24 +180,50 @@ def check_output_and_lse(
         spec.num_kv_heads,
         spec.head_size,
     )
-    rng = np.random.default_rng(1)
+    rng = np.random.default_rng(seed)
     q, k = scores_inputs(rng, (b, sq, hq, d), (b, sk, hkv, d), spec.dtype)
     v = operand(rng, (b, sk, hkv, d), spec.dtype)
+    drop, ref_mask, ref_scale, factor = drop_for(rng)
     scale = d**-0.5
     lse, lse_off = (guarded((b, hq, sq, 1), "fp32", 12345.0) for _ in range(2))
     out = filled(q.shape, spec.dtype)
     common = dict(q=q, k=k, v=v, scale=scale)
-    run_dense(spec=spec, out=out, lse=lse, **common, **dropout_args(form, p))
-    off = dataclasses.replace(spec, dropout=False)
+    run_dense(spec=spec, out=out, lse=lse, **common, **drop)
+    off = dataclasses.replace(spec, **{off_flag: False})
     run_dense(spec=off, out=filled(q.shape, spec.dtype), lse=lse_off, **common)
-    keep = keep_mask(b, hq, sq, sk, p)
     ref, _ = dense_reference(
-        q, k, v, scale, causal=spec.causal, dropout=(keep, dropout_scale(p))
+        q, k, v, scale, causal=spec.causal, dropout=(ref_mask, ref_scale)
     )
-    assert_close(out, ref, _kept_tolerance(tol, p), spec.kernel_name())
+    assert_close(out, ref, _scaled_tolerance(tol, factor), spec.kernel_name())
     assert same_bits(
         host_values(lse), host_values(lse_off)
-    ), f"{spec.kernel_name()}: LSE differs from the dropout-off launch"
+    ), f"{spec.kernel_name()}: LSE differs from the {label} launch"
+
+
+def check_output_and_lse(
+    run_dense, spec, *, form: str, p: float, tol: Tolerance
+) -> None:
+    """O against the reference with the oracle mask; LSE equal to dropout off.
+
+    ``spec`` has ``emit_lse``; ``tol`` is the dropout-off tolerance, its absolute part
+    scaled here by ``1 / (1 - p)`` as the kept probabilities are.
+    """
+
+    def drop_for(_rng):
+        keep = keep_mask(
+            spec.batch, spec.num_query_heads, spec.seqlen_q, spec.seqlen_kv, p
+        )
+        return dropout_args(form, p), keep, dropout_scale(p), 1.0 / (1.0 - p)
+
+    _check_o_and_lse(
+        run_dense,
+        spec,
+        seed=1,
+        drop_for=drop_for,
+        off_flag="dropout",
+        tol=tol,
+        label="dropout-off",
+    )
 
 
 def _scaled_tolerance(tol: Tolerance, factor: float) -> Tolerance:
@@ -222,38 +247,30 @@ def check_explicit_mask(
     a batch and/or head extent of 1. ``tol`` is the dropout-off tolerance, its
     absolute part scaled here by the largest mask value times the scale.
     """
-    b, sq, sk, hq, hkv, d = (
-        spec.batch,
-        spec.seqlen_q,
-        spec.seqlen_kv,
-        spec.num_query_heads,
-        spec.num_kv_heads,
-        spec.head_size,
+
+    def drop_for(rng):
+        b, hq = spec.batch, spec.num_query_heads
+        shape = (
+            1 if broadcast[0] else b,
+            1 if broadcast[1] else hq,
+            spec.seqlen_q,
+            spec.seqlen_kv,
+        )
+        drop = mask_args(explicit_mask(rng, shape, kind), drop_scale, scale_form)
+        # The reference reads the mask as stored (the dtype's rounding).
+        stored = values(drop["dropout_mask"])
+        full = np.broadcast_to(stored, (b, hq, spec.seqlen_q, spec.seqlen_kv))
+        return drop, full, drop_scale, float(stored.max()) * drop_scale
+
+    _check_o_and_lse(
+        run_dense,
+        spec,
+        seed=4,
+        drop_for=drop_for,
+        off_flag="dropout_mask",
+        tol=tol,
+        label="mask-off",
     )
-    rng = np.random.default_rng(4)
-    q, k = scores_inputs(rng, (b, sq, hq, d), (b, sk, hkv, d), spec.dtype)
-    v = operand(rng, (b, sk, hkv, d), spec.dtype)
-    shape = (1 if broadcast[0] else b, 1 if broadcast[1] else hq, sq, sk)
-    host = explicit_mask(rng, shape, kind)
-    scale = d**-0.5
-    lse, lse_off = (guarded((b, hq, sq, 1), "fp32", 12345.0) for _ in range(2))
-    out = filled(q.shape, spec.dtype)
-    common = dict(q=q, k=k, v=v, scale=scale)
-    drop = mask_args(host, drop_scale, scale_form)
-    run_dense(spec=spec, out=out, lse=lse, **common, **drop)
-    off = dataclasses.replace(spec, dropout_mask=False)
-    run_dense(spec=off, out=filled(q.shape, spec.dtype), lse=lse_off, **common)
-    # The reference reads the mask as stored (the dtype's rounding).
-    stored = values(drop["dropout_mask"])
-    full = np.broadcast_to(stored, (b, hq, sq, sk))
-    ref, _ = dense_reference(
-        q, k, v, scale, causal=spec.causal, dropout=(full, drop_scale)
-    )
-    factor = float(stored.max()) * drop_scale
-    assert_close(out, ref, _scaled_tolerance(tol, factor), spec.kernel_name())
-    assert same_bits(
-        host_values(lse), host_values(lse_off)
-    ), f"{spec.kernel_name()}: LSE differs from the mask-off launch"
 
 
 def check_paged(

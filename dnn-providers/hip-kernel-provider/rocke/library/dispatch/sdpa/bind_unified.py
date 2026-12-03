@@ -27,6 +27,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from kernels.common._attention_dropout import dropout_mask_shape
 from kernels.common._sdpa_seqlen import validate_lengths
 from rocke.core.arch import known_arches
 from rocke.dispatch.core import TorchBinding
@@ -550,12 +551,7 @@ def sdpa_unified_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBind
         dump = prepare_dropout_dump(
             rng_dump,
             arch=req.arch,
-            mask_shape=(
-                problem.num_seqs,
-                problem.num_query_heads,
-                problem.max_seqlen_q,
-                problem.max_seqlen_k,
-            ),
+            mask_shape=dropout_mask_shape(problem),
             others={n: t for n, t in tensors.items() if n != "rng_dump"},
         )
 

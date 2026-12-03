@@ -3,23 +3,25 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <string>
-#include <utility>
-#include <vector>
 
 #include <gtest/gtest.h>
 
 #include "engines/kernel_ingestor_engine/packs/AttentionDropout.hpp"
+#include "engines/kernel_ingestor_engine/packs/AttentionDropoutDump.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/AttentionDenseTestGraphs.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/AttentionDropoutDumpTestSupport.hpp"
 
 /**
  * @file TestAttentionDropout.cpp
  * @brief The dropout admission rocKE's dense and unified attention packs share: the keep
- *        threshold and scale the kernels take, and which dropout fields a graph may carry.
+ *        threshold and scale the kernels take, which dropout fields a graph may carry, and
+ *        which candidates serve a graph's dropout.
  *
  * The threshold and scale constants are `rocke.numeric.philox_dropout.dropout_threshold` and
  * `dropout_scale` at the f32 probabilities a graph carries (the threshold in f32, as FlyDSL's),
@@ -35,12 +37,20 @@ namespace
 {
 
 using attention_dropout::admitDropout;
+using attention_dropout::candidateServesDropout;
 using attention_dropout::DropoutAdmission;
 using attention_dropout::DropoutForm;
 using attention_dropout::dropoutScale;
 using attention_dropout::dropoutThreshold;
+using hipdnn_plugin_sdk::ingestor::BoundTokens;
+using hipdnn_plugin_sdk::ingestor::KernelDefinition;
+using testing::withDropoutForm;
+using testing::attention_dense_graphs::DROPOUT_DUMP_UID;
+using testing::attention_dense_graphs::DROPOUT_MASK_UID;
+using testing::attention_dense_graphs::DROPOUT_OFFSET_UID;
+using testing::attention_dense_graphs::DROPOUT_SCALE_UID;
+using testing::attention_dense_graphs::DROPOUT_SEED_UID;
 using testing::attention_dense_graphs::GraphSpec;
-using testing::attention_dense_graphs::TensorSpec;
 namespace graphs = testing::attention_dense_graphs;
 namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
 
@@ -73,44 +83,17 @@ TEST(TestAttentionDropout, ScaleMatchesRockesF32Form)
     EXPECT_EQ(floatBits(dropoutScale(0.999F)), 0x447a00d3U);
 }
 
-constexpr int64_t SEED_UID = 20;
-constexpr int64_t OFFSET_UID = 21;
-constexpr int64_t MASK_UID = 22;
-constexpr int64_t SCALE_UID = 23;
-constexpr int64_t DUMP_UID = 24;
-
-TensorSpec scalar(int64_t uid, data_objects::DataType type, bool byValue, int64_t alignment = 16)
-{
-    TensorSpec tensor;
-    tensor.uid = uid;
-    tensor.dims = {1, 1, 1, 1};
-    tensor.dataType = type;
-    tensor.passByValue = byValue;
-    tensor.alignmentBytes = alignment;
-    return tensor;
-}
-
+/// The default graph with Philox dropout at @p p: unnamedTensors holds the seed, then the
+/// offset.
 GraphSpec philox(float p, bool byValue = false)
 {
-    GraphSpec spec;
-    spec.dropoutProbability = p;
-    spec.seedUid = SEED_UID;
-    spec.offsetUid = OFFSET_UID;
-    spec.unnamedTensors = {scalar(SEED_UID, data_objects::DataType::INT64, byValue),
-                           scalar(OFFSET_UID, data_objects::DataType::INT64, byValue)};
-    return spec;
+    return graphs::withPhiloxDropout(GraphSpec{}, byValue, p);
 }
 
-GraphSpec explicitMask(std::vector<int64_t> dims = {graphs::BATCH, 1, graphs::SEQ, graphs::SEQ})
+/// The default graph with an explicit mask: unnamedTensors holds the mask, then the scale.
+GraphSpec explicitMask()
 {
-    GraphSpec spec;
-    spec.dropoutMaskUid = MASK_UID;
-    spec.dropoutScaleUid = SCALE_UID;
-    TensorSpec mask;
-    mask.uid = MASK_UID;
-    mask.dims = std::move(dims);
-    spec.unnamedTensors = {mask, scalar(SCALE_UID, data_objects::DataType::FLOAT, true)};
-    return spec;
+    return graphs::withMaskDropout(GraphSpec{});
 }
 
 DropoutAdmission admit(const GraphSpec& spec)
@@ -152,31 +135,32 @@ TEST(TestAttentionDropout, ServesPhiloxOnTheDeviceAndByValue)
         ASSERT_TRUE(admission.served()) << admission.declineReason;
         EXPECT_EQ(admission.dropout.form, DropoutForm::PHILOX);
         EXPECT_EQ(admission.dropout.probability, 0.2F);
-        EXPECT_EQ(admission.dropout.seed, SEED_UID);
-        EXPECT_EQ(admission.dropout.offset, OFFSET_UID);
+        EXPECT_EQ(admission.dropout.seed, DROPOUT_SEED_UID);
+        EXPECT_EQ(admission.dropout.offset, DROPOUT_OFFSET_UID);
     }
 }
 
 TEST(TestAttentionDropout, WidensAByValueInt32SeedAndDeclinesADeviceOne)
 {
     auto spec = philox(0.2F, true);
-    spec.unnamedTensors.at(0) = scalar(SEED_UID, data_objects::DataType::INT32, true);
+    auto& seed = spec.unnamedTensors.at(0);
+    seed.dataType = data_objects::DataType::INT32;
     EXPECT_TRUE(admit(spec).served());
-    spec.unnamedTensors.at(0) = scalar(SEED_UID, data_objects::DataType::INT32, false);
+    seed.passByValue = false;
     expectDeclined(spec, "device INT32");
 }
 
 TEST(TestAttentionDropout, DeclinesAnUnalignedDeviceOffset)
 {
     auto spec = philox(0.2F);
-    spec.unnamedTensors.at(1) = scalar(OFFSET_UID, data_objects::DataType::INT64, false, 4);
+    spec.unnamedTensors.at(1).alignmentBytes = 4;
     expectDeclined(spec, "8-byte aligned");
 }
 
 TEST(TestAttentionDropout, ProbabilityZeroWithoutDumpIsNoDropoutWhateverTheSeed)
 {
     auto spec = philox(0.0F);
-    spec.unnamedTensors.at(0) = scalar(SEED_UID, data_objects::DataType::FLOAT, false);
+    spec.unnamedTensors.at(0).dataType = data_objects::DataType::FLOAT;
     const auto admission = admit(spec);
     ASSERT_TRUE(admission.served()) << admission.declineReason;
     EXPECT_EQ(admission.dropout.form, DropoutForm::NONE);
@@ -209,14 +193,16 @@ TEST(TestAttentionDropout, ServesAnExplicitMaskBroadcastOverHeads)
     const auto admission = admit(explicitMask());
     ASSERT_TRUE(admission.served()) << admission.declineReason;
     EXPECT_EQ(admission.dropout.form, DropoutForm::MASK);
-    EXPECT_EQ(admission.dropout.mask, MASK_UID);
-    EXPECT_EQ(admission.dropout.scale, SCALE_UID);
+    EXPECT_EQ(admission.dropout.mask, DROPOUT_MASK_UID);
+    EXPECT_EQ(admission.dropout.scale, DROPOUT_SCALE_UID);
 }
 
 TEST(TestAttentionDropout, DeclinesAMaskOfAnotherShapeOrType)
 {
-    expectDeclined(explicitMask({graphs::BATCH, 2, graphs::SEQ, graphs::SEQ}), "[B|1, H_q|1");
     auto spec = explicitMask();
+    spec.unnamedTensors.at(0).dims = {graphs::BATCH, 2, graphs::SEQ, graphs::SEQ};
+    expectDeclined(spec, "[B|1, H_q|1");
+    spec = explicitMask();
     spec.unnamedTensors.at(0).dataType = data_objects::DataType::HALF;
     expectDeclined(spec, "FLOAT dropout mask");
 }
@@ -264,8 +250,83 @@ TEST(TestAttentionDropout, DeclinesAMaskWithAProbabilityOrWithoutAScale)
 TEST(TestAttentionDropout, DeclinesAMaskWithAnRngDump)
 {
     auto spec = explicitMask();
-    spec.rngDumpUid = DUMP_UID;
+    spec.rngDumpUid = DROPOUT_DUMP_UID;
     expectDeclined(spec, "no rng_dump");
+}
+
+constexpr std::array<DropoutForm, 3> ALL_FORMS{
+    DropoutForm::NONE, DropoutForm::PHILOX, DropoutForm::MASK};
+
+attention_dropout::DropoutTokenNames tokenNames()
+{
+    attention_dropout::DropoutTokenNames names;
+    names.form = "test.dropout.form";
+    names.dump = "test.dropout.dump.uid";
+    return names;
+}
+
+/// What an engine's graph match binds for a graph of @p form writing the dump @p dump.
+BoundTokens boundDropout(DropoutForm form, int64_t dump = attention_dropout::NO_DROPOUT_DUMP)
+{
+    BoundTokens bound;
+    bound[std::string(tokenNames().form)] = static_cast<int64_t>(form);
+    bound[std::string(tokenNames().dump)] = dump;
+    return bound;
+}
+
+/// A candidate serves only graphs of its own form: the arguments and results differ.
+TEST(TestAttentionDropout, ACandidateServesOnlyAGraphOfItsForm)
+{
+    for(const auto graphForm : ALL_FORMS)
+    {
+        for(const auto candidateForm : ALL_FORMS)
+        {
+            EXPECT_EQ(candidateServesDropout(boundDropout(graphForm),
+                                             tokenNames(),
+                                             withDropoutForm(KernelDefinition{}, candidateForm)),
+                      graphForm == candidateForm)
+                << "graph form " << static_cast<int>(graphForm) << ", candidate form "
+                << static_cast<int>(candidateForm);
+        }
+    }
+}
+
+/// A record with both fields set, or with a field that is not an integer 0 or 1, is no kernel
+/// rocKE builds; a graph match that bound no form or no dump is served by no candidate.
+TEST(TestAttentionDropout, NoCandidateServesAMalformedRecordOrAnUnboundGraph)
+{
+    const auto both = withDropoutForm(withDropoutForm(KernelDefinition{}, DropoutForm::PHILOX),
+                                      DropoutForm::MASK);
+    KernelDefinition outOfRange;
+    outOfRange.metadata[std::string(attention_dropout::DROPOUT_FIELD)] = int64_t{2};
+    KernelDefinition notAnInteger;
+    notAnInteger.metadata[std::string(attention_dropout::DROPOUT_MASK_FIELD)] = std::string("1");
+    const std::array<KernelDefinition, 3> malformed{both, outOfRange, notAnInteger};
+    for(const auto graphForm : ALL_FORMS)
+    {
+        for(const auto& kernel : malformed)
+        {
+            EXPECT_FALSE(candidateServesDropout(boundDropout(graphForm), tokenNames(), kernel))
+                << static_cast<int>(graphForm);
+        }
+    }
+
+    EXPECT_FALSE(candidateServesDropout(BoundTokens{}, tokenNames(), KernelDefinition{}));
+    auto noDump = boundDropout(DropoutForm::NONE);
+    noDump.erase(std::string(tokenNames().dump));
+    EXPECT_FALSE(candidateServesDropout(noDump, tokenNames(), KernelDefinition{}));
+}
+
+/// The dump op writes a graph's rng_dump after the attention launch, so a candidate serves a
+/// dumping graph only from a shard that ships the dump op.
+TEST(TestAttentionDropout, ACandidateServesADumpOnlyFromAShardWithTheDumpOp)
+{
+    const auto kernel = withDropoutForm(KernelDefinition{}, DropoutForm::PHILOX);
+    const auto dumping = boundDropout(DropoutForm::PHILOX, DROPOUT_DUMP_UID);
+    EXPECT_TRUE(candidateServesDropout(boundDropout(DropoutForm::PHILOX), tokenNames(), kernel));
+    EXPECT_FALSE(candidateServesDropout(dumping, tokenNames(), kernel));
+    EXPECT_TRUE(
+        candidateServesDropout(dumping, tokenNames(), testing::withDropoutDumpPack(kernel)));
 }
 
 } // namespace

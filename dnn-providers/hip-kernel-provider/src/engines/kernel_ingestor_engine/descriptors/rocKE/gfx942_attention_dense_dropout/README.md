@@ -7,22 +7,14 @@ engine, dispatch and KMD (the descriptors live there), with a KDP of its own. Bu
 ## Coverage
 
 - Architecture: gfx942 only.
-- Variants: 36, nine cells in each of the two dropout forms, each with its `emit_lse` twin. On the `qb_minor` grid:
-  BF16 head_size 64 causal and non-causal at tile 128/64, BF16 head_size 64 causal at 256/64. On the persistent grid
-  (304 CTAs, `persist_decode` pinned as in the home: `bt_hkv_minor` causal, `qb_major` non-causal): BF16 head_size
-  128 causal and non-causal and FP16 head_size 128 causal at 128/64, BF16/FP16 head_size 128 causal at 256/64, and
-  BF16 head_size 128 causal at 256/64 with `causal_diag_split`. These are the kernels rocKE's dispatch picks for the
-  prefill shape corpus with dropout on. Head counts, batch and sequence lengths are kernargs, as in the home, so every
-  shape the tile divides is served.
-- Forms: Philox (KMD `dropout` 1, kernel names `..._dropout.gfx942`): the mask is drawn in the kernel from the graph's
-  probability, seed and offset (SdpaSemanticsRegister SEM-015). Explicit mask (KMD `dropout_mask` 1,
-  `..._dropout_mask.gfx942`): the kernel reads the graph's dropout mask and scale tensors. The output is scaled by
-  1/(1-p); the `emit_lse` variants write the pre-dropout LSE.
-- Plans save under `hipkernel.gfx942_attention_dense.dispatch.dropout.v1` (Philox) and `.dispatch.dropout_mask.v1`
-  (mask). The native matcher pairs a dropout graph only with the kernels of its form and a graph without dropout only
-  with the home's (`packs/AttentionDropout.hpp`, `candidateDropoutForm`).
-- A graph that also writes an `rng_dump` (`../attention_dropout_dump/`) is saved without its plan: its engine details
-  lack the plan-serialization note, since the dump is a second launch that a saved plan cannot restore.
+- Variants: 36, the cells rocKE's dispatch picks for the prefill shape corpus with dropout on, in both forms and with
+  their `emit_lse` twins (the manifest lists the cells). Head counts, batch and sequence lengths are kernargs, as in
+  the home.
+- Forms: Philox (KMD `dropout` 1, kernel names `..._dropout.gfx942`, SdpaSemanticsRegister SEM-015) and the
+  explicit mask (KMD `dropout_mask` 1, `..._dropout_mask.gfx942`); the native matcher pairs a graph only with kernels of
+  its form (`packs/AttentionDropout.hpp`). The `emit_lse` variants write the pre-dropout LSE.
+- Plans save under `hipkernel.gfx942_attention_dense.dispatch.dropout.v1` and `.dispatch.dropout_mask.v1`; a graph
+  that also writes an `rng_dump` (`../attention_dropout_dump/`) is saved without its plan.
 
 ## Files
 

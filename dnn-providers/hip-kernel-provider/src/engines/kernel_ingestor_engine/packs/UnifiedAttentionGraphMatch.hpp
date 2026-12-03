@@ -11,6 +11,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 
@@ -694,19 +695,8 @@ struct BoundTokenNames
     /// emit_lse.
     std::string_view stats;
     std::string_view dispatchLabel;
-    /// The dropout form (a DropoutForm value), bound for every graph of an engine that serves
-    /// dropout: kernelMatches pairs it with the candidate's form. Empty for an engine that
-    /// declines dropout, which binds none of these.
-    std::string_view dropoutForm;
-    /// PHILOX: the probability's f32 bits and the seed and offset uids.
-    std::string_view dropoutProbabilityBits;
-    std::string_view dropoutSeed;
-    std::string_view dropoutOffset;
-    /// MASK: the mask and scale uids.
-    std::string_view dropoutMask;
-    std::string_view dropoutScale;
-    /// The rng_dump's uid, or NO_DROPOUT_DUMP.
-    std::string_view dropoutDump;
+    /// kernelMatches pairs the bound form with the candidate's.
+    attention_dropout::DropoutTokenNames dropout;
 };
 
 /// The bound tokens of a matched graph. @p maskKey is the catalog mask kind that serves the
@@ -734,26 +724,10 @@ inline BoundTokens bindGraph(const data_objects::SdpaAttributes& attributes,
     std::memcpy(&scaleBits, &scale, sizeof(scale));
     bound[std::string(names.scaleBits)] = static_cast<int64_t>(scaleBits);
     bound[std::string(names.stats)] = stats;
-    if(names.dropoutForm.empty())
+    if(!names.dropout.form.empty())
     {
-        return bound;
+        attention_dropout::bindDropoutTokens(bound, names.dropout, dropout, attributes);
     }
-    bound[std::string(names.dropoutForm)] = static_cast<int64_t>(dropout.form);
-    if(dropout.form == attention_dropout::DropoutForm::PHILOX)
-    {
-        int32_t probabilityBits = 0;
-        std::memcpy(&probabilityBits, &dropout.probability, sizeof(dropout.probability));
-        bound[std::string(names.dropoutProbabilityBits)] = static_cast<int64_t>(probabilityBits);
-        bound[std::string(names.dropoutSeed)] = dropout.seed;
-        bound[std::string(names.dropoutOffset)] = dropout.offset;
-    }
-    else if(dropout.form == attention_dropout::DropoutForm::MASK)
-    {
-        bound[std::string(names.dropoutMask)] = dropout.mask;
-        bound[std::string(names.dropoutScale)] = dropout.scale;
-    }
-    bound[std::string(names.dropoutDump)]
-        = attributes.rng_dump_tensor_uid().value_or(attention_dropout::NO_DROPOUT_DUMP);
     return bound;
 }
 
@@ -801,35 +775,11 @@ inline UnifiedAttentionBinding readBinding(const BoundTokens& bound, const Bound
     const auto scaleBits = static_cast<int32_t>(read(names.scaleBits));
     std::memcpy(&binding.scale, &scaleBits, sizeof(binding.scale));
 
-    if(names.dropoutForm.empty())
+    if(!names.dropout.form.empty())
     {
-        return binding;
+        std::tie(binding.dropout, binding.dropoutDump)
+            = attention_dropout::readDropoutTokens(names.dropout, read, names.dispatchLabel);
     }
-    auto& dropout = binding.dropout;
-    const int64_t form = read(names.dropoutForm);
-    if(form == static_cast<int64_t>(attention_dropout::DropoutForm::PHILOX))
-    {
-        dropout.form = attention_dropout::DropoutForm::PHILOX;
-        const auto probabilityBits = static_cast<int32_t>(read(names.dropoutProbabilityBits));
-        std::memcpy(&dropout.probability, &probabilityBits, sizeof(dropout.probability));
-        dropout.seed = read(names.dropoutSeed);
-        dropout.offset = read(names.dropoutOffset);
-    }
-    else if(form == static_cast<int64_t>(attention_dropout::DropoutForm::MASK))
-    {
-        dropout.form = attention_dropout::DropoutForm::MASK;
-        dropout.mask = read(names.dropoutMask);
-        dropout.scale = read(names.dropoutScale);
-    }
-    else if(form != static_cast<int64_t>(attention_dropout::DropoutForm::NONE))
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-            std::string(names.dispatchLabel) + " dispatch reads bound token '"
-                + std::string(names.dropoutForm) + "' = " + std::to_string(form)
-                + ", which names no dropout form");
-    }
-    binding.dropoutDump = read(names.dropoutDump);
     return binding;
 }
 

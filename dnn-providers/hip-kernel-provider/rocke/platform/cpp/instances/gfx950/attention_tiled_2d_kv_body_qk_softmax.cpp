@@ -875,37 +875,25 @@ void rocke_gfx950_attn2d_emit_kv_body(rocke_gfx950_attn2d_build_ctx_t* ctx)
                 }
             }
         }
-        if(ctx->spec->dropout)
         {
             /* After the row sum: l stays pre-dropout. S^T slot reg of sub-tile n
              * holds key n * 32 + C row of reg. */
+            rocke_value_t** tiles[2] = {pt32_g0, pt32_g1};
+            rocke_value_t* tile_keys[2] = {tile_off, tile_off_g1};
             rocke_dropout_slot_key_t slot_key = {transposed_c_row_key, ctx};
-            for(int group_idx = 0; group_idx < n_groups; ++group_idx)
-                rocke_apply_dropout_tile(b,
-                                         &ctx->drop,
-                                         ctx->drop_rows[0],
-                                         (group_idx == 0) ? pt32_g0 : pt32_g1,
-                                         QK_N_TILES,
-                                         16,
-                                         (group_idx == 0) ? tile_off : tile_off_g1,
-                                         slot_key,
-                                         32);
-        }
-        if(ctx->spec->dropout_mask)
-        {
-            /* As the dropout above. Keys past the sequence's KV length hold
-             * P = 0 and are not read. */
-            rocke_dropout_slot_key_t slot_key = {transposed_c_row_key, ctx};
-            for(int group_idx = 0; group_idx < n_groups; ++group_idx)
-                rocke_apply_dropout_mask_tile(b,
-                                              ctx->dmask_rows[0],
-                                              (group_idx == 0) ? pt32_g0 : pt32_g1,
-                                              QK_N_TILES,
-                                              16,
-                                              (group_idx == 0) ? tile_off : tile_off_g1,
-                                              slot_key,
-                                              32,
-                                              ctx->seq_len);
+            rocke_apply_tiled_dropout(b,
+                                      ctx->spec->dropout ? &ctx->drop : NULL,
+                                      ctx->spec->dropout_mask ? &ctx->dmask : NULL,
+                                      ctx->drop_rows[0],
+                                      ctx->dmask_rows[0],
+                                      tiles,
+                                      tile_keys,
+                                      n_groups,
+                                      QK_N_TILES,
+                                      16,
+                                      slot_key,
+                                      32,
+                                      ctx->seq_len);
         }
         rocke_value_t* st_l_remote = rocke_b_warp_shuffle_xor(b, st_l_local, 32);
         rocke_value_t* st_l_sum = rocke_b_fadd(b, st_l_local, st_l_remote);

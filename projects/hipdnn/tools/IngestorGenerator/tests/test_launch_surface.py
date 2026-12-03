@@ -770,9 +770,6 @@ _LAUNCH_SURFACE_STALE = {
     "gfx950_attention_unified_2d": (
         "'capacity' surface names binary_search_iters, removed from rocKE by #15024"
     ),
-    "gfx950_attention_unified_2d_dropout": (
-        "'capacity' surface names binary_search_iters, removed from rocKE by #15024"
-    ),
 }
 
 

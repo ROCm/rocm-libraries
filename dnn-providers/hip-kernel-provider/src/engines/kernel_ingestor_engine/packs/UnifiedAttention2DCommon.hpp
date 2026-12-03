@@ -364,20 +364,7 @@ bool kernelMatches(const MatchContext& context,
         return false;
     }
 
-    const auto dropoutForm
-        = hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, arch.graph.tokens.dropoutForm);
-    const auto candidateForm = attention_dropout::candidateDropoutForm(kernel);
-    if(!dropoutForm.has_value() || !candidateForm.has_value()
-       || static_cast<int64_t>(*candidateForm) != *dropoutForm)
-    {
-        return false;
-    }
-    // A graph with an rng_dump needs the dump op in the candidate's shard.
-    const auto dropoutDump
-        = hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, arch.graph.tokens.dropoutDump);
-    if(!dropoutDump.has_value()
-       || (*dropoutDump != attention_dropout::NO_DROPOUT_DUMP
-           && !attention_dropout::hasDropoutDumpPack(kernel)))
+    if(!attention_dropout::candidateServesDropout(bound, arch.graph.tokens.dropout, kernel))
     {
         return false;
     }
@@ -413,7 +400,6 @@ inline std::vector<KernelArgument> unified2DKernelSignature(bool emitLse = false
 {
     constexpr auto PTR = static_cast<uint32_t>(sizeof(void*));
     constexpr auto I32 = static_cast<uint32_t>(sizeof(int32_t));
-    constexpr auto I64 = static_cast<uint32_t>(sizeof(int64_t));
     constexpr auto F32 = static_cast<uint32_t>(sizeof(float));
 
     std::vector<KernelArgument> arguments{
@@ -443,29 +429,15 @@ inline std::vector<KernelArgument> unified2DKernelSignature(bool emitLse = false
         // After the runtime kernargs, 8-byte aligned (read off the compiled LSE kernel).
         arguments.push_back(KernelArgument{"global_buffer", PTR, 128, "lse_ptr"});
     }
-    const auto append = [&arguments](const char* kind, uint32_t size, const char* name) {
-        const uint32_t end = arguments.back().offset + arguments.back().size;
-        arguments.push_back(KernelArgument{kind, size, (end + size - 1) / size * size, name});
-    };
+    attention_dropout::appendDropoutArguments(arguments, dropout);
     if(dropout == attention_dropout::DropoutForm::PHILOX)
     {
-        append("global_buffer", PTR, "dropout_seed_ptr");
-        append("global_buffer", PTR, "dropout_offset_ptr");
-        append("by_value", I64, "dropout_seed");
-        append("by_value", I64, "dropout_offset");
-        append("by_value", I32, "dropout_threshold");
-        append("by_value", F32, "dropout_scale");
-        append("by_value", I32, "dropout_max_seqlen_q");
-        append("by_value", I32, "dropout_max_seqlen_k");
-    }
-    else if(dropout == attention_dropout::DropoutForm::MASK)
-    {
-        append("global_buffer", PTR, "dropout_mask");
-        append("by_value", I64, "dropout_mask_stride_b");
-        append("by_value", I64, "dropout_mask_stride_h");
-        append("by_value", I64, "dropout_mask_stride_q");
-        append("global_buffer", PTR, "dropout_scale_ptr");
-        append("by_value", F32, "dropout_scale");
+        // The unified kernels also take the extents their Philox counters run over.
+        for(const char* name : {"dropout_max_seqlen_q", "dropout_max_seqlen_k"})
+        {
+            const uint32_t end = arguments.back().offset + arguments.back().size;
+            arguments.push_back(KernelArgument{"by_value", I32, (end + I32 - 1) / I32 * I32, name});
+        }
     }
     return arguments;
 }
