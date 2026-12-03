@@ -870,7 +870,7 @@ try
     }
 
     // rocblaslt_destroy returns NOT_SUPPORTED, and keeps the handle, when HIP refuses
-    // to free the check-numerics buffer for the same reason.
+    // to free a check-numerics buffer for the same reason.
     auto status = RocBlasLtStatusToHIPStatus(rocblaslt_destroy((const rocblaslt_handle)handle));
     rocblaslt::Debug::Instance().markerStop();
     if(status == HIPBLAS_STATUS_NOT_SUPPORTED || freeStatus == HIPBLAS_STATUS_SUCCESS)

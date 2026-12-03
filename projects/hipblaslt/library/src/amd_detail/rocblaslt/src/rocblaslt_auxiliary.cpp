@@ -1188,15 +1188,15 @@ rocblaslt_status rocblaslt_destroy(const rocblaslt_handle handle)
         return rocblaslt_status_invalid_value;
     }
     log_best_effort([&, func = __func__] { log_api(func, "handle", handle); });
-    // HIP refuses hipFree while a stream capture is in progress. The handle then
-    // keeps the check-numerics buffer for a later rocblaslt_destroy, and
-    // hipblasLtDestroy reports NOT_SUPPORTED. Any other failure is returned after
-    // the handle is destroyed.
+    // HIP refuses hipFree and hipHostFree while a stream capture is in progress.
+    // The handle then keeps the check-numerics buffers it couldn't free for a later
+    // rocblaslt_destroy, and hipblasLtDestroy reports NOT_SUPPORTED. Any other
+    // failure is returned after the handle is destroyed.
     const hipError_t freed = handle->releaseCheckNumerics();
     if(freed != hipSuccess)
         log_best_effort([&, func = __func__] {
             log_error(func,
-                      "hipFree(check_numerics_flag)",
+                      "free(check_numerics buffers)",
                       hipGetErrorString(freed),
                       "hipError",
                       int(freed));

@@ -245,7 +245,7 @@ _rocblaslt_handle::~_rocblaslt_handle()
 
 hipError_t _rocblaslt_handle::releaseCheckNumerics()
 {
-    if(!check_numerics_flag)
+    if(!check_numerics_flag && !check_numerics_flag_host)
         return hipSuccess;
 
     // Pin the thread to this handle's device: drain runs hipDeviceSynchronize
@@ -255,7 +255,7 @@ hipError_t _rocblaslt_handle::releaseCheckNumerics()
     if(prev_device != device)
         static_cast<void>(hipSetDevice(device));
 
-    if(!check_numerics_drained)
+    if(!check_numerics_drained && check_numerics_flag)
     {
         check_numerics_drained = true;
         // The dtor does NOT relaunch a scanner for the unscanned tail: the user's
@@ -285,19 +285,31 @@ hipError_t _rocblaslt_handle::releaseCheckNumerics()
         }
     }
 
-    // Free while this handle's device is current. The flag is device memory.
-    if(check_numerics_flag_host
-       && hipHostFree(check_numerics_flag_host) != hipErrorStreamCaptureUnsupported)
+    // Free while this handle's device is current. The flag is device memory and
+    // the STOP_ON_FIRST mirror is pinned host memory. As in hipblasLtDestroy, a
+    // capture refusal on either keeps every buffer that didn't free for a later
+    // call, and without one the buffers are released whether or not they freed.
+    hipError_t refused = hipSuccess;
+    hipError_t failed  = hipSuccess;
+    auto       note    = [&](hipError_t e) {
+        if(e == hipErrorStreamCaptureUnsupported)
+            refused = e;
+        else if(e != hipSuccess && failed == hipSuccess)
+            failed = e;
+        return e == hipSuccess;
+    };
+    const bool hostFreed = !check_numerics_flag_host || note(hipHostFree(check_numerics_flag_host));
+    const bool deviceFreed = !check_numerics_flag || note(hipFree(check_numerics_flag));
+    if(hostFreed || refused == hipSuccess)
     {
         check_numerics_flag_host     = nullptr;
         check_numerics_flag_host_dev = nullptr;
     }
-    const hipError_t e = hipFree(check_numerics_flag);
-    if(e != hipErrorStreamCaptureUnsupported)
+    if(deviceFreed || refused == hipSuccess)
         check_numerics_flag = nullptr;
     if(prev_device != -1 && prev_device != device)
         static_cast<void>(hipSetDevice(prev_device));
-    return e;
+    return refused != hipSuccess ? refused : failed;
 }
 
 void _rocblaslt_handle::reportCheckNumericsTail(uint32_t call_id_snapshot,

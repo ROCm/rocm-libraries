@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 // hipblaslt-test-handle-faults makes one chosen HIP call inside hipblasLtCreate or
-// hipblasLtDestroy fail, then checks the returned status and which device buffers
-// are still allocated. This executable exports its own hipMalloc, hipMemset,
-// hipFree, hipGetDevice and hipGetDevicePropertiesR0600, and libhipblaslt binds to
-// them ahead of libamdhip64's. Keep these definitions out of hipblaslt-test, which
-// runs this binary from HandleCreateErrors.smoke_FaultInjectionHelper.
+// hipblasLtDestroy fail, then checks the returned status and which buffers are
+// still allocated. This executable exports its own hipMalloc, hipMemset, hipFree,
+// hipHostMalloc, hipHostFree, hipGetDevice and hipGetDevicePropertiesR0600, and
+// libhipblaslt binds to them ahead of libamdhip64's. Keep these definitions out of
+// hipblaslt-test, which runs this binary from
+// HandleCreateErrors.smoke_FaultInjectionHelper.
 #include <dlfcn.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
@@ -54,6 +55,7 @@ namespace
         std::map<std::string, int> calls;
         std::vector<void*>         allocated;
         std::vector<void*>         live;
+        std::vector<void*>         host;
     };
     State&                state      = *new State;
     const std::thread::id testThread = std::this_thread::get_id();
@@ -134,6 +136,34 @@ extern "C" hipError_t hipFree(void* ptr)
     return e;
 }
 
+extern "C" hipError_t hipHostMalloc(void** ptr, size_t size, unsigned int flags)
+{
+    Outermost   scope;
+    static auto next = real<hipError_t (*)(void**, size_t, unsigned int)>("hipHostMalloc");
+    if(hipError_t e = inject(scope, "hipHostMalloc"); e != hipSuccess)
+        return e;
+    const hipError_t e = next(ptr, size, flags);
+    if(e == hipSuccess && scope.counts())
+    {
+        state.allocated.push_back(*ptr);
+        state.live.push_back(*ptr);
+        state.host.push_back(*ptr);
+    }
+    return e;
+}
+
+extern "C" hipError_t hipHostFree(void* ptr)
+{
+    Outermost   scope;
+    static auto next = real<hipError_t (*)(void*)>("hipHostFree");
+    if(hipError_t e = ptr == nullptr ? hipSuccess : inject(scope, "hipHostFree"); e != hipSuccess)
+        return e;
+    const hipError_t e = next(ptr);
+    if(e == hipSuccess && ptr != nullptr && onTestThread())
+        state.live.erase(std::remove(state.live.begin(), state.live.end(), ptr), state.live.end());
+    return e;
+}
+
 extern "C" hipError_t hipMemset(void* dst, int value, size_t sizeBytes)
 {
     Outermost   scope;
@@ -177,28 +207,31 @@ namespace
     {
         state.active = false;
         for(void* p : std::vector<void*>(state.live))
-            static_cast<void>(hipFree(p));
+            if(std::count(state.host.begin(), state.host.end(), p) != 0)
+                static_cast<void>(hipHostFree(p));
+            else
+                static_cast<void>(hipFree(p));
         state.live.clear();
     }
 
     // Creates a handle with every allocation recorded. With
     // HIPBLASLT_CHECK_NUMERICS=1 the handle owns a third device buffer, which
-    // its destructor frees, so that buffer being freed shows that
-    // hipblasLtDestroy destroyed the host side of the handle too.
+    // rocblaslt_destroy frees only when it deletes the handle, so that buffer being
+    // freed shows that hipblasLtDestroy destroyed the host side of the handle too.
     // Returns NULL, after recording a failure and releasing what was allocated,
     // when the handle or its three buffers can't be set up.
-    hipblasLtHandle_t createTracked()
+    hipblasLtHandle_t createTracked(size_t buffers = 3)
     {
         state                    = State{};
         state.active             = true;
         hipblasLtHandle_t handle = nullptr;
         const auto        status = hipblasLtCreate(&handle);
-        if(status == HIPBLAS_STATUS_SUCCESS && state.allocated.size() == 3)
+        if(status == HIPBLAS_STATUS_SUCCESS && state.allocated.size() == buffers)
             return handle;
-        ADD_FAILURE() << "hipblasLtCreate returned " << int(status) << " with "
-                      << state.allocated.size()
-                      << " buffers; expected success with the Synchronizer, StreamKFlags and "
-                         "check-numerics buffers";
+        ADD_FAILURE()
+            << "hipblasLtCreate returned " << int(status) << " with " << state.allocated.size()
+            << " buffers; expected success with " << buffers
+            << " (Synchronizer, StreamKFlags, check-numerics, and its host mirror if any)";
         state.active = false;
         if(status == HIPBLAS_STATUS_SUCCESS)
             static_cast<void>(hipblasLtDestroy(handle));
@@ -418,6 +451,53 @@ namespace
         EXPECT_EQ(state.injected, 1);
         EXPECT_EQ(state.live, std::vector<void*>{sk})
             << "only the buffer whose free failed again should stay allocated";
+        releaseLive();
+    }
+
+    // With HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST=1 the handle also owns a pinned
+    // host mirror of the check-numerics buffer, which it frees with hipHostFree just
+    // before the device buffer.
+    hipblasLtHandle_t createTrackedWithMirror()
+    {
+        EXPECT_EQ(setenv("HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST", "1", 1), 0);
+        hipblasLtHandle_t handle = createTracked(4);
+        EXPECT_EQ(unsetenv("HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST"), 0);
+        return handle;
+    }
+
+    // HIP refuses the mirror's free for a capture and then frees the device buffer
+    // after it. The call still returns NOT_SUPPORTED, the kept handle still owns
+    // the mirror, and the retry frees it without freeing the device buffer twice.
+    TEST(HandleFaults_Destroy, MirrorRefusalKeepsHandleAndRetryFreesIt)
+    {
+        hipblasLtHandle_t handle = createTrackedWithMirror();
+        if(handle == nullptr)
+            return;
+        void* const mirror = state.allocated[3];
+        arm({"hipHostFree", 1, hipErrorStreamCaptureUnsupported});
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_NOT_SUPPORTED);
+        EXPECT_EQ(state.injected, 1);
+        EXPECT_EQ(state.live, std::vector<void*>{mirror})
+            << "the kept handle should still own only the host mirror";
+
+        arm();
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_TRUE(state.live.empty()) << state.live.size() << " buffer(s) leaked";
+        releaseLive();
+    }
+
+    // Any other failure of the mirror's free returns the error, leaves only the
+    // mirror allocated, and destroys the handle.
+    TEST(HandleFaults_Destroy, MirrorFailureDestroysHandle)
+    {
+        hipblasLtHandle_t handle = createTrackedWithMirror();
+        if(handle == nullptr)
+            return;
+        void* const mirror = state.allocated[3];
+        arm({"hipHostFree", 1, hipErrorInvalidValue});
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_INTERNAL_ERROR);
+        EXPECT_EQ(state.injected, 1);
+        EXPECT_EQ(state.live, std::vector<void*>{mirror});
         releaseLive();
     }
 
