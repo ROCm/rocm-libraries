@@ -667,18 +667,10 @@ struct GenerationRecipeAccess {
     template <typename Tag>
     static auto rawStorageValue(uint64_t value) {
         using Storage = typename Tag::Storage;
-        if constexpr (std::is_void_v<Storage>) {
+        if constexpr (std::is_void_v<Storage>)
             return static_cast<uint32_t>(value);
-        } else if constexpr (sizeof(Storage) == 1) {
-            return std::bit_cast<Storage>(static_cast<uint8_t>(value));
-        } else if constexpr (sizeof(Storage) == 2) {
-            return std::bit_cast<Storage>(static_cast<uint16_t>(value));
-        } else if constexpr (sizeof(Storage) == 4) {
-            return std::bit_cast<Storage>(static_cast<uint32_t>(value));
-        } else {
-            static_assert(sizeof(Storage) == 8);
-            return std::bit_cast<Storage>(value);
-        }
+        else
+            return static_cast<Storage>(value);
     }
 
     template <typename EncodedValue>
@@ -980,38 +972,38 @@ struct GenerationRecipeAccess {
     static bool generateCommonRawType(Tensor destination, const GenerationRecipe& recipe,
                                       const GenerationRecipe::BoundComponent& bound,
                                       const Pattern& pattern, std::span<const size_t> indexOrder) {
-        if (usesCoordinates<Pattern>(bound.component) ||
+        const auto& info = scalarTypeInfo(destination.type());
+        if (usesCoordinates<Pattern>(bound.component) || info.category == ScalarCategory::Complex ||
             !detail::isContiguous(destination.layout(), indexOrder))
             return false;
 
-        return visitScalarType(destination.type(), [&]<typename Tag>() {
-            constexpr ScalarType type = Tag::type;
-            if constexpr (scalarTypeInfo(type).category == ScalarCategory::Complex ||
-                          scalarTypeInfo(type).storageBits > 64) {
-                return false;
-            } else {
-                const uint64_t seed = recipe.seed_;
-                const uint64_t domain = randomDomain(bound);
-                if constexpr (std::is_same_v<Pattern,
-                                             Component::UniformFiniteEncodedValuePattern>) {
-                    const std::span<const uint8_t> candidates =
-                        finiteEncodedValues(destination.type());
-                    return generateContiguousEncodedValues<Tag>(
-                        destination, indexOrder, [&](size_t logicalIndex) {
-                            return rawStorageValue<Tag>(
-                                candidates[counterRandom(seed, domain, logicalIndex) %
-                                           candidates.size()]);
-                        });
-                }
-                const auto values = prepareValues(pattern, type);
-                return generateContiguousEncodedValues<Tag>(
-                    destination, indexOrder, [&](size_t logicalIndex) {
-                        return rawStorageValue<Tag>(rawGenerationValueKnown<false>(
-                            pattern, seed, domain, {}, destination.shape(), logicalIndex, type,
-                            &values));
-                    });
-            }
-        });
+        const ScalarType type = destination.type();
+        const uint64_t seed = recipe.seed_;
+        const uint64_t domain = randomDomain(bound);
+        const auto values = prepareValues(pattern, type);
+        // Raw values are storage bits, so the unsigned type of the same storage width can write
+        // them for every destination type.
+        const auto generate = [&]<ScalarType StorageWidthType>() {
+            using Tag = ScalarTag<StorageWidthType>;
+            return generateContiguousEncodedValues<Tag>(
+                destination, indexOrder, [&](size_t logicalIndex) {
+                    return rawStorageValue<Tag>(rawGenerationValueKnown<false>(
+                        pattern, seed, domain, {}, destination.shape(), logicalIndex, type,
+                        &values));
+                });
+        };
+        switch (info.storageBits) {
+            case 8:
+                return generate.template operator()<ScalarType::UInt8>();
+            case 16:
+                return generate.template operator()<ScalarType::UInt16>();
+            case 32:
+                return generate.template operator()<ScalarType::UInt32>();
+            case 64:
+                return generate.template operator()<ScalarType::UInt64>();
+            default:
+                return info.storageBits < 8 && generate.template operator()<ScalarType::Int4>();
+        }
     }
 
     static void generateNonComplex(Tensor destination, const GenerationRecipe& recipe,
