@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "6185551f-b070-4fd9-860e-913ef0dbe845",
+  "name": "kernel dtype matches the graph's dtype",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.gfx950_batchnorm_bwd_aot.kernel_match"
+}

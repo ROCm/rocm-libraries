@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "a455dca9-1cb2-42a3-80bc-d24175814235",
+  "name": "Gfx950BatchnormInferAot dispatch",
+  "dispatch_symbol": "hipkernel.gfx950_batchnorm_infer_aot.dispatch"
+}
