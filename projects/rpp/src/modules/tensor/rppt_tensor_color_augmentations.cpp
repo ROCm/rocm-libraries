@@ -43,8 +43,8 @@ RppStatus rppt_brightness(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstP
                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                           RppBackend executionBackend) {
     rpp::Handle& handle = rpp::deref(rppHandle);
-    RPP_RETURN_IF_ERROR(rpp::validate_image_descs<rpp::BrightnessSpec>(srcDescPtr, dstDescPtr,
-                                                                       handle.GetBatchSize()));
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::BrightnessSpec>(
+        {rpp::view(srcDescPtr), rpp::view(dstDescPtr)}, handle.GetBatchSize()));
     return rpp::dispatch_dtype(srcDescPtr->dataType, [&](auto tag) {
         using T = typename decltype(tag)::type;
         T* src = rpp::tensor_ptr<T>(srcPtr, srcDescPtr);
