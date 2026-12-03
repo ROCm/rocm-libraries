@@ -18,7 +18,7 @@
 #include "tests/engines/kernel_ingestor_engine/packs/ModelBindingTestSupport.hpp"
 
 /**
- * @file TestModelBindingTestSupport.cpp
+ * @file TestModelBindingSupport.cpp
  * @brief The stale-L1 check every census shares (expectBoundPredictorMatchesThisBuild), on a
  *        descriptor set built in memory: a shipped census only ever sees L1s that match, so
  *        nothing else shows that a stale one fails, or that the failure offers a restamp only
@@ -39,7 +39,7 @@ constexpr const char* STALE = "generic-untuned-v1/"
                               "0000000000000000000000000000000000000000000000000000000000000000";
 constexpr const char* RESTAMP_OFFER = "the model can be restamped";
 
-class TestModelBindingTestSupport : public ::testing::Test
+class TestModelBindingSupport : public ::testing::Test
 {
 protected:
     void SetUp() override
@@ -80,12 +80,12 @@ protected:
     ScopedEnvironmentVariableSetter _noDescriptorRoot{"HIPDNN_DESCRIPTOR_DIR"};
 };
 
-TEST_F(TestModelBindingTestSupport, AnL1RecordingTheRevisionThisBuildComputesPasses)
+TEST_F(TestModelBindingSupport, AnL1RecordingTheRevisionThisBuildComputesPasses)
 {
     EXPECT_TRUE(expectBoundPredictorMatchesThisBuild(_set, METRIC, ARCH));
 }
 
-TEST_F(TestModelBindingTestSupport, AnL1RecordingAnotherRevisionFails)
+TEST_F(TestModelBindingSupport, AnL1RecordingAnotherRevisionFails)
 {
     model().trainedAgainstSelectorRevision = STALE;
 
@@ -95,7 +95,7 @@ TEST_F(TestModelBindingTestSupport, AnL1RecordingAnotherRevisionFails)
     EXPECT_TRUE(compared);
 }
 
-TEST_F(TestModelBindingTestSupport, ARestampIsOfferedOnlyWhenTheCodeObjectsAreUnchanged)
+TEST_F(TestModelBindingSupport, ARestampIsOfferedOnlyWhenTheCodeObjectsAreUnchanged)
 {
     const auto computed = ingestor::engineSelectorRevision(_set);
     model().trainedAgainstSelectorRevision = STALE;
