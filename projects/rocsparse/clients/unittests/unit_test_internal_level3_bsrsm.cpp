@@ -393,6 +393,8 @@ TEST(internal_level3_bsrsm, solve_needs_wide_only_past_32_bit_or_clamped)
     EXPECT_TRUE(rocsparse::bsrsm_solve_needs_wide(8, 2, 100, 16, 100, 55));
     EXPECT_TRUE(rocsparse::bsrsm_solve_needs_wide(8, 2, 100, 16, 100, 8));
 
+    // The 32-bit boundary of the narrow kernels, absent with rocsparse_ILP64.
+#ifndef rocsparse_ILP64
     // X extent mb * block_dim * ldx at and just past rocsparse_int.
     EXPECT_FALSE(rocsparse::bsrsm_solve_needs_wide(1, 1, 16, 16, int_max, 1));
     EXPECT_TRUE(rocsparse::bsrsm_solve_needs_wide(1, 1, 16, 16, int_max + 1, 1));
@@ -416,6 +418,7 @@ TEST(internal_level3_bsrsm, solve_needs_wide_only_past_32_bit_or_clamped)
         rocsparse::bsrsm_solve_grid_size(50000, 700000, 16, 2147483647)));
     EXPECT_TRUE(rocsparse::bsrsm_solve_needs_wide(
         50000, 1, 700000, 16, 700000, rocsparse::bsrsm_num_blocks(50000, 700000, 16)));
+#endif
 
     // Degenerate sizes never need it.
     EXPECT_FALSE(rocsparse::bsrsm_solve_needs_wide(0, 2, 100, 16, 100, 0));
@@ -1012,6 +1015,8 @@ TEST(internal_level3_bsrsm, copy_scale_single_block_grid)
 // The leading dimension checks of rocsparse_Xbsrsm_solve.
 // ---------------------------------------------------------------------------
 
+// With rocsparse_ILP64 every mb * block_dim fits in rocsparse_int.
+#ifndef rocsparse_ILP64
 // mb * block_dim = 2^31 does not fit in rocsparse_int, so with trans_X = none
 // every rocsparse_int ldb is too small. The argument checks read only the handle,
 // descr and alpha, so the matrix and vector pointers are placeholders that are
@@ -1055,3 +1060,4 @@ TEST(internal_level3_bsrsm, solve_rejects_ldb_below_mb_times_block_dim_past_int3
                                      nullptr),
               rocsparse_status_invalid_size);
 }
+#endif

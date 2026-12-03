@@ -76,8 +76,8 @@
 
 namespace
 {
-    using test_I = int32_t;
-    using test_J = int32_t;
+    using test_I = rocsparse_int;
+    using test_J = rocsparse_int;
     using test_T = float;
 
     constexpr uint32_t csrsm_blocksize = 64;
