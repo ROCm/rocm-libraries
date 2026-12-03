@@ -2142,7 +2142,7 @@ class _Lowerer:
 
         e4m3 sibling of :meth:`_op_arith_cvt_pk_f32_bf8x4`; mirrors the
         LLVM lowering's two-packed-cvt + concat shape but in HIP
-        builtin form so the debug source compiles with amdclang++. The
+        builtin form so the debug source compiles with hipcc. The
         result-vector C++ type is taken from
         :func:`_type_to_hip` (``f32x4``) — the historical
         ``vec<f32x4>`` spelling was not a real C++ type and broke

@@ -5874,7 +5874,7 @@ def _get_3d_pipeline(
 
 
 def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> str:
-    """Pick the compile backend (LLVM-direct vs HIP) for the 2D tiled kernel.
+    """Pick the compile backend (LLVM-direct vs hipcc) for the 2D tiled kernel.
 
     The HIP path (``hipcc --genco``) is measurably faster than the
     LLVM-direct path on large-batch bf16/fp16 prefill (on
@@ -5887,7 +5887,7 @@ def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> s
 
     The FP8 K/V path uses sync-dequant loaders with intrinsics that
     the HIP debug backend may not fully cover; the auto-selector
-    pins FP8 to ``llvm`` until the HIP backend is validated for that
+    pins FP8 to ``llvm`` until ``hipcc`` is validated for that
     code path.
 
     See the out-of-tree ``probe_hip_lowering.py`` for the per-shape sweep.
@@ -5897,7 +5897,7 @@ def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> s
     if problem.compile_backend in ("llvm", "hipcc"):
         return problem.compile_backend
     # Auto: HIP for large-batch bf16/fp16 prefill workloads where
-    # the HIP backend's heavier scheduler measurably wins. FP8 stays on LLVM
+    # hipcc's heavier scheduler measurably wins. FP8 stays on LLVM
     # until the HIP path is exercised on the dequant-loader kernels.
     if problem.use_fp8:
         return "llvm"
@@ -5915,7 +5915,7 @@ def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> s
     # The fast-path 16x16 MHA loop body does not benefit from clang's
     # heavier unrolled-loop scheduler the way the GQA-8 / combo geometry
     # does, so pin this family to LLVM-direct. (The combo / GQA path below
-    # keeps its HIP eligibility.)
+    # keeps its hipcc eligibility.)
     if (
         problem.num_queries_per_kv == 1
         and problem.head_size == 64
@@ -5923,7 +5923,7 @@ def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> s
     ):
         return "llvm"
     # Single-batch (num_seqs == 1) d128/d64 prefill combo cohort: pin to
-    # LLVM-direct. The HIP scheduler's heavier unrolled-loop pass only pays
+    # LLVM-direct. The hipcc scheduler's heavier unrolled-loop pass only pays
     # off on the LARGE multi-batch grid; for the single-seq grid it is a big
     # REGRESSION (same-session A/B at d128 S1024 and S2048: hipcc well behind
     # LLVM-direct). The total_work rule below would otherwise pick hipcc for
@@ -5936,7 +5936,7 @@ def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> s
     # migration (``_enable_register_pv``) nor the 32x32 transposed combo
     # (``_enable_mfma_32x32``), the PV stage publishes the softmax
     # probabilities to LDS as 16-bit and reads them back transposed via
-    # ``ds_read_tr16``. The shipped system amdclang++ (ROCm 7.0 / LLVM 20)
+    # ``ds_read_tr16``. The shipped system hipcc (ROCm 7.0 / LLVM 20)
     # MISCOMPILES that transposed-LDS-read sequence: the output is ~0.84
     # max-abs wrong (bad != 0) versus the fp32 reference, while the
     # LLVM-direct (comgr / LLVM 22) build of the *same* IR is correct

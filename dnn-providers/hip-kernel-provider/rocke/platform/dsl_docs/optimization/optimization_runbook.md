@@ -28,7 +28,7 @@ For the specific shape you are optimizing:
    MFMA atom, pipeline / prefetch-ring depth, single- vs double-buffer flags
    (K *and* V), scheduling hints (`sched_barrier`, `iglp_opt`), LDS layout
    (conflict-free / bank-pad), transposed-softmax sub-flags, epilogue variant,
-   compiler backend (`llvm` vs `hip`), and **every default-off opt-in flag**.
+   compiler backend (`llvm` vs `hipcc`), and **every default-off opt-in flag**.
    Include the levers that are currently OFF — those are exactly the ones a
    heuristic may be mis-picking.
 2. **Run an EXHAUSTIVE cartesian sweep over that space for the shape.** The
