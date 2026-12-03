@@ -81,7 +81,7 @@ namespace {
 #if defined(CK_EX55_REBASE_E)
 constexpr bool kRebaseE = CK_EX55_REBASE_E != 0;
 #else
-constexpr bool kRebaseE = false;
+[[maybe_unused]] constexpr bool kRebaseE = false;
 #endif
 
 // -DCK_EX55_SPLITK_WS=1: split-K into an f32 workspace. Each of the k_batch splits stores its
@@ -489,12 +489,41 @@ struct Instance
                                                              ADataType,
                                                              BDataType,
                                                              false>; // TilesPacked
+#if defined(CK_EX55_EPI_DIRECT) // SCRATCH: C stored straight from registers (no LDS, no TDM)
+    using TdmEpi_ = ck_tile::DefaultGemm2DEpilogue<
+        ck_tile::DefaultGemm2DEpilogueProblem<ADataType,
+                                              BDataType,
+                                              ck_tile::tuple<>,
+                                              AccDataType,
+                                              GemmCDataType,
+                                              ck_tile::tuple<>,
+                                              CLayout,
+                                              ck_tile::element_wise::PassThrough,
+                                              TileM,
+                                              TileN,
+                                              false,
+                                              false,
+                                              kWarpM,
+                                              kWarpN,
+                                              kWarpK,
+                                              Problem::TransposeC,
+                                              true>>;
+#elif defined(CK_EX55_EPI_STAGE) // SCRATCH: staged TDM epilogue (M iterations per slab, buffers)
+#if !defined(CK_EX55_EPI_BUFS)
+#define CK_EX55_EPI_BUFS 2
+#endif
+    static constexpr ck_tile::index_t kEpiMIter = TileM / (WarpsM * kWarpM);
+    using TdmEpi_                               = std::conditional_t<
+                                      kEpiMIter % CK_EX55_EPI_STAGE == 0 && kEpiMIter / CK_EX55_EPI_STAGE >= 2,
+                                      ck_tile::TdmEpilogueStaged<EpilogueProblem, CK_EX55_EPI_STAGE, CK_EX55_EPI_BUFS>,
+                                      ck_tile::TdmEpilogue<EpilogueProblem>>;
+#else
+    using TdmEpi_ = std::conditional_t<kRebaseE,
+                                       ck_tile::TdmEpilogueRebaseE<EpilogueProblem>,
+                                       ck_tile::TdmEpilogue<EpilogueProblem>>;
+#endif
     using Epilogue =
-        std::conditional_t<TdmEpi,
-                           std::conditional_t<kRebaseE,
-                                              ck_tile::TdmEpilogueRebaseE<EpilogueProblem>,
-                                              ck_tile::TdmEpilogue<EpilogueProblem>>,
-                           ck_tile::CShuffleEpilogue<EpilogueProblem>>;
+        std::conditional_t<TdmEpi, TdmEpi_, ck_tile::CShuffleEpilogue<EpilogueProblem>>;
     using Kernel = ck_tile::MxGemmKernel<Partitioner, Pipeline, Epilogue>;
 };
 
@@ -1021,6 +1050,21 @@ int run_impl(const ck_tile::ArgParser& arg, const std::string& bench_name)
     }
     BENCH_HIP_CHECK(hipEventDestroy(start));
     BENCH_HIP_CHECK(hipEventDestroy(stop));
+#if defined(CK_TILE_EXP_TIMESTAMPS) // SCRATCH: dump the last launch's per-workgroup stamps
+    {
+        std::vector<unsigned long long> ts_buf(ck_tile::kExpTsBlocks * ck_tile::kExpTsSlots);
+        BENCH_HIP_CHECK(hipMemcpyFromSymbol(
+            ts_buf.data(), HIP_SYMBOL(ck_tile::ck_exp_ts), ts_buf.size() * sizeof(ts_buf[0])));
+        for(int wg = 0; wg < ck_tile::kExpTsBlocks; ++wg)
+            if(ts_buf[wg * ck_tile::kExpTsSlots] != 0)
+            {
+                std::printf("TS %d", wg);
+                for(int i = 0; i < 8; ++i)
+                    std::printf(" %llu", ts_buf[wg * ck_tile::kExpTsSlots + i]);
+                std::printf("\n");
+            }
+    }
+#endif
 
     std::vector<double> sorted = samples;
     std::sort(sorted.begin(), sorted.end());
@@ -1080,6 +1124,9 @@ int dispatch_w2x2(const ck_tile::ArgParser& arg, const std::string& name)
     CK_EX55_W2X2(128, 64, 256, 4, 4)
     CK_EX55_W2X2(64, 64, 256, 2, 2)
     CK_EX55_W2X2(64, 64, 256, 2, 4)
+#if defined(CK_EX55_K128) // SCRATCH: 128-wide K tile check
+    CK_EX55_W2X2(256, 256, 128, 2, 2)
+#endif
 #if !defined(CK_EX55_RA)
     CK_EX55_W2X2(64, 32, 512, 2, 4)
 #endif
