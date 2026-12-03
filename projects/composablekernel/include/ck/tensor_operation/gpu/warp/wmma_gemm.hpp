@@ -1073,7 +1073,13 @@ struct WmmaSelector
         static_assert(selected_wmma.m_per_wmma == 16, "WRONG! WMMA_M must equal to 16");
 
         static_assert(selected_wmma.m_per_wmma == 16, "WRONG! WMMA_M must equal to 16");
-
+#if defined(__gfx125__)
+        // on gfx125x k_per_wmma could be 4, 32 or 64
+#else
+        // FP32 (k_per_wmma = 4) is only valid on gfx125x and is rejected in wmma_type::run
+        static_assert(selected_wmma.k_per_wmma == 16 || is_same<src_type_a, float>::value,
+                      "WRONG! k_per_wmma must equal to 16");
+#endif
         static_assert(selected_wmma.wave_size * selected_wmma.num_acc_vgprs_per_wave *
                               selected_wmma.acc_data_size * selected_wmma.acc_pack_number ==
                           selected_wmma.m_per_wmma * selected_wmma.n_per_wmma * 4,
