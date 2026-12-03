@@ -175,21 +175,28 @@ def _defines(path, name):
     return False
 
 
-def _star_sources(package, init, name):
-    """The modules a package __init__.py star-imports that define name."""
+def _reexport_sources(package, init, name):
+    """The modules a package __init__.py re-exports name from, by name or by
+    a star import of a module that defines it."""
     parts = list(init.parent.relative_to(package).parts)
     for node in ast.parse(init.read_text()).body:
         if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module:
-            if any(alias.name == "*" for alias in node.names):
-                source = _module_file(package, parts + node.module.split("."))
-                if source and _defines(source, name):
+            source = _module_file(package, parts + node.module.split("."))
+            if not source:
+                continue
+            for alias in node.names:
+                if (alias.asname or alias.name) == name or (
+                    alias.name == "*" and _defines(source, name)
+                ):
                     yield source
 
 
 def _tensilelite_imports(package, path, text=None):
     """The TensileLite modules a file imports: relative imports, including
     `from .. import X`; absolute `tensilelite.` imports; and, for a name taken
-    from a package __init__.py, the module it star-imports that name from."""
+    from a package __init__.py, the module it re-exports that name from.
+    Imports by string, such as importlib.import_module(), are not seen; the
+    lane's daily whole-corpus run covers those."""
     here = list(path.parent.relative_to(package).parts)
     for node in ast.walk(ast.parse(path.read_text() if text is None else text)):
         if isinstance(node, ast.Import):
@@ -219,7 +226,7 @@ def _tensilelite_imports(package, path, text=None):
             if found:
                 yield found
                 if found.name == "__init__.py" and alias.name != "*":
-                    yield from _star_sources(package, found, alias.name)
+                    yield from _reexport_sources(package, found, alias.name)
 
 
 def test_every_module_logic_decides_with_runs_the_lane_and_checks_everything(
@@ -251,6 +258,19 @@ def test_every_module_logic_decides_with_runs_the_lane_and_checks_everything(
     )
 
 
+def test_import_scan_follows_named_reexports(tmp_path):
+    package = tmp_path / "pkg"
+    (package / "Sub").mkdir(parents=True)
+    (package / "Sub" / "__init__.py").write_text("from .Impl import helper as helper\n")
+    (package / "Sub" / "Impl.py").write_text("def helper():\n    pass\n")
+    probe = package / "logic" / "probe.py"
+    found = {
+        p.relative_to(package).as_posix()
+        for p in _tensilelite_imports(package, probe, "from ..Sub import helper\n")
+    }
+    assert found == {"Sub/__init__.py", "Sub/Impl.py"}
+
+
 @pytest.mark.parametrize(
     "importLine,expected",
     [
@@ -268,7 +288,9 @@ def test_import_scan_resolves_each_import_form(importLine, expected):
         pytest.skip(f"{expected} is not in this tree")
     # Scanned as if the line sat in a file in logic/; nothing is written there.
     probe = package / "logic" / "probe.py"
-    found = {p.relative_to(package).as_posix() for p in _tensilelite_imports(package, probe, importLine)}
+    found = {
+        p.relative_to(package).as_posix() for p in _tensilelite_imports(package, probe, importLine)
+    }
     assert expected in found
 
 
