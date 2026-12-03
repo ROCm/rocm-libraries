@@ -170,6 +170,7 @@ def test_custom_kernel_tile_sources():
     assert isCustomKernelSolution(plain)
     assert isCustomKernelSolution({"CustomKernel": {"macrotile": [16, 16, 128]}})
     assert not isCustomKernelSolution({"CustomKernel": {}})
+    assert not isCustomKernelSolution({"CustomKernel": {"name": "Cijk_A2AGemm", "generated": True}})
     assert not isCustomKernelSolution({})
 
 
@@ -285,7 +286,7 @@ def test_least_important_solution_skips_must_keep_kernels():
 
 def test_must_keep_indices_follow_removed_solutions(monkeypatch):
     monkeypatch.setattr(
-        "Tensile.LibraryLogic.getSolutionNameMin",
+        "tensilelite.LibraryLogic.getSolutionNameMin",
         lambda solution, splitGSU: solution["CustomKernelName"],
     )
     f6 = "FP6_FP6_Half_Half_Float"

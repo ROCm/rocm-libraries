@@ -75,7 +75,13 @@ typedef enum
      * @{
      */
 
-    /** @brief Heuristic search mode (hipdnnBackendHeuristicMode_t) */
+    /**
+     * @brief Heuristic mode (hipdnnBackendHeurMode_t); required before finalize
+     *
+     * Selects the heuristic policy list when neither HIPDNN_HEUR_POLICY_ORDER nor
+     * HIPDNN_ATTR_ENGINEHEUR_POLICY_ORDER_EXT is set: FALLBACK ranks without models,
+     * A (INSTANT) by engine-level predictions, B by configuration-level predictions.
+     */
     HIPDNN_ATTR_ENGINEHEUR_MODE = 100,
 
     /** @brief Operation graph to find engines for (backend descriptor) */
@@ -107,7 +113,10 @@ typedef enum
      *      either a policy name, which is hashed via policyNameToId, or a raw
      *      decimal int64 policy ID).
      *   2. This descriptor attribute, if set.
-     *   3. Built-in default: [SelectionHeuristic::Config, SelectionHeuristic::StaticOrdering].
+     *   3. The list HIPDNN_ATTR_ENGINEHEUR_MODE selects: FALLBACK
+     *      [SelectionHeuristic::Config, SelectionHeuristic::StaticOrdering], A
+     *      [Config, SelectionHeuristic::ModeA, StaticOrdering], B
+     *      [Config, SelectionHeuristic::ModeB, StaticOrdering].
      *
      * Type: HIPDNN_TYPE_INT64
      */
@@ -994,6 +1003,12 @@ typedef enum
     /** @brief Compute data type for SDPA forward */
     HIPDNN_ATTR_SDPA_FWD_COMP_TYPE_EXT = 2641,
 
+    /** @brief Cumulative sequence length Q tensor for SDPA forward (optional, INT32, shape (B+1,1,1,1)) */
+    HIPDNN_ATTR_OPERATION_SDPA_FWD_CU_SEQ_LEN_QDESC = 2642,
+
+    /** @brief Cumulative sequence length KV tensor for SDPA forward (optional, INT32, shape (B+1,1,1,1)) */
+    HIPDNN_ATTR_OPERATION_SDPA_FWD_CU_SEQ_LEN_KVDESC = 2643,
+
     /** @} */
 
     /**
@@ -1253,6 +1268,26 @@ typedef enum
 
     /** @brief Compute data type for SDPA backward */
     HIPDNN_ATTR_SDPA_BWD_COMP_TYPE_EXT = 3128,
+
+    /** @brief Introduced in hipdnn_backend 0.6.0: the six SDPA backward attributes below
+     *  (3129-3134). */
+    /** @brief Attention sink token tensor for SDPA backward (optional) */
+    HIPDNN_ATTR_OPERATION_SDPA_BWD_SINK_TOKEN_EXT = 3129,
+
+    /** @brief Gradient of the attention sink token (dSink) output tensor for SDPA backward (optional) */
+    HIPDNN_ATTR_OPERATION_SDPA_BWD_DSINK_TOKEN_EXT = 3130,
+
+    /** @brief Philox dropout keep-mask dump output tensor for SDPA backward (optional) */
+    HIPDNN_ATTR_OPERATION_SDPA_BWD_RNG_DUMP_EXT = 3131,
+
+    /** @brief Whether a deterministic algorithm is required (bool) */
+    HIPDNN_ATTR_SDPA_BWD_IS_DETERMINISTIC_ALGORITHM_EXT = 3132,
+
+    /** @brief Physical token span of the packed query buffer, at least max(offset[b] + len[b]) over the batch (int64, optional) */
+    HIPDNN_ATTR_SDPA_BWD_MAX_TOTAL_SEQ_LEN_Q_EXT = 3133,
+
+    /** @brief Physical token span of the packed key/value buffers, at least max(offset[b] + len[b]) over the batch (int64, optional) */
+    HIPDNN_ATTR_SDPA_BWD_MAX_TOTAL_SEQ_LEN_KV_EXT = 3134,
 
     /** @} */
 

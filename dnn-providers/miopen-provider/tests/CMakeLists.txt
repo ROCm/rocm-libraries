@@ -29,6 +29,7 @@ add_executable(
     engines/plans/TestMiopenBinaryPointwiseChecks.cpp
     engines/plans/TestMiopenBinaryPointwisePlan.cpp
     engines/plans/TestMiopenBinaryPointwisePlanBuilder.cpp
+    engines/plans/TestMiopenConvApplicabilityChecks.cpp
     engines/plans/TestMiopenConvBwdPlan.cpp
     engines/plans/TestMiopenConvFwdBiasActivPlan.cpp
     engines/plans/TestMiopenConvFwdBiasActivPlanBuilder.cpp
@@ -36,6 +37,13 @@ add_executable(
     engines/plans/TestMiopenConvPlanBuilder.cpp
     engines/plans/TestMiopenConvWrwPlan.cpp
     engines/plans/TestMiopenPointwiseTensorChecks.cpp
+    engines/plans/TestMiopenReductionChecks.cpp
+    engines/plans/TestMiopenReductionPlan.cpp
+    engines/plans/TestMiopenReductionPlanBuilder.cpp
+    engines/plans/TestMiopenResampleFwdChecks.cpp
+    engines/plans/TestMiopenResampleFwdPlan.cpp
+    engines/plans/TestMiopenResampleFwdPlanBuilder.cpp
+    engines/plans/TestMiopenUnaryActivationChecks.cpp
     engines/plans/TestMiopenUnaryActivationPlanBuilder.cpp
     engines/TestMiopenEngine.cpp
     main.cpp
@@ -45,6 +53,8 @@ add_executable(
     TestMiopenHipdnnEnginePluginHandle.cpp
     TestMiopenHipdnnPluginExecutionContext.cpp
     TestMiopenPluginPublic.cpp
+    TestMiopenPoolingDescriptor.cpp
+    TestMiopenReduceTensorDescriptor.cpp
     TestMiopenTensor.cpp
     TestMiopenUtils.cpp
 )

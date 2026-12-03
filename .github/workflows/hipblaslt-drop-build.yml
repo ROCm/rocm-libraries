@@ -32,7 +32,7 @@ on:
       build_runner:
         description: Runner label for the package build
         type: string
-        default: aws-linux-scale-rocm-prod
+        default: az-linux-scale-rocm-default-prod
       gfx942_runner:
         description: Runner label for a single gfx942 GPU
         type: string
@@ -62,7 +62,7 @@ jobs:
   build-rpms:
     name: Build hipBLASLt and hipSPARSELt RPMs
     if: github.repository == 'ROCm/rocm-libraries'
-    runs-on: ${{ inputs.build_runner || 'aws-linux-scale-rocm-prod' }}
+    runs-on: ${{ inputs.build_runner || 'az-linux-scale-rocm-default-prod' }}
     timeout-minutes: 600
     outputs:
       source_sha: ${{ steps.source.outputs.sha }}
@@ -190,6 +190,25 @@ jobs:
             --install-pkg \
             --gemm-a2a-fusion \
             --architecture="$GPU_TARGETS"
+
+      - name: Check ranker dependency files omit rocRoller and fmt
+        # This package build leaves rocRoller enabled. The check still fails
+        # if the ranker's objects opened rocRoller or fmt headers. Older refs
+        # do not have the script.
+        run: |
+          set -euo pipefail
+          script=projects/hipblaslt/library/src/amd_detail/rocblaslt/src/check_rocroller_selection_deps.sh
+          if [[ ! -f "$script" ]]; then
+            echo "skipping ranker dependency check; $script is not in this ref"
+            exit 0
+          fi
+          mapfile -t depdirs < <(find projects/hipblaslt/build -type d -name hipblaslt-rocroller-selection.dir)
+          if [ "${#depdirs[@]}" -ne 1 ]; then
+            echo "expected one hipblaslt-rocroller-selection.dir, found ${#depdirs[@]}"
+            printf '%s\n' "${depdirs[@]}"
+            exit 1
+          fi
+          "$script" "${depdirs[0]}"
 
       - name: Build hipSPARSELt packages
         working-directory: projects/hipsparselt

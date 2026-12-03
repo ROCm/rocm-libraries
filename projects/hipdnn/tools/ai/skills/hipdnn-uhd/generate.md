@@ -54,6 +54,9 @@ binding decides everything below:
   directory named for the arch on the path from the provider's staged directory down to the
   installed UED (for a provider that packs kernels, the directory that also holds `kpack/`).
   Hand that root, never the UED's own folder, to every tool.
+  A UED with a `slots` list is a **slotted engine** (version `1.1`): one KMD, catalog, knobs
+  and metric-less `sort_kernel_catalog` per slot, `predict_engine` at the engine
+  ([Slotted engines](#slotted-engines)).
 - **Opaque engine** (no UED): L1 only, bound in its provider's code. The engine overrides
   `getPrediction` and passes the UHD ids it reads to the plugin SDK's binding
   (`EngineModelBinding` / `resolveDeclaredEnginePredictions`, in
@@ -94,10 +97,16 @@ binding decides everything below:
    <build>/bin/hipdnn_corpus_gen \
      --operation <op> --engine-name <engine> --plugin-dir <abs plugin dir> \
      --output <store>/corpora/<engine>/<device>/<set>/<op> --count <tier count> \
+     [--per-combination 150] [--max-bytes 4294967296] \
      --seed <unused seed> --bench-path <build>/bin/hipdnn_bench \
      [--exclude-corpus <each active set>/<op>/manifest.json ...] [--keep q.<p>=<v> ...] \
      [--kdp-root <pack or dir>]
    ```
+   Pass `--per-combination 150` for `sdpa_fwd` only: its default first pass is too small to
+   hold every form evenly at `--count 2000` ([corpus-facets.md](corpus-facets.md), §2). Pass
+   `--max-bytes 4294967296` (4 GiB) for `sdpa_fwd` and `sdpa_bwd`: the archetypes past 32768
+   tokens (long-context decode, video DiT attention) and the 32-head head_dim 256 ones are past
+   the default 256 MiB, so a default set holds none of them (video) or few.
    Exclude every active set of this engine and device; take a seed none of them used. A
    descriptor engine's packs are a source (`--kdp-root` with the engine's installed
    directory); a closed shape set requires them and is not searched. Exit 0 is a set (a
@@ -107,7 +116,8 @@ binding decides everything below:
    `--count`; `K of T declared regime combinations not tried (maxSkeleton bound)` means the
    first pass tried `--max-skeleton` (default 512) of the operation's declared combinations,
    which is expected; so are `no declared archetype was admitted for ...; that combination is
-   exploration only` lines ([triage.md](triage.md), "Harmless noise"). Move a set that did
+   exploration only` lines and an `archetype <name> was never admitted` warning whose reason is
+   `--max-bytes` ([triage.md](triage.md), "Harmless noise"). Move a set that did
    not exit 0 to `archive/` ([data.md](data.md)). On exit 2, rerun one operation with
    `HIPDNN_LOG_LEVEL=info --count 1` into a scratch directory, its log to a file, and look for
    the engine's own lines: its plan builders log why they decline a graph (e.g. `isApplicable`
@@ -168,6 +178,35 @@ binding decides everything below:
    payload and `eval_report.json`), beside that model's `training_problem_keys` and
    `eval_problem_keys`. [evaluate.md](evaluate.md) reads it, then [validate.md](validate.md).
 
+## Slotted engines
+
+A slotted engine (UED `slots`, RFC 0021) selects one kernel per slot, in slot order; a
+candidate is every slot's pick, named `prep=<id>|dkdv=<id>|dq=<id>`, and a knob is
+`<slot>.<field>`. The workflow above holds with these differences:
+
+- **Roles.** L2 is one metric-less ranker **per slot**, trained from that slot's rows; L1 is
+  the engine-level `predict_engine`, trained as above from the bench's L1 corpus; its
+  `trained_against` names every slot's KMD in `kmds` and `train` writes it as a `1.1` UHD,
+  or `1.2` when it also records `codegen_revision`. A slot ranker is trained without
+  `--metric`: one that declares `score.metric` makes the loader drop the engine, and
+  `generate --slot` and `promote` refuse it. Slots carry no `predict_applicable_kernels`.
+- **Collect (step 5, L2).** `uhd_gen generate` refuses to collect measurements for a slotted
+  engine (`generate measures an engine that declares no slots`). Sweep each graph with `hipdnn_bench --sweep`,
+  which times the product of the slot catalogs and adds the `kernel` (composite id) and
+  `slot_reference` columns, then convert it ([data.md](data.md), "Slotted sweeps"). A
+  reference kernel that fails to launch fails the sweep, naming the reference program; fix or
+  remove that kernel, as no row is dropped. (The runtime benchmark instead moves a failing
+  reference pick to the slot's next kernel.)
+- **Train (step 7, L2).** One run per slot: `generate --dataset <dataset dir> --slot <slot>
+  --no-promote --target avgTimeMs --objective min --features ...`; `promote` installs it.
+- **Install.** `promote --role sort_kernel_catalog`; see the uhd_gen README ("Slotted engines") and [validate.md](validate.md).
+- **Dispatch and launches.** Each slot has its own UDD (dispatch symbol
+  `<namespace>.<slot>_dispatch`), because packs with different launch sets need different
+  dispatch descriptors. A slot's kernels may be multi-launch UKD 1.1 `sources` (a packaged
+  `rocke`, `hip` or `hsaco` pack with `launches`; the generator checks one launch set per
+  slot). Alternatively, the slot's native handler launches a dependent kernel of the same
+  code object by a symbol name its KMD records, with no `sources` entry (RFC 0021 §3).
+
 ## Decision rules
 
 - **One device.** Every set, collection, dataset and model is one product of one arch.
@@ -176,7 +215,9 @@ binding decides everything below:
 - **Accumulate.** A second set for the same engine and device excludes the first; it does not
   replace it. Archive a key's sets ([data.md](data.md)) to start afresh.
 - **Revision.** Collections of different selector revisions go to different datasets; a model
-  trains from one.
+  trains from one. Collections of one selector revision built by different compilers
+  (different `codegen_revision`) share a dataset; training warns and the model records no
+  `codegen_revision`.
 - **Tier.** A smoke round proves the pipeline, not the model: it passes when every graph is
   collected, the model trains and is scored held out, and Stage V's identity, available,
   metric and selector-revision gates pass. Its accuracy gate is reported, and a smoke model is

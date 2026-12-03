@@ -164,7 +164,13 @@ NB_MODULE(origami, m) {
       .def_rw("unroll_major_lds_a", &origami::tensile_params_t::unroll_major_lds_a)
       .def_rw("unroll_major_lds_b", &origami::tensile_params_t::unroll_major_lds_b)
       .def_rw("lds_transpose_read_a", &origami::tensile_params_t::lds_transpose_read_a)
-      .def_rw("lds_transpose_read_b", &origami::tensile_params_t::lds_transpose_read_b);
+      .def_rw("lds_transpose_read_b", &origami::tensile_params_t::lds_transpose_read_b)
+      .def_rw("tdm_inst", &origami::tensile_params_t::tdm_inst)
+      .def_rw("prefetch_gl2", &origami::tensile_params_t::prefetch_gl2)
+      .def_rw("prefetch_local_read", &origami::tensile_params_t::prefetch_local_read)
+      .def_rw("half_plr", &origami::tensile_params_t::half_plr)
+      .def_rw("multicast", &origami::tensile_params_t::multicast)
+      .def_rw("adaptive_gemm", &origami::tensile_params_t::adaptive_gemm);
 
   nanobind::class_<origami::config_t>(m, "config_t")
       .def(nanobind::init<>())
@@ -215,7 +221,8 @@ NB_MODULE(origami, m) {
   nanobind::class_<origami::prediction_result_t>(m, "prediction_result_t")
       .def(nanobind::init<>())
       .def_rw("latency", &origami::prediction_result_t::latency)
-      .def_rw("config", &origami::prediction_result_t::config);
+      .def_rw("config", &origami::prediction_result_t::config)
+      .def_rw("score", &origami::prediction_result_t::score);
 
   nanobind::class_<origami::gemm::context_t>(m, "context_t")
       .def(nanobind::init<>())
@@ -311,7 +318,10 @@ NB_MODULE(origami, m) {
       .def_rw("parallel_mi_cu", &hardware_t::parallel_mi_cu)
       .def_rw("mem_bw_per_wg_coefficients", &hardware_t::mem_bw_per_wg_coefficients)
       .def_rw("NUM_XCD", &hardware_t::NUM_XCD)
-      .def_rw("pci_chip_id", &hardware_t::pci_chip_id);
+      .def_rw("pci_chip_id", &hardware_t::pci_chip_id)
+      .def("xcd_per_l2_domain", &hardware_t::xcd_per_l2_domain)
+      .def("num_l2_domains", &hardware_t::num_l2_domains)
+      .def("l2_domain_capacity", &hardware_t::l2_domain_capacity);
 
   m.def("get_hardware_for_device",
         static_cast<hardware_t (*)(int)>(&hardware_t::get_hardware_for_device),
@@ -348,7 +358,16 @@ NB_MODULE(origami, m) {
         &origami::select_workgroup_mapping,
         "Select best workgroup mapping");
   m.def("select_staggerU", &origami::select_staggerU, "Select best staggerU parameters");
-  m.def("rank_configs", &origami::rank_configs, "Rank configurations by performance");
+  m.def("rank_configs",
+        static_cast<std::vector<origami::prediction_result_t> (*)(const origami::problem_t&,
+                                                                 const origami::hardware_t&,
+                                                                 const std::vector<origami::config_t>&,
+                                                                 origami::model_t)>(&origami::rank_configs),
+        nanobind::arg("problem"),
+        nanobind::arg("hardware"),
+        nanobind::arg("configs"),
+        nanobind::arg("model") = origami::model_t::gemm,
+        "Rank configurations by performance");
   m.def("select_config_mnk",
         &origami::select_config_mnk,
         "Select best configuration for M,N,K dimensions");

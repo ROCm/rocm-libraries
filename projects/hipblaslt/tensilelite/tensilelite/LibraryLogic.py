@@ -30,8 +30,10 @@ from .Common import print1, print2, HR, printExit, \
   assignParameterWithDefault, ProgressBar, printWarning, ensurePath, \
   LIBRARY_LOGIC_DIR, BENCHMARK_DATA_DIR, getVerbosity, IsaInfo
 from .Common.GlobalParameters import defaultAnalysisParameters, globalParameters, startTime, libraryLogicTypeOverrides
+from .SolutionIdGen import claim_solution_uid
 from .Common.TimingInstrumentation import timing_context
 from .SolutionStructs.Naming import getKernelNameMin, getSolutionNameMin, getSolutionNameFull
+from .SolutionStructs.Problem import isFusedA2A
 
 from copy import deepcopy
 from sys import stdout
@@ -72,7 +74,8 @@ def isCustomKernelSolution(solution) -> bool:
   if _solutionField(solution, "CustomKernelName"):
     return True
   custom = _solutionField(solution, "CustomKernel")
-  return isinstance(custom, dict) and bool(custom.get("name") or custom.get("macrotile"))
+  return (isinstance(custom, dict) and not custom.get("generated", False)
+          and bool(custom.get("name") or custom.get("macrotile")))
 
 
 def customKernelTile(solution):
@@ -177,7 +180,27 @@ def libraryDeviceNames(architectureName, deviceNames):
 ################################################################################
 # Analyze Problem Type
 ################################################################################
-def analyzeProblemType(problemType, problemSizeGroups, inputParameters, libraryLogicPath, splitGSU: bool):
+def analyzeProblemType(problemType, problemSizeGroups, inputParameters, libraryLogicPath, splitGSU: bool, seen: set[str] | None = None):
+  """Select winning solutions and assign a SolutionUID unique within ``seen``.
+
+  Args:
+      problemType: Problem type being analyzed.
+      problemSizeGroups: Benchmark groups for that problem type.
+      inputParameters: LibraryLogic analysis parameters.
+      libraryLogicPath: Directory that will receive the logic file.
+      splitGSU: Whether solution names include GlobalSplitU.
+      seen: Canonical UIDs already used by this Tensile process. A new set is
+          used when omitted, so one call still cannot emit a duplicate.
+
+  Returns:
+      Logic tuple consumed by the library writer.
+
+  Raises:
+      RuntimeError: If a unique SolutionUID cannot be drawn.
+      ValueError: If UID generation overflows the 40-bit timestamp.
+  """
+  if seen is None:
+    seen = set()
   print2(HR)
   print1("# Analyzing: %s" % problemType)
 
@@ -259,6 +282,7 @@ def analyzeProblemType(problemType, problemSizeGroups, inputParameters, libraryL
   for i in range(0, len(logicAnalyzer.solutions)):
     s = logicAnalyzer.solutions[i]
     s["SolutionIndex"] = i
+    claim_solution_uid(s, seen)
     s["SolutionNameMin"] = getSolutionNameMin(s, splitGSU)
     s["KernelNameMin"]   = getKernelNameMin(s, splitGSU)
     print1("(%2u) %s : %s" % (i, s["SolutionNameMin"], getSolutionNameFull(s, splitGSU)))
@@ -293,6 +317,8 @@ def analyzeProblemType(problemType, problemSizeGroups, inputParameters, libraryL
       (validSolution, validSolutionInfo) = validSelectionSolution
       selectionSolutionIndex = solutionsStartIndex + i
       selectionSolutionsIds.add(selectionSolutionIndex)
+      validSolution["SolutionIndex"] = selectionSolutionIndex
+      claim_solution_uid(validSolution, seen)
       validSolution["SolutionNameMin"] = getSolutionNameMin(validSolution, splitGSU)
       validSolution["KernelNameMin"]   = getKernelNameMin(validSolution, splitGSU)
       validSolution["Ideals"] = validSolutionInfo
@@ -442,7 +468,10 @@ class LogicAnalyzer:
     for problemSizes in problemSizesList:
       # add exacts
       for problem in problemSizes.exacts:
-        self.exactProblemSizes.add(tuple(problem.sizes))
+        if isFusedA2A(self.problemType):
+          self.exactProblemSizes.add(tuple(problem.sizes) + (problem.world, problem.a2aExtent))
+        else:
+          self.exactProblemSizes.add(tuple(problem.sizes))
 
       # add ranges
       #print "ProblemSizes", problemSizes.sizes
@@ -576,6 +605,13 @@ class LogicAnalyzer:
       if rowIdx == 1:
         # get unit (gflops or gflops/cu) of benchmark data
         perfUnit = row[0]
+        if isFusedA2A(self.problemType):
+          header = [col.strip() for col in row]
+          missing = [name for name in ("World", "A2AExtent") if name not in header]
+          if missing:
+            printExit("\"%s\" has no %s column(s) required for fused A2A" % (dataFileName, ", ".join(missing)))
+          worldIdx = header.index("World")
+          extentIdx = header.index("A2AExtent")
         if perfUnit == "GFlops":
           self.perfMetric = "DeviceEfficiency"
         elif perfUnit == "GFlopsPerCU":
@@ -607,6 +643,9 @@ class LogicAnalyzer:
         problemSize = []
         for i in range(problemSizeStartIdx, totalSizeIdx):
           problemSize.append(int(row[i]))
+        if isFusedA2A(self.problemType):
+          problemSize.append(int(row[worldIdx]))
+          problemSize.append(int(row[extentIdx]))
         problemSize = tuple(problemSize)
         # Exact Problem Size
         if problemSize in self.exactProblemSizes:
@@ -1805,8 +1844,9 @@ def generateLogic(
             dataFileName, solutionsFileName, selectionFileName, solutions) )
 
   with timing_context("python_logic_analyze"):
+    seenUids: set[str] = set()
     for problemType in problemTypes:
-      logicTuple = analyzeProblemType(problemType, problemTypes[problemType], analysisParameters, libraryLogicPath, splitGSU)
+      logicTuple = analyzeProblemType(problemType, problemTypes[problemType], analysisParameters, libraryLogicPath, splitGSU, seenUids)
 
       filename = os.path.join(libraryLogicPath, \
           "{}_{}".format(analysisParameters["ScheduleName"], str(problemType)))
@@ -1822,7 +1862,7 @@ def generateLogic(
           analysisParameters["ArchitectureName"], analysisParameters["DeviceNames"], analysisParameters["LibraryType"], logicTuple)
 
       if globalParameters["LogicFormat"] == "yaml":
-        LibraryIO.writeYAML(filename + ".yaml", data, explicit_start=False, explicit_end=False, sort_keys=False)
+        LibraryIO.writeLogicYAML(filename + ".yaml", data)
       elif globalParameters["LogicFormat"] == "json":
         LibraryIO.write(filename, data, "json")
       else:

@@ -47,6 +47,7 @@
 /// ROCWMMA_ARCH_GFX1200
 /// ROCWMMA_ARCH_GFX1201
 /// ROCWMMA_ARCH_GFX1250
+/// ROCWMMA_ARCH_GFX1251
 ///
 /// IMPORTANT: __gfx908__ and similar macros are exclusively defined during the device
 ///            compiler pass, and all other macros rely on their definition.
@@ -93,6 +94,8 @@
 #define ROCWMMA_ARCH_GFX1250 __gfx1250__
 #elif defined(__gfx1250_strict__) && ROCWMMA_DEVICE_COMPILE
 #define ROCWMMA_ARCH_GFX1250 __gfx1250_strict__
+#elif defined(__gfx1251__) && ROCWMMA_DEVICE_COMPILE
+#define ROCWMMA_ARCH_GFX1251 __gfx1251__
 #elif !ROCWMMA_DEVICE_COMPILE
 #define ROCWMMA_ARCH_HOST 1
 #else
@@ -150,6 +153,9 @@ static_assert(0, "Unsupported architecture");
 #if !defined(ROCWMMA_ARCH_GFX1250)
 #define ROCWMMA_ARCH_GFX1250 0
 #endif
+#if !defined(ROCWMMA_ARCH_GFX1251)
+#define ROCWMMA_ARCH_GFX1251 0
+#endif
 #if !defined(ROCWMMA_ARCH_HOST)
 #define ROCWMMA_ARCH_HOST 0
 #endif
@@ -182,7 +188,7 @@ static_assert(0, "Unsupported architecture");
 // gfx1170/1171 use the gfx12-compatible rocWMMA backend, including packed
 // WMMA register layouts, wave32 and 16x16 tiles. This grouping describes
 // backend compatibility, not hardware generation; individual target IDs remain distinct.
-#if ROCWMMA_ARCH_GFX1170 || ROCWMMA_ARCH_GFX1171 || ROCWMMA_ARCH_GFX1200 || ROCWMMA_ARCH_GFX1201 || ROCWMMA_ARCH_GFX1250
+#if ROCWMMA_ARCH_GFX1170 || ROCWMMA_ARCH_GFX1171 || ROCWMMA_ARCH_GFX1200 || ROCWMMA_ARCH_GFX1201 || ROCWMMA_ARCH_GFX1250 || ROCWMMA_ARCH_GFX1251
 #define ROCWMMA_ARCH_GFX12 1
 #define ROCWMMA_WAVE32_MODE 1
 #define ROCWMMA_BLOCK_DIM_16_SUPPORTED 1
@@ -266,11 +272,11 @@ static_assert((bool)(ROCWMMA_BLOCK_DIM_16_SUPPORTED) && !(bool)(ROCWMMA_BLOCK_DI
 
 #define ROCWMMA_INLINE __forceinline__
 
-#if !NDEBUG
+#if !defined(NDEBUG)
 #define ROCWMMA_DEPRECATED \
     [[deprecated("This function is deprecated and will be removed in a future rocWMMA release")]]
 #else
 #define ROCWMMA_DEPRECATED
-#endif // !NDEBUG
+#endif // !defined(NDEBUG)
 
 #endif // ROCWMMA_CONFIG_HPP

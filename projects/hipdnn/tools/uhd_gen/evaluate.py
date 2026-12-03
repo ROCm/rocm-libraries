@@ -70,6 +70,12 @@ def _regime_column(columns: Iterable[str]) -> str | None:
     return next((c for c in columns if c.endswith(".regime")), None)
 
 
+#: Where a corpus row carries its graph's provenance (`model`, `kernel`, `sweep`), copied
+#: from `hipdnn_corpus_gen`'s manifest. Under `regime.` because it is an envelope label
+#: beside the regime facets, never a feature; not `source`, which the dataset store keeps
+#: for the metric a contribution measured.
+SOURCE_COLUMN = "regime.source"
+
 #: Relative regret below which two candidates tie for top-k recall (see `_tie_mask`).
 DEFAULT_TIE_REL_TOLERANCE = 0.01
 
@@ -82,9 +88,26 @@ MILLISECOND_TARGETS = frozenset({"minTimeMs", "avgTimeMs", "robustMeanMs"})
 #: Float slack for the regret non-negativity check.
 _REGRET_EPSILON = 1e-9
 
+
+@dataclass(frozen=True)
+class StagedPredictions:
+    """One catalog's scores from a model with an early-exit schedule (early_exit.py).
+
+    `predictions` are recovered full scores; a pruned row's is -inf, since it reports no
+    estimate. `stage` is how many stages each row survived (`stages` for a fully scored
+    row) and `partial` a pruned row's raw partial sum, which orders the pruned rows as the
+    runtime does: later stage first, then by that sum in the objective's direction.
+    """
+
+    predictions: np.ndarray
+    stage: np.ndarray
+    partial: np.ndarray
+    stages: int
+
+
 #: Maps candidate rows to a score in the target's direction. Only the induced order is
-#: used; regret comes from measured values.
-Scorer = Callable[[pd.DataFrame], np.ndarray]
+#: used; regret comes from measured values. A staged model returns StagedPredictions.
+Scorer = Callable[[pd.DataFrame], "np.ndarray | StagedPredictions"]
 
 
 class ObjectiveDirectionError(RuntimeError):
@@ -123,6 +146,8 @@ class ProblemResult:
 
     key: tuple[str, ...]
     regime: str | None
+    #: The graph's provenance from `SOURCE_COLUMN`; None when the corpus carries none.
+    source: str | None
     candidates: int
     oracle_value: float
     picked_value: float
@@ -628,6 +653,7 @@ def evaluate_corpus(
         raise ValueError(
             f"--regime-column {regime_column!r} is not a column of this corpus"
         )
+    source_column = SOURCE_COLUMN if SOURCE_COLUMN in df.columns else None
 
     if "is_valid" in eval_df.columns:
         valid = eval_df["is_valid"].astype(str).str.strip().str.lower() == "true"
@@ -691,8 +717,13 @@ def evaluate_corpus(
         # model cannot predict this problem, and the runtime ranks it in declared order.
         # Scored as that fallback pick -- what a deployment chooses -- and counted apart.
         fallback = False
+        staged: StagedPredictions | None = None
         try:
-            predictions = np.asarray(scorer(candidates), dtype=float)
+            scored = scorer(candidates)
+            if isinstance(scored, StagedPredictions):
+                staged = scored
+                scored = scored.predictions
+            predictions = np.asarray(scored, dtype=float)
         except UnseenCategoryError as error:
             fallback = True
             fallback_problems.append((key, str(error)))
@@ -723,7 +754,18 @@ def evaluate_corpus(
             )
         ranking_key = -predictions if objective == "max" else predictions
         ranking_key = np.where(rankable, ranking_key, np.inf)
-        order = np.argsort(ranking_key, kind="stable")
+        if staged is None:
+            order = np.argsort(ranking_key, kind="stable")
+        else:
+            # As rankWith orders an early-exit catalog: usable fully scored rows, then
+            # pruned rows (later stage first, then partial sum in the objective's
+            # direction), then unusable rows; corpus order breaks every tie.
+            pruned = staged.stage < staged.stages
+            tier = np.where(rankable, 0, np.where(pruned, 1, 2))
+            oriented = -staged.partial if objective == "max" else staged.partial
+            within = np.where(rankable, ranking_key, np.where(pruned, oriented, 0.0))
+            depth = np.where(pruned, staged.stages - staged.stage, 0)
+            order = np.lexsort((np.arange(len(within)), within, depth, tier))
         picked_position = int(order[0])
         picked_value = float(measured[picked_position])
         regret = regret_of(picked_value, oracle_value, objective)
@@ -767,6 +809,10 @@ def evaluate_corpus(
         if regime_column is not None:
             labels = rows[regime_column].astype(str).str.strip()
             regime = labels.iloc[0] if labels.nunique() == 1 else "<mixed>"
+        source = None
+        if source_column is not None:
+            labels = rows[source_column].astype(str).str.strip()
+            source = labels.iloc[0] if labels.nunique() == 1 else "<mixed>"
 
         # Split regret into wrong-group and wrong-member parts; they sum to `regret`.
         group_regret = in_group_regret = None
@@ -784,6 +830,7 @@ def evaluate_corpus(
             ProblemResult(
                 key=tuple(key),
                 regime=regime,
+                source=source,
                 candidates=len(measured),
                 oracle_value=oracle_value,
                 picked_value=picked_value,
@@ -837,6 +884,7 @@ def evaluate_corpus(
         objective=objective,
         metric=(score_declaration or {}).get("metric"),
         regime_column=regime_column,
+        source_column=source_column,
         tie_rel_tolerance=tie_rel_tolerance,
         tie_sigma=tie_sigma,
         noise_available=noise_available,
@@ -949,21 +997,41 @@ def _calibration_block(
     return block
 
 
+def _label_means(
+    results: list[ProblemResult],
+    value: Callable[[ProblemResult], float],
+    column: str | None,
+    label: Callable[[ProblemResult], str | None],
+) -> dict[str, dict[str, float]] | None:
+    """A per-label table (§11.2's per-regime, or per-source) for whichever per-problem
+    quantity `value` reads, bucketed by `label`; None when the corpus lacks `column`."""
+    if column is None:
+        return None
+    buckets: dict[str, list[float]] = {}
+    for item in results:
+        buckets.setdefault(label(item) or "<unset>", []).append(value(item))
+    return {
+        name: {"problems": len(items), "mean_regret": float(np.mean(items))}
+        for name, items in sorted(buckets.items())
+    }
+
+
 def _regime_means(
     results: list[ProblemResult],
     value: Callable[[ProblemResult], float],
     regime_column: str | None,
 ) -> dict[str, dict[str, float]] | None:
     """§11.2's per-regime table for whichever per-problem quantity `value` reads."""
-    if regime_column is None:
-        return None
-    buckets: dict[str, list[float]] = {}
-    for item in results:
-        buckets.setdefault(item.regime or "<unset>", []).append(value(item))
-    return {
-        name: {"problems": len(items), "mean_regret": float(np.mean(items))}
-        for name, items in sorted(buckets.items())
-    }
+    return _label_means(results, value, regime_column, lambda item: item.regime)
+
+
+def _source_means(
+    results: list[ProblemResult],
+    value: Callable[[ProblemResult], float],
+    source_column: str | None,
+) -> dict[str, dict[str, float]] | None:
+    """The same table per graph source, so model-sourced shapes read apart from sweeps."""
+    return _label_means(results, value, source_column, lambda item: item.source)
 
 
 def _random_tie_recall(candidates: int, tied: int, k: int) -> float:
@@ -977,6 +1045,7 @@ def _references(
     results: list[ProblemResult],
     *,
     regime_column: str | None,
+    source_column: str | None,
     regret_tail_threshold: float,
 ) -> dict[str, Any]:
     """§11.4's oracle, static-order and random references, over the scored problems.
@@ -1024,6 +1093,7 @@ def _references(
                 "tie_aware": {str(k): (1.0 if count else None) for k in TOP_K_VALUES},
             },
             "per_regime": _regime_means(results, lambda item: 0.0, regime_column),
+            "per_source": _source_means(results, lambda item: 0.0, source_column),
             "note": (
                 "v*(p) by construction: regret 0, and the oracle is its own top pick. "
                 "The upper bound of the scale, not an achievable model."
@@ -1043,6 +1113,9 @@ def _references(
             },
             "per_regime": _regime_means(
                 results, lambda item: item.static_order_regret, regime_column
+            ),
+            "per_source": _source_means(
+                results, lambda item: item.static_order_regret, source_column
             ),
             "note": (
                 "Stage 1's shipped priority/id ordering (§2.1), read off the corpus: a "
@@ -1072,6 +1145,9 @@ def _references(
             "per_regime": _regime_means(
                 results, lambda item: item.random_regret, regime_column
             ),
+            "per_source": _source_means(
+                results, lambda item: item.random_regret, source_column
+            ),
             "note": (
                 "Uniform choice from V(p), §11.4's sanity floor. Every figure is an "
                 "exact expectation over the candidate set rather than a sampled draw, "
@@ -1091,6 +1167,7 @@ def _build_report(
     objective: str,
     metric: str | None,
     regime_column: str | None,
+    source_column: str | None,
     tie_rel_tolerance: float,
     tie_sigma: float,
     noise_available: bool,
@@ -1161,9 +1238,22 @@ def _build_report(
         per_regime = _regime_means(results, lambda item: item.regret, regime_column)
         per_regime_status = f"from column {regime_column!r}"
 
+    if source_column is None:
+        per_source = None
+        per_source_status = (
+            f"UNAVAILABLE: this corpus carries no {SOURCE_COLUMN} column, which "
+            "generate copies from a hipdnn_corpus_gen manifest's `source`. Without it "
+            "model-sourced shapes and synthetic sweeps are scored only together, so the "
+            "report cannot say whether the heuristic is good on the real workloads."
+        )
+    else:
+        per_source = _source_means(results, lambda item: item.regret, source_column)
+        per_source_status = f"from column {source_column!r}"
+
     references = _references(
         results,
         regime_column=regime_column,
+        source_column=source_column,
         regret_tail_threshold=regret_tail_threshold,
     )
     static_regret = references["static_order"]["top1_regret"]["mean"]
@@ -1256,6 +1346,8 @@ def _build_report(
             "per_regime": per_regime,
             "calibration": calibration,
             "per_regime_status": per_regime_status,
+            "per_source": per_source,
+            "per_source_status": per_source_status,
             "references": references,
         },
         "ties": {
@@ -1378,33 +1470,16 @@ def _flatbuffer_scorer(
                 "descriptor features_hash does not match the shipped model artifact"
             )
 
-    def routing(values, count: int, absent: bool) -> np.ndarray:
-        """A per-node flag vector as `prepareTrees` reads it: supplied entries, then `absent`."""
-        flags = np.full(count, absent, dtype=bool)
-        supplied = np.asarray([] if values is None else values, dtype=bool)[:count]
-        flags[: len(supplied)] = supplied
-        return flags
+    from .artifact import threshold_table, tree_arrays
+
+    # Either tree encoding, decoded as the runtime decodes it; the artifact is verified above.
+    table = threshold_table(model, str(artifact))
 
     def arrays_of(trees) -> list[tuple[np.ndarray, ...]]:
-        # `default_left`/`decision_lte` may be short, read as TreeDataAdapter does: missing
-        # `default_left` is false; absent or empty `decision_lte` is `<=` everywhere, but a
-        # nonempty short one is `<` past its end.
-        arrays = []
-        for tree in trees or []:
-            count = len(tree.leftChildren)
-            lte = tree.decisionLte
-            arrays.append(
-                (
-                    np.asarray(tree.featureIndices, dtype=np.int64),
-                    np.asarray(tree.thresholds, dtype=np.float64),
-                    np.asarray(tree.leftChildren, dtype=np.int64),
-                    np.asarray(tree.rightChildren, dtype=np.int64),
-                    np.asarray(tree.leafValues, dtype=np.float64),
-                    routing(tree.defaultLeft, count, False),
-                    routing(lte, count, lte is None or len(lte) == 0),
-                )
-            )
-        return arrays
+        return [
+            tree_arrays(tree, table, model.numFeatures, f"{artifact} tree {index}")
+            for index, tree in enumerate(trees or [])
+        ]
 
     trees = arrays_of(model.trees)
     base = float(model.baseScore)
@@ -1427,12 +1502,26 @@ def _flatbuffer_scorer(
             f"{artifact}: a grouped artifact chooses its group in the objective's "
             f"direction, and the descriptor declares none ({objective!r})"
         )
+    # An early-exit schedule shapes catalog ranking only (scoreBatch): EnginePredictor
+    # scores one row with the whole model, and the runtime ignores a grouped model's.
+    schedule = [
+        (int(stage.trees), int(stage.keep)) for stage in (model.earlyExit or [])
+    ]
+    if engine_prediction or groups:
+        schedule = []
 
-    def ensemble(
-        arrays: list[tuple[np.ndarray, ...]], matrix: np.ndarray, rows: np.ndarray
-    ) -> np.ndarray:
-        total = np.full(len(rows), base, dtype=np.float64)
-        for feature_index, threshold, left, right, leaf, default_left, lte in arrays:
+    def add_trees(
+        arrays: list[tuple[np.ndarray, ...]],
+        matrix: np.ndarray,
+        acc: np.ndarray,
+        rows: np.ndarray,
+        begin: int,
+        end: int,
+    ) -> None:
+        """Add the leaves of trees [begin, end) to acc[rows], one tree at a time."""
+        for feature_index, threshold, left, right, leaf, default_left, lte in arrays[
+            begin:end
+        ]:
             node = np.zeros(len(rows), dtype=np.int64)
             # Vectorised: descend every row one level per iteration.
             while True:
@@ -1446,13 +1535,19 @@ def _flatbuffer_scorer(
                 go_left = np.where(lte[here], x <= threshold[here], x < threshold[here])
                 go_left = np.where(np.isnan(x), default_left[here], go_left)
                 node[at] = np.where(go_left, left[here], right[here])
-            total += leaf[node]
-        return total
+            acc[rows] += leaf[node]
+
+    def ensemble(
+        arrays: list[tuple[np.ndarray, ...]], matrix: np.ndarray, rows: np.ndarray
+    ) -> np.ndarray:
+        total = np.full(len(matrix), base, dtype=np.float64)
+        add_trees(arrays, matrix, total, rows, 0, len(arrays))
+        return total[rows]
 
     def recover(raw: np.ndarray) -> np.ndarray:
         return invert_score(raw, score_transform)
 
-    def score(frame: pd.DataFrame) -> np.ndarray:
+    def score(frame: pd.DataFrame) -> "np.ndarray | StagedPredictions":
         matrix = build_feature_matrix(
             frame,
             features,
@@ -1461,6 +1556,27 @@ def _flatbuffer_scorer(
             feature_evaluator=feature_evaluator,
         )
         every = np.arange(len(frame))
+        if schedule:
+            from .early_exit import staged_scores
+
+            staged = staged_scores(
+                lambda acc, rows, begin, end: add_trees(
+                    trees, matrix, acc, rows, begin, end
+                ),
+                len(frame),
+                len(trees),
+                schedule,
+                base,
+                objective == "min",
+            )
+            predictions = recover(staged.raw)
+            predictions[staged.pruned] = -np.inf
+            return StagedPredictions(
+                predictions=predictions,
+                stage=staged.stage,
+                partial=staged.raw,
+                stages=staged.stages,
+            )
         layer_one = ensemble(trees, matrix, every)
         if group_slot < 0 or not groups:
             return recover(layer_one)
@@ -1523,14 +1639,124 @@ def _booster_scorer(
     return score
 
 
+def _linear_scorer(
+    artifact: Path,
+    features: list[str],
+    categorical_encoding: dict[str, dict[str, int]] | None = None,
+    *,
+    signature: list | None = None,
+    feature_evaluator: str | None = None,
+    expected_hash: str | None = None,
+    model_hash: str | None = None,
+    objective: str | None = None,
+) -> Scorer:
+    """Score with the shipped linear_data `model.bin`, as `LinearDataAdapter::score()` does.
+
+    The bytes pass the loader's own checks (`load_linear_artifact`, features hash) first, so
+    a file the engine would refuse is never reported with a regret. The adapter's score is a
+    log slowdown, lower is better; it is returned as is for objective `min` and negated for
+    `max`, so a report ranking measured TFLOPS (`max`) reads it in the corpus's direction.
+    """
+    from .artifact import linear_features_hash, load_linear_artifact
+    from .train_uhd import build_feature_matrix
+
+    ranker = load_linear_artifact(
+        artifact,
+        model_hash,
+        feature_count=len(signature) if signature else None,
+    )
+    if expected_hash is not None:
+        if linear_features_hash(Path(artifact).read_bytes()) != expected_hash:
+            raise ValueError(
+                "descriptor features_hash does not match the shipped model artifact"
+            )
+    if objective not in ("max", "min"):
+        raise ValueError(
+            f"{artifact}: a linear_data score is oriented by the corpus's objective, and "
+            f"none was declared ({objective!r}). The descriptor's `min` orients only the "
+            "runtime score, and an installed model has no train_manifest.json: pass "
+            "--objective, as min and max are both legal and this is never guessed"
+        )
+    sign = -1.0 if objective == "max" else 1.0
+
+    def score(frame: pd.DataFrame) -> np.ndarray:
+        matrix = build_feature_matrix(
+            frame,
+            features,
+            categorical_encoding,
+            signature=signature,
+            feature_evaluator=feature_evaluator,
+        )
+        return sign * ranker.predict(matrix)
+
+    return score
+
+
+def _mlp_scorer(
+    artifact: Path,
+    features: list[str],
+    categorical_encoding: dict[str, dict[str, int]] | None = None,
+    *,
+    signature: list | None = None,
+    feature_evaluator: str | None = None,
+    expected_hash: str | None = None,
+    model_hash: str | None = None,
+    metric: str | None = None,
+    score_transform: str = TRAINED_TRANSFORM,
+) -> Scorer:
+    """Score with the shipped mlp_data `model.bin`, as `MlpDataAdapter::score()` does.
+
+    The bytes pass the loader's own checks (`load_mlp_artifact`, the UHD's metric, features
+    hash) first, so a file the engine would refuse is never reported with a regret. The
+    network predicts the log of its metric; `score_transform` maps it to the metric's units.
+    A row the runtime declines (an infinite feature) scores NaN.
+    """
+    from .artifact import load_mlp_artifact, mlp_features_hash
+    from .train_uhd import build_feature_matrix
+
+    ensemble, artifact_metric = load_mlp_artifact(
+        artifact,
+        model_hash,
+        feature_count=len(signature) if signature else None,
+    )
+    if metric is not None and artifact_metric != metric:
+        raise ValueError(
+            f"{artifact}: the model predicts {artifact_metric!r} but the descriptor "
+            f"scores {metric!r}; the engine refuses it"
+        )
+    if expected_hash is not None:
+        if mlp_features_hash(Path(artifact).read_bytes()) != expected_hash:
+            raise ValueError(
+                "descriptor features_hash does not match the shipped model artifact"
+            )
+
+    def score(frame: pd.DataFrame) -> np.ndarray:
+        matrix = build_feature_matrix(
+            frame,
+            features,
+            categorical_encoding,
+            signature=signature,
+            feature_evaluator=feature_evaluator,
+        )
+        return invert_score(ensemble.predict(matrix), score_transform)
+
+    return score
+
+
 def load_model(
     model_dir: Path,
     model_file: Path | None = None,
     *,
     feature_evaluator: str | None = None,
     runtime_predictions: list[dict] | None = None,
+    objective_override: str | None = None,
 ) -> ModelBundle:
-    """Load a `train --output-dir` result: features, direction, and something to rank with."""
+    """Load a `train --output-dir` result: features, direction, and something to rank with.
+
+    `objective_override` (`--objective`) is read only for a linear_data model, whose
+    descriptor declares the direction of its own score (`min`) and says nothing of the
+    measured target a report compares it with.
+    """
     descriptor_paths = sorted(model_dir.glob("*.uhd.json"))
     if len(descriptor_paths) > 1:
         raise ValueError(
@@ -1577,6 +1803,12 @@ def load_model(
 
     # Read, never assumed: a backwards objective inverts every number in the report.
     objective = descriptor.get("objective") or manifest.get("objective")
+    if descriptor.get("adapter") == "linear_data":
+        # The descriptor's `min` orients the runtime's score, not the measured target: a
+        # report ranks against the target, whose direction `train` recorded as the
+        # manifest's `objective`. An installed model has no manifest, so without
+        # --objective the direction is unknown and `run_evaluate` refuses to guess it.
+        objective = objective_override or manifest.get("objective")
 
     group_feature = manifest.get("group_by_feature")
 
@@ -1628,7 +1860,12 @@ def load_model(
             raise ValueError(
                 "native/custom models require --predictions from hipdnn_bench --predict-engine"
             )
-        declared = descriptor.get("tree_data", {})
+        body_key = (
+            descriptor["adapter"]
+            if descriptor.get("adapter") in ("linear_data", "mlp_data")
+            else "tree_data"
+        )
+        declared = descriptor.get(body_key, {})
         named = None
         if "artifact" in declared:
             artifact = declared["artifact"]
@@ -1639,7 +1876,7 @@ def load_model(
                 or not is_contained_relative_path(artifact)
             ):
                 raise ValueError(
-                    f"tree_data.artifact {artifact!r} must be a relative path inside the "
+                    f"{body_key}.artifact {artifact!r} must be a relative path inside the "
                     "descriptor's directory"
                 )
             named = model_dir / artifact
@@ -1654,7 +1891,44 @@ def load_model(
             candidate = model_dir / "model.bin"
         if not candidate.exists():
             raise ValueError(f"no model artifact at {candidate}")
-        if candidate.suffix in (".lgbm", ".txt"):
+        if body_key == "linear_data":
+            model_hash = (
+                declared.get("hash")
+                if named is not None and candidate.resolve() == named.resolve()
+                else None
+            )
+            scorer = _linear_scorer(
+                candidate,
+                features,
+                categorical_encoding,
+                signature=signature,
+                feature_evaluator=feature_evaluator,
+                expected_hash=expected_hash,
+                model_hash=model_hash,
+                objective=objective,
+            )
+        elif body_key == "mlp_data":
+            model_hash = (
+                declared.get("hash")
+                if named is not None and candidate.resolve() == named.resolve()
+                else None
+            )
+            scorer = _mlp_scorer(
+                candidate,
+                features,
+                categorical_encoding,
+                signature=signature,
+                feature_evaluator=feature_evaluator,
+                expected_hash=expected_hash,
+                model_hash=model_hash,
+                metric=(
+                    l1_metric.name
+                    if l1_metric
+                    else (descriptor.get("score") or {}).get("metric")
+                ),
+                score_transform=transform,
+            )
+        elif candidate.suffix in (".lgbm", ".txt"):
             scorer = _booster_scorer(
                 candidate,
                 features,
@@ -1781,7 +2055,8 @@ def add_evaluate_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--model",
         default=None,
-        help="Model artifact override (default: the descriptor's tree_data.artifact, "
+        help="Model artifact override (default: the descriptor's tree_data (or linear_data "
+        "or mlp_data).artifact, "
         "the file the engine itself loads)",
     )
     parser.add_argument(
@@ -1897,6 +2172,7 @@ def run_evaluate(args: argparse.Namespace) -> int:
             Path(args.model) if args.model else None,
             feature_evaluator=args.feature_evaluator,
             runtime_predictions=predictions,
+            objective_override=args.objective,
         )
     except (ValueError, OSError) as error:
         logger.error("%s", error)
@@ -2050,6 +2326,7 @@ def run_evaluate(args: argparse.Namespace) -> int:
             {
                 "key": list(item.key),
                 "regime": item.regime,
+                "source": item.source,
                 "candidates": item.candidates,
                 "oracle_value": item.oracle_value,
                 "picked_value": item.picked_value,
@@ -2147,6 +2424,15 @@ def _print_summary(report: dict[str, Any], output_path: Path) -> None:
     else:
         print(f"  per-regime regret:  ({metrics['per_regime_status']})")
         for name, values in metrics["per_regime"].items():
+            print(
+                f"    {name:<24} mean {values['mean_regret']:.4f}  "
+                f"({values['problems']} problem(s))"
+            )
+    if metrics["per_source"] is None:
+        print(f"  per-source regret:  {metrics['per_source_status'].splitlines()[0]}")
+    else:
+        print(f"  per-source regret:  ({metrics['per_source_status']})")
+        for name, values in metrics["per_source"].items():
             print(
                 f"    {name:<24} mean {values['mean_regret']:.4f}  "
                 f"({values['problems']} problem(s))"

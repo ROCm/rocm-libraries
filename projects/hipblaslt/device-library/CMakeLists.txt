@@ -61,10 +61,26 @@ create_device_library(
     TARGET tensilelite-device-libraries
     LOGIC_PATH "${HIPBLASLT_LIBLOGIC_PATH}"
     OUTPUT_DIR "${HIPBLASLT_TENSILE_LIBPATH}"
-    ARCHES ${GPU_TARGETS}
+    # The unstripped targets: TensileCreateLibrary keys its capability overrides
+    # on the xnack suffix, which GPU_TARGETS has had removed for hip::device.
+    ARCHES ${TENSILELITE_GPU_TARGETS}
     ${_codegen_host_sanitizer_args}
     ${_codegen_product_args}
 )
+
+if(ORIGAMI_ENABLE_NN)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/OrigamiNNWeights.cmake)
+    # Downloaded weights live in shared/origami/data/nn/tilewright/<arch>/.
+    get_filename_component(_origami_nn_tilewright
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../shared/origami/data/nn/tilewright" ABSOLUTE)
+    foreach(_arch IN LISTS GPU_TARGETS)
+        origami_nn_colocate_weights(
+            "${_arch}"
+            "${_origami_nn_tilewright}/${_arch}"
+            "${HIPBLASLT_TENSILE_LIBPATH}"
+            tensilelite-device-libraries)
+    endforeach()
+endif()
 
 if(HIPBLASLT_ENABLE_EXTOPS)
     add_subdirectory(extops)

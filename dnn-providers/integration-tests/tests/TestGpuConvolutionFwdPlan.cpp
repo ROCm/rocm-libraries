@@ -16,10 +16,10 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/DynamicTolerances.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceGraphExecutor.hpp>
 
 #include "ConvolutionFwdGraphTestUtils.hpp"
 #include "RaggedGraphTestUtils.hpp"
+#include "harness/CpuReferenceGraphExecutorAdapter.hpp"
 #include "harness/gpu-graph-executor/detail/GpuConvolutionFwdPlan.hpp"
 #include "harness/gpu-graph-executor/detail/GpuConvolutionFwdSignatureKey.hpp"
 #include "harness/gpu-graph-executor/detail/GpuPlanBuilderRegistry.hpp"
@@ -40,21 +40,21 @@ TEST(TestGpuConvolutionFwdPlanBuilder, PlanConstruction)
     const std::vector<int64_t> wDims = {1, 1, 1, 1};
     const std::vector<int64_t> yDims = {1, 1, 2, 2};
 
-    auto graphBuilder = createConvFwdGraph(X_UID,
-                                           W_UID,
-                                           Y_UID,
-                                           xDims,
-                                           wDims,
-                                           yDims,
-                                           generateStrides(xDims),
-                                           generateStrides(wDims),
-                                           generateStrides(yDims),
-                                           {0, 0},
-                                           {1, 1},
-                                           {1, 1},
-                                           DataType::FLOAT);
+    const auto graphBuilder = createConvFwdGraph(X_UID,
+                                                 W_UID,
+                                                 Y_UID,
+                                                 xDims,
+                                                 wDims,
+                                                 yDims,
+                                                 generateStrides(xDims),
+                                                 generateStrides(wDims),
+                                                 generateStrides(yDims),
+                                                 {0, 0},
+                                                 {1, 1},
+                                                 {1, 1},
+                                                 DataType::FLOAT);
 
-    auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
     const GpuConvolutionFwdPlanBuilder<DataType::FLOAT,
@@ -63,7 +63,7 @@ TEST(TestGpuConvolutionFwdPlanBuilder, PlanConstruction)
                                        DataType::FLOAT>
         patient;
 
-    auto builtPlan = patient.buildNodePlan(graphWrap, graphWrap.getNode(0));
+    const auto builtPlan = patient.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
     const bool result
         = dynamic_cast<GpuConvolutionFwdPlan<float, float, float, float>*>(builtPlan.get())
@@ -81,21 +81,21 @@ TEST(TestGpuConvolutionFwdPlanBuilder, IsApplicable)
     const std::vector<int64_t> wDims = {1, 1, 1, 1};
     const std::vector<int64_t> yDims = {1, 1, 2, 2};
 
-    auto graphBuilder = createConvFwdGraph(X_UID,
-                                           W_UID,
-                                           Y_UID,
-                                           xDims,
-                                           wDims,
-                                           yDims,
-                                           generateStrides(xDims),
-                                           generateStrides(wDims),
-                                           generateStrides(yDims),
-                                           {0, 0},
-                                           {1, 1},
-                                           {1, 1},
-                                           DataType::FLOAT);
+    const auto graphBuilder = createConvFwdGraph(X_UID,
+                                                 W_UID,
+                                                 Y_UID,
+                                                 xDims,
+                                                 wDims,
+                                                 yDims,
+                                                 generateStrides(xDims),
+                                                 generateStrides(wDims),
+                                                 generateStrides(yDims),
+                                                 {0, 0},
+                                                 {1, 1},
+                                                 {1, 1},
+                                                 DataType::FLOAT);
 
-    auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
     const GpuConvolutionFwdPlanBuilder<DataType::FLOAT,
@@ -132,19 +132,19 @@ TEST(TestGpuConvolutionFwdPlanBuilder, IsNotApplicableForRaggedTensors)
     const std::vector<int64_t> wDims = {1, 1, 1, 1};
     const std::vector<int64_t> yDims = {1, 1, 2, 2};
 
-    auto graphBuilder = createConvFwdGraph(X_UID,
-                                           W_UID,
-                                           Y_UID,
-                                           xDims,
-                                           wDims,
-                                           yDims,
-                                           generateStrides(xDims),
-                                           generateStrides(wDims),
-                                           generateStrides(yDims),
-                                           {0, 0},
-                                           {1, 1},
-                                           {1, 1},
-                                           DataType::FLOAT);
+    const auto graphBuilder = createConvFwdGraph(X_UID,
+                                                 W_UID,
+                                                 Y_UID,
+                                                 xDims,
+                                                 wDims,
+                                                 yDims,
+                                                 generateStrides(xDims),
+                                                 generateStrides(wDims),
+                                                 generateStrides(yDims),
+                                                 {0, 0},
+                                                 {1, 1},
+                                                 {1, 1},
+                                                 DataType::FLOAT);
 
     const GpuConvolutionFwdPlanBuilder<DataType::FLOAT,
                                        DataType::FLOAT,
@@ -152,12 +152,12 @@ TEST(TestGpuConvolutionFwdPlanBuilder, IsNotApplicableForRaggedTensors)
                                        DataType::FLOAT>
         floatPlanBuilder;
 
-    auto denseWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto denseWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
     ASSERT_TRUE(floatPlanBuilder.isApplicable(denseWrap.getNode(0), denseWrap.getTensorMap()));
 
     auto ragged = markFirstTensorRagged(graphBuilder.GetBufferPointer());
-    auto raggedWrap
+    const auto raggedWrap
         = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(ragged.data(), ragged.size());
     EXPECT_FALSE(floatPlanBuilder.isApplicable(raggedWrap.getNode(0), raggedWrap.getTensorMap()));
 }
@@ -172,7 +172,7 @@ namespace
 inline size_t elementCount(const std::vector<int64_t>& dims)
 {
     size_t count = 1;
-    for(auto d : dims)
+    for(const auto d : dims)
     {
         count *= static_cast<size_t>(d);
     }
@@ -194,26 +194,26 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& xDims,
     constexpr int64_t W_UID = 2;
     constexpr int64_t Y_UID = 3;
 
-    auto xStrides = generateStrides(xDims);
-    auto wStrides = generateStrides(wDims);
-    auto yStrides = generateStrides(yDims);
+    const auto xStrides = generateStrides(xDims);
+    const auto wStrides = generateStrides(wDims);
+    const auto yStrides = generateStrides(yDims);
 
-    auto graphBuilder = createConvFwdGraph(X_UID,
-                                           W_UID,
-                                           Y_UID,
-                                           xDims,
-                                           wDims,
-                                           yDims,
-                                           xStrides,
-                                           wStrides,
-                                           yStrides,
-                                           padding,
-                                           stride,
-                                           dilation,
-                                           xEnum,
-                                           yEnum);
+    const auto graphBuilder = createConvFwdGraph(X_UID,
+                                                 W_UID,
+                                                 Y_UID,
+                                                 xDims,
+                                                 wDims,
+                                                 yDims,
+                                                 xStrides,
+                                                 wStrides,
+                                                 yStrides,
+                                                 padding,
+                                                 stride,
+                                                 dilation,
+                                                 xEnum,
+                                                 yEnum);
 
-    auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
     const auto* nodeAttributes = graphWrap.getNode(0).attributes_as_ConvolutionFwdAttributes();
@@ -230,9 +230,9 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& xDims,
 
     GpuConvolutionFwdPlan<XType, WType, YType, ComputeType> patient(std::move(params));
 
-    auto xCount = elementCount(xDims);
-    auto wCount = elementCount(wDims);
-    auto yCount = elementCount(yDims);
+    const auto xCount = elementCount(xDims);
+    const auto wCount = elementCount(wDims);
+    const auto yCount = elementCount(yDims);
 
     // Prepare CPU tensors and fill with random data
     hipdnn_data_sdk::utilities::Tensor<XType> cpuX(xDims, xStrides);
@@ -275,7 +275,7 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& xDims,
     cpuVariantPack[W_UID] = cpuW.rawHostData();
     cpuVariantPack[Y_UID] = cpuY.rawHostData();
 
-    hipdnn_test_sdk::utilities::CpuReferenceGraphExecutor cpuExecutor;
+    hipdnn_integration_tests::CpuReferenceGraphExecutorAdapter cpuExecutor;
     cpuExecutor.execute(graphBuilder.GetBufferPointer(), graphBuilder.GetSize(), cpuVariantPack);
 
     // Compare
@@ -293,7 +293,7 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& xDims,
 // FP32 plan execution tests
 // ============================================================================
 
-TEST(TestGpuConvolutionFwdPlan, ExecutePlan)
+TEST(TestGpuConvolutionFwdPlanDevice, ExecutePlan)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -308,7 +308,7 @@ TEST(TestGpuConvolutionFwdPlan, ExecutePlan)
                                                        1e-5f);
 }
 
-TEST(TestGpuConvolutionFwdPlan, ExecutePlanMultiChannel)
+TEST(TestGpuConvolutionFwdPlanDevice, ExecutePlanMultiChannel)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -324,7 +324,7 @@ TEST(TestGpuConvolutionFwdPlan, ExecutePlanMultiChannel)
         1e-5f);
 }
 
-TEST(TestGpuConvolutionFwdPlan, ExecutePlanStride2)
+TEST(TestGpuConvolutionFwdPlanDevice, ExecutePlanStride2)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -344,12 +344,12 @@ TEST(TestGpuConvolutionFwdPlan, ExecutePlanStride2)
 // FP16 plan execution tests (Signatures #2 and #4)
 // ============================================================================
 
-TEST(TestGpuConvolutionFwdPlanFp16, ExecutePlan)
+TEST(TestGpuConvolutionFwdPlanDeviceFp16, ExecutePlan)
 {
     SKIP_IF_NO_DEVICES();
 
     const std::vector<int64_t> wDims = {1, 1, 3, 3};
-    auto tolerance
+    const auto tolerance
         = hipdnn_test_sdk::utilities::conv::calculateConvFpropTolerance<half, half, double>(
             -1.0, 1.0, -1.0, 1.0, wDims);
 
@@ -365,12 +365,12 @@ TEST(TestGpuConvolutionFwdPlanFp16, ExecutePlan)
                                                     tolerance);
 }
 
-TEST(TestGpuConvolutionFwdPlanFp16, ExecutePlanMixedOutput)
+TEST(TestGpuConvolutionFwdPlanDeviceFp16, ExecutePlanMixedOutput)
 {
     SKIP_IF_NO_DEVICES();
 
     const std::vector<int64_t> wDims = {1, 1, 3, 3};
-    auto tolerance
+    const auto tolerance
         = hipdnn_test_sdk::utilities::conv::calculateConvFpropTolerance<float, half, double>(
             -1.0, 1.0, -1.0, 1.0, wDims);
 
@@ -390,12 +390,12 @@ TEST(TestGpuConvolutionFwdPlanFp16, ExecutePlanMixedOutput)
 // BF16 plan execution tests (Signatures #3 and #5)
 // ============================================================================
 
-TEST(TestGpuConvolutionFwdPlanBfp16, ExecutePlan)
+TEST(TestGpuConvolutionFwdPlanDeviceBfp16, ExecutePlan)
 {
     SKIP_IF_NO_DEVICES();
 
     const std::vector<int64_t> wDims = {1, 1, 3, 3};
-    auto tolerance
+    const auto tolerance
         = hipdnn_test_sdk::utilities::conv::calculateConvFpropTolerance<bfloat16, bfloat16, double>(
             -1.0, 1.0, -1.0, 1.0, wDims);
 
@@ -411,12 +411,12 @@ TEST(TestGpuConvolutionFwdPlanBfp16, ExecutePlan)
                                                                 tolerance);
 }
 
-TEST(TestGpuConvolutionFwdPlanBfp16, ExecutePlanMixedOutput)
+TEST(TestGpuConvolutionFwdPlanDeviceBfp16, ExecutePlanMixedOutput)
 {
     SKIP_IF_NO_DEVICES();
 
     const std::vector<int64_t> wDims = {1, 1, 3, 3};
-    auto tolerance
+    const auto tolerance
         = hipdnn_test_sdk::utilities::conv::calculateConvFpropTolerance<float, bfloat16, double>(
             -1.0, 1.0, -1.0, 1.0, wDims);
 
@@ -445,4 +445,50 @@ TEST(TestGpuConvolutionFwdPlanBuilder, UnregisteredSignatureThrows)
         DataType::INT8, DataType::INT8, DataType::INT8, DataType::FLOAT};
 
     EXPECT_THROW(registry.getPlanBuilder(unregisteredKey), std::runtime_error);
+}
+
+TEST(TestGpuConvolutionFwdPlanBuilder, IsNotApplicableForConvolutionMode)
+{
+    constexpr int64_t X_UID = 10;
+    constexpr int64_t W_UID = 11;
+    constexpr int64_t Y_UID = 12;
+
+    const std::vector<int64_t> xDims = {1, 1, 2, 2};
+    const std::vector<int64_t> wDims = {1, 1, 1, 1};
+    const std::vector<int64_t> yDims = {1, 1, 2, 2};
+
+    // NOLINTBEGIN(misc-const-correctness) written through const_cast below
+    auto graphBuilder = createConvFwdGraph(X_UID,
+                                           W_UID,
+                                           Y_UID,
+                                           xDims,
+                                           wDims,
+                                           yDims,
+                                           generateStrides(xDims),
+                                           generateStrides(wDims),
+                                           generateStrides(yDims),
+                                           {0, 0},
+                                           {1, 1},
+                                           {1, 1},
+                                           DataType::FLOAT);
+
+    auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+    // NOLINTEND(misc-const-correctness)
+
+    const GpuConvolutionFwdPlanBuilder<DataType::FLOAT,
+                                       DataType::FLOAT,
+                                       DataType::FLOAT,
+                                       DataType::FLOAT>
+        patient;
+
+    EXPECT_TRUE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+
+    // The kernels are cross-correlation only, so true convolution must be rejected.
+    auto* attributes = const_cast<ConvolutionFwdAttributes*>(
+        graphWrap.getNode(0).attributes_as_ConvolutionFwdAttributes());
+    ASSERT_NE(attributes, nullptr);
+    ASSERT_TRUE(attributes->mutate_conv_mode(ConvMode::CONVOLUTION));
+
+    EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 }
