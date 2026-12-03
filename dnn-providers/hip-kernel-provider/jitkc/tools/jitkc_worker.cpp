@@ -626,8 +626,7 @@ int run(int argc, char** argv)
     // A library that prints at load time: junk on stdout before the hello.
     if(armed)
     {
-        if(const char* j = std::getenv("JITKC_WORKER_TEST_STDOUT_JUNK");
-           (j != nullptr) && std::strcmp(j, "1") == 0)
+        if(const auto j = jitkc::getEnv("JITKC_WORKER_TEST_STDOUT_JUNK"); j && *j == "1")
         {
             writeStdoutJunk("startup");
         }

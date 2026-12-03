@@ -14,6 +14,8 @@
 //            the documented APIs and syntax-checked against the Windows SDK; not run on Windows here.
 #include "worker/process.h"
 
+#include "core/env.h"
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -826,7 +828,7 @@ void workerSetup(const WorkerArgs& args)
     }
     // No core files from a crashing worker (a JIT host must not fill the disk; dumping also takes
     // hundreds of ms). JITKC_WORKER_CORE=1 keeps the inherited limit for debugging.
-    if(const char* c = std::getenv("JITKC_WORKER_CORE"); (c == nullptr) || std::strcmp(c, "1") != 0)
+    if(const auto c = jitkc::getEnv("JITKC_WORKER_CORE"); !c || *c != "1")
     {
         const rlimit none{.rlim_cur = 0, .rlim_max = 0};
         ::setrlimit(RLIMIT_CORE, &none);
