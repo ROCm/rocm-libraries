@@ -43,6 +43,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -1650,32 +1651,6 @@ namespace
                               desc, &alpha, a, layout, b, layout, &beta, c, layout, d, layout),
                           HIPBLAS_STATUS_SUCCESS);
         }
-
-        int selectIndex(hipblaslt_ext::GemmInstance& gemm)
-        {
-            std::vector<hipblasLtMatmulHeuristicResult_t> algorithms;
-            EXPECT_EQ(hipblaslt_ext::getAllAlgos(handle,
-                                                 gemm.getGemmType(),
-                                                 HIPBLAS_OP_T,
-                                                 HIPBLAS_OP_N,
-                                                 HIP_R_16F,
-                                                 HIP_R_16F,
-                                                 HIP_R_16F,
-                                                 HIP_R_16F,
-                                                 HIPBLAS_COMPUTE_32F,
-                                                 algorithms),
-                      HIPBLAS_STATUS_SUCCESS);
-            for(auto& result : algorithms)
-            {
-                size_t workspace = 0;
-                if(gemm.isAlgoSupported(result.algo, workspace) == HIPBLAS_STATUS_SUCCESS
-                   && workspace <= 32 * 1024 * 1024)
-                    return hipblaslt_ext::getIndexFromAlgo(result.algo);
-            }
-            // A refused candidate still exercises scheduling propagation on devices
-            // whose library has no grouped kernel for this problem.
-            return algorithms.empty() ? -1 : hipblaslt_ext::getIndexFromAlgo(algorithms[0].algo);
-        }
     };
 
     class ClientScheduling : public ::testing::TestWithParam<bool>
@@ -1747,20 +1722,13 @@ namespace
         expectScheduling(*gemm, 0, HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO);
     }
 
-    TEST_P(ClientScheduling, smoke_InitializeAppliesModeToProblem)
+    TEST_P(ClientScheduling, smoke_InitializeAppliesModeBeforeRejectingAnUnknownIndex)
     {
-        SchedulingProblem problem;
-        auto              gemm  = problem.make(GetParam());
-        const int         index = problem.selectIndex(*gemm);
-        ASSERT_GE(index, 0);
-        std::vector<hipblasLtMatmulHeuristicResult_t> results;
-        std::vector<int>                              indices{index};
-        ASSERT_EQ(hipblaslt_ext::getAlgosFromIndex(problem.handle, indices, results),
-                  HIPBLAS_STATUS_SUCCESS);
-        ASSERT_EQ(results.size(), 1u);
-        device_vector<unsigned char> workspace(32 * 1024 * 1024);
-        ASSERT_EQ(workspace.memcheck(), hipSuccess);
-        gemm->setMaxWorkspaceBytes(32 * 1024 * 1024);
+        SchedulingProblem     problem;
+        auto                  gemm = problem.make(GetParam());
+        hipblasLtMatmulAlgo_t algo{};
+        constexpr int         unknownIndex = std::numeric_limits<int>::max();
+        std::memcpy(algo.data, &unknownIndex, sizeof(unknownIndex));
         hipblaslt_ext::GemmTuning tuning;
         for(bool tuned : {false, true})
         {
@@ -1769,11 +1737,9 @@ namespace
                                     : HIPBLASLT_STREAMK_TILE_SCHEDULING_ON;
             gemm->setStreamKTileSchedulingMode(mode);
             problem.set(*gemm, true);
-            // The setting is applied before argument preparation can refuse a candidate.
-            if(tuned)
-                static_cast<void>(gemm->initialize(results[0].algo, tuning, workspace, false));
-            else
-                static_cast<void>(gemm->initialize(results[0].algo, workspace, false));
+            EXPECT_EQ(tuned ? gemm->initialize(algo, tuning, nullptr, false)
+                            : gemm->initialize(algo, nullptr, false),
+                      HIPBLAS_STATUS_INVALID_VALUE);
             expectScheduling(*gemm, 0, mode);
         }
     }
@@ -1939,12 +1905,23 @@ namespace
         arg.iters      = 2;
         if(method == 2)
         {
-            SchedulingProblem probe;
-            ASSERT_EQ(hipblasLtSetSmCountTarget(probe.handle, 7), HIPBLAS_STATUS_SUCCESS);
-            auto gemm = probe.make(grouped, sizes);
-            gemm->setStreamKTileSchedulingMode(mode);
-            arg.solution_index = probe.selectIndex(*gemm);
-            ASSERT_GE(arg.solution_index, 0) << "no explicit-index candidate";
+            // A regular GEMM index reaches the support check even on devices
+            // whose catalog has no grouped candidate for this problem type.
+            hipblaslt_local_handle                        handle;
+            std::vector<hipblasLtMatmulHeuristicResult_t> algorithms;
+            ASSERT_EQ(hipblaslt_ext::getAllAlgos(handle,
+                                                 hipblaslt_ext::GemmType::HIPBLASLT_GEMM,
+                                                 HIPBLAS_OP_T,
+                                                 HIPBLAS_OP_N,
+                                                 arg.a_type,
+                                                 arg.b_type,
+                                                 arg.c_type,
+                                                 arg.d_type,
+                                                 arg.compute_type,
+                                                 algorithms),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_FALSE(algorithms.empty());
+            arg.solution_index = hipblaslt_ext::getIndexFromAlgo(algorithms.front().algo);
         }
 
         int                          observed = 0;
@@ -1958,13 +1935,16 @@ namespace
             if(observed == 1)
                 first = &gemm;
             else
-            {
                 EXPECT_NE(&gemm, first);
-                // Selection queries block zero only. Apply the next instance's
-                // stored request through a support check before inspecting it.
-                hipblasLtMatmulAlgo_t algo{};
-                size_t                workspace = 0;
-                static_cast<void>(gemm.isAlgoSupported(algo, workspace));
+
+            // The heuristic applies its preference to block zero. The other
+            // paths may find no candidates, so check each instance's stored request.
+            if(method != 0 || observed == 2)
+            {
+                hipblasLtMatmulAlgo_t     algo{};
+                hipblaslt_ext::GemmTuning tuning;
+                size_t                    workspace = 0;
+                static_cast<void>(gemm.isAlgoSupported(algo, tuning, workspace));
             }
             expectScheduling(gemm, 7, mode);
             // Check forwarding even without a matching grouped kernel, before
