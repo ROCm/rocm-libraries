@@ -85,6 +85,7 @@ compilation::KpackModuleCache& pointwiseKpackModuleCache();
 compilation::KpackModuleCache& convFwdKpackModuleCache();
 compilation::KpackModuleCache& hipConvFwdFmaIgemmRdnaKpackModuleCache();
 compilation::KpackModuleCache& hipConvDgradFma1dRdnaKpackModuleCache();
+compilation::KpackModuleCache& hipConvDgradBiasFma1dRdnaKpackModuleCache();
 compilation::KpackModuleCache& flydslRmsNormKpackModuleCache();
 compilation::KpackModuleCache& flydslRmsNormBwdKpackModuleCache();
 compilation::KpackModuleCache& flydslSdpaRdnaKpackModuleCache();
