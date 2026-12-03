@@ -103,8 +103,9 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
             const index_t num_full   = num_all % k_batch == 0 ? k_batch : num_all % k_batch;
             const index_t full_steps = max(integer_divide_ceil(num_all, k_batch), index_t{1});
             auto even_tiles          = [&](index_t steps) {
-                const index_t tiles = integer_divide_ceil(steps * k_step, kKPerBlock);
-                return tiles >= 2 && tiles % 2 == 0;
+                const index_t tiles   = integer_divide_ceil(steps * k_step, kKPerBlock);
+                constexpr index_t kNS = Policy::kReadAheadStages;
+                return tiles >= kNS && tiles % kNS == 0;
             };
             return even_tiles(full_steps) && (num_full == k_batch || even_tiles(full_steps - 1));
         }
@@ -155,10 +156,17 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
             ? Problem::BlockGemmShape::kK / 128
             : 1;
 
+    // LDS stages: Policy::kReadAheadStages for the read-ahead loop, two otherwise
+    static constexpr index_t kRaStages = Policy::kReadAhead ? Policy::kReadAheadStages : 2;
+    static_assert(kRaStages == 2 || kRaStages == 4, "kReadAheadStages: 2 or 4");
+    static_assert(kRaStages == 2 || !Policy::kReadAheadAnyK,
+                  "kReadAheadStages = 4 needs a K tile count that is a multiple of 4");
+    static constexpr index_t num_lds_buffers = kRaStages;
+
     // kMxScaleLds: one K tile of scales per operand per stage, KPerBlock / 128 int32 per row.
     static constexpr index_t kMxScaleRingBytes =
         kMxScaleLdsActive
-            ? 2 * (Problem::BlockGemmShape::kM + Problem::BlockGemmShape::kN) *
+            ? kRaStages * (Problem::BlockGemmShape::kM + Problem::BlockGemmShape::kN) *
                   (Problem::BlockGemmShape::kK / 128) * static_cast<index_t>(sizeof(int32_t))
             : 0;
 
@@ -166,8 +174,8 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
     {
         constexpr index_t smem_size = Policy::template GetSmemSize<Problem>();
 
-        // two LDS stages (plus, with kMxScaleLds, the two-stage scale ring)
-        return 2 * smem_size + kMxScaleRingBytes;
+        // the LDS stages (plus, with kMxScaleLds, the scale ring of as many stages)
+        return kRaStages * smem_size + kMxScaleRingBytes;
     }
 
     static constexpr bool UseDataCachePrefetch =
@@ -908,7 +916,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                             st.b_glb = b_tile0 + State::kWordsB;
                             st.ring  = reinterpret_cast<int32_t*>(
                                 static_cast<char*>(p_smem) +
-                                2 * Policy::template GetSmemSize<Problem>());
+                                kRaStages * Policy::template GetSmemSize<Problem>());
                             st.a_word0 = a_word0;
                             st.b_word0 = b_word0;
                             st.load_first(a_tile0, b_tile0);
@@ -979,17 +987,20 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
 
                 // stage f's fill (tile t into stage t % 2) from its issuers, whose DRAM windows
                 // then move two K tiles on
+                // (kReadAheadStages = 4: tile t into stage t % 4; the issuer set, its DRAM windows
+                // and TDM configs alternate as before, by f % 2)
                 auto ra_fill = [&](auto f) {
-                    constexpr index_t s = decltype(f)::value;
-                    auto& a_window      = std::get<s>(std::tie(a_copy_dram_window, a_dram_window1));
-                    auto& b_window      = std::get<s>(std::tie(b_copy_dram_window, b_dram_window1));
+                    constexpr index_t fs = decltype(f)::value;
+                    constexpr index_t s  = fs % 2;
+                    auto& a_window = std::get<s>(std::tie(a_copy_dram_window, a_dram_window1));
+                    auto& b_window = std::get<s>(std::tie(b_copy_dram_window, b_dram_window1));
                     // MX: the issuers also copy the same tile's scale words into scale ring
                     // stage s (async loads, published with the data)
                     if(s == 0 ? is_a_issuer0 : is_a_issuer1)
                     {
                         if constexpr(kMx)
                         {
-                            scales.template issue_a<s>();
+                            scales.template issue_a<fs>();
                         }
                         Base::GlobalPrefetchTDM(tdm_config_a[s], a_copy_lds_windows[f], a_window);
                         move_tile_window(a_window, a_dram_tile_window_step_stride);
@@ -998,23 +1009,43 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                     {
                         if constexpr(kMx)
                         {
-                            scales.template issue_b<s>();
+                            scales.template issue_b<fs>();
                         }
                         Base::GlobalPrefetchTDM(tdm_config_b[s], b_copy_lds_windows[f], b_window);
                         move_tile_window(b_window, b_dram_tile_window_step_stride);
                     }
                     if constexpr(kMx)
                     {
-                        scales.template filled<s>();
+                        scales.template filled<fs>();
                     }
                 };
                 // own fills landed (TDM and, MX, the scale words' async loads)
-                auto wait_own_fills = [&]() {
+                constexpr index_t kNS = kRaStages;
+                // async scale loads per fill of an issuer wave (the smaller of A's and B's, so a
+                // wait never lets the fill it waits for through)
+                constexpr index_t kScaleAsyncOps = [&]() {
                     if constexpr(kMx)
                     {
-                        __builtin_amdgcn_s_wait_asynccnt(0);
+                        using St            = remove_cvref_t<decltype(scales)>;
+                        constexpr index_t w = get_warp_size();
+                        return min(integer_divide_ceil(St::kWordsA / 4, w),
+                                   integer_divide_ceil(St::kWordsB / 4, w));
                     }
-                    s_wait_tensorcnt<0>();
+                    else
+                    {
+                        return index_t{0};
+                    }
+                }();
+                // kNewer: the issuer's newer fills allowed to stay in flight (kReadAheadStages = 4:
+                // the same issuer set's fill two tiles later, when it was issued). An issuer wave
+                // issues one TDM op and, MX, kScaleAsyncOps async loads per fill.
+                auto wait_own_fills = [&](auto newer) {
+                    constexpr index_t kNewer = decltype(newer)::value;
+                    if constexpr(kMx)
+                    {
+                        __builtin_amdgcn_s_wait_asynccnt(kNewer * kScaleAsyncOps);
+                    }
+                    s_wait_tensorcnt<kNewer>();
                 };
                 // MX: the scale ring holds tile t's scales in stage t % 2, like the data (the
                 // state was built for the kMxScaleLds loop, which runs one K tile ahead)
@@ -1577,14 +1608,21 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 {
                     move_tile_window(b_dram_window1, b_dram_tile_window_step);
                 }
+                // (kReadAheadStages = 4: tiles 0 to 3; issuer set 0 then waits for tile 0's fill
+                // with tile 2's still in flight. The host guarantees num_loop >= kNS.)
                 ra_fill(I0{});
                 if(num_loop > 1)
                 {
                     ra_fill(I1{});
                 }
+                if constexpr(kNS == 4)
+                {
+                    ra_fill(number<2>{});
+                    ra_fill(number<3>{});
+                }
                 if(is_a_issuer0 || is_b_issuer0)
                 {
-                    wait_own_fills();
+                    wait_own_fills(number<kNS / 2 - 1>{});
                 }
                 asm volatile("" ::: "memory");
                 __builtin_amdgcn_s_barrier_signal(-1);
@@ -1615,13 +1653,25 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                         }
                         else
                         {
-                            constexpr auto sp = number < kLast ? 1 - pi : pi > {};
+                            constexpr auto sp = number < kLast ? (pi + 1) % kNS : pi > {};
                             constexpr auto sk = number < kLast ? 0 : s.value + 1 > {};
                             __builtin_amdgcn_sched_barrier(0);
                             if constexpr(kLast)
                             {
                                 asm volatile("s_wait_dscnt 0x0" ::: "memory");
-                                wait_own_fills();
+                                // tile t + 1's fill; kReadAheadStages = 4: tile t + 3's (same
+                                // issuers) may stay in flight when it was issued
+                                if constexpr(kNS == 4)
+                                {
+                                    if(t + 3 < num_loop)
+                                        wait_own_fills(I1{});
+                                    else
+                                        wait_own_fills(I0{});
+                                }
+                                else
+                                {
+                                    wait_own_fills(I0{});
+                                }
                                 asm volatile("" ::: "memory");
                                 __builtin_amdgcn_s_barrier_signal(-1);
                                 __builtin_amdgcn_s_barrier_wait(-1);
@@ -1631,7 +1681,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                     cl_signal();
                                 }
                                 cl_wait();
-                                if(t + 2 < num_loop)
+                                if(t + kNS < num_loop)
                                 {
                                     ra_fill(p);
                                 }
@@ -1754,14 +1804,33 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                     }
                 }
                 index_t t = amd_wave_read_first_lane(0);
-                while(t + 2 < num_loop)
+                if constexpr(kNS == 4)
                 {
+                    // (the host guarantees a multiple of 4 K tiles)
+                    while(t + 4 < num_loop)
+                    {
+                        tile(I0{}, t, True{});
+                        tile(I1{}, t + 1, True{});
+                        tile(number<2>{}, t + 2, True{});
+                        tile(number<3>{}, t + 3, True{});
+                        t += 4;
+                    }
                     tile(I0{}, t, True{});
                     tile(I1{}, t + 1, True{});
-                    t += 2;
+                    tile(number<2>{}, t + 2, True{});
+                    tile(number<3>{}, t + 3, False{});
                 }
-                tile(I0{}, t, True{});
-                tile(I1{}, t + 1, False{});
+                else
+                {
+                    while(t + 2 < num_loop)
+                    {
+                        tile(I0{}, t, True{});
+                        tile(I1{}, t + 1, True{});
+                        t += 2;
+                    }
+                    tile(I0{}, t, True{});
+                    tile(I1{}, t + 1, False{});
+                }
                 // LDS is reused by the epilogue: every read and fill done, every wave here
                 asm volatile("s_wait_dscnt 0x0" ::: "memory");
                 if constexpr(kMx)
