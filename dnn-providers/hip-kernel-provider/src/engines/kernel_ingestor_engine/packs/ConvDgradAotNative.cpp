@@ -642,7 +642,9 @@ double
         return -1.0;
     }
     AotPrepared scratch;
-    return dgrad::planScore(*preparedOf<E>(kernel, scratch).instance, *plan);
+    return dgrad::planScore(*preparedOf<E>(kernel, scratch).instance,
+                            *plan,
+                            context.deviceProperties.multiProcessorCount);
 }
 
 /// @p message prefixed with @p engine's name.
