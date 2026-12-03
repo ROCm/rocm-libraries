@@ -364,24 +364,22 @@ inline bool is_w4a16(const problem_t& problem, const hardware_t& hardware) {
 struct dot_kernel_params_t {
   // Cycles of a wave: fixed (start, prologue, reduction, store), and per K iteration (the
   // load-to-use latency of its global reads and the work on them).
-  static constexpr double WAVE_CYCLES = 5000.0;  // [EMPIRICAL]
-  static constexpr double ITER_CYCLES = 1500.0;  // [EMPIRICAL]
+  // The wave term was 1.29x (gfx1151) / 1.32x (gfx1150) the measured time of the kernels with
+  // their global loads removed (DebugDisableInstrMask, 2200 MHz) at 5000 / 1500; scaled by 1/1.3.
+  static constexpr double WAVE_CYCLES = 3850.0;  // [MEASURED]
+  static constexpr double ITER_CYCLES = 1150.0;  // [MEASURED]
 };
 
-/// Peak DRAM read bandwidth of the device for the dot-kernel model, in bytes/us (measured), or
-/// nullopt where the device has no dot-kernel model.
-// TODO(AIESW-51613): these values should come from hardware_t (mem3_perf_ratio is the DRAM
-// bandwidth), not from here.  hardware_t gives the rates GEMMs stream at (215 GB/s on gfx1151,
-// 60 GB/s on gfx1150, against the 247 and 84.1 GB/s peaks measured here), but the W4A16 tile
-// models keep the earlier rates they were fitted with (GFX1151_FIT_DRAM_RATE_SCALE on gfx1151,
-// dram_rate() in gemm.cpp on gfx1150).  Until both are refitted, the dot-kernel model keeps the
-// peak bandwidths measured here.
+/// DRAM bandwidth of the device for the dot-kernel model, in bytes/us: the rate GEMMs stream at
+/// (hardware_t::mem3_perf_ratio), or nullopt where the device has no dot-kernel model.  The
+/// DebugDisableInstrMask study (2200 MHz) measured the dot2 kernels with their dot2 instructions
+/// removed at 0.83x (gfx1151) and 0.73x (gfx1150) the time the earlier peak table (247 / 84.1
+/// GB/s) gave, i.e. at 205 / 61 GB/s; hardware_t gives 215 / 60 GB/s.
 inline std::optional<double> dot_kernel_dram_bytes_per_us(const hardware_t& hardware) {
   switch (hardware.arch) {
     case hardware_t::architecture_t::gfx1150:
-      return 84.1e3;  // [MEASURED] Strix Point: 78.3 GiB/s
     case hardware_t::architecture_t::gfx1151:
-      return 247.0e3;  // [MEASURED] Strix Halo: 230 GiB/s
+      return hardware.mem3_perf_ratio * hardware.compute_clock_ghz * 1e3;
     default:
       return std::nullopt;
   }
