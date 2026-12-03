@@ -22,6 +22,7 @@ The following table lists all operations currently supported in hipDNN:
 | Convolution Forward | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Cross-correlation only<sup>2,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
 | Convolution Forward + (Bias) + Activation<sup>4</sup> | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Fused graph<sup>2,3,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
 | Convolution Wgrad   | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Cross-correlation only<sup>2,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
+| Layer Norm Forward (standalone) | FP16, BFP16, FP32 | Packed row-major | Single-node graph<sup>11</sup>, Deterministic<sup>5</sup> |
 | Pointwise Activation (standalone) | FP16, FP32 | Rank 1-4, any dimension order | Single-node graph<sup>7</sup> |
 | Pointwise Binary Elementwise (standalone) | FP16, FP32 | NCHW, NCDHW | Single-node graph<sup>8</sup> |
 | Reduction (standalone) | FP16, FP32 | Any, rank 1-5 | Single-node graph<sup>9</sup> |
@@ -36,6 +37,7 @@ The following table lists all operations currently supported in hipDNN:
 ⁸ See Standalone Binary Elementwise note below
 ⁹ See Standalone Reduction note below
 ¹⁰ See Convolution Applicability note below
+¹¹ See Standalone Layer Norm Forward note below
 
 ## Detailed Requirements
 
@@ -135,6 +137,22 @@ The following table lists all operations currently supported in hipDNN:
 > 2^30) input elements.
 
 > [!NOTE]
+> **Standalone Layer Norm Forward:** A single node with FP32 compute and no shape override.
+> `x`, `scale`, `bias`, `y` and any stored statistics must share one datatype and be non-virtual,
+> packed row-major tensors (strides on size-1 dims are ignored). Mixed precision and
+> pass-by-value data tensors are not supported. `scale` and `bias` have the normalized dims of
+> `x`, optionally preceded by size-1 dims; stored `mean` and `inv_variance` have its leading dims
+> followed by size-1 dims. Each of `mean` and `inv_variance` is optional and may be virtual.
+> Epsilon is a single-element pass-by-value scalar within float range, baked into the graph or
+> supplied at run time. In-place execution is not supported: `y` and the stored statistics must
+> not share a UID with another tensor, and their buffers must not overlap any other tensor (not
+> checked). Due to MIOpen limits, 2^22 or more rows (the product of the non-normalized dims) or
+> more than 2^32 − 8192 elements are declined. MIOpen computes the variance as E[x²] − E[x]²
+> without clamping, so rows whose mean is large relative to their spread lose precision.
+> Benchmarking can store another tuning configuration and change rounding, including in the
+> deterministic engine.
+
+> [!NOTE]
 > **Sparse Support:** All operations currently work with dense tensors only.
 
 > [!NOTE]
@@ -142,7 +160,7 @@ The following table lists all operations currently supported in hipDNN:
 
 ## Deterministic Engine Support
 
-The MIOpen provider offers a deterministic execution engine (`MIOPEN_ENGINE_DETERMINISTIC`) for convolution, unary activation, and binary pointwise operations. This engine guarantees bit-reproducible results across multiple executions with the same inputs.
+The MIOpen provider offers a deterministic execution engine (`MIOPEN_ENGINE_DETERMINISTIC`) for convolution, unary activation, binary pointwise and layer norm forward operations. This engine guarantees bit-reproducible results across multiple executions with the same inputs.
 
 To use the deterministic engine, set it as the preferred engine on your graph before building:
 

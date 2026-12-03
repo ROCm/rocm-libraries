@@ -79,6 +79,10 @@ This table lists all operations supported in hipDNN:
      - ``FP16``, ``BFP16``, ``FP32``
      - NCL, NLC, NCHW, NHWC, NCDHW, NDHWC
      - Cross-correlation only², explicit ``dw`` dimensions⁶, applicability limits⁹
+   * - Layer Norm Forward (standalone)
+     - ``FP16``, ``BFP16``, ``FP32``
+     - Packed row-major
+     - Single-node graph¹⁰
    * - Pointwise Activation (standalone)
      - ``FP16``, ``FP32``
      - NCHW, NHWC
@@ -94,7 +98,7 @@ This table lists all operations supported in hipDNN:
 
 .. note::
 
-  - For annotations ¹ through ⁴ and ⁶ through ⁹, see :ref:`operations`.
+  - For annotations ¹ through ⁴ and ⁶ through ¹⁰, see :ref:`operations`.
   - For annotation ⁵, see :ref:`detailed` for more information.
 
 .. _detailed:
@@ -169,6 +173,14 @@ Operation notes
   - **Packing, plain Convolution Dgrad and Wgrad**: a channels-first non-packed tensor is accepted; a channels-last non-packed tensor is declined.
   - **Size, plain Convolution Dgrad**: ``dy`` and ``dx`` must each have at most 2^31 - 1 elements.
   - **Fused Convolution Forward + (Bias) + Activation**: none of the rules above is applied to its ``x``, ``w`` and ``y``. The graph is declined when the bias operand does not meet the requirements under :ref:`detailed` (dims, channel stride and data type), or when the final activation output does not have the data type of ``x`` and the dims of the convolution output, packed in the same layout as ``x``. An ADD with any other operand, for example a residual of the output's shape, is not treated as a bias and the graph is declined.
+
+- ¹⁰ **Standalone Layer Norm Forward**: A single node with ``FP32`` compute and no shape override.
+
+  - ``x``, ``scale``, ``bias``, ``y`` and any stored statistics must share one datatype and be non-virtual, packed row-major tensors (strides on size-1 dims are ignored). Mixed precision and pass-by-value data tensors are not supported.
+  - ``scale`` and ``bias`` have the normalized dims of ``x``, optionally preceded by size-1 dims; stored ``mean`` and ``inv_variance`` have its leading dims followed by size-1 dims. Each of ``mean`` and ``inv_variance`` is optional and may be virtual.
+  - Epsilon is a single-element pass-by-value scalar within float range, baked into the graph or supplied at run time. In-place execution is not supported: ``y`` and the stored statistics must not share a UID with another tensor, and their buffers must not overlap any other tensor (not checked).
+  - Due to MIOpen limits, 2^22 or more rows (the product of the non-normalized dims) or more than 2^32 − 8192 elements are declined. MIOpen computes the variance as E[x²] − E[x]² without clamping, so rows whose mean is large relative to their spread lose precision. Benchmarking can store another tuning configuration and change rounding, including in the deterministic engine.
+
 - **Sparse Support**: All operations only work with dense tensors.
 
 Knobs
