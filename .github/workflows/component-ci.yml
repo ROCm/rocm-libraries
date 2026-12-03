@@ -53,6 +53,7 @@ jobs:
         env:
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_FORCED: ${{ github.event.forced }}
+          PUSH_DELETED: ${{ github.event.deleted }}
         run: python .github/scripts/component_ci.py
 
   stinkytofu:

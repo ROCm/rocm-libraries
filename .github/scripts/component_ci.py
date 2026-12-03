@@ -162,21 +162,30 @@ def resolve_diff_base() -> str | None:
     if not COMMIT_SHA.fullmatch(before) or set(before) == {"0"}:
         print(f"No previous tip ({before!r}): running every component.")
         return None
-    if not fetch_commit(before):
+    if not ensure_commit(before):
         print(f"::warning::Could not fetch {before}; running every component.")
         return None
     return before
 
 
-def fetch_commit(sha: str) -> bool:
-    """Fetches one commit into the shallow checkout.
+def ensure_commit(sha: str) -> bool:
+    """Makes sure one commit and its tree are in the shallow checkout.
 
-    Returns False, after printing why, when sha is not a commit SHA or the
-    fetch fails.
+    Fetches at depth 1 only when the commit is missing. Returns False, after
+    printing why, when sha is not a commit SHA or the fetch fails.
     """
     if not COMMIT_SHA.fullmatch(sha):
         print(f"Not a commit SHA: {sha!r}")
         return False
+    # Without GIT_NO_LAZY_FETCH, a blob-less clone fetches a missing object on
+    # its own, with no depth limit.
+    present = subprocess.run(
+        ["git", "cat-file", "-e", f"{sha}^{{tree}}"],
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        capture_output=True,
+    )
+    if present.returncode == 0:
+        return True
     try:
         subprocess.run(
             ["git", "fetch", "--no-tags", "--depth=1", "origin", sha],
@@ -197,7 +206,7 @@ def write_changed_files(diff_base: str, path: Path) -> bool:
     Both sides of a rename are listed. Writes nothing and returns False when
     diff_base cannot be fetched.
     """
-    if not fetch_commit(diff_base):
+    if not ensure_commit(diff_base):
         return False
     listing = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", diff_base, "HEAD"],
@@ -235,9 +244,18 @@ def main():
             print(f"::warning::Could not fetch {args.diff_base}; no file list.")
         return
 
-    diff_base = resolve_diff_base()
+    # GitHub checks out the default branch for a deletion, so a diff against
+    # the deleted tip would describe some other change.
+    deleted = (
+        os.environ.get("GITHUB_EVENT_NAME") == "push"
+        and os.environ.get("PUSH_DELETED") == "true"
+    )
+    diff_base = None if deleted else resolve_diff_base()
 
-    if diff_base is None:
+    if deleted:
+        print("Branch deletion: running no component.")
+        changed = dict.fromkeys(COMPONENTS, False)
+    elif diff_base is None:
         changed = {key: True for key in COMPONENTS}
     else:
         # Both sides of a rename: moving a source file to an excluded or

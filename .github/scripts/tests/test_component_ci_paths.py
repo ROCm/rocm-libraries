@@ -191,6 +191,30 @@ class DiffBaseTest(unittest.TestCase):
     def test_manual_run_runs_everything(self):
         self.assert_runs_everything(self.run_event("workflow_dispatch"))
 
+    def test_branch_deletion_selects_nothing(self):
+        # GitHub checks out the default branch for a deletion, so a diff
+        # against the deleted tip would describe some other change.
+        outputs = self.run_event(
+            "push", PUSH_BEFORE=self.before, PUSH_FORCED="false", PUSH_DELETED="true"
+        )
+        self.assertEqual(
+            {key: outputs[key] for key in COMPONENTS},
+            dict.fromkeys(COMPONENTS, "false"),
+        )
+        self.assertEqual(outputs["diff_base"], "")
+
+    def test_local_base_needs_no_fetch(self):
+        git(self.checkout, self.env, "remote", "set-url", "origin", "/nonexistent")
+        outputs = self.run_event(
+            "push", PUSH_BEFORE=self.head_parent, PUSH_FORCED="false"
+        )
+        self.assertEqual(outputs["miopen"], "false")
+        self.assertEqual(outputs["stinkytofu"], "true")
+        self.assertEqual(outputs["diff_base"], self.head_parent)
+        listing, stdout = self.list_changed_files(self.head_parent)
+        self.assertEqual(listing.read_text().splitlines(), ["shared/stinkytofu/a.cpp"])
+        self.assertNotIn("::warning::", stdout)
+
     def list_changed_files(self, diff_base: str) -> tuple[Path, str]:
         """Runs the logic-corpus lane's listing; returns its file and stdout."""
         listing = self.checkout.parent / "changed_files.txt"
@@ -248,7 +272,7 @@ def clean_env() -> dict[str, str]:
         k: v
         for k, v in os.environ.items()
         if not k.startswith(("GIT_", "GITHUB_"))
-        and k not in ("BASE_REF", "PUSH_BEFORE", "PUSH_FORCED")
+        and k not in ("BASE_REF", "PUSH_BEFORE", "PUSH_FORCED", "PUSH_DELETED")
     }
 
 
