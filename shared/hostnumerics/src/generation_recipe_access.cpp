@@ -849,6 +849,33 @@ struct GenerationRecipeAccess {
         return lookup;
     }
 
+    // The lookup loops depend on the destination type only, so discrete patterns share them.
+    template <typename Tag, typename Encoded>
+    static bool generateContiguousLookupValues(
+        Tensor destination, std::span<const size_t> indexOrder, uint64_t seed, uint64_t domain,
+        const EncodedDiscreteLookup<Encoded>& encodedValues) {
+        return generateContiguousEncodedValues<Tag>(
+            destination, indexOrder, [&](size_t logicalIndex) {
+                return encodedValues
+                    .values[counterRandom(seed, domain, logicalIndex) % encodedValues.size];
+            });
+    }
+
+    template <typename Tag, typename Encoded>
+    static bool generateContiguousAlternatingLookupValues(
+        Tensor destination, std::span<const size_t> indexOrder, uint64_t seed, uint64_t domain,
+        const EncodedDiscreteLookup<Encoded>& encodedValues,
+        const EncodedDiscreteLookup<Encoded>& negativeEncodedValues,
+        const PreparedAlternatingSign& alternating) {
+        return generateContiguousEncodedValues<Tag>(
+            destination, indexOrder, [&](size_t logicalIndex) {
+                const size_t selected =
+                    counterRandom(seed, domain, logicalIndex) % encodedValues.size;
+                return alternating.negates(logicalIndex) ? negativeEncodedValues.values[selected]
+                                                         : encodedValues.values[selected];
+            });
+    }
+
     template <typename Tag>
     static auto prepareEncodedUniformRealLookup(const Component::UniformRealPattern& pattern) {
         // Uniform generation is monotonic in the 53 random mantissa bits. If both ends of a
@@ -904,20 +931,12 @@ struct GenerationRecipeAccess {
                             prepareEncodedDiscreteValues<Tag>(pattern, true);
                         const PreparedAlternatingSign alternating = prepareAlternatingSign(
                             bound.component, destination.shape(), indexOrder);
-                        return generateContiguousEncodedValues<Tag>(
-                            destination, indexOrder, [&](size_t logicalIndex) {
-                                const size_t selected =
-                                    counterRandom(seed, domain, logicalIndex) % encodedValues.size;
-                                return alternating.negates(logicalIndex)
-                                           ? negativeEncodedValues.values[selected]
-                                           : encodedValues.values[selected];
-                            });
+                        return generateContiguousAlternatingLookupValues<Tag>(
+                            destination, indexOrder, seed, domain, encodedValues,
+                            negativeEncodedValues, alternating);
                     }
-                    return generateContiguousEncodedValues<Tag>(
-                        destination, indexOrder, [&](size_t logicalIndex) {
-                            return encodedValues.values[counterRandom(seed, domain, logicalIndex) %
-                                                        encodedValues.size];
-                        });
+                    return generateContiguousLookupValues<Tag>(destination, indexOrder, seed,
+                                                               domain, encodedValues);
                 }
                 if (onlyAlternatingSign) return false;
             }
