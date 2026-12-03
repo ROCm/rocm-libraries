@@ -581,6 +581,20 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
         return self._make_param("TDMFuse", [0, 1, 3] if self._mx_block() else [0, 1])
 
     @param
+    def tdm_store_inst(self, ctx: SizeContext) -> ForkParameter:
+        return self._make_param("TDMStoreInst", [False, True])
+
+    @param
+    def wave_tile_contiguous_a(self, ctx: SizeContext) -> ForkParameter:
+        return self._make_param("WaveTileContiguousA", [False, True])
+
+    @param
+    def mx_scale_vgpr_interleave_extra_vgpr(self, ctx: SizeContext) -> Optional[ForkParameter]:
+        if not self._mx_block():
+            return None
+        return self._make_param("MXScaleVgprInterleaveExtraVgpr", [False, True])
+
+    @param
     def compact_loop_store(self, ctx: SizeContext) -> ForkParameter:
         return self._make_param("CompactLoopStore", [False])
 
@@ -632,6 +646,11 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
         if self._is_strict():
             return self._make_param("PrefetchGL2", [0])
         return self._make_param("PrefetchGL2", [0, 1, 2])
+
+    @param
+    def prefetch_gl2_saddr(self, ctx: SizeContext) -> ForkParameter:
+        # A0 has no GL2 prefetch to address.
+        return self._make_param("PrefetchGL2SAddr", [False] if self._is_strict() else [False, True])
 
     @param
     def lds_pad_a(self, ctx: SizeContext) -> ForkParameter:

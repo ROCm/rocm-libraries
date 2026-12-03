@@ -99,6 +99,14 @@ def test_gfx1250_ga_profile_branches(combo: dict) -> None:
         params, groups = profile.generate_for_size(size)
         assert isinstance(params, dict)
         assert isinstance(groups, list)
+        assert params["TDMStoreInst"].values == [False, True]
+        assert params["WaveTileContiguousA"].values == [False, True]
+        strict = combo["arch"].startswith("gfx1250-strict")
+        assert params["PrefetchGL2SAddr"].values == ([False] if strict else [False, True])
+        if profile._mx_block():
+            assert params["MXScaleVgprInterleaveExtraVgpr"].values == [False, True]
+        else:
+            assert "MXScaleVgprInterleaveExtraVgpr" not in params
 
 
 def test_gfx1250_ga_origami_policy_equality_keeps_non_persistent_entry() -> None:
