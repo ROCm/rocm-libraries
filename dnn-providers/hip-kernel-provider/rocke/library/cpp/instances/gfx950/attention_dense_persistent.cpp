@@ -555,7 +555,7 @@ struct Persistent
 
     // PV uses the previous tile's P. In the steady state, schedule this tile's
     // exponentials into the PV cluster; in the epilogue, only PV remains.
-    V pv(V* out, V const* carry, V buf, Scores* scores = nullptr, V m = nullptr)
+    V pv(V* out, const V* carry, V buf, Scores* scores = nullptr, V m = nullptr)
     {
         V neg_m = scores && fold_scale ? OP(fneg, m) : nullptr;
         int slot = 0;
@@ -585,7 +585,7 @@ struct Persistent
         return half_reduce(row_sum(*scores), false);
     }
 
-    void rescale_o(V* out, V const* in, V alpha)
+    void rescale_o(V* out, const V* in, V alpha)
     {
         for(int dt = 0; dt < d_tiles; ++dt)
         {
@@ -625,7 +625,7 @@ struct Persistent
         return OP(fadd, rs.op->results[d_tiles], l_tile);
     }
 
-    void loop_body(V j, V const* carry, bool lower, bool upper, bool key_bound)
+    void loop_body(V j, const V* carry, bool lower, bool upper, bool key_bound)
     {
         if(iglp != -1)
             OP(iglp_opt, iglp);
@@ -730,9 +730,9 @@ struct Persistent
 
     // Each phase forwards [m, l, o[dt], pk[kk]]. Phase names are always
     // derived from the initial names, never from a previous phase's suffix.
-    V const* phase(V lo,
+    const V* phase(V lo,
                    V hi,
-                   V const* init,
+                   const V* init,
                    const char* iv,
                    const char* suffix,
                    bool lower,
@@ -768,7 +768,7 @@ struct Persistent
         return OP(select, OP(cmp_lt, x, hi), x, hi);
     }
 
-    V const* kv_phases(V qb, V start, V upper, const Carry& init)
+    const V* kv_phases(V qb, V start, V upper, const Carry& init)
     {
         if(sw > 0)
         {
@@ -796,7 +796,7 @@ struct Persistent
         return phase(c(1), upper, init.data(), "nkt", "", false, p.causal, kbound);
     }
 
-    void epilogue(V wi, V upper, V const* res)
+    void epilogue(V wi, V upper, const V* res)
     {
         wait_barrier(0);
         V last_vbuf = OP(mod, OP(add, upper, c(nbuf - 1)), c(nbuf));
