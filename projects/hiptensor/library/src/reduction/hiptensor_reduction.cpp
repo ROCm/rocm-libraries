@@ -40,6 +40,7 @@
 #include "reduction_solution.hpp"
 #include "reduction_solution_instances.hpp"
 #include "reduction_solution_registry.hpp"
+#include "reduction_type_support.hpp"
 
 #include "hiptensor_options.hpp"
 #include "plancache_autotune.hpp"
@@ -101,24 +102,8 @@ namespace
             return checkResult;
         }
 
-        const hiptensor::Hash            hashGenerator;
-        const std::unordered_set<size_t> supportedTypes = {
-            hashGenerator(
-                HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_16F),
-            hashGenerator(
-                HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_32F),
-            hashGenerator(
-                HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_COMPUTE_DESC_16BF),
-            hashGenerator(
-                HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_COMPUTE_DESC_32F),
-            hashGenerator(
-                HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_COMPUTE_DESC_32F),
-            hashGenerator(
-                HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_COMPUTE_DESC_64F),
-        };
-
-        if(supportedTypes.find(hashGenerator(descA->mType, descC->mType, descD->mType, typeCompute))
-           == supportedTypes.end())
+        if(!hiptensor::isSupportedReductionTypeCombination(
+               descA->mType, descC->mType, descD->mType, typeCompute))
         {
             auto errorCode = HIPTENSOR_STATUS_NOT_SUPPORTED;
             snprintf(msg,
@@ -304,12 +289,7 @@ hiptensorStatus_t hiptensor::ckbackend::reduce(hiptensorHandle_t            hand
     auto ADataType    = descA->mType;
     auto DDataType    = descD->mType;
 
-    auto internalTypeCompute = typeCompute;
-    if(typeCompute == HIPTENSOR_COMPUTE_DESC_16F || typeCompute == HIPTENSOR_COMPUTE_DESC_16BF)
-    {
-        // CK does not support f16 or bf16 as compute type
-        internalTypeCompute = HIPTENSOR_COMPUTE_DESC_32F;
-    }
+    auto internalTypeCompute = hiptensor::reductionKernelComputeType(typeCompute);
 
     auto trial = autotuneMgr->setAutotune<hiptensor::ReductionSolution>(
         hiptensor::AutotuneOps::Autotune_Redution, handle, plan);
