@@ -2,12 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <roc/hostnumerics/tensor.hpp>
 #include <set>
 #include <span>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 

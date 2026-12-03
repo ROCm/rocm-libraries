@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cassert>
+#include <cstddef>
 #include <limits>
 #include <roc/hostnumerics/layout.hpp>
 #include <span>

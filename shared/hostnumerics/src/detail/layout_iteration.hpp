@@ -11,8 +11,7 @@
 #include <roc/hostnumerics/layout.hpp>
 #include <span>
 #include <stdexcept>
-#include <utility>
-#include <vector>
+#include <type_traits>
 
 #include "index_iteration.hpp"
 

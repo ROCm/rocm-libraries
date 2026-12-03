@@ -4,12 +4,14 @@
 #pragma once
 
 #include <cstddef>
-#include <cstdint>
 #include <initializer_list>
 #include <memory>
+#include <roc/hostnumerics/expected.hpp>
+#include <roc/hostnumerics/index_range.hpp>
 #include <roc/hostnumerics/layout.hpp>
 #include <roc/hostnumerics/permutation.hpp>
 #include <roc/hostnumerics/scalar_storage.hpp>
+#include <roc/hostnumerics/shape.hpp>
 #include <set>
 #include <span>
 #include <stdexcept>
