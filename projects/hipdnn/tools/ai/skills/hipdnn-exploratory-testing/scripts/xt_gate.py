@@ -393,11 +393,12 @@ def cmd_dispose(a):
         xs.atomic_write(
             notes_path, f"{old}{sep}- {stamp} {a.draft}: bad assertion: {a.note}\n"
         )
-    disposed = run / "lanes" / a.lane / "disposed"
-    for p in sorted(lane_paths(run, a.lane)[2].glob("*")):
-        if p.name.startswith((f"{a.draft}.", f"test_{a.draft}.")):
-            disposed.mkdir(exist_ok=True)
-            os.replace(p, disposed / p.name)
+    if a.draft not in issue_cells(cov):
+        disposed = run / "lanes" / a.lane / "disposed"
+        for p in sorted(lane_paths(run, a.lane)[2].glob("*")):
+            if p.name.startswith((f"{a.draft}.", f"test_{a.draft}.")):
+                disposed.mkdir(exist_ok=True)
+                os.replace(p, disposed / p.name)
     print(f"{a.outcome}: {changed} cell(s) of {a.draft}")
 
 

@@ -907,19 +907,22 @@ def _matrix_engines(path):
 
 def _plugin_bullets(path, provider):
     """Second-level bullets under the `### Available Plugins` entry linking `dnn-providers/<provider>/`."""
-    inside, current, texts = False, False, []
+    inside, current, indent, texts = False, False, None, []
     for ln in read_text(path, "OperationSupport").splitlines():
         if re.match(r"#{1,3}\s+Available Plugins\s*$", ln):
             inside = True
         elif inside and re.match(r"#{1,6}\s", ln):
             break
         elif inside and re.match(r"[-*]\s", ln):
+            indent = None
             current = any(
                 f"dnn-providers/{provider}/" in t
                 for t in re.findall(r"\]\(([^)]*)\)", ln)
             )
-        elif inside and current and (m := re.match(r"\s+[-*]\s+(.*\S)", ln)):
-            texts.append(m.group(1))
+        elif inside and current and (m := re.match(r"(\s+)[-*]\s+(.*\S)", ln)):
+            indent = len(m.group(1)) if indent is None else indent
+            if len(m.group(1)) == indent:
+                texts.append(m.group(2))
     return texts
 
 
@@ -1118,11 +1121,9 @@ def resume(run_dir, live=(), now=None):
 def cmd_carryover(a):
     """Write the next run's starting coverage from an earlier COVERAGE.md."""
     cov = parse_coverage(read_text(a.coverage, "coverage"))
-    ledger = parse_ledger(read_text(a.ledger, "ledger")) if a.ledger else []
-    decisions = (
-        parse_decisions(read_text(a.decisions, "decisions")) if a.decisions else []
-    )
-    text = write_coverage(carry_over(cov, ledger, decisions))
+    ledger = _read_optional(a.ledger, parse_ledger) if a.ledger else None
+    decisions = _read_optional(a.decisions, parse_decisions) if a.decisions else None
+    text = write_coverage(carry_over(cov, ledger or [], decisions or []))
     if a.out:
         atomic_write(a.out, text)
         print(f"carryover: wrote {a.out}")
@@ -1136,11 +1137,7 @@ def cmd_seed_focus(a):
     if a.lane not in focus:
         raise XtError(f"no `## {a.lane}` section in {a.focus}")
     path = Path(a.coverage)
-    cov = (
-        parse_coverage(read_text(path, "coverage"))
-        if path.exists()
-        else Coverage("partial")
-    )
+    cov = _read_optional(path, parse_coverage) or Coverage("partial")
     arches = list(a.arch)
     if not arches:
         arches = [x for r in cov.rows for c in r.cells() for x in c]

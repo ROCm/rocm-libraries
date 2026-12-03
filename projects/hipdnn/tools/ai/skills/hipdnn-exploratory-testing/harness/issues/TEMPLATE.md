@@ -40,7 +40,7 @@ build-lane.sh <lane-dir> <install-prefix> <build-dir>
 ## Test
 
 `<lane-dir>/<file>`, test `Issue_<lane>_<nn>_<slug>`. It asserts the correct behavior, so it fails
-at the pinned head. Crash: death test or subprocess check. Hang: the run's timeout.
+at the pinned head. Crash: death test or subprocess check. Hang: a watchdog or deadline inside the test that fails when hit (harness timeout yields ERROR, which is never promoted).
 
 ## Evidence
 

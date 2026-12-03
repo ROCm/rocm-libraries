@@ -7,6 +7,8 @@ paths:
   - dnn-providers/hip-kernel-provider/src/engines/hip_flash2_engine/**
   - dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/**
   - dnn-providers/hip-kernel-provider/flydsl/**
+  - dnn-providers/hip-kernel-provider/rocke/**
+  - dnn-providers/hip-kernel-provider/descriptor-packaging/**
 risk: 8
 start:
   - dnn-providers/hip-kernel-provider/src/engines/asm_sdpa_engine/AsmSdpaEngine.cpp

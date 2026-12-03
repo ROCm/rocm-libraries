@@ -204,6 +204,18 @@ def test_fuzzer_sections_come_from_the_in_tree_operation_support(xs, lane):
         pytest.skip("projects/hipdnn/docs/OperationSupport.md is absent")
     sections = brief(xs, lane, operation_support=ops).sections
     assert sections and all(s.startswith(f"{lane}.") for s in sections)
+    if lane == "F-HKP":
+        assert len(sections) == 3
+        assert all(
+            s.startswith(
+                (
+                    "F-HKP.hip-mlops-engine",
+                    "F-HKP.asm-sdpa-engine",
+                    "F-HKP.optional-engines",
+                )
+            )
+            for s in sections
+        )
 
 
 # Paths and visibility

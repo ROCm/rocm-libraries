@@ -162,7 +162,7 @@ Outcome rules. Per arch, `FAIL` gives `OPEN`, `PASS` gives `PASS`, and `SKIP` or
 | `known-blackbox.md` | `LEDGER.md` without the `introduced` and `window` columns; written at pin (from the earlier ledger) and after `regress`, so it exists before wave 1, and rewritten after each gate |
 | `DEVICE-QUEUE.md` | Table `request lane test arch variant runner status job`. A row is open until its `status` is `done` |
 | `lanes/<lane>/NOTES.md` | One line per probe, `- <UTC> <item>: <result>`; a `## Decisions needed` section holds `- <id>: <question>` |
-| `lanes/<lane>/drafts/` | `<draft>.md`, a draft finding in the `issues/` section layout, beside the test: `<draft>.cpp` (gtest suite `<draft>`) or `test_<draft>.py` (function `test_<draft>`), plus any helper modules; `build-lane.sh` builds and stages them with the lane. `xt_gate.py dispose` moves a resolved draft's files to `lanes/<lane>/disposed/`, which no build or run reads; promoted drafts stay |
+| `lanes/<lane>/drafts/` | `<draft>.md`, a draft finding in the `issues/` section layout, beside the test: `<draft>.cpp` (gtest suite `<draft>`) or `test_<draft>.py` (function `test_<draft>`), plus any helper modules; `build-lane.sh` builds and stages them with the lane. `xt_gate.py dispose` moves a resolved draft's files to `lanes/<lane>/disposed/` once no `issue:<draft>` cell remains in `COVERAGE.md`, which no build or run reads; promoted drafts stay |
 | `c<N>/gate/reconcile-<runner>.txt` | The last `xt_gate.py reconcile` result for the runner in cycle `N` (`unlisted:` and `unreported:` lines, or `ok`), overwritten on each call |
 
 ## Gate
@@ -197,7 +197,7 @@ A runner implements these commands:
 | `prepare <head> <variant>` | Makes an install of `head` for its arch and variant; idempotent; prints the install id `<head12>-<variant>` |
 | `submit <install-id> <out-dir> <lane-dir>[:<filter>]... [--env K=V]... [--timeout S]` | Builds each lane directory against the install, runs the selected tests one process each with fresh `HIPDNN_CACHE_DIR`, `MIOPEN_USER_DB_PATH` and `MIOPEN_CUSTOM_CACHE_DIR`, applies the per-test timeout (default 60 s; a timeout is `ERROR timeout`), prints a job id. A job builds and runs each lane directory as it was when `submit` was called (the runner copies the lane directories at submit time, or does the equivalent), so edits made after a submit never change what that job runs |
 | `status <id>` | `queued`, `running`, `done` or `failed` |
-| `fetch <id>` | Writes `outcomes.tsv` and the logs into `<out-dir>` |
+| `fetch <id>` | Writes `outcomes.tsv` and the logs into `<out-dir>` and exits 0 once both are written, whether the job finished `done` or `failed` (non-zero exit means retrieval itself failed) |
 | `list` | Prints this runner's jobs for the run id in `XT_RUN_ID` |
 
 A runner that needs approval runs only inside the cycle's envelope. Testers call runners only through `xt_runner.py`, which also writes `c<N>/ENVELOPE.md` counters and `c<N>/jobs/<job>/`.

@@ -77,6 +77,7 @@ def write_operation_support(path):
             f"- **[{provider} plugin](../../../dnn-providers/{provider}/docs/OperationSupport.md)** - text"
         )
         out.extend(f"  - {b}" for b in bullets)
+        out.append("    - Nested sub-condition (should be excluded)")
         out.append("")
     out += ["### Other section", "", "  - not a plugin bullet"]
     path = Path(path)

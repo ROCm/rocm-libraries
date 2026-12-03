@@ -283,6 +283,61 @@ def test_dispose_pass_opens_the_arch_and_adds_a_candidate(xg, xs, env):
     )
 
 
+def test_dispose_keeps_draft_files_until_last_issue_cell_is_resolved(xg, env):
+    run, lanes = env
+    (run / "lanes" / "A1" / "NOTES.md").write_text("- probe\n")
+    write_cov(
+        run, full_rows(a="gfx942=issue:Issue_A1_01_d1;gfx950=issue:Issue_A1_01_d1")
+    )
+    draft(run, "Issue_A1_01_d1")
+    drafts_dir = run / "lanes" / "A1" / "drafts"
+    disposed_dir = run / "lanes" / "A1" / "disposed"
+    assert (
+        gate(
+            xg,
+            "dispose",
+            run,
+            "A1",
+            "Issue_A1_01_d1",
+            "--outcome",
+            "pass",
+            "--arch",
+            "gfx942",
+            "--entry-point",
+            "Graph::build",
+            "--observation",
+            "clean on gfx942",
+        )
+        == 0
+    )
+    assert (drafts_dir / "Issue_A1_01_d1.md").exists()
+    assert (drafts_dir / "Issue_A1_01_d1.cpp").exists()
+    assert not disposed_dir.exists()
+    assert gate(xg, "checkpoint", run, "A1", "--lanes-dir", lanes) == 0
+    assert (
+        gate(
+            xg,
+            "dispose",
+            run,
+            "A1",
+            "Issue_A1_01_d1",
+            "--outcome",
+            "pass",
+            "--arch",
+            "gfx950",
+            "--entry-point",
+            "Graph::build",
+            "--observation",
+            "clean on gfx950",
+        )
+        == 0
+    )
+    assert not (drafts_dir / "Issue_A1_01_d1.md").exists()
+    assert not (drafts_dir / "Issue_A1_01_d1.cpp").exists()
+    assert (disposed_dir / "Issue_A1_01_d1.md").exists()
+    assert (disposed_dir / "Issue_A1_01_d1.cpp").exists()
+
+
 def test_dispose_duplicate_marks_known_and_bad_assertion_notes(xg, xs, env):
     run, _ = env
     write_cov(

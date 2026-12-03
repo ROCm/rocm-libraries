@@ -127,6 +127,33 @@ def test_carry_over_cli_roundtrip(xt, tmp_path, capsys):
     assert out.rows[0].expected == {"gfx942": "open"}
 
 
+def test_carry_over_cli_ignores_missing_ledger_and_decisions(xt, tmp_path, capsys):
+    (tmp_path / "c.md").write_text(
+        cov_text(
+            [
+                ("r1", "A1.1", one("issue:Draft1"), one("open"), one("open")),
+                ("r2", "A1.2", one("decision:d1"), one("open"), one("open")),
+            ]
+        )
+    )
+    assert (
+        xt.main(
+            [
+                "carryover",
+                str(tmp_path / "c.md"),
+                "--ledger",
+                str(tmp_path / "missing-ledger.md"),
+                "--decisions",
+                str(tmp_path / "missing-decisions.md"),
+            ]
+        )
+        == 0
+    )
+    out = xt.parse_coverage(capsys.readouterr().out)
+    assert out.rows[0].expected == {"gfx942": "open"}
+    assert out.rows[1].expected == {"gfx942": "decision:d1"}
+
+
 # ---- focus seeding ----------------------------------------------------------------
 
 
@@ -350,6 +377,23 @@ def test_operation_support_sections_match_provider_by_link_path(xt, tmp_path):
     ]
     assert xt.parse_lane_brief(b, operation_support=ops).sections == [
         "FB.stand-alone-sprocket"
+    ]
+
+
+def test_operation_support_sections_exclude_deeper_nested_bullets(xt, tmp_path):
+    ops = tmp_path / "OperationSupport.md"
+    ops.write_text(
+        "### Available Plugins\n\n"
+        "- **[HKP](../../../dnn-providers/hip-kernel-provider/README.md)**\n"
+        "  - Engine Alpha\n"
+        "    - Sub-condition one\n"
+        "      - Deep condition two\n"
+        "  - Engine Beta\n",
+        encoding="utf-8",
+    )
+    assert xt._plugin_bullets(ops, "hip-kernel-provider") == [
+        "Engine Alpha",
+        "Engine Beta",
     ]
 
 

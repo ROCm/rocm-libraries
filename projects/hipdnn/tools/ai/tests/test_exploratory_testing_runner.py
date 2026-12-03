@@ -440,6 +440,42 @@ def test_status_after_a_fetch_keeps_the_job_fetched(xr, xs, tmp_path, fake, caps
     assert meta["state"] == "fetched"
 
 
+def test_fetch_rejects_malformed_outcomes_without_marking_fetched(
+    xr, xs, tmp_path, fake, capsys
+):
+    bad_text = FAKE_RUNNER.replace(
+        '"A1/test_x\\thead\\tgfx942\\tdefault\\tPASS\\t0.1\\tlog\\n"',
+        '"malformed-row\\n"',
+    )
+    fake.write_text(bad_text, encoding="utf-8")
+    run = make_run(tmp_path, fake)
+    submit(xr, run, out=tmp_path / "evidence-out")
+    job = capsys.readouterr().out.strip()
+    assert xr.main(["fetch", str(run), "alpha", job]) == 1
+    assert "outcomes.tsv" in capsys.readouterr().err
+    meta = xs.parse_pin((run / "c1" / "jobs" / job / "JOB").read_text())
+    assert meta["state"] != "fetched"
+    assert not (run / "c1" / "jobs" / job / "outcomes.tsv").exists()
+
+
+def test_fetch_rejects_missing_outcomes_without_marking_fetched(
+    xr, xs, tmp_path, fake, capsys
+):
+    no_out_text = FAKE_RUNNER.replace(
+        '    (out / "outcomes.tsv").write_text("A1/test_x\\thead\\tgfx942\\tdefault\\tPASS\\t0.1\\tlog\\n")',
+        "    pass",
+    )
+    fake.write_text(no_out_text, encoding="utf-8")
+    run = make_run(tmp_path, fake)
+    submit(xr, run, out=tmp_path / "evidence-out")
+    job = capsys.readouterr().out.strip()
+    assert xr.main(["fetch", str(run), "alpha", job]) == 1
+    assert "not found after fetch" in capsys.readouterr().err
+    meta = xs.parse_pin((run / "c1" / "jobs" / job / "JOB").read_text())
+    assert meta["state"] != "fetched"
+    assert not (run / "c1" / "jobs" / job / "outcomes.tsv").exists()
+
+
 def test_unregistered_runner_and_bad_arguments_use_the_error_format(
     xr, tmp_path, fake, capsys
 ):

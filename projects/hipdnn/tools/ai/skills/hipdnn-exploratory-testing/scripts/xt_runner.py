@@ -367,8 +367,10 @@ def cmd_fetch(a):
     ctx = Context(a.run_dir, a.runner, a.cycle, a.now)
     meta = ctx.read_job(a.job)
     sys.stdout.write(ctx.call("fetch", a.job))
-    out = Path(meta["out"]) / "outcomes.tsv" if meta.get("out") else None
-    if out is not None and out.exists():
+    if meta.get("out"):
+        out = Path(meta["out"]) / "outcomes.tsv"
+        if not out.exists():
+            raise xs.XtError(f"job {a.job}: {out} not found after fetch")
         text = xs.read_text(out, "outcomes.tsv")
         rows = xs.parse_outcomes(text)
         xs.atomic_write(ctx.job_dir(a.job) / "outcomes.tsv", text)
