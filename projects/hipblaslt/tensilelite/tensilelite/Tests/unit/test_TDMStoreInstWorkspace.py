@@ -204,6 +204,43 @@ def test_dynamic_gsu_stores_the_workspace_through_the_tdm_block(gp_gfx1250, gfx1
     assert stores[("GSU1", beta)]["tdm"], beta
 
 
+def test_static_gsu_multiple_buffer_stores_its_slices_through_the_tdm_block(gp_gfx1250, gfx1250_iim, assembler,
+                                                                             capsys):
+  """A static GlobalSplitU=2 MultipleBuffer kernel shares its code with GlobalSplitU=-1. TDMStoreInst takes it for the
+  workspace slices of the GSU>1 pass it runs: their store, MB, is one TDM block in place of its cascade, and the
+  final-D store of its GSU == 1 path, which a split-K setting can select, goes through the block as well."""
+  assert tdmStoreRejectReason(_inst(GlobalSplitU=2)) is None
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, GlobalSplitU=2,
+                       GlobalSplitUAlgorithm="MultipleBuffer")
+  assert sol.get("Valid") and sol.get("_TDMStoreWorkspace"), capsys.readouterr().out
+  stores = _stores(asm)
+  workspace = stores[("MB", "0")]
+  assert len(workspace["then"]) == 1 and workspace["tdm"] == workspace["then"], workspace
+  assert not workspace["nonEdge"] and not workspace["buffer"], workspace
+  for beta in "01":
+    assert stores[("GSU1", beta)]["tdm"], beta
+
+
+@pytest.mark.parametrize("case", ["bypass", "lds", "vector"])
+def test_a_static_gsu_multiple_buffer_without_its_workspace_on_tdm_is_rejected(gp_gfx1250, gfx1250_iim, assembler,
+                                                                                capsys, monkeypatch, case):
+  """TDMStoreInst takes a static GlobalSplitU=2 MultipleBuffer kernel for its workspace slices. Where they keep
+  buffer_store, after a workspace bypass, the LDS degradation or the vector check, Solution rejects it at the end of
+  its checks with the reason of tdmStoreRejectReason for a static GlobalSplitU."""
+  args = dict(TDMStoreInst=True, GlobalSplitU=2, GlobalSplitUAlgorithm="MultipleBuffer")
+  if case == "bypass":
+    _noWorkspace(monkeypatch)
+  elif case == "vector":
+    monkeypatch.setattr(SolutionModule, "tdmStoreWorkspaceVectorBypassReason", lambda state: "kept on buffer_store")
+  else:
+    base, _ = _emit_asm(gfx1250_iim, assembler, **args)
+    assert base.get("Valid") and base.get("_TDMStoreWorkspace"), capsys.readouterr().out
+    args["MaxLDS"] = base["_TDMStoreLdsOffset"] + base["MacroTile0"] * base["MacroTile1"] * 4 - 1
+  sol, asm = _emit_asm(gfx1250_iim, assembler, **args)
+  assert not sol.get("Valid") and asm is None
+  assert "TDMStoreInst requires GlobalSplitU=1 or -1, or MultipleBufferSingleKernel" in capsys.readouterr().out
+
+
 # Workspaces the block does not take, one per kind of reason: each keeps buffer_store as in a kernel without one.
 _KEPT_ON_BUFFER_STORE = {
   "single_buffer": {"GlobalSplitU": -1, "GlobalSplitUAlgorithm": "SingleBuffer"},

@@ -115,6 +115,12 @@ def tdmStoreRejectReason(state):
   MultipleBufferSingleKernel tile (below), or by a persistent kernel, which stores each tile it completes, and no LDS
   data may be kept from one persistent tile to the next. A StreamKAtomic
   kernel adds its tiles to D with atomics, so none of its blocks would store through the TDM block.
+  A static GlobalSplitU > 1 MultipleBuffer kernel shares its code with GlobalSplitU=-1: the GSU>1 pass it runs stores
+  the workspace slices, which the PostGSU kernel reduces into D, and its GSU == 1 path, which runs when a split-K
+  setting overrides the GSU to 1, stores D. TDMStoreInst takes it for its workspace slices (_TDMStoreWorkspace), so it
+  passes here, and Solution rejects it with the reason below once the workspace decision is final, after the LDS
+  sizing and the vector check, if the slices keep buffer_store. A static GlobalSplitU > 1 SingleBuffer or AtomicDest
+  kernel adds its slices atomically, with nothing for the block to store in the pass it runs, and stays rejected.
   TDMStoreInst does not support PrefetchAcrossPersistent. PrefetchAcrossPersistent issues the next tile's loads
   before the epilogue; with TDM loads they are tensor_load_to_lds, and a wave's TENSORcnt completes in issue order,
   so the s_wait_tensorcnt 0 of the C load and of the store would also wait for that prefetch and leave it nothing
@@ -172,7 +178,7 @@ def tdmStoreRejectReason(state):
     return "TDMStoreInst supports fp32 D, fp64, complex float and complex double D from accumulators of their type, " \
            "int32 and int8 D from int32 accumulators, and bf16, fp16, fp8 and bf8 D converted from fp32 accumulators"
   if not isPersistent(state) and state["GlobalSplitU"] not in (1, -1) \
-     and state["GlobalSplitUAlgorithm"] != "MultipleBufferSingleKernel":
+     and state["GlobalSplitUAlgorithm"] not in ("MultipleBuffer", "MultipleBufferSingleKernel"):
     return "TDMStoreInst requires GlobalSplitU=1 or -1, or MultipleBufferSingleKernel"
   if state["AdaptiveGemm"] and not hasEpilogueSideEffects(pt):
     return "TDMStoreInst does not support AdaptiveGemm=1 without per-element outputs beyond C and D: such a kernel " \
@@ -207,8 +213,8 @@ def tdmStoreWorkspaceBypassReason(state):
   """Return why the workspace writes of a TDMStoreInst solution keep buffer_store, or None where the TDM block also
   stores them.
 
-  With TDMStoreInst the TDM block also stores the GSU>1 pass of a MultipleBuffer kernel at GlobalSplitU=-1
-  (tdmStoreRejectReason rejects a static GlobalSplitU > 1 outside MultipleBufferSingleKernel) and the
+  With TDMStoreInst the TDM block also stores the GSU>1 pass of a MultipleBuffer kernel, at GlobalSplitU=-1 or at a
+  static GlobalSplitU > 1 (tdmStoreRejectReason), and the
   parallel-reduction copy of a StreamK kernel, which globalWriteElements generates as a static-grid MultipleBuffer
   pass: each workgroup stages its tile of its GSU slice in the fp32 compute type and stores it at SrdD, which
   computeStoreSrdStartCommon moves to the slice, with the strides of D, which the host sets to the workspace's. The
