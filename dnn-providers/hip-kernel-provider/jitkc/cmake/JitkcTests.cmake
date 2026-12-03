@@ -56,6 +56,9 @@ if(Python3_FOUND)
   set_tests_properties(jitkc_run_unit PROPERTIES LABELS "nogpu" TIMEOUT 600)
   add_test(NAME jitkc_check_mm COMMAND ${_py} ${_B}/tests/mm/check_mm.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_check_mm PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  # Device loop exits (while_, break_, continue_): every case on every target, layout, ISA, diagnostics.
+  add_test(NAME jitkc_check_ctl COMMAND ${_py} ${_B}/tests/ctl/check_ctl.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_check_ctl PROPERTIES LABELS "nogpu" TIMEOUT 600)
   # Language features std builds on: stable LDS names, device functions, schedule regions, notes, hooks, std pin / import /
   # embedded std, jitkc key / bir.
   add_test(NAME jitkc_check_lang COMMAND ${_py} ${_B}/tests/lang/check_lang.py ${CMAKE_BINARY_DIR})
