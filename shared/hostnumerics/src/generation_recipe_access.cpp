@@ -383,14 +383,16 @@ struct GenerationRecipeAccess {
     }
 
     template <typename Pattern>
+    static constexpr bool patternUsesCoordinates =
+        std::is_same_v<Pattern, Component::SerialDimensionPattern> ||
+        std::is_same_v<Pattern, Component::AffineIndexRemainderPattern> ||
+        std::is_same_v<Pattern, Component::IdentityPattern> ||
+        std::is_same_v<Pattern, Component::CheckerboardUniformIntegerPattern> ||
+        std::is_same_v<Pattern, Component::RawSerialDimensionPattern>;
+
+    template <typename Pattern>
     static bool usesCoordinates(const Component& component) {
-        constexpr bool patternUsesCoordinates =
-            std::is_same_v<Pattern, Component::SerialDimensionPattern> ||
-            std::is_same_v<Pattern, Component::AffineIndexRemainderPattern> ||
-            std::is_same_v<Pattern, Component::IdentityPattern> ||
-            std::is_same_v<Pattern, Component::CheckerboardUniformIntegerPattern> ||
-            std::is_same_v<Pattern, Component::RawSerialDimensionPattern>;
-        return patternUsesCoordinates || component.zeroOutsideMainDiagonal_ ||
+        return patternUsesCoordinates<Pattern> || component.zeroOutsideMainDiagonal_ ||
                component.alternatingSign_.has_value();
     }
 
@@ -1030,8 +1032,10 @@ struct GenerationRecipeAccess {
                                 }))
                             return;
                     }
-                    if (generateCommonRawType(destination, recipe, bound, pattern, indexOrder))
-                        return;
+                    if constexpr (!patternUsesCoordinates<Pattern>) {
+                        if (generateCommonRawType(destination, recipe, bound, pattern, indexOrder))
+                            return;
+                    }
                     forEachGenerationElement(
                         destination, indexOrder, usesCoordinates<Pattern>(bound.component),
                         [&](std::span<const size_t> indices, size_t logicalIndex,
@@ -1057,9 +1061,13 @@ struct GenerationRecipeAccess {
                                 }))
                             return;
                     }
-                    if (generateCommonNumericalType(destination, recipe, bound, pattern,
-                                                    indexOrder))
-                        return;
+                    // Contiguous typed generation accepts only coordinate-free values. For
+                    // constants, the fill above covers every layout that path would accept.
+                    if constexpr (!isConstantPattern<Pattern> && !patternUsesCoordinates<Pattern>) {
+                        if (generateCommonNumericalType(destination, recipe, bound, pattern,
+                                                        indexOrder))
+                            return;
+                    }
                     if constexpr (std::is_same_v<Pattern, Component::SerialIndexPattern> ||
                                   std::is_same_v<Pattern, Component::SerialDimensionPattern> ||
                                   std::is_same_v<Pattern, Component::AffineIndexRemainderPattern>) {
