@@ -467,7 +467,8 @@ _PERSIST_DECODES = sorted(
 
 def _decode_kw(decode: str) -> dict:
     """Pin ``decode``; hq_minor_swz also needs num_persistent divisible by the XCD
-    count (the base's 228 is not), and xcd_local its fixed 304-CTA, Hq 32 layout."""
+    count (the base's 228 is not), and xcd_local runs its reference layout (304
+    CTAs, Hq 32, Hkv 8), whose CTA count the XCD count divides."""
     kw = dict(persist_decode=decode)
     if decode == "hq_minor_swz":
         kw["num_persistent"] = 224
@@ -1573,7 +1574,8 @@ def _qkla_spec(**overrides):
 _QKLA_SCOPE_MESSAGE = (
     "NOT_YET_IMPLEMENTED: qk_lookahead needs the KDB/VPF configuration "
     "(lds_num_buffers=2, v_reg_prefetch) plus block_m 256, "
-    "causal_diag_split, lds_row_pad=0 and the V swizzle, and no LSE, "
+    "CFVST, causal_diag_split, lds_row_pad=0, v_row_pad=0 and the V "
+    "swizzle, and no LSE, "
     "paging, KV segments, iglp or PV priority/fence"
 )
 
@@ -1595,6 +1597,18 @@ _QKLA_SCOPE_MESSAGE = (
         ({"causal_diag_split": False}, _QKLA_SCOPE_MESSAGE),
         ({"lds_row_pad": 4}, _QKLA_SCOPE_MESSAGE),
         ({"use_v_swizzle": False}, _QKLA_SCOPE_MESSAGE),
+        # V^T row 128 keeps the swizzle legal; only the v_row_pad=0 clause refuses
+        # it, before the LDS budget would.
+        ({"v_row_pad": 64}, _QKLA_SCOPE_MESSAGE),
+        ({"v_row_pad": 8, "use_v_swizzle": False}, _QKLA_SCOPE_MESSAGE),
+        (
+            {"use_cfvst": False},
+            (
+                "NOT_YET_IMPLEMENTED: lds_num_buffers=2 or v_reg_prefetch=True "
+                "requires persistent=True, bf16 D128 top-left causal CFVST at "
+                "block_n=64, without sliding_window or sinks"
+            ),
+        ),
         (
             {"persist_decode": "qb_major"},
             (
@@ -1622,6 +1636,9 @@ _QKLA_SCOPE_MESSAGE = (
         "no_diag_split",
         "row_pad4",
         "no_swizzle",
+        "v_row_pad64",
+        "v_row_pad8_no_swizzle",
+        "no_cfvst",
         "qb_major",
         "o_store_width2",
     ],
@@ -1647,6 +1664,31 @@ _XCD_LOCAL_SPEC = {
 @pytest.mark.parametrize(
     "overrides",
     [
+        {"num_query_heads": 36, "num_kv_heads": 4},
+        {"num_persistent": 300},
+        {"chiplet_num_xcds": 6},
+    ],
+    ids=["hq36", "np300", "xcds6"],
+)
+def test_xcd_local_rejects_each_unsupported_layout(overrides):
+    """xcd_local splits the Q heads and the CTAs evenly over the XCDs, so each
+    count that chiplet_num_xcds does not divide rejects a spec on its own, and the
+    message reports the values received."""
+    _spec(**_XCD_LOCAL_SPEC)  # the reference layout is accepted
+    kw = {**_XCD_LOCAL_SPEC, **overrides}
+    expected = (
+        "xcd_local needs num_query_heads and num_persistent divisible by "
+        f"chiplet_num_xcds {kw.get('chiplet_num_xcds', 8)}, got num_query_heads "
+        f"{kw['num_query_heads']}, num_persistent {kw['num_persistent']}"
+    )
+    with pytest.raises(ValueError) as err:
+        _spec(**kw)
+    assert str(err.value) == expected
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
         {"chiplet_num_xcds": 4},
         {"num_persistent": 64},
         {"num_query_heads": 64},
@@ -1654,27 +1696,18 @@ _XCD_LOCAL_SPEC = {
     ],
     ids=["xcds4", "np64", "hq64", "hkv4"],
 )
-def test_xcd_local_rejects_each_unsupported_layout(overrides):
-    """Each xcd_local layout clause rejects a spec on its own, and the message
-    reports the values received."""
-    _spec(**_XCD_LOCAL_SPEC)  # the supported layout is accepted
-    kw = {**_XCD_LOCAL_SPEC, **overrides}
-    expected = (
-        "xcd_local needs chiplet_num_xcds 8, num_persistent 304, num_query_heads 32 "
-        "and num_kv_heads 8 or 16, got "
-        f"chiplet_num_xcds {kw.get('chiplet_num_xcds', 8)}, "
-        f"num_persistent {kw['num_persistent']}, "
-        f"num_query_heads {kw['num_query_heads']}, "
-        f"num_kv_heads {kw['num_kv_heads']}"
-    )
-    with pytest.raises(ValueError) as err:
-        _spec(**kw)
-    assert str(err.value) == expected
+def test_xcd_local_accepts_other_layouts(overrides):
+    """The XCD count, CTA count and head counts only move the balance, so a
+    layout off the reference one still builds (its decode coverage is
+    ``test_attention_dense_decode.test_xcd_local_covers_every_item_on_any_layout``)."""
+    spec = _spec(**{**_XCD_LOCAL_SPEC, **overrides})
+    assert spec.resolved_persist_decode == "xcd_local"
+    build_attention_dense(spec, arch="gfx942")
 
 
 @pytest.mark.parametrize("hkv", [8, 16])
 def test_xcd_local_bakes_the_head_counts(hkv):
-    """xcd_local is defined only for Hq 32 and Hkv 8 or 16, so its binary is
+    """xcd_local emits its per-XCD head layout as constants, so its binary is
     head-specific: the head counts leave the runtime ABI and enter the kernel name
     and cache key. The other persistent decodes keep them runtime."""
     spec = _spec(**{**_XCD_LOCAL_SPEC, "num_kv_heads": hkv})
@@ -3079,7 +3112,7 @@ def test_persistent_kernarg_abi_carries_the_fastdiv_pairs(decode):
     from rocke.helpers.magic_division import calculate_magic_numbers
 
     nqb = 14 if decode == "hq_minor_swz" else 13
-    hq = 32 if decode == "xcd_local" else 40  # xcd_local serves Hq 32 only
+    hq = 40
     spec = _persistent_spec(
         **{
             **_decode_kw(decode),

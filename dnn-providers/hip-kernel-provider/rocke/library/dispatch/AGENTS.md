@@ -250,8 +250,9 @@ explicit seven-knob pin on `gfx942_dense` (`qk_lookahead`, `block_m=256`,
 `persist_decode="xcd_local"`) or through the full tuning space.
 `use_exp2_fast` and `pv_loop_order` stay free under it.
 
-`xcd_local` is a gfx942-only persistent decode: XCD-local load balance at 304
-CTAs over 8 XCDs, Hq 32 and Hkv 8 or 16. It is not in the shared
+`xcd_local` is a gfx942-only persistent decode: XCD-local load balance with
+Hq / `chiplet_num_xcds` Q heads and `num_persistent` / `chiplet_num_xcds` CTAs per
+XCD (both must divide exactly). It is not in the shared
 `PERSIST_DECODES`, so the shared spec and gfx950 never accept it. Its IR (with
 and without `qk_lookahead`) is in the gfx942 golden and the C++/Python
 byte-identity check (`tests/test_attention_ir_cpp_parity.py`). The restriction is one-way: `qk_lookahead` requires `xcd_local`, and

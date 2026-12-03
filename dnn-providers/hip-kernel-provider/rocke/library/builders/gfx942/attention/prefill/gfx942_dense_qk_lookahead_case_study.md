@@ -258,19 +258,26 @@ into the K buffer in 8 B chunks XORed with `row & 15`. It reads O back
 row-contiguous, 16 B per lane, and stores whole 128 B lines to global memory.
 Because of this, `o_store_width` has no effect and is rejected.
 
+Neither staging step allocates LDS of its own. The two K slots (2 x 64 x 128 x
+2 B) and the two V^T slots (2 x 128 x 64 x 2 B, `v_row_pad=0`) fill exactly the
+64 KiB per workgroup, and the compiled code object's `group_segment_fixed_size`
+equals that budget (`test_qk_lookahead_lds_budget_is_what_comgr_allocates`).
+
 
 ## Optimization 2: the `xcd_local` persistent decode
 
 A persistent decode decides which work item (one query block of one Q head in
-one batch) each persistent CTA runs in each round. `xcd_local` needs 8 XCDs, 304
-persistent CTAs (38 per XCD), Hq 32 and Hkv 8 or 16. It bakes both head counts:
-the kernel name carries them, and only batch and the sequence lengths are kernel
-params.
+one batch) each persistent CTA runs in each round. `xcd_local` takes its layout
+from the spec: X = `chiplet_num_xcds` XCDs, `num_persistent` / X CTAs per XCD and
+Hq / X Q heads per XCD, so it needs Hq and `num_persistent` divisible by X. The
+measured layout is 8 XCDs, 304 CTAs (38 per XCD), Hq 32 and Hkv 8 or 16. It bakes
+both head counts: the kernel name carries them, and only batch and the sequence
+lengths are kernel params.
 
 **KV heads to XCDs.** The decode relies on the hardware placing CTAs on XCDs
-round-robin. It gives every CTA only work items of its own XCD. Each XCD owns 4
-Q heads in every batch: at Hkv 8 those 4 heads share one kv head, and at Hkv 16
-they read two. Every Q head that reads a given kv head runs on the same XCD, and
+round-robin. It gives every CTA only work items of its own XCD. Each XCD owns
+Hq / X Q heads in every batch (4 in the measured layout): at Hkv 8 those 4 heads
+share one kv head, and at Hkv 16 they read two. Every Q head that reads a given kv head runs on the same XCD, and
 no other XCD reads that kv head.
 
 **Batching.** Each XCD works through the batches in order. It hands out every
@@ -279,13 +286,13 @@ part-way through a round, on whichever CTAs are next.
 
 **Causal order.** Under the causal mask, later query blocks attend to more keys.
 Inside a batch, each XCD hands out its query blocks from the last (most keys) to
-the first. The 4 Q heads of one query block go out together.
+the first. The XCD's Q heads of one query block go out together.
 
-**Dealing to CTAs.** Each XCD deals this ordered list to its 38 CTAs one round at
-a time. Odd rounds go in reverse order (a snake): a CTA that got one of the
-longest items in one round gets one of the shortest in the next. When the
-batch's items do not divide evenly by 38, some CTAs get one item more than the
-others. Those CTAs come last in each round's order before the snake reverses
+**Dealing to CTAs.** Each XCD deals this ordered list to its CTAs (38 in the
+measured layout) one round at a time. Odd rounds go in reverse order (a snake): a
+CTA that got one of the longest items in one round gets one of the shortest in
+the next. When the batch's items do not divide evenly by the CTA count, some CTAs
+get one item more than the others. Those CTAs come last in each round's order before the snake reverses
 it, and the leftover items go out in a final, partial round. Each work item is
 handed out exactly once.
 
@@ -409,17 +416,32 @@ builder raises `NotImplementedError`. `xcd_local` is registered only in
 `Gfx942AttentionDenseSpec.persist_decode_registry()`, so the shared spec and other
 architectures do not accept it.
 
+**C++ engine scope.** The `attention_dense` family has no C++ kernel builder,
+gfx942 spec or dispatch selector on any architecture. This is the recorded
+exemption in `platform/dsl_docs/development/known_gaps.md` §8, which also names
+what closes it. Neither optimization adds a C++ counterpart:
+
+- The C++ lowerer is family-agnostic. `tests/test_attention_ir_cpp_parity.py`
+  lowers every `_kdb`, `_vpf`, `_xcdlocal` and `_qkla` gfx942 golden case through
+  both engines with `ROCKE_CPP_STRICT=1` and requires identical IR.
+- The C++ spec port (`platform/cpp/instances/common/attention_dense_spec.cpp`)
+  mirrors only the architecture-neutral spec and its shared decode table. It
+  rejects `persist_decode="xcd_local"` with "persist_decode 'xcd_local' is not
+  implemented by the C++ port", its documented answer for an architecture's own
+  decode. Like the earlier gfx942 knobs (`lds_num_buffers`, `v_reg_prefetch`,
+  `use_cfvst`, `causal_diag_split`), `qk_lookahead` is not a field of that port.
+
 The optimization-specific eligibility conditions:
 
 - **`xcd_local` (`persist_decode="xcd_local"`):** checked when the spec is built
-  (`PersistXcdLocal.check`). Requires `chiplet_num_xcds=8`, `num_persistent=304`,
-  Hq 32 and Hkv 8 or 16. It is legal without `qk_lookahead`. `persist_decode="auto"`
+  (`PersistXcdLocal.check`). Requires Hq and `num_persistent` divisible by
+  `chiplet_num_xcds`. It is legal without `qk_lookahead`. `persist_decode="auto"`
   never resolves to it.
 - **QK lookahead (`qk_lookahead=True`):** checked by `supports_attention_dense()`.
   Requires BF16 D128 top-left causal attention on the persistent grid with
   `block_m=256`, `block_n=64`, `lds_num_buffers=2`, `v_reg_prefetch=True`,
-  `causal_diag_split=True`, `lds_row_pad=0`, and the CFVST V path with its V
-  swizzle. It rejects sliding window, `window_wave_skip`, attention sinks, LSE
+  `causal_diag_split=True`, `lds_row_pad=0`, and the CFVST V path with
+  `v_row_pad=0` and its V swizzle. It rejects sliding window, `window_wave_skip`, attention sinks, LSE
   output, paged KV, `kv_segments > 1`, `iglp`, `pv_priority` and
   `pv_sched_fence_mask`.
 - **QK lookahead needs `xcd_local`:** a `qk_lookahead` spec whose resolved

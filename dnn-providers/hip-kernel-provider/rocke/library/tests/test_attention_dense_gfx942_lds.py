@@ -36,6 +36,8 @@ with the library lane:
 import dataclasses
 import itertools
 import re
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -388,6 +390,42 @@ def test_bf16_d128_kdb_and_vpf_have_independent_lds_footprints():
     assert _lds_pool_bytes(both) - _lds_pool_bytes(vpf) == extra_k_slot
     assert _lds_pool_bytes(vpf) == _lds_pool_bytes(cfvst)
     assert _lds_pool_bytes(both) == _lds_pool_bytes(kdb)
+
+
+def _compiled_lds_bytes(kernel) -> int:
+    """``group_segment_fixed_size`` of ``kernel`` compiled for gfx942; skips when the
+    comgr toolchain or the HSACO reader is unavailable. Same reader as
+    ``test_attention_tiled_3d_reduce_lds._compiled_lds_bytes``, ported rather than
+    imported for the reason the module docstring gives for ``_lds_pool_bytes``."""
+    try:
+        from rocke.helpers.compile import compile_kernel
+
+        art = compile_kernel(kernel, arch="gfx942", capture_ir_text=False)
+    except (ImportError, OSError, RuntimeError) as e:  # pragma: no cover
+        pytest.skip(f"comgr toolchain unavailable: {e}")
+    from rocke.analysis.isa import analyze_hsaco
+
+    with tempfile.NamedTemporaryFile(suffix=".hsaco") as fh:
+        fh.write(bytes(art.hsaco))
+        fh.flush()
+        try:
+            lds = analyze_hsaco(Path(fh.name)).resources.lds_bytes
+        except (FileNotFoundError, RuntimeError) as e:  # pragma: no cover
+            pytest.skip(f"HSACO introspection tool unavailable: {e}")
+    if lds is None:  # pragma: no cover - metadata shape drift
+        pytest.skip("could not parse group_segment_fixed_size from HSACO")
+    return lds
+
+
+def test_qk_lookahead_lds_budget_is_what_comgr_allocates():
+    """The qk_lookahead code object allocates exactly ``_lds_bytes`` (64 KiB): the
+    Q transpose (V^T slot 1) and the O store (K slots) reuse the K and V^T slots,
+    so codegen adds no LDS beyond the budget the gate checks."""
+    spec = _spec(dtype="bf16", head_size=128, block_n=64, **_QKLA)
+    ok, why = supports_attention_dense(spec, arch="gfx942")
+    assert ok, why
+    lds = _compiled_lds_bytes(build_attention_dense(spec, arch="gfx942"))
+    assert lds == _lds_bytes(spec) == _CAPACITY == 64 * 1024
 
 
 def test_qk_lookahead_adds_one_v_slot_over_kdb_vpf():

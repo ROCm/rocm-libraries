@@ -361,6 +361,52 @@ def test_runtime_persist_decode_matches_the_launched_baked_decode(
     )
 
 
+# (X, NP, Hq, Hkv, B, S) xcd_local layouts. X = chiplet_num_xcds, C = NP/X CTAs
+# per XCD, H = Hq/X Q heads per XCD, G = Hq/Hkv Q heads per kv head. Rows cover
+# C below and above the per-XCD work, non-power-of-two C/H/G, and each kv-head
+# arm: G == H, G < H dividing it, G == 1 (MHA), and G not dividing H.
+_XCD_LOCAL_LAYOUTS = (
+    (8, 304, 32, 8, 2, 2048),  # G == H
+    (8, 304, 32, 16, 3, 1280),  # G = 2 divides H = 4
+    (8, 256, 32, 16, 1, 512),
+    (8, 304, 64, 64, 1, 1024),  # MHA
+    (8, 304, 32, 4, 2, 768),  # G = 8 does not divide H = 4
+    (8, 200, 48, 16, 3, 768),  # C 25, H 6, G 3
+    (4, 96, 24, 24, 2, 768),  # X 4, C 24, H 6
+    (2, 6, 6, 2, 1, 512),  # X 2, C 3, G == H = 3
+)
+
+
+@pytest.mark.parametrize("X,NP,Hq,Hkv,B,S", _XCD_LOCAL_LAYOUTS)
+def test_xcd_local_covers_every_item_on_any_layout(X, NP, Hq, Hkv, B, S):
+    """xcd_local derives its layout from the spec, so every layout its check
+    accepts decodes each (qb, hq, bt) exactly once, maps hq to kv head hq // G,
+    and keeps each work item on XCD ``wi % X``. The runtime-shape binary (fed its
+    launch's fast-division kernargs) decodes exactly as the baked decode."""
+    decode = Gfx942AttentionDenseSpec.persist_decode_registry()["xcd_local"]
+    spec = _gfx942_persist(Hq, Hkv, B, S, "xcd_local", np_=NP, chiplet_num_xcds=X)
+    assert spec.runtime_shape and spec.bakes_heads
+    nqb = S // spec.block_m
+    work = nqb * Hq * B
+    dividends = []
+    shape = _runtime(
+        spec,
+        spec,
+        _fastdiv(spec, dividends, attention_dense_runtime_args),
+        {"nqb": nqb, "w": work},
+    )
+    got = [decode.emit_decode(shape, wi) for wi in range(work)]
+    assert got == [decode.emit_decode(_baked(spec), wi) for wi in range(work)]
+    assert {(d.qb, d.hq, d.bt) for d in got} == set(
+        itertools.product(range(nqb), range(Hq), range(B))
+    )
+    gqa = Hq // Hkv
+    for wi, d in enumerate(got):
+        assert d.hkv is None or d.hkv == d.hq // gqa, (wi, d)
+        assert d.hq // (Hq // X) == wi % X, (wi, d)  # the XCD owns its heads
+    assert max(dividends, default=0) <= decode.fastdiv_dividend_bound(spec)
+
+
 # The gfx950 persistent orders on the runtime-shape path: every order that lists
 # fast-division divisors (gqa_pair and gqa_pair_2phase need a baked shape).
 _GFX950_RUNTIME_PERSIST_DECODES = sorted(

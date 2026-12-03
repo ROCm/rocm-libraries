@@ -1793,7 +1793,7 @@ class TestAttentionHelpers(unittest.TestCase):
             persistent=True,
         )
         # gqa_pair* pin num_persistent to their own work split (NQB=8, Hkv=8, gqa=4);
-        # gfx942's xcd_local is defined only on the 304-CTA grid.
+        # gfx942's xcd_local needs a CTA count the XCD count divides (304 here).
         num_persistent = {"gqa_pair": 64, "gqa_pair_2phase": 128, "xcd_local": 304}
         for arch, K, Spec in (
             ("gfx942", k942, k942.Gfx942AttentionDenseSpec),
@@ -4739,7 +4739,7 @@ class TestAttentionDenseGfx942RuntimeShapeCollision(unittest.TestCase):
         grids = [dict(nonpersist_decode=n) for n in sorted(NONPERSIST_DECODES)] + [
             dict(
                 persistent=True,
-                # xcd_local is defined only on the 304-CTA grid.
+                # xcd_local runs its reference 304-CTA grid.
                 num_persistent=304 if n == "xcd_local" else 64,
                 persist_decode=n,
             )

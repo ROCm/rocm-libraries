@@ -302,79 +302,94 @@ _SCHED_BARRIER_MASK_MAX = 0x7FF
 # gfx950 and the C++ spec port do not accept it.
 class PersistXcdLocal(PersistDecode):
     """gfx942-only persistent decode (``persist_decode="xcd_local"``): XCD-local
-    load balance at NP = 304 = 8 XCDs x 38 CTAs, Hq = 32. XCD ``wi % 8`` owns Q
-    heads ``4*(wi % 8) .. +3`` (so its 1 or 2 kv heads) and walks its own stream
-    ``wi // 8`` (``cta_id // 8 + round * 38``, since ``wi = cta_id + round * 304``);
-    ``wi < W`` iff ``stream < B * NQB * 4``. Per batch, the stream ranks the XCD's
-    ``NQB * 4`` items longest query block first, rotating the 4 heads, and deals
-    the ranks to its 38 CTAs as a snake (odd rounds reversed, a short/long slot
-    permutation, a partial final round), so per-CTA causal cost stays balanced."""
+    load balance. With X = ``chiplet_num_xcds``, C = NP / X CTAs per XCD and
+    H = Hq / X Q heads per XCD, XCD ``wi % X`` owns Q heads ``H*(wi % X) .. +H-1``
+    (and so their kv heads) and walks its own stream ``wi // X``
+    (``cta_id // X + round * C``, since ``wi = cta_id + round * NP``);
+    ``wi < W`` iff ``stream < B * NQB * H``. Per batch, the stream ranks the XCD's
+    ``NQB * H`` items longest query block first, rotating the H heads, and deals
+    the ranks to its C CTAs as a snake (odd rounds reversed, a short/long slot
+    permutation, a partial final round), so per-CTA causal cost stays balanced.
+    The rank is a bijection on ``[0, NQB * H)`` for any C, so every layout that
+    passes :meth:`check` is exact; NP and X only move the balance."""
 
     name = "xcd_local"
     tag = "xcdlb"
     fastdiv_divisors = ("nqb",)
 
     def check(self, spec):
-        if (
-            spec.chiplet_num_xcds != 8
-            or spec.num_persistent != 304
-            or spec.num_query_heads != 32
-            or spec.num_kv_heads not in (8, 16)
-        ):
+        X = spec.chiplet_num_xcds
+        if spec.num_query_heads % X != 0 or spec.num_persistent % X != 0:
             return (
-                f"{self.name} needs chiplet_num_xcds 8, num_persistent 304, "
-                "num_query_heads 32 and num_kv_heads 8 or 16, got "
-                f"chiplet_num_xcds {spec.chiplet_num_xcds}, "
-                f"num_persistent {spec.num_persistent}, "
-                f"num_query_heads {spec.num_query_heads}, "
-                f"num_kv_heads {spec.num_kv_heads}"
+                f"{self.name} needs num_query_heads and num_persistent divisible "
+                f"by chiplet_num_xcds {X}, got num_query_heads "
+                f"{spec.num_query_heads}, num_persistent {spec.num_persistent}"
             )
         return None
 
     def emit_decode(self, shape, wi):
-        b = shape.b
+        b, spec = shape.b, shape.spec
         c = b.const_i32
-        owner = b.mod(wi, c(8))  # XCD: 4 Q heads, 1 (Hkv 8) or 2 (Hkv 16) kv heads
-        stream = b.div(wi, c(8))
+        hq_heads = shape.static("num_query_heads")
+        hkv_heads = shape.static("num_kv_heads")
+        if hq_heads is None or hkv_heads is None:
+            raise ValueError(
+                f"{self.name} needs baked num_query_heads and num_kv_heads"
+            )
+        X = spec.chiplet_num_xcds
+        C = spec.num_persistent // X  # CTAs per XCD
+        H = hq_heads // X  # Q heads per XCD
+        G = hq_heads // hkv_heads  # Q heads per kv head
+
+        def udiv(n, d):  # n // d for a baked d > 0 (a shift for a power of two)
+            if d == 1:
+                return n
+            if d & (d - 1) == 0:
+                return b.lshr(n, c(d.bit_length() - 1))
+            return b.div(n, c(d))
+
+        owner = b.mod(wi, c(X))  # XCD: H Q heads
+        stream = b.div(wi, c(X))
         nqb = shape.val("nqb")
-        per_bt = b.mul(nqb, c(4))  # this XCD's work per batch
-        base_jobs = b.div(per_bt, c(38))
-        n_long = b.mod(per_bt, c(38))
-        n_short = b.sub(c(38), n_long)
-        # floor(stream / (NQB*4)) == floor((stream >> 2) / NQB), via the nqb fastdiv.
-        bt = shape.div(b.lshr(stream, c(2)), "nqb")
+        per_bt = b.mul(nqb, c(H))  # this XCD's work per batch
+        base_jobs = b.div(per_bt, c(C))
+        n_long = b.mod(per_bt, c(C))
+        n_short = b.sub(c(C), n_long)
+        # floor(stream / (NQB*H)) == floor((stream // H) / NQB), via the nqb fastdiv.
+        bt = shape.div(udiv(stream, H), "nqb")
         local = b.sub(stream, b.mul(bt, per_bt))
-        rnd = b.div(local, c(38))
-        slot = b.mod(local, c(38))
-        # Capacity-aware 38-worker snake: short/long slot permutation and a
+        rnd = b.div(local, c(C))
+        slot = b.mod(local, c(C))
+        # Capacity-aware C-worker snake: short/long slot permutation and a
         # partial final round.
         base_pos = b.select(
             b.cmp_lt(slot, n_long), b.add(n_short, slot), b.sub(slot, n_long)
         )
         even = b.cmp_eq(b.mod(rnd, c(2)), c(0))
         full_rank = b.add(
-            b.mul(rnd, c(38)), b.select(even, base_pos, b.sub(c(37), base_pos))
+            b.mul(rnd, c(C)), b.select(even, base_pos, b.sub(c(C - 1), base_pos))
         )
         part_rank = b.add(
-            b.mul(base_jobs, c(38)),
+            b.mul(base_jobs, c(C)),
             b.select(even, slot, b.sub(b.sub(n_long, c(1)), slot)),
         )
         rank = b.select(b.cmp_lt(rnd, base_jobs), full_rank, part_rank)
-        # Longest query block first, rotating the XCD's 4 local Q heads.
-        qb = b.sub(b.sub(nqb, c(1)), b.lshr(rank, c(2)))
-        lhq = b.mod(rank, c(4))
-        hq = b.add(b.mul(owner, c(4)), lhq)
-        # The spec bakes the head counts on this decode (bakes_heads), so the kv
-        # head arm is a Python branch: the IR holds only the spec's Hkv arm.
-        hkv_heads = shape.static("num_kv_heads")
-        if hkv_heads is None or shape.static("num_query_heads") is None:
-            raise ValueError(
-                f"{self.name} needs baked num_query_heads and num_kv_heads"
-            )
-        if hkv_heads == 8:
+        # Longest query block first, rotating the XCD's H local Q heads.
+        qb = b.sub(b.sub(nqb, c(1)), udiv(rank, H))
+        lhq = b.mod(rank, c(H))
+        hq = b.add(b.mul(owner, c(H)), lhq)
+        # kv head = hq // G. The spec bakes the head counts on this decode
+        # (bakes_heads), so the split is a Python branch: when G divides H the
+        # XCD's kv heads are owner*(H/G) + lhq//G; otherwise the caller derives
+        # hq // gqa.
+        if H % G != 0:
+            return Decoded(qb, hq, bt)
+        if G == H:
             hkv = owner
+        elif G == 1:
+            hkv = hq
         else:
-            hkv = b.add(b.mul(owner, c(2)), b.lshr(lhq, c(1)))
+            hkv = b.add(b.mul(owner, c(H // G)), udiv(lhq, G))
         return Decoded(qb, hq, bt, hkv)
 
 
@@ -628,8 +643,9 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
     #   the K(j+2) DMA. Every MFMA is followed by one fenced chunk of VALU/LDS work,
     #   sized by an issue-cycle estimate. Two K slots and two V^T slots leave one
     #   barrier per tile. K rows are XOR-swizzled and read 16 B at a time, Q is
-    #   transposed into the MFMA layout through LDS, and O is stored through LDS as
-    #   whole lines. Needs bf16 D128 top-left causal on the persistent grid with
+    #   transposed into the MFMA layout through V^T slot 1 (free until V(1) is
+    #   stored in tile 0), and O is stored as whole lines through the K slots
+    #   (after the last K/V reads), so neither adds LDS: K and V^T fill 64 KiB. Needs bf16 D128 top-left causal on the persistent grid with
     #   the xcd_local decode, block_m 256, block_n 64, lds_num_buffers=2,
     #   v_reg_prefetch, causal_diag_split, lds_row_pad=0 and the default
     #   o_store_width; no window, sinks, LSE, paging, KV segments, iglp or PV
@@ -759,10 +775,10 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
     @property
     def bakes_heads(self) -> bool:
         """Whether the runtime-shape body bakes ``num_query_heads`` and
-        ``num_kv_heads``: on the ``xcd_local`` decode, whose layout is defined only
-        for Hq 32 and Hkv 8 or 16. Baking them puts ``hq``/``kv`` in the kernel name
-        and cache key and emits only the decode arm of the spec's Hkv, so a binary
-        cannot be launched for other head counts."""
+        ``num_kv_heads``: on the ``xcd_local`` decode, whose per-XCD head layout
+        (Hq / chiplet_num_xcds Q heads per XCD) and kv-head split are emitted as
+        constants. Baking them puts ``hq``/``kv`` in the kernel name and cache key,
+        so a binary cannot be launched for other head counts."""
         return (
             self.runtime_shape
             and self.persistent
@@ -1513,14 +1529,18 @@ def supports_attention_dense(
         )
     # qk_lookahead builds on the KDB/VPF configuration. The KDB/VPF gate above
     # already checks dtype, head size, causal mode, window, sinks, persistent,
-    # CFVST and block_n, so this check covers only the requirements qk_lookahead
-    # adds.
+    # CFVST and block_n; CFVST is repeated here because _lds_bytes counts the two
+    # V^T slots only on the CFVST path. With lds_row_pad=0 and v_row_pad=0 the two
+    # K slots and two V^T slots fill exactly 64 KiB (2*64*128*2 B each), and the
+    # Q transpose and O store reuse those slots instead of adding LDS.
     if spec.qk_lookahead and not (
         _use_kdb(spec)
         and _use_vpf(spec)
+        and spec.resolved_use_cfvst()
         and spec.block_m == 256
         and spec.causal_diag_split
         and spec.lds_row_pad == 0
+        and spec.resolved_v_row_pad() == 0
         and spec.resolved_use_v_swizzle()
         and not spec.emit_lse
         and not spec.paged
@@ -1532,7 +1552,8 @@ def supports_attention_dense(
         return False, (
             "NOT_YET_IMPLEMENTED: qk_lookahead needs the KDB/VPF configuration "
             "(lds_num_buffers=2, v_reg_prefetch) plus block_m 256, "
-            "causal_diag_split, lds_row_pad=0 and the V swizzle, and no LSE, "
+            "CFVST, causal_diag_split, lds_row_pad=0, v_row_pad=0 and the V "
+            "swizzle, and no LSE, "
             "paging, KV segments, iglp or PV priority/fence"
         )
     # qk_lookahead runs only on the xcd_local decode (which is legal without it).
