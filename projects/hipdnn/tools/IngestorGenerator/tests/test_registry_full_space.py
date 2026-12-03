@@ -47,6 +47,13 @@ def manifest() -> dict:
         pytest.skip(f"rocKE library not in this checkout: {_ROCKE_LIBRARY}")
     re_.bind_provider(manifest.get("provider_root"))
     manifest["enumerate"]["space"] = "full"
+    # The shipped manifest holds every performance knob but the tile, so projection is
+    # exactly what it does not do. These tests are about projection, so drop the holds
+    # and let the knobs vary. Two things need this: with the holds in place the per-knob
+    # loops below would skip every knob and pass without asserting anything, and the
+    # bias-cell test's slice copy would be refused outright, since hold_fields is only
+    # legal on a `space: full` section.
+    manifest["enumerate"].pop("hold_fields", None)
     manifest["enumerate"]["cells"] = [
         {
             "fields": ["hdim_q", "hdim_v", "nhead_q", "nhead_k"],
@@ -159,6 +166,9 @@ def test_a_full_space_bias_cell_is_narrowed_as_the_slice_narrows_it(manifest, en
     }
     as_slice = copy.deepcopy(bias_cell)
     as_slice["enumerate"]["space"] = "slice"
+    # Only the slice path reads free_fields, so the shipped manifest does not carry it and
+    # this copy supplies it. Without it the slice has no sweep to narrow.
+    as_slice["enumerate"]["free_fields"] = ["block_m", "block_n"]
     warnings = []
     full = re_.build_config(bias_cell, warn=warnings.append)["packs"][0]["kernels"]
     assert not warnings
@@ -174,6 +184,20 @@ def test_a_full_space_bias_cell_is_narrowed_as_the_slice_narrows_it(manifest, en
     (default,) = [k for k in full if k.get("default")]
     spec, wanted = default["kernel_source"]["spec"], sliced[0]["kernel_source"]["spec"]
     assert {n: spec[n] for n in wanted} == wanted
+
+
+def test_the_gfx950_dense_enumeration_is_its_frozen_build_cost():
+    """``max_kernels`` is the declared build cost, and under ``space: full`` the enumerator
+    does not enforce it. Nothing else does either along the tile axes: g2 never reads the
+    enumeration and g3 is a subset check, so a new block_m or block_n in rocKE's geometry
+    would grow this catalog silently. This pin is what refuses that. It reads the shipped
+    manifest rather than the narrowed fixture above, so it counts what actually ships."""
+    manifest = re_.load_manifest(str(_MANIFEST))
+    if not _ROCKE_LIBRARY.is_dir():
+        pytest.skip(f"rocKE library not in this checkout: {_ROCKE_LIBRARY}")
+    re_.bind_provider(manifest.get("provider_root"))
+    rows = re_.enumerate_space(manifest).rows
+    assert len(rows) == manifest["enumerate"]["max_kernels"], len(rows)
 
 
 def test_a_budget_overrun_warns_and_exits_0(manifest, tmp_path, capsys):
