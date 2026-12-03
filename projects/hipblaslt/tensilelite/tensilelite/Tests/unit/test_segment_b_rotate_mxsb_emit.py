@@ -71,7 +71,10 @@ def _params(iim, vwb, rotate):
     return params
 
 
-def _emit_asm(iim, assembler, vwb, rotate):
+def _emit_asm(iim, assembler, vwb, rotate, tail=False):
+    import contextlib
+    import sys
+    import unittest.mock
     import rocisa
     from tensilelite.Common.Types import DebugConfig
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
@@ -80,7 +83,11 @@ def _emit_asm(iim, assembler, vwb, rotate):
                                                   processKernelSource)
     from rocisa_test_state import preserve_rocisa_kernel_state
 
-    sol = Solution(_params(iim, vwb, rotate), False, True, False, assembler, iim)
+    # tail=True keeps the K tail loop (no tail folding), whose increments a test reads
+    solutionModule = sys.modules[Solution.__module__]
+    with unittest.mock.patch.object(solutionModule, "tailFoldable", lambda state: False) if tail \
+            else contextlib.nullcontext():
+        sol = Solution(_params(iim, vwb, rotate), False, True, False, assembler, iim)
     assert sol.get("Valid"), "solution did not validate"
     pieces = []
     with preserve_rocisa_kernel_state():
@@ -105,10 +112,10 @@ def _emit_asm(iim, assembler, vwb, rotate):
 def asm_cache(_gp_gfx1250, gfx1250_iim, assembler):
     cache = {}
 
-    def get(vwb, rotate):
-        if (vwb, rotate) not in cache:
-            cache[(vwb, rotate)] = _emit_asm(gfx1250_iim, assembler, vwb, rotate)
-        return cache[(vwb, rotate)]
+    def get(vwb, rotate, tail=False):
+        if (vwb, rotate, tail) not in cache:
+            cache[(vwb, rotate, tail)] = _emit_asm(gfx1250_iim, assembler, vwb, rotate, tail)
+        return cache[(vwb, rotate, tail)]
 
     return get
 
@@ -133,7 +140,7 @@ def test_split_mxsb_rotate_uses_two_read_addresses(asm_cache, vwb, nV):
 
 @pytest.mark.parametrize("vwb", [2, 1])
 def test_split_mxsb_fan_out_rebuilds_second_address(asm_cache, vwb):
-    asm = asm_cache(vwb, 1)
+    asm = asm_cache(vwb, 1, tail=True)
     fan_outs = re.findall(
         r"v_add_nc_u32 v\[vgprLocalReadAddrMXSB\+1[^\]]*\], s\[sgprMXSBRotateLRDelta\], "
         r"v\[vgprLocalReadAddrMXSB\+0[^\]]*\]", asm)

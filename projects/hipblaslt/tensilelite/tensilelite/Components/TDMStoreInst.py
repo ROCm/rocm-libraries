@@ -473,12 +473,11 @@ def _handoffBarriersLds(kernel):
   """
   if kernel.get("DebugPersistentKernelLoopForever", False):
     return False
-  tdm = (kernel.get("enableTDMA", False) or kernel.get("enableTDMB", False)) \
-    and kernel["NumThreads"] > kernel["WavefrontSize"]
+  multiWave = kernel["NumThreads"] > kernel["WavefrontSize"]
   epilogue = kernel.get("_PersistentVectorEpilogueLds", False)
   cluster = persistentSpatialCluster(kernel) and kernel.get("ClusterBarrier", True)
   queue = kernel.get("WorkAssignment") == "DynamicWorkQueue"
-  return bool(tdm or epilogue or cluster or queue)
+  return bool(multiWave or epilogue or cluster or queue)
 
 
 def _hybridStaticArmOnly(kernel):
