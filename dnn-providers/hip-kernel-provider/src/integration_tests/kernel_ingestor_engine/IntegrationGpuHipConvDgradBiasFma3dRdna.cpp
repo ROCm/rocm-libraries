@@ -178,8 +178,8 @@ std::shared_ptr<Graph> buildGraph(const ConvCase& convCase,
         .set_compute_data_type(DataType::FLOAT);
 
     // hipDNN carries no group attribute: groups = dx channels / w channels.
-    auto dy = tensor(DY_UID, "DY", dyDims(convCase), convCase);
-    auto w = tensor(W_UID, "W", wDims(convCase), convCase);
+    const auto dy = tensor(DY_UID, "DY", dyDims(convCase), convCase);
+    const auto w = tensor(W_UID, "W", wDims(convCase), convCase);
 
     ConvDgradAttributes attrs;
     attrs.set_name("conv_dgrad")
@@ -202,7 +202,7 @@ std::shared_ptr<Graph> buildGraph(const ConvCase& convCase,
         {
             dx->set_data_type(convCase.dtype);
         }
-        auto b = tensor(B_UID, "B", biasDims(convCase, fullTensorAdd), convCase);
+        const auto b = tensor(B_UID, "B", biasDims(convCase, fullTensorAdd), convCase);
         PointwiseAttributes addAttrs;
         addAttrs.set_name("bias")
             .set_mode(PointwiseMode::ADD)
@@ -342,7 +342,7 @@ TEST_P(IntegrationGpuHipConvDgradBiasFma3dRdna, MatchesTheCpuReference)
 {
     const auto& convCase = GetParam();
     std::shared_ptr<TensorAttributes> dx;
-    auto graph = buildGraph(convCase, &dx);
+    const auto graph = buildGraph(convCase, &dx);
     graph->set_preferred_engine_id_ext(engineId());
 
     auto result = graph->build_operation_graph(_handle);
@@ -507,7 +507,7 @@ TEST_P(IntegrationGpuHipConvDgradBiasFma3dRdna, SavedPlanReproducesTheOutput)
         std::vector<uint8_t> bytes;
         std::vector<uint8_t> expected;
         {
-            auto graph = buildGraph(convCase);
+            const auto graph = buildGraph(convCase);
             graph->set_preferred_engine_id_ext(engineId());
             auto result = graph->build(_handle);
             ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
@@ -596,13 +596,13 @@ TEST_P(IntegrationGpuHipConvDgradBiasFma3dRdna, DeclinesWhatItDoesNotServe)
     EXPECT_FALSE(offered(*buildGraph(oneD))) << "1-D conv_dgrad";
 
     // The same problem as a forward convolution.
-    auto forward = std::make_shared<Graph>();
+    const auto forward = std::make_shared<Graph>();
     forward->set_name("F32Fprop3d")
         .set_io_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_compute_data_type(DataType::FLOAT);
-    auto x = tensor(DY_UID, "X", dxDims(base), base);
-    auto w = tensor(W_UID, "W", wDims(base), base);
+    const auto x = tensor(DY_UID, "X", dxDims(base), base);
+    const auto w = tensor(W_UID, "W", wDims(base), base);
     ConvFpropAttributes fprop;
     fprop.set_name("conv_fwd")
         .set_pre_padding(base.prePad)
@@ -610,7 +610,7 @@ TEST_P(IntegrationGpuHipConvDgradBiasFma3dRdna, DeclinesWhatItDoesNotServe)
         .set_stride(base.stride)
         .set_dilation(base.dilation)
         .set_convolution_mode(ConvolutionMode::CROSS_CORRELATION);
-    auto y = forward->conv_fprop(x, w, fprop);
+    const auto y = forward->conv_fprop(x, w, fprop);
     y->set_uid(DX_UID).set_name("Y").set_output(true).set_data_type(DataType::FLOAT);
     EXPECT_FALSE(offered(*forward)) << "conv_fprop";
 }
