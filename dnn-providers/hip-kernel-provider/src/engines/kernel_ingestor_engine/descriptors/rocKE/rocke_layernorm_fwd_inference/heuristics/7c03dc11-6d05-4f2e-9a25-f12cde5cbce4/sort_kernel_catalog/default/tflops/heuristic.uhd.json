@@ -1,0 +1,102 @@
+{
+  "version": "1.0",
+  "id": "5306782c-340e-4e86-852a-591ee61df50f",
+  "name": "hipkernel:RockeLayernormFwdInference (gfx950, 2 contribution(s))",
+  "adapter": "tree_data",
+  "features_signature": [
+    "$device.memory_clock_rate",
+    "$device.peak_memory_bandwidth",
+    "$kernel.block_threads",
+    "$kernel.cheap_reduce",
+    "$kernel.fast_reduce",
+    "$kernel.vec",
+    "$graph.arithmetic_intensity",
+    "$graph.flops",
+    "$graph.flops_by_type.LayernormAttributes",
+    "$graph.logical_bytes",
+    "$graph.nodes[0].bias.data_type",
+    "$graph.nodes[0].bias.dims[2]",
+    "$graph.nodes[0].bias.numel",
+    "$graph.nodes[0].bias.rank",
+    "$graph.nodes[0].bias.strides[0]",
+    "$graph.nodes[0].bias.strides[1]",
+    "$graph.nodes[0].flops",
+    "$graph.nodes[0].normalized_dim_count",
+    "$graph.nodes[0].scale.data_type",
+    "$graph.nodes[0].scale.dims[2]",
+    "$graph.nodes[0].scale.numel",
+    "$graph.nodes[0].scale.rank",
+    "$graph.nodes[0].scale.strides[0]",
+    "$graph.nodes[0].scale.strides[1]",
+    "$graph.nodes[0].x.data_type",
+    "$graph.nodes[0].x.dims[0]",
+    "$graph.nodes[0].x.dims[1]",
+    "$graph.nodes[0].x.dims[2]",
+    "$graph.nodes[0].x.numel",
+    "$graph.nodes[0].x.rank",
+    "$graph.nodes[0].x.strides[0]",
+    "$graph.nodes[0].x.strides[1]",
+    "$graph.nodes[0].y.data_type",
+    "$graph.nodes[0].y.dims[0]",
+    "$graph.nodes[0].y.dims[1]",
+    "$graph.nodes[0].y.dims[2]",
+    "$graph.nodes[0].y.numel",
+    "$graph.nodes[0].y.rank",
+    "$graph.nodes[0].y.strides[0]",
+    "$graph.nodes[0].y.strides[1]",
+    "$graph.tensors[0].data_type",
+    "$graph.tensors[0].dims[0]",
+    "$graph.tensors[0].dims[1]",
+    "$graph.tensors[0].dims[2]",
+    "$graph.tensors[0].rank",
+    "$graph.tensors[0].strides[0]",
+    "$graph.tensors[0].strides[1]",
+    "$graph.tensors[1].data_type",
+    "$graph.tensors[1].dims[2]",
+    "$graph.tensors[1].rank",
+    "$graph.tensors[1].strides[0]",
+    "$graph.tensors[1].strides[1]",
+    "$graph.tensors[2].data_type",
+    "$graph.tensors[2].dims[2]",
+    "$graph.tensors[2].rank",
+    "$graph.tensors[2].strides[0]",
+    "$graph.tensors[2].strides[1]",
+    "$graph.tensors[4].data_type",
+    "$graph.tensors[4].dims[0]",
+    "$graph.tensors[4].dims[1]",
+    "$graph.tensors[4].dims[2]",
+    "$graph.tensors[4].rank",
+    "$graph.tensors[4].strides[0]",
+    "$graph.tensors[4].strides[1]",
+    "$rocke_layernorm_fwd_inference.columns",
+    "$rocke_layernorm_fwd_inference.rows"
+  ],
+  "features_hash": "sha256:2cace0422e168b28",
+  "trained_against": {
+    "ued": {
+      "id": "7c03dc11-6d05-4f2e-9a25-f12cde5cbce4",
+      "revision": "1.0"
+    },
+    "kmd": {
+      "id": "6ddceb01-258a-4ec0-b240-bd467ed026a6",
+      "revision": "1.0"
+    },
+    "umd": [
+      {
+        "id": "ffb00024-6c6b-4308-a9fc-69e54fc267a0",
+        "revision": "1.0"
+      }
+    ],
+    "feature_semantics_revision": 1
+  },
+  "objective": "max",
+  "score": {
+    "metric": "tflops",
+    "calibrated": true,
+    "transform": "log"
+  },
+  "tree_data": {
+    "artifact": "model.bin",
+    "hash": "e0f50215015ba5701e3f799e85dbdc1f46a438e6c07573022e68165c0d43a51e"
+  }
+}

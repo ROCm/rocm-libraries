@@ -19,6 +19,7 @@ from .conv import (
     _conv_filename,
     build_conv_json,
 )
+from .layernorm import _layernorm_filename, build_layernorm_json
 from .parsing import parse_args
 
 # ---------------------------------------------------------------------------
@@ -33,7 +34,13 @@ _BNORM_OPERATIONS = {
 
 _CONV_OPERATIONS = {"conv", "convfp16", "convbfp16"}
 
-_ALL_OPERATIONS = _CONV_OPERATIONS | _BNORM_OPERATIONS
+_LAYERNORM_OPERATIONS = {
+    "layernorm",
+    "layernormfp16",
+    "layernormbfp16",
+}
+
+_ALL_OPERATIONS = _CONV_OPERATIONS | _BNORM_OPERATIONS | _LAYERNORM_OPERATIONS
 
 
 # ---------------------------------------------------------------------------
@@ -108,6 +115,11 @@ def convert_line(
     elif operation in _BNORM_OPERATIONS:
         graph = build_bnorm_json(operation, args)
         name_stem = _bnorm_filename(prefix, operation, args)
+        graph["name"] = name_stem
+        return [(name_stem, graph)]
+    elif operation in _LAYERNORM_OPERATIONS:
+        graph = build_layernorm_json(operation, args)
+        name_stem = _layernorm_filename(prefix, operation, args)
         graph["name"] = name_stem
         return [(name_stem, graph)]
     else:

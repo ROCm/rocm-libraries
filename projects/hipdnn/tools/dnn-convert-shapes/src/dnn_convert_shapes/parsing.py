@@ -123,3 +123,18 @@ BNORM_FLAG_ALIASES: Dict[str, str] = {
     "--save": "-s",
     "--inverse_variance": "-I",
 }
+
+LAYERNORM_FLAG_ALIASES: Dict[str, str] = {
+    # Long → short (layernorm_driver.hpp names every flag long and short alike;
+    # the short forms below are the canonical keys LayernormParams.from_args() reads).
+    "--forw": "-F",
+    "--layout": "-L",
+    "--in_n": "-N",
+    "--in_c": "-C",
+    "--in_h": "-H",
+    "--in_w": "-W",
+    "--in_d": "-D",
+    "--eps": "-e",
+    "--normalized_dim": "-o",
+    "--mode": "-m",
+}

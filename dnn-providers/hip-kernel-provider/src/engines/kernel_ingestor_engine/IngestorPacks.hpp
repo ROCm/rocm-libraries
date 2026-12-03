@@ -255,6 +255,11 @@ void resetGfx942AttentionUnified2DModuleCache();
 void registerGfx950ConvFwdAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx950ConvFwdAotModuleCache();
 
+/// @see packs/RockeLayernormFwdInferenceNative.cpp (hipkernel:RockeLayernormFwdInference)
+void registerRockeLayernormFwdInferenceSymbols(
+    hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetRockeLayernormFwdInferenceModuleCache();
+
 /// A preference between two engines that accept the same graph: when both are in a call's
 /// applicable list, @p preferred is listed ahead of @p other.
 struct EngineOrderRule

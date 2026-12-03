@@ -1,0 +1,30 @@
+{
+  "version": "1.0",
+  "id": "6ddceb01-258a-4ec0-b240-bd467ed026a6",
+  "name": "RockeLayernormFwdInference variant fields",
+  "fields": [
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "block_threads",
+      "type": "int"
+    },
+    {
+      "name": "vec",
+      "type": "int",
+      "default_value": 4
+    },
+    {
+      "name": "fast_reduce",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "cheap_reduce",
+      "type": "int",
+      "default_value": 0
+    }
+  ]
+}
