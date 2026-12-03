@@ -141,7 +141,7 @@ class ORIGAMI_EXPORT corrector_t {
   corrector_t() = default;
 
   /// The model's dtype class, read from HEAD once (check_problem runs on every call).
-  enum class dtype_class_t { bf16, tf32, fp8, unknown };
+  enum class dtype_class_t { bf16, tf32, fp8, fp16, unknown };
   /// A training range with the problem dimension it bounds, in the model's RNGE order.
   struct range_check_t {
     const ensemble_t::range_t* range;

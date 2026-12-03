@@ -1336,7 +1336,7 @@ TEST_CASE("OLC: shipped models load in this build", "[nn][olc][shipped]") {
       if (!m) FAIL("cannot be read (" << to_string(st) << "): " << detail);
       const std::string dtype = m->head_string("dtype");
       CHECK(m->head_string("arch") == arch);
-      CHECK((dtype == "bf16" || dtype == "tf32" || dtype == "fp8"));
+      CHECK((dtype == "bf16" || dtype == "tf32" || dtype == "fp8" || dtype == "fp16"));
       CHECK(name == "origami_olc_" + arch + "_" + dtype + ".orr");
       if (m->head_string("feature_schema_hash") != build.feature_schema_hash &&
           m->head_string("feature_schema_hash") != features::v5_feature_names_hash)
