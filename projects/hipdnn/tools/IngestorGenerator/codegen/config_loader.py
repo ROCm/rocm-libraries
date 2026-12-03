@@ -29,6 +29,7 @@ from .models import (
     DIALECT_DIRECT_LOAD,
     DIALECT_PACKAGED,
     DIALECTS,
+    DIRECT_LOAD_SHIPPED_PREFIX,
     EMITTABLE_KINDS_BY_DIALECT,
     ENGINE_NAME_PATTERN,
     KERNEL_SOURCE_KIND_EMBEDDED,
@@ -559,6 +560,7 @@ def _load_slots(raw: dict, engine_raw: dict) -> list:
                 f"{where}.kmd_fields declares {repeated} more than once. A slot's KMD "
                 f"holds each field once; a repeat leaves its type ambiguous."
             )
+        heuristics = _load_slot_heuristics(slot_raw, where, ranker)
         slots.append(
             SlotSpec(
                 name=name,
@@ -566,10 +568,40 @@ def _load_slots(raw: dict, engine_raw: dict) -> list:
                 knobs=_require_sequence(slot_raw.get("knobs"), f"{where}.knobs"),
                 ranker=ranker,
                 specialization=dict(specialization),
+                heuristics=heuristics,
+                trained_catalog_sha256=_load_trained_catalog_sha256(
+                    slot_raw, heuristics, where
+                ),
             )
         )
     _check_slot_names(slots)
     return slots
+
+
+def _load_slot_heuristics(slot_raw: dict, where: str, ranker: bool) -> dict:
+    """Read ``slots[].heuristics``: the per-arch trained rankers `uhd_gen promote`
+    binds into the slot's ``sort_kernel_catalog`` beside the native ``default``.
+    Absent is ``{}``. A slot ranks only its catalog (no ``predict_engine``, which is
+    engine-level, and no ``predict_applicable_kernels``, which slots do not carry)."""
+    raw = slot_raw.get("heuristics")
+    if raw is None:
+        return {}
+    scope = f"{where}.heuristics"
+    native_missing = (
+        None
+        if ranker
+        else f"{scope}.sort_kernel_catalog is set but {where}.ranker is not true; the "
+        f"arch entries follow the slot's native 'default' UHD, which only a ranker slot "
+        f"emits."
+    )
+    return _read_heuristic_bindings(
+        raw,
+        scope,
+        ("sort_kernel_catalog",),
+        "a slot binds only 'sort_kernel_catalog' (predict_engine is engine-level, and "
+        "slots carry no predict_applicable_kernels)",
+        native_missing,
+    )
 
 
 def _check_slot_names(slots: list) -> None:
@@ -820,24 +852,41 @@ def _load_heuristics(engine_raw: dict, slotted: bool) -> dict:
     if slotted:
         raise ConfigError(
             f"{scope} is set on a slotted engine; a slotted engine binds its rankers "
-            f"per slot (slots[].ranker), so per-arch engine bindings are not supported."
+            f"per slot (slots[].ranker, slots[].heuristics), so per-arch engine "
+            f"bindings are not supported."
         )
+    native_missing = (
+        f"{scope}.sort_kernel_catalog is set but engine.heuristic is 'none'; "
+        f"the arch entries follow the native 'default' UHD, which 'none' omits."
+        if engine_raw.get("heuristic") == "none"
+        else None
+    )
+    return _read_heuristic_bindings(
+        raw,
+        scope,
+        HEURISTIC_ROLES,
+        f"expected one of {list(HEURISTIC_ROLES)} (the roles `uhd_gen promote --role` "
+        f"accepts)",
+        native_missing,
+    )
+
+
+def _read_heuristic_bindings(
+    raw, scope: str, roles, roles_hint: str, native_missing: str | None
+) -> dict:
+    """role -> arch -> UHD ids under ``scope``, as `uhd_gen promote` writes them.
+    @p native_missing refuses a ``sort_kernel_catalog`` binding when the owner emits
+    no native ``default`` for the arch entries to follow."""
     _require_mapping(raw, scope)
     heuristics = {}
     for role, arches in raw.items():
-        if role not in HEURISTIC_ROLES:
-            raise ConfigError(
-                f"{scope} names role {role!r}; expected one of {list(HEURISTIC_ROLES)} "
-                f"(the roles `uhd_gen promote --role` accepts)."
-            )
+        if role not in roles:
+            raise ConfigError(f"{scope} names role {role!r}; {roles_hint}.")
         _require_mapping(arches, f"{scope}.{role}")
         if not arches:
             raise ConfigError(f"{scope}.{role} is empty; bind at least one arch.")
-        if role == "sort_kernel_catalog" and engine_raw.get("heuristic") == "none":
-            raise ConfigError(
-                f"{scope}.sort_kernel_catalog is set but engine.heuristic is 'none'; "
-                f"the arch entries follow the native 'default' UHD, which 'none' omits."
-            )
+        if role == "sort_kernel_catalog" and native_missing is not None:
+            raise ConfigError(native_missing)
         bound = {}
         for arch, ids in arches.items():
             key = f"{scope}.{role}.{arch}"
@@ -1443,22 +1492,25 @@ def _require_config_shapes(raw: dict) -> None:
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
-def _load_trained_catalog_sha256(engine_raw: dict, heuristics: dict) -> dict:
-    """Read ``engine.trained_catalog_sha256``: arch -> the `tools/catalog_fingerprint.py`
-    hash of the catalog the ``engine.heuristics.sort_kernel_catalog`` models bound under
+def _load_trained_catalog_sha256(
+    raw_owner: dict, heuristics: dict, owner: str = "engine"
+) -> dict:
+    """Read ``<owner>.trained_catalog_sha256``: arch -> the `tools/catalog_fingerprint.py`
+    hash of the catalog the ``<owner>.heuristics.sort_kernel_catalog`` models bound under
     that arch were trained on (tools/catalog_fingerprint.py prints it). When set, its keys must be
     exactly those arch keys, so every bound ranker's catalog is gated. Absent is ``{}``,
-    which gates nothing."""
-    raw = engine_raw.get("trained_catalog_sha256")
+    which gates nothing. @p raw_owner is the raw mapping of the owner (the engine, or one
+    slot); @p owner names it in messages: ``engine`` or ``slots[<name>]``."""
+    raw = raw_owner.get("trained_catalog_sha256")
     if raw is None:
         return {}
-    scope = "engine.trained_catalog_sha256"
+    scope = f"{owner}.trained_catalog_sha256"
     trained = set(heuristics.get("sort_kernel_catalog", {}))
     _require_mapping(raw, scope)
     if set(raw) != trained:
         raise ConfigError(
             f"{scope} keys {sorted(raw)} must equal the arch keys bound under "
-            f"engine.heuristics.sort_kernel_catalog ({sorted(trained)})."
+            f"{owner}.heuristics.sort_kernel_catalog ({sorted(trained)})."
         )
     for arch, digest in raw.items():
         if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
@@ -1504,7 +1556,17 @@ _KNOWN_ENGINE = frozenset(
     }
 )
 #: RFC 0021 §4's per-slot selection members, plus the slot's own ``specialization``.
-_KNOWN_SLOT = frozenset({"name", "kmd_fields", "knobs", "ranker", "specialization"})
+_KNOWN_SLOT = frozenset(
+    {
+        "name",
+        "kmd_fields",
+        "knobs",
+        "ranker",
+        "specialization",
+        "heuristics",
+        "trained_catalog_sha256",
+    }
+)
 _KNOWN_KMD_FIELD = frozenset({"name", "type", "default_value", "builder_default"})
 _KNOWN_PACK = frozenset(
     {
@@ -2332,43 +2394,73 @@ def _check_dialect(config: IngestorConfig) -> None:
             )
 
 
+def _check_contained_under_descriptors(
+    config: IngestorConfig, subpath: str, authored: str, example: str
+) -> None:
+    """Reject a ``descriptors/`` subpath that is not relative or walks out of it.
+
+    ``subpath`` is the part joined under ``descriptors/``; ``authored`` is the
+    ``authored_subpath`` value as the config states it, for the message.
+    """
+    # Read with Windows semantics on either host so a config validated on
+    # Linux and generated on Windows gets the same answer: backslash is a
+    # separator there, and ``C:x`` is drive-relative rather than rooted.
+    stated = PureWindowsPath(subpath)
+    if stated.drive or stated.root:
+        raise ConfigError(
+            f"engine '{config.engine.name}' is a '{config.dialect}' bundle "
+            f"whose 'authored_subpath' is '{authored}', which is not relative. "
+            f"It is joined under the bundle's 'descriptors/' source root, and a "
+            f"rooted or drive-qualified subpath does not join -- the descriptors "
+            f"land outside --output-dir. State a path relative to 'descriptors/', "
+            f"e.g. {example}."
+        )
+    resolved = posixpath.normpath(stated.as_posix())
+    if resolved == ".." or resolved.startswith("../"):
+        raise ConfigError(
+            f"engine '{config.engine.name}' is a '{config.dialect}' bundle "
+            f"whose 'authored_subpath' '{authored}' resolves to '{resolved}', "
+            f"outside the 'descriptors/' source root it is joined into -- it "
+            f"would write this bundle's files above --output-dir and install "
+            f"them where hkp_pack never walks. State a path under 'descriptors/', "
+            f"e.g. {example}."
+        )
+
+
 def _check_authored_subpath(config: IngestorConfig) -> None:
     """Check ``authored_subpath`` against the dialect's tree.
 
     ``direct_load`` must name one of the authored sets, each a separate pack
-    target reaching a different binary. ``packaged`` is free-form but must be a
-    relative subpath of the ``descriptors/`` source root: ``descriptor_dir``
-    joins the two as a string, so ``..`` or an absolute path would let
-    ``render()`` write above ``--output-dir``. Checked lexically, since no
-    output directory exists yet.
+    target reaching a different binary, or a subpath of the production
+    ``descriptors/`` root for a bundle the plugin ships. ``packaged`` is
+    free-form but must be a relative subpath of the ``descriptors/`` source
+    root: ``descriptor_dir`` joins the two as a string, so ``..`` or an
+    absolute path would let ``render()`` write above ``--output-dir``. Checked
+    lexically, since no output directory exists yet.
     """
     if config.is_packaged:
-        subpath = config.authored_subpath
-        if not subpath:
+        if not config.authored_subpath:
             return
-        # Read with Windows semantics on either host so a config validated on
-        # Linux and generated on Windows gets the same answer: backslash is a
-        # separator there, and ``C:x`` is drive-relative rather than rooted.
-        stated = PureWindowsPath(subpath)
-        if stated.drive or stated.root:
+        _check_contained_under_descriptors(
+            config,
+            config.authored_subpath,
+            config.authored_subpath,
+            f"'{config.kernel_source_kind}/{config.engine.slug}' (the default)",
+        )
+        return
+    if config.is_shipped_direct_load:
+        subpath = config.authored_subpath[len(DIRECT_LOAD_SHIPPED_PREFIX) :]
+        example = f"'{DIRECT_LOAD_SHIPPED_PREFIX}<producer>/{config.engine.slug}'"
+        if posixpath.normpath(PureWindowsPath(subpath or ".").as_posix()) == ".":
             raise ConfigError(
-                f"engine '{config.engine.name}' is a '{DIALECT_PACKAGED}' bundle "
-                f"whose 'authored_subpath' is '{subpath}', which is not relative. "
-                f"It is joined under the bundle's 'descriptors/' source root, and a "
-                f"rooted or drive-qualified subpath does not join -- the descriptors "
-                f"land outside --output-dir. State a path relative to 'descriptors/', "
-                f"e.g. '{config.kernel_source_kind}/{config.engine.slug}' (the default)."
+                f"engine '{config.engine.name}' is a shipped "
+                f"'{DIALECT_DIRECT_LOAD}' bundle whose 'authored_subpath' "
+                f"'{config.authored_subpath}' names the 'descriptors/' root itself. "
+                f"Name the bundle's own folder under it, e.g. {example}."
             )
-        resolved = posixpath.normpath(stated.as_posix())
-        if resolved == ".." or resolved.startswith("../"):
-            raise ConfigError(
-                f"engine '{config.engine.name}' is a '{DIALECT_PACKAGED}' bundle "
-                f"whose 'authored_subpath' '{subpath}' resolves to '{resolved}', "
-                f"outside the 'descriptors/' source root it is joined into -- it "
-                f"would write this bundle's files above --output-dir and install "
-                f"them where hkp_pack never walks. State a path under 'descriptors/', "
-                f"e.g. '{config.kernel_source_kind}/{config.engine.slug}' (the default)."
-            )
+        _check_contained_under_descriptors(
+            config, subpath, config.authored_subpath, example
+        )
         return
     if config.authored_subpath not in AUTHORED_TEST_SETS:
         stated = (
@@ -2381,7 +2473,8 @@ def _check_authored_subpath(config: IngestorConfig) -> None:
             f"{', '.join(AUTHORED_TEST_SETS)}. Each is a separate pack target under "
             f"test_descriptors/, so the set decides which shard these descriptors "
             f"land in and which test binary can read them -- the consuming binary "
-            f"chooses it and this tool cannot infer it."
+            f"chooses it and this tool cannot infer it. A bundle the plugin ships "
+            f"instead states '{DIRECT_LOAD_SHIPPED_PREFIX}<subpath>'."
         )
 
 
