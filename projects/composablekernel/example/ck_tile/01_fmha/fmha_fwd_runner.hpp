@@ -289,7 +289,8 @@ fwd_result fmha_fwd_run(mode_enum mode,
                         const ck_tile::stream_config& stream_config,
                         std::optional<std::string> json   = std::nullopt,
                         std::string* selected_kernel_name = nullptr,
-                        bool store_max_logits             = false)
+                        bool store_max_logits             = false,
+                        double alpha_k                    = 2)
 {
     using TypeConfig = FmhaFwdTypeConfig<DataTypeConfig>;
 
@@ -2986,9 +2987,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     const double alpha_rows = static_cast<double>(
                         mask.type == mask_enum::no_mask ? real_seqlen_q
                                                         : std::min(real_seqlen_q, real_seqlen_k));
-                    // The one policy constant: the worst correct head measured needed 1.07.
-                    constexpr double alpha_k = 2;
-                    // 1/12 is the variance of a half-ULP round-to-nearest.
+                    // alpha_k is the policy knob; 1/12 is the half-ULP round-to-nearest variance.
                     const double alpha_tol =
                         alpha_k * std::sqrt(u_p * u_p / (12 * alpha_rows) +
                                             u_o * u_o / (12 * alpha_rows * hdim_v));
