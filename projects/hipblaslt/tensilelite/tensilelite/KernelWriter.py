@@ -13337,7 +13337,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # rocisa (own emitter/scheduler, never opens a region), so guard the region
     # on not-subtile exactly like the other epilogue flips.
     barrierRegion = (logical_region("postMainLoopBarrier")
-                     if not kernel["UseSubtileImpl"] else contextlib.nullcontext())
+                     if not kernel.get("UseSubtileImpl", False) else contextlib.nullcontext())
     with barrierRegion:
       for owner, entries in barriersByOwner.values():
         items = list(owner.items())

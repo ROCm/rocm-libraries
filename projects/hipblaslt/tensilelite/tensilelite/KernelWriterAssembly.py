@@ -163,7 +163,7 @@ def _logical_region_method(regionName):
   def deco(fn):
     @wraps(fn)
     def wrapper(self, kernel, *args, **kwargs):
-      if kernel["UseSubtileImpl"]:
+      if kernel.get("UseSubtileImpl", False):
         return fn(self, kernel, *args, **kwargs)
       with logical_region(regionName):
         return fn(self, kernel, *args, **kwargs)
