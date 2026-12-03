@@ -1,9 +1,17 @@
 # Solution UID foundation
 
-`SolutionUID` is a stable 64-bit identifier for a hipBLASLt/TensileLite
-solution. This first migration step provides the identifier format and
-maintenance tooling, but does not assign or consume UIDs in library generation
-or at runtime.
+`SolutionUID` is a 64-bit identifier for a hipBLASLt/TensileLite solution. A
+UID is stable once it is stored in logic YAML. Tensile and
+`TensileMergeLibrary` claim UIDs in the files they write. Geko draws new UIDs on
+every export, including for solutions copied from Origami, so the UIDs in
+`final_libs` and `full_libs` change from run to run. A Geko UID becomes stable
+only after `TensileMergeLibrary` merges it into the library.
+
+Library generation decodes a stored UID and stores it in runtime metadata. When
+the YAML has no UID, generation assigns one for that build without updating the
+YAML, so rebuilding can produce a different UID. Loading older prebuilt metadata
+with no UID leaves the runtime value at zero. Runtime selection by UID is a
+later migration step.
 
 ## Solution indices and the UID
 
@@ -92,9 +100,18 @@ way, in the LibraryLogic layout, so a file not already in that layout is
 reordered; it is copied byte for byte when none of its UIDs needs replacing. A
 MeshBased file with a `.csv.xz` companion is copied unchanged. Input files are
 left unchanged unless the output path is one of them. The merge does not
-compare UIDs across output files. Uniqueness across the shipped logic tree is
-checked by `test_solution_uid_uniqueness.py` in the logic-corpus lane
+compare UIDs across output files. When library generation reads a logic file
+whose solution has no `SolutionUID`, it assigns a UID for that build only and
+does not write it back to the file. Uniqueness across the shipped logic tree
+is checked by `test_solution_uid_uniqueness.py` in the logic-corpus lane
 (`tox -e logic-corpus`).
 
-Runtime metadata, runtime selection, and mandatory uniqueness are introduced
-by later migration steps.
+A Geko export replaces every UID: each solution written to `final_libs` or
+`full_libs` gets a new UID, drawn against one set for the output directory,
+whatever UID the source solution had. Geko's `merge_solutions`, which a tune
+runs and which can also run on its own, replaces only missing, zero,
+malformed, or colliding UIDs in the libraries it returns, after merging
+solutions with the same `SolutionNameMin`. It does not edit its input files.
+
+Mandatory uniqueness in library generation is introduced by a later migration
+step.
