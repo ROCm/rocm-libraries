@@ -82,6 +82,26 @@ python3 -m tensilelite.TensileGenerateUID path/to/logic.yaml --index 5 --inplace
 `--inplace`, the command prints the new canonical `0u` UID without modifying
 the file.
 
+## Fill in missing UIDs
+
+The logic-corpus lane requires a UID on every solution. To add the missing
+ones:
+
+```bash
+cd projects/hipblaslt/tensilelite
+python3 -m tensilelite.TensileGenerateUID --fill-missing \
+  --corpus ../library/src/amd_detail/rocblaslt/src/Tensile/Logic \
+  path/to/logic.yaml [more.yaml ...]
+```
+
+The command only inserts `SolutionUID` lines and changes no other line. Each
+new UID goes where the rules above put it: right after `SolutionIndex` in a
+dict-format file, and right after `SolutionNameMin` in a list-format file.
+It is unique against the
+UIDs already in the given files and, with `--corpus`, every `*.yaml` under that
+directory. Solutions that already have a `SolutionUID` keep it, even a zero or
+malformed one; use `--index` to replace those.
+
 One Tensile process gives every solution it writes a UID that is unique in that
 run. A solution keeps its UID when the UID is non-zero, well-formed, and not
 used yet in the run. A missing, zero, malformed, or colliding UID is replaced
