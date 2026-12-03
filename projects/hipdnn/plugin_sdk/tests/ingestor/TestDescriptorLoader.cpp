@@ -6839,7 +6839,7 @@ nlohmann::json kmdsOf(Documents& documents, const std::vector<std::pair<std::str
 /// engine rather than poison it.
 TEST(TestDescriptorLoader, CollapsesPerArchCopiesOfASlottedUed)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("slotted_shards"));
     auto documents = makeSlottedDocuments('1', "test:slotted_shards");

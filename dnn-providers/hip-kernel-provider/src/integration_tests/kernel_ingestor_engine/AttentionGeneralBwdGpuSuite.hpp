@@ -613,7 +613,7 @@ protected:
         {
             in[static_cast<size_t>(role)] = operand(role, std::make_shared<TensorAttributes>());
         }
-        auto stats = make(STATS, DataType::FLOAT, {c.b, c.hQ, c.sQ, 1}, statsStrides(c));
+        const auto stats = make(STATS, DataType::FLOAT, {c.b, c.hQ, c.sQ, 1}, statsStrides(c));
         if(c.stats != Stats::DENSE)
         {
             stats->set_ragged_offset(offsetsQ).set_ragged_offset_multiplier(
