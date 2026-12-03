@@ -205,9 +205,10 @@ TEST(TestGpuRMSNormDataTypeParity, FwdBothExecutorsFollowRule)
         });
 
     // The probe reaches the accepted set, not only declines: x and y in FLOAT, HALF, BFLOAT16 or
-    // fp8 (four each); scale and bias equal in FLOAT or HALF (two pairs); the inverse RMS equal
-    // to the compute type, FLOAT, DOUBLE or HALF (three pairs).
-    EXPECT_EQ(accepted, 4U * 4U * 2U * 3U);
+    // fp8 (four each); scale and bias equal in FLOAT or HALF (two pairs); the inverse RMS in
+    // FLOAT, HALF or DOUBLE (three) independent of the compute type in FLOAT, DOUBLE, HALF or
+    // BFLOAT16 (four).
+    EXPECT_EQ(accepted, 4U * 4U * 2U * 3U * 4U);
 }
 
 // The same without the bias and the inverse RMS, which then take the scale's and the compute
@@ -294,9 +295,9 @@ TEST(TestGpuRMSNormDataTypeParity, BwdBothExecutorsFollowRule)
         });
 
     // dy in FLOAT, HALF, BFLOAT16 or fp8 (four), x in FLOAT or BFLOAT16 (two), scale with dscale
-    // and dbias equal in FLOAT or HALF (two), dx in FLOAT or HALF (two), the inverse RMS equal to
-    // the compute type, FLOAT or HALF (two pairs).
-    EXPECT_EQ(accepted, 4U * 2U * 2U * 2U * 2U);
+    // and dbias equal in FLOAT or HALF (two), dx in FLOAT or HALF (two), the inverse RMS in FLOAT
+    // or HALF (two) independent of the compute type in FLOAT, DOUBLE or HALF (three).
+    EXPECT_EQ(accepted, 4U * 2U * 2U * 2U * 2U * 3U);
 }
 
 // The same without the dbias, which then takes the scale's type. A combination is (dy, x, scale,
@@ -332,7 +333,7 @@ TEST(TestGpuRMSNormDataTypeParity, BwdWithoutDbiasBothExecutorsFollowRule)
                                                                  combo[6]}));
         });
 
-    EXPECT_EQ(accepted, 4U * 2U * 2U * 2U * 2U);
+    EXPECT_EQ(accepted, 4U * 2U * 2U * 2U * 2U * 3U);
 }
 
 namespace

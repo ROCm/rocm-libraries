@@ -64,14 +64,15 @@ inline RMSNormFwdDataTypes resolveRMSNormFwdDataTypes(RMSNormFwdDataTypes types)
 
 /// RMSNorm forward, on types after resolveRMSNormFwdDataTypes: x, scale, bias and y each FLOAT,
 /// HALF, BFLOAT16 or an fp8 type; the arithmetic runs in the node's compute type (FLOAT, DOUBLE,
-/// HALF or BFLOAT16). The kernels share one type for scale and bias, and store the inverse RMS in
-/// the compute type, so that tensor is typed as the compute type.
+/// HALF or BFLOAT16). The kernels share one type for scale and bias. The inverse RMS is FLOAT,
+/// DOUBLE, HALF or BFLOAT16, independent of the compute type: it is computed in the compute type and
+/// converted when stored.
 inline bool acceptsRMSNormFwd(const RMSNormFwdDataTypes& types)
 {
     return isReferenceFloatStorageType(types.x) && isReferenceFloatStorageType(types.scale)
            && isReferenceFloatStorageType(types.bias) && types.bias == types.scale
            && isReferenceFloatStorageType(types.y) && isReferenceComputeType(types.compute)
-           && types.invRms == types.compute;
+           && isReferenceComputeType(types.invRms);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -132,15 +133,15 @@ inline RMSNormBwdDataTypes resolveRMSNormBwdDataTypes(RMSNormBwdDataTypes types)
 /// RMSNorm backward, on types after resolveRMSNormBwdDataTypes: dy, x, scale, dx, dscale and
 /// dbias each FLOAT, HALF, BFLOAT16 or an fp8 type (dy, x and dx independent); the arithmetic
 /// runs in the node's compute type (FLOAT, DOUBLE, HALF or BFLOAT16). The kernels share one type
-/// for scale, dscale and dbias, and read the inverse RMS as the compute type, so that tensor is
-/// typed as the compute type.
+/// for scale, dscale and dbias. The inverse RMS is FLOAT, DOUBLE, HALF or BFLOAT16, independent of
+/// the compute type: it is converted to the compute type when read.
 inline bool acceptsRMSNormBwd(const RMSNormBwdDataTypes& types)
 {
     return isReferenceFloatStorageType(types.dy) && isReferenceFloatStorageType(types.x)
            && isReferenceFloatStorageType(types.scale) && isReferenceFloatStorageType(types.dx)
            && isReferenceFloatStorageType(types.dscale) && isReferenceFloatStorageType(types.dbias)
            && types.dscale == types.scale && types.dbias == types.scale
-           && isReferenceComputeType(types.compute) && types.invRms == types.compute;
+           && isReferenceComputeType(types.compute) && isReferenceComputeType(types.invRms);
 }
 
 } // namespace hipdnn_test_sdk::utilities::reference_rules

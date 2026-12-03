@@ -67,8 +67,8 @@ struct SerializedGraph
 
 // The set both references accept. A change here changes what the CPU and GPU references grade,
 // so it is a contract, not a detail: x, scale (and bias) and y each FLOAT, HALF, BFLOAT16 or an
-// fp8 type, in any combination, with FLOAT, DOUBLE, HALF or BFLOAT16 compute, and the inverse
-// RMS, when the node has one, of the compute type.
+// fp8 type, in any combination, with FLOAT, DOUBLE, HALF or BFLOAT16 compute. The inverse RMS is
+// checked separately below.
 TEST(TestRMSNormRules, FwdAcceptsExactlyTheReferenceSet)
 {
     size_t accepted = 0;
@@ -120,17 +120,21 @@ TEST(TestRMSNormRules, FwdKeepsEveryPreviouslyAcceptedCombination)
     }
 }
 
-TEST(TestRMSNormRules, FwdBiasSharesScalesTypeAndInverseRmsIsTheComputeType)
+TEST(TestRMSNormRules, FwdBiasSharesScalesTypeAndInverseRmsIsAnyComputeType)
 {
     constexpr DataType FP32 = DataType::FLOAT;
     constexpr DataType FP16 = DataType::HALF;
     EXPECT_TRUE(acceptsRMSNormFwd({FP32, FP32, FP32, FP32, FP32, FP32}));
     EXPECT_FALSE(acceptsRMSNormFwd({FP32, FP32, FP16, FP32, FP32, FP32}))
         << "bias differs from scale";
-    EXPECT_FALSE(acceptsRMSNormFwd({FP32, FP32, FP32, FP32, FP16, FP32}))
-        << "inverse RMS differs from compute";
-    EXPECT_TRUE(acceptsRMSNormFwd({FP16, FP16, FP16, FP16, FP16, FP16}));
-    EXPECT_TRUE(acceptsRMSNormFwd({FP32, FP32, FP32, FP32, DataType::DOUBLE, DataType::DOUBLE}));
+    EXPECT_TRUE(acceptsRMSNormFwd({FP16, FP16, FP16, FP16, FP16, FP32}))
+        << "inverse RMS stored narrower than the compute type";
+    EXPECT_TRUE(acceptsRMSNormFwd({FP32, FP32, FP32, FP32, DataType::DOUBLE, FP16}))
+        << "inverse RMS stored wider than the compute type";
+    EXPECT_FALSE(acceptsRMSNormFwd({FP32, FP32, FP32, FP32, DataType::FP8_E4M3, FP32}))
+        << "inverse RMS in an fp8 type";
+    EXPECT_FALSE(acceptsRMSNormFwd({FP32, FP32, FP32, FP32, DataType::INT32, FP32}))
+        << "inverse RMS in an integer type";
 }
 
 TEST(TestRMSNormRules, FwdDataTypesReadsEveryRole)
@@ -192,7 +196,7 @@ TEST(TestRMSNormRules, FwdDataTypesRejectsAnotherOperation)
 }
 
 // dy, x, dx and scale each FLOAT, HALF, BFLOAT16 or an fp8 type (dy, x and dx independent), with
-// FLOAT, DOUBLE, HALF or BFLOAT16 compute, and the inverse RMS of the compute type.
+// FLOAT, DOUBLE, HALF or BFLOAT16 compute. The inverse RMS is checked separately below.
 TEST(TestRMSNormRules, BwdAcceptsExactlyTheReferenceSet)
 {
     size_t accepted = 0;
@@ -251,7 +255,7 @@ TEST(TestRMSNormRules, BwdKeepsEveryPreviouslyAcceptedCombination)
     }
 }
 
-TEST(TestRMSNormRules, BwdScaleGradientsShareScalesTypeAndInverseRmsIsTheComputeType)
+TEST(TestRMSNormRules, BwdScaleGradientsShareScalesTypeAndInverseRmsIsAnyComputeType)
 {
     constexpr DataType FP32 = DataType::FLOAT;
     constexpr DataType FP16 = DataType::HALF;
@@ -260,8 +264,10 @@ TEST(TestRMSNormRules, BwdScaleGradientsShareScalesTypeAndInverseRmsIsTheCompute
         << "dscale differs from scale";
     EXPECT_FALSE(acceptsRMSNormBwd({FP32, FP32, FP32, FP32, FP32, FP32, FP16, FP32}))
         << "dbias differs from scale";
-    EXPECT_FALSE(acceptsRMSNormBwd({FP32, FP32, FP32, FP16, FP32, FP32, FP32, FP32}))
-        << "inverse RMS differs from compute";
+    EXPECT_TRUE(acceptsRMSNormBwd({FP32, FP32, FP32, FP16, FP32, FP32, FP32, FP32}))
+        << "inverse RMS stored narrower than the compute type";
+    EXPECT_FALSE(acceptsRMSNormBwd({FP32, FP32, FP32, DataType::FP8_E4M3, FP32, FP32, FP32, FP32}))
+        << "inverse RMS in an fp8 type";
 }
 
 TEST(TestRMSNormRules, BwdDataTypesReadsEveryRole)
