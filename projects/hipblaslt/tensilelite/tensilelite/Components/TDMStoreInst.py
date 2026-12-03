@@ -122,10 +122,12 @@ def tdmStoreRejectReason(state):
   kernel adds its tiles to D with atomics, so none of its blocks would store through the TDM block.
   A static GlobalSplitU > 1 MultipleBuffer kernel shares its code with GlobalSplitU=-1: the GSU>1 pass it runs stores
   the workspace slices, which the PostGSU kernel reduces into D, and its GSU == 1 path, which runs when a split-K
-  setting overrides the GSU to 1, stores D. TDMStoreInst takes it for its workspace slices (_TDMStoreWorkspace), so it
-  passes here, and Solution rejects it with the reason below once the workspace decision is final, after the LDS
-  sizing and the vector check, if the slices keep buffer_store. A static GlobalSplitU > 1 SingleBuffer or AtomicDest
-  kernel adds its slices atomically, with nothing for the block to store in the pass it runs, and stays rejected.
+  setting overrides the GSU to 1, stores D. TDMStoreInst takes it because its workspace slices go through the TDM block
+  (_TDMStoreWorkspace), so it passes here, and only what the block cannot do is rejected: a static GlobalSplitU > 1
+  SingleBuffer or AtomicDest kernel adds its slices atomically, with nothing for the block to store in the pass it runs.
+  Where the workspace falls back to buffer_store (a mode bypass, the LDS degradation or the vector check), only D is
+  left on the block, so once the workspace decision is final Solution judges the kernel by the criteria of TDMStoreInst
+  with D alone, which reject a static GlobalSplitU > 1 with the reason below.
   TDMStoreInst does not support PrefetchAcrossPersistent. PrefetchAcrossPersistent issues the next tile's loads
   before the epilogue; with TDM loads they are tensor_load_to_lds, and a wave's TENSORcnt completes in issue order,
   so the s_wait_tensorcnt 0 of the C load and of the store would also wait for that prefetch and leave it nothing
