@@ -15,7 +15,9 @@ independent reference, written here without it:
 * WMMA operand -- lane L of a 16-row operand holds row L % 16, and K bytes
   r*32 + (L // 16)*16 + [0, 16) of its r-th 16-byte read; with VectorWidth vw,
   tile nt = vIdx*vw + eIdx of wave w covers free index
-  (vIdx*vw*numWaves + w*vw)*MI + vw*(L % MI) + eIdx.
+  (vIdx*vw*numWaves + w*vw)*MI + vw*(L % MI) + eIdx. Contiguous A waves
+  instead start at w*waveTile*MI and keep adjacent vw rows per lane in both
+  SourceSwap modes.
 
 Everything is modelled in bytes, so F4 (two elements per byte) needs no special
 case. A workgroup is simulated through every K iteration including the tail,
@@ -101,7 +103,9 @@ def simulate(sol, tc, sizeFree, sizeK, wg):
     tile01 = 0 if tc == "A" else 1
     wgM, wgN = sol["MIWaveGroup"]
     brot = tc == "B" and sol.get("LDSSegmentBRotate")
-    spans = bool(seg) and g.vw * mi * g.stack >= g.macroTile // numComp and not seg.get("bBaseline")
+    contiguousA = tc == "A" and sol.get("_WaveTileContiguousA", False)
+    spans = bool(seg) and (contiguousA or (g.vw * mi * g.stack >= g.macroTile // numComp
+                                          and not seg.get("bBaseline")))
     compNO = None
     if seg and not spans and g.waveTile // g.vw > 1:
         compNO = g.nORows // numComp
@@ -153,6 +157,11 @@ def simulate(sol, tc, sizeFree, sizeK, wg):
                             vIdx, eIdx = divmod(ntE, g.vw)
                             f = wg * g.macroTile + ((vIdx * g.numWaves + w) * g.stack * g.vw + sub * g.vw) * mi \
                                 + g.vw * nIdx + eIdx
+                            if contiguousA:
+                                waveBase = wg * sol["MacroTile0"] + w * sol["MIWaveTile"][0] * sol["MatrixInstM"]
+                                width = sol["VectorWidthA"]
+                                tile, rowInLane = divmod(nt, width)
+                                f = waveBase + (tile * sol["MatrixInstM"] + sub * 16 + nIdx) * width + rowInLane
                             k0 = kIter * int(du * bpe) + u * int(miK * bpe) + r * 16 * g.kM + kMl * 16
                             for b in range(16):
                                 a = addr + b

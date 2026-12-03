@@ -316,8 +316,7 @@ TEST(TestGpuHipblasltEnginePluginApi, GetEngineDetailsValid)
 TEST(TestGpuHipblasltEnginePluginApi, GetWorkspaceSizeValid)
 {
     SKIP_IF_NO_DEVICES();
-    [[maybe_unused]] const HipdnnEnginePluginHandle probe{};
-    SKIP_IF_WORKAROUND_ISSUE_9962(probe);
+    SKIP_IF_WORKAROUND_ISSUE_9962(nullptr);
     hipdnnEnginePluginHandle_t handle = nullptr;
     ASSERT_EQ(hipdnnEnginePluginCreateImpl(&handle), HIPDNN_PLUGIN_STATUS_SUCCESS);
 
@@ -355,8 +354,7 @@ TEST(TestGpuHipblasltEnginePluginApi, GetWorkspaceSizeValid)
 TEST(TestGpuHipblasltEnginePluginApi, CreateExecutionContextValid)
 {
     SKIP_IF_NO_DEVICES();
-    [[maybe_unused]] const HipdnnEnginePluginHandle probe{};
-    SKIP_IF_WORKAROUND_ISSUE_9962(probe);
+    SKIP_IF_WORKAROUND_ISSUE_9962(nullptr);
     hipdnnEnginePluginHandle_t handle = nullptr;
     ASSERT_EQ(hipdnnEnginePluginCreateImpl(&handle), HIPDNN_PLUGIN_STATUS_SUCCESS);
 
