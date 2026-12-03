@@ -31,9 +31,17 @@ class I32DeviceTensor:
     dtype = "torch.int32"
 
     def __init__(
-        self, values, *, dtype=None, is_cuda=True, inner_stride=1, device="cuda:0"
+        self,
+        values,
+        *,
+        dtype=None,
+        is_cuda=True,
+        inner_stride=1,
+        row_stride=None,
+        device="cuda:0",
     ):
         self._values = values
+        self._row_stride = row_stride
         if dtype is not None:
             self.dtype = dtype
         self.is_cuda = is_cuda
@@ -49,7 +57,14 @@ class I32DeviceTensor:
 
     def stride(self, dim=None):
         strides = (
-            (self.shape[1] * self._inner_stride, self._inner_stride)
+            (
+                (
+                    self.shape[1] * self._inner_stride
+                    if self._row_stride is None
+                    else self._row_stride
+                ),
+                self._inner_stride,
+            )
             if len(self.shape) == 2
             else (self._inner_stride,)
         )

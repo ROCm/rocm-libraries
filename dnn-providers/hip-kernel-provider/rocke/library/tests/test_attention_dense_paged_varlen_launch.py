@@ -130,6 +130,22 @@ _STRUCTURAL = [
         "cu_seqlens_q innermost stride",
     ),
     (
+        "table_transposed",
+        dict(block_tables=I32DeviceTensor(_TABLE, inner_stride=_B, row_stride=1)),
+        "block_tables innermost stride",
+    ),
+    (
+        "table_rows_overlap",
+        dict(block_tables=I32DeviceTensor(_TABLE, row_stride=_WIDTH - 1)),
+        "row stride .* must be non-overlapping",
+    ),
+    (
+        # The last row starts past the i32 element index of the table.
+        "table_rows_past_i32",
+        dict(block_tables=I32DeviceTensor(_TABLE, row_stride=1 << 30)),
+        "does not fit int32",
+    ),
+    (
         "q_unpacked",
         dict(q=CacheStandIn((1, _TOTAL, _HQ, _D))),
         "q shape",

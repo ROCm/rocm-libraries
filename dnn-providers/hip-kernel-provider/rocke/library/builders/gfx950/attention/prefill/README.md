@@ -266,8 +266,9 @@ never read their keys. These offset-content checks may synchronize; LSE buffer
 checks use metadata only.
 
 The same offset checks run on every packed launch, with LSE or without
-(`validate_dense_varlen_offsets`; without LSE, `validate_varlen=False` skips them,
-except for a launch with an additive bias). Two valid inputs are not implemented:
+(`validate_dense_varlen_offsets`; without LSE, `unsafe_skip_varlen_validation=True`
+skips them, except for a launch with an additive bias; the caller then guarantees
+them, since bad offsets make the kernel write outside the sequence's rows). Two valid inputs are not implemented:
 a sequence with queries and no keys (`NotImplementedError` without LSE), and,
 without LSE or an additive bias, with a sliding window, a sequence whose last query
 rows see no key (`q_len - kv_len >= window`; `NotImplementedError`), because only

@@ -14,6 +14,7 @@ from __future__ import annotations
 from rocke.core.ir import I32, I64, PtrType
 
 from kernels.common._lse_store import check_bottom_right_lengths, packed_lengths
+from kernels.common._spec_checks import check_block_table_rows
 
 
 def declare_paged_params(b):
@@ -295,10 +296,9 @@ def validate_paged_launch(
         metadata.append(("cu_seqlens_q", cu_seqlens_q))
     for name, t in metadata:
         check_paged_metadata(name, t, k.device)
-    if not bt_shape[1] <= block_tables.stride(0) <= 0x7FFF_FFFF:
-        raise ValueError(
-            "paged block_tables row stride must be non-overlapping and fit int32"
-        )
+    check_block_table_rows(
+        bt_shape[0], bt_shape[1], int(block_tables.stride(0)), name="paged block_tables"
+    )
     want = (spec.num_kv_blocks, spec.block_size, spec.num_kv_heads, spec.head_size)
     for name, t in (("k", k), ("v", v)):
         got = tuple(t.shape)

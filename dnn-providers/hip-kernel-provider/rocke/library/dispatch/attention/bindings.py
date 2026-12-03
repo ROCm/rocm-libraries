@@ -152,6 +152,8 @@ def validate_tuning_attention_tensors(
     graph/hot paths, but structural shape/dtype/layout checks remain mandatory.
     Returns the physical K/V block count used to refresh address-width state.
     """
+    from kernels.common._spec_checks import check_block_table_rows
+
     required = (
         "q",
         "k",
@@ -249,8 +251,9 @@ def validate_tuning_attention_tensors(
     row_stride = int(stride(0))
     if inner_stride != 1:
         raise ValueError("block_table innermost stride must be 1")
-    if row_stride < table_shape[1] or row_stride > 0x7FFF_FFFF:
-        raise ValueError("block_table row stride must be non-overlapping and fit int32")
+    check_block_table_rows(
+        table_shape[0], table_shape[1], row_stride, name="block_table"
+    )
     if _shape(cu, "cu_seqlens_q") != (int(problem.num_seqs) + 1,):
         raise ValueError("cu_seqlens_q must have shape [num_seqs + 1]")
     if _shape(used, "seqused_k") != (int(problem.num_seqs),):

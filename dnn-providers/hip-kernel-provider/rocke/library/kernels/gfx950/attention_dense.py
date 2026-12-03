@@ -4234,7 +4234,7 @@ def run_attention_dense_torch(
     kv_lens=None,
     sinks=None,
     validate_paged: bool = True,
-    validate_varlen: bool = True,
+    unsafe_skip_varlen_validation: bool = False,
     lse=None,
     workspace_allocator=None,
     additive_bias=None,
@@ -4304,9 +4304,12 @@ def run_attention_dense_torch(
     (``ValueError``). A sequence with no queries may have no keys. A paged launch
     takes its lengths from ``kv_lens`` and is checked by the paged launch check
     instead. With LSE the check is part of the LSE contract and
-    always runs; without it, ``validate_varlen=False`` skips it on a hot or
-    graph-captured path, except for an additive-bias launch, which is always
-    checked (the bias is loaded unmasked, by in-sequence position).
+    always runs; without it, ``unsafe_skip_varlen_validation=True`` skips it on a
+    hot or graph-captured path, except for an additive-bias launch, which is always
+    checked (the bias is loaded unmasked, by in-sequence position). The caller then
+    guarantees what the check enforces: the kernel trusts the offsets, and lengths
+    that are no tile multiples, past the maxima or out of order make it read and
+    write rows outside their sequence, the last one past the end of ``out``.
 
     Arbitrary (non-256-multiple) sequence lengths are served WITHOUT host
     padding by the in-kernel ragged path: build ``spec`` with ``ragged=True``
@@ -4446,17 +4449,18 @@ def run_attention_dense_torch(
         sinks=sinks,
         additive_bias=additive_bias,
     )
+    require_bool("unsafe_skip_varlen_validation", unsafe_skip_varlen_validation)
     # After the LSE presence checks, which must fail before any input is touched.
     if (
         spec.varlen
         and not spec.paged
         and not spec.emit_lse
-        and (validate_varlen or spec.use_additive_bias)
+        and (not unsafe_skip_varlen_validation or spec.use_additive_bias)
     ):
         # LSE off: the one host check of the packed offsets. With LSE it already ran
         # inside validate_dense_lse, so no launch runs it twice. The additive bias is
         # sized by the spec maxima and loaded unmasked, so a bias launch is checked
-        # even with validate_varlen=False. Paged varlen takes its lengths from
+        # even with unsafe_skip_varlen_validation. Paged varlen takes its lengths from
         # kv_lens (validate_paged_launch checks them), and its K is no packed tensor.
         validate_dense_varlen_offsets(
             spec,

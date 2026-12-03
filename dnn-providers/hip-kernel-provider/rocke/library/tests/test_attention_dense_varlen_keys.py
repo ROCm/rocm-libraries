@@ -306,18 +306,34 @@ def test_launcher_lets_an_idle_slot_past_the_check(calls):
     assert [tag for tag, *_ in calls] == ["launcher"]
 
 
+@pytest.mark.parametrize(
+    "q_lengths",
+    [(200, 256), (512, -256)],
+    ids=["not-tile-aligned", "decreasing"],
+)
+def test_default_launch_refuses_malformed_q_offsets(q_lengths):
+    """Without the opt-out the launcher refuses offsets the kernel would follow
+    out of the sequence's rows."""
+    with pytest.raises(ValueError, match="cu_seqlens_q"):
+        _launch(_spec(), q_lengths, (256, 256))
+
+
+def test_skip_flag_must_be_a_bool():
+    with pytest.raises(ValueError, match="unsafe_skip_varlen_validation must be"):
+        _launch(_spec(), (256, 256), (256, 256), unsafe_skip_varlen_validation=1)
+
+
 @pytest.mark.parametrize("bias", [False, True], ids=["plain", "bias"])
-@pytest.mark.parametrize("validate", [True, False])
-def test_launcher_skips_the_check_only_when_nothing_depends_on_it(
-    calls, validate, bias
-):
-    """``validate_varlen=False`` skips the host check (it reads the offsets, a device
-    sync), except for an additive-bias launch: the bias is loaded unmasked by
-    in-sequence position, so its offsets must be sound whatever the flag says."""
+@pytest.mark.parametrize("skip", [False, True])
+def test_launcher_skips_the_check_only_when_nothing_depends_on_it(calls, skip, bias):
+    """``unsafe_skip_varlen_validation=True`` skips the host check (it reads the
+    offsets, a device sync), except for an additive-bias launch: the bias is loaded
+    unmasked by in-sequence position, so its offsets must be sound whatever the flag
+    says."""
     spec = _spec(use_additive_bias=bias)
     with pytest.raises(_Stop):
-        _launch(spec, (256, 256), (256, 256), validate_varlen=validate)
-    assert [tag for tag, *_ in calls] == (["launcher"] if validate or bias else [])
+        _launch(spec, (256, 256), (256, 256), unsafe_skip_varlen_validation=skip)
+    assert [tag for tag, *_ in calls] == (["launcher"] if not skip or bias else [])
     if calls:
         _, args, kwargs = calls[0]
         assert args[0] is spec
@@ -326,13 +342,18 @@ def test_launcher_skips_the_check_only_when_nothing_depends_on_it(
 
 
 @pytest.mark.parametrize("bias", [False, True], ids=["plain", "bias"])
-@pytest.mark.parametrize("validate", [True, False])
-def test_with_lse_the_check_runs_once_and_inside_validate_dense_lse(
-    calls, validate, bias
-):
+@pytest.mark.parametrize("skip", [False, True])
+def test_with_lse_the_check_runs_once_and_inside_validate_dense_lse(calls, skip, bias):
     """With LSE the check is part of the LSE contract: it runs whatever
-    ``validate_varlen`` says, and the launcher does not run it a second time."""
+    ``unsafe_skip_varlen_validation`` says, and the launcher does not run it a
+    second time."""
     spec = _spec(emit_lse=True, use_additive_bias=bias)
     with pytest.raises(_Stop):
-        _launch(spec, (256, 256), (256, 256), validate_varlen=validate, lse=object())
+        _launch(
+            spec,
+            (256, 256),
+            (256, 256),
+            unsafe_skip_varlen_validation=skip,
+            lse=object(),
+        )
     assert [tag for tag, *_ in calls] == ["validate_dense_lse"]

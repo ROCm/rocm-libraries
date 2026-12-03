@@ -431,8 +431,9 @@ def test_bind_refuses_unknown_keywords(arch, spec_id):
         )
 
 
-def _bind_until_compile(arch, result, tensors, **bind_kw):
-    """Launch through the binding up to compile; return the runner's arguments."""
+def _bind_until_compile(arch, result, tensors, *, launchers=None, **bind_kw):
+    """Launch through the binding up to compile; return the runner's arguments.
+    ``launchers`` pre-fills the runner's compiled-kernel cache."""
     import importlib
 
     ad = importlib.import_module(f"kernels.{arch}.attention_dense")
@@ -444,9 +445,11 @@ def _bind_until_compile(arch, result, tensors, **bind_kw):
         return real_run(**kw)
 
     sentinel = RuntimeError("reached-compile")
-    with mock.patch.dict(ad._DENSE_LAUNCHER_CACHE, clear=True), mock.patch.object(
-        ad, "run_attention_dense_torch", run
-    ), mock.patch("rocke.helpers.compile.compile_kernel", side_effect=sentinel):
+    with mock.patch.dict(
+        ad._DENSE_LAUNCHER_CACHE, launchers or {}, clear=True
+    ), mock.patch.object(ad, "run_attention_dense_torch", run), mock.patch(
+        "rocke.helpers.compile.compile_kernel", side_effect=sentinel
+    ):
         with pytest.raises(RuntimeError, match="reached-compile"):
             result.bind_torch(tensors, **bind_kw).launch()
     return seen
@@ -633,6 +636,45 @@ def test_binding_a_cache_past_the_i32_range(arch, spec_id, multi_seq):
     assert bound.tuning_id == result.spec.tuning_id
     assert seen["spec"].varlen
     assert seen["q"] is q and seen["cu_seqlens_q"] is tensors["cu_seqlens_q"]
+
+
+class _ReusedLauncher:
+    def __getattr__(self, name):
+        raise AssertionError("the i32 kernel served a cache past the i32 range")
+
+
+@pytest.mark.parametrize("arch,spec_id", _CASES)
+def test_one_tuning_spec_bound_to_a_small_then_a_large_cache(arch, spec_id):
+    """``tuning_id`` stays across the i64 switch, but the compiled-kernel cache is
+    keyed by every codegen field: with the small cache's kernel compiled, the
+    large cache still compiles its own i64 kernel."""
+    from kernels.common.attention_dense_spec import attention_dense_cache_key
+
+    result = dispatch_attention(pinned(_request(arch), spec_id))
+    pages = _SQ // _BS
+
+    def bind(num_kv_blocks, **kw):
+        q = CacheStandIn((_SQ, _HQ, _D))
+        cache = CacheStandIn((num_kv_blocks, _BS, _HKV, _D))
+        top = list(range(num_kv_blocks - pages, num_kv_blocks))
+        tensors = {
+            "q": q,
+            "k": cache,
+            "v": cache,
+            "out": q,
+            "block_tables": I32DeviceTensor([top]),
+            "kv_lens": I32DeviceTensor([_SQ]),
+        }
+        return _bind_until_compile(arch, result, tensors, **kw)["spec"]
+
+    small = bind(pages)
+    small_key = attention_dense_cache_key(small, arch=arch)
+    large = bind(_I32_BLOCKS + 1, launchers={small_key: _ReusedLauncher()})
+    assert not small.use_i64_kv_addr and large.use_i64_kv_addr
+    assert attention_dense_cache_key(large, arch=arch) != small_key
+    assert result.spec.with_num_kv_blocks(_I32_BLOCKS + 1).tuning_id == (
+        result.spec.tuning_id
+    )
 
 
 @pytest.mark.parametrize("arch,spec_id", _CASES)

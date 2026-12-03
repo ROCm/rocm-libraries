@@ -30,3 +30,31 @@ def kv_cache_needs_i64_addr(num_kv_blocks: int, block_bytes: int) -> bool:
     the cache size is unknown, so assume small.
     """
     return num_kv_blocks > 0 and num_kv_blocks * block_bytes > I32_KV_BUFFER_BYTES
+
+
+_I32_MAX = 0x7FFF_FFFF
+
+
+def check_block_table_rows(
+    rows: int, width: int, row_stride: int, *, name: str
+) -> None:
+    """Refuse a block table whose rows overlap or whose last entry lies past the i32
+    element index.
+
+    The paged kernels take the row stride as an i32 kernel argument and address entry
+    ``[seq, page]`` as ``seq * row_stride + page`` in i32, on the ``use_i64_kv_addr``
+    path too (it widens only the K/V addresses), so a table that needs a wider index
+    would wrap to another row or before the table.
+    """
+    if row_stride > _I32_MAX:
+        raise ValueError(f"{name} row stride {row_stride} does not fit int32")
+    if row_stride < width:
+        raise ValueError(
+            f"{name} row stride {row_stride} must be non-overlapping (>= {width} columns)"
+        )
+    last = (rows - 1) * row_stride + width - 1
+    if last > _I32_MAX:
+        raise ValueError(
+            f"{name} last entry index {last} ({rows} rows of stride {row_stride}) "
+            "does not fit int32: the kernels index the table in i32"
+        )

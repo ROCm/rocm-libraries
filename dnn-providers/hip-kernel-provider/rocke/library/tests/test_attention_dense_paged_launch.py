@@ -45,6 +45,53 @@ class TestDensePagedLaunch(unittest.TestCase):
                     self.assertIn(req, names)
                 self.assertIsNotNone(build_attention_dense(spec, arch=arch))
 
+    def test_block_table_reads_stay_in_the_sequence_pages(self):
+        """Every block-table read is masked to the sequence's own pages
+        (``ceil(kv_lens[s] / block_size)``), so the padded part of the last KV
+        tile reads no column past them, whatever ``block_n`` is."""
+        from dataclasses import replace
+
+        from ._bounds_check_ir import global_loads, masked_to_page_count_of
+
+        for arch in ("gfx942", "gfx950"):
+            ad = importlib.import_module(f"kernels.{arch}.attention_dense")
+            single = dense_arch_spec_class(ad)(
+                batch=1,
+                seqlen_q=1024,
+                seqlen_kv=1024,
+                num_query_heads=16,
+                num_kv_heads=4,
+                head_size=128,
+                causal=True,
+                dtype="fp16",
+                sliding_window=256,
+                paged=True,
+                block_size=16,
+                num_kv_blocks=192,
+            )
+            # Maxima that end inside a KV tile.
+            varlen = replace(
+                single, batch=3, seqlen_q=1000, seqlen_kv=1000, varlen=True
+            )
+            for name, spec in (
+                ("single", single),
+                ("varlen", varlen),
+                ("varlen_i64", replace(varlen, use_i64_kv_addr=True)),
+            ):
+                with self.subTest(arch=arch, spec=name):
+                    self.assertGreater(spec.block_n, spec.block_size)
+                    loads = global_loads(
+                        ad.build_attention_dense(spec, arch=arch), "block_tables"
+                    )
+                    self.assertTrue(loads)
+                    for op in loads:
+                        self.assertTrue(
+                            masked_to_page_count_of(
+                                op.operands[1], "kv_lens", spec.block_size
+                            ),
+                            "block-table read not masked to the sequence's pages",
+                        )
+
     def test_one_binary_serves_every_cache_size_batch_and_head_count(self):
         """Paged is runtime-shape: specs that differ only in the cache size, the
         batch, the lengths or the head counts share one name, one cache key and one
