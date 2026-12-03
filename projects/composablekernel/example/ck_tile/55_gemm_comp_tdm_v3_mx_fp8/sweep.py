@@ -194,10 +194,14 @@ def arm_args(arm, shape, cfg):
         a.append(f"-c_dtype={arm.get('c_dtype', cfg.get('c_dtype', 'bf16'))}")
     if "wt" in arm:
         a.append(f"-wt={arm['wt']}")
+    if "sk_clusters" in arm:
+        a.append(f"-sk_clusters={arm['sk_clusters']}")
     return a
 
 
 def arm_tag(v, arm):
+    if "sk_clusters" in arm:
+        return f"{arm_tag(v, {k: x for k, x in arm.items() if k != 'sk_clusters'})}|sk{arm['sk_clusters']}"
     if "c_dtype" in arm:
         return f"{arm_tag(v, {k: x for k, x in arm.items() if k != 'c_dtype'})}|{arm['c_dtype']}"
     if arm.get("epilogue", "tdm") != "tdm" or arm.get("k_batch", 1) != 1:

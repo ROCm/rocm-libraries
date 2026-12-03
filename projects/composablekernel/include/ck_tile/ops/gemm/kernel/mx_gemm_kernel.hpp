@@ -1143,20 +1143,53 @@ struct MxGemmKernel
         const auto g_view = make_naive_tensor_view<address_space_enum::global>(
             ws + t.piece * slice, make_tuple(M, N), make_tuple(N, 1), number<1>{}, number<1>{});
         const TDMConfig cfg{};
-        const index_t own0 = BandBegin(t.piece, t.pieces);
-        const index_t own1 = BandBegin(t.piece + 1, t.pieces);
-        static_for<0, kM / kBand, 1>{}([&](auto b) {
-            constexpr index_t r = b.value * kBand;
-            if(own_in_lds && r >= own0 && r < own1)
-                return; // own rows: read from LDS by this piece
-            auto out_lds = make_tile_window(lds_view,
-                                            make_tuple(number<kBand>{}, number<kN>{}),
-                                            {r, 0},
-                                            impl::tdm_wave_linear_distr<kBlock, kBand, kN>());
-            auto out_g   = make_tile_window(
-                g_view, make_tuple(number<kBand>{}, number<kN>{}), {t.i_m + r, t.i_n});
-            store_tile_tdm(cfg, out_g, out_lds);
-        });
+        // the other pieces' bands: one TDM store per band of kM / kB rows for 2, 4 or 8 pieces,
+        // else kBand rows at a time
+        const auto store_bands = [&](auto kb_c) {
+            constexpr index_t kB = decltype(kb_c)::value;
+            if constexpr(kB > 0)
+            {
+                constexpr index_t kR = kM / kB;
+                static_for<0, kB, 1>{}([&](auto q) {
+                    if(own_in_lds && q.value == t.piece)
+                        return; // own rows: read from LDS by this piece
+                    auto out_lds = make_tile_window(lds_view,
+                                                    make_tuple(number<kR>{}, number<kN>{}),
+                                                    {q.value * kR, 0},
+                                                    impl::tdm_wave_linear_distr<kBlock, kR, kN>());
+                    auto out_g   = make_tile_window(g_view,
+                                                  make_tuple(number<kR>{}, number<kN>{}),
+                                                    {t.i_m + q.value * kR, t.i_n});
+                    store_tile_tdm(cfg, out_g, out_lds);
+                });
+            }
+            else
+            {
+                const index_t own0 = BandBegin(t.piece, t.pieces);
+                const index_t own1 = BandBegin(t.piece + 1, t.pieces);
+                static_for<0, kM / kBand, 1>{}([&](auto b) {
+                    constexpr index_t r = b.value * kBand;
+                    if(own_in_lds && r >= own0 && r < own1)
+                        return;
+                    auto out_lds =
+                        make_tile_window(lds_view,
+                                         make_tuple(number<kBand>{}, number<kN>{}),
+                                         {r, 0},
+                                         impl::tdm_wave_linear_distr<kBlock, kBand, kN>());
+                    auto out_g = make_tile_window(
+                        g_view, make_tuple(number<kBand>{}, number<kN>{}), {t.i_m + r, t.i_n});
+                    store_tile_tdm(cfg, out_g, out_lds);
+                });
+            }
+        };
+        if(t.pieces == 2 && kM % (2 * kBand) == 0)
+            store_bands(number<2>{});
+        else if(t.pieces == 4 && kM % (4 * kBand) == 0)
+            store_bands(number<4>{});
+        else if(t.pieces == 8 && kM % (8 * kBand) == 0)
+            store_bands(number<8>{});
+        else
+            store_bands(number<0>{});
         __builtin_amdgcn_s_wait_tensorcnt(0); // landed before the arrive
 
         const index_t tiles_n = integer_divide_ceil(N, kN);
@@ -1232,6 +1265,86 @@ struct MxGemmKernel
                                        sequence<1, 0>>{},
             bool_constant<true>{});
         const TDMConfig cfg{};
+        // 2, 4 or 8 pieces: this piece's kM / kB rows of every loaded piece in one round
+        // (needs the staged tile plus kB slots of kM / kB rows in LDS)
+        const auto fast = [&](auto kb_c) {
+            constexpr index_t kB = decltype(kb_c)::value;
+            constexpr index_t kR = kM / kB;
+            static_assert(kR % kWaves == 0, "split-K coop: whole wave rows");
+            constexpr auto band_desc = make_naive_tensor_descriptor(
+                make_tuple(number<kR>{}, number<kN>{}), make_tuple(number<kN>{}, number<1>{}));
+            constexpr auto band_dstr = make_static_tile_distribution(
+                tile_distribution_encoding<sequence<>,
+                                           tuple<sequence<kWaves, kR / kWaves>, sequence<kN>>,
+                                           tuple<sequence<1>>,
+                                           tuple<sequence<0>>,
+                                           sequence<1, 2>,
+                                           sequence<1, 0>>{},
+                bool_constant<true>{});
+            const index_t r0 = t.piece * kR;
+            index_t o        = 0;
+            static_for<0, kB, 1>{}([&](auto sl) {
+                if(own_in_lds && sl.value == t.piece)
+                    return;
+                auto lds_view =
+                    make_tensor_view<address_space_enum::lds>(slots + o * kR * kN, band_desc);
+                auto lds_window =
+                    make_tile_window(lds_view, make_tuple(number<kR>{}, number<kN>{}), {0, 0});
+                const auto g_view =
+                    make_naive_tensor_view<address_space_enum::global>(ws + sl.value * slice,
+                                                                       make_tuple(M, N),
+                                                                       make_tuple(N, 1),
+                                                                       number<1>{},
+                                                                       number<1>{});
+                auto g_window = make_tile_window(
+                    g_view, make_tuple(number<kR>{}, number<kN>{}), {t.i_m + r0, t.i_n}, band_dstr);
+                load_tile_tdm(cfg, lds_window, g_window);
+                ++o;
+            });
+            s_wait_tensorcnt_barrier<0>();
+            constexpr index_t kIters = integer_divide_ceil(kR * kQ, kBlock);
+            static_for<0, kIters, 1>{}([&](auto it) {
+                const index_t i  = static_cast<index_t>(get_thread_id() + it.value * kBlock);
+                const index_t rr = i / kQ;
+                const index_t q  = i % kQ;
+                const index_t m  = t.i_m + r0 + rr;
+                const index_t n  = t.i_n + q * kV;
+                if(rr >= kR || m >= M || n >= N)
+                    return;
+                float acc[kV];
+                index_t first = 0;
+                if(own_in_lds)
+                {
+                    const VecE v = lds16(own + (r0 + rr) * kN + q * kV);
+                    static_for<0, kV, 1>{}([&](auto j) { acc[j] = type_convert<float>(v[j]); });
+                }
+                else
+                {
+                    const VecE v = lds16(slots + rr * kN + q * kV);
+                    static_for<0, kV, 1>{}([&](auto j) { acc[j] = type_convert<float>(v[j]); });
+                    first = 1;
+                }
+                for(index_t sl = first; sl < o; ++sl)
+                {
+                    const VecE v = lds16(slots + (sl * kR + rr) * kN + q * kV);
+                    static_for<0, kV, 1>{}([&](auto j) { acc[j] += type_convert<float>(v[j]); });
+                }
+                VecE out;
+                static_for<0, kV, 1>{}([&](auto j) { out[j] = type_convert<EDataType>(acc[j]); });
+                *static_cast<int32x4_t*>(__builtin_assume_aligned(
+                    c + static_cast<long_index_t>(m) * N + n, 16)) = bit_cast<int32x4_t>(out);
+            });
+        };
+        constexpr bool kFastFits = 2 * kM * kN * sizeof(EDataType) <= GetSmemSize();
+        if constexpr(kFastFits)
+        {
+            if(t.pieces == 2 && kM % (2 * kBand) == 0)
+                return fast(number<2>{});
+            if(t.pieces == 4 && kM % (4 * kBand) == 0)
+                return fast(number<4>{});
+            if(t.pieces == 8 && kM % (8 * kBand) == 0)
+                return fast(number<8>{});
+        }
         const index_t r0 = BandBegin(t.piece, t.pieces);
         const index_t r1 = BandBegin(t.piece + 1, t.pieces);
         for(index_t r = r0; r < r1; r += kBand)
@@ -1342,6 +1455,46 @@ struct MxGemmKernel
         __shared__ int32_t s_targets[kMaxSeg];
         const index_t nseg =
             amd_wave_read_first_lane(TilePartitioner::GetStreamKNumSegments(kargs));
+        if constexpr(kMaxSeg == 1)
+        {
+            // one segment per workgroup (a partitioner built for it): inline, no call, reduce
+            // directly. A kernel that also calls RunStreamKSegment reserves registers for the call
+            // and spills the inlined pipeline, so the two forms are separate instantiations.
+            ignore               = nseg;
+            const auto w         = TilePartitioner::GetStreamKSegment(kargs, 0);
+            constexpr index_t kK = TilePartitioner::KPerBlock;
+            const typename BaseKernel::SplitKBatchOffset off(
+                kargs, w.it0 * kK, (w.it1 - w.it0) * kK);
+            std::array<const ADataType*, NumATensor> as_ptr;
+            static_for<0, NumATensor, 1>{}([&](auto i) {
+                as_ptr[i] = static_cast<const ADataType*>(kargs.as_ptr[i]) +
+                            off.as_k_split_offset[i] / APackedSize;
+            });
+            std::array<const BDataType*, NumBTensor> bs_ptr;
+            static_for<0, NumBTensor, 1>{}([&](auto i) {
+                bs_ptr[i] = static_cast<const BDataType*>(kargs.bs_ptr[i]) +
+                            off.bs_k_split_offset[i] / BPackedSize;
+            });
+            const CoopTile t{w.i_m, w.i_n, w.piece, w.pieces};
+            int32_t target = 0;
+            RunGemm<memory_operation_enum::set>(
+                as_ptr,
+                bs_ptr,
+                kargs.ds_ptr,
+                static_cast<EDataType*>(kargs.e_ptr),
+                smem_ptr,
+                kargs,
+                off,
+                w.i_m,
+                w.i_n,
+                amd_wave_read_first_lane(off.as_k_split_offset[number<0>{}]),
+                &t,
+                &target,
+                true);
+            if(w.pieces > 1)
+                CoopFinish(smem_ptr, kargs, t, target, true);
+            return;
+        }
         for(index_t s = 0; s < nseg; ++s)
         {
             const int32_t target = RunStreamKSegment(kargs, smem_ptr, s, s == nseg - 1);
