@@ -14,6 +14,16 @@ concept CanCopyConvertedTo = requires(const roc::hostnumerics::Tensor& tensor, A
 };
 }  // namespace
 
+TEST(TensorCore, ConversionRejectsAnInvalidDestinationType) {
+    using namespace roc::hostnumerics;
+    const Tensor scalar(1.0f);
+    EXPECT_THROW(scalar.copyConvertedTo(ScalarType::Count, truncateAndWrap), std::runtime_error);
+    const Tensor empty(ScalarType::Int8, Shape{0});
+    EXPECT_THROW(
+        empty.copyConvertedTo(static_cast<ScalarType>(255), empty.layout(), truncateAndWrap),
+        std::runtime_error);
+}
+
 void testTensorConversions() {
     using namespace roc::hostnumerics;
     static_assert(!CanCopyConvertedTo<ScalarType>);
