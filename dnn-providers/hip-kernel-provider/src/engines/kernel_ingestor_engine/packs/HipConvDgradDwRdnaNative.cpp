@@ -617,7 +617,7 @@ public:
         const auto dx
             = hipdnn_plugin_sdk::findDeviceBuffer(binding.dx, deviceBuffers, numDeviceBuffers);
 
-        auto& kernel = dw.kernelForStream(handle.getStream());
+        const auto& kernel = dw.kernelForStream(handle.getStream());
         if(dw.launch().geometry.generic)
         {
             kernel.launch(handle.getStream(),

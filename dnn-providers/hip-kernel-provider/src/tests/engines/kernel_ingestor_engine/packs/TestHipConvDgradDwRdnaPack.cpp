@@ -138,7 +138,7 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
     if(spec.forward)
     {
         // x is the dx tensor, y the dy tensor.
-        auto attributes = data_objects::CreateConvolutionFwdAttributesDirect(
+        const auto attributes = data_objects::CreateConvolutionFwdAttributesDirect(
             builder,
             DX_UID,
             W_UID,
@@ -157,7 +157,7 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
     }
     else
     {
-        auto attributes = data_objects::CreateConvolutionBwdAttributesDirect(
+        const auto attributes = data_objects::CreateConvolutionBwdAttributesDirect(
             builder,
             DY_UID,
             W_UID,
@@ -175,9 +175,9 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
                                            attributes.Union()));
     }
 
-    auto name = builder.CreateString("hip_conv_dgrad_dw_rdna_test");
-    auto tensorsVector = builder.CreateVector(tensors);
-    auto nodesVector = builder.CreateVector(nodes);
+    const auto name = builder.CreateString("hip_conv_dgrad_dw_rdna_test");
+    const auto tensorsVector = builder.CreateVector(tensors);
+    const auto nodesVector = builder.CreateVector(nodes);
     data_objects::GraphBuilder graphBuilder(builder);
     graphBuilder.add_name(name);
     graphBuilder.add_tensors(tensorsVector);
@@ -367,7 +367,7 @@ TEST(TestHipConvDgradDwRdnaGeometry, PicksTheSpecializationOfEveryBuiltShape)
         spec.stride = {stride};
         spec.prePad = {filter / 2};
         spec.postPad = {1};
-        auto geometry = hipConvDgradDwRdnaGeometry(problemOf(spec));
+        const auto geometry = hipConvDgradDwRdnaGeometry(problemOf(spec));
         EXPECT_FALSE(geometry.generic) << "k " << filter << " stride " << stride;
         EXPECT_EQ(geometry.tileQ, 1) << "fp32";
 
