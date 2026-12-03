@@ -194,7 +194,9 @@ Write `<run-dir>/c<N>/REPORT.md` with the sections of [report.md](report.md) *Cy
 Present the report; the user chooses:
 
 - **continue**: same pin, next cycle; set `STATUS` to `cycle <N+1> awaiting-envelope` and go to step 3. The cycle's first
-  wave is the next wave of the run: `xt_state.py resume` names it once the envelope is in place.
+  wave is the next wave of the run: `xt_state.py resume` names it once the envelope is in place. When `$SKILL/harness/common/`
+  changed since pin, refresh `<run-dir>/harness-common/` from it before the next wave, because runners build lanes against
+  that copy.
 - **expand**: add lanes, optional lanes or runners, or raise slots or time; update `PIN.md`. New runners need `prepare` and
   `smoke` (step 4) after their envelope. For each added lane run
   `xt_allocate.py add-lane <run-dir> <lane> --briefs <briefs> --repo <clone>`: it appends the lane to `lanes:` of `PIN.md`
@@ -202,7 +204,7 @@ Present the report; the user chooses:
   not edit `lanes:` by hand), and adds the `STATE.tsv` row with tier `none` and quota 0 (rotation slots only), leaving
   every other row alone. Then do the lane setup of steps 5.4 and 5.5 for it.
 - **stop**: `xt_ledger.py runs-append $EVIDENCE/RUNS.tsv --run <run-id> --head <head> [--since ...] --cycles <N> --lanes-worked
-  <n> --findings <n>`, then set `STATUS` to `closed`.
+  <n> --findings <n>`, then set `STATUS` to `cycle <N> closed`.
 
 The skill never ends a run on its own.
 
@@ -215,7 +217,7 @@ next envelope; they never run unapproved.
 
 A run is resumable from its files alone.
 
-1. List `$EVIDENCE/runs/`; a run whose `STATUS` is not `closed` is a candidate. Offer it to the user.
+1. List `$EVIDENCE/runs/`; a run whose `STATUS` phase is not `closed` (`cycle <N> closed`) is a candidate. Offer it to the user.
 2. Ask the host which agents are still live. Run
    `xt_state.py resume <run-dir> --live <agent-id>` once per live id.
 3. It prints `status`, `action`, `detail`, open queue and gate counts, and an `overrun: <lane> <reason>` line for each

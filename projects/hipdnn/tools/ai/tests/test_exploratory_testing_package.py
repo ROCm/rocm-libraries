@@ -10,6 +10,7 @@ This file is excluded from the leak scan and builds its patterns by concatenatio
 match them itself.
 """
 
+import importlib.util
 import os
 import re
 import subprocess
@@ -21,6 +22,11 @@ import pytest
 TESTS = Path(__file__).resolve().parent
 SKILL = TESTS.parent / "skills" / "hipdnn-exploratory-testing"
 SCRIPTS = SKILL / "scripts"
+
+_FX = TESTS / "test_exploratory_testing_fixtures.py"
+_spec = importlib.util.spec_from_file_location("xt_fixtures", _FX)
+fx = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(fx)
 
 # Patterns are assembled from fragments so this file never contains a match.
 HOME_PATH = "/ho" + "me/"
@@ -245,3 +251,23 @@ def test_every_table_column_list_lives_in_xt_state():
         if p.name != "xt_state.py" and parsers.search(p.read_text(encoding="utf-8"))
     ]
     assert not offenders, offenders
+
+
+def runbook_status_values():
+    """The backticked `cycle ...` STATUS values the runbook sets, placeholders filled in."""
+    text = " ".join((SKILL / "RUNBOOK.md").read_text(encoding="utf-8").split())
+    numbers = {"<N+1>": "2", "<N>": "2", "<k+1>": "4", "<k>": "3"}
+    values = set()
+    for value in re.findall(r"`(cycle [^`]+)`", text):
+        for placeholder, number in numbers.items():
+            value = value.replace(placeholder, number)
+        values.add(value)
+    return values
+
+
+def test_every_runbook_status_value_parses():
+    xt = fx.load_xt("xt_state")
+    values = runbook_status_values()
+    assert values
+    for value in sorted(values):
+        xt.parse_status(value)

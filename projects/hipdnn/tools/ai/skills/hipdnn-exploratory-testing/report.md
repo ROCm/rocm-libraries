@@ -48,7 +48,7 @@ One `key: value` line per field, written at pin. Keys are lowercase; the parser 
 
 One line, `cycle <N> <phase> [wave <k>]`. Setup is cycle 0 and runs these phases in order: `host-check pin awaiting-envelope install prepare smoke scope regress`. Setup jobs count against the cycle 1 envelope, so cycle 1's `awaiting-envelope` is the setup one. After `regress` the status becomes `cycle 1 testing wave 1`.
 
-A cycle `N >= 1` runs `awaiting-envelope`, `prepare` and `smoke` (only for runners added by expand), then per wave `testing`, `gating` and `triage` (each carries `wave <k>`), then `awaiting-user`. `closed` ends the run. `awaiting-envelope`, `prepare` and `smoke` are valid in any cycle. Every phase is idempotent: resume repeats the interrupted one.
+A cycle `N >= 1` runs `awaiting-envelope`, `prepare` and `smoke` (only for runners added by expand), then per wave `testing`, `gating` and `triage` (each carries `wave <k>`), then `awaiting-user`. `cycle <N> closed` ends the run. `awaiting-envelope`, `prepare` and `smoke` are valid in any cycle. Every phase is idempotent: resume repeats the interrupted one.
 
 **Waves are numbered across the whole run.** `wave <k>` in `STATUS` and `--wave` of `xt_allocate.py wave` are the same run-wide number: a new cycle continues where the last one ended, so when cycle 1 worked waves 1 and 2, cycle 2 starts at `testing wave 3`. The allocator refuses a wave that is not above every `last_wave`, and `resume` prints the next number.
 
@@ -194,7 +194,7 @@ A runner implements these commands:
 |---|---|
 | `describe` | Prints `arch`, `variants` (`default`, `asan`, `tsan`), `approval: none\|per-cycle`, `limits` (jobs at once, per-job walltime), `latency` (`sync`\|`async`) as `key: value` lines. `xt_runner.py describe <run-dir> <runner> --record` stores them as the runner's `describe: <name> key=value ...` line in `PIN.md` (whitespace inside a value becomes `,`) |
 | `prepare <head> <variant>` | Makes an install of `head` for its arch and variant; idempotent; prints the install id `<head12>-<variant>` |
-| `submit <install-id> <out-dir> <lane-dir>[:<filter>]... [--env K=V]... [--timeout S]` | Builds each lane directory against the install, runs the selected tests one process each with fresh `HIPDNN_CACHE_DIR`, `MIOPEN_USER_DB_PATH` and `MIOPEN_CUSTOM_CACHE_DIR`, applies the per-test timeout (default 60 s; a timeout is `ERROR timeout`), prints a job id |
+| `submit <install-id> <out-dir> <lane-dir>[:<filter>]... [--env K=V]... [--timeout S]` | Builds each lane directory against the install, runs the selected tests one process each with fresh `HIPDNN_CACHE_DIR`, `MIOPEN_USER_DB_PATH` and `MIOPEN_CUSTOM_CACHE_DIR`, applies the per-test timeout (default 60 s; a timeout is `ERROR timeout`), prints a job id. A job builds and runs each lane directory as it was when `submit` was called (the runner copies the lane directories at submit time, or does the equivalent), so edits made after a submit never change what that job runs |
 | `status <id>` | `queued`, `running`, `done` or `failed` |
 | `fetch <id>` | Writes `outcomes.tsv` and the logs into `<out-dir>` |
 | `list` | Prints this runner's jobs for the run id in `XT_RUN_ID` |
