@@ -193,11 +193,29 @@ def test_cluster_halfplr_pap_releases_the_bank_before_the_setup(_gp_gfx1250, gfx
     _, asm = _emit_asm(gfx1250_iim, assembler, **_NO_MX_EMIT, ClusterDim=[2, 2], PrefetchAcrossPersistent=1,
                        ForceDisableShadowInit=True, ClusterLocalRead=0, HalfPLR=1)
     assert asm, capsys.readouterr().out
-    block = asm[asm.index("Do not prefetch a reservation twice"):]
+    block = asm[asm.index("No next persistent iteration"):]
     block = block[:re.search(r"^label_PersistentSkipPrefetch\w*:", block, re.M).start()]
     order = [m.group(0) for m in re.finditer(
-        r"s_wait_dscnt|s_barrier_(?:signal|wait) -[13]|checkpoint WorkGroup0 for PAP restore|tensor_load_to_lds", block)]
-    setup = order.index("checkpoint WorkGroup0 for PAP restore")
+        r"s_wait_dscnt|s_barrier_(?:signal|wait) -[13]|NGLL decoded the next tile\?|tensor_load_to_lds", block)]
+    setup = order.index("NGLL decoded the next tile?")
     assert order[:setup] == ["s_wait_dscnt", "s_barrier_signal -1", "s_barrier_wait -1", "s_barrier_signal -3"]
     assert order[setup + 1:].count("s_barrier_wait -3") == 1
     assert order.index("s_barrier_wait -3") < order.index("tensor_load_to_lds")
+
+
+def test_cluster_halfplr_pap_decodes_the_next_tile_at_the_loop_entry(_gp_gfx1250, gfx1250_iim, assembler, capsys):
+    """HalfPLR has no NGLL: the decode leaf heads the unrolled loop's first trip, so the
+    PAP block before the last trip programs the next tile from the record, with no
+    divide and no borrowed tile identity."""
+    from test_PrefetchAcrossPersistent import _NO_MX_EMIT, _emit_asm
+    _, asm = _emit_asm(gfx1250_iim, assembler, **_NO_MX_EMIT, ClusterDim=[2, 2], PrefetchAcrossPersistent=1,
+                       ForceDisableShadowInit=True, ClusterLocalRead=0, HalfPLR=1)
+    assert asm, capsys.readouterr().out
+    entry = asm[re.search(r"^label_ReturnFromHalfPlrPAP_0:", asm, re.M).end():]
+    entry = entry[:re.search(r"^label_LoopBeginL:", entry, re.M).start()]
+    assert "PAP record holds the next tile" in entry
+    block = asm[re.search(r"^label_HalfPlrPrefetchAcrossPersistent:", asm, re.M).end():]
+    ready = block[re.search(r"^label_PapRecordReady\w*:", block, re.M).end():]
+    ready = ready[:re.search(r"^label_PersistentSkipPrefetch\w*:", ready, re.M).start()]
+    assert "tensor_load_to_lds" in ready
+    assert not re.search(r"v_rcp_iflag_f32|v_cvt_f32_u32|for PAP restore|swap: next \^ current", ready)
