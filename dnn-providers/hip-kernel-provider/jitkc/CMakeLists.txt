@@ -350,6 +350,11 @@ jitkc_set_install_rpath(jitkc-worker "${CMAKE_INSTALL_LIBDIR}")
 add_executable(jitkc_cli tools/jitkc.cpp)
 set_target_properties(jitkc_cli PROPERTIES OUTPUT_NAME jitkc ARCHIVE_OUTPUT_NAME jitkc_cli PDB_NAME jitkc_cli)
 target_link_libraries(jitkc_cli PRIVATE jitkc_compiler)
+if(MSVC)
+  # Incremental linking would write jitkc.ilk, the library's (jitkc.dll) incremental-link file too: linked in
+  # parallel, one fails with LNK1104. The program links LLVM statically, where incremental linking gains little.
+  target_link_options(jitkc_cli PRIVATE "LINKER:/INCREMENTAL:NO")
+endif()
 target_compile_definitions(jitkc_cli PRIVATE JITKC_INSTALL_LIBDIR="${CMAKE_INSTALL_LIBDIR}"
                                              JITKC_WORKER_BUILD_PATH="$<TARGET_FILE:jitkc-worker>")
 add_dependencies(jitkc_cli jitkc-worker)
