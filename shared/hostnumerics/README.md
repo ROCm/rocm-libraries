@@ -28,6 +28,9 @@ stages.
   axes from slowest to fastest, and the Python `Permutation` docstrings.
 - [Logical tensor shapes](include/roc/hostnumerics/shape.hpp), including
   ordered coordinate traversal, and the Python `Shape` docstrings.
+- [Index orders](include/roc/hostnumerics/index_order.hpp), which pass either
+  `LastDimensionFastest` or an explicit `Permutation` to code that learns the
+  rank later, with a tutorial in the [core tests](tests/core_test.cpp).
 - [Index ranges](include/roc/hostnumerics/index_range.hpp), which select
   strided flat indices, and the Python `IndexRange` docstrings.
 - [Sampling](include/roc/hostnumerics/sampling.hpp), which chooses the flat

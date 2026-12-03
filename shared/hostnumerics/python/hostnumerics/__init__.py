@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: MIT
 
 from ._hostnumerics import (
+    IndexOrder,
     IndexRange,
+    LastDimensionFastest,
     prime_index_range,
     Layout,
     Permutation,
@@ -21,6 +23,8 @@ __all__ = [
     "ScalarTypeInfo",
     "scalar_type_info",
     "Permutation",
+    "LastDimensionFastest",
+    "IndexOrder",
     "Shape",
     "IndexRange",
     "prime_index_range",

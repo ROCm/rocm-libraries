@@ -12,6 +12,7 @@
 #include <memory>
 #include <ostream>
 #include <roc/hostnumerics/detail/prime.hpp>
+#include <roc/hostnumerics/index_order.hpp>
 #include <roc/hostnumerics/index_range.hpp>
 #include <roc/hostnumerics/layout.hpp>
 #include <roc/hostnumerics/permutation.hpp>
@@ -523,6 +524,74 @@ TEST(PermutationCpp, ApplyBooleanVector) {
     EXPECT_EQ(order.inverse().apply(order.apply(values)), values);
     EXPECT_TRUE(Permutation::identity(0).apply(std::vector<bool>{}).empty());
     EXPECT_THROW(order.apply(std::vector<bool>{true}), std::runtime_error);
+}
+
+// Tutorial: passing a traversal order to code that sees the shape later.
+//
+// An IndexOrder is either LastDimensionFastest, which suits every rank, or an
+// explicit Permutation, which suits only tensors of its own rank. The receiving
+// code calls forRank() once it knows the rank and uses the resulting axes, from
+// slowest to fastest, wherever Shape expects an order. Run these examples with
+// --gtest_filter=IndexOrderTutorial.*.
+
+// Numbers the elements of a shape in the caller's traversal order and stores
+// each number at the element's row-major position.
+std::vector<size_t> numberElements(const Shape& shape, const IndexOrder& order) {
+    std::vector<size_t> numbers(shape.elementCount());
+    shape.forEachCoordinate(order.forRank(shape.rank()),
+                            [&](size_t index, std::span<const size_t> at) {
+                                numbers[shape.linearIndexLastDimensionFastest(at)] = index;
+                            });
+    return numbers;
+}
+
+TEST(IndexOrderTutorial, OneOrderForSeveralRanks) {
+    // LastDimensionFastest resolves to (0, 1, ..., rank - 1) for each shape,
+    // so the numbers match the row-major positions at every rank.
+    EXPECT_EQ(numberElements(Shape{}, LastDimensionFastest{}), (std::vector<size_t>{0}));
+    EXPECT_EQ(numberElements(Shape{3}, LastDimensionFastest{}), (std::vector<size_t>{0, 1, 2}));
+    EXPECT_EQ(numberElements(Shape{2, 3}, LastDimensionFastest{}),
+              (std::vector<size_t>{0, 1, 2, 3, 4, 5}));
+
+    // Permutation (1, 0) makes the row axis fastest. Read row by row, the
+    // 2x3 result is (0 2 4 / 1 3 5).
+    const IndexOrder columnMajor = Permutation{1, 0};
+    EXPECT_EQ(numberElements(Shape{2, 3}, columnMajor), (std::vector<size_t>{0, 2, 4, 1, 3, 5}));
+
+    // An explicit permutation is never extended or truncated to another rank.
+    EXPECT_THROW(numberElements(Shape{2, 3, 4}, columnMajor), std::runtime_error);
+    EXPECT_THROW(numberElements(Shape{6}, columnMajor), std::runtime_error);
+}
+
+template <typename T>
+constexpr bool acceptsEmptyBraces = requires(void (*sink)(T)) { sink({}); };
+
+TEST(IndexOrderCpp, ExplicitConstructionAndRankResolution) {
+    // An order is always chosen: there is no default, and a plain list of axes
+    // must be wrapped in a Permutation first.
+    static_assert(!std::is_default_constructible_v<IndexOrder>);
+    static_assert(!acceptsEmptyBraces<IndexOrder>);
+    static_assert(!acceptsBracedPair<IndexOrder>);
+    static_assert(std::is_convertible_v<LastDimensionFastest, IndexOrder>);
+    static_assert(std::is_convertible_v<Permutation, IndexOrder>);
+    static_assert(!std::is_convertible_v<std::vector<size_t>, IndexOrder>);
+
+    const IndexOrder lastFastest = LastDimensionFastest{};
+    for (size_t rank : {0, 1, 4}) EXPECT_EQ(lastFastest.forRank(rank), Permutation::identity(rank));
+
+    const IndexOrder explicitOrder = Permutation{2, 0, 1};
+    EXPECT_EQ(explicitOrder.forRank(3), (Permutation{2, 0, 1}));
+    try {
+        static_cast<void>(explicitOrder.forRank(2));
+        FAIL() << "A rank-three order resolved for rank two";
+    } catch (const std::runtime_error& error) {
+        EXPECT_STREQ(error.what(), "Index order rank does not match the tensor rank.");
+    }
+
+    // The empty permutation is the explicit order of a scalar and of nothing else.
+    const IndexOrder scalarOrder = Permutation::identity(0);
+    EXPECT_EQ(scalarOrder.forRank(0), Permutation::identity(0));
+    EXPECT_THROW(static_cast<void>(scalarOrder.forRank(1)), std::runtime_error);
 }
 
 TEST(ShapeCpp, ConstructionAndOwnership) {

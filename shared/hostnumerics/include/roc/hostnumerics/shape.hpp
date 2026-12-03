@@ -20,6 +20,8 @@
 #include <vector>
 
 namespace roc::hostnumerics {
+struct LastDimensionFastest {};
+
 // A Shape traversal callback, taking (flat index, coordinates) or only
 // (coordinates). The two-argument form is used when both are available.
 template <typename Function>

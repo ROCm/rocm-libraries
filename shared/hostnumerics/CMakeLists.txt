@@ -41,6 +41,7 @@ target_sources(hostnumerics-core
             include/roc/hostnumerics/detail/small_float.hpp
             include/roc/hostnumerics/permutation.hpp
             include/roc/hostnumerics/shape.hpp
+            include/roc/hostnumerics/index_order.hpp
             include/roc/hostnumerics/index_range.hpp
             include/roc/hostnumerics/sampling.hpp
             include/roc/hostnumerics/detail/prime.hpp

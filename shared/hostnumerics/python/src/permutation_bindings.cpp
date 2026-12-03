@@ -5,7 +5,9 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <roc/hostnumerics/index_order.hpp>
 #include <roc/hostnumerics/permutation.hpp>
+#include <roc/hostnumerics/shape.hpp>
 #include <string>
 #include <vector>
 
@@ -94,5 +96,14 @@ Examples:
             "__ne__",
             [](const Permutation& left, const Permutation& right) { return left != right; },
             nb::is_operator());
+
+    nb::class_<IndexOrder>(module, "IndexOrder",
+                           "Either LastDimensionFastest or an explicit Permutation of the full "
+                           "tensor rank, resolved when the order is used.")
+        .def(nb::init<LastDimensionFastest>(), "order"_a)
+        .def(nb::init<Permutation>(), "axes"_a)
+        .def("for_rank", &IndexOrder::forRank, "rank"_a);
+    nb::implicitly_convertible<LastDimensionFastest, IndexOrder>();
+    nb::implicitly_convertible<Permutation, IndexOrder>();
 }
 }  // namespace roc::hostnumerics::python_bindings
