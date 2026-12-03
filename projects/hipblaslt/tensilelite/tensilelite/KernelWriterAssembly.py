@@ -1078,7 +1078,7 @@ class KernelWriterAssembly(KernelWriter):
         localReadWidth = (self.states.lrvwUnrollB * tP["bpeDS"]) / bpr
       elif tChar == "MXSA":
         if self.states.asmCaps["HasWMMA_V3"] and kernel["MXScaleFormat"] == "InMemorySwizzle":
-          vectorWidth = mxReadVectorWidth(kernel, tChar) if kernel.get("WaveTileContiguousA") else kernel["VectorWidthA"]
+          vectorWidth = mxReadVectorWidth(kernel, tChar) if kernel.get("_WaveTileContiguousA") else kernel["VectorWidthA"]
           localReadWidth = (self.states.lrvwUnrollMXSA * vectorWidth * tP["bpeDS"]) / bpr
         else:
           localReadWidth = (self.states.lrvwUnrollMXSA * tP["bpeDS"]) / bpr
@@ -3641,7 +3641,8 @@ class KernelWriterAssembly(KernelWriter):
     linear search:
     SizesFree/SizesSum = header, NumWG0 = tiles, AccumTiles = inclusive
     prefix, LoopCounter (sgprChunk) = gemm index + 1. Workgroups past the last
-    tile resolve to the last gemm, as in the linear search.
+    tile end here (see groupedSurplusEarlyExit), otherwise they resolve to the
+    last gemm, as in the linear search.
     """
     module = Module("GroupedGemm wave search")
     sgprBase  = tmpSgpr.idx
@@ -3737,12 +3738,16 @@ class KernelWriterAssembly(KernelWriter):
     module.add(SAddU32(dst=sgpr(sgprChunk), src0=sgpr(sgprChunk), src1=64 * U))
     module.add(SBranch(labelName=labelLoop.getLabelName()))
 
+    surplusExit = self.groupedSurplusEarlyExit(kernel)
     for u in range(U):
       hdr = vHdr + 4 * u
       module.add(labelLast[u])
-      module.add(SSubU32(dst=sgpr(sgprLane), src0=sgpr(sgprNumsOfGemm), src1=1 + 64 * u))
-      module.add(SSubU32(dst=sgpr(sgprLane), src0=sgpr(sgprLane), src1=sgpr(sgprChunk), comment="past the last tile: last gemm"))
-      module.add(SBranch(labelName=labelSelect[u].getLabelName()))
+      if surplusExit:
+        module.add(SEndpgm(comment="past the last tile of every gemm: no work"))
+      else:
+        module.add(SSubU32(dst=sgpr(sgprLane), src0=sgpr(sgprNumsOfGemm), src1=1 + 64 * u))
+        module.add(SSubU32(dst=sgpr(sgprLane), src0=sgpr(sgprLane), src1=sgpr(sgprChunk), comment="past the last tile: last gemm"))
+        module.add(SBranch(labelName=labelSelect[u].getLabelName()))
       module.add(labelHit[u])
       module.add(SFf1B32(dst=sgpr(sgprScr), src=sgpr(sgprCmp + 1), comment="ff1(cmp_hi)"))
       module.add(SAddU32(dst=sgpr(sgprScr), src0=sgpr(sgprScr), src1=32))
@@ -3760,6 +3765,28 @@ class KernelWriterAssembly(KernelWriter):
       module.add(SBranch(labelName=labelFound.getLabelName()))
 
     self.vgprPool.checkIn(vHdr)
+    return module
+
+  def groupedSurplusEarlyExit(self, kernel):
+    """Whether a grouped workgroup past the last gemm's tiles may end as soon as the
+    search finds no gemm. The grid is sized for the worst case, so such workgroups are
+    common; without this they load the last gemm's record and set it up before exiting
+    in remapWgSerial. Kernels whose workgroups wait on each other must keep them."""
+    if isPersistent(kernel) or clusterEnabled(kernel["ClusterDim"]):
+      return False
+    if kernel["GlobalSplitU"] != 0 and (kernel["GlobalSplitUAlgorithm"] == "MultipleBufferSingleKernel"
+                                        or kernel["AdaptiveGemmGSUA"] == 1):
+      return False
+    return True
+
+  def groupedSurplusExit(self, sgprTotalTiles, comment):
+    """End the workgroup if WorkGroup0 is past sgprTotalTiles, the tiles of every gemm."""
+    module = Module("groupedSurplusExit")
+    keepLabel = Label(self.labels.getNameInc("GG_HasTile"), "")
+    module.add(SCmpLtU32(src0=sgpr("WorkGroup0"), src1=sgpr(sgprTotalTiles), comment="wg < tiles of every gemm?"))
+    module.add(SCBranchSCC1(labelName=keepLabel.getLabelName()))
+    module.add(SEndpgm(comment=comment))
+    module.add(keepLabel)
     return module
 
   def defineAndResources(self, kernel, tPA, tPB, tPM):
@@ -4370,6 +4397,8 @@ class KernelWriterAssembly(KernelWriter):
           module.add(SAndB32(dst=sgpr(tmpSgprGSU), src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="Restore GSU"))
           module.add(SMulI32(dst=sgpr(tmpSgprNumWG0), src0=sgpr(tmpSgprNumWG0), src1=sgpr(tmpSgprGSU)))
         module.add(SAddU32(dst=sgpr(tmpSgprAccumTiles), src0=sgpr(tmpSgprAccumTiles), src1=sgpr(tmpSgprNumWG0)))
+        if self.groupedSurplusEarlyExit(kernel):
+          module.add(self.groupedSurplusExit(tmpSgprAccumTiles, "past the last tile of every gemm: no work"))
 
         # gemmIndex found
         tmpSgprWgLeft = tmpSgpr.idx
@@ -7403,7 +7432,7 @@ class KernelWriterAssembly(KernelWriter):
       module.add(vectorStaticMultiply(vgpr(tReg), vgpr(tReg), blockOff, tmpSgprInfo, "kM * (MI_N*innerK)"))
       module.add(vectorStaticRemainder(dummy, lReg, lReg, miN, tmpVgprRes, tmpSgprInfo, "nIdx = L mod MI_N"))
       vw = kernel["VectorWidth%s" % tP["tensorChar"]]
-      if vw > 1:
+      if vw > 1 and not geom.contiguous:
         # VectorWidth>1: a lane's per-tile N stride is VW, so its 16 columns span VW nO-tiles. Decompose
         # nVWB = VW*nIdx into nO_lane (//MI_N) and nI_lane (%MI_N):
         #   lro += nO_lane*nOStride + nI_lane*innerK   (eIdx phase + vIdx group are in the ds_load imm).
@@ -7434,10 +7463,11 @@ class KernelWriterAssembly(KernelWriter):
         # LraTileAssignment's [2,2] branch: stash wtid0*writeStrideBytes, added post-pad in lraFinalOffset,
         # and drop the wtid0*strideWaveN add. The write already deposits at wId*writeStrideBytes + ldsBaseB.
         segOffAB = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") == 1 else {}
-        segSpansComp = bool(segOffAB) and segOffAB.get("footprintPacked", False) \
-            and not segOffAB.get("bBaseline", False) \
-            and geom.mi * geom.stack * vw \
-                >= kernel["MacroTile%u" % tile01] // (kernel["NumWaves"] // 2)
+        # WTCA assigns an entire A component to each M-wave, even when B stays whole.
+        segSpansComp = bool(segOffAB) and segOffAB.get("footprintPacked", False) and (
+            geom.contiguous or (not segOffAB.get("bBaseline", False)
+                and geom.mi * geom.stack * vw
+                    >= kernel["MacroTile%u" % tile01] // (kernel["NumWaves"] // 2)))
         if segSpansComp:
           segOff = self.vgprPool.checkOut(1, "segWaveByteOffSwizTDM")   # checked in by lraFinalOffset
           module.add(vectorStaticMultiply(vgpr(segOff), vgpr(wReg), segOffAB["writeStrideBytes"], tmpSgprInfo,
@@ -9010,7 +9040,6 @@ class KernelWriterAssembly(KernelWriter):
       do = doA if  tc == "A" else doB
       strSize = "SizeI" if tc == "A" else "SizeJ"
       strMacroTile = "MacroTile0" if tc == "A" else "MacroTile1"
-      strWG = "WorkGroup0" if tc == "A" else "WorkGroup1"
       tP = tPA if tc == "A" else tPB
       nlp = nlpA if tc == "A" else nlpB
       nlc = nlcA if tc == "A" else nlcB
@@ -9032,22 +9061,15 @@ class KernelWriterAssembly(KernelWriter):
 
       loopIdx = self.states.unrollIdx
       if do:
-        imod.addComment("Calculate %s %% %s"%(strSize, strMacroTile))
-        imod.add(SMulI32(dst=sgpr(sTmp0), src0=sgpr(strWG), src1=kernel[strMacroTile], \
-                         comment="Calculate the remaining dimension along I/J direction."))
-        imod.add(SSubU32(dst=sgpr(sTmp0), src0=sgpr(strSize), src1=sgpr(sTmp0), \
-                         comment="Calculate the remaining dimension along I/J direction."))
-        imod.add(SMulI32(dst=sgpr(sTmp0), src0=sgpr(sTmp0), src1=int(tP["bpeGR"]), \
-                         comment="In bytes"))
         imod.add(SAndB32(dst=sgpr(sTmp1), src0=sgpr("SizeL"), src1=(kernel["DepthU"] - 1), \
                          comment="Calculate the remaining dimension along L direction."))
         imod.add(SLShiftRightB32(dst=sgpr(sx2Tmp1), shiftHex=hex(log2(lsc)), \
                                  src=sgpr(sTmp1), comment="Divided by lsc(%s)"%(lsc)))
-        imod.add(self.s_mul_u64_u32(sgpr(sValidBytes), sgpr(sReloadFlag), sgpr(sTmp0), sgpr(sTmp1), \
-                               comment="Calculate total number of valid elements."))
-        imod.add(SCmpGtU32(src0=sgpr(sReloadFlag), src1=0))
-        imod.add(SCMovB32(dst=sgpr(sValidBytes), src=hex(0xFFFFFFFF), \
-                          comment="If valid elements > max(U32), set the value to max"))
+        # Rows are StrideI apart, not SizeL % DU, so rows * (SizeL % DU) undercounts a padded tile.
+        # Srd+2 already holds the bytes from the tail-loop base to the tensor end, plus the prepad.
+        imod.add(SSubU32(dst=sgpr(sValidBytes), src0=sgpr("Srd%s+2"%tc), \
+                         src1=int(self.states.srdShiftLeft[tc] * tP["bpeGR"]), \
+                         comment="Total valid bytes = buffer limit - prepad"))
 
         if (kernel[strWSGR] == 0):
           tmpSgpr = sTmp0
@@ -26264,7 +26286,8 @@ class KernelWriterAssembly(KernelWriter):
     """Issue stashed member tP (tdmStashedMembers) through the set its wave's resident holds.
 
     On tP's waves the member fields of the set's Group1 are rewritten for tP, the load issues
-    with tP's stash as its Group0 and the set's Group1, and the resident's fields come back.
+    with tP's stash as its Group0, the set's Group1 and the set's th/scope/nv (tdmLoadModifiers),
+    and the resident's fields come back.
     Like develop, which advances and toggles Group0 words right after each
     tensor_load_to_lds, the descriptor SGPRs are rewritten straight after the issue. The other
     waves issue a NULL load through the stash, whose enable word is 0 there, so every wave
@@ -26286,7 +26309,7 @@ class KernelWriterAssembly(KernelWriter):
     branch = SCBranchSCC0 if carriedOnScc1 else SCBranchSCC1
     mod.add(branch(nullLabel.getLabelName(), f"waves outside {tc}'s share issue its NULL load"))
     mod.add(self._tdmRewriteScaleFields(kernel, tPres, tP, group1))
-    mod.add(comp.issueLoad(stash, group1, group2, group3))
+    mod.add(comp.issueLoad(stash, group1, group2, group3, tensor=self.tdmLoadModifiers(kernel, tc)))
     mod.add(self._tdmRewriteScaleFields(kernel, tP, tPres, group1))
     mod.add(SBranch(endLabel.getLabelName()))
     mod.add(nullLabel)
