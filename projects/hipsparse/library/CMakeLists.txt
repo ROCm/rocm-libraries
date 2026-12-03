@@ -3,6 +3,9 @@
 
 if(HIPSPARSE_BUILD_SHARED_LIBS OR BUILD_SHARED_LIBS)
     add_library(hipsparse SHARED)
+    if(HIPSPARSE_STRIP_SYMBOLS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_options(hipsparse PRIVATE "$<$<CONFIG:Release>:LINKER:-s>")
+    endif()
 else()
     add_library(hipsparse STATIC)
 endif()
