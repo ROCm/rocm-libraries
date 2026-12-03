@@ -252,6 +252,19 @@ def _quick_test(name: str, command: list[str]) -> dict:
     }
 
 
+# Mirrors TheRock's test_hiptests.py: per-test timeout and the gfx94X-dcgpu and
+# generic exclusions. Names are plain identifiers, so the joined regex is safe.
+HIP_TESTS_TIMEOUT_SECONDS = 600
+HIP_TESTS_IGNORE = (
+    # TheRock TODO(#4244): flaky printf tests.
+    "Unit_NonHost_Printf_loop",
+    "Unit_NonHost_Printf_multiple_Threads",
+    "Unit_NonHost_Printf_BufferAvailability",
+    # TheRock TODO(#7139): excluded on every family.
+    "Unit_hip_linker_spirv_input",
+    "Unit_hipExtModuleLaunchKernel_CheckCodeObjAttr",
+)
+
 # rocSHMEM's test_wrapper.sh prints "Skip: <case> (...)" and exits 125 when a
 # case needs more GPUs or a backend the node lacks. CTest counts 125 as a skip.
 # The harness must match the printed line, not the exit code, or it reports
@@ -297,6 +310,29 @@ def source_quick_group(
             return None
         tests = [_quick_test("aqlprofile-legacy-tests", [str(script)])]
         return {"component": name, "directory": rocm_root, "tests": tests}
+    if name == "hip-tests":
+        # hip-tests ships Catch executables under share/hip/catch_tests, with
+        # CTest files that include per-binary scripts. TheRock's test_hiptests.py
+        # runs them with ctest, the smoke label for its quick tier, a per-test
+        # timeout, and exclusions. The label is TheRock's quick tier, not the
+        # requested one.
+        source = rocm_root / "share" / "hip" / "catch_tests"
+        if not (source / "CTestTestfile.cmake").is_file():
+            return None
+        command = [
+            "ctest",
+            "--test-dir",
+            str(source),
+            "--output-on-failure",
+            "--timeout",
+            str(HIP_TESTS_TIMEOUT_SECONDS),
+            "-L",
+            "smoke",
+            "--exclude-regex",
+            "|".join(HIP_TESTS_IGNORE),
+        ]
+        tests = [_quick_test("hip-tests-smoke-ctest", command)]
+        return {"component": name, "directory": source, "tests": tests}
     if name == "hipfile":
         # hipFile's CTest tree discovers its GoogleTest cases at run time through
         # an include()'d CMake script, so the line parser finds no tests. Run the
@@ -564,6 +600,16 @@ def component_env(rocm_root: Path, component: str, base: dict) -> dict:
     Only the three profiler components get extras, so other components (and
     the hipRAND sweep) keep the plain ROCM_PATH/PATH/LD_LIBRARY_PATH setup.
     """
+    if component == "hip-tests":
+        # TheRock's test_hiptests.py sets these before running the Catch tests.
+        env = dict(base)
+        env["ROCM_PATH"] = str(rocm_root)
+        env["THEROCK_BIN_DIR"] = str(rocm_root / "bin")
+        env["THEROCK_REQUIRE_HIP_YAML_ENTRIES"] = "1"
+        env["DEBUG_HIP_GRAPH_MIN_OVERLAP"] = "0"
+        existing = env.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = ":".join(filter(None, [str(rocm_root / "lib"), existing]))
+        return env
     if component.startswith("rocshmem"):
         # TheRock's rocshmem runner adds the install lib and the bundled sysdeps
         # lib to LD_LIBRARY_PATH, so rocshmem_info can load its ROCm libraries.

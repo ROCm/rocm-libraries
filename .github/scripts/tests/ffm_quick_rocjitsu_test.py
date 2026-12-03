@@ -336,6 +336,38 @@ class ParseInstalledCTestTest(unittest.TestCase):
             )
         )
 
+    def test_named_hip_tests_runs_smoke_ctest_with_exclusions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            catch = root / "share" / "hip" / "catch_tests"
+            catch.mkdir(parents=True)
+            (catch / "CTestTestfile.cmake").write_text(
+                "include(script/Foo-abc_include.cmake)\n", encoding="utf-8"
+            )
+            found = sweep.discover(root, label="^quick$", components=["hip-tests"])
+            self.assertEqual([item["component"] for item in found], ["hip-tests"])
+            self.assertEqual(found[0]["directory"], catch)
+            command = found[0]["tests"][0]["command"]
+            self.assertEqual(command[:2], ["ctest", "--test-dir"])
+            self.assertIn("smoke", command)
+            self.assertNotIn("^quick$", command)
+            self.assertEqual(
+                command[command.index("--timeout") + 1],
+                str(sweep.HIP_TESTS_TIMEOUT_SECONDS),
+            )
+            exclude = command[command.index("--exclude-regex") + 1]
+            self.assertIn("Unit_NonHost_Printf_loop", exclude)
+            self.assertIn("Unit_hip_linker_spirv_input", exclude)
+
+    def test_hip_tests_env_matches_therock_runner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = sweep.component_env(root, "hip-tests", {"LD_LIBRARY_PATH": "/opt/x"})
+            self.assertEqual(env["THEROCK_REQUIRE_HIP_YAML_ENTRIES"], "1")
+            self.assertEqual(env["DEBUG_HIP_GRAPH_MIN_OVERLAP"], "0")
+            self.assertEqual(env["ROCM_PATH"], str(root))
+            self.assertEqual(env["LD_LIBRARY_PATH"], f"{root / 'lib'}:/opt/x")
+
     def test_named_rccl_runs_perf_binaries_and_skips_unit_tests(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
