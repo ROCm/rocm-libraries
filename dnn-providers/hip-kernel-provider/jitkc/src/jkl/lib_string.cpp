@@ -261,7 +261,14 @@ std::string formatHexFloat(const std::string& form, double v)
     std::string body;
     if(std::isinf(v) || std::isnan(v))
     {
-        body = std::isinf(v) ? (upper ? "INF" : "inf") : (upper ? "NAN" : "nan");
+        if(std::isinf(v))
+        {
+            body = upper ? "INF" : "inf";
+        }
+        else
+        {
+            body = upper ? "NAN" : "nan";
+        }
         zero = false;
     }
     else
@@ -270,7 +277,11 @@ std::string formatHexFloat(const std::string& form, double v)
         const int biased = static_cast<int>((bits >> 52) & 0x7ff);
         uint64_t frac = bits & ((uint64_t{1} << 52) - 1);
         uint64_t lead = biased == 0 ? 0 : 1;
-        const int exp = biased == 0 ? (frac == 0 ? 0 : -1022) : biased - 1023;
+        int exp = biased - 1023;
+        if(biased == 0)
+        {
+            exp = frac == 0 ? 0 : -1022;
+        }
         int digits = 13;
         if(prec >= 0 && prec < 13)
         {
@@ -381,7 +392,6 @@ void addQuoted(jkl_State* l, std::string& b, int arg)
     }
     case JKL_TNUMBER:
     {
-        std::array<char, 64> buf{};
         if(jkl_isinteger(l, arg) == 0)
         {
             const jkl_Number n = jkl_tonumber(l, arg);

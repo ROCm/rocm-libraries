@@ -113,11 +113,12 @@ std::string libraryBuildId(const void* symbol)
 {
 #if defined(_WIN32)
     HMODULE m = nullptr;
-    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
-                               | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           reinterpret_cast<LPCWSTR>(symbol),
-                           &m)
-       || !m)
+    if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                              | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          reinterpret_cast<LPCWSTR>(symbol),
+                          &m)
+           == FALSE
+       || m == nullptr)
     {
         return "unknown";
     }
@@ -252,7 +253,7 @@ const void* comgrAddress()
         const DWORD n = std::min<DWORD>(need / sizeof(HMODULE), static_cast<DWORD>(mods.size()));
         for(DWORD i = 0; i < n; ++i)
         {
-            if(const FARPROC p = GetProcAddress(mods[i], "amd_comgr_get_version"))
+            if(FARPROC p = GetProcAddress(mods[i], "amd_comgr_get_version"))
             {
                 return reinterpret_cast<const void*>(p);
             }

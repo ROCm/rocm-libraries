@@ -79,7 +79,7 @@ inline fs::path selfExe()
     std::wstring buf(32768, L'\0');
     const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
     buf.resize(n);
-    return fs::path(buf);
+    return {buf};
 #else
     return fs::read_symlink("/proc/self/exe");
 #endif
@@ -200,7 +200,9 @@ public:
     {
         const fs::path self = selfExe();
 #if defined(_WIN32)
-        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+        SECURITY_ATTRIBUTES sa{.nLength = sizeof(SECURITY_ATTRIBUTES),
+                               .lpSecurityDescriptor = nullptr,
+                               .bInheritHandle = TRUE};
         HANDLE w = nullptr;
         if(CreatePipe(&_read, &w, &sa, 0) == FALSE)
         {
@@ -214,7 +216,7 @@ public:
             // test arguments: no quotes or trailing backslashes
             cmd += L" \"";
             cmd += fs::path(a).wstring();
-            cmd += L"\"";
+            cmd += L'"';
         }
         STARTUPINFOW si{};
         si.cb = sizeof(si);
@@ -358,7 +360,9 @@ public:
     LeakProbe()
     {
 #if defined(_WIN32)
-        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+        SECURITY_ATTRIBUTES sa{.nLength = sizeof(SECURITY_ATTRIBUTES),
+                               .lpSecurityDescriptor = nullptr,
+                               .bInheritHandle = TRUE};
         _leak = CreateEventW(&sa, TRUE, FALSE, nullptr); // inheritable
         DuplicateHandle(GetCurrentProcess(),
                         GetStdHandle(STD_ERROR_HANDLE),

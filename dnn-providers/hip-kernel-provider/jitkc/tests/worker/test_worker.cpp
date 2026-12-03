@@ -1111,7 +1111,7 @@ int testFds()
 {
 #if defined(_WIN32)
     std::printf("== fds\n");
-    tp::LeakProbe probe; // opened before the worker starts
+    const tp::LeakProbe probe; // opened before the worker starts
     jitkcContext_t* ctx = makeCtx({});
     const Res r = compileDesc(ctx, desc("vadd/vadd.jitkcd.json"), "gfx1151");
     CHECK(r.st == JITKC_STATUS_SUCCESS, "compile: %s", r.diag.c_str());

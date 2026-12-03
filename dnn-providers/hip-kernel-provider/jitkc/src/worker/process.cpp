@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -846,7 +847,7 @@ std::wstring quoteArg(const std::wstring& a)
     // CommandLineToArgvW quoting: backslashes double only before a quote.
     std::wstring q = L"\"";
     size_t slashes = 0;
-    for(wchar_t c : a)
+    for(const wchar_t c : a)
     {
         if(c == L'\\')
         {
@@ -877,9 +878,9 @@ ExitStatus fromExitCode(DWORD code, bool killed)
     s.killedByHost = killed || code == KILLED_BY_HOST_CODE;
     // abort(): the MSVC runtime exits with 3, unless an LLVM in the process has installed its SIGABRT
     // handler (sys::DisableSystemDialogsOnCrash), which traps instead: STATUS_BREAKPOINT.
-    constexpr DWORD kStatusBreakpoint = 0x80000003u;
-    s.abort = code == 3 || code == kStatusBreakpoint;
-    const bool exception = code >= 0xC0000000u || code == kStatusBreakpoint;
+    constexpr DWORD BREAKPOINT_EXCEPTION_CODE = 0x80000003u;
+    s.abort = code == 3 || code == BREAKPOINT_EXCEPTION_CODE;
+    const bool exception = code >= 0xC0000000u || code == BREAKPOINT_EXCEPTION_CODE;
     std::array<char, 64> buf{};
     if(exception)
     {
@@ -913,15 +914,15 @@ public:
             reap(std::chrono::milliseconds(1000));
         }
         closeChannel();
-        if(_event)
+        if(_event != nullptr)
         {
             CloseHandle(_event);
         }
-        if(_process)
+        if(_process != nullptr)
         {
             CloseHandle(_process);
         }
-        if(_job)
+        if(_job != nullptr)
         {
             CloseHandle(_job); // KILL_ON_JOB_CLOSE ends anything still running
         }
@@ -969,7 +970,7 @@ private:
     // One request or reply at a time (the pool never shares a worker), so one event serves both directions.
     Io transfer(bool writing, uint8_t* p, size_t n, Clock::time_point deadline)
     {
-        if(!_channel || !_event)
+        if(_channel == nullptr || _event == nullptr)
         {
             return Io::CLOSED;
         }
@@ -982,7 +983,7 @@ private:
             DWORD done = 0;
             const BOOL ok = writing ? WriteFile(_channel, p, chunk, nullptr, &ov)
                                     : ReadFile(_channel, p, chunk, nullptr, &ov);
-            if(!ok && GetLastError() != ERROR_IO_PENDING)
+            if(ok == FALSE && GetLastError() != ERROR_IO_PENDING)
             {
                 const DWORD e = GetLastError();
                 return (e == ERROR_BROKEN_PIPE || e == ERROR_NO_DATA
@@ -997,7 +998,7 @@ private:
                 GetOverlappedResult(_channel, &ov, &done, TRUE);
                 return Io::TIMEOUT;
             }
-            if(!GetOverlappedResult(_channel, &ov, &done, FALSE))
+            if(GetOverlappedResult(_channel, &ov, &done, FALSE) == FALSE)
             {
                 const DWORD e = GetLastError();
                 return (e == ERROR_BROKEN_PIPE || e == ERROR_NO_DATA
@@ -1025,7 +1026,7 @@ private:
     }
     void closeChannel()
     {
-        if(_channel)
+        if(_channel != nullptr)
         {
             CloseHandle(_channel);
         }
@@ -1100,7 +1101,7 @@ std::vector<std::string> workerEnvironment()
     std::vector<std::string> host;
     if(wchar_t* block = GetEnvironmentStringsW())
     {
-        for(const wchar_t* e = block; *e; e += wcslen(e) + 1)
+        for(const wchar_t* e = block; *e != L'\0'; e += wcslen(e) + 1)
         {
             host.push_back(toUtf8(e, wcslen(e)));
         }
@@ -1111,9 +1112,9 @@ std::vector<std::string> workerEnvironment()
 
 std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
 {
-    static volatile LONG counter = 0;
+    static volatile LONG s_counter = 0;
     const std::wstring name = L"\\\\.\\pipe\\jitkc-worker-" + std::to_wstring(GetCurrentProcessId())
-                              + L"-" + std::to_wstring(InterlockedIncrement(&counter)) + L"-"
+                              + L"-" + std::to_wstring(InterlockedIncrement(&s_counter)) + L"-"
                               + std::to_wstring(GetTickCount64());
     // The channel: one duplex byte pipe. The host end is overlapped (deadlines) and never inheritable;
     // the worker's end is synchronous and inheritable, and it, NUL (stdin) and the host's stderr
@@ -1128,7 +1129,9 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
         1 << 16,
         0,
         nullptr);
-    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    SECURITY_ATTRIBUTES sa{.nLength = sizeof(SECURITY_ATTRIBUTES),
+                           .lpSecurityDescriptor = nullptr,
+                           .bInheritHandle = TRUE};
     HANDLE childEnd = hostEnd != INVALID_HANDLE_VALUE ? CreateFileW(name.c_str(),
                                                                     GENERIC_READ | GENERIC_WRITE,
                                                                     0,
@@ -1146,7 +1149,7 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
                              nullptr);
     HANDLE childErr = nullptr;
     HANDLE stdErr = GetStdHandle(STD_ERROR_HANDLE);
-    if(stdErr && stdErr != INVALID_HANDLE_VALUE)
+    if(stdErr != nullptr && stdErr != INVALID_HANDLE_VALUE)
     {
         DuplicateHandle(GetCurrentProcess(),
                         stdErr,
@@ -1167,11 +1170,11 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
                 CloseHandle(h);
             }
         }
-        if(childErr)
+        if(childErr != nullptr)
         {
             CloseHandle(childErr);
         }
-        if(attrs)
+        if(attrs != nullptr)
         {
             DeleteProcThreadAttributeList(attrs);
             HeapFree(GetProcessHeap(), 0, attrs);
@@ -1182,16 +1185,16 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
             {
                 CloseHandle(hostEnd);
             }
-            if(job)
+            if(job != nullptr)
             {
                 CloseHandle(job);
             }
-            if(pi.hProcess)
+            if(pi.hProcess != nullptr)
             {
                 TerminateProcess(pi.hProcess, KILLED_BY_HOST_CODE);
                 CloseHandle(pi.hProcess);
             }
-            if(pi.hThread)
+            if(pi.hThread != nullptr)
             {
                 CloseHandle(pi.hThread);
             }
@@ -1208,9 +1211,9 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
         // The worker's end is connected already (it opened the only instance); confirm it on the host end.
         OVERLAPPED ov{};
         ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        const BOOL ok = ov.hEvent && ConnectNamedPipe(hostEnd, &ov);
+        const bool ok = ov.hEvent != nullptr && ConnectNamedPipe(hostEnd, &ov) != FALSE;
         const DWORD e = ok ? ERROR_PIPE_CONNECTED : GetLastError();
-        if(ov.hEvent)
+        if(ov.hEvent != nullptr)
         {
             CloseHandle(ov.hEvent);
         }
@@ -1229,12 +1232,13 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
     li.BasicLimitInformation.LimitFlags
         = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
-    if(opts.memoryCapBytes)
+    if(opts.memoryCapBytes != 0)
     {
         li.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
         li.ProcessMemoryLimit = static_cast<SIZE_T>(opts.memoryCapBytes);
     }
-    if(!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof(li)))
+    if(job == nullptr
+       || SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof(li)) == FALSE)
     {
         err = lastError("CreateJobObjectW/SetInformationJobObject");
         cleanup(true);
@@ -1246,15 +1250,16 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
     attrs = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(HeapAlloc(GetProcessHeap(), 0, size));
     // Each handle once (the list rejects duplicates).
     std::array<HANDLE, 3> inherit = {childEnd, nul, childErr};
-    const DWORD inheritCount = childErr ? 3 : 2;
-    if(!attrs || !InitializeProcThreadAttributeList(attrs, 1, 0, &size)
-       || !UpdateProcThreadAttribute(attrs,
-                                     0,
-                                     PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                     inherit.data(),
-                                     inheritCount * sizeof(HANDLE),
-                                     nullptr,
-                                     nullptr))
+    const DWORD inheritCount = childErr != nullptr ? 3 : 2;
+    if(attrs == nullptr || InitializeProcThreadAttributeList(attrs, 1, 0, &size) == FALSE
+       || UpdateProcThreadAttribute(attrs,
+                                    0,
+                                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                    static_cast<void*>(inherit.data()),
+                                    inheritCount * sizeof(HANDLE),
+                                    nullptr,
+                                    nullptr)
+              == FALSE)
     {
         err = lastError("InitializeProcThreadAttributeList");
         cleanup(true);
@@ -1264,8 +1269,9 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
     si.StartupInfo.cb = sizeof(si);
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     si.StartupInfo.hStdInput = nul;
-    si.StartupInfo.hStdOutput = childErr ? childErr : nul; // stray output goes to the log
-    si.StartupInfo.hStdError = childErr ? childErr : nul;
+    si.StartupInfo.hStdOutput
+        = childErr != nullptr ? childErr : nul; // stray output goes to the log
+    si.StartupInfo.hStdError = childErr != nullptr ? childErr : nul;
     si.lpAttributeList = attrs;
 
     // The environment block: UTF-16 NAME=value strings, sorted, double-NUL terminated.
@@ -1285,24 +1291,25 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
     std::wstring cmd = quoteArg(exe) + L" --channel="
                        + std::to_wstring(reinterpret_cast<uintptr_t>(childEnd)) + L" --memory-cap="
                        + std::to_wstring(opts.memoryCapBytes);
-    if(!CreateProcessW(exe.c_str(),
-                       cmd.data(),
-                       nullptr,
-                       nullptr,
-                       TRUE,
-                       CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW
-                           | CREATE_UNICODE_ENVIRONMENT,
-                       envBlock.data(),
-                       nullptr,
-                       &si.StartupInfo,
-                       &pi))
+    if(CreateProcessW(exe.c_str(),
+                      cmd.data(),
+                      nullptr,
+                      nullptr,
+                      TRUE,
+                      CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW
+                          | CREATE_UNICODE_ENVIRONMENT,
+                      envBlock.data(),
+                      nullptr,
+                      &si.StartupInfo,
+                      &pi)
+       == FALSE)
     {
         err = lastError("CreateProcessW");
         cleanup(true);
         return nullptr;
     }
     // Into the job before it runs a single instruction.
-    if(!AssignProcessToJobObject(job, pi.hProcess))
+    if(AssignProcessToJobObject(job, pi.hProcess) == FALSE)
     {
         err = lastError("AssignProcessToJobObject");
         cleanup(true);
@@ -1320,10 +1327,11 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
 std::filesystem::path moduleDirectory()
 {
     HMODULE h = nullptr;
-    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
-                               | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           reinterpret_cast<LPCWSTR>(&moduleDirectory),
-                           &h))
+    if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                              | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          reinterpret_cast<LPCWSTR>(&moduleDirectory),
+                          &h)
+       == FALSE)
     {
         return {};
     }
@@ -1422,7 +1430,7 @@ std::vector<std::string> delayImportedDlls()
 {
     std::vector<std::string> out;
     const auto* base = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
-    if(!base)
+    if(base == nullptr)
     {
         return out;
     }
@@ -1439,13 +1447,13 @@ std::vector<std::string> delayImportedDlls()
     }
     const IMAGE_DATA_DIRECTORY& dir
         = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
-    if(!dir.VirtualAddress || !dir.Size)
+    if(dir.VirtualAddress == 0 || dir.Size == 0)
     {
         return out;
     }
     for(const auto* d
         = reinterpret_cast<const IMAGE_DELAYLOAD_DESCRIPTOR*>(base + dir.VirtualAddress);
-        d->DllNameRVA;
+        d->DllNameRVA != 0;
         ++d)
     {
         out.push_back(upper(reinterpret_cast<const char*>(base + d->DllNameRVA)));
@@ -1467,7 +1475,7 @@ std::string loadWorkerLibraries(const char* names)
     {
         AddDllDirectory(d.wstring().c_str());
     }
-    const std::string list = names ? names : "";
+    const std::string list = names != nullptr ? names : "";
     size_t start = 0;
     while(start < list.size())
     {
@@ -1478,7 +1486,7 @@ std::string loadWorkerLibraries(const char* names)
         }
         const std::string dll = list.substr(start, semi - start);
         start = semi + 1;
-        if(dll.empty() || std::find(imported.begin(), imported.end(), upper(dll)) == imported.end())
+        if(dll.empty() || std::ranges::find(imported, upper(dll)) == imported.end())
         {
             continue;
         }
@@ -1495,7 +1503,8 @@ std::string loadWorkerLibraries(const char* names)
             if(LoadLibraryExW(full.wstring().c_str(),
                               nullptr,
                               LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
-                                  | LOAD_LIBRARY_SEARCH_USER_DIRS))
+                                  | LOAD_LIBRARY_SEARCH_USER_DIRS)
+               != nullptr)
             {
                 loaded = true;
                 break;
@@ -1526,11 +1535,11 @@ void workerSetup(const WorkerArgs& args)
     // Handles: the host passed exactly the channel, NUL and stderr (PROC_THREAD_ATTRIBUTE_HANDLE_LIST).
     // Host death: the Job Object's kill-on-close. Memory cap: the job (Windows has no per-process
     // self-limit).
-    gChannel = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(args.channel));
+    gChannel = std::bit_cast<HANDLE>(static_cast<uintptr_t>(args.channel));
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     // stdout is the log (the host already made it stderr; this covers a worker started otherwise).
     HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
-    if(err && err != INVALID_HANDLE_VALUE)
+    if(err != nullptr && err != INVALID_HANDLE_VALUE)
     {
         SetStdHandle(STD_OUTPUT_HANDLE, err);
     }
@@ -1546,8 +1555,8 @@ bool readChannel(uint8_t* p, size_t n)
     while(n > 0)
     {
         DWORD got = 0;
-        if(!ReadFile(
-               gChannel, p, n > (1u << 30) ? (1u << 30) : static_cast<DWORD>(n), &got, nullptr)
+        if(ReadFile(gChannel, p, n > (1u << 30) ? (1u << 30) : static_cast<DWORD>(n), &got, nullptr)
+               == FALSE
            || got == 0)
         {
             return false;
@@ -1563,8 +1572,9 @@ bool writeChannel(const uint8_t* p, size_t n)
     while(n > 0)
     {
         DWORD put = 0;
-        if(!WriteFile(
-               gChannel, p, n > (1u << 30) ? (1u << 30) : static_cast<DWORD>(n), &put, nullptr))
+        if(WriteFile(
+               gChannel, p, n > (1u << 30) ? (1u << 30) : static_cast<DWORD>(n), &put, nullptr)
+           == FALSE)
         {
             return false;
         }
