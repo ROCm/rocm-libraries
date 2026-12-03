@@ -129,13 +129,9 @@ target_compile_definitions(hip_kernel_provider_tests PRIVATE
     HKP_SELECTOR_DUMP_DIR="${CMAKE_BINARY_DIR}/selector_revisions")
 
 if(ENABLE_ASM_SDPA_ENGINE)
-    if(NOT HIPDNN_ENABLE_SDPA)
-        message(WARNING
-                "ENABLE_ASM_SDPA_ENGINE is ON but hipDNN was built with HIPDNN_ENABLE_SDPA=OFF. "
-                "Skipping SDPA unit tests. Rebuild hipDNN with -DHIPDNN_ENABLE_SDPA=ON to enable them.")
-    else()
-        add_subdirectory(engines/asm_sdpa_engine)
-    endif()
+    # Gates its SDPA graph tests on HIPDNN_ENABLE_SDPA itself; the kernel archive tests
+    # build either way.
+    add_subdirectory(engines/asm_sdpa_engine)
 endif()
 
 if(ENABLE_HIP_FLASH2_ENGINE)
