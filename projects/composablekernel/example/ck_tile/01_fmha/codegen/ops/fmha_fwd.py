@@ -129,7 +129,8 @@ using fmha_traits = {F_traits_wrapper_begin}ck_tile::TileFmhaTraits<{F_spad},
                                             {F_qscale},
                                             {F_occupancy},
                                             {F_skip},
-                                            {F_sink}>{F_traits_wrapper_end};
+                                            {F_sink},
+                                            {F_max_logits}>{F_traits_wrapper_end};
 
 using fmha_variant = ck_tile::ComposedAttention<{F_logits} * ck_tile::LOGITS_SOFT_CAP, CK_TILE_FMHA_FWD_FAST_EXP2>;
 
@@ -165,7 +166,7 @@ using fmha_kernel = {F_kernel}<fmha_pipeline, fmha_epilogue>;
 
 
 using trait = fmha_fwd_traits_<{F_hdim}, {F_dtype}, {F_mode},{F_bm0}, {F_bn0}, {F_bk0}, {F_bn1}, {F_bk1}, {F_bk0max}, {F_vlayout},
-                        {F_pipeline_enum}, {F_logits}, fmha_mask, {F_bias}, {F_lse}, {F_dropout}, {F_qscale}, {F_spad}, {F_skpad}, {F_dpad}, {F_dvpad}, {F_trload}, {F_skip}, {F_sink}, {F_occupancy}{F_packgqa}>;
+                        {F_pipeline_enum}, {F_logits}, fmha_mask, {F_bias}, {F_lse}, {F_dropout}, {F_qscale}, {F_spad}, {F_skpad}, {F_dpad}, {F_dvpad}, {F_trload}, {F_skip}, {F_sink}, {F_occupancy}, {F_max_logits}{F_packgqa}>;
 
 template<>
 float fmha_fwd_<trait, {F_arch.tag}>(const ck_tile::stream_config& s, fmha_fwd_args a)
@@ -293,9 +294,9 @@ FMHA_FWD_API_PER_HDIM_CASE = """{F_if}(t.hdim_q <= {F_hdim} && t.hdim_v <= {F_hd
 }}
 """
 
-FMHA_FWD_TRAIT_TYPE = """fmha_fwd_traits_<{F_hdim}, {F_dtype}, {F_mode}, {F_bm0}, {F_bn0}, {F_bk0}, {F_bn1}, {F_bk1}, {F_bk0max}, {F_vlayout}, {F_pipeline_enum}, {F_logits}, {F_mask}, {F_bias}, {F_lse}, {F_dropout}, {F_qscale}, {F_spad}, {F_skpad}, {F_dpad}, {F_dvpad}, {F_trload}, {F_skip}, {F_sink}, {F_occupancy}{F_packgqa}>"""
+FMHA_FWD_TRAIT_TYPE = """fmha_fwd_traits_<{F_hdim}, {F_dtype}, {F_mode}, {F_bm0}, {F_bn0}, {F_bk0}, {F_bn1}, {F_bk1}, {F_bk0max}, {F_vlayout}, {F_pipeline_enum}, {F_logits}, {F_mask}, {F_bias}, {F_lse}, {F_dropout}, {F_qscale}, {F_spad}, {F_skpad}, {F_dpad}, {F_dvpad}, {F_trload}, {F_skip}, {F_sink}, {F_occupancy}, {F_max_logits}{F_packgqa}>"""
 
-FMHA_FWD_API_INNER_DISPATCH = """{F_if}((t.is_group_mode == {F_mode}) && (t.is_v_rowmajor == {F_vlayout}) && (t.has_logits_soft_cap == {F_logits}) && ({F_mask_check}) && (t.bias_type == {F_bias_check}) && (t.has_lse == {F_lse})  && (t.has_dropout == {F_dropout}) && (t.qscale_type == {F_qscale_check}) && ({F_skip_check}) &&(t.has_sink == {F_sink}) &&
+FMHA_FWD_API_INNER_DISPATCH = """{F_if}((t.is_group_mode == {F_mode}) && (t.is_v_rowmajor == {F_vlayout}) && (t.has_logits_soft_cap == {F_logits}) && ({F_mask_check}) && (t.bias_type == {F_bias_check}) && (t.has_lse == {F_lse})  && (t.has_dropout == {F_dropout}) && (t.qscale_type == {F_qscale_check}) && ({F_skip_check}) &&(t.has_sink == {F_sink}) && ((a.max_logits_ptr != nullptr) == {F_max_logits}) &&
         ({F_scheck}) && ({F_seqtune}) && ({F_skcheck}) && ({F_dcheck}) && ({F_dvcheck}) && ({F_constraint})) {{
     using trait_ = {F_trait_type};
     return fmha_fwd_<trait_, {F_arch.tag}>(s, a);
@@ -376,6 +377,7 @@ class FmhaFwdApiTrait:
     occupancy: int = -1
     constraint: CppConstraint = field(default_factory=lambda: CppConstraint())
     packgqa: str = "f"
+    max_logits: str = "f"  # also store the max logits
 
     @property
     def name(self) -> str:
@@ -550,6 +552,7 @@ class FmhaFwdPipeline:
     F_use_double_kv_lds_buffer: str = "f"  # true/false
     F_progressive_ds_load_k: str = "f"  # true/false
     F_packgqa: str = "f"  # true/false
+    F_max_logits: str = "f"  # t/f, also store the max logits next to the LSE
 
     @property
     def name(self) -> str:
@@ -637,6 +640,8 @@ class FmhaFwdPipeline:
             n += "_sink"
         else:
             n += "_nsink"
+        if self.F_max_logits == "t":
+            n += "_maxl"
 
         return n
 
@@ -665,6 +670,7 @@ def api_trait_fmt_args(arch, dtype, hdim, trait: FmhaFwdApiTrait, max_bm0: int) 
         F_qscale_check=QSCALE_CHECK_MAP[trait.qscale],
         F_qscale=QSCALE_MAP[trait.qscale],
         F_sink=BOOL_MAP[trait.sink],
+        F_max_logits=BOOL_MAP[trait.max_logits],
         F_scheck=trait.scheck,
         F_seqtune=trait.seqtune(max_bm0),
         F_skcheck=trait.skcheck,
@@ -1011,6 +1017,7 @@ class FmhaFwdKernel:
                 "ck_tile::TileFmhaMergeHeadsTraits<" if is_packgqa else ""
             ),
             F_traits_wrapper_end=">" if is_packgqa else "",
+            F_max_logits=BOOL_MAP[self.F_pipeline.F_max_logits],
             F_epilogue=self._get_epilogue_decl(),
         )
         if emits_kvscale_align(self.F_pipeline.tag, self.F_pipeline.F_qscale):
@@ -1061,6 +1068,7 @@ class FmhaFwdKernel:
             occupancy=int(self.F_tile.F_occupancy),
             constraint=self.F_tile.F_constraint & self._pipeline_constraint(),
             packgqa=self.F_pipeline.F_packgqa,
+            max_logits=self.F_pipeline.F_max_logits,
         )
 
     def _pipeline_constraint(self) -> CppConstraint:
@@ -1959,6 +1967,9 @@ GFX125_QR_TDM_BM0_CROSSOVER_MAX_SEQLEN_Q = {
     (192, 128): 128,
 }
 
+# Measured M64 preference for dropout.
+GFX125_QR_TDM_DROPOUT_M64_DIMS = {(64, 64), (128, 128)}
+
 # Paired gfx1250 measurements favor N128 for long K within one Q-workgroup
 # wave. Above one wave, its larger LDS/register footprint can regress.
 # This is a tuning threshold shared by the gfx125 family, not an ISA restriction.
@@ -1981,9 +1992,10 @@ GFX125_QR_TDM_PINGPONG_RANGE = (
 
 
 def _gfx125_qr_tdm_crossover_constraint(hdim):
-    return CppConstraint(
-        f"a.max_seqlen_q < {GFX125_QR_TDM_BM0_CROSSOVER_MAX_SEQLEN_Q[hdim]}"
-    )
+    condition = f"a.max_seqlen_q < {GFX125_QR_TDM_BM0_CROSSOVER_MAX_SEQLEN_Q[hdim]}"
+    if hdim in GFX125_QR_TDM_DROPOUT_M64_DIMS:
+        condition += " || t.has_dropout"
+    return CppConstraint(condition)
 
 
 def _validate_qr_tdm_bm0_crossover_pairs(tile_dict):
@@ -2319,10 +2331,24 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 return kernel_ctx.pipeline.tag == owner
             return kernel_ctx.pipeline.tag not in cls._PIPELINES_WITH_OWN_TILES
 
+        def check_causal_lse_tile(
+            problem_ctx: ProblemContext, kernel_ctx: KernelContext
+        ) -> bool:
+            p = kernel_ctx.pipeline
+            if (
+                (problem_ctx.hdim, problem_ctx.hdim_v) == (64, 64)
+                and kernel_ctx.mask_impl == "simplified"
+                and p.tag == "qr_tdm"
+            ):
+                if p.F_mask == "causal" and p.F_lse == "t":
+                    return kernel_ctx.tile.F_bm0 == 64
+            return True
+
         rules.extend(
             [
                 check_gemm0_k,
                 check_tile_owner,
+                check_causal_lse_tile,
                 check_qr_tdm_fp8_sched_codegen_compatibility,
                 check_qr_tdm_sched_codegen_compatibility,
             ]
@@ -2332,12 +2358,10 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
     @classmethod
     def get_hdim_tile_size_dict(cls, dtype: str) -> Optional[dict]:
         if dtype in cls._DT_FP16_BF16:
-            # Short causal grids benefit from twice as many Q workgroups. Keep the
-            # d128 causal override while retaining develop's per-head-dim M64/M128
-            # crossover table for every other configuration.
+            # Short causal grids benefit from more Q workgroups.
             m64_d128_constraint = (
-                f"a.max_seqlen_q < {GFX125_QR_TDM_BM0_CROSSOVER_MAX_SEQLEN_Q[(128, 128)]}"
-                " || (!t.is_group_mode && t.is_v_rowmajor"
+                _gfx125_qr_tdm_crossover_constraint((128, 128)).bool_expr
+                + " || (!t.is_group_mode && t.is_v_rowmajor"
                 " && !t.has_logits_soft_cap && !t.has_dropout"
                 " && (t.mask_type == mask_enum::mask_top_left || t.mask_type == mask_enum::mask_bottom_right)"
                 " && a.window_size_left < 0 && a.window_size_right == 0"
@@ -2466,9 +2490,20 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                     ["f", "t"],
                     ["f", "t"],
                 ):
+                    if dropout == "t" and lse == "f":
+                        continue
+                    qr_features = logits == "t" or dropout == "t" or skip == "t"
+                    # Keep D512's existing feature scope.
+                    if qr_features and (hdim > 256 or hdim_v > 256):
+                        continue
                     mask_constraint = CppConstraint()
                     if mask_impl == "simplified" and mask == "causal":
-                        if bias != "no" or lse != "f" or sink != "f":
+                        if bias != "no" or sink != "f" or dropout != "f":
+                            continue
+                        # LSE uses this fast mask only for short D64 queries.
+                        if lse == "t" and (
+                            (hdim, hdim_v) != (64, 64) or logits != "f" or skip != "f"
+                        ):
                             continue
                         # Top-left/bottom-right also describe finite windows;
                         # the causal kernel has no lower-bound mask check.
@@ -2515,45 +2550,42 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                     pipelines.append(FmhaFwdPipeline("qr_tdm_sched", "row", "t", "t", head_pad, head_pad, "f", "no", lse, "f", qscale, mask, "f", "f", "f", F_constraint=sched_constraint))  # fmt: skip
 
         elif dtype in cls._DT_FP8_FP8BF16:
-            # no need dropout kernels. Alibi is held back: its near-one-hot P leaves a
+            # Neither LSE nor dropout is supported. Alibi is held back: its near-one-hot P leaves a
             # slope-dependent quantization bias the OUT gain check reads as a systematic error.
             if (hdim, hdim_v) in ((128, 128), (64, 64)):
-                for logits, qscale, mask, bias, lse, sink in itertools.product(
+                for logits, qscale, mask, bias, sink in itertools.product(
                     ["f"],
                     ["no", "pertensor", "perhead", "blockscale"],
                     get_mask_map(mask_impl).keys(),
                     ["no", "bias"],
                     ["f", "t"],
-                    ["f", "t"],
                 ):
-                    pipelines.append(FmhaFwdPipeline("qr_tdm", "row", "f", "f", "f", "f", logits, bias, lse, "f", qscale, mask, "f", "f", sink))  # fmt: skip
-                    pipelines.append(FmhaFwdPipeline("qr_tdm", "row", "f", "f", "t", "t", logits, bias, lse, "f", qscale, mask, "f", "f", sink))  # fmt: skip
-                    pipelines.append(FmhaFwdPipeline("qr_tdm", "row", "t", "t", "f", "f", logits, bias, lse, "f", qscale, mask, "f", "f", sink))  # fmt: skip
-                    pipelines.append(FmhaFwdPipeline("qr_tdm", "row", "t", "t", "t", "t", logits, bias, lse, "f", qscale, mask, "f", "f", sink))  # fmt: skip
+                    pipelines.append(FmhaFwdPipeline("qr_tdm", "row", "f", "f", "f", "f", logits, bias, "f", "f", qscale, mask, "f", "f", sink))  # fmt: skip
+                    pipelines.append(FmhaFwdPipeline("qr_tdm", "row", "f", "f", "t", "t", logits, bias, "f", "f", qscale, mask, "f", "f", sink))  # fmt: skip
+                    pipelines.append(FmhaFwdPipeline("qr_tdm", "row", "t", "t", "f", "f", logits, bias, "f", "f", qscale, mask, "f", "f", sink))  # fmt: skip
+                    pipelines.append(FmhaFwdPipeline("qr_tdm", "row", "t", "t", "t", "t", logits, bias, "f", "f", qscale, mask, "f", "f", sink))  # fmt: skip
 
             if (
                 dtype in cls._DT_QR_TDM_SCHED_FP8
                 and (hdim, hdim_v) in cls._QR_TDM_SCHED_FP8_TILES
             ):
                 # Packed GQA decode first: the one-wavefront tile, then the full tile.
-                for mask, lse, qscale, sink in itertools.product(
+                for mask, qscale, sink in itertools.product(
                     get_mask_map(mask_impl).keys(),
-                    ["f", "t"],
                     ["no", "pertensor", "perhead", "blockscale"],
                     ["f", "t"],
                 ):
                     sched_fp8_constraint = cls.qr_tdm_fp8_sched_constraint(hdim, hdim_v, qscale, sink)  # fmt: skip
-                    pipelines.append(FmhaFwdPipeline("qr_tdm_fp8_sched", "row", "t", "t", "f", "f", "f", "no", lse, "f", qscale, mask, "f", "f", sink, F_constraint=sched_fp8_constraint, F_packgqa="t"))  # fmt: skip
+                    pipelines.append(FmhaFwdPipeline("qr_tdm_fp8_sched", "row", "t", "t", "f", "f", "f", "no", "f", "f", qscale, mask, "f", "f", sink, F_constraint=sched_fp8_constraint, F_packgqa="t"))  # fmt: skip
                 # No alibi/dropout; bias runs one workgroup per CU. Dispatched ahead of qr_tdm.
-                for mask, lse, qscale, sink, bias in itertools.product(
+                for mask, qscale, sink, bias in itertools.product(
                     get_mask_map(mask_impl).keys(),
-                    ["f", "t"],
                     ["no", "pertensor", "perhead", "blockscale"],
                     ["f", "t"],
                     ["no", "bias"],
                 ):
                     sched_fp8_constraint = cls.qr_tdm_fp8_sched_constraint(hdim, hdim_v, qscale, sink)  # fmt: skip
-                    pipelines.append(FmhaFwdPipeline("qr_tdm_fp8_sched", "row", "t", "t", "f", "f", "f", bias, lse, "f", qscale, mask, "f", "f", sink, F_constraint=sched_fp8_constraint))  # fmt: skip
+                    pipelines.append(FmhaFwdPipeline("qr_tdm_fp8_sched", "row", "t", "t", "f", "f", "f", bias, "f", "f", qscale, mask, "f", "f", sink, F_constraint=sched_fp8_constraint))  # fmt: skip
 
             for logits, qscale, mask, bias in itertools.product(
                 ["f"], ["no", "pertensor"], get_mask_map(mask_impl).keys(), ["no"]
@@ -2564,16 +2596,16 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
             # MX only on the scheduled FP8 pipeline: no bias/dropout.
             if (hdim, hdim_v) in cls._QR_TDM_SCHED_FP8_TILES:
                 # Packed GQA decode first, as for FP8.
-                for mask, lse, sink in itertools.product(
-                    get_mask_map(mask_impl).keys(), ["f", "t"], ["f", "t"]
+                for mask, sink in itertools.product(
+                    get_mask_map(mask_impl).keys(), ["f", "t"]
                 ):
                     sched_fp8_constraint = cls.qr_tdm_fp8_sched_constraint(hdim, hdim_v, "mx", sink)  # fmt: skip
-                    pipelines.append(FmhaFwdPipeline("qr_tdm_fp8_sched", "row", "t", "t", "f", "f", "f", "no", lse, "f", "mx", mask, "f", "f", sink, F_constraint=sched_fp8_constraint, F_packgqa="t"))  # fmt: skip
-                for mask, lse, sink in itertools.product(
-                    get_mask_map(mask_impl).keys(), ["f", "t"], ["f", "t"]
+                    pipelines.append(FmhaFwdPipeline("qr_tdm_fp8_sched", "row", "t", "t", "f", "f", "f", "no", "f", "f", "mx", mask, "f", "f", sink, F_constraint=sched_fp8_constraint, F_packgqa="t"))  # fmt: skip
+                for mask, sink in itertools.product(
+                    get_mask_map(mask_impl).keys(), ["f", "t"]
                 ):
                     sched_fp8_constraint = cls.qr_tdm_fp8_sched_constraint(hdim, hdim_v, "mx", sink)  # fmt: skip
-                    pipelines.append(FmhaFwdPipeline("qr_tdm_fp8_sched", "row", "t", "t", "f", "f", "f", "no", lse, "f", "mx", mask, "f", "f", sink, F_constraint=sched_fp8_constraint))  # fmt: skip
+                    pipelines.append(FmhaFwdPipeline("qr_tdm_fp8_sched", "row", "t", "t", "f", "f", "f", "no", "f", "f", "mx", mask, "f", "f", sink, F_constraint=sched_fp8_constraint))  # fmt: skip
         return pipelines
 
 
@@ -3029,10 +3061,45 @@ def get_product(receipt: int) -> Product:
         return Product(name="Default", rule=fit)
 
 
+# Receipts and archs that also get instances storing the max logits next to the LSE, which the
+# dispatch selects when fmha_fwd_args::max_logits_ptr is set, and the pipelines that support it.
+MAX_LOGITS_RECEIPTS = (0, 700)
+MAX_LOGITS_ARCHS = ("gfx9", "gfx950")
+MAX_LOGITS_PIPELINES = ("qr", "qr_async", "qr_async_trload")
+
+
+def with_max_logits_variants(
+    pipelines: Iterable[FmhaFwdPipeline], receipt, arch: ArchTrait, hdim
+) -> List[FmhaFwdPipeline]:
+    pipelines = list(pipelines)
+    if receipt not in MAX_LOGITS_RECEIPTS or arch.name not in MAX_LOGITS_ARCHS:
+        return pipelines
+    return pipelines + [
+        replace(p, F_max_logits="t")
+        for p in pipelines
+        if p.tag in MAX_LOGITS_PIPELINES
+        # the hdim 256 body of qr_async_trload does not store the max logits
+        and not (p.tag == "qr_async_trload" and hdim == 256)
+        # required for correct max logits; the pipelines static_assert these
+        and p.F_lse == "t"
+        and p.F_bias == "no"
+        and p.F_qscale == "no"
+        and p.F_logits == "f"
+        # these don't change the scores; left out only to limit the instance count
+        and p.F_dropout == "f"
+        and p.F_skip == "f"
+        # the default receipt leaves out the sink twins
+        and (p.F_sink == "f" or receipt != 0)
+    ]
+
+
 def get_fwd_blobs(
     targets: List[str], kernel_filter: Optional[str], receipt, optdim_list, mask_impl
 ) -> Tuple[FmhaFwdApiPool, List[FmhaFwdKernel]]:
+    filters = kernel_filter.split("|") if kernel_filter else ["*"]
     gen = list()
+    generated_names = set()
+    padding_replacements = {}
     api_pool = FmhaFwdApiPool()
 
     factories = get_factories_for_targets(targets, get_factory)
@@ -3054,7 +3121,13 @@ def get_fwd_blobs(
                 )
 
             for tile, pipeline in itertools.product(
-                tiles, factory.get_pipelines(dtype, hdim, hdim_v, receipt, mask_impl)
+                tiles,
+                with_max_logits_variants(
+                    factory.get_pipelines(dtype, hdim, hdim_v, receipt, mask_impl),
+                    receipt,
+                    factory.arch,
+                    hdim,
+                ),
             ):
                 problem_ctx = ProblemContext(
                     dtype=dtype, mode=mode, hdim=hdim, hdim_v=hdim_v
@@ -3078,10 +3151,77 @@ def get_fwd_blobs(
                     continue
 
                 kernel = create_kernel(factory.arch, problem_ctx, kernel_ctx)
-                if kernel_filter and not fnmatch.fnmatch(kernel.name, kernel_filter):
+                if not any(
+                    fnmatch.fnmatch(kernel.name, pattern) for pattern in filters
+                ):
                     continue
-                api_pool.register_traits(kernel.api_trait())
+                if (
+                    factory is KernelComponentFactoryGfx125
+                    and (hdim, hdim_v) in GFX125_QR_TDM_DROPOUT_M64_DIMS
+                    and pipeline.tag == "qr_tdm"
+                    and pipeline.F_dropout == "t"
+                    and tile.F_bm0 == 128
+                ):
+                    # M64 covers this dropout tile; preserve explicit M128-only filters.
+                    m64 = replace(kernel, F_tile=replace(tile, F_bm0=64))
+                    if m64.filename in generated_names:
+                        continue
+                if (
+                    pipeline.tag == "qr_tdm_pingpong"
+                    and mode == "batch"
+                    and pipeline.F_bias != "bias"
+                    and pipeline.F_skpad == "t"
+                ):
+                    # skcheck allows K tails; skip only if the unpadded twin survived filtering.
+                    unpadded = replace(
+                        kernel,
+                        F_pipeline=replace(pipeline, F_spad="f", F_skpad="f"),
+                    )
+                    if unpadded.filename in generated_names:
+                        continue
+                if factory is KernelComponentFactoryGfx125:
+                    pads = None
+                    if (
+                        dtype in factory._DT_FP8_FP8BF16
+                        and pipeline.tag in ("qr", "qr_tdm")
+                        and not (mode == "group" and pipeline.F_qscale == "blockscale")
+                    ):
+                        # Scheduled FP8 handles ordinary exact heads. Reuse the
+                        # head-padded legacy fallback for Q64 scales and virtual
+                        # sinks; group block-scale keeps its faster specialization.
+                        pads = dict(F_dpad="t", F_dvpad="t")
+                        # D64 per-tensor/per-head scales also reuse the sequence-
+                        # padded twin; other scales and D128 keep faster variants.
+                        if pipeline.tag == "qr" or (
+                            hdim == 64 and pipeline.F_qscale in ("pertensor", "perhead")
+                        ):
+                            pads.update(F_spad="t", F_skpad="t")
+                    elif (
+                        dtype in factory._DT_FP16_BF16
+                        and pipeline.tag == "qr_tdm"
+                        and pipeline.F_dpad == pipeline.F_dvpad == "f"
+                        and min(hdim, hdim_v) < TDM_K0_MAX_SUBMAX_MAP[tile.F_bk0max]
+                    ):
+                        # D32 requires a positive multiple of 64; D192/V128
+                        # requires V to be a multiple of 192. Neither unpadded
+                        # trait can accept valid heads within its dispatch bucket.
+                        pads = dict(F_dpad="t", F_dvpad="t")
+                    if pads is not None:
+                        padded = replace(kernel, F_pipeline=replace(pipeline, **pads))
+                        if padded.filename != kernel.filename:
+                            padding_replacements[kernel.filename] = padded.filename
                 gen.append(kernel)
+                generated_names.add(kernel.filename)
+
+    # Resolve after generation: padded twins may occur later in the inventory.
+    # A receipt or explicit filter that excludes the twin retains the original.
+    gen = [
+        kernel
+        for kernel in gen
+        if padding_replacements.get(kernel.filename) not in generated_names
+    ]
+    for kernel in gen:
+        api_pool.register_traits(kernel.api_trait())
 
     return (api_pool, gen)
 
