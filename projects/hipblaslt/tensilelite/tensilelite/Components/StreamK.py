@@ -1948,6 +1948,14 @@ class StreamK(TileProcessingStrategy):
         #     align = max(align, self.ss.cfg.numVgprPerValuC*gwvw)
         # if int(ceil(self.ss.cfg.numVgprsPerDataPerVI * gwvw)) > 1:
         #     align = max(align, int(ceil(self.ss.cfg.numVgprsPerDataPerVI * gwvw)))
+        # The TDM staging of the partial tile keeps its LDS address VGPRs through every batch, so they are taken before
+        # the batch is sized from the free VGPRs, as the D store takes tdmStoreLdsBase: taken after, they leave no room
+        # for the last element of a batch that fills the free VGPRs, and the pool grows past the VGPR budget.
+        tdmStoreLds = None
+        if kernel.get("_TDMStoreWorkspace", False):
+            from .TDMStoreInst import tdmStorePartialsVgprs
+            tdmStoreLds = writer.vgprPool.checkOut(tdmStorePartialsVgprs(writer, kernel, gwvw, len(elements[edgeI])),
+                                                   "tdmStorePartials")
         numVgprAvailable = writer.vgprPool.availableBlock(ss.numVgprsPerElement, ss.align)
 
         # Grow the register pool if needed - we need enough regs for at least one element
@@ -2128,13 +2136,10 @@ class StreamK(TileProcessingStrategy):
                     self._skWsOffsetIncrement(writer, kernel), "SK_Partials_CLS")
 
             elementsEdge = elements[edgeI]
-            tdmStoreLds = None
-            if kernel.get("_TDMStoreWorkspace", False):
+            if tdmStoreLds is not None:
                 # Each wave stages its own part of the partial tile in LDS and stores it with one tensor_store_from_lds.
-                from .TDMStoreInst import emitTDMStorePartialsSetup, tdmStorePartialsVgprs
+                from .TDMStoreInst import emitTDMStorePartialsSetup
                 assert not useCLS and not edge, "the TDM block stages a partial tile outside a CompactLoopStore loop"
-                tdmStoreLds = writer.vgprPool.checkOut(tdmStorePartialsVgprs(writer, kernel, gwvw, len(elementsEdge)),
-                                                       "tdmStorePartials")
                 module.add(emitTDMStorePartialsSetup(writer, kernel, tdmStoreLds, gwvw, len(elementsEdge)))
             for batchIdx in range(clsBPB if useCLS else numBatches):
                 elementStartIdx = batchIdx * numElementsPerBatch
