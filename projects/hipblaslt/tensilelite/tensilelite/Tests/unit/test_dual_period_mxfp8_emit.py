@@ -686,14 +686,16 @@ def test_preloop_seeds_one_scale_epoch(dual_src):
         % wait)
 
 
-@pytest.fixture(scope="module")
-def streamk_kernel():
-    """The 8x4 kernel with StreamK, ready to simulate.
+@pytest.fixture(scope="module", params=[
+    _MI_8X4, (16, 16, 128, 1, 1, 6, 4, 2, 2), _MI_8X10], ids=["8x4", "6x4", "8x10"])
+def streamk_kernel(request):
+    """A dual-period kernel with StreamK, ready to simulate: the 8x4, the
+    6x4 whose entry scales are last read late in C1, and the balanced 8x10.
 
     StreamK lets a workgroup start part-way into K, so its completed-DepthU
     count and the global K parity can differ."""
     from mxfp8_scale_provenance import Kernel
-    res = _codegen_kernel(extra={"StreamK": 3})
+    res = _codegen_kernel(mi=request.param, extra={"StreamK": 3})
     assert res.err == 0, "kernel codegen failed (err=%s)" % res.err
     src = res.src
     if isinstance(src, (bytes, bytearray)):
