@@ -7844,12 +7844,13 @@ class Solution(collections.abc.Mapping):
              "_WaveTileContiguousA with LDSSegmentInterleave requires paired LDS buffers; "
              "unpaired fallback is not supported")
       return
-    # Likewise tight B rotation, which persistent MX kernels with shadow init reach unpaired.
+    # Tight B rotation needs paired LDS buffers. The other paths pair or reject above;
+    # persistent MX kernels with shadow init skip pairing (persistent_keeps_unpaired) and land here.
     if state["LDSSegmentBRotate"] and not _segAligned \
         and not state["LDSSegInterleaveOffsets"].get("pairedBuffers"):
       reject(state, printRejectionReason,
-             "LDSSegmentBRotate on a tight layout requires paired LDS buffers; "
-             "persistent MX kernels need ForceDisableShadowInit")
+             "LDSSegmentBRotate on a tight layout requires paired LDS buffers "
+             "(persistent MX kernels pair only with ForceDisableShadowInit)")
       return
     if state["LDSSegmentInterleave"] == 0 and not state["TDMSplit"]:
       state["LDSSegInterleaveOffsets"] = {}

@@ -586,7 +586,8 @@ def test_persistent_tight_brotate_needs_paired_buffers(derive, strategy, mx, sha
         assert sol["TileProcessingStrategy"] == strategy
         assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"] is True
     else:
-        assert "LDSSegmentBRotate on a tight layout requires paired LDS buffers" in out
+        assert ("LDSSegmentBRotate on a tight layout requires paired LDS buffers "
+                "(persistent MX kernels pair only with ForceDisableShadowInit)") in out
 
 
 @pytest.mark.parametrize("mode", [-1, 1])
