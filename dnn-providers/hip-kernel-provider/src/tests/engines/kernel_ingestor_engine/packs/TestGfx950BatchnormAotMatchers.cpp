@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -977,6 +978,8 @@ struct Shipped
 {
     std::unique_ptr<StateManager> manager; ///< null when the bundle is not staged
     std::vector<std::string> knobs;
+    std::set<std::string> primaries; ///< the kernels the engine offers as candidates (helper 0)
+    std::set<std::string> helpers; ///< the kernels only another instance's plan launches
 };
 
 /// @p engineName's shipped bundle in the gfx950 shard of the production tree this build
@@ -1007,6 +1010,15 @@ const Shipped& shipped(std::string_view engineName, std::string_view bundle)
             throw std::runtime_error("the staged gfx950 shard holds no " + std::string(engineName));
         }
         loaded.knobs = set->engine.knobs;
+        for(const auto& pack : set->packs)
+        {
+            for(const auto& kernel : pack.kernels)
+            {
+                (std::get<int64_t>(kernel.metadata.at("helper")) == 0 ? loaded.primaries
+                                                                      : loaded.helpers)
+                    .insert(kernel.name);
+            }
+        }
         const auto graphMatch = set->engine.graphMatchNativeSymbol;
         loaded.manager = makeStateManager<::Handle>(std::move(*set), graphMatch);
     }
@@ -1050,6 +1062,8 @@ void expectShippedBundleServesWhatTheAdapterServes(const PackSymbols& pack, std:
             EXPECT_EQ(std::get<std::string>(kernel->metadata.at("dtype")),
                       std::string(bn::nameOf(bn::DTYPE_NAMES, p.dtype)));
             EXPECT_EQ(std::get<int64_t>(kernel->metadata.at("helper")), 0) << kernel->name;
+            EXPECT_EQ(loaded.helpers.count(kernel->name), 0U)
+                << kernel->name << " is a helper offered as a candidate";
             std::vector<int64_t> tuple;
             for(const auto& knob : loaded.knobs)
             {
@@ -1104,6 +1118,105 @@ TEST(TestGfx950BatchnormAotCatalog, ShippedFwdTrainBundleServesWhatTheAdapterSer
 TEST(TestGfx950BatchnormAotCatalog, ShippedBwdBundleServesWhatTheAdapterServes)
 {
     expectShippedBundleServesWhatTheAdapterServes<BwdVectors>(BWD, "gfx950_batchnorm_bwd_aot");
+}
+
+/// Every primary instance of the shipped bundle serves some problem, found by walking a grid of
+/// shapes through the real state manager (a golden corpus is a sample, and an instance that no
+/// problem reaches is dead weight in the catalog), and no helper is ever offered as a candidate.
+void expectEveryPrimaryServesSomeProblem(const PackSymbols& pack,
+                                         std::string_view bundle,
+                                         bn::Op op)
+{
+    const auto& loaded = shipped(pack.engineName, bundle);
+    if(loaded.manager == nullptr)
+    {
+        GTEST_SKIP() << "this configuration packed no gfx950 production tree, so the shipped "
+                     << pack.engineName << " bundle is not staged beside this binary";
+    }
+    const ResidentCtas capacity(2048);
+    std::set<std::string> reached;
+    for(const auto layout : {bn::Layout::NCHW, bn::Layout::NHWC})
+    {
+        for(const auto dtype : {bn::Dtype::FP16, bn::Dtype::BF16, bn::Dtype::FP32})
+        {
+            for(const auto out : {bn::OutDtype::SAME, bn::OutDtype::FP32})
+            {
+                if(out == bn::OutDtype::FP32 && dtype == bn::Dtype::FP32)
+                {
+                    continue;
+                }
+                for(const int64_t n : {1, 2, 4, 8, 16, 32, 128})
+                {
+                    for(const int64_t c : {3, 5, 16, 40, 64, 80, 128, 256, 512, 1024})
+                    {
+                        for(const auto [h, w] :
+                            std::vector<std::pair<int64_t, int64_t>>{{1, 1},
+                                                                     {4, 4},
+                                                                     {7, 7},
+                                                                     {8, 8},
+                                                                     {1, 200},
+                                                                     {16, 16},
+                                                                     {20, 20},
+                                                                     {28, 28},
+                                                                     {50, 50},
+                                                                     {100, 100}})
+                        {
+                            bn::Problem p;
+                            p.op = op;
+                            p.layout = layout;
+                            p.dtype = dtype;
+                            p.outDtype = out;
+                            p.n = n;
+                            p.c = c;
+                            p.h = h;
+                            p.w = w;
+                            p.statForm = op == bn::Op::INFER ? bn::StatForm::INV_VAR
+                                                             : bn::StatForm::VAR_EPS;
+                            p.running = false;
+                            p.saved = op != bn::Op::BWD || (n % 2 == 0);
+                            if(!bn::problemRefusal(p).empty())
+                            {
+                                continue;
+                            }
+                            const auto fixture = fixtureOf(graphOf(p));
+                            for(const auto& kernel :
+                                loaded.manager->unsortedCatalog(fixture.context()).entries)
+                            {
+                                EXPECT_EQ(loaded.helpers.count(kernel->name), 0U)
+                                    << kernel->name << " is a helper offered as a candidate";
+                                reached.insert(kernel->name);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std::vector<std::string> unreached;
+    std::set_difference(loaded.primaries.begin(),
+                        loaded.primaries.end(),
+                        reached.begin(),
+                        reached.end(),
+                        std::back_inserter(unreached));
+    EXPECT_TRUE(unreached.empty()) << unreached.size() << " of " << loaded.primaries.size()
+                                   << " primary instance(s) serve no problem of the grid: "
+                                   << ::testing::PrintToString(unreached);
+}
+
+TEST(TestGfx950BatchnormAotCatalog, EveryShippedInferInstanceServesSomeProblem)
+{
+    expectEveryPrimaryServesSomeProblem(INFER, "gfx950_batchnorm_infer_aot", bn::Op::INFER);
+}
+
+TEST(TestGfx950BatchnormAotCatalog, EveryShippedFwdTrainInstanceServesSomeProblem)
+{
+    expectEveryPrimaryServesSomeProblem(
+        FWD_TRAIN, "gfx950_batchnorm_fwd_train_aot", bn::Op::FWD_TRAIN);
+}
+
+TEST(TestGfx950BatchnormAotCatalog, EveryShippedBwdInstanceServesSomeProblem)
+{
+    expectEveryPrimaryServesSomeProblem(BWD, "gfx950_batchnorm_bwd_aot", bn::Op::BWD);
 }
 #endif
 
