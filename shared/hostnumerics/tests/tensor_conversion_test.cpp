@@ -31,9 +31,8 @@ TEST(TensorCore, ConversionRejectsAnInvalidDestinationType) {
     const Tensor scalar(1.0f);
     EXPECT_THROW(scalar.copyConvertedTo(ScalarType::Count, truncateAndWrap), std::runtime_error);
     const Tensor empty(ScalarType::Int8, Shape{0});
-    EXPECT_THROW(
-        empty.copyConvertedTo(static_cast<ScalarType>(255), empty.layout(), truncateAndWrap),
-        std::runtime_error);
+    EXPECT_THROW(empty.copyConvertedTo(ScalarType::Count, empty.layout(), truncateAndWrap),
+                 std::runtime_error);
 }
 
 TEST(TensorCore, TensorConversions) {
