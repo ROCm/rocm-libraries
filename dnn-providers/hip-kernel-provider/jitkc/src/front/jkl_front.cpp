@@ -1852,6 +1852,76 @@ int bBlockOrder(jkl_State* l)
     return 0;
 }
 
+// "jitkc.break_ (at k.jitkc:12)": the exit op that ends a body, for diagnostics.
+std::string exitText(const Op* t)
+{
+    return std::string("jitkc.") + (t->kind == OpKind::BREAK ? "break_" : "continue_")
+           + (t->loc.empty() ? "" : " (at " + t->loc + ")");
+}
+
+// jitkc.if_ with an else body where one or both bodies end in jitkc.break_ / jitkc.continue_: such a body
+// returns nothing, and the other body's values (at top + 1 + nThen.., or top + 1..) give the results.
+int ifWithExit(jkl_State* l,
+               int top,
+               int nThen,
+               int nElse,
+               const Op* thenExit,
+               const Op* elseExit,
+               const std::string& bodies)
+{
+    for(int side = 0; side < 2; ++side)
+    {
+        const Op* t = (side != 0) ? elseExit : thenExit;
+        const int n = (side != 0) ? nElse : nThen;
+        if((t != nullptr) && n > 0)
+        {
+            return jklL_error(
+                l,
+                "jitkc.if_: the %s body ends in %s but also returns %d value(s); a body "
+                "that ends in break_ or continue_ returns nothing%s",
+                (side != 0) ? "else" : "then",
+                exitText(t).c_str(),
+                n,
+                bodies.c_str());
+        }
+    }
+    const int n = (thenExit != nullptr) ? nElse : nThen;
+    std::vector<Value*> vals(n);
+    for(int i = 0; i < n; ++i)
+    {
+        const int idx = top + 1 + i;
+        vals[i] = toValueOrNull(l, idx);
+        if(vals[i] == nullptr && jkl_isboolean(l, idx))
+        {
+            vals[i] = toValue(l, idx, nullptr);
+        }
+        if(vals[i] == nullptr)
+        {
+            return jklL_error(l,
+                              "jitkc.if_: result #%d is a %s, not a device value (the other body "
+                              "ends in %s and gives no type: use jitkc.const(T, v))%s",
+                              i + 1,
+                              jklL_typename(l, idx),
+                              exitText((thenExit != nullptr) ? thenExit : elseExit).c_str(),
+                              bodies.c_str());
+        }
+    }
+    jkl_settop(l, top);
+    const std::vector<Value*> none;
+    const std::vector<Value*> results = currentBuilder(l).endIf(
+        (thenExit != nullptr) ? none : vals, (thenExit != nullptr) ? vals : none);
+    if(!currentBuilder(l).ok())
+    {
+        return jklL_error(l, "%s%s", currentBuilder(l).error().c_str(), bodies.c_str());
+    }
+    jklL_checkstack(l, static_cast<int>(results.size()), "jitkc.if_: too many results");
+    for(Value* r : results)
+    {
+        pushValue(l, r);
+    }
+    return static_cast<int>(results.size());
+}
+
 // jitkc.if_(cond, then_fn [, else_fn])
 // local a, b = jitkc.if_(cond, function() return x, y end, function() return z, w end): an if with
 // results (scf.if, the counterpart of for_'s iter_args). Both bodies return the same number of values,
@@ -1884,6 +1954,9 @@ int bIf(jkl_State* l)
     jkl_pushvalue(l, 2);
     jkl_call(l, 0, JKL_MULTRET);
     const int nThen = jkl_gettop(l) - top;
+    // A body that ends in jitkc.break_ / jitkc.continue_ returns nothing; the other body's values give the
+    // results.
+    const Op* thenExit = currentBuilder(l).terminator();
     if(!hasElse)
     {
         for(int i = 1; i <= nThen; ++i)
@@ -1908,11 +1981,16 @@ int bIf(jkl_State* l)
     jkl_pushvalue(l, 3);
     jkl_call(l, 0, JKL_MULTRET);
     const int nElse = jkl_gettop(l) - top - nThen;
+    const Op* elseExit = currentBuilder(l).terminator();
     if(nThen == 0 && nElse == 0)
     {
         currentBuilder(l).endIf();
         checkBuilder(l);
         return 0;
+    }
+    if((thenExit != nullptr) || (elseExit != nullptr))
+    {
+        return ifWithExit(l, top, nThen, nElse, thenExit, elseExit, bodies());
     }
     if(nThen != nElse)
     {
@@ -2094,6 +2172,190 @@ int bFor(jkl_State* l)
         pushValue(l, r);
     }
     return static_cast<int>(results.size());
+}
+
+// "<file>:<first>-<last>" of the jkl function at idx, for diagnostics naming a loop's bodies.
+std::string fnLines(jkl_State* l, int idx)
+{
+    jkl_Debug ar;
+    jkl_pushvalue(l, idx);
+    jkl_getinfo(l, ">S", &ar);
+    return std::string(ar.short_src) + ":" + std::to_string(ar.linedefined) + "-"
+           + std::to_string(ar.lastlinedefined);
+}
+
+// jitkc.while_(cond_fn, body_fn): device loop, test at the top: cond_fn() returns an i1 (or a jkl boolean);
+// while it is true, body_fn() runs.
+// jitkc.while_({init1, ...}, cond_fn(c1, ...), body_fn(c1, ...) -> n1, ...) -> f1, ...: explicit
+//   loop-carried values (as MLIR's scf.while; for_'s iter_args): both functions get the current values, the body
+//   returns the next ones, and the call returns the values after the loop (the inits when it runs zero times,
+//   a jitkc.break_'s values when one leaves it). Each carried value is one header phi, created in the order of
+//   the init table. The condition function may build code; it runs once per test.
+int bWhile(jkl_State* l)
+{
+    const bool carriedForm = jkl_istable(l, 1);
+    const int condIdx = carriedForm ? 2 : 1;
+    const int bodyIdx = condIdx + 1;
+    if(!jkl_isfunction(l, condIdx) || !jkl_isfunction(l, bodyIdx))
+    {
+        return jklL_error(
+            l,
+            "jitkc.while_: expected (cond_fn, body_fn) or ({init...}, cond_fn, body_fn), "
+            "got a %s and a %s",
+            jklL_typename(l, condIdx),
+            jklL_typename(l, bodyIdx));
+    }
+    jkl_settop(l, bodyIdx);
+    std::vector<Value*> inits;
+    if(carriedForm)
+    {
+        const jkl_Integer n = jklL_len(l, 1);
+        if(n < 1 || n > 4096)
+        {
+            return jklL_error(
+                l,
+                "jitkc.while_: the init table must hold 1..4096 device values, got %d",
+                static_cast<int>(n));
+        }
+        for(jkl_Integer i = 1; i <= n; ++i)
+        {
+            jkl_geti(l, 1, i);
+            Value* x = toValueOrNull(l, -1);
+            if(x == nullptr)
+            {
+                return jklL_error(l,
+                                  "jitkc.while_: init #%d must be a device value (got %s; a number "
+                                  "has no type: use jitkc.const(T, n))",
+                                  static_cast<int>(i),
+                                  jklL_typename(l, -1));
+            }
+            jkl_pop(l, 1);
+            inits.push_back(x);
+        }
+    }
+    Builder& b = currentBuilder(l);
+    const std::vector<Value*> condArgs = b.beginWhile(inits);
+    checkBuilder(l);
+    const int top = jkl_gettop(l);
+    jklL_checkstack(
+        l, static_cast<int>(condArgs.size()) + 2, "jitkc.while_: too many carried values");
+    jkl_pushvalue(l, condIdx);
+    for(Value* c : condArgs)
+    {
+        pushValue(l, c);
+    }
+    jkl_call(l, static_cast<int>(condArgs.size()), JKL_MULTRET);
+    const int ncond = jkl_gettop(l) - top;
+    if(ncond != 1)
+    {
+        return jklL_error(l,
+                          "jitkc.while_: the condition must return exactly one value, an i1 device "
+                          "value (got %d) (loop condition: %s)",
+                          ncond,
+                          fnLines(l, condIdx).c_str());
+    }
+    Value* cond = jkl_isboolean(l, -1) ? toValue(l, -1, nullptr) : toValueOrNull(l, -1);
+    if(cond == nullptr)
+    {
+        return jklL_error(l,
+                          "jitkc.while_: the condition returned a %s, not an i1 device value (loop "
+                          "condition: %s)",
+                          jklL_typename(l, -1),
+                          fnLines(l, condIdx).c_str());
+    }
+    jkl_settop(l, top);
+    const std::vector<Value*> bodyArgs = b.beginWhileBody(cond);
+    if(!b.ok())
+    {
+        return jklL_error(
+            l, "%s (loop condition: %s)", b.error().c_str(), fnLines(l, condIdx).c_str());
+    }
+    jklL_checkstack(
+        l, static_cast<int>(bodyArgs.size()) + 2, "jitkc.while_: too many carried values");
+    jkl_pushvalue(l, bodyIdx);
+    for(Value* c : bodyArgs)
+    {
+        pushValue(l, c);
+    }
+    jkl_call(l, static_cast<int>(bodyArgs.size()), JKL_MULTRET);
+    const int nret = jkl_gettop(l) - top;
+    std::vector<Value*> yields;
+    for(int i = 1; i <= nret; ++i)
+    {
+        const int idx = top + i;
+        Value* y = toValueOrNull(l, idx);
+        if((y == nullptr) && (jkl_isnumber(l, idx) != 0 || jkl_isboolean(l, idx))
+           && static_cast<size_t>(i) <= bodyArgs.size())
+        {
+            y = toValue(l, idx, &bodyArgs[i - 1]->type); // a number takes its carried value's type
+        }
+        if(y == nullptr)
+        {
+            return jklL_error(
+                l,
+                "jitkc.while_: the body's return value #%d is a %s, not a device value "
+                "(loop body: %s)",
+                i,
+                jklL_typename(l, idx),
+                fnLines(l, bodyIdx).c_str());
+        }
+        yields.push_back(y);
+    }
+    jkl_settop(l, top);
+    const std::vector<Value*> results = b.endWhile(yields);
+    if(!b.ok())
+    {
+        return jklL_error(l, "%s (loop body: %s)", b.error().c_str(), fnLines(l, bodyIdx).c_str());
+    }
+    jklL_checkstack(l, static_cast<int>(results.size()), "jitkc.while_: too many carried values");
+    for(Value* r : results)
+    {
+        pushValue(l, r);
+    }
+    return static_cast<int>(results.size());
+}
+
+// jitkc.break_(v...) / jitkc.continue_(v...): leave the innermost enclosing jitkc.for_ / jitkc.while_ body (also
+// from inside jitkc.if_ bodies in it), or start its next iteration. With carried values, break_ passes the
+// loop's results and continue_ the next iteration's values: one per carried value, in init order (numbers and
+// booleans take the carried value's type). The exit ends the body: code after it in the same body is a
+// diagnostic, and a body that ends in one returns nothing.
+int loopExitCall(jkl_State* l, OpKind k)
+{
+    Builder& b = currentBuilder(l);
+    std::vector<Type> types;
+    if(!b.loopExitTypes(k, &types))
+    {
+        checkBuilder(l);
+    }
+    const char* what = k == OpKind::BREAK ? "jitkc.break_" : "jitkc.continue_";
+    const int n = jkl_gettop(l);
+    std::vector<Value*> vals;
+    for(int i = 1; i <= n; ++i)
+    {
+        Value* v = toValueOrNull(l, i);
+        if((v == nullptr) && (jkl_isnumber(l, i) != 0 || jkl_isboolean(l, i)))
+        {
+            v = toValue(l, i, static_cast<size_t>(i) <= types.size() ? &types[i - 1] : nullptr);
+        }
+        if(v == nullptr)
+        {
+            return jklL_error(
+                l, "%s: value #%d is a %s, not a device value", what, i, jklL_typename(l, i));
+        }
+        vals.push_back(v);
+    }
+    b.loopExit(k, vals);
+    checkBuilder(l);
+    return 0;
+}
+int bBreak(jkl_State* l)
+{
+    return loopExitCall(l, OpKind::BREAK);
+}
+int bContinue(jkl_State* l)
+{
+    return loopExitCall(l, OpKind::CONTINUE);
 }
 
 // jitkc.var(type [, init]) -> mutable device variable with :get() / :set(v)
@@ -2902,7 +3164,11 @@ int bHas(jkl_State* l)
          "has",
          // if_ with results, multi-result inline asm
          "if_results",
-         "asm_multi"});
+         "asm_multi",
+         // device while_ loops, break_ and continue_
+         "while",
+         "break",
+         "continue"});
     const std::string f = jklL_checkstring(l, 1);
     bool on = false;
     for(const char* x : FEATURES)
@@ -3348,6 +3614,9 @@ void registerAll(jkl_State* l)
          {.name = "intrinsic", .func = bIntrinsic},
          {.name = "if_", .func = bIf},
          {.name = "for_", .func = bFor},
+         {.name = "while_", .func = bWhile},
+         {.name = "break_", .func = bBreak},
+         {.name = "continue_", .func = bContinue},
          {.name = "var", .func = bVar},
          {.name = "require", .func = bRequire},
          {.name = "fn_attr", .func = bFnAttr},

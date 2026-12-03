@@ -320,6 +320,33 @@ int bIf(jkl_State* l)
     return nt;
 }
 
+// jitkc.while_([inits,] cond, body): the condition and the body each run once, with one value per init.
+int bWhile(jkl_State* l)
+{
+    record(l, "while_", 1, jkl_gettop(l));
+    const int cond = jkl_istable(l, 1) ? 2 : 1;
+    jklL_checktype(l, cond, JKL_TFUNCTION);
+    jklL_checktype(l, cond + 1, JKL_TFUNCTION);
+    const int ncarried = cond == 2 ? static_cast<int>(jklL_len(l, 1)) : 0;
+    jkl_settop(l, cond + 1);
+    for(int fn = cond; fn <= cond + 1; ++fn)
+    {
+        jklL_checkstack(l, ncarried + 2, "mock: carried values");
+        for(int i = 0; i < ncarried; ++i)
+        {
+            pushValue(l);
+        }
+        const int n = bodyCall(l, fn, ncarried);
+        jkl_pop(l, n);
+    }
+    jklL_checkstack(l, ncarried + 1, "mock: while results");
+    for(int i = 0; i < ncarried; ++i)
+    {
+        pushValue(l);
+    }
+    return ncarried;
+}
+
 int bSimpleBody(jkl_State* l, int fnIdx, const char* name)
 {
     record(l, name, 1, jkl_gettop(l));
@@ -495,7 +522,7 @@ int bImport(jkl_State* l)
 }
 
 // Generic builder calls: record, return one new device value.
-const std::array<const char*, 66> GENERIC = {"const",       "thread_id",
+const std::array<const char*, 68> GENERIC = {"const",       "thread_id",
                                              "block_id",    "block_size",
                                              "global_id",   "sqrt",
                                              "rsqrt",       "exp",
@@ -527,7 +554,8 @@ const std::array<const char*, 66> GENERIC = {"const",       "thread_id",
                                              "gt",          "ge",
                                              "eq",          "ne",
                                              "udiv",        "urem",
-                                             "ushr",        "note"};
+                                             "ushr",        "note",
+                                             "break_",      "continue_"};
 template <size_t Idx>
 int generic(jkl_State* l)
 {
@@ -783,8 +811,9 @@ int main(int argc, char** argv)
 
     jkl_newtable(l);
     registerGeneric(l, std::make_index_sequence<GENERIC.size()>{});
-    const std::array<std::pair<const char*, jkl_CFunction>, 12> special
+    const std::array<std::pair<const char*, jkl_CFunction>, 13> special
         = {{{"for_", bFor},
+            {"while_", bWhile},
             {"if_", bIf},
             {"repeat_until", bRepeat},
             {"alias", bAlias},
