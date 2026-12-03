@@ -1037,6 +1037,10 @@ catalog change, retrain on the new catalog and record the new fingerprint:
 python3 tools/catalog_fingerprint.py <bundle>/artifacts/<pack>.kdp.json
 ```
 
+A config with several packs passes every pack's KDP: one ranker serves them all, so the
+fingerprint, and the test's check, is over their kernels together (a KDP named twice counts
+once).
+
 The same test checks that the shipped UED binds exactly the configured ids and, with the
 heuristics pulled from DVC, that each is installed.
 
