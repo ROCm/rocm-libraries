@@ -490,7 +490,7 @@ public:
         , _layout(layout)
         , _workspaceImage(std::move(workspaceImage))
         , _slidingWindow(slidingWindow)
-        , _dropout(std::move(dropout))
+        , _dropout(dropout)
         , _dropoutDump(std::move(dropoutDump))
     {
     }

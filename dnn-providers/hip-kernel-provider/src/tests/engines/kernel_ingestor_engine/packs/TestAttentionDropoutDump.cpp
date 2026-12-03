@@ -42,7 +42,6 @@ using attention_dropout::admitDropout;
 using attention_dropout::dropoutDumpKernel;
 using attention_dropout::dropoutDumpPackPath;
 using attention_dropout::dropoutDumpProblem;
-using attention_dropout::DropoutForm;
 using attention_dropout::hasDropoutDumpPack;
 using hipdnn_plugin_sdk::ingestor::KernelDefinition;
 namespace graphs = attention_dense_graphs;

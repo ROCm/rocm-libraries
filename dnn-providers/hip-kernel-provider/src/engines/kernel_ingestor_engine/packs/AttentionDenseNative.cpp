@@ -1609,7 +1609,9 @@ public:
     {
         const auto& preparedDense = dynamic_cast<const PreparedAttentionDense&>(prepared);
         // A saved plan restores one launch, so a plan that also writes an rng_dump is not
-        // saved (the save is refused as incompatible).
+        // saved. The engine details of such a graph already lack the serialization note
+        // (ApplicabilityManager::getEngineDetails); this refusal covers a caller that saves
+        // regardless.
         if(preparedDense.dropoutDump().has_value())
         {
             return std::nullopt;
@@ -2110,7 +2112,7 @@ void readSavedDropout(const SavedLaunchInputs& inputs,
         // graph_match serves no PHILOX graph at p = 0 (the undropped result), and admits
         // only p < 1.
         const double probability = requireLaunchDouble(inputs, DROPOUT_PROBABILITY_VALUE);
-        if(!(probability > 0.0 && probability < 1.0)
+        if(std::isnan(probability) || probability <= 0.0 || probability >= 1.0
            || static_cast<double>(static_cast<float>(probability)) != probability)
         {
             refuseAttentionDenseLaunchValue(

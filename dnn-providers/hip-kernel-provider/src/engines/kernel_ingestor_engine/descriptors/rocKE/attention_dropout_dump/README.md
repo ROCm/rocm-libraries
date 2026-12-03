@@ -17,7 +17,8 @@ helpers (SdpaSemanticsRegister SEM-015). Built by rocKE (`kernels/common/attenti
   same stream after the attention kernel (`packs/AttentionDropoutDump.hpp`). A candidate in a shard without this pack
   is not matched to a graph with an `rng_dump`.
 - Launch: one workgroup of `block_threads` (KMD, 256) per row `(b * Hq + h) * Sq + i`.
-- A dense plan that writes a dump is not saved: a saved plan restores one launch.
+- A graph that writes a dump is saved without its plan (no plan-serialization note in its engine details,
+  `core/ApplicabilityManager.hpp`): a saved plan restores one launch.
 
 ## Files
 

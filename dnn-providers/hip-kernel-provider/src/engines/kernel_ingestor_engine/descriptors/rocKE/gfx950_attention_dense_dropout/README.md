@@ -18,6 +18,8 @@ engine, dispatch and KMD (the descriptors live there), with a KDP of its own. Bu
 - Plans save under `hipkernel.gfx950_attention_dense.dispatch.dropout.v1` (Philox) and `.dispatch.dropout_mask.v1`
   (mask). The native matcher pairs a dropout graph only with the kernels of its form and a graph without dropout only
   with the home's (`packs/AttentionDropout.hpp`, `candidateDropoutForm`).
+- A graph that also writes an `rng_dump` (`../attention_dropout_dump/`) is saved without its plan: its engine details
+  lack the plan-serialization note, since the dump is a second launch that a saved plan cannot restore.
 
 ## Files
 

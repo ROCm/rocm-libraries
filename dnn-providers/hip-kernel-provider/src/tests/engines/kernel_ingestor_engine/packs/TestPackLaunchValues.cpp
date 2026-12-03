@@ -1070,7 +1070,7 @@ AttentionDenseLaunchInputs maskLaunch(const AttentionDenseReader& reader)
     launch.binding.dropout.form = DropoutForm::MASK;
     launch.binding.dropout.mask = 83;
     launch.binding.dropout.scale = 84;
-    launch.dropout.maskStrides = {0, 1536 * 1600, 1600};
+    launch.dropout.maskStrides = {0, int64_t{1536} * 1600, 1600};
     launch.dropout.scale = {ScalarOperand{84, DataType::FLOAT, true, 0.0}, false};
     return launch;
 }
@@ -1130,7 +1130,7 @@ TEST_P(TestAttentionDenseSavedValues, MaskDropoutRoundTripsUnderItsContract)
     EXPECT_EQ(saved.values.at("dropout.form"), MetadataValue{int64_t{2}});
     EXPECT_EQ(saved.values.at("dropout.mask.uid"), MetadataValue{int64_t{83}});
     EXPECT_EQ(saved.values.at("dropout.mask.stride_b"), MetadataValue{int64_t{0}});
-    EXPECT_EQ(saved.values.at("dropout.mask.stride_h"), MetadataValue{int64_t{1536 * 1600}});
+    EXPECT_EQ(saved.values.at("dropout.mask.stride_h"), MetadataValue{int64_t{1536} * 1600});
     EXPECT_EQ(saved.values.at("dropout.mask.stride_q"), MetadataValue{int64_t{1600}});
     EXPECT_EQ(saved.values.at("dropout.scale.uid"), MetadataValue{int64_t{84}});
     EXPECT_EQ(saved.values.at("dropout.scale.source"), MetadataValue{std::string("runtime_value")});
@@ -1140,7 +1140,7 @@ TEST_P(TestAttentionDenseSavedValues, MaskDropoutRoundTripsUnderItsContract)
     EXPECT_EQ(read.binding.dropout.form, DropoutForm::MASK);
     EXPECT_EQ(read.binding.dropout.mask, 83);
     EXPECT_EQ(read.binding.dropout.scale, 84);
-    EXPECT_EQ(read.dropout.maskStrides, (std::array<int64_t, 3>{0, 1536 * 1600, 1600}));
+    EXPECT_EQ(read.dropout.maskStrides, (std::array<int64_t, 3>{0, int64_t{1536} * 1600, 1600}));
     EXPECT_FALSE(read.dropout.scale.onDevice);
     EXPECT_TRUE(read.dropout.scale.operand.isRuntimeUserSupplied);
     EXPECT_EQ(read.dropout.scale.operand.uid, 84);

@@ -3,6 +3,7 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -187,7 +188,8 @@ int64_t floatBits(float value)
     return bits;
 }
 
-constexpr DropoutForm ALL_FORMS[] = {DropoutForm::NONE, DropoutForm::PHILOX, DropoutForm::MASK};
+constexpr std::array<DropoutForm, 3> ALL_FORMS{
+    DropoutForm::NONE, DropoutForm::PHILOX, DropoutForm::MASK};
 
 template <typename Arch>
 class TestUnifiedAttention2DDropout : public ::testing::Test
@@ -198,7 +200,8 @@ class TestUnifiedAttention2DDropout : public ::testing::Test
 struct ArchName
 {
     template <typename Arch>
-    static std::string GetName(int /*index*/)
+    // gtest calls the name generator by this name.
+    static std::string GetName(int /*index*/) // NOLINT(readability-identifier-naming)
     {
         return Arch::NAME;
     }
