@@ -495,12 +495,6 @@ private:
             savedInvVar.generate(
                 uniform_signed_initializer<MeanVarDataType>(2e-3 /*scale*/, 1000 /*range*/), 5);
         }
-        else
-        {
-            // This branch is possibly not needed
-            std::fill(savedMean.begin(), savedMean.end(), 0.);
-            std::fill(savedInvVar.begin(), savedInvVar.end(), 0.);
-        }
         // Poisoned like dx: the kernels assign dscale/dbias, they never accumulate into them.
         std::fill(
             dScale.begin(), dScale.end(), std::numeric_limits<DscaleDbiasDataType>::quiet_NaN());
