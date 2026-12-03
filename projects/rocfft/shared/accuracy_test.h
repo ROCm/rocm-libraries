@@ -689,7 +689,7 @@ inline void fft_vs_reference_impl(Tparams& params, bool round_trip)
     // its output into pibuffer and so destroys this transform's input.
     input_check.snapshot_after();
 
-    params.free();
+    params.destroy_plan();
 
     if(params.check_output_strides)
     {
