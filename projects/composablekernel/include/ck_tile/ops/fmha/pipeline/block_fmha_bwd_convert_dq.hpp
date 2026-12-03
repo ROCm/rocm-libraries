@@ -92,7 +92,7 @@ struct BlockFmhaBwdConvertQGrad
         clear_tile(dq_acc);
 
         constexpr auto dq_acc_spans = decltype(dq_acc)::get_distributed_spans();
-        auto split_ptr = dq_acc_dram_window.get_bottom_tensor_view().get_buffer_view().p_data_;
+        auto split_ptr  = dq_acc_dram_window.get_bottom_tensor_view().get_buffer_view().p_data_;
         auto dq_acc_buf = load_tile(dq_acc_dram_window);
 
         for(index_t i_split = 1; i_split < nsplits; ++i_split)
