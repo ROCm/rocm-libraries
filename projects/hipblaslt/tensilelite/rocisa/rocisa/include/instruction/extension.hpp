@@ -668,4 +668,287 @@ namespace rocisa
         return std::make_shared<PVCvtBF16toFP32>(
             dst, src, sdwa, std::nullopt, "cvt bf16 to fp32. " + comment);
     }
+
+    ////////////////////////////////////////
+    // Logical-IR neutral pack op (W5-S3)
+    ////////////////////////////////////////
+
+    // Split the 2-VGPR fp8 convert scratch into lo/hi halves. splitRegContainer()
+    // only offsets the hi half, so a bare named lo half would print as `CvtTemp`;
+    // the legacy writer spelled it `CvtTemp+0`, and the emitted text must match.
+    inline std::pair<std::shared_ptr<RegisterContainer>, std::shared_ptr<RegisterContainer>>
+        splitCvtTemp(const std::shared_ptr<RegisterContainer>& cvtTemp)
+    {
+        auto [lo, hi] = cvtTemp->splitRegContainer();
+        if(lo->regName && lo->regName->offsets.empty())
+        {
+            lo->regName->offsets.push_back(0);
+        }
+        return {lo, hi};
+    }
+
+    // Architecture-neutral "pack a packed-FP8 source into two F16 destinations"
+    // pseudo instruction. The front-end (LocalRead) emits this single logical op
+    // without branching on asm caps; the convert encoding is chosen here, in
+    // setupInstructions(). The writer expands the op in place via
+    // getInstructions() rather than leaving it to compositeToInstruction(),
+    // because the CDNA ScheduleIterAlg 2/3 scheduler counts the individual pack
+    // instructions before that pass runs. This mirrors the legacy LocalRead
+    // if/elif/else convert chain:
+    //   * Hascvtf16_fp8_sf32  -> 2x v_cvt_scalef32_pk_f16_fp8 (scale=1.0, op_sel)
+    //   * HasCvtFP8toF16       -> 2x v_cvt_scalef32_pk_f16_fp8 (unit scale, op_sel)
+    //   * otherwise (fallback) -> fp8->f32 (hi/lo) then f32->f16 (6 insts)
+    // dstHi receives valu+1 (op_sel picks the high half), dstLo receives valu+0.
+    // `cvtTemp` is a 2-VGPR scratch used only by the fallback path.
+    struct CvtFp8ToF16Pack : public CompositeInstruction
+    {
+        std::shared_ptr<Container> dstHi;
+        std::shared_ptr<Container> srcReg;
+        std::shared_ptr<Container> cvtTemp;
+
+        CvtFp8ToF16Pack(const std::shared_ptr<Container>& dstLo,
+                        const std::shared_ptr<Container>& dstHi,
+                        const std::shared_ptr<Container>& src,
+                        const std::shared_ptr<Container>& cvtTemp = nullptr,
+                        const std::string&                comment = "")
+            : CompositeInstruction(InstType::INST_CVT, dstLo, {}, comment)
+            , dstHi(dstHi)
+            , srcReg(src)
+            , cvtTemp(cvtTemp)
+        {
+            setInst("cvt_fp8_to_f16_pack");
+        }
+
+        CvtFp8ToF16Pack(const CvtFp8ToF16Pack& other)
+            : CompositeInstruction(other)
+            , dstHi(other.dstHi)
+            , srcReg(other.srcReg)
+            , cvtTemp(other.cvtTemp)
+        {
+        }
+
+        std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
+        {
+            std::vector<std::shared_ptr<Instruction>> instructions;
+
+            auto dstLoReg = std::dynamic_pointer_cast<RegisterContainer>(dst);
+            auto dstHiReg = std::dynamic_pointer_cast<RegisterContainer>(dstHi);
+
+            if(capOrDefault(getAsmCaps(), "Hascvtf16_fp8_sf32"))
+            {
+                VOP3PModifiers vopHi;
+                vopHi.op_sel = {1, 0, 0, 0};
+                VOP3PModifiers vopLo;
+                vopLo.op_sel = {0, 0, 0, 0};
+                instructions = {
+                    std::make_shared<VCvtScalePkFP8toF16>(
+                        dstHiReg, srcReg, InstructionInput(0x3f800000), std::nullopt,
+                        vopHi, "convert fp8 to f16"),
+                    std::make_shared<VCvtScalePkFP8toF16>(
+                        dstLoReg, srcReg, InstructionInput(0x3f800000), std::nullopt,
+                        vopLo, "convert fp8 to f16")};
+            }
+            else if(capOrDefault(getAsmCaps(), "HasCvtFP8toF16"))
+            {
+                // NOTE: the legacy LocalRead HasCvtFP8toF16 branch emitted
+                // VCvtScalePkFP8toF16 *without* a scale operand (see
+                // Components/LocalRead.py). The C++ ctor requires a scale, so we
+                // pass the unit scale (0x3f800000 == 1.0f) used by the sf32 path.
+                // This path is taken on arches with HasCvtFP8toF16 but not
+                // Hascvtf16_fp8_sf32 (gfx12, including gfx1250), where StinkyTofu
+                // has no lowering for these converts yet, so the unit scale has
+                // not been checked against the legacy output.
+                VOP3PModifiers vopHi;
+                vopHi.op_sel = {1, 0};
+                VOP3PModifiers vopLo;
+                vopLo.op_sel = {0, 0};
+                instructions = {
+                    std::make_shared<VCvtScalePkFP8toF16>(
+                        dstHiReg, srcReg, InstructionInput(0x3f800000), std::nullopt,
+                        vopHi, "convert F8 to F16"),
+                    std::make_shared<VCvtScalePkFP8toF16>(
+                        dstLoReg, srcReg, InstructionInput(0x3f800000), std::nullopt,
+                        vopLo, "convert fp8 to f16")};
+            }
+            else
+            {
+                auto cvtTempReg = std::dynamic_pointer_cast<RegisterContainer>(cvtTemp);
+                auto [tmpLo, tmpHi]          = splitCvtTemp(cvtTempReg);
+                InstructionInput tmpLoInput  = std::static_pointer_cast<Container>(tmpLo);
+                InstructionInput tmpHiInput  = std::static_pointer_cast<Container>(tmpHi);
+                InstructionInput srcInput    = srcReg;
+                instructions = {
+                    std::dynamic_pointer_cast<Instruction>(
+                        ECvtPkFP8toF32(cvtTempReg, srcInput, HighBitSel::HIGH, "convert to F32")),
+                    std::dynamic_pointer_cast<Instruction>(
+                        ECvtF32toF16(dstHiReg, tmpLoInput, HighBitSel::LOW, "Convert to FP16")),
+                    std::dynamic_pointer_cast<Instruction>(
+                        ECvtF32toF16(dstHiReg, tmpHiInput, HighBitSel::HIGH, "Convert to FP16")),
+                    std::dynamic_pointer_cast<Instruction>(
+                        ECvtPkFP8toF32(cvtTempReg, srcInput, HighBitSel::LOW, "convert to F32")),
+                    std::dynamic_pointer_cast<Instruction>(
+                        ECvtF32toF16(dstLoReg, tmpLoInput, HighBitSel::LOW, "Convert to FP16")),
+                    std::dynamic_pointer_cast<Instruction>(
+                        ECvtF32toF16(dstLoReg, tmpHiInput, HighBitSel::HIGH, "Convert to FP16"))};
+            }
+            return instructions;
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<CvtFp8ToF16Pack>(*this);
+        }
+    };
+
+    // Arch-neutral single-element fp8->f16 convert (LocalRead lrvwTile==1 site).
+    // `isEven` selects the source byte / dst half (rIdx%2==0 in the legacy code).
+    //   * Hascvtf16_fp8_sf32 -> v_cvt_scalef32_f16_fp8 (scale=1.0, op_sel parity)
+    //   * HasCvtFP8toF16      -> v_cvt_f16_fp8 (byte_sel parity)
+    //   * otherwise           -> v_cvt_f32_fp8 (byte0) then f32->f16 (sel parity)
+    struct CvtFp8ToF16Single : public CompositeInstruction
+    {
+        std::shared_ptr<Container> srcReg;
+        bool                       isEven;
+
+        CvtFp8ToF16Single(const std::shared_ptr<Container>& dst,
+                          const std::shared_ptr<Container>&  src,
+                          bool                               isEven  = true,
+                          const std::string&                 comment = "")
+            : CompositeInstruction(InstType::INST_CVT, dst, {}, comment)
+            , srcReg(src)
+            , isEven(isEven)
+        {
+            setInst("cvt_fp8_to_f16_single");
+        }
+
+        CvtFp8ToF16Single(const CvtFp8ToF16Single& other)
+            : CompositeInstruction(other)
+            , srcReg(other.srcReg)
+            , isEven(other.isEven)
+        {
+        }
+
+        std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
+        {
+            std::vector<std::shared_ptr<Instruction>> instructions;
+            auto dstReg = std::dynamic_pointer_cast<RegisterContainer>(dst);
+            auto srcRC  = std::dynamic_pointer_cast<RegisterContainer>(srcReg);
+
+            if(capOrDefault(getAsmCaps(), "Hascvtf16_fp8_sf32"))
+            {
+                VOP3PModifiers vop;
+                vop.op_sel = isEven ? std::vector<int>{0, 0, 0, 0}
+                                    : std::vector<int>{0, 0, 1, 0};
+                instructions = {std::make_shared<VCvtScaleFP8toF16>(
+                    dstReg, srcReg, InstructionInput(0x3f800000), std::nullopt, vop,
+                    "convert fp8 to f16")};
+            }
+            else if(capOrDefault(getAsmCaps(), "HasCvtFP8toF16"))
+            {
+                VOP3PModifiers vop;
+                vop.byte_sel = std::vector<int>{isEven ? 1 : 0};
+                instructions = {std::make_shared<VCvtFP8toF16>(
+                    dstReg, srcReg, std::nullopt, vop, "convert F8 to F16")};
+            }
+            else
+            {
+                SDWAModifiers sdwa;
+                sdwa.src0_sel             = SelectBit::BYTE_0;
+                InstructionInput srcInput = srcReg;
+                instructions              = {
+                    std::make_shared<VCvtFP8toF32>(srcRC, srcInput, sdwa, std::nullopt, ""),
+                    std::dynamic_pointer_cast<Instruction>(ECvtF32toF16(
+                        dstReg, srcInput, isEven ? HighBitSel::LOW : HighBitSel::HIGH,
+                        "Convert to FP16"))};
+            }
+            return instructions;
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<CvtFp8ToF16Single>(*this);
+        }
+    };
+
+    // Arch-neutral in-place packed fp8->f16 convert (LocalRead lrvwTile==2/4/8).
+    // One VGPR is converted in place; lrvwTile 4/8 just emit several of these.
+    //   * Hascvtf16_fp8_sf32 -> v_cvt_scalef32_pk_f16_fp8 (scale=1.0, op_sel=sfOpSel)
+    //   * HasCvtFP8toF16      -> v_cvt_scalef32_pk_f16_fp8 (op_sel [0]; see note)
+    //   * otherwise           -> fp8->f32 (low) then f32->f16 (lo/hi) via cvtTemp
+    // `sfOpSel` is the op_sel for the sf32 path: empty => no VOP3P modifier
+    // (matches lrvwTile 4/8), [0,0,0,0] => explicit op_sel (matches lrvwTile 2).
+    struct CvtFp8ToF16PkInplace : public CompositeInstruction
+    {
+        std::shared_ptr<Container> cvtTemp;
+        std::vector<int>           sfOpSel;
+
+        CvtFp8ToF16PkInplace(const std::shared_ptr<Container>& dst,
+                             const std::shared_ptr<Container>&  cvtTemp = nullptr,
+                             const std::vector<int>&            sfOpSel = {},
+                             const std::string&                 comment = "")
+            : CompositeInstruction(InstType::INST_CVT, dst, {}, comment)
+            , cvtTemp(cvtTemp)
+            , sfOpSel(sfOpSel)
+        {
+            setInst("cvt_fp8_to_f16_pk_inplace");
+        }
+
+        CvtFp8ToF16PkInplace(const CvtFp8ToF16PkInplace& other)
+            : CompositeInstruction(other)
+            , cvtTemp(other.cvtTemp)
+            , sfOpSel(other.sfOpSel)
+        {
+        }
+
+        std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
+        {
+            std::vector<std::shared_ptr<Instruction>> instructions;
+            auto dstReg = std::dynamic_pointer_cast<RegisterContainer>(dst);
+
+            if(capOrDefault(getAsmCaps(), "Hascvtf16_fp8_sf32"))
+            {
+                std::optional<VOP3PModifiers> vop = std::nullopt;
+                if(!sfOpSel.empty())
+                {
+                    VOP3PModifiers m;
+                    m.op_sel = sfOpSel;
+                    vop      = m;
+                }
+                instructions = {std::make_shared<VCvtScalePkFP8toF16>(
+                    dstReg, dst, InstructionInput(0x3f800000), std::nullopt, vop,
+                    "convert F8 to F16")};
+            }
+            else if(capOrDefault(getAsmCaps(), "HasCvtFP8toF16"))
+            {
+                // NOTE: legacy branch omits scale (C++ ctor requires one); unit
+                // scale substituted. Taken on gfx12 (see CvtFp8ToF16Pack).
+                VOP3PModifiers vop;
+                vop.op_sel   = std::vector<int>{0};
+                instructions = {std::make_shared<VCvtScalePkFP8toF16>(
+                    dstReg, dst, InstructionInput(0x3f800000), std::nullopt, vop,
+                    "convert F8 to F16")};
+            }
+            else
+            {
+                auto cvtTempReg = std::dynamic_pointer_cast<RegisterContainer>(cvtTemp);
+                auto [tmpLo, tmpHi]         = splitCvtTemp(cvtTempReg);
+                InstructionInput dstInput   = dst;
+                InstructionInput tmpLoInput = std::static_pointer_cast<Container>(tmpLo);
+                InstructionInput tmpHiInput = std::static_pointer_cast<Container>(tmpHi);
+                instructions                = {
+                    std::dynamic_pointer_cast<Instruction>(
+                        ECvtPkFP8toF32(cvtTempReg, dstInput, HighBitSel::LOW, "convert to F32")),
+                    std::dynamic_pointer_cast<Instruction>(
+                        ECvtF32toF16(dstReg, tmpLoInput, HighBitSel::LOW, "Convert to FP16")),
+                    std::dynamic_pointer_cast<Instruction>(
+                        ECvtF32toF16(dstReg, tmpHiInput, HighBitSel::HIGH, "Convert to FP16"))};
+            }
+            return instructions;
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<CvtFp8ToF16PkInplace>(*this);
+        }
+    };
 } // namespace rocisa
