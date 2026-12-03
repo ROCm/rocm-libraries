@@ -1994,7 +1994,6 @@ struct FmhaBwdDQDKDVKernel
             {0, 0});
 
         auto dq_dram_window = [&, i_nhead_ = i_nhead]() {
-            constexpr bool kUseKSplit = !kUseQrQtrDorPipeline && kIsDeterministic;
             using DType = std::conditional_t<kUseQrQtrDorPipeline, QGradDataType, AccDataType>;
 
             auto dq_acc_ptr = reinterpret_cast<DType*>(kargs.dq_acc_ptr) + [&]() {
@@ -2025,14 +2024,13 @@ struct FmhaBwdDQDKDVKernel
                 }
             }();
 
-            // kUseKSplit && !kUsePersistent is true only for QrQtrDor+deterministic,
-            // which writes dq directly (not through dq_acc splits) -- use 'set'.
-            // All other deterministic paths are persistent and use 'atomic_add':
-            //   a single CU may process multiple chunks of the same (batch, head, isplit)
-            //   sequentially, so contributions must accumulate rather than overwrite.
-            // Non-deterministic paths also use 'atomic_add' (kUseKSplit=false).
-            constexpr auto DstInMemOp = conditional_expr<(kUseKSplit && !kUsePersistent)>(
-                memory_operation_enum::set, memory_operation_enum::atomic_add);
+            // Every path here accumulates. kUseKSplit was defined as
+            // (!kUseQrQtrDorPipeline && kIsDeterministic), which is exactly
+            // kUsePersistent, so the old conditional_expr could never select 'set'.
+            // 'atomic_add' is also what the deterministic persistent paths need: a
+            // single CU may process multiple chunks of the same (batch, head, isplit)
+            // sequentially, so contributions must accumulate rather than overwrite.
+            constexpr auto DstInMemOp = memory_operation_enum::atomic_add;
             const auto stride_dq_acc = [&]() {
                 if constexpr(kUseQrQtrDorPipeline)
                     return kargs.stride_dq;

@@ -68,6 +68,41 @@ _RECEIPT_UNDER_TEST = "4"
 _DET = "_deterministic_"
 _NDET = "_ndeterministic_"
 
+# Two tile classes deliberately carry no deterministic instance under receipt 4.
+#   * QrQtrDor (`_maxq<N>`, N != 0): kIsDeterministic is inert there -- it leaves
+#     VGPR/SGPR/LDS and the atomic count unchanged -- so the non-deterministic
+#     instance serves both, and the dispatch check is relaxed to match it.
+#   * dmaxq32: measurably slower than the dmaxq2048 it shadows for deterministic
+#     calls, which fall through to dmaxq2048. Its dispatch check is NOT relaxed.
+_MAXQ_RE = re.compile(r"_maxq(\d+)")
+_DMAXQ_RE = re.compile(r"_dmaxq(\d+)")
+
+
+def _is_qrqtrdor(name):
+    m = _MAXQ_RE.search(name)
+    return bool(m) and int(m.group(1)) != 0
+
+
+def _is_dmaxq32(name):
+    m = _DMAXQ_RE.search(name)
+    return bool(m) and int(m.group(1)) == 32
+
+
+def _deterministic_is_excluded(name):
+    return _is_qrqtrdor(name) or _is_dmaxq32(name)
+
+
+def _run_generate_blobs(cwd, receipt, out_dir):
+    """Same call as _run_generate but emitting sources, so the API can be read."""
+    cmd = [
+        sys.executable,
+        os.path.join(cwd, "generate.py"),
+        "--api", "bwd",
+        "--receipt", str(receipt),
+        "--output_dir", str(out_dir),
+    ]
+    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+
 
 def _receipts_owning_filter_line(src_path):
     """Map each occurrence of the filter line to the receipt that governs it.
@@ -229,7 +264,13 @@ class TestFmhaBwdReceipt4Deterministic(unittest.TestCase):
             ndet = {n for n in names if _NDET in n}
             self.assertFalse(det & ndet, msg="a blob name matched both tokens")
 
-            missing = {n for n in ndet if n.replace(_NDET, _DET) not in det}
+            # The two excluded classes are expected to have no twin.
+            missing = {
+                n
+                for n in ndet
+                if n.replace(_NDET, _DET) not in det
+                and not _deterministic_is_excluded(n)
+            }
             orphans = {n for n in det if n.replace(_DET, _NDET) not in ndet}
             self.assertEqual(
                 (len(missing), len(orphans)),
@@ -241,9 +282,52 @@ class TestFmhaBwdReceipt4Deterministic(unittest.TestCase):
                     f"\norphans: {sorted(orphans)[:5]}"
                 ),
             )
-            self.assertEqual(len(det), len(ndet))
+            excluded = {n for n in ndet if _deterministic_is_excluded(n)}
+            self.assertEqual(len(det), len(ndet) - len(excluded))
+
+            # ...and the exclusion is real, not an artifact of the name match.
+            self.assertFalse(
+                {n for n in det if _deterministic_is_excluded(n)},
+                msg="a QrQtrDor or dmaxq32 tile still emitted a deterministic instance",
+            )
+            self.assertTrue(excluded, msg="no excluded tiles found; the filter is a no-op")
 
     # ---- 4. the change is purely additive --------------------------------- #
+
+    # ---- 3b. deterministic calls still dispatch on the relaxed tiles ------ #
+
+    def test_qrqtrdor_dispatch_accepts_deterministic_calls(self):
+        """A deterministic decode call must still match an entry.
+
+        Dropping the deterministic instances without relaxing the dispatch check
+        would leave `t.is_deterministic == true` unmatched, the chain would fall
+        through and fmha_bwd would return -1, which torch reports as
+        `invalid argument for fmha_bwd` -- the exact failure this PR removes.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(_run_generate_blobs(_FMHA_EX, 4, tmp).returncode, 0)
+            api = Path(os.path.join(tmp, "fmha_bwd_api.cpp")).read_text()
+
+            relaxed = [ln for ln in api.splitlines() if "&& (true)" in ln]
+            self.assertTrue(
+                relaxed, msg="no relaxed dispatch entry; deterministic decode cannot match"
+            )
+            # every relaxed entry is a decode entry, never a blanket relaxation
+            self.assertTrue(
+                all("seqlen_q <=" in ln for ln in relaxed),
+                msg="a dispatch entry was relaxed without a seqlen_q limit",
+            )
+
+    def test_other_receipts_keep_the_exact_deterministic_check(self):
+        """The relaxation keys off 'the twin was not built', so receipt 2 keeps it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(_run_generate_blobs(_FMHA_EX, 2, tmp).returncode, 0)
+            api = Path(os.path.join(tmp, "fmha_bwd_api.cpp")).read_text()
+            self.assertNotIn(
+                "&& (true)",
+                api,
+                msg="receipt 2 builds both twins and must keep the exact check",
+            )
 
     def test_change_is_additive_and_leaves_other_receipts_alone(self):
         with _RevertedTree() as old, tempfile.TemporaryDirectory() as tmp:
