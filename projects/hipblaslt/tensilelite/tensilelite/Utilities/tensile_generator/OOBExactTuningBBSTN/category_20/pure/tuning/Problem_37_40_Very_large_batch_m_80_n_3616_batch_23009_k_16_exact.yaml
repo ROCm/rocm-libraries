@@ -1,0 +1,123 @@
+# p37_tdm: P37 round 1: K = 16 is one DU32 iteration, so a tile is setup + one load + a 160 B-per-column store (D 13.3 GB in total); persistent loop, PGR0 / PLR0, TDM store options and N tile size
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201] # not supported yet
+GlobalParameters:
+  NumElementsToValidate: 0
+  KernelTime: True
+  BoundsCheck: 0
+  PrintSolutionRejectionReason: True
+  PrintWinnersOnly: True
+  ValidationMaxToPrint: 4      # maximum number of mismatches to print
+  ValidationPrintValids: False # print matches too
+  Architecture: gfx1250
+  RotatingBufferSize: 384
+  CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 0
+  # DataInitTypeBias: 0
+  # DataInitTypeA: 1
+  # DataInitTypeB: 2
+  # DataInitTypeScaleAlphaVec: 1
+  # PrintTensorA: 1
+  # PrintTensorB: 1
+  # PrintTensorC: 0
+  # PrintTensorD: 1
+  # PrintTensorRef: 1
+  # GenerateSourcesAndExit: True
+  KeepBuildTmp: False
+  NumWarmups: 1
+  EnqueuesPerSync: 1
+  SyncsPerBenchmark: 1
+  NumBenchmarks: 1
+BenchmarkProblems:
+  #######################################
+  # TN - standard
+  #######################################
+  -
+    - # ProblemType
+      # per_problem_v3: epilogue stripped: no bias / activation / scaleAlphaVec -> UseBias=0, UseScaleAlphaVec=0, Activation=False, ActivationType=none
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      ActivationType: none
+      ActivationComputeDataType: s
+      SupportUserArgs: True
+      UseBias: 0
+      UseScaleAlphaVec: 0
+    - # Problem 37/40 - Very large batch - m=80, n=3616, batch=23009, k=16
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 5, 7, 1, 2]  # MT80x224  2 waves; current root winner tile (17 N tiles)  [p37_tdm: 1.08x]
+          - [16, 16, 32, 1, 1, 5, 6, 1, 2]  # MT80x192  2 waves (19 N tiles)  [p37_tdm: 1.00x]
+          - [16, 16, 32, 1, 1, 5, 8, 1, 2]  # MT80x256  2 waves (15 N tiles)  [p37_tdm: 1.15x]
+          # - [16, 16, 32, 1, 1, 5, 12, 1, 2]  # MT80x384  2 waves (10 N tiles); MAIDAS N tile  [p37_tdm: 1.51x]  [pruned: best kernel 1.51x of problem best within ClusterDim 1_1, measured in p37_tdm]
+          # - [16, 16, 32, 1, 1, 5, 6, 1, 4]  # MT80x384  4 waves  [p37_tdm: 1.24x]  [pruned: best kernel 1.24x of problem best within ClusterDim 1_1, measured in p37_tdm]
+          - [16, 16, 32, 1, 1, 5, 4, 1, 4]  # MT80x256  4 waves  [p37_tdm: 1.13x]
+          - [16, 16, 32, 1, 1, 5, 3, 1, 4]  # MT80x192  4 waves  [p37_tdm: 1.04x]
+          # - [16, 16, 32, 1, 1, 8, 6, 1, 4]  # MT128x384  4 waves; M padded to 128 (256 B store columns in the descriptor); MAIDAS tile  [p37_tdm: 2.04x]  [pruned: best kernel 2.04x of problem best within ClusterDim 1_1, measured in p37_tdm]
+          # - [16, 16, 32, 1, 1, 8, 12, 1, 2]  # MT128x384  2 waves; M padded to 128  [p37_tdm: 1.28x]  [pruned: best kernel 1.28x of problem best within ClusterDim 1_1, measured in p37_tdm]
+        - PrefetchGlobalRead: [0, 2]  # one iteration: nothing to prefetch (smallk_pf0: PGR0 best on small K)
+        - PrefetchLocalRead: [0, 1]  # PLR0 drops the second A/B register set
+        - ClusterLocalRead: [0]
+        - PrefetchGL2: [0]  # P22: 1 was 2-3% slower
+        - HalfPLR: [0]  # no kernel built with 1 / 2
+        - DepthU: [32]  # K = 16
+        - WavefrontSize: [32]
+        - ScheduleIterAlg: [4]
+        - TransposeLDS: [-1]
+        - SourceSwap: [false, true]  # current winner uses false
+        - AdaptiveGemm: [0]  # required by TDMStoreInst
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsBlockSizePerPadMetadata: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsPadMetadata: [-1]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - 1LDSBuffer: [-1]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - ExpandPointerSwap: [False]
+        - LDSTrInst: [True]
+        - TDMInst: [3]
+        - TDMStoreInst: [False, True]
+        - CompactLoopStore: [False, True]  # K = 1 notes: CLS1 + TDM store
+        - TDMFuse: [0, 1]
+        - TDMSplit: [False]  # disabled in Solution.py
+        - TDMLoadWaveSync: [False]
+        - TDMPlusLdsBuf: [0]
+        - ScheduleGROverBarrier: [1]
+        - LDSSegmentInterleave: [0]
+        - ClusterDim: [[1, 1]]
+        - TileProcessingStrategy: [None, DataParallel]  # current winner is non-persistent
+        - WorkAssignment: [StaticGrid]
+        - PrefetchAcrossPersistent: [0]  # rejected with TDMStoreInst
+        - ReuseAcrossPersistent: [0]
+        - WorkGroupMapping: [1]
+        - StaggerU: [0]  # one iteration
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          # per_problem_v3: ldd = ldc = 80 (M = 80), lda = ldb = 16 (K = 16) from workloads.csv
+          # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
+          - Exact: [80, 3616, 23009, 16, 80, 80, 16, 16]
+
+LibraryLogic:
+  ScheduleName: gfx1250
+  ArchitectureName: gfx1250
+  LibraryType: Equality

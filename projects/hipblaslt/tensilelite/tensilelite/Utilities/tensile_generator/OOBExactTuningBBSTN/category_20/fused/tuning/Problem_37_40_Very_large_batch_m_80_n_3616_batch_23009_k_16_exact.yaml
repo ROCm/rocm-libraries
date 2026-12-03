@@ -1,3 +1,4 @@
+# p37_tdm: P37 round 1: K = 16 is one DU32 iteration, so a tile is setup + one load + a 160 B-per-column store (D 13.3 GB in total); persistent loop, PGR0 / PLR0, TDM store options and N tile size
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201] # not supported yet
 GlobalParameters:
@@ -10,6 +11,7 @@ GlobalParameters:
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
   RotatingBufferSize: 384
+  CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
   # DataInitTypeBias: 0
@@ -33,6 +35,7 @@ BenchmarkProblems:
   #######################################
   -
     - # ProblemType
+      # per_problem_v3: epilogue stripped: no bias / activation / scaleAlphaVec -> UseBias=0, UseScaleAlphaVec=0, Activation=False, ActivationType=none
       OperationType: GEMM
       DataType: b
       DestDataType: b
@@ -42,50 +45,38 @@ BenchmarkProblems:
       TransposeB: False
       UseBeta: True
       Batched: True
-      Activation: True
-      ActivationType: hipblaslt_all
+      Activation: False
+      ActivationType: none
       ActivationComputeDataType: s
       SupportUserArgs: True
-      UseBias: 1
-      UseScaleAlphaVec: 1
-    -
+      UseBias: 0
+      UseScaleAlphaVec: 0
+    - # Problem 37/40 - Very large batch - m=80, n=3616, batch=23009, k=16
       InitialSolutionParameters:
       BenchmarkCommonParameters:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
-        # a fork value / MI tile is removed only if its best kernel is >20% slower than the problem best (Nx = best kernel with that value / best overall).
-        # Removed MI tiles are kept below as commented-out lines; removed values are listed in "# pruned <Param>: ..." comments; "no kernel built" = rejected/not generated.
         - MatrixInstruction:
-          # Per-problem MI set is generated independently per shape.
-          # Ranked by a batch-aware time model (grid = tiles_m*tiles_n*batch,
-          # padding waste, tile traffic); best tiles + smaller-tile hedges.
-          # MIWaveGroup=[1,1] is excluded (TDM swap requires NumWaves>1).
-          # - [16, 16, 32, 1, 1, 5, 4, 1, 4]  # MT80x256  pruned: best kernel 1.44x of problem best (> 20% slower)
-          - [16, 16, 32, 1, 1, 5, 3, 1, 4]  # MT80x192
-          - [16, 16, 32, 1, 1, 5, 2, 1, 4]  # MT80x128
-          # - [16, 16, 32, 1, 1, 3, 6, 2, 2]  # MT96x192  pruned: best kernel 2.12x of problem best (> 20% slower)
-          # - [16, 16, 32, 1, 1, 3, 8, 2, 2]  # MT96x256  pruned: best kernel 2.97x of problem best (> 20% slower)
-          # - [16, 16, 32, 1, 1, 3, 7, 2, 2]  # MT96x224  pruned: best kernel 2.15x of problem best (> 20% slower)
-          # - [16, 16, 32, 1, 1, 3, 3, 2, 2]  # MT96x96  pruned: best kernel 1.97x of problem best (> 20% slower)
-          # - [16, 16, 32, 1, 1, 5, 2, 1, 2]  # MT80x64  pruned
-          # - [16, 16, 32, 1, 1, 5, 1, 1, 2]  # MT80x32  pruned: best kernel 1.29x of problem best (> 20% slower)
-          - [16, 16, 32, 1, 1, 5, 5, 1, 2]  # MT80x160
-          - [16, 16, 32, 1, 1, 5, 7, 1, 2]  # MT80x224
-        - PrefetchGlobalRead: [2]
-        - PrefetchLocalRead: [1]
+          - [16, 16, 32, 1, 1, 5, 7, 1, 2]  # MT80x224  2 waves; current root winner tile (17 N tiles)  [p37_tdm: 1.08x]
+          - [16, 16, 32, 1, 1, 5, 6, 1, 2]  # MT80x192  2 waves (19 N tiles)  [p37_tdm: 1.00x]
+          - [16, 16, 32, 1, 1, 5, 8, 1, 2]  # MT80x256  2 waves (15 N tiles)  [p37_tdm: 1.15x]
+          # - [16, 16, 32, 1, 1, 5, 12, 1, 2]  # MT80x384  2 waves (10 N tiles); MAIDAS N tile  [p37_tdm: 1.51x]  [pruned: best kernel 1.51x of problem best within ClusterDim 1_1, measured in p37_tdm]
+          # - [16, 16, 32, 1, 1, 5, 6, 1, 4]  # MT80x384  4 waves  [p37_tdm: 1.24x]  [pruned: best kernel 1.24x of problem best within ClusterDim 1_1, measured in p37_tdm]
+          - [16, 16, 32, 1, 1, 5, 4, 1, 4]  # MT80x256  4 waves  [p37_tdm: 1.13x]
+          - [16, 16, 32, 1, 1, 5, 3, 1, 4]  # MT80x192  4 waves  [p37_tdm: 1.04x]
+          # - [16, 16, 32, 1, 1, 8, 6, 1, 4]  # MT128x384  4 waves; M padded to 128 (256 B store columns in the descriptor); MAIDAS tile  [p37_tdm: 2.04x]  [pruned: best kernel 2.04x of problem best within ClusterDim 1_1, measured in p37_tdm]
+          # - [16, 16, 32, 1, 1, 8, 12, 1, 2]  # MT128x384  2 waves; M padded to 128  [p37_tdm: 1.28x]  [pruned: best kernel 1.28x of problem best within ClusterDim 1_1, measured in p37_tdm]
+        - PrefetchGlobalRead: [0, 2]  # one iteration: nothing to prefetch (smallk_pf0: PGR0 best on small K)
+        - PrefetchLocalRead: [0, 1]  # PLR0 drops the second A/B register set
         - ClusterLocalRead: [0]
-        - PrefetchGL2: [0, 1, 2]  # review section 4: biggest single-param speedup (1.05-1.42x) for bandwidth-bound sizes in cat14/15; not forked before
-        - HalfPLR: [0]  # review section 4: OOB winner was HPLR2, never independently verified against the default (0)
-        # pruned HalfPLR: 1 [no kernel built in benchmark]; 2 [no kernel built in benchmark]
-        # DepthU inferred per problem from K scale.
-        # K<=32: DU32; K<=256: 32/64/128; K<=1024: 64/128; else 64/128/256
-        # (512/1024 never won in any previous run).
-        - DepthU: [32]
+        - PrefetchGL2: [0]  # P22: 1 was 2-3% slower
+        - HalfPLR: [0]  # no kernel built with 1 / 2
+        - DepthU: [32]  # K = 16
         - WavefrontSize: [32]
         - ScheduleIterAlg: [4]
         - TransposeLDS: [-1]
-        - SourceSwap: [false]
-        # pruned SourceSwap: true [best kernel 1.29x of problem best]
+        - SourceSwap: [false, true]  # current winner uses false
+        - AdaptiveGemm: [0]  # required by TDMStoreInst
         - LdsBlockSizePerPadA: [-1]
         - LdsBlockSizePerPadB: [-1]
         - LdsBlockSizePerPadMetadata: [-1]
@@ -102,100 +93,29 @@ BenchmarkProblems:
         - ExpandPointerSwap: [False]
         - LDSTrInst: [True]
         - TDMInst: [3]
-        - TDMPlusLdsBuf: [0]  # triple LDS buffer is forced to 0 in Solution.py; -1/1 were no-op duplicates
-        - ScheduleGROverBarrier: [0, 1]
-        # pruned ScheduleGROverBarrier: -1 [auto, duplicate of 0/1]
+        - TDMStoreInst: [False, True]
+        - CompactLoopStore: [False, True]  # K = 1 notes: CLS1 + TDM store
+        - TDMFuse: [0, 1]
+        - TDMSplit: [False]  # disabled in Solution.py
+        - TDMLoadWaveSync: [False]
+        - TDMPlusLdsBuf: [0]
+        - ScheduleGROverBarrier: [1]
         - LDSSegmentInterleave: [0]
-        # pruned LDSSegmentInterleave: 1 [best kernel 2.17x of problem best]
-        # CD candidates from the batch-aware time model (A/B multicast vs round-up cost); [1,1] always kept.
         - ClusterDim: [[1, 1]]
-        # pruned ClusterDim: 1_2 [best kernel 1.36x of problem best]
-        # NOTE: known incorrect results observed with SK3 on shapes: [336, 144, 2108, 7776], [208, 2256, 2367, 192], [48, 720, 3028, 208].
-        - StreamK: [0, 3]
-        - WorkGroupMapping: [1, 8, 16]  # review section 4: cat13 winners use WGM16/32; esp. helps Small batch (small batch_count, large M*N)
-        - StaggerU: [0, 32]  # review section 4: cat14 exp2 fork; thin/elongated sizes often favor SU0
+        - TileProcessingStrategy: [None, DataParallel]  # current winner is non-persistent
+        - WorkAssignment: [StaticGrid]
+        - PrefetchAcrossPersistent: [0]  # rejected with TDMStoreInst
+        - ReuseAcrossPersistent: [0]
+        - WorkGroupMapping: [1]
+        - StaggerU: [0]  # one iteration
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
-          - Exact: [80, 3616, 23009, 16]
-        - BiasTypeArgs: [s]
-        - ActivationArgs:
-          - [Enum: none]
-    -
-      InitialSolutionParameters:
-      BenchmarkCommonParameters:
-        - KernelLanguage: ["Assembly"]
-      ForkParameters:
-        # a fork value / MI tile is removed only if its best kernel is >20% slower than the problem best (Nx = best kernel with that value / best overall).
-        # Removed MI tiles are kept below as commented-out lines; removed values are listed in "# pruned <Param>: ..." comments; "no kernel built" = rejected/not generated.
-        - MatrixInstruction:
-          # Per-problem MI set is generated independently per shape.
-          # Ranked by a batch-aware time model (grid = tiles_m*tiles_n*batch,
-          # padding waste, tile traffic); best tiles + smaller-tile hedges.
-          # MIWaveGroup=[1,1] is excluded (TDM swap requires NumWaves>1).
-          # - [16, 16, 32, 1, 1, 5, 4, 1, 4]  # MT80x256  pruned: best kernel 1.44x of problem best (> 20% slower)
-          - [16, 16, 32, 1, 1, 5, 3, 1, 4]  # MT80x192
-          # - [16, 16, 32, 1, 1, 5, 2, 1, 4]  # MT80x128  pruned
-          # - [16, 16, 32, 1, 1, 3, 6, 2, 2]  # MT96x192  pruned: best kernel 2.12x of problem best (> 20% slower)
-          # - [16, 16, 32, 1, 1, 3, 8, 2, 2]  # MT96x256  pruned: best kernel 2.97x of problem best (> 20% slower)
-          # - [16, 16, 32, 1, 1, 3, 7, 2, 2]  # MT96x224  pruned: best kernel 2.15x of problem best (> 20% slower)
-          # - [16, 16, 32, 1, 1, 3, 3, 2, 2]  # MT96x96  pruned: best kernel 1.97x of problem best (> 20% slower)
-          # - [16, 16, 32, 1, 1, 5, 2, 1, 2]  # MT80x64  pruned
-          # - [16, 16, 32, 1, 1, 5, 1, 1, 2]  # MT80x32  pruned: best kernel 1.29x of problem best (> 20% slower)
-        - PrefetchGlobalRead: [2]
-        - PrefetchLocalRead: [1]
-        - ClusterLocalRead: [0]
-        - PrefetchGL2: [0, 1, 2]  # review section 4: biggest single-param speedup (1.05-1.42x) for bandwidth-bound sizes in cat14/15; not forked before
-        - HalfPLR: [0]  # review section 4: OOB winner was HPLR2, never independently verified against the default (0)
-        # pruned HalfPLR: 1 [no kernel built in benchmark]; 2 [no kernel built in benchmark]
-        # DepthU inferred per problem from K scale.
-        # K<=32: DU32; K<=256: 32/64/128; K<=1024: 64/128; else 64/128/256
-        # (512/1024 never won in any previous run).
-        - DepthU: [32]
-        - WavefrontSize: [32]
-        - ScheduleIterAlg: [4]
-        - TransposeLDS: [-1]
-        - SourceSwap: [false]
-        # pruned SourceSwap: true [best kernel 1.29x of problem best]
-        - LdsBlockSizePerPadA: [-1]
-        - LdsBlockSizePerPadB: [-1]
-        - LdsBlockSizePerPadMetadata: [-1]
-        - LdsPadA: [-1]
-        - LdsPadB: [-1]
-        - LdsPadMetadata: [-1]
-        - GlobalSplitU: [1]
-        - GlobalSplitUAlgorithm: [MultipleBuffer]
-        - 1LDSBuffer: [-1]
-        - VectorWidthA: [-1]
-        - VectorWidthB: [-1]
-        - GlobalReadVectorWidthA: [-1]
-        - GlobalReadVectorWidthB: [-1]
-        - ExpandPointerSwap: [False]
-        - LDSTrInst: [True]
-        - TDMInst: [3]
-        - TDMPlusLdsBuf: [0]  # triple LDS buffer is forced to 0 in Solution.py; -1/1 were no-op duplicates
-        - ScheduleGROverBarrier: [0, 1]
-        # pruned ScheduleGROverBarrier: -1 [auto, duplicate of 0/1]
-        - LDSSegmentInterleave: [0]
-        # pruned LDSSegmentInterleave: 1 [best kernel 2.17x of problem best]
-        # CD candidates from the batch-aware time model (A/B multicast vs round-up cost); [1,1] always kept.
-        - ClusterDim: [[1, 4]]
-        # pruned ClusterDim: 1_2 [best kernel 1.36x of problem best]
-        # NOTE: known incorrect results observed with SK3 on shapes: [336, 144, 2108, 7776], [208, 2256, 2367, 192], [48, 720, 3028, 208].
-        - StreamK: [0, 3]
-        - WorkGroupMapping: [1, 8, 16]  # review section 4: cat13 winners use WGM16/32; esp. helps Small batch (small batch_count, large M*N)
-        - StaggerU: [0, 32]  # review section 4: cat14 exp2 fork; thin/elongated sizes often favor SU0
-      BenchmarkForkParameters:
-      JoinParameters:
-      BenchmarkJoinParameters:
-      BenchmarkFinalParameters:
-        - ProblemSizes:
-          - Exact: [80, 3616, 23009, 16]
-        - BiasTypeArgs: [s]
-        - ActivationArgs:
-          - [Enum: none]
+          # per_problem_v3: ldd = ldc = 80 (M = 80), lda = ldb = 16 (K = 16) from workloads.csv
+          # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
+          - Exact: [80, 3616, 23009, 16, 80, 80, 16, 16]
 
 LibraryLogic:
   ScheduleName: gfx1250

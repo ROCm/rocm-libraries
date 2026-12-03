@@ -1,3 +1,5 @@
+# round4 tried: AdaptiveGemm [0, 1] (tuned + benchmarked on GPU2): exact x0.97 vs BASE (merge rule >= x1.05),
+# BASE kept. Do not retry as is.
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201] # not supported yet
 GlobalParameters:
@@ -10,6 +12,7 @@ GlobalParameters:
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
   RotatingBufferSize: 384
+  CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
   # DataInitTypeBias: 0
@@ -33,6 +36,7 @@ BenchmarkProblems:
   #######################################
   -
     - # ProblemType
+      # per_problem_v3: epilogue stripped: no bias / activation / scaleAlphaVec -> UseBias=0, UseScaleAlphaVec=0, Activation=False, ActivationType=none
       OperationType: GEMM
       DataType: b
       DestDataType: b
@@ -42,17 +46,18 @@ BenchmarkProblems:
       TransposeB: False
       UseBeta: True
       Batched: True
-      Activation: True
-      ActivationType: hipblaslt_all
+      Activation: False
+      ActivationType: none
       ActivationComputeDataType: s
       SupportUserArgs: True
-      UseBias: 1
-      UseScaleAlphaVec: 1
+      UseBias: 0
+      UseScaleAlphaVec: 0
     - # Problem 25/40 - Large batch - m=624, n=1472, batch=2930, k=928
       InitialSolutionParameters:
       BenchmarkCommonParameters:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
+        # Pruned per problem from this problem's own benchmark/ results (measured on GPU1, 2026-11-04):
         # a fork value / MI tile is removed only if its best kernel is >20% slower than the problem best (Nx = best kernel with that value / best overall).
         # Removed MI tiles are kept below as commented-out lines; removed values are listed in "# pruned <Param>: ..." comments; "no kernel built" = rejected/not generated.
         - MatrixInstruction:
@@ -70,8 +75,8 @@ BenchmarkProblems:
           # - [16, 16, 32, 1, 1, 13, 1, 1, 4]  # MT208x64  pruned: best kernel 1.55x of problem best (> 20% slower)
           # - [16, 16, 32, 1, 1, 7, 2, 1, 2]  # MT112x64  pruned: best kernel 1.74x of problem best (> 20% slower)
         - PrefetchGlobalRead: [2]
-        - PrefetchLocalRead: [1]
-        - ClusterLocalRead: [0]
+        - PrefetchLocalRead: [1]  # OOB baseline majority (32/40); not forked
+        - ClusterLocalRead: [0]  # OOB baseline majority (22/40); not forked
         - PrefetchGL2: [0, 1, 2]  # review section 4: biggest single-param speedup (1.05-1.42x) for bandwidth-bound sizes in cat14/15; not forked before
         - HalfPLR: [0, 2]  # review section 4: OOB winner was HPLR2, never independently verified against the default (0)
         # pruned HalfPLR: 1 [best kernel 1.37x of problem best]
@@ -100,6 +105,8 @@ BenchmarkProblems:
         - ExpandPointerSwap: [False]
         - LDSTrInst: [True]
         - TDMInst: [3]
+        - TDMStoreInst: [0, 1]  # tdm_store_v2: was [0, 1, 2, 3] (tdm_store); PR 15133 final form is a 0/1 switch
+        # pruned TDMStoreInst: 2, 3 [tdm_store_v2: invalid after PR 15133 (TDMStoreInst is a 0/1 switch)]
         - TDMPlusLdsBuf: [0]  # triple LDS buffer is forced to 0 in Solution.py; -1/1 were no-op duplicates
         - ScheduleGROverBarrier: [0, 1]
         # pruned ScheduleGROverBarrier: -1 [auto, duplicate of 0/1]
@@ -117,10 +124,9 @@ BenchmarkProblems:
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
-          - Exact: [624, 1472, 2930, 928]
-        - BiasTypeArgs: [s]
-        - ActivationArgs:
-          - [Enum: none]
+          # per_problem_v3: ldd = ldc = 640 (M = 624), lda = ldb = 1024 (K = 928) from workloads.csv
+          # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
+          - Exact: [624, 1472, 2930, 928, 640, 640, 1024, 1024]
 
 LibraryLogic:
   ScheduleName: gfx1250
