@@ -7,6 +7,7 @@ needed.
 """
 
 import os
+import subprocess
 import sys
 
 import pytest
@@ -647,13 +648,16 @@ def test_after_import_checks_the_process(monkeypatch, extra, match):
 # --- the loaded-library list ----------------------------------------------------------------------
 
 
-def test_maps_list_each_file_once_without_the_deleted_mark():
+def test_maps_list_each_executable_file_once_without_the_deleted_mark():
     lines = [
         "7f00-7f01 r-xp 0 08:01 1 /r/lib/libhipblaslt.so.1\n",
         "7f01-7f02 r--p 0 08:01 1 /r/lib/libhipblaslt.so.1\n",
         "7f02-7f03 r-xp 0 08:01 2 /tmp/old/libamdhip64.so.7 (deleted)\n",
         "7f03-7f04 rw-p 0 00:00 0 [heap]\n",
         "7f04-7f05 rw-p 0 00:00 0\n",
+        "7f05-7f06 rw-s 0 00:05 3 /dev/dri/renderD128\n",  # what HIP maps
+        "7f06-7f07 r--s 0 08:01 4 /data/weights.bin\n",
+        "7f07-7f08 r-xp 0 00:00 0 [vdso]\n",
     ]
     assert L.parse_maps(lines) == [
         "/r/lib/libhipblaslt.so.1",
@@ -661,11 +665,44 @@ def test_maps_list_each_file_once_without_the_deleted_mark():
     ]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="reads /proc")
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_a_device_or_fifo_in_the_maps_is_never_opened(monkeypatch, tmp_path):
+    # Opening a FIFO blocks until a writer comes; a read() on a GPU's render node can block too.
+    fifo = tmp_path / "libfifo.so"
+    os.mkfifo(fifo)
+    maps = tmp_path / "maps"
+    maps.write_text(
+        f"7f00-7f01 r-xp 0 00:05 1 /dev/zero\n"
+        f"7f01-7f02 r-xp 0 08:01 2 {fifo}\n"
+        f"7f02-7f03 r-xp 0 08:01 3 /gone/libamdhip64.so.7 (deleted)\n"
+    )
+    monkeypatch.setattr(L, "_MAPS", str(maps))
+    assert L.loaded_libraries() == ["/gone/libamdhip64.so.7"]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
 def test_unreadable_maps_warn_instead_of_passing(monkeypatch, recwarn):
     monkeypatch.setattr(L, "_MAPS", "/nonexistent/maps")
     assert L.loaded_libraries() == []
     assert [w for w in recwarn if issubclass(w.category, L.HipblasLtLoadWarning)]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux FIFOs")
+def test_the_elf_reader_never_opens_a_fifo(tmp_path):
+    # Opening a FIFO blocks until a writer comes, as a read() on a GPU's render node can.
+    fifo = tmp_path / "libhipblaslt.so.1"
+    os.mkfifo(fifo)
+    out = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            f"from hipblaslt import _loader; print(_loader.elf_dynamic({str(fifo)!r}))",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert out.stdout.strip() == "None", out.stderr[-2000:]
 
 
 # --- the override, the recorded runtime, companions and Windows file names --------------------

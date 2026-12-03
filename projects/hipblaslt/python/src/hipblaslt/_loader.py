@@ -17,6 +17,7 @@ import logging
 import ntpath
 import os
 import posixpath
+import stat
 import sys
 import warnings
 import dataclasses
@@ -616,28 +617,43 @@ def _has_hip_runtime(directory: str, dll_name: str = "") -> bool:
 
 
 def parse_maps(lines: Iterable[str]) -> list[str]:
-    """The files mapped in /proc/self/maps lines, in order, once each. A file deleted since it
-    was mapped is listed under its path, without the " (deleted)" mark."""
+    """The files with an executable mapping in /proc/self/maps lines, in order, once each: the
+    loaded libraries (and the program). A device (a GPU's render node is mapped rw-s) or a data
+    file isn't executable. A file deleted since it was mapped is listed under its path, without
+    the " (deleted)" mark."""
     paths: list[str] = []
     for line in lines:
         parts = line.split(None, 5)
-        if len(parts) == 6 and parts[5].startswith("/"):
+        if len(parts) == 6 and "x" in parts[1] and parts[5].startswith("/"):
             p = parts[5].strip().removesuffix(" (deleted)")
             if p not in paths:
                 paths.append(p)
     return paths
 
 
+def _not_special(path: str) -> bool:
+    """False for a path that exists and isn't a regular file (a device, a FIFO): opening one to
+    read its SONAME can block. A deleted file stays listed."""
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except OSError:
+        return True
+
+
 _MAPS = "/proc/self/maps"
 
 
 def loaded_libraries() -> list[str]:
-    """Paths of the shared libraries loaded in this process."""
+    """Paths of the shared libraries loaded in this process. On Linux they come from
+    /proc/self/maps, read as text: absolute, in every dlmopen namespace, and with no lock to
+    hold. The dynamic linker's own lists need one: dl_iterate_phdr's Python callback would wait
+    for the GIL while holding the loader's lock, and walking the link_map chain without it can
+    crash on a concurrent dlclose."""
     if sys.platform == "win32":
         return _windows_modules()
     try:
         with open(_MAPS, encoding="utf-8", errors="replace") as f:
-            return parse_maps(f)
+            return [p for p in parse_maps(f) if _not_special(p)]
     except OSError as e:
         warnings.warn(
             f"Can't read {_MAPS} ({e}), so the import can't check which libraries the process "
@@ -719,6 +735,9 @@ def elf_dynamic(path: str) -> ElfDynamic | None:
     import struct
 
     try:
+        # Only a regular file: opening a FIFO or a device can block.
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
         with open(path, "rb") as f:
             head = f.read(64)
             if len(head) < 64 or head[:4] != b"\x7fELF" or head[4] != 2 or head[5] != 1:
@@ -977,6 +996,10 @@ def load(
         ),
         os.path.isfile,
     )
+    if platform != "win32":
+        # glibc takes $ORIGIN from the path loaded, so through a symlink in another directory
+        # the companions next to the real file wouldn't be found.
+        chosen = dataclasses.replace(chosen, path=os.path.realpath(chosen.path))
     # The HIP runtime _core loads must be the only one, whichever hipBLASLt is used: refuse a
     # mismatch before anything new is mapped.
     needed = _dependencies(chosen.path, platform)
@@ -1012,7 +1035,10 @@ def load(
             _soname_of,
             wanted,
         )
-        first = [runtime] if runtime and os.path.isfile(runtime) else []
+        # Resolved, like the chosen library: $ORIGIN is the directory of the path loaded.
+        first = (
+            [os.path.realpath(runtime)] if runtime and os.path.isfile(runtime) else []
+        )
         order: list[str] = []
         for lib in first + [chosen.path]:
             lib_dynamic = elf_dynamic(lib)

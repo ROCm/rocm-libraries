@@ -510,7 +510,7 @@ def test_a_build_time_library_runs_on_its_recorded_runtime():
     assert r["source"] == "build", r
     # The path as loaded tells the preload apart from the library's own RPATH lookup, when the
     # recorded runtime lives elsewhere (the rocm-sdk wheels' devel copy, say).
-    assert r["hip_runtime"] == _build_info.HIP_RUNTIME, r
+    assert os.path.samefile(r["hip_runtime"], _build_info.HIP_RUNTIME), r
 
 
 def test_ld_library_path_cant_supply_companions_to_a_runpath_library(tmp_path):
@@ -746,3 +746,118 @@ def test_an_editable_install_still_reads_what_core_needs(tmp_path):
         LD_LIBRARY_PATH=os.pathsep.join([str(tmp_path), _loaded_dirs()]),
     )
     assert out.endswith("refused")
+
+
+def test_a_mapped_file_that_isnt_a_library_is_never_opened(tmp_path):
+    # A data file mapped by the program, deleted, and a FIFO in its place: the maps still name
+    # the path, and opening it would block. The linker's list doesn't have it.
+    data = str(tmp_path / "weights.bin")
+    out = _run_child(
+        f"""
+        import mmap, os, warnings
+        warnings.simplefilter("ignore")
+        with open({data!r}, "wb") as f:
+            f.write(b"\\0" * 4096)
+        f = open({data!r}, "rb")
+        m = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ)
+        os.remove({data!r})
+        os.mkfifo({data!r})
+        import hipblaslt
+        from hipblaslt import _loader
+        assert {data!r} not in _loader.loaded_libraries()
+        print("imported")
+        """
+    )
+    assert out.endswith("imported")
+
+
+@pytest.mark.gpu
+def test_importing_after_hip_has_initialized_returns():
+    # hipGetDeviceCount maps the GPU's render node (/dev/dri/renderD128).
+    runtime = hipblaslt.library.hip_runtime
+    out = _run_child(
+        f"""
+        import ctypes, warnings
+        warnings.simplefilter("ignore")
+        hip = ctypes.CDLL({runtime!r}, mode=ctypes.RTLD_GLOBAL)
+        n = ctypes.c_int()
+        assert hip.hipGetDeviceCount(ctypes.byref(n)) == 0 and n.value > 0, n.value
+        import hipblaslt
+        from hipblaslt import _loader
+        devices = [p for p in _loader.loaded_libraries() if p.startswith("/dev/")]
+        assert not devices, devices
+        print("imported")
+        """
+    )
+    assert out.endswith("imported")
+
+
+def test_an_override_through_a_symlink_elsewhere_loads_the_real_file(tmp_path):
+    # glibc takes $ORIGIN from the path loaded, so the companions are found only next to the
+    # real file.
+    real = os.path.realpath(hipblaslt.library.path)
+    link = tmp_path / os.path.basename(real)
+    link.symlink_to(real)
+    r = _import_in_child(HIPBLASLT_PY_LIBRARY=str(link))
+    _assert_one_of_each(r)
+    assert r["path"] == real and r["hipblaslt"] == [real], r
+
+
+def test_a_hipblaslt_loaded_by_a_relative_path_is_found_after_a_chdir(tmp_path):
+    real = os.path.realpath(hipblaslt.library.path)
+    out = _run_child(
+        f"""
+        import ctypes, os, warnings
+        warnings.simplefilter("ignore")
+        os.chdir({os.path.dirname(real)!r})
+        ctypes.CDLL("./{os.path.basename(real)}", mode=ctypes.RTLD_GLOBAL)
+        os.chdir({str(tmp_path)!r})
+        import hipblaslt
+        assert hipblaslt.library.path == {real!r}, hipblaslt.library
+        assert hipblaslt.library.source == "already loaded", hipblaslt.library
+        print("bound")
+        """
+    )
+    assert out.endswith("bound")
+
+
+def test_a_second_hipblaslt_in_another_linker_namespace_is_refused():
+    # dlmopen(LM_ID_NEWLM) loads a copy the base namespace's list doesn't show; the maps do.
+    with _mirror(copies={_lib_name()}) as mirror:
+        copy = os.path.join(mirror, _lib_name())
+        out = _run_child(
+            f"""
+            import ctypes, warnings
+            warnings.simplefilter("ignore")
+            libc = ctypes.CDLL(None)
+            libc.dlmopen.restype = ctypes.c_void_p
+            libc.dlmopen.argtypes = [ctypes.c_long, ctypes.c_char_p, ctypes.c_int]
+            assert libc.dlmopen(-1, {copy.encode()!r}, 2), "dlmopen failed"
+            try:
+                import hipblaslt
+                raise SystemExit("imported")
+            except ImportError as e:
+                assert "{copy}" in str(e), e
+            print("refused")
+            """
+        )
+    assert out.endswith("refused")
+
+
+def test_a_recorded_runtime_symlinked_from_another_directory_loads(tmp_path):
+    # A Spack- or Conda-style view: the recorded runtime is a symlink out of a store.
+    from hipblaslt import _loader
+
+    runtime = os.path.realpath(
+        _loader.loaded_hip_runtimes(_loader.loaded_libraries(), sys.platform)[0]
+    )
+    view = tmp_path / "view"
+    view.mkdir()
+    link = view / _loader.elf_dynamic(runtime).soname
+    link.symlink_to(runtime)
+    pkg = _package_copy(tmp_path, HIP_RUNTIME=str(link))
+    r = _child_json(
+        "import sys; sys.modules['rocm_sdk'] = None\n" + _CHILD, PYTHONPATH=pkg
+    )
+    _assert_one_of_each(r)
+    assert r["source"] == "build" and os.path.samefile(r["hip_runtime"], runtime), r

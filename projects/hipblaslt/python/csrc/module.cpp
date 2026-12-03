@@ -8,6 +8,9 @@
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
 
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <utility>
@@ -60,6 +63,27 @@ namespace
         WideCharToMultiByte(CP_UTF8, 0, wide.data(), n, out.data(), len, nullptr, nullptr);
         return out;
 #else
+        // The file the maps show at `addr`: absolute, where dladdr gives the name the library
+        // was loaded by, which is relative after dlopen("./libhipblaslt.so.1").
+        const auto    a = reinterpret_cast<std::uintptr_t>(addr);
+        std::ifstream maps("/proc/self/maps");
+        std::string   line;
+        while(std::getline(maps, line))
+        {
+            unsigned long long lo = 0, hi = 0;
+            int                at = 0;
+            if(std::sscanf(line.c_str(), "%llx-%llx %*s %*s %*s %*s %n", &lo, &hi, &at) < 2
+               || a < lo || a >= hi)
+                continue;
+            std::string       path    = at > 0 ? line.substr(at) : std::string();
+            const std::string deleted = " (deleted)";
+            if(path.size() > deleted.size()
+               && path.compare(path.size() - deleted.size(), deleted.size(), deleted) == 0)
+                path.resize(path.size() - deleted.size());
+            if(!path.empty() && path[0] == '/')
+                return path;
+            break;
+        }
         Dl_info info{};
         if(!dladdr(addr, &info) || !info.dli_fname)
             return "";
