@@ -101,7 +101,9 @@ def simulate(sol, tc, sizeFree, sizeK, wg):
     tile01 = 0 if tc == "A" else 1
     wgM, wgN = sol["MIWaveGroup"]
     brot = tc == "B" and sol.get("LDSSegmentBRotate")
-    spans = bool(seg) and g.vw * mi * g.stack >= g.macroTile // numComp and not seg.get("bBaseline")
+    contiguousA = tc == "A" and sol.get("_WaveTileContiguousA", False)
+    spans = bool(seg) and (contiguousA or (g.vw * mi * g.stack >= g.macroTile // numComp
+                                          and not seg.get("bBaseline")))
     compNO = None
     if seg and not spans and g.waveTile // g.vw > 1:
         compNO = g.nORows // numComp
@@ -153,6 +155,8 @@ def simulate(sol, tc, sizeFree, sizeK, wg):
                             vIdx, eIdx = divmod(ntE, g.vw)
                             f = wg * g.macroTile + ((vIdx * g.numWaves + w) * g.stack * g.vw + sub * g.vw) * mi \
                                 + g.vw * nIdx + eIdx
+                            if contiguousA:
+                                f = wg * g.macroTile + (w * g.waveTile + nt) * sol["MatrixInstM"] + sub * 16 + nIdx
                             k0 = kIter * int(du * bpe) + u * int(miK * bpe) + r * 16 * g.kM + kMl * 16
                             for b in range(16):
                                 a = addr + b
