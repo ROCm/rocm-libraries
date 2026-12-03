@@ -950,8 +950,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
         constexpr index_t repeats = GetRepeats<Problem, IsA>();
         constexpr index_t steps   = GetKSteps<Problem>();
         constexpr auto desc       = MakeLdsScaleDescriptor<Problem, IsA>();
-        const auto offset         = [](index_t step, index_t row) {
-            constexpr LdsOperand op = GetLdsOperand<Problem, IsA, true>();
+        constexpr LdsOperand op   = GetLdsOperand<Problem, IsA, true>();
+        const auto offset         = [op](index_t step, index_t row) {
             return (GetLdsScaleByteOffset<index_t>(op, step, row) - op.base) / 4;
         };
         const index_t step_words = offset(1, 0);
