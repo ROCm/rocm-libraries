@@ -2875,10 +2875,10 @@ private:
 
     /// False when @p kernel's declarative launch does not resolve for this graph and device:
     /// a formula breaks its rule, a pointer's tensor has no uid, or the launch passes a
-    /// device limit (CompiledLaunch::resolve() throws BAD_PARAM). RFC 0017 §8.6 allows no
-    /// failure after the engine accepted a graph, so the kernel declines here, as a matcher
-    /// would, rather than at plan build. A kernel without a declarative launch passes. Any
-    /// other failure propagates.
+    /// limit of the device or of the kernel's code object (CompiledLaunch::resolve() throws
+    /// BAD_PARAM). RFC 0017 §8.6 allows no failure after the engine accepted a graph, so the
+    /// kernel declines here, as a matcher would, rather than at plan build. A kernel without
+    /// a declarative launch passes. Any other failure propagates.
     bool declarativeLaunchResolves(const MatcherInputs& inputs,
                                    const KernelDefinition& kernel) const
     {

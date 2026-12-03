@@ -288,7 +288,7 @@ TEST(TestIngestorDescriptors, HeuristicDescriptorDefaultsToStaticOrder)
         [[maybe_unused]] const auto& [f0, f1, f2, f3] = KernelArgument{};
     }
     {
-        [[maybe_unused]] const auto& [f0, f1, f2, f3, f4, f5, f6, f7, f8] = KernelSource{};
+        [[maybe_unused]] const auto& [f0, f1, f2, f3, f4, f5, f6, f7, f8, f9] = KernelSource{};
     }
     {
         [[maybe_unused]] const auto& [f0, f1, f2, f3, f4, f5, f6, f7, f8] = KernelDescriptor{};
@@ -380,6 +380,7 @@ KernelSource populatedSource()
     source.sha256 = "0123abcd";
     source.signature = {populatedArgument()};
     source.identity = "4567cdef";
+    source.launchLimits = {256, 4096};
     return source;
 }
 
@@ -772,6 +773,16 @@ std::vector<EqualityCase> allEqualityCases()
                      baseline,
                      [](auto& v) { v.signature.push_back(KernelArgument{}); }),
             fieldRow(type, "Identity", true, baseline, [](auto& v) { v.identity += "!"; }),
+            fieldRow(type,
+                     "MaxFlatWorkgroupSize",
+                     true,
+                     baseline,
+                     [](auto& v) { ++v.launchLimits.maxFlatWorkgroupSize; }),
+            fieldRow(type,
+                     "StaticSharedMemBytes",
+                     true,
+                     baseline,
+                     [](auto& v) { ++v.launchLimits.staticSharedMemBytes; }),
         });
     }
     {

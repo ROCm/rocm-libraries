@@ -7173,6 +7173,155 @@ TEST(TestDescriptorLoader, RejectsAnIdentityThatIsNotASha256Digest)
 namespace
 {
 
+/// A UKD 1.2 packaged kernel source carrying the launch limits the packager records.
+nlohmann::json packagedKernelSourceWithLimits(const nlohmann::json& maxFlat,
+                                              const nlohmann::json& staticLds)
+{
+    auto source = packagedKernelSource();
+    source["max_flat_workgroup_size"] = maxFlat;
+    source["group_segment_fixed_size"] = staticLds;
+    return source;
+}
+
+/// Writes a set whose one kernel is a UKD @p version packaged kernel with @p source.
+void writePackagedKernel(const std::filesystem::path& where,
+                         const std::string& label,
+                         const std::string& version,
+                         const nlohmann::json& source)
+{
+    auto documents = makeSetDocuments('1', "test:" + label);
+    auto& kernel = documentOfType(documents, ".kdp.json").at("kernelDescriptors").front();
+    kernel["version"] = version;
+    kernel["kernel_source"] = source;
+    writeDocuments(where, documents);
+}
+
+} // namespace
+
+/// The packager records the kernel's `.max_flat_workgroup_size` and
+/// `.group_segment_fixed_size` beside its signature, on a single source and on each launch;
+/// a source without them, as an older packager wrote, records no limits.
+TEST(TestDescriptorLoader, CarriesPackagedLaunchLimits)
+{
+    {
+        const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("limits_ok"));
+        writePackagedKernel(
+            dir.path(), "limits_ok", "1.2", packagedKernelSourceWithLimits(256, 4096));
+
+        const auto sets = loadFrom(dir.path());
+
+        ASSERT_EQ(sets.size(), 1u);
+        EXPECT_EQ(sets.front().packs.front().kernels.front().source.launchLimits,
+                  (KernelLaunchLimits{256, 4096}));
+    }
+    {
+        // Both bounds of the ranges: one work-item, no static LDS, and the uint32 maximum.
+        const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("limits_edges"));
+        writePackagedKernel(
+            dir.path(),
+            "limits_edges",
+            "1.2",
+            packagedKernelSourceWithLimits(1, std::numeric_limits<uint32_t>::max()));
+
+        const auto sets = loadFrom(dir.path());
+
+        ASSERT_EQ(sets.size(), 1u);
+        EXPECT_EQ(sets.front().packs.front().kernels.front().source.launchLimits,
+                  (KernelLaunchLimits{1, std::numeric_limits<uint32_t>::max()}));
+    }
+    {
+        const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("limits_absent"));
+        writePackagedKernel(dir.path(), "limits_absent", "1.2", packagedKernelSource());
+
+        const auto sets = loadFrom(dir.path());
+
+        ASSERT_EQ(sets.size(), 1u);
+        EXPECT_EQ(sets.front().packs.front().kernels.front().source.launchLimits,
+                  KernelLaunchLimits{});
+    }
+    {
+        const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("limits_launch_ok"));
+        auto documents = makeSetDocuments('1', "test:limits_launch");
+        auto& document = spellAsMultiLaunch(documents);
+        document["version"] = "1.2";
+        document.at("sources").at("decode")["max_flat_workgroup_size"] = 512;
+        document.at("sources").at("decode")["group_segment_fixed_size"] = 0;
+        writeDocuments(dir.path(), documents);
+
+        const auto sets = loadFrom(dir.path());
+
+        ASSERT_EQ(sets.size(), 1u);
+        const auto& kernel = sets.front().packs.front().kernels.front();
+        EXPECT_EQ(kernel.sources.at("decode").launchLimits, (KernelLaunchLimits{512, 0}));
+        EXPECT_EQ(kernel.sources.at("merge").launchLimits, KernelLaunchLimits{});
+    }
+}
+
+/// The launch limits arrived with UKD 1.2, so a kernel that carries them under an older
+/// version is refused, as `identity` is.
+TEST(TestDescriptorLoader, RefusesLaunchLimitsUnderAVersionBeforeItsMinor)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("limits_1_1"));
+    writePackagedKernel(dir.path(), "limits_1_1", "1.1", packagedKernelSourceWithLimits(256, 0));
+
+    EXPECT_TRUE(loadFrom(dir.path()).empty());
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "needs UKD 1.2"))
+        << recorder.getRecordedLogsAsString();
+}
+
+/// The limits are checked for shape at load: both or neither, whole numbers in range, and a
+/// workgroup of at least one work-item.
+TEST(TestDescriptorLoader, RejectsMalformedLaunchLimits)
+{
+    auto onlyMaxFlat = packagedKernelSource();
+    onlyMaxFlat["max_flat_workgroup_size"] = 256;
+    auto onlyStatic = packagedKernelSource();
+    onlyStatic["group_segment_fixed_size"] = 0;
+    struct MalformedLimits
+    {
+        const char* label;
+        nlohmann::json source;
+        const char* expected;
+    };
+    const std::vector<MalformedLimits> cases{
+        {"only_max_flat", onlyMaxFlat, "carries only 'max_flat_workgroup_size'"},
+        {"only_static", onlyStatic, "carries only 'group_segment_fixed_size'"},
+        {"zero_max_flat",
+         packagedKernelSourceWithLimits(0, 0),
+         "key 'max_flat_workgroup_size' in kernel '"},
+        {"negative_static",
+         packagedKernelSourceWithLimits(256, -1),
+         "key 'group_segment_fixed_size' in kernel '"},
+        {"max_flat_above_uint32",
+         packagedKernelSourceWithLimits(uint64_t{1} << 32, 0),
+         "key 'max_flat_workgroup_size' in kernel '"},
+        {"static_not_integer",
+         packagedKernelSourceWithLimits(256, 1.5),
+         "key 'group_segment_fixed_size' in kernel '"},
+        {"max_flat_bool",
+         packagedKernelSourceWithLimits(true, 0),
+         "key 'max_flat_workgroup_size' in kernel '"},
+    };
+    for(const auto& [label, source, expected] : cases)
+    {
+        SCOPED_TRACE(label);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+        const hipdnn_test_sdk::utilities::ScopedDirectory dir(
+            uniqueDirectory(std::string("limits_") + label));
+        writePackagedKernel(dir.path(), label, "1.2", source);
+
+        EXPECT_TRUE(loadFrom(dir.path()).empty());
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, expected))
+            << recorder.getRecordedLogsAsString();
+    }
+}
+
+namespace
+{
+
 /// Writes a packaged kernel whose only departure from the conforming shape is `signature`,
 /// so a rejection can only be the argument list.
 void writePackagedKernelWithSignature(const std::filesystem::path& where,

@@ -5,6 +5,7 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -25,6 +26,7 @@
 #include <hipdnn_plugin_sdk/ingestor/CompiledCriteria.hpp>
 #include <hipdnn_plugin_sdk/ingestor/DescriptorJsonRules.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
+#include <hipdnn_plugin_sdk/ingestor/DeviceProperties.hpp>
 #include <hipdnn_plugin_sdk/ingestor/JsonExpression.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
@@ -41,7 +43,8 @@
 ///    reference resolves in what that engine publishes.
 ///  - CompiledLaunch::resolve() runs when a catalog admits a kernel and again per plan, and
 ///    turns the formulas into a plain-data ResolvedLaunch. A shape-dependent failure, or a
-///    launch past a device limit, throws BAD_PARAM, so the catalog drops the kernel.
+///    launch past a limit of the device or of the kernel's own code object, throws
+///    BAD_PARAM, so the catalog drops the kernel.
 ///  - saveResolvedLaunch() / restoreResolvedLaunch() store a resolved launch with a saved
 ///    plan.
 
@@ -102,15 +105,21 @@ struct ResolvedLaunchArgument
     }
 };
 
-/// A declarative launch with every formula evaluated: what the provider needs to launch.
+/// A declarative launch with every formula evaluated: what the provider needs to launch,
+/// and the kernel's own limits it was checked against.
 /// Introduced in hipdnn_plugin_sdk 1.2.0.
 struct ResolvedLaunch
 {
     std::array<uint32_t, 3> grid{1, 1, 1};
     std::array<uint32_t, 3> block{1, 1, 1};
+    /// Dynamic LDS bytes; the kernel's static LDS is in @ref kernelLimits.
     uint32_t sharedMemBytes = 0;
     size_t workspaceBytes = 0;
     std::vector<ResolvedLaunchArgument> arguments;
+    /// The launched kernel's KernelSource::launchLimits. Kept with the launch, and saved
+    /// with it, so a restored launch is checked against the same limits on the restoring
+    /// device.
+    KernelLaunchLimits kernelLimits;
 };
 
 /// Compares what each kind of argument passes: the uid of a pointer, the type and value of
@@ -145,7 +154,7 @@ inline bool operator==(const ResolvedLaunch& lhs, const ResolvedLaunch& rhs)
 {
     return lhs.grid == rhs.grid && lhs.block == rhs.block
            && lhs.sharedMemBytes == rhs.sharedMemBytes && lhs.workspaceBytes == rhs.workspaceBytes
-           && lhs.arguments == rhs.arguments;
+           && lhs.arguments == rhs.arguments && lhs.kernelLimits == rhs.kernelLimits;
 }
 
 /// Introduced in hipdnn_plugin_sdk 1.2.0.
@@ -163,13 +172,128 @@ inline constexpr uint64_t MAX_LAUNCH_AXIS_ITEMS = 4294967295ULL;
 /// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline constexpr uint64_t MAX_LAUNCH_BLOCK_THREADS = 1024;
 
-/// Why @p launch cannot run on a device whose workgroup has @p sharedMemPerBlock bytes of
-/// LDS, or empty when it can. It cannot when grid times block on some axis passes
-/// MAX_LAUNCH_AXIS_ITEMS, when the block holds more than MAX_LAUNCH_BLOCK_THREADS
-/// work-items, or when its dynamic LDS passes @p sharedMemPerBlock. A @p sharedMemPerBlock
-/// of 0 is a device that did not report it, and skips the LDS check.
+/// The most workgroups a grid holds on y and on z on a target with 16-bit y and z
+/// workgroup ids (readsSixteenBitGridYzIds()): ids 0 to 65535. The unit is workgroups, not
+/// work-items.
 /// Introduced in hipdnn_plugin_sdk 1.2.0.
-inline std::string launchLimitError(const ResolvedLaunch& launch, size_t sharedMemPerBlock)
+inline constexpr uint64_t SIXTEEN_BIT_ID_GRID_WORKGROUPS = 65536;
+
+namespace detail
+{
+
+/// The gfx major and minor version of an architecture name. Not named `major` and `minor`:
+/// glibc defines function-like macros of those names.
+struct GfxVersion
+{
+    int majorVersion = 0;
+    int minorVersion = 0;
+};
+
+/// The version @p arch names, or nullopt when it names none. Reads a processor
+/// (`gfx<major><minor><stepping>`, the last two one hex digit each: `gfx942` is 9.4, `gfx90a`
+/// 9.0, `gfx1201` 12.0, `gfx1250` 12.5) and a generic target (`gfx<major>[-<minor>]-generic`).
+/// Feature suffixes after the first `:` (`gfx1201:sramecc+:xnack-`) are ignored.
+inline std::optional<GfxVersion> parseGfxVersion(std::string_view arch)
+{
+    constexpr std::string_view PREFIX = "gfx";
+    if(arch.substr(0, PREFIX.size()) != PREFIX)
+    {
+        return std::nullopt;
+    }
+    auto processor = arch.substr(PREFIX.size());
+    processor = processor.substr(0, processor.find(':'));
+
+    const auto isDigit = [](char c) { return c >= '0' && c <= '9'; };
+    // One or two decimal digits: no gfx version part has more.
+    const auto parseDecimal = [&isDigit](std::string_view text) -> std::optional<int> {
+        if(text.empty() || text.size() > 2 || !std::all_of(text.begin(), text.end(), isDigit))
+        {
+            return std::nullopt;
+        }
+        int value = 0;
+        for(const char c : text)
+        {
+            value = value * 10 + (c - '0');
+        }
+        return value;
+    };
+    const auto hexValue = [&isDigit](char c) -> std::optional<int> {
+        if(isDigit(c))
+        {
+            return c - '0';
+        }
+        if(c >= 'a' && c <= 'f')
+        {
+            return c - 'a' + 10;
+        }
+        return std::nullopt;
+    };
+
+    if(const auto dash = processor.find('-'); dash != std::string_view::npos)
+    {
+        constexpr std::string_view GENERIC = "generic";
+        const auto majorPart = parseDecimal(processor.substr(0, dash));
+        auto rest = processor.substr(dash + 1);
+        int minorPart = 0;
+        if(const auto next = rest.find('-'); next != std::string_view::npos)
+        {
+            const auto parsed = parseDecimal(rest.substr(0, next));
+            if(!parsed.has_value())
+            {
+                return std::nullopt;
+            }
+            minorPart = *parsed;
+            rest = rest.substr(next + 1);
+        }
+        if(!majorPart.has_value() || rest != GENERIC)
+        {
+            return std::nullopt;
+        }
+        return GfxVersion{*majorPart, minorPart};
+    }
+
+    if(processor.size() < 3)
+    {
+        return std::nullopt;
+    }
+    const auto majorPart = parseDecimal(processor.substr(0, processor.size() - 2));
+    const auto minorPart = hexValue(processor[processor.size() - 2]);
+    const auto stepping = hexValue(processor[processor.size() - 1]);
+    if(!majorPart.has_value() || !minorPart.has_value() || !stepping.has_value())
+    {
+        return std::nullopt;
+    }
+    return GfxVersion{*majorPart, *minorPart};
+}
+
+} // namespace detail
+
+/// Whether code built for @p gcnArchName reads `blockIdx.y` and `blockIdx.z` as 16-bit
+/// workgroup ids: gfx12, gfx12.5 and gfx13. Those targets have LLVM's architected SGPRs
+/// (`FeatureArchitectedSGPRs`) and take the y and z ids from the low and high halves of
+/// TTMP7, so a grid past SIXTEEN_BIT_ID_GRID_WORKGROUPS on y or z repeats ids, and computes
+/// wrong results, instead of failing; the runtime does not refuse it. Every other target
+/// reads 32-bit ids. False for a name that does not parse, including an unreported one.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
+inline bool readsSixteenBitGridYzIds(std::string_view gcnArchName)
+{
+    const auto version = detail::parseGfxVersion(gcnArchName);
+    return version.has_value() && (version->majorVersion == 12 || version->majorVersion == 13);
+}
+
+/// Why @p launch cannot run on @p device, or empty when it can. It cannot when:
+///  - grid times block on some axis passes MAX_LAUNCH_AXIS_ITEMS work-items;
+///  - the device's architecture reads 16-bit y and z workgroup ids
+///    (readsSixteenBitGridYzIds(), from DeviceProperties::gcnArchName) and the grid holds
+///    more than SIXTEEN_BIT_ID_GRID_WORKGROUPS workgroups on y or z;
+///  - the block holds more than MAX_LAUNCH_BLOCK_THREADS work-items, or more than the
+///    kernel's KernelLaunchLimits::maxFlatWorkgroupSize (`__launch_bounds__`), which HIP
+///    refuses at launch;
+///  - the kernel's static LDS plus the launch's dynamic LDS passes the device's
+///    DeviceProperties::sharedMemPerBlock, which HIP does not refuse.
+/// A device or kernel value of 0 was not reported or not recorded, and skips its check.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
+inline std::string launchLimitError(const ResolvedLaunch& launch, const DeviceProperties& device)
 {
     static constexpr std::array<char, 3> AXES{'x', 'y', 'z'};
     for(size_t axis = 0; axis < AXES.size(); ++axis)
@@ -183,7 +307,24 @@ inline std::string launchLimitError(const ResolvedLaunch& launch, size_t sharedM
                    + std::to_string(MAX_LAUNCH_AXIS_ITEMS) + " one launch axis holds";
         }
     }
+    if(readsSixteenBitGridYzIds(device.gcnArchName))
+    {
+        for(size_t axis = 1; axis < AXES.size(); ++axis)
+        {
+            if(launch.grid[axis] > SIXTEEN_BIT_ID_GRID_WORKGROUPS)
+            {
+                return std::string("grid.") + AXES[axis] + " " + std::to_string(launch.grid[axis])
+                       + " passes the " + std::to_string(SIXTEEN_BIT_ID_GRID_WORKGROUPS)
+                       + " workgroups " + device.gcnArchName + " addresses on " + AXES[axis]
+                       + " (16-bit workgroup ids)";
+            }
+        }
+    }
 
+    const auto describeBlock = [&launch] {
+        return "block " + std::to_string(launch.block[0]) + " x " + std::to_string(launch.block[1])
+               + " x " + std::to_string(launch.block[2]);
+    };
     // Stops once past the limit, so the product of three 32-bit extents never overflows.
     uint64_t threads = 1;
     for(const uint32_t extent : launch.block)
@@ -191,17 +332,25 @@ inline std::string launchLimitError(const ResolvedLaunch& launch, size_t sharedM
         threads *= extent;
         if(threads > MAX_LAUNCH_BLOCK_THREADS)
         {
-            return "block " + std::to_string(launch.block[0]) + " x "
-                   + std::to_string(launch.block[1]) + " x " + std::to_string(launch.block[2])
-                   + " holds more than the " + std::to_string(MAX_LAUNCH_BLOCK_THREADS)
-                   + " work-items one workgroup holds";
+            return describeBlock() + " holds more than the "
+                   + std::to_string(MAX_LAUNCH_BLOCK_THREADS) + " work-items one workgroup holds";
         }
     }
-
-    if(sharedMemPerBlock != 0 && launch.sharedMemBytes > sharedMemPerBlock)
+    const uint32_t kernelThreads = launch.kernelLimits.maxFlatWorkgroupSize;
+    if(kernelThreads != 0 && threads > kernelThreads)
     {
-        return "shared_mem_bytes " + std::to_string(launch.sharedMemBytes) + " passes the "
-               + std::to_string(sharedMemPerBlock)
+        return describeBlock() + " holds more than the " + std::to_string(kernelThreads)
+               + " work-items the kernel's max_flat_workgroup_size (launch bounds) allows";
+    }
+
+    const uint64_t ldsBytes
+        = uint64_t{launch.kernelLimits.staticSharedMemBytes} + launch.sharedMemBytes;
+    if(device.sharedMemPerBlock != 0 && ldsBytes > device.sharedMemPerBlock)
+    {
+        return "the kernel's " + std::to_string(launch.kernelLimits.staticSharedMemBytes)
+               + " bytes of static LDS plus shared_mem_bytes "
+               + std::to_string(launch.sharedMemBytes) + " pass the "
+               + std::to_string(device.sharedMemPerBlock)
                + " bytes of LDS one workgroup of this device has";
     }
     return {};
@@ -370,14 +519,20 @@ inline constexpr std::string_view SAVED_LAUNCH_WORKSPACE_BYTES = "workspace_byte
 inline constexpr std::string_view SAVED_LAUNCH_ARGUMENT_KINDS = "argument_kinds";
 inline constexpr std::string_view SAVED_LAUNCH_ARGUMENT_SCALAR_TYPES = "argument_scalar_types";
 inline constexpr std::string_view SAVED_LAUNCH_ARGUMENT_VALUES = "argument_values";
-inline constexpr std::array<std::string_view, 7> SAVED_LAUNCH_KEYS
+inline constexpr std::string_view SAVED_LAUNCH_KERNEL_MAX_FLAT_WORKGROUP_SIZE
+    = "kernel_max_flat_workgroup_size";
+inline constexpr std::string_view SAVED_LAUNCH_KERNEL_STATIC_SHARED_MEM_BYTES
+    = "kernel_static_shared_mem_bytes";
+inline constexpr std::array<std::string_view, 9> SAVED_LAUNCH_KEYS
     = {SAVED_LAUNCH_GRID,
        SAVED_LAUNCH_BLOCK,
        SAVED_LAUNCH_SHARED_MEM_BYTES,
        SAVED_LAUNCH_WORKSPACE_BYTES,
        SAVED_LAUNCH_ARGUMENT_KINDS,
        SAVED_LAUNCH_ARGUMENT_SCALAR_TYPES,
-       SAVED_LAUNCH_ARGUMENT_VALUES};
+       SAVED_LAUNCH_ARGUMENT_VALUES,
+       SAVED_LAUNCH_KERNEL_MAX_FLAT_WORKGROUP_SIZE,
+       SAVED_LAUNCH_KERNEL_STATIC_SHARED_MEM_BYTES};
 
 /// Throws the error every malformed saved launch raises.
 [[noreturn]] inline void failRestoredLaunch(const std::string& reason)
@@ -489,8 +644,8 @@ public:
 
     /// Evaluates every formula and resolves every pointer to its tensor uid.
     /// @throws HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM) when a value breaks
-    ///         its rule, the launch does not fit the device (launchLimitError()), or a
-    ///         pointer's tensor has no bound uid.
+    ///         its rule, the launch does not fit the device or the kernel's own limits
+    ///         (launchLimitError()), or a pointer's tensor has no bound uid.
     ResolvedLaunch resolve(const MatchContext& ctx,
                            const BoundTokens& bound,
                            const KernelDefinition& kernel) const
@@ -506,8 +661,8 @@ public:
         }
         launch.sharedMemBytes = static_cast<uint32_t>(evaluate(_sharedMemBytes, symbols).integer);
         launch.workspaceBytes = static_cast<size_t>(evaluate(_workspace, symbols).integer);
-        if(const auto error = launchLimitError(launch, ctx.deviceProperties.sharedMemPerBlock);
-           !error.empty())
+        launch.kernelLimits = kernel.source.launchLimits;
+        if(const auto error = launchLimitError(launch, ctx.deviceProperties); !error.empty())
         {
             throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM, _name + ": " + error);
         }
@@ -1034,7 +1189,7 @@ inline std::string launchReferenceError(const CompiledLaunch& launch,
 /// DECLARATIVE_LAUNCH_SYMBOL_V1). Each argument contributes one entry to three parallel
 /// lists: its kind, its scalar type (0 unless a scalar), and its value (the tensor uid of a
 /// pointer, 0 for the workspace, and for a scalar the integer value or, for F32, the bit
-/// pattern of the float).
+/// pattern of the float). The kernel's own limits are stored too, so a restore checks them.
 /// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline MetadataValues saveResolvedLaunch(const ResolvedLaunch& launch)
 {
@@ -1089,15 +1244,21 @@ inline MetadataValues saveResolvedLaunch(const ResolvedLaunch& launch)
              static_cast<int64_t>(launch.workspaceBytes)},
             {std::string(detail::SAVED_LAUNCH_ARGUMENT_KINDS), std::move(kinds)},
             {std::string(detail::SAVED_LAUNCH_ARGUMENT_SCALAR_TYPES), std::move(types)},
-            {std::string(detail::SAVED_LAUNCH_ARGUMENT_VALUES), std::move(values)}};
+            {std::string(detail::SAVED_LAUNCH_ARGUMENT_VALUES), std::move(values)},
+            {std::string(detail::SAVED_LAUNCH_KERNEL_MAX_FLAT_WORKGROUP_SIZE),
+             static_cast<int64_t>(launch.kernelLimits.maxFlatWorkgroupSize)},
+            {std::string(detail::SAVED_LAUNCH_KERNEL_STATIC_SHARED_MEM_BYTES),
+             static_cast<int64_t>(launch.kernelLimits.staticSharedMemBytes)}};
 }
 
 /// The launch saveResolvedLaunch() stored in @p values. Every value is checked against the
-/// rule resolve() applies, and the geometry against the device-independent limits of
-/// launchLimitError(), so a restored launch is one resolve() could have produced.
+/// rule resolve() applies, and the launch against the device-independent limits of
+/// launchLimitError(), the kernel's own launch bounds among them, so a restored launch is
+/// one resolve() could have produced. The device's limits are the restoring provider's to
+/// check: these values name no device.
 /// @throws HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INVALID_VALUE) on a missing, unknown
 ///         or mistyped key, list lengths that disagree, a value outside its rule, or a
-///         geometry no device launches.
+///         launch no device runs.
 /// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline ResolvedLaunch restoreResolvedLaunch(const MetadataValues& values)
 {
@@ -1164,8 +1325,11 @@ inline ResolvedLaunch restoreResolvedLaunch(const MetadataValues& values)
         scalar(detail::SAVED_LAUNCH_SHARED_MEM_BYTES, detail::LaunchValueRule::SHARED_MEM_BYTES));
     launch.workspaceBytes = static_cast<size_t>(
         scalar(detail::SAVED_LAUNCH_WORKSPACE_BYTES, detail::LaunchValueRule::WORKSPACE_BYTES));
-    // The device's LDS is the restoring provider's to check: these values name no device.
-    if(const auto error = launchLimitError(launch, 0); !error.empty())
+    launch.kernelLimits.maxFlatWorkgroupSize = static_cast<uint32_t>(
+        scalar(detail::SAVED_LAUNCH_KERNEL_MAX_FLAT_WORKGROUP_SIZE, detail::LaunchValueRule::U32));
+    launch.kernelLimits.staticSharedMemBytes = static_cast<uint32_t>(
+        scalar(detail::SAVED_LAUNCH_KERNEL_STATIC_SHARED_MEM_BYTES, detail::LaunchValueRule::U32));
+    if(const auto error = launchLimitError(launch, DeviceProperties{}); !error.empty())
     {
         detail::failRestoredLaunch(error);
     }

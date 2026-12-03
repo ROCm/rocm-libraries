@@ -300,15 +300,22 @@ struct DescriptorVersion
 
 /// The UKD version this build reads. Named here as well as in the UKD row, which reads
 /// these, because an inline kernel gates against them from above where FILE_TYPES is
-/// assembled. 1.1 added `sources` and 1.2 a packed source's `identity`: an older reader skips
-/// such a file at the version gate, and parseKernelDescriptor() refuses the key under a
-/// document that declares an older minor.
+/// assembled. 1.1 added `sources` and 1.2 a packed source's `identity` and launch limits
+/// (`max_flat_workgroup_size`, `group_segment_fixed_size`): a reader older than 1.2 skips
+/// such a file at the version gate, and parseKernelDescriptor() refuses the keys under a
+/// document that declares an older minor. The launch limits joined 1.2 before it shipped,
+/// so a 1.2 reader built without them refuses them as unknown keys rather than skipping the
+/// file; a pack is loaded only by the provider build that packed it.
 inline constexpr int UKD_VERSION_MAJOR = 1;
 inline constexpr int UKD_VERSION_MINOR = 2;
 /// The first UKD minor that may carry `sources`.
 inline constexpr int UKD_SOURCES_MINOR = 1;
 /// The first UKD minor whose packed sources may carry `identity`.
 inline constexpr int UKD_IDENTITY_MINOR = 2;
+/// The first UKD minor whose packed sources may carry `max_flat_workgroup_size` and
+/// `group_segment_fixed_size`.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
+inline constexpr int UKD_LAUNCH_LIMITS_MINOR = 2;
 
 /// Parses `<major>.<minor>` as two separate integers, not a decimal fraction: RFC 0020
 /// §11.1 compares them as integers, so `1.10` is newer than `1.9` -- reading the field as
@@ -1389,6 +1396,44 @@ inline std::vector<KernelArgument> requireKernelSignature(const nlohmann::json& 
     return signature;
 }
 
+/// Reads `max_flat_workgroup_size` and `group_segment_fixed_size`: the limits the packager
+/// read out of the code object's metadata for the kernel (KernelLaunchLimits). Both or
+/// neither, because the packager records them together; neither leaves the limits zero, the
+/// value that says none were recorded. `max_flat_workgroup_size` is at least 1, since no
+/// kernel runs a workgroup of zero work-items.
+inline KernelLaunchLimits parseKernelLaunchLimits(const nlohmann::json& object,
+                                                  const std::string& where)
+{
+    const bool hasMaxFlat = object.contains("max_flat_workgroup_size");
+    const bool hasStatic = object.contains("group_segment_fixed_size");
+    if(hasMaxFlat != hasStatic)
+    {
+        fail(where
+             + " must carry both 'max_flat_workgroup_size' and 'group_segment_fixed_size', "
+               "or neither; it carries only '"
+             + (hasMaxFlat ? "max_flat_workgroup_size" : "group_segment_fixed_size") + "'");
+    }
+    KernelLaunchLimits limits;
+    if(!hasMaxFlat)
+    {
+        return limits;
+    }
+    const auto requireUint32 = [&object, &where](std::string_view key, uint64_t lowest) {
+        const auto& field = object.at(std::string(key));
+        if(!field.is_number_unsigned() || field.get<uint64_t>() < lowest
+           || field.get<uint64_t>() > std::numeric_limits<uint32_t>::max())
+        {
+            fail("key '" + std::string(key) + "' in " + where + " must be an integer in ["
+                 + std::to_string(lowest) + ", "
+                 + std::to_string(std::numeric_limits<uint32_t>::max()) + "]");
+        }
+        return static_cast<uint32_t>(field.get<uint64_t>());
+    };
+    limits.maxFlatWorkgroupSize = requireUint32("max_flat_workgroup_size", 1);
+    limits.staticSharedMemBytes = requireUint32("group_segment_fixed_size", 0);
+    return limits;
+}
+
 inline KernelSource parseKernelSource(const nlohmann::json& root, const std::string& where)
 {
     requireObject(root, where);
@@ -1404,7 +1449,9 @@ inline KernelSource parseKernelSource(const nlohmann::json& root, const std::str
                       "symbol",
                       "sha256",
                       "signature",
-                      "identity"},
+                      "identity",
+                      "max_flat_workgroup_size",
+                      "group_segment_fixed_size"},
                      where);
 
     KernelSource source;
@@ -1428,8 +1475,9 @@ inline KernelSource parseKernelSource(const nlohmann::json& root, const std::str
     {
         // All five are mandatory: the packager emits them together, and an adapter needs
         // every one of them to name a code object and vouch for it. Only sha256, signature
-        // and the optional identity are checked past non-empty, and only for shape -- see
-        // requireSha256Shape and requireKernelSignature.
+        // and the optional identity and launch limits are checked past non-empty, and only
+        // for shape -- see requireSha256Shape, requireKernelSignature and
+        // parseKernelLaunchLimits.
         source.library = requireString(root, "library", where);
         source.tocKey = requireString(root, "toc_key", where);
         source.symbol = requireString(root, "symbol", where);
@@ -1442,6 +1490,9 @@ inline KernelSource parseKernelSource(const nlohmann::json& root, const std::str
             source.identity = requireString(root, "identity", where);
             requireSha256Shape(source.identity, "identity", where);
         }
+        // Optional: a pack from an older packager records none, and then only the device's
+        // limits are checked (launchLimitError()).
+        source.launchLimits = parseKernelLaunchLimits(root, where);
     }
     else
     {
@@ -1571,6 +1622,16 @@ inline KernelDescriptor parseKernelDescriptor(const nlohmann::json& root,
     if(identified)
     {
         requireMinor(UKD_IDENTITY_MINOR, "a source 'identity'");
+    }
+    const auto limited
+        = kernel.source.launchLimits != KernelLaunchLimits{}
+          || std::any_of(kernel.sources.begin(), kernel.sources.end(), [](const auto& launch) {
+                 return launch.second.launchLimits != KernelLaunchLimits{};
+             });
+    if(limited)
+    {
+        requireMinor(UKD_LAUNCH_LIMITS_MINOR,
+                     "a source 'max_flat_workgroup_size' and 'group_segment_fixed_size'");
     }
 
     if(const auto it = root.find("metadata"); it != root.end())

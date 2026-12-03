@@ -429,11 +429,14 @@ void expectParity(const LoadedTwins& twins, const ParityGraph& graph)
         const auto declarativePlan
             = planFor(*twins.declarative, declarativeKernel, context, declarativeCatalog.bound);
 
-        // The native launch, as its own handler saved it.
+        // The native launch, as its own handler saved it. The native handler has no
+        // ResolvedLaunch, so the expected launch carries the limits the twin's packed kernel
+        // records, which the declarative launch keeps beside its geometry.
         const auto nativeSaved = nativePlan->handler().saveLaunchInputs(nativePlan->prepared());
         ASSERT_TRUE(nativeSaved.has_value());
-        const auto nativeInputs = readConvFwdLaunchInputs(*nativeSaved);
-        EXPECT_TRUE(preparedLaunchOf(*declarativePlan) == nativeLaunchOf(nativeInputs));
+        auto expected = nativeLaunchOf(readConvFwdLaunchInputs(*nativeSaved));
+        expected.kernelLimits = declarativeKernel.source.launchLimits;
+        EXPECT_TRUE(preparedLaunchOf(*declarativePlan) == expected);
         EXPECT_EQ(declarativePlan->getWorkspaceSize(handle), nativePlan->getWorkspaceSize(handle));
 
         std::vector<uint8_t> nativeOutput;
@@ -445,39 +448,42 @@ void expectParity(const LoadedTwins& twins, const ParityGraph& graph)
     }
 }
 
-TEST(TestConvFwdDeclarativeLaunch, MatchesTheNativeDispatchOnEveryServedGraph)
+/// Both engines, loaded for the device the parameter names. The suite needs a device, so it
+/// runs under the Standard instantiation prefix and the quick tier leaves it out.
+class TestGpuConvFwdDeclarativeLaunch : public ::testing::TestWithParam<int>
 {
-    SKIP_IF_NO_DEVICES();
-
-    const ScopedDirectory scratch = claimScratchDirectory(SCRATCH_LABEL);
-    LoadedTwins twins;
-    ASSERT_NO_FATAL_FAILURE(loadTwins(scratch, twins));
-    if(twins.copy.empty())
+protected:
+    void SetUp() override
     {
-        GTEST_SKIP() << "nothing was packed for this device (" << twins.deviceProperties.gcnArchName
-                     << ")";
+        SKIP_IF_NO_DEVICES();
+
+        ASSERT_EQ(hipSuccess, hipSetDevice(GetParam()));
+        _scratch = std::make_unique<ScopedDirectory>(claimScratchDirectory(SCRATCH_LABEL));
+        ASSERT_NO_FATAL_FAILURE(loadTwins(*_scratch, _twins));
+        if(_twins.copy.empty())
+        {
+            GTEST_SKIP() << "nothing was packed for this device ("
+                         << _twins.deviceProperties.gcnArchName << ")";
+        }
     }
 
+    std::unique_ptr<ScopedDirectory> _scratch;
+    LoadedTwins _twins;
+};
+
+TEST_P(TestGpuConvFwdDeclarativeLaunch, MatchesTheNativeDispatchOnEveryServedGraph)
+{
     for(const auto& graph : parityGraphs())
     {
-        ASSERT_NO_FATAL_FAILURE(expectParity(twins, graph));
+        ASSERT_NO_FATAL_FAILURE(expectParity(_twins, graph));
     }
 }
 
 /// A declarative plan saves its resolved launch under the versioned alias, restores
 /// through the same handler, and computes the exact result the original plan did.
-TEST(TestConvFwdDeclarativeLaunch, ASavedPlanRestoresAndComputesTheSameOutput)
+TEST_P(TestGpuConvFwdDeclarativeLaunch, ASavedPlanRestoresAndComputesTheSameOutput)
 {
-    SKIP_IF_NO_DEVICES();
-
-    const ScopedDirectory scratch = claimScratchDirectory(SCRATCH_LABEL);
-    LoadedTwins twins;
-    ASSERT_NO_FATAL_FAILURE(loadTwins(scratch, twins));
-    if(twins.copy.empty())
-    {
-        GTEST_SKIP() << "nothing was packed for this device (" << twins.deviceProperties.gcnArchName
-                     << ")";
-    }
+    const auto& twins = _twins;
 
     const packs::GraphFixture fixture(packs::buildConvFwdPackedRoundTripGraph(),
                                       twins.deviceProperties);
@@ -508,6 +514,13 @@ TEST(TestConvFwdDeclarativeLaunch, ASavedPlanRestoresAndComputesTheSameOutput)
     ASSERT_NO_FATAL_FAILURE(packs::runPlan(*restored, handle, tensors, output));
     EXPECT_EQ(output, original);
 }
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuConvFwdDeclarativeLaunch,
+                         ::testing::Values(0),
+                         [](const ::testing::TestParamInfo<int>& info) {
+                             return "Device" + std::to_string(info.param);
+                         });
 
 } // namespace
 } // namespace hip_kernel_provider::kernel_ingestor_engine

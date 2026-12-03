@@ -420,11 +420,42 @@ def _validate_hsaco_source(ks, where):
         raise HkpPackError(f"{where} hsaco 'symbol' must be ASCII")
 
 
+def _validate_launch_limits(ks, where, version):
+    """A packed kernel_source's optional launch limits: both or neither, each an
+    integer (not a bool) in its `sources.LAUNCH_LIMITS` range, under a UKD
+    `version` that reads them. A source without them was packed before they were
+    recorded."""
+    present = [key for key in sourcesmod.LAUNCH_LIMITS if key in ks]
+    if not present:
+        return
+    missing = [key for key in sourcesmod.LAUNCH_LIMITS if key not in ks]
+    if missing:
+        raise HkpPackError(
+            f"{where} kpack carries '{present[0]}' without '{missing[0]}'; the "
+            "launch limits are recorded together"
+        )
+    for key in present:
+        if not sourcesmod.valid_launch_limit(key, ks[key]):
+            raise HkpPackError(
+                f"{where} kpack '{key}' must be {sourcesmod.launch_limit_range(key)}, "
+                f"got {ks[key]!r}"
+            )
+    if not isinstance(version, str) or not sourcesmod.reads(
+        version, sourcesmod.LAUNCH_LIMITS_VERSION
+    ):
+        raise HkpPackError(
+            f"{where} carries launch limits under version '{version}' "
+            f"(needs {sourcesmod.LAUNCH_LIMITS_VERSION} or later)"
+        )
+
+
 def _validate_kpack_source(ks, where, version):
-    """A packed kernel_source's required keys and its optional `identity`, 64
-    lowercase hex like the loader requires, under a UKD `version` that reads it;
-    shared by a UKD's `kernel_source` and each packed `sources` entry."""
+    """A packed kernel_source's required keys, its optional launch limits (see
+    `_validate_launch_limits`) and its optional `identity`, 64 lowercase hex like
+    the loader requires, under a UKD `version` that reads it; shared by a UKD's
+    `kernel_source` and each packed `sources` entry."""
     _require(ks, ["library", "toc_key", "symbol", "sha256", "signature"], where)
+    _validate_launch_limits(ks, where, version)
     if "identity" not in ks:
         return
     if not (isinstance(ks["identity"], str) and _SHA256_RE.fullmatch(ks["identity"])):

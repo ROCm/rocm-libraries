@@ -118,9 +118,20 @@ non-empty and unique. Where the packed signature records parameter names, each a
 name must equal the parameter name in the same position; clang records none for an
 `extern "C"` kernel. Keys starting `x-` or `_` are ignored at every level.
 
-The resolved launch must also fit the device: grid times block on each axis at most
-2^32 - 1 work-items, at most 1024 work-items per block, and `shared_mem_bytes` at most the
-device's LDS per workgroup (not checked when the device does not report it).
+The resolved launch must also fit the device and the kernel:
+
+- grid times block on each axis at most 2^32 - 1 work-items;
+- on a gfx12, gfx12.5 or gfx13 device (by `gcnArchName`), at most 65536 workgroups on y and
+  on z. The limit counts workgroups. Those targets read 16-bit y and z workgroup ids, so a
+  larger grid would compute wrong results silently; other architectures have no such limit;
+- at most 1024 work-items per block, and at most the kernel's `max_flat_workgroup_size`
+  (its `__launch_bounds__`);
+- the kernel's static LDS (`group_segment_fixed_size`) plus `shared_mem_bytes` at most the
+  device's LDS per workgroup.
+
+A device fact the device does not report is not checked. `hkp_pack` records the kernel's
+two limits in every packed source (UKD 1.2) from the code object's metadata; a pack from an
+older packager has neither, and only the device's limits are checked.
 
 ## What is refused
 
@@ -134,7 +145,7 @@ device's LDS per workgroup (not checked when the device does not report it).
 | A reference the engine does not publish, or a tensor argument that names no pattern variable | pairing UDD with engine | pack dropped |
 | An `embedded_source` kernel, or a packed signature that disagrees (count, kind, size, or a recorded parameter name) | catalog build | kernel dropped |
 | A multi-launch kernel (`sources`) | catalog build | kernel dropped |
-| A formula that yields null or breaks its rule for one graph, or a launch past a device limit | catalog build, per graph and device | kernel declines that graph |
+| A formula that yields null or breaks its rule for one graph, or a launch past a device or kernel limit | catalog build, per graph and device | kernel declines that graph |
 
 ## Triage
 
@@ -156,12 +167,15 @@ validator, and search for these messages:
 - `kernel <id> declined: its declarative launch does not resolve for this graph:` (INFO),
   followed by the reason: `<udd name>: <field> evaluated to <value>, but it must be ...`
   for a formula that fails for this shape, or `<udd name>: grid.<axis> ... work-items`,
-  `block ... work-items one workgroup holds` or `shared_mem_bytes ... bytes of LDS` for a
-  launch past a device limit. The catalog drops that kernel. When it drops every kernel of a
-  pack, the pack logs `admitted no kernel of ... or its declarative launch`, and an engine
-  with no kernel left declines the graph.
+  `grid.<axis> ... workgroups <arch> addresses on <axis> (16-bit workgroup ids)`,
+  `block ... work-items one workgroup holds`, `block ... max_flat_workgroup_size (launch
+  bounds) allows` or `... static LDS plus shared_mem_bytes ... bytes of LDS` for a launch
+  past a device or kernel limit. The catalog drops that kernel. When it drops every kernel
+  of a pack, the pack logs `admitted no kernel of ... or its declarative launch`, and an
+  engine with no kernel left declines the graph.
 
 A plan built from a declarative UDD saves its resolved launch under
-`hipdnn.declarative_launch.v1`. A restored plan does not re-evaluate the formulas. It
-checks the saved geometry against the work-item limits and `shared_mem_bytes` against the
-restoring device's LDS, and refuses the plan (`does not fit device <n>`) when either fails.
+`hipdnn.declarative_launch.v1`, with the kernel's two limits. A restored plan does not
+re-evaluate the formulas. It checks the saved geometry against the work-item limits and the
+saved `max_flat_workgroup_size`, then the grid and the static plus dynamic LDS against the
+restoring device, and refuses the plan (`does not fit device <n>`) when the device check fails.

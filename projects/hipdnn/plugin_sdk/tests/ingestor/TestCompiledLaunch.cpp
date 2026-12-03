@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -594,21 +595,64 @@ TEST(TestCompiledLaunch, AcceptsEveryValueOnTheEdgeOfItsRule)
     EXPECT_EQ(resolved.arguments[4], scalar(LaunchScalarType::I32, int32_t{7}));
 }
 
+namespace
+{
+/// A device of architecture @p gcnArchName with @p sharedMemPerBlock bytes of LDS; an empty
+/// name and 0 are unreported facts.
+DeviceProperties deviceWith(size_t sharedMemPerBlock, std::string gcnArchName = "")
+{
+    DeviceProperties properties;
+    properties.gcnArchName = std::move(gcnArchName);
+    properties.sharedMemPerBlock = sharedMemPerBlock;
+    return properties;
+}
+
+/// launchLimitError() for one launch of a kernel with @p kernelLimits on @p device.
+std::string launchError(const std::array<uint32_t, 3>& grid,
+                        const std::array<uint32_t, 3>& block,
+                        uint32_t sharedMemBytes,
+                        const DeviceProperties& device,
+                        KernelLaunchLimits kernelLimits = {})
+{
+    ResolvedLaunch launch;
+    launch.grid = grid;
+    launch.block = block;
+    launch.sharedMemBytes = sharedMemBytes;
+    launch.kernelLimits = kernelLimits;
+    return launchLimitError(launch, device);
+}
+
+/// Resolves @p launch and returns the message of the BAD_PARAM it throws, or "" when it
+/// resolves.
+std::string resolveError(const CompiledLaunch& launch,
+                         const BoundTokens& bound,
+                         const KernelDefinition& kernel,
+                         const DeviceProperties& device)
+{
+    try
+    {
+        resolveOn(launch, bound, kernel, device);
+    }
+    catch(const HipdnnPluginException& error)
+    {
+        EXPECT_EQ(error.getStatus(), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+        EXPECT_EQ(std::string(error.what()).rfind("test.launch: ", 0), 0U) << error.what();
+        return error.what();
+    }
+    return {};
+}
+
+bool contains(const std::string& text, const std::string& part)
+{
+    return text.find(part) != std::string::npos;
+}
+} // namespace
+
 /// A launch past a device limit cannot run, whatever its formulas allow: launchLimitError()
 /// accepts each limit exactly and refuses one past it, on every axis.
 TEST(TestCompiledLaunch, LaunchLimitErrorAcceptsEachLimitAndRefusesOnePast)
 {
-    constexpr size_t LDS = 65536;
-    const auto errorOf = [](const std::array<uint32_t, 3>& grid,
-                            const std::array<uint32_t, 3>& block,
-                            uint32_t sharedMemBytes,
-                            size_t sharedMemPerBlock) {
-        ResolvedLaunch launch;
-        launch.grid = grid;
-        launch.block = block;
-        launch.sharedMemBytes = sharedMemBytes;
-        return launchLimitError(launch, sharedMemPerBlock);
-    };
+    const auto device = deviceWith(65536);
 
     for(size_t axis = 0; axis < 3; ++axis)
     {
@@ -618,66 +662,202 @@ TEST(TestCompiledLaunch, LaunchLimitErrorAcceptsEachLimitAndRefusesOnePast)
         block[axis] = 64;
         // 67108863 x 64 = 4294967232 fits; 67108864 x 64 = 2^32 does not.
         grid[axis] = 67108863;
-        EXPECT_EQ(errorOf(grid, block, 0, LDS), "");
+        EXPECT_EQ(launchError(grid, block, 0, device), "");
         grid[axis] = 67108864;
-        const auto error = errorOf(grid, block, 0, LDS);
-        EXPECT_NE(error.find(std::string("grid.") + "xyz"[axis] + " 67108864 times block."
-                             + "xyz"[axis] + " 64"),
-                  std::string::npos)
+        const auto error = launchError(grid, block, 0, device);
+        EXPECT_TRUE(contains(error,
+                             std::string("grid.") + "xyz"[axis] + " 67108864 times block."
+                                 + "xyz"[axis] + " 64"))
             << error;
     }
-    EXPECT_EQ(errorOf({std::numeric_limits<uint32_t>::max(), 1, 1}, {1, 1, 1}, 0, LDS), "");
-    EXPECT_NE(errorOf({std::numeric_limits<uint32_t>::max(), 1, 1}, {2, 1, 1}, 0, LDS), "");
+    EXPECT_EQ(launchError({std::numeric_limits<uint32_t>::max(), 1, 1}, {1, 1, 1}, 0, device), "");
+    EXPECT_NE(launchError({std::numeric_limits<uint32_t>::max(), 1, 1}, {2, 1, 1}, 0, device), "");
 
     // The workgroup limit counts every axis of the block.
-    EXPECT_EQ(errorOf({1, 1, 1}, {1024, 1, 1}, 0, LDS), "");
-    EXPECT_EQ(errorOf({1, 1, 1}, {32, 32, 1}, 0, LDS), "");
-    EXPECT_EQ(errorOf({1, 1, 1}, {1, 2, 512}, 0, LDS), "");
-    EXPECT_NE(errorOf({1, 1, 1}, {1025, 1, 1}, 0, LDS).find("work-items one workgroup holds"),
-              std::string::npos);
-    EXPECT_NE(errorOf({1, 1, 1}, {32, 32, 2}, 0, LDS), "");
-    EXPECT_NE(errorOf({1, 1, 1}, {1, 2, 513}, 0, LDS), "");
+    EXPECT_EQ(launchError({1, 1, 1}, {1024, 1, 1}, 0, device), "");
+    EXPECT_EQ(launchError({1, 1, 1}, {32, 32, 1}, 0, device), "");
+    EXPECT_EQ(launchError({1, 1, 1}, {1, 2, 512}, 0, device), "");
+    EXPECT_TRUE(contains(launchError({1, 1, 1}, {1025, 1, 1}, 0, device),
+                         "work-items one workgroup holds"));
+    EXPECT_NE(launchError({1, 1, 1}, {32, 32, 2}, 0, device), "");
+    EXPECT_NE(launchError({1, 1, 1}, {1, 2, 513}, 0, device), "");
     // 2^31 x 2^31 x 4 is 2^64, which wraps to 0 in a 64-bit product.
-    EXPECT_NE(errorOf({1, 1, 1}, {2147483648U, 2147483648U, 4}, 0, LDS), "");
+    EXPECT_NE(launchError({1, 1, 1}, {2147483648U, 2147483648U, 4}, 0, device), "");
 
-    EXPECT_EQ(errorOf({1, 1, 1}, {64, 1, 1}, 65536, LDS), "");
-    EXPECT_NE(errorOf({1, 1, 1}, {64, 1, 1}, 65537, LDS).find("shared_mem_bytes 65537"),
-              std::string::npos);
+    EXPECT_EQ(launchError({1, 1, 1}, {64, 1, 1}, 65536, device), "");
+    EXPECT_TRUE(
+        contains(launchError({1, 1, 1}, {64, 1, 1}, 65537, device), "shared_mem_bytes 65537"));
     // A device that did not report its LDS skips that check.
-    EXPECT_EQ(errorOf({1, 1, 1}, {64, 1, 1}, std::numeric_limits<uint32_t>::max(), 0), "");
+    EXPECT_EQ(
+        launchError({1, 1, 1}, {64, 1, 1}, std::numeric_limits<uint32_t>::max(), deviceWith(0)),
+        "");
 }
 
-/// resolve() applies launchLimitError() with the queried device's LDS, so a launch past a
-/// limit throws BAD_PARAM, which the catalog reads as "this kernel declines the graph".
-TEST(TestCompiledLaunch, ResolveRefusesALaunchPastADeviceLimitWithBadParam)
+/// gfx12, gfx12.5 and gfx13 code reads 16-bit y and z workgroup ids, so a grid past 65536
+/// workgroups on y or z would repeat ids rather than fail. The limit counts workgroups, not
+/// work-items, and every other architecture has none past the work-item limit.
+TEST(TestCompiledLaunch, LaunchLimitErrorHoldsGridYAndZToSixteenBitIdsOnGfx12AndLater)
 {
-    const auto launch
-        = compile(patchedUdd(R"({"grid": {"x": "$grid"}, "shared_mem_bytes": "$lds"})"));
+    for(const char* arch : {"gfx1201", "gfx1250", "gfx1201:sramecc+:xnack-"})
+    {
+        SCOPED_TRACE(arch);
+        const auto device = deviceWith(65536, arch);
+        for(size_t axis = 1; axis < 3; ++axis)
+        {
+            SCOPED_TRACE("axis " + std::to_string(axis));
+            std::array<uint32_t, 3> grid{1, 1, 1};
+            // The block does not count: the limit is on workgroups.
+            std::array<uint32_t, 3> block{1, 1, 1};
+            block[axis] = 1024;
+            grid[axis] = 65536;
+            EXPECT_EQ(launchError(grid, block, 0, device), "");
+            grid[axis] = 65537;
+            const auto error = launchError(grid, block, 0, device);
+            EXPECT_TRUE(contains(error,
+                                 std::string("grid.") + "xyz"[axis]
+                                     + " 65537 passes the 65536 workgroups " + arch
+                                     + " addresses on " + "xyz"[axis]))
+                << error;
+        }
+        // x reads a 32-bit id.
+        EXPECT_EQ(launchError({65537, 1, 1}, {1024, 1, 1}, 0, device), "");
+    }
+
+    // 32-bit ids, and an unreported architecture: only the work-item limit applies.
+    for(const char* arch : {"gfx942", "gfx1151", "gfx90a:xnack-", ""})
+    {
+        SCOPED_TRACE(std::string("arch '") + arch + "'");
+        const auto device = deviceWith(65536, arch);
+        EXPECT_EQ(launchError({1, 65537, 1}, {1, 1024, 1}, 0, device), "");
+        EXPECT_EQ(launchError({1, 1, 65537}, {1, 1, 1024}, 0, device), "");
+    }
+}
+
+/// The architecture name is the device's raw gcnArchName, so feature suffixes and every
+/// version spelling must parse, and anything else must not.
+TEST(TestCompiledLaunch, ReadsTheGfxVersionOfAnArchitectureName)
+{
+    const auto versionOf = [](const char* arch) -> std::optional<std::pair<int, int>> {
+        const auto version = detail::parseGfxVersion(arch);
+        if(!version.has_value())
+        {
+            return std::nullopt;
+        }
+        return std::make_pair(version->majorVersion, version->minorVersion);
+    };
+    using Version = std::optional<std::pair<int, int>>;
+    EXPECT_EQ(versionOf("gfx942"), (Version{{9, 4}}));
+    EXPECT_EQ(versionOf("gfx942:sramecc+:xnack-"), (Version{{9, 4}}));
+    EXPECT_EQ(versionOf("gfx90a:xnack-"), (Version{{9, 0}}));
+    EXPECT_EQ(versionOf("gfx1030"), (Version{{10, 3}}));
+    EXPECT_EQ(versionOf("gfx1151"), (Version{{11, 5}}));
+    EXPECT_EQ(versionOf("gfx1201:sramecc+"), (Version{{12, 0}}));
+    EXPECT_EQ(versionOf("gfx1250"), (Version{{12, 5}}));
+    EXPECT_EQ(versionOf("gfx12-generic"), (Version{{12, 0}}));
+    EXPECT_EQ(versionOf("gfx12-5-generic"), (Version{{12, 5}}));
+    for(const char* notAnArch :
+        {"", "gfx", "gfx9", "gfx12", "sm_90", "GFX942", "gfx9x2", "gfx12345", "gfx12-special"})
+    {
+        EXPECT_EQ(versionOf(notAnArch), std::nullopt) << notAnArch;
+    }
+
+    EXPECT_TRUE(readsSixteenBitGridYzIds("gfx1200"));
+    EXPECT_TRUE(readsSixteenBitGridYzIds("gfx1201:sramecc+:xnack-"));
+    EXPECT_TRUE(readsSixteenBitGridYzIds("gfx1250"));
+    EXPECT_TRUE(readsSixteenBitGridYzIds("gfx12-generic"));
+    EXPECT_TRUE(readsSixteenBitGridYzIds("gfx1300"));
+    EXPECT_FALSE(readsSixteenBitGridYzIds("gfx942:sramecc+:xnack-"));
+    EXPECT_FALSE(readsSixteenBitGridYzIds("gfx1151"));
+    EXPECT_FALSE(readsSixteenBitGridYzIds("gfx11-generic"));
+    EXPECT_FALSE(readsSixteenBitGridYzIds(""));
+}
+
+/// A block past the kernel's own `__launch_bounds__` (its code object's
+/// max_flat_workgroup_size) fails at hipModuleLaunchKernel, so it is refused before.
+TEST(TestCompiledLaunch, LaunchLimitErrorHoldsTheBlockToTheKernelsLaunchBounds)
+{
+    const auto device = deviceWith(65536);
+    const KernelLaunchLimits bounded{256, 0};
+
+    EXPECT_EQ(launchError({1, 1, 1}, {256, 1, 1}, 0, device, bounded), "");
+    EXPECT_EQ(launchError({1, 1, 1}, {16, 16, 1}, 0, device, bounded), "");
+    const auto error = launchError({1, 1, 1}, {257, 1, 1}, 0, device, bounded);
+    EXPECT_TRUE(contains(error,
+                         "block 257 x 1 x 1 holds more than the 256 work-items the kernel's "
+                         "max_flat_workgroup_size"))
+        << error;
+    EXPECT_NE(launchError({1, 1, 1}, {16, 16, 2}, 0, device, bounded), "");
+
+    // A kernel whose limits were not recorded is held only to the device's workgroup.
+    EXPECT_EQ(launchError({1, 1, 1}, {1024, 1, 1}, 0, device, KernelLaunchLimits{}), "");
+}
+
+/// HIP adds a launch's dynamic LDS to the kernel's static LDS without checking the sum, so
+/// the sum is what must fit the device.
+TEST(TestCompiledLaunch, LaunchLimitErrorAddsTheKernelsStaticLdsToTheDynamicLds)
+{
+    const auto device = deviceWith(65536);
+    const KernelLaunchLimits halfStatic{1024, 32768};
+
+    EXPECT_EQ(launchError({1, 1, 1}, {64, 1, 1}, 32768, device, halfStatic), "");
+    const auto error = launchError({1, 1, 1}, {64, 1, 1}, 32769, device, halfStatic);
+    EXPECT_TRUE(contains(error,
+                         "the kernel's 32768 bytes of static LDS plus shared_mem_bytes 32769 "
+                         "pass the 65536 bytes"))
+        << error;
+    // Static LDS alone past the device.
+    EXPECT_NE(launchError({1, 1, 1}, {64, 1, 1}, 0, device, KernelLaunchLimits{1024, 65537}), "");
+    // The sum does not wrap at 32 bits.
+    EXPECT_NE(launchError({1, 1, 1},
+                          {64, 1, 1},
+                          std::numeric_limits<uint32_t>::max(),
+                          device,
+                          KernelLaunchLimits{1024, 1}),
+              "");
+    // A device that did not report its LDS skips the check.
+    EXPECT_EQ(launchError({1, 1, 1}, {64, 1, 1}, 32769, deviceWith(0), halfStatic), "");
+}
+
+/// resolve() applies launchLimitError() with the queried device's limits and the kernel's
+/// own, so a launch past any of them throws BAD_PARAM, which the catalog reads as "this
+/// kernel declines the graph".
+TEST(TestCompiledLaunch, ResolveRefusesALaunchPastADeviceOrKernelLimitWithBadParam)
+{
+    const auto launch = compile(patchedUdd(R"({"grid": {"x": "$grid", "y": "$grid_y"},
+        "block": {"x": "$block"}, "shared_mem_bytes": "$lds"})"));
     auto device = reportedDevice();
     device.sharedMemPerBlock = 65536;
+    device.gcnArchName = "gfx1201";
+    auto kernel = convKernel();
+    kernel.source.launchLimits = {128, 16384};
 
-    const BoundTokens atLimits{{"grid", int64_t{67108863}}, {"lds", int64_t{65536}}};
-    const auto resolved = resolveOn(*launch, atLimits, convKernel(), device);
-    EXPECT_EQ(resolved.grid[0], 67108863U);
-    EXPECT_EQ(resolved.sharedMemBytes, 65536U);
+    const BoundTokens atLimits{{"grid", int64_t{1024}},
+                               {"grid_y", int64_t{65536}},
+                               {"block", int64_t{128}},
+                               {"lds", int64_t{49152}}};
+    const auto resolved = resolveOn(*launch, atLimits, kernel, device);
+    EXPECT_EQ(resolved.grid[0], 1024U);
+    EXPECT_EQ(resolved.grid[1], 65536U);
+    EXPECT_EQ(resolved.block[0], 128U);
+    EXPECT_EQ(resolved.sharedMemBytes, 49152U);
+    EXPECT_EQ(resolved.kernelLimits, kernel.source.launchLimits);
 
+    const auto past = [&atLimits](const char* token, int64_t value) {
+        auto bound = atLimits;
+        bound[token] = value;
+        return bound;
+    };
     const std::vector<std::pair<BoundTokens, const char*>> pastALimit{
-        {{{"grid", int64_t{67108864}}, {"lds", int64_t{0}}}, "grid.x 67108864 times block.x 64"},
-        {{{"grid", int64_t{1}}, {"lds", int64_t{65537}}}, "shared_mem_bytes 65537"}};
+        // 33554432 x 128 = 2^32 work-items.
+        {past("grid", 33554432), "grid.x 33554432 times block.x 128"},
+        {past("grid_y", 65537), "grid.y 65537 passes the 65536 workgroups gfx1201 addresses"},
+        {past("block", 129), "max_flat_workgroup_size"},
+        {past("lds", 49153), "16384 bytes of static LDS plus shared_mem_bytes 49153"}};
     for(const auto& [bound, expected] : pastALimit)
     {
         SCOPED_TRACE(expected);
-        try
-        {
-            resolveOn(*launch, bound, convKernel(), device);
-            ADD_FAILURE() << "resolve accepted a launch past a device limit";
-        }
-        catch(const HipdnnPluginException& error)
-        {
-            EXPECT_EQ(error.getStatus(), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
-            EXPECT_EQ(std::string(error.what()).rfind("test.launch: ", 0), 0U) << error.what();
-            EXPECT_NE(std::string(error.what()).find(expected), std::string::npos) << error.what();
-        }
+        const auto error = resolveError(*launch, bound, kernel, device);
+        EXPECT_TRUE(contains(error, expected)) << error;
     }
 }
 
@@ -827,13 +1007,40 @@ TEST(TestCompiledLaunch, ASavedLaunchRestoresToTheSameLaunch)
                        scalar(LaunchScalarType::F32, -0.1F)};
     EXPECT_EQ(restoreResolvedLaunch(saveResolvedLaunch(edges)), edges);
 
-    // On every device-independent limit: a full launch axis and a full workgroup. The LDS
-    // limit is the device's, so a saved launch holds any shared_mem_bytes.
+    // On every device-independent limit: a full launch axis and a full workgroup, which is
+    // also the kernel's launch bounds. The LDS and grid limits are the device's, so a saved
+    // launch holds any shared_mem_bytes, static LDS and workgroup count.
     ResolvedLaunch atLimits;
-    atLimits.grid = {67108863, 1, 1};
+    atLimits.grid = {67108863, 65536, 1};
     atLimits.block = {64, 16, 1};
     atLimits.sharedMemBytes = std::numeric_limits<uint32_t>::max();
+    atLimits.kernelLimits = {1024, std::numeric_limits<uint32_t>::max()};
     EXPECT_EQ(restoreResolvedLaunch(saveResolvedLaunch(atLimits)), atLimits);
+}
+
+/// The kernel's launch bounds travel with a saved launch, so a block past them is refused
+/// on restore as it is at admission.
+TEST(TestCompiledLaunch, ASavedLaunchPastItsKernelsLaunchBoundsIsRefused)
+{
+    auto launch = expectedConvLaunch();
+    launch.kernelLimits = {64, 0};
+    EXPECT_EQ(restoreResolvedLaunch(saveResolvedLaunch(launch)), launch);
+
+    launch.kernelLimits = {63, 0};
+    try
+    {
+        restoreResolvedLaunch(saveResolvedLaunch(launch));
+        FAIL() << "restore accepted a block past the kernel's launch bounds";
+    }
+    catch(const HipdnnPluginException& error)
+    {
+        EXPECT_EQ(error.getStatus(), HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
+        EXPECT_NE(std::string(error.what())
+                      .find("block 64 x 1 x 1 holds more than the 63 "
+                            "work-items the kernel's max_flat_workgroup_size"),
+                  std::string::npos)
+            << error.what();
+    }
 }
 
 struct MalformedPayloadCase
@@ -922,7 +1129,17 @@ INSTANTIATE_TEST_SUITE_P(
                              "grid",
                              MetadataValue{std::vector<int64_t>{67108864, 1, 1}}},
         MalformedPayloadCase{
-            "BlockPastTheWorkgroupLimit", "block", MetadataValue{std::vector<int64_t>{32, 32, 2}}}),
+            "BlockPastTheWorkgroupLimit", "block", MetadataValue{std::vector<int64_t>{32, 32, 2}}},
+        MalformedPayloadCase{
+            "MissingKernelLaunchBounds", "kernel_max_flat_workgroup_size", std::nullopt},
+        MalformedPayloadCase{
+            "MissingKernelStaticLds", "kernel_static_shared_mem_bytes", std::nullopt},
+        MalformedPayloadCase{"NegativeKernelLaunchBounds",
+                             "kernel_max_flat_workgroup_size",
+                             MetadataValue{int64_t{-1}}},
+        MalformedPayloadCase{"KernelStaticLdsAboveUint32",
+                             "kernel_static_shared_mem_bytes",
+                             MetadataValue{U32_MAX + 1}}),
     [](const ::testing::TestParamInfo<MalformedPayloadCase>& info) { return info.param.name; });
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR

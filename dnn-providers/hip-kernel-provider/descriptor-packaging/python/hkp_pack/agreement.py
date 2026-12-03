@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import sources
 from .errors import HkpPackError
-from .kernel_signature import exported_kernels, kernel_signature
+from .kernel_signature import exported_kernels, kernel_launch_limits, kernel_signature
 
 
 def digest(value):
@@ -530,7 +530,8 @@ def verify(ukd, records, payload):
 
     A UKD with `sources` takes `payload` as `{launch: code object bytes}` and
     checks each launch's entry against its own evidence, authored input and code
-    object: a symbol, signature or object swapped between launches fails.
+    object: a symbol, signature, recorded launch limits or object swapped between
+    launches fails.
     """
     entries = sources.kernel_sources(ukd)
     provenance = ukd.get("provenance", {})
@@ -591,6 +592,18 @@ def verify(ukd, records, payload):
                 f"launch '{name}': signature does not match the argument list of "
                 f"'{ks.get('symbol')}' in the code object"
             )
+        # Optional: a source packed before the limits were recorded carries none.
+        # One limit alone never equals the object's pair, so it fails too.
+        recorded = {key: ks[key] for key in sources.LAUNCH_LIMITS if key in ks}
+        if recorded:
+            limits = kernel_launch_limits(
+                payload[name], ks.get("symbol"), f"launch '{name}'"
+            )
+            if recorded != limits:
+                raise HkpPackError(
+                    f"launch '{name}': launch limits {recorded} do not match "
+                    f"{limits}, those of '{ks.get('symbol')}' in the code object"
+                )
         shared.setdefault((ks.get("library"), ks.get("toc_key")), []).append(name)
     # One metadata speaks for every launch: the verdict is the one the packer
     # reached, re-derived from what each launch reported.

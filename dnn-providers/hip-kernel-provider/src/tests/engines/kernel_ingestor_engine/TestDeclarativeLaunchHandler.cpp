@@ -16,6 +16,7 @@
 #include <hip/hiprtc.h>
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
 #include <hipdnn_plugin_sdk/PluginApiDataTypes.h>
+#include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/ingestor/BindingPublication.hpp>
 #include <hipdnn_plugin_sdk/ingestor/CompiledLaunch.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
@@ -34,7 +35,8 @@
 /**
  * @file TestDeclarativeLaunchHandler.cpp
  * @brief The declarative launch handler launches exactly the grid, block, dynamic LDS and
- *        argument list its launch resolved to.
+ *        argument list its launch resolved to, and refuses to restore a saved launch that
+ *        passes the restoring device's limits.
  *
  * The kernel under test records what it receives: gridDim and blockDim on all three axes,
  * a word read back through dynamic LDS, the device address of each pointer argument and
@@ -42,7 +44,7 @@
  * shared_mem_bytes, a workspace argument, and one scalar of each type, so a handler that
  * swaps two axes, drops the LDS size or passes another address writes another record.
  *
- * The case reaches the handler through restoreLaunch(), the one entry that takes code
+ * The cases reach the handler through restoreLaunch(), the one entry that takes code
  * object bytes rather than a packed archive, so the kernel is compiled here with HIPRTC
  * and no descriptor set is packed for it. prepare() and restoreLaunch() apply the
  * resolved geometry through the same code, and launch() is the same for both.
@@ -286,38 +288,70 @@ uint64_t addressOf(const void* pointer)
     return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pointer));
 }
 
-TEST(TestDeclarativeLaunchHandler, LaunchesTheResolvedGeometryLdsAndArguments)
+/// The record kernel and its resolved launch, ready to restore on the device the parameter
+/// names. The suite needs a device, so it runs under the Standard instantiation prefix and
+/// the quick tier leaves it out.
+class TestGpuDeclarativeLaunchHandler : public ::testing::TestWithParam<int>
 {
-    SKIP_IF_NO_DEVICES();
+protected:
+    void SetUp() override
+    {
+        SKIP_IF_NO_DEVICES();
 
-    int deviceOrdinal = 0;
-    ASSERT_EQ(hipSuccess, hipGetDevice(&deviceOrdinal));
-    const auto properties = packs::currentDeviceProperties();
-    ASSERT_FALSE(properties.gcnArchName.empty());
+        _deviceOrdinal = GetParam();
+        ASSERT_EQ(hipSuccess, hipSetDevice(_deviceOrdinal));
+        const auto properties = packs::currentDeviceProperties();
+        ASSERT_FALSE(properties.gcnArchName.empty());
+        hipDeviceProp_t deviceProperties{};
+        ASSERT_EQ(hipSuccess, hipGetDeviceProperties(&deviceProperties, _deviceOrdinal));
+        ASSERT_GE(deviceProperties.sharedMemPerBlock, 64U);
+        _sharedMemPerBlock = static_cast<uint32_t>(deviceProperties.sharedMemPerBlock);
+        _sixteenBitGridYzIds = readsSixteenBitGridYzIds(properties.gcnArchName);
 
-    // Resolved over a real binding, then saved, as a plan built from a graph saves it.
-    const auto compiled
-        = compileLaunch(nlohmann::json::parse(RECORD_UDD), "declarative.record", "test UDD");
-    const packs::GraphFixture fixture(packs::buildConvFwdGraph(), properties);
-    const auto resolved = compiled->resolve(fixture.context(), recordBinding(), recordKernel());
-    ASSERT_EQ(resolved.grid, EXPECTED_GRID);
-    ASSERT_EQ(resolved.block, EXPECTED_BLOCK);
-    ASSERT_EQ(resolved.sharedMemBytes, EXPECTED_LDS_BYTES);
-    ASSERT_EQ(resolved.workspaceBytes, EXPECTED_WORKSPACE_BYTES);
+        // Resolved over a real binding, then saved, as a plan built from a graph saves it.
+        const auto compiled
+            = compileLaunch(nlohmann::json::parse(RECORD_UDD), "declarative.record", "test UDD");
+        const packs::GraphFixture fixture(packs::buildConvFwdGraph(), properties);
+        _resolved = compiled->resolve(fixture.context(), recordBinding(), recordKernel());
+        ASSERT_EQ(_resolved.grid, EXPECTED_GRID);
+        ASSERT_EQ(_resolved.block, EXPECTED_BLOCK);
+        ASSERT_EQ(_resolved.sharedMemBytes, EXPECTED_LDS_BYTES);
+        ASSERT_EQ(_resolved.workspaceBytes, EXPECTED_WORKSPACE_BYTES);
 
-    SavedKernelCode code;
-    code.sourceKind = KernelSourceKind::KPACK;
-    code.symbol = SYMBOL;
-    code.target = std::string(hipdnn_plugin_sdk::stripArchFeatures(properties.gcnArchName));
-    code.recordedSignature = recordSignature();
-    ASSERT_NO_FATAL_FAILURE(compileRecordKernel(properties.gcnArchName, code.codeObject));
+        _code.sourceKind = KernelSourceKind::KPACK;
+        _code.symbol = SYMBOL;
+        _code.target = std::string(hipdnn_plugin_sdk::stripArchFeatures(properties.gcnArchName));
+        _code.recordedSignature = recordSignature();
+        ASSERT_NO_FATAL_FAILURE(compileRecordKernel(properties.gcnArchName, _code.codeObject));
 
-    registerNativeIngestorSymbols();
-    const auto& handler
-        = *DispatchRegistry<Handle>::resolve(std::string(DECLARATIVE_LAUNCH_SYMBOL));
-    const SavedLaunchInputs inputs{std::string(DECLARATIVE_LAUNCH_SYMBOL_V1),
-                                   saveResolvedLaunch(resolved)};
-    const auto prepared = handler.restoreLaunch(inputs, std::move(code), deviceOrdinal);
+        registerNativeIngestorSymbols();
+    }
+
+    static const IKernelDispatchHandler<Handle>& handler()
+    {
+        return *DispatchRegistry<Handle>::resolve(std::string(DECLARATIVE_LAUNCH_SYMBOL));
+    }
+
+    /// Restores @p launch, saved as a plan saves it, over a copy of the record kernel.
+    std::unique_ptr<PreparedDispatch> restore(const ResolvedLaunch& launch) const
+    {
+        const SavedLaunchInputs inputs{std::string(DECLARATIVE_LAUNCH_SYMBOL_V1),
+                                       saveResolvedLaunch(launch)};
+        return handler().restoreLaunch(inputs, _code, _deviceOrdinal);
+    }
+
+    int _deviceOrdinal = 0;
+    /// What the restoring handler reads from HIP, not from the catalog's DeviceProperties.
+    uint32_t _sharedMemPerBlock = 0;
+    bool _sixteenBitGridYzIds = false;
+    ResolvedLaunch _resolved;
+    SavedKernelCode _code;
+};
+
+TEST_P(TestGpuDeclarativeLaunchHandler, LaunchesTheResolvedGeometryLdsAndArguments)
+{
+    const auto& handler = TestGpuDeclarativeLaunchHandler::handler();
+    const auto prepared = restore(_resolved);
     ASSERT_NE(prepared, nullptr);
 
     const DeviceBytes input(64);
@@ -352,6 +386,100 @@ TEST(TestDeclarativeLaunchHandler, LaunchesTheResolvedGeometryLdsAndArguments)
     EXPECT_EQ(seen[STRIDE_I64], bitsOf(X_STRIDE_C));
     EXPECT_EQ(seen[SCALE_F32_BITS], bitsOf(2.5F));
 }
+
+/// The saved values name no device, so a launch that fit where it was saved can pass a limit
+/// of the restoring device: its LDS per workgroup, with or without the kernel's static LDS,
+/// or, on a target with 16-bit y and z workgroup ids, the workgroups one of those axes
+/// addresses. restoreLaunch() refuses such a launch as incompatible rather than loading a
+/// kernel that cannot launch or computes wrong results, and restores one exactly at the limit.
+TEST_P(TestGpuDeclarativeLaunchHandler, RefusesASavedLaunchPastTheDeviceLimits)
+{
+    struct Row
+    {
+        std::string name;
+        ResolvedLaunch launch;
+        /// Empty when the launch restores; otherwise part of the refusal.
+        std::string refusal;
+    };
+    std::vector<Row> rows;
+
+    const auto withDynamicLds = [this](uint32_t bytes) {
+        auto launch = _resolved;
+        launch.sharedMemBytes = bytes;
+        return launch;
+    };
+    rows.push_back({"dynamic LDS at the device's", withDynamicLds(_sharedMemPerBlock), ""});
+    rows.push_back({"dynamic LDS one byte past the device's",
+                    withDynamicLds(_sharedMemPerBlock + 1),
+                    "shared_mem_bytes " + std::to_string(_sharedMemPerBlock + 1) + " pass the "
+                        + std::to_string(_sharedMemPerBlock)});
+
+    const auto withStaticLds = [this](uint32_t dynamicBytes) {
+        auto launch = _resolved;
+        launch.kernelLimits.staticSharedMemBytes = _sharedMemPerBlock - 64;
+        launch.sharedMemBytes = dynamicBytes;
+        return launch;
+    };
+    rows.push_back({"static plus dynamic LDS at the device's", withStaticLds(64), ""});
+    rows.push_back({"static plus dynamic LDS one byte past the device's",
+                    withStaticLds(65),
+                    "static LDS plus shared_mem_bytes 65"});
+
+    const auto withGridY = [this](uint64_t workgroups) {
+        auto launch = _resolved;
+        launch.grid = {1, static_cast<uint32_t>(workgroups), 1};
+        launch.block = {64, 1, 1};
+        return launch;
+    };
+    const uint64_t pastSixteenBitIds = SIXTEEN_BIT_ID_GRID_WORKGROUPS + 1;
+    if(_sixteenBitGridYzIds)
+    {
+        rows.push_back(
+            {"grid.y at the 16-bit workgroup ids'", withGridY(SIXTEEN_BIT_ID_GRID_WORKGROUPS), ""});
+        rows.push_back({"grid.y one workgroup past the 16-bit workgroup ids'",
+                        withGridY(pastSixteenBitIds),
+                        "grid.y " + std::to_string(pastSixteenBitIds) + " passes the "
+                            + std::to_string(SIXTEEN_BIT_ID_GRID_WORKGROUPS) + " workgroups"});
+    }
+    else
+    {
+        rows.push_back({"grid.y past 16-bit workgroup ids on a target that reads 32-bit ids",
+                        withGridY(pastSixteenBitIds),
+                        ""});
+    }
+
+    for(const auto& row : rows)
+    {
+        SCOPED_TRACE(row.name);
+        if(row.refusal.empty())
+        {
+            std::unique_ptr<PreparedDispatch> prepared;
+            ASSERT_NO_THROW(prepared = restore(row.launch));
+            EXPECT_NE(prepared, nullptr);
+            continue;
+        }
+        try
+        {
+            static_cast<void>(restore(row.launch));
+            ADD_FAILURE() << "restoreLaunch accepted it";
+        }
+        catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+        {
+            EXPECT_EQ(error.getStatus(), HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE) << error.getMessage();
+            EXPECT_NE(error.getMessage().find("does not fit device"), std::string::npos)
+                << error.getMessage();
+            EXPECT_NE(error.getMessage().find(row.refusal), std::string::npos)
+                << error.getMessage();
+        }
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuDeclarativeLaunchHandler,
+                         ::testing::Values(0),
+                         [](const ::testing::TestParamInfo<int>& info) {
+                             return "Device" + std::to_string(info.param);
+                         });
 
 } // namespace
 } // namespace hip_kernel_provider::kernel_ingestor_engine

@@ -1297,10 +1297,25 @@ value then meets the rule of its field:
 A number literal that breaks its rule is refused when the UDD is read. A formula that, for one
 graph, yields null, a bool, a string, an array, or a value that breaks its rule throws
 `HIPDNN_PLUGIN_STATUS_BAD_PARAM` naming the UDD and the field, and so does a `pointer` whose tensor
-the binding holds no uid for. So does a launch the device cannot run: grid times block on any
-axis above 2^32 − 1 work-items, a block of more than 1024 work-items, or `shared_mem_bytes` above
-the device's LDS per workgroup (not checked when the device does not report it). The catalog
-resolves the launch when it admits each kernel, so any of these failures drops that kernel for the
+the binding holds no uid for. So does a launch that cannot run on the device or past the kernel's
+own limits:
+
+- grid times block on any axis above 2^32 − 1 work-items;
+- on a gfx12, gfx12.5 or gfx13 device, a grid of more than 65536 workgroups on y or on z. The
+  limit counts workgroups, not work-items. Code for those targets reads `blockIdx.y` and
+  `blockIdx.z` as 16-bit workgroup ids (0 to 65535), and the runtime does not refuse a larger
+  grid, so it would repeat ids and compute wrong results rather than fail. The device's
+  `gcnArchName` decides the rule; every other architecture reads 32-bit ids and has only the
+  work-item limit;
+- a block of more than 1024 work-items, or of more than the kernel's `max_flat_workgroup_size`
+  (its `__launch_bounds__`), which `hipModuleLaunchKernel` refuses;
+- the kernel's static LDS (`group_segment_fixed_size`) plus `shared_mem_bytes` above the device's
+  LDS per workgroup. HIP adds the two without checking the sum.
+
+A device fact the device does not report is not checked. The kernel's two limits come from its
+packaged source ([§7](#7-kernel-source)); a pack from a packager that predates them records
+neither, and its launches are checked against the device's limits alone. The catalog resolves
+the launch when it admits each kernel, so any of these failures drops that kernel for the
 graph, as a failed matcher would, and an engine left with no kernel declines the graph
 ([§8.6](#86-the-base-path-invariant)). An admitted kernel's launch resolves again at plan build
 for the same graph and device.
@@ -1313,11 +1328,12 @@ signature records parameter names, each must equal the argument name written in 
 so a swapped pair of same-sized operands is refused; clang records no names for an `extern "C"`
 kernel, whose arguments match on kind and size alone. `hkp_pack` turns
 authored `hip`, `hsaco` and `rocke` sources into `kpack` entries, so every authored kind
-qualifies. A saved plan stores the resolved launch, its geometry, sizes and argument values, as
-plain data under `hipdnn.declarative_launch.v1`, because the formulas are data that can change
-independently of the saved code object. Restoring the plan re-evaluates nothing; it checks the
-stored grid and block against the same work-item limits, and `shared_mem_bytes` against the LDS
-of the device it loads on, and refuses a launch that does not fit.
+qualifies. A saved plan stores the resolved launch, its geometry, sizes, argument values and the
+kernel's two limits, as plain data under `hipdnn.declarative_launch.v1`, because the formulas are
+data that can change independently of the saved code object. Restoring the plan re-evaluates
+nothing and refuses a launch that does not fit. It checks the stored grid and block against the
+work-item limits and the stored `max_flat_workgroup_size`, then checks the grid's workgroups per
+axis and the static plus dynamic LDS against the device it loads on.
 
 The generic launcher runs the same steps for every kernel: resolve the argument sources against the
 bound variables, evaluate the grid/block/shared/workspace formulas, pack the arguments, load the
@@ -1447,6 +1463,11 @@ packager-read `signature`, in addition to `library` and `symbol`. A source the p
 from rocKE IR also carries `identity` (UKD 1.2): a sha256 of what it handed the compiler, which the
 generic engine's selector revision reads in place of `sha256` so that a compiler bump within one
 LLVM flavor does not move it ([RFC 0019 §8.1](0019_UniversalHeuristicDescriptor.md#81-descriptor-versions-and-uhd-coupling)).
+Every packaged source also carries `max_flat_workgroup_size` and `group_segment_fixed_size`
+(UKD 1.2), which the packager reads from the kernel's entry in the code object's AMDGPU metadata
+beside the signature: the most work-items one workgroup of the kernel may hold, and the LDS bytes
+it allocates statically. The two come together or not at all; a declarative launch is checked
+against them ([§6](#6-dispatch-and-workspace)).
 
 A kernel source points at code through a small tagged union, the one piece unique to a UKD,
 and fills a Launch slot in the pack's shared UDD to run. A single-kernel UKD supplies one
@@ -2674,7 +2695,9 @@ follow-up RFCs.
    ([the worked example's dispatch geometry](./examples/0017_UniversalKernelDescriptor_WorkedExample.md#5-dispatch-geometry-from-kernel)
    is such a kernel). Should the dispatch
    descriptor distinguish the two, so an operator can see a kernel's true LDS footprint, or is the
-   launch value the only thing dispatch needs?
+   launch value the only thing dispatch needs? The packaged source already records the static
+   figure (`group_segment_fixed_size`, [§7](#7-kernel-source)), and a declarative launch is checked
+   with the two added together; what remains open is whether to show it to operators.
 6. **Deriving a conventional default versus requiring it explicitly:** where an operation defines a
    conventional default for an attribute, such as SDPA's scale (1.0 when `attn_scale_value` is
    unset), a pack may either derive it or require the graph to supply it

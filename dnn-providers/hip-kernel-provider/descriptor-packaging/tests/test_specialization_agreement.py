@@ -43,6 +43,8 @@ SYMBOL = "attention_dense_bf16_d128"
 # One argument in the shape kernel_signature emits -- `name` is present only when the
 # code object carries one, so a bare kind/size/offset triple is a valid produced entry.
 DEMO_SIGNATURE = [{"kind": "global_buffer", "size": 8, "offset": 0}]
+# The launch limits `packed_kernel_fields` reads beside the signature.
+DEMO_LIMITS = {"max_flat_workgroup_size": 256, "group_segment_fixed_size": 0}
 
 
 @dataclass(frozen=True)
@@ -522,7 +524,11 @@ def shipped_ukd(**overrides):
         ),
     )
     doc = pipeline._rewrite_ukd_kpack(
-        record, ARCH, "vk-demo", PAYLOAD_SHA, signature=DEMO_SIGNATURE
+        record,
+        ARCH,
+        "vk-demo",
+        PAYLOAD_SHA,
+        kernel_fields={"signature": DEMO_SIGNATURE, **DEMO_LIMITS},
     )
     # The producer stamps the ABI signature into the same kernel_source this
     # helper's callers read the provenance out of, so assert it here: it is where

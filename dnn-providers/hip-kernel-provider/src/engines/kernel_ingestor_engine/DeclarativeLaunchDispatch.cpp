@@ -16,6 +16,7 @@
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/ingestor/CompiledLaunch.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
+#include <hipdnn_plugin_sdk/ingestor/DeviceProperties.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
@@ -138,23 +139,27 @@ std::unique_ptr<PreparedDispatch> makePreparedDeclarativeLaunch(IngestorKernelCo
     return std::make_unique<PreparedDeclarativeLaunch>(std::move(code), std::move(launch));
 }
 
-/// LDS bytes one workgroup of device @p deviceOrdinal has.
+/// The facts of device @p deviceOrdinal that launchLimitError() reads: its architecture,
+/// which decides the grid's y and z limit, and its LDS bytes per workgroup, read from
+/// `hipGetDeviceProperties` as HandleDeviceResolver reads them for a catalog build.
 ///
-/// @throws HipdnnPluginException with INTERNAL_ERROR when HIP cannot report it, as
+/// @throws HipdnnPluginException with INTERNAL_ERROR when HIP cannot report them, as
 ///         HandleDeviceResolver does for the properties a catalog build reads.
-size_t sharedMemPerBlockOf(int deviceOrdinal)
+DeviceProperties launchLimitsOf(int deviceOrdinal)
 {
-    int bytes = 0;
-    const auto status
-        = hipDeviceGetAttribute(&bytes, hipDeviceAttributeMaxSharedMemoryPerBlock, deviceOrdinal);
+    hipDeviceProp_t properties{};
+    const auto status = hipGetDeviceProperties(&properties, deviceOrdinal);
     if(status != hipSuccess)
     {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-            "hipDeviceGetAttribute(hipDeviceAttributeMaxSharedMemoryPerBlock) failed for device "
-                + std::to_string(deviceOrdinal) + ": " + hipGetErrorString(status));
+        throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                                                       "hipGetDeviceProperties failed for device "
+                                                           + std::to_string(deviceOrdinal) + ": "
+                                                           + hipGetErrorString(status));
     }
-    return static_cast<size_t>(bytes);
+    DeviceProperties limits;
+    limits.gcnArchName = properties.gcnArchName;
+    limits.sharedMemPerBlock = properties.sharedMemPerBlock;
+    return limits;
 }
 
 /**
@@ -163,9 +168,9 @@ size_t sharedMemPerBlockOf(int deviceOrdinal)
  * Every formula is evaluated once, at prepare(). execute() only maps tensor uids to
  * buffers and launches, so nothing mutates once prepared and concurrent execution is
  * safe. The catalog already dropped any kernel whose formulas fail for the graph or whose
- * launch passes a device limit, so prepare() resolves the same launch; resolve() still
- * refuses one with BAD_PARAM, which plan building treats as "this kernel does not serve
- * this graph".
+ * launch passes a limit of the device or of the kernel's code object, so prepare()
+ * resolves the same launch; resolve() still refuses one with BAD_PARAM, which plan
+ * building treats as "this kernel does not serve this graph".
  */
 class DeclarativeLaunchDispatchHandler : public IKernelDispatchHandler<Handle>
 {
@@ -273,15 +278,16 @@ public:
                     + "' do not form a declarative launch: " + error.getMessage());
         }
 
-        // restoreResolvedLaunch() checked the geometry. The LDS limit is the device's, so the
-        // reader checks it after the signature and before the code object loads.
+        // restoreResolvedLaunch() checked the launch against the kernel's own limits. The
+        // device's limits are this device's, so the reader checks them after the signature
+        // and before the code object loads.
         const auto signature = signatureOf(launch);
         auto restored = restoreIngestorLaunch<ResolvedLaunch>(
             inputs,
             std::move(code),
             signature,
             [&launch, deviceOrdinal](const SavedLaunchInputs& savedInputs) {
-                if(const auto error = launchLimitError(launch, sharedMemPerBlockOf(deviceOrdinal));
+                if(const auto error = launchLimitError(launch, launchLimitsOf(deviceOrdinal));
                    !error.empty())
                 {
                     serialization::refuseIngestorPlan(

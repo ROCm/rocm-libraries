@@ -8,6 +8,7 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -15,6 +16,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -427,13 +429,21 @@ TEST(TestIngestorGenericPlanBuilder, GetMaxWorkspaceSizeTakesTheMaxAcrossSurvivo
 
 /// The default engine's pack packaged as kpack, under a declarative UDD compiled from
 /// @p launch. The kernel matcher declines kernel_64_half, so the candidates are
-/// kernel_256_float and kernel_64_float, ranked in that order by block size.
-std::unique_ptr<StateManager> makeDeclarativeStateManager(const nlohmann::json& launch)
+/// kernel_256_float and kernel_64_float, ranked in that order by block size. A kernel whose
+/// block size @p limitsByBlockSize names records those launch limits in its source.
+std::unique_ptr<StateManager>
+    makeDeclarativeStateManager(const nlohmann::json& launch,
+                                const std::map<int64_t, KernelLaunchLimits>& limitsByBlockSize = {})
 {
     KernelDescriptorPack pack = makePack({KERNEL_MATCHER_ID});
     for(auto& kernel : pack.kernels)
     {
         kernel.source = makeKpackSource();
+        const auto blockSize = std::get<int64_t>(kernel.metadata.at(BLOCK_SIZE));
+        if(const auto limits = limitsByBlockSize.find(blockSize); limits != limitsByBlockSize.end())
+        {
+            kernel.source.launchLimits = limits->second;
+        }
     }
     return std::make_unique<StateManager>(
         makeSchema(),
@@ -453,10 +463,12 @@ nlohmann::json launchWith(const std::string& pointer, const char* formula)
     return launch;
 }
 
-/// The block sizes of the kernels @p manager admits for @p graph on the test device.
-std::vector<int64_t> admittedBlockSizes(const StateManager& manager, const TestGraph& graph)
+/// The block sizes of the kernels @p manager admits for @p graph on the device @p properties
+/// describes, the test device by default.
+std::vector<int64_t> admittedBlockSizes(const StateManager& manager,
+                                        const TestGraph& graph,
+                                        const DeviceProperties& properties = testDeviceProperties())
 {
-    const auto properties = testDeviceProperties();
     std::vector<int64_t> blockSizes;
     for(const auto* kernel : manager.unsortedDefinitions(MatchContext{graph, 0, properties}))
     {
@@ -514,6 +526,120 @@ TEST(TestIngestorGenericPlanBuilder, ADeclarativeKernelWhoseLaunchDoesNotResolve
         KnobFilterContext context;
         builder.buildPlan(0, graph, engineConfig, context);
         EXPECT_EQ(context.plan().kernel().getIntMetadata(BLOCK_SIZE), 64);
+    }
+}
+
+/// A declarative kernel is also declined at admission for a launch past its own code
+/// object's limits: a block past the kernel's launch bounds fails at hipModuleLaunchKernel,
+/// and static plus dynamic LDS past the device oversubscribes it without an error. Each
+/// case fails for kernel_256_float only and puts kernel_64_float exactly on the limit, so
+/// the next kernel serves.
+TEST(TestIngestorGenericPlanBuilder, ADeclarativeKernelPastItsOwnLimitsIsNotAdmitted)
+{
+    struct Case
+    {
+        const char* name;
+        nlohmann::json launch;
+        std::map<int64_t, KernelLaunchLimits> limits;
+    };
+    const std::vector<Case> cases{
+        // block.x is the kernel's block size: 256 is past kernel_256_float's bounds of 128,
+        // and 64 is exactly kernel_64_float's.
+        {"block past the kernel's launch bounds",
+         launchWith("/block/x", R"("$kernel.block_size")"),
+         {{256, {128, 0}}, {64, {64, 0}}}},
+        // 32 KiB of dynamic LDS: plus 32 KiB + 1 static passes the device's 64 KiB, plus
+        // 32 KiB static fills it.
+        {"static plus dynamic LDS past the device's",
+         launchWith("/shared_mem_bytes", "32768"),
+         {{256, {1024, 32769}}, {64, {1024, 32768}}}},
+    };
+    uint8_t graphSeed = 0xF8;
+    for(const auto& testCase : cases)
+    {
+        SCOPED_TRACE(testCase.name);
+        const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
+        const auto manager = makeDeclarativeStateManager(testCase.launch, testCase.limits);
+        const auto engine = makeEngineWithKnobs({BLOCK_SIZE});
+        const TestDeviceResolver resolver;
+        const TestPlanBuilder builder(engine, *manager, resolver);
+        const TestGraph graph(makeGraphId(graphSeed++));
+
+        EXPECT_EQ(admittedBlockSizes(*manager, graph), (std::vector<int64_t>{64}));
+        EXPECT_TRUE(builder.isApplicable(0, graph));
+
+        flatbuffers::FlatBufferBuilder fbb;
+        const auto engineConfig = makeEmptyEngineConfig(fbb);
+        KnobFilterContext context;
+        builder.buildPlan(0, graph, engineConfig, context);
+        EXPECT_EQ(context.plan().kernel().getIntMetadata(BLOCK_SIZE), 64);
+    }
+}
+
+/// When every kernel's launch bounds are below the block its launch resolves to, no kernel
+/// is admitted and the engine does not accept the graph.
+TEST(TestIngestorGenericPlanBuilder, ADeclarativeLaunchPastEveryKernelsLaunchBoundsIsNotApplicable)
+{
+    const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
+    const auto manager = makeDeclarativeStateManager(
+        launchWith("/block/x", R"("$kernel.block_size")"), {{256, {128, 0}}, {64, {32, 0}}});
+    const auto engine = makeEngineWithKnobs({BLOCK_SIZE});
+    const TestDeviceResolver resolver;
+    const TestPlanBuilder builder(engine, *manager, resolver);
+    const TestGraph graph(makeGraphId(0xFB));
+
+    EXPECT_TRUE(admittedBlockSizes(*manager, graph).empty());
+    EXPECT_FALSE(builder.isApplicable(0, graph));
+}
+
+/// A device resolver for a device of architecture @p arch, otherwise the test device.
+class ArchDeviceResolver : public IDeviceResolver<TestHandle>
+{
+public:
+    explicit ArchDeviceResolver(const std::string& arch)
+    {
+        _properties.gcnArchName = arch;
+    }
+
+    DeviceId deviceId(const TestHandle& /*handle*/) const override
+    {
+        return 0;
+    }
+
+    const DeviceProperties& deviceProperties(DeviceId /*deviceId*/) const override
+    {
+        return _properties;
+    }
+
+private:
+    DeviceProperties _properties = testDeviceProperties();
+};
+
+/// gfx12, gfx12.5 and gfx13 code reads 16-bit y and z workgroup ids, so on those devices a
+/// declarative grid past 65536 workgroups on y declines its kernel at admission; on a device
+/// with 32-bit ids the same launch is admitted. kernel_256_float's grid.y is 262144 and
+/// kernel_64_float's exactly 65536.
+TEST(TestIngestorGenericPlanBuilder, ADeclarativeGridPastSixteenBitIdsIsNotAdmittedOnGfx12)
+{
+    const auto launch = launchWith("/grid/y", R"({"*": ["$kernel.block_size", 1024]})");
+    uint8_t graphSeed = 0xFC;
+    for(const auto& [arch, admitted] : std::vector<std::pair<std::string, std::vector<int64_t>>>{
+            {"gfx1201", {64}}, {"gfx1250:sramecc+", {64}}, {"gfx942:sramecc+:xnack-", {256, 64}}})
+    {
+        SCOPED_TRACE(arch);
+        const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
+        const auto manager = makeDeclarativeStateManager(launch);
+        const auto engine = makeEngineWithKnobs({BLOCK_SIZE});
+        const ArchDeviceResolver resolver(arch);
+        const TestPlanBuilder builder(engine, *manager, resolver);
+        const TestGraph graph(makeGraphId(graphSeed++));
+        auto properties = testDeviceProperties();
+        properties.gcnArchName = arch;
+
+        auto blockSizes = admittedBlockSizes(*manager, graph, properties);
+        std::sort(blockSizes.begin(), blockSizes.end(), std::greater<>());
+        EXPECT_EQ(blockSizes, admitted);
+        EXPECT_TRUE(builder.isApplicable(0, graph));
     }
 }
 

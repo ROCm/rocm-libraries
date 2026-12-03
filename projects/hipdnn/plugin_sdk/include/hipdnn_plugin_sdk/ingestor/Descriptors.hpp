@@ -818,6 +818,36 @@ inline std::string describeKernelSignature(const std::vector<KernelArgument>& si
     return text;
 }
 
+/// The limits a kernel's code object puts on every launch of it, read by the packager from
+/// the kernel's entry in the object's AMDGPU metadata note, never authored. A launch past
+/// either one fails or misbehaves on the device, so a declarative launch is checked against
+/// them when a catalog admits the kernel (launchLimitError() in CompiledLaunch.hpp).
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
+struct KernelLaunchLimits
+{
+    /// `.max_flat_workgroup_size`: the most work-items one workgroup of the kernel holds,
+    /// which `__launch_bounds__` sets. HIP refuses a launch with a larger block. 0 when the
+    /// packager did not record it, which skips the check.
+    uint32_t maxFlatWorkgroupSize = 0;
+    /// `.group_segment_fixed_size`: the LDS bytes the kernel allocates itself (static
+    /// `__shared__`). The runtime adds the launch's dynamic LDS to it without checking the
+    /// sum against the device. 0 when the kernel has none or the packager did not record it.
+    uint32_t staticSharedMemBytes = 0;
+};
+
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
+inline bool operator==(const KernelLaunchLimits& lhs, const KernelLaunchLimits& rhs)
+{
+    return lhs.maxFlatWorkgroupSize == rhs.maxFlatWorkgroupSize
+           && lhs.staticSharedMemBytes == rhs.staticSharedMemBytes;
+}
+
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
+inline bool operator!=(const KernelLaunchLimits& lhs, const KernelLaunchLimits& rhs)
+{
+    return !(lhs == rhs);
+}
+
 /// UKD's source. `EMBEDDED_SOURCE` and `KPACK` are implemented; a kind fills only its own
 /// fields and leaves the rest empty.
 struct KernelSource
@@ -859,6 +889,11 @@ struct KernelSource
     /// hashes it in place of @ref sha256 (RFC 0019 §8.1). Empty for a prebuilt or HIP-compiled code object.
     /// Introduced in hipdnn_plugin_sdk 1.2.0.
     std::string identity;
+    /// KPACK, optional (UKD 1.2): the code object's own limits on a launch of `symbol`, as
+    /// the packager recorded them beside @ref signature. Zero when the descriptor records
+    /// none, as a pack from an older packager does.
+    /// Introduced in hipdnn_plugin_sdk 1.2.0.
+    KernelLaunchLimits launchLimits;
 };
 
 inline bool operator==(const KernelSource& lhs, const KernelSource& rhs)
@@ -871,7 +906,8 @@ inline bool operator==(const KernelSource& lhs, const KernelSource& rhs)
                     lhs.symbol,
                     lhs.sha256,
                     lhs.signature,
-                    lhs.identity)
+                    lhs.identity,
+                    lhs.launchLimits)
            == std::tie(rhs.kind,
                        rhs.sourceFile,
                        rhs.entryPoint,
@@ -880,7 +916,8 @@ inline bool operator==(const KernelSource& lhs, const KernelSource& rhs)
                        rhs.symbol,
                        rhs.sha256,
                        rhs.signature,
-                       rhs.identity);
+                       rhs.identity,
+                       rhs.launchLimits);
 }
 
 inline bool operator!=(const KernelSource& lhs, const KernelSource& rhs)
@@ -910,7 +947,7 @@ inline constexpr bool IS_BRACE_INITIALIZABLE_V = IsBraceInitializable<T, void, A
 
 } // namespace detail
 
-// KernelSource's field count is pinned here: accepting exactly nine initializers and no
+// KernelSource's field count is pinned here: accepting exactly ten initializers and no
 // more makes an inserted field ill-formed at this assertion, rather than silently
 // rebinding every value after it at a positional initialization site. Only the count --
 // two same-typed members swapped past each other still brace-initialize.
@@ -923,7 +960,8 @@ static_assert(detail::IS_BRACE_INITIALIZABLE_V<KernelSource,
                                                std::string,
                                                std::string,
                                                std::vector<KernelArgument>,
-                                               std::string>
+                                               std::string,
+                                               KernelLaunchLimits>
                   && !detail::IS_BRACE_INITIALIZABLE_V<KernelSource,
                                                        KernelSourceKind,
                                                        std::string,
@@ -934,7 +972,8 @@ static_assert(detail::IS_BRACE_INITIALIZABLE_V<KernelSource,
                                                        std::string,
                                                        std::vector<KernelArgument>,
                                                        std::string,
-                                                       std::string>,
+                                                       KernelLaunchLimits,
+                                                       KernelLaunchLimits>,
               "KernelSource gained or lost a field; append only, then extend this "
               "assertion.");
 
