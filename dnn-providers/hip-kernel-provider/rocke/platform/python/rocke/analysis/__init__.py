@@ -14,6 +14,14 @@ This package turns those checks into reusable Python APIs instead of ad hoc
 
 from __future__ import annotations
 
+from .hot_loop import (
+    HotLoop,
+    diff_hot_loops,
+    find_hot_loop,
+    find_hot_loops,
+    hot_loop_of_hsaco,
+    kernel_counts,
+)
 from .ir import LlvmIrStats, analyze_llvm_ir
 from .isa import (
     HsacoAnalysis,
@@ -26,6 +34,7 @@ from .isa import (
 from .report import VariantReport, compare_variant_reports
 
 __all__ = [
+    "HotLoop",
     "HsacoAnalysis",
     "IsaStats",
     "LlvmIrStats",
@@ -34,6 +43,11 @@ __all__ = [
     "analyze_hsaco",
     "analyze_llvm_ir",
     "compare_variant_reports",
+    "diff_hot_loops",
+    "find_hot_loop",
+    "find_hot_loops",
+    "hot_loop_of_hsaco",
+    "kernel_counts",
     "parse_isa",
     "parse_resources",
 ]
