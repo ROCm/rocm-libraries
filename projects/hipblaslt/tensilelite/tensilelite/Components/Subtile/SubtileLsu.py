@@ -18,7 +18,7 @@
 
 import contextlib
 
-from rocisa.code import Module
+from rocisa.code import Module, RegSet
 from rocisa.container import DSModifiers, vgpr, sgpr
 from rocisa.instruction import (
     DSLoadB32, DSLoadB64, DSLoadB128, DSStoreB32, DSStoreB64, DSStoreB128,
@@ -27,6 +27,9 @@ from rocisa.instruction import (
     SNop, SSubU32, SWaitCnt, VAddF32, VAddU32, VAndB32, VLShiftLeftB32,
     VLShiftRightB32, VMovB32, VMulLOU32, VReadfirstlaneB32, VXorB32,
 )
+
+from ...Common import lsuStoreFromVgpr
+from ...KernelWriterModules import accToArchMapper
 
 # VGPRs the reduction may hold at once, for the loads it runs ahead of their
 # adds and for the copy of this group's own partial it keeps rather than read
@@ -46,6 +49,23 @@ def _accIsVgpr(writer, kernel, idx: int) -> bool:
   keeps the rule that decides it in KernelWriterAssembly alone.
   """
   return writer.accVgprReadWriteFunction(kernel, idx, False) is VMovB32
+
+
+def _storeOrder(kernel, count: int):
+  """Where the store expects each of the first ``count`` accumulators, or None.
+
+  The store walks its elements in arch order and the reduction walks the
+  accumulators, so publishing into the registers the store reads means
+  reordering by the same map ``mapAcctoArchRegs`` uses.  None when the split
+  tile's accumulators do not map onto its own elements -- the store slice
+  assumes the leading accumulators are the leading elements, and anything else
+  would land this group's sum in another group's registers.
+  """
+  acc2arch, _ = accToArchMapper(kernel)
+  order = [acc2arch.get(i) for i in range(count)]
+  if sorted(o for o in order if o is not None) != list(range(count)):
+    return None
+  return order
 
 
 def _accOperand(writer, kernel, first: int, count: int):
@@ -549,6 +569,17 @@ def emitLsuTileReduction(writer, kernel):
     module.addComment1("LocalSplitU: add the other groups' partial tiles")
     srcs = [(rdAddr[k], 0, "the group %d away" % (k + 1)) for k in range(groups - 1)]
     chunks = numChunks
+  # The store can read the sum straight out of VGPRs instead of out of the
+  # accumulators, which drops both the write back into the accumulator and the
+  # read the store would do to get it out again.  That needs the sum laid out
+  # the way the store indexes it: one contiguous block, in the store's element
+  # order, based at the ValuC the store resolves its elements against.
+  numOut = chunks * regsPerStep
+  outOrder = _storeOrder(kernel, numOut) if lsuStoreFromVgpr(kernel) else None
+  out = (writer.vgprPool.checkOutAligned(numOut, 4, tag="lsuReduceOut")
+         if outOrder is not None else None)
+  writer.states.subtileLsuPublishesVgprs = out is not None
+
   # Loads run ahead of the adds that consume them and retire against a staged
   # dscnt, the way Components/LSU.py pipelines its reduction.  Draining to
   # dscnt(0) once per chunk instead would pay the LDS latency numChunks times.
@@ -594,12 +625,15 @@ def emitLsuTileReduction(writer, kernel):
             module.add(SNop(waitState=1, comment="2 wait states before reading the vgpr"))
       for r in range(regsPerStep):
         i = c * regsPerStep + r
-        dst = writer.accVgprReadWriteIndex(kernel, i)
-        # When the accumulator is an arch VGPR the last add can land in it, so
-        # the sum never passes through a register the accumulator then copies.
-        # An AGPR accumulator cannot be a VALU destination, so there the sum
-        # still ends in a VGPR and accvgpr_write publishes it.
-        inPlace = _accIsVgpr(writer, kernel, i)
+        # The sum's home is a VGPR the store will read when the store takes
+        # its data from registers, and the accumulator otherwise.  Either way
+        # the last add can land there directly unless it is an AGPR, which
+        # cannot be a VALU destination, so that case alone still publishes
+        # with accvgpr_write.
+        if out is not None:
+          dst, inPlace = vgpr(out + outOrder[i]), True
+        else:
+          dst, inPlace = writer.accVgprReadWriteIndex(kernel, i), _accIsVgpr(writer, kernel, i)
         last = len(srcs) - 1
         for k in range(first, len(srcs)):
           module.add(VAddF32(dst=dst if inPlace and k == last else vgpr(sum_ + r),
@@ -618,4 +652,28 @@ def emitLsuTileReduction(writer, kernel):
   writer.vgprPool.checkIn(wrAddr)
   for a in rdAddr:
     writer.vgprPool.checkIn(a)
+
+  if out is not None:
+    # Point ValuC at the sum.  The store derives each element's register as
+    # ValuC plus its element index rather than checking one out, so this is
+    # what makes it read the reduction's output; it is the same handover
+    # Components/LSU.py does.  The block stays checked out because the store
+    # reads it, and the store does not check in registers it did not take.
+    writer.states.c.startVgprValu = out
+    writer.states.subtileLsuReduceOut = out
+    module.add(RegSet("v", "vgprValuC", out))
   return module
+
+
+def releaseLsuTileReduction(writer):
+  """Give back the block the reduction published its sum in.
+
+  Held across the store because that is what reads it, and the store returns
+  only the registers it checked out itself, so this is the one place that can
+  release it.
+  """
+  out = getattr(writer.states, "subtileLsuReduceOut", None)
+  if out is not None:
+    writer.vgprPool.checkIn(out)
+    writer.states.subtileLsuReduceOut = None
+  writer.states.subtileLsuPublishesVgprs = False

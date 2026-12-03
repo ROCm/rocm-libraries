@@ -139,6 +139,27 @@ def test_the_reduction_publishes_from_the_accumulators(problem_index):
             "kernel %r: stage write does not read the accumulators" % base
 
 
+@pytest.mark.parametrize("problem_index", [_MXFP8, _MXFP4])
+def test_the_sum_never_round_trips_through_an_accumulator(problem_index):
+    """A whole kernel, not just the reduction, is free of the round trip.
+
+    Writing the sum into an accumulator so the store can read it straight back
+    out costs both instructions and buys nothing, so the reduction publishes
+    to VGPRs and points ValuC at them.  Asserted over the entire kernel rather
+    than the reduction alone because it is the store, further down, that the
+    second half of the round trip belongs to.
+    """
+    for base, src, _err in _emit(problem_index):
+        if not _is_lsu(src):
+            continue
+        assert "v_accvgpr_write_b32" not in src, \
+            "kernel %r: the sum is still written back to an accumulator" % base
+        assert "v_accvgpr_read_b32" not in src, \
+            "kernel %r: the store still reads the sum out of an accumulator" % base
+        assert ".set vgprValuC" in src, \
+            "kernel %r: ValuC is never pointed at the published sum" % base
+
+
 def test_localsplitu1_kernels_carry_no_localsplitu_code():
     """The feature is inert at LocalSplitU=1.
 

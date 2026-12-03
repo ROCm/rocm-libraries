@@ -1170,7 +1170,15 @@ def _stage_write_operands(asm):
             for l in asm.splitlines() if l.startswith("ds_write")]
 
 
-def _acc_reduction_asm(lsu, miwt, num_acc=_NUM_ACC, agpr_limit=None):
+def _acc_reduction_asm(lsu, miwt, num_acc=_NUM_ACC, agpr_limit=None, vwa=1,
+                       writer=None, **kernelOverrides):
+    """A reduction's assembly, off a kernel a subtile solution could derive.
+
+    ``UseSubtileImpl`` is always set because that is the only kind of kernel
+    this emitter runs for, and it decides where the sum is published.  The
+    MatrixInstruction terms are the ones ``accToArchMapper`` reads, so the
+    publish order is the real one rather than an assumed identity.
+    """
     from tensilelite.Components.Subtile.SubtileLsu import emitLsuTileReduction
 
     kernel = {
@@ -1178,9 +1186,15 @@ def _acc_reduction_asm(lsu, miwt, num_acc=_NUM_ACC, agpr_limit=None):
         "MIWaveGroup": [1, 1],
         "MIWaveTile": list(miwt),
         "WavefrontSize": _WAVE_SIZE,
+        "UseSubtileImpl": True,
+        "MatrixInstM": 16, "MatrixInstN": 16, "MatrixInstBM": 1, "MatrixInstBN": 1,
+        "VectorWidthA": vwa, "VectorWidthB": 1, "SourceSwap": False,
         "ProblemType": {"ComputeDataType": type("T", (), {"isSingle": lambda s: True})()},
     }
-    return str(emitLsuTileReduction(_StubAccWriter(num_acc, agpr_limit), kernel))
+    kernel.update(kernelOverrides)
+    if writer is None:
+        writer = _StubAccWriter(num_acc, agpr_limit)
+    return str(emitLsuTileReduction(writer, kernel))
 
 
 def test_the_stage_writes_the_accumulators_to_lds_without_copying_them(
@@ -1210,8 +1224,12 @@ def test_a_reused_stage_is_still_copied_once(_gp_gfx950, _rocisa_gfx950):
 
 def test_the_sum_lands_in_the_accumulator_when_it_is_an_arch_vgpr(
         _gp_gfx950, _rocisa_gfx950):
-    """An arch VGPR accumulator is a legal VALU destination, so no copy back."""
-    asm = _acc_reduction_asm(2, _SLICED_MIWT, agpr_limit=0)
+    """An arch VGPR accumulator is a legal VALU destination, so no copy back.
+
+    Under MIArchVgpr the accumulators are where the store already looks, so
+    the sum lands in them rather than in a block of its own.
+    """
+    asm = _acc_reduction_asm(2, _SLICED_MIWT, agpr_limit=0, MIArchVgpr=True)
     adds = [l for l in asm.splitlines() if l.startswith("v_add_f32")]
     assert adds, "the reduction has to add the groups together"
     assert all("v[vgprValuC" in l.split(",")[0] for l in adds), \
@@ -1221,8 +1239,14 @@ def test_the_sum_lands_in_the_accumulator_when_it_is_an_arch_vgpr(
 
 def test_an_agpr_accumulator_still_gets_an_explicit_write_back(
         _gp_gfx950, _rocisa_gfx950):
-    """VALU cannot write an AGPR, so that sum has to be copied into place."""
-    asm = _acc_reduction_asm(2, _SLICED_MIWT)
+    """VALU cannot write an AGPR, so that sum has to be copied into place.
+
+    Only reachable where the accumulators have to survive the reduction, since
+    otherwise the sum is published in VGPRs and never goes near an AGPR.
+    MultipleBufferSingleKernel is such a case: it consumes the accumulators.
+    """
+    asm = _acc_reduction_asm(2, _SLICED_MIWT,
+                             _GlobalAccumulation="MultipleBufferSingleKernel")
     assert "is now the whole K" in asm
     assert "v_accvgpr_write" in asm
 
@@ -1239,3 +1263,101 @@ def test_a_chunk_straddling_the_agpr_limit_is_staged_instead(
     writes = _stage_write_operands(asm)
     assert all("acc[" not in w for w in writes), \
         "the fallback should write from the staged registers:\n" + "\n".join(writes)
+
+
+def _sum_destinations(asm):
+    """The register each ``v_add_f32`` of the reduction writes, in order."""
+    return [l.split(",")[0].split()[1]
+            for l in asm.splitlines() if l.startswith("v_add_f32")]
+
+
+def test_the_sum_is_published_in_vgprs_the_store_can_read(
+        _gp_gfx950, _rocisa_gfx950):
+    """The reduction hands the store registers, not accumulators.
+
+    Writing the sum back into an accumulator only for the store to copy it
+    straight back out is a round trip neither end needs, so the sum stays in
+    VGPRs and ValuC is pointed at them -- the handover Components/LSU.py does.
+    """
+    asm = _acc_reduction_asm(2, _SLICED_MIWT)
+    assert "v_accvgpr_write" not in asm, "the sum should not go back to an accumulator"
+    assert "is now the whole K" not in asm
+    assert ".set vgprValuC" in asm, "the store has to be pointed at the sum"
+    assert all(d.startswith("v") and "acc" not in d for d in _sum_destinations(asm))
+
+
+def test_the_published_sum_is_contiguous_from_the_rebound_valuc(
+        _gp_gfx950, _rocisa_gfx950):
+    """The store derives element N's register as ValuC+N, so the block must be
+    contiguous and start where ValuC was rebound."""
+    asm = _acc_reduction_asm(2, _SLICED_MIWT)
+    base = int(asm.rsplit(".set vgprValuC,", 1)[1].split()[0])
+    written = sorted(int(d[1:]) for d in _sum_destinations(asm))
+    assert written == list(range(base, base + len(written))), \
+        "sum registers %s are not ValuC(%d) onwards" % (written, base)
+
+
+def test_the_publish_order_follows_the_stores_element_order(
+        _gp_gfx950, _rocisa_gfx950):
+    """Accumulator order and element order differ, and the store reads element
+    order, so the block has to be written in the map's order and not the
+    accumulators' own."""
+    from tensilelite.KernelWriterModules import accToArchMapper
+
+    kernel = {"MIWaveTile": [2, 4], "WavefrontSize": _WAVE_SIZE, "SourceSwap": False,
+              "MatrixInstM": 16, "MatrixInstN": 16, "MatrixInstBM": 1, "MatrixInstBN": 1,
+              "VectorWidthA": 2, "VectorWidthB": 1}
+    acc2arch, _ = accToArchMapper(kernel)
+    assert any(acc2arch[i] != i for i in range(16)), \
+        "this geometry is supposed to reorder, otherwise the test proves nothing"
+
+    asm = _acc_reduction_asm(2, (2, 4), num_acc=32, vwa=2)
+    base = int(asm.rsplit(".set vgprValuC,", 1)[1].split()[0])
+    dests = [int(d[1:]) - base for d in _sum_destinations(asm)]
+    assert dests == [acc2arch[i] for i in range(len(dests))], \
+        "publish order %s does not follow the element map" % dests
+
+
+def test_miarchvgpr_does_not_rebind_valuc(_gp_gfx950, _rocisa_gfx950):
+    """ValuC already aliases the D-tile there, so rebinding it would point the
+    store at a block that is not where the accumulators live."""
+    asm = _acc_reduction_asm(2, _SLICED_MIWT, agpr_limit=0, MIArchVgpr=True)
+    assert ".set vgprValuC" not in asm
+
+
+def test_multiplebuffersinglekernel_keeps_its_accumulators(
+        _gp_gfx950, _rocisa_gfx950):
+    """That path reads the accumulators itself, so they have to hold the sum."""
+    asm = _acc_reduction_asm(2, _SLICED_MIWT,
+                             _GlobalAccumulation="MultipleBufferSingleKernel")
+    assert ".set vgprValuC" not in asm
+    assert "v_accvgpr_write" in asm
+
+
+@pytest.mark.parametrize("accumulation, published", [
+    ("MultipleBuffer", True),
+    ("MultipleBufferSingleKernel", False),
+])
+def test_the_store_follows_the_reduction_not_its_own_kernel_object(
+        _gp_gfx950, _rocisa_gfx950, accumulation, published):
+    """The store asks the writer where the sum is, and gets the same answer.
+
+    The store is built from more than one kernel object and they do not all
+    carry _GlobalAccumulation, so a store that re-derived the handover from
+    the object in front of it answered yes on the arm whose object had the
+    key unset -- even on a solution that said MultipleBufferSingleKernel and
+    whose reduction had therefore kept its accumulators.  The store then
+    addressed registers the reduction never wrote, which is silent garbage
+    rather than a failure to build.  Pinned with the key stripped, because
+    that is the object that disagreed.
+    """
+    from tensilelite.AsmStoreState import _storeLsu
+    from tensilelite.Common import lsuPublishedVgprs
+
+    writer = _StubAccWriter(_NUM_ACC, None)
+    _acc_reduction_asm(2, _SLICED_MIWT, writer=writer,
+                       _GlobalAccumulation=accumulation)
+    assert lsuPublishedVgprs(writer) is published
+
+    stripped = {"UseSubtileImpl": True, "LocalSplitU": 2}
+    assert _storeLsu(stripped, writer) == (2 if published else 1)

@@ -44,7 +44,7 @@ from rocisa.instruction import BufferAtomicAddF32, BufferAtomicCmpswapB32, \
 from rocisa.functions import scalarUInt32DivideAndRemainder, vectorStaticMultiply
 
 from ..Common import DataDirection, SemanticVersion, isSubtileMultiDU, \
-    isMxf4SubtilePath
+    isMxf4SubtilePath, lsuPublishedVgprs
 from ..Common.DataType import DataType
 from ..Common.Utilities import storeCachelineAlignEnabled  # also imported from here by other modules
 from ..Component import GlobalWriteComponents
@@ -1560,12 +1560,13 @@ class GlobalWriteBatchWriter:
     # (into each pair's Phase1) at the paired-store site instead, in the same element
     # order so the AGPR->ValuC routing is byte-identical.
     # The subtile LocalSplitU epilogue sums the groups back into the
-    # accumulators before the store (Subtile/SubtileLsu.emitLsuTileReduction),
-    # so from here on such a kernel is indistinguishable from an unsplit one.
-    # The classic epilogue instead leaves its result in ValuC, which is what
-    # every "LocalSplitU == 1" below is really asking about.
+    # accumulators before the store (Subtile/SubtileLsu.emitLsuTileReduction)
+    # unless it publishes to VGPRs, in which case it leaves its result in
+    # ValuC exactly as the classic epilogue does -- which is what every
+    # "LocalSplitU == 1" below is really asking about.
     _accHoldsResult = (self.kernel["LocalSplitU"] == 1
-                       or self.kernel["UseSubtileImpl"])
+                       or (self.kernel["UseSubtileImpl"]
+                           and not lsuPublishedVgprs(self.parentWriter)))
     _weaveMode = (self.parentWriter.states.subtileFusedWeave
                   and self.codeAccVgprRead is not None
                   and _accHoldsResult)
