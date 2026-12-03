@@ -16,6 +16,7 @@
 #include <hip/hip_runtime_api.h>
 #include <hipdnn-gpu-ref/detail/GpuRefHipError.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <hipdnn_test_sdk/utilities/ReferenceComputePolicy.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/RaggedSdpaDensify.hpp>
 #include <hipdnn_test_sdk/utilities/detail/RaggedSdpaFwdSupport.hpp>
@@ -122,6 +123,11 @@ detail::GpuPlanRegistrySignatureKey buildSignatureKey(
 
 struct GpuReferenceGraphExecutor::Impl
 {
+    explicit Impl(hipdnn_test_sdk::utilities::ReferenceComputePolicy computePolicy)
+        : policy(computePolicy)
+    {
+    }
+
     bool isNodeApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
@@ -157,9 +163,37 @@ struct GpuReferenceGraphExecutor::Impl
         return true;
     }
 
-    // A ragged SDPA graph no plan accepts as is runs as its dense padded equivalent
+    // The policy is applied to the graph first (on a copy, when it changes anything). A ragged
+    // SDPA graph no plan accepts as is then runs as its dense padded equivalent
     // (RaggedSdpaDensify.hpp), as in the CPU executor.
     bool isApplicable(void* graphBuffer, size_t size) const
+    {
+        auto rewritten
+            = hipdnn_test_sdk::utilities::applyReferenceComputePolicy(graphBuffer, size, policy);
+        if(rewritten.has_value())
+        {
+            return isApplicableOrDensifiable(rewritten->data(), rewritten->size());
+        }
+        return isApplicableOrDensifiable(graphBuffer, size);
+    }
+
+    void execute(void* graphBuffer,
+                 size_t size,
+                 const std::unordered_map<int64_t, void*>& variantPack) const
+    {
+        auto rewritten
+            = hipdnn_test_sdk::utilities::applyReferenceComputePolicy(graphBuffer, size, policy);
+        if(rewritten.has_value())
+        {
+            executeOrDensify(rewritten->data(), rewritten->size(), variantPack);
+        }
+        else
+        {
+            executeOrDensify(graphBuffer, size, variantPack);
+        }
+    }
+
+    bool isApplicableOrDensifiable(void* graphBuffer, size_t size) const
     {
         if(isApplicableAsIs(graphBuffer, size))
         {
@@ -169,9 +203,9 @@ struct GpuReferenceGraphExecutor::Impl
         return dense.has_value() && isApplicableAsIs(dense->graph.data(), dense->graph.size());
     }
 
-    void execute(void* graphBuffer,
-                 size_t size,
-                 const std::unordered_map<int64_t, void*>& variantPack) const
+    void executeOrDensify(void* graphBuffer,
+                          size_t size,
+                          const std::unordered_map<int64_t, void*>& variantPack) const
     {
         if(!isApplicableAsIs(graphBuffer, size))
         {
@@ -350,11 +384,18 @@ struct GpuReferenceGraphExecutor::Impl
     }
 
     detail::GpuPlanBuilderRegistry planRegistry;
+    hipdnn_test_sdk::utilities::ReferenceComputePolicy policy;
 };
 
-GpuReferenceGraphExecutor::GpuReferenceGraphExecutor()
-    : _impl(std::make_unique<Impl>())
+GpuReferenceGraphExecutor::GpuReferenceGraphExecutor(
+    hipdnn_test_sdk::utilities::ReferenceComputePolicy policy)
+    : _impl(std::make_unique<Impl>(policy))
 {
+}
+
+hipdnn_test_sdk::utilities::ReferenceComputePolicy GpuReferenceGraphExecutor::policy() const
+{
+    return _impl->policy;
 }
 
 GpuReferenceGraphExecutor::~GpuReferenceGraphExecutor() = default;

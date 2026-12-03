@@ -6,6 +6,7 @@
 #include <cstring>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 
+#include <hipdnn_test_sdk/utilities/ReferenceComputePolicy.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceNotApplicableError.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanBuilderRegistry.hpp>
 #include <hipdnn_test_sdk/utilities/detail/RaggedSdpaDensify.hpp>
@@ -18,11 +19,49 @@ class CpuReferenceGraphExecutor
 {
 
 public:
-    CpuReferenceGraphExecutor() = default;
+    // `policy` decides the precision a node whose compute type is HALF or BFLOAT16 runs in
+    // (ReferenceComputePolicy.hpp): FLOAT by default, or the node's own with GRAPH.
+    explicit CpuReferenceGraphExecutor(ReferenceComputePolicy policy
+                                       = ReferenceComputePolicy::AT_LEAST_FLOAT)
+        : _policy(policy)
+    {
+    }
 
-    // A ragged SDPA graph no plan accepts as is runs as its dense padded equivalent
+    ReferenceComputePolicy policy() const
+    {
+        return _policy;
+    }
+
+    // The policy is applied to the graph first (on a copy, when it changes anything); a ragged
+    // SDPA graph no plan accepts as is then runs as its dense padded equivalent
     // (RaggedSdpaDensify.hpp).
     bool isApplicable(void* graphBuffer, size_t size)
+    {
+        auto rewritten = applyReferenceComputePolicy(graphBuffer, size, _policy);
+        if(rewritten.has_value())
+        {
+            return isApplicableOrDensifiable(rewritten->data(), rewritten->size());
+        }
+        return isApplicableOrDensifiable(graphBuffer, size);
+    }
+
+    void execute(void* graphBuffer,
+                 size_t size,
+                 const std::unordered_map<int64_t, void*>& variantPack)
+    {
+        auto rewritten = applyReferenceComputePolicy(graphBuffer, size, _policy);
+        if(rewritten.has_value())
+        {
+            executeOrDensify(rewritten->data(), rewritten->size(), variantPack);
+        }
+        else
+        {
+            executeOrDensify(graphBuffer, size, variantPack);
+        }
+    }
+
+private:
+    bool isApplicableOrDensifiable(void* graphBuffer, size_t size)
     {
         if(isApplicableAsIs(graphBuffer, size))
         {
@@ -32,9 +71,9 @@ public:
         return dense.has_value() && isApplicableAsIs(dense->graph.data(), dense->graph.size());
     }
 
-    void execute(void* graphBuffer,
-                 size_t size,
-                 const std::unordered_map<int64_t, void*>& variantPack)
+    void executeOrDensify(void* graphBuffer,
+                          size_t size,
+                          const std::unordered_map<int64_t, void*>& variantPack)
     {
         if(!isApplicableAsIs(graphBuffer, size))
         {
@@ -47,7 +86,6 @@ public:
         executeAsIs(graphBuffer, size, variantPack);
     }
 
-private:
     bool isApplicableAsIs(void* graphBuffer, size_t size)
     {
         const auto graphWrap
@@ -256,5 +294,6 @@ private:
     }
 
     detail::PlanBuilderRegistry _planRegistry;
+    ReferenceComputePolicy _policy;
 };
 }

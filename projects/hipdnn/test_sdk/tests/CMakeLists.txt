@@ -60,6 +60,7 @@ add_executable(
     utilities/TestLoadGraphAndTensors.cpp
     utilities/TestLoggingUtils.cpp
     utilities/TestLogRecorder.cpp
+    utilities/TestReferenceComputePolicy.cpp
     utilities/TestScopedDirectory.cpp
     utilities/TestScopedEnvironmentVariableSetter.cpp
     utilities/TestSdpaGraphMutators.cpp

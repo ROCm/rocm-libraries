@@ -41,6 +41,7 @@ graph" and moves on to the next oracle.
 | `--verification-mode gpu` (`HIPDNN_TEST_VERIFICATION_MODE`) | Verify bundles on the GPU reference only; **FAIL** if it cannot run the op |
 | `--verification-mode auto` (default) | golden, then GPU reference, then CPU reference |
 | `--reference-executor gpu\|cpu` | Selects the reference for C++ graph tests |
+| `--reference-compute float\|graph` (`HIPDNN_TEST_REFERENCE_COMPUTE`) | Selects the precision of nodes with FP16 or BFP16 compute, for both references; see [Compute precision](#compute-precision) |
 | `--validator auto\|cpu\|gpu` | Selects where the comparison runs. `auto` follows the reference, so GPU-reference output is compared on the device |
 
 See the [integration test README](../README.md#verification-modes) for the full description.
@@ -134,6 +135,29 @@ The auxiliary SDPA operands have one fixed type each and are checked with their 
 FP32 for `stats`, `Max`, `Sum_exp`, the scales, descales, `amax` outputs and the dropout mask; INT32 for `seq_len`
 and page tables; UINT8 for the block mask. The attention sink (forward and backward) and the backward
 `dsink_token` output are each absent, FP32, or the Q tensor's data type.
+
+## Compute precision
+
+By default the GPU reference computes in at least float. A node whose `compute_data_type` is FP16 or BFP16
+runs in FP32; FP32 and FP64 run as the node states them, and so does every other compute type. SDPA
+always computes in FP32, whatever the node says. The data-type rules therefore see the raised compute
+type: a node that names FP16 compute is accepted wherever the same node with FP32 compute is, even for a
+pointwise mode whose rule declines FP16 compute.
+
+`ReferenceComputePolicy::GRAPH` keeps the node's compute type exactly. Choose the policy when you create
+the executor, or for a whole run with the harness flag:
+
+```cpp
+GpuReferenceGraphExecutor floatCompute; // default: AT_LEAST_FLOAT
+GpuReferenceGraphExecutor graphCompute(hipdnn_test_sdk::utilities::ReferenceComputePolicy::GRAPH);
+```
+
+`--reference-compute graph` (or `HIPDNN_TEST_REFERENCE_COMPUTE=graph`) gives both the GPU and the CPU
+reference the GRAPH policy; the value reaches them through `TestConfig`, `ReferenceExecutorPool` and
+`ReferenceGraphExecutorFactory`. The executor applies the policy when a graph enters `isApplicable()` or
+`execute()`, by rewriting the node compute types in a copy of the graph; the plans and rules are unaware
+of it. The CPU reference is described in
+[its operation-support page](../../../projects/hipdnn/docs/OperationSupport-ReferenceImpl.md#compute-precision).
 
 ## Implementation Details
 

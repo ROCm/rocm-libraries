@@ -61,6 +61,7 @@ add_executable(hipdnn_integration_tests_unit_tests
     TestGpuResampleDataTypeParity.cpp
     TestGpuSdpaDataTypeParity.cpp
     TestGpuReferenceLowPrecisionStorage.cpp
+    TestGpuReferenceComputePolicy.cpp
     TestGpuPointwisePlan.cpp
     TestGpuConvolutionFwdPlan.cpp
     TestGpuConvolutionWrwPlan.cpp

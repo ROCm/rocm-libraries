@@ -71,11 +71,14 @@ flatbuffers::FlatBufferBuilder
 } // namespace
 
 // Both executors accept a convolution forward graph exactly when the shared rule accepts its
-// data types, so neither can drift from the other or from the rule.
+// data types, so neither can drift from the other or from the rule. The rule reads the node's own
+// compute type, so the executors keep it: they run with the GRAPH policy.
 TEST(TestReferenceDataTypeParity, ConvolutionFwdBothExecutorsFollowRule)
 {
-    CpuReferenceGraphExecutorAdapter cpuExecutor;
-    GpuReferenceGraphExecutor gpuExecutor;
+    CpuReferenceGraphExecutorAdapter cpuExecutor(
+        hipdnn_test_sdk::utilities::ReferenceComputePolicy::GRAPH);
+    GpuReferenceGraphExecutor gpuExecutor(
+        hipdnn_test_sdk::utilities::ReferenceComputePolicy::GRAPH);
 
     int accepted = 0;
     for(const auto x : probedTypes())

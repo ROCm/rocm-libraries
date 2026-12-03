@@ -7,7 +7,9 @@
 //
 //   expectExecutorsFollowRule()  no device: for every combination of the probed types, the CPU and
 //                                GPU executors accept the graph exactly when the shared rule does
-//                                (and, on the GPU, an executor-specific limit allows it)
+//                                (and, on the GPU, an executor-specific limit allows it). The rule
+//                                reads the node's own compute type, so both executors run with
+//                                ReferenceComputePolicy::GRAPH, which does not raise it
 //   expectExecutorsAgree()       device: one graph run on both executors from the same random
 //                                inputs, every output compared element-wise within a tolerance
 //
@@ -66,15 +68,19 @@ inline std::string describe(const TypeCombo& combo)
 
 /// For every combination of `probedTypes[role]` over all roles, the CPU executor accepts the graph
 /// exactly when `rule` does, and the GPU executor exactly when `rule` and `gpuLimit` do. Returns
-/// how many combinations the rule accepted, so a test can check the probe reached them.
+/// how many combinations the rule accepted, so a test can check the probe reached them. Both
+/// executors use the GRAPH policy: the default one raises a HALF or BFLOAT16 compute type to
+/// FLOAT before the rule sees it.
 inline size_t expectExecutorsFollowRule(const std::vector<std::vector<data::DataType>>& probedTypes,
                                         const ComboGraphBuilder& buildGraph,
                                         const ComboPredicate& rule,
                                         const ComboPredicate& gpuLimit = nullptr,
                                         const ComboPredicate& cpuLimit = nullptr)
 {
-    CpuReferenceGraphExecutorAdapter cpuExecutor;
-    gpu_graph_executor::GpuReferenceGraphExecutor gpuExecutor;
+    CpuReferenceGraphExecutorAdapter cpuExecutor(
+        hipdnn_test_sdk::utilities::ReferenceComputePolicy::GRAPH);
+    gpu_graph_executor::GpuReferenceGraphExecutor gpuExecutor(
+        hipdnn_test_sdk::utilities::ReferenceComputePolicy::GRAPH);
 
     size_t accepted = 0;
     TypeCombo combo(probedTypes.size());

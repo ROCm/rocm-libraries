@@ -223,11 +223,14 @@ TEST(TestGpuPointwiseDataTypeParity, ExecutorsFollowTheRuleForEveryModeClass)
 }
 
 // Every mode has a data-type combination the rule accepts. The CPU reference accepts that graph; the
-// GPU reference does exactly when the mode has a kernel.
+// GPU reference does exactly when the mode has a kernel. The rule reads the node's own compute
+// type, so the executors keep it: they run with the GRAPH policy.
 TEST(TestPointwiseReferenceParity, EveryModeIsAcceptedByEachExecutorWithAKernel)
 {
-    CpuReferenceGraphExecutorAdapter cpuExecutor;
-    GpuReferenceGraphExecutor gpuExecutor;
+    CpuReferenceGraphExecutorAdapter cpuExecutor(
+        hipdnn_test_sdk::utilities::ReferenceComputePolicy::GRAPH);
+    GpuReferenceGraphExecutor gpuExecutor(
+        hipdnn_test_sdk::utilities::ReferenceComputePolicy::GRAPH);
     const std::vector<int64_t> dims = {1, 2, 3, 4};
 
     for(const auto mode : EnumValuesPointwiseMode())
@@ -245,6 +248,36 @@ TEST(TestPointwiseReferenceParity, EveryModeIsAcceptedByEachExecutorWithAKernel)
         EXPECT_EQ(gpuExecutor.isApplicable(graph.GetBufferPointer(), graph.GetSize()),
                   isGpuPointwiseMode(mode))
             << "GPU " << EnumNamePointwiseMode(mode) << " " << *accepted;
+    }
+}
+
+// ERF computes in FLOAT or DOUBLE only by the rule. A node that names 16-bit compute for it is
+// declined by both executors under the GRAPH policy, which keeps the compute type, and accepted
+// under the default policy, which raises 16-bit compute to FLOAT.
+TEST(TestPointwiseReferenceParity, DefaultComputePolicyAcceptsNarrowComputeTheRuleDeclines)
+{
+    using hipdnn_test_sdk::utilities::ReferenceComputePolicy;
+    const std::vector<int64_t> dims = {1, 2, 3, 4};
+
+    for(const auto compute : {DataType::HALF, DataType::BFLOAT16})
+    {
+        const PointwiseDataTypes narrow{DataType::FLOAT, NONE, NONE, DataType::FLOAT, compute};
+        ASSERT_FALSE(acceptsPointwise(PointwiseMode::ERF, narrow)) << compute;
+        const auto graph = pointwiseGraph(PointwiseMode::ERF, narrow, dims, dims);
+
+        CpuReferenceGraphExecutorAdapter cpuDefault;
+        GpuReferenceGraphExecutor gpuDefault;
+        EXPECT_TRUE(cpuDefault.isApplicable(graph.GetBufferPointer(), graph.GetSize()))
+            << "CPU default policy, compute=" << compute;
+        EXPECT_TRUE(gpuDefault.isApplicable(graph.GetBufferPointer(), graph.GetSize()))
+            << "GPU default policy, compute=" << compute;
+
+        CpuReferenceGraphExecutorAdapter cpuGraph(ReferenceComputePolicy::GRAPH);
+        GpuReferenceGraphExecutor gpuGraph(ReferenceComputePolicy::GRAPH);
+        EXPECT_FALSE(cpuGraph.isApplicable(graph.GetBufferPointer(), graph.GetSize()))
+            << "CPU GRAPH policy, compute=" << compute;
+        EXPECT_FALSE(gpuGraph.isApplicable(graph.GetBufferPointer(), graph.GetSize()))
+            << "GPU GRAPH policy, compute=" << compute;
     }
 }
 

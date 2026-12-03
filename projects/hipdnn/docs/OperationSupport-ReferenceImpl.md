@@ -83,7 +83,8 @@ Terms used below:
 - **Float storage types**: FP32, FP16, BFP16 and the four FP8 formats (`FP8_E4M3`, `FP8_E5M2`,
   `FP8_E4M3_FNUZ`, `FP8_E5M2_FNUZ`).
 - **Compute types**: FP32, FP64, FP16 and BFP16, unless a row says otherwise. FP16 and BFP16 compute rounds
-  after every operation on the CPU.
+  after every operation on the CPU. By default the executors raise FP16 and BFP16 compute to FP32 before
+  the rules see it; see [Compute precision](#compute-precision).
 - "Independent" means the roles may each take any accepted type; "A = B" is a tie that the node must
   satisfy.
 
@@ -117,6 +118,30 @@ gates (`isSupportedSdpaFwdNode`, `isSupportedSdpaBwdNode`, `isSupportedRaggedSdp
 `stats`, `Max`, `Sum_exp`, the scales, descales, `amax` outputs and the dropout mask; INT32 for `seq_len`
 and page tables; UINT8 for the block mask. The attention sink (forward and backward) and the backward
 `dsink_token` output are each absent, FP32, or the Q tensor's data type.
+
+## Compute precision
+
+By default the reference computes in at least float. A node whose `compute_data_type` is FP16 or BFP16
+runs in FP32; FP32 and FP64 run as the node states them, and so does every other compute type. SDPA
+always computes in FP32, whatever the node says. The data-type rules therefore see the raised compute
+type: a node that names FP16 compute is accepted wherever the same node with FP32 compute is, even for a
+pointwise mode whose rule declines FP16 compute.
+
+`ReferenceComputePolicy::GRAPH` keeps the node's compute type exactly, so FP16 and BFP16 compute round
+after every operation, as the graph asks. Choose the policy when you create the executor:
+
+```cpp
+hipdnn_test_sdk::utilities::CpuReferenceGraphExecutor floatCompute; // default: AT_LEAST_FLOAT
+hipdnn_test_sdk::utilities::CpuReferenceGraphExecutor graphCompute(
+    hipdnn_test_sdk::utilities::ReferenceComputePolicy::GRAPH);
+```
+
+The executor applies the policy when a graph enters `isApplicable()` or `execute()`, by rewriting the node
+compute types in a copy of the graph (`applyReferenceComputePolicy`, `ReferenceComputePolicy.hpp`). The
+caller's buffer is not changed, and the plans and rules are unaware of the policy. In the integration
+tests the policy is `--reference-compute float|graph` (`HIPDNN_TEST_REFERENCE_COMPUTE`), which applies to
+the CPU and the GPU reference alike; see the
+[integration test docs](../../../dnn-providers/integration-tests/docs/running-tests.md#command-line-reference--hipdnn_integration_tests).
 
 ## Implementation Details
 
