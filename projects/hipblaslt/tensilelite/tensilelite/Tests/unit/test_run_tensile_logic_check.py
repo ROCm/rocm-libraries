@@ -175,20 +175,73 @@ def _defines(path, name):
     return False
 
 
-def _reexport_sources(package, init, name):
-    """The modules a package __init__.py re-exports name from, by name or by
-    a star import of a module that defines it."""
-    parts = list(init.parent.relative_to(package).parts)
-    for node in ast.parse(init.read_text()).body:
-        if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module:
-            source = _module_file(package, parts + node.module.split("."))
-            if not source:
-                continue
+def _resolve_import_from(package, path, node):
+    here = list(path.parent.relative_to(package).parts)
+    dotted = node.module.split(".") if node.module else []
+    if node.level:
+        if node.level - 1 > len(here):
+            return None
+        return here[: len(here) - (node.level - 1)] + dotted
+    if dotted and dotted[0] == "tensilelite":
+        return dotted[1:]
+    return None
+
+
+def _reexport_sources(package, module_path, name, seen=None):
+    """The TensileLite modules a package __init__.py re-exports *name* from
+    (or all modules it re-exports when *name* is ``"*"``), following named and
+    star re-exports across relative and ``tensilelite.`` imports."""
+    if seen is None:
+        seen = set()
+    key = (module_path, name)
+    if key in seen:
+        return
+    seen.add(key)
+
+    for node in ast.parse(module_path.read_text()).body:
+        if isinstance(node, ast.Import):
             for alias in node.names:
-                if (alias.asname or alias.name) == name or (
-                    alias.name == "*" and _defines(source, name)
-                ):
+                bound = alias.asname or alias.name.split(".")[0]
+                if name != "*" and bound != name:
+                    continue
+                parts = alias.name.split(".")
+                if parts[0] == "tensilelite":
+                    source = _module_file(package, parts[1:])
+                    if source:
+                        yield source
+            continue
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        parts = _resolve_import_from(package, module_path, node)
+        if parts is None:
+            continue
+        source = _module_file(package, parts)
+        for alias in node.names:
+            submodule = _module_file(package, parts + [alias.name]) if alias.name != "*" else None
+            if name == "*":
+                target = submodule or source
+                if target:
+                    yield target
+                    if target.name == "__init__.py":
+                        yield from _reexport_sources(package, target, "*", seen)
+                continue
+            if alias.name == "*":
+                if not source:
+                    continue
+                if _defines(source, name):
                     yield source
+                else:
+                    downstream = list(_reexport_sources(package, source, name, seen))
+                    if downstream:
+                        yield source
+                        yield from downstream
+                continue
+            if (alias.asname or alias.name) == name:
+                target = submodule or source
+                if target:
+                    yield target
+                    if not submodule:
+                        yield from _reexport_sources(package, target, alias.name, seen)
 
 
 def _tensilelite_imports(package, path, text=None):
@@ -197,7 +250,6 @@ def _tensilelite_imports(package, path, text=None):
     from a package __init__.py, the module it re-exports that name from.
     Imports by string, such as importlib.import_module(), are not seen; the
     lane's daily whole-corpus run covers those."""
-    here = list(path.parent.relative_to(package).parts)
     for node in ast.walk(ast.parse(path.read_text() if text is None else text)):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -209,12 +261,8 @@ def _tensilelite_imports(package, path, text=None):
             continue
         if not isinstance(node, ast.ImportFrom):
             continue
-        dotted = node.module.split(".") if node.module else []
-        if node.level:
-            parts = here[: len(here) - (node.level - 1)] + dotted
-        elif dotted and dotted[0] == "tensilelite":
-            parts = dotted[1:]
-        else:
+        parts = _resolve_import_from(package, path, node)
+        if parts is None:
             continue
         found = _module_file(package, parts)
         for alias in node.names:
@@ -225,7 +273,7 @@ def _tensilelite_imports(package, path, text=None):
             # A name defined in, or re-exported by, the module itself.
             if found:
                 yield found
-                if found.name == "__init__.py" and alias.name != "*":
+                if found.name == "__init__.py":
                     yield from _reexport_sources(package, found, alias.name)
 
 
@@ -271,6 +319,50 @@ def test_import_scan_follows_named_reexports(tmp_path):
     assert found == {"Sub/__init__.py", "Sub/Impl.py"}
 
 
+def test_import_scan_follows_package_star_imports(tmp_path):
+    package = tmp_path / "pkg"
+    (package / "Sub").mkdir(parents=True)
+    (package / "Sub" / "__init__.py").write_text("from .A import *\nfrom .B import helper\n")
+    (package / "Sub" / "A.py").write_text("def a():\n    pass\n")
+    (package / "Sub" / "B.py").write_text("def helper():\n    pass\n")
+    probe = package / "logic" / "probe.py"
+    found = {
+        p.relative_to(package).as_posix()
+        for p in _tensilelite_imports(package, probe, "from ..Sub import *\n")
+    }
+    assert found == {"Sub/__init__.py", "Sub/A.py", "Sub/B.py"}
+
+
+def test_import_scan_follows_reexported_imports_and_other_init_forms(tmp_path):
+    package = tmp_path / "pkg"
+    (package / "Sub").mkdir(parents=True)
+    (package / "Other.py").write_text("def from_other():\n    pass\n")
+    (package / "Leaf.py").write_text("def from_leaf():\n    pass\n")
+    (package / "Sub" / "Mid.py").write_text("from ..Leaf import from_leaf\n")
+    (package / "Sub" / "Mod.py").write_text("VALUE = 1\n")
+    (package / "Sub" / "__init__.py").write_text(
+        "from .Mid import *\n"
+        "from ..Other import from_other\n"
+        "from . import Mod as aliased_mod\n"
+    )
+    probe = package / "logic" / "probe.py"
+    found = {
+        p.relative_to(package).as_posix()
+        for p in _tensilelite_imports(
+            package,
+            probe,
+            "from ..Sub import from_leaf, from_other, aliased_mod\n",
+        )
+    }
+    assert found == {
+        "Sub/__init__.py",
+        "Sub/Mid.py",
+        "Leaf.py",
+        "Other.py",
+        "Sub/Mod.py",
+    }
+
+
 @pytest.mark.parametrize(
     "importLine,expected",
     [
@@ -280,6 +372,8 @@ def test_import_scan_follows_named_reexports(tmp_path):
         ("import tensilelite.Hardware", "Hardware.py"),
         ("from tensilelite.Hardware import parseDeviceNameToHex", "Hardware.py"),
         ("from ..Common import elineno", "Common/Utilities.py"),
+        ("from ..Common import *", "Common/Utilities.py"),
+        ("from ..Common import isPersistentDataParallel", "ExecutionPolicy.py"),
     ],
 )
 def test_import_scan_resolves_each_import_form(importLine, expected):
