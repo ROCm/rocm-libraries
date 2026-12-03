@@ -2204,7 +2204,7 @@ TEST_CASE("GEMM: compute_epilogue_latency", "[gemm]") {
 
 namespace {
 
-// 22x22 = 484 tiles of 128x128, just over MIN_TILES_FOR_DYNAMIC (480), so the
+// 22x22 = 484 tiles of 128x128, over MIN_TILES_FOR_DYNAMIC (360), so the
 // tile-count gate in select_hybrid_mode() lets the other gates decide.
 inline origami::problem_t make_problem_above_dynamic_tile_gate() {
   return make_problem(/*m=*/128 * 22, /*n=*/128 * 22, /*k=*/4096);
@@ -2230,6 +2230,15 @@ TEST_CASE("GEMM: context_t::tile_schedule records the StreamK sub-path", "[gemm]
     problem.num_cus = 0;
     origami::gemm::context_t ctx(problem, hardware, config);
     REQUIRE(ctx.tile_schedule == origami::hybrid_mode_t::static_);
+  }
+
+  SECTION("no CU budget with unknown contention judges every CU") {
+    // 24x24 = 576 tiles over 256 CUs clears the tiles-per-CU floor.
+    auto problem               = make_problem(128 * 24, 128 * 24, 4096);
+    problem.num_cus            = 0;
+    problem.contention_unknown = true;
+    origami::gemm::context_t ctx(problem, hardware, config);
+    REQUIRE(ctx.tile_schedule == origami::hybrid_mode_t::dynamic);
   }
 
   SECTION("grid at or below the tile gate stays static even with a cotenant") {
@@ -2265,8 +2274,9 @@ TEST_CASE("GEMM: context_t::tile_schedule records the StreamK sub-path", "[gemm]
     // context must not diverge from the heuristic it delegates to.
     for (size_t num_cus : {size_t{0}, hardware.N_CU / 4, hardware.N_CU / 2, hardware.N_CU}) {
       DYNAMIC_SECTION("num_cus=" << num_cus) {
-        auto problem    = make_problem_above_dynamic_tile_gate();
-        problem.num_cus = num_cus;
+        auto problem               = make_problem(128 * 24, 128 * 24, 4096);
+        problem.num_cus            = num_cus;
+        problem.contention_unknown = (num_cus == 0);
         origami::gemm::context_t ctx(problem, hardware, config);
         REQUIRE(ctx.tile_schedule
                 == origami::streamk::select_hybrid_mode(problem, hardware, config, num_cus));
@@ -2280,11 +2290,11 @@ TEST_CASE("GEMM: dynamic StreamK residency follows the kernel occupancy", "[gemm
   // CU holds as many WGs as the occupancy allows.  With one-wave WGs every resident
   // WG busies another SIMD, so the residency shows in the tile latency.
   auto hardware = make_hardware(950);
-  auto config   = make_config(128, 128, 64, 32, 32, 8, false, 1, /*occupancy=*/4);
+  auto config   = make_config(128, 128, 64, 32, 32, 8, false, 1, /*occupancy=*/3);
   config.tensile().wave_group_m = 1;
   config.tensile().wave_group_n = 1;
   auto problem    = make_problem_above_dynamic_tile_gate();
-  problem.num_cus = 32;  // 484 / 32 tiles per CU clears the high-occupancy gate.
+  problem.num_cus = 32;
 
   origami::gemm::context_t ctx(problem, hardware, config);
   REQUIRE(ctx.tile_schedule == origami::hybrid_mode_t::dynamic);
@@ -2298,8 +2308,8 @@ TEST_CASE("GEMM: dynamic StreamK residency follows the kernel occupancy", "[gemm
     return origami::gemm::compute_tile_latency(problem, hardware, config, ctx_static);
   };
   const double dynamic_latency = origami::gemm::compute_tile_latency(problem, hardware, config, ctx);
-  REQUIRE(dynamic_latency == static_latency(4));
-  REQUIRE(dynamic_latency != static_latency(3));
+  REQUIRE(dynamic_latency == static_latency(3));
+  REQUIRE(dynamic_latency != static_latency(2));
 }
 
 TEST_CASE("GEMM: context_t::tile_schedule reports static on untuned architectures",

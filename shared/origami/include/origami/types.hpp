@@ -788,6 +788,11 @@ struct problem_t {
   /// grid launch, timesteps, occupancy, and the ranked config.
   std::size_t num_cus = 0;
 
+  /// True when num_cus gives no CU budget yet other work may share the device.
+  /// The StreamK hybrid heuristic then judges the full CU count instead of
+  /// assuming an idle device (@see origami::streamk::select_hybrid_mode).
+  bool contention_unknown = false;
+
   /// Number of query heads (for attention workloads).
   std::size_t q_heads = 32;
 

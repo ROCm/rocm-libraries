@@ -323,9 +323,9 @@ inline std::optional<double> w4a16_decode_dram_bytes_per_us(const hardware_t& ha
  * tuned in a follow-up PR.
  */
 struct streamk_hybrid_defaults_t {
-  static constexpr size_t MIN_TILES_FOR_DYNAMIC                 = 480;
-  static constexpr int MAX_OCCUPANCY_FOR_UNCONDITIONAL_DYNAMIC  = 3;
-  static constexpr double TILES_PER_CU_THRESHOLD_HIGH_OCCUPANCY = 8.41;
+  static constexpr size_t MIN_TILES_FOR_DYNAMIC        = 360;
+  static constexpr int MAX_OCCUPANCY_FOR_DYNAMIC       = 3;
+  static constexpr double MIN_TILES_PER_CU_FOR_DYNAMIC = 1.9;
 };
 
 /**

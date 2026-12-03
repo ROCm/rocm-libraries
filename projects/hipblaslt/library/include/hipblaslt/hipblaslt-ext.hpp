@@ -100,6 +100,8 @@ namespace hipblaslt_ext
          *      still runs per launch to pick SK4 when appropriate.
          *    - ``HIPBLASLT_STREAMK_TILE_SCHEDULING_ON``  — always request the SK4 dynamic sub-path when the chosen kernel supports it.
          *    - ``HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO`` — always delegate to the library heuristic per launch.
+         *      Without ``sm_count_target`` > 0 the heuristic assumes other work may share the
+         *      device and judges all CUs.
          *
          *  The mode is tri-state: a caller can use the SK3 static
          *  sub-path by default (``OFF``), force the SK4 dynamic sub-path (``ON``),
