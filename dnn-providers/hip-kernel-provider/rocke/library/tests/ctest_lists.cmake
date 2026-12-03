@@ -432,9 +432,10 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
 
 # Library attention dispatch and RDNA WMMA CPU tests: dispatcher selection,
 # signature guards, spec validation and the tuned-candidate contract. Pointed at the
-# tests/dispatch/attention DIRECTORY, not a file list, so a new file there runs
-# automatically; the RDNA WMMA spec tests and the unified LSE host contract sit
-# outside it and are named beside it.
+# tests/dispatch/attention and tests/dispatch/attention_spec (the user-facing JSON
+# spec) DIRECTORIES, not file lists, so a new file there runs automatically; the
+# RDNA WMMA spec tests and the unified LSE host contract sit outside them and are
+# named beside them.
 # The directory's GPU numerics file runs in rocke_library_gpu_pytest, so it is
 # ignored here. Same PYTHONPATH rule as the conv entry.
 #
@@ -448,6 +449,7 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
        " \"${ROCKE_TEST_CTEST_REL}tests/library/tests/test_wmma_fmha_decode_spec.py\""
        " \"${ROCKE_TEST_CTEST_REL}tests/library/tests/test_attention_unified_lse.py\""
        " \"${ROCKE_TEST_CTEST_REL}tests/library/tests/dispatch/attention\""
+       " \"${ROCKE_TEST_CTEST_REL}tests/library/tests/dispatch/attention_spec\""
        " --ignore \"${ROCKE_TEST_CTEST_REL}tests/library/tests/dispatch/attention/test_gfx1151_attention_dispatch_numeric.py\""
        " -v -rs --timeout=60)\n")
 string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
