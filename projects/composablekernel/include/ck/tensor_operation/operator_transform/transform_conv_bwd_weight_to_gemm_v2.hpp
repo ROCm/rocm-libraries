@@ -61,6 +61,10 @@ struct TransformConvBwdWeightToGemmV2
     // The custom B descriptor needs the first spatial lower coordinates and the offsets of the
     // poisoned coordinates to stay in range, see IsConvInputTransformRangeSupported. gemm_k_pad and
     // gemm_n_padded are the padded GemmK and GemmN lengths of the B descriptor.
+    // split_k_hack_batches is the number of K batches when the split-K offset hack is active (1
+    // otherwise): each workgroup then indexes only the first N / split_k_hack_batches batches of
+    // the descriptor, relative to a shifted pointer, so only that part of the coordinate domain is
+    // bounded. The hack requires that N and GemmKPad are divisible by it (no GemmK padding).
     static bool IsCustomTransformPaddingRangeSupported(
         const IndexType N,
         const IndexType C,
@@ -72,8 +76,14 @@ struct TransformConvBwdWeightToGemmV2
         const std::array<IndexType, NDimSpatial>& conv_filter_dilations,
         const std::array<IndexType, NDimSpatial>& input_left_pads,
         const IndexType gemm_k_pad,
-        const IndexType gemm_n_padded)
+        const IndexType gemm_n_padded,
+        const IndexType split_k_hack_batches = 1)
     {
+        if(split_k_hack_batches > 1 &&
+           (N % split_k_hack_batches != 0 || gemm_k_pad % split_k_hack_batches != 0))
+        {
+            return false;
+        }
         const auto to_long = [](const std::array<IndexType, NDimSpatial>& a) {
             Array<long_index_t, NDimSpatial> r{};
             for(index_t d = 0; d < NDimSpatial; ++d)
@@ -83,7 +93,7 @@ struct TransformConvBwdWeightToGemmV2
         Array<long_index_t, NDimSpatial> spatial_stride{};
         for(index_t d = 0; d < NDimSpatial; ++d)
             spatial_stride(d) = input_strides[3 + d];
-        return IsConvInputTransformRangeSupported<NDimSpatial>(N,
+        return IsConvInputTransformRangeSupported<NDimSpatial>(N / split_k_hack_batches,
                                                                C,
                                                                to_long(input_spatial_lengths),
                                                                to_long(filter_spatial_lengths),
@@ -91,7 +101,7 @@ struct TransformConvBwdWeightToGemmV2
                                                                to_long(conv_filter_strides),
                                                                to_long(conv_filter_dilations),
                                                                to_long(input_left_pads),
-                                                               gemm_k_pad,
+                                                               gemm_k_pad / split_k_hack_batches,
                                                                gemm_n_padded,
                                                                input_strides[1],
                                                                spatial_stride,
