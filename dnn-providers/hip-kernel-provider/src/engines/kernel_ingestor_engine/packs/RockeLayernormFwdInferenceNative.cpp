@@ -530,7 +530,7 @@ private:
 
 } // namespace
 
-compilation::KpackModuleCache& rockeLayernormFwdInferenceKpackModuleCache()
+static compilation::KpackModuleCache& rockeLayernormFwdInferenceKpackModuleCache()
 {
     // Process-lifetime, and this pack's own: a cache key is (archive, toc_key, arch).
     static compilation::KpackModuleCache s_moduleCache;
