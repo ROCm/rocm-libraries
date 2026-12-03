@@ -305,8 +305,10 @@ def test_chunks_replace_the_one_piece_compile(stubBuild, monkeypatch):
 
 def test_failed_chunked_compile_falls_back_to_one_piece(stubBuild, monkeypatch, capsys):
     """The fallback is visible: one warning per process, not one per helper compile."""
+    diagnostic = "chunk 2 does not compile\nFailed command: clang -cc1 Kernels_chunk2.cpp"
+
     def fail(*args):
-        raise RuntimeError("chunk 2 does not compile")
+        raise RuntimeError(diagnostic)
 
     monkeypatch.setattr(Source, "compileHelperChunks", fail)
     for _ in range(2):
@@ -316,10 +318,11 @@ def test_failed_chunked_compile_falls_back_to_one_piece(stubBuild, monkeypatch, 
         )
     out = capsys.readouterr().out
     assert out.count(
-        "# Helper kernel chunked compile failed, compiling in one piece: chunk 2 does not compile"
+        f"# Helper kernel chunked compile failed, compiling in one piece: {diagnostic}"
     ) == 2
     assert out.count("Tensile::WARNING: Helper kernels compiled in one piece") == 1
     assert "(chunk 2 does not compile)" in out
+    assert out.count("Failed command: clang -cc1") == 2
 
 
 def test_source_error_fails_both_compiles_without_a_fallback_warning(
