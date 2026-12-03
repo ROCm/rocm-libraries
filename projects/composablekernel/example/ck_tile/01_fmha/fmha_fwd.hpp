@@ -14,6 +14,7 @@
 #include "quant.hpp"
 #include "rotary.hpp"
 
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -352,6 +353,11 @@ struct fmha_fwd_args
 
     ck_tile::index_t block_scale_size_q;
     ck_tile::index_t block_scale_size_kv;
+
+    // Optional fp32 per-row max logits: the max of scale_s * q.k over the unmasked keys, excluding
+    // the sink; -inf for fully masked rows. Same layout and strides as lse_ptr. Setting it selects
+    // the instances that store them (kStoreMaxLogits); fmha_fwd returns -1 if none matches.
+    void* max_logits_ptr = nullptr;
 
     // Batch mode, dense fp16/bf16 qr_tdm* with a sink: the caller packed the GQA heads into
     // seqlen_q (nhead_q = nhead_k, seqlen_q = R * S for R Q heads per K head). seqlen_q is the
@@ -882,6 +888,15 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
                                              args.sink_pack_seqlen_q);
         }
     }();
+    if constexpr(FmhaKernel::kStoreMaxLogits)
+    {
+        kargs.max_logits_ptr = args.max_logits_ptr;
+    }
+    else if(args.max_logits_ptr != nullptr)
+    {
+        throw std::runtime_error(
+            "fmha_fwd: max_logits_ptr is not supported by this kernel instance");
+    }
 
     if constexpr(FmhaKernel::kIsGroupMode)
     {
@@ -942,6 +957,10 @@ inline bool fmha_fwd_can_merge_head_groups(const fmha_fwd_args& a,
 template <typename FmhaKernel>
 auto fmha_fwd_v3_create_kargs_and_grids(fmha_fwd_args args)
 {
+    if(args.max_logits_ptr != nullptr)
+    {
+        throw std::runtime_error("fmha_fwd: the v3 pipeline does not support max logits");
+    }
     /// NOTICE: This was borrowed from Aiter. Make sure the selected remap_opt setting truly
     /// maximizes the kernel's performance.
     int remap_opt = 2;
@@ -1522,6 +1541,7 @@ template <ck_tile::index_t HDim_,
           bool kSkipMinSeqlenQ_ = false,
           bool kHasSink_        = false,
           int kOccupancy_       = -1,
+          bool kStoreMaxLogits_ = false,
           bool kPackGqa_        = false>
 struct fmha_fwd_traits_
 {
@@ -1549,6 +1569,7 @@ struct fmha_fwd_traits_
     static constexpr bool kUseTrLoad                 = kUseTrLoad_;
     static constexpr bool kSkipMinSeqlenQ            = kSkipMinSeqlenQ_;
     static constexpr bool kHasSink                   = kHasSink_;
+    static constexpr bool kStoreMaxLogits            = kStoreMaxLogits_;
     // Purely a policy hint (currently maps to make_kernel<kBlockPerCu>). Kept
     // as a non-defaulted-away metadata field so tiles sharing all other
     // traits but different occupancy still produce DISTINCT instantiations of

@@ -506,6 +506,7 @@ endif()
 set(_HIPTENSOR_HOST_TESTS
   api_attribute_test
   batched_contraction_test
+  create_plan_args_test
   compute_descriptor_test
   concurrency_test
   contraction_mode_test
@@ -513,11 +514,16 @@ set(_HIPTENSOR_HOST_TESTS
   elementwise_instance_selection_test
   elementwise_mode_test
   elementwise_op_test
+  elementwise_plan_check_test
   hiptensor_options_test
   logger_test
+  plan_cache_api_test
+  operator_validation_test
   plan_cache_key_test
   reduction_cpu_impl_test
+  tensor_descriptor_test
   reduction_mode_test
+  tensor_size_limit_test
   util_test
   yaml_test
 )
