@@ -25,6 +25,7 @@
 #include <hipdnn_tools/CliNumbers.hpp>
 
 #include <hipdnn_frontend.hpp>
+#include <hipdnn_frontend/version.h>
 #include <sstream>
 
 #include <hipdnn_backend.h>
@@ -135,7 +136,18 @@ struct Options
     /// declarations express, and engine refusals correlate with performance axes.
     bool withoutEngine = false;
 
-    ExplorationRequest exploration;
+    /// Anchor scaling is on unless --no-anchor-scaling: with fixed quotas, a --count past the
+    /// first pass is filled by exploration, and an operation with few categorical combinations
+    /// (matmul's 12, a norm's 9) came out a quarter anchored at --count 2000 against its
+    /// declared four fifths, its K and hidden widths mostly ones no model has.
+    /// The focused searches are bounded by --focus-queries: a NAIVE engine's regime floors ran
+    /// past 12 hours at 2-4 ms an engine query.
+    ExplorationRequest exploration = [] {
+        ExplorationRequest request;
+        request.anchorScaling = true;
+        request.focusQueryLimit = 1000000;
+        return request;
+    }();
 
     /// Where the kernel pool comes from: `*.kdp.json` packs, or directories holding them.
     std::vector<std::filesystem::path> packRoots;
@@ -203,18 +215,46 @@ void printHelp(const char* program)
         << "                         is returned only when every one saturates (exit 0,\n"
         << "                         with a warning) and otherwise fails (exit 3).\n"
         << "                         0 (default) takes what the first pass finds. The\n"
-        << "                         per-combination count is --per-combination.\n"
+        << "                         per-combination count is --per-combination. Each\n"
+        << "                         served edge kept and one graph per admitted archetype\n"
+        << "                         count against it ahead of the source shares.\n"
         << "  --per-combination <n>  First-pass problems per categorical combination\n"
-        << "                         (default 50)\n"
+        << "                         (default 50). Where a declaration weights the values\n"
+        << "                         of a parameter (sdpa_fwd, sdpa_bwd) it is the mean\n"
+        << "                         over the combinations of the unweighted parameters,\n"
+        << "                         split among the combinations by weight. A combination\n"
+        << "                         may get none (--count, the regime and form floors and\n"
+        << "                         the quotas reach it), but every declared value some\n"
+        << "                         combination can hold is drawn at least once, so the\n"
+        << "                         first pass exceeds that budget only when there are\n"
+        << "                         more such values than points\n"
+        << "  --anchor-scaling       Scale each combination's archetype and neighbourhood\n"
+        << "                         quotas with --count, to the mixture share of the larger\n"
+        << "                         of its first-pass count and its share of --count (by\n"
+        << "                         weight where values are weighted), so the declared\n"
+        << "                         mixture holds at a large --count instead of diluting\n"
+        << "                         into exploration. The default.\n"
+        << "  --no-anchor-scaling    Fixed quotas instead: past the first pass, --count is\n"
+        << "                         filled by exploration alone. manifest.json's\n"
+        << "                         anchored_share reports, either way, the share of the\n"
+        << "                         sweep's graphs in the corpus (after the --count cut)\n"
+        << "                         drawn from archetypes or their neighbourhood\n"
         << "  --kdp-root <path>      A *.kdp.json pack, or a directory of them (repeatable)\n"
         << "  --model-shapes <csv>   Recorded shapes as q.<parameter> columns (repeatable). A\n"
-        << "                         file with no q.form column reads every row as plain\n"
+        << "                         file with no column for a parameter the operation lists\n"
+        << "                         in model_shape_defaults (form, layout, scale, window,\n"
+        << "                         value_head_dim) reads every row as the listed value\n"
+        << "                         (plain, bshd, ...)\n"
         << "  --model-share <f>      Share of the corpus per source; a share of 0\n"
-        << "  --kernel-share <f>     excludes that source rather than deferring it\n"
-        << "  --sweep-share <f>\n"
+        << "  --kernel-share <f>     excludes that source rather than deferring it. With\n"
+        << "  --sweep-share <f>      --count, each served edge kept and one sweep graph\n"
+        << "                         per admitted archetype are taken ahead of the shares,\n"
+        << "                         which cut what is left\n"
         << "  --keep q.<p>=<v>       Keep only problems with this facet. Repeatable:\n"
         << "                         different parameters conjoin, the same parameter\n"
-        << "                         repeated widens it (q.head_dim=64 q.head_dim=128)\n"
+        << "                         repeated widens it (q.head_dim=64 q.head_dim=128).\n"
+        << "                         A clause on an enum or bool narrows the categorical\n"
+        << "                         combinations before the search's bound applies\n"
         << "  --exclude-corpus <m>   manifest.json whose graphs must not recur (repeatable)\n"
         << "  --regime-quota <r>=<n> At least n problems in regime r, as manifest.csv\n"
         << "                         labels it (decode_short_mha); every operation.\n"
@@ -223,7 +263,8 @@ void printHelp(const char* program)
         << "                         --count below the quotas' sum does not trim them;\n"
         << "                         above it, the rest is cut as usual. 0 (default)\n"
         << "                         with quotas means the quotas alone. Exit 3 when a\n"
-        << "                         quota is short and not shown saturated.\n"
+        << "                         quota is short and the search did not show the regime\n"
+        << "                         holds no more (reported `not reached`).\n"
         << "  --regime-quotas <f>    The same as JSON: {\"<operation>\": {\"<regime>\": n}}\n"
         << "  --regime-floor <n>     At least n problems in every regime the declaration\n"
         << "                         can spell (a named quota overrides it). Searched as\n"
@@ -238,6 +279,13 @@ void printHelp(const char* program)
         << "                         regime's floor too. A form is a column of its own in\n"
         << "                         manifest.csv, not part of the regime label. 0 (default)\n"
         << "                         asks for none.\n"
+        << "  --focus-queries <n>    Engine queries an operation's focused searches (regime\n"
+        << "                         quotas, regime and form floors) may spend (default\n"
+        << "                         1000000; 0 is unlimited), split evenly over the\n"
+        << "                         regimes still to search, what one leaves unspent\n"
+        << "                         carried to the next. At the measured 2-4 ms a query,\n"
+        << "                         1000000 is roughly 35-70 minutes. A regime it stops\n"
+        << "                         short is reported short as a quota or floor is.\n"
         << "  --include-extremes     Take, before anything else, the served point with the\n"
         << "                         smallest and the largest value of each numeric\n"
         << "                         parameter: the edges of what the engine serves, which\n"
@@ -332,6 +380,14 @@ ParseOutcome parseArguments(const std::vector<std::string>& args, Options& optio
         {
             reader.integer(options.exploration.pointsPerCombination, 1);
         }
+        else if(arg == "--anchor-scaling")
+        {
+            options.exploration.anchorScaling = true;
+        }
+        else if(arg == "--no-anchor-scaling")
+        {
+            options.exploration.anchorScaling = false;
+        }
         else if(arg == "--kdp-root" || arg == "--kdp")
         {
             options.packRoots.emplace_back(next());
@@ -392,6 +448,10 @@ ParseOutcome parseArguments(const std::vector<std::string>& args, Options& optio
         else if(arg == "--form-floor")
         {
             reader.integer(options.formFloor, 0);
+        }
+        else if(arg == "--focus-queries")
+        {
+            reader.integer(options.exploration.focusQueryLimit, 0);
         }
         else if(arg == "--include-extremes")
         {
@@ -532,6 +592,471 @@ nlohmann::json
             {"extremes", taken}};
 }
 
+/// Per operation, the declared value weights of each weighted categorical parameter, added to
+/// `report` under the operation's name.
+void addDeclaredWeights(nlohmann::json& report,
+                        const hipdnn_corpus_gen::OperationMetadata& metadata)
+{
+    for(const auto& parameter : metadata.parameters)
+    {
+        if(!parameter.weights.empty())
+        {
+            report[metadata.operation][parameter.name] = parameter.weights;
+        }
+    }
+}
+
+/// Adds @p report to the manifest's @p reports under @p key, unless no operation contributed.
+void addReport(nlohmann::json& reports, const char* key, const nlohmann::json& report)
+{
+    if(!report.empty())
+    {
+        reports[key] = report;
+    }
+}
+
+/// The mixture of the corpus delivered, after the cut: of the sweep graphs in @p chosen, how
+/// many the sweep of @p corpus drew from archetypes or their neighbourhood, and per declared
+/// archetype how many of its draws the checks admitted and the cut delivered.
+nlohmann::json deliveredAnchoredShare(const std::vector<hipdnn_corpus_gen::PoolEntry>& chosen,
+                                      const hipdnn_corpus_gen::ProblemCorpus& corpus,
+                                      bool anchorScaling)
+{
+    std::set<std::string> anchoredKeys;
+    for(const auto& point : corpus.anchoredPoints())
+    {
+        anchoredKeys.insert(hipdnn_corpus_gen::detail::describe(point));
+    }
+    std::map<std::string, size_t> archetypeOf;
+    for(const auto& combination : corpus.combinations)
+    {
+        for(size_t i = 0; i < combination.archetypeOf.size(); ++i)
+        {
+            archetypeOf.emplace(hipdnn_corpus_gen::detail::describe(combination.problems[i]),
+                                combination.archetypeOf[i]);
+        }
+    }
+    std::vector<int64_t> deliveredOf(corpus.archetypes.size(), 0);
+    int64_t delivered = 0;
+    int64_t anchored = 0;
+    for(const auto& entry : chosen)
+    {
+        if(entry.source == "sweep")
+        {
+            ++delivered;
+            const auto key = hipdnn_corpus_gen::detail::describe(entry.point);
+            anchored += static_cast<int64_t>(anchoredKeys.count(key));
+            const auto found = archetypeOf.find(key);
+            if(found != archetypeOf.end())
+            {
+                ++deliveredOf[found->second];
+            }
+        }
+    }
+    auto archetypes = nlohmann::json::object();
+    for(size_t i = 0; i < corpus.archetypes.size(); ++i)
+    {
+        const auto& tally = corpus.archetypes[i];
+        archetypes[tally.name]
+            = nlohmann::json{{"drawn", tally.drawn},
+                             {"refused_by_constraints", tally.refusedByConstraints},
+                             {"refused_by_oracle", tally.refusedByOracle},
+                             {"admitted", tally.admitted},
+                             {"held", tally.held},
+                             {"delivered", deliveredOf[i]}};
+    }
+    return nlohmann::json{
+        {"anchored", anchored},
+        {"delivered", delivered},
+        {"share",
+         delivered == 0 ? 0.0 : static_cast<double>(anchored) / static_cast<double>(delivered)},
+        {"anchor_scaling", anchorScaling},
+        {"archetypes", archetypes}};
+}
+
+/// Why no draw of @p tally's archetype was admitted. Each refused point kept is classed: a
+/// graph that does not build, one over the --max-bytes ceiling, or one the engine or a --keep
+/// clause declined. Each class present is counted, with an example, since one point does not
+/// tell a size ceiling from an engine that declines the archetype's other sizes too. With
+/// @p kept (a --keep clause narrowed the combinations), an archetype given no points or only
+/// points that break the constraints may simply fit none of the combinations left.
+std::string whyNeverAdmitted(const hipdnn_corpus_gen::ArchetypeTally& tally,
+                             const hipdnn_corpus_gen::OperationMetadata& metadata,
+                             int64_t maxBytes,
+                             bool kept)
+{
+    const std::string keepNote
+        = kept ? " (--keep may have left out every combination it fits)" : "";
+    if(tally.drawn == 0)
+    {
+        return "no explored combination it fits was given points" + keepNote;
+    }
+    const auto constraintRefusals
+        = tally.refusedByConstraints > 0
+              ? std::to_string(tally.refusedByConstraints) + " broke a declared constraint"
+              : std::string();
+    if(tally.refused.empty())
+    {
+        // Neither admitted, held nor refused by the oracle: every draw broke a constraint.
+        return "every draw broke a declared constraint" + keepNote;
+    }
+    struct Class
+    {
+        int64_t count = 0;
+        std::string example;
+    };
+    Class unbuildable;
+    Class oversized;
+    Class declined;
+    for(const auto& point : tally.refused)
+    {
+        const auto described = hipdnn_corpus_gen::detail::describe(point);
+        const auto built = hipdnn_corpus_gen::buildAdmissible(metadata, point);
+        Class* into = &declined;
+        std::string example = described;
+        if(!built.has_value())
+        {
+            into = &unbuildable;
+        }
+        else if(const auto bytes = hipdnn_corpus_gen::graphBytes(*built);
+                maxBytes > 0 && bytes > maxBytes)
+        {
+            into = &oversized;
+            example += " needs " + std::to_string(bytes >> 20) + " MiB";
+        }
+        if(into->count++ == 0)
+        {
+            into->example = example;
+        }
+    }
+    std::string reasons = "of " + std::to_string(tally.refused.size()) + " refused points kept";
+    if(!constraintRefusals.empty())
+    {
+        reasons = constraintRefusals + "; " + reasons;
+    }
+    const auto add = [&reasons](const Class& found, const std::string& what) {
+        if(found.count > 0)
+        {
+            reasons += "; " + std::to_string(found.count) + " " + what + ", e.g. " + found.example;
+        }
+    };
+    add(oversized, "over --max-bytes (" + std::to_string(maxBytes >> 20) + " MiB)");
+    add(declined, "declined by the engine or a --keep clause");
+    add(unbuildable, "do not build");
+    return reasons;
+}
+
+/// Weighs the sweep's pool of @p pools for the cut (weighGroups) and says on stderr which
+/// unweighted parameters the declared constraints keep from equal shares.
+void weighSweep(hipdnn_corpus_gen::SourcePools& pools,
+                const hipdnn_corpus_gen::OperationMetadata& metadata,
+                const std::string& operation)
+{
+    const auto sweep = pools.find("sweep");
+    if(sweep == pools.end())
+    {
+        return;
+    }
+    const auto weighing = hipdnn_corpus_gen::weighGroups(sweep->second, metadata);
+    if(weighing.uneven.empty())
+    {
+        return;
+    }
+    std::string names;
+    for(const auto& name : weighing.uneven)
+    {
+        names += (names.empty() ? "" : ", ") + name;
+    }
+    std::cerr << operation << ": the declared constraints tie the values of " << names
+              << " to others', so the --count cut keeps them as the first pass left them, "
+                 "not at equal shares\n";
+}
+
+/// The focused searches of one operation's regimes short of their quota or floor.
+///
+/// `--focus-queries` (ExplorationRequest::focusQueryLimit) is split evenly over the regimes still
+/// to search, and what one leaves unspent is carried to the next: a NAIVE engine's focus over
+/// every regime ran past 12 hours with each lane bounded but nothing bounding their sum. Each
+/// problem found is handed to @p keep; @p pooledBefore gets each regime's count before its search.
+std::map<std::string, hipdnn_corpus_gen::RegimeSearchResult>
+    searchShortRegimes(const hipdnn_corpus_gen::OperationMetadata& metadata,
+                       const std::string& operation,
+                       const std::map<std::string, int64_t>& quotas,
+                       const std::map<std::string, std::set<std::string>>& byRegime,
+                       bool coverageIsPack,
+                       const ExplorationRequest& exploration,
+                       const std::map<std::string, hipdnn_corpus_gen::RegimeFocus>& focus,
+                       const hipdnn_corpus_gen::ProblemOracle& admits,
+                       const hipdnn_corpus_gen::ProblemOracle& held,
+                       const std::vector<ProblemPoint>& anchors,
+                       std::map<std::string, int64_t>& pooledBefore,
+                       const std::function<void(hipdnn_corpus_gen::PoolEntry)>& keep)
+{
+    const auto pooled = [&byRegime](const std::string& regime) {
+        const auto counted = byRegime.find(regime);
+        return counted == byRegime.end() ? int64_t{0}
+                                         : static_cast<int64_t>(counted->second.size());
+    };
+    const auto focusLimit = exploration.focusQueryLimit;
+    int64_t focusLeft = focusLimit;
+    int64_t regimesLeft = 0;
+    for(const auto& [regime, asked] : quotas)
+    {
+        if(pooled(regime) < asked && !coverageIsPack)
+        {
+            ++regimesLeft;
+        }
+    }
+
+    std::map<std::string, hipdnn_corpus_gen::RegimeSearchResult> focused;
+    for(const auto& [regime, asked] : quotas)
+    {
+        const auto have = pooled(regime);
+        pooledBefore[regime] = have;
+        if(have >= asked || coverageIsPack)
+        {
+            // A pack-coverage engine serves only its pack; searching cannot help.
+            continue;
+        }
+        auto request = exploration;
+        if(focusLimit > 0)
+        {
+            request.focusQueryLimit = focusLeft / regimesLeft;
+        }
+        --regimesLeft;
+        hipdnn_corpus_gen::RegimeSearchResult found;
+        if(focusLimit > 0 && request.focusQueryLimit == 0)
+        {
+            // Too little left to ask the engine once: short, as a spent search is.
+            found.queryLimitReached = true;
+        }
+        else
+        {
+            found = hipdnn_corpus_gen::exploreRegime(
+                metadata, focus.at(regime), request, asked - have, admits, held, anchors);
+        }
+        focusLeft -= found.queries;
+        size_t draw = 0;
+        for(const auto& point : found.problems)
+        {
+            hipdnn_corpus_gen::PoolEntry entry;
+            entry.point = point;
+            entry.source = "sweep";
+            entry.origin = operation;
+            entry.origin += " focus ";
+            entry.origin += regime;
+            entry.origin += " draw ";
+            entry.origin += std::to_string(draw++);
+            entry.regime = hipdnn_corpus_gen::regimeLabel(metadata, entry.point);
+            entry.owed = true;
+            keep(std::move(entry));
+        }
+        const char* stop = "";
+        if(found.saturated)
+        {
+            stop = ", saturated";
+        }
+        else if(found.queryLimitReached)
+        {
+            stop = ", stopped at its share of --focus-queries";
+        }
+        else if(found.searchCapped)
+        {
+            stop = ", budget limit";
+        }
+        else if(static_cast<int64_t>(found.problems.size()) < asked - have)
+        {
+            stop = ", not reached";
+        }
+        std::cerr << "  focus " << regime << ": " << have << " pooled, " << asked - have
+                  << " wanted, " << found.problems.size() << " found (" << found.inRegime << " of "
+                  << found.proposed << " proposals in the regime, " << found.queries
+                  << " engine queries)" << stop << "\n";
+        focused.emplace(regime, std::move(found));
+    }
+    return focused;
+}
+
+/// The SHORT line of a quota its regime did not fill, saying why when @p search (the regime's
+/// focused search, or null when none ran) stopped at a limit.
+std::string shortQuotaLine(const std::string& operation,
+                           const std::string& regime,
+                           int64_t taken,
+                           int64_t asked,
+                           const hipdnn_corpus_gen::RegimeSearchResult* search)
+{
+    std::string line = operation;
+    line += ' ';
+    line += regime;
+    line += ": ";
+    line += std::to_string(taken);
+    line += " of ";
+    line += std::to_string(asked);
+    if(search != nullptr && search->queryLimitReached)
+    {
+        line += " (focused search spent its share of --focus-queries (";
+        line += std::to_string(search->queries);
+        line += " engine queries); raise --focus-queries)";
+    }
+    else if(search != nullptr && search->searchCapped)
+    {
+        line += " (focused search stopped at its budget limit while still finding points; "
+                "raise --budget)";
+    }
+    else
+    {
+        line += " (not reached)";
+    }
+    return line;
+}
+
+/// One line per operation searched against an engine: its queries, and their cost per query.
+void printQueryTiming(const std::string& operation,
+                      const hipdnn_corpus_gen::OracleTiming& timing,
+                      std::chrono::steady_clock::time_point searchStart)
+{
+    if(timing.queries == 0)
+    {
+        return;
+    }
+    const auto wall
+        = std::chrono::duration<double>(std::chrono::steady_clock::now() - searchStart).count();
+    const auto perQuery
+        = [&timing](double seconds) { return seconds * 1e6 / static_cast<double>(timing.queries); };
+    std::fprintf(stderr,
+                 "%s: %lld engine queries in %.1f s of %.1f s -- per query: build %.0f us, "
+                 "load %.0f us, ask %.0f us\n",
+                 operation.c_str(),
+                 static_cast<long long>(timing.queries),
+                 timing.buildSeconds + timing.loadSeconds + timing.askSeconds,
+                 wall,
+                 perQuery(timing.buildSeconds),
+                 perQuery(timing.loadSeconds),
+                 perQuery(timing.askSeconds));
+}
+
+/// The search account's manifest report, also said on stderr.
+nlohmann::json reportSearchAccount(const hipdnn_corpus_gen::ProblemCorpus& corpus)
+{
+    const auto& account = corpus.search;
+    std::cerr << corpus.operation << ": " << corpus.constraintAdmissions
+              << " oracle queries; first searches of " << account.searched
+              << " combinations checked " << account.seedChecks << " seeds ("
+              << account.seedsAccepted << " accepted), " << account.drawChecks
+              << " foothold draws (" << account.drawsAccepted << " accepted), "
+              << account.walkChecks << " walk steps; " << account.noSeedAccepted
+              << " accepted no seed, of which " << account.recoveredByDraws
+              << " found a foothold by drawing\n";
+    return nlohmann::json{{"oracle_queries", corpus.constraintAdmissions},
+                          {"searched", account.searched},
+                          {"seed_checks", account.seedChecks},
+                          {"seeds_accepted", account.seedsAccepted},
+                          {"draw_checks", account.drawChecks},
+                          {"draws_accepted", account.drawsAccepted},
+                          {"walk_checks", account.walkChecks},
+                          {"no_seed_accepted", account.noSeedAccepted},
+                          {"recovered_by_draws", account.recoveredByDraws},
+                          {"found_nothing", account.foundNothing}};
+}
+
+/// An archetype is a workload the declaration names; one with no point in the corpus is said,
+/// with the reason, rather than left to be noticed missing. One whose admitted draws another
+/// source already holds is in the corpus under that source.
+void warnNeverAdmitted(const hipdnn_corpus_gen::ProblemCorpus& corpus,
+                       const hipdnn_corpus_gen::OperationMetadata& metadata,
+                       int64_t maxBytes,
+                       bool kept)
+{
+    if(metadata.mixture.isExplorationOnly())
+    {
+        return;
+    }
+    for(const auto& tally : corpus.archetypes)
+    {
+        if(tally.admitted == 0 && tally.held == 0)
+        {
+            std::cerr << "\n  WARNING: archetype " << tally.name << " was never admitted ("
+                      << tally.drawn
+                      << " drawn): " << whyNeverAdmitted(tally, metadata, maxBytes, kept);
+        }
+    }
+}
+
+/// What the exploration of @p corpus reached, on stderr: the distinct feasible points and the
+/// cells the corpus spreads them over, the declared constraints' verdicts where they refused
+/// any or admitted none, what a bound left unexplored, and the archetypes never admitted
+/// (@p kept: a --keep clause narrowed the combinations).
+void reportExploration(const hipdnn_corpus_gen::ProblemCorpus& corpus,
+                       const hipdnn_corpus_gen::OperationMetadata& metadata,
+                       bool searched,
+                       int64_t maxBytes,
+                       bool kept)
+{
+    for(const auto& combination : corpus.combinations)
+    {
+        if(combination.stats.distinct > 0)
+        {
+            std::cerr << "\n    " << hipdnn_corpus_gen::detail::describe(combination.categorical)
+                      << ": " << combination.stats.distinct << " distinct feasible, "
+                      << combination.stats.cellsOccupied << "/" << combination.stats.cells
+                      << " cells";
+        }
+    }
+    if(searched && (corpus.constraintRejections > 0 || corpus.constraintAdmissions == 0))
+    {
+        std::cerr << " [constraints admitted " << corpus.constraintAdmissions << ", refused "
+                  << corpus.constraintRejections << "]";
+    }
+    for(const auto& skipped : corpus.skippedCombinations)
+    {
+        std::cerr << "\n  " << skipped;
+    }
+    warnNeverAdmitted(corpus, metadata, maxBytes, kept);
+}
+
+/// One graph of each admitted archetype is kept through the cut, as the served edges are: an
+/// archetype is a workload the declaration names, and a cut to @p count would otherwise drop
+/// the rarer ones. Each one's first admitted point, within the room @p count leaves past
+/// @p quotas and what @p reserved already holds, so the corpus never outgrows it; when not all
+/// fit, @p seed picks which. Without a count (0) nothing is cut.
+void reserveArchetypes(const hipdnn_corpus_gen::ProblemCorpus& corpus,
+                       int64_t count,
+                       const std::map<std::string, int64_t>& quotas,
+                       uint64_t seed,
+                       std::set<std::string>& reserved)
+{
+    if(count <= 0)
+    {
+        return;
+    }
+    int64_t room = count - static_cast<int64_t>(reserved.size());
+    for(const auto& quota : quotas)
+    {
+        room -= quota.second;
+    }
+    std::vector<std::optional<ProblemPoint>> firstAdmitted(corpus.archetypes.size());
+    for(const auto& combination : corpus.combinations)
+    {
+        for(size_t i = 0; i < combination.archetypeOf.size(); ++i)
+        {
+            auto& first = firstAdmitted[combination.archetypeOf[i]];
+            if(!first.has_value())
+            {
+                first = combination.problems[i];
+            }
+        }
+    }
+    const hipdnn_corpus_gen::detail::ScatteredOrder order(firstAdmitted.size(), seed);
+    for(size_t step = 0; step < firstAdmitted.size() && room > 0; ++step)
+    {
+        const auto& first = firstAdmitted[order(step)];
+        if(first.has_value() && reserved.insert(hipdnn_corpus_gen::detail::describe(*first)).second)
+        {
+            --room;
+        }
+    }
+}
+
 int runGenerator(const std::vector<std::string>& args)
 {
     Options options;
@@ -651,9 +1176,13 @@ int runGenerator(const std::vector<std::string>& args)
             declaredParameters.push_back(parameter.name);
         }
     }
-    std::vector<hipdnn_corpus_gen::KeepClause> keep;
+    // Parsed into the exploration request: the clauses on an enum or bool parameter narrow the
+    // categorical combinations ahead of the search's bound, and every clause still filters
+    // points in the search's oracle.
+    const auto& keep = options.exploration.keep;
     std::string keepError;
-    if(!hipdnn_corpus_gen::parseKeepClauses(options.keep, declaredParameters, keep, keepError))
+    if(!hipdnn_corpus_gen::parseKeepClauses(
+           options.keep, declaredParameters, options.exploration.keep, keepError))
     {
         std::cerr << keepError << "\n";
         return 1;
@@ -1113,6 +1642,14 @@ int runGenerator(const std::vector<std::string>& args)
     std::vector<std::string> quotaShort;
     /// Per operation: each numeric parameter's served extent, and the extremes taken.
     nlohmann::json servedExtent = nlohmann::json::object();
+    nlohmann::json anchoredShare = nlohmann::json::object();
+    /// Per operation, the categorical combinations --keep leaves and how many the search's bound
+    /// left unexplored.
+    nlohmann::json categoricalCombinations = nlohmann::json::object();
+    /// Per operation, where the sweep's oracle queries went (ProblemCorpus::search).
+    nlohmann::json searchAccount = nlohmann::json::object();
+    /// Per operation, the declared value weights of each weighted categorical parameter.
+    nlohmann::json categoricalWeights = nlohmann::json::object();
     bool searchFoundMore = false;
     std::ofstream commands;
     std::filesystem::path root;
@@ -1147,6 +1684,7 @@ int runGenerator(const std::vector<std::string>& args)
         hipdnn_corpus_gen::MetadataOperationCorpus result;
         result.metadataPath = operationEntry.first;
         result.operation = metadata.operation;
+        addDeclaredWeights(categoricalWeights, metadata);
 
         // Every source passes the same engine test; a problem is served only if every named
         // engine serves it. The byte ceiling applies only to the search: pack and model shapes
@@ -1212,8 +1750,9 @@ int runGenerator(const std::vector<std::string>& args)
         };
 
         // Pack and model shapes are admitted first (finite and cheap); the search then fills
-        // only the remainder, excluding but still walking through already-pooled points. A
-        // source with share 0 is not collected at all, or it would displace enabled sources.
+        // only the remainder, starting its walks from the pooled points and walking through
+        // them, but excluding them. A source with share 0 is not collected at all, or it would
+        // displace enabled sources.
         const auto enabled = [&](const char* source) {
             return hipdnn_corpus_gen::sourceEnabled(options.shares, source);
         };
@@ -1262,7 +1801,8 @@ int runGenerator(const std::vector<std::string>& args)
                                {"rows", report.rows},
                                {"other_operation", report.otherOperation},
                                {"unusable", report.unusable},
-                               {"first_problem", report.firstProblem}});
+                               {"first_problem", report.firstProblem},
+                               {"defaulted", report.defaulted}});
         }
 
         auto request = options.exploration;
@@ -1270,6 +1810,15 @@ int runGenerator(const std::vector<std::string>& args)
             = options.count > 0
                   ? std::max<int64_t>(0, options.count - static_cast<int64_t>(pooled.size()))
                   : 0;
+        // The pack's geometries and the recorded shapes are where the engine's kernels and real
+        // workloads are known to sit: the search starts from them.
+        for(const auto& pool : pools)
+        {
+            for(const auto& entry : pool.second)
+            {
+                request.seedPoints.push_back(entry.point);
+            }
+        }
         const hipdnn_corpus_gen::ProblemOracle admits = [&](const ProblemPoint& point) {
             return searchFilter(result.operation, point) && searchOracle(point);
         };
@@ -1284,6 +1833,12 @@ int runGenerator(const std::vector<std::string>& args)
         {
             result.corpus
                 = hipdnn_corpus_gen::exploreProblemSpace(metadata, request, admits, alreadyPooled);
+            categoricalCombinations[result.operation] = nlohmann::json{
+                {"total", static_cast<int64_t>(result.corpus.categoricalTotal)},
+                {"constraint_empty",
+                 static_cast<int64_t>(result.corpus.categoricalConstraintEmpty)},
+                {"not_explored", static_cast<int64_t>(result.corpus.categoricalNotExplored)}};
+            searchAccount[result.operation] = reportSearchAccount(result.corpus);
         }
         else
         {
@@ -1291,25 +1846,7 @@ int runGenerator(const std::vector<std::string>& args)
         }
 
         const auto problems = result.corpus.problems();
-        if(timing.queries > 0)
-        {
-            const auto wall
-                = std::chrono::duration<double>(std::chrono::steady_clock::now() - searchStart)
-                      .count();
-            const auto perQuery = [&timing](double seconds) {
-                return seconds * 1e6 / static_cast<double>(timing.queries);
-            };
-            std::fprintf(stderr,
-                         "%s: %lld engine queries in %.1f s of %.1f s -- per query: build %.0f us, "
-                         "load %.0f us, ask %.0f us\n",
-                         result.operation.c_str(),
-                         static_cast<long long>(timing.queries),
-                         timing.buildSeconds + timing.loadSeconds + timing.askSeconds,
-                         wall,
-                         perQuery(timing.buildSeconds),
-                         perQuery(timing.loadSeconds),
-                         perQuery(timing.askSeconds));
-        }
+        printQueryTiming(result.operation, timing, searchStart);
         std::cerr << result.operation << ": " << problems.size() << " problems";
         if(result.buildFailures > 0)
         {
@@ -1317,28 +1854,8 @@ int runGenerator(const std::vector<std::string>& args)
             std::cerr << " (" << result.buildFailures
                       << " failed to build: " << result.firstBuildError << ")";
         }
-        // Distinct feasible points reached, and cells the corpus spreads them over.
-        for(const auto& combination : result.corpus.combinations)
-        {
-            if(combination.stats.distinct > 0)
-            {
-                std::cerr << "\n    "
-                          << hipdnn_corpus_gen::detail::describe(combination.categorical) << ": "
-                          << combination.stats.distinct << " distinct feasible, "
-                          << combination.stats.cellsOccupied << "/" << combination.stats.cells
-                          << " cells";
-            }
-        }
-        if(searched
-           && (result.corpus.constraintRejections > 0 || result.corpus.constraintAdmissions == 0))
-        {
-            std::cerr << " [constraints admitted " << result.corpus.constraintAdmissions
-                      << ", refused " << result.corpus.constraintRejections << "]";
-        }
-        for(const auto& skipped : result.corpus.skippedCombinations)
-        {
-            std::cerr << "\n  " << skipped;
-        }
+        reportExploration(
+            result.corpus, metadata, searched, options.maxBytes, !options.keep.empty());
         // Sweep shortfalls are reported only if the corpus ends up short after selection.
         for(const auto& reason : result.corpus.shortfall)
         {
@@ -1383,7 +1900,9 @@ int runGenerator(const std::vector<std::string>& args)
         const auto quotas = quotasFor.find(result.operation);
         std::map<std::string, hipdnn_corpus_gen::RegimeSearchResult> focused;
         std::map<std::string, int64_t> pooledBefore;
-        if(quotas != quotasFor.end())
+        // A --regime-floor creates an empty quota map for an operation whose declaration spells
+        // no regime, and such an operation has no focus to search with.
+        if(quotas != quotasFor.end() && !quotas->second.empty())
         {
             std::vector<ProblemPoint> anchors;
             std::map<std::string, std::set<std::string>> byRegime;
@@ -1408,54 +1927,25 @@ int runGenerator(const std::vector<std::string>& args)
                 return everything.count(hipdnn_corpus_gen::detail::describe(point)) > 0
                        || excludedPoint(result.operation, point);
             };
-            for(const auto& [regime, asked] : quotas->second)
-            {
-                const auto have = static_cast<int64_t>(byRegime[regime].size());
-                pooledBefore[regime] = have;
-                if(have >= asked || coverageIsPack)
-                {
-                    // A pack-coverage engine serves only its pack; searching cannot help.
-                    continue;
-                }
-                auto found
-                    = hipdnn_corpus_gen::exploreRegime(metadata,
-                                                       focusFor.at(result.operation).at(regime),
-                                                       options.exploration,
-                                                       asked - have,
-                                                       admits,
-                                                       alreadyHave,
-                                                       anchors);
-                size_t draw = 0;
-                for(const auto& point : found.problems)
-                {
-                    hipdnn_corpus_gen::PoolEntry entry;
-                    entry.point = point;
-                    entry.source = "sweep";
-                    entry.origin
-                        = result.operation + " focus " + regime + " draw " + std::to_string(draw++);
-                    entry.regime = hipdnn_corpus_gen::regimeLabel(metadata, entry.point);
-                    entry.owed = true;
+            focused = searchShortRegimes(
+                metadata,
+                result.operation,
+                quotas->second,
+                byRegime,
+                coverageIsPack,
+                options.exploration,
+                focusFor.at(result.operation),
+                admits,
+                alreadyHave,
+                anchors,
+                pooledBefore,
+                [&](hipdnn_corpus_gen::PoolEntry entry) {
                     if(admit(entry, true))
                     {
                         everything.insert(hipdnn_corpus_gen::detail::describe(entry.point));
                         pools["sweep"].push_back(std::move(entry));
                     }
-                }
-                const char* stop = "";
-                if(found.saturated)
-                {
-                    stop = ", saturated";
-                }
-                else if(found.searchCapped)
-                {
-                    stop = ", budget limit";
-                }
-                std::cerr << "  focus " << regime << ": " << have << " pooled, " << asked - have
-                          << " wanted, " << found.problems.size() << " found (" << found.inRegime
-                          << " of " << found.proposed << " proposals in the regime)" << stop
-                          << "\n";
-                focused.emplace(regime, std::move(found));
-            }
+                });
         }
 
         // The served edges, reported always and taken first with --include-extremes.
@@ -1477,6 +1967,12 @@ int runGenerator(const std::vector<std::string>& args)
                     .at(result.operation + "|" + hipdnn_corpus_gen::detail::describe(entry.point))
                     .key;
             });
+        reserveArchetypes(result.corpus,
+                          options.count,
+                          quotas != quotasFor.end() ? quotas->second
+                                                    : std::map<std::string, int64_t>{},
+                          request.seed,
+                          reserved);
 
         // Spread a cut over categorical combinations as well as regimes.
         for(auto& pool : pools)
@@ -1502,6 +1998,12 @@ int runGenerator(const std::vector<std::string>& args)
                 entry.forms = hipdnn_corpus_gen::formQuotaKeys(metadata, entry.point);
             }
         }
+
+        // A cut keeps the declared weights: the sweep's pool is cut by each categorical
+        // combination's weight, not by what the first pass and the growth happened to leave.
+        // A declaration with no weights, and recorded shapes (the model and kernel pools), are
+        // cut in proportion to what they hold.
+        weighSweep(pools, metadata, result.operation);
 
         std::map<std::string, int64_t> dropped;
         // One entry per graph: two points a builder renders identically (one differing only in
@@ -1536,6 +2038,11 @@ int runGenerator(const std::vector<std::string>& args)
                                                       owed,
                                                       quotaOutcome,
                                                       reserved);
+        if(searched)
+        {
+            anchoredShare[result.operation]
+                = deliveredAnchoredShare(chosen, result.corpus, request.anchorScaling);
+        }
         if(quotasAlone)
         {
             // One graph can fill a regime's quota and a form's, so the quotas' sum overstates
@@ -1570,16 +2077,16 @@ int runGenerator(const std::vector<std::string>& args)
                 {"excluded_by_constraints",
                  focusSearched && search->second.inRegime > 0 && search->second.admissible == 0},
                 {"saturated", saturated},
-                {"search_capped", focusSearched && search->second.searchCapped}};
+                {"search_capped", focusSearched && search->second.searchCapped},
+                {"focus_queries", focusSearched ? search->second.queries : 0},
+                {"focus_query_limit_reached", focusSearched && search->second.queryLimitReached}};
             if(outcome.taken < outcome.asked && !saturated && !floor)
             {
-                quotaShort.push_back(result.operation + " " + regime + ": "
-                                     + std::to_string(outcome.taken) + " of "
-                                     + std::to_string(outcome.asked)
-                                     + (focusSearched && search->second.searchCapped
-                                            ? " (focused search stopped at its budget limit while "
-                                              "still finding points; raise --budget)"
-                                            : " (not shown saturated)"));
+                quotaShort.push_back(shortQuotaLine(result.operation,
+                                                    regime,
+                                                    outcome.taken,
+                                                    outcome.asked,
+                                                    focusSearched ? &search->second : nullptr));
             }
         }
 
@@ -1683,6 +2190,7 @@ int runGenerator(const std::vector<std::string>& args)
         // Written even when empty, so the run's inputs are still recorded.
         hipdnn_corpus_gen::ManifestContext manifest;
         manifest.seed = options.exploration.seed;
+        manifest.toolVersion = HIPDNN_FRONTEND_VERSION_STRING;
         // What was asked for; never filled, so the gap to the row count is the shortfall.
         manifest.requested = requested;
         manifest.allocation = allocationTotals;
@@ -1708,14 +2216,12 @@ int runGenerator(const std::vector<std::string>& args)
             manifest.reports["also_engines"] = options.alsoEngineNames;
         }
         manifest.reports["excluded"] = static_cast<int64_t>(heldOutIds.size());
-        if(!quotaReports.empty())
-        {
-            manifest.reports["regime_quota"] = quotaReports;
-        }
-        if(!servedExtent.empty())
-        {
-            manifest.reports["served_extent"] = servedExtent;
-        }
+        addReport(manifest.reports, "regime_quota", quotaReports);
+        addReport(manifest.reports, "served_extent", servedExtent);
+        addReport(manifest.reports, "anchored_share", anchoredShare);
+        addReport(manifest.reports, "categorical_combinations", categoricalCombinations);
+        addReport(manifest.reports, "search", searchAccount);
+        addReport(manifest.reports, "categorical_weights", categoricalWeights);
         if(options.count > 0 && total < requested && !shortfall.empty())
         {
             manifest.reports["shortfall"] = shortfall;
