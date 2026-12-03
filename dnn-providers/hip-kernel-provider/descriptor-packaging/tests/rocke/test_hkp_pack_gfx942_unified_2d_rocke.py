@@ -197,7 +197,14 @@ def test_a_shipped_geometry_packs_with_the_abi_the_native_pack_marshals(
     ],
 )
 def test_a_shipped_bias_kernel_packs_with_the_abi_the_native_pack_marshals(
-    tmp_path, hipcc, rocm_kpack_dir, rocke_available, spec_id, head_size
+    tmp_path,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
+    rocke_available,
+    spec_id,
+    head_size,
 ):
     """Each head size's bias kernel, on the narrow path the manifest's bias sections pin."""
     from kernels.gfx942.attention_tiled_2d import build_unified_attention_2d_tiled
@@ -211,8 +218,10 @@ def test_a_shipped_bias_kernel_packs_with_the_abi_the_native_pack_marshals(
     out = _pack(
         _root(tmp_path, spec),
         tmp_path,
-        hipcc,
+        hip_compiler,
         rocm_kpack_dir,
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
         export=f"gfx942_unified_2d_{spec_id}_addb",
     )
     kdp = out / ARCH / "attention.kdp.json"

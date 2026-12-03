@@ -172,7 +172,7 @@ struct ForcedClass
 /// sort_kernel_catalog models, so each cold case expects the kernel measured fastest on its
 /// shape on an MI300X. Where rocKE builds its light narrow geometry (1 < Sq <= 768, bf16 at
 /// every ratio, fp16 GQA) that is usually the narrow kernel; for bf16 D128 GQA-8 at Sq 768 it is
-/// the transposed 2x32 geometry (0.40 ms against 0.59 ms for Narrow4x16T32). Variant reduction
+/// the transposed 2x32 geometry, measured faster than Narrow4x16T32. Variant reduction
 /// kept 14 classes; the rest of the geometries have no case.
 std::vector<KnobCase> knobCases()
 {
@@ -261,8 +261,8 @@ std::vector<KnobCase> knobCases()
                      {},
                      knobsOf(D64_GEOMETRIES[2])});
     // rocKE's own selector keeps its fp16 flash stack for MHA at every Sq, but on this shape
-    // the narrow kernel is measured faster (0.064 ms against 0.088 ms for Production4x32T64),
-    // and the trained ranker picks it.
+    // the narrow kernel is measured faster than Production4x32T64, and the trained ranker
+    // picks it.
     cases.push_back({"D64_Fp16_Mha_ShortPrefill_Cold_SelectsTheNarrowKernel",
                      {DataType::HALF, 64, 8, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 2, 768, 1024},
                      {},
