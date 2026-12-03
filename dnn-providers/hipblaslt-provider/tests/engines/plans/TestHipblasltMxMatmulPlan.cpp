@@ -577,8 +577,8 @@ TEST_F(TestGpuMxMatmulPlan, SelectsScaleFormatByProblemOnGfx950)
     }
 }
 
-// A layout other than hipBLAS TN cannot use the gfx950 swizzled format (the relayout
-// kernel needs a K-contiguous operand), so the plan falls back to rocRoller with
+// The default graph is not hipBLAS TN, so hipBLASLt has no Tensile MX kernel for the
+// swizzled request and returns no algorithm; the plan falls back to rocRoller with
 // natural scales.
 TEST_F(TestGpuMxMatmulPlan, Gfx950SwizzledFormatFallsBackToRocRoller)
 {
