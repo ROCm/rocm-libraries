@@ -331,3 +331,7 @@ if(BUILD_CODE_COVERAGE AND ROCPRIM_PROJECT_IS_TOP_LEVEL)
     DEPENDS coverage_summary
   )
 endif()
+
+# DO NOT MERGE: no-op touch so CI sees a rocPRIM change and exercises
+# project-level test selection (expected: build everything, test only
+# rocPRIM + its consumers).
