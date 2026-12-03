@@ -1295,30 +1295,34 @@ TEST(ConvFwdCustomTransform, SplitN)
 
 namespace {
 
-template <typename IndexType, bool MergeOutPadding = false, bool SplitConvN = false>
+template <typename IndexType,
+          bool MergeOutPadding = false,
+          bool SplitConvN      = false,
+          index_t KPerBlock    = 32,
+          ck::tensor_operation::device::ConvolutionBackwardDataSpecialization Specialization =
+              ck::tensor_operation::device::ConvolutionBackwardDataSpecialization::Default>
 auto MakeBwdDataTransformer(const ConvParam& c, index_t ytilde, index_t xtilde)
 {
     namespace ctc   = ck::tensor_layout::convolution;
-    using Transform = ck::tensor_operation::TransformConvBwdDataToGemm_v1<
-        2,
-        ck::tensor_operation::device::ConvolutionBackwardDataSpecialization::Default,
-        8,  // AK1
-        8,  // BK1
-        64, // MPerBlock
-        64, // NPerBlock
-        32, // KPerBlock
-        true,
-        true,
-        ctc::NHWGK,
-        ctc::GKYXC,
-        ctc::NHWGC,
-        SplitConvN,
-        float,
-        float,
-        1,
-        IndexType,
-        false,
-        MergeOutPadding>;
+    using Transform = ck::tensor_operation::TransformConvBwdDataToGemm_v1<2,
+                                                                          Specialization,
+                                                                          8,  // AK1
+                                                                          8,  // BK1
+                                                                          64, // MPerBlock
+                                                                          64, // NPerBlock
+                                                                          KPerBlock,
+                                                                          true,
+                                                                          true,
+                                                                          ctc::NHWGK,
+                                                                          ctc::GKYXC,
+                                                                          ctc::NHWGC,
+                                                                          SplitConvN,
+                                                                          float,
+                                                                          float,
+                                                                          1,
+                                                                          IndexType,
+                                                                          false,
+                                                                          MergeOutPadding>;
 
     const auto& in    = c.input_spatial_lengths_;
     const auto& f     = c.filter_spatial_lengths_;
@@ -1471,6 +1475,36 @@ TEST(ConvBwdDataCustomTransform, MatchesGeneric)
     {
         CheckBwdDataMatchesGeneric(c);
     }
+}
+
+TEST(ConvBwdDataCustomTransform, Filter1x1Stride1Pad0HasNoMergedPaddingLimit)
+{
+    // N = G = 1, H = 1, W = 65536, K = 128, KPerBlock = 128, 1x1 filter, stride 1, no pad: the
+    // output tensor has 2^23 elements per row. With the merged padding the GemmK padding adds up to
+    // KPerBlock ydot steps to the poison, which is multiplied by the huge Ho stride, so the Default
+    // specialization is rejected. The Filter1x1Stride1Pad0 descriptor does not use the custom
+    // transform, so it has no poison and nothing to check, although neither GEMM dimension needs
+    // padding there.
+    namespace dev                 = ck::tensor_operation::device;
+    constexpr index_t k_per_block = 128;
+    const ConvParam c(2, 1, 1, 128, 8, {1, 1}, {1, 65536}, {1, 1}, {1, 1}, {0, 0}, {0, 0});
+    const int64_t m_padded = 65536; // N * Ho * Wo, a multiple of the MPerBlock
+
+    EXPECT_FALSE(
+        (MakeBwdDataTransformer<index_t,
+                                true,
+                                false,
+                                k_per_block,
+                                dev::ConvolutionBackwardDataSpecialization::Default>(c, 0, 0)
+             .IsMergedOutPaddingRangeSupported(m_padded)));
+    EXPECT_TRUE(
+        (MakeBwdDataTransformer<index_t,
+                                true,
+                                false,
+                                k_per_block,
+                                dev::ConvolutionBackwardDataSpecialization::Filter1x1Stride1Pad0>(
+             c, 0, 0)
+             .IsMergedOutPaddingRangeSupported(m_padded)));
 }
 
 TEST(ConvBwdDataCustomTransform, MergedPaddingWithFilters)

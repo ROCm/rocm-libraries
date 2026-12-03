@@ -48,9 +48,13 @@ struct TransformConvBwdDataToGemm_v1
     // Opt-in: the Ho / Wo bounds and the GEMM M / K padding are handled by the custom transform
     // itself (see ConvBwdDataImplicitGemmOutTransform) instead of by outer Pad transforms. There
     // is no 3D version of the custom transform, so the 3D descriptors always use the outer Pad
-    // transforms.
+    // transforms. The Filter1x1Stride1Pad0 descriptor does not use the custom transform at all (it
+    // has no Ho / Wo bounds and no ydot / xdot), so it has nothing to merge and no range to check.
     static constexpr bool MergePaddingInCustomTransform =
-        MergeOutPadding && CustomTensorTransformBwdData && NDimSpatial == 2;
+        MergeOutPadding && CustomTensorTransformBwdData && NDimSpatial == 2 &&
+        ConvBwdDataSpecialization !=
+            ck::tensor_operation::device::ConvolutionBackwardDataSpecialization::
+                Filter1x1Stride1Pad0;
 
     template <index_t N>
     using NumberType =
