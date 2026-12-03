@@ -310,6 +310,9 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
         """1 byte per stored K/V element under fp8 KV, else the shared 2."""
         return 1 if self.kv_storage_dtype == "fp8e4m3" else 2
 
+    def _emits_lse(self) -> bool:
+        return self.emit_lse
+
     def _supports_noncausal_window(self) -> bool:
         return True
 

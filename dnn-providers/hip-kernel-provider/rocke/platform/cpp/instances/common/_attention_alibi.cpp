@@ -147,6 +147,20 @@ const char* rocke_attn_alibi_check_mode(const char* mode,
     return msg;
 }
 
+const char* rocke_attn_alibi_mask_reason(bool use_alibi,
+                                         bool use_sinks,
+                                         bool emit_lse,
+                                         bool causal_top_left)
+{
+    if(!use_alibi || causal_top_left)
+        return NULL;
+    if(use_sinks)
+        return "ALiBi with sinks is only defined on the top-left diagonal";
+    if(emit_lse)
+        return "ALiBi with LSE output is only defined on the top-left diagonal";
+    return NULL;
+}
+
 rocke_value_t* rocke_attn_alibi_slope_log2(rocke_ir_builder_t* b,
                                            rocke_value_t* head,
                                            rocke_value_t* num_heads,

@@ -9,6 +9,7 @@
  *   ----------------------------------------------  ----------------------------
  *   ALIBI_MODES[mode]                           rocke_attn_alibi_mode_token(mode)
  *   check_alibi_mode(mode, use_alibi=..., ...)      rocke_attn_alibi_check_mode(mode, ..., msg, cap)
+ *   alibi_mask_reason(use_alibi=..., ...)           rocke_attn_alibi_mask_reason(alibi, sinks, lse, tl)
  *   alibi_slope(b, head, num_heads=H, slopes=p)     rocke_attn_alibi_slope(b, head, H, p)
  *   alibi_slope_log2(b, head, num_heads=H, ...)     rocke_attn_alibi_slope_log2(b, head, H, p)
  *   alibi_tile_key_offset(i)                        rocke_attn_alibi_tile_key_offset(i)
@@ -66,6 +67,14 @@ const char* rocke_attn_alibi_check_mode(const char* mode,
                                         bool transposed_mask_limit,
                                         char* msg,
                                         size_t msg_cap);
+
+/* NULL when ALiBi combines with the sinks and LSE output asked for, else the
+ * Python alibi_mask_reason message (a static string): both need the top-left
+ * diagonal. */
+const char* rocke_attn_alibi_mask_reason(bool use_alibi,
+                                         bool use_sinks,
+                                         bool emit_lse,
+                                         bool causal_top_left);
 
 /* slope(head) * log2(e): the slope in log2-domain score units. */
 rocke_value_t* rocke_attn_alibi_slope_log2(rocke_ir_builder_t* b,

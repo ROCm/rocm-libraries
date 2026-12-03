@@ -508,6 +508,7 @@ GFX950_ATTENTION_TILED_2D = [
         "has_softcap": True,
         "use_alibi": True,
         "use_qq_bias": True,
+        "causal_top_left": True,
     },
     {
         "head_size": 64,
@@ -1337,6 +1338,7 @@ GFX950_ATTENTION_TILED_2D = [
         "has_softcap": False,
         "use_alibi": True,
         "emit_lse": True,
+        "causal_top_left": True,
     },
     {
         "head_size": 64,
@@ -2603,7 +2605,7 @@ GFX942_ATTENTION_TILED_2D += [
         "use_sinks": True,
         "sliding_window": 1024,
         "has_softcap": False,
-        "use_alibi": True,
+        "use_alibi": False,
         "use_qq_bias": True,
         "num_warps": 2,
         "block_m_per_warp": 32,
@@ -3654,6 +3656,7 @@ GFX950_ATTENTION_TILED_2D += [
         "use_alibi": True,
         "use_qq_bias": True,
         "use_additive_bias": True,
+        "causal_top_left": True,
     },
     {
         "head_size": 64,
@@ -4146,7 +4149,7 @@ GFX942_ATTENTION_TILED_2D += [
 # 58-60 each arm on the x8 k1buf mask-limit softmax (bf16 D128) and 61 its D64
 # default (pre_qk_invariant); default arms 62 x8 cfvst fp16 D128 (mask-limit)
 # and 63 register-P D128; 64 register-P D256 mw32 with pre_qk; 65-67 each arm on
-# the 16x16 path (fp16 D128); 68 LSE on the x8 k1buf default; 69
+# the 16x16 path (fp16 D128); 68 LSE on the x8 k1buf default (refused); 69
 # pre_qk_invariant on the x8 mask-once softmax (no mask limit).
 _GFX942_X8_MLIM = {
     "head_size": 128,
@@ -4256,7 +4259,8 @@ GFX942_ATTENTION_TILED_2D += [
     dict(_GFX942_D192_X8_FULL_MASK_ALIBI),
     {**_GFX942_D192_X8_FULL_MASK_ALIBI, "alibi_mode": "post_qk"},
 ]
-# idx72-73: pre_qk_invariant on register-P (idx63) and the x8 k1buf with sinks.
+# idx72-73: pre_qk_invariant on register-P (idx63) and the x8 k1buf with sinks
+# (refused).
 GFX942_ATTENTION_TILED_2D += [
     {**GFX942_ATTENTION_TILED_2D[63], "alibi_mode": "pre_qk_invariant"},
     {**_GFX942_X8_MLIM, "use_sinks": True, "alibi_mode": "pre_qk_invariant"},

@@ -41,7 +41,7 @@ in ``cpp/instances/common/_attention_alibi.cpp``.
 
 from __future__ import annotations
 
-from typing import Callable, NamedTuple
+from typing import Callable, NamedTuple, Optional
 
 from rocke.core.ir import F32, I32, IRBuilder, Value
 from rocke.helpers.attention_fwd_ext import LOG2E
@@ -55,6 +55,7 @@ __all__ = [
     "alibi_invariant_lane_terms",
     "alibi_invariant_tile_offsets",
     "alibi_lse_shift",
+    "alibi_mask_reason",
     "alibi_slope",
     "alibi_slope_log2",
     "alibi_tile_base",
@@ -133,6 +134,21 @@ def check_alibi_mode(
             f"alibi_mode={mode} is not supported on the non-transposed 32x32 "
             "path (use post_score): no fast variant runs on it"
         )
+
+
+def alibi_mask_reason(
+    *, use_alibi: bool, use_sinks: bool, emit_lse: bool, causal_top_left: bool
+) -> Optional[str]:
+    """Why ALiBi does not combine with the sinks or the LSE output asked for, or
+    ``None``: both need the top-left diagonal (module docstring). Mirrored by
+    ``rocke_attn_alibi_mask_reason``."""
+    if not use_alibi or causal_top_left:
+        return None
+    if use_sinks:
+        return "ALiBi with sinks is only defined on the top-left diagonal"
+    if emit_lse:
+        return "ALiBi with LSE output is only defined on the top-left diagonal"
+    return None
 
 
 def check_alibi_slopes(spec, alibi_slopes) -> None:

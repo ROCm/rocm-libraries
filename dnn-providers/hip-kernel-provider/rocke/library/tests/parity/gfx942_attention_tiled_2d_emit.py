@@ -418,6 +418,9 @@ _EXPECTED_REJECTIONS = {
         r"unexpected keyword argument 'use_additive_bias'"
         r"|use_additive_bias is not implemented on gfx942"
     ),
+    # gfx942 aligns causal masks bottom-right only, where ALiBi takes neither.
+    68: r"ALiBi with LSE output is only defined on the top-left diagonal",
+    73: r"ALiBi with sinks is only defined on the top-left diagonal",
 }
 # cfg53 with i64 K/V (one resource per page), and cfg11 with i64 K/V: copies
 # that end mid-row on a per-page resource.
@@ -497,8 +500,8 @@ _CONFIGS[22] = dict(
     use_transposed_mask_limit=True,
 )
 
-# Invariant hoist alone, with ALiBi (hoisted slope), QQ bias (hoisted
-# query position) and a sliding window (hoisted causal limit).
+# Invariant hoist alone, with sinks, QQ bias (hoisted query position) and a
+# sliding window (hoisted causal limit).
 _CONFIGS[23] = dict(
     head_size=128,
     block_size=32,
@@ -508,7 +511,7 @@ _CONFIGS[23] = dict(
     use_sinks=True,
     sliding_window=1024,
     has_softcap=False,
-    use_alibi=True,
+    use_alibi=False,
     use_qq_bias=True,
     num_warps=2,
     block_m_per_warp=32,
@@ -1117,7 +1120,7 @@ _CONFIGS[50] = dict(
 # 58-60 each arm on the x8 k1buf mask-limit softmax (bf16 D128) and 61 its D64
 # default (pre_qk_invariant); default arms 62 x8 cfvst fp16 D128 (mask-limit)
 # and 63 register-P D128; 64 register-P D256 mw32 with pre_qk; 65-67 each arm on
-# the 16x16 path (fp16 D128); 68 LSE on the x8 k1buf default; 69
+# the 16x16 path (fp16 D128); 68 LSE on the x8 k1buf default (refused); 69
 # pre_qk_invariant on the x8 mask-once softmax (no mask limit).
 _X8_MLIM_ALIBI = dict(
     head_size=128,
@@ -1216,7 +1219,8 @@ _D192_X8_FULL_MASK_ALIBI = dict(
 )
 _CONFIGS[70] = dict(_D192_X8_FULL_MASK_ALIBI)
 _CONFIGS[71] = dict(_D192_X8_FULL_MASK_ALIBI, alibi_mode="post_qk")
-# cfg72-73: pre_qk_invariant on register-P (cfg63) and the x8 k1buf with sinks.
+# cfg72-73: pre_qk_invariant on register-P (cfg63) and the x8 k1buf with sinks
+# (refused).
 _CONFIGS[72] = dict(_CONFIGS[63], alibi_mode="pre_qk_invariant")
 _CONFIGS[73] = dict(_X8_MLIM_ALIBI, use_sinks=True, alibi_mode="pre_qk_invariant")
 # cfg74: the 16x16 spec of cfg65-67 without a mode (its default arm, post_qk).

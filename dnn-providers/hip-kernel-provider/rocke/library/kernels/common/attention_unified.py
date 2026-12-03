@@ -71,7 +71,7 @@ from ._attention_additive_bias import (
     check_additive_bias_reach,
     check_additive_bias_tensor,
 )
-from ._attention_alibi import check_alibi_slopes
+from ._attention_alibi import alibi_mask_reason, check_alibi_slopes
 from ._lse_store import validate_unified_lse
 from ._spec_checks import require_bool
 
@@ -557,21 +557,18 @@ def _reject_mask_semantics(
     with the future masked); with a right bound other than 0 there is no standard
     meaning for them, so reject instead of guessing.
 
-    hipDNN defines ALiBi on the top-left diagonal only. The kernels measure it from
-    each query's own diagonal, which fixes O for any alignment, but on a bottom-right
-    diagonal the LSE would depend on which query index the term uses, so ALiBi with
-    LSE output is rejected there. A sink logit gets no ALiBi term (SEM-022). On the
-    top-left diagonal the anchor is the query's own position, so the scores carry
-    hipDNN's exact term and the sink joins them unshifted, as in the dense kernels;
-    elsewhere no reference defines the pair, so ALiBi with sinks is rejected.
+    ALiBi with sinks or LSE output needs the top-left diagonal
+    (``alibi_mask_reason``).
     """
     if problem.right_bound != 0 and (problem.use_alibi or problem.use_qq_bias):
         return False, "ALiBi / QQ-bias are only defined for causal masks"
-    if problem.use_alibi and problem.use_sinks and not problem.causal_top_left:
-        return False, "ALiBi with sinks is only defined on the top-left diagonal"
-    if problem.use_alibi and not problem.causal_top_left and problem.emit_lse:
-        return False, "ALiBi with LSE output is only defined on the top-left diagonal"
-    return None
+    why = alibi_mask_reason(
+        use_alibi=problem.use_alibi,
+        use_sinks=problem.use_sinks,
+        emit_lse=problem.emit_lse,
+        causal_top_left=problem.causal_top_left,
+    )
+    return None if why is None else (False, why)
 
 
 def _reject_mask_on_arch(

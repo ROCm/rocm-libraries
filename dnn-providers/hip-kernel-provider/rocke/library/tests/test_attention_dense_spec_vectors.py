@@ -723,9 +723,9 @@ def _record_hook_case(spec) -> dict:
         "spec": {name: getattr(spec, name) for name in _field_names()},
         "lookahead": _lookahead(spec),
     }
-    if spec.use_alibi and getattr(spec, "emit_lse", False):
-        # The ALiBi check reads the subclass's emit_lse (the C struct's
-        # emit_lse); no other answer depends on it, so only ALiBi cases record it.
+    if spec.use_alibi and spec._emits_lse():
+        # The ALiBi check reads the _emits_lse hook (the C struct's emit_lse); no
+        # other answer depends on it, so only ALiBi cases record it.
         case["spec"]["emit_lse"] = True
     if expect["valid"]:
         case["name_parts"] = _name_parts(spec)

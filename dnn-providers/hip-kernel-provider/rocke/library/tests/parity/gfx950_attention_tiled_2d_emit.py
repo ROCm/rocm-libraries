@@ -213,6 +213,7 @@ _CONFIGS = {
         has_softcap=True,
         use_alibi=True,
         use_qq_bias=True,
+        causal_top_left=True,
     ),
     # --- idx18: num_warps=8 (BLOCK_M=128), no tile_size
     18: dict(
@@ -1165,6 +1166,7 @@ _CONFIGS = {
         use_alibi=True,
         use_qq_bias=True,
         use_additive_bias=True,
+        causal_top_left=True,
     ),
     # idx109: the transposed 32x32 combo the selector builds for a biased
     # d64/b32/GQA-8 problem (mask-once and mask-limit off).
@@ -1331,7 +1333,12 @@ _CONFIGS = {
 _CONFIGS[64] = {**_CONFIGS[55], "emit_lse": True}
 _CONFIGS[65] = {**_CONFIGS[32], "emit_lse": True}
 _CONFIGS[66] = {**_CONFIGS[3], "emit_lse": True}
-_CONFIGS[67] = {**_CONFIGS[5], "use_alibi": True, "emit_lse": True}
+_CONFIGS[67] = {
+    **_CONFIGS[5],
+    "use_alibi": True,
+    "emit_lse": True,
+    "causal_top_left": True,
+}
 # --- idx72-74: lse_layout="head_major" at each store site (idx64-66 + head-major).
 # idx71 is cfg71 above (bf16 D192 one warp); these three sit after it.
 _CONFIGS[72] = {**_CONFIGS[64], "lse_layout": "head_major"}

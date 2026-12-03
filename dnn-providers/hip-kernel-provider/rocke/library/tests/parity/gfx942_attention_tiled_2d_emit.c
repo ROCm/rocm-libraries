@@ -394,7 +394,7 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->use_transposed_mask_limit = true;
         break;
 
-    case 23: /* invariant hoist alone + ALiBi + QQ bias + sliding window. */
+    case 23: /* invariant hoist alone + sinks + QQ bias + sliding window. */
         s->head_size = 128;
         s->block_size = 32;
         s->num_query_heads = 8;
@@ -403,7 +403,7 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->use_sinks = true;
         s->sliding_window = 1024;
         s->has_softcap = false;
-        s->use_alibi = true;
+        s->use_alibi = false;
         s->use_qq_bias = true;
         s->num_warps = 2;
         s->block_m_per_warp = 32;
@@ -1089,7 +1089,7 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         break;
     /* cfg58-60: each ALiBi arm on the x8 k1buf mask-limit softmax (bf16 D128),
      * cfg61 its D64 default; cfg62: x8 cfvst fp16 D128 default arm; cfg68: the
-     * k1buf default + LSE. */
+     * k1buf default + LSE (refused). */
     case 58:
     case 59:
     case 60:
@@ -1203,7 +1203,7 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->alibi_mode = "pre_qk_invariant";
         break;
     /* cfg72-73: pre_qk_invariant on register-P (cfg63) and cfg58's spec with
-     * sinks. */
+     * sinks (refused). */
     case 72:
         make_spec(63, s);
         s->alibi_mode = "pre_qk_invariant";

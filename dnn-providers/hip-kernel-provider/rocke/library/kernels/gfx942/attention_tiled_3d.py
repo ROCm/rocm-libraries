@@ -34,7 +34,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar, Optional, Tuple
 
-from kernels.common._attention_alibi import alibi_slope
+from kernels.common._attention_alibi import alibi_mask_reason, alibi_slope
 from kernels.common._attention_kv_seq_tail import (
     last_row_in_sequence,
     rows_in_sequence,
@@ -202,6 +202,16 @@ class UnifiedAttention3DTiledSpec:
 
     def __post_init__(self):
         require_bool("use_alibi", self.use_alibi)
+        # Bottom-right causal only on gfx942; the LSE pair is the reduce
+        # spec's, which carries no ALiBi.
+        why = alibi_mask_reason(
+            use_alibi=self.use_alibi,
+            use_sinks=self.use_sinks,
+            emit_lse=False,
+            causal_top_left=False,
+        )
+        if why is not None:
+            raise ValueError(why)
         if self.num_segments < 1:
             raise ValueError("num_segments must be >= 1")
         if self.kv_layout not in ("paged", "strided"):
@@ -1685,6 +1695,14 @@ def reduce_spec_for(
     gfx950 module's ``reduce_spec_for``. ``emit_lse`` comes from the request, not
     the segment spec: it defaults off, as on the strided decode path.
     """
+    why = alibi_mask_reason(
+        use_alibi=spec.use_alibi,
+        use_sinks=False,
+        emit_lse=emit_lse,
+        causal_top_left=False,
+    )
+    if why is not None:
+        raise ValueError(why)
     return split_kv_reduce_spec(
         UnifiedAttentionReduceTiledSpec, spec, emit_lse=emit_lse
     )

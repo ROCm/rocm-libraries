@@ -52,6 +52,7 @@
 #include "rocke/helper_rocke.helpers.atoms.h" /* rocke_mfma_atom, make_c_warp_dstr_encoding */
 #include "rocke/helper_rocke.helpers.distribution.h" /* make_static_tile_distribution            */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join                     */
+#include "rocke/helper_rocke.instances.common._attention_alibi.h"
 #include "rocke/helper_rocke.instances.common.attention_arch.h" /* rocke_validate_tiled_attention_arch */
 #include "rocke/ir.h"
 #include "rocke/ir_internal.h" /* rocke_i_set_err */
@@ -215,6 +216,15 @@ bool rocke_gfx950_unified_attention_3d_tiled_spec_validate(
                         "right_bound != 0 is incompatible with use_alibi / use_qq_bias "
                         "(their offsets are defined on the causal diagonal)");
         return false;
+    }
+    {
+        const char* why = rocke_attn_alibi_mask_reason(
+            s->use_alibi, s->use_sinks, s->emit_lse, s->causal_top_left);
+        if(why != NULL)
+        {
+            rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", why);
+            return false;
+        }
     }
     if(rocke_attn3d950_strided_kv(s) && s->use_additive_bias)
     {

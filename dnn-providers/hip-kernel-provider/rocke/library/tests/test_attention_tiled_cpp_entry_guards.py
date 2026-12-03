@@ -13,6 +13,9 @@ the same reason, instead of crashing.
   engines refuse rather than emit 32-bit offsets into a larger cache. The
   pre-loop refuses copies where a wave's part crosses a page; the cfvst V
   loader, inside the KV loop, refuses a load call that spans pages.
+* ALiBi with sinks or LSE output off the top-left diagonal: the specs refuse
+  the pairs the unified dispatch gate refuses, so a direct caller cannot build
+  them either.
 
 Each case's Python half runs without the ``rocke_engine`` binding (an
 installed build); only the comparison with the C engine needs it. The C twin's
@@ -28,8 +31,16 @@ from kernels.gfx942.attention_tiled_2d import (
     UnifiedAttention2DTiledSpec as Gfx942Spec2D,
     build_unified_attention_2d_tiled as build_gfx942_2d,
 )
+from kernels.gfx942.attention_tiled_3d import (
+    UnifiedAttention3DTiledSpec as Gfx942Spec3D,
+    reduce_spec_for as gfx942_reduce_spec_for,
+)
 from kernels.gfx950.attention_tiled_2d import (
     UnifiedAttention2DTiledSpec as Gfx950Spec2D,
+)
+from kernels.gfx950.attention_tiled_3d import (
+    UnifiedAttention3DTiledSpec as Gfx950Spec3D,
+    reduce_spec_for as gfx950_reduce_spec_for,
 )
 from kernels.gfx950.attention_tiled_2d_fastkv_regp import (
     build_unified_attention_2d_fastkv_register_p,
@@ -129,4 +140,56 @@ def test_gfx942_2d_i64_cfvst_refuses_calls_that_span_pages_like_python():
         rocke_engine.gfx942_attention_tiled_2d_lower_llvm(
             dataclasses.asdict(spec), "gfx942"
         )
+    assert str(py_err.value) in str(cpp_err.value)
+
+
+# gfx942 has no top-left diagonal, and its split-KV LSE belongs to the reduce
+# spec, which carries no ALiBi.
+_ALIBI_OFF_TOP_LEFT = [
+    ("gfx942", "2d", Gfx942Spec2D, {}, "use_sinks"),
+    ("gfx942", "2d", Gfx942Spec2D, {}, "emit_lse"),
+    ("gfx942", "3d", Gfx942Spec3D, {"num_segments": 4}, "use_sinks"),
+    ("gfx950", "2d", Gfx950Spec2D, {}, "use_sinks"),
+    ("gfx950", "2d", Gfx950Spec2D, {}, "emit_lse"),
+    ("gfx950", "3d", Gfx950Spec3D, {"num_segments": 4}, "use_sinks"),
+    ("gfx950", "3d", Gfx950Spec3D, {"num_segments": 4}, "emit_lse"),
+]
+
+
+@pytest.mark.parametrize("arch, dim, spec_cls, extra, flag", _ALIBI_OFF_TOP_LEFT)
+def test_tiled_spec_refuses_alibi_pairs_off_the_top_left_diagonal_like_python(
+    arch, dim, spec_cls, extra, flag
+):
+    kw = dict(_PROBLEM, num_query_heads=8, num_kv_heads=8, use_alibi=True, **extra)
+    fields = {**dataclasses.asdict(spec_cls(**kw)), flag: True}
+    with pytest.raises(ValueError, match="only defined on the top-left") as py_err:
+        spec_cls(**{**kw, flag: True})
+    if "causal_top_left" in fields:
+        spec_cls(**{**kw, flag: True}, causal_top_left=True)
+    rocke_engine = pytest.importorskip("rocke_engine")
+    lower = getattr(rocke_engine, f"{arch}_attention_tiled_{dim}_lower_llvm")
+    with pytest.raises(Exception) as cpp_err:
+        lower(fields, arch)
+    assert str(py_err.value) in str(cpp_err.value)
+
+
+@pytest.mark.parametrize(
+    "arch, spec_cls, reduce_spec_for",
+    [
+        ("gfx942", Gfx942Spec3D, gfx942_reduce_spec_for),
+        ("gfx950", Gfx950Spec3D, gfx950_reduce_spec_for),
+    ],
+)
+def test_split_kv_lse_reduce_refuses_alibi_off_the_top_left_diagonal_like_python(
+    arch, spec_cls, reduce_spec_for
+):
+    kw = dict(_PROBLEM, num_query_heads=8, num_kv_heads=8, num_segments=4)
+    spec = spec_cls(**kw, use_alibi=True)
+    with pytest.raises(ValueError, match="ALiBi with LSE output") as py_err:
+        reduce_spec_for(spec, emit_lse=True)
+    reduce_spec_for(spec_cls(**kw), emit_lse=True)
+    rocke_engine = pytest.importorskip("rocke_engine")
+    lower = getattr(rocke_engine, f"{arch}_attention_tiled_3d_lower_llvm")
+    with pytest.raises(Exception) as cpp_err:
+        lower({**dataclasses.asdict(spec), "reduce_emit_lse": True}, arch)
     assert str(py_err.value) in str(cpp_err.value)

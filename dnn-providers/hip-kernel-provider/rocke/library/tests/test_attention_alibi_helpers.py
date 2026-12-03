@@ -320,10 +320,9 @@ def _lowered_gfx942_2d(spec):
         dict(num_warps=1),
         dict(block_size=16, tile_size=64),
         dict(head_size=64),
-        dict(use_sinks=True),
         dict(sliding_window=128),
     ],
-    ids=["plain", "bf16", "w1", "b16", "d64", "sinks", "window"],
+    ids=["plain", "bf16", "w1", "b16", "d64", "window"],
 )
 def test_gfx942_16x16_default_mode_is_post_qk(over):
     spec = Gfx942Spec2D(**{**_GFX942_16X16, **over})

@@ -578,6 +578,9 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
     #   and with it off the field never reaches the name or the IR.
     use_bias_x4: bool | None = field(default=None, kw_only=True)
 
+    def _emits_lse(self) -> bool:
+        return self.emit_lse
+
     def _auto_alibi_mode(self) -> str:
         if self.head_size == 64:
             # pre_qk_invariant keeps its seed live across the KV loop, which the

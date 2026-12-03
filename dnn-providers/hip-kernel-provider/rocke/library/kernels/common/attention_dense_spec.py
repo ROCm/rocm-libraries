@@ -183,6 +183,11 @@ class AttentionDenseSpec:
         a causal mask (cross-attention)."""
         return False
 
+    def _emits_lse(self) -> bool:
+        """Whether the kernel writes the LSE: the arch specs' ``emit_lse``; the base
+        spec has no LSE store."""
+        return False
+
     def _band_name_parts(self) -> tuple[str, ...]:
         """Name tokens for band options beyond causal / window (none in the base)."""
         return ()
@@ -372,7 +377,7 @@ class AttentionDenseSpec:
                 )
             # hipDNN defines ALiBi on the top-left diagonal only; off it, the LSE
             # depends on which query index the term uses (O does not).
-            if self.causal_bottom_right and getattr(self, "emit_lse", False):
+            if self.causal_bottom_right and self._emits_lse():
                 raise ValueError(
                     "use_alibi with causal_bottom_right does not support emit_lse"
                 )

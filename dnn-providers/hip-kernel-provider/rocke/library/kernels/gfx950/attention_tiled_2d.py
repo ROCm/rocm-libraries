@@ -54,6 +54,7 @@ from kernels.common._attention_alibi import (
     alibi_slope,
     alibi_slope_log2,
     alibi_tile_bias,
+    alibi_mask_reason,
     check_alibi_mode,
 )
 from kernels.common._lse_store import (
@@ -610,6 +611,14 @@ class UnifiedAttention2DTiledSpec:
                 "right_bound != 0 is incompatible with use_alibi / use_qq_bias "
                 "(their offsets are defined on the causal diagonal)"
             )
+        why = alibi_mask_reason(
+            use_alibi=self.use_alibi,
+            use_sinks=self.use_sinks,
+            emit_lse=self.emit_lse,
+            causal_top_left=self.causal_top_left,
+        )
+        if why is not None:
+            raise ValueError(why)
         if self.num_warps not in (1, 2, 4, 8):
             raise ValueError(
                 f"num_warps must be 1, 2, 4, or 8 (got {self.num_warps}). "

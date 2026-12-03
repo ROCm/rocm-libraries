@@ -31,8 +31,8 @@
  *     spec sees keys ahead of its diagonal (gfx950: right_bound != 0), false for
  *     the base class and gfx942. It is an argument, not a traits field, so a
  *     caller cannot set it once for a type and get it wrong per spec.
- *   - The ALiBi check reads the subclass field emit_lse through getattr (False
- *     when the class has none): the struct's emit_lse, set by the concrete spec.
+ *   - The ALiBi check consults _emits_lse (false in the base class, emit_lse in
+ *     each arch spec): the struct's emit_lse, set by the concrete spec.
  *   - kernel_name() consults the _*_name_parts methods:
  *     rocke_attention_dense_name_parts_t, which the concrete spec fills.
  *   - check_dense_spec_preflight re-runs the concrete type's validators: the
@@ -152,8 +152,8 @@ typedef struct rocke_attention_dense_spec
     int chiplet_num_xcds; /* 8 */
     bool use_alibi; /* False (kw_only) */
 
-    /* Not an AttentionDenseSpec field: a subclass field the base checks read
-     * as getattr(self, "emit_lse", False). The concrete spec sets it. */
+    /* Not an AttentionDenseSpec field: the arch specs' field behind the
+     * _emits_lse hook (SUBCLASS HOOKS). The concrete spec sets it. */
     bool emit_lse; /* False */
 } rocke_attention_dense_spec_t;
 

@@ -224,6 +224,7 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->has_softcap = true;
         s->use_alibi = true;
         s->use_qq_bias = true;
+        s->causal_top_left = true;
         break;
 
     /* --- idx18: num_warps=8 (BLOCK_M=128), no tile_size --- */
@@ -1119,6 +1120,7 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         make_spec(5, s);
         s->use_alibi = true;
         s->emit_lse = true;
+        s->causal_top_left = true;
         break;
     /* cfg68: bf16 D64/b16 GQA-4 multi-batch: the shipping spec, whose one K/V copy per
      * tile (32 tokens) spans two pages, so each wave's page comes from the wave. */
@@ -1871,6 +1873,7 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->use_alibi = true;
         s->use_qq_bias = true;
         s->use_additive_bias = true;
+        s->causal_top_left = true;
         break;
     case 109:
         /* Additive bias on the transposed 32x32 combo the selector builds for a

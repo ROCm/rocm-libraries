@@ -35,7 +35,7 @@ from kernels.common._attention_additive_bias import (
     add_additive_bias,
     declare_additive_bias_params,
 )
-from kernels.common._attention_alibi import alibi_slope
+from kernels.common._attention_alibi import alibi_mask_reason, alibi_slope
 from kernels.common._attention_kv_seq_tail import (
     last_row_in_sequence,
     VTileBound,
@@ -278,6 +278,14 @@ class UnifiedAttention3DTiledSpec:
                 "right_bound != 0 is incompatible with use_alibi / use_qq_bias "
                 "(their offsets are defined on the causal diagonal)"
             )
+        why = alibi_mask_reason(
+            use_alibi=self.use_alibi,
+            use_sinks=self.use_sinks,
+            emit_lse=self.emit_lse,
+            causal_top_left=self.causal_top_left,
+        )
+        if why is not None:
+            raise ValueError(why)
         if self.kv_layout == "strided" and self.use_additive_bias:
             raise ValueError("strided KV does not support use_additive_bias")
         if self.kv_storage_dtype is not None and self.kv_storage_dtype != "fp8e4m3":
@@ -1815,10 +1823,18 @@ def reduce_spec_for(
     (``seqlen_q == 1``) the reduce's token-major [total_q, Hq, 1] LSE is also the
     head-major [B, Hq, 1, 1] layout, so no layout field is needed.
     """
+    if emit_lse is None:
+        emit_lse = spec.emit_lse
+    why = alibi_mask_reason(
+        use_alibi=spec.use_alibi,
+        use_sinks=False,
+        emit_lse=emit_lse,
+        causal_top_left=spec.causal_top_left,
+    )
+    if why is not None:
+        raise ValueError(why)
     return split_kv_reduce_spec(
-        UnifiedAttentionReduceTiledSpec,
-        spec,
-        emit_lse=spec.emit_lse if emit_lse is None else emit_lse,
+        UnifiedAttentionReduceTiledSpec, spec, emit_lse=emit_lse
     )
 
 

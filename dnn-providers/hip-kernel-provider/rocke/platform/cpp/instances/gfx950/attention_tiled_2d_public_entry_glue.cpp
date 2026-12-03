@@ -359,6 +359,12 @@ static bool rocke_gfx950_attn2d_build_ctx_init(rocke_gfx950_attn2d_build_ctx_t* 
                         ROCKE_ERR_VALUE,
                         "right_bound != 0 is incompatible with use_alibi / use_qq_bias "
                         "(their offsets are defined on the causal diagonal)");
+    {
+        const char* why = rocke_attn_alibi_mask_reason(
+            spec->use_alibi, spec->use_sinks, spec->emit_lse, spec->causal_top_left);
+        if(why != NULL)
+            rocke_g950_fail(b, ROCKE_ERR_VALUE, why);
+    }
 
     /* ---- require_tiled_attention_arch(arch) (Py748) ---- */
     if(!rocke_require_tiled_attention_arch(b, arch))

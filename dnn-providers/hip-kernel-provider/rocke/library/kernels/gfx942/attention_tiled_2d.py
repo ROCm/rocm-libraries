@@ -47,6 +47,7 @@ from kernels.common._attention_alibi import (
     alibi_slope_log2,
     alibi_tile_base,
     alibi_tile_term,
+    alibi_mask_reason,
     check_alibi_mode,
 )
 from kernels.common._fmha_common import check_head_counts, gqa_ratio
@@ -547,6 +548,15 @@ class UnifiedAttention2DTiledSpec:
             ),
             transposed_mask_limit=self.use_transposed_mask_limit,
         )
+        # The gfx942 kernels align causal masks bottom-right only.
+        why = alibi_mask_reason(
+            use_alibi=self.use_alibi,
+            use_sinks=self.use_sinks,
+            emit_lse=self.emit_lse,
+            causal_top_left=False,
+        )
+        if why is not None:
+            raise ValueError(why)
         # gfx942 (CDNA3) variant: the narrow ``16x16x16`` default path only.
         # The wide-K (32x32x16 migration) and transpose-read / native-fp8
         # experimental knobs all depend on gfx950-only ISA (wide-K MFMA atoms,

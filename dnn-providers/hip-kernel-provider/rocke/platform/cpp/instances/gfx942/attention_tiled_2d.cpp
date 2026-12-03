@@ -343,6 +343,15 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
             b, ROCKE_ERR_VALUE, "gfx942 tiled attention does not implement %s masks", label);
         return false;
     }
+    {
+        const char* why = rocke_attn_alibi_mask_reason(
+            s->use_alibi, s->use_sinks, s->emit_lse, s->causal_top_left);
+        if(why != NULL)
+        {
+            rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "%s", why);
+            return false;
+        }
+    }
 
     /* gfx950-only experimental knobs rejected up front on gfx942, named in
      * Python's order.
