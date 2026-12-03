@@ -214,6 +214,7 @@ add_library(
     engines/plans/MiopenConvFwdPlan.cpp
     engines/plans/MiopenConvPlanBuilder.cpp
     engines/plans/MiopenConvWrwPlan.cpp
+    engines/plans/MiopenLayernormFwdChecks.cpp
     engines/plans/MiopenPointwiseTensorChecks.cpp
     engines/plans/MiopenReductionChecks.cpp
     engines/plans/MiopenReductionPlan.cpp
