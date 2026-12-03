@@ -5,8 +5,8 @@ the host down:
 
 | Process | Cap | Change it | At the cap |
 |---|---|---|---|
-| `jitkc-worker` (every compile: front end, BIR, LLVM, comgr link) | 4 GiB address space (Linux `RLIMIT_AS`, Windows Job Object) | `JITKC_WORKER_MEMORY_MB`, `jitkcContextOptions_t::workerMemoryCapBytes` | the compile fails with `JITKC_FAILURE_MEMORY`; the diagnostic names the phase, the worker's peak RSS and address space, and the kernel, target and knob vector |
-| `jitkc` (the CLI: descriptor work, `enumerate`, `hipdnn` catalogs, and `bir`, which runs the front end in its own process) | 16 GiB (Linux soft `RLIMIT_AS`, Windows Job Object) | `--memory-cap-mb N`, `JITKC_MEMORY_CAP_MB=N` (0: none) | the run prints one JSON result, `{"ok": false, "stage": "memory", "memory": {"phase", "cap_mib", "peak_rss_mib", "address_space_mib", "command", "descriptor", "target", "knobs"}}`, and exits with code 86 |
+| `jitkc-worker` (every compile: front end, BIR, LLVM, comgr link) | 4 GiB (Linux: address space, `RLIMIT_AS`; Windows: private commit, Job Object) | `JITKC_WORKER_MEMORY_MB`, `jitkcContextOptions_t::workerMemoryCapBytes` | the compile fails with `JITKC_FAILURE_MEMORY`; the diagnostic names the phase, the worker's peak RSS and the size the cap measures, and the kernel, target and knob vector |
+| `jitkc` (the CLI: descriptor work, `enumerate`, `hipdnn` catalogs, and `bir`, which runs the front end in its own process) | 16 GiB (Linux: address space, soft `RLIMIT_AS`; Windows: private commit, a Job Object) | `--memory-cap-mb N`, `JITKC_MEMORY_CAP_MB=N` (0: none) | the run prints one JSON result, `{"ok": false, "stage": "memory", "memory": {"phase", "cap_mib", "peak_rss_mib", "size_mib", "size_measure", "command", "descriptor", "target", "knobs"}}` (`size_measure`: `address space` or `private commit`), and exits with code 86. A cap the OS refuses (a runner that forbids nested Job Objects) is a warning on stderr; the run continues uncapped |
 | a C API host (hipDNN's kernel provider) | none from jitkc: a library does not cap its application | | every compile runs in the worker, under its cap; the host itself only parses descriptors and kernel files, resolves modules, evaluates descriptor expressions and packs arguments |
 
 Two bounds stop work before memory grows, with diagnostics of their own:
@@ -18,6 +18,12 @@ Two bounds stop work before memory grows, with diagnostics of their own:
 
 A walk budget hit is the same kind of defect as a cap hit: a constraint that only decides late, a catalog entry
 that leaves knobs unnamed (it spans their whole domains), or a knob that multiplies the space for nothing.
+
+**Linux and Windows differ.** Linux caps virtual address space, Windows private commit, so a compile near a
+cap can pass on one and fail on the other. On Windows the CLI's Job Object also holds the workers it starts, so a
+worker's cap there is the smaller of the two (it shows only with `--memory-cap-mb` below the worker's 4 GiB). The
+worker reports an out-of-memory by throwing `std::bad_alloc` from its new-handler; on Windows that throw crosses
+statically linked LLVM and comgr frames, which is not yet tested (the memory-cap test is Linux-only).
 
 The phases a diagnostic names: `load descriptor and kernel file`, `check`, `enumerate`, `key`, `hipdnn
 (descriptor files, catalog)`, `compile (code generation runs in jitkc-worker)` in the CLI; `resolve (knobs, modules,

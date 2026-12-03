@@ -933,6 +933,11 @@ uint64_t maxRssKb()
     return static_cast<uint64_t>(ru.ru_maxrss); // KiB on Linux
 }
 
+const char* memorySizeName()
+{
+    return "address space";
+}
+
 uint64_t addressSpaceKb()
 {
 #if defined(__linux__)
@@ -1726,6 +1731,11 @@ uint64_t maxRssKb()
         return 0;
     }
     return static_cast<uint64_t>(pmc.PeakWorkingSetSize / 1024);
+}
+
+const char* memorySizeName()
+{
+    return "private commit"; // a Job Object's process memory limit counts committed private memory
 }
 
 uint64_t addressSpaceKb()

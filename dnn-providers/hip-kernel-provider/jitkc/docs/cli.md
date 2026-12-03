@@ -170,9 +170,10 @@ file 64 MiB. `--input-limits` or `JITKC_INPUT_LIMITS` changes them (`descriptor=
 more than the limit of M on <kind> (...)`.
 
 `jitkc` caps its own memory too, for the work it does itself (descriptors, `enumerate`, `hipdnn` catalogs, and
-the front end for `bir`): 16 GiB of address space by default, `--memory-cap-mb N` or `JITKC_MEMORY_CAP_MB=N` to
+the front end for `bir`): 16 GiB by default (address space on Linux, private commit on Windows), `--memory-cap-mb N` or `JITKC_MEMORY_CAP_MB=N` to
 change it, 0 for none. A run that reaches the cap prints one JSON result with `"stage": "memory"` and a `memory`
-object (phase, cap, peak RSS, address space, command, descriptor, target, knobs) and exits with code 86. A cap hit
+object (phase, cap, peak RSS, the size the cap measures, command, descriptor, target, knobs) and exits with code 86;
+a cap the OS refuses is a warning, and the run continues uncapped. A cap hit
 is a defect to root-cause ([memory policy](../kb/policy/memory.md)).
 
 ## `hipdnn`: hipDNN descriptor files

@@ -44,7 +44,9 @@
 //                "input limit:" diagnostic.
 //   --memory-cap-mb N (every command): this process's memory cap in MiB (default JITKC_MEMORY_CAP_MB, else
 //                16384; 0: none). At the cap the run ends with a JSON result {"stage": "memory", "memory":
-//                {phase, cap, peak RSS, address space, command, descriptor, target, knobs}} and exit code 86.
+//                {phase, cap, peak RSS, size and what it measures (address space on Linux, private commit on
+//                Windows), command, descriptor, target, knobs}} and exit code 86. A cap that cannot be applied
+//                is a warning on stderr, not an error.
 //                Compiles run in jitkc-worker under the worker's own cap (JITKC_WORKER_MEMORY_MB, 4 GiB).
 #include "jitkc/jitkc.h"
 
@@ -2272,6 +2274,7 @@ void escapeInto(std::array<char, N>& dst, std::string_view src)
     const unsigned long long rss = jitkc::worker::proc::maxRssKb() >> 10;
     const unsigned long long as = jitkc::worker::proc::addressSpaceKb() >> 10;
     const unsigned long long cap = gOom.capMb;
+    const char* measure = jitkc::worker::proc::memorySizeName();
     const char* phase = jitkc::currentPhase();
     static std::array<char, 12288> s_out{};
     const int n = std::snprintf(
@@ -2280,17 +2283,19 @@ void escapeInto(std::array<char, N>& dst, std::string_view src)
         "{\n  \"ok\": false,\n  \"stage\": \"memory\",\n  \"failure\": \"memory\",\n"
         "  \"diagnostic\": \"out of memory: the jitkc process reached its %llu MiB memory cap in "
         "phase %s "
-        "(peak RSS %llu MiB, address space %llu MiB) running 'jitkc %s' on %s for %s with knobs "
+        "(peak RSS %llu MiB, %s %llu MiB) running 'jitkc %s' on %s for %s with knobs "
         "%s; a defect to "
         "root-cause (kb/policy/memory.md); --memory-cap-mb N or JITKC_MEMORY_CAP_MB=N changes the "
         "cap "
         "(0: none)\",\n"
         "  \"memory\": {\"process\": \"jitkc\", \"phase\": \"%s\", \"cap_mib\": %llu, "
-        "\"peak_rss_mib\": %llu, \"address_space_mib\": %llu, \"command\": \"%s\", "
+        "\"peak_rss_mib\": %llu, \"size_mib\": %llu, \"size_measure\": \"%s\", \"command\": "
+        "\"%s\", "
         "\"descriptor\": \"%s\", \"target\": \"%s\", \"knobs\": \"%s\"}\n}\n",
         cap,
         phase,
         rss,
+        measure,
         as,
         gOom.command.data(),
         gOom.descriptor.data(),
@@ -2300,6 +2305,7 @@ void escapeInto(std::array<char, N>& dst, std::string_view src)
         cap,
         rss,
         as,
+        measure,
         gOom.command.data(),
         gOom.descriptor.data(),
         gOom.target.data(),
@@ -2349,7 +2355,11 @@ std::string capMemory(const std::string& flag,
     }
     if(const auto e = jitkc::worker::proc::capOwnMemory(mb << 20); !e.empty())
     {
-        return "memory cap: " + e;
+        // A runner that forbids nesting Job Objects (Windows) or a refused setrlimit: run uncapped, and say so.
+        std::fprintf(stderr,
+                     "jitkc: warning: memory cap not applied (%s); running without one\n",
+                     e.c_str());
+        return {};
     }
     gOomReserve = std::malloc(16u << 20);
     std::set_new_handler(oomNewHandler);

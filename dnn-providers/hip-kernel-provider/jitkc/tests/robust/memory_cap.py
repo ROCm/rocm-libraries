@@ -73,7 +73,8 @@ def main():
             and m.get("cap_mib") == 64
             and m.get("phase")
             and m.get("peak_rss_mib", 0) > 0
-            and m.get("address_space_mib", 0) > 0
+            and m.get("size_mib", 0) > 0
+            and m.get("size_measure") == "address space"
             and m.get("command") == command
             and m.get("descriptor") == DESC
             and m.get("target") == "gfx942"

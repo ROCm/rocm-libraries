@@ -137,9 +137,11 @@ std::string loadWorkerLibraries(const char* names, const char* relativeDirs = nu
 [[noreturn]] void quickExit(int code);
 // Peak resident set of this process in KiB (0 if unknown).
 uint64_t maxRssKb();
-// The address space (Linux: virtual size) or private commit (Windows) of this process in KiB, 0 if unknown.
-// Allocation-free: safe in a new-handler.
+// The size the memory caps limit, for this process, in KiB (0 if unknown): its address space (virtual size)
+// on Linux, its private commit on Windows. Allocation-free: safe in a new-handler.
 uint64_t addressSpaceKb();
+// What addressSpaceKb() and the caps measure on this OS: "address space" or "private commit".
+const char* memorySizeName();
 // Caps this process's own memory: the soft RLIMIT_AS on POSIX (an allocation past it fails: std::bad_alloc;
 // children inherit it and may set their own up to the hard limit), a Job Object with a per-process memory
 // limit on Windows (children it starts are in the job too; their own job's limit also applies). Empty on

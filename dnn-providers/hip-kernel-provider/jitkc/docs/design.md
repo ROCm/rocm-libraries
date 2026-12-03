@@ -203,8 +203,8 @@ compile that set LLVM options, which outlive the compile in the process. A separ
 jitkc's LLVM away from any other LLVM loaded in the same application, and lets compiles run in
 parallel.
 
-Memory is capped on both sides of the boundary: the worker's address space (4 GiB), and the `jitkc` command's
-own (16 GiB; it parses descriptors, enumerates knob spaces, writes catalogs and runs the front end for `jitkc bir`).
+Memory is capped on both sides of the boundary: the worker's (4 GiB; address space on Linux, private commit on
+Windows), and the `jitkc` command's own (16 GiB; it parses descriptors, enumerates knob spaces, writes catalogs and runs the front end for `jitkc bir`).
 At a cap the run ends with a diagnostic that names the phase that was growing (front end, BIR, LLVM optimization,
 code generation, link, enumerate, ...), the sizes reached and the request (descriptor, target, knobs). A library
 host is not capped by jitkc; it runs no compiler work itself. A cap hit is a defect to root-cause, never a limit to

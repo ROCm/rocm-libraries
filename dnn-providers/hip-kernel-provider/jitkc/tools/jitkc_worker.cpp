@@ -103,16 +103,17 @@ void releaseReserve()
     }
 }
 
-// "in phase <phase> (peak RSS N MiB, address space M MiB)": where the memory went, for the out-of-memory
-// diagnostics. Allocation-free (a new-handler calls it).
+// "in phase <phase> (peak RSS N MiB, address space M MiB)" ("private commit" on Windows): where the memory
+// went, for the out-of-memory diagnostics. Allocation-free (a new-handler calls it).
 const char* memoryContext()
 {
     static std::array<char, 256> s_buf{};
     std::snprintf(s_buf.data(),
                   s_buf.size(),
-                  "in phase %s (peak RSS %llu MiB, address space %llu MiB)",
+                  "in phase %s (peak RSS %llu MiB, %s %llu MiB)",
                   jitkc::currentPhase(),
                   static_cast<unsigned long long>(proc::maxRssKb() >> 10),
+                  proc::memorySizeName(),
                   static_cast<unsigned long long>(proc::addressSpaceKb() >> 10));
     return s_buf.data();
 }
