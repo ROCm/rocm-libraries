@@ -69,14 +69,16 @@ the native scorer (`default`), which still ranks every other arch. The models ar
 to four tile geometries, so the models have a choice there; each bias cell ships one kernel,
 where the model and the native scorer agree.
 
-- Trained on 2,500 SDPA graphs measured on an MI300X (`hipdnn_corpus_gen`, `hipdnn_bench`,
-  `uhd_gen`; the `hipdnn-uhd` skill): 200 untargeted, 2,000 plain and 300 with an fp32
-  `attn_mask` (`bias_f32`, `bias_f32_bcast`), 6,116 kernel timings.
-- Held out (never trained on), 211 graphs with a choice: mean top-1 regret 0.0061 (`tflops`)
-  and 0.0049 (`time`), against 0.149 and 0.213 for the native static order.
-- Stage V on gfx942 (`validate_l2.py`, `decide.py l2 --baseline native`), 200 held-out graphs:
-  the runtime reads each model, no winner record decides, and the regret gate passes; the
-  models' picks run at a mean 0.98 of the native pick's time.
+- Trained on 5,200 SDPA graphs measured on an MI300X (`hipdnn_corpus_gen`, `hipdnn_bench`,
+  `uhd_gen`; the `hipdnn-uhd` skill): 200 untargeted, 2,000 plain, 1,500 targeted at prefill with
+  384 to 1,536 queries at batch 1 to 4 and at batch 128 to 1,024 with short sequences, 1,200
+  targeted at D64 MHA and GQA-2 prefill with 384 to 1,280 queries (both `--model-shapes`), and
+  300 with an fp32 `attn_mask` (`bias_f32`, `bias_f32_bcast`); 12,946 kernel timings.
+- Held out (never trained on), 483 graphs with a choice: mean top-1 regret 0.0117 (`tflops`)
+  and 0.0150 (`time`), against 0.164 and 0.248 for the native static order.
+- Stage V on gfx942 (`validate_l2.py`, `decide.py l2`): the runtime reads each model, no winner
+  record decides, and the regret gate passes, against the native scorer and against each earlier
+  round of these models (0.0157 and 0.0194 on the same graphs for the round before).
 - The engine config binds the ids (`engine.heuristics`) and records the fingerprint of the
   catalog they were trained on (`engine.trained_catalog_sha256`); `tests/test_trained_rankers.py`
   in the IngestorGenerator fails when the shipped KDP no longer matches, so any catalog change

@@ -1,6 +1,6 @@
 {
   "version": "1.0",
-  "id": "b5304d4f-8de6-4baa-a16d-797f9da67500",
+  "id": "7e201ad5-f100-46fe-9033-5062b9ba91a1",
   "name": "Generated UHD (tflops)",
   "adapter": "tree_data",
   "features_signature": [
@@ -155,6 +155,6 @@
   },
   "tree_data": {
     "artifact": "model.bin",
-    "hash": "ca19580388a2ce9075a18ab77ba48d8d7c772c872b13f375c2fcfa759ffd3976"
+    "hash": "c3a5ac1999636142537be61829a3758b8ad1f4b4f06f9669db03015d09c63893"
   }
 }

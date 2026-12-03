@@ -82,8 +82,8 @@ engine:
   heuristics:
     sort_kernel_catalog:
       gfx942:
-      - b5304d4f-8de6-4baa-a16d-797f9da67500
-      - be4ff4ce-1e13-4b27-a67a-3fa5ba7c5a13
+      - 7e201ad5-f100-46fe-9033-5062b9ba91a1
+      - 64bae438-d9c4-4f52-9ed5-57994d246532
   trained_catalog_sha256:
     gfx942: c59206083da1e33bca819697f653508bb6cbfc2c8ed70e80eab170ca3d645471
 kmd_fields:

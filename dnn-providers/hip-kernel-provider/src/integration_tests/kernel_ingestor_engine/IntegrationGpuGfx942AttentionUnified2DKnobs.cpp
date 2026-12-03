@@ -168,12 +168,12 @@ struct ForcedClass
 };
 
 /// Every kernel class the catalog ships, forced once on a prefill shape with B > 1 and
-/// Sq != Skv; then cold cases the engine's own ranking serves. Where rocKE builds its light
-/// narrow geometry (1 < Sq <= 768, bf16 at every ratio, fp16 GQA) and the cell ships a narrow
-/// kernel, that kernel; otherwise rocKE's production stack where the catalog ships one for the
-/// cell, the default geometry where it does not (bf16 D128, whose production stack lost to the
-/// default on every sweep graph). Variant reduction kept 14 classes; the rest of the
-/// geometries have no case.
+/// Sq != Skv; then cold cases the engine's own ranking serves: the trained gfx942
+/// sort_kernel_catalog models, so each cold case expects the kernel measured fastest on its
+/// shape on an MI300X. Where rocKE builds its light narrow geometry (1 < Sq <= 768, bf16 at
+/// every ratio, fp16 GQA) that is usually the narrow kernel; for bf16 D128 GQA-8 at Sq 768 it is
+/// the transposed 2x32 geometry (0.40 ms against 0.59 ms for Narrow4x16T32). Variant reduction
+/// kept 14 classes; the rest of the geometries have no case.
 std::vector<KnobCase> knobCases()
 {
     constexpr auto BF16 = DataType::BFLOAT16;
@@ -248,10 +248,10 @@ std::vector<KnobCase> knobCases()
                      {DataType::HALF, 128, 64, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 1, 512, 2048},
                      {},
                      knobsOf(D128_GEOMETRIES[5])});
-    cases.push_back({"D128_Bf16_ShortPrefill_Cold_SelectsTheNarrowKernel",
+    cases.push_back({"D128_Bf16_ShortPrefill_Cold_SelectsTheTransposedKernel",
                      {DataType::BFLOAT16, 128, 64, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 1, 768, 2048},
                      {},
-                     knobsOf(D128_GEOMETRIES[2])});
+                     knobsOf(D128_GEOMETRIES[0])});
     cases.push_back({"D128_Bf16_Cold_SelectsTheDefaultGeometry",
                      {DataType::BFLOAT16, 128, 64, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 1, 769, 2048},
                      {},
@@ -260,11 +260,13 @@ std::vector<KnobCase> knobCases()
                      {DataType::BFLOAT16, 64, 8, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 2, 768, 1024},
                      {},
                      knobsOf(D64_GEOMETRIES[2])});
-    // rocKE keeps its fp16 flash stack for MHA at every Sq.
-    cases.push_back({"D64_Fp16_Mha_ShortPrefill_Cold_SelectsTheProductionStack",
+    // rocKE's own selector keeps its fp16 flash stack for MHA at every Sq, but on this shape
+    // the narrow kernel is measured faster (0.064 ms against 0.088 ms for Production4x32T64),
+    // and the trained ranker picks it.
+    cases.push_back({"D64_Fp16_Mha_ShortPrefill_Cold_SelectsTheNarrowKernel",
                      {DataType::HALF, 64, 8, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 2, 768, 1024},
                      {},
-                     knobsOf(D64_GEOMETRIES[1])});
+                     knobsOf(D64_GEOMETRIES[2])});
     // The kernel derives its cu_q search trip count from the num_seqs kernarg.
     cases.push_back({"D128_Cold_Batch512",
                      {DataType::BFLOAT16, 128, 8, 2, SdpaMask::BOUNDS_BOTTOM_RIGHT, 512, 16, 64},
