@@ -74,14 +74,27 @@ class SquareSum {
         m_squares += magnitude * magnitude;
         m_maximum = std::max(m_maximum, static_cast<double>(magnitude));
     }
-    void add(ScaledMagnitude magnitude);
-    void setInfinite();
+    void add(ScaledMagnitude magnitude) {
+        if constexpr (longDoubleSquaresBinary64) {
+            // Magnitudes are unscaled with extended long double.
+            m_squares += magnitude.value * magnitude.value;
+            m_largeMaximum = std::max(m_largeMaximum, magnitude.value);
+        } else {
+            addScaled(magnitude);
+        }
+    }
+    void setInfinite() {
+        m_squares = m_largeSquares = m_largeMaximum = std::numeric_limits<long double>::infinity();
+        m_maximum = std::numeric_limits<double>::infinity();
+    }
     void merge(const SquareSum& other);
 
     ScaledMagnitude norm() const;
     ScaledMagnitude maximum() const;
 
    private:
+    void addScaled(ScaledMagnitude magnitude);
+
     long double m_squares = 0.0L;
     double m_maximum = 0.0;
     // Terms from add(). With extended long double add() sums into m_squares, and m_largeMaximum
@@ -113,7 +126,24 @@ class ComparisonAccumulator {
             m_differenceNorm.addDirect(difference);
             return;
         }
-        observeNormOutOfRange(observed, expected);
+        if (!std::isfinite(observed) || !std::isfinite(expected)) {
+            m_sawNonFinite = true;
+            const bool matchedNaNs =
+                m_options.equalNaNs && std::isnan(observed) && std::isnan(expected);
+            if (observed != expected && !matchedNaNs) m_differenceNorm.setInfinite();
+            return;
+        }
+        // With extended long double, only a difference beyond the range of double reaches here.
+        // It is handled inline because a call in the norm-only loop, even on this rare path,
+        // stops the compiler from keeping the loop's pointers and counter in registers.
+        if constexpr (longDoubleSquaresBinary64) {
+            m_observedNorm.addDirect(std::abs(observed));
+            m_expectedNorm.addDirect(std::abs(expected));
+            m_differenceNorm.add({std::abs(static_cast<long double>(observed) - expected), 0});
+        } else {
+            accumulateRealNormsOutOfRange(observed, expected, std::abs(observed),
+                                          std::abs(expected), difference);
+        }
     }
 
     template <typename Observed, typename Expected>
@@ -188,7 +218,6 @@ class ComparisonAccumulator {
     void accumulateRealNormsOutOfRange(double observed, double expected,
                                        long double observedMagnitude, long double expectedMagnitude,
                                        long double difference);
-    void observeNormOutOfRange(double observed, double expected);
     void accumulateUlpDistance(double distance);
     void accumulateUlp(double exact, double approximation,
                        const ExactRealEvidence* evidence = nullptr);

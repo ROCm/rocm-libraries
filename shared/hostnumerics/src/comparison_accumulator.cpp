@@ -41,13 +41,7 @@ ScaledMagnitude differenceMagnitude(const ComparisonValue& observed,
     }
 }
 
-void SquareSum::add(ScaledMagnitude magnitude) {
-    if constexpr (longDoubleSquaresBinary64) {
-        // Magnitudes are unscaled with extended long double.
-        m_squares += magnitude.value * magnitude.value;
-        m_largeMaximum = std::max(m_largeMaximum, magnitude.value);
-        return;
-    }
+void SquareSum::addScaled(ScaledMagnitude magnitude) {
     const long double unscaled = std::ldexp(magnitude.value, magnitude.exponent);
     if (unscaled >= largeTerm) {
         const long double scaled = std::ldexp(magnitude.value, magnitude.exponent - scaleExponent);
@@ -60,11 +54,6 @@ void SquareSum::add(ScaledMagnitude magnitude) {
     } else {
         addDirect(unscaled);
     }
-}
-
-void SquareSum::setInfinite() {
-    m_squares = m_largeSquares = m_largeMaximum = std::numeric_limits<long double>::infinity();
-    m_maximum = std::numeric_limits<double>::infinity();
 }
 
 void SquareSum::merge(const SquareSum& other) {
@@ -407,17 +396,6 @@ void ComparisonAccumulator::accumulateRealNormsOutOfRange(double observed, doubl
                              ? ScaledMagnitude{difference, 0}
                              : differenceMagnitude(ComparisonValue{observed, 0.0, false},
                                                    ComparisonValue{expected, 0.0, false}));
-}
-
-void ComparisonAccumulator::observeNormOutOfRange(double observed, double expected) {
-    if (std::isfinite(observed) && std::isfinite(expected)) {
-        accumulateRealNormsOutOfRange(observed, expected, std::abs(observed), std::abs(expected),
-                                      std::abs(observed - expected));
-        return;
-    }
-    m_sawNonFinite = true;
-    const bool matchedNaNs = m_options.equalNaNs && std::isnan(observed) && std::isnan(expected);
-    if (observed != expected && !matchedNaNs) m_differenceNorm.setInfinite();
 }
 
 void ComparisonAccumulator::accumulateUlpDistance(double distance) {
