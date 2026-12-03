@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "25a645a1-96ef-493e-b2b6-4e17f7609e4f",
+  "name": "hip_conv_dgrad_bias_dw_rdna dispatch",
+  "dispatch_symbol": "hipkernel.hip_conv_dgrad_bias_dw_rdna.dispatch"
+}

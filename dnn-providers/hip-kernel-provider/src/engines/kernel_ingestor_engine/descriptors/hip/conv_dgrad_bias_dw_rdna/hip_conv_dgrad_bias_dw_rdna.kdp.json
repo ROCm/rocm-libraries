@@ -1,0 +1,544 @@
+{
+  "version": "1.0",
+  "id": "caf15c2d-b5ce-4ba5-b902-9f0aeb776195",
+  "name": "hipkernel:hip_conv_dgrad_bias_dw_rdna",
+  "matchers": [
+    "b81efcc2-03b6-4cdd-a8aa-e209a0030044"
+  ],
+  "engine": "13bc803e-97fe-402a-b1bc-f31dd4298ea0",
+  "dispatch": "25a645a1-96ef-493e-b2b6-4e17f7609e4f",
+  "provenance": {
+    "specialization_contract": {
+      "schema_version": 1,
+      "consumers": [
+        {
+          "engine_id": "13bc803e-97fe-402a-b1bc-f31dd4298ea0",
+          "kmd_id": "ff0208d3-4f48-423f-bc6f-93e75529883f",
+          "metadata_fields": [],
+          "matcher_only_fields": [
+            "kernel_family",
+            "variant",
+            "dtype",
+            "layout",
+            "filter_w",
+            "stride"
+          ],
+          "bindings": {},
+          "vocabulary": {}
+        }
+      ]
+    }
+  },
+  "kernelDescriptors": [
+    {
+      "version": "1.0",
+      "id": "676f6118-eaaf-41dd-bc90-657a4700577f",
+      "name": "hip_conv_dgrad_bias_dw_rdna.f32_ncl_k12_s2",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_dw_rdna/kernels/ConvDgradDepthwise.cpp",
+        "entry": "ConvDgradDepthwise1d",
+        "build": {
+          "defines": {
+            "DW_DTYPE": 0,
+            "DW_K": 12,
+            "DW_S": 2,
+            "DW_TW": 1,
+            "DW_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_dw_direct",
+        "variant": "specialized",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "filter_w": 12,
+        "stride": 2
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "b554bd3a-8c22-42d4-bfee-08c6530108a9",
+      "name": "hip_conv_dgrad_bias_dw_rdna.f32_ncl_k29_s2",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_dw_rdna/kernels/ConvDgradDepthwise.cpp",
+        "entry": "ConvDgradDepthwise1d",
+        "build": {
+          "defines": {
+            "DW_DTYPE": 0,
+            "DW_K": 29,
+            "DW_S": 2,
+            "DW_TW": 1,
+            "DW_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_dw_direct",
+        "variant": "specialized",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "filter_w": 29,
+        "stride": 2
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "365cb7b3-d013-4d74-89c1-7e5657e15de3",
+      "name": "hip_conv_dgrad_bias_dw_rdna.f32_ncl_k43_s3",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_dw_rdna/kernels/ConvDgradDepthwise.cpp",
+        "entry": "ConvDgradDepthwise1d",
+        "build": {
+          "defines": {
+            "DW_DTYPE": 0,
+            "DW_K": 43,
+            "DW_S": 3,
+            "DW_TW": 1,
+            "DW_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_dw_direct",
+        "variant": "specialized",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "filter_w": 43,
+        "stride": 3
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "0ed2b6d8-b659-4bef-8d57-6a32272f1b14",
+      "name": "hip_conv_dgrad_bias_dw_rdna.f32_ncl_k7_s1",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_dw_rdna/kernels/ConvDgradDepthwise.cpp",
+        "entry": "ConvDgradDepthwise1d",
+        "build": {
+          "defines": {
+            "DW_DTYPE": 0,
+            "DW_K": 7,
+            "DW_S": 1,
+            "DW_TW": 1,
+            "DW_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_dw_direct",
+        "variant": "specialized",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "filter_w": 7,
+        "stride": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "bd4e698a-880c-4104-aa07-34cd7a8eb708",
+      "name": "hip_conv_dgrad_bias_dw_rdna.f32_ncx_generic",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_dw_rdna/kernels/ConvDgradDepthwise.cpp",
+        "entry": "ConvDgradDepthwise",
+        "build": {
+          "defines": {
+            "DW_GENERIC": 1,
+            "DW_DTYPE": 0,
+            "DW_CHANNELS_LAST": 0,
+            "DW_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_dw_direct",
+        "variant": "generic",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "filter_w": 0,
+        "stride": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "cf50c3c2-3fe4-4375-b957-7bf928fff0e6",
+      "name": "hip_conv_dgrad_bias_dw_rdna.f32_nxc_generic",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_dw_rdna/kernels/ConvDgradDepthwise.cpp",
+        "entry": "ConvDgradDepthwise",
+        "build": {
+          "defines": {
+            "DW_GENERIC": 1,
+            "DW_DTYPE": 0,
+            "DW_CHANNELS_LAST": 1,
+            "DW_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_dw_direct",
+        "variant": "generic",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "filter_w": 0,
+        "stride": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "4c85668d-9076-43a1-8810-791cab87f0a5",
+      "name": "hip_conv_dgrad_bias_dw_rdna.f16_ncl_k12_s2",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_dw_rdna/kernels/ConvDgradDepthwise.cpp",
+        "entry": "ConvDgradDepthwise1d",
+        "build": {
+          "defines": {
+            "DW_DTYPE": 1,
+            "DW_K": 12,
+            "DW_S": 2,
+            "DW_TW": 2,
+            "DW_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_dw_direct",
+        "variant": "specialized",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "filter_w": 12,
+        "stride": 2
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "a61e3908-e77b-44f3-800a-ba4e95b37b71",
+      "name": "hip_conv_dgrad_bias_dw_rdna.f16_ncl_k29_s2",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_dw_rdna/kernels/ConvDgradDepthwise.cpp",
+        "entry": "ConvDgradDepthwise1d",
+        "build": {
+          "defines": {
+            "DW_DTYPE": 1,
+            "DW_K": 29,
+            "DW_S": 2,
+            "DW_TW": 2,
+            "DW_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_dw_direct",
+        "variant": "specialized",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "filter_w": 29,
+        "stride": 2
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "8f09078b-7ac3-4032-a4db-09292a5ecc4c",
+      "name": "hip_conv_dgrad_bias_dw_rdna.f16_ncl_k43_s3",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_dw_rdna/kernels/ConvDgradDepthwise.cpp",
+        "entry": "ConvDgradDepthwise1d",
+        "build": {
+          "defines": {
+            "DW_DTYPE": 1,
+            "DW_K": 43,
+            "DW_S": 3,
+            "DW_TW": 2,
+            "DW_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_dw_direct",
+        "variant": "specialized",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "filter_w": 43,
+        "stride": 3
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "7e2a84be-ace1-45c7-8bcc-aaddf456eb60",
+      "name": "hip_conv_dgrad_bias_dw_rdna.f16_ncl_k7_s1",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_dw_rdna/kernels/ConvDgradDepthwise.cpp",
+        "entry": "ConvDgradDepthwise1d",
+        "build": {
+          "defines": {
+            "DW_DTYPE": 1,
+            "DW_K": 7,
+            "DW_S": 1,
+            "DW_TW": 2,
+            "DW_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_dw_direct",
+        "variant": "specialized",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "filter_w": 7,
+        "stride": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "9d84feb7-71f2-45e0-ae54-485a6d5d96b2",
+      "name": "hip_conv_dgrad_bias_dw_rdna.f16_ncx_generic",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_dw_rdna/kernels/ConvDgradDepthwise.cpp",
+        "entry": "ConvDgradDepthwise",
+        "build": {
+          "defines": {
+            "DW_GENERIC": 1,
+            "DW_DTYPE": 1,
+            "DW_CHANNELS_LAST": 0,
+            "DW_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_dw_direct",
+        "variant": "generic",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "filter_w": 0,
+        "stride": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "b6a24130-f5fe-47bc-ae13-ad4dec9c33b4",
+      "name": "hip_conv_dgrad_bias_dw_rdna.f16_nxc_generic",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_dw_rdna/kernels/ConvDgradDepthwise.cpp",
+        "entry": "ConvDgradDepthwise",
+        "build": {
+          "defines": {
+            "DW_GENERIC": 1,
+            "DW_DTYPE": 1,
+            "DW_CHANNELS_LAST": 1,
+            "DW_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_dw_direct",
+        "variant": "generic",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "filter_w": 0,
+        "stride": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "168daad9-c75d-4de4-abee-76dc03631102",
+      "name": "hip_conv_dgrad_bias_dw_rdna.bf16_ncl_k12_s2",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_dw_rdna/kernels/ConvDgradDepthwise.cpp",
+        "entry": "ConvDgradDepthwise1d",
+        "build": {
+          "defines": {
+            "DW_DTYPE": 2,
+            "DW_K": 12,
+            "DW_S": 2,
+            "DW_TW": 2,
+            "DW_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_dw_direct",
+        "variant": "specialized",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "filter_w": 12,
+        "stride": 2
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "3776fbea-5fb2-4203-8f92-a2997fa95425",
+      "name": "hip_conv_dgrad_bias_dw_rdna.bf16_ncl_k29_s2",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_dw_rdna/kernels/ConvDgradDepthwise.cpp",
+        "entry": "ConvDgradDepthwise1d",
+        "build": {
+          "defines": {
+            "DW_DTYPE": 2,
+            "DW_K": 29,
+            "DW_S": 2,
+            "DW_TW": 2,
+            "DW_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_dw_direct",
+        "variant": "specialized",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "filter_w": 29,
+        "stride": 2
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "83693e4e-e839-4234-aeaf-63d38d74d506",
+      "name": "hip_conv_dgrad_bias_dw_rdna.bf16_ncl_k43_s3",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_dw_rdna/kernels/ConvDgradDepthwise.cpp",
+        "entry": "ConvDgradDepthwise1d",
+        "build": {
+          "defines": {
+            "DW_DTYPE": 2,
+            "DW_K": 43,
+            "DW_S": 3,
+            "DW_TW": 2,
+            "DW_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_dw_direct",
+        "variant": "specialized",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "filter_w": 43,
+        "stride": 3
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "219242d1-adad-40e0-b707-7044bc2179af",
+      "name": "hip_conv_dgrad_bias_dw_rdna.bf16_ncl_k7_s1",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_dw_rdna/kernels/ConvDgradDepthwise.cpp",
+        "entry": "ConvDgradDepthwise1d",
+        "build": {
+          "defines": {
+            "DW_DTYPE": 2,
+            "DW_K": 7,
+            "DW_S": 1,
+            "DW_TW": 2,
+            "DW_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_dw_direct",
+        "variant": "specialized",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "filter_w": 7,
+        "stride": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "87707e4d-1a60-447a-8e5b-afe2906ae158",
+      "name": "hip_conv_dgrad_bias_dw_rdna.bf16_ncx_generic",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_dw_rdna/kernels/ConvDgradDepthwise.cpp",
+        "entry": "ConvDgradDepthwise",
+        "build": {
+          "defines": {
+            "DW_GENERIC": 1,
+            "DW_DTYPE": 2,
+            "DW_CHANNELS_LAST": 0,
+            "DW_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_dw_direct",
+        "variant": "generic",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "filter_w": 0,
+        "stride": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "1f478c6e-1904-40ec-bc9b-cd70372740bb",
+      "name": "hip_conv_dgrad_bias_dw_rdna.bf16_nxc_generic",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_dw_rdna/kernels/ConvDgradDepthwise.cpp",
+        "entry": "ConvDgradDepthwise",
+        "build": {
+          "defines": {
+            "DW_GENERIC": 1,
+            "DW_DTYPE": 2,
+            "DW_CHANNELS_LAST": 1,
+            "DW_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_dw_direct",
+        "variant": "generic",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "filter_w": 0,
+        "stride": 0
+      },
+      "priority": 0
+    }
+  ],
+  "arch": [
+    "gfx1100",
+    "gfx1101",
+    "gfx1102",
+    "gfx1103",
+    "gfx1150",
+    "gfx1151",
+    "gfx1152",
+    "gfx1153",
+    "gfx1200",
+    "gfx1201"
+  ]
+}
