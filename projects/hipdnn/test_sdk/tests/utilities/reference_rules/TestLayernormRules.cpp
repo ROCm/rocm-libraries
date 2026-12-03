@@ -24,17 +24,17 @@ namespace
 // other fp8 families, BOOLEAN and UNSET.
 const std::vector<DataType>& probedTypes()
 {
-    static const std::vector<DataType> types = {DataType::UNSET,
-                                                DataType::FLOAT,
-                                                DataType::HALF,
-                                                DataType::BFLOAT16,
-                                                DataType::DOUBLE,
-                                                DataType::INT8,
-                                                DataType::INT32,
-                                                DataType::FP8_E4M3,
-                                                DataType::FP8_E5M2_FNUZ,
-                                                DataType::BOOLEAN};
-    return types;
+    static const std::vector<DataType> s_types = {DataType::UNSET,
+                                                  DataType::FLOAT,
+                                                  DataType::HALF,
+                                                  DataType::BFLOAT16,
+                                                  DataType::DOUBLE,
+                                                  DataType::INT8,
+                                                  DataType::INT32,
+                                                  DataType::FP8_E4M3,
+                                                  DataType::FP8_E5M2_FNUZ,
+                                                  DataType::BOOLEAN};
+    return s_types;
 }
 
 // The reference family, written out here and not taken from the rule under test.
@@ -103,9 +103,9 @@ TEST(TestLayernormRules, FwdAcceptsExactlyTheReferenceSet)
 // The old reference lists: every tuple either executor accepted before the rule is still accepted.
 TEST(TestLayernormRules, FwdKeepsEveryPreviouslyAcceptedCombination)
 {
-    const DataType F = DataType::FLOAT;
-    const DataType H = DataType::HALF;
-    const DataType B = DataType::BFLOAT16;
+    constexpr DataType F = DataType::FLOAT;
+    constexpr DataType H = DataType::HALF;
+    constexpr DataType B = DataType::BFLOAT16;
     // x, scale/bias, statistics, y, compute
     const std::vector<std::vector<DataType>> previous = {{F, F, F, F, F},
                                                          {H, F, F, H, F},
@@ -131,8 +131,8 @@ TEST(TestLayernormRules, FwdKeepsEveryPreviouslyAcceptedCombination)
 
 TEST(TestLayernormRules, FwdScaleAndBiasShareOneTypeAndStatisticsShareOne)
 {
-    const DataType F = DataType::FLOAT;
-    const DataType H = DataType::HALF;
+    constexpr DataType F = DataType::FLOAT;
+    constexpr DataType H = DataType::HALF;
     EXPECT_TRUE(acceptsLayernormFwd({F, F, F, F, F, F, F}));
     EXPECT_FALSE(acceptsLayernormFwd({F, F, H, F, F, F, F})) << "bias differs from scale";
     EXPECT_FALSE(acceptsLayernormFwd({F, F, F, F, F, H, F})) << "inv variance differs from mean";
@@ -219,10 +219,10 @@ TEST(TestLayernormRules, FwdDataTypesRejectsAnotherOperation)
 
 TEST(TestLayernormRules, ResolveFwdStatisticsDefaults)
 {
-    const DataType F = DataType::FLOAT;
-    const DataType H = DataType::HALF;
-    const DataType B = DataType::BFLOAT16;
-    const DataType U = DataType::UNSET;
+    constexpr DataType F = DataType::FLOAT;
+    constexpr DataType H = DataType::HALF;
+    constexpr DataType B = DataType::BFLOAT16;
+    constexpr DataType U = DataType::UNSET;
 
     // Neither statistic: x's type
     auto resolved = resolveLayernormFwdDataTypes({B, F, F, B, U, U, F});
@@ -291,9 +291,9 @@ TEST(TestLayernormRules, BwdAcceptsExactlyTheReferenceSet)
 // Every tuple either executor accepted before the rule is still accepted.
 TEST(TestLayernormRules, BwdKeepsEveryPreviouslyAcceptedCombination)
 {
-    const DataType F = DataType::FLOAT;
-    const DataType H = DataType::HALF;
-    const DataType B = DataType::BFLOAT16;
+    constexpr DataType F = DataType::FLOAT;
+    constexpr DataType H = DataType::HALF;
+    constexpr DataType B = DataType::BFLOAT16;
     // dy, scale/bias, statistics, dx (x has the same type), compute
     const std::vector<std::vector<DataType>> previous = {{F, F, F, F, F},
                                                          {H, F, F, H, F},
@@ -322,9 +322,9 @@ TEST(TestLayernormRules, BwdKeepsEveryPreviouslyAcceptedCombination)
 // and dx typed differently from x.
 TEST(TestLayernormRules, BwdAcceptsMixedPrecision)
 {
-    const DataType F = DataType::FLOAT;
-    const DataType H = DataType::HALF;
-    const DataType B = DataType::BFLOAT16;
+    constexpr DataType F = DataType::FLOAT;
+    constexpr DataType H = DataType::HALF;
+    constexpr DataType B = DataType::BFLOAT16;
     // dy, x, scale, dx, dscale, dbias, mean, inv variance, compute
     EXPECT_TRUE(acceptsLayernormBwd({H, H, F, H, F, F, F, F, F}));
     EXPECT_TRUE(acceptsLayernormBwd({B, B, F, B, F, F, F, F, F}));
@@ -335,8 +335,8 @@ TEST(TestLayernormRules, BwdAcceptsMixedPrecision)
 
 TEST(TestLayernormRules, BwdScaleGradientsShareScalesTypeAndStatisticsShareOne)
 {
-    const DataType F = DataType::FLOAT;
-    const DataType H = DataType::HALF;
+    constexpr DataType F = DataType::FLOAT;
+    constexpr DataType H = DataType::HALF;
     EXPECT_TRUE(acceptsLayernormBwd({F, F, F, F, F, F, F, F, F}));
     EXPECT_FALSE(acceptsLayernormBwd({F, F, F, F, H, F, F, F, F})) << "dscale differs from scale";
     EXPECT_FALSE(acceptsLayernormBwd({F, F, F, F, F, H, F, F, F})) << "dbias differs from scale";

@@ -38,10 +38,10 @@ namespace
 {
 
 constexpr DataType UNSET = DataType::UNSET;
-constexpr DataType FLOAT = DataType::FLOAT;
-constexpr DataType HALF = DataType::HALF;
-constexpr DataType BFLOAT = DataType::BFLOAT16;
-constexpr DataType DOUBLE = DataType::DOUBLE;
+constexpr DataType FP32 = DataType::FLOAT;
+constexpr DataType FP16 = DataType::HALF;
+constexpr DataType BF16 = DataType::BFLOAT16;
+constexpr DataType FP64 = DataType::DOUBLE;
 constexpr DataType E4M3 = DataType::FP8_E4M3;
 constexpr DataType E5M2 = DataType::FP8_E5M2;
 
@@ -149,7 +149,7 @@ flatbuffers::FlatBufferBuilder inferenceVarianceGraph(DataType x,
     addChannel(builder, tensors, shape, 4, "scale", scaleBias);
     addChannel(builder, tensors, shape, 5, "bias", scaleBias);
     addIo(builder, tensors, shape, VAR_Y, "y", y);
-    tensors.push_back(createScalarTensorAttributes(builder, 7, 1.0e-5, FLOAT, "epsilon"));
+    tensors.push_back(createScalarTensorAttributes(builder, 7, 1.0e-5, FP32, "epsilon"));
     const auto attributes
         = CreateBatchnormInferenceAttributesVarianceExt(builder, 1, 2, 3, 4, 5, 6, 7);
     return finishGraph(std::move(builder),
@@ -183,9 +183,9 @@ flatbuffers::FlatBufferBuilder trainGraph(DataType x,
     addIo(builder, tensors, shape, 1, "x", x);
     addChannel(builder, tensors, shape, 2, "scale", scaleBias);
     addChannel(builder, tensors, shape, 3, "bias", scaleBias);
-    tensors.push_back(createScalarTensorAttributes(builder, 4, 1.0e-5, FLOAT, "epsilon"));
+    tensors.push_back(createScalarTensorAttributes(builder, 4, 1.0e-5, FP32, "epsilon"));
     addIo(builder, tensors, shape, TRAIN_Y, "y", y);
-    tensors.push_back(createScalarTensorAttributes(builder, 6, 0.1, FLOAT, "momentum"));
+    tensors.push_back(createScalarTensorAttributes(builder, 6, 0.1, FP32, "momentum"));
     flatbuffers::Optional<int64_t> mean = flatbuffers::nullopt;
     flatbuffers::Optional<int64_t> invVariance = flatbuffers::nullopt;
     flatbuffers::Optional<int64_t> prevMean = flatbuffers::nullopt;
@@ -282,10 +282,10 @@ flatbuffers::FlatBufferBuilder backwardGraph(DataType dy,
 // thousands of combinations.
 // ---------------------------------------------------------------------------------------------
 
-const std::vector<DataType> DATA_PROBE = {FLOAT, HALF, BFLOAT, E5M2, DOUBLE, DataType::INT8};
-const std::vector<DataType> SMALL_DATA_PROBE = {FLOAT, BFLOAT, E4M3, DataType::INT8};
-const std::vector<DataType> PARAMETER_PROBE = {FLOAT, HALF, BFLOAT, DOUBLE, DataType::INT8};
-const std::vector<DataType> COMPUTE_PROBE = {FLOAT, DOUBLE, HALF, BFLOAT, DataType::INT32};
+const std::vector<DataType> DATA_PROBE = {FP32, FP16, BF16, E5M2, FP64, DataType::INT8};
+const std::vector<DataType> SMALL_DATA_PROBE = {FP32, BF16, E4M3, DataType::INT8};
+const std::vector<DataType> PARAMETER_PROBE = {FP32, FP16, BF16, FP64, DataType::INT8};
+const std::vector<DataType> COMPUTE_PROBE = {FP32, FP64, FP16, BF16, DataType::INT32};
 
 const Shape PROBE_SHAPE = makeShape({2, 3, 4, 4}, TensorLayout::NCHW);
 
@@ -318,7 +318,7 @@ TEST(TestGpuBatchnormDataTypeParity, InferenceVarianceBothExecutorsFollowRule)
         },
         [](const TypeCombo& c) {
             return acceptsBatchnormInferenceVariance(
-                {c[0], c[1], c[1], c[2], c[2], FLOAT, c[3], c[4]});
+                {c[0], c[1], c[1], c[2], c[2], FP32, c[3], c[4]});
         });
     EXPECT_GT(accepted, 0U);
 }
@@ -333,7 +333,7 @@ TEST(TestGpuBatchnormDataTypeParity, TrainBothExecutorsFollowRule)
         },
         [](const TypeCombo& c) {
             return acceptsBatchnormTrain(
-                {c[0], c[1], c[1], FLOAT, c[3], c[2], c[2], FLOAT, c[2], c[2], c[2], c[2], c[4]});
+                {c[0], c[1], c[1], FP32, c[3], c[2], c[2], FP32, c[2], c[2], c[2], c[2], c[4]});
         });
     EXPECT_GT(accepted, 0U);
 }
@@ -350,11 +350,11 @@ TEST(TestGpuBatchnormDataTypeParity, TrainWithoutStatisticsBothExecutorsFollowRu
             return acceptsBatchnormTrain({c[0],
                                           c[1],
                                           c[1],
-                                          FLOAT,
+                                          FP32,
                                           c[2],
                                           UNSET,
                                           UNSET,
-                                          FLOAT,
+                                          FP32,
                                           UNSET,
                                           UNSET,
                                           UNSET,
@@ -433,7 +433,7 @@ double epsilonOf(DataType type)
 // arithmetic), so it counts sixteen times.
 AgreementOptions optionsFor(std::initializer_list<DataType> outputTypes, DataType compute)
 {
-    const bool lowPrecisionCompute = compute == HALF || compute == BFLOAT;
+    const bool lowPrecisionCompute = compute == FP16 || compute == BF16;
     double epsilon = epsilonOf(compute) * (lowPrecisionCompute ? 16.0 : 1.0);
     for(const auto type : outputTypes)
     {
@@ -454,15 +454,15 @@ struct InferenceCase
 
 std::vector<InferenceCase> inferenceCases()
 {
-    return {{FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, false},
-            {HALF, FLOAT, FLOAT, HALF, FLOAT, true},
-            {BFLOAT, HALF, HALF, BFLOAT, FLOAT, false},
-            {E4M3, FLOAT, FLOAT, HALF, FLOAT, false},
-            {FLOAT, FLOAT, FLOAT, E5M2, FLOAT, true},
-            {HALF, HALF, HALF, HALF, HALF, false},
-            {BFLOAT, BFLOAT, BFLOAT, BFLOAT, BFLOAT, true},
-            {FLOAT, FLOAT, FLOAT, FLOAT, DOUBLE, false},
-            {HALF, FLOAT, FLOAT, FLOAT, DOUBLE, true}};
+    return {{FP32, FP32, FP32, FP32, FP32, false},
+            {FP16, FP32, FP32, FP16, FP32, true},
+            {BF16, FP16, FP16, BF16, FP32, false},
+            {E4M3, FP32, FP32, FP16, FP32, false},
+            {FP32, FP32, FP32, E5M2, FP32, true},
+            {FP16, FP16, FP16, FP16, FP16, false},
+            {BF16, BF16, BF16, BF16, BF16, true},
+            {FP32, FP32, FP32, FP32, FP64, false},
+            {FP16, FP32, FP32, FP32, FP64, true}};
 }
 
 Shape agreementShape(bool channelsLast)
@@ -514,16 +514,16 @@ struct TrainCase
 
 std::vector<TrainCase> trainCases()
 {
-    return {{FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, false, true},
-            {HALF, FLOAT, FLOAT, HALF, FLOAT, true, true},
-            {BFLOAT, FLOAT, FLOAT, BFLOAT, FLOAT, false, true},
-            {FLOAT, HALF, HALF, FLOAT, FLOAT, true, true},
-            {E4M3, FLOAT, FLOAT, FLOAT, FLOAT, false, true},
-            {FLOAT, FLOAT, FLOAT, E5M2, FLOAT, true, true},
-            {HALF, HALF, HALF, HALF, HALF, false, true},
-            {BFLOAT, BFLOAT, BFLOAT, BFLOAT, BFLOAT, true, true},
-            {FLOAT, FLOAT, FLOAT, FLOAT, DOUBLE, false, true},
-            {HALF, FLOAT, FLOAT, HALF, FLOAT, false, false}};
+    return {{FP32, FP32, FP32, FP32, FP32, false, true},
+            {FP16, FP32, FP32, FP16, FP32, true, true},
+            {BF16, FP32, FP32, BF16, FP32, false, true},
+            {FP32, FP16, FP16, FP32, FP32, true, true},
+            {E4M3, FP32, FP32, FP32, FP32, false, true},
+            {FP32, FP32, FP32, E5M2, FP32, true, true},
+            {FP16, FP16, FP16, FP16, FP16, false, true},
+            {BF16, BF16, BF16, BF16, BF16, true, true},
+            {FP32, FP32, FP32, FP32, FP64, false, true},
+            {FP16, FP32, FP32, FP16, FP32, false, false}};
 }
 
 } // namespace
@@ -563,16 +563,16 @@ struct BackwardCase
 
 std::vector<BackwardCase> backwardCases()
 {
-    return {{FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, false, true},
-            {HALF, HALF, FLOAT, FLOAT, HALF, FLOAT, true, true},
-            {FLOAT, BFLOAT, FLOAT, FLOAT, BFLOAT, FLOAT, false, true},
-            {E4M3, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, true, true},
-            {FLOAT, FLOAT, HALF, HALF, E5M2, FLOAT, false, true},
-            {HALF, HALF, HALF, HALF, HALF, HALF, true, true},
-            {BFLOAT, BFLOAT, BFLOAT, BFLOAT, BFLOAT, BFLOAT, false, true},
-            {FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, DOUBLE, true, true},
-            {FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, false, false},
-            {HALF, HALF, FLOAT, FLOAT, HALF, FLOAT, true, false}};
+    return {{FP32, FP32, FP32, FP32, FP32, FP32, false, true},
+            {FP16, FP16, FP32, FP32, FP16, FP32, true, true},
+            {FP32, BF16, FP32, FP32, BF16, FP32, false, true},
+            {E4M3, FP32, FP32, FP32, FP32, FP32, true, true},
+            {FP32, FP32, FP16, FP16, E5M2, FP32, false, true},
+            {FP16, FP16, FP16, FP16, FP16, FP16, true, true},
+            {BF16, BF16, BF16, BF16, BF16, BF16, false, true},
+            {FP32, FP32, FP32, FP32, FP32, FP64, true, true},
+            {FP32, FP32, FP32, FP32, FP32, FP32, false, false},
+            {FP16, FP16, FP32, FP32, FP16, FP32, true, false}};
 }
 
 } // namespace

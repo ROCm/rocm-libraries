@@ -131,7 +131,7 @@ TEST_F(TestMatmulPlan, ExecutePlanConvertsOperandsAndOutput)
 
     const unsigned int seed = getGlobalTestSeed();
     MatmulTensorBundle<half> planTensorBundle(aDims, bDims, cDims, false, false, seed);
-    MatmulTensorBundle<half> directTensorBundle(aDims, bDims, cDims, false, false, seed);
+    const MatmulTensorBundle<half> directTensorBundle(aDims, bDims, cDims, false, false, seed);
     Tensor<float> planOutput(cDims);
     Tensor<float> directOutput(cDims);
 

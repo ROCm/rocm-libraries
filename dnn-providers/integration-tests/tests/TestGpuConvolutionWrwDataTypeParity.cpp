@@ -26,16 +26,16 @@ namespace
 // UNSET. The rule test covers every enumerator.
 const std::vector<DataType>& probedTypes()
 {
-    static const std::vector<DataType> types = {DataType::UNSET,
-                                                DataType::FLOAT,
-                                                DataType::HALF,
-                                                DataType::BFLOAT16,
-                                                DataType::DOUBLE,
-                                                DataType::INT8,
-                                                DataType::FP8_E4M3,
-                                                DataType::FP8_E5M2_FNUZ,
-                                                DataType::BOOLEAN};
-    return types;
+    static const std::vector<DataType> s_types = {DataType::UNSET,
+                                                  DataType::FLOAT,
+                                                  DataType::HALF,
+                                                  DataType::BFLOAT16,
+                                                  DataType::DOUBLE,
+                                                  DataType::INT8,
+                                                  DataType::FP8_E4M3,
+                                                  DataType::FP8_E5M2_FNUZ,
+                                                  DataType::BOOLEAN};
+    return s_types;
 }
 
 } // namespace

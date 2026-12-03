@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <set>
 #include <stdexcept>
 #include <tuple>
@@ -47,14 +48,14 @@ std::set<TypeTuple> acceptedReductionTuples()
 // storage types, with FLOAT, DOUBLE, HALF or BFLOAT16 compute.
 TEST(TestReductionRules, AcceptsExactlyTheReferenceSet)
 {
-    const DataType storage[] = {DataType::FLOAT,
+    const std::array storage = {DataType::FLOAT,
                                 DataType::HALF,
                                 DataType::BFLOAT16,
                                 DataType::FP8_E4M3,
                                 DataType::FP8_E5M2,
                                 DataType::FP8_E4M3_FNUZ,
                                 DataType::FP8_E5M2_FNUZ};
-    const DataType compute[]
+    const std::array compute
         = {DataType::FLOAT, DataType::DOUBLE, DataType::HALF, DataType::BFLOAT16};
     std::set<TypeTuple> expected;
     for(const auto x : storage)
@@ -76,7 +77,7 @@ TEST(TestReductionRules, AcceptsExactlyTheReferenceSet)
 // with DOUBLE compute).
 TEST(TestReductionRules, KeepsEveryCombinationTheReferencesAcceptedBefore)
 {
-    const DataType storage[] = {DataType::FLOAT, DataType::HALF, DataType::BFLOAT16};
+    const std::array storage = {DataType::FLOAT, DataType::HALF, DataType::BFLOAT16};
     for(const auto x : storage)
     {
         for(const auto y : storage)

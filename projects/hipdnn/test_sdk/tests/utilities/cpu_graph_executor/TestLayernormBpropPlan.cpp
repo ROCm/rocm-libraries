@@ -882,7 +882,7 @@ TYPED_TEST(LayernormBpropPlanMixedTyped, ExecutePlanMatchesTypedReference)
         directTensorBundle.getTensor(attributes.dbias_tensor_uid()).rawHostData());
 
     // The epsilon the graph bakes is a float
-    const double epsilon = static_cast<double>(static_cast<float>(LAYERNORM_DEFAULT_EPSILON));
+    const auto epsilon = static_cast<double>(static_cast<float>(LAYERNORM_DEFAULT_EPSILON));
     CpuFpReferenceLayernorm::bprop<DyType, ScaleBiasType, DxType, StatsType, ComputeType>(
         *shallowDyTensor,
         *shallowXTensor,

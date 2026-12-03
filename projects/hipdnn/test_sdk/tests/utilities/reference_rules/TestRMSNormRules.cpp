@@ -24,17 +24,17 @@ namespace
 // other fp8 families, BOOLEAN and UNSET.
 const std::vector<DataType>& probedTypes()
 {
-    static const std::vector<DataType> types = {DataType::UNSET,
-                                                DataType::FLOAT,
-                                                DataType::HALF,
-                                                DataType::BFLOAT16,
-                                                DataType::DOUBLE,
-                                                DataType::INT8,
-                                                DataType::INT32,
-                                                DataType::FP8_E4M3,
-                                                DataType::FP8_E5M2_FNUZ,
-                                                DataType::BOOLEAN};
-    return types;
+    static const std::vector<DataType> s_types = {DataType::UNSET,
+                                                  DataType::FLOAT,
+                                                  DataType::HALF,
+                                                  DataType::BFLOAT16,
+                                                  DataType::DOUBLE,
+                                                  DataType::INT8,
+                                                  DataType::INT32,
+                                                  DataType::FP8_E4M3,
+                                                  DataType::FP8_E5M2_FNUZ,
+                                                  DataType::BOOLEAN};
+    return s_types;
 }
 
 // The reference family, written out here and not taken from the rule under test.
@@ -96,23 +96,23 @@ TEST(TestRMSNormRules, FwdAcceptsExactlyTheReferenceSet)
 // CPU alone accepted with HALF or BFLOAT16 compute.
 TEST(TestRMSNormRules, FwdKeepsEveryPreviouslyAcceptedCombination)
 {
-    const DataType F = DataType::FLOAT;
-    const DataType H = DataType::HALF;
-    const DataType B = DataType::BFLOAT16;
+    constexpr DataType FP32 = DataType::FLOAT;
+    constexpr DataType FP16 = DataType::HALF;
+    constexpr DataType BF16 = DataType::BFLOAT16;
     // x, scale, y, compute
-    const std::vector<std::vector<DataType>> previous = {{F, F, F, F},
-                                                         {H, F, H, F},
-                                                         {B, F, B, F},
-                                                         {H, F, F, F},
-                                                         {B, F, F, F},
-                                                         {H, H, H, H},
-                                                         {B, B, B, B},
-                                                         {H, H, F, H},
-                                                         {B, B, F, B},
-                                                         {H, H, H, F},
-                                                         {B, B, B, F},
-                                                         {H, H, F, F},
-                                                         {B, B, F, F}};
+    const std::vector<std::vector<DataType>> previous = {{FP32, FP32, FP32, FP32},
+                                                         {FP16, FP32, FP16, FP32},
+                                                         {BF16, FP32, BF16, FP32},
+                                                         {FP16, FP32, FP32, FP32},
+                                                         {BF16, FP32, FP32, FP32},
+                                                         {FP16, FP16, FP16, FP16},
+                                                         {BF16, BF16, BF16, BF16},
+                                                         {FP16, FP16, FP32, FP16},
+                                                         {BF16, BF16, FP32, BF16},
+                                                         {FP16, FP16, FP16, FP32},
+                                                         {BF16, BF16, BF16, FP32},
+                                                         {FP16, FP16, FP32, FP32},
+                                                         {BF16, BF16, FP32, FP32}};
     for(const auto& t : previous)
     {
         EXPECT_TRUE(acceptsRMSNormFwd({t[0], t[1], t[1], t[2], t[3], t[3]}))
@@ -122,13 +122,15 @@ TEST(TestRMSNormRules, FwdKeepsEveryPreviouslyAcceptedCombination)
 
 TEST(TestRMSNormRules, FwdBiasSharesScalesTypeAndInverseRmsIsTheComputeType)
 {
-    const DataType F = DataType::FLOAT;
-    const DataType H = DataType::HALF;
-    EXPECT_TRUE(acceptsRMSNormFwd({F, F, F, F, F, F}));
-    EXPECT_FALSE(acceptsRMSNormFwd({F, F, H, F, F, F})) << "bias differs from scale";
-    EXPECT_FALSE(acceptsRMSNormFwd({F, F, F, F, H, F})) << "inverse RMS differs from compute";
-    EXPECT_TRUE(acceptsRMSNormFwd({H, H, H, H, H, H}));
-    EXPECT_TRUE(acceptsRMSNormFwd({F, F, F, F, DataType::DOUBLE, DataType::DOUBLE}));
+    constexpr DataType FP32 = DataType::FLOAT;
+    constexpr DataType FP16 = DataType::HALF;
+    EXPECT_TRUE(acceptsRMSNormFwd({FP32, FP32, FP32, FP32, FP32, FP32}));
+    EXPECT_FALSE(acceptsRMSNormFwd({FP32, FP32, FP16, FP32, FP32, FP32}))
+        << "bias differs from scale";
+    EXPECT_FALSE(acceptsRMSNormFwd({FP32, FP32, FP32, FP32, FP16, FP32}))
+        << "inverse RMS differs from compute";
+    EXPECT_TRUE(acceptsRMSNormFwd({FP16, FP16, FP16, FP16, FP16, FP16}));
+    EXPECT_TRUE(acceptsRMSNormFwd({FP32, FP32, FP32, FP32, DataType::DOUBLE, DataType::DOUBLE}));
 }
 
 TEST(TestRMSNormRules, FwdDataTypesReadsEveryRole)
@@ -159,21 +161,21 @@ TEST(TestRMSNormRules, FwdDataTypesReadsEveryRole)
 
 TEST(TestRMSNormRules, ResolveFwdAbsentTensorsTakeTheirDefaults)
 {
-    const DataType F = DataType::FLOAT;
-    const DataType H = DataType::HALF;
-    const DataType U = DataType::UNSET;
+    constexpr DataType FP32 = DataType::FLOAT;
+    constexpr DataType FP16 = DataType::HALF;
+    constexpr DataType NONE = DataType::UNSET;
 
     // No bias: the scale's type; no inverse RMS: the compute type
-    auto resolved = resolveRMSNormFwdDataTypes({H, F, U, H, U, H});
-    EXPECT_EQ(resolved.bias, F);
-    EXPECT_EQ(resolved.invRms, H);
+    auto resolved = resolveRMSNormFwdDataTypes({FP16, FP32, NONE, FP16, NONE, FP16});
+    EXPECT_EQ(resolved.bias, FP32);
+    EXPECT_EQ(resolved.invRms, FP16);
     EXPECT_TRUE(acceptsRMSNormFwd(resolved));
 
     // Present ones are left alone
-    resolved = resolveRMSNormFwdDataTypes({H, F, F, H, F, F});
-    EXPECT_EQ(resolved.bias, F);
-    EXPECT_EQ(resolved.invRms, F);
-    EXPECT_EQ(resolved.x, H);
+    resolved = resolveRMSNormFwdDataTypes({FP16, FP32, FP32, FP16, FP32, FP32});
+    EXPECT_EQ(resolved.bias, FP32);
+    EXPECT_EQ(resolved.invRms, FP32);
+    EXPECT_EQ(resolved.x, FP16);
 }
 
 TEST(TestRMSNormRules, FwdDataTypesRejectsAnotherOperation)
@@ -224,23 +226,23 @@ TEST(TestRMSNormRules, BwdAcceptsExactlyTheReferenceSet)
 // CPU alone accepted with HALF or BFLOAT16 compute.
 TEST(TestRMSNormRules, BwdKeepsEveryPreviouslyAcceptedCombination)
 {
-    const DataType F = DataType::FLOAT;
-    const DataType H = DataType::HALF;
-    const DataType B = DataType::BFLOAT16;
+    constexpr DataType FP32 = DataType::FLOAT;
+    constexpr DataType FP16 = DataType::HALF;
+    constexpr DataType BF16 = DataType::BFLOAT16;
     // dy, x, scale, dx, compute
-    const std::vector<std::vector<DataType>> previous = {{F, F, F, F, F},
-                                                         {H, H, H, H, H},
-                                                         {B, B, B, B, B},
-                                                         {F, H, H, H, H},
-                                                         {F, B, B, B, B},
-                                                         {H, F, F, F, F},
-                                                         {B, F, F, F, F},
-                                                         {H, H, F, H, F},
-                                                         {B, B, F, B, F},
-                                                         {B, B, B, B, F},
-                                                         {H, H, H, H, F},
-                                                         {F, H, F, H, F},
-                                                         {F, B, F, B, F}};
+    const std::vector<std::vector<DataType>> previous = {{FP32, FP32, FP32, FP32, FP32},
+                                                         {FP16, FP16, FP16, FP16, FP16},
+                                                         {BF16, BF16, BF16, BF16, BF16},
+                                                         {FP32, FP16, FP16, FP16, FP16},
+                                                         {FP32, BF16, BF16, BF16, BF16},
+                                                         {FP16, FP32, FP32, FP32, FP32},
+                                                         {BF16, FP32, FP32, FP32, FP32},
+                                                         {FP16, FP16, FP32, FP16, FP32},
+                                                         {BF16, BF16, FP32, BF16, FP32},
+                                                         {BF16, BF16, BF16, BF16, FP32},
+                                                         {FP16, FP16, FP16, FP16, FP32},
+                                                         {FP32, FP16, FP32, FP16, FP32},
+                                                         {FP32, BF16, FP32, BF16, FP32}};
     for(const auto& t : previous)
     {
         EXPECT_TRUE(acceptsRMSNormBwd({t[0], t[1], t[2], t[4], t[3], t[2], t[2], t[4]}))
@@ -251,12 +253,15 @@ TEST(TestRMSNormRules, BwdKeepsEveryPreviouslyAcceptedCombination)
 
 TEST(TestRMSNormRules, BwdScaleGradientsShareScalesTypeAndInverseRmsIsTheComputeType)
 {
-    const DataType F = DataType::FLOAT;
-    const DataType H = DataType::HALF;
-    EXPECT_TRUE(acceptsRMSNormBwd({F, F, F, F, F, F, F, F}));
-    EXPECT_FALSE(acceptsRMSNormBwd({F, F, F, F, F, H, F, F})) << "dscale differs from scale";
-    EXPECT_FALSE(acceptsRMSNormBwd({F, F, F, F, F, F, H, F})) << "dbias differs from scale";
-    EXPECT_FALSE(acceptsRMSNormBwd({F, F, F, H, F, F, F, F})) << "inverse RMS differs from compute";
+    constexpr DataType FP32 = DataType::FLOAT;
+    constexpr DataType FP16 = DataType::HALF;
+    EXPECT_TRUE(acceptsRMSNormBwd({FP32, FP32, FP32, FP32, FP32, FP32, FP32, FP32}));
+    EXPECT_FALSE(acceptsRMSNormBwd({FP32, FP32, FP32, FP32, FP32, FP16, FP32, FP32}))
+        << "dscale differs from scale";
+    EXPECT_FALSE(acceptsRMSNormBwd({FP32, FP32, FP32, FP32, FP32, FP32, FP16, FP32}))
+        << "dbias differs from scale";
+    EXPECT_FALSE(acceptsRMSNormBwd({FP32, FP32, FP32, FP16, FP32, FP32, FP32, FP32}))
+        << "inverse RMS differs from compute";
 }
 
 TEST(TestRMSNormRules, BwdDataTypesReadsEveryRole)
@@ -286,17 +291,17 @@ TEST(TestRMSNormRules, BwdDataTypesReadsEveryRole)
 
 TEST(TestRMSNormRules, ResolveBwdAbsentDbiasTakesScalesType)
 {
-    const DataType F = DataType::FLOAT;
-    const DataType H = DataType::HALF;
-    const DataType U = DataType::UNSET;
+    constexpr DataType FP32 = DataType::FLOAT;
+    constexpr DataType FP16 = DataType::HALF;
+    constexpr DataType NONE = DataType::UNSET;
 
-    auto resolved = resolveRMSNormBwdDataTypes({H, H, F, F, H, F, U, F});
-    EXPECT_EQ(resolved.dbias, F);
+    auto resolved = resolveRMSNormBwdDataTypes({FP16, FP16, FP32, FP32, FP16, FP32, NONE, FP32});
+    EXPECT_EQ(resolved.dbias, FP32);
     EXPECT_TRUE(acceptsRMSNormBwd(resolved));
 
-    resolved = resolveRMSNormBwdDataTypes({H, H, F, F, H, F, F, F});
-    EXPECT_EQ(resolved.dbias, F);
-    EXPECT_EQ(resolved.dy, H);
+    resolved = resolveRMSNormBwdDataTypes({FP16, FP16, FP32, FP32, FP16, FP32, FP32, FP32});
+    EXPECT_EQ(resolved.dbias, FP32);
+    EXPECT_EQ(resolved.dy, FP16);
 }
 
 TEST(TestRMSNormRules, BwdDataTypesRejectsAnotherOperation)

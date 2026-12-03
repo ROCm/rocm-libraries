@@ -126,7 +126,7 @@ struct GpuReferenceGraphExecutor::Impl
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
-            tensorMap)
+            tensorMap) const
     {
         try
         {
@@ -140,7 +140,7 @@ struct GpuReferenceGraphExecutor::Impl
         }
     }
 
-    bool isApplicableAsIs(void* graphBuffer, size_t size)
+    bool isApplicableAsIs(void* graphBuffer, size_t size) const
     {
         const auto graphWrap
             = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
@@ -159,7 +159,7 @@ struct GpuReferenceGraphExecutor::Impl
 
     // A ragged SDPA graph no plan accepts as is runs as its dense padded equivalent
     // (RaggedSdpaDensify.hpp), as in the CPU executor.
-    bool isApplicable(void* graphBuffer, size_t size)
+    bool isApplicable(void* graphBuffer, size_t size) const
     {
         if(isApplicableAsIs(graphBuffer, size))
         {
@@ -171,7 +171,7 @@ struct GpuReferenceGraphExecutor::Impl
 
     void execute(void* graphBuffer,
                  size_t size,
-                 const std::unordered_map<int64_t, void*>& variantPack)
+                 const std::unordered_map<int64_t, void*>& variantPack) const
     {
         if(!isApplicableAsIs(graphBuffer, size))
         {
@@ -187,7 +187,7 @@ struct GpuReferenceGraphExecutor::Impl
 
     void executeAsIs(void* graphBuffer,
                      size_t size,
-                     const std::unordered_map<int64_t, void*>& variantPack)
+                     const std::unordered_map<int64_t, void*>& variantPack) const
     {
         const auto graphWrap
             = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
@@ -218,7 +218,7 @@ struct GpuReferenceGraphExecutor::Impl
     // tokens are kept) and uploaded. Live lengths come from seq_len where the graph has it, else
     // from the offset blocks.
     void executeRaggedAsDense(hipdnn_test_sdk::detail::DenseSdpaFromRagged& dense,
-                              const std::unordered_map<int64_t, void*>& variantPack)
+                              const std::unordered_map<int64_t, void*>& variantPack) const
     {
         namespace rd = hipdnn_test_sdk::detail;
         const auto& primaries = dense.primaries;
@@ -333,7 +333,7 @@ struct GpuReferenceGraphExecutor::Impl
 
     std::unique_ptr<detail::IGpuGraphNodePlanExecutor>
         buildPlanForNode(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& graph,
-                         const hipdnn_flatbuffers_sdk::data_objects::Node& node)
+                         const hipdnn_flatbuffers_sdk::data_objects::Node& node) const
     {
         const auto key = buildSignatureKey(node, graph.getTensorMap());
 

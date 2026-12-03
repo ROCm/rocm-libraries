@@ -85,7 +85,7 @@ inline size_t expectExecutorsFollowRule(const std::vector<std::vector<data::Data
         {
             combo[role] = probedTypes[role][index[role]];
         }
-        auto graph = buildGraph(combo);
+        const auto graph = buildGraph(combo);
         const bool ruleAccepts = rule(combo);
         accepted += ruleAccepts ? 1 : 0;
         const bool cpuExpected = ruleAccepts && (!cpuLimit || cpuLimit(combo));
@@ -204,7 +204,7 @@ inline void expectExecutorsAgree(const flatbuffers::FlatBufferBuilder& graph,
                                  const std::set<int64_t>& outputUids,
                                  const AgreementOptions& options = {})
 {
-    auto* buffer = const_cast<uint8_t*>(graph.GetBufferPointer());
+    auto* buffer = graph.GetBufferPointer();
     const size_t size = graph.GetSize();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper(buffer, size);
 

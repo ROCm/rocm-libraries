@@ -523,7 +523,7 @@ TYPED_TEST(LayernormFpropPlanTyped, ExecutePlanMatchesTypedReference)
         directTensorBundle.getTensor(attributes.inv_variance_tensor_uid().value()).rawHostData());
 
     // The epsilon the graph bakes is a float
-    const double epsilon = static_cast<double>(static_cast<float>(LAYERNORM_DEFAULT_EPSILON));
+    const auto epsilon = static_cast<double>(static_cast<float>(LAYERNORM_DEFAULT_EPSILON));
     CpuFpReferenceLayernorm::fprop<XType, ScaleBiasType, XType, StatsType, ComputeType>(
         *shallowXTensor,
         shallowScaleTensor.get(),

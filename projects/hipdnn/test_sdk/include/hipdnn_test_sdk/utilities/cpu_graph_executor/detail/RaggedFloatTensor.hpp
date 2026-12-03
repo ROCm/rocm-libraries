@@ -60,7 +60,7 @@ public:
                const std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>& raggedOffset,
                const std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>& raggedLength)
     {
-        return RaggedFloatTensor(attributes, data, raggedOffset, raggedLength);
+        return {attributes, data, raggedOffset, raggedLength};
     }
 
     hipdnn_data_sdk::utilities::ShallowRaggedTensor<float>& tensor()

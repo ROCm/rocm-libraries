@@ -25,29 +25,29 @@ namespace
 
 const std::vector<DataType>& floatStorageTypes()
 {
-    static const std::vector<DataType> types = {DataType::FLOAT,
-                                                DataType::HALF,
-                                                DataType::BFLOAT16,
-                                                DataType::FP8_E4M3,
-                                                DataType::FP8_E5M2,
-                                                DataType::FP8_E4M3_FNUZ,
-                                                DataType::FP8_E5M2_FNUZ};
-    return types;
+    static const std::vector<DataType> s_types = {DataType::FLOAT,
+                                                  DataType::HALF,
+                                                  DataType::BFLOAT16,
+                                                  DataType::FP8_E4M3,
+                                                  DataType::FP8_E5M2,
+                                                  DataType::FP8_E4M3_FNUZ,
+                                                  DataType::FP8_E5M2_FNUZ};
+    return s_types;
 }
 
 const std::vector<DataType>& computeTypes()
 {
-    static const std::vector<DataType> types
+    static const std::vector<DataType> s_types
         = {DataType::FLOAT, DataType::DOUBLE, DataType::HALF, DataType::BFLOAT16};
-    return types;
+    return s_types;
 }
 
 // Types a routing role could plausibly be given: the accepted one, absent, and others.
 const std::vector<DataType>& routingProbeTypes()
 {
-    static const std::vector<DataType> types
+    static const std::vector<DataType> s_types
         = {DataType::UNSET, DataType::INT32, DataType::INT64, DataType::INT8, DataType::FLOAT};
-    return types;
+    return s_types;
 }
 
 std::vector<DataType> allDataTypes()

@@ -55,7 +55,7 @@ flatbuffers::FlatBufferBuilder withTypes(const flatbuffers::FlatBufferBuilder& s
                                          DataType computeType)
 {
     const std::unique_ptr<GraphT> graph(GetGraph(source.GetBufferPointer())->UnPack());
-    for(auto& tensor : graph->tensors)
+    for(const auto& tensor : graph->tensors)
     {
         if(tensor->uid == 1)
         {
@@ -66,7 +66,7 @@ flatbuffers::FlatBufferBuilder withTypes(const flatbuffers::FlatBufferBuilder& s
             tensor->data_type = dxType;
         }
     }
-    for(auto& node : graph->nodes)
+    for(const auto& node : graph->nodes)
     {
         node->compute_data_type = computeType;
     }

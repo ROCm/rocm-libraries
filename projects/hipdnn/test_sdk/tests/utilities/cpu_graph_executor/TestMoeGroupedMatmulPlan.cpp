@@ -305,7 +305,7 @@ TEST_F(TestMoeGroupedMatmulPlan, ExecutePlanConvertsOperandsAndOutput)
     const unsigned int seed = getGlobalTestSeed();
     MoeGroupedMatmulTensorBundle<half> planBundle(
         2, 3, 4, 6, 6, MoeGroupedMatmulMode::NONE, 0, seed);
-    MoeGroupedMatmulTensorBundle<half> directBundle(
+    const MoeGroupedMatmulTensorBundle<half> directBundle(
         2, 3, 4, 6, 6, MoeGroupedMatmulMode::NONE, 0, seed);
     Tensor<float> planOutput(planBundle.outputTensor.dims());
     Tensor<float> directOutput(directBundle.outputTensor.dims());

@@ -35,7 +35,7 @@ constexpr int64_t X_UID = 1;
 constexpr int64_t Y_UID = 2;
 constexpr int64_t SCALE_UID = 3;
 constexpr int64_t BIAS_UID = 4;
-constexpr int64_t EPSILON_UID = 5;
+constexpr int64_t EPS_UID = 5;
 constexpr int64_t MEAN_UID = 6;
 constexpr int64_t INV_VARIANCE_UID = 7;
 
@@ -55,29 +55,30 @@ using Types = std::vector<DataType>;
 // in that role, and UNSET. The rule test covers every enumerator.
 const Types& activationTypes()
 {
-    static const Types types
+    static const Types s_types
         = {DataType::FLOAT, DataType::HALF, DataType::BFLOAT16, DataType::FP8_E4M3, DataType::INT8};
-    return types;
+    return s_types;
 }
 
 const Types& scaleTypes()
 {
-    static const Types types
+    static const Types s_types
         = {DataType::FLOAT, DataType::HALF, DataType::FP8_E5M2, DataType::INT32, DataType::UNSET};
-    return types;
+    return s_types;
 }
 
 const Types& statisticsTypes()
 {
-    static const Types types = {DataType::FLOAT, DataType::HALF, DataType::DOUBLE, DataType::INT8};
-    return types;
+    static const Types s_types
+        = {DataType::FLOAT, DataType::HALF, DataType::DOUBLE, DataType::INT8};
+    return s_types;
 }
 
 const Types& computeTypes()
 {
-    static const Types types
+    static const Types s_types
         = {DataType::FLOAT, DataType::DOUBLE, DataType::HALF, DataType::BFLOAT16, DataType::INT32};
-    return types;
+    return s_types;
 }
 
 // A forward graph; `statistics` UNSET drops the mean and inverse variance tensors.
@@ -94,7 +95,7 @@ flatbuffers::FlatBufferBuilder layernormFwdGraph(DataType x,
         Y_UID,
         SCALE_UID,
         BIAS_UID,
-        EPSILON_UID,
+        EPS_UID,
         hasStatistics ? std::optional<int64_t>(MEAN_UID) : std::nullopt,
         hasStatistics ? std::optional<int64_t>(INV_VARIANCE_UID) : std::nullopt,
         IO_DIMS,
@@ -153,7 +154,7 @@ flatbuffers::FlatBufferBuilder layernormBwdGraph(DataType dy,
     tensors.push_back(
         CreateTensorAttributesDirect(builder, DBIAS_UID, "dbias", dbias, &normStrides, &normDims));
     tensors.push_back(createScalarTensorAttributes(
-        builder, EPSILON_UID, LAYERNORM_DEFAULT_EPSILON, DataType::FLOAT, "epsilon"));
+        builder, EPS_UID, LAYERNORM_DEFAULT_EPSILON, DataType::FLOAT, "epsilon"));
     std::optional<int64_t> meanUid;
     std::optional<int64_t> invVarianceUid;
     if(statistics != DataType::UNSET)
@@ -172,7 +173,7 @@ flatbuffers::FlatBufferBuilder layernormBwdGraph(DataType dy,
                                                               SCALE_UID,
                                                               meanUid,
                                                               invVarianceUid,
-                                                              EPSILON_UID,
+                                                              EPS_UID,
                                                               DX_UID,
                                                               DSCALE_UID,
                                                               DBIAS_UID,
@@ -238,44 +239,45 @@ namespace
 
 const Types& gradientInputTypes()
 {
-    static const Types types = {DataType::FLOAT, DataType::INT8, DataType::FP8_E5M2};
-    return types;
+    static const Types s_types = {DataType::FLOAT, DataType::INT8, DataType::FP8_E5M2};
+    return s_types;
 }
 
 const Types& inputTypes()
 {
-    static const Types types = {DataType::FLOAT, DataType::BFLOAT16};
-    return types;
+    static const Types s_types = {DataType::FLOAT, DataType::BFLOAT16};
+    return s_types;
 }
 
 const Types& gradientOutputTypes()
 {
-    static const Types types = {DataType::FLOAT, DataType::HALF, DataType::INT8};
-    return types;
+    static const Types s_types = {DataType::FLOAT, DataType::HALF, DataType::INT8};
+    return s_types;
 }
 
 const Types& scaleGradientTypes()
 {
-    static const Types types = {DataType::FLOAT, DataType::HALF};
-    return types;
+    static const Types s_types = {DataType::FLOAT, DataType::HALF};
+    return s_types;
 }
 
 const Types& backwardScaleTypes()
 {
-    static const Types types = {DataType::FLOAT, DataType::HALF, DataType::UNSET};
-    return types;
+    static const Types s_types = {DataType::FLOAT, DataType::HALF, DataType::UNSET};
+    return s_types;
 }
 
 const Types& backwardStatisticsTypes()
 {
-    static const Types types = {DataType::FLOAT, DataType::DOUBLE};
-    return types;
+    static const Types s_types = {DataType::FLOAT, DataType::DOUBLE};
+    return s_types;
 }
 
 const Types& backwardComputeTypes()
 {
-    static const Types types = {DataType::FLOAT, DataType::DOUBLE, DataType::HALF, DataType::INT32};
-    return types;
+    static const Types s_types
+        = {DataType::FLOAT, DataType::DOUBLE, DataType::HALF, DataType::INT32};
+    return s_types;
 }
 
 } // namespace
@@ -404,7 +406,15 @@ Tolerance agreementTolerance(const Types& storageTypes, DataType compute)
         roundoff = std::max(roundoff, unitRoundoff(type));
         quantized = quantized || isQuantized(type);
     }
-    const double margin = isNarrow(compute) ? 40.0 : (quantized ? 2.0 : 4.0);
+    double margin = 4.0;
+    if(isNarrow(compute))
+    {
+        margin = 40.0;
+    }
+    else if(quantized)
+    {
+        margin = 2.0;
+    }
     return {margin * roundoff + 1e-4, margin * roundoff + 1e-4};
 }
 

@@ -89,9 +89,9 @@ IdentityOutputs runIdentityConv(DataType ioType,
 
     GpuReferenceGraphExecutor gpuExecutor;
     EXPECT_TRUE(gpuExecutor.isApplicable(buffer, size));
-    Workspace<> xDev(xBytes.size());
-    Workspace<> wDev(wBytes.size());
-    Workspace<> yDev(yByteCount);
+    const Workspace<> xDev(xBytes.size());
+    const Workspace<> wDev(wBytes.size());
+    const Workspace<> yDev(yByteCount);
     EXPECT_EQ(hipMemcpy(xDev.get(), xBytes.data(), xBytes.size(), hipMemcpyHostToDevice),
               hipSuccess);
     EXPECT_EQ(hipMemcpy(wDev.get(), wBytes.data(), wBytes.size(), hipMemcpyHostToDevice),
@@ -139,7 +139,7 @@ void expectEveryCodeRoundTrips(DataType type)
         const float value = decode<T>(code);
         // The accumulator starts at +0, so -0 comes out as +0; NaN codes collapse to one; the
         // encoders saturate, so an E5M2 infinity comes back as the largest finite value.
-        if(std::isfinite(value) && !(value == 0.0f && std::signbit(value)))
+        if(std::isfinite(value) && (value != 0.0f || !std::signbit(value)))
         {
             EXPECT_EQ(outputs.cpu[i], code)
                 << type << " code 0x" << std::hex << static_cast<int>(code);

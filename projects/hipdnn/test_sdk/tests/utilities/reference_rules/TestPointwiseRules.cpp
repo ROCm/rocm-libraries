@@ -27,28 +27,28 @@ constexpr DataType NONE = DataType::UNSET;
 
 const std::vector<DataType>& floatStorage()
 {
-    static const std::vector<DataType> types = {DataType::FLOAT,
-                                                DataType::DOUBLE,
-                                                DataType::HALF,
-                                                DataType::BFLOAT16,
-                                                DataType::FP8_E4M3,
-                                                DataType::FP8_E5M2,
-                                                DataType::FP8_E4M3_FNUZ,
-                                                DataType::FP8_E5M2_FNUZ};
-    return types;
+    static const std::vector<DataType> s_types = {DataType::FLOAT,
+                                                  DataType::DOUBLE,
+                                                  DataType::HALF,
+                                                  DataType::BFLOAT16,
+                                                  DataType::FP8_E4M3,
+                                                  DataType::FP8_E5M2,
+                                                  DataType::FP8_E4M3_FNUZ,
+                                                  DataType::FP8_E5M2_FNUZ};
+    return s_types;
 }
 
 const std::vector<DataType>& allComputeTypes()
 {
-    static const std::vector<DataType> types
+    static const std::vector<DataType> s_types
         = {DataType::FLOAT, DataType::DOUBLE, DataType::HALF, DataType::BFLOAT16};
-    return types;
+    return s_types;
 }
 
 const std::vector<DataType>& wideComputeTypes()
 {
-    static const std::vector<DataType> types = {DataType::FLOAT, DataType::DOUBLE};
-    return types;
+    static const std::vector<DataType> s_types = {DataType::FLOAT, DataType::DOUBLE};
+    return s_types;
 }
 
 std::vector<DataType> allDataTypes()
@@ -414,7 +414,7 @@ TEST(TestPointwiseRules, DataTypesThrowsForAMissingTensorOrAnotherOperation)
     }
 
     flatbuffers::FlatBufferBuilder builder;
-    std::vector<flatbuffers::Offset<TensorAttributes>> noTensors;
+    const std::vector<flatbuffers::Offset<TensorAttributes>> noTensors;
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(
         builder, "other", DataType::FLOAT, NodeAttributes::NONE, flatbuffers::Offset<void>()));

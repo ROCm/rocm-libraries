@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <stdexcept>
 #include <vector>
@@ -97,7 +98,7 @@ TEST(TestSdpaRules, FwdAcceptsExactlyTheReferenceFamilies)
         }
     }
     // 7 input types, 7 output types, no mask or one of 3 mask types.
-    EXPECT_EQ(accepted, size_t{7 * 7 * 4});
+    EXPECT_EQ(accepted, size_t{7} * 7 * 4);
 }
 
 TEST(TestSdpaRules, FwdRequiresOneTypeForQKV)
@@ -207,14 +208,14 @@ TEST(TestSdpaRules, RaggedFwdAcceptsExactlyTheNativeSet)
 TEST(TestSdpaRules, BwdAcceptsExactlyTheReferenceFamiliesPerRole)
 {
     using Member = DataType SdpaBwdDataTypes::*;
-    const Member roles[] = {&SdpaBwdDataTypes::q,
-                            &SdpaBwdDataTypes::k,
-                            &SdpaBwdDataTypes::v,
-                            &SdpaBwdDataTypes::o,
-                            &SdpaBwdDataTypes::dO,
-                            &SdpaBwdDataTypes::dQ,
-                            &SdpaBwdDataTypes::dK,
-                            &SdpaBwdDataTypes::dV};
+    const std::array<Member, 8> roles = {&SdpaBwdDataTypes::q,
+                                         &SdpaBwdDataTypes::k,
+                                         &SdpaBwdDataTypes::v,
+                                         &SdpaBwdDataTypes::o,
+                                         &SdpaBwdDataTypes::dO,
+                                         &SdpaBwdDataTypes::dQ,
+                                         &SdpaBwdDataTypes::dK,
+                                         &SdpaBwdDataTypes::dV};
     size_t accepted = 0;
     for(const auto role : roles)
     {
@@ -227,7 +228,7 @@ TEST(TestSdpaRules, BwdAcceptsExactlyTheReferenceFamiliesPerRole)
             accepted += expected ? 1 : 0;
         }
     }
-    EXPECT_EQ(accepted, size_t{8 * 3});
+    EXPECT_EQ(accepted, size_t{8} * 3);
 }
 
 TEST(TestSdpaRules, BwdAcceptsMixedPrecisionAndEveryOldAllSameTuple)
@@ -237,7 +238,7 @@ TEST(TestSdpaRules, BwdAcceptsMixedPrecisionAndEveryOldAllSameTuple)
         for(const auto mask :
             {DataType::UNSET, DataType::FLOAT, DataType::HALF, DataType::BFLOAT16})
         {
-            SdpaBwdDataTypes types{
+            const SdpaBwdDataTypes types{
                 io, io, io, io, io, io, io, io, mask, DataType::UNSET, DataType::FLOAT};
             EXPECT_TRUE(acceptsSdpaBwd(types)) << types;
         }

@@ -36,19 +36,19 @@ constexpr int64_t DEQUANTIZE_Y_UID = 3;
 // an fp6 type, the MX scale type, BOOLEAN and UNSET. The rule test covers every enumerator.
 const std::vector<DataType>& probedTypes()
 {
-    static const std::vector<DataType> types = {DataType::UNSET,
-                                                DataType::FLOAT,
-                                                DataType::HALF,
-                                                DataType::BFLOAT16,
-                                                DataType::DOUBLE,
-                                                DataType::INT8,
-                                                DataType::FP8_E4M3,
-                                                DataType::FP8_E5M2_FNUZ,
-                                                DataType::FP4_E2M1,
-                                                DataType::FP6_E3M2,
-                                                DataType::FP8_E8M0,
-                                                DataType::BOOLEAN};
-    return types;
+    static const std::vector<DataType> s_types = {DataType::UNSET,
+                                                  DataType::FLOAT,
+                                                  DataType::HALF,
+                                                  DataType::BFLOAT16,
+                                                  DataType::DOUBLE,
+                                                  DataType::INT8,
+                                                  DataType::FP8_E4M3,
+                                                  DataType::FP8_E5M2_FNUZ,
+                                                  DataType::FP4_E2M1,
+                                                  DataType::FP6_E3M2,
+                                                  DataType::FP8_E8M0,
+                                                  DataType::BOOLEAN};
+    return s_types;
 }
 
 // Graphs with the default shapes of the test-sdk factories, which both executors accept whatever

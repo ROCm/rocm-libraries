@@ -41,26 +41,26 @@ enum Uid : int64_t
 
 inline const std::vector<int64_t>& attentionDims()
 {
-    static const std::vector<int64_t> dims = {1, 2, 4, 8};
-    return dims;
+    static const std::vector<int64_t> s_dims = {1, 2, 4, 8};
+    return s_dims;
 }
 
 inline const std::vector<int64_t>& maskDims()
 {
-    static const std::vector<int64_t> dims = {1, 1, 4, 4};
-    return dims;
+    static const std::vector<int64_t> s_dims = {1, 1, 4, 4};
+    return s_dims;
 }
 
 inline const std::vector<int64_t>& statsDims()
 {
-    static const std::vector<int64_t> dims = {1, 2, 4, 1};
-    return dims;
+    static const std::vector<int64_t> s_dims = {1, 2, 4, 1};
+    return s_dims;
 }
 
 inline const std::vector<int64_t>& sinkDims()
 {
-    static const std::vector<int64_t> dims = {1, 2, 1, 1};
-    return dims;
+    static const std::vector<int64_t> s_dims = {1, 2, 1, 1};
+    return s_dims;
 }
 
 /// A dense SDPA forward graph with the given data types (reference_rules::SdpaFwdDataTypes: q = k

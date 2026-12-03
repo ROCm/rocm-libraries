@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdint>
 #include <set>
 #include <stdexcept>
@@ -29,27 +30,27 @@ constexpr DataType D = DataType::DOUBLE;
 // The families the rules name.
 const std::set<DataType>& dataTypes()
 {
-    static const std::set<DataType> types = {DataType::FLOAT,
-                                             DataType::HALF,
-                                             DataType::BFLOAT16,
-                                             DataType::FP8_E4M3,
-                                             DataType::FP8_E5M2,
-                                             DataType::FP8_E4M3_FNUZ,
-                                             DataType::FP8_E5M2_FNUZ};
-    return types;
+    static const std::set<DataType> s_types = {DataType::FLOAT,
+                                               DataType::HALF,
+                                               DataType::BFLOAT16,
+                                               DataType::FP8_E4M3,
+                                               DataType::FP8_E5M2,
+                                               DataType::FP8_E4M3_FNUZ,
+                                               DataType::FP8_E5M2_FNUZ};
+    return s_types;
 }
 
 const std::set<DataType>& parameterTypes()
 {
-    static const std::set<DataType> types = {DataType::FLOAT, DataType::HALF, DataType::BFLOAT16};
-    return types;
+    static const std::set<DataType> s_types = {DataType::FLOAT, DataType::HALF, DataType::BFLOAT16};
+    return s_types;
 }
 
 const std::set<DataType>& computeTypes()
 {
-    static const std::set<DataType> types
+    static const std::set<DataType> s_types
         = {DataType::FLOAT, DataType::DOUBLE, DataType::HALF, DataType::BFLOAT16};
-    return types;
+    return s_types;
 }
 
 std::vector<DataType> everyDataType()
@@ -291,15 +292,15 @@ TEST(TestBatchnormRules, InferenceTiesScaleToBiasAndMeanToInvVariance)
 TEST(TestBatchnormRules, InferenceAcceptsEveryCombinationTheReferencesHadRegistered)
 {
     // x, scale and bias, mean and inverse variance, y, compute
-    const BatchnormInferenceDataTypes registered[] = {{F, F, F, F, F, F, F},
-                                                      {H, F, F, F, F, H, F},
-                                                      {B, F, F, F, F, B, F},
-                                                      {H, F, F, F, F, F, F},
-                                                      {B, F, F, F, F, F, F},
-                                                      {H, H, H, H, H, H, H},
-                                                      {H, H, H, H, H, H, F},
-                                                      {B, B, B, B, B, B, B},
-                                                      {B, B, B, B, B, B, F}};
+    const std::array<BatchnormInferenceDataTypes, 9> registered = {{{F, F, F, F, F, F, F},
+                                                                    {H, F, F, F, F, H, F},
+                                                                    {B, F, F, F, F, B, F},
+                                                                    {H, F, F, F, F, F, F},
+                                                                    {B, F, F, F, F, F, F},
+                                                                    {H, H, H, H, H, H, H},
+                                                                    {H, H, H, H, H, H, F},
+                                                                    {B, B, B, B, B, B, B},
+                                                                    {B, B, B, B, B, B, F}}};
     for(const auto& types : registered)
     {
         EXPECT_TRUE(acceptsBatchnormInference(types)) << types;
@@ -389,15 +390,16 @@ TEST(TestBatchnormRules, InferenceVarianceTiesScaleToBiasAndMeanToVariance)
 TEST(TestBatchnormRules, InferenceVarianceAcceptsEveryCombinationTheReferencesHadRegistered)
 {
     // x, scale and bias, mean and variance, y, compute; epsilon is a FLOAT scalar
-    const BatchnormInferenceVarianceDataTypes registered[] = {{F, F, F, F, F, F, F, F},
-                                                              {H, F, F, F, F, F, H, F},
-                                                              {B, F, F, F, F, F, B, F},
-                                                              {H, F, F, F, F, F, F, F},
-                                                              {B, F, F, F, F, F, F, F},
-                                                              {H, H, H, H, H, F, H, H},
-                                                              {H, H, H, H, H, F, H, F},
-                                                              {B, B, B, B, B, F, B, B},
-                                                              {B, B, B, B, B, F, B, F}};
+    const std::array<BatchnormInferenceVarianceDataTypes, 9> registered
+        = {{{F, F, F, F, F, F, F, F},
+            {H, F, F, F, F, F, H, F},
+            {B, F, F, F, F, F, B, F},
+            {H, F, F, F, F, F, F, F},
+            {B, F, F, F, F, F, F, F},
+            {H, H, H, H, H, F, H, H},
+            {H, H, H, H, H, F, H, F},
+            {B, B, B, B, B, F, B, B},
+            {B, B, B, B, B, F, B, F}}};
     for(const auto& types : registered)
     {
         EXPECT_TRUE(acceptsBatchnormInferenceVariance(types)) << types;
@@ -568,13 +570,13 @@ TEST(TestBatchnormRules, TrainAcceptsEveryCombinationTheReferencesHadRegistered)
     {
         DataType x, scaleBias, meanVariance, y, compute;
     };
-    const Registered registered[] = {{F, F, F, F, F},
-                                     {H, H, H, H, H},
-                                     {B, B, B, B, B},
-                                     {H, F, F, H, F},
-                                     {B, F, F, B, F},
-                                     {H, F, F, F, F},
-                                     {B, F, F, F, F}};
+    const std::array<Registered, 7> registered = {{{F, F, F, F, F},
+                                                   {H, H, H, H, H},
+                                                   {B, B, B, B, B},
+                                                   {H, F, F, H, F},
+                                                   {B, F, F, B, F},
+                                                   {H, F, F, F, F},
+                                                   {B, F, F, F, F}}};
     for(const auto& r : registered)
     {
         auto types = ALL_FLOAT_TRAIN;
@@ -614,7 +616,7 @@ TEST(TestBatchnormRules, TrainDataTypesReadsEveryRoleAndLeavesAbsentOnesUnset)
                                                DataType::FP8_E4M3_FNUZ,
                                                DataType::FP8_E5M2_FNUZ,
                                                DataType::INT64};
-    auto builder = trainGraph(everyRole);
+    const auto builder = trainGraph(everyRole);
     GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
     auto read = batchnormTrainDataTypes(graph.getNode(0), graph.getTensorMap());
     EXPECT_EQ(read.x, everyRole.x);
@@ -749,15 +751,15 @@ TEST(TestBatchnormRules, BackwardAcceptsEveryCombinationTheReferencesHadRegister
     {
         DataType dy, x, scaleBias, meanVariance, dx, compute;
     };
-    const Registered registered[] = {{F, F, F, F, F, F},
-                                     {H, H, F, F, H, F},
-                                     {B, B, F, F, B, F},
-                                     {H, H, H, H, H, H},
-                                     {B, B, B, B, B, B},
-                                     {H, H, F, F, F, F},
-                                     {B, B, F, F, F, F},
-                                     {F, B, F, F, B, F},
-                                     {F, H, F, F, H, F}};
+    const std::array<Registered, 9> registered = {{{F, F, F, F, F, F},
+                                                   {H, H, F, F, H, F},
+                                                   {B, B, F, F, B, F},
+                                                   {H, H, H, H, H, H},
+                                                   {B, B, B, B, B, B},
+                                                   {H, H, F, F, F, F},
+                                                   {B, B, F, F, F, F},
+                                                   {F, B, F, F, B, F},
+                                                   {F, H, F, F, H, F}}};
     for(const auto& r : registered)
     {
         const BatchnormBackwardDataTypes withStatistics = {r.dy,

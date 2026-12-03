@@ -247,7 +247,7 @@ TEST(TestConvolutionBwdPlanBuilder, IsApplicableFollowsTheRule)
     {
         SCOPED_TRACE(uid);
         // NOLINTBEGIN(misc-const-correctness) written through const_cast below
-        auto tensorMap = graphWrap.getTensorMap();
+        const auto& tensorMap = graphWrap.getTensorMap();
         auto* tensor = const_cast<TensorAttributes*>(tensorMap.at(uid));
         // NOLINTEND(misc-const-correctness)
         const auto original = tensor->data_type();

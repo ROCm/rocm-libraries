@@ -56,35 +56,35 @@ using Types = std::vector<DataType>;
 // references do not take in that role, and UNSET. The rule test covers every enumerator.
 const Types& activationTypes()
 {
-    static const Types types
+    static const Types s_types
         = {DataType::FLOAT, DataType::HALF, DataType::BFLOAT16, DataType::FP8_E4M3, DataType::INT8};
-    return types;
+    return s_types;
 }
 
 const Types& scaleTypes()
 {
-    static const Types types
+    static const Types s_types
         = {DataType::FLOAT, DataType::HALF, DataType::FP8_E5M2, DataType::INT32, DataType::UNSET};
-    return types;
+    return s_types;
 }
 
 const Types& biasTypes()
 {
-    static const Types types = {DataType::FLOAT, DataType::HALF};
-    return types;
+    static const Types s_types = {DataType::FLOAT, DataType::HALF};
+    return s_types;
 }
 
 const Types& invRmsTypes()
 {
-    static const Types types = {DataType::FLOAT, DataType::HALF, DataType::DOUBLE};
-    return types;
+    static const Types s_types = {DataType::FLOAT, DataType::HALF, DataType::DOUBLE};
+    return s_types;
 }
 
 const Types& computeTypes()
 {
-    static const Types types
+    static const Types s_types
         = {DataType::FLOAT, DataType::DOUBLE, DataType::HALF, DataType::BFLOAT16, DataType::INT32};
-    return types;
+    return s_types;
 }
 
 // A forward graph; `bias` and `invRms` UNSET drop those tensors.
@@ -233,38 +233,39 @@ namespace
 
 const Types& gradientInputTypes()
 {
-    static const Types types = activationTypes();
-    return types;
+    static const Types s_types = activationTypes();
+    return s_types;
 }
 
 const Types& inputTypes()
 {
-    static const Types types = {DataType::FLOAT, DataType::BFLOAT16};
-    return types;
+    static const Types s_types = {DataType::FLOAT, DataType::BFLOAT16};
+    return s_types;
 }
 
 const Types& backwardScaleTypes()
 {
-    static const Types types = {DataType::FLOAT, DataType::HALF, DataType::UNSET};
-    return types;
+    static const Types s_types = {DataType::FLOAT, DataType::HALF, DataType::UNSET};
+    return s_types;
 }
 
 const Types& backwardInvRmsTypes()
 {
-    static const Types types = {DataType::FLOAT, DataType::HALF};
-    return types;
+    static const Types s_types = {DataType::FLOAT, DataType::HALF};
+    return s_types;
 }
 
 const Types& gradientOutputTypes()
 {
-    static const Types types = {DataType::FLOAT, DataType::HALF, DataType::INT8};
-    return types;
+    static const Types s_types = {DataType::FLOAT, DataType::HALF, DataType::INT8};
+    return s_types;
 }
 
 const Types& backwardComputeTypes()
 {
-    static const Types types = {DataType::FLOAT, DataType::DOUBLE, DataType::HALF, DataType::INT32};
-    return types;
+    static const Types s_types
+        = {DataType::FLOAT, DataType::DOUBLE, DataType::HALF, DataType::INT32};
+    return s_types;
 }
 
 } // namespace
@@ -385,7 +386,15 @@ Tolerance agreementTolerance(const Types& storageTypes, DataType compute)
         roundoff = std::max(roundoff, unitRoundoff(type));
         quantized = quantized || isQuantized(type);
     }
-    const double margin = isNarrow(compute) ? 40.0 : (quantized ? 2.0 : 4.0);
+    double margin = 4.0;
+    if(isNarrow(compute))
+    {
+        margin = 40.0;
+    }
+    else if(quantized)
+    {
+        margin = 2.0;
+    }
     return {margin * roundoff + 1e-4, margin * roundoff + 1e-4};
 }
 

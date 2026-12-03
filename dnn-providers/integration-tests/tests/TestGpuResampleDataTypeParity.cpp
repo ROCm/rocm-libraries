@@ -131,34 +131,34 @@ flatbuffers::FlatBufferBuilder resampleBwdGraph(
 // rule test covers every enumerator.
 const std::vector<DataType>& probedStorageTypes()
 {
-    static const std::vector<DataType> types = {DataType::UNSET,
-                                                DataType::FLOAT,
-                                                DataType::HALF,
-                                                DataType::BFLOAT16,
-                                                DataType::DOUBLE,
-                                                DataType::INT8,
-                                                DataType::FP8_E4M3,
-                                                DataType::FP8_E5M2_FNUZ};
-    return types;
+    static const std::vector<DataType> s_types = {DataType::UNSET,
+                                                  DataType::FLOAT,
+                                                  DataType::HALF,
+                                                  DataType::BFLOAT16,
+                                                  DataType::DOUBLE,
+                                                  DataType::INT8,
+                                                  DataType::FP8_E4M3,
+                                                  DataType::FP8_E5M2_FNUZ};
+    return s_types;
 }
 
 // The types an index tensor could be given: absent, the accepted one, and two others.
 const std::vector<DataType>& probedIndexTypes()
 {
-    static const std::vector<DataType> types
+    static const std::vector<DataType> s_types
         = {DataType::UNSET, DataType::INT32, DataType::INT64, DataType::FLOAT};
-    return types;
+    return s_types;
 }
 
 const std::vector<DataType>& probedComputeTypes()
 {
-    static const std::vector<DataType> types = {DataType::UNSET,
-                                                DataType::FLOAT,
-                                                DataType::HALF,
-                                                DataType::BFLOAT16,
-                                                DataType::DOUBLE,
-                                                DataType::INT32};
-    return types;
+    static const std::vector<DataType> s_types = {DataType::UNSET,
+                                                  DataType::FLOAT,
+                                                  DataType::HALF,
+                                                  DataType::BFLOAT16,
+                                                  DataType::DOUBLE,
+                                                  DataType::INT32};
+    return s_types;
 }
 
 // Max pooling produces an index and its backward pass needs one; average pooling takes none. So

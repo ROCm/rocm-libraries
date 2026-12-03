@@ -38,7 +38,7 @@ inline flatbuffers::FlatBufferBuilder
     createTypedConvBwdGraph(hipdnn_flatbuffers_sdk::data_objects::DataType dyType,
                             hipdnn_flatbuffers_sdk::data_objects::DataType wType,
                             hipdnn_flatbuffers_sdk::data_objects::DataType dxType,
-                            hipdnn_flatbuffers_sdk::data_objects::DataType computeType)
+                            hipdnn_flatbuffers_sdk::data_objects::DataType accumulatorType)
 {
     using namespace hipdnn_flatbuffers_sdk::data_objects;
 
@@ -71,11 +71,11 @@ inline flatbuffers::FlatBufferBuilder
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(builder,
                                      "conv_bwd",
-                                     computeType,
+                                     accumulatorType,
                                      NodeAttributes::ConvolutionBwdAttributes,
                                      attributes.Union()));
     builder.Finish(CreateGraphDirect(
-        builder, "conv_bwd_types", dyType, dxType, computeType, &tensors, &nodes));
+        builder, "conv_bwd_types", accumulatorType, dxType, dyType, &tensors, &nodes));
     return builder;
 }
 
@@ -84,7 +84,7 @@ inline flatbuffers::FlatBufferBuilder
     createTypedConvWrwGraph(hipdnn_flatbuffers_sdk::data_objects::DataType xType,
                             hipdnn_flatbuffers_sdk::data_objects::DataType dyType,
                             hipdnn_flatbuffers_sdk::data_objects::DataType dwType,
-                            hipdnn_flatbuffers_sdk::data_objects::DataType computeType)
+                            hipdnn_flatbuffers_sdk::data_objects::DataType accumulatorType)
 {
     using namespace hipdnn_flatbuffers_sdk::data_objects;
 
@@ -117,11 +117,11 @@ inline flatbuffers::FlatBufferBuilder
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(builder,
                                      "conv_wrw",
-                                     computeType,
+                                     accumulatorType,
                                      NodeAttributes::ConvolutionWrwAttributes,
                                      attributes.Union()));
-    builder.Finish(
-        CreateGraphDirect(builder, "conv_wrw_types", xType, dwType, computeType, &tensors, &nodes));
+    builder.Finish(CreateGraphDirect(
+        builder, "conv_wrw_types", accumulatorType, dwType, xType, &tensors, &nodes));
     return builder;
 }
 

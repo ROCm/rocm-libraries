@@ -43,35 +43,35 @@ namespace
 // enumerator.
 const std::vector<DataType>& inputTypes()
 {
-    static const std::vector<DataType> types = {DataType::UNSET,
-                                                DataType::FLOAT,
-                                                DataType::HALF,
-                                                DataType::BFLOAT16,
-                                                DataType::DOUBLE,
-                                                DataType::INT8,
-                                                DataType::FP8_E4M3,
-                                                DataType::FP8_E5M2_FNUZ};
-    return types;
+    static const std::vector<DataType> s_types = {DataType::UNSET,
+                                                  DataType::FLOAT,
+                                                  DataType::HALF,
+                                                  DataType::BFLOAT16,
+                                                  DataType::DOUBLE,
+                                                  DataType::INT8,
+                                                  DataType::FP8_E4M3,
+                                                  DataType::FP8_E5M2_FNUZ};
+    return s_types;
 }
 
 const std::vector<DataType>& sharedKeyValueTypes()
 {
-    static const std::vector<DataType> types
+    static const std::vector<DataType> s_types
         = {DataType::FLOAT, DataType::HALF, DataType::BFLOAT16, DataType::FP8_E4M3};
-    return types;
+    return s_types;
 }
 
 const std::vector<DataType>& maskTypes()
 {
-    static const std::vector<DataType> types
+    static const std::vector<DataType> s_types
         = {DataType::UNSET, DataType::FLOAT, DataType::HALF, DataType::BFLOAT16, DataType::INT8};
-    return types;
+    return s_types;
 }
 
 const std::vector<DataType>& computeTypes()
 {
-    static const std::vector<DataType> types = {DataType::FLOAT, DataType::UNSET};
-    return types;
+    static const std::vector<DataType> s_types = {DataType::FLOAT, DataType::UNSET};
+    return s_types;
 }
 
 } // namespace

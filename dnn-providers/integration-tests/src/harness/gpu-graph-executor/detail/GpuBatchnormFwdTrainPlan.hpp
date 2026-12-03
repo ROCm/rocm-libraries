@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <hipdnn-gpu-ref/GpuFpReferenceBatchnorm.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/batchnorm_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
@@ -246,7 +247,7 @@ public:
 
         // Every optional tensor the node names must be in the graph; the shared rule checks
         // their data types below.
-        const std::optional<int64_t> optionalUids[]
+        const std::array<std::optional<int64_t>, 6> optionalUids
             = {nodeAttributes->mean_tensor_uid(),
                nodeAttributes->inv_variance_tensor_uid(),
                nodeAttributes->prev_running_mean_tensor_uid(),

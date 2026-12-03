@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <ostream>
 
 #include <hipdnn_test_sdk/utilities/reference_rules/RuleCommon.hpp>
@@ -228,12 +229,12 @@ inline BatchnormTrainDataTypes
 inline BatchnormTrainDataTypes resolveBatchnormTrainDataTypes(BatchnormTrainDataTypes types)
 {
     using hipdnn_flatbuffers_sdk::data_objects::DataType;
-    DataType* const statistics[] = {&types.mean,
-                                    &types.invVariance,
-                                    &types.prevRunningMean,
-                                    &types.prevRunningVariance,
-                                    &types.nextRunningMean,
-                                    &types.nextRunningVariance};
+    const std::array<DataType*, 6> statistics = {&types.mean,
+                                                 &types.invVariance,
+                                                 &types.prevRunningMean,
+                                                 &types.prevRunningVariance,
+                                                 &types.nextRunningMean,
+                                                 &types.nextRunningVariance};
     DataType statisticsType = types.scale;
     for(DataType* role : statistics)
     {

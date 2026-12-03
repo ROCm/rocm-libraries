@@ -40,7 +40,7 @@ using hipdnn_test_sdk::utilities::reference_rules::acceptsPointwise;
 using hipdnn_test_sdk::utilities::reference_rules::pointwiseArity;
 using hipdnn_test_sdk::utilities::reference_rules::PointwiseDataTypes;
 
-namespace refTypes = hipdnn_integration_tests::test_utils::reference_types;
+namespace ref_types = hipdnn_integration_tests::test_utils::reference_types;
 
 namespace
 {
@@ -54,15 +54,15 @@ constexpr int64_t IN2_UID = 4;
 // The types a role is probed with: the float and integer families, one fp8 type, BOOLEAN and UNSET.
 const std::vector<DataType>& probedTypes()
 {
-    static const std::vector<DataType> probed = {NONE,
-                                                 DataType::FLOAT,
-                                                 DataType::HALF,
-                                                 DataType::BFLOAT16,
-                                                 DataType::DOUBLE,
-                                                 DataType::INT32,
-                                                 DataType::FP8_E4M3,
-                                                 DataType::BOOLEAN};
-    return probed;
+    static const std::vector<DataType> s_probed = {NONE,
+                                                   DataType::FLOAT,
+                                                   DataType::HALF,
+                                                   DataType::BFLOAT16,
+                                                   DataType::DOUBLE,
+                                                   DataType::INT32,
+                                                   DataType::FP8_E4M3,
+                                                   DataType::BOOLEAN};
+    return s_probed;
 }
 
 // A single-node pointwise graph. `dims` is the first input and the output, `operandDims` the other
@@ -131,7 +131,7 @@ flatbuffers::FlatBufferBuilder pointwiseGraph(PointwiseMode mode,
 }
 
 // The roles a mode takes, in the order of a TypeCombo: in0, [in1], [in2], out, compute.
-PointwiseDataTypes typesOf(PointwiseMode mode, const refTypes::TypeCombo& combo)
+PointwiseDataTypes typesOf(PointwiseMode mode, const ref_types::TypeCombo& combo)
 {
     switch(pointwiseArity(mode))
     {
@@ -152,15 +152,15 @@ size_t expectExecutorsFollowRuleFor(PointwiseMode mode)
     const std::vector<std::vector<DataType>> probed(roles, probedTypes());
     const std::vector<int64_t> dims = {1, 2, 3, 4};
 
-    return refTypes::expectExecutorsFollowRule(
+    return ref_types::expectExecutorsFollowRule(
         probed,
-        [&](const refTypes::TypeCombo& combo) {
+        [&](const ref_types::TypeCombo& combo) {
             return pointwiseGraph(mode, typesOf(mode, combo), dims, dims);
         },
-        [&](const refTypes::TypeCombo& combo) {
+        [&](const ref_types::TypeCombo& combo) {
             return acceptsPointwise(mode, typesOf(mode, combo));
         },
-        [&](const refTypes::TypeCombo&) { return isGpuPointwiseMode(mode); });
+        [&](const ref_types::TypeCombo&) { return isGpuPointwiseMode(mode); });
 }
 
 // The first probed combination of `mode` the rule accepts: a graph both references would take
@@ -169,7 +169,7 @@ std::optional<PointwiseDataTypes> firstAcceptedTypes(PointwiseMode mode)
 {
     const auto& probed = probedTypes();
     const size_t roles = static_cast<size_t>(pointwiseArity(mode)) + 2;
-    refTypes::TypeCombo combo(roles);
+    ref_types::TypeCombo combo(roles);
     std::vector<size_t> index(roles, 0);
     while(true)
     {
@@ -358,7 +358,7 @@ constexpr DataType B = DataType::BOOLEAN;
 // BOOLEAN output and the select.
 const std::vector<AgreementCase>& agreementCases()
 {
-    static const std::vector<AgreementCase> cases = {
+    static const std::vector<AgreementCase> s_cases = {
         {PointwiseMode::ADD, {F, F, NONE, F, F}, 1e-5},
         {PointwiseMode::ADD, {H, H, NONE, H, H}, 1e-2},
         {PointwiseMode::SUB, {BF, F, NONE, BF, F}, 1e-2},
@@ -372,7 +372,7 @@ const std::vector<AgreementCase>& agreementCases()
         {PointwiseMode::CMP_GT, {F, H, NONE, B, F}, 0.0},
         {PointwiseMode::BINARY_SELECT, {I, I, B, I, F}, 0.0},
     };
-    return cases;
+    return s_cases;
 }
 
 class TestGpuPointwiseDataTypeParityDevice : public ::testing::TestWithParam<size_t>
@@ -387,12 +387,12 @@ TEST_P(TestGpuPointwiseDataTypeParityDevice, CpuAndGpuAgree)
     const std::vector<int64_t> dims = {2, 3, 4, 4};
     const auto graph = pointwiseGraph(testCase.mode, testCase.types, dims, dims);
 
-    refTypes::AgreementOptions options;
+    ref_types::AgreementOptions options;
     options.low = -4.0;
     options.high = 4.0;
     options.atol = testCase.tolerance;
     options.rtol = testCase.tolerance;
-    refTypes::expectExecutorsAgree(graph, {OUT_UID}, options);
+    ref_types::expectExecutorsAgree(graph, {OUT_UID}, options);
 }
 
 INSTANTIATE_TEST_SUITE_P(Sampled,

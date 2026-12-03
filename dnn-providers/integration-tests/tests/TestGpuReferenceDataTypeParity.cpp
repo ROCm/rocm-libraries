@@ -26,20 +26,20 @@ namespace
 // about: the float types, the integer types, an fp8 type, BOOLEAN and UNSET.
 const std::vector<DataType>& probedTypes()
 {
-    static const std::vector<DataType> types = {DataType::UNSET,
-                                                DataType::FLOAT,
-                                                DataType::HALF,
-                                                DataType::BFLOAT16,
-                                                DataType::DOUBLE,
-                                                DataType::INT8,
-                                                DataType::INT32,
-                                                DataType::FP8_E4M3,
-                                                DataType::BOOLEAN};
-    return types;
+    static const std::vector<DataType> s_types = {DataType::UNSET,
+                                                  DataType::FLOAT,
+                                                  DataType::HALF,
+                                                  DataType::BFLOAT16,
+                                                  DataType::DOUBLE,
+                                                  DataType::INT8,
+                                                  DataType::INT32,
+                                                  DataType::FP8_E4M3,
+                                                  DataType::BOOLEAN};
+    return s_types;
 }
 
 flatbuffers::FlatBufferBuilder
-    convFwdGraph(DataType xType, DataType wType, DataType yType, DataType computeType)
+    convFwdGraph(DataType xType, DataType wType, DataType yType, DataType accumulatorType)
 {
     const std::vector<int64_t> xDims = {1, 2, 4, 4};
     const std::vector<int64_t> wDims = {2, 2, 3, 3};
@@ -60,11 +60,11 @@ flatbuffers::FlatBufferBuilder
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(builder,
                                      "conv_fwd",
-                                     computeType,
+                                     accumulatorType,
                                      NodeAttributes::ConvolutionFwdAttributes,
                                      attributes.Union()));
-    builder.Finish(
-        CreateGraphDirect(builder, "conv_fwd_parity", xType, yType, computeType, &tensors, &nodes));
+    builder.Finish(CreateGraphDirect(
+        builder, "conv_fwd_parity", accumulatorType, yType, xType, &tensors, &nodes));
     return builder;
 }
 
@@ -86,7 +86,7 @@ TEST(TestReferenceDataTypeParity, ConvolutionFwdBothExecutorsFollowRule)
             {
                 for(const auto compute : probedTypes())
                 {
-                    auto graph = convFwdGraph(x, w, y, compute);
+                    const auto graph = convFwdGraph(x, w, y, compute);
                     const bool expected = acceptsConvolutionFwd({x, w, y, compute});
                     accepted += expected ? 1 : 0;
                     EXPECT_EQ(cpuExecutor.isApplicable(graph.GetBufferPointer(), graph.GetSize()),

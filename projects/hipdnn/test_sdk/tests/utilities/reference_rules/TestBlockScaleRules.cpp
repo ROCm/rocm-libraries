@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <set>
 #include <stdexcept>
 #include <tuple>
@@ -22,10 +23,10 @@ namespace
 using TypeTuple = std::tuple<DataType, DataType, DataType, DataType>;
 
 // FLOAT, HALF and BFLOAT16: the types of the data a block-scale pair converts to and from.
-const DataType FLOAT_TYPES[] = {DataType::FLOAT, DataType::HALF, DataType::BFLOAT16};
+const std::array FLOAT_TYPES = {DataType::FLOAT, DataType::HALF, DataType::BFLOAT16};
 
 // The block-scaled storage types: the float types, the four fp8 types, fp4 and the two fp6.
-const DataType BLOCK_TYPES[] = {DataType::FLOAT,
+const std::array BLOCK_TYPES = {DataType::FLOAT,
                                 DataType::HALF,
                                 DataType::BFLOAT16,
                                 DataType::FP8_E4M3,
@@ -148,18 +149,19 @@ TEST(TestBlockScaleRules, DequantizeAcceptsExactlyTheReferenceSet)
 // No combination the CPU or GPU executors accepted before the rule is dropped.
 TEST(TestBlockScaleRules, QuantizeKeepsEveryPreviouslyAcceptedCombination)
 {
-    const DataType passthrough[][2] = {{DataType::FLOAT, DataType::FLOAT},
-                                       {DataType::FLOAT, DataType::HALF},
-                                       {DataType::FLOAT, DataType::BFLOAT16},
-                                       {DataType::HALF, DataType::HALF},
-                                       {DataType::BFLOAT16, DataType::BFLOAT16}};
+    const std::array<std::array<DataType, 2>, 5> passthrough
+        = {{{DataType::FLOAT, DataType::FLOAT},
+            {DataType::FLOAT, DataType::HALF},
+            {DataType::FLOAT, DataType::BFLOAT16},
+            {DataType::HALF, DataType::HALF},
+            {DataType::BFLOAT16, DataType::BFLOAT16}}};
     for(const auto& [x, y] : passthrough)
     {
         EXPECT_TRUE(acceptsBlockScaleQuantize({x, y, DataType::FLOAT, DataType::FLOAT}))
             << "x=" << x << " y=" << y;
     }
 
-    const DataType compact[] = {DataType::FP4_E2M1,
+    const std::array compact = {DataType::FP4_E2M1,
                                 DataType::FP6_E2M3,
                                 DataType::FP6_E3M2,
                                 DataType::FP8_E4M3,
@@ -176,18 +178,19 @@ TEST(TestBlockScaleRules, QuantizeKeepsEveryPreviouslyAcceptedCombination)
 
 TEST(TestBlockScaleRules, DequantizeKeepsEveryPreviouslyAcceptedCombination)
 {
-    const DataType passthrough[][2] = {{DataType::FLOAT, DataType::FLOAT},
-                                       {DataType::HALF, DataType::FLOAT},
-                                       {DataType::BFLOAT16, DataType::FLOAT},
-                                       {DataType::HALF, DataType::HALF},
-                                       {DataType::BFLOAT16, DataType::BFLOAT16}};
+    const std::array<std::array<DataType, 2>, 5> passthrough
+        = {{{DataType::FLOAT, DataType::FLOAT},
+            {DataType::HALF, DataType::FLOAT},
+            {DataType::BFLOAT16, DataType::FLOAT},
+            {DataType::HALF, DataType::HALF},
+            {DataType::BFLOAT16, DataType::BFLOAT16}}};
     for(const auto& [x, y] : passthrough)
     {
         EXPECT_TRUE(acceptsBlockScaleDequantize({x, DataType::FLOAT, y, DataType::FLOAT}))
             << "x=" << x << " y=" << y;
     }
 
-    const DataType compact[] = {DataType::FP4_E2M1,
+    const std::array compact = {DataType::FP4_E2M1,
                                 DataType::FP6_E2M3,
                                 DataType::FP6_E3M2,
                                 DataType::FP8_E4M3,

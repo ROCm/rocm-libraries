@@ -107,7 +107,7 @@ public:
     {
         if(hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(attributes))
         {
-            const double scalar
+            const auto scalar
                 = hipdnn_flatbuffers_sdk::utilities::resolveScalarFromVariantPack<double>(
                     attributes, variantPack, "Pointwise scalar operand");
             _staged = std::make_unique<hipdnn_data_sdk::utilities::Tensor<ComputeType>>(

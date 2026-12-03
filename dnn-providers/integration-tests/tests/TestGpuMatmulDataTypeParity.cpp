@@ -36,23 +36,24 @@ constexpr int64_t C_UID = 12;
 // UNSET. The rule test covers every enumerator.
 const std::vector<DataType>& probedTypes()
 {
-    static const std::vector<DataType> types = {DataType::UNSET,
-                                                DataType::FLOAT,
-                                                DataType::HALF,
-                                                DataType::BFLOAT16,
-                                                DataType::DOUBLE,
-                                                DataType::INT8,
-                                                DataType::FP8_E4M3,
-                                                DataType::FP8_E5M2_FNUZ,
-                                                DataType::BOOLEAN};
-    return types;
+    static const std::vector<DataType> s_types = {DataType::UNSET,
+                                                  DataType::FLOAT,
+                                                  DataType::HALF,
+                                                  DataType::BFLOAT16,
+                                                  DataType::DOUBLE,
+                                                  DataType::INT8,
+                                                  DataType::FP8_E4M3,
+                                                  DataType::FP8_E5M2_FNUZ,
+                                                  DataType::BOOLEAN};
+    return s_types;
 }
 
 // The types a routing tensor could be given: absent, the accepted one, and a wider integer.
 const std::vector<DataType>& probedRoutingTypes()
 {
-    static const std::vector<DataType> types = {DataType::UNSET, DataType::INT32, DataType::INT64};
-    return types;
+    static const std::vector<DataType> s_types
+        = {DataType::UNSET, DataType::INT32, DataType::INT64};
+    return s_types;
 }
 
 flatbuffers::FlatBufferBuilder matmulGraph(
@@ -164,7 +165,7 @@ flatbuffers::FlatBufferBuilder moeBwdGraph(DataType doutputType,
 
 // The GPU executor has no MoE grouped matmul plan, so it accepts none of these graphs whatever
 // their data types. A plan added later replaces this limit with its own capability checks.
-bool noGpuMoePlan(const TypeCombo&)
+bool noGpuMoePlan(const TypeCombo& /*combo*/)
 {
     return false;
 }
