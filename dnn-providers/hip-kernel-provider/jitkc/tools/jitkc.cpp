@@ -88,9 +88,7 @@
 #if defined(_WIN32)
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
-#include <process.h>
 #include <windows.h>
-#define getpid _getpid
 #else
 #include <unistd.h>
 #endif
@@ -268,8 +266,7 @@ bool fsNow(const std::filesystem::path& dir, std::filesystem::file_time_type& t)
     namespace fs = std::filesystem;
     std::error_code ec;
     fs::create_directories(dir, ec);
-    const fs::path p
-        = dir / (".jitkc-now.tmp" + std::to_string(static_cast<long long>(::getpid())));
+    const fs::path p = dir / (".jitkc-now.tmp" + std::to_string(jitkc::worker::proc::currentPid()));
     if(!writeFile(p.string(), "", 0))
     {
         return false;
@@ -356,7 +353,7 @@ void cacheStore(const std::string& dir, const std::string& key, const jitkcArtif
     // Temp names unique per process and per write, then rename: concurrent writers (several jitkc in
     // one build) never share a temp file, and each entry appears whole.
     static std::atomic<uint64_t> s_seq{0};
-    const std::string tag = ".tmp" + std::to_string(static_cast<long long>(::getpid())) + "."
+    const std::string tag = ".tmp" + std::to_string(jitkc::worker::proc::currentPid()) + "."
                             + std::to_string(s_seq++);
     const fs::path co = fs::path(dir) / (key + ".co");
     const fs::path md = fs::path(dir) / (key + ".json");
@@ -2158,7 +2155,7 @@ int runHipdnn(const Args& a,
     {
         std::error_code ec;
         fs::create_directories(manifestPath.parent_path(), ec);
-        const std::string tmp = mpath + ".tmp" + std::to_string(static_cast<long long>(::getpid()));
+        const std::string tmp = mpath + ".tmp" + std::to_string(jitkc::worker::proc::currentPid());
         {
             std::ofstream o(tmp, std::ios::binary);
             o << manifest.dump(2) << "\n";
