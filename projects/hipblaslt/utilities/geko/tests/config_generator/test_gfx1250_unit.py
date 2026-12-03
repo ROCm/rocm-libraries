@@ -99,7 +99,7 @@ def test_gfx1250_ga_profile_branches(combo: dict) -> None:
         params, groups = profile.generate_for_size(size)
         assert isinstance(params, dict)
         assert isinstance(groups, list)
-        assert params["TDMStoreInst"].values == [False, True]
+        assert params["LDSSegmentBRotate"].values == [0, 1]
         assert params["WaveTileContiguousA"].values == [False, True]
         strict = combo["arch"].startswith("gfx1250-strict")
         assert params["PrefetchGL2SAddr"].values == ([False] if strict else [False, True])
@@ -817,11 +817,11 @@ def test_tdm_fuse_stays_flat_through_cluster_dim_coupling(monkeypatch: pytest.Mo
 
 
 @pytest.mark.parametrize("combo", _GA_COMBOS)
-def test_gfx1250_ga_profile_offers_lds_segment_interleave_with_b_rotate_0(combo: dict) -> None:
+def test_gfx1250_ga_profile_offers_lds_segment_interleave_and_b_rotate(combo: dict) -> None:
     profile = g1250_opt.GFX1250GAParams(_cfg(**combo))
     ctx = SizeContext(M=128, N=128, B=1, K=128)
     assert profile.lds_segment_interleave(ctx).values == [0, 1]
-    assert profile.lds_segment_b_rotate(ctx).values == [0]
+    assert profile.lds_segment_b_rotate(ctx).values == [0, 1]
 
 
 @pytest.mark.parametrize("streamk", [False, True])

@@ -541,10 +541,10 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
         # Must be 0 here: TDM rejects 1LDSBuffer=1 ("1LDSBuffer must be 0 for TDM").
         return self._make_param("1LDSBuffer", [0])
 
-    @param
-    def tdm_iterate_mode(self, ctx: SizeContext) -> ForkParameter:
-        """0 (default) and -1 (auto, Tensile picks based on shape alignment)."""
-        return self._make_param("TDMIterateMode", [0, -1])
+    # @param
+    # def tdm_iterate_mode(self, ctx: SizeContext) -> ForkParameter:
+    #     """0 (default) and -1 (auto, Tensile picks based on shape alignment)."""
+    #     return self._make_param("TDMIterateMode", [0, -1])
 
     @param
     def tdm_split(self, ctx: SizeContext) -> ForkParameter:
@@ -580,9 +580,9 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
         """
         return self._make_param("TDMFuse", [0, 1, 3] if self._mx_block() else [0, 1])
 
-    @param
-    def tdm_store_inst(self, ctx: SizeContext) -> ForkParameter:
-        return self._make_param("TDMStoreInst", [False, True])
+    # @param
+    # def tdm_store_inst(self, ctx: SizeContext) -> ForkParameter:
+    #     return self._make_param("TDMStoreInst", [False, True])
 
     @param
     def wave_tile_contiguous_a(self, ctx: SizeContext) -> ForkParameter:
@@ -1040,12 +1040,7 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
 
     @param
     def lds_segment_interleave(self, ctx: SizeContext) -> ForkParameter:
-        """[0, 1]; independent of LDSSegmentBRotate, which stays pinned to 0.
-
-        AIHPBLAS-5252 is about LDSSegmentBRotate=1 only, which Tensile rejects
-        on StreamK. LDSSegmentInterleave=1 with LDSSegmentBRotate=0 builds on
-        StreamK as well, and TensileLite builds the paired LDS layouts for
-        StreamK / persistent kernels too.
+        """[0, 1]; LDSSegmentBRotate is now also searched as [0, 1].
 
         The paired layout needs TDMFuse=0, which ``tdm_fuse`` offers next to
         1 and 3. Both parameters stay flat: TensileLite rejects a
@@ -1059,8 +1054,8 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
 
     @param
     def lds_segment_b_rotate(self, ctx: SizeContext) -> ForkParameter:
-        # AIHPBLAS-5252: force LDSSegmentBRotate to 0.
-        return self._make_param("LDSSegmentBRotate", [0])
+        """Rotate the B segment in the paired LDS layout; awaiting a fix."""
+        return self._make_param("LDSSegmentBRotate", [0, 1])
 
     # TDMPlusLdsBuf: DO NOT ENABLE (MI455X Sep-7 warning — cross-wave RAW race).
     # Tensile unconditionally forces to 0 (Solution.py L6246). Omitted.
