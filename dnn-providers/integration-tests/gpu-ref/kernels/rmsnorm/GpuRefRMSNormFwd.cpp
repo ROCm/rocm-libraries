@@ -22,7 +22,7 @@ extern "C" __global__ void RMSNormFwdRef(RMSNormFwdArgs args)
     auto* input = static_cast<const INPUT_TYPE*>(args.input);
     auto* scale = static_cast<const SCALE_TYPE*>(args.scale);
     auto* output = static_cast<OUTPUT_TYPE*>(args.output);
-    auto* rstd = static_cast<COMPUTE_TYPE*>(args.invRms);
+    auto* rstd = static_cast<INV_RMS_TYPE*>(args.invRms);
     [[maybe_unused]] auto* bias = static_cast<const SCALE_TYPE*>(args.bias);
 
     constexpr long long localSize = static_cast<long long>(LOCAL_SIZE);
