@@ -13,6 +13,13 @@
 
 namespace roc::hostnumerics {
 
+class ReshapePermutation;
+
+namespace detail {
+void copyReshapePermutationBytes(const std::byte* input, std::byte* output, size_t elementSize,
+                                 const ReshapePermutation& transform);
+}  // namespace detail
+
 // Describes a contiguous copy made by padding a natural tensor, reshaping
 // it into factors, and permuting those factors. All shapes use last-dimension-
 // fastest order; order lists the reshaped axes from slowest to fastest.
@@ -93,16 +100,14 @@ class ReshapePermutation {
     size_t physicalIndex(size_t naturalIndex) const noexcept;
 
    private:
+    friend void detail::copyReshapePermutationBytes(const std::byte*, std::byte*, size_t,
+                                                    const ReshapePermutation&);
+
     Shape m_naturalShape;
     Layout m_paddedLayout;
     Layout m_physicalLayout;
     Permutation m_order;
 };
-
-namespace detail {
-void copyReshapePermutationBytes(const std::byte* input, std::byte* output, size_t elementSize,
-                                 const ReshapePermutation& transform);
-}  // namespace detail
 
 // Copy natural elements to their physical offsets, preserving their object
 // representations. Input and output must not overlap; T must be trivially copyable.
