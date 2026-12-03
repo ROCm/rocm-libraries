@@ -7,17 +7,3 @@ version = 1
 # No skips or tolerance overrides: the engine's bundles (dnn-providers/integration-tests/
 # integration-test-bundles/*/Batchnorm*/) use the cross-provider reference executor's
 # default batchnorm tolerance.
-
-# The shipped forward-training kernels of the channel-first (dyn) family compute the variance
-# in one pass from the sums of x and x^2. These regression cases hold fp32 activations whose
-# mean dwarfs their spread (the large-mean inputs the Welford variance fix of the HIP MLOps
-# engine is regressed with), where that form loses its significant bits and the saved inverse
-# standard deviation, the running variance and Y are off by 1 % or more. The engine is not
-# claimed for them until its kernels accumulate the variance stably.
-[[test_skips]]
-filters = [
-    "*_Batchnorm_Default.1_16_65_65_fp32_nchw",
-    "*_Batchnorm_Default.1_16_65_65_fp32_nchw_mean10000",
-    "*_Batchnorm_Default.1_16_256_256_fp32_nchw_mean10000",
-]
-reason = "single-pass variance of the dyn kernels loses precision for fp32 inputs with a large mean"
