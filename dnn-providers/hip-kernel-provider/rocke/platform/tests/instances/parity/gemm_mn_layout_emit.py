@@ -7,12 +7,13 @@
 # gemm_mn_operand.py, TraitSpec.mn_pad / mn_chunk / mn_ld_any). The rows are the native GEMM
 # dispatcher's picks for those layouts, RCR picks moved to them, and lever variants (some rejected
 # by both engines). C twin: gemm_mn_layout_emit.c (same rows, built from the selector config
-# strings). Generated rows: edit both files together.
+# strings). `python gemm_mn_layout_emit.py --c-cases` prints the C rows; run_diff.py
+# generates them (see _gemm_config_rows.py).
 import sys
 
-from _emit_common import run_emit
+import _gemm_config_rows as _rows
 
-ARCH = "gfx950"
+ARCH = _rows.ARCH
 
 # (name, selector config string, layout, dtype)
 ROWS = (
@@ -721,43 +722,8 @@ ROWS = (
 )
 
 
-def _spec(idx: int):
-    from rocke.dispatch.gemm.selector import parse_config
-    from rocke.instances.common.gemm_universal import (
-        DataSpec,
-        TileSpec,
-        TraitSpec,
-        UniversalGemmSpec,
-        is_valid_spec,
-    )
-
-    if not 0 <= idx < len(ROWS):
-        raise SystemExit(f"unknown config index {idx}")
-    name, cfg, lay, dt = ROWS[idx]
-    tl, tr = parse_config(cfg)
-    spec = UniversalGemmSpec(
-        name=name,
-        tile=TileSpec(**tl),
-        trait=TraitSpec(**tr),
-        data=DataSpec(dtype_a=dt, dtype_b=dt, dtype_c=dt, layout=lay),
-    )
-    ok, why = is_valid_spec(spec, arch=ARCH)
-    if not ok:
-        # a ValueError: the refusal the HIP source identity check recognises
-        raise ValueError(f"invalid spec: {why}")
-    return spec, ARCH
-
-
-def _build(spec, arch):
-    from rocke.instances.common.gemm_universal import build_universal_gemm
-
-    return build_universal_gemm(spec, arch)
-
-
 def main() -> int:
-    return run_emit(
-        _spec, _build, usage="usage: gemm_mn_layout_emit.py <config_index>\n"
-    )
+    return _rows.main("gemm_mn_layout", ROWS)
 
 
 if __name__ == "__main__":

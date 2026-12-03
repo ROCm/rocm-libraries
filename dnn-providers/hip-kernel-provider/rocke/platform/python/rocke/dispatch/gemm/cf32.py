@@ -36,8 +36,10 @@ kernel's GEMM (waves = tiles / CUs):
   (the complex partner column is one DPP lane swap away; knob
   ``CF32_SMALL_EPI``);
 * a kernel N that is not a multiple of 8 (the vector epilogue stores 8
-  consecutive columns per lane): the cost model's best scatter-epilogue body,
-  at any size (knob ``CF32_SCATTER_FALLBACK``).
+  consecutive columns per lane): the cost model's best scatter-epilogue body
+  (knob ``CF32_SCATTER_FALLBACK``), except a problem that needs 64-bit
+  addresses: its body is ``RIW`` (``CF32_WIDE_BODY``), whose vector epilogue
+  refuses that N, so the route refuses the problem.
 
 gfx942 (rule ``"cost"``): the register-staged bodies (``vgpr_prefetch`` 4: one
 LDS buffer, the global reads staged in registers one K tile ahead) of a body
@@ -71,11 +73,12 @@ it on extents padded to tile multiples (hipTensor's kernel pack).
 
 from __future__ import annotations
 
+import numbers
 from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ...helpers.split_k import num_cus as arch_num_cus
-from ...instances.common.gemm_prologue import Prologue, attach_prologue
+from ...instances.common.gemm_prologue import RECIPES, Prologue, attach_prologue
 from ...instances.common.gemm_universal import (
     DTL_BUFFER_NUM_RECORDS,
     DataSpec,
@@ -728,6 +731,19 @@ class F32xPlan:
 Cf32Plan = F32xPlan
 
 
+def _route_recipes(arch: str, cplx: bool) -> Tuple[str, ...]:
+    """The prologue recipes :func:`_plan` serves on ``arch``: every recipe, or
+    on a "cost" rule target the ones whose route has a body set."""
+    sets = CF32_ROUTE_BODIES.get(arch)
+    return tuple(
+        r
+        for r in RECIPES
+        if sets is None
+        or route_name(cplx, r) in sets
+        or CF32_ROUTE_ALIAS.get(route_name(cplx, r)) in sets
+    )
+
+
 def _plan(
     M: int,
     N: int,
@@ -744,6 +760,21 @@ def _plan(
     what = "cf32" if cplx else "f32"
     if arch not in CF32_ARCHES:
         raise ValueError(f"{what} route: arch {arch!r} not in {CF32_ARCHES}")
+    for dim, v in (("M", M), ("N", N), ("K", K)):
+        # int() would truncate a fractional extent and plan another problem
+        if not isinstance(v, numbers.Integral) or isinstance(v, bool):
+            raise ValueError(f"{what} route failed - {dim}={v!r}, expected an int")
+    recipes = _route_recipes(arch, cplx)
+    if recipe not in recipes:
+        raise ValueError(
+            f"{what} route failed - recipe={recipe!r}, expected one of "
+            f"{recipes} on {arch}"
+        )
+    if epi not in ("", "alpha", "bilinear"):
+        raise ValueError(
+            f"{what} route failed - epi={epi!r}, expected one of "
+            "('', 'alpha', 'bilinear')"
+        )
     M, N, K = int(M), int(N), int(K)
     if min(M, N, K) < 1:
         raise ValueError(f"{what} route: empty problem {M}x{N}x{K}")

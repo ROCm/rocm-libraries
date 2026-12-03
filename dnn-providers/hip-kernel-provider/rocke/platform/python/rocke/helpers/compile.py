@@ -596,9 +596,17 @@ def _comgr_options_for_kernel(
             # iteration; force the AGPR form.
             options.extend(["-mllvm", "-amdgpu-mfma-vgpr-form=0"])
     # ``llvm_options`` (kernel attr, e.g. the tensor GETT ``llvm_opts`` knob):
-    # extra ``-mllvm`` codegen options; absent -> unchanged options
-    for opt in kernel.attrs.get("llvm_options", ()) or ():
-        options.extend(["-mllvm", str(opt)])
+    # extra ``-mllvm`` codegen options; absent -> unchanged options. A list or
+    # tuple of strings only, as the C++ twin (compile_options.cpp) requires:
+    # a bare string would pass one option per character.
+    llvm_options = kernel.attrs.get("llvm_options")
+    if llvm_options:
+        if not isinstance(llvm_options, (list, tuple)):
+            raise TypeError("llvm_options must be a list of strings")
+        for opt in llvm_options:
+            if not isinstance(opt, str):
+                raise TypeError("llvm_options: every entry must be a string")
+            options.extend(["-mllvm", opt])
     return options
 
 

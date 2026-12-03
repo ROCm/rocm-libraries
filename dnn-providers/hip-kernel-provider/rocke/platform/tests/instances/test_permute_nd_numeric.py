@@ -15,10 +15,13 @@ first 65536), so the bitwise comparison identifies each element's source.
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pytest
 from rocke.helpers.compile import compile_kernel
 from rocke.instances.common.permute_nd import (
+    MAX_RANK,
     PermuteSpec,
     build_permute,
     is_valid_spec,
@@ -46,6 +49,35 @@ _SPECS = [
 
 def test_the_cases_cover_vector_widths_8_4_2_and_the_scalar_path():
     assert [spec.vec_width for spec in _SPECS] == [8, 4, 2, 1, 1, 1, 1]
+
+
+def test_the_rank_cap_admits_rank_8():
+    spec = PermuteSpec(x_shape=(2,) * MAX_RANK, perm=tuple(range(MAX_RANK))[::-1])
+    assert MAX_RANK == 8
+    assert is_valid_spec(spec) == (True, "ok")
+
+
+# One case per refusal of ``is_valid_spec``, each matched on its reason.
+@pytest.mark.parametrize(
+    "spec, reason",
+    [
+        (PermuteSpec(x_shape=(4,), perm=(0,), dtype="f32"), r"unsupported dtype 'f32'"),
+        (PermuteSpec(x_shape=(4,), perm=(0,), block_size=96), r"block_size 96 not in"),
+        (PermuteSpec(x_shape=(), perm=()), r"rank must be >= 1"),
+        (
+            PermuteSpec(x_shape=(2,) * 9, perm=tuple(range(9))),
+            r"rank 9 > 8 \(CK Tile cap\)",
+        ),
+        (PermuteSpec(x_shape=(4, 4), perm=(0,)), r"perm length 1 != x_shape rank 2"),
+        (PermuteSpec(x_shape=(4, 4), perm=(1, 1)), r"not a permutation of range\(2\)"),
+        (PermuteSpec(x_shape=(4, 0), perm=(1, 0)), r"x_shape must be all positive"),
+    ],
+    ids=["dtype", "block", "rank0", "rank_cap", "perm_len", "perm", "extent"],
+)
+def test_is_valid_spec_refusals(spec, reason):
+    ok, why = is_valid_spec(spec)
+    assert not ok
+    assert re.search(reason, why), why
 
 
 @pytest.mark.gpu

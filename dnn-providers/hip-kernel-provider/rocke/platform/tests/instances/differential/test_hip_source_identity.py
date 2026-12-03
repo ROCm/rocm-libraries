@@ -128,7 +128,11 @@ EMITTER_TIMEOUT_S = 100
 # EMITTER_TIMEOUT_S check an even stride sample of this many configs instead:
 # the register-staged prefetch families (thousands of configs) and the fused
 # prologue family, whose largest kernels take seconds each to lower to HIP.
-# Their byte-identity gate still compares every config.
+# For these families this test does not hold the HIP source of the unsampled
+# configs: a HIP-lowering difference there passes it. Only their LLVM-IR route
+# is held for every config, by tools/check_byte_identity.py (run_diff lists the
+# gemm_vp families in EXHAUSTIVE_FAMILIES; gemm_prologue_unary has fewer
+# configs than run_diff's cap).
 HIP_CASE_SAMPLE = {
     "gemm_prologue_unary": 24,
     "gemm_vp_menu": 256,
@@ -142,6 +146,21 @@ HIP_CASE_SAMPLE = {
 def test_the_sampled_families_are_families() -> None:
     """A renamed sampled family would silently run its whole list again."""
     assert HIP_CASE_SAMPLE.keys() <= {name for name, _ in FAMILIES}
+
+
+def test_the_llvm_gate_compares_every_config_of_the_sampled_families() -> None:
+    """The comment above HIP_CASE_SAMPLE: the LLVM-IR gate still compares every
+    config of a sampled family. A gemm_vp family is exhaustive there (the gate
+    fails at its cap); any other must have no more configs than the cap."""
+    import importlib.util
+
+    src = dict(FAMILIES)
+    for name in sorted(HIP_CASE_SAMPLE.keys() - run_diff.EXHAUSTIVE_FAMILIES):
+        path = src[name] / f"{name}_emit.py"
+        spec = importlib.util.spec_from_file_location(f"_count_{name}", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        assert len(module.CONFIGS) <= run_diff.config_limit(name), name
 
 
 def _hip_case_indices(name: str) -> list[int]:
