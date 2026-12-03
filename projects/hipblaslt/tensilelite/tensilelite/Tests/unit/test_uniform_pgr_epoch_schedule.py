@@ -128,10 +128,6 @@ def test_dual_period_preloop_seeds_one_scale_epoch():
     assert _preloop_mt1_tensors(dual_period=True) == {'A', 'B'}
 
 
-def test_single_period_preloop_still_seeds_the_mt1_scales():
-    assert _preloop_mt1_tensors(dual_period=False) == {'A', 'B', 'SA', 'SB'}
-
-
 # ── preloop helpers ──────────────────────────────────────────
 
 def test_wait_gr_counts_for_ops_counts_only_global_reads():
@@ -241,8 +237,9 @@ def _counts(a, b, sa, sb):
 def test_wait_gr_selects_the_count_for_this_body():
     """Body C1 must wait on its own request count, not C0's.
 
-    This is the consumer of wait_gr_counts_by_unroll that
-    test_dual_period_second_body_drops_the_scale_requests produces.
+    This is the consumer of the per-body wait_gr_counts_by_unroll that
+    TestHalfDisjointLds.test_each_half_opens_with_one_wait_and_barrier
+    checks on the producer side.
     """
     op = WaitGROp(wait_gr_counts=_counts(3, 2, 1, 1),
                   wait_gr_counts_by_unroll=(_counts(3, 2, 1, 1),

@@ -5720,8 +5720,7 @@ class TestMxfp8BodyPasses:
         outer.add(main)
         outer.add(exitC0)
         scheduler = SimpleNamespace(
-            config=SimpleNamespace(uniformPgrEpoch=True, dualPeriodScale=True),
-            _regionLabels={"MAINLOOP_C0", "NGLL_C0"})
+            halfDisjoint=True, _regionLabels={"MAINLOOP_C0", "NGLL_C0"})
 
         LogicalScheduler._dropExitDominatedLgkmWaits(scheduler, outer)
 
