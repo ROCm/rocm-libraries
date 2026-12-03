@@ -57,11 +57,12 @@ compute-type elements (tdmStagedBpe) at a pitch of its own, tdmStagedPitch: Macr
 _TDMStoreWorkspaceLdsPad, which Solution derives with tdmStoreWorkspaceLdsPads, the rule of tdmStoreLdsPads for the
 compute type's elements, and tdmStoreLdsBytes reserves the larger of the two staged tiles. The partial tiles of a
 StreamK kernel, thread-linear slots, have their own emitters (emitTDMStorePartialsSetup, emitTDMStorePartialElement,
-emitTDMStorePartialsFlush). The workspace writes never reject a solution: Solution sets _TDMStoreWorkspace only where
-tdmStoreWorkspaceBypassReason, tdmStoreWorkspaceVectorBypassReason and the LDS left allow it, and the kernel writer
-sends a workspace store through the block only where its descriptor's SGPRs fit (tdmStoreDescriptorFits); everywhere
-else the workspace writes keep buffer_store and TDMStoreInst stores only D. The MultipleBufferSingleKernel slots and
-every other workspace write keep buffer_store.
+emitTDMStorePartialsFlush). Solution sets _TDMStoreWorkspace where tdmStoreWorkspaceBypassReason and
+tdmStoreWorkspaceVectorBypassReason let the block take the workspace writes; elsewhere they keep buffer_store and
+TDMStoreInst stores only D. Resource limits are not a bypass: the staged workspace tile shares the LDS region of the
+D tile, which tdmStoreLdsBytes sizes for the larger of the two, and its descriptor takes SGPRs as the D store's does,
+so a kernel they do not fit is rejected, or fails to generate on an SGPR overflow, as with D alone. The
+MultipleBufferSingleKernel slots and every other workspace write keep buffer_store.
 """
 
 from math import log2
@@ -75,7 +76,6 @@ from rocisa.instruction import DSLoadD16HIU16, DSLoadU8, SAddCU32, SAddU32, SAnd
 
 from ..AsmMemoryHelpers import DS_STORE_WIDTHS, dsLoad, dsStore
 from ..Common import persistentSpatialCluster
-from ..Common.RegisterPool import tmpGprStart
 from ..ExecutionPolicy import isPersistent, isPersistentDataParallel
 from ..SolutionStructs.Problem import isFusedA2A
 from .NonTemporal import decodeNonTemporal, forceCoherentNonTemporal, tdmCacheModifiers
@@ -219,8 +219,8 @@ def tdmStoreWorkspaceBypassReason(state):
   its store before the release fence that publishes the tile; whether that release also publishes a TDM write to a
   workgroup on another CU is still to be confirmed by a cross-CU stress test.
 
-  Where the block cannot take the workspace writes they keep buffer_store and the solution keeps its TDM store of D:
-  a workspace write never rejects a solution. The TDM has no atomic store (its instructions are TENSOR_LOAD_TO_LDS,
+  Where the configuration keeps the block from the workspace writes they keep buffer_store, and the solution keeps
+  its TDM store of D. The TDM has no atomic store (its instructions are TENSOR_LOAD_TO_LDS,
   TENSOR_STORE_FROM_LDS, TENSOR_SAVE and TENSOR_STOP), so SingleBuffer and AtomicDest, which add their GSU slices
   atomically, keep buffer_store, and a DataParallel or GlobalSplitU=1 kernel writes no workspace. A StreamK kernel
   with CompactLoopStore stores its partial tiles in a runtime loop, and the copy of a StreamK kernel with
@@ -232,9 +232,9 @@ def tdmStoreWorkspaceBypassReason(state):
   memory. Per-element outputs beyond C and D (hasEpilogueSideEffects) would need the masked edge blocks TDMStoreInst
   keeps for them; without them the workspace store is one TDM block (tdmStoreSinglePath). A compute type other than
   fp32 keeps buffer_store as well. The staged workspace tile has D's columns and, in data_size units, D's tile_dim0
-  before any pad, which tdmStoreRejectReason bounds. The workspace vectors (tdmStoreWorkspaceVectorBypassReason), the
-  LDS left for the staged tile and the SGPRs of each store's descriptor (tdmStoreDescriptorFits) are checked later and
-  keep buffer_store the same way.
+  before any pad, which tdmStoreRejectReason bounds. The workspace vectors are checked later
+  (tdmStoreWorkspaceVectorBypassReason) and keep buffer_store the same way. LDS and SGPRs are not a bypass: a kernel
+  the staged workspace tile or its descriptor does not fit is rejected, or fails to generate, as with D alone.
   """
   if not state["TDMStoreInst"]:
     return "TDMStoreInst is off"
@@ -409,8 +409,8 @@ def tdmStoreWorkspaceLdsPads(state):
   """The pads, in compute-type elements, that Solution may give the staged workspace tile as _TDMStoreWorkspaceLdsPad,
   best first: those of tdmStoreLdsPads for the compute type's elements, which the block stages with the lanes and
   vectors it stages D with. Only a kernel whose TDM block stages a workspace tile at a pitch (_stagesWorkspaceTile)
-  has one. Solution steps the pad down like _TDMStoreLdsPad, from the LDS left by the same rule, and a workspace tile
-  that does not fit even without a pad leaves the workspace writes on buffer_store."""
+  has one. Solution steps the pad down like _TDMStoreLdsPad, and a kernel whose workspace tile does not fit even
+  without a pad is rejected like one whose D tile does not."""
   if not _stagesWorkspaceTile(state):
     return [0]
   return tdmStoreLdsPads(state, int(state["ProblemType"]["ComputeDataType"].numBytes()))
@@ -477,7 +477,7 @@ def storesWorkspace(kernel, atomic):
   return not atomic and kernel["_GlobalAccumulation"] == "MultipleBuffer"
 
 
-def tdmStoreBlocks(kernel, edge, atomic, vectorWidths, workspace=False):
+def tdmStoreBlocks(kernel, edge, atomic, vectorWidths):
   """Return the vector widths of the store blocks of one beta that store through the TDM block.
 
   vectorWidths are the store blocks generateBetaModules builds, the store-width cascade: the widest,
@@ -490,23 +490,22 @@ def tdmStoreBlocks(kernel, edge, atomic, vectorWidths, workspace=False):
   per-element outputs beyond C and D (hasEpilogueSideEffects), whose TDM blocks of the edge paths keep the
   masks and vector width of their block; any other one reaches generateBetaModules without edge, as the one
   block of the store vector width (tdmStoreSinglePath). Only a block that storesFinalD uses it, not a GSU or
-  StreamK partial-tile store, except that with workspace, which the kernel writer passes for a store of a
-  _TDMStoreWorkspace kernel whose descriptor fits (tdmStoreDescriptorFits), the blocks of the workspace store of a
-  GSU MultipleBuffer kernel (storesWorkspace) are picked the same way.
+  StreamK partial-tile store, except that the blocks of the workspace store of a _TDMStoreWorkspace kernel, a GSU
+  MultipleBuffer slice (storesWorkspace), are picked the same way.
   """
-  if not _storesThroughTDM(kernel, atomic, workspace):
+  if not _storesThroughTDM(kernel, atomic):
     return set()
   return set(vectorWidths) if edge else {max(vectorWidths)}
 
 
-def _storesThroughTDM(kernel, atomic, workspace):
-  """Whether the blocks of a store go through the TDM block: with TDMStoreInst a final-D store, and the workspace
-  store of a _TDMStoreWorkspace kernel where workspace says its descriptor fits."""
-  return kernel["TDMStoreInst"] and (storesFinalD(kernel, atomic) or (
-    workspace and kernel.get("_TDMStoreWorkspace", False) and storesWorkspace(kernel, atomic)))
+def _storesThroughTDM(kernel, atomic):
+  """Whether the blocks of a store go through the TDM block: with TDMStoreInst a final-D store, and the workspace store
+  of a _TDMStoreWorkspace kernel."""
+  return kernel["TDMStoreInst"] and (storesFinalD(kernel, atomic)
+                                     or (kernel.get("_TDMStoreWorkspace", False) and storesWorkspace(kernel, atomic)))
 
 
-def tdmStoreSinglePath(kernel, edge, atomic, workspace=False):
+def tdmStoreSinglePath(kernel, edge, atomic):
   """Whether a store with edge blocks goes to generateBetaModules as one TDM block in place of its store-width
   cascade.
 
@@ -516,30 +515,10 @@ def tdmStoreSinglePath(kernel, edge, atomic, workspace=False):
   globalWriteElements passes such a store without edge and with the widest vector width only, and each beta
   gets that block alone: no edge check, no EdgeN or EdgeM block and none of their labels. A store without edge
   blocks, such as the OptNLL store, is one block already. A kernel with such outputs keeps the cascade, whose
-  edge blocks need their masks. The workspace store goes the same way where workspace sends it through the block
-  (tdmStoreBlocks): tensor_dim bounds its GSU slice, which has the shape of D.
+  edge blocks need their masks. The workspace store of a _TDMStoreWorkspace kernel goes the same way: tensor_dim
+  bounds its GSU slice, which has the shape of D.
   """
-  return edge and _storesThroughTDM(kernel, atomic, workspace) and not hasEpilogueSideEffects(kernel["ProblemType"])
-
-
-# The SGPRs emitTDMStoreFlush and emitTDMStorePartialsFlush check out for a descriptor and hold together, in their
-# order: group1, group0 and the temporaries, as (count, alignment).
-_DESCRIPTOR_SGPRS = ((8, 4), (4, 4), (2, None))
-
-
-def tdmStoreDescriptorFits(writer):
-  """Whether the SGPRs of a TDM store descriptor, as the flush checks them out, fit under MaxSgpr from the state of the
-  SGPR pool now. The kernel writer asks this before it generates a workspace store, the MultipleBuffer slice of the
-  GSU>1 pass or the StreamK copy in globalWriteElements and the partial tile in StreamK, and generates that store with
-  buffer_store where they do not fit: the descriptor needs a quad-aligned group of 8 SGPRs that a busy pool may not
-  have, and a workspace store has the buffer_store path to fall back on. The store of D does not ask it."""
-  taken = []
-  for count, alignment in _DESCRIPTOR_SGPRS:
-    start = tmpGprStart(writer.sgprPool, count, alignment, taken)
-    if start + count > writer.states.regCaps["MaxSgpr"]:
-      return False
-    taken.append((start, count))
-  return True
+  return edge and _storesThroughTDM(kernel, atomic) and not hasEpilogueSideEffects(kernel["ProblemType"])
 
 
 def storeRemapVectorWidth(kernel, tdmStoreLdsBase):

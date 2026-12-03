@@ -7988,9 +7988,9 @@ class Solution(collections.abc.Mapping):
     # tdmStoreLdsPads, stepping down that list while the padded tile alone takes the kernel past MaxLDS, so the pad never
     # rejects a kernel that fits without one. Only TDMStoreInst kernels carry it; readers default it to 0.
     # _TDMStoreWorkspaceLdsPad, the pad of the staged workspace tile, comes from tdmStoreWorkspaceLdsPads, the rule of
-    # tdmStoreLdsPads for its elements, and steps down that list first, the same way; a workspace tile that does not
-    # fit even without a pad leaves the workspace writes on buffer_store rather than reject the kernel, which then
-    # reserves the D tile alone. Only _TDMStoreWorkspace kernels carry it.
+    # tdmStoreLdsPads for its elements, and steps down that list first, the same way. The staged D and workspace tiles
+    # share one region, so a kernel whose larger tile does not fit even unpadded is rejected below, whichever tile it
+    # is. Only _TDMStoreWorkspace kernels carry the workspace pad.
     state.pop("_TDMStoreLdsPad", None)
     state.pop("_TDMStoreWorkspaceLdsPad", None)
     tdmStorePads = tdmStoreLdsPads(state)
@@ -8008,9 +8008,6 @@ class Solution(collections.abc.Mapping):
       if state["_TDMStoreLdsOffset"] + tdmStoreWorkspaceLdsBytes(state) + ldsAmaxDBytes <= state["MaxLDS"]:
         break
       state["_TDMStoreWorkspaceLdsPad"] = pad
-    if state["_TDMStoreLdsOffset"] + tdmStoreWorkspaceLdsBytes(state) + ldsAmaxDBytes > state["MaxLDS"]:
-      state.pop("_TDMStoreWorkspace", None)
-      state.pop("_TDMStoreWorkspaceLdsPad", None)
     tdmStoreBytes = tdmStoreLdsBytes(state)
     for pad in tdmStorePads[1:]:
       if state["_TDMStoreLdsOffset"] + tdmStoreBytes + ldsAmaxDBytes <= state["MaxLDS"]:
@@ -8060,7 +8057,9 @@ class Solution(collections.abc.Mapping):
     if ldsSize > state["MaxLDS"]:
       ldsWhy = ""
       if tdmStoreBytes:
-        ldsWhy = "; TDMStoreInst stages a %u-byte D tile from LDS offset %u" % (tdmStoreBytes, state["_TDMStoreLdsOffset"])
+        tile = "workspace" if tdmStoreWorkspaceLdsBytes(state) == tdmStoreBytes else "D"
+        ldsWhy = "; TDMStoreInst stages a %u-byte %s tile from LDS offset %u" \
+          % (tdmStoreBytes, tile, state["_TDMStoreLdsOffset"])
       reject(state, printRejectionReason, "Kernel Uses %u > %u bytes of LDS%s" % ( ldsSize, state["MaxLDS"], ldsWhy))
       state["ValidDepthU"] = False
       state[Solution.DCP_LDS_CAPACITY_REFUSED] = ldsSize
