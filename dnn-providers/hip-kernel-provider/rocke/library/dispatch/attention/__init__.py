@@ -387,7 +387,11 @@ _DENSE_AUTO_ORDER = {
 
 def _dense_auto_pin(req: AttentionRequest) -> Optional[AttentionRequest]:
     """Pin an unpinned ``layout='dense'`` request with more than one query row
-    to the first dense candidate of its arch's order that admits it.
+    to the first dense candidate of its arch's order that admits it. A
+    ``layout='ragged'`` request is considered the same way: a dense candidate
+    admits it only as one packed sequence (see
+    :func:`.candidate._dense_packed_precheck`), so a request for several
+    sequences finds none and keeps the route it had.
 
     The dense kernels read ``[B, S, H, D]`` tensors (any strides the runner
     admits, see :func:`kernels.common._attention_dense_strides.dense_strides_admit`),
@@ -401,7 +405,7 @@ def _dense_auto_pin(req: AttentionRequest) -> Optional[AttentionRequest]:
     ):
         return None
     layout = req.layout.strip().lower() if isinstance(req.layout, str) else ""
-    if layout != "dense" or int(req.seqlen_q) <= 1:
+    if layout not in ("dense", "ragged") or int(req.seqlen_q) <= 1:
         return None
     order = _DENSE_AUTO_ORDER.get(req.arch)
     if order is None:
@@ -422,7 +426,8 @@ def dispatch_attention(
     Unpinned (``algorithm`` / ``spec_id`` left at ``auto``) it returns the
     unified 2D-tiled or 3D split-KV path, a pure function of the problem whose
     CTA geometry the instance builder resolves (see :mod:`.common`). The one
-    exception is a request for dense tensors (``layout='dense'``): with
+    exception is a request for dense tensors (``layout='dense'``), or for one
+    packed sequence (``layout='ragged'``, ``batch=1``): with
     more than one query row on an arch with a dense kernel it gets that
     kernel's default spec (see :func:`_dense_auto_pin`), and with one query
     row on gfx942/gfx950 the strided split-KV decode kernel. Otherwise a tuned

@@ -144,6 +144,31 @@ def make_tuning_candidate(
     )
 
 
+def _dense_packed_precheck(req: AttentionRequest) -> tuple[bool, str]:
+    """A ``layout='ragged'`` request is a dense kernel's only as one packed
+    sequence: the kernels read ``[B, S, H, D]`` rows of equal length, and the
+    binding views the packed ``[S, H, D]`` tensors as the one row. Several
+    sequences, and the outputs and operands whose packed forms the dense binding
+    does not define, are refused with the reason the caller reads."""
+    layout = req.layout.strip().lower() if isinstance(req.layout, str) else ""
+    if layout != "ragged":
+        return True, "ok"
+    if int(req.batch) != 1:
+        return False, (
+            "layout='ragged' runs on a dense kernel as one packed sequence "
+            f"(batch=1), not batch={int(req.batch)}: the dense kernels have no "
+            "multi-sequence form"
+        )
+    for stated, what in (
+        (req.emit_lse, "an LSE output"),
+        (req.use_attn_bias, "an additive bias"),
+        (req.use_fp8, "fp8 K/V"),
+    ):
+        if stated:
+            return False, f"layout='ragged' on a dense kernel has no form for {what}"
+    return True, "ok"
+
+
 def make_dense_candidate(
     *,
     arch: str,
@@ -164,8 +189,10 @@ def make_dense_candidate(
     """One dense candidate. ``base_spec(req)`` is its default kernel spec (raise
     ``ValueError`` when the request cannot have one); ``supports`` is the
     kernel's own validator; ``features`` is the capability's feature set
-    (``layout_dense`` is added: every dense kernel reads ``[B, S, H, D]`` tensors);
-    ``algorithm`` the selector a pin names it by; ``recorded`` names the
+    (``layout_dense`` is added: every dense kernel reads ``[B, S, H, D]`` tensors;
+    so is ``layout_ragged``, for one packed sequence viewed as one such row: see
+    :func:`_dense_packed_precheck`); ``algorithm`` the selector a pin names it
+    by; ``recorded`` names the
     fields ``base_spec`` resolves per problem (see
     :meth:`rocke.dispatch.tuning.KnobSpace.recorded`); ``derived`` recomputes
     problem fields that depend on the knobs (see :class:`.DenseSpace`);
@@ -188,7 +215,7 @@ def make_dense_candidate(
         capability=Capability(
             arches=(arch,),
             dtypes=("bf16", "fp16"),
-            supports_features=frozenset(features) | {"layout_dense"},
+            supports_features=frozenset(features) | {"layout_dense", "layout_ragged"},
         ),
         space=DenseSpace(
             abi=DENSE_ATTENTION_ABI_VERSION,
@@ -204,6 +231,7 @@ def make_dense_candidate(
         ),
         base=base_spec,
         request_errors=_request_errors,
+        precheck=_dense_packed_precheck,
         signature=lambda spec: _dense_kernel_module(arch).attention_dense_signature(
             spec.kernel_spec
         ),
