@@ -26,7 +26,7 @@ configure_file(
 add_library(hostnumerics-core STATIC
     src/reshape_permutation.cpp
     src/tensor.cpp
-    src/tensor_transformations.cpp
+    src/detail/tensor_conversion.cpp
 )
 add_library(roc::hostnumerics-core ALIAS hostnumerics-core)
 target_compile_features(hostnumerics-core PUBLIC cxx_std_20)
