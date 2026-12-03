@@ -1232,7 +1232,7 @@ TEST_F(RegisterAllocationPassTest, TheReportPredictsVgprMsbSwitchesOnlyWhereBank
     func->addEdge(loop, loop);
     func->addEdge(loop, exit);
     createWmmaScale16(loop, /*dst=*/0, /*a=*/256, /*b=*/512, /*scaleA=*/10, /*scaleB=*/12);
-    createWmmaScale16(loop, /*dst=*/8, /*a=*/264, /*b=*/768, /*scaleA=*/10, /*scaleB=*/12);
+    createWmmaScale16(loop, /*dst=*/16, /*a=*/264, /*b=*/768, /*scaleA=*/10, /*scaleB=*/12);
     ASSERT_TRUE(liftForAllocation(*func));
 
     RegisterAllocationOptions options = legacyApply();

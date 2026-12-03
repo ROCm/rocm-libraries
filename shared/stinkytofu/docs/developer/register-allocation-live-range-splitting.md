@@ -564,11 +564,11 @@ remark: RegisterAllocation: @: coloured 46043 value(s) with greedy-compact, with
 
 | | `split=merges` | `split=all` with 3 rounds and 64 copies | `split=all` with its defaults, 16 rounds and 1024 copies | `quadrant=auto,split=all` |
 | --- | --- | --- | --- | --- |
-| colour without splitting | 110 | 110 | 110 | 115 |
-| colour after splitting | 0 | 6 | 8 | 9 |
+| colour without splitting | 110 | 110 | 110 | 118 |
+| colour after splitting | 0 | 6 | 8 | 6 |
 | refuse | 15 | 9 | 7 | 1 |
 
-The last column was measured at commit "say when a peak outside the loop blocks the next wave". The first three, and everything below until "What `quadrant=auto` added", come from before commit "add read-write sources when lowering logical IR", which ties the half-register packs of the `f8` and `mxf8` epilogues, a constraint those colourings did not have, and they have not been measured again.
+The last column was measured with `MatrixDestinationOverlap` ([register allocation](register-allocation.md), section 14.5), which keeps a WMMA destination off A, B and part of C. Before it, at commit "say when a peak outside the loop blocks the next wave", the column read 115, 9 and 1. The rule changes the outcome only of colourings without the pin, which are the ones that broke it, and the ties it makes keep their accumulator chains whole: three of them colour without the splitting they needed, and six without the bank choice. Every colouring whose outcome it changed validates on the GPU over 1024 elements. The first three columns, and everything below until "What `quadrant=auto` added", come from before commit "add read-write sources when lowering logical IR", which ties the half-register packs of the `f8` and `mxf8` epilogues, a constraint those colourings did not have, and they have not been measured again.
 
 What `split=all` rescued, each validated on the GPU over 1024 elements:
 
@@ -586,20 +586,14 @@ What it did not, by itself:
 - **`bbs` under `greedy-compact` without the pin** takes 8 rounds, and then no kind reaches its refusal.
 - **The three under `greedy-compact-freedom`** (`bbs`, `mxf4`, `mxf8`) are one-register webs no kind reaches: no copy of an input frees a base, and no base's blockers all move one way. For `bbs`, every one of the 1024 registers is held at some point of the web's life, by 996 blocks.
 
-What `quadrant=auto` added, under `split=all` ([register allocation](register-allocation.md), "Banks at a refusal"), at commit "say when a peak outside the loop blocks the next wave". Its colourings before commit "add read-write sources when lowering logical IR" validated on the GPU over 1024 elements; these have not been run since:
+What `quadrant=auto` added, under `split=all` ([register allocation](register-allocation.md), "Banks at a refusal"), with `MatrixDestinationOverlap`. The one it colours validates on the GPU over 1024 elements:
 
 | Kernel and policy, without the pin | Bank that coloured | Rounds | Copies made | Kept |
 | --- | --- | --- | --- | --- |
-| `f8`, `greedy-compact` | `prefer` | 0 | 0 | 0 |
-| `bbs`, `greedy-compact` | `prefer` | 0 | 0 | 0 |
-| `mxf4`, `greedy-compact` and `greedy-compact-freedom` | `plan` | 0 | 0 | 0 |
-| `mxf8`, `greedy-compact` | `prefer` | 2 | 283 | 0 |
-| `nvf4`, `greedy-compact` | `plan` | 3 | 342 | 0 |
-| `nvf4`, `greedy-compact-freedom` | `prefer` | 3 | 164 | 0 |
-| `nvf4`, `greedy-compact-largest` | `any` | 4 | 154 | 0 |
-| `mxf8`, `greedy-compact-freedom` | none: refused after 10 rounds and 104 copies, when no split the refusals name could be built and allowed | | | |
+| `mxf8`, `greedy-compact` | `prefer` | 1 | 112 | 0 |
+| `mxf8`, `greedy-compact-freedom` | none: refused before any round, since no split the refusals name can be built and allowed | | | |
 
-The five `mxf8` `greedy` rescues take the same two rounds as in the first table, and `bbs` under `greedy-compact-freedom` now colours without a bank choice; every other configuration colours on its first attempt.
+The five `mxf8` `greedy` rescues take the same two rounds as in the first table; every other configuration colours on its first attempt. Before the rule, at commit "say when a peak outside the loop blocks the next wave", more needed a bank choice or splitting: `f8` and `bbs` under `greedy-compact` coloured under `prefer`, `mxf4` under `greedy-compact` and `greedy-compact-freedom` under `plan`, `mxf8` under `greedy-compact` took 2 rounds and 283 copies, and `nvf4` under `greedy-compact` took `plan` and 3 rounds, under `greedy-compact-freedom` `prefer` and 3 rounds, and under `greedy-compact-largest` 4 rounds. The refusal came after 10 rounds and 104 copies. Those colourings, before commit "add read-write sources when lowering logical IR", validated on the GPU over 1024 elements.
 
 Under `split=merges` the advice for the 15 refusals named 15 local splits, 10 of them with their copies in the main loop, and 3 refusals no kind reached.
 
@@ -611,8 +605,8 @@ Under `split=merges` the advice for the 15 refusals named 15 local splits, 10 of
 
 Colouring as many kernels as possible comes first, and then their speed. With `quadrant=auto,split=all` all but one measured configuration colours (section 3.10), so what comes next is:
 
-- **Validate and time what was rescued.** The kernels `quadrant=auto` colours were validated on the GPU before commit "add read-write sources when lowering logical IR", and their colourings have changed since. None keeps a split copy, so a speed difference comes from where the colouring put the values, not from copies.
-- **The one refusal left.** `mxf8` under `greedy-compact-freedom` without the pin stops after 10 rounds, when no split its refusals name can be built and allowed. It coloured after splitting before commit "add read-write sources when lowering logical IR", and is refused at that commit as at commit "say when a peak outside the loop blocks the next wave", where all 125 results are the same.
+- **Time what was rescued.** Every colouring without the pin whose outcome `MatrixDestinationOverlap` changed validates on the GPU over 1024 elements (section 3.10); none has been timed. None keeps a split copy, so a speed difference comes from where the colouring put the values, not from copies.
+- **The one refusal left.** `mxf8` under `greedy-compact-freedom` without the pin stops before any round, since no split its refusals name can be built and allowed. It coloured after splitting before commit "add read-write sources when lowering logical IR", and is refused from that commit on: at commit "say when a peak outside the loop blocks the next wave", where all 125 results are the same as at that commit, it stopped after 10 rounds.
 - **A wider corpus.** Under a kernel's defaults, the 33 gfx1250 perf YAMLs colour on the first attempt, and so do the 29 of 45 variants that raise register pressure (`HalfPLR=0`, `PrefetchLocalRead=2`, `DepthU=256`) that Tensile accepts. `HalfPLR=0` puts all five `maf` producers over 1024 VGPRs: the defaults keep all five, by `matrix=auto`, and validate, where the pin drops them. No kernel there reaches splitting, so the refusals left to find need other variants.
 - **Splitting on its own.** Without `quadrant=auto`, seven refusals were left, before commit "add read-write sources when lowering logical IR", that the split kinds do not reach, or reach slowly (section 4.9 has what would reach them). They matter wherever a bank choice cannot help: on a target that selects no banks, or when the configuration fixes `quadrant=`.
 - **The speed of kept copies.** The copies kept in the main loop are the ones to price: a bank crossing (section 4.8), and a load writing a register a WMMA just read, the write-after-read wait that costs most of unpinned placement ([register allocation](register-allocation.md), "What each placement costs"). `splitLoopCopies` (256) already refuses a colouring that keeps more than that many in loop bodies.

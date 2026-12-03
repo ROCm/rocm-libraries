@@ -163,6 +163,18 @@ class SSALiveIntervals {
         const SSALiveIntervals& base,
         std::span<const std::pair<SSAValueID, SlotIndex>> earliestStart);
 
+    /// A copy of \p base in which each listed value is also live at the given
+    /// slot, with peak pressure recomputed to match.
+    ///
+    /// The other half of withEarlierStarts. Register allocation uses it for a
+    /// source an instruction may still read after it starts writing: live at
+    /// that instruction's 'd' point, the source overlaps every destination
+    /// written there and nothing else.
+    ///
+    /// Widening only -- a value already live at its slot is left alone.
+    static SSALiveIntervals withLiveAt(const SSALiveIntervals& base,
+                                       std::span<const std::pair<SSAValueID, SlotIndex>> liveAt);
+
    private:
     friend struct SSALiveIntervalsBuilder;
 
