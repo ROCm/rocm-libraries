@@ -5,7 +5,7 @@
 #include <array>
 #include <complex>
 #include <cstring>
-#include <limits>
+#include <numeric>
 #include <roc/hostnumerics/tensor.hpp>
 #include <string>
 #include <type_traits>
@@ -162,7 +162,8 @@ CopyConvertedRangeFunction copyConvertedRangeFunction(ScalarType sourceType,
 }
 
 std::vector<size_t> preferredTraversalOrder(const Layout& source, const Layout& destination) {
-    std::vector<size_t> axes = detail::ascendingIndexOrder(source.shape().rank());
+    std::vector<size_t> axes(source.shape().rank());
+    std::iota(axes.begin(), axes.end(), size_t{0});
     std::stable_sort(axes.begin(), axes.end(), [&](size_t left, size_t right) {
         const auto a = detail::strideMagnitude(source.strides()[left]);
         const auto b = detail::strideMagnitude(source.strides()[right]);
@@ -193,14 +194,10 @@ detail::TensorConversion::TensorConversion(const Tensor& source, Tensor destinat
         m_source.type() == ScalarType::Float16 && elements >= float16LookupMinimumElements);
     if (elements == 0) return;
 
-    const bool sourceFirst =
-        detail::isContiguous(m_source.layout(), detail::reverseIndexOrder(m_source.shape().rank()));
-    const bool sourceLast = detail::isContiguous(
-        m_source.layout(), detail::ascendingIndexOrder(m_source.shape().rank()));
-    const bool destinationFirst = detail::isContiguous(
-        m_destination.layout(), detail::reverseIndexOrder(m_destination.shape().rank()));
-    const bool destinationLast = detail::isContiguous(
-        m_destination.layout(), detail::ascendingIndexOrder(m_destination.shape().rank()));
+    const bool sourceFirst = detail::isContiguousFirstDimensionFastest(m_source.layout());
+    const bool sourceLast = detail::isContiguousLastDimensionFastest(m_source.layout());
+    const bool destinationFirst = detail::isContiguousFirstDimensionFastest(m_destination.layout());
+    const bool destinationLast = detail::isContiguousLastDimensionFastest(m_destination.layout());
     // Matching dense orders are one physical range even when their logical index order differs.
     if ((sourceFirst && destinationFirst) || (sourceLast && destinationLast)) {
         m_traversal = Traversal::Linear;
@@ -401,10 +398,8 @@ Tensor Tensor::copyConvertedTo(ScalarType destinationType, Layout destinationLay
 
     const bool fullyWritesBackingStorage =
         !scalarTypeInfo(destinationType).isPacked() && destinationLayout.offset() == 0 &&
-        (detail::isContiguous(destinationLayout,
-                              detail::reverseIndexOrder(destinationLayout.shape().rank())) ||
-         detail::isContiguous(destinationLayout,
-                              detail::ascendingIndexOrder(destinationLayout.shape().rank())));
+        (detail::isContiguousFirstDimensionFastest(destinationLayout) ||
+         detail::isContiguousLastDimensionFastest(destinationLayout));
     Tensor result =
         fullyWritesBackingStorage
             ? Tensor::allocateUninitialized(destinationType, std::move(destinationLayout))
