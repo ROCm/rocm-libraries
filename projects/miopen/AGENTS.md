@@ -198,6 +198,12 @@ Preserve the public SONAME/C symbol contract; wrappers must not export `_impl` n
 
 CI spans Jenkins and GitHub workflows (see Important Files); local green tests do not replace hardware/datatype coverage. `codecov.yml` sets exclusions, not a fixed local coverage threshold. Update relevant docs/release notes for user-visible changes. Narrative docs use reStructuredText; Sphinx invokes Doxygen. Follow the documentation build workflow in `README.md`.
 
+## PR Review Comments
+
+Use [miopen-deep-review-comments](skills/miopen-deep-review-comments/SKILL.md) to curate
+findings into PR comments. It accepts a deep-review round or standalone findings and
+requires approval of the exact comments before posting.
+
 ## Maintaining This File
 
 Claude Code and other agents read this file directly; do not add a `CLAUDE.md` copy or symlink. In the default mode a `CLAUDE.md` here makes Claude Code skip every `AGENTS.md`, including the super-repo one.

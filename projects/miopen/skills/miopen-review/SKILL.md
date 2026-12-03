@@ -141,6 +141,13 @@ model is enough for lanes 2 and 4 (enumeration and cross-checking).
   untested devices.
 - For each gap: the risky `file:line`, the uncovered scenario, and the test to add (file, name, assertion).
   Mark each `must-have` or `nice-to-have`.
+- For GPU-sensitive changes, distinguish affected GPU families from families that actually ran the
+  relevant tests. Cite run evidence; builds, skips, and unknown execution do not count as runtime
+  coverage. Name the missing coverage without launching extra runs.
+- For PRs touching public API/ABI, solver registration or dispatch, DB keys, or build/plugin
+  wiring, check overlapping target-branch changes since the merge base. Recommend a rebase and a
+  targeted rerun only when the overlap creates a concrete integration risk. If target evidence
+  is unavailable, say so.
 
 **Lane 3 - Clean code and C++20 (stronger model)**
 
@@ -231,6 +238,10 @@ any. End with the level you used and why, and the deep-review recommendation fro
 
 Turn Confirmed and Overstated findings, blind spots and anything reproduced into comments a human can act
 on. Drop rejected findings, and drop `[not reproduced]` ones unless the user asks to keep them.
+
+If the user wants separate curation and verification for a PR, offer
+[miopen-deep-review-comments](../miopen-deep-review-comments/SKILL.md) with standalone findings
+instead of using the draft and posting steps below.
 
 - Per comment: a short italicized title, anchor (`file:line` or general), and one short paragraph
   (what is wrong, why it matters, the scenario); evidence when reproduced (command, arch, short real
