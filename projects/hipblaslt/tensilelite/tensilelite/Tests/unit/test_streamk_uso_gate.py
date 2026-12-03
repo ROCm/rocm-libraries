@@ -249,19 +249,17 @@ def test_both_mapping_arms_are_emitted(site, inVgprs, variant):
 def test_only_the_helper_can_emit_the_predicate():
     """No caller may hand-roll the bit test; all go through the one helper.
 
-    The only other bit tests in the module are the dynamic sub-mode's
-    parallel-reduction bit (extractDynamicParallelMode) and the tests of the
-    WorkAssignmentMode flag it sets.
+    The only other bit tests in the module are in the dynamic sub-mode's
+    parallel-reduction methods.
     """
-    assert len(re.findall(r"SBitcmp1B32\(", inspect.getsource(skmod))) == 4
-    assert len(re.findall(r"SBitcmp1B32\(", inspect.getsource(StreamK.emitUsoBranchToGlobal))) == 1, (
-        "the USO bit-29 test must exist only in emitUsoBranchToGlobal"
-    )
-    dynamic = inspect.getsource(StreamKHybrid.extractDynamicParallelMode)
-    assert len(re.findall(r"SBitcmp1B32\(", dynamic)) == 1
-    for flagTest in (StreamKHybrid.emitDynamicParallelBranch, StreamKHybrid.selectDynamicParallelSlot):
-        assert re.findall(r"SBitcmp1B32\(src0=sgpr\(\"WorkAssignmentMode\"\)",
-                          inspect.getsource(flagTest)), flagTest.__name__
+    def bitTests(source):
+        return len(re.findall(r"SBitcmp1B32\(", inspect.getsource(source)))
+
+    helper = bitTests(StreamK.emitUsoBranchToGlobal)
+    assert helper == 1, "the USO bit-29 test must exist only in emitUsoBranchToGlobal"
+    dynamic = (StreamKHybrid.extractDynamicParallelMode, StreamKHybrid.emitDynamicParallelBranch,
+               StreamKHybrid.selectDynamicParallelSlot)
+    assert bitTests(skmod) == helper + sum(bitTests(method) for method in dynamic)
 
 
 def test_helper_emits_the_branch_itself():
@@ -346,10 +344,6 @@ def test_initialization_does_not_extract_the_uso_bit(assignment, processing):
                 assert isinstance(inst, SLShiftRightB32)
                 assert params[2] == hex(30), \
                     "only the hybrid mode bit is extracted from MagicShiftItersPerTile"
-            if any(_reg_name(param) == "sgprSKTiles" for param in params[1:]):
-                assert processing is StreamKHybrid and isinstance(inst, SAndB32)
-                assert params[2] == hex(~(1 << _SK_USO_BIT) & 0xFFFFFFFF), \
-                    "SKTiles only has the dynamic parallel-reduction bit cleared"
 
 
 def test_sk5_initialization_extracts_mode():

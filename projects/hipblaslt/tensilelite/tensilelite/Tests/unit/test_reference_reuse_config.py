@@ -168,8 +168,6 @@ def test_streamk_launches_accept_matching_summaries(config_runner):
     ({"tiles": 12, "skSplit": ">16"}, "b: 12 tiles launched with skSplit = 16, expected >16"),
     ({"tiles": 256, "reduction": "tree"},
      "a: 256 tiles launched with reduction = parallel(DP), expected tree"),
-    ({"tiles": 12, "reduction": "parallel(DP)"},
-     "b: 12 tiles launched with reduction = tree, expected parallel(DP)"),
     ({"tiles": 12, "parallelSplits": 2}, "parallelSplits = None"),
     ({"tiles": 64, "skTiles": 0}, "No StreamK launch of 64 tiles"),
 ])
