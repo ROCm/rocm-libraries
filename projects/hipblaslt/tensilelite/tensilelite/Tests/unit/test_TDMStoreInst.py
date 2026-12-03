@@ -2275,3 +2275,372 @@ def test_one_wave_cluster_kernel_keeps_the_flush_barrier(gp_gfx1250, gfx1250_iim
   assert sol["NumThreads"] == sol["WavefrontSize"] and sol["ClusterBarrier"]
   flushes = [line for line in asm.splitlines() if _FLUSH_BARRIER in line]
   assert flushes and all(_code(line).startswith("s_barrier") for line in flushes), flushes
+
+
+# The LDS no-op atomic (AsmMemoryHelpers.ldsNoopAtomic): six lanes OR 0 into LDS dword 0 between DS stores and a tensor
+# access of LDS, and s_wait_dscnt 0 then completes it. A TDMStoreInst kernel runs one before every
+# tensor_store_from_lds, one before the TDM load of C, one per wave ahead of its first tensor load of A, B or the
+# metadata, and one at each work-item mailbox of a DynamicWorkQueue or Hybrid kernel; nothing else emits one.
+
+_SAVE_EXEC = re.compile(r"^s_mov_b32 (s\d+), exec_lo$")
+_DSCNT_0 = re.compile(r"^s_wait_dscnt 0(x0)?$")
+_NOOP_MI = [16, 16, 32, 1, 1, 4, 4, 2, 2]
+
+
+def _noopAtomics(lines):
+  """(index of every ds_or_b32, problems). Each must be a whole no-op atomic: exec saved to an SGPR after the last DS
+  store or tensor instruction before it, exactly six lanes, an address register and a data register set to 0 in
+  between, exec restored from that SGPR before the next DS store or tensor instruction, and s_wait_dscnt 0 before the
+  next tensor instruction."""
+  atomics, problems = [], []
+  for i, line in enumerate(lines):
+    if not line.startswith("ds_or_b32 "):
+      continue
+    atomics.append(i)
+    saves = [j for j in range(i) if _SAVE_EXEC.match(lines[j])]
+    if not saves:
+      problems.append("%u: no exec save" % i)
+      continue
+    between = lines[saves[-1]:i]
+    addr, data = (op.strip() for op in line[len("ds_or_b32 "):].split(",")[:2])
+    if any(prior.startswith(("ds_store", "tensor_")) for prior in between):
+      problems.append("%u: a DS store or tensor instruction inside the no-op atomic" % i)
+    if "s_mov_b32 exec_lo, 0x3f" not in between:
+      problems.append("%u: not exactly six lanes" % i)
+    if not any(prior.startswith("v_mov_b32 %s, " % addr) for prior in between):
+      problems.append("%u: address register not set" % i)
+    if not any(re.match(r"^v_mov_b32 %s, 0(x0)?$" % re.escape(data), prior) for prior in between):
+      problems.append("%u: data register not 0" % i)
+    after = next((j for j in range(i + 1, len(lines)) if lines[j].startswith(("ds_store", "tensor_"))), len(lines))
+    if "s_mov_b32 exec_lo, " + _SAVE_EXEC.match(lines[saves[-1]]).group(1) not in lines[i + 1:after]:
+      problems.append("%u: exec not restored before the next DS store or tensor instruction" % i)
+    tensor = next((j for j in range(i + 1, len(lines)) if lines[j].startswith("tensor_")), len(lines))
+    if not any(_DSCNT_0.match(later) for later in lines[i + 1:tensor]):
+      problems.append("%u: no s_wait_dscnt 0 before the next tensor instruction" % i)
+  return atomics, problems
+
+
+def _ordersDword0(lines, atomic):
+  """Whether the address register of the ds_or_b32 at index atomic was last set to 0 before it."""
+  addr = lines[atomic][len("ds_or_b32 "):].split(",")[0].strip()
+  sets = [line.split(",", 1)[1].strip() for line in lines[:atomic] if line.startswith("v_mov_b32 %s, " % addr)]
+  return bool(sets) and re.fullmatch(r"0x[0-9a-fA-F]+|\d+", sets[-1]) is not None and int(sets[-1], 0) == 0
+
+
+def _storeNoopAtomicProblems(lines):
+  """What breaks the rule that each tensor_store_from_lds follows its own no-op atomic on LDS dword 0, with no DS store
+  after the no-op atomic and the staging wait and a barrier between it and the store. The staging wait completes the
+  no-op atomic too, so no other dscnt wait lies between it and the barrier."""
+  atomics, problems = _noopAtomics(lines)
+  stores = [i for i, line in enumerate(lines) if line.startswith("tensor_store_from_lds ")]
+  if not stores:
+    return problems + ["no tensor_store_from_lds"]
+  guards = []
+  for store in stores:
+    before = [a for a in atomics if a < store]
+    if not before:
+      problems.append("%u: no no-op atomic before the TDM store" % store)
+      continue
+    atomic = before[-1]
+    guards.append(atomic)
+    if any(line.startswith("ds_store") for line in lines[atomic:store]):
+      problems.append("%u: a DS store between the no-op atomic and the TDM store" % store)
+    if not _ordersDword0(lines, atomic):
+      problems.append("%u: the no-op atomic does not OR LDS dword 0" % store)
+    waits = [j for j in range(atomic + 1, store) if lines[j].startswith("s_wait_dscnt")]
+    if not waits or not any(line.startswith("s_barrier_wait") for line in lines[waits[0] + 1:store]):
+      problems.append("%u: no staging wait and barrier between the no-op atomic and the TDM store" % store)
+    barrier = next((j for j in range(atomic + 1, store) if lines[j].startswith("s_barrier_wait")), store)
+    if sum(bool(_DSCNT_0.match(line)) for line in lines[atomic + 1:barrier]) > 1:
+      problems.append("%u: a dscnt wait of the no-op atomic's own besides the staging wait" % store)
+  if len(set(guards)) != len(guards):
+    problems.append("TDM stores share a no-op atomic")
+  return problems
+
+
+def _cLoads(lines):
+  """The index of each TDM load of C: the tensor_load_to_lds right before a TDMStoreLoadCSkip label."""
+  return [i for i, line in enumerate(lines) if line.startswith("tensor_load_to_lds ")
+          and any(later.startswith("label_TDMStoreLoadCSkip") for later in lines[i + 1:i + 6])]
+
+
+def _cLoadNoopAtomicProblems(lines):
+  """What breaks the rule that each TDM load of C follows its own no-op atomic on LDS dword 0, with no DS store or
+  tensor instruction after it and a dscnt wait and a barrier between it and the load, and no second dscnt wait between
+  it and the barrier."""
+  atomics, problems = _noopAtomics(lines)
+  loads = _cLoads(lines)
+  if not loads:
+    return problems + ["no TDM load of C"]
+  guards = []
+  for load in loads:
+    before = [a for a in atomics if a < load]
+    if not before:
+      problems.append("%u: no no-op atomic before the TDM load of C" % load)
+      continue
+    atomic = before[-1]
+    guards.append(atomic)
+    if any(line.startswith(("ds_store", "tensor_")) for line in lines[atomic + 1:load]):
+      problems.append("%u: a DS store or tensor instruction between the no-op atomic and the TDM load of C" % load)
+    if not _ordersDword0(lines, atomic):
+      problems.append("%u: the no-op atomic does not OR LDS dword 0" % load)
+    waits = [j for j in range(atomic + 1, load) if _DSCNT_0.match(lines[j])]
+    if not waits or not any(line.startswith("s_barrier_wait") for line in lines[waits[0] + 1:load]):
+      problems.append("%u: no dscnt wait and barrier between the no-op atomic and the TDM load of C" % load)
+    barrier = next((j for j in range(atomic + 1, load) if lines[j].startswith("s_barrier_wait")), load)
+    if sum(bool(_DSCNT_0.match(line)) for line in lines[atomic + 1:barrier]) > 1:
+      problems.append("%u: more than one dscnt wait between the no-op atomic and the barrier" % load)
+  if len(set(guards)) != len(guards):
+    problems.append("TDM loads of C share a no-op atomic")
+  return problems
+
+
+def _strayNoopAtomics(lines):
+  """The ds_or_b32 lines of a kernel without a work-item mailbox that are none of TDMStoreInst's placements: the last
+  one before each tensor_store_from_lds, the last one before each TDM load of C, and the wave-start one."""
+  atomics = [i for i, line in enumerate(lines) if line.startswith("ds_or_b32 ")]
+  guarded = [i for i, line in enumerate(lines) if line.startswith("tensor_store_from_lds ")] + _cLoads(lines)
+  known = {max(a for a in atomics if a < g) for g in guarded if any(a < g for a in atomics)}
+  known.update(_waveStartNoopAtomics(lines))
+  return [a for a in atomics if a not in known]
+
+
+@pytest.mark.parametrize("persistent", [False, True], ids=["one_tile", "data_parallel"])
+@pytest.mark.parametrize("tdmInst", [3, 0], ids=["tdm_loads", "buffer_loads"])
+def test_noop_atomic_precedes_every_tdm_store(gp_gfx1250, gfx1250_iim, assembler, capsys, tdmInst, persistent):
+  """Each tensor_store_from_lds follows its own no-op atomic on LDS dword 0, after the last staging ds_store and before
+  the staging wait and the barrier, with TDM loads or buffer loads, in one-tile and persistent kernels."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=True, TDMInst=tdmInst,
+                       **(_DATA_PARALLEL if persistent else {}))
+  assert sol.get("Valid"), capsys.readouterr().out
+  problems = _storeNoopAtomicProblems([_code(line) for line in asm.splitlines()])
+  assert not problems, problems
+
+
+@pytest.mark.parametrize("persistent", [False, True], ids=["one_tile", "data_parallel"])
+@pytest.mark.parametrize("tdmInst", [0, 3], ids=["buffer_loads", "tdm_loads"])
+def test_noop_atomic_precedes_every_tdm_c_load(gp_gfx1250, gfx1250_iim, assembler, capsys, tdmInst, persistent):
+  """Each TDM load of C follows its own no-op atomic on LDS dword 0, then the dscnt wait and the barrier of the TDM
+  block's setup: with a main loop that writes LDS with DS stores (buffer loads) and with TDM loads, in one-tile and
+  persistent kernels."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=True, TDMInst=tdmInst,
+                       **(_DATA_PARALLEL if persistent else {}))
+  assert sol.get("Valid"), capsys.readouterr().out
+  problems = _cLoadNoopAtomicProblems([_code(line) for line in asm.splitlines()])
+  assert not problems, problems
+
+
+@pytest.mark.parametrize("persistent", [False, True], ids=["one_tile", "data_parallel"])
+@pytest.mark.parametrize("tdmInst, tdmStore", [(3, True), (0, True), (3, False), (0, False)],
+                         ids=["tdm_loads_tdm_store", "buffer_loads_tdm_store", "tdm_loads", "buffer_loads"])
+def test_noop_atomics_only_in_tdm_store_inst(gp_gfx1250, gfx1250_iim, assembler, capsys, tdmInst, tdmStore,
+                                             persistent):
+  """Only TDMStoreInst emits the LDS no-op atomic: with it every ds_or_b32 is one of its placements, and without it the
+  kernel has no ds_or_b32, with TDM loads or buffer loads, in one-tile and persistent kernels."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=tdmStore, TDMInst=tdmInst,
+                       **(_DATA_PARALLEL if persistent else {}))
+  assert sol.get("Valid"), capsys.readouterr().out
+  lines = [_code(line) for line in asm.splitlines()]
+  if tdmStore:
+    assert not _strayNoopAtomics(lines), _strayNoopAtomics(lines)
+  else:
+    assert not any(line.startswith("ds_or_b32 ") for line in lines)
+
+
+def test_noop_atomic_fences_only_where_stinkytofu_schedules():
+  """The scheduling fences around the no-op atomic go only into a kernel StinkyTofu reschedules, the only pipeline that
+  consumes them; elsewhere the six instructions keep their emitted order and no fence reaches the assembler."""
+  from tensilelite.AsmMemoryHelpers import ldsNoopAtomic, stinkyTofuSchedules
+  assert stinkyTofuSchedules({"_StinkyTofuOptLevel": 0}) and not stinkyTofuSchedules({"_StinkyTofuOptLevel": None})
+  assert not stinkyTofuSchedules({}) and not stinkyTofuSchedules({"_StinkyTofuOptLevel": 0, "UseSubtileImpl": True})
+  text = {fences: str(ldsNoopAtomic(4, 4, 6, 32, 0, [0], "test", fences)) for fences in (False, True)}
+  assert text[True].count("scheduling_fence") == 4 and "scheduling_fence" not in text[False]
+  for fences in (False, True):
+    lines = [_code(line) for line in text[fences].splitlines() if _code(line) and _code(line) != "scheduling_fence"]
+    assert lines == ["s_mov_b32 s6, exec_lo", "v_mov_b32 v4, 0x0", "s_mov_b32 exec_lo, 0x3f", "ds_or_b32 v4, v4",
+                     "s_mov_b32 exec_lo, s6"], lines
+
+
+def test_noop_atomic_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch):
+  """Mutation controls for the store-side, load-of-C and placement tests: their checks fail when the store-side or
+  load-of-C no-op atomic is dropped, when a no-op atomic moves past the TDM store or the TDM load of C it orders, gets a
+  dscnt wait of its own besides the one ahead of the barrier or ORs another dword than 0, and when a ds_or_b32 appears
+  outside TDMStoreInst's placements."""
+  import tensilelite.Components.TDMStoreInst as tdmStoreInst
+  from rocisa.code import Module
+
+  def emit():
+    sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=True, TDMInst=3, **_DATA_PARALLEL)
+    assert sol.get("Valid"), capsys.readouterr().out
+    return [_code(line) for line in asm.splitlines()]
+
+  lines = emit()
+  assert not _storeNoopAtomicProblems(lines) and not _cLoadNoopAtomicProblems(lines)
+  assert not _strayNoopAtomics(lines)
+  for guarded, check in ((next(i for i, line in enumerate(lines) if line.startswith("tensor_store_from_lds ")),
+                          _storeNoopAtomicProblems), (_cLoads(lines)[0], _cLoadNoopAtomicProblems)):
+    atomic = max(i for i in range(guarded) if lines[i].startswith("ds_or_b32 "))
+    assert check(lines[:atomic] + lines[atomic + 1:guarded + 1] + [lines[atomic]] + lines[guarded + 1:])
+    assert check(lines[:atomic + 1] + ["s_wait_dscnt 0x0"] + lines[atomic + 1:])
+    addr = lines[atomic][len("ds_or_b32 "):].split(",")[0].strip()
+    assert check(lines[:atomic] + ["v_mov_b32 %s, 0x100" % addr] + lines[atomic:])
+  first = next(i for i, line in enumerate(lines) if line.startswith("ds_or_b32 "))
+  store = next(i for i, line in enumerate(lines) if line.startswith("tensor_store_from_lds "))
+  assert _strayNoopAtomics(lines[:store + 1] + [lines[first]] + lines[store + 1:])
+
+  for name, check in (("_storeNoopAtomic", _storeNoopAtomicProblems), ("_cLoadNoopAtomic", _cLoadNoopAtomicProblems)):
+    monkeypatch.setattr(tdmStoreInst, name, lambda *args, **kwargs: Module("dropped"))
+    assert check(emit()), name
+    monkeypatch.undo()
+
+
+def _waveStartNoopAtomics(lines):
+  """The no-op atomics ahead of the first tensor_load_to_lds that is not a TDM load of C."""
+  cLoads = set(_cLoads(lines))
+  first = next((i for i, line in enumerate(lines) if line.startswith("tensor_load_to_lds ") and i not in cLoads), None)
+  return [] if first is None else [i for i in range(first) if lines[i].startswith("ds_or_b32 ")]
+
+
+def _waveStartProblems(lines, expected, persistent):
+  """What breaks the rule for the wave-start no-op atomic: expected, exactly one whole no-op atomic on LDS dword 0
+  ahead of the first tensor load of A, B or the metadata, and of the persistent loop in a persistent kernel; not
+  expected, none there."""
+  atomics, problems = _noopAtomics(lines)
+  start = _waveStartNoopAtomics(lines)
+  if not expected:
+    return problems + (["no-op atomics at the wave start: %s" % start] if start else [])
+  if len(start) != 1:
+    return problems + ["%u no-op atomics at the wave start" % len(start)]
+  if persistent and start[0] > lines.index("label_PersistentLoopStart:"):
+    problems.append("the wave-start no-op atomic is inside the persistent loop")
+  if not _ordersDword0(lines, start[0]):
+    problems.append("the wave-start no-op atomic does not OR LDS dword 0")
+  return problems
+
+
+@pytest.mark.parametrize("persistent", [False, True], ids=["one_tile", "data_parallel"])
+@pytest.mark.parametrize("tdmInst, tdmStore", [(3, True), (0, True), (3, False), (0, False)],
+                         ids=["tdm_loads_tdm_store", "buffer_loads_tdm_store", "tdm_loads", "buffer_loads"])
+def test_wave_start_noop_atomic(gp_gfx1250, gfx1250_iim, assembler, capsys, tdmInst, tdmStore, persistent):
+  """In a TDMStoreInst kernel that loads A or B with tensor loads, each wave runs one no-op atomic on LDS dword 0 ahead
+  of its first tensor load, outside the persistent loop; without TDMStoreInst, or with buffer loads, none."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=tdmStore, TDMInst=tdmInst,
+                       **(_DATA_PARALLEL if persistent else {}))
+  assert sol.get("Valid"), capsys.readouterr().out
+  problems = _waveStartProblems([_code(line) for line in asm.splitlines()], tdmStore and tdmInst == 3, persistent)
+  assert not problems, problems
+
+
+def test_wave_start_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch):
+  """Mutation controls for test_wave_start_noop_atomic: its check fails when the wave-start no-op atomic is dropped or
+  loses its wait, and when a kernel without TDMStoreInst gets one."""
+  import tensilelite.KernelWriter as kernelWriter
+  from rocisa.code import Module
+
+  def emit(tdmStore):
+    sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=tdmStore, TDMInst=3, **_DATA_PARALLEL)
+    assert sol.get("Valid"), capsys.readouterr().out
+    return [_code(line) for line in asm.splitlines()]
+
+  lines = emit(True)
+  assert not _waveStartProblems(lines, True, True)
+  start = _waveStartNoopAtomics(lines)[0]
+  first = next(i for i in range(start, len(lines)) if lines[i].startswith("tensor_load_to_lds "))
+  assert _waveStartProblems(lines[:start] + lines[start + 1:], True, True)
+  assert _waveStartProblems([line for i, line in enumerate(lines) if not (start < i < first and _DSCNT_0.match(line))],
+                            True, True)
+  monkeypatch.setattr(kernelWriter, "waveStartNoopAtomic", lambda *args, **kwargs: Module("dropped"))
+  assert _waveStartProblems(emit(True), True, True)
+  monkeypatch.undo()
+  monkeypatch.setattr(kernelWriter, "waveStartNoopAtomicOn", lambda kernel: True)
+  assert _waveStartProblems(emit(False), False, True)
+
+
+_DYNAMIC = {"StreamK": 4}
+_HYBRID = {"StreamK": 5}
+
+
+def _fetchMailboxes(raw):
+  """[(index of the mailbox ds_store, index of its publish barrier)] of the mailboxes of work items popped from the
+  queue, found from the v_mov of the work item index ahead of the mailbox ds_store."""
+  lines = [_code(line) for line in raw]
+  boxes = []
+  for i, line in enumerate(raw):
+    if "Move work item index to vgpr" not in line:
+      continue
+    store = next((j for j in range(i + 1, len(lines)) if lines[j].startswith("ds_store_b32 ")), None)
+    barrier = next((j for j in range(store + 1, len(lines)) if lines[j].startswith("s_barrier_signal")), None) \
+      if store is not None else None
+    if barrier is not None:
+      boxes.append((store, barrier))
+  return boxes
+
+
+def _mailboxNoopAtomicProblems(raw, expected):
+  """What breaks the rule for the work-item mailboxes of a queue-based kernel with tensor loads: expected, at each
+  mailbox of a popped work item one whole no-op atomic between the mailbox ds_store and the publish barrier, with
+  s_wait_dscnt 0 before the barrier and none between the store and the no-op atomic, so one wait completes both, and
+  every other ds_or_b32 at one of TDMStoreInst's placements; not expected, none at any such mailbox."""
+  lines = [_code(line) for line in raw]
+  atomics, problems = _noopAtomics(lines)
+  boxes = _fetchMailboxes(raw)
+  if not boxes:
+    problems.append("no mailbox of a popped work item")
+  inBoxes = set()
+  for store, publish in boxes:
+    inside = [a for a in atomics if store < a < publish]
+    inBoxes.update(inside)
+    if not expected:
+      if inside:
+        problems.append("%u: a no-op atomic at the mailbox" % publish)
+    elif len(inside) != 1:
+      problems.append("%u: %u no-op atomics between the mailbox store and the publish barrier" % (publish, len(inside)))
+    elif not any(_DSCNT_0.match(line) for line in lines[inside[0] + 1:publish]):
+      problems.append("%u: no s_wait_dscnt 0 between the no-op atomic and the publish barrier" % publish)
+    elif any(_DSCNT_0.match(line) for line in lines[store + 1:inside[0]]):
+      problems.append("%u: a dscnt wait between the mailbox store and the no-op atomic" % publish)
+  stray = [a for a in _strayNoopAtomics(lines) if a not in inBoxes]
+  if stray:
+    problems.append("no-op atomics outside the placements: %s" % stray)
+  return problems
+
+
+@pytest.mark.parametrize("tdmStore", [True, False], ids=["tdm_store", "no_tdm_store"])
+@pytest.mark.parametrize("assignment, workAssignment", [(_DYNAMIC, "DynamicWorkQueue"), (_HYBRID, "Hybrid")],
+                         ids=["dynamic", "hybrid"])
+def test_mailbox_noop_atomic(gp_gfx1250, gfx1250_iim, assembler, capsys, assignment, workAssignment, tdmStore):
+  """Each work-item mailbox of a DynamicWorkQueue or Hybrid TDMStoreInst kernel with tensor loads runs one no-op atomic
+  per wave between the mailbox ds_store and the publish barrier, ahead of the tile's tensor loads; without
+  TDMStoreInst, none."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=tdmStore, TDMInst=3, **assignment)
+  assert sol.get("Valid"), capsys.readouterr().out
+  assert sol["WorkAssignment"] == workAssignment
+  problems = _mailboxNoopAtomicProblems(asm.splitlines(), tdmStore)
+  assert not problems, problems
+
+
+def test_mailbox_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch):
+  """Mutation controls for test_mailbox_noop_atomic: its check fails when the mailbox no-op atomic is dropped, moved
+  behind the publish barrier or loses its wait, when a dscnt wait comes back between the mailbox store and the no-op
+  atomic, when the kernel emits it nowhere, and when a kernel without TDMStoreInst gets one."""
+  import tensilelite.Components.WorkAssignment as workAssignment
+
+  def emit(tdmStore):
+    sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=tdmStore, TDMInst=3, **_DYNAMIC)
+    assert sol.get("Valid"), capsys.readouterr().out
+    return asm.splitlines()
+
+  raw = emit(True)
+  assert not _mailboxNoopAtomicProblems(raw, True)
+  publish = _fetchMailboxes(raw)[0][1]
+  atomic = max(i for i in range(publish) if _code(raw[i]).startswith("ds_or_b32 "))
+  assert _mailboxNoopAtomicProblems(raw[:atomic] + raw[atomic + 1:], True)
+  assert _mailboxNoopAtomicProblems(raw[:atomic] + raw[atomic + 1:publish + 1] + [raw[atomic]] + raw[publish + 1:], True)
+  assert _mailboxNoopAtomicProblems([line for i, line in enumerate(raw)
+                                     if not (atomic < i < publish and _DSCNT_0.match(_code(line)))], True)
+  store = max(i for i in range(atomic) if _code(raw[i]).startswith("ds_store_b32 "))
+  assert _mailboxNoopAtomicProblems(raw[:store + 1] + ["s_wait_dscnt 0x0"] + raw[store + 1:], True)
+  monkeypatch.setattr(workAssignment, "_mailboxNoopAtomicOn", lambda kernel: False)
+  assert _mailboxNoopAtomicProblems(emit(True), True)
+  monkeypatch.setattr(workAssignment, "_mailboxNoopAtomicOn", lambda kernel: True)
+  assert _mailboxNoopAtomicProblems(emit(False), False)
