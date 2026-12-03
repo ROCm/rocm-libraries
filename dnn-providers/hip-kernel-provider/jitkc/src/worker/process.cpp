@@ -1467,8 +1467,8 @@ std::string loadWorkerLibraries(const char* names)
     // No PATH, no current directory, no application-directory-of-the-host: the system directories and
     // the directories added here only, for this process's every later LoadLibrary (delay-load included).
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_USER_DIRS);
-    // Only the listed DLLs this worker really delay-imports are required (a build whose code generator
-    // does not use one, e.g. LLVM linked statically, does not need it present).
+    // Only the listed DLLs this executable really delay-imports are required (one that links no code that
+    // calls a listed DLL does not need it present).
     const std::vector<std::string> imported = delayImportedDlls();
     const std::vector<std::filesystem::path> dirs = workerDllDirectories();
     for(const auto& d : dirs)

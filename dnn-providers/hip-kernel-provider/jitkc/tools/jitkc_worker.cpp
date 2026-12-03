@@ -8,9 +8,9 @@
 // the C API library's and jitkc's. The host (worker/client.cpp) starts it lazily, keeps it alive, kills
 // it on a deadline and replaces it after any failure.
 //
-// Loading: on Windows the code generator's one DLL, comgr (JITKC_WORKER_DLLS, delay-loaded; LLVM is linked
-// statically), is loaded by absolute path before anything uses it (proc::loadWorkerLibraries); on Linux the
-// worker's RUNPATH names the SDK's library directories.
+// Loading: on Windows the code generator's DLLs, comgr and LLVM-C.dll (JITKC_WORKER_DLLS, delay-loaded), are
+// loaded by absolute path before anything uses them (proc::loadWorkerLibraries); on Linux the worker's RUNPATH
+// names the SDK's library directories.
 //
 // Failure containment: the process boundary. The worker uses LLVM through its C API only, so it
 // recovers from nothing in process:

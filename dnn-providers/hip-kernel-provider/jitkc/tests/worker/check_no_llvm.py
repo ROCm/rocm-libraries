@@ -7,10 +7,10 @@ executables use LLVM through its C API only.
   check_no_llvm.py <libjitkc.so | jitkc.dll> [--readobj llvm-readobj]
   check_no_llvm.py --compiler <jitkc-worker> [<jitkc> ...] [--readobj llvm-readobj]
 
---compiler: on Linux each executable links the LLVM shared library (libLLVM) and comgr, and no LLD, clang or
-LLVM component library; it also references no LLVM / lld C++ symbol (only LLVM* C functions and amd_comgr_*)
-and defines no LLVM / lld code. On Windows, where the SDK ships LLVM only as static libraries, each executable
-links LLVM statically: it imports comgr and no LLVM, LLD or clang DLL, and the worker delay-loads comgr.
+--compiler: each executable links the LLVM shared library and comgr, and no LLD, clang or LLVM component
+library. On Linux (libLLVM) it also references no LLVM / lld C++ symbol (only LLVM* C functions and amd_comgr_*)
+and defines no LLVM / lld code. On Windows it delay-loads LLVM-C.dll (LLVM's C API library) and comgr, which it
+loads itself by absolute path, and imports no other LLVM, LLD or clang DLL.
 
 Linux (readelf, ldd, nm): no libLLVM / lld / comgr / HIP runtime in its DT_NEEDED or ldd closure, no LLVM / lld /
 kernel-language interpreter (jkl) symbol referenced or defined, and only the C API (jitkc[A-Z]*) exported.
@@ -204,20 +204,24 @@ def check_compiler_coff(exe, readobj):
     text = sh([readobj, "--coff-imports", exe])
     dlls = re.findall(r"^\s*Name:\s*(\S+\.dll)\s*$", text, re.M | re.I)
     print("== %s (%d bytes) imports: %s" % (exe, os.path.getsize(exe), " ".join(dlls)))
-    if not any(re.match(r"amd_comgr", d, re.I) for d in dlls):
-        print("FAIL: comgr is not imported")
-        fail = True
-    if bad := [d for d in dlls if re.search(r"llvm|lld|clang", d, re.I)]:
-        print("FAIL: imports an LLVM, LLD or clang DLL: " + " ".join(bad))
-        fail = True
-    # The worker loads comgr itself, by absolute path (proc::loadWorkerLibraries), which binds only a
-    # delay-loaded import; a plain import would resolve through System32 first, where the AMD driver keeps
-    # an older amd_comgr.dll.
+    # jitkc-worker and jitkc load these themselves, by absolute path (proc::loadWorkerLibraries), which binds
+    # only a delay-loaded import; a plain import would resolve through System32 first, where the AMD driver
+    # keeps an older amd_comgr.dll, and through PATH, where an LLVM install may put another LLVM-C.dll.
     delayed = re.findall(r"DelayImport\s*\{\s*Name:\s*(\S+\.dll)", text, re.I)
-    if os.path.basename(exe).lower().startswith("jitkc-worker") and not any(
-        re.match(r"amd_comgr", d, re.I) for d in delayed
-    ):
-        print("FAIL: the worker imports comgr without delay-loading it")
+    for name, pattern in (("comgr", r"amd_comgr"), ("LLVM-C.dll", r"LLVM-C\.dll$")):
+        if not any(re.match(pattern, d, re.I) for d in dlls):
+            print("FAIL: %s is not imported" % name)
+            fail = True
+        elif not any(re.match(pattern, d, re.I) for d in delayed):
+            print("FAIL: imports %s without delay-loading it" % name)
+            fail = True
+    if bad := [
+        d
+        for d in dlls
+        if re.search(r"llvm|lld|clang", d, re.I)
+        and not re.fullmatch(r"LLVM-C\.dll", d, re.I)
+    ]:
+        print("FAIL: imports another LLVM, LLD or clang DLL: " + " ".join(bad))
         fail = True
     return fail
 

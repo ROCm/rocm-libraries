@@ -199,4 +199,4 @@ the [design](../design.md#7-the-c-api-works-on-single-kernels) gives the C API.
   descriptor version?
 - What is the tuning-record format, and how do records move into hipDNN's heuristics?
 - Will vLLM accept plugin-registered fusion passes, so that fused jitkc kernels can be matched in its graphs?
-- How are the worker and its statically linked LLVM packaged in a wheel, and who publishes it?
+- How is the worker packaged in a wheel (it loads the SDK's libLLVM / LLVM-C.dll and comgr), and who publishes it?

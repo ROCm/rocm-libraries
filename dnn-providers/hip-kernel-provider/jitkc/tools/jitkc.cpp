@@ -41,6 +41,7 @@
 #include "api_internal.h"
 #include "core/local_compiler.h"
 #include "core/modules.h"
+#include "worker/process.h"
 
 #include <nlohmann/json.hpp>
 
@@ -2582,8 +2583,18 @@ int runCli(int argc, char** argv)
 
 } // namespace
 
+#ifndef JITKC_WORKER_DLLS
+#define JITKC_WORKER_DLLS ""
+#endif
+
 int main(int argc, char** argv)
 {
+    // Windows: comgr and LLVM-C.dll, delay-loaded, from the SDK by absolute path (a no-op elsewhere).
+    if(const auto e = jitkc::worker::proc::loadWorkerLibraries(JITKC_WORKER_DLLS); !e.empty())
+    {
+        std::fprintf(stderr, "jitkc: %s\n", e.c_str());
+        return 1;
+    }
     try
     {
         return runCli(argc, argv);

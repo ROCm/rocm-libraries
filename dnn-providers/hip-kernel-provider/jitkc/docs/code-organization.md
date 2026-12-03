@@ -70,8 +70,8 @@ no LLVM or comgr symbols and links no GPU runtime. Every compile requested throu
 
 Code generation uses only LLVM's C API, and comgr only for the final link
 ([design](design.md#4-code-generation-through-the-llvm-c-api)). A test (`jitkc_worker_linkage`) checks that
-`jitkc-worker` and `jitkc` link the LLVM shared library and comgr and no LLD or static LLVM library, and reference
-no LLVM C++ symbol.
+`jitkc-worker` and `jitkc` link the LLVM shared library (`libLLVM.so`, `LLVM-C.dll`) and comgr and no LLD or static
+LLVM library, and reference no LLVM C++ symbol.
 
 ## `tools/`
 

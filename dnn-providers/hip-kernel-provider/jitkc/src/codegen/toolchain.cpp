@@ -240,10 +240,10 @@ void pinComgrEnvironment()
 namespace
 {
 
-// An address inside the loaded comgr library. On Windows, the module that exports amd_comgr_get_version:
-// &amd_comgr_get_version itself may be the executable's own delay-load thunk when comgr is delay-loaded (the
-// worker), whose module would name the executable, not comgr.
-const void* comgrAddress()
+// An address inside the loaded library that exports `name`. On Windows, the module that exports it: the
+// function's own address (`fallback`) may be the executable's import or delay-load thunk (comgr and LLVM-C.dll
+// are DLLs, delay-loaded in the worker), whose module would name the executable, not the library.
+const void* exportedAddress(const char* name, const void* fallback)
 {
 #if defined(_WIN32)
     std::array<HMODULE, 1024> mods{};
@@ -253,14 +253,16 @@ const void* comgrAddress()
         const DWORD n = std::min<DWORD>(need / sizeof(HMODULE), static_cast<DWORD>(mods.size()));
         for(DWORD i = 0; i < n; ++i)
         {
-            if(FARPROC p = GetProcAddress(mods[i], "amd_comgr_get_version"))
+            if(FARPROC p = GetProcAddress(mods[i], name))
             {
                 return reinterpret_cast<const void*>(p);
             }
         }
     }
+#else
+    (void)name;
 #endif
-    return reinterpret_cast<const void*>(&amd_comgr_get_version);
+    return fallback;
 }
 
 } // namespace
@@ -272,7 +274,9 @@ const std::string& comgrIdentity()
         size_t minor = 0;
         amd_comgr_get_version(&major, &minor);
         return "comgr " + std::to_string(major) + "." + std::to_string(minor) + " ("
-               + libraryBuildId(comgrAddress()) + ")";
+               + libraryBuildId(exportedAddress(
+                   "amd_comgr_get_version", reinterpret_cast<const void*>(&amd_comgr_get_version)))
+               + ")";
     }();
     return s_v;
 }
@@ -284,16 +288,10 @@ const std::string& llvmIdentity()
         unsigned min = 0;
         unsigned pat = 0;
         LLVMGetVersion(&maj, &min, &pat);
-        return std::to_string(maj) + "." + std::to_string(min) + "." + std::to_string(pat)
-               + " ("
-#if defined(JITKC_LLVM_STATIC_ID)
-               // Linked statically (Windows): the identity of the LLVM libraries the build linked, not of
-               // the executable that now holds them (which changes on every relink, and differs between
-               // jitkc-worker and jitkc).
-               + std::string(JITKC_LLVM_STATIC_ID) + ")";
-#else
-               + libraryBuildId(reinterpret_cast<const void*>(&LLVMGetVersion)) + ")";
-#endif
+        return std::to_string(maj) + "." + std::to_string(min) + "." + std::to_string(pat) + " ("
+               + libraryBuildId(exportedAddress("LLVMGetVersion",
+                                                reinterpret_cast<const void*>(&LLVMGetVersion)))
+               + ")";
     }();
     return s_v;
 }
@@ -302,7 +300,7 @@ bool comgrSharesLlvm()
 {
     static const bool s_shared = [] {
 #if defined(_WIN32)
-        return false; // amd_comgr carries its own (static) LLVM; jitkc links a separate static copy
+        return false; // amd_comgr.dll carries its own (static) LLVM; jitkc's is LLVM-C.dll
 #else
         // dlsym on comgr's own handle searches comgr and its dependencies: the LLVM C function it
         // resolves to is this process's only if comgr runs on the same LLVM library.

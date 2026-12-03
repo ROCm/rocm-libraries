@@ -7,8 +7,8 @@ common build problems.
 
 | Requirement | Notes |
 |---|---|
-| A ROCm SDK | A TheRock SDK or an equivalent installation; on Linux the ROCm Python wheels also work, on Windows a TheRock tarball is needed ([below](#what-you-need-on-windows)). It must provide the items in the rows below. Point `ROCM_PATH` at its root: LLVM and comgr then come from it only. With an empty `ROCM_PATH` (`-DROCM_PATH=`, as TheRock configures its projects), CMake's own search finds them: `<prefix>/lib/llvm` under `CMAKE_PREFIX_PATH` (or `LLVM_DIR`) and comgr's CMake package. |
-| LLVM 23 or 24, with the C API headers | Linux: the shared library `lib/llvm/lib/libLLVM.so`. Windows: the static component libraries `lib/llvm/lib/LLVM*.lib` and LLVM's CMake package `lib/llvm/lib/cmake/llvm`, with TheRock's static compression libraries (`lib/rocm_sysdeps`: zlib, zstd and, for LLVM 24, liblzma), which LLVM links. Headers: `lib/llvm/include/llvm-c/`. jitkc uses only LLVM's C API. See [Supported LLVM versions](#supported-llvm-versions). |
+| A ROCm SDK | A TheRock SDK or an equivalent installation; the ROCm Python wheels (`rocm[devel]`, after `rocm-sdk init`) also work, on Linux and on Windows ([below](#what-you-need-on-windows)). It must provide the items in the rows below. Point `ROCM_PATH` at its root (for the wheels, `rocm-sdk path --root`): LLVM and comgr then come from it only. With an empty `ROCM_PATH` (`-DROCM_PATH=`, as TheRock configures its projects), CMake's own search finds them: `<prefix>/lib/llvm` under `CMAKE_PREFIX_PATH` (or `LLVM_DIR`) and comgr's CMake package. |
+| LLVM 23 or 24, with the C API headers | Linux: the shared library `lib/llvm/lib/libLLVM.so`. Windows: LLVM's C API library `lib/llvm/bin/LLVM-C.dll` with its import library `lib/llvm/lib/LLVM-C.lib`, which TheRock's Windows SDKs ship from 10.x (LLVM 24); 7.x Windows SDKs have none and are not supported. Headers: `lib/llvm/include/llvm-c/`. jitkc uses only LLVM's C API. See [Supported LLVM versions](#supported-llvm-versions). |
 | comgr | `amd_comgr`, with its CMake package (`lib/cmake/amd_comgr`), from the same SDK as LLVM. Used only for the final link of each code object. |
 | nlohmann/json | The SDK usually ships it (`include/nlohmann/json.hpp`, `share/cmake/nlohmann_json`). Otherwise install it (for example `nlohmann-json3-dev`) or pass `-DJITKC_NLOHMANN_INCLUDE_DIR=<directory containing nlohmann/>`. |
 | CMake 3.25 or later, and Ninja | |
@@ -82,8 +82,8 @@ ninja -C build-kernels && ctest --test-dir build-kernels
 
 ## Windows
 
-> **Status: validated by hand, no CI lane yet.** With the ROCm SDK's `clang++` and with MSVC 14.44, against a
-> TheRock 10.3 Windows tarball on a gfx1151 machine, the build is clean and `-L nogpu` and `-L "^gpu$"` pass,
+> **Status: validated by hand, no CI lane yet.** With MSVC 14.44, against the TheRock 10.3 Windows Python wheels
+> (`rocm-sdk-devel`, nothing else) on a gfx1151 machine, the build is clean and `-L nogpu` and `-L "^gpu$"` pass,
 > except the tests that report themselves Linux-only.
 
 ### What you need on Windows
@@ -92,22 +92,16 @@ ninja -C build-kernels && ctest --test-dir build-kernels
   use; its `clang-cl`; or Visual Studio 2022 Build Tools (MSVC v143 with a Windows 11 SDK). All three need the
   Windows SDK and MSVC libraries on the environment (an "x64 Native Tools" prompt).
 - **CMake, Ninja and Python** on `PATH`. Install NumPy into that Python for the `jitkc_run_unit` test.
-- **A TheRock SDK tarball** (`therock-dist-windows-<gfx>-<version>.tar.gz`), extracted. The Windows SDK ships
-  LLVM only as static libraries, and jitkc links them into `jitkc.exe` and `jitkc-worker.exe`. It needs, under
-  the SDK root:
+- **A TheRock SDK, 10.x or later**: a tarball (`therock-dist-windows-<gfx>-<version>.tar.gz`, extracted) or the
+  ROCm Python wheels (`pip install rocm[libraries,devel]`, then `rocm-sdk init`; the root is
+  `rocm-sdk path --root`). It needs, under the SDK root:
   - `bin`: `amdhip64_7.dll` and comgr (`amd_comgr<version>.dll`);
-  - `lib\llvm\lib`: the `LLVM*.lib` component libraries and LLVM's CMake package (`cmake\llvm`);
+  - `lib\llvm\bin\LLVM-C.dll` and its import library `lib\llvm\lib\LLVM-C.lib`: LLVM's C API as one DLL. The rest
+    of the Windows SDK's LLVM is static, and jitkc links none of it;
   - `lib\llvm\include\llvm-c`: the C API headers; `lib\llvm\bin\llvm-readobj.exe` for the linkage tests;
-  - `lib\rocm_sysdeps`: TheRock's static zlib, zstd and liblzma with their CMake packages. LLVM is built with
-    them, so anything that links it statically needs them.
+  - `lib\cmake\amd_comgr`: comgr's CMake package.
 
-  The ROCm Python wheels (`rocm-sdk-devel`) have the LLVM libraries but not `lib\rocm_sysdeps`. To build
-  against a wheel, pass the packages of a TheRock build of the same version: `-DZLIB_DIR=<rocm_sysdeps>\lib\cmake\ZLIB
-  -Dzstd_DIR=<rocm_sysdeps>\lib\cmake\zstd -DLibLZMA_DIR=<rocm_sysdeps>\lib\cmake\liblzma`.
-
-  Point `ROCM_PATH` at the SDK root. Configure finds LLVM's CMake package under `%ROCM_PATH%\lib\llvm\lib\cmake\llvm`,
-  the compression libraries under `%ROCM_PATH%\lib\rocm_sysdeps`, and comgr's CMake package under
-  `%ROCM_PATH%\lib\cmake\amd_comgr`.
+  Point `ROCM_PATH` at the SDK root.
 - **nlohmann/json.** Use the SDK's copy, or pass `-DJITKC_NLOHMANN_INCLUDE_DIR=<directory containing nlohmann\>`.
 
 ### Build and test
@@ -139,22 +133,20 @@ ninja -C build-kernels && ctest --test-dir build-kernels
 
 ### Windows notes and pitfalls
 
-- **LLVM is linked statically.** `jitkc.exe` and `jitkc-worker.exe` each carry their own copy of LLVM (tens of
-  megabytes each). They still call LLVM only through its C API, and comgr keeps its own separate copy inside
-  `amd_comgr<version>.dll`. The content key names the LLVM by a digest of the SDK's `LLVM*.lib` files, computed
-  at configure time, so it does not change when jitkc relinks.
-- **Release C runtime only.** The SDK's LLVM is a Release build on the release DLL C runtime (`/MD`), and its
-  objects refuse to link with any other (`LNK2038`). Configure stops on a Debug build or a debug or static
-  `CMAKE_MSVC_RUNTIME_LIBRARY`; use `RelWithDebInfo` or `Release`.
-- **DLLs.** The worker (`jitkc-worker.exe`) loads comgr by absolute path from its own directory, `<SDK>\bin` and
-  `<SDK>\lib\llvm\bin`. The SDK root comes from `JITKC_ROCM_PATH`, `ROCM_PATH`, `HIP_PATH` or the `ROCM_PATH`
-  the build was configured with. The worker does not search `PATH`, so an older comgr elsewhere on the system
-  cannot be picked up. If the worker reports a missing DLL, check that comgr is in one of those directories.
+- **LLVM is a DLL.** `jitkc.exe` and `jitkc-worker.exe` call `LLVM-C.dll`, the SDK's LLVM C API library, as
+  `libLLVM.so` on Linux; comgr keeps its own separate copy of LLVM inside `amd_comgr<version>.dll`. The content
+  key names the LLVM by the loaded `LLVM-C.dll`'s PE time stamp and image size.
+- **DLLs.** `jitkc-worker.exe` and `jitkc.exe` delay-load comgr and `LLVM-C.dll` and load them first thing, by
+  absolute path, from their own directory, `<SDK>\bin` and `<SDK>\lib\llvm\bin`. The SDK root comes from
+  `JITKC_ROCM_PATH`, `ROCM_PATH`, `HIP_PATH` or the `ROCM_PATH` the build was configured with. They do not search
+  `PATH`, so an older comgr, or another LLVM install's `LLVM-C.dll`, cannot be picked up. If one reports a missing
+  DLL, check that it is in one of those directories.
 - **The driver's comgr.** The AMD driver installs an older `amd_comgr.dll` in `System32`, which Windows searches
-  before `PATH`. Executables that compile in process (`jitkc_test_worker`) therefore get the SDK's comgr beside
-  them: copied in a standalone build, staged by `stage_shadowed_rocm_dlls` inside the hip kernel provider.
-- **nlohmann/json from the SDK.** The TheRock 10.3 Windows SDK's `nlohmann_json` package names a
-  `nlohmann_json.natvis` it does not ship, and generation fails with `Cannot find source file`. Pass
+  before `PATH`. Executables that compile in process (`jitkc_test_worker`) therefore get the SDK's comgr and
+  `LLVM-C.dll` beside them: both copied in a standalone build; inside the hip kernel provider comgr is staged by
+  `stage_shadowed_rocm_dlls` and `LLVM-C.dll` copied.
+- **nlohmann/json from the SDK.** The TheRock 10.3 Windows SDK's `nlohmann_json` package (tarball and wheels)
+  names a `nlohmann_json.natvis` it does not ship, and generation fails with `Cannot find source file`. Pass
   `-DCMAKE_DISABLE_FIND_PACKAGE_nlohmann_json=ON -DJITKC_NLOHMANN_INCLUDE_DIR=%ROCM_PATH%\include` to use the
   headers alone.
 - **The C API example needs clang.** HIP's headers do not compile as C under `cl.exe`, so with MSVC the
@@ -227,10 +219,8 @@ shared id like `unknown`, so two different compilers cannot hand out each other'
 | Message | Cause and fix |
 |---|---|
 | `nlohmann/json.hpp not found` | The SDK has no nlohmann/json. Install it, or pass `-DJITKC_NLOHMANN_INCLUDE_DIR`. |
-| `Could not find JITKC_LLVM_LIB` | Linux: `ROCM_PATH` does not point at an SDK with the LLVM shared library (`lib/llvm/lib/libLLVM.so`). |
-| `Could not find a package configuration file provided by "LLVM"` | Windows: `ROCM_PATH` does not point at an SDK with LLVM's CMake package (`lib/llvm/lib/cmake/llvm`). |
-| `jitkc on Windows links LLVM statically, and LLVM needs TheRock's static ...` | The SDK has no `lib\rocm_sysdeps` (the Python wheels): use a TheRock tarball, or pass each package's `_DIR` (see [What you need on Windows](#what-you-need-on-windows)). |
-| `jitkc on Windows links the ROCm SDK's static LLVM libraries, built on the release DLL C runtime` | A Debug build, or a debug or static C runtime. Configure `RelWithDebInfo` or `Release`. |
+| `Could not find JITKC_LLVM_LIB` | `ROCM_PATH` does not point at an SDK with the LLVM shared library: Linux `lib/llvm/lib/libLLVM.so`; Windows `lib/llvm/lib/LLVM-C.lib` (with `lib/llvm/bin/LLVM-C.dll`), which TheRock Windows SDKs before 10.x lack. |
+| `jitkc: ...LLVM-C.lib found, but not the DLL it imports` | Windows: the SDK has the import library but no `lib\llvm\bin\LLVM-C.dll`. Use a complete SDK. |
 | `Could not find a package configuration file provided by "amd_comgr"` | The SDK has no comgr CMake package under `lib/cmake/amd_comgr`. |
 | Results or failures that look like the wrong LLVM version (for example an LLVM 24 build behaving like LLVM 23) | `LD_LIBRARY_PATH` points at a different SDK than the one the build used, and overrides the binaries' run path, so `jitkc` or the worker loads that SDK's LLVM or comgr. Unset `LD_LIBRARY_PATH`, or point it at the same SDK as `ROCM_PATH`, when building or running against a second SDK. |
 | `no compile worker could be started` | `jitkc-worker` is missing beside `jitkc` or the library, or cannot load its libraries. Run it directly to see the loader error; set `JITKC_WORKER_PATH` to point at it explicitly. |
