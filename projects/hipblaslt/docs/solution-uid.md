@@ -1,9 +1,11 @@
 # Solution UID foundation
 
-`SolutionUID` is a stable 64-bit identifier for a hipBLASLt/TensileLite
-solution. This first migration step provides the identifier format and
-maintenance tooling, but does not assign or consume UIDs in library generation
-or at runtime.
+`SolutionUID` is a 64-bit identifier for a hipBLASLt/TensileLite solution. A
+UID is stable once it is stored in logic YAML. Tensile and
+`TensileMergeLibrary` claim UIDs in the files they write. Geko draws new UIDs on
+every export, including for solutions copied from Origami, so the UIDs in
+`final_libs` and `full_libs` change from run to run. A Geko UID becomes stable
+only after `TensileMergeLibrary` merges it into the library.
 
 ## Solution indices and the UID
 
@@ -95,6 +97,13 @@ left unchanged unless the output path is one of them. The merge does not
 compare UIDs across output files. Uniqueness across the shipped logic tree is
 checked by `test_solution_uid_uniqueness.py` in the logic-corpus lane
 (`tox -e logic-corpus`).
+
+A Geko export replaces every UID: each solution written to `final_libs` or
+`full_libs` gets a new UID, drawn against one set for the output directory,
+whatever UID the source solution had. Geko's `merge_solutions`, which a tune
+runs and which can also run on its own, replaces only missing, zero,
+malformed, or colliding UIDs in the libraries it returns, after merging
+solutions with the same `SolutionNameMin`. It does not edit its input files.
 
 Runtime metadata, runtime selection, and mandatory uniqueness are introduced
 by later migration steps.
