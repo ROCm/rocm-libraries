@@ -262,14 +262,20 @@ def test_the_cli_fingerprints_shards_as_their_kernels_together(tmp_path, capsys)
     assert _cli_fingerprint(capsys, a) != whole
 
 
-def test_a_kdp_named_twice_counts_once(tmp_path, capsys):
+def test_a_kdp_named_twice_counts_once(tmp_path, capsys, monkeypatch):
     """The same file passed twice, directly or through another spelling of its path
     (overlapping globs), is still the catalog's fingerprint."""
     a = _write_kdp(tmp_path / "a.kdp.json", _kernel("a"))
     b = _write_kdp(tmp_path / "b.kdp.json", _kernel("b"))
+    (tmp_path / "sub").mkdir()
     whole = _cli_fingerprint(capsys, a, b)
     assert _cli_fingerprint(capsys, a, a, b) == whole
-    assert _cli_fingerprint(capsys, a, tmp_path / "." / "a.kdp.json", b) == whole
+    # Spellings only resolve() equates: Path keeps ".." and a relative path as written.
+    assert (
+        _cli_fingerprint(capsys, a, tmp_path / "sub" / ".." / "a.kdp.json", b) == whole
+    )
+    monkeypatch.chdir(tmp_path)
+    assert _cli_fingerprint(capsys, a, Path("a.kdp.json"), b) == whole
     assert kdp_files_fingerprint([b, a, b]) == whole
 
 
