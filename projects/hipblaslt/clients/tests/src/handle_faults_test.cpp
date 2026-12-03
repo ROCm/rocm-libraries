@@ -376,24 +376,48 @@ namespace
 
     INSTANTIATE_TEST_SUITE_P(Fault, HandleFaults_Destroy_Refused, kDestroyCases, destroyCaseName);
 
-    // A capture refusal keeps the handle even when another free failed for a
-    // different reason. That other buffer stays allocated and the retry doesn't
-    // touch it again.
-    TEST(HandleFaults_Destroy, RefusalKeepsHandleDespiteAnotherFailure)
+    // A capture refusal keeps the handle even when another free in the same call
+    // failed for a different reason, and the kept handle still owns that buffer.
+    // Starts a handle with the Synchronizer refused and StreamKFlags failed.
+    hipblasLtHandle_t keptAfterMixedFailure()
     {
         hipblasLtHandle_t handle = createTracked();
         if(handle == nullptr)
-            return;
-        void* const sync = state.allocated[0];
-        void* const sk   = state.allocated[1];
+            return nullptr;
         arm({"hipFree", 1, hipErrorStreamCaptureUnsupported}, {"hipFree", 2, hipErrorInvalidValue});
         EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_NOT_SUPPORTED);
         EXPECT_EQ(state.injected, 2);
-        EXPECT_EQ(state.live, (std::vector<void*>{sync, sk, state.allocated[2]}));
+        EXPECT_EQ(state.live, state.allocated)
+            << "the kept handle should still own every buffer it couldn't free";
+        return handle;
+    }
 
+    // After the capture, the retry frees the buffer whose free failed for the
+    // other reason too.
+    TEST(HandleFaults_Destroy, RefusalKeepsBufferThatFailedOtherwise)
+    {
+        hipblasLtHandle_t handle = keptAfterMixedFailure();
+        if(handle == nullptr)
+            return;
         arm();
         EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
-        EXPECT_EQ(state.live, std::vector<void*>{sk});
+        EXPECT_TRUE(state.live.empty()) << state.live.size() << " device buffer(s) leaked";
+        releaseLive();
+    }
+
+    // If that buffer fails again for a reason other than a capture, the retry
+    // returns the error, leaves only that buffer allocated, and destroys the handle.
+    TEST(HandleFaults_Destroy, RetryOtherFailureDestroysHandle)
+    {
+        hipblasLtHandle_t handle = keptAfterMixedFailure();
+        if(handle == nullptr)
+            return;
+        void* const sk = state.allocated[1];
+        arm({"hipFree", 2, hipErrorInvalidValue});
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_INTERNAL_ERROR);
+        EXPECT_EQ(state.injected, 1);
+        EXPECT_EQ(state.live, std::vector<void*>{sk})
+            << "only the buffer whose free failed again should stay allocated";
         releaseLive();
     }
 

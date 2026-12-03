@@ -863,10 +863,12 @@ hipblasStatus_t hipblasLtCreate(hipblasLtHandle_t* handle);
  * destroyed. \retval HIPBLAS_STATUS_NOT_INITIALIZED The hipBLASLt library was
  * not initialized. \retval HIPBLAS_STATUS_INVALID_VALUE \p handle == NULL.
  *  \retval HIPBLAS_STATUS_NOT_SUPPORTED HIP refused to free some of the
- * handle's device memory because a stream capture was in progress. The handle
- * is not destroyed and still owns that memory. Call hipblasLtDestroy() on it
- * again after the capture ends, and make no other call with it. Memory that was
- * already freed is not freed again.
+ * handle's device memory because a stream capture was in progress
+ * (\p hipErrorStreamCaptureUnsupported). This status takes precedence over any
+ * other free failure in the same call. The handle is not destroyed and still
+ * owns every buffer it couldn't free, for any reason. Call hipblasLtDestroy() on
+ * it again after the capture ends, and make no other call with it. That call
+ * frees only what is left, so memory already freed is not freed again.
  *  \retval HIPBLAS_STATUS_INTERNAL_ERROR Freeing the handle's device memory
  * failed for another reason. A HIP error that maps to a more specific status
  * returns that status instead. With \p HIPBLASLT_LOG_LEVEL=1 the error log names

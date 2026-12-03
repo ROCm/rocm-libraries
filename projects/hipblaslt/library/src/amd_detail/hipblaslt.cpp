@@ -835,25 +835,23 @@ hipblasStatus_t hipblasLtDestroy(const hipblasLtHandle_t handle)
 try
 {
     rocblaslt::Debug::Instance().markerStart("hipblasLtDestroy");
-    // HIP refuses hipFree while a stream capture is in progress and frees the same
-    // memory once the capture ends. After such a refusal the handle keeps what it
-    // still owns, and HIPBLAS_STATUS_NOT_SUPPORTED tells the caller to destroy it
-    // again later. Any other failed free leaves that buffer allocated, and the
-    // handle is destroyed.
+    // HIP refuses hipFree while a stream capture is in progress and accepts the
+    // same free once the capture ends. After such a refusal the handle is kept,
+    // still owning every buffer it couldn't free for any reason, and
+    // HIPBLAS_STATUS_NOT_SUPPORTED tells the caller to destroy it again later. Only
+    // freed buffers are cleared. Without a refusal the handle is destroyed, and a
+    // buffer that failed to free for another reason stays allocated.
     hipblasStatus_t freeStatus     = HIPBLAS_STATUS_SUCCESS;
     bool            captureRefused = false;
-    auto            check          = [&, func = __func__](hipError_t e, const char* call) {
+    auto            freed          = [&, func = __func__](hipError_t e, const char* call) {
         if(e == hipSuccess)
             return true;
         const auto status = hip_error_to_hipblas_status(func, call, e);
         if(e == hipErrorStreamCaptureUnsupported)
-        {
             captureRefused = true;
-            return false;
-        }
-        if(freeStatus == HIPBLAS_STATUS_SUCCESS)
+        else if(freeStatus == HIPBLAS_STATUS_SUCCESS)
             freeStatus = status;
-        return true;
+        return false;
     };
     if(handle != nullptr)
     {
@@ -861,7 +859,7 @@ try
         for(auto [buffer, call] : {std::pair{&h->Synchronizer, "hipFree(Synchronizer)"},
                                    std::pair{&h->StreamKFlags, "hipFree(StreamKFlags)"}})
         {
-            if(*buffer != nullptr && check(hipFree(*buffer), call))
+            if(*buffer != nullptr && freed(hipFree(*buffer), call))
                 *buffer = nullptr;
         }
         if(captureRefused)
