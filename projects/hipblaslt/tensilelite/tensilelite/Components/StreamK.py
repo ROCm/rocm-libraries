@@ -2129,10 +2129,9 @@ class StreamK(TileProcessingStrategy):
 
             elementsEdge = elements[edgeI]
             tdmStoreLds = None
-            from .TDMStoreInst import emitTDMStorePartialsSetup, tdmStoreDescriptorFits, tdmStorePartialsVgprs
-            if kernel.get("_TDMStoreWorkspace", False) and tdmStoreDescriptorFits(writer):
-                # Each wave stages its own part of the partial tile in LDS and stores it with one tensor_store_from_lds;
-                # where the descriptor's SGPRs do not fit here, the partial tile keeps buffer_store.
+            if kernel.get("_TDMStoreWorkspace", False):
+                # Each wave stages its own part of the partial tile in LDS and stores it with one tensor_store_from_lds.
+                from .TDMStoreInst import emitTDMStorePartialsSetup, tdmStorePartialsVgprs
                 assert not useCLS and not edge, "the TDM block stages a partial tile outside a CompactLoopStore loop"
                 tdmStoreLds = writer.vgprPool.checkOut(tdmStorePartialsVgprs(writer, kernel, gwvw, len(elementsEdge)),
                                                        "tdmStorePartials")
