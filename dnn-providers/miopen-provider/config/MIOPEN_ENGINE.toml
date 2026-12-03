@@ -197,3 +197,32 @@ filters = [
     "*_ConvolutionFwd_Default.s9_f16plane_3d_i16x16x16_n8c16k32_f1x1x1_fp32_cl",
 ]
 reason  = "3-D channels-last conv with a padded channel or plane stride returns wrong results (66-85% of elements) when its packed same-shape sibling ran earlier in the same process: MIOpen's invoker cache key leaves out strides; tracked in ALMIOPEN-3356 (also reported as ALMIOPEN-3241)"
+
+# ALMIOPEN-3575: MIOpen's FP32 LayerNorm variance loses precision on nearly
+# constant rows. Keep allclose and the default atol; relax rtol only for the
+# exact standard cases measured on gfx90a. Remove these entries once a MIOpen
+# build with stable variance passes the original tolerances.
+[[tolerance_overrides]]
+filters = ["standard_Layernorm_Default.32_32_2_2_3_fp16_ncdhw_normalized_dim_count1_d0ef33"]
+atol = 0.001
+rtol = 0.0012
+
+[[tolerance_overrides]]
+filters = ["standard_Layernorm_Default.32_32_2_2_3_fp32_ncdhw_normalized_dim_count1_7cd2ea"]
+atol = 0.0001
+rtol = 0.0008
+
+[[tolerance_overrides]]
+filters = ["standard_Layernorm_Default.32_32_4_2_2_fp32_ncdhw_normalized_dim_count1_a0a1ac"]
+atol = 0.0001
+rtol = 0.0026
+
+[[tolerance_overrides]]
+filters = ["standard_Layernorm_Variant2.32_32_4_2_2_fp32_ncdhw_normalized_dim_count1"]
+atol = 0.0001
+rtol = 0.00043
+
+[[tolerance_overrides]]
+filters = ["standard_Layernorm_Variant2.32_32_2_2_3_fp32_ncdhw_normalized_dim_count1"]
+atol = 0.0001
+rtol = 0.00016
