@@ -2395,7 +2395,7 @@ public:
     }
 
     // return the full per-device memory footprint of the FFT including
-    // any work buffers required by the FFT library
+    // any work buffers required by the FFT library; leaves no plan
     virtual std::vector<size_t> vram_footprint()
     {
         return io_vram_footprint();
