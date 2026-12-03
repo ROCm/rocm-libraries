@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include <array>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -17,25 +17,19 @@ namespace roc::hostnumerics::detail {
 // full layout and backing storage, or a fixed scalar scratch buffer. These omit
 // structural checks; numerical conversions follow decodeScalar's and
 // encodeScalar's caller preconditions.
+// Copies one complete scalar encoding, including a packed element spanning two bytes.
 inline void preparedCopyBitRange(std::span<const std::byte> source, uint64_t sourceBitOffset,
                                  std::span<std::byte> destination, uint64_t destinationBitOffset,
                                  uint16_t bitCount) {
-    std::array<bool, 128> bits{};
-    for (uint16_t bit = 0; bit < bitCount; ++bit) {
-        const uint64_t sourcePosition = sourceBitOffset + bit;
-        const uint8_t sourceByte =
-            std::to_integer<uint8_t>(source[static_cast<size_t>(sourcePosition / 8)]);
-        bits[bit] = ((sourceByte >> (sourcePosition % 8)) & 1U) != 0;
+    if (bitCount % 8 == 0) {
+        assert(sourceBitOffset % 8 == 0 && destinationBitOffset % 8 == 0);
+        std::memmove(destination.data() + destinationBitOffset / 8,
+                     source.data() + sourceBitOffset / 8, bitCount / 8);
+        return;
     }
-    for (uint16_t bit = 0; bit < bitCount; ++bit) {
-        const uint64_t destinationPosition = destinationBitOffset + bit;
-        std::byte& destinationByte = destination[static_cast<size_t>(destinationPosition / 8)];
-        const uint8_t mask = static_cast<uint8_t>(1U << (destinationPosition % 8));
-        uint8_t value = std::to_integer<uint8_t>(destinationByte);
-        value = bits[bit] ? static_cast<uint8_t>(value | mask)
-                          : static_cast<uint8_t>(value & static_cast<uint8_t>(~mask));
-        destinationByte = static_cast<std::byte>(value);
-    }
+    assert(bitCount < 8);
+    writePackedCode(destination, destinationBitOffset, bitCount,
+                    readPackedCode(source, sourceBitOffset, bitCount));
 }
 
 inline uint64_t preparedBitOffset(ScalarType type, ptrdiff_t offset) noexcept {

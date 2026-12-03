@@ -133,24 +133,8 @@ Tensor Tensor::deepCopy() const {
 }
 
 void Tensor::copyLogicalElementsToEncodedStorage(std::span<std::byte> destination) const {
-    const size_t required = storageBytesForLayout(type(), layout());
-    if (destination.size() < required)
-        throw std::runtime_error("Tensor copy destination storage is too small.");
-    if (detail::byteRangesOverlap(rawEncodedBackingStorage(), destination)) {
-        Tensor staged(type(), layout());
-        staged.copyLogicalElementsFrom(*this);
-        staged.copyLogicalElementsToEncodedStorage(destination);
-        return;
-    }
-
-    const uint16_t bits = scalarTypeInfo(type()).storageBits;
-    shape().forEachCoordinateLastDimensionFastest(
-        IndexRange::all(shape().elementCount()), [&](size_t, std::span<const size_t> indices) {
-            const uint64_t offset =
-                detail::preparedBitOffset(type(), detail::preparedElementOffset(layout(), indices));
-            detail::preparedCopyBitRange(rawEncodedBackingStorage(), offset, destination, offset,
-                                         bits);
-        });
+    copySelectedElementsToEncodedStorage(destination, IndexRange::all(elementCount()),
+                                         Permutation::identity(shape().rank()));
 }
 
 void Tensor::copySelectedElementsToEncodedStorage(std::span<std::byte> destination,
