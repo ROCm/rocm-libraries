@@ -123,10 +123,10 @@ class UnifiedAttentionProblem:
     #   - ``None`` (default): auto-pick. Uses the LLVM-direct
     #     pipeline (``compile_kernel``) except for large prefill
     #     (``max_seqlen_q > 512 or num_seqs * max_seqlen_q > 1024``),
-    #     where the HIP route (amdclang++) is measurably faster (≈5% on
+    #     where ``hipcc --genco`` is measurably faster (≈5% on
     #     ``b4_q1000_kv1000``) thanks to clang's heavier scheduling.
     #   - ``"llvm"``: always use the LLVM-direct path (~90ms compile).
-    #   - ``"hipcc"``: always lower to HIP C++ and compile via amdclang++
+    #   - ``"hipcc"``: always lower to HIP C++ and compile via hipcc
     #     (~450ms compile but ~5% faster on long-running kernels).
     # See ``probe_hip_lowering.py`` for the per-shape comparison.
     compile_backend: Optional[str] = None
@@ -5792,20 +5792,20 @@ def _get_3d_pipeline(
 
 
 def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> str:
-    """Pick the compile backend (LLVM-direct vs HIP) for the 2D tiled kernel.
+    """Pick the compile backend (LLVM-direct vs hipcc) for the 2D tiled kernel.
 
-    The HIP path (``amdclang++ --offload-device-only -x hip``) is measurably faster than the
+    The HIP path (``hipcc --genco``) is measurably faster than the
     LLVM-direct path on large-batch bf16/fp16 prefill (≈5% on
     ``b4_q1000_kv1000``) because clang's frontend + AMDGPU backend
     pipeline does heavier instruction scheduling for the long
     unrolled loop body. Smaller workloads (decode, small prefill)
-    are 5-29% slower via HIP, so the auto-selector only switches
-    when the workload is large enough to amortize HIP's ~450ms
+    are 5-29% slower via hipcc, so the auto-selector only switches
+    when the workload is large enough to amortize hipcc's ~450ms
     compile cost AND benefit from its scheduling.
 
     The FP8 K/V path uses sync-dequant loaders with intrinsics that
     the HIP debug backend may not fully cover; the auto-selector
-    pins FP8 to ``llvm`` until the HIP backend is validated for that
+    pins FP8 to ``llvm`` until ``hipcc`` is validated for that
     code path.
 
     See the out-of-tree ``probe_hip_lowering.py`` for the per-shape sweep.
@@ -5815,7 +5815,7 @@ def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> s
     if problem.compile_backend in ("llvm", "hipcc"):
         return problem.compile_backend
     # Auto: HIP for large-batch bf16/fp16 prefill workloads where
-    # the HIP backend's heavier scheduler measurably wins. FP8 stays on LLVM
+    # hipcc's heavier scheduler measurably wins. FP8 stays on LLVM
     # until the HIP path is exercised on the dequant-loader kernels.
     if problem.use_fp8:
         return "llvm"
@@ -5826,14 +5826,14 @@ def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> s
     if arch == "gfx942":
         return "llvm"
     # MHA (num_queries_per_kv == 1) head_size-64 prefill REGRESSES under
-    # HIP: the perf_attn2d sweep (B2 H8 d64 fp16, gfx950) measured the
-    # HIP auto path at 95/186 TFLOPS for s1024/s2048 vs 131/218 on the
-    # LLVM-direct path (the byte-identical fallback geometry), i.e. HIP
+    # hipcc: the perf_attn2d sweep (B2 H8 d64 fp16, gfx950) measured the
+    # hipcc auto path at 95/186 TFLOPS for s1024/s2048 vs 131/218 on the
+    # LLVM-direct path (the byte-identical fallback geometry), i.e. hipcc
     # is 17-27% SLOWER here, not the ~5% faster the b4 GQA shape showed.
     # The fast-path 16x16 MHA loop body does not benefit from clang's
     # heavier unrolled-loop scheduler the way the GQA-8 / combo geometry
     # does, so pin this family to LLVM-direct. (The combo / GQA path below
-    # keeps its HIP eligibility.)
+    # keeps its hipcc eligibility.)
     if (
         problem.num_queries_per_kv == 1
         and problem.head_size == 64
@@ -5841,11 +5841,11 @@ def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> s
     ):
         return "llvm"
     # Single-batch (num_seqs == 1) d128/d64 prefill combo cohort: pin to
-    # LLVM-direct. The HIP scheduler's heavier unrolled-loop pass only pays
+    # LLVM-direct. The hipcc scheduler's heavier unrolled-loop pass only pays
     # off on the LARGE multi-batch grid; for the single-seq grid it is a big
     # REGRESSION (same-session A/B: d128
     # S1024 none_hipcc 95us vs none_llvm 49us; d128 S2048 hipcc ~174us vs llvm
-    # 143us). The total_work rule below would otherwise pick HIP for these
+    # 143us). The total_work rule below would otherwise pick hipcc for these
     # long single-seq shapes, so gate them to LLVM explicitly.
     if _enable_single_batch_combo(problem, arch):
         return "llvm"
@@ -5854,7 +5854,7 @@ def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> s
     # migration (``_enable_register_pv``) nor the 32x32 transposed combo
     # (``_enable_mfma_32x32``), the PV stage publishes the softmax
     # probabilities to LDS as 16-bit and reads them back transposed via
-    # ``ds_read_tr16``. The shipped system amdclang++ (ROCm 7.0 / LLVM 20)
+    # ``ds_read_tr16``. The shipped system hipcc (ROCm 7.0 / LLVM 20)
     # MISCOMPILES that transposed-LDS-read sequence: the output is ~0.84
     # max-abs wrong (bad != 0) versus the fp32 reference, while the
     # LLVM-direct (comgr / LLVM 22) build of the *same* IR is correct
@@ -5863,9 +5863,9 @@ def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> s
     # off -- but the only production config that still routes onto this path
     # is head_size==256 (the 32x32 combo excludes hd256 and register-P is
     # bf16-only), so in practice this pins fp16 d256 long-prefill (which auto
-    # would otherwise compile via HIP). Pin it to the proven LLVM-direct
-    # backend until the system amdclang++ is upgraded / the path is moved onto
-    # register-P for hd256. The perf delta is the ~5% HIP-scheduler edge,
+    # would otherwise compile via hipcc). Pin it to the proven LLVM-direct
+    # backend until the system hipcc is upgraded / the path is moved onto
+    # register-P for hd256. The perf delta is the ~5% hipcc-scheduler edge,
     # which correctness strictly outranks.
     if not _enable_register_pv(problem, arch) and not _enable_mfma_32x32(problem, arch):
         return "llvm"
