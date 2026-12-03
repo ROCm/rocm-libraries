@@ -109,8 +109,9 @@ namespace hiptensor
             struct ModelReader
             {
                 std::string                        dir;
-                std::map<std::string, std::string> digests; // file -> sha256 hex
-                std::string                        damaged; // first file that failed its check
+                std::map<std::string, std::string> digests;    // file -> sha256 hex
+                std::string                        damaged;    // first file whose digest mismatched
+                std::string                        unreadable; // first file that failed to read
             };
 
             bool readModelFile(void* ctx, std::string const& name, std::string* text)
@@ -123,9 +124,16 @@ namespace hiptensor
                     return false;
                 }
                 std::string body;
-                if(!readWhole(r->dir + "/" + name, body)
-                   || hexOf(sha256(reinterpret_cast<uint8_t const*>(body.data()), body.size()))
-                          != it->second)
+                if(!readWhole(r->dir + "/" + name, body))
+                {
+                    if(r->unreadable.empty())
+                    {
+                        r->unreadable = name;
+                    }
+                    return false;
+                }
+                if(hexOf(sha256(reinterpret_cast<uint8_t const*>(body.data()), body.size()))
+                   != it->second)
                 {
                     if(r->damaged.empty())
                     {
@@ -195,12 +203,17 @@ namespace hiptensor
                         }
                         else
                         {
-                            // A damaged file's digest mismatch is the specific diagnosis: check
-                            // it before the generic load failure it also causes (readModelFile
-                            // returns false for a damaged file the same way it does for one
-                            // missing from the index).
+                            // A damaged file's digest mismatch or an unreadable file is the
+                            // specific diagnosis: check both before the generic load failure
+                            // they also cause (readModelFile returns false for either the same
+                            // way it does for a file missing from the index).
                             bool const loaded = models->load(readModelFile, &r, pack.arch(), &why);
-                            if(!r.damaged.empty())
+                            if(!r.unreadable.empty())
+                            {
+                                lm.reason = "the GEMM selection model " + r.dir + "/" + r.unreadable
+                                            + " could not be read";
+                            }
+                            else if(!r.damaged.empty())
                             {
                                 lm.reason = "the GEMM selection model " + r.dir + "/" + r.damaged
                                             + " does not match its digest";
