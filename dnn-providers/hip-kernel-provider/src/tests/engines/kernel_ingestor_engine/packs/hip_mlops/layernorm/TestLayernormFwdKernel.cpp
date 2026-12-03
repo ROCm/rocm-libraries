@@ -133,7 +133,7 @@ std::pair<flatbuffers::FlatBufferBuilder, LayernormFwdParams>
 /// default configuration.
 std::vector<std::string> defaultBuildOptions(const LayernormFwdParams& params)
 {
-    return buildLayernormFwdKernel(params, "gfx942", defaultLayernormFwdConfig()).options;
+    return buildLayernormFwdKernel(params, "gfx942", defaultLayernormFwdConfig(params)).options;
 }
 
 bool hasOption(const std::vector<std::string>& options, const std::string& option)
@@ -147,13 +147,13 @@ TEST(TestLayernormFwdKernel, BuildLaunchesTheLayernormFwdEntryPoint)
 {
     auto [fbb, params] = createParamsFromGraph();
 
-    const auto build = buildLayernormFwdKernel(params, "gfx942", defaultLayernormFwdConfig());
+    const auto build = buildLayernormFwdKernel(params, "gfx942", defaultLayernormFwdConfig(params));
     ASSERT_EQ(build.launches.size(), 1u);
     EXPECT_EQ(std::string(build.launches[0].entryPoint), "LayernormFwd");
     EXPECT_EQ(build.launches[0].blockSize, 1024u);
     EXPECT_EQ(build.launches[0].gridSize, 1u);
 
-    const auto shapes = layernormFwdLaunchShapes(params, defaultLayernormFwdConfig());
+    const auto shapes = layernormFwdLaunchShapes(params, defaultLayernormFwdConfig(params));
     ASSERT_EQ(shapes.size(), 1u);
     EXPECT_EQ(std::string(shapes[0].kernelName), "LayernormFwd");
     EXPECT_EQ(shapes[0].blocks, 1);
@@ -180,6 +180,8 @@ TEST(TestLayernormFwdKernelFp32, BuildSetsCorrectDefines)
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_OUTER_SIZE=1"));
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_LOCAL_SIZE=1024"));
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_STRIDE=1"));
+    EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_BLOCK_Y=1"));
+    EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_VEC_SIZE=4"));
 }
 
 TEST(TestLayernormFwdKernelFp16, BuildSetsCorrectDefines)
@@ -224,15 +226,60 @@ TEST(TestLayernormFwdKernel, BuildWithUnsupportedDimensionThrows)
     auto [fbb, params] = createParamsFromGraph(
         {12, 4, 1}, {1, 3, 4}, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT);
 
-    EXPECT_THROW(buildLayernormFwdKernel(params, "gfx942", defaultLayernormFwdConfig()),
+    EXPECT_THROW(buildLayernormFwdKernel(params, "gfx942", defaultLayernormFwdConfig(params)),
                  hipdnn_plugin_sdk::HipdnnPluginException);
 }
 
 TEST(TestLayernormFwdKernel, BuildWithThreadCountAtLimitThrows)
 {
-    // 4194304 blocks of 1024 threads reach 2^32 threads
-    auto [fbb, params] = createParamsFromGraph({4, 1, 1, 1}, {4194304, 4, 1, 1});
+    // 67108864 blocks of 64 threads reach 2^32 threads
+    auto [fbb, params] = createParamsFromGraph({4, 1, 1, 1}, {67108864, 4, 1, 1});
 
-    EXPECT_THROW(buildLayernormFwdKernel(params, "gfx942", defaultLayernormFwdConfig()),
+    EXPECT_THROW(buildLayernormFwdKernel(params, "gfx942", defaultLayernormFwdConfig(params)),
                  hipdnn_plugin_sdk::HipdnnPluginException);
+}
+
+TEST(TestLayernormFwdKernel, DefaultLocalSizeFollowsRowLength)
+{
+    // One thread per 4 elements of a power-of-two row, between 64 and 1024 threads.
+    EXPECT_EQ(rowLocalSize(12), 64);
+    EXPECT_EQ(rowLocalSize(768), 256);
+    EXPECT_EQ(rowLocalSize(4096), 1024);
+    EXPECT_EQ(rowLocalSize(1 << 20), 1024);
+
+    auto [fbb, params] = createParamsFromGraph({12, 3, 1, 1}, {1, 4, 3, 1});
+    EXPECT_EQ(defaultLayernormFwdConfig(params).localSize, rowLocalSize(12));
+}
+
+TEST(TestLayernormFwdKernel, VectorSizeNeedsContiguousEvenRows)
+{
+    EXPECT_EQ(rowVectorSize(768, 1), 4);
+    EXPECT_EQ(rowVectorSize(50, 1), 2);
+    EXPECT_EQ(rowVectorSize(49, 1), 1);
+    EXPECT_EQ(rowVectorSize(768, 32), 1);
+}
+
+TEST(TestLayernormFwdKernel, StridedShortRowsShareOneBlockPerOuterIndex)
+{
+    // 12 elements with stride 32: a 16 x 32 block covers every row of one outer index.
+    const auto block = rowBlockShape(12, 32, 1024);
+    EXPECT_EQ(block.x, 16);
+    EXPECT_EQ(block.y, 32);
+
+    const auto shapes = layernormFwdLaunchShapes(/*outerSize=*/10, 12, 32, 1024);
+    ASSERT_EQ(shapes.size(), 1u);
+    EXPECT_EQ(shapes[0].blocks, 10);
+    EXPECT_EQ(shapes[0].threadsPerBlock, 16 * 32);
+}
+
+TEST(TestLayernormFwdKernel, LongOrWideStridedRowsKeepOneBlockPerRow)
+{
+    // Too long for a 2D block to cover with a few elements per thread.
+    EXPECT_EQ(rowBlockShape(50176, 64, 1024).y, 1);
+    // Stride larger than the workgroup.
+    EXPECT_EQ(rowBlockShape(4, 2048, 1024).y, 1);
+    EXPECT_EQ(rowBlockShape(4, 128, 64).y, 1);
+    // Contiguous rows.
+    EXPECT_EQ(rowBlockShape(12, 1, 64).y, 1);
+    EXPECT_EQ(rowBlockShape(12, 1, 64).x, 64);
 }
