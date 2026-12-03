@@ -1334,28 +1334,28 @@ void testing_aux_matmul_pref_get_attr_bad_arg(const Arguments& arg)
     EXPECT_EQ(data, 0u);
 
     // sizeWritten may be NULL when sizeInBytes is non-zero. Each attribute still returns its value.
-    const std::vector<std::tuple<hipblasLtMatmulPreferenceAttributes_t, size_t, uint64_t>>
-        attr_values
-        = {{HIPBLASLT_MATMUL_PREF_SEARCH_MODE, sizeof(uint32_t), 1},
-           {HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, sizeof(uint64_t), 1 << 20},
-           {HIPBLASLT_MATMUL_PREF_SM_COUNT_TARGET, sizeof(int32_t), 40},
-           {HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_ROWS, sizeof(int64_t), 11},
-           {HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_COLS, sizeof(int64_t), 12},
-           {HIPBLASLT_MATMUL_PREF_GROUPED_AVERAGE_REDUCTION_DIM, sizeof(int64_t), 13},
-           {HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_ROWS_EXT, sizeof(int64_t), 14},
-           {HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_COLS_EXT, sizeof(int64_t), 15},
-           {HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_ROWS_EXT, sizeof(int64_t), 16},
-           {HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_COLS_EXT, sizeof(int64_t), 17}};
-    for(const auto& [attr, size, value] : attr_values)
-    {
-        EXPECT_HIPBLAS_STATUS(hipblasLtMatmulPreferenceSetAttribute(pref, attr, &value, size),
-                              HIPBLAS_STATUS_SUCCESS);
-        uint64_t out = 0;
+    auto get_with_null_size_written = [&](hipblasLtMatmulPreferenceAttributes_t attr, auto value) {
         EXPECT_HIPBLAS_STATUS(
-            hipblasLtMatmulPreferenceGetAttribute(pref, attr, &out, size, nullptr),
+            hipblasLtMatmulPreferenceSetAttribute(pref, attr, &value, sizeof(value)),
+            HIPBLAS_STATUS_SUCCESS);
+        decltype(value) out = 0;
+        EXPECT_HIPBLAS_STATUS(
+            hipblasLtMatmulPreferenceGetAttribute(pref, attr, &out, sizeof(out), nullptr),
             HIPBLAS_STATUS_SUCCESS);
         EXPECT_EQ(out, value) << "attribute " << attr;
-    }
+    };
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_SEARCH_MODE, uint32_t{1});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, uint64_t{1} << 20);
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_SM_COUNT_TARGET, int32_t{40});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_ROWS, int64_t{11});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_COLS, int64_t{12});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_AVERAGE_REDUCTION_DIM, int64_t{13});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_ROWS_EXT, int64_t{14});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_COLS_EXT, int64_t{15});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_ROWS_EXT,
+                               int64_t{16});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_COLS_EXT,
+                               int64_t{17});
 }
 
 void testing_aux_matmul_pref_get_attr(const Arguments& arg)
