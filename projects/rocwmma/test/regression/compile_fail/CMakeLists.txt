@@ -36,7 +36,10 @@ function(add_rocwmma_compile_fail_test TEST_NAME SOURCE EXPECTED_REGEX)
     target_include_directories(${TEST_NAME} PRIVATE ${ROCWMMA_TEST_INCLUDE_DIRS})
     add_test(NAME ${TEST_NAME}
              COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target ${TEST_NAME} --config $<CONFIG>)
-    set_tests_properties(${TEST_NAME} PROPERTIES PASS_REGULAR_EXPRESSION "${EXPECTED_REGEX}")
+    # Serialize these builds when CTest runs tests in parallel.
+    set_tests_properties(${TEST_NAME} PROPERTIES
+                        PASS_REGULAR_EXPRESSION "${EXPECTED_REGEX}"
+                        RESOURCE_LOCK rocwmma_build_tree)
 endfunction()
 
 set(ROCWMMA_AMBIGUOUS_WMMA_OPS_MESSAGE "rocWMMA: the WMMA capability list of this target has two operations")

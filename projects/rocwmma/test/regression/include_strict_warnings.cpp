@@ -24,11 +24,12 @@
  *
  *******************************************************************************/
 // rocWMMA headers are clean under -Wundef in the host pass and in every device
-// pass, so applications can build with -Werror=undef. Only the rocWMMA include is
-// checked; other headers keep the build's warning settings.
+// pass, so applications can build with -Werror=undef. Only the rocWMMA public
+// headers are checked; other headers keep the build's warning settings.
 #pragma clang diagnostic push
 #pragma clang diagnostic error "-Wundef"
 #include <rocwmma/rocwmma.hpp>
+#include <rocwmma/rocwmma_transforms.hpp>
 #pragma clang diagnostic pop
 
 #include <gtest/gtest.h>
