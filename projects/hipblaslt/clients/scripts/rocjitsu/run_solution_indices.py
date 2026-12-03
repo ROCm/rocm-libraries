@@ -247,17 +247,19 @@ def run_device(args, config_path, out, indices):
 
 
 def run_workers(args, config_path, out, indices):
-    """Split indices across --workers concurrent runs of one device."""
-    step = args.workers
-    chunks = [indices[w::step] for w in range(step)]
-    chunks = [chunk for chunk in chunks if chunk]
-    if len(chunks) == 1:
-        return run_device(args, config_path, out, chunks[0])
+    """Run consecutive batches of indices on one device, --workers at a time.
+
+    A process keeps every code object it loads, so its memory grows with the
+    number of distinct kernels it runs. Each batch gets a fresh process, and
+    consecutive indices mostly share code objects.
+    """
+    size = args.batch_size
+    batches = [indices[start : start + size] for start in range(0, len(indices), size)]
     results = {}
-    with ThreadPoolExecutor(len(chunks)) as pool:
+    with ThreadPoolExecutor(args.workers) as pool:
         runs = [
-            pool.submit(run_device, args, config_path, out / f"worker-{w}", chunk)
-            for w, chunk in enumerate(chunks)
+            pool.submit(run_device, args, config_path, out / f"batch-{number}", batch)
+            for number, batch in enumerate(batches)
         ]
         for run in runs:
             results.update(run.result())
@@ -289,6 +291,9 @@ def main():
     group.add_argument("--indices", help="File with one index per line")
     parser.add_argument("--shard", help="I/N: run every N-th index starting at the I-th (0-based)")
     parser.add_argument("--workers", type=int, default=1, help="Concurrent emulator processes")
+    parser.add_argument(
+        "--batch-size", type=int, default=200, help="Consecutive indices per emulator process"
+    )
     parser.add_argument(
         "--known-failures",
         help="File of kernel names, one per line, whose failures do not fail the run",
