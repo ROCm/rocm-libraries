@@ -884,13 +884,16 @@ if(HIPBLASLT_ENABLE_CLIENT AND (HIPBLASLT_BUILD_TESTING OR BUILD_TESTING))
         DESTINATION "${CMAKE_INSTALL_BINDIR}"
         COMPONENT tests
     )
-    # Runs hipblaslt-test's solution-index cases under rocjitsu; TheRock's
-    # test artifact takes bin/hipblaslt/**.
-    rocm_install(
-        PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/clients/scripts/rocjitsu/run_solution_indices.py"
-        DESTINATION "${CMAKE_INSTALL_BINDIR}/hipblaslt/rocjitsu"
-        COMPONENT tests
-    )
+    # Runs hipblaslt-test's solution-index cases under rocjitsu, beside the race
+    # check above, whose directory TheRock's test artifact carries. rocjitsu is
+    # Linux-only.
+    if(NOT WIN32)
+        rocm_install(
+            PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/clients/scripts/rocjitsu/run_solution_indices.py"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/hipblaslt/rocjitsu"
+            COMPONENT tests
+        )
+    endif()
     rocm_package_setup_client_component(tests
         DEPENDS
         COMPONENT clients-common
