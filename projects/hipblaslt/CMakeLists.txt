@@ -917,6 +917,7 @@ hipblaslt_add_version_resource(hipblaslt-sequence "AMD hipBLASLt Sequence Benchm
 hipblaslt_add_version_resource(hipblaslt-test "AMD hipBLASLt Test Client")
 hipblaslt_add_version_resource(hipblaslt-test-hostunit "AMD hipBLASLt Host Unit Tests")
 hipblaslt_add_version_resource(hipblaslt-test-tuning-store "AMD hipBLASLt Tuning Store Tests")
+hipblaslt_add_version_resource(hipblaslt-test-handle-faults "AMD hipBLASLt Handle Fault Injection Tests")
 
 # Install TensileLite Python packages and test tools for artifact-based testing.
 # Produces:
