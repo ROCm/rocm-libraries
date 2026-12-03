@@ -133,6 +133,77 @@ struct SplitKCoopPartitioner : Base
     }
 };
 
+// -DCK_EX55_STREAMK=1 (with CK_EX55_SPLITK_COOP): cluster-level Stream-K. A group is the
+// ClusterM x ClusterN tiles of one cluster; the flattened (group, K tile) space is dealt in
+// contiguous ranges, one per cluster (-sk_clusters, default CUs / cluster size). A tile's pieces
+// are the clusters that overlap its group; the in-kernel reduction sums them. Milestone 1: every
+// cluster's range lies within one group (the host refuses other decompositions).
+#if defined(CK_EX55_STREAMK)
+constexpr bool kStreamK = CK_EX55_STREAMK != 0;
+#else
+constexpr bool kStreamK = false;
+#endif
+
+template <typename Base, typename CData, ck_tile::index_t CM, ck_tile::index_t CN>
+struct StreamKPartitioner : SplitKCoopPartitioner<Base, CData>
+{
+    using Coop = SplitKCoopPartitioner<Base, CData>;
+    using Coop::Coop;
+    static constexpr ck_tile::index_t kMaxPieces = 8; // workspace slices
+    struct Work
+    {
+        ck_tile::index_t i_m, i_n, it0, it1, piece, pieces;
+    };
+    // the decomposition for C clusters (host and device)
+    CK_TILE_HOST_DEVICE static Work MakeWork(ck_tile::index_t M,
+                                             ck_tile::index_t N,
+                                             ck_tile::index_t K,
+                                             ck_tile::index_t c,
+                                             ck_tile::index_t C,
+                                             ck_tile::index_t wm,
+                                             ck_tile::index_t wn)
+    {
+        constexpr ck_tile::index_t kM = Base::MPerBlock, kN = Base::NPerBlock, kK = Base::KPerBlock;
+        const ck_tile::index_t gn     = ck_tile::integer_divide_ceil(N, kN) / CN;
+        const ck_tile::index_t groups = ck_tile::integer_divide_ceil(M, kM) / CM * gn;
+        const ck_tile::index_t iters  = K / kK;
+        const ck_tile::long_index_t T = static_cast<ck_tile::long_index_t>(groups) * iters;
+        const ck_tile::index_t a      = static_cast<ck_tile::index_t>(T * c / C);
+        const ck_tile::index_t b      = static_cast<ck_tile::index_t>(T * (c + 1) / C);
+        const auto owner              = [&](ck_tile::long_index_t p) {
+            return static_cast<ck_tile::index_t>(((p + 1) * C - 1) / T);
+        };
+        const ck_tile::index_t g     = a / iters;
+        const ck_tile::index_t first = owner(static_cast<ck_tile::long_index_t>(g) * iters);
+        const ck_tile::index_t last =
+            owner(static_cast<ck_tile::long_index_t>(g) * iters + iters - 1);
+        Work w;
+        w.it0    = a - g * iters;
+        w.it1    = b - g * iters < iters ? b - g * iters : iters;
+        w.piece  = c - first;
+        w.pieces = last - first + 1;
+        w.i_m    = ((g / gn) * CM + wm) * kM;
+        w.i_n    = ((g % gn) * CN + wn) * kN;
+        return w;
+    }
+    template <typename KernelArgs>
+    CK_TILE_DEVICE static Work GetStreamKWork(const KernelArgs& kargs)
+    {
+        // grid: x = CM, y = CN x clusters (one cluster per CN rows of the grid)
+        const ck_tile::index_t c = ck_tile::amd_wave_read_first_lane(blockIdx.y / CN);
+        const ck_tile::index_t C = ck_tile::amd_wave_read_first_lane(gridDim.y / CN);
+        return MakeWork(kargs.M, kargs.N, kargs.K, c, C, blockIdx.x % CM, blockIdx.y % CN);
+    }
+    // counters after kMaxPieces workspace slices (kargs.k_batch is 1 for Stream-K)
+    template <typename KernelArgs>
+    CK_TILE_HOST_DEVICE static int32_t* GetSplitKCoopCounters(const KernelArgs& kargs)
+    {
+        return reinterpret_cast<int32_t*>(static_cast<char*>(Coop::GetSplitKCoopWorkspace(kargs)) +
+                                          static_cast<size_t>(kMaxPieces) * kargs.M * kargs.N *
+                                              sizeof(CData));
+    }
+};
+
 // The partitioner with one M x N workspace slice per split (row-major C, stride N).
 template <typename Base>
 struct SplitKWsPartitioner : Base
@@ -276,14 +347,16 @@ template <ck_tile::index_t TileM,
           ck_tile::index_t ClusterN = ClusterM>
 struct Instance
 {
-    using CDataType                          = CDataType_;
-    static constexpr bool kPad               = !TdmEpi; // CShuffle: partial C tiles; TDM clips
-    static constexpr bool kTransC            = true;
-    static constexpr ck_tile::index_t kTileM = TileM;
-    static constexpr ck_tile::index_t kTileN = TileN;
-    static constexpr ck_tile::index_t kWarpM = WarpTile;
-    static constexpr ck_tile::index_t kWarpN = WarpTile;
-    static constexpr bool kCluster           = ClusterM * ClusterN > 1;
+    using CDataType                             = CDataType_;
+    static constexpr bool kPad                  = !TdmEpi; // CShuffle: partial C tiles; TDM clips
+    static constexpr bool kTransC               = true;
+    static constexpr ck_tile::index_t kTileM    = TileM;
+    static constexpr ck_tile::index_t kTileN    = TileN;
+    static constexpr ck_tile::index_t kWarpM    = WarpTile;
+    static constexpr ck_tile::index_t kWarpN    = WarpTile;
+    static constexpr bool kCluster              = ClusterM * ClusterN > 1;
+    static constexpr ck_tile::index_t kClusterM = ClusterM;
+    static constexpr ck_tile::index_t kClusterN = ClusterN;
     using TileShape =
         std::conditional_t<kCluster,
                            ck_tile::ClusterTileGemmShape<ck_tile::sequence<ClusterM, ClusterN, 1>,
@@ -299,7 +372,9 @@ struct Instance
                            ck_tile::GemmSpatiallyLocalTilePartitioner<TileShape, 8, 4>>;
     using Partitioner = std::conditional_t<
         kSplitKCoop,
-        SplitKCoopPartitioner<BasePartitioner, CDataType>,
+        std::conditional_t<kStreamK,
+                           StreamKPartitioner<BasePartitioner, CDataType, ClusterM, ClusterN>,
+                           SplitKCoopPartitioner<BasePartitioner, CDataType>>,
         std::conditional_t<kSplitKWs, SplitKWsPartitioner<BasePartitioner>, BasePartitioner>>;
     // the GEMM's output: f32 workspace slices with CK_EX55_SPLITK_WS, else C
     using GemmCDataType   = std::conditional_t<kSplitKWs, float, CDataType>;
@@ -596,8 +671,9 @@ int run_impl(const ck_tile::ArgParser& arg, const std::string& bench_name)
     BENCH_HIP_CHECK(hipMalloc(&d.sb, sb_dev.size()));
     if constexpr(kSplitKCoop)
     {
-        using P            = typename Inst::Partitioner;
-        const size_t bytes = P::WsOffset(p.M, p.N) + c_elems * k_batch * sizeof(CDataType) +
+        using P             = typename Inst::Partitioner;
+        const size_t slices = kStreamK ? 8 : static_cast<size_t>(k_batch); // kMaxPieces
+        const size_t bytes  = P::WsOffset(p.M, p.N) + c_elems * slices * sizeof(CDataType) +
                              static_cast<size_t>(ck_tile::integer_divide_ceil(p.M, Inst::kTileM)) *
                                  ck_tile::integer_divide_ceil(p.N, Inst::kTileN) * sizeof(int32_t);
         BENCH_HIP_CHECK(hipMalloc(&d.c, bytes));
@@ -641,14 +717,45 @@ int run_impl(const ck_tile::ArgParser& arg, const std::string& bench_name)
         return 2;
     }
     hipStream_t stream = nullptr;
-    const dim3 grids   = Kernel::GridSize(p.M, p.N, k_batch);
-    const dim3 blocks  = Kernel::BlockSize();
+    dim3 grids         = Kernel::GridSize(p.M, p.N, k_batch);
+    if constexpr(kStreamK)
+    {
+        // one cluster per CN rows of the grid; the decomposition must be one segment per cluster
+        // (milestone 1) and at most 8 pieces per tile
+        constexpr ck_tile::index_t CM = Inst::kClusterM, CN = Inst::kClusterN;
+        using P = typename Inst::Partitioner;
+        int C   = arg.get_int("sk_clusters");
+        if(C <= 0)
+            C = prop.multiProcessorCount / (CM * CN);
+        const ck_tile::index_t tiles_m = ck_tile::integer_divide_ceil(p.M, Inst::kTileM);
+        const ck_tile::index_t tiles_n = ck_tile::integer_divide_ceil(p.N, Inst::kTileN);
+        bool ok = tiles_m % CM == 0 && tiles_n % CN == 0 && p.K % Inst::TileShape::kK == 0;
+        for(int c = 0; ok && c < C; ++c)
+        {
+            const auto w                 = P::MakeWork(p.M, p.N, p.K, c, C, 0, 0);
+            const ck_tile::index_t iters = p.K / Inst::TileShape::kK;
+            const ck_tile::long_index_t T =
+                static_cast<ck_tile::long_index_t>(tiles_m / CM) * (tiles_n / CN) * iters;
+            const ck_tile::long_index_t len = T * (c + 1) / C - T * c / C;
+            ok = w.it1 - w.it0 == len && w.pieces <= P::kMaxPieces && len > 0;
+        }
+        if(!ok)
+        {
+            std::printf("{\"type\":\"reject\",\"bench\":\"%s\",\"reason\":\"Stream-K: %d "
+                        "clusters need ranges that cross groups (milestone 2) or > 8 pieces\"}\n",
+                        bench_name.c_str(),
+                        C);
+            return 2;
+        }
+        grids = dim3(CM, CN * C, 1);
+    }
+    const dim3 blocks = Kernel::BlockSize();
     if constexpr(kSplitKCoop)
     {
         // every workgroup must be resident at once: the grid within CUs x occupancy
         const long long wgs = static_cast<long long>(grids.x) * grids.y * grids.z;
         const long long cap = Kernel::MaxOccupancyGridSize(ck_tile::stream_config{stream}).x;
-        if(k_batch > 1 && wgs > cap)
+        if((k_batch > 1 || kStreamK) && wgs > cap)
         {
             std::printf("{\"type\":\"reject\",\"bench\":\"%s\",\"reason\":\"split-K coop: %lld "
                         "workgroups > %lld resident\"}\n",
@@ -1071,6 +1178,9 @@ int main(int argc, char* argv[])
         .insert("warps", "default", "default | 2x2 (4 waves, warp tile -wt, bf16 C, TDM epilogue)")
         .insert("wt", "16", "with -warps=2x2: warp tile 16 (16x16x128)")
         .insert("k_batch", "1", "split K into this many atomically added ranges (CShuffle only)")
+        .insert("sk_clusters",
+                "0",
+                "Stream-K builds: clusters to deal the work over (0: CUs / cluster)")
         .insert("mode", "verify-sparse", "verify-sparse | verify-rand | peak | sustained")
         .insert("data", "rand", "input data for peak/sustained: rand | sparse")
         .insert("seed", "12345", "RNG seed for the inputs")

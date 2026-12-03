@@ -1067,7 +1067,11 @@ struct MxGemmKernel
         // if(k_batch == 1)
         if constexpr(kSplitKCoop)
         {
-            if(kargs_full.k_batch > 1)
+            // split-K: k_batch pieces per tile; Stream-K: the tile's piece count
+            bool coop = kargs_full.k_batch > 1;
+            if constexpr(BaseKernel::kStreamK)
+                coop = TilePartitioner::GetStreamKWork(kargs_full).pieces > 1;
+            if(coop)
             {
                 SplitKCoopReduce(c_block_tile,
                                  ds_block_window,
@@ -1098,12 +1102,20 @@ struct MxGemmKernel
                                                 const index_t block_idx_m,
                                                 const index_t block_idx_n)
     {
-        constexpr index_t kM  = TilePartitioner::MPerBlock;
-        constexpr index_t kN  = TilePartitioner::NPerBlock;
-        const index_t M       = kargs.M;
-        const index_t N       = kargs.N;
-        const index_t k_batch = kargs.k_batch;
-        const index_t k_id    = amd_wave_read_first_lane(static_cast<index_t>(blockIdx.z));
+        constexpr index_t kM = TilePartitioner::MPerBlock;
+        constexpr index_t kN = TilePartitioner::NPerBlock;
+        const index_t M      = kargs.M;
+        const index_t N      = kargs.N;
+        // this workgroup's piece of the tile and the tile's piece count: the split index and
+        // k_batch, or the Stream-K work item's
+        index_t k_batch = kargs.k_batch;
+        index_t k_id    = amd_wave_read_first_lane(static_cast<index_t>(blockIdx.z));
+        if constexpr(BaseKernel::kStreamK)
+        {
+            const auto w = TilePartitioner::GetStreamKWork(kargs);
+            k_batch      = w.pieces;
+            k_id         = w.piece;
+        }
         EDataType* ws     = static_cast<EDataType*>(TilePartitioner::GetSplitKCoopWorkspace(kargs));
         int32_t* counters = TilePartitioner::GetSplitKCoopCounters(kargs);
         const long_index_t slice = static_cast<long_index_t>(M) * N;
@@ -1378,7 +1390,23 @@ struct MxGemmKernel
                                        const index_t block_idx_m,
                                        const index_t block_idx_n)
     {
-        if(!BaseKernel::kPipelineSupportsSplitK || kargs.k_batch == 1)
+        if constexpr(BaseKernel::kStreamK)
+        {
+            // Stream-K: this workgroup's K range starts at its own offset
+            const index_t k_elem_offset =
+                amd_wave_read_first_lane(splitk_batch_offset.as_k_split_offset[number<0>{}]);
+            RunGemm<memory_operation_enum::set>(as_ptr,
+                                                bs_ptr,
+                                                ds_ptr,
+                                                e_ptr,
+                                                smem_ptr,
+                                                kargs,
+                                                splitk_batch_offset,
+                                                block_idx_m,
+                                                block_idx_n,
+                                                k_elem_offset);
+        }
+        else if(!BaseKernel::kPipelineSupportsSplitK || kargs.k_batch == 1)
         {
             RunGemm<memory_operation_enum::set>(as_ptr,
                                                 bs_ptr,
