@@ -216,7 +216,8 @@ void checkTensorsSupported(
 }
 
 // WORKAROUND_ISSUE_16023: IO-tensor validation for the flat-view modes, which replaces
-// checkTensorsSupported and issue 16024 for them. Both tensors must hold equal dims of rank 1 to 4 in one dense
+// checkTensorsSupported and issue 16024 for them. Both tensors must hold equal dims of rank 1 to
+// 5 in one dense
 // layout: ordered by the input's strides over the axes with extent > 1, every input and
 // output stride equals the product of the extents before it. That makes the logical index of
 // an element the same offset in [0, N) on both sides, so the {1, 1, 1, N} view pairs the same
@@ -247,12 +248,12 @@ void checkFlatTensorsSupported(
     const auto& outStrides = *outputTensor.strides();
     const auto rank = inDims.size();
 
-    constexpr flatbuffers::uoffset_t MAX_RANK = 4;
+    constexpr flatbuffers::uoffset_t MAX_RANK = 5;
     if(rank < 1 || rank > MAX_RANK)
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
             HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-            prefix + "tensor rank must be between 1 and 4, got " + std::to_string(rank));
+            prefix + "tensor rank must be between 1 and 5, got " + std::to_string(rank));
     }
 
     bool sameDims = outDims.size() == rank;

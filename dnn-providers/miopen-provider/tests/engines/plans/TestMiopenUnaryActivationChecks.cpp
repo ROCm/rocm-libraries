@@ -286,13 +286,14 @@ TEST(TestMiopenUnaryActivationChecks, DeclinesPassByValueBufferTensors)
 // one property under test.
 // ============================================================================
 
-TEST(TestMiopenUnaryActivationChecks, FlatModesAcceptDenseRanksOneToFour)
+TEST(TestMiopenUnaryActivationChecks, FlatModesAcceptDenseRanksOneToFive)
 {
     expectFlatModes(true, {16}, Strides{1}, Strides{1});
     expectFlatModes(true, {4, 8}, Strides{8, 1}, Strides{8, 1});
     expectFlatModes(true, {2, 3, 4}, Strides{12, 4, 1}, Strides{12, 4, 1});
     expectFlatModes(true, {2, 3, 4}, Strides{12, 1, 3}, Strides{12, 1, 3});
     expectFlatModes(true, {1, 3, 4, 4}, Strides{48, 1, 12, 3}, Strides{48, 1, 12, 3});
+    expectFlatModes(true, {1, 2, 3, 4, 5}, Strides{120, 60, 20, 5, 1}, Strides{120, 60, 20, 5, 1});
     expectFlatModes(true, {1, 1, 1, 1}, Strides{1, 1, 1, 1}, Strides{5, 9, 2, 1});
 }
 
@@ -339,9 +340,12 @@ TEST(TestMiopenUnaryActivationChecks, FlatModesDeclineDifferentDenseOrders)
     expectFlatModes(false, {4, 8}, Strides{8, 1}, Strides{1, 4});
 }
 
-TEST(TestMiopenUnaryActivationChecks, FlatModesDeclineRankAboveFour)
+TEST(TestMiopenUnaryActivationChecks, FlatModesDeclineRankAboveFive)
 {
-    expectFlatModes(false, {1, 2, 3, 4, 5}, Strides{120, 60, 20, 5, 1}, Strides{120, 60, 20, 5, 1});
+    expectFlatModes(false,
+                    {1, 1, 2, 3, 4, 5},
+                    Strides{120, 120, 60, 20, 5, 1},
+                    Strides{120, 120, 60, 20, 5, 1});
 }
 
 TEST(TestMiopenUnaryActivationChecks, FlatModesDeclineZeroOrNegativeExtent)
