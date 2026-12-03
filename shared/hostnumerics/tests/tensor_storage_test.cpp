@@ -1,12 +1,28 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include "_tensor_core_test_support.hpp"
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <roc/hostnumerics/tensor.hpp>
+#include <span>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
 #include "test_support.hpp"
 
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace tensor_core_test {
+namespace {
+using roc::hostnumerics::test::require;
+using roc::hostnumerics::test::requireError;
+
 TEST(TensorStorage, MovingAHandleKeepsItsViewAlive) {
     using namespace roc::hostnumerics;
     static_assert(std::is_nothrow_copy_assignable_v<Tensor>);
@@ -28,7 +44,7 @@ TEST(TensorStorage, MovingAHandleKeepsItsViewAlive) {
     EXPECT_EQ(source.loadAs<int>({1}, truncateAndWrap), 11);
 }
 
-void testTensorStorageOwnership() {
+TEST(TensorCore, TensorStorageOwnership) {
     using namespace roc::hostnumerics;
     Tensor tensor(ScalarType::Float32, Shape{2, 3});
     tensor.storeFrom({1, 2}, 7.0f, truncateAndWrap);
@@ -106,4 +122,4 @@ void testTensorStorageOwnership() {
     requireError([&] { collidingCopyDestination.copyLogicalElementsFrom(collidingCopySource); },
                  "Tensor copy accepted a destination with colliding logical element offsets.");
 }
-}  // namespace tensor_core_test
+}  // namespace

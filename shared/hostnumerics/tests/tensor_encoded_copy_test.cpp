@@ -1,15 +1,27 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <roc/hostnumerics/tensor.hpp>
+#include <set>
+#include <span>
+#include <utility>
 #include <vector>
 
-#include "_tensor_core_test_support.hpp"
 #include "test_support.hpp"
 
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace tensor_core_test {
-void testTensorEncodedCopies() {
+namespace {
+using roc::hostnumerics::test::require;
+using roc::hostnumerics::test::requireError;
+
+TEST(TensorCore, TensorEncodedCopies) {
     using namespace roc::hostnumerics;
     Tensor packedCopySource(ScalarType::Int4, Shape{4});
     packedCopySource.storeFrom({0}, -8, truncateAndWrap);
@@ -135,4 +147,4 @@ void testTensorEncodedCopies() {
     require(orderedCopyDestination == std::array<int32_t, 4>{0, 0, 7, 0},
             "Selected Tensor copy-out ignored the requested logical index order.");
 }
-}  // namespace tensor_core_test
+}  // namespace

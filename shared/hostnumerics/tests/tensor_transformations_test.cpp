@@ -1,13 +1,27 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include "_tensor_core_test_support.hpp"
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <roc/hostnumerics/tensor.hpp>
+#include <span>
+#include <stdexcept>
+#include <utility>
+
 #include "test_support.hpp"
 
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace tensor_core_test {
-void testTensorTransformations() {
+namespace {
+using roc::hostnumerics::test::require;
+using roc::hostnumerics::test::requireError;
+
+TEST(TensorCore, TensorTransformations) {
     using namespace roc::hostnumerics;
     Tensor reshapeSource(ScalarType::Int32, Shape{2, 3});
     for (size_t row = 0; row < 2; ++row)
@@ -60,7 +74,7 @@ void testTensorTransformations() {
     requireError([&] { (void)permutationSource.copyWithPermutedDimensions(Permutation{0}); },
                  "Tensor permutation accepted the wrong rank.");
 }
-}  // namespace tensor_core_test
+}  // namespace
 
 TEST(TensorCore, ReshapeSharesPackedSubspanWithSingletonAxis) {
     using namespace roc::hostnumerics;
