@@ -67,7 +67,8 @@
 // To remove after the 16023 fix: delete WORKAROUND_ISSUE_16023_USES_FLAT_VIEW and
 // this block; the compiler then flags both uses, which go back to the graph's own
 // descriptors and tensor checks like the other modes. Then delete the unused flat
-// tensor check and checkedFlatElementCount.
+// tensor check and checkedFlatElementCount, update the flat-mode unit tests, and drop the
+// dense-layout and INT32_MAX wording of ABS and IDENTITY from the Unary docs notes.
 // `git grep WORKAROUND_ISSUE_16023` finds them all.
 // ----------------------------------------------------------------------------
 // ROCm/rocm-libraries#16803 — MIOpen caches the invoker of a fused batchnorm

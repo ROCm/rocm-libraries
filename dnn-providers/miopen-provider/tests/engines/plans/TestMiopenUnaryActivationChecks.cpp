@@ -360,6 +360,13 @@ TEST(TestMiopenUnaryActivationChecks, FlatModesDeclineDifferentDims)
         const auto otherCount = createPointwiseGraph(
             PointwiseGraphSpec::unary(mode, {2, 3}, Strides{3, 1}, {2, 4}, Strides{4, 1}));
         EXPECT_FALSE(isSupported(otherCount)) << EnumNamePointwiseMode(mode);
+        // Same strides on both sides and a different extent on the innermost axis only.
+        const auto longerInner = createPointwiseGraph(
+            PointwiseGraphSpec::unary(mode, {2, 3}, Strides{3, 1}, {2, 4}, Strides{3, 1}));
+        EXPECT_FALSE(isSupported(longerInner)) << EnumNamePointwiseMode(mode);
+        const auto shorterInner = createPointwiseGraph(
+            PointwiseGraphSpec::unary(mode, {2, 4}, Strides{3, 1}, {2, 3}, Strides{3, 1}));
+        EXPECT_FALSE(isSupported(shorterInner)) << EnumNamePointwiseMode(mode);
         const auto otherRank = createPointwiseGraph(
             PointwiseGraphSpec::unary(mode, {2, 3}, Strides{3, 1}, {1, 2, 3}, Strides{6, 3, 1}));
         EXPECT_FALSE(isSupported(otherRank)) << EnumNamePointwiseMode(mode);
