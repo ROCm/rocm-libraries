@@ -39,6 +39,7 @@ from ._dense_paged_varlen_inputs import (
     PagedVarlenNumeric,
     check_i64_matches_i32,
     check_paged_varlen,
+    single_sequence_paged_spec,
 )
 
 from _gpu_gate import requires_gpu
@@ -216,11 +217,8 @@ def _spec(
         knobs,
     ).kernel_spec
     if single_paged:
-        spec = dataclasses.replace(
-            spec,
-            varlen=False,
-            persistent=persistent,
-            **({"kv_segments": 1} if persistent else {}),
+        spec = single_sequence_paged_spec(
+            spec, persistent=persistent, **({"kv_segments": 1} if persistent else {})
         )
     if persist_decode == "auto":
         return spec
@@ -2756,10 +2754,9 @@ class TestDensePagedVarlenNumeric(PagedVarlenNumeric):
 
     @staticmethod
     def single_spec(n, num_kv_blocks, block_size, d):
-        # Dispatch builds varlen for every paged spec; the single-sequence body
-        # is the same spec with varlen off.
-        spec = _paged_varlen_spec([n], block_size, d, "fp16", num_kv_blocks)
-        return dataclasses.replace(spec, varlen=False)
+        return single_sequence_paged_spec(
+            _paged_varlen_spec([n], block_size, d, "fp16", num_kv_blocks)
+        )
 
     @staticmethod
     def launcher_cache_and_key():

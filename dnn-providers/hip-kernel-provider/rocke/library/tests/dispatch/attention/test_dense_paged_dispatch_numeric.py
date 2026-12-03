@@ -16,7 +16,7 @@ from .test_dense_paged_dispatch import _BS, _CASES, _D, _HKV, _HQ, _SQ, _request
 
 
 def _check_paged_varlen_dispatch_on_gpu(
-    arch, spec_id, lens, *, one_seq_4d=False, q_lens=None
+    arch, spec_id, lens, *, one_seq_4d=False, q_lens=None, request_seqlen=None
 ):
     """Sequences of ``lens`` served end to end through dispatch: packed Q, pages
     permuted in a 2x cache whose unused pages and past-length slots are NaN, a
@@ -25,16 +25,20 @@ def _check_paged_varlen_dispatch_on_gpu(
     sequence passed as [1, S, Hq, D] without cu_seqlens_q, which the binding
     then builds.
     ``q_lens``: shorter query lengths, requested as bottom-right causal (no
-    window); the reference shifts each sequence by its kv_len - q_len."""
+    window); the reference shifts each sequence by its kv_len - q_len.
+    ``request_seqlen`` (top-left): the request's maxima, when above every
+    sequence's lengths."""
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
         pytest.skip("no GPU")
     if torch.cuda.get_device_properties(0).gcnArchName.split(":")[0] != arch:
         pytest.skip(f"needs {arch}")
     bottom_right = q_lens is not None
+    assert not (bottom_right and request_seqlen), "request_seqlen is top-left only"
     q_lens = q_lens if bottom_right else lens
-    window, seqlen = (0 if bottom_right else 1024), max(lens)
-    from ..._dense_paged_varlen_inputs import paged_varlen_inputs
+    window = 0 if bottom_right else 1024
+    seqlen = max(lens) if request_seqlen is None else request_seqlen
+    from ..._dense_paged_varlen_inputs import _PAD_ID, paged_varlen_inputs
 
     torch.manual_seed(0)
     q, ks, vs, k_cache, v_cache, table, kv_lens, cu = paged_varlen_inputs(
@@ -46,6 +50,10 @@ def _check_paged_varlen_dispatch_on_gpu(
         hkv=_HKV,
         q_lens=q_lens if bottom_right else None,
     )
+    width = -(-seqlen // _BS)
+    if table.shape[1] < width:  # the request's maxima size the table
+        pad = torch.full_like(table[:, :1], _PAD_ID).expand(-1, width - table.shape[1])
+        table = torch.cat([table, pad], dim=1)
     total = q.shape[0]
     # Rows past the packed output catch a tail store the kernel's guard missed.
     out_buf = torch.full(
@@ -67,7 +75,7 @@ def _check_paged_varlen_dispatch_on_gpu(
     req = _request(
         arch,
         batch=len(lens),
-        seqlen_q=max(q_lens),
+        seqlen_q=max(q_lens) if request_seqlen is None else request_seqlen,
         seqlen_k=seqlen,
         sliding_window=window,
         mask_type=2 if bottom_right else 1,
@@ -117,3 +125,18 @@ def test_one_sequence_partial_tile_dispatch_matches_the_reference_on_gpu(
     arch, spec_id, seqlen
 ):
     _check_paged_varlen_dispatch_on_gpu(arch, spec_id, [seqlen], one_seq_4d=True)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("arch,spec_id", _CASES)
+def test_one_sequence_shorter_than_the_request_matches_the_reference_on_gpu(
+    arch, spec_id
+):
+    # seqused_k[0] one KV tile below max_seqlen_k: a body that ran every
+    # compile-time KV tile would fold the NaN slots past kv_len into the softmax.
+    block_n = dispatch_attention(
+        pinned(_request(arch), spec_id)
+    ).spec.kernel_spec.block_n
+    _check_paged_varlen_dispatch_on_gpu(
+        arch, spec_id, [_SQ - block_n], request_seqlen=_SQ
+    )

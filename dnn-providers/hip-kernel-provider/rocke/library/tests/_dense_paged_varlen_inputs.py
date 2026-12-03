@@ -42,6 +42,24 @@ def paged_varlen_lengths(name):
     return torch.randint(1, 1024, (3,), generator=gen).tolist()  # "random3"
 
 
+def single_sequence_paged_spec(spec, block_size=None, **fields):
+    """The single-sequence paged body for a one-sequence ``spec``: dispatch builds
+    only the varlen body for paged K/V (``dense_paged_fields``), so tests reach
+    this body through an explicit spec. ``spec`` is either the dispatched paged
+    spec, or a contiguous one (dispatch builds no persistent paged spec), which
+    gets pages of ``block_size`` over the smallest cache for its keys."""
+    if not spec.paged:
+        if block_size is None:
+            raise ValueError("a contiguous spec needs block_size")
+        fields = dict(
+            paged=True,
+            block_size=block_size,
+            num_kv_blocks=-(-spec.seqlen_kv // block_size),
+            **fields,
+        )
+    return dataclasses.replace(spec, varlen=False, **fields)
+
+
 def paged_varlen_inputs(lens, block_size, d, dtype, hq=16, hkv=4, q_lens=None):
     """Packed Q and per-sequence K/V scattered into a paged cache built to catch
     any read the kernel must not use: a pool twice the needed pages at permuted

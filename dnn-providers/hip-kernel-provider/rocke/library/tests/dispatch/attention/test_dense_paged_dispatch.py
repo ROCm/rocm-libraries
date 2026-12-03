@@ -22,6 +22,7 @@ _PAGED_SPEC_IDS = {
     "gfx950": ("gfx950_dense_grid", "gfx950_dense_qbminor"),
 }
 _CASES = [(arch, sid) for arch, ids in _PAGED_SPEC_IDS.items() for sid in ids]
+_AUTO_PAGED_SPEC_ID = {"gfx942": "gfx942_dense", "gfx950": "gfx950_dense_grid"}
 _SQ, _HQ, _HKV, _D, _BS = 2048, 16, 4, 128, 16
 
 
@@ -587,7 +588,10 @@ def test_forced_i64_survives_retargeting_to_a_small_cache(arch, spec_id):
     assert small.tuning_id == base.tuning_id
 
 
-@pytest.mark.parametrize("arch,spec_id", _CASES)
+# spec_id None: the unpinned request, as auto routing pins it.
+@pytest.mark.parametrize(
+    "arch,spec_id", _CASES + [(arch, None) for arch in _PAGED_SPEC_IDS]
+)
 @pytest.mark.parametrize("multi_seq", [False, True], ids=["one_seq", "multi_seq"])
 def test_binding_a_cache_past_the_i32_range(arch, spec_id, multi_seq):
     """Binding switches the spec to i64 K/V addressing, which the arch's runner
@@ -597,7 +601,8 @@ def test_binding_a_cache_past_the_i32_range(arch, spec_id, multi_seq):
         req = _request(arch, batch=3, seqlen_q=max(lens), seqlen_k=max(lens))
     else:
         req = _request(arch)
-    result = dispatch_attention(pinned(req, spec_id))
+    result = dispatch_attention(pinned(req, spec_id) if spec_id else req)
+    assert result.candidate.spec_id == (spec_id or _AUTO_PAGED_SPEC_ID[arch])
     assert not result.spec.kernel_spec.use_i64_kv_addr
     num_kv_blocks = _I32_BLOCKS + 1
     width = -(-max(lens) // _BS)

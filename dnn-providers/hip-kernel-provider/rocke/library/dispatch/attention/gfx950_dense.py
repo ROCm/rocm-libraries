@@ -14,8 +14,8 @@ configuration from its knob space -- the tile (``block_m`` / ``block_n``)
 included -- with ``auto`` being the candidate's default spec. The candidates
 are opt-in: only an explicit ``algorithm`` + ``spec_id`` selects one, except
 that an unpinned ``layout='dense'`` or ``layout='paged'`` request with more
-than one query row is pinned to the first body of :func:`dense_auto_order` or
-:func:`dense_paged_auto_order` that admits it (see
+than one query row is pinned to the first body of :func:`dense_auto_order`
+that admits it (see
 :func:`dispatch.attention.dispatch_attention`). Admission is the kernel's own
 ``supports_attention_dense``; dispatch adds no stricter gate.
 """
@@ -343,8 +343,8 @@ def _base_spec(req: AttentionRequest, variant: Gfx950DenseVariant):
 
 
 def dense_auto_order(req: AttentionRequest) -> Tuple[str, ...]:
-    """Candidate names, best first, for an unpinned dense-layout request (paged:
-    :func:`dense_paged_auto_order`).
+    """Candidate names, best first, for an unpinned dense- or paged-layout
+    request.
 
     The persistent body pays off once the default tile yields at least one
     work item per persistent CTA and the causal diagonal is fixed (the moving
@@ -384,14 +384,6 @@ def dense_auto_order(req: AttentionRequest) -> Tuple[str, ...]:
     else:
         order = ("grid",)
     return tuple(_NAME_BY_VARIANT_ID[v] for v in order)
-
-
-def dense_paged_auto_order(req: AttentionRequest) -> Tuple[str, ...]:
-    """:func:`dense_auto_order` for paged K/V: the grid body only, since every
-    paged spec is varlen (see ``dense_paged_fields``) and the persistent bodies
-    have no varlen path."""
-    grid = _NAME_BY_VARIANT_ID["grid"]
-    return tuple(name for name in dense_auto_order(req) if name == grid)
 
 
 def _supports(spec, *, arch):

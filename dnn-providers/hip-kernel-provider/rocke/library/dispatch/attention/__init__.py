@@ -377,21 +377,13 @@ def priority_ranker(
     return candidates
 
 
-# Per-arch dense candidate order for unpinned dense-layout requests.
+# Per-arch dense candidate order for unpinned dense- and paged-layout requests.
+# The persistent bodies have no varlen path, so they refuse paged requests (every
+# dispatched paged spec is varlen), which fall through to the grid body.
 _DENSE_AUTO_ORDER = {
     # One candidate whose default spec already picks its body.
     "gfx942": lambda req: (gfx942_dense.CANDIDATE_NAME,),
     "gfx950": gfx950_dense.dense_auto_order,
-}
-
-# The same for unpinned paged requests; an empty order keeps unified. A body's
-# spec admission leaves the requests it refuses to the grid.
-_DENSE_PAGED_AUTO_ORDER = {
-    # gfx942 keeps every paged request dense admits: unified would serve top-left
-    # at equal maxima with its bottom-right body and at unequal maxima with its
-    # slow scalar kernel.
-    "gfx942": _DENSE_AUTO_ORDER["gfx942"],
-    "gfx950": gfx950_dense.dense_paged_auto_order,
 }
 
 
@@ -404,7 +396,7 @@ def _dense_auto_pin(req: AttentionRequest) -> Optional[AttentionRequest]:
     use any ``[B, S, H, D]`` strides the runner admits (see
     :func:`kernels.common._attention_dense_strides.dense_strides_admit`); paged
     bodies read packed tensors only. A paged request no candidate of its arch's
-    paged order admits keeps the unified route, which reads paged K/V too
+    order admits keeps the unified route, which reads paged K/V too
     and refuses it where it would compute another mask.
     Single-row (decode) requests go to the strided split-KV decode kernel
     (dense K/V, read as a strided view) or to unified (paged K/V).
@@ -417,8 +409,7 @@ def _dense_auto_pin(req: AttentionRequest) -> Optional[AttentionRequest]:
     layout = req.layout.strip().lower() if isinstance(req.layout, str) else ""
     if layout not in ("dense", "paged") or int(req.seqlen_q) <= 1:
         return None
-    orders = _DENSE_PAGED_AUTO_ORDER if layout == "paged" else _DENSE_AUTO_ORDER
-    order = orders.get(req.arch)
+    order = _DENSE_AUTO_ORDER.get(req.arch)
     if order is None:
         return None
     for name in order(req):

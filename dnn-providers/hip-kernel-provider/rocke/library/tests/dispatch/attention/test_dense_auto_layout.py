@@ -316,6 +316,20 @@ def test_paged_request_unified_would_mask_otherwise_is_refused(arch, overrides):
         dispatch_attention(req)
 
 
+# gfx90a: outside the band arches, the request checks do not normalize the band.
+@pytest.mark.parametrize(
+    "overrides, reason",
+    [
+        ({"diagonal_alignment": 1}, "contradicts mask_type TOP_LEFT_CAUSAL"),
+        ({"mask_type": 3}, "SLIDING_WINDOW names a band"),
+    ],
+)
+def test_gfx90a_paged_request_naming_no_valid_band_is_refused(overrides, reason):
+    req = _request("gfx90a", layout="paged", **overrides)
+    with pytest.raises(ValueError, match=f"attention_unified_2d: [^;]*{reason}"):
+        dispatch_attention(req)
+
+
 def test_gfx942_paged_bottom_right_no_mask_is_refused():
     # Bottom-right alignment escapes the top-left fold; the causal body still
     # drops the keys right of the diagonal.
@@ -346,6 +360,17 @@ def test_gfx942_paged_bottom_right_no_mask_is_refused():
 def test_paged_request_unified_masks_as_requested_is_served(arch, overrides):
     result = dispatch_attention(_request(arch, layout="paged", **overrides))
     assert result.candidate.name == "attention_unified_2d"
+
+
+# A top-left paged batch the dense kernels refuse (fp8 K/V) falls back to unified
+# only where unified has a top-left body; gfx942 would fold it to bottom-right.
+def test_dense_refused_top_left_paged_batch_falls_back_only_with_top_left_body():
+    req = dict(layout="paged", batch=4, use_fp8=True)
+    with pytest.raises(ValueError, match="gfx942 unified kernels compute"):
+        dispatch_attention(_request("gfx942", **req))
+    result = dispatch_attention(_request("gfx950", **req))
+    assert result.candidate.name == "attention_unified_2d"
+    assert result.spec.causal_top_left
 
 
 def test_unspecified_layout_keeps_the_unified_mask_gap():

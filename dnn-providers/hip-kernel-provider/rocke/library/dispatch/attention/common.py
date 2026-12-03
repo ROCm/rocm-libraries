@@ -860,12 +860,15 @@ def unified_band_refusal(req: AttentionRequest) -> Optional[str]:
     """Why the unified kernels would compute another mask than ``req`` names, or
     ``None``. They differ where ``attention_band`` takes a gap (an arch without a
     top-left body, or outside the band arches); with paged K/V the per-sequence
-    lengths are runtime data, so no fold can be assumed right."""
+    lengths are runtime data, so no fold can be assumed right. A request naming
+    no valid band is refused here too: outside the band arches the request
+    checks do not normalize the band, and ``attention_band`` would serve the
+    default mask."""
     try:
         served = attention_band(req)
         requested = requested_band(req)
-    except ValueError:
-        return None  # the unified candidates refuse it themselves
+    except ValueError as exc:
+        return str(exc)
     if served == requested:
         return None
     return (

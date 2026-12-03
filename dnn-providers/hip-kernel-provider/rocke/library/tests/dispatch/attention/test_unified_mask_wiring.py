@@ -13,6 +13,8 @@ bottom-right causal one. Covers every unified candidate: ``unified_2d``, ``unifi
 
 from __future__ import annotations
 
+import itertools
+import re
 import unittest
 from dataclasses import replace
 from unittest import mock
@@ -291,6 +293,36 @@ class TestBandInputRules(unittest.TestCase):
                 mask_type=NO_MASK, sliding_window=64, diagonal_alignment=BR_ALIGN
             ).normalized(),
         )
+
+    def test_unset_alignment_of_a_non_causal_kind_normalizes_as_top_left(self):
+        # The causal kinds reject an alignment other than their own, so these
+        # are the only kinds where an unset alignment has a default to pick.
+        for arch, mask, bounds, (sq, sk), uniform in itertools.product(
+            ("gfx90a", "gfx942", "gfx950", "gfx1151", "gfx1250"),
+            (NO_MASK, SLIDING_WINDOW),
+            (
+                dict(sliding_window=64),
+                dict(sliding_window=64, right_bound=0),
+                dict(right_bound=32),
+                dict(sliding_window=64, right_bound=32),
+            ),
+            ((512, 4096), (4096, 4096), (4096, 512)),
+            (False, True),
+        ):
+            kw = dict(arch=arch, mask_type=mask, seqlen_q=sq, seqlen_k=sk, **bounds)
+            with self.subTest(**kw, uniform=uniform):
+                try:
+                    explicit = normalize_band(
+                        _req(**kw, diagonal_alignment=TL_ALIGN),
+                        uniform_lengths=uniform,
+                    )
+                except ValueError as exc:
+                    with self.assertRaisesRegex(ValueError, re.escape(str(exc))):
+                        normalize_band(_req(**kw), uniform_lengths=uniform)
+                    continue
+                self.assertEqual(
+                    normalize_band(_req(**kw), uniform_lengths=uniform), explicit
+                )
 
     def test_sliding_window_kind_must_name_a_non_causal_or_windowed_band(self):
         needle = "names a band"

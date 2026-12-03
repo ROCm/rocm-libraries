@@ -33,6 +33,7 @@ from ._dense_paged_varlen_inputs import (
     PagedVarlenNumeric,
     check_i64_matches_i32,
     check_paged_varlen,
+    single_sequence_paged_spec,
 )
 
 from _gpu_gate import requires_gpu
@@ -164,12 +165,7 @@ def _spec(
     ).kernel_spec
     if not single_paged:
         return spec
-    return dataclasses.replace(
-        spec,
-        paged=True,
-        block_size=kv_block_size,
-        num_kv_blocks=-(-spec.seqlen_kv // kv_block_size),
-    )
+    return single_sequence_paged_spec(spec, kv_block_size)
 
 
 def _launcher_for(spec):
@@ -2809,9 +2805,8 @@ class TestDensePagedVarlenNumeric(PagedVarlenNumeric):
 
     @staticmethod
     def single_spec(n, num_kv_blocks, block_size, d):
-        return dataclasses.replace(
+        return single_sequence_paged_spec(
             _paged_varlen_spec([n], block_size, d, "fp16", num_kv_blocks),
-            varlen=False,
             ragged=n % 256 != 0,
         )
 

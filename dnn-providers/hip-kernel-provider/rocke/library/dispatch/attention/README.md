@@ -106,9 +106,9 @@ grid, persistent, or persistent with wide DMA -- comes from
 `gfx950_dense.dense_auto_order`). A single-row `layout="dense"` request goes
 to `attention_strided_decode`, which reads K/V as a strided view
 and takes the dense tensor ABI (`q`/`k`/`v`/`out`, BSHD or BHSD). A `layout="paged"`
-request with more than one query row takes the first dense body of
-`_DENSE_PAGED_AUTO_ORDER` in `__init__.py` (gfx950:
-`gfx950_dense.dense_paged_auto_order`) that admits it, else the unified route,
+request with more than one query row takes the first dense body of the same
+order that admits it (on gfx950 the grid: the persistent bodies have no varlen
+path, and every dispatched paged spec is varlen), else the unified route,
 as does an unspecified layout. The unified candidates refuse a paged request
 whose mask their kernels would compute differently from the one requested
 (`unified_band_refusal`), on every arch and when pinned too, so such a request
