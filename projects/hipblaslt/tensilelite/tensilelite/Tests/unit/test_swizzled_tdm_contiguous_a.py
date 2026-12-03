@@ -133,13 +133,15 @@ def test_contiguous_a_retries_depth_u_when_paired_lds_exceeds_capacity(
     assert automatic["LDSSegInterleaveOffsets"] == fixed["LDSSegInterleaveOffsets"]
 
 
-def test_contiguous_a_auto_depth_u_does_not_retry_unsupported_pairing(
-    _gp_gfx1250, gfx1250_iim, assembler, capsys
+def test_contiguous_a_auto_depth_u_retries_with_prefetch_across_persistent(
+    _gp_gfx1250, gfx1250_iim, assembler
 ):
+    # PAP pairs like any other StreamK kernel, so the DepthU search retries it too.
     params = H.swizzled_params(gfx1250_iim, "A", "f8", wt=(4, 2),
                                VectorWidthA=2, DepthU=-1, LDSSegmentInterleave=1,
                                StreamK=3, GlobalSplitU=0, PrefetchAcrossPersistent=1)
     sol = H.derive(params, assembler, gfx1250_iim)
-    assert not sol["Valid"]
-    assert sol["DepthU"] == 1024
-    assert "requires paired LDS buffers" in capsys.readouterr().out
+    assert sol["Valid"]
+    assert sol["DepthU"] == 512
+    assert sol["_WaveTileContiguousA"]
+    assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"]

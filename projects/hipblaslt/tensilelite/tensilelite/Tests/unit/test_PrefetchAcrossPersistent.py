@@ -1942,6 +1942,8 @@ class _PapSetRefreshWriter:
         self._next_tmp_sgpr += size + alignment
         yield SimpleNamespace(idx=base, size=size)
 
+    _papPairedLds = staticmethod(kwa_module.KernelWriterAssembly._papPairedLds)
+
     def papTdmRefreshPairs(self, kernel, tpa, tpb):
         return kwa_module.KernelWriterAssembly.papTdmRefreshPairs(self, kernel, tpa, tpb)
 
