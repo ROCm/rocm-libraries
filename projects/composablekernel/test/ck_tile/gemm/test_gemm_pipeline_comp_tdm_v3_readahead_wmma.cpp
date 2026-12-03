@@ -52,7 +52,7 @@ using comp_tdm_v3_test::ReadAheadHalvesPolicy;
 
 // 256x256x256, 2x2 waves, warp tile 16x16x128, fp8 x fp8, TDM or CShuffle epilogue, Cluster x
 // Cluster workgroup clusters.
-template <typename Policy, bool TdmEpilogue, ck_tile::index_t Cluster>
+template <typename Policy, bool TdmEpilogue, ck_tile::index_t Cluster, bool RebaseE = false>
 using RaConfig = V3Config<256,
                           256,
                           2,
@@ -69,7 +69,8 @@ using RaConfig = V3Config<256,
                           false,
                           0,
                           TdmEpilogue,
-                          Cluster>;
+                          Cluster,
+                          RebaseE>;
 
 template <typename Config>
 bool HostSupported(ck_tile::index_t M,
@@ -91,7 +92,10 @@ class TestCompTDMV3ReadAhead : public TestCkTileGemmPipelineCompTDMV3<Config>
 using ReadAheadConfigs = ::testing::Types<RaConfig<ReadAheadBlockBPolicy, true, 1>,
                                           RaConfig<ReadAheadBlockBHoistPolicy, true, 4>,
                                           RaConfig<ReadAheadHalvesPolicy, true, 1>,
-                                          RaConfig<ReadAheadHalvesPolicy, true, 4>>;
+                                          RaConfig<ReadAheadHalvesPolicy, true, 4>,
+                                          // TdmEpilogueRebaseE: each tile's C view rebased at a
+                                          // 64-bit pointer (here a C below 2^31 elements)
+                                          RaConfig<ReadAheadBlockBHoistPolicy, true, 4, true>>;
 TYPED_TEST_SUITE(TestCompTDMV3ReadAhead, ReadAheadConfigs);
 
 TYPED_TEST(TestCompTDMV3ReadAhead, IntEvenKTiles)
