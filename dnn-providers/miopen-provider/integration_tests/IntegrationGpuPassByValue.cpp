@@ -29,7 +29,8 @@ namespace
 
 // Generic regression suite for runtime pass-by-value scalars in the MIOpen provider.
 // It exercises every op the MIOpen provider serves that consumes a pass-by-value scalar
-// tensor: batchnorm-inference-with-variance epsilon and batchnorm-forward-training epsilon.
+// tensor: batchnorm-inference-with-variance, batchnorm-forward-training, and RMSNorm forward
+// epsilon.
 //
 // Each op is tested with the same two-part oracle. For a given scalar value the op is run
 // twice: once with the scalar baked as a compile-time constant, once delivered at execute as
@@ -44,8 +45,8 @@ namespace
 // (MiopenBatchnormPlanBuilder::isApplicable returns false when prev/next running mean+variance
 // and momentum are all set), so MIOpen never executes the momentum path and such a test would
 // only SKIP. Momentum runtime coverage lives in the hip-kernel provider, whose hip_mlops
-// engine does serve full-training running-stats graphs. Layernorm and rmsnorm are likewise
-// absent because MIOpen has no plans for those ops.
+// engine does serve full-training running-stats graphs. Layernorm is likewise
+// absent because MIOpen has no plan for it.
 class IntegrationGpuPassByValue : public ::testing::Test
 {
 protected:
@@ -308,6 +309,37 @@ protected:
             graphObj, mode, {{epsilonTensorAttr, epsilonValue}}, {}, {invVarianceTensorAttr}, SEED);
     }
 
+    std::vector<float> runRMSNormEpsilon(PbvMode mode, float epsilonValue)
+    {
+        constexpr unsigned int SEED = 11;
+        const std::vector<int64_t> dims = {2, 8, 4, 4};
+        const std::vector<int64_t> scaleDims = {1, 8, 4, 4};
+
+        Graph graphObj;
+        graphObj.set_name("RMSNormEpsilonPbv");
+        graphObj.set_intermediate_data_type(hipdnn_frontend::DataType::FLOAT)
+            .set_compute_data_type(hipdnn_frontend::DataType::FLOAT)
+            .set_io_data_type(hipdnn_frontend::DataType::FLOAT);
+
+        auto xTensorAttr = std::make_shared<TensorAttributes>(
+            makeTensorAttributes("X", dims, generateStrides(dims, TensorLayout::NCHW.strideOrder)));
+        auto scaleTensorAttr = std::make_shared<TensorAttributes>(
+            makeTensorAttributes("scale", scaleDims, generateStrides(scaleDims)));
+        auto epsilonTensorAttr = makeScalarTensor("epsilon", mode, epsilonValue);
+
+        auto [yTensorAttr, invRms]
+            = graphObj.rmsnorm(xTensorAttr,
+                               scaleTensorAttr,
+                               hipdnn_frontend::graph::RMSNormAttributes()
+                                   .set_epsilon(epsilonTensorAttr)
+                                   .set_forward_phase(hipdnn_frontend::NormFwdPhase::INFERENCE));
+        yTensorAttr->set_output(true);
+        yTensorAttr->set_data_type(hipdnn_frontend::DataType::FLOAT);
+
+        return buildFillExecuteRead(
+            graphObj, mode, {{epsilonTensorAttr, epsilonValue}}, {}, {yTensorAttr}, SEED);
+    }
+
     // Asserts the runtime-user-supplied scalar reproduces the compile-time-constant output
     // and that two different runtime values yield different output.
     static void expectScalarFlowsThrough(const std::vector<float>& compileTime,
@@ -361,4 +393,12 @@ TEST_F(IntegrationGpuPassByValue, BatchnormTrainingEpsilon)
                              runBnTrainingEpsilon(PbvMode::RUNTIME_USER, 1e-3f),
                              runBnTrainingEpsilon(PbvMode::RUNTIME_USER, 5.0f),
                              "batchnorm-training epsilon");
+}
+
+TEST_F(IntegrationGpuPassByValue, RMSNormEpsilon)
+{
+    expectScalarFlowsThrough(runRMSNormEpsilon(PbvMode::COMPILE_TIME, 1e-3f),
+                             runRMSNormEpsilon(PbvMode::RUNTIME_USER, 1e-3f),
+                             runRMSNormEpsilon(PbvMode::RUNTIME_USER, 5.0f),
+                             "rmsnorm epsilon");
 }
