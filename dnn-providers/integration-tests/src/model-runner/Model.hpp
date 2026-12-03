@@ -54,6 +54,14 @@ struct ForbidRule
     Condition terms;
 };
 
+// A case breaks the limit when the expression, evaluated on the case's variables, is above max.
+struct NumericLimit
+{
+    std::string id;
+    ShapeExpr expr;
+    std::int64_t max = 0;
+};
+
 // Axes that count as one setting. Bit t of `tiers` selects tier t of TIER_NAMES. A group with no
 // bits set applies in every tier.
 struct AxisGroup
@@ -152,6 +160,8 @@ struct Model
     // The first axis whose id starts with "dtype"; it names the case. -1 when there is none.
     int dtypeAxis = -1;
     std::vector<ForbidRule> rules;
+    // Checked after the rules. firstViolatedRule gives limit k the index rules.size() + k.
+    std::vector<NumericLimit> limits;
     std::vector<AxisGroup> groups;
     // The axis that the size classes form; -1 when the model has no size classes.
     int sizeClassAxis = -1;
@@ -229,10 +239,16 @@ Model modelForTier(const Model& model, std::size_t tier);
 
 bool ruleMatches(const ForbidRule& rule, const Case& c);
 
-// Index of the first broken rule, or -1.
+// Index of the first broken rule, or -1. A broken limit k gives model.rules.size() + k.
 int firstViolatedRule(const Model& model, const Case& c);
 
-// True when no rule that names `axis` is broken.
+// The id of the rule or limit at an index that firstViolatedRule gives.
+const std::string& violatedRuleId(const Model& model, int index);
+
+// True when the case is above none of the limits.
+bool limitsHold(const std::vector<NumericLimit>& limits, const Model& model, const Case& c);
+
+// True when no rule that names `axis` is broken and no limit is broken.
 bool rulesOfAxisHold(const Model& model, const Case& c, int axis);
 
 // True when an axis of the setting holds a value in both c and base, and the values differ.

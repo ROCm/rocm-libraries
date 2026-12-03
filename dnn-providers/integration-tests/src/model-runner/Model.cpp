@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "model-runner/CaseKey.hpp"
+#include "model-runner/CaseScope.hpp"
 
 namespace hipdnn_integration_tests::model_runner
 {
@@ -99,8 +100,7 @@ Case completeFromPlainBase(const Model& model, const Case& partial, const std::s
     const int broken = firstViolatedRule(model, c);
     if(broken >= 0)
     {
-        throw std::runtime_error(what + " breaks rule "
-                                 + model.rules[static_cast<std::size_t>(broken)].id);
+        throw std::runtime_error(what + " breaks rule " + violatedRuleId(model, broken));
     }
     return c;
 }
@@ -293,6 +293,30 @@ bool ruleMatches(const ForbidRule& rule, const Case& c)
     return true;
 }
 
+namespace
+{
+
+int firstBrokenLimit(const std::vector<NumericLimit>& limits, const Model& model, const Case& c)
+{
+    if(limits.empty())
+    {
+        return -1;
+    }
+    const CaseScope scope(model, c);
+    for(std::size_t k = 0; k < limits.size(); ++k)
+    {
+        const std::int64_t value
+            = limits[k].expr.evaluate([&scope](const std::string& n) { return scope.variable(n); });
+        if(value > limits[k].max)
+        {
+            return static_cast<int>(k);
+        }
+    }
+    return -1;
+}
+
+} // namespace
+
 int firstViolatedRule(const Model& model, const Case& c)
 {
     for(std::size_t r = 0; r < model.rules.size(); ++r)
@@ -302,7 +326,19 @@ int firstViolatedRule(const Model& model, const Case& c)
             return static_cast<int>(r);
         }
     }
-    return -1;
+    const int k = firstBrokenLimit(model.limits, model, c);
+    return k < 0 ? -1 : static_cast<int>(model.rules.size()) + k;
+}
+
+const std::string& violatedRuleId(const Model& model, int index)
+{
+    const auto i = static_cast<std::size_t>(index);
+    return i < model.rules.size() ? model.rules[i].id : model.limits[i - model.rules.size()].id;
+}
+
+bool limitsHold(const std::vector<NumericLimit>& limits, const Model& model, const Case& c)
+{
+    return firstBrokenLimit(limits, model, c) < 0;
 }
 
 bool rulesOfAxisHold(const Model& model, const Case& c, int axis)
@@ -314,7 +350,7 @@ bool rulesOfAxisHold(const Model& model, const Case& c, int axis)
             return false;
         }
     }
-    return true;
+    return limitsHold(model.limits, model, c);
 }
 
 bool settingDiffers(const Model& model, const Case& c, const Case& base, int setting)

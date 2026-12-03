@@ -242,6 +242,10 @@ bool CaseBuilder::build(const std::vector<Assignment>& fixed,
         {
             break;
         }
+        if(idx(r) >= _model.rules.size())
+        {
+            return false;
+        }
         const ForbidRule& rule = _model.rules[idx(r)];
         candidates.clear();
         auto addValues = [&](int axis, const std::vector<bool>& keep) {

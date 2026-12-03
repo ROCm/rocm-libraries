@@ -80,7 +80,7 @@ bool Sampler::draw(SplitMix64& rng, Case& out) const
             }
         }
     }
-    return true;
+    return limitsHold(_model.limits, _model, out);
 }
 
 void Sampler::sample(SplitMix64& rng, Case& out) const

@@ -22,14 +22,17 @@ rules:
   - id: ENV-ASMB-HEADS
     reason: "checkBwdApplicability declines GQA and MQA: the dqdkdv kernel writes dK and dV per query head"
     forbid:
-      - {k_head_sharing: [gqa, mqa]}
+      - {k_head_sharing: [gqa, mqa, gqa_r2, gqa_r3, gqa_r5, gqa_r6, gqa_r7, gqa_r8, gqa_r9, gqa_r10, gqa_r12,
+                          gqa_r16, gqa_r24, gqa_r32, gqa_r48, gqa_r64]}
       - {v_head_sharing: [gqa, mqa]}
   - id: ENV-ASMB-HEAD-DIMS-GFX942
     reason: "isBatchShapeSupported on gfx942: equal Q/K and V head dims from 64 to 192"
     gpus: [gfx942]
     forbid:
-      - {head_dim_qk: [d40, d256]}
-      - {head_dim_v: [d40, d256]}
+      - {head_dim_qk: [d40, d256, d5, d8, d10, d12, d16, d18, d20, d24, d32, d48, d56, d59, d85, d100, d111, d213, d224,
+                     d320, d512, d513, d576]}
+      - {head_dim_v: [d40, d256, d5, d8, d10, d12, d16, d18, d20, d24, d32, d48, d56, d59, d85, d100, d111, d213, d224,
+                    d320, d512, d513, d576]}
       - {head_dim_qk: d64, head_dim_v: [d96, d128, d192]}
       - {head_dim_qk: d96, head_dim_v: [d64, d128, d192]}
       - {head_dim_qk: d128, head_dim_v: [d64, d96, d192]}
@@ -38,11 +41,85 @@ rules:
     reason: "isBatchShapeSupported on gfx950: equal head dims above 64 up to 128, or 192 x 128"
     gpus: [gfx950]
     forbid:
-      - {head_dim_qk: [d40, d64, d256]}
-      - {head_dim_v: [d40, d64, d192, d256]}
+      - {head_dim_qk: [d40, d64, d256, d5, d8, d10, d12, d16, d18, d20, d24, d32, d48, d56, d59, d85, d100, d111,
+                     d160, d213, d224, d320, d512, d513, d576]}
+      - {head_dim_v: [d40, d64, d192, d256, d5, d8, d10, d12, d16, d18, d20, d24, d32, d48, d56, d59, d85, d100, d111,
+                    d160, d213, d224, d320, d512, d513, d576]}
       - {head_dim_qk: d96, head_dim_v: d128}
       - {head_dim_qk: d128, head_dim_v: d96}
       - {head_dim_qk: d192, head_dim_v: d96}
+  - id: ENV-ASMB-HEAD-DIM-V-GFX942-D64
+    reason: "isBatchShapeSupported on gfx942: head dim 64 takes V head dim 64 only"
+    gpus: [gfx942]
+    requires: {when: {head_dim_qk: d64}, then: {head_dim_v: [d64]}}
+  - id: ENV-ASMB-HEAD-DIM-V-GFX942-D72
+    reason: "isBatchShapeSupported on gfx942: head dim 72 takes V head dim 72 only"
+    gpus: [gfx942]
+    requires: {when: {head_dim_qk: d72}, then: {head_dim_v: [d72]}}
+  - id: ENV-ASMB-HEAD-DIM-V-GFX942-D80
+    reason: "isBatchShapeSupported on gfx942: head dim 80 takes V head dim 80 only"
+    gpus: [gfx942]
+    requires: {when: {head_dim_qk: d80}, then: {head_dim_v: [d80]}}
+  - id: ENV-ASMB-HEAD-DIM-V-GFX942-D88
+    reason: "isBatchShapeSupported on gfx942: head dim 88 takes V head dim 88 only"
+    gpus: [gfx942]
+    requires: {when: {head_dim_qk: d88}, then: {head_dim_v: [d88]}}
+  - id: ENV-ASMB-HEAD-DIM-V-GFX942-D96
+    reason: "isBatchShapeSupported on gfx942: head dim 96 takes V head dim 96 only"
+    gpus: [gfx942]
+    requires: {when: {head_dim_qk: d96}, then: {head_dim_v: [d96]}}
+  - id: ENV-ASMB-HEAD-DIM-V-GFX942-D104
+    reason: "isBatchShapeSupported on gfx942: head dim 104 takes V head dim 104 only"
+    gpus: [gfx942]
+    requires: {when: {head_dim_qk: d104}, then: {head_dim_v: [d104]}}
+  - id: ENV-ASMB-HEAD-DIM-V-GFX942-D112
+    reason: "isBatchShapeSupported on gfx942: head dim 112 takes V head dim 112 only"
+    gpus: [gfx942]
+    requires: {when: {head_dim_qk: d112}, then: {head_dim_v: [d112]}}
+  - id: ENV-ASMB-HEAD-DIM-V-GFX942-D128
+    reason: "isBatchShapeSupported on gfx942: head dim 128 takes V head dim 128 only"
+    gpus: [gfx942]
+    requires: {when: {head_dim_qk: d128}, then: {head_dim_v: [d128]}}
+  - id: ENV-ASMB-HEAD-DIM-V-GFX942-D160
+    reason: "isBatchShapeSupported on gfx942: head dim 160 takes V head dim 160 only"
+    gpus: [gfx942]
+    requires: {when: {head_dim_qk: d160}, then: {head_dim_v: [d160]}}
+  - id: ENV-ASMB-HEAD-DIM-V-GFX942-D192
+    reason: "isBatchShapeSupported on gfx942: head dim 192 takes V head dim 192 only"
+    gpus: [gfx942]
+    requires: {when: {head_dim_qk: d192}, then: {head_dim_v: [d192]}}
+  - id: ENV-ASMB-HEAD-DIM-V-GFX950-D72
+    reason: "isBatchShapeSupported on gfx950: head dim 72 takes V head dim 72 only"
+    gpus: [gfx950]
+    requires: {when: {head_dim_qk: d72}, then: {head_dim_v: [d72]}}
+  - id: ENV-ASMB-HEAD-DIM-V-GFX950-D80
+    reason: "isBatchShapeSupported on gfx950: head dim 80 takes V head dim 80 only"
+    gpus: [gfx950]
+    requires: {when: {head_dim_qk: d80}, then: {head_dim_v: [d80]}}
+  - id: ENV-ASMB-HEAD-DIM-V-GFX950-D88
+    reason: "isBatchShapeSupported on gfx950: head dim 88 takes V head dim 88 only"
+    gpus: [gfx950]
+    requires: {when: {head_dim_qk: d88}, then: {head_dim_v: [d88]}}
+  - id: ENV-ASMB-HEAD-DIM-V-GFX950-D96
+    reason: "isBatchShapeSupported on gfx950: head dim 96 takes V head dim 96 only"
+    gpus: [gfx950]
+    requires: {when: {head_dim_qk: d96}, then: {head_dim_v: [d96]}}
+  - id: ENV-ASMB-HEAD-DIM-V-GFX950-D104
+    reason: "isBatchShapeSupported on gfx950: head dim 104 takes V head dim 104 only"
+    gpus: [gfx950]
+    requires: {when: {head_dim_qk: d104}, then: {head_dim_v: [d104]}}
+  - id: ENV-ASMB-HEAD-DIM-V-GFX950-D112
+    reason: "isBatchShapeSupported on gfx950: head dim 112 takes V head dim 112 only"
+    gpus: [gfx950]
+    requires: {when: {head_dim_qk: d112}, then: {head_dim_v: [d112]}}
+  - id: ENV-ASMB-HEAD-DIM-V-GFX950-D128
+    reason: "isBatchShapeSupported on gfx950: head dim 128 takes V head dim 128 only"
+    gpus: [gfx950]
+    requires: {when: {head_dim_qk: d128}, then: {head_dim_v: [d128]}}
+  - id: ENV-ASMB-HEAD-DIM-V-GFX950-D192
+    reason: "isBatchShapeSupported on gfx950: head dim 192 takes V head dim 128 only"
+    gpus: [gfx950]
+    requires: {when: {head_dim_qk: d192}, then: {head_dim_v: [d128]}}
   - id: ENV-ASMB-WINDOW
     reason: >-
       isBatchWindowSupported: no window kernel for D_qk 64 on gfx942 or 192; a band whose bounds
@@ -62,13 +139,18 @@ rules:
       checkBwdApplicability: every tensor needs a head-dim stride of 1; bsdh has it only with one
       head and packed rows
     forbid:
-      - {dim_order_q: bsdh, q_heads: many}
-      - {dim_order_k: bsdh, q_heads: many}
-      - {dim_order_v: bsdh, q_heads: many}
-      - {dim_order_o: bsdh, q_heads: many}
-      - {dim_order_do: bsdh, q_heads: many}
+      - {dim_order_q: bsdh, q_heads: [many, h2, h3, h4, h5, h6, h7, h9, h10, h12, h14, h15, h16, h18, h20, h24, h25, h28, h30, h32, h36, h38, h40, h48, h52, h55, h56, h64, h71, h80, h96, h112, h128]}
+      - {dim_order_k: bsdh, q_heads: [many, h2, h3, h4, h5, h6, h7, h9, h10, h12, h14, h15, h16, h18, h20, h24, h25, h28, h30, h32, h36, h38, h40, h48, h52, h55, h56, h64, h71, h80, h96, h112, h128]}
+      - {dim_order_v: bsdh, q_heads: [many, h2, h3, h4, h5, h6, h7, h9, h10, h12, h14, h15, h16, h18, h20, h24, h25, h28, h30, h32, h36, h38, h40, h48, h52, h55, h56, h64, h71, h80, h96, h112, h128]}
+      - {dim_order_o: bsdh, q_heads: [many, h2, h3, h4, h5, h6, h7, h9, h10, h12, h14, h15, h16, h18, h20, h24, h25, h28, h30, h32, h36, h38, h40, h48, h52, h55, h56, h64, h71, h80, h96, h112, h128]}
+      - {dim_order_do: bsdh, q_heads: [many, h2, h3, h4, h5, h6, h7, h9, h10, h12, h14, h15, h16, h18, h20, h24, h25, h28, h30, h32, h36, h38, h40, h48, h52, h55, h56, h64, h71, h80, h96, h112, h128]}
       - {dim_order_q: bsdh, strides_q: padded}
       - {dim_order_k: bsdh, strides_k: padded}
       - {dim_order_v: bsdh, strides_v: padded}
       - {dim_order_o: bsdh, strides_o: padded}
       - {dim_order_do: bsdh, strides_do: padded}
+  - id: ENV-ASMB-DQ-ACC-U32
+    reason: >-
+      wouldBwdByteStridesFitUint32 and sdpaBwdDqAccFitsU32: the fp32 dq_acc of one batch,
+      H_q * S_q * D_qk elements of 4 bytes, must fit in 32-bit byte offsets
+    limit: {expression: "H_q * S_q * D_qk", max: 1073741823}

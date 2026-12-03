@@ -625,10 +625,11 @@ public:
         , _ledger(mr::Ledger::load(
               dir / "ledger.support.json", options.executor.engine, _executor.gpuArch()))
     {
-        if(auto rules
-           = mr::claimRules(mr::loadEnvelope(model, dir, options.executor.engine), gpuArch()))
+        const auto envelope = mr::loadEnvelope(model, dir, options.executor.engine);
+        if(auto rules = mr::claimRules(envelope, gpuArch()))
         {
             _envelopeRules = std::move(*rules);
+            _envelopeLimits = mr::envelopeLimits(envelope, gpuArch());
             _envelopeFile = mr::envelopePath(dir, options.executor.engine).filename().string();
         }
     }
@@ -672,7 +673,7 @@ public:
         mr::VerdictContext context;
         if(!_envelopeFile.empty())
         {
-            context.envelope = mr::insideEnvelope(_envelopeRules, c)
+            context.envelope = mr::insideEnvelope(_envelopeRules, _envelopeLimits, _model, c)
                                    ? mr::VerdictContext::Envelope::Inside
                                    : mr::VerdictContext::Envelope::Outside;
         }
@@ -744,6 +745,7 @@ private:
     std::string _platform;
     mr::Ledger _ledger;
     std::vector<mr::ForbidRule> _envelopeRules;
+    std::vector<mr::NumericLimit> _envelopeLimits;
     std::string _envelopeFile;
     mr::RunSummary _summary;
     std::uint64_t _validateRefused = 0;
@@ -915,29 +917,32 @@ mr::Model narrowedModel(const Options& options,
 {
     const std::string gpu = mr::currentGpuArch();
     const std::string& engine = options.executor.engine;
-    const auto found = mr::envelopeRules(mr::loadEnvelope(model, dir, engine), gpu);
+    const auto envelope = mr::loadEnvelope(model, dir, engine);
+    const auto found = mr::envelopeRules(envelope, gpu);
     if(!found)
     {
         throw std::runtime_error("--narrow: no envelope for " + engine + " on " + gpu + " ("
                                  + mr::envelopePath(dir, engine).string() + ")");
     }
     const std::vector<mr::ForbidRule>& rules = *found;
+    const std::vector<mr::NumericLimit> limits = mr::envelopeLimits(envelope, gpu);
     mr::Model narrowed;
     try
     {
-        narrowed = mr::narrowModel(model, rules, base);
+        narrowed = mr::narrowModel(model, rules, base, limits);
     }
     catch(const std::runtime_error& e)
     {
         throw std::runtime_error("--narrow: " + engine + " on " + gpu + ": " + e.what());
     }
     const std::size_t pinCount = pins.size();
-    pins.erase(
-        std::remove_if(pins.begin(),
-                       pins.end(),
-                       [&](const mr::Pin& pin) { return !mr::insideEnvelope(rules, pin.values); }),
-        pins.end());
-    std::cout << "MR-NARROW gpu=" << gpu << " rules=" << rules.size()
+    pins.erase(std::remove_if(pins.begin(),
+                              pins.end(),
+                              [&](const mr::Pin& pin) {
+                                  return !mr::insideEnvelope(rules, limits, model, pin.values);
+                              }),
+               pins.end());
+    std::cout << "MR-NARROW gpu=" << gpu << " rules=" << rules.size() << " limits=" << limits.size()
               << " pins_kept=" << pins.size() << " pins_dropped=" << pinCount - pins.size() << "\n";
     return narrowed;
 }

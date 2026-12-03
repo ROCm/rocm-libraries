@@ -20,6 +20,13 @@ struct EnvelopeRule
     std::vector<std::string> gpus;
 };
 
+struct EnvelopeLimit
+{
+    NumericLimit limit;
+    // The GPUs that the limit applies on. Empty means every GPU of the envelope.
+    std::vector<std::string> gpus;
+};
+
 // What the runner does with an envelope file (its `use` key).
 enum class EnvelopeUse
 {
@@ -38,11 +45,15 @@ struct Envelope
     // The GPUs that the envelope covers. On another GPU the engine has no envelope.
     std::vector<std::string> gpus;
     std::vector<EnvelopeRule> rules;
+    std::vector<EnvelopeLimit> limits;
 
     bool covers(const std::string& gpu) const;
 
     // The rules that apply on `gpu`.
     std::vector<ForbidRule> rulesFor(const std::string& gpu) const;
+
+    // The limits that apply on `gpu`.
+    std::vector<NumericLimit> limitsFor(const std::string& gpu) const;
 };
 
 // <modelDir>/envelopes/<engine>.yaml. Each ':' in the engine name becomes '_'.
@@ -58,7 +69,9 @@ std::optional<Envelope> loadEnvelope(const Model& model,
 // Parses envelope YAML text: `engine`, an optional `use` (narrow_and_claim, the default, or
 // narrow_only), `gpus` (a non-empty list) and `rules`. A rule takes the model rule forms, `only`
 // and a `requires` without `when`, and an optional `gpus` list that is a subset of the
-// envelope's GPUs. `where` names the source in error messages.
+// envelope's GPUs. A rule can instead hold `limit: {expression, max}`: the expression reads model
+// variables, and a case is outside when its value is above max. `where` names the source in
+// error messages.
 Envelope parseEnvelope(const Model& model, const std::string& text, const std::string& where);
 
 // The rules that apply on `gpu`. std::nullopt when there is no envelope or it does not cover
@@ -71,12 +84,25 @@ std::optional<std::vector<ForbidRule>> envelopeRules(const std::optional<Envelop
 std::optional<std::vector<ForbidRule>> claimRules(const std::optional<Envelope>& envelope,
                                                   const std::string& gpu);
 
+// The limits that apply on `gpu`. Empty when there is no envelope or it does not cover `gpu`.
+std::vector<NumericLimit> envelopeLimits(const std::optional<Envelope>& envelope,
+                                         const std::string& gpu);
+
 // True when the case breaks none of the rules.
 bool insideEnvelope(const std::vector<ForbidRule>& rules, const Case& c);
 
-// A copy of the model that also holds `rules`, so that the generators emit only cases inside
-// them. `base` is the base case of the run; the plain base may break the rules. Throws
-// std::runtime_error when `base` breaks one of the rules.
-Model narrowModel(const Model& model, const std::vector<ForbidRule>& rules, const Case& base);
+// True when the case breaks none of the rules and is above none of the limits.
+bool insideEnvelope(const std::vector<ForbidRule>& rules,
+                    const std::vector<NumericLimit>& limits,
+                    const Model& model,
+                    const Case& c);
+
+// A copy of the model that also holds `rules` and `limits`, so that the generators emit only cases
+// inside them. `base` is the base case of the run; the plain base may break the rules. Throws
+// std::runtime_error when `base` breaks one of the rules or limits.
+Model narrowModel(const Model& model,
+                  const std::vector<ForbidRule>& rules,
+                  const Case& base,
+                  const std::vector<NumericLimit>& limits = {});
 
 } // namespace hipdnn_integration_tests::model_runner

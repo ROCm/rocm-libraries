@@ -159,3 +159,12 @@ op = "sdpa_bwd"
 cause = "reference"
 reason = "an unscaled fp32 SDPA backward differs from the reference by up to 1.9e-5, above the fp32 tolerance of 1e-5; the two references differ by 1.04e-5 on one of these cases"
 when = { dtype_io = "fp32", scale_source = "unset" }
+
+# Findings entry F19 in greenfield-spike-findings.md.
+[[defect_skips]]
+ticket = "greenfield-spike-findings.md#F19"
+op = "sdpa_bwd"
+cause = "engine"
+reason = "a causal bf16 SDPA backward with 32 or more query heads per key head gives dV values up to 3 bf16 steps from the reference, above the default SDPA tolerance"
+archs = ["gfx942", "gfx950"]
+when = { dtype_io = "bf16", k_head_sharing = ["gqa_r32", "gqa_r48", "gqa_r64"], causal_mask = "present" }

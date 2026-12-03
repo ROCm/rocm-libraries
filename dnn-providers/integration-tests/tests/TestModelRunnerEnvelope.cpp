@@ -412,6 +412,100 @@ TEST(TestModelRunnerEnvelope, NarrowingFromANamedBaseInsideWithThePlainBaseOutsi
     }
 }
 
+// An envelope whose limit puts every case with more than `max` heads outside.
+std::string limitEnvelope(const std::string& max, const std::string& expression = "H")
+{
+    return std::string(R"YAML(
+engine: "unit:Engine"
+gpus: [gfx942, gfx950]
+rules:
+  - id: E-NO-SBHD
+    forbid: {layout: sbhd}
+  - id: E-HEADS
+    gpus: [gfx950]
+    limit: {expression: ")YAML")
+           + expression + "\", max: " + max + "}\n";
+}
+
+TEST(TestModelRunnerEnvelope, LimitRuleLoadsAndRejectsBadOnes)
+{
+    const mr::Model model = mr::parseModel(unitModel(), "unit");
+    const mr::Envelope envelope = mr::parseEnvelope(model, limitEnvelope("1"), "envelope");
+    ASSERT_EQ(envelope.limits.size(), 1u);
+    EXPECT_EQ(envelope.limits[0].limit.id, "E-HEADS");
+    EXPECT_EQ(envelope.limits[0].limit.max, 1);
+    EXPECT_EQ(envelope.limits[0].limit.expr.text(), "H");
+    EXPECT_EQ(envelope.rules.size(), 1u);
+    EXPECT_TRUE(envelope.limitsFor("gfx942").empty());
+    EXPECT_EQ(envelope.limitsFor("gfx950").size(), 1u);
+    EXPECT_EQ(mr::envelopeLimits(envelope, "gfx950").size(), 1u);
+    EXPECT_TRUE(mr::envelopeLimits(envelope, "gfx90a").empty());
+    EXPECT_TRUE(mr::envelopeLimits(std::nullopt, "gfx950").empty());
+
+    const auto errorWith = [&](const std::string& text) {
+        return errorOf([&] { mr::parseEnvelope(model, text, "e"); });
+    };
+    EXPECT_THAT(errorWith(limitEnvelope("1", "H * W")),
+                HasSubstr("e: rules (E-HEADS).limit.expression reads unknown variable 'W'"));
+    EXPECT_THAT(errorWith(limitEnvelope("-1")),
+                HasSubstr("e: rules (E-HEADS).limit.max must be a whole number below 10^18"));
+    EXPECT_THAT(errorWith(limitEnvelope("1.5")), HasSubstr("limit.max must be a whole number"));
+    std::string both = limitEnvelope("1");
+    both += "    forbid: {layout: bshd}\n";
+    EXPECT_THAT(errorWith(both),
+                HasSubstr("e: rules (E-HEADS): give limit or one of forbid, requires and only"));
+    std::string unknownKey = limitEnvelope("1");
+    unknownKey.replace(unknownKey.find(", max:"), 1, ", min: 0,");
+    EXPECT_THAT(errorWith(unknownKey), HasSubstr("e: rules (E-HEADS).limit: unknown key 'min'"));
+}
+
+TEST(TestModelRunnerEnvelope, LimitPutsACaseAboveItsMaxOutside)
+{
+    const mr::Model model = mr::parseModel(unitModel(), "unit");
+    const mr::Envelope envelope = mr::parseEnvelope(model, limitEnvelope("1"), "envelope");
+    const auto rules = envelope.rulesFor("gfx950");
+    const auto limits = envelope.limitsFor("gfx950");
+    const mr::Case one = model.baseCase("one_head");
+    const mr::Case many = model.baseCase();
+    EXPECT_TRUE(mr::insideEnvelope(rules, limits, model, one));
+    EXPECT_FALSE(mr::insideEnvelope(rules, limits, model, many));
+    EXPECT_TRUE(mr::insideEnvelope(rules, envelope.limitsFor("gfx942"), model, many));
+    EXPECT_FALSE(mr::insideEnvelope(
+        rules, limits, model, caseWith(model, {{"layout", "sbhd"}, {"heads", "one"}})));
+
+    const auto atMax = mr::parseEnvelope(model, limitEnvelope("4"), "envelope").limitsFor("gfx950");
+    EXPECT_TRUE(mr::insideEnvelope(rules, atMax, model, many));
+    const auto belowMax
+        = mr::parseEnvelope(model, limitEnvelope("3"), "envelope").limitsFor("gfx950");
+    EXPECT_FALSE(mr::insideEnvelope(rules, belowMax, model, many));
+}
+
+TEST(TestModelRunnerEnvelope, NarrowingWithALimitKeepsEveryCaseUnderIt)
+{
+    const mr::Model model = mr::parseModel(unitModel(), "unit");
+    const mr::Envelope envelope = mr::parseEnvelope(model, limitEnvelope("1"), "envelope");
+    const auto rules = envelope.rulesFor("gfx950");
+    const auto limits = envelope.limitsFor("gfx950");
+    const mr::Case base = model.baseCase("one_head");
+    const mr::Model narrowed = mr::narrowModel(model, rules, base, limits);
+    for(const char* name : GENERATORS)
+    {
+        SCOPED_TRACE(name);
+        const std::vector<mr::Case> plain = generate(model, name, 40, base);
+        EXPECT_TRUE(std::any_of(plain.begin(), plain.end(), [&](const mr::Case& c) {
+            return !mr::limitsHold(limits, model, c);
+        }));
+        const std::vector<mr::Case> cases = generate(narrowed, name, 40, base);
+        ASSERT_FALSE(cases.empty());
+        for(const mr::Case& c : cases)
+        {
+            EXPECT_TRUE(mr::insideEnvelope(rules, limits, model, c)) << mr::caseValues(narrowed, c);
+        }
+    }
+    EXPECT_THAT(errorOf([&] { mr::narrowModel(model, rules, model.baseCase(), limits); }),
+                HasSubstr("the base case breaks envelope limit E-HEADS"));
+}
+
 TEST(TestModelRunnerEnvelope, AnEnvelopeThatDoesNotListTheGpuGivesNoRules)
 {
     const mr::Model model = mr::parseModel(unitModel(), "unit");

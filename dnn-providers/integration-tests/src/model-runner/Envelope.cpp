@@ -4,7 +4,9 @@
 #include "model-runner/Envelope.hpp"
 
 #include <algorithm>
+#include <optional>
 #include <stdexcept>
+#include <string>
 
 #include "model-runner/ModelLoader.hpp"
 #include "model-runner/detail/Yaml.hpp"
@@ -40,6 +42,53 @@ bool listed(const std::vector<std::string>& gpus, const std::string& gpu)
     return std::find(gpus.begin(), gpus.end(), gpu) != gpus.end();
 }
 
+NumericLimit readLimit(const Model& model, const YamlNode& entry, const std::string& where)
+{
+    const std::string id = entry.at("id", where).asScalar(where + ".id");
+    const std::string limitWhere = where + " (" + id + ").limit";
+    for(const char* form : {"forbid", "requires", "only"})
+    {
+        if(entry.find(form) != nullptr)
+        {
+            throw std::runtime_error(where + " (" + id + "): give limit or one of forbid, requires "
+                                     + "and only, not both");
+        }
+    }
+    const YamlNode& node = entry.at("limit", where);
+    if(!node.isMap())
+    {
+        throw std::runtime_error(limitWhere + " must be a map of expression and max");
+    }
+    for(const auto& [key, value] : node.map)
+    {
+        if(key != "expression" && key != "max")
+        {
+            throw std::runtime_error(limitWhere + ": unknown key '" + key + "'");
+        }
+    }
+    NumericLimit limit;
+    limit.id = id;
+    limit.expr
+        = ShapeExpr::parse(node.at("expression", limitWhere).asScalar(limitWhere + ".expression"));
+    for(const std::string& name : limit.expr.names())
+    {
+        if(model.variableIndex(name) < 0)
+        {
+            throw std::runtime_error(limitWhere + ".expression reads unknown variable '" + name
+                                     + "'");
+        }
+    }
+    const std::string& max = node.at("max", limitWhere).asScalar(limitWhere + ".max");
+    if(max.empty() || max.size() > 18
+       || !std::all_of(max.begin(), max.end(), [](char ch) { return ch >= '0' && ch <= '9'; }))
+    {
+        throw std::runtime_error(limitWhere + ".max must be a whole number below 10^18, not '" + max
+                                 + "'");
+    }
+    limit.max = std::stoll(max);
+    return limit;
+}
+
 } // namespace
 
 bool Envelope::covers(const std::string& gpu) const
@@ -55,6 +104,19 @@ std::vector<ForbidRule> Envelope::rulesFor(const std::string& gpu) const
         if(entry.gpus.empty() || listed(entry.gpus, gpu))
         {
             out.push_back(entry.rule);
+        }
+    }
+    return out;
+}
+
+std::vector<NumericLimit> Envelope::limitsFor(const std::string& gpu) const
+{
+    std::vector<NumericLimit> out;
+    for(const EnvelopeLimit& entry : limits)
+    {
+        if(entry.gpus.empty() || listed(entry.gpus, gpu))
+        {
+            out.push_back(entry.limit);
         }
     }
     return out;
@@ -112,7 +174,15 @@ Envelope parseEnvelope(const Model& model, const std::string& text, const std::s
     for(const YamlNode& entry : rules.seq)
     {
         std::vector<ForbidRule> read;
-        readRule(model, entry, where + ": rules", RuleSource::Envelope, read);
+        std::optional<NumericLimit> limit;
+        if(entry.find("limit") != nullptr)
+        {
+            limit = readLimit(model, entry, where + ": rules");
+        }
+        else
+        {
+            readRule(model, entry, where + ": rules", RuleSource::Envelope, read);
+        }
         std::vector<std::string> gpus;
         if(const YamlNode* gpusNode = entry.find("gpus"); gpusNode != nullptr)
         {
@@ -132,6 +202,10 @@ Envelope parseEnvelope(const Model& model, const std::string& text, const std::s
         {
             envelope.rules.push_back({std::move(rule), gpus});
         }
+        if(limit)
+        {
+            envelope.limits.push_back({std::move(*limit), gpus});
+        }
     }
     return envelope;
 }
@@ -144,6 +218,16 @@ std::optional<std::vector<ForbidRule>> envelopeRules(const std::optional<Envelop
         return std::nullopt;
     }
     return envelope->rulesFor(gpu);
+}
+
+std::vector<NumericLimit> envelopeLimits(const std::optional<Envelope>& envelope,
+                                         const std::string& gpu)
+{
+    if(!envelope || !envelope->covers(gpu))
+    {
+        return {};
+    }
+    return envelope->limitsFor(gpu);
 }
 
 std::optional<std::vector<ForbidRule>> claimRules(const std::optional<Envelope>& envelope,
@@ -162,7 +246,18 @@ bool insideEnvelope(const std::vector<ForbidRule>& rules, const Case& c)
         rules.begin(), rules.end(), [&](const ForbidRule& rule) { return ruleMatches(rule, c); });
 }
 
-Model narrowModel(const Model& model, const std::vector<ForbidRule>& rules, const Case& base)
+bool insideEnvelope(const std::vector<ForbidRule>& rules,
+                    const std::vector<NumericLimit>& limits,
+                    const Model& model,
+                    const Case& c)
+{
+    return insideEnvelope(rules, c) && limitsHold(limits, model, c);
+}
+
+Model narrowModel(const Model& model,
+                  const std::vector<ForbidRule>& rules,
+                  const Case& base,
+                  const std::vector<NumericLimit>& limits)
 {
     for(const ForbidRule& rule : rules)
     {
@@ -171,8 +266,16 @@ Model narrowModel(const Model& model, const std::vector<ForbidRule>& rules, cons
             throw std::runtime_error("the base case breaks envelope rule " + rule.id);
         }
     }
+    for(const NumericLimit& limit : limits)
+    {
+        if(!limitsHold({limit}, model, base))
+        {
+            throw std::runtime_error("the base case breaks envelope limit " + limit.id);
+        }
+    }
     Model narrowed = model;
     narrowed.rules.insert(narrowed.rules.end(), rules.begin(), rules.end());
+    narrowed.limits.insert(narrowed.limits.end(), limits.begin(), limits.end());
     finalizeModel(narrowed, false);
     return narrowed;
 }

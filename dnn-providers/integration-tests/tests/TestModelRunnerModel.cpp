@@ -2533,6 +2533,62 @@ TEST(TestModelRunnerShapesGenerator, ShrinkKeepsTheGroupAndItsPairValues)
     EXPECT_EQ(manyLarge, 1u);
 }
 
+TEST(TestModelRunnerShapesGenerator, GroupCaseWithOnePairValueKeepsAListedSizeClass)
+{
+    std::string fp32Small = groupsModelText();
+    replaceOnce(fp32Small,
+                "rules:\n",
+                "rules:\n  - id: R-MANY-FP32-LARGE\n"
+                "    forbid: {heads: many, dtype: fp32, size_class: large}\n");
+    const mr::Model small = groupsModel(fp32Small);
+    const ShapesRun smallRun = runShapes(small, small.baseCase());
+    EXPECT_TRUE(std::any_of(smallRun.cases.begin(), smallRun.cases.end(), [&](const mr::Case& c) {
+        return groupOf(small, c) == "g-many" && valueAt(small, c, "dtype") == "fp32"
+               && valueAt(small, c, "size_class") == "small";
+    }));
+    EXPECT_THAT(smallRun.err,
+                HasSubstr("shape groups: 3 groups, items covered 11 of 11 (0 over the ceiling)\n"));
+
+    std::string fp32Huge = groupsModelText();
+    replaceOnce(fp32Huge,
+                "rules:\n",
+                "rules:\n  - id: R-MANY-FP32-LISTED\n"
+                "    forbid: {heads: many, dtype: fp32, size_class: [small, large]}\n");
+    const mr::Model huge = groupsModel(fp32Huge);
+    const ShapesRun hugeRun = runShapes(huge, huge.baseCase());
+    for(std::size_t p = 0; p < hugeRun.cases.size(); ++p)
+    {
+        if(hugeRun.phases[p] == "groups")
+        {
+            EXPECT_NE(valueAt(huge, hugeRun.cases[p], "size_class"), "huge")
+                << mr::caseValues(huge, hugeRun.cases[p]);
+        }
+    }
+    EXPECT_THAT(hugeRun.err,
+                HasSubstr("shape groups: 3 groups, items covered 10 of 11 (0 over the ceiling)\n"));
+}
+
+TEST(TestModelRunnerShapesGenerator, NarrowLimitKeepsEveryShapesCaseUnderIt)
+{
+    const mr::Model model = mr::parseModel(shapesModel(), "unit");
+    const mr::Case base = model.baseCase();
+    mr::NumericLimit limit;
+    limit.id = "E-COST";
+    limit.expr = mr::ShapeExpr::parse("S * H");
+    limit.max = 32;
+    const ShapesRun plain = runShapes(model, base);
+    EXPECT_TRUE(std::any_of(plain.cases.begin(), plain.cases.end(), [&](const mr::Case& c) {
+        return !mr::limitsHold({limit}, model, c);
+    }));
+    const mr::Model narrowed = mr::narrowModel(model, {}, base, {limit});
+    const ShapesRun run = runShapes(narrowed, base);
+    ASSERT_FALSE(run.cases.empty());
+    for(const mr::Case& c : run.cases)
+    {
+        EXPECT_LE(mr::caseCost(model, c), 32) << mr::caseValues(model, c);
+    }
+}
+
 TEST(TestModelRunnerShapesGenerator, NarrowRuleThatKillsAGroupValueSkipsTheGroup)
 {
     const mr::Model model = groupsModel(groupsModelText());

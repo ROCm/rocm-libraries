@@ -28,7 +28,6 @@ namespace
 constexpr std::size_t TIERS = TIER_NAMES.size();
 constexpr std::size_t LAST_TIER = TIERS - 1;
 constexpr std::uint64_t WALK_ATTEMPTS = 1000000;
-constexpr bool GROUPS_BEFORE_PAIRS = true;
 
 using Value = std::vector<Assignment>;
 
@@ -573,10 +572,12 @@ struct Span
                 {
                     const auto p = static_cast<std::size_t>(first - fresh.begin());
                     const int i = fresh[p];
+                    std::vector<int> kept(fresh.size(), -1);
+                    kept[p] = i;
                     item.fixed = joined(groupValues,
                                         {{view.shapeGroupPairs[p].first, admissible[p][idx(i)]}});
-                    std::fill(fresh.begin(), fresh.end(), -1);
-                    fresh[p] = i;
+                    lockSizeClass(admissible, fresh, p, item.fixed, kept);
+                    fresh = kept;
                 }
                 for(std::size_t p = 0; p < fresh.size(); ++p)
                 {
@@ -590,6 +591,48 @@ struct Span
                     }
                 }
                 groupCases.push_back(std::move(item));
+            }
+        }
+    }
+
+    // Adds a size class to a group case that holds one pair_with value of another setting. It
+    // tries the case's own size class first, then the other admissible ones. The first that
+    // builds stays in the case. If none builds, the case keeps the first and does not build.
+    void lockSizeClass(const std::vector<std::vector<int>>& admissible,
+                       const std::vector<int>& fresh,
+                       std::size_t p,
+                       Value& fixed,
+                       std::vector<int>& kept)
+    {
+        const auto pair
+            = std::find_if(view.shapeGroupPairs.begin(),
+                           view.shapeGroupPairs.end(),
+                           [&](const auto& entry) { return entry.first == view.sizeClassAxis; });
+        const auto sc = static_cast<std::size_t>(pair - view.shapeGroupPairs.begin());
+        if(pair == view.shapeGroupPairs.end() || sc == p || admissible[sc].empty())
+        {
+            return;
+        }
+        const int own = std::max(fresh[sc], 0);
+        std::vector<int> order{own};
+        for(int k = 0; k < static_cast<int>(admissible[sc].size()); ++k)
+        {
+            if(k != own)
+            {
+                order.push_back(k);
+            }
+        }
+        const Value without = fixed;
+        fixed = joined(without, {{view.sizeClassAxis, admissible[sc][idx(own)]}});
+        Case c;
+        for(const int k : order)
+        {
+            const Value with = joined(without, {{view.sizeClassAxis, admissible[sc][idx(k)]}});
+            if(builder.buildWithRetries(with, BuildLimits{}, 4, c))
+            {
+                fixed = with;
+                kept[sc] = k == fresh[sc] ? k : -1;
+                return;
             }
         }
     }
@@ -674,9 +717,7 @@ public:
         }
         Span& s = *_spans[_span];
         const bool placed
-            = GROUPS_BEFORE_PAIRS
-                  ? nextValueCase(s, t, out) || nextGroupCase(s, t, out) || nextPairCase(s, t, out)
-                  : nextValueCase(s, t, out) || nextPairCase(s, t, out) || nextGroupCase(s, t, out);
+            = nextValueCase(s, t, out) || nextGroupCase(s, t, out) || nextPairCase(s, t, out);
         if(!placed)
         {
             reportPairs(s, t);
