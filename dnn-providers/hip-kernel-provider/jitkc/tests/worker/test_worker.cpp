@@ -306,7 +306,9 @@ int testFaults()
         {.name = "memory",
          .status = JITKC_STATUS_WORKER_ERROR,
          .failure = JITKC_FAILURE_MEMORY,
-         .diagHas = "out of memory"},
+         // the phase that was growing, the sizes, and the request (kb/policy/memory.md)
+         .diagHas
+         = "ran out of memory under the worker's 1024 MiB cap in phase worker: request (peak RSS"},
         {.name = "llvm-fatal",
          .status = JITKC_STATUS_COMPILE_ERROR,
          .failure = JITKC_FAILURE_LLVM_FATAL,

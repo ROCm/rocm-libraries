@@ -9,6 +9,7 @@
 #include "core/fusion.h"
 #include "core/intrinsics.h"
 #include "core/local_compiler.h"
+#include "core/phase.h"
 
 #include <nlohmann/json.hpp>
 
@@ -304,6 +305,7 @@ Stage compilePrepared(const CompileRequest& req,
         gen = jklGenerator(*req.kernelFile, d.kernelFile);
     }
     const auto tGen = std::chrono::steady_clock::now();
+    setPhase("front end (kernel code builds BIR)");
     const std::string genErr = gen(gc);
     const double genMs
         = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tGen)
@@ -321,6 +323,7 @@ Stage compilePrepared(const CompileRequest& req,
         diag = "kernel code: " + b.error();
         return Stage::GENERATE;
     }
+    setPhase("BIR verify and checks");
     if(const auto e = ir::verify(k); !e.empty())
     {
         diag = "kernel code: " + e;

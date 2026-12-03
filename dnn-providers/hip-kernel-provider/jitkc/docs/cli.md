@@ -154,6 +154,12 @@ names; otherwise the one beside its own executable (the resolved file, also when
 through a symlink), then the one in the installed library directory (`<prefix>/lib/jitkc-worker`), then the one in
 its build tree. `JITKC_WORKER_DEADLINE_MS` and `JITKC_WORKER_MEMORY_MB` change the limits, as for a C API host.
 
+`jitkc` caps its own memory too, for the work it does itself (descriptors, `enumerate`, `hipdnn` catalogs, and
+the front end for `bir`): 16 GiB of address space by default, `--memory-cap-mb N` or `JITKC_MEMORY_CAP_MB=N` to
+change it, 0 for none. A run that reaches the cap prints one JSON result with `"stage": "memory"` and a `memory`
+object (phase, cap, peak RSS, address space, command, descriptor, target, knobs) and exits with code 86. A cap hit
+is a defect to root-cause ([memory policy](../kb/policy/memory.md)).
+
 ## `hipdnn`: hipDNN descriptor files
 
 `jitkc hipdnn` turns a jitkc descriptor into the descriptor files hipDNN's kernel provider loads: the

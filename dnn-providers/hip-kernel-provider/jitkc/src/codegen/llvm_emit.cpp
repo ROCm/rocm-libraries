@@ -4,6 +4,7 @@
 #include "codegen/backend.h"
 #include "codegen/codegen.h"
 #include "core/env.h"
+#include "core/phase.h"
 #include "desc/descriptor.h"
 
 #include <llvm-c/Analysis.h>
@@ -1933,6 +1934,7 @@ static std::string compileGuarded(const ir::Kernel& k,
     std::string diag;
     std::string preOpt;
     auto tPhase = std::chrono::steady_clock::now();
+    setPhase("LLVM IR emission");
     {
         Emitter em(k, ctx, mod);
         diag = em.run();
@@ -1965,6 +1967,7 @@ static std::string compileGuarded(const ir::Kernel& k,
     // the intrinsic-signature errors the upgrade exists to repair are let through to the round trip;
     // the module is verified again after it.
     std::string preVerify;
+    setPhase("LLVM verify and bitcode round trip");
     if(diag.empty())
     {
         char* vmsg = nullptr;
@@ -2043,6 +2046,7 @@ static std::string compileGuarded(const ir::Kernel& k,
         LLVMPassBuilderOptionsRef po = LLVMCreatePassBuilderOptions();
         LLVMPassBuilderOptionsSetSLPVectorization(po, static_cast<LLVMBool>(k.autoVectorize));
         LLVMPassBuilderOptionsSetLoopVectorization(po, static_cast<LLVMBool>(k.autoVectorize));
+        setPhase("LLVM optimization (O3)");
         if(LLVMErrorRef e = LLVMRunPasses(mod, "default<O3>", tm, po))
         {
             diag = "codegen: optimization failed: " + takeError(e);

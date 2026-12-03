@@ -5,6 +5,7 @@
 // and code generation are in generate.cpp (the compiler library).
 #include "core/compiler.h"
 #include "core/fusion.h"
+#include "core/phase.h"
 
 #include <nlohmann/json.hpp>
 
@@ -249,6 +250,7 @@ Stage prepareCompile(const CompileRequest& req,
                      PreparedCompile& p,
                      std::string& diag)
 {
+    setPhase("resolve (knobs, modules, fusion request, key)");
     const desc::Descriptor& d = *req.descriptor;
     if(const auto e = desc::resolveKnobs(d, req.knobs, req.target, p.knobs); !e.empty())
     {

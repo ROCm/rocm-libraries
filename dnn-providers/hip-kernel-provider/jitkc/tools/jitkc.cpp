@@ -36,11 +36,17 @@
 //                   Off by default; AOT (hsaco) UKDs never carry it.
 //   --cache DIR (compile, hipdnn --aot): a disk cache of code object + metadata by content key
 //                (jitkcCompileKey), a jitkc convenience; the C API has no disk cache.
+//   --memory-cap-mb N (every command): this process's memory cap in MiB (default JITKC_MEMORY_CAP_MB, else
+//                16384; 0: none). At the cap the run ends with a JSON result {"stage": "memory", "memory":
+//                {phase, cap, peak RSS, address space, command, descriptor, target, knobs}} and exit code 86.
+//                Compiles run in jitkc-worker under the worker's own cap (JITKC_WORKER_MEMORY_MB, 4 GiB).
 #include "jitkc/jitkc.h"
 
 #include "api_internal.h"
+#include "core/env.h"
 #include "core/local_compiler.h"
 #include "core/modules.h"
+#include "core/phase.h"
 #include "worker/process.h"
 
 #include <nlohmann/json.hpp>
@@ -61,6 +67,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <new>
 #include <set>
 #include <string>
 #include <string_view>
@@ -100,6 +107,7 @@ struct Args
     size_t limit = 100000;
     bool batch = false; // bir --batch
     bool locations = false; // bir --locations
+    std::string memoryCapMb; // --memory-cap-mb N ("" = JITKC_MEMORY_CAP_MB or the default)
 };
 
 int usage()
@@ -114,7 +122,9 @@ int usage()
         "[--depfile F] [--cache DIR]\n"
         "            [--aot-select all|defaults] [--artifact-fields|--no-artifact-fields] "
         "[--manifest F] [--verify|--verify-only]\n"
-        "            [--emit-knobs]\n");
+        "            [--emit-knobs]\n"
+        "       every command: [--memory-cap-mb N] (default JITKC_MEMORY_CAP_MB, else 16384; 0: "
+        "none)\n");
     return 2;
 }
 
@@ -347,7 +357,9 @@ jitkcStatus_t compileCached(jitkcContext_t* ctx,
             return JITKC_STATUS_SUCCESS;
         }
     }
+    jitkc::setPhase("compile (code generation runs in jitkc-worker)");
     const jitkcStatus_t s = jitkcCompile(ctx, k, kn, target, opts, out, d);
+    jitkc::setPhase("compile: results");
     if(s == JITKC_STATUS_SUCCESS && cacheable)
     {
         cacheStore(cacheDir, key.data(), *out);
@@ -2184,6 +2196,147 @@ int runHipdnn(const Args& a,
                    {"manifest", mpath}});
 }
 
+// ---- the jitkc process's own memory cap ----
+// Compiles run in jitkc-worker under the worker's cap; this process caps itself too (descriptor work,
+// enumerate, catalogs, and `bir`, which runs the front end here), so no input takes the host down. When an
+// allocation fails under the cap, the new-handler prints the run's result as JSON (allocation-free, from
+// what was recorded below) and ends the process.
+constexpr uint64_t DEFAULT_MEMORY_CAP_MB = 16384;
+constexpr int EXIT_OUT_OF_MEMORY = 86;
+
+struct OomRecord
+{
+    std::array<char, 32> command{};
+    std::array<char, 2048> descriptor{}; // JSON-escaped
+    std::array<char, 256> target{}; // JSON-escaped
+    std::array<char, 4096> knobs{}; // JSON-escaped
+    uint64_t capMb = 0;
+};
+OomRecord gOom;
+void* gOomReserve = nullptr;
+
+// Copies `src` JSON-escaped into `dst` (truncated to fit).
+template <size_t N>
+void escapeInto(std::array<char, N>& dst, std::string_view src)
+{
+    size_t o = 0;
+    for(const char c : src)
+    {
+        std::array<char, 8> e{};
+        if(c == '"' || c == '\\')
+        {
+            e = {'\\', c};
+        }
+        else if(static_cast<unsigned char>(c) < 0x20)
+        {
+            std::snprintf(e.data(), e.size(), "\\u%04x", static_cast<unsigned>(c));
+        }
+        else
+        {
+            e[0] = c;
+        }
+        const size_t n = std::strlen(e.data());
+        if(o + n + 1 > N)
+        {
+            break;
+        }
+        std::memcpy(dst.data() + o, e.data(), n);
+        o += n;
+    }
+    dst[o] = 0;
+}
+
+[[noreturn]] void outOfMemory()
+{
+    std::free(gOomReserve); // room for the report
+    gOomReserve = nullptr;
+    const unsigned long long rss = jitkc::worker::proc::maxRssKb() >> 10;
+    const unsigned long long as = jitkc::worker::proc::addressSpaceKb() >> 10;
+    const unsigned long long cap = gOom.capMb;
+    const char* phase = jitkc::currentPhase();
+    static std::array<char, 12288> s_out{};
+    const int n = std::snprintf(
+        s_out.data(),
+        s_out.size(),
+        "{\n  \"ok\": false,\n  \"stage\": \"memory\",\n  \"failure\": \"memory\",\n"
+        "  \"diagnostic\": \"out of memory: the jitkc process reached its %llu MiB memory cap in "
+        "phase %s "
+        "(peak RSS %llu MiB, address space %llu MiB) running 'jitkc %s' on %s for %s with knobs "
+        "%s; a defect to "
+        "root-cause (kb/policy/memory.md); --memory-cap-mb N or JITKC_MEMORY_CAP_MB=N changes the "
+        "cap "
+        "(0: none)\",\n"
+        "  \"memory\": {\"process\": \"jitkc\", \"phase\": \"%s\", \"cap_mib\": %llu, "
+        "\"peak_rss_mib\": %llu, \"address_space_mib\": %llu, \"command\": \"%s\", "
+        "\"descriptor\": \"%s\", \"target\": \"%s\", \"knobs\": \"%s\"}\n}\n",
+        cap,
+        phase,
+        rss,
+        as,
+        gOom.command.data(),
+        gOom.descriptor.data(),
+        gOom.target.data(),
+        gOom.knobs.data(),
+        phase,
+        cap,
+        rss,
+        as,
+        gOom.command.data(),
+        gOom.descriptor.data(),
+        gOom.target.data(),
+        gOom.knobs.data());
+    if(n > 0)
+    {
+        std::fwrite(
+            s_out.data(), 1, std::min<size_t>(static_cast<size_t>(n), s_out.size() - 1), stdout);
+        std::fflush(stdout);
+    }
+    jitkc::worker::proc::quickExit(EXIT_OUT_OF_MEMORY);
+}
+
+void oomNewHandler()
+{
+    outOfMemory();
+}
+
+// Applies the cap (--memory-cap-mb, else JITKC_MEMORY_CAP_MB, else 16 GiB; 0: none) and records the run for
+// the report. Returns a diagnostic when the cap cannot be applied.
+std::string capMemory(const std::string& flag,
+                      const std::string& cmd,
+                      const std::string& desc,
+                      const std::string& target,
+                      const std::string& knobs)
+{
+    uint64_t mb = DEFAULT_MEMORY_CAP_MB;
+    const std::string text
+        = !flag.empty() ? flag : jitkc::getEnv("JITKC_MEMORY_CAP_MB").value_or("");
+    if(!text.empty())
+    {
+        char* end = nullptr;
+        mb = std::strtoull(text.c_str(), &end, 10);
+        if(end == nullptr || *end != 0)
+        {
+            return "memory cap: '" + text + "' is not a number of MiB";
+        }
+    }
+    escapeInto(gOom.command, cmd);
+    escapeInto(gOom.descriptor, desc);
+    escapeInto(gOom.target, target);
+    escapeInto(gOom.knobs, knobs);
+    gOom.capMb = mb;
+    if(mb == 0)
+    {
+        return {};
+    }
+    if(const auto e = jitkc::worker::proc::capOwnMemory(mb << 20); !e.empty())
+    {
+        return "memory cap: " + e;
+    }
+    gOomReserve = std::malloc(16u << 20);
+    std::set_new_handler(oomNewHandler);
+    return {};
+}
+
 int runCli(int argc, char** argv)
 {
     if(argc < 3)
@@ -2283,9 +2436,35 @@ int runCli(int argc, char** argv)
         {
             a.emitKnobs = true;
         }
+        else if(s == "--memory-cap-mb")
+        {
+            a.memoryCapMb = next();
+            if(a.memoryCapMb.empty())
+            {
+                a.memoryCapMb = "?";
+            }
+        }
         else
         {
             return usage();
+        }
+    }
+
+    {
+        std::string knobText = a.knobsJson;
+        for(const std::string& kv : a.knobs)
+        {
+            knobText += (knobText.empty() ? "" : " ") + kv;
+        }
+        if(const auto e = capMemory(a.memoryCapMb,
+                                    a.cmd,
+                                    a.desc,
+                                    a.cmd == "hipdnn" ? a.arch : a.target,
+                                    knobText.empty() ? "{}" : knobText);
+           !e.empty())
+        {
+            std::fprintf(stderr, "jitkc: %s\n", e.c_str());
+            return 2;
         }
     }
 
@@ -2325,6 +2504,7 @@ int runCli(int argc, char** argv)
     }
     jitkcKernel_t* k = nullptr;
     jitkcDiag_t* d = nullptr;
+    jitkc::setPhase("load descriptor and kernel file");
     if(const jitkcStatus_t s = jitkcKernelLoadFile(ctx, a.desc.c_str(), &k, &d);
        s != JITKC_STATUS_SUCCESS)
     {
@@ -2357,7 +2537,18 @@ int runCli(int argc, char** argv)
 
     if(a.cmd == "hipdnn")
     {
+        jitkc::setPhase("hipdnn (descriptor files, catalog)");
         return runHipdnn(a, ctx, k, haveInputsReadAt, inputsReadAt);
+    }
+    static const std::map<std::string, const char*> s_phases
+        = {{"check", "check"},
+           {"enumerate", "enumerate"},
+           {"key", "key"},
+           {"bir", "bir (front end in this process)"},
+           {"compile", "compile"}};
+    if(const auto it = s_phases.find(a.cmd); it != s_phases.end())
+    {
+        jitkc::setPhase(it->second);
     }
 
     if(a.cmd == "check")

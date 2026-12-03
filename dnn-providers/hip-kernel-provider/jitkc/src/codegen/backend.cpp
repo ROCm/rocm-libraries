@@ -7,6 +7,7 @@
 #include "codegen/amdgpu_metadata.h"
 #include "codegen/toolchain.h"
 #include "core/env.h"
+#include "core/phase.h"
 #include "desc/descriptor.h"
 
 #include <llvm-c/BitReader.h>
@@ -302,6 +303,7 @@ std::string runBackend(LLVMModuleRef mod,
         LLVMPassBuilderOptionsSetLoopUnrolling(po, 1);
         LLVMPassBuilderOptionsSetLoopInterleaving(po, 1);
         LLVMPassBuilderOptionsSetMergeFunctions(po, 0);
+        setPhase("LLVM backend optimization (O3)");
         if(LLVMErrorRef e = LLVMRunPasses(mod, "default<O3>", tm, po))
         {
             diag = "codegen: backend optimization failed: " + takeError(e);
@@ -310,6 +312,7 @@ std::string runBackend(LLVMModuleRef mod,
     }
     if(diag.empty())
     {
+        setPhase(isa ? "LLVM code generation (ISA text)" : "LLVM code generation");
         LLVMSetTargetMachineAsmVerbosity(tm, 1); // clang -S default (comments as comgr's ISA had)
         LLVMMemoryBufferRef obj = nullptr;
         char* msg = nullptr;
@@ -406,10 +409,12 @@ std::string codegenModule(LLVMModuleRef mod,
 
 std::string linkAndReadMetadata(const std::string& target, Output& out)
 {
+    setPhase("comgr link");
     if(auto e = comgrLink(out.relocatable, target, out.codeObject); !e.empty())
     {
         return e;
     }
+    setPhase("code object metadata");
     if(const auto e = kernelsMetadataJson(out.codeObject, out.metadataJson); !e.empty())
     {
         return "codegen: " + e;

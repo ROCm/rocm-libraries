@@ -342,7 +342,7 @@ For compile failures in or around the worker, `jitkcDiagFailure(d)` gives the fa
 |---|---|
 | `JITKC_FAILURE_CRASH`, `JITKC_FAILURE_ABORT` | The worker died from a signal or exited unexpectedly, or aborted |
 | `JITKC_FAILURE_TIMEOUT` | The compile passed the deadline; the worker was killed |
-| `JITKC_FAILURE_MEMORY` | The worker passed its memory limit |
+| `JITKC_FAILURE_MEMORY` | The worker passed its memory limit. The diagnostic names the phase that was growing, the worker's peak RSS and address space, and the kernel, target and knob vector; a hit is a defect to root-cause ([memory policy](../kb/policy/memory.md)) |
 | `JITKC_FAILURE_LLD`, `JITKC_FAILURE_LLVM_FATAL` | A linker error, or an LLVM fatal error caught in the worker (status `JITKC_STATUS_COMPILE_ERROR`) |
 | `JITKC_FAILURE_PROTOCOL` | A malformed or inconsistent reply from the worker |
 | `JITKC_FAILURE_SPAWN` | No worker could be started |

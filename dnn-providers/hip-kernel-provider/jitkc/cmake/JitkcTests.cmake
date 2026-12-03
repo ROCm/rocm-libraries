@@ -42,6 +42,10 @@ if(Python3_FOUND)
   set_tests_properties(jitkc_llvm_option_isolation PROPERTIES LABELS "nogpu;worker" TIMEOUT 900)
   add_test(NAME jitkc_comgr_environment COMMAND ${_py} ${_B}/tests/robust/comgr_env.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_comgr_environment PROPERTIES LABELS "nogpu;worker" TIMEOUT 900)
+  # The jitkc process's memory cap: a run at the cap ends in a structured diagnostic (kb/policy/memory.md).
+  jitkc_linux_only_test(jitkc_memory_cap "RLIMIT_AS; Windows caps with a Job Object, untested"
+                        ${_py} ${_B}/tests/robust/memory_cap.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_memory_cap PROPERTIES LABELS "nogpu" TIMEOUT 300)
   add_test(NAME jitkc_determinism COMMAND ${_py} ${_B}/tests/robust/determinism.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_determinism PROPERTIES LABELS "nogpu;slow" TIMEOUT 3600)
 

@@ -933,6 +933,49 @@ uint64_t maxRssKb()
     return static_cast<uint64_t>(ru.ru_maxrss); // KiB on Linux
 }
 
+uint64_t addressSpaceKb()
+{
+#if defined(__linux__)
+    // /proc/self/statm: "size resident shared ..." in pages; read without allocating.
+    const int fd = ::open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
+    if(fd < 0)
+    {
+        return 0;
+    }
+    std::array<char, 128> buf{};
+    const ssize_t n = ::read(fd, buf.data(), buf.size() - 1);
+    ::close(fd);
+    if(n <= 0)
+    {
+        return 0;
+    }
+    const unsigned long long pages = std::strtoull(buf.data(), nullptr, 10);
+    return pages * static_cast<uint64_t>(::sysconf(_SC_PAGESIZE)) / 1024;
+#else
+    return 0;
+#endif
+}
+
+std::string capOwnMemory(uint64_t bytes)
+{
+    rlimit cur{};
+    if(::getrlimit(RLIMIT_AS, &cur) != 0)
+    {
+        return std::string("getrlimit: ") + std::strerror(errno);
+    }
+    // The soft limit only, and never above the hard one: a child (a compile worker) may still set its own
+    // cap above this process's, up to the inherited hard limit.
+    const rlim_t cap = (cur.rlim_max != RLIM_INFINITY && cur.rlim_max < bytes)
+                           ? cur.rlim_max
+                           : static_cast<rlim_t>(bytes);
+    const rlimit lim{.rlim_cur = cap, .rlim_max = cur.rlim_max};
+    if(::setrlimit(RLIMIT_AS, &lim) != 0)
+    {
+        return std::string("setrlimit(RLIMIT_AS): ") + std::strerror(errno);
+    }
+    return {};
+}
+
 uint64_t currentPid()
 {
     return static_cast<uint64_t>(::getpid());
@@ -1683,6 +1726,32 @@ uint64_t maxRssKb()
         return 0;
     }
     return static_cast<uint64_t>(pmc.PeakWorkingSetSize / 1024);
+}
+
+uint64_t addressSpaceKb()
+{
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if(!GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc)))
+    {
+        return 0;
+    }
+    return static_cast<uint64_t>(pmc.PagefileUsage / 1024); // private commit
+}
+
+std::string capOwnMemory(uint64_t bytes)
+{
+    // A job of its own with a per-process memory limit (jobs nest: the workers this process starts get
+    // their own job with the worker cap inside it). The handle stays open for the process's lifetime.
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
+    li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    li.ProcessMemoryLimit = static_cast<SIZE_T>(bytes);
+    if(!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof(li))
+       || !AssignProcessToJobObject(job, GetCurrentProcess()))
+    {
+        return lastError("capOwnMemory: job object");
+    }
+    return {};
 }
 
 uint64_t currentPid()

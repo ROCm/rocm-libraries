@@ -34,6 +34,7 @@
 #include "codegen/codegen.h"
 #include "core/compiler.h"
 #include "core/env.h"
+#include "core/phase.h"
 #include "worker/process.h"
 #include "worker/protocol.h"
 
@@ -44,6 +45,7 @@
 #include <llvm-c/Target.h>
 #include <llvm-c/TargetMachine.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -100,14 +102,41 @@ void releaseReserve()
     }
 }
 
-// operator new failed: once, release the reserve and retry (so the reply can still be built);
-// after that, end the process with the code the host reads as out of memory.
+// "in phase <phase> (peak RSS N MiB, address space M MiB)": where the memory went, for the out-of-memory
+// diagnostics. Allocation-free (a new-handler calls it).
+const char* memoryContext()
+{
+    static std::array<char, 256> s_buf{};
+    std::snprintf(s_buf.data(),
+                  s_buf.size(),
+                  "in phase %s (peak RSS %llu MiB, address space %llu MiB)",
+                  jitkc::currentPhase(),
+                  static_cast<unsigned long long>(proc::maxRssKb() >> 10),
+                  static_cast<unsigned long long>(proc::addressSpaceKb() >> 10));
+    return s_buf.data();
+}
+
+// operator new failed: the first time, release the reserve and throw std::bad_alloc, which unwinds to
+// the compile's handler, and the reserve then pays for the reply (its diagnostic names the phase).
+// Again (memory ran out while replying): note the phase on stderr and end the process with the code the
+// host reads as out of memory.
+std::array<char, 256> gOomAt{}; // memoryContext() when operator new first failed
+
 void newHandler()
 {
     if(gReserve != nullptr)
     {
+        std::snprintf(gOomAt.data(), gOomAt.size(), "%s", memoryContext());
         releaseReserve();
-        return;
+        throw std::bad_alloc();
+    }
+    std::array<char, 320> line{};
+    const int n = std::snprintf(
+        line.data(), line.size(), "jitkc-worker: out of memory %s\n", memoryContext());
+    if(n > 0)
+    {
+        std::fwrite(
+            line.data(), 1, std::min<size_t>(static_cast<size_t>(n), line.size() - 1), stderr);
     }
     proc::quickExit(EXIT_OUT_OF_MEMORY);
 }
@@ -164,7 +193,8 @@ void fatalHandler(const char* reason)
                  : std::string("codegen: LLVM rejected the kernel with a fatal error: ")
                        + ((reason != nullptr) ? reason : "unknown")
                        + " (contained in the compile worker; report this input so a BIR check can "
-                         "reject it earlier)";
+                         "reject it earlier) "
+                       + memoryContext();
     r.exiting = 1;
     r.maxRssKb = proc::maxRssKb();
     send(encodeResult(r));
@@ -384,6 +414,7 @@ std::vector<uint8_t> corruptReply(TestFault f, ResultMsg r)
 
 ResultMsg handle(const CompileMsg& m, bool armed)
 {
+    jitkc::setPhase("worker: request");
     ResultMsg r;
     r.id = m.id;
     const auto fault = static_cast<TestFault>(m.testFault);
@@ -440,6 +471,7 @@ ResultMsg handle(const CompileMsg& m, bool armed)
     Stage stage = Stage::INTERNAL;
     std::string key;
     bool badAlloc = false;
+    std::string oomContext; // the phase and sizes when memory ran out
     const auto t0 = Clock::now();
     gInCompile = true;
     gCurrentId = m.id;
@@ -477,6 +509,23 @@ ResultMsg handle(const CompileMsg& m, bool armed)
         exception = e.what();
     }
     gInCompile = false;
+    // Memory ran out (the reserve is spent), whether or not the std::bad_alloc reached this handler (code
+    // inside the compile may have caught it and reported something else).
+    if(gReserveUsed && gOomAt[0] != 0)
+    {
+        badAlloc = true;
+        oomContext = gOomAt.data();
+    }
+    else if(badAlloc)
+    {
+        oomContext = memoryContext();
+    }
+    if(badAlloc)
+    {
+        oomContext
+            += ", compiling kernel " + d.name + " for " + m.target + " with knobs " + m.knobsJson;
+    }
+    jitkc::setPhase("worker: reply");
     r.workerMicros = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t0).count());
     r.key = key;
@@ -487,8 +536,10 @@ ResultMsg handle(const CompileMsg& m, bool armed)
     {
         r.stage = static_cast<uint64_t>(Stage::WORKER);
         r.failure = static_cast<uint64_t>(Failure::MEMORY);
-        r.diag
-            = "compile worker: memory: the compile ran out of memory under the worker's " + capText;
+        r.diag = "compile worker: memory: the compile ran out of memory under the worker's "
+                 + capText + " " + oomContext
+                 + "; a defect to root-cause (kb/policy/memory.md): reproduce this descriptor, "
+                   "target and knob vector and find what grows";
         r.exiting = 1;
     }
     else if(!exception.empty())
