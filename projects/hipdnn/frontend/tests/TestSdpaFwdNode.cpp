@@ -1166,6 +1166,9 @@ TEST(TestSdpaFwdNode, GraphValidateRejectsUntypedSinkInAHalfGraph)
 // type set explicitly, so it validates (hipDNN extension, KNOWN_DIVERGENCES.md).
 TEST(TestSdpaFwdNode, GraphValidateAcceptsASinkTypedInQsDataType)
 {
+#ifndef HIPDNN_ENABLE_SDPA
+    GTEST_SKIP() << "Skipping test, hipDNN built without SDPA enabled";
+#else
     Graph graph;
     graph.set_io_data_type(DataType::HALF)
         .set_intermediate_data_type(DataType::FLOAT)
@@ -1186,6 +1189,7 @@ TEST(TestSdpaFwdNode, GraphValidateAcceptsASinkTypedInQsDataType)
     o->set_uid(5).set_output(true);
     const auto err = graph.validate();
     EXPECT_EQ(err.code, error_code_t::OK) << err.err_msg;
+#endif // HIPDNN_ENABLE_SDPA
 }
 
 TEST(TestSdpaFwdNode, GetNodeTypeReturnsSdpaFwd)
