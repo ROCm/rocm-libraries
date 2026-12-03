@@ -4,7 +4,8 @@
 """Rule R8 of the multi-arch RFC: `rocke.tiling` depends on `rocke.core` only.
 
 Every import of a `rocke.*` module inside `python/rocke/tiling` must resolve into `rocke.core` or
-`rocke.tiling`. Third-party and standard-library imports are not restricted. The modules in
+`rocke.tiling` (and the CPU-only predictor `rocke.analysis.lds`). Third-party and standard-library
+imports are not restricted. The modules in
 `probes/` may also import the HIP runtime, `rocke.helpers.compile`, `rocke.helpers.spec`, and
 `rocke.analysis`: a probe compiles and launches a kernel.
 
@@ -19,7 +20,9 @@ from pathlib import Path
 
 TILING = Path(__file__).resolve().parents[2] / "python" / "rocke" / "tiling"
 
-ALLOWED = ("rocke.core", "rocke.tiling")
+# `rocke.analysis.lds` is the public CPU-only LDS conflict predictor. It imports nothing outside
+# itself, so tiling can use it as an oracle without a cycle.
+ALLOWED = ("rocke.core", "rocke.tiling", "rocke.analysis.lds")
 ALLOWED_IN_PROBES = ALLOWED + (
     "rocke.runtime",
     "rocke.helpers.compile",

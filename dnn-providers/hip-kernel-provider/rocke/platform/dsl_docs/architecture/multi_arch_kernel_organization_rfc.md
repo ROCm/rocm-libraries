@@ -476,7 +476,7 @@ model is `library/tests/test_library_layering.py`. Each test has a
 | **R5** | `tuning/` modules import only `tuning_table` and the standard library. | None |
 | **R6** | `kernels/<family>/` imports no other `kernels/<family2>/`. Shared atoms go to `rocke/tiling/atoms/`. Other shared code goes to `helpers/`. | None |
 | **R7** | An identifier with the segment `atom` or `atoms` must also have the segment `mma`, `mfma`, `wmma`, `copy`, `lds`, `epilogue`, or `schedule`. The segment test ignores `atomic`. | `atoms/` directories, where a class implements the contract in §5 |
-| **R8** | Every `rocke.*` import in `rocke/tiling/` resolves into `rocke.core` or `rocke.tiling`. Third-party and standard-library imports are free. | `rocke/tiling/probes/` can also import `rocke.runtime`, `rocke.helpers.compile`, `rocke.helpers.spec`, and `rocke.analysis`. Known violations: 3 imports of `helpers.mma_io` and 1 of `helpers.magic_division`. Both have C++ twins, so they move to `rocke.core` together with the twins. |
+| **R8** | Every `rocke.*` import in `rocke/tiling/` resolves into `rocke.core`, `rocke.tiling`, or `rocke.analysis.lds` (the CPU-only LDS predictor, which imports nothing outside itself). Third-party and standard-library imports are free. | `rocke/tiling/probes/` can also import `rocke.runtime`, `rocke.helpers.compile`, `rocke.helpers.spec`, and `rocke.analysis`. Known violations: 3 imports of `helpers.mma_io` and 1 of `helpers.magic_division`. Both have C++ twins, so they move to `rocke.core` together with the twins. |
 
 ### 8.1 Compile matrix
 
