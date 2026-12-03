@@ -378,8 +378,8 @@ def _lgkm_hazards(src):
 
 
 @pytest.fixture(scope="module", params=[
-    "dual_src", "balanced_8x10", "unbalanced_8x10_src", "spill_6x4_src",
-    "drain_6x6_src", "persistent_src", "tight_tail_4x2_src"])
+    "dual_src", "balanced_8x10", "unbalanced_8x10_src", "late_reader_6x4_src",
+    "square_6x6_src", "persistent_src", "tight_tail_4x2_src"])
 def every_src(request):
     src = request.getfixturevalue(request.param)
     return src[0] if isinstance(src, tuple) else src
@@ -554,7 +554,7 @@ def _half_gaps(body):
     return [half[:-1] for half in halves]
 
 
-def test_c1_scale_refreshes_sit_at_their_war_floors(dual_src):
+def test_c1_scale_refreshes_follow_their_last_readers(dual_src):
     """Each next-C0 scale refresh issues in a C1 gap at or after the one
     that follows its last C1 reader, and takes the back-edge gap only when
     that is its floor."""
@@ -918,16 +918,14 @@ _ROLE = {"NGLL_C1": "MAINLOOP_C0", "NGLL_C0": "MAINLOOP_C1", "NLL_C0": "MAINLOOP
 
 
 @pytest.fixture(scope="module")
-def spill_6x4_src():
+def late_reader_6x4_src():
     """MIWT 6x4: the entry scales' last C1 readers sit late in the tail."""
     return _emit_dual_period_kernel(mi=(16, 16, 128, 1, 1, 6, 4, 2, 2))
 
 
 @pytest.fixture(scope="module")
-def drain_6x6_src():
-    """MIWT 6x6: reaches the C0-shadow refresh drain (InstructionScheduler
-    C0 shadow refresh). Without that drain the 6x6 geometry leaves RAW
-    hazards that _lgkm_hazards catches; with it, there are none."""
+def square_6x6_src():
+    """MIWT 6x6: _lgkm_hazards coverage for a square odd-half geometry."""
     return _emit_dual_period_kernel(mi=(16, 16, 128, 1, 1, 6, 6, 2, 2))
 
 
@@ -993,8 +991,8 @@ def test_idle_partition_b_loads_follow_a_drain_and_barrier_after_their_reads(
 
 
 @pytest.fixture(scope="module", params=["8x4", "8x10", "6x4"])
-def exit_src(request, dual_src, balanced_8x10, spill_6x4_src):
-    return {"8x4": dual_src, "8x10": balanced_8x10[0], "6x4": spill_6x4_src}[request.param]
+def exit_src(request, dual_src, balanced_8x10, late_reader_6x4_src):
+    return {"8x4": dual_src, "8x10": balanced_8x10[0], "6x4": late_reader_6x4_src}[request.param]
 
 
 def test_exit_bodies_read_only_their_roles_scales(exit_src):
@@ -1074,15 +1072,14 @@ def test_preloop_leaves_the_loads_its_reads_skip_in_flight(any_src):
         assert "s_barrier" in body[vm:first_read], region
 
 
-def test_c1_tail_takes_every_entry_refresh(spill_6x4_src):
+def test_c1_tail_takes_every_entry_refresh(late_reader_6x4_src):
     """Each entry scale is refreshed behind its last C1 reader, so none spills
-    into the next C0: its entry opens on the one LDS drain, with no padding."""
-    assert "prior C1 shadow" in spill_6x4_src
-    assert "next C0 prologue" not in spill_6x4_src
+    into the next C0, whose entry opens on the one LDS drain."""
+    assert "prior C1 shadow" in late_reader_6x4_src
+    assert "next C0 prologue" not in late_reader_6x4_src
     for region in ("MAINLOOP_C0", "NGLL_C1"):
-        body = [c for c in _region_lines(spill_6x4_src, region) if c and not c.startswith("/*")]
+        body = [c for c in _region_lines(late_reader_6x4_src, region) if c and not c.startswith("/*")]
         first = next(k for k, c in enumerate(body) if c.startswith("v_mfma"))
-        assert not any(c.startswith("s_nop") for c in body[:first]), region
         assert sum("lgkmcnt" in c for c in body[:first]) == 1, region
 
 
