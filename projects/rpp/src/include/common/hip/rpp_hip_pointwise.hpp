@@ -33,17 +33,17 @@ SOFTWARE.
 
 namespace rpp {
 
-struct RoiXywh {
-    int x, y, w, h;
-};
-
-// Reads image n's ROI in either format without converting the caller's buffer.
-__device__ __forceinline__ RoiXywh roi_xywh(const RpptROI* roi, int n, RpptRoiType type) {
-    const RpptROI r = roi[n];
+// Image n's ROI {width, height}; kernels read the origin only after the bounds check.
+__device__ __forceinline__ int2 roi_size(const RpptROI* roi, int n, RpptRoiType type) {
+    const RpptROI& r = roi[n];
     if (type == RpptRoiType::LTRB)
-        return {r.ltrbROI.lt.x, r.ltrbROI.lt.y, r.ltrbROI.rb.x - r.ltrbROI.lt.x + 1,
-                r.ltrbROI.rb.y - r.ltrbROI.lt.y + 1};
-    return {r.xywhROI.xy.x, r.xywhROI.xy.y, r.xywhROI.roiWidth, r.xywhROI.roiHeight};
+        return {r.ltrbROI.rb.x - r.ltrbROI.lt.x + 1, r.ltrbROI.rb.y - r.ltrbROI.lt.y + 1};
+    return {r.xywhROI.roiWidth, r.xywhROI.roiHeight};
+}
+
+// Image n's ROI origin; ltrbROI.lt and xywhROI.xy share storage.
+__device__ __forceinline__ int2 roi_origin(const RpptROI* roi, int n) {
+    return {roi[n].xywhROI.xy.x, roi[n].xywhROI.xy.y};
 }
 
 // Applies op to 8 pixels in T's working range: shift in, apply, clamp, shift out.
@@ -65,10 +65,11 @@ __global__ void pointwise_pkd3_hip(T* src, uint2 srcNH, T* dst, uint2 dstNH, con
     const int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
     const int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     const int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
-    const RoiXywh r = roi_xywh(roi, id_z, roiType);
-    if (id_y >= r.h || id_x >= r.w * 3) return;
+    const int2 size = roi_size(roi, id_z, roiType);
+    if (id_y >= size.y || id_x >= size.x * 3) return;
+    const int2 o = roi_origin(roi, id_z);
 
-    const uint srcIdx = id_z * srcNH.x + (id_y + r.y) * srcNH.y + id_x + r.x * 3;
+    const uint srcIdx = id_z * srcNH.x + (id_y + o.y) * srcNH.y + id_x + o.x * 3;
     const uint dstIdx = id_z * dstNH.x + id_y * dstNH.y + id_x;
     d_float8 v;
     rpp_hip_load8_and_unpack_to_float8(src + srcIdx, &v);
@@ -82,10 +83,11 @@ __global__ void pointwise_pln_hip(T* src, uint3 srcNCH, T* dst, uint3 dstNCH, in
     const int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
     const int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     const int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
-    const RoiXywh r = roi_xywh(roi, id_z, roiType);
-    if (id_y >= r.h || id_x >= r.w) return;
+    const int2 size = roi_size(roi, id_z, roiType);
+    if (id_y >= size.y || id_x >= size.x) return;
+    const int2 o = roi_origin(roi, id_z);
 
-    uint srcIdx = id_z * srcNCH.x + (id_y + r.y) * srcNCH.z + id_x + r.x;
+    uint srcIdx = id_z * srcNCH.x + (id_y + o.y) * srcNCH.z + id_x + o.x;
     uint dstIdx = id_z * dstNCH.x + id_y * dstNCH.z + id_x;
     const auto op = makeOp(id_z);
     for (int p = 0; p < planes; p++, srcIdx += srcNCH.y, dstIdx += dstNCH.y) {
@@ -102,10 +104,11 @@ __global__ void pointwise_pkd3_pln3_hip(T* src, uint2 srcNH, T* dst, uint3 dstNC
     const int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
     const int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     const int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
-    const RoiXywh r = roi_xywh(roi, id_z, roiType);
-    if (id_y >= r.h || id_x >= r.w) return;
+    const int2 size = roi_size(roi, id_z, roiType);
+    if (id_y >= size.y || id_x >= size.x) return;
+    const int2 o = roi_origin(roi, id_z);
 
-    const uint srcIdx = id_z * srcNH.x + (id_y + r.y) * srcNH.y + (id_x + r.x) * 3;
+    const uint srcIdx = id_z * srcNH.x + (id_y + o.y) * srcNH.y + (id_x + o.x) * 3;
     const uint dstIdx = id_z * dstNCH.x + id_y * dstNCH.z + id_x;
     const auto op = makeOp(id_z);
     d_float24 v;
@@ -120,10 +123,11 @@ __global__ void pointwise_pln3_pkd3_hip(T* src, uint3 srcNCH, T* dst, uint2 dstN
     const int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
     const int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     const int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
-    const RoiXywh r = roi_xywh(roi, id_z, roiType);
-    if (id_y >= r.h || id_x >= r.w) return;
+    const int2 size = roi_size(roi, id_z, roiType);
+    if (id_y >= size.y || id_x >= size.x) return;
+    const int2 o = roi_origin(roi, id_z);
 
-    const uint srcIdx = id_z * srcNCH.x + (id_y + r.y) * srcNCH.z + id_x + r.x;
+    const uint srcIdx = id_z * srcNCH.x + (id_y + o.y) * srcNCH.z + id_x + o.x;
     const uint dstIdx = id_z * dstNH.x + id_y * dstNH.y + id_x * 3;
     const auto op = makeOp(id_z);
     d_float24 v;
