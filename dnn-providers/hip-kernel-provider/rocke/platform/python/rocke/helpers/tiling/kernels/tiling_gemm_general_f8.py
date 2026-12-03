@@ -20,6 +20,8 @@ The f16 module is not modified. Helpers are imported from it.
 
 from __future__ import annotations
 
+from rocke.tiling.budget import checked_budget
+
 import numpy as np
 
 from .. import (
@@ -39,6 +41,7 @@ from .tiling_gemm_general import (
 )
 
 
+@checked_budget
 def build_dma_gemm_f8(
     M_LEN: int,
     N_LEN: int,

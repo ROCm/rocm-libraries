@@ -16,6 +16,8 @@ gfx942 differences from gfx950:
 
 from __future__ import annotations
 
+from rocke.tiling.budget import checked_budget
+
 from .. import TileMma, Tiling
 
 SLAB_K = 32  # one ds_read_b128 per lane per atom row covers the whole slab
@@ -53,6 +55,7 @@ def _atom_operand_type(f8: bool):
     return VectorType(FP8E4M3, 8) if f8 else VectorType(F16, 4)
 
 
+@checked_budget
 def build_gfx942_gemm(
     M_LEN: int,
     N_LEN: int,
@@ -428,6 +431,7 @@ def build_gfx942_gemm(
     return b.kernel, mma
 
 
+@checked_budget
 def build_gfx942_gemm_k64(
     M_LEN: int,
     N_LEN: int,

@@ -18,6 +18,8 @@ Design:
 
 from __future__ import annotations
 
+from rocke.tiling.budget import checked_budget
+
 import numpy as np
 
 from .. import (
@@ -59,6 +61,7 @@ def _coop_load_desc(tile_free: int, tile_k: int, n_waves: int):
     )
 
 
+@checked_budget
 def build_general_gemm(
     M_LEN: int,
     N_LEN: int,
@@ -387,6 +390,7 @@ def _concat_all(b, pieces):
     return pieces[0]
 
 
+@checked_budget
 def build_dma_gemm(
     M_LEN: int,
     N_LEN: int,
@@ -1438,6 +1442,7 @@ def _write_stamps(b, c_ptr, stamps, tid, cta, offset):
             b.global_store_vN(c_ptr, b.add(base, b.const_i32(8 * n)), pair, 8, align=16)
 
 
+@checked_budget
 def build_plr3_gemm(
     M_LEN: int,
     N_LEN: int,

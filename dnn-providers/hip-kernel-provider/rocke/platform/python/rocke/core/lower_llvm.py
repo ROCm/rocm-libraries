@@ -7799,6 +7799,44 @@ def _lower_kernel_to_llvm_python(
     return lowerer.finalize()
 
 
+@dataclass(frozen=True)
+class SmemPlan:
+    """The LDS pool the lowerer would emit for one kernel.
+
+    `pool_bytes` is the exact size of the single LDS global, after live-interval packing. Allocations that
+    are never read or written take no space. `allocations` lists `(name, bytes, offset)` for the
+    allocations that took space, largest first.
+    """
+
+    pool_bytes: int
+    allocations: Tuple[Tuple[str, int, int], ...]
+
+
+def plan_smem(
+    kernel: KernelDef,
+    *,
+    arch: str,
+    llvm_flavor: Optional[str] = None,
+) -> SmemPlan:
+    """Return the LDS pool the Python lowerer plans for `kernel`, without lowering its body.
+
+    This is the size the backend allocates, so it is the exact quantity to compare with the target's
+    LDS capacity. A plain sum of the `smem_alloc` sizes can differ from it: dead allocations take no
+    space, and allocations with disjoint live ranges share space.
+    """
+    lowerer = _Lowerer(kernel, llvm_flavor=llvm_flavor, arch=arch)
+    lowerer._collect_smem(kernel.body)
+    lowerer._compute_smem_layout()
+    allocations = sorted(
+        (
+            (name.lstrip("@"), size, lowerer._smem_offsets.get(name, 0))
+            for name, size in lowerer._smem_sizes.items()
+        ),
+        key=lambda item: (-item[1], item[0]),
+    )
+    return SmemPlan(lowerer._smem_pool_size, tuple(allocations))
+
+
 def lower_kernel_to_llvm(
     kernel: KernelDef,
     *,
