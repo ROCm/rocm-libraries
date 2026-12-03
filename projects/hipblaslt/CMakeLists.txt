@@ -68,6 +68,10 @@ option(HIPBLASLT_ENABLE_FETCH "Fetch dependencies using fetch content" OFF)
 option(HIPBLASLT_ENABLE_COVERAGE "Build coverage support." OFF)
 option(HIPBLASLT_ENABLE_THEROCK "Build hipBLASLt for TheRock." OFF)
 option(ORIGAMI_ENABLE_NN "Build origami with NN inference support." OFF)
+option(HIPBLASLT_ENABLE_JIT "Build experimental just-in-time (JIT) GEMM solution support." OFF)
+if(HIPBLASLT_ENABLE_JIT AND NOT HIPBLASLT_ENABLE_HOST)
+    message(FATAL_ERROR "HIPBLASLT_ENABLE_JIT requires the host library")
+endif()
 option(HIPBLASLT_VALIDATE_INSTALL "Run post-install per-base layout / .dat integrity checks on the install tree." OFF)
 option(HIPBLASLT_ENABLE_GEMM_A2A_FUSION "Build experimental fused GEMM + all-to-all support." OFF)
 
@@ -1283,9 +1287,11 @@ endif()
 
 # Every DLL/EXE target defined here needs hipblaslt_add_version_resource (above) unless it
 # is not installed to bin/: samples go to libexec/, the Python extension installs under
-# lib/hipblaslt/rocisa, the TensileLite client and test tools are not shipped there, and
-# hipblaslt-c-headers-check is only built.
+# lib/hipblaslt/rocisa, the TensileLite client and test tools are not shipped there,
+# the JIT tests stay in the build tree, and hipblaslt-c-headers-check is only built.
 rocm_libraries_check_version_resources(
     DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    EXCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/clients/samples"
+    EXCLUDE_DIRECTORIES
+        "${CMAKE_CURRENT_SOURCE_DIR}/clients/samples"
+        "${CMAKE_CURRENT_SOURCE_DIR}/clients/tests/jit"
     EXCLUDE _rocisa tensilelite-client cpu-gemm-driver tensilelite-tests hipblaslt-c-headers-check)
