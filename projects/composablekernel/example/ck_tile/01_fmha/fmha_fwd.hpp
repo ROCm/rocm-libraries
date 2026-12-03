@@ -358,6 +358,13 @@ struct fmha_fwd_args
     // the sink; -inf for fully masked rows. Same layout and strides as lse_ptr. Setting it selects
     // the instances that store them (kStoreMaxLogits); fmha_fwd returns -1 if none matches.
     void* max_logits_ptr = nullptr;
+
+    // Batch mode, dense fp16/bf16 qr_tdm* with a sink: the caller packed the GQA heads into
+    // seqlen_q (nhead_q = nhead_k, seqlen_q = R * S for R Q heads per K head). seqlen_q is the
+    // packed length R * S; this is the original (unpacked) Q length S, and a row reads the sink
+    // of its own Q head k * R + row / S. 0: not packed, one sink per head. Nonzero only for
+    // kernels with kPackedGqaSink and S dividing seqlen_q; every other kernel rejects it.
+    ck_tile::index_t sink_pack_seqlen_q = 0;
 };
 
 struct fmha_fwd_pagedkv_args
@@ -877,7 +884,8 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
                                              args.cu_seqlen_k_ptr,
                                              args.sink_ptr,
                                              args.num_head_q_total,
-                                             args.head_start);
+                                             args.head_start,
+                                             args.sink_pack_seqlen_q);
         }
     }();
     if constexpr(FmhaKernel::kStoreMaxLogits)
@@ -912,6 +920,15 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
             FmhaKernel::GridSize(args.batch, args.nhead_q, args.max_seqlen_q, args.hdim_v, false);
         return ck_tile::make_tuple(kargs, grids);
     }
+}
+
+// A nonzero sink_pack_seqlen_q is a layout contract that only kPackedGqaSink kernels read; the
+// others would use sink_ptr[i_nhead] for every packed head.
+template <typename Kernel>
+bool fmha_fwd_packed_gqa_sink_supported(const fmha_fwd_args& a)
+{
+    return Kernel::kPackedGqaSink && a.sink_pack_seqlen_q > 0 &&
+           a.seqlen_q % a.sink_pack_seqlen_q == 0;
 }
 
 // Batch-mode decode GQA whose query heads fold into one tile of query rows per KV head.

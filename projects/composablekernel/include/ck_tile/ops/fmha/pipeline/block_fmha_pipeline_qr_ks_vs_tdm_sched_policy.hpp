@@ -422,18 +422,21 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr bool UseCountdownLoop()
     {
-        return Geometry::kHeadDimQK == 128 && !Problem::FmhaMask::IsMasking && !Problem::kHasSink &&
+        // A dense sink has no sink prefix (num_sink_loop == 0), so it counts down like no sink.
+        return Geometry::kHeadDimQK == 128 && !Problem::FmhaMask::IsMasking &&
                Problem::BiasEnum == BlockAttentionBiasEnum::NO_BIAS;
     }
 
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr bool DeferTensorReady()
     {
-        // Defer the V tensor wait only for the supported geometry and problem cases.
+        // Defer the V tensor wait only for the supported geometry and problem cases; only a sink
+        // prefix (sink with a mask) reorders the KV tiles.
         return (Geometry::kHeadDimQK == 128 ||
                 (std::is_same_v<Geometry, FmhaTdmSchedBf16D192N64Geometry> &&
                  !Problem::FmhaMask::IsMasking)) &&
-               !Problem::kHasSink && Problem::BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
+               !(Problem::kHasSink && Problem::FmhaMask::IsMasking) &&
+               Problem::BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
                Problem::BlockFmhaShape::Gemm0BlockWarps::at(number<1>{}) == 1;
     }
 
