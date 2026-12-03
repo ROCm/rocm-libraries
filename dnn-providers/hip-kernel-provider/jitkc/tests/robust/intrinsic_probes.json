@@ -308,6 +308,10 @@
   "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.mfma.f32.16x16x1f32', 'vec<f32,16>', jitkc.thread_id(0):cast('f32'), jitkc.thread_id(0):cast('f32'), jitkc.splat(jitkc.thread_id(0):cast('f32'), 16), 0, 0, 0) c:bitcast('ptr<f32,global>'):store(0, r)"
  },
  {
+  "name": "mfma.f32.16x16x2bf16",
+  "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.mfma.f32.16x16x2bf16', 'vec<f32,16>', jitkc.splat(jitkc.thread_id(0):cast('i16'), 2), jitkc.splat(jitkc.thread_id(0):cast('i16'), 2), jitkc.splat(jitkc.thread_id(0):cast('f32'), 16), 0, 0, 0) c:bitcast('ptr<f32,global>'):store(0, r)"
+ },
+ {
   "name": "mfma.f32.16x16x32.bf16",
   "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.mfma.f32.16x16x32.bf16', 'vec<f32,4>', jitkc.splat(jitkc.thread_id(0):cast('bf16'), 8), jitkc.splat(jitkc.thread_id(0):cast('bf16'), 8), jitkc.splat(jitkc.thread_id(0):cast('f32'), 4), 0, 0, 0) c:bitcast('ptr<f32,global>'):store(0, r)"
  },
@@ -348,6 +352,10 @@
   "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.mfma.f32.16x16x8.xf32', 'vec<f32,4>', jitkc.splat(jitkc.thread_id(0):cast('f32'), 2), jitkc.splat(jitkc.thread_id(0):cast('f32'), 2), jitkc.splat(jitkc.thread_id(0):cast('f32'), 4), 0, 0, 0) c:bitcast('ptr<f32,global>'):store(0, r)"
  },
  {
+  "name": "mfma.f32.16x16x8bf16",
+  "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.mfma.f32.16x16x8bf16', 'vec<f32,4>', jitkc.splat(jitkc.thread_id(0):cast('i16'), 2), jitkc.splat(jitkc.thread_id(0):cast('i16'), 2), jitkc.splat(jitkc.thread_id(0):cast('f32'), 4), 0, 0, 0) c:bitcast('ptr<f32,global>'):store(0, r)"
+ },
+ {
   "name": "mfma.f32.32x32x16.bf16",
   "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.mfma.f32.32x32x16.bf16', 'vec<f32,16>', jitkc.splat(jitkc.thread_id(0):cast('bf16'), 8), jitkc.splat(jitkc.thread_id(0):cast('bf16'), 8), jitkc.splat(jitkc.thread_id(0):cast('f32'), 16), 0, 0, 0) c:bitcast('ptr<f32,global>'):store(0, r)"
  },
@@ -376,12 +384,20 @@
   "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.mfma.f32.32x32x1f32', 'vec<f32,32>', jitkc.thread_id(0):cast('f32'), jitkc.thread_id(0):cast('f32'), jitkc.splat(jitkc.thread_id(0):cast('f32'), 32), 0, 0, 0) c:bitcast('ptr<f32,global>'):store(0, r)"
  },
  {
+  "name": "mfma.f32.32x32x2bf16",
+  "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.mfma.f32.32x32x2bf16', 'vec<f32,32>', jitkc.splat(jitkc.thread_id(0):cast('i16'), 2), jitkc.splat(jitkc.thread_id(0):cast('i16'), 2), jitkc.splat(jitkc.thread_id(0):cast('f32'), 32), 0, 0, 0) c:bitcast('ptr<f32,global>'):store(0, r)"
+ },
+ {
   "name": "mfma.f32.32x32x2f32",
   "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.mfma.f32.32x32x2f32', 'vec<f32,16>', jitkc.thread_id(0):cast('f32'), jitkc.thread_id(0):cast('f32'), jitkc.splat(jitkc.thread_id(0):cast('f32'), 16), 0, 0, 0) c:bitcast('ptr<f32,global>'):store(0, r)"
  },
  {
   "name": "mfma.f32.32x32x4.xf32",
   "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.mfma.f32.32x32x4.xf32', 'vec<f32,16>', jitkc.splat(jitkc.thread_id(0):cast('f32'), 2), jitkc.splat(jitkc.thread_id(0):cast('f32'), 2), jitkc.splat(jitkc.thread_id(0):cast('f32'), 16), 0, 0, 0) c:bitcast('ptr<f32,global>'):store(0, r)"
+ },
+ {
+  "name": "mfma.f32.32x32x4bf16",
+  "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.mfma.f32.32x32x4bf16', 'vec<f32,16>', jitkc.splat(jitkc.thread_id(0):cast('i16'), 2), jitkc.splat(jitkc.thread_id(0):cast('i16'), 2), jitkc.splat(jitkc.thread_id(0):cast('f32'), 16), 0, 0, 0) c:bitcast('ptr<f32,global>'):store(0, r)"
  },
  {
   "name": "mfma.f32.32x32x4bf16.1k",
@@ -402,6 +418,10 @@
  {
   "name": "mfma.f32.4x4x1f32",
   "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.mfma.f32.4x4x1f32', 'vec<f32,4>', jitkc.thread_id(0):cast('f32'), jitkc.thread_id(0):cast('f32'), jitkc.splat(jitkc.thread_id(0):cast('f32'), 4), 0, 0, 0) c:bitcast('ptr<f32,global>'):store(0, r)"
+ },
+ {
+  "name": "mfma.f32.4x4x2bf16",
+  "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.mfma.f32.4x4x2bf16', 'vec<f32,4>', jitkc.splat(jitkc.thread_id(0):cast('i16'), 2), jitkc.splat(jitkc.thread_id(0):cast('i16'), 2), jitkc.splat(jitkc.thread_id(0):cast('f32'), 4), 0, 0, 0) c:bitcast('ptr<f32,global>'):store(0, r)"
  },
  {
   "name": "mfma.f32.4x4x4bf16.1k",
@@ -428,6 +448,10 @@
   "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.mfma.i32.16x16x32.i8', 'vec<i32,4>', jitkc.thread_id(0):cast('i64'), jitkc.thread_id(0):cast('i64'), jitkc.splat(jitkc.thread_id(0), 4), 0, 0, 0) c:bitcast('ptr<i32,global>'):store(0, r)"
  },
  {
+  "name": "mfma.i32.16x16x4i8",
+  "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.mfma.i32.16x16x4i8', 'vec<i32,16>', jitkc.thread_id(0), jitkc.thread_id(0), jitkc.splat(jitkc.thread_id(0), 16), 0, 0, 0) c:bitcast('ptr<i32,global>'):store(0, r)"
+ },
+ {
   "name": "mfma.i32.16x16x64.i8",
   "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.mfma.i32.16x16x64.i8', 'vec<i32,4>', jitkc.splat(jitkc.thread_id(0), 4), jitkc.splat(jitkc.thread_id(0), 4), jitkc.splat(jitkc.thread_id(0), 4), 0, 0, 0) c:bitcast('ptr<i32,global>'):store(0, r)"
  },
@@ -440,8 +464,16 @@
   "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.mfma.i32.32x32x32.i8', 'vec<i32,16>', jitkc.splat(jitkc.thread_id(0), 4), jitkc.splat(jitkc.thread_id(0), 4), jitkc.splat(jitkc.thread_id(0), 16), 0, 0, 0) c:bitcast('ptr<i32,global>'):store(0, r)"
  },
  {
+  "name": "mfma.i32.32x32x4i8",
+  "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.mfma.i32.32x32x4i8', 'vec<i32,32>', jitkc.thread_id(0), jitkc.thread_id(0), jitkc.splat(jitkc.thread_id(0), 32), 0, 0, 0) c:bitcast('ptr<i32,global>'):store(0, r)"
+ },
+ {
   "name": "mfma.i32.32x32x8i8",
   "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.mfma.i32.32x32x8i8', 'vec<i32,16>', jitkc.thread_id(0), jitkc.thread_id(0), jitkc.splat(jitkc.thread_id(0), 16), 0, 0, 0) c:bitcast('ptr<i32,global>'):store(0, r)"
+ },
+ {
+  "name": "mfma.i32.4x4x4i8",
+  "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.mfma.i32.4x4x4i8', 'vec<i32,4>', jitkc.thread_id(0), jitkc.thread_id(0), jitkc.splat(jitkc.thread_id(0), 4), 0, 0, 0) c:bitcast('ptr<i32,global>'):store(0, r)"
  },
  {
   "name": "mfma.scale.f32.16x16x128.f8f6f4.v8i32.v8i32",
