@@ -1719,15 +1719,20 @@ namespace
                       desc, HIPBLASLT_MATMUL_DESC_BIAS_POINTER, &bias, sizeof(bias)),
                   HIPBLAS_STATUS_SUCCESS);
         // Rank rejects bias before the architecture gate, so a routed problem
-        // comes back invalid. gfx1250 forces rocRoller off, and
-        // HIPBLASLT_USE_ROCROLLER other than 1 does the same: the ranker is
-        // not called, and the heuristic reports no algorithm.
+        // comes back invalid. The Windows library stubs the ranker, gfx1250
+        // forces rocRoller off, and HIPBLASLT_USE_ROCROLLER other than 1 does
+        // the same: the ranker is not called, and the heuristic reports no
+        // algorithm.
         const hipblasStatus_t biasStatus = hipblasLtMatmulAlgoGetHeuristic(
             handle, desc, la, lb, lcd, lcd, pref, 1, &result, &count);
-        const char*        rocRollerEnv = std::getenv("HIPBLASLT_USE_ROCROLLER");
-        const std::string  arch(props.gcnArchName);
-        const bool         routed = arch.find("gfx1250") == std::string::npos
+        const char*       rocRollerEnv = std::getenv("HIPBLASLT_USE_ROCROLLER");
+        const std::string arch(props.gcnArchName);
+#ifdef _WIN32
+        const bool routed = false;
+#else
+        const bool routed = arch.find("gfx1250") == std::string::npos
                             && !(rocRollerEnv != nullptr && rocRollerEnv[0] != '1');
+#endif
         EXPECT_EQ(biasStatus,
                   routed ? HIPBLAS_STATUS_INVALID_VALUE : HIPBLAS_STATUS_SUCCESS);
 
