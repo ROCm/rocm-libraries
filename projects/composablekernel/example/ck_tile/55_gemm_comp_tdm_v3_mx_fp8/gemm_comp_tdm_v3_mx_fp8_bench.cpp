@@ -154,7 +154,11 @@ struct StreamKPartitioner : SplitKCoopPartitioner<Base, CData>
     {
         ck_tile::index_t i_m, i_n, it0, it1, piece, pieces;
     };
+#if defined(CK_EX55_SK_MAXSEG)
+    static constexpr ck_tile::index_t kMaxSegments = CK_EX55_SK_MAXSEG; // per cluster
+#else
     static constexpr ck_tile::index_t kMaxSegments = 3; // per cluster
+#endif
     // Cluster c of C: its range [a, b) of the flattened (group, K tile) space, cut at group
     // boundaries into segments; segment s's tile is the group's tile at (wm, wn).
     CK_TILE_HOST_DEVICE static void Range(ck_tile::index_t M,
@@ -214,27 +218,42 @@ struct StreamKPartitioner : SplitKCoopPartitioner<Base, CData>
         w.i_n    = ((g % gn) * CN + wn) * Base::NPerBlock;
         return w;
     }
+    // The range a hardware cluster takes. Clusters are dispatched in order, so with C a multiple
+    // of the group count G, cluster L takes range (L mod G) x (C / G) + L / G: the clusters that
+    // run together cover all groups at the same K position and share their A and B reads in L2,
+    // as split-K's grid does. Otherwise the ranges go in order.
+    CK_TILE_HOST_DEVICE static ck_tile::index_t
+    RangeOf(ck_tile::index_t M, ck_tile::index_t N, ck_tile::index_t L, ck_tile::index_t C)
+    {
+        const ck_tile::index_t G = ck_tile::integer_divide_ceil(M, Base::MPerBlock) / CM *
+                                   (ck_tile::integer_divide_ceil(N, Base::NPerBlock) / CN);
+        return C % G == 0 ? (L % G) * (C / G) + L / G : L;
+    }
     // grid: x = CM, y = CN x clusters (one cluster per CN rows of the grid)
     template <typename KernelArgs>
     CK_TILE_DEVICE static ck_tile::index_t GetStreamKNumSegments(const KernelArgs& kargs)
     {
-        return NumSegments(kargs.M,
-                           kargs.N,
-                           kargs.K,
-                           ck_tile::amd_wave_read_first_lane(blockIdx.y / CN),
-                           ck_tile::amd_wave_read_first_lane(gridDim.y / CN));
+        const ck_tile::index_t C = ck_tile::amd_wave_read_first_lane(gridDim.y / CN);
+        return NumSegments(
+            kargs.M,
+            kargs.N,
+            kargs.K,
+            RangeOf(kargs.M, kargs.N, ck_tile::amd_wave_read_first_lane(blockIdx.y / CN), C),
+            C);
     }
     template <typename KernelArgs>
     CK_TILE_DEVICE static Work GetStreamKSegment(const KernelArgs& kargs, ck_tile::index_t s)
     {
-        return MakeSegment(kargs.M,
-                           kargs.N,
-                           kargs.K,
-                           ck_tile::amd_wave_read_first_lane(blockIdx.y / CN),
-                           ck_tile::amd_wave_read_first_lane(gridDim.y / CN),
-                           s,
-                           blockIdx.x % CM,
-                           blockIdx.y % CN);
+        const ck_tile::index_t C = ck_tile::amd_wave_read_first_lane(gridDim.y / CN);
+        return MakeSegment(
+            kargs.M,
+            kargs.N,
+            kargs.K,
+            RangeOf(kargs.M, kargs.N, ck_tile::amd_wave_read_first_lane(blockIdx.y / CN), C),
+            C,
+            s,
+            blockIdx.x % CM,
+            blockIdx.y % CN);
     }
     // counters after kMaxPieces workspace slices (kargs.k_batch is 1 for Stream-K)
     template <typename KernelArgs>
