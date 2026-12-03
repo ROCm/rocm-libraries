@@ -507,17 +507,21 @@ is backwards, and `evaluate` fails instead of printing a plausible small number.
 | `split` | method, unit, seed, fraction, train/eval problem counts, and the evaluated problem keys |
 | `slice` | that `V(p)` is what the sweep measured rather than every applicable configuration, so `v*(p)` is a lower bound (§11.1) |
 | `exclusions` | counts by reason, plus the policy that produced them |
-| `metrics` | `problems_scored`, `top1_regret` (mean/p50/p95/max), `regret_tail`, `topk_recall` (`strict`/`tie_aware`/`trivial`), `per_regime`, `per_regime_status`, and `references` |
-| `metrics.references` | §11.4's `oracle`, `static_order` and `random`, each carrying the same `top1_regret`/`regret_tail`/`topk_recall`/`per_regime` block plus a note on how it was derived |
+| `metrics` | `problems_scored`, `top1_regret` (mean/p50/p95/max), `regret_tail`, `topk_recall` (`strict`/`tie_aware`/`trivial`), `per_regime`, `per_regime_status`, `per_source`, `per_source_status`, and `references` |
+| `metrics.references` | §11.4's `oracle`, `static_order` and `random`, each carrying the same `top1_regret`/`regret_tail`/`topk_recall`/`per_regime`/`per_source` block plus a note on how it was derived |
 | `ties` | tolerance, sigma, whether the noise band applied, and the policy |
 | `model` | artifact, features, what it was trained on, how many rows |
 | `holdout_integrity` | `held_out`, `COMPROMISED`, or `unknown`, with the reason; `generate --recall` records `recall` |
 | `not_implemented` | the parts of §11.2/§11.3/§11.4 this command does not compute |
 | `warnings` | every loud condition, in the order printed |
-| `per_problem` | with `--include-per-problem`: key, regime, candidate count, oracle, pick, regret, ranks |
+| `per_problem` | with `--include-per-problem`: key, regime, source, candidate count, oracle, pick, regret, ranks |
 
 `per_regime` is `null` when the corpus has no regime column, and `per_regime_status`
 says so — an absent metric someone expected is worse than a stated gap.
+
+`per_source` is the same table keyed by the graph's source (`model`, `kernel`, `sweep`) from
+the `regime.source` column, so accuracy on model-sourced shapes reads apart from synthetic
+sweeps; it is `null`, with `per_source_status` saying why, when the rows carry no source.
 
 `not_implemented` names what is missing rather than leaving a reader to infer it:
 §11.2's regime-weighted aggregates (nothing declares weights yet), its calibration
@@ -1315,9 +1319,11 @@ history. `superseded_rows` and `excluded_rows` (per reason) in the generation ma
 what training set aside. A run measuring `--graphs` keeps everything it measured in
 `measurements.json`; its corpus files hold what training read.
 
-A collected row carries its regime (`regime`, `regime.<facet>`, `regime.operation`) from the
-`manifest.csv` `hipdnn_corpus_gen` wrote beside the graphs. These are envelope columns, never
-features.
+A collected row carries its regime (`regime`, `regime.<facet>`, `regime.operation`) and its
+graph's source (`regime.source`: `model`, `kernel` or `sweep`) from the `manifest.csv`
+`hipdnn_corpus_gen` wrote beside the graphs. These are envelope columns, never features; the
+source is not named `source` because the dataset store keeps that column for a contribution's
+metric.
 
 ### `size`: how many more shapes, and from which regimes
 
