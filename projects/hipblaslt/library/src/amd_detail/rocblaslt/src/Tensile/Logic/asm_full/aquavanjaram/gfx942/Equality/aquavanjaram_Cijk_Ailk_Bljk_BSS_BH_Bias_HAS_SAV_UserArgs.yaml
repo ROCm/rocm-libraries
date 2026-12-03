@@ -281,8 +281,7 @@ Solutions:
   GuaranteeNoPartialB: true
   GuaranteeNoPartialMetadata: true
   ISA: [9, 4, 2]
-  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: true,
-    UseUniversalArgs: true}
+  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: true, UseUniversalArgs: true}
   Kernel: true
   LSCA: 256
   LSCB: 32
@@ -444,8 +443,7 @@ Solutions:
   GuaranteeNoPartialB: true
   GuaranteeNoPartialMetadata: true
   ISA: [9, 4, 2]
-  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: true,
-    UseUniversalArgs: true}
+  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: true, UseUniversalArgs: true}
   Kernel: true
   LSCA: 64
   LSCB: 128
@@ -580,11 +578,11 @@ Solutions:
   tailLoopOptB: true
 IndexOrder: [2, 3, 0, 1]
 ExactLogic:
-- - [2048, 16384, 16, 64]
-  - [0, 0.0]
 - - [64, 10240, 128, 2048]
   - [1, 0.0]
 - - [2048, 10240, 128, 64]
+  - [0, 0.0]
+- - [2048, 16384, 16, 64]
   - [0, 0.0]
 RangeLogic: null
 TileSelectionIndices: null
