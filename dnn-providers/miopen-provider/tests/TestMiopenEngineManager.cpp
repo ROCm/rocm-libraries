@@ -6,14 +6,18 @@
 #include <memory>
 #include <set>
 
+#include <hipdnn_data_sdk/utilities/EngineNames.hpp>
+#include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_plugin_sdk/EngineManager.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
+#include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/MockEngineConfig.hpp>
 #include <hipdnn_test_sdk/utilities/MockGraph.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "HipdnnMiopenContext.hpp"
 #include "HipdnnMiopenHandle.hpp"
+#include "MiopenContainer.hpp"
 #include "mocks/MockEngine.hpp"
 #include "mocks/MockHipdnnMiopenContext.hpp"
 
@@ -242,4 +246,31 @@ TEST(TestMiopenEngineManager, InitializeExecutionContextThrowsOnInvalidEngineId)
     EXPECT_THROW(
         manager.initializeExecutionContext(dummyHandle, mockGraph, mockEngineConfig, execCtx),
         hipdnn_plugin_sdk::HipdnnPluginException);
+}
+
+TEST(TestGpuMiopenContainer, DefaultAndDeterministicEnginesAcceptRMSNormFwd)
+{
+    SKIP_IF_NO_DEVICES();
+
+    using hipdnn_data_sdk::utilities::MIOPEN_ENGINE_DETERMINISTIC_ID;
+    using hipdnn_data_sdk::utilities::MIOPEN_ENGINE_ID;
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    using hipdnn_flatbuffers_sdk::data_objects::NormFwdPhase;
+    using hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper;
+
+    MiopenContainer container;
+    HipdnnMiopenHandle handle;
+    const RMSNormFwdGraphSpec inference;
+    RMSNormFwdGraphSpec training;
+    training.phase = NormFwdPhase::TRAINING;
+    training.invRms = RMSNormTensorSpec{5, DataType::FLOAT, {2, 1, 1, 1}};
+
+    for(const auto& spec : {inference, training})
+    {
+        const auto builder = createRMSNormFwdGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        const auto ids = container.getEngineManager().getApplicableEngineIds(handle, graph);
+        EXPECT_THAT(ids, ::testing::Contains(MIOPEN_ENGINE_ID));
+        EXPECT_THAT(ids, ::testing::Contains(MIOPEN_ENGINE_DETERMINISTIC_ID));
+    }
 }
