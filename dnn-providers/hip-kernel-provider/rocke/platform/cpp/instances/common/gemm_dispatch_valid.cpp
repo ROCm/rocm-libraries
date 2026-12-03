@@ -8,6 +8,7 @@
  * dispatch/gemm/support.py (the dispatcher's support predicates).
  */
 #include "gemm_dispatch_internal.h"
+#include "gemm_universal_rules.h"
 
 #include <algorithm>
 #include <map>
@@ -114,67 +115,6 @@ void universal_lds_bytes(const UGemm& s,
     *ab_out = ab;
     *c_out = c;
 }
-
-namespace
-{
-
-/* gemm_universal.lds_swizzle_params */
-void lds_swizzle_params(int64_t a_per_lane,
-                        int64_t b_per_lane,
-                        int64_t block_k,
-                        int64_t swz_vec,
-                        int64_t* R,
-                        int64_t* W,
-                        int64_t* L)
-{
-    int64_t elem = a_per_lane == b_per_lane ? std::max(a_per_lane, swz_vec) : 0;
-    int64_t slots = (elem && block_k % elem == 0) ? block_k / elem : 0;
-    int64_t al = 0, aw = 0;
-    bool okl = ilog2_exact(elem, &al);
-    bool okw = ilog2_exact(slots, &aw);
-    if(okl && okw)
-    {
-        *R = 0;
-        *W = aw;
-        *L = al;
-        return;
-    }
-    *R = 3;
-    *W = 1;
-    *L = 4;
-}
-
-/* gemm_universal._spec_swizzle_params: lds_swizzle_params with the trait
- * overrides lds_swizzle_r and lds_swizzle_l (W = log2(tile_k >> L)). The
- * granule covers the LDS store vector (gemm_universal._lds_swizzle_vec): the
- * load vector with lds_swizzle, except on the register-staged prefetch body
- * (vgpr_prefetch without DTL), which keeps the fragment granule. */
-void spec_swizzle_params(
-    const UGemm& spec, int64_t a_per_lane, int64_t b_per_lane, int64_t* R, int64_t* W, int64_t* L)
-{
-    const Trait& tr = spec.trait;
-    const Tile& t = spec.tile;
-    int64_t block_k = t.tile_k;
-    int64_t swz_vec = 0;
-    if(tr.lds_swizzle && !(tr.vgpr_prefetch && !tr.direct_to_lds))
-    {
-        if(!choose_load_vec(t.tile_m, t.tile_n, t.tile_k, spec.block_size, &swz_vec))
-            swz_vec = 0; /* no legal load vector: the gate rejects the spec elsewhere */
-    }
-    lds_swizzle_params(a_per_lane, b_per_lane, block_k, swz_vec, R, W, L);
-    if(tr.lds_swizzle_r >= 0)
-        *R = tr.lds_swizzle_r;
-    if(tr.lds_swizzle_l >= 0)
-    {
-        *L = tr.lds_swizzle_l;
-        int64_t w = 0;
-        if(!ilog2_exact(block_k >> *L, &w))
-            w = 0;
-        *W = w;
-    }
-}
-
-} // namespace
 
 /* ------------------------------------------------------------- gemm_mn_operand */
 
@@ -362,31 +302,38 @@ std::string vp_mn_error(
     const Tile& t = s.tile;
     const Trait& tr = s.trait;
     if(kv != 2 && kv != 4 && kv != 8)
-        return why0 + ": vp_mn_kv must be 2 / 4 / 8";
+        return why0 + ": vp_mn_kv must be 2 / 4 / 8 (got " + std::to_string(kv) + ")";
     if(v != 2 && v != 4 && v != 8)
-        return why0 + ": vp_mn_kv needs mn_vec 2 / 4 / 8";
+        return why0 + ": vp_mn_kv needs mn_vec 2 / 4 / 8 (whole-dword loads; got "
+               + std::to_string(v) + ")";
     if(tr.vp_mn_order < 0 || tr.vp_mn_order > 3)
-        return why0 + ": vp_mn_order must be 0..3";
+        return why0 + ": vp_mn_order must be 0..3 (got " + std::to_string(tr.vp_mn_order) + ")";
     if(tr.vp_mn_worder < 0 || tr.vp_mn_worder > 3)
-        return why0 + ": vp_mn_worder must be 0..3";
+        return why0 + ": vp_mn_worder must be 0..3 (got " + std::to_string(tr.vp_mn_worder) + ")";
     if(tr.vp_mn_pipe != 0 && tr.vp_mn_pipe != 1)
-        return why0 + ": vp_mn_pipe must be 0 / 1";
+        return why0 + ": vp_mn_pipe must be 0 / 1 (got " + std::to_string(tr.vp_mn_pipe) + ")";
     if(tr.vp_mn_wrap != 0 && tr.vp_mn_wrap != 1)
-        return why0 + ": vp_mn_wrap must be 0 / 1";
+        return why0 + ": vp_mn_wrap must be 0 / 1 (got " + std::to_string(tr.vp_mn_wrap) + ")";
     bool mns[2] = {a_mn, b_mn};
     int64_t tiles[2] = {t.tile_m, t.tile_n};
+    const char* nms[2] = {"A", "B"};
     for(int i = 0; i < 2; ++i)
     {
         if(!mns[i])
             continue;
         int64_t tile_mn = tiles[i];
+        std::string blk = why0 + ": " + nms[i] + " tile " + std::to_string(tile_mn) + "x"
+                          + std::to_string(t.tile_k) + " is not a whole number of "
+                          + std::to_string(kv) + "x" + std::to_string(v) + " micro-blocks";
         if(tile_mn % v || t.tile_k % kv)
-            return why0 + ": tile is not a whole number of micro-blocks";
+            return blk;
         if(((tile_mn / v) * (t.tile_k / kv)) % s.block_size && !tr.vp_mn_wrap)
-            return why0 + ": tile is not a whole number of micro-blocks per thread";
+            return blk + " per thread (" + std::to_string(s.block_size) + " threads)";
         int64_t q = tr.vp_mn_order == 2 ? 4 : (tr.vp_mn_order == 3 ? 2 : 1);
         if((tile_mn / v) % q)
-            return why0 + ": vp_mn_order groups";
+            return why0 + ": vp_mn_order " + std::to_string(tr.vp_mn_order) + " groups "
+                   + std::to_string(q) + " M / N blocks; " + nms[i] + " has "
+                   + std::to_string(tile_mn / v);
     }
     return "";
 }
@@ -402,7 +349,9 @@ std::string mn_generic_error(
     if(s.data.dtype_a != "fp16" && s.data.dtype_a != "bf16")
         return why0 + ": 16-bit A/B only";
     if(tr.direct_to_lds)
-        return why0 + ": direct_to_lds without the alias-scoped ring is K-contiguous-only";
+        return why0
+               + ": direct_to_lds without the alias-scoped ring (dtl_stages >= 2) is "
+                 "K-contiguous-only";
     if(tr.preshuffle_b)
         return why0 + ": preshuffle_b is K-contiguous-only";
     if(tr.streamk)
@@ -413,7 +362,7 @@ std::string mn_generic_error(
         return why0 + ": vgpr_prefetch without vp_mn_kv is K-contiguous-only";
     int64_t v = tr.mn_vec;
     if(v != 1 && v != 2 && v != 4 && v != 8)
-        return why0 + ": mn_vec must be 1 / 2 / 4 / 8";
+        return why0 + ": mn_vec must be 1 / 2 / 4 / 8 (got " + std::to_string(v) + ")";
     if(tr.vp_mn_kv)
         return vp_mn_error(s, a_mn, b_mn, why0, v, tr.vp_mn_kv);
     bool mns[2] = {a_mn, b_mn};
@@ -424,7 +373,9 @@ std::string mn_generic_error(
             continue;
         int64_t tile_mn = tiles[i];
         if(tile_mn % v || s.block_size == 0 || (tile_mn * t.tile_k / v) % s.block_size)
-            return why0 + ": tile is not a whole number of loads per thread";
+            return why0 + ": " + (i == 0 ? "A" : "B") + " tile " + std::to_string(tile_mn) + "x"
+                   + std::to_string(t.tile_k) + " is not a whole number of " + std::to_string(v)
+                   + "-element loads per thread (" + std::to_string(s.block_size) + " threads)";
     }
     return "";
 }
@@ -449,18 +400,22 @@ std::string mn_layout_error(const UGemm& s, const std::string& arch, bool a_sub_
         if(!uses_mn_dtl(s))
             return why + ": mn_ld_any is a DTL-ring lever (dtl_stages >= 2)";
         if(tr.split_k > 1 || tr.split_k_serial || tr.streamk)
-            return why + ": mn_ld_any shifts the last tile onto rows of the one before it";
+            return why
+                   + ": mn_ld_any shifts the last tile onto rows of the one before it (split-K / "
+                     "stream-K would add those partials twice)";
         if(s.batched)
             return why + ": mn_ld_any is built for the non-batched body";
     }
     if(!uses_mn_dtl(s))
         return mn_generic_error(s, arch, a_mn, b_mn, why);
     if(arch != "gfx950")
-        return why + ": MN-contiguous operands need ds_read_b64_tr_b16";
+        return why + ": MN-contiguous operands need ds_read_b64_tr_b16 (('gfx950',))";
     if(s.data.dtype_a != "fp16" && s.data.dtype_a != "bf16")
         return why + ": 16-bit A/B only";
     if(!(tr.direct_to_lds && tr.dtl_prefetch && tr.dtl_stages >= 2))
-        return why + ": needs the alias-scoped DTL ring";
+        return why
+               + ": needs the alias-scoped DTL ring (direct_to_lds, dtl_prefetch, dtl_stages >= "
+                 "2)";
     if(!(t.warp_tile_m == 16 && t.warp_tile_n == 16 && t.warp_tile_k == 32))
         return why + ": transpose fragments are built for the 16x16x32 atom";
     if(t.warp_k != 1)
@@ -487,7 +442,7 @@ std::string mn_layout_error(const UGemm& s, const std::string& arch, bool a_sub_
                      "sched_strategy='iterative-minreg'";
     }
     if(!(tr.mn_pad == 0 || tr.mn_pad == 16 || tr.mn_pad == 32 || tr.mn_pad == 64))
-        return why + ": mn_pad must be 0 / 16 / 32 / 64";
+        return why + ": mn_pad must be 0 / 16 / 32 / 64 (got " + std::to_string(tr.mn_pad) + ")";
     bool ha, hb;
     MnLayout la, lb;
     std::string w;
@@ -546,42 +501,7 @@ int64_t mn_lds_extra_bytes(const UGemm& s, bool a_sub_perm)
     return out;
 }
 
-/* ----------------------------------------------------------------- hb / sia */
-
-int64_t hb_k_atoms(const UGemm& s)
-{
-    int64_t ka = 0;
-    s.tile.k_atoms(&ka);
-    return std::max((int64_t)1, ka);
-}
-
-int64_t hb_last_read_slot(const UGemm& s)
-{
-    int64_t mm = 0, mn = 0;
-    s.tile.mfmas_m(&mm);
-    s.tile.mfmas_n(&mn);
-    int64_t n = mm * mn;
-    int64_t ka = hb_k_atoms(s);
-    if(ka < 2)
-        return -1;
-    int64_t nrd = mm + mn;
-    return (ka - 2) * n + std::min(n - 1, (nrd - 1) * std::max((int64_t)1, s.trait.hb_read_every));
-}
-
-void hb_slots(const UGemm& s, int64_t* rel, int64_t* acq)
-{
-    int64_t mm = 0, mn = 0;
-    s.tile.mfmas_m(&mm);
-    s.tile.mfmas_n(&mn);
-    int64_t n = mm * mn;
-    int64_t ka = hb_k_atoms(s);
-    int64_t ntot = ka * n;
-    const Trait& tr = s.trait;
-    *rel = tr.hb_rel_slot >= 0
-               ? tr.hb_rel_slot
-               : std::min(ntot - 1, hb_last_read_slot(s) + std::max((int64_t)1, tr.hb_rel_gap));
-    *acq = tr.hb_acq_slot >= 0 ? tr.hb_acq_slot : std::min(ntot - 1, (ka - 1) * n + 3);
-}
+/* ---------------------------------------------------------------------- sia */
 
 /* gemm_universal.sia_table: "" = ok, else the ValueError text */
 std::string sia_table_error(const UGemm& s)
@@ -1194,755 +1114,122 @@ std::string check_skew(const Trait& tr)
 
 /* --------------------------------------------------------------- is_valid_spec */
 
+/* The Python-only helpers of the rule home (gemm_universal_rules.h). */
+std::string rules_sia_table_error(const UGemm& s)
+{
+    return sia_table_error(s);
+}
+
+std::string rules_asm_table_error(const Trait& tr)
+{
+    std::vector<Event> evs;
+    std::string w = table_check(tr, false, &evs);
+    if(w.empty())
+        w = check_table(evs);
+    return w;
+}
+
+std::string rules_asm_skew_error(const Trait& tr)
+{
+    return check_skew(tr);
+}
+
+std::string rules_mn_layout_error(const UGemm& s, const std::string& arch, bool a_sub_perm)
+{
+    return mn_layout_error(s, arch, a_sub_perm);
+}
+
+int64_t rules_mn_lds_extra_bytes(const UGemm& s, bool a_sub_perm)
+{
+    return mn_lds_extra_bytes(s, a_sub_perm);
+}
+
+/* is_valid_spec: the rules of the one C++ home (gemm_spec.cpp,
+ * rocke_gemm_universal_rules) over the engine spec of `spec`, with the full
+ * mirror for the Python-engine-only levers and the dispatcher's CU count. */
 bool is_valid_spec_x(
     const UGemm& spec, const std::string& arch, bool gett, bool a_sub_perm, std::string* why)
 {
-    ArchFacts target;
-    if(!arch_facts(arch, &target))
-        return set_why(why, "unknown arch '" + arch + "'");
-    const Tile& t = spec.tile;
-    const Data& d = spec.data;
-    if(d.dtype_a != d.dtype_b || d.dtype_a != d.dtype_c)
-        return set_why(why, "UniversalGemmSpec currently requires homogeneous A/B/C dtypes");
-    if(d.dtype_acc != "fp32" && d.dtype_acc != "f32")
-        return set_why(why, "UniversalGemmSpec only supports fp32 accumulation");
-    if(!is_gemm_layout(d.layout))
-        return set_why(why, "UniversalGemmSpec supports layouts RCR / RRR / CRR / CCR");
-    /* io_ir_type(dtype_a): the 16-bit types the dispatcher builds */
-    if(d.dtype_a != "fp16" && d.dtype_a != "bf16")
-        return set_why(why, "unsupported storage dtype '" + d.dtype_a + "'");
-    const std::string family = "mma";
-    const std::string& a_name = d.dtype_a;
-    if(!supports_dtype(arch, a_name))
-        return set_why(why, "unsupported GEMM dtype");
-    int a_frag = 0, b_frag = 0;
-    if(!mma_shape(arch, a_name, t.warp_tile_m, t.warp_tile_n, t.warp_tile_k, &a_frag, &b_frag))
-        return set_why(why, "unsupported warp_tile");
-    if(spec.wave_size != target.wave_size)
-        return set_why(why, "spec wave_size != arch wave_size");
-    const Trait& tr = spec.trait;
-    /* the gfx1250 TDM K-loop and load-width fields: the dispatcher's MFMA targets
-     * have no Tensor Data Mover, and split_barrier is a WMMA lever */
-    if(tr.tdm)
-        return set_why(why, "tdm requires the Tensor Data Mover");
-    if(tr.ab_load_elem_bytes.has_value()
-       && !(*tr.ab_load_elem_bytes == 1 || *tr.ab_load_elem_bytes == 2
-            || *tr.ab_load_elem_bytes == 4 || *tr.ab_load_elem_bytes == 8))
-        return set_why(why, "ab_load_elem_bytes must be 1, 2, 4 or 8");
-    if(tr.tdm_depth != 1)
-        return set_why(why, "tdm_depth is only meaningful with tdm=True");
-    if(tr.split_barrier)
-        return set_why(why, "split_barrier needs the WMMA 'mem' pipeline");
-    if(tr.tdm_alternate_issuers)
-        return set_why(why, "tdm_alternate_issuers needs tdm=True with tdm_depth == 2");
-    if(tr.tdm_early_refill)
-        return set_why(why, "tdm_early_refill needs split_barrier and tdm_alternate_issuers");
-    if(tr.direct_to_lds)
-    {
-        if(target.async_lds_max_dwords < 1)
-            return set_why(why, "direct_to_lds: no DRAM->LDS DMA instruction");
-        int64_t dtl_halves = std::min(4, target.async_lds_max_dwords) * 2;
-        if(t.tile_k % dtl_halves != 0)
-            return set_why(why, "direct_to_lds requires tile_k % 8 == 0");
-    }
-    if(t.warp_m * t.warp_tile_m == 0 || t.tile_m % (t.warp_m * t.warp_tile_m))
-        return set_why(why, "tile_m not divisible by warp_m * warp_tile_m");
-    if(t.warp_n * t.warp_tile_n == 0 || t.tile_n % (t.warp_n * t.warp_tile_n))
-        return set_why(why, "tile_n not divisible by warp_n * warp_tile_n");
-    if(t.tile_k % t.warp_tile_k)
-        return set_why(why, "tile_k not divisible by warp_tile_k");
-    int64_t expected_bs = t.warp_m * t.warp_n * spec.wave_size;
-    if(expected_bs != spec.block_size)
-        return set_why(why, "block_size != warp_m*warp_n*wave_size");
-    if(tr.scheduler != "intrawave" && tr.scheduler != "interwave")
-        return set_why(why, "unknown scheduler");
-    if(tr.ab_double_buffer.has_value() && (tr.pipeline != "compv4" || tr.direct_to_lds))
-        return set_why(why, "ab_double_buffer applies only to the compv4 VGPR-staged pipeline");
-    if(!(tr.dtl_stages == 0 || tr.dtl_stages == 2 || tr.dtl_stages == 3 || tr.dtl_stages == 4))
-        return set_why(why, "dtl_stages must be 0, 2, 3 or 4");
-    if(tr.dtl_stages && !(tr.direct_to_lds && tr.dtl_prefetch))
-        return set_why(why, "dtl_stages requires the MFMA direct_to_lds + dtl_prefetch body");
-    if((tr.dtl_issue_spread || tr.dtl_frag_prefetch || tr.dtl_stream_barrier
-        || tr.iglp_opt.has_value())
-       && tr.dtl_stages < 2)
-        return set_why(why, "requires dtl_stages >= 2");
-    if(tr.persistent_ctas)
-    {
-        if(tr.persistent_ctas < 0)
-            return set_why(why, "persistent_ctas must be >= 0");
-        if(tr.dtl_stages < 2)
-            return set_why(why, "persistent_ctas requires dtl_stages >= 2");
-        if(tr.epilogue != "default" || spec.batched || tr.split_k > 1 || tr.active_tile_skip)
-            return set_why(why,
-                           "persistent_ctas requires the default epilogue, a non-batched body and "
-                           "split_k == 1");
-        if(tr.chiplet_swizzle
-           && pmod(tr.persistent_ctas, std::max((int64_t)1, tr.chiplet_num_xcds)))
-            return set_why(
-                why, "persistent_ctas with chiplet_swizzle must be a multiple of chiplet_num_xcds");
-    }
-    if(tr.streamk && tr.persistent_ctas <= 0)
-        return set_why(why, "streamk requires persistent_ctas > 0");
-    if(tr.streamk && t.warp_k != 1)
-        return set_why(why, "streamk requires warp_k == 1");
-    if(tr.sk_xcd_local && !(tr.streamk && tr.chiplet_swizzle))
-        return set_why(why, "sk_xcd_local requires streamk and chiplet_swizzle");
-    if(tr.dtl_tight_rsrc && (tr.dtl_stages < 2 || spec.batched))
-        return set_why(why, "dtl_tight_rsrc requires dtl_stages >= 2 and a non-batched body");
-    if(tr.pad_fast_tile
-       && (!(tr.pad_m || tr.pad_n) || tr.epilogue != "default" || tr.split_k > 1
-           || tr.mfma_swap_ab))
-        return set_why(why,
-                       "pad_fast_tile requires pad_m or pad_n, the default epilogue, split_k == 1 "
-                       "and no mfma_swap_ab");
-    if(tr.iglp_opt.has_value() && !(*tr.iglp_opt >= 0 && *tr.iglp_opt <= 3))
-        return set_why(why, "iglp_opt must be 0..3");
-    /* acc_agpr / mfma_interleave / lds_swizzle_r / dtl_hoist: gfx942 / gfx950 */
-    int64_t mm = 0, mn = 0, ka = 0;
-    if(tr.ilv_dtl_every && (tr.ilv_dtl_every < 0 || !tr.mfma_interleave))
-        return set_why(why, "ilv_dtl_every must be >= 0 and requires mfma_interleave");
-    t.mfmas_m(&mm);
-    t.mfmas_n(&mn);
-    if(tr.ilv_barrier_after
-       && (!tr.mfma_interleave || !(0 < tr.ilv_barrier_after && tr.ilv_barrier_after < mm * mn)))
-        return set_why(
-            why, "ilv_barrier_after requires mfma_interleave and 0 < k < the MFMAs of one K atom");
-    if(tr.ilv_merge && (!tr.mfma_interleave || tr.ilv_dtl_every))
-        return set_why(why, "ilv_merge requires mfma_interleave and excludes ilv_dtl_every");
-    int64_t n_atom = mm * mn;
-    /* ilv_early_release / ilv_read_span / ilv_dtl_span / acc_out_vgpr: gfx950 (arch is gfx950) */
-    if(tr.ilv_early_release)
-    {
-        bool okk = t.k_atoms(&ka);
-        if(!okk)
-            return set_why(why, "tile_k not divisible by warp_tile_k");
-        if(!tr.mfma_interleave || ka < 2)
-            return set_why(why,
-                           "ilv_early_release requires mfma_interleave and >= 2 K atoms per tile");
-    }
-    if(!(tr.ilv_early_release >= 0 && tr.ilv_early_release <= 3)
-       || (tr.ilv_early_release >= 2 && tr.ilv_barrier_after))
-        return set_why(why,
-                       "ilv_early_release must be 0..3; modes 2 / 3 exclude ilv_barrier_after");
-    if(tr.ilv_release_at
-       && (tr.ilv_early_release < 2 || !(0 < tr.ilv_release_at && tr.ilv_release_at < n_atom)))
-        return set_why(
-            why,
-            "ilv_release_at requires ilv_early_release 2 / 3 and 0 < k < the MFMAs of one K atom");
-    if(tr.ilv_acquire_at
-       && (!tr.ilv_early_release
-           || !(tr.ilv_barrier_after < tr.ilv_acquire_at && tr.ilv_acquire_at < n_atom)))
-        return set_why(why,
-                       "ilv_acquire_at requires ilv_early_release and ilv_barrier_after < k < the "
-                       "MFMAs of one K atom");
-    if(tr.lds_swizzle_r != -1
-       && !(tr.lds_swizzle && 0 <= tr.lds_swizzle_r && tr.lds_swizzle_r <= 4))
-        return set_why(why, "lds_swizzle_r must be -1 (auto) or 0..4 with lds_swizzle");
-    if(tr.lds_swizzle_l != -1)
-    {
-        int64_t w = 0;
-        bool okw = 1 <= tr.lds_swizzle_l && tr.lds_swizzle_l <= 4
-                   && ilog2_exact(t.tile_k >> tr.lds_swizzle_l, &w);
-        if(!(tr.lds_swizzle && tr.vgpr_prefetch && 1 <= tr.lds_swizzle_l && tr.lds_swizzle_l <= 4
-             && t.tile_k % (int64_t(1) << tr.lds_swizzle_l) == 0 && okw && w >= 1))
-            return set_why(why,
-                           "lds_swizzle_l must be -1 (auto) or 1..4 with lds_swizzle on the "
-                           "vgpr_prefetch body");
-    }
-    if(tr.dtl_hoist && tr.dtl_stages < 2)
-        return set_why(why, "dtl_hoist requires dtl_stages >= 2");
-    if(tr.vgpr_prefetch_depth != 1 && !tr.vgpr_prefetch)
-        return set_why(why, "vgpr_prefetch_depth requires vgpr_prefetch");
-    if(tr.vp_unroll && (tr.vp_unroll != 1 || tr.vgpr_prefetch < 3))
-        return set_why(why, "vp_unroll must be 0 / 1 and requires vgpr_prefetch 3 / 4");
-    if(tr.vp_late_reads
-       && (tr.vp_late_reads != 1 || tr.vgpr_prefetch != 4 || tr.vgpr_prefetch_depth != 1))
-        return set_why(why,
-                       "vp_late_reads must be 0 / 1 and requires vgpr_prefetch 4 with depth 1");
-    if(tr.vp_release_atoms != 1)
-    {
-        bool okk = t.k_atoms(&ka);
-        if(tr.vgpr_prefetch != 4 || tr.vp_late_reads || !okk
-           || !(1 <= tr.vp_release_atoms && tr.vp_release_atoms < ka))
-            return set_why(why,
-                           "vp_release_atoms must be 1 .. K atoms per tile - 1 and requires "
-                           "vgpr_prefetch 4 without vp_late_reads");
-    }
-    if(tr.vp_tail_pack
-       && (!(tr.vp_tail_pack >= 1 && tr.vp_tail_pack <= 3) || tr.vgpr_prefetch != 4))
-        return set_why(why, "vp_tail_pack must be 0 .. 3 and requires vgpr_prefetch 4");
-    if(tr.vp_mfma_first
-       && (!(tr.vp_mfma_first == 1 || tr.vp_mfma_first == 2)
-           || !(tr.vgpr_prefetch == 3 || tr.vgpr_prefetch == 4)))
-        return set_why(why, "vp_mfma_first must be 0 / 1 / 2 and requires vgpr_prefetch 3 / 4");
-    if(tr.vp_pair_reads
-       && (!(tr.vp_pair_reads == 1 || tr.vp_pair_reads == 2) || tr.vgpr_prefetch != 4
-           || tr.vgpr_prefetch_depth != 1 || tr.vp_late_reads || tr.vp_tail_pack == 2 || [&] {
-                  std::string l = d.layout;
-                  for(auto& c : l)
-                      c = (char)toupper((unsigned char)c);
-                  return l != "RCR";
-              }()))
-        return set_why(why, "vp_pair_reads constraints");
-    {
-        std::string l = d.layout;
-        for(auto& c : l)
-            c = (char)toupper((unsigned char)c);
-        if((tr.vp_mn_kv || tr.vp_mn_order || tr.vp_mn_worder || tr.vp_mn_pipe || tr.vp_mn_wrap)
-           && (!tr.vgpr_prefetch || l == "RCR"))
-            return set_why(why, "vp_mn_* require vgpr_prefetch and an MN-contiguous operand");
-    }
-    if(tr.vgpr_prefetch)
-    {
-        if(!(tr.vgpr_prefetch >= 1 && tr.vgpr_prefetch <= 4))
-            return set_why(why, "vgpr_prefetch must be 0..4");
-        if(!(tr.vgpr_prefetch_depth >= 1 && tr.vgpr_prefetch_depth <= 3))
-            return set_why(why, "vgpr_prefetch_depth must be 1..3");
-        if(tr.vgpr_prefetch_depth > 1 && tr.acc_agpr)
-            return set_why(why, "vgpr_prefetch_depth > 1 with AGPR accumulators");
-        if(tr.lds_swizzle)
-        {
-            int64_t R, W, L;
-            spec_swizzle_params(spec, a_frag, b_frag, &R, &W, &L);
-            if(t.tile_m % (int64_t(1) << (R + W)) || t.tile_n % (int64_t(1) << (R + W)))
-                return set_why(why,
-                               "vgpr_prefetch with lds_swizzle: tile_m / tile_n must be multiples "
-                               "of the swizzle row period");
-            if(tr.lds_swizzle_l >= 0 && (int64_t(1) << L) < std::max(a_frag, b_frag))
-                return set_why(why, "lds_swizzle_l: the XOR group must hold a whole MFMA fragment");
-        }
-        if(tr.vgpr_prefetch >= 3)
-        {
-            bool okk = t.k_atoms(&ka);
-            if(!okk)
-                return set_why(why, "tile_k not divisible by warp_tile_k");
-            if(ka < 2 || tr.acc_agpr_pin)
-                return set_why(
-                    why, "vgpr_prefetch 3 / 4 need >= 2 K atoms per tile and exclude acc_agpr_pin");
-        }
-        if(!(tr.pipeline == "compv4" && !tr.direct_to_lds))
-            return set_why(why, "vgpr_prefetch requires the MFMA compv4 VGPR-staged body");
-        if(tr.vgpr_prefetch == 4)
-        {
-            if(!(tr.ab_double_buffer.has_value() && !*tr.ab_double_buffer)
-               || tr.epilogue != "default")
-                return set_why(why, "vgpr_prefetch 4 is the single-LDS-buffer body");
-        }
-        else if(!ab_double_buffer_decision(spec, target.lds_capacity_bytes, 2, 2))
-            return set_why(why, "vgpr_prefetch 1 / 2 / 3 require the AB LDS double buffer");
-        if(tr.preshuffle_b || tr.active_tile_skip || tr.lds_k_pad)
-            return set_why(why,
-                           "vgpr_prefetch excludes preshuffle_b, active_tile_skip and lds_k_pad");
-        {
-            std::string l = d.layout;
-            for(auto& c : l)
-                c = (char)toupper((unsigned char)c);
-            if(spec.batched && (tr.split_k > 1 || tr.split_k_serial || l != "RCR"))
-                return set_why(why, "vgpr_prefetch batched: the RCR layout without split-K");
-        }
-        if(tr.pad_k && tr.split_k > 1 && !tr.split_k_aligned)
-            return set_why(why, "vgpr_prefetch with pad_k and split-K needs split_k_aligned");
-        int64_t lv = 0;
-        if(!choose_load_vec(t.tile_m, t.tile_n, t.tile_k, spec.block_size, &lv))
-            return set_why(why, "no usable load_vec");
-        if(lv != 2 && lv != 4 && lv != 8)
-            return set_why(why, "vgpr_prefetch needs 4 / 8 / 16-byte global loads per lane");
-    }
-    for(int64_t pc : {tr.ilv_read_span, tr.ilv_dtl_span})
-        if(pc && (!tr.mfma_interleave || !(0 < pc && pc <= 100) || tr.ilv_dtl_every))
-            return set_why(why, "ilv_read_span / ilv_dtl_span requires mfma_interleave");
-    if(tr.acc_out_vgpr && !tr.acc_agpr)
-        return set_why(why, "acc_out_vgpr requires acc_agpr");
-    if(tr.lds_row_interleave)
-    {
-        if(arch != "gfx950" || tr.dtl_stages < 2 || tr.lds_swizzle)
-            return set_why(
-                why, "lds_row_interleave requires gfx950, dtl_stages >= 2 and lds_swizzle off");
-        if(!t.mfmas_m(&mm) || !t.mfmas_n(&mn))
-            return set_why(why, "tile not divisible");
-        if((d.dtype_a != "fp16" && d.dtype_a != "bf16") || d.dtype_b != d.dtype_a || t.tile_k != 64
-           || !(t.warp_tile_m == 16 && t.warp_tile_n == 16 && t.warp_tile_k == 32) || mm % 8
-           || mn % 8 || spec.wave_size != 64)
-            return set_why(why,
-                           "lds_row_interleave requires 16-bit A/B, tile_k 64, the 16x16x32 atom, "
-                           "wave64 and mfmas_m / mfmas_n multiples of 8");
-    }
-    if(tr.rilv_vec_epilogue
-       && !(tr.lds_row_interleave && tr.epilogue == "default" && !tr.mfma_swap_ab
-            && (tr.rve_pad || !(tr.pad_m || tr.pad_n)) && tr.split_k == 1))
-        return set_why(why,
-                       "rilv_vec_epilogue requires lds_row_interleave, the default epilogue, no "
-                       "mfma_swap_ab, split_k == 1 and no pad_m / pad_n unless rve_pad");
-    if(!(tr.rve_pad == 0 || tr.rve_pad == 1 || tr.rve_pad == 2))
-        return set_why(why, "rve_pad must be 0, 1 or 2");
-    if(tr.rve_pad && !(tr.rilv_vec_epilogue && (tr.pad_m || tr.pad_n) && tr.dtl_tight_rsrc))
-        return set_why(why,
-                       "rve_pad requires rilv_vec_epilogue, pad_m or pad_n and dtl_tight_rsrc");
-    if(tr.rve_pad == 2 && spec.batched)
-        return set_why(why, "rve_pad 2 requires a non-batched body");
-    if(tr.rve_store_nt && !tr.rilv_vec_epilogue)
-        return set_why(why, "rve_store_nt requires rilv_vec_epilogue");
-    if(tr.dtl_rsrc_word3
-       && !(tr.direct_to_lds && tr.dtl_stages >= 2 && 0 < tr.dtl_rsrc_word3
-            && tr.dtl_rsrc_word3 < (int64_t(1) << 32)))
-        return set_why(
-            why, "dtl_rsrc_word3 requires direct_to_lds with dtl_stages >= 2 and a u32 value");
-    if(tr.dtl_addr_spread && !(tr.hb_sched && tr.dtl_hoist))
-        return set_why(why, "dtl_addr_spread requires hb_sched and dtl_hoist");
-    {
-        int64_t v = tr.k_stagger_rc;
-        bool p2 = v == 2 || v == 4 || v == 8 || v == 16 || v == 32 || v == 64;
-        if(v
-           && !(p2 && tr.direct_to_lds && tr.dtl_stages >= 2 && !tr.pingpong && !tr.streamk
-                && tr.asm_loop.empty() && tr.split_k == 1))
-            return set_why(why, "k_stagger_rc constraints");
-    }
-    if(tr.dtl_tight_ragged_only && !(tr.dtl_tight_rsrc && tr.dtl_hoist && (tr.pad_m || tr.pad_n)))
-        return set_why(
-            why, "dtl_tight_ragged_only requires dtl_tight_rsrc, dtl_hoist and pad_m / pad_n");
-    if(tr.hb_skew
-       && !((tr.hb_skew == 1 || tr.hb_skew == 2) && tr.hb_sched && tr.asm_loop.empty()
-            && !tr.pingpong))
-        return set_why(why, "hb_skew requires 1 or 2 with hb_sched, no asm_loop / pingpong");
-    if(tr.hb_tile_lgkm0
-       && !(tr.hb_tile_lgkm0 == 1 && tr.hb_sched && tr.dtl_frag_prefetch && tr.mfma_interleave
-            && tr.asm_loop.empty() && !tr.pingpong))
-        return set_why(why,
-                       "hb_tile_lgkm0 requires 1 with hb_sched + dtl_frag_prefetch + "
-                       "mfma_interleave, no asm_loop / pingpong");
-    {
-        int64_t v = tr.k_stagger;
-        bool p2 = v == 2 || v == 4 || v == 8 || v == 16 || v == 32 || v == 64;
-        if(v
-           && !(p2 && tr.direct_to_lds && tr.dtl_stages >= 2 && !tr.dtl_tight_rsrc && !tr.streamk
-                && tr.split_k == 1 && !tr.pad_k && !tr.pingpong))
-            return set_why(why, "k_stagger constraints");
-    }
-    if(tr.dtl_clamp_k
-       && !(tr.dtl_soff0 && tr.dtl_hoist && !tr.dtl_tight_rsrc && !tr.persistent_ctas && !tr.streamk
-            && tr.split_k == 1 && !tr.pad_k && !tr.pingpong && !(tr.epilogue == "cshuffle")))
-        return set_why(why, "dtl_clamp_k constraints");
-    if(tr.k_stagger_map && !(tr.k_stagger && tr.k_stagger_map == 1))
-        return set_why(why, "k_stagger_map requires k_stagger and 1");
-    if(tr.k_stagger_tiles && !(tr.k_stagger && 0 < tr.k_stagger_tiles && tr.k_stagger_tiles <= 16))
-        return set_why(why, "k_stagger_tiles requires k_stagger and 1..16");
-    if(tr.das_late && !(tr.dtl_addr_spread && tr.hb_sched))
-        return set_why(why, "das_late requires dtl_addr_spread (hb_sched)");
-    if(tr.das_anchor && !tr.dtl_addr_spread)
-        return set_why(why, "das_anchor requires dtl_addr_spread");
-    if(tr.hb_skew_dtl && !(tr.hb_skew && 0 < tr.hb_skew_dtl && tr.hb_skew_dtl <= 8))
-        return set_why(why, "hb_skew_dtl requires hb_skew and 1..8 slots");
-    if(tr.dtl_base_fold
-       && !(tr.dtl_soff0 && tr.dtl_hoist && !tr.dtl_tight_rsrc && !tr.persistent_ctas
-            && !tr.streamk))
-        return set_why(why, "dtl_base_fold constraints");
-    {
-        std::string l = d.layout;
-        for(auto& c : l)
-            c = (char)toupper((unsigned char)c);
-        if(tr.wide_addr && tr.vgpr_prefetch)
-        {
-            if(tr.direct_to_lds || tr.epilogue != "default" || tr.rilv_vec_epilogue
-               || tr.split_k > 1 || tr.split_k_serial || tr.persistent_ctas || tr.streamk
-               || l != "RCR" || gett)
-                return set_why(why, "wide_addr on the vgpr_prefetch body constraints");
-        }
-        else if(tr.wide_addr
-                && !(tr.direct_to_lds && tr.dtl_hoist && (tr.dtl_soff0 || tr.dtl_tight_rsrc)
-                     && tr.rilv_vec_epilogue && !tr.dtl_base_fold && !tr.persistent_ctas
-                     && !tr.streamk && tr.split_k <= 1 && !tr.split_k_serial && !tr.pingpong
-                     && tr.asm_loop.empty() && !tr.dtl_k_tail && l == "RCR" && !spec.batched
-                     && !gett))
-            return set_why(why, "wide_addr constraints");
-    }
-    {
-        int64_t v = tr.stagger_u;
-        bool p2 = v == 2 || v == 4 || v == 8 || v == 16 || v == 32 || v == 64;
-        if((tr.stagger_u || tr.stagger_u_stride != 1 || tr.stagger_u_map)
-           && !(p2 && 1 <= tr.stagger_u_stride && tr.stagger_u_stride <= 64
-                && (tr.stagger_u_map == 0 || tr.stagger_u_map == 1 || tr.stagger_u_map == 2)
-                && (tr.stagger_u_map != 2 || tr.chiplet_swizzle) && tr.direct_to_lds
-                && tr.dtl_stages >= 2 && !tr.persistent_ctas && !tr.streamk && !tr.pingpong
-                && tr.split_k == 1))
-            return set_why(why, "stagger_u constraints");
-    }
-    if((tr.k_stagger ? 1 : 0) + (tr.stagger_u ? 1 : 0) + (tr.k_stagger_rc ? 1 : 0) > 1)
-        return set_why(
-            why,
-            "k_stagger, stagger_u and k_stagger_rc are alternative StaggerU forms (at most one)");
-    if(tr.stagger_u && tr.dtl_clamp_k)
-        return set_why(why, "stagger_u does not combine with dtl_clamp_k");
-    if(tr.mfma_serpentine && !(tr.hb_sched || tr.sia_sched || tr.mfma_interleave))
-        return set_why(
-            why, "mfma_serpentine requires hb_sched / asm_loop / sia_sched / mfma_interleave");
-    if(tr.mfma_order
-       && !((tr.mfma_order == 2 || tr.mfma_order == 3)
-            && (tr.hb_sched || tr.sia_sched || tr.mfma_interleave)
-            && (tr.mfma_order != 2 || tr.hb_sched || tr.sia_sched) && tr.asm_loop.empty()
-            && !tr.mfma_serpentine))
-        return set_why(why, "mfma_order constraints");
-    if(tr.hb_dtl_delay && !(tr.hb_sched && 0 < tr.hb_dtl_delay && tr.hb_dtl_delay <= 16))
-        return set_why(why, "hb_dtl_delay requires hb_sched and 1..16 slots");
-    if(tr.kloop_unroll != 1
-       && !((tr.kloop_unroll == 2 || tr.kloop_unroll == 4) && tr.direct_to_lds && tr.dtl_stages >= 2
-            && !tr.pingpong))
-        return set_why(why,
-                       "kloop_unroll requires 2 or 4 with direct_to_lds, dtl_stages >= 2, no "
-                       "pingpong / streamk");
-    if(tr.dtl_soff0
-       && !(tr.direct_to_lds && tr.dtl_stages >= 2 && tr.dtl_hoist && !tr.dtl_tight_rsrc
-            && !tr.pingpong))
-        return set_why(why,
-                       "dtl_soff0 requires direct_to_lds, dtl_stages >= 2 and dtl_hoist, without "
-                       "dtl_tight_rsrc / pingpong");
-    if(tr.rilv_pad != 16
-       && !(tr.lds_row_interleave && (tr.rilv_pad == 32 || tr.rilv_pad == 48 || tr.rilv_pad == 64)))
-        return set_why(why, "rilv_pad requires lds_row_interleave and one of 16, 32, 48, 64 bytes");
-    if(tr.hb_sched)
-    {
-        if(!(tr.dtl_frag_prefetch && tr.mfma_interleave))
-            return set_why(why, "hb_sched requires dtl_frag_prefetch and mfma_interleave");
-        if(tr.ilv_merge || tr.ilv_barrier_after || tr.ilv_dtl_every || tr.iglp_opt.has_value())
-            return set_why(why, "hb_sched is its own MFMA-slot schedule");
-        if(!t.mfmas_m(&mm) || !t.mfmas_n(&mn))
-            return set_why(why, "tile not divisible");
-        int64_t ntot = hb_k_atoms(spec) * mm * mn;
-        if(tr.hb_split_rel && (tr.hb_rel_slot >= 0 || hb_k_atoms(spec) < 2))
-            return set_why(why, "hb_split_rel places both releases itself");
-        if(tr.hb_rel_gap < 1)
-            return set_why(why, "hb_rel_gap must be >= 1");
-        int64_t rel, acq;
-        hb_slots(spec, &rel, &acq);
-        if(tr.hb_acq_b_slot >= 0 && !(acq < tr.hb_acq_b_slot && tr.hb_acq_b_slot < ntot))
-            return set_why(why, "hb_acq_b_slot must lie after the A acquire");
-        if(!(-1 <= tr.hb_rel_slot && tr.hb_rel_slot < ntot && -1 <= tr.hb_acq_slot
-             && tr.hb_acq_slot < ntot))
-            return set_why(why, "hb_rel_slot / hb_acq_slot must be -1 (auto) or an MFMA index");
-        if(tr.hb_read_every < 1 || tr.hb_dtl_every < 0)
-            return set_why(why, "hb_read_every must be >= 1 and hb_dtl_every >= 0");
-        int64_t last_rd = hb_last_read_slot(spec);
-        if(0 <= tr.hb_rel_slot && tr.hb_rel_slot <= last_rd)
-            return set_why(why, "hb_rel_slot must come after the last intra-tile fragment read");
-    }
-    else if(!(tr.hb_rel_slot == -1 && tr.hb_acq_slot == -1 && tr.hb_read_every == 1
-              && tr.hb_dtl_every == 0 && tr.hb_acq_b_slot == -1 && !tr.hb_split_rel
-              && tr.hb_rel_gap == 4))
-        return set_why(why,
-                       "hb_rel_slot / hb_acq_slot / hb_read_every / hb_dtl_every require hb_sched");
-    if(tr.sia_sched)
-    {
-        if(!(tr.dtl_frag_prefetch && tr.mfma_interleave && tr.lds_row_interleave))
-            return set_why(
-                why,
-                "sia_sched requires dtl_frag_prefetch, mfma_interleave and lds_row_interleave");
-        if(tr.ilv_merge || tr.ilv_barrier_after || tr.ilv_dtl_every || tr.iglp_opt.has_value()
-           || tr.ilv_read_span || tr.ilv_dtl_span || tr.mfma_swap_ab || tr.streamk)
-            return set_why(why, "sia_sched is its own MFMA-slot schedule");
-        if(!t.k_atoms(&ka))
-            return set_why(why, "tile_k not divisible by warp_tile_k");
-        if(ka != 2)
-            return set_why(why, "sia_sched needs exactly 2 K atoms per tile");
-        if(!t.mfmas_n(&mn))
-            return set_why(why, "tile not divisible");
-        if(tr.sia_read_every < 1 || tr.sia_rel_gap < 1
-           || tr.sia_acq_gap < (tr.sia_merge_sync ? -mn : 0) || tr.sia_dtl_stride < 1)
-            return set_why(
-                why,
-                "sia_read_every / sia_rel_gap / sia_dtl_stride must be >= 1 and sia_acq_gap >= 0");
-        if((tr.sia_use_order || tr.sia_merge_sync)
-           && (tr.sia_split_rel || tr.sia_split_acq || tr.sia_tensile))
-            return set_why(why, "sia_use_order / sia_merge_sync need one release and one acquire");
-        std::string w = sia_table_error(spec);
-        if(!w.empty())
-            return set_why(why, "sia_sched: " + w);
-    }
-    else if(tr.sia_b_first || tr.sia_plr || tr.sia_single_lgkm || tr.sia_split_rel
-            || tr.sia_split_acq || tr.sia_dtl_spread || tr.sia_read_every != 2
-            || tr.sia_rel_gap != 4 || tr.sia_acq_gap != 3 || tr.sia_dtl_stride != 3
-            || tr.sia_tensile || tr.sia_use_order || tr.sia_merge_sync)
-        return set_why(why, "sia_* sub-levers require sia_sched");
-    if(tr.fr0_loop_order && (!tr.asm_loop.empty() || !(tr.dtl_frag_prefetch && tr.mfma_interleave)))
-        return set_why(
-            why, "fr0_loop_order requires dtl_frag_prefetch + mfma_interleave and no asm_loop");
-    {
-        const std::string& m = tr.asm_loop;
-        if(!(m.empty() || m == "tensile" || m == "custom" || m == "hbr" || m == "table"))
-            return set_why(why, "asm_loop must be one of the modes");
-    }
-    if(tr.asm_loop.empty()
-       && (!tr.asm_loop_table.empty() || tr.asm_loop_prio || tr.asm_loop_skew || tr.asm_loop_rawrd))
-        return set_why(why, "asm_loop_table / asm_loop_prio / asm_loop_skew require asm_loop");
-    if(!tr.asm_loop.empty())
-    {
-        if(!tr.asm_loop_table.empty() && tr.asm_loop != "table")
-            return set_why(why, "asm_loop_table requires asm_loop='table'");
-        if(!(tr.hb_sched && tr.lds_row_interleave && tr.dtl_stages == 2))
-            return set_why(why, "asm_loop requires hb_sched, lds_row_interleave and dtl_stages 2");
-        if(!(tr.hb_rel_slot == -1 && tr.hb_acq_slot == -1 && tr.hb_read_every == 1
-             && tr.hb_dtl_every == 0 && tr.hb_acq_b_slot == -1 && !tr.hb_split_rel
-             && tr.hb_rel_gap == 4))
-            return set_why(why, "asm_loop places every event itself (no hb_* slot knob)");
-        if(!(t.tile_m == 256 && t.tile_n == 256 && t.tile_k == 64)
-           || !(t.warp_m == 2 && t.warp_n == 2 && t.warp_k == 1)
-           || !(t.warp_tile_m == 16 && t.warp_tile_n == 16 && t.warp_tile_k == 32))
-            return set_why(why, "asm_loop tables are written for the 256x256x64 tile");
-        if(tr.streamk || tr.interwave_setprio)
-            return set_why(why, "asm_loop excludes streamk and interwave_setprio");
-        if(!(0 <= tr.asm_loop_prio && tr.asm_loop_prio <= 3))
-            return set_why(why, "asm_loop_prio must be 0..3");
-        std::vector<Event> evs;
-        std::string w = table_check(tr, false, &evs);
-        if(w.empty())
-            w = check_table(evs);
-        if(!w.empty())
-            return set_why(why, "asm_loop table: " + w);
-        if(!(tr.asm_loop_skew == 0 || tr.asm_loop_skew == 1 || tr.asm_loop_skew == 2))
-            return set_why(why, "asm_loop_skew must be 0, 1 or 2");
-        if(tr.asm_loop_skew)
-        {
-            w = check_skew(tr);
-            if(!w.empty())
-                return set_why(why, "asm_loop_skew: " + w);
-        }
-    }
-    if(tr.pp_wait_late && !tr.pingpong)
-        return set_why(why, "pp_wait_late requires pingpong");
-    if(tr.pp_spread_lo)
-    {
-        if(!t.mfmas_m(&mm) || !t.mfmas_n(&mn) || !t.k_atoms(&ka))
-            return set_why(why, "tile not divisible");
-        if(!(tr.pingpong == 6 && 0 < tr.pp_spread_lo && tr.pp_spread_lo < mm * mn * ka))
-            return set_why(why, "pp_spread_lo requires pingpong 6");
-    }
-    if(tr.pp_mix_reads && (tr.pp_mix_reads < 0 || tr.pingpong < 4))
-        return set_why(why, "pp_mix_reads must be >= 0 and requires pingpong 4 / 5 / 6");
-    if(tr.pingpong)
-    {
-        int64_t nw = t.warp_m * t.warp_n * t.warp_k;
-        if(!(tr.pingpong >= 1 && tr.pingpong <= 7))
-            return set_why(why, "pingpong must be 0..7");
-        if(tr.pingpong == 7 && (tr.dtl_hoist || tr.dtl_tight_rsrc))
-            return set_why(why, "pingpong 7 builds its own DMA resources");
-        if(tr.pingpong == 6 || tr.pingpong == 7)
-        {
-            int64_t eb = (d.dtype_a == "fp16" || d.dtype_a == "bf16") ? 2 : 4;
-            int64_t l6 = (2 * t.tile_m + 3 * t.tile_n) * t.tile_k * eb;
-            if(l6 > 163840)
-                return set_why(why, "pingpong 6 / 7 need 2 A + 3 B stages of LDS");
-        }
-        if(tr.pingpong >= 4 && tr.dtl_stages != 2)
-            return set_why(why, "pingpong 4 / 5 / 6 requires dtl_stages == 2");
-        if(tr.pingpong < 4 && tr.dtl_stages < 3)
-            return set_why(why, "pingpong 1..3 requires dtl_stages >= 3");
-        if(tr.pingpong >= 4 && tr.pp_wait_late)
-            return set_why(why, "pingpong 4 / 5 place their own waits");
-        if(tr.pingpong >= 4 && (tr.epilogue != "default" || tr.split_k > 1 || spec.batched))
-            return set_why(
-                why, "pingpong 4 needs the default epilogue, split_k == 1 and a non-batched body");
-        if(t.warp_k != 1 || nw < 2 || nw % 2)
-            return set_why(why, "pingpong requires warp_k == 1 and an even wave count");
-        if(tr.dtl_frag_prefetch || tr.dtl_stream_barrier || tr.dtl_issue_spread
-           || tr.mfma_interleave || tr.iglp_opt.has_value()
-           || (tr.persistent_ctas && tr.pingpong < 4) || tr.streamk)
-            return set_why(why, "pingpong is its own staged order");
-    }
-    {
-        int fams = (tr.ilv_early_release ? 1 : 0) + (tr.ilv_early_free ? 1 : 0)
-                   + (tr.ilv_split_wait ? 1 : 0) + (tr.hb_sched ? 1 : 0) + (tr.sia_sched ? 1 : 0)
-                   + (tr.pingpong ? 1 : 0);
-        if(fams > 1)
-            return set_why(why, "at most one K-tile schedule family per kernel");
-    }
-    if(tr.hb_sched && (tr.ilv_read_span || tr.ilv_dtl_span))
-        return set_why(why, "hb_sched places its own reads / DTL issues");
-    if(tr.pingpong && tr.lds_row_interleave)
-        return set_why(why, "pingpong builds its own DTL lane layout");
-    if(tr.acc_agpr_pin && !tr.acc_agpr)
-        return set_why(why, "acc_agpr_pin requires acc_agpr");
-    if(tr.mfma_interleave && !tr.dtl_frag_prefetch)
-        return set_why(why, "mfma_interleave requires dtl_frag_prefetch (dtl_stages >= 2)");
-    if(tr.ilv_split_wait)
-    {
-        int64_t sw_n = (t.warp_tile_m ? fdiv(fdiv(t.tile_m, t.warp_m), t.warp_tile_m) : 0)
-                       * (t.warp_tile_n ? fdiv(fdiv(t.tile_n, t.warp_n), t.warp_tile_n) : 0);
-        if(!tr.mfma_interleave || tr.ilv_early_free)
-            return set_why(why, "ilv_split_wait requires mfma_interleave without ilv_early_free");
-        if(!(tr.ilv_barrier_after < tr.ilv_split_wait && tr.ilv_split_wait < sw_n))
-            return set_why(why, "ilv_split_wait range");
-    }
-    if(tr.ilv_ef_spread && !tr.ilv_early_free)
-        return set_why(why, "ilv_ef_spread requires ilv_early_free");
-    if(tr.ilv_early_free)
-    {
-        int64_t ef_n = (t.warp_tile_m ? fdiv(fdiv(t.tile_m, t.warp_m), t.warp_tile_m) : 0)
-                       * (t.warp_tile_n ? fdiv(fdiv(t.tile_n, t.warp_n), t.warp_tile_n) : 0);
-        int64_t ef_ka = t.warp_tile_k ? fdiv(t.tile_k, t.warp_tile_k) : 0;
-        if(!tr.mfma_interleave || ef_ka < 2)
-            return set_why(why,
-                           "ilv_early_free requires mfma_interleave and >= 2 K atoms per tile");
-        if(!(4 <= tr.ilv_early_free && tr.ilv_early_free < ef_n))
-            return set_why(why, "ilv_early_free range");
-    }
-    if(tr.mfma_interleave && tr.dtl_issue_spread)
-        return set_why(why, "mfma_interleave excludes dtl_issue_spread");
-    if(tr.acc_agpr)
-    {
-        if(!t.mfmas_m(&mm) || !t.mfmas_n(&mn))
-            return set_why(why, "tile not divisible");
-        int64_t regs = mm * mn * ((t.warp_tile_m * t.warp_tile_n) / 64);
-        if(spec.wave_size != 64 || regs > 256)
-            return set_why(why, "acc_agpr needs wave64 and <= 256 accumulator registers per lane");
-    }
-    if(tr.mfma_swap_ab)
-    {
-        if(tr.epilogue != "default" || tr.pad_n || tr.split_k > 1)
-            return set_why(
-                why,
-                "mfma_swap_ab requires the default (direct) epilogue without pad_n or split-K");
-        if(t.warp_tile_m != t.warp_tile_n)
-            return set_why(why, "mfma_swap_ab requires warp_tile_m == warp_tile_n");
-    }
-    if(tr.sab_vec16)
-    {
-        /* _sab_vec16_error */
-        if(!tr.mfma_swap_ab)
-            return set_why(why, "sab_vec16 requires mfma_swap_ab");
-        if(arch != "gfx950")
-            return set_why(why, "sab_vec16 needs v_permlane32_swap (gfx950)");
-        if(spec.wave_size != 64)
-            return set_why(why, "sab_vec16 needs wave64");
-        if(!(t.warp_tile_m == 16 && t.warp_tile_n == 16))
-            return set_why(why, "sab_vec16 is built for 16x16 atoms");
-        if(!t.mfmas_m(&mm))
-            return set_why(why, "tile not divisible");
-        if(mm % 2)
-            return set_why(why, "sab_vec16 pairs M atoms: mfmas_per_warp_m must be even");
-        if(d.dtype_c != "fp16" && d.dtype_c != "bf16")
-            return set_why(why, "sab_vec16 stores 16-bit C");
-        if(spec.batched)
-            return set_why(why, "sab_vec16 is built for the non-batched body");
-        bool a_mn, b_mn;
-        if(!mn_layout_letters_x(d.layout, &a_mn, &b_mn))
-            return set_why(why, "unsupported GEMM layout");
-        if(!(b_mn && uses_mn_dtl(spec)))
-            return set_why(
-                why, "sab_vec16 permutes the transpose reads of an N-contiguous B on the DTL ring");
-    }
-    if(tr.sab_store_nt && !tr.sab_vec16)
-        return set_why(why, "sab_store_nt requires sab_vec16");
-    /* LDS write granularity (family mma) */
-    int64_t dtl_h = std::min(4, target.async_lds_max_dwords) * 2;
-    if(tr.direct_to_lds)
-    {
-        int64_t rows[2] = {t.tile_m, t.tile_n};
-        for(int64_t r : rows)
-        {
-            int64_t chunks = (r * t.tile_k) / dtl_h;
-            if(spec.block_size == 0 || chunks % spec.block_size)
-                return set_why(why, "direct_to_lds: a partial DMA pass writes past the LDS tile");
-        }
-    }
-    if(tr.lds_swizzle)
-    {
-        int64_t R, W, L;
-        spec_swizzle_params(spec, a_frag, b_frag, &R, &W, &L);
-        int64_t chunk;
-        if(tr.direct_to_lds)
-            chunk = dtl_h;
-        else if(!choose_load_vec(t.tile_m, t.tile_n, t.tile_k, spec.block_size, &chunk))
-            return set_why(why, "no usable load_vec");
-        if(tr.vgpr_prefetch && !tr.direct_to_lds && L >= 1 && chunk % (int64_t(1) << L) == 0)
-            chunk = int64_t(1) << L;
-        if(L < 0 || (int64_t(1) << L) % chunk)
-            return set_why(why, "lds_swizzle: XOR group narrower than the LDS write chunk");
-    }
-    int64_t bytes_lds, ab_bytes, c_bytes;
-    universal_lds_bytes(spec, target.lds_capacity_bytes, 2, 2, 2, &bytes_lds, &ab_bytes, &c_bytes);
-    if(!tr.sched_strategy.empty())
-    {
-        /* codegen_policy.normalize_scheduler_strategy: exact values only */
-        static const std::set<std::string> ok = {"max-ilp",
-                                                 "max-memory-clause",
-                                                 "iterative-ilp",
-                                                 "iterative-minreg",
-                                                 "iterative-maxocc"};
-        if(!ok.count(tr.sched_strategy))
-            return set_why(why, "unsupported scheduler_strategy");
-    }
-    if(tr.kc_row_guard && tr.direct_to_lds)
-        return set_why(why, "kc_row_guard is a VGPR-staged loader lever (no direct_to_lds)");
-    std::string mnerr = mn_layout_error(spec, arch, a_sub_perm);
-    if(!mnerr.empty())
-        return set_why(why, mnerr);
-    if(d.layout != "RCR")
-    {
-        ab_bytes += mn_lds_extra_bytes(spec, a_sub_perm);
-        bytes_lds = tr.cshuffle_no_alias ? ab_bytes + c_bytes : std::max(ab_bytes, c_bytes);
-    }
-    if(tr.lds_row_interleave)
-    {
-        bool a_mn, b_mn;
-        mn_layout_letters_x(d.layout, &a_mn, &b_mn);
-        int64_t rpad
-            = (((a_mn ? 0 : t.tile_m) + (b_mn ? 0 : t.tile_n)) / 8) * tr.rilv_pad * tr.dtl_stages;
-        ab_bytes += rpad;
-        bytes_lds = tr.cshuffle_no_alias ? ab_bytes + c_bytes : std::max(ab_bytes, c_bytes);
-    }
-    if(bytes_lds > target.lds_capacity_bytes)
-        return set_why(why, "LDS budget exceeded");
-    if(tr.streamk)
-    {
-        int64_t waves = t.warp_m * t.warp_n * t.warp_k;
-        int64_t per_lds = target.lds_capacity_bytes / std::max((int64_t)1, bytes_lds);
-        int64_t wpe = 4 / 4;
-        if(tr.waves_per_eu.has_value())
-            wpe = std::max(wpe, *tr.waves_per_eu);
-        int64_t per_reg = std::max((int64_t)1, fdiv(4 * wpe, std::max((int64_t)1, waves)));
-        int64_t per_cu = std::min(per_lds, per_reg);
-        if(tr.persistent_ctas > current_cus() * per_cu)
-            return set_why(why, "streamk needs all persistent_ctas workgroups co-resident");
-    }
-    if(spec.block_size > target.max_threads_per_block)
-        return set_why(why, "block_size above the hardware cap");
-    int64_t threads = spec.block_size;
-    if(t.tile_m * t.tile_k < threads || t.tile_n * t.tile_k < threads)
-        return set_why(why, "block too small for one element/thread/phase");
-    int64_t sk = tr.split_k;
-    if(sk < 1)
-        return set_why(why, "split_k must be >= 1");
-    if(tr.dtl_prefetch && !tr.direct_to_lds)
-        return set_why(why, "dtl_prefetch requires direct_to_lds");
-    if(tr.pad_row_clamp && (!(tr.pad_m || tr.pad_n) || tr.direct_to_lds || tr.preshuffle_b))
-        return set_why(why, "pad_row_clamp requires pad_m or pad_n on the global-load body");
-    if(tr.pad_k_fast && (!tr.pad_k || tr.direct_to_lds))
-        return set_why(why, "pad_k_fast requires pad_k on the global-load body");
-    bool ska_ring = tr.direct_to_lds && !tr.pad_k && !tr.dtl_k_tail && !tr.pingpong
-                    && tr.asm_loop.empty() && !tr.persistent_ctas;
-    if(tr.split_k_aligned
-       && (sk < 2 || !((tr.pad_k && !tr.direct_to_lds) || ska_ring) || tr.streamk
-           || tr.preshuffle_b))
-        return set_why(why, "split_k_aligned constraints");
-    if(!(tr.split_k_serial >= 0 && tr.split_k_serial <= 3))
-        return set_why(why, "split_k_serial must be 0, 1, 2 or 3");
-    bool sks_ring = tr.direct_to_lds && !tr.pingpong && tr.asm_loop.empty();
-    if(tr.split_k_serial == 1)
-        return set_why(why, "split_k_serial 1 (fenced partials) returned wrong results: use 2");
-    if(tr.split_k_serial
-       && (sk < 2 || !(tr.vgpr_prefetch || sks_ring) || tr.epilogue != "default" || tr.streamk
-           || tr.persistent_ctas || spec.batched || t.warp_k != 1))
-        return set_why(why, "split_k_serial constraints");
-    if(!(tr.dtl_k_tail >= 0 && tr.dtl_k_tail <= 2))
-        return set_why(why, "dtl_k_tail must be 0, 1 or 2");
-    if(tr.dtl_k_tail == 2 && tr.pingpong)
-        return set_why(why, "dtl_k_tail 2 (peeled tail tile) has no ping-pong form");
-    if(tr.dtl_k_tail
-       && (!tr.direct_to_lds || tr.dtl_stages < 2 || tr.pingpong == 7 || !tr.asm_loop.empty()
-           || tr.streamk || sk > 1 || tr.dtl_clamp_k || spec.batched || tr.k_stagger
-           || tr.k_stagger_rc || tr.stagger_u))
-        return set_why(why, "dtl_k_tail constraints");
-    (void)family;
-    return true;
+    UGemm u = spec;
+    u.post_init();
+    rocke_gemm_universal_spec_t c = rocke_gemm_dispatch_engine_spec(u);
+    rocke_gemm_rules_ext_t ext;
+    ext.full = &u;
+    ext.num_cus = current_cus();
+    ext.gett = gett;
+    ext.a_sub_perm = a_sub_perm;
+    char reason[2048];
+    reason[0] = '\0';
+    if(rocke_gemm_universal_rules(&c, arch.c_str(), &ext, reason, sizeof reason))
+        return true;
+    return set_why(why, reason);
 }
+
+} // namespace detail
+} // namespace gemm_dispatch
+} // namespace rocke
+
+/* every TraitSpec field the C struct carries, by the generated field list: a
+ * field the struct lacks (a Python-engine-only lever) is skipped */
+rocke_gemm_universal_spec_t rocke_gemm_dispatch_engine_spec(const rocke::gemm_dispatch::UGemm& u)
+{
+    using rocke::gemm_dispatch::Trait;
+    rocke_gemm_universal_spec_t c = rocke_gemm_universal_spec_default();
+    c.name = u.name.c_str();
+    c.tile.tile_m = (int)u.tile.tile_m;
+    c.tile.tile_n = (int)u.tile.tile_n;
+    c.tile.tile_k = (int)u.tile.tile_k;
+    c.tile.warp_m = (int)u.tile.warp_m;
+    c.tile.warp_n = (int)u.tile.warp_n;
+    c.tile.warp_k = (int)u.tile.warp_k;
+    c.tile.warp_tile_m = (int)u.tile.warp_tile_m;
+    c.tile.warp_tile_n = (int)u.tile.warp_tile_n;
+    c.tile.warp_tile_k = (int)u.tile.warp_tile_k;
+    auto copy_trait = [](auto& ct, const Trait& tr) {
+#define ROCKE_GD_COPY_B(name) ct.name = tr.name;
+#define ROCKE_GD_COPY_I(name) ct.name = (int)tr.name;
+#define ROCKE_GD_COPY_S(name) ct.name = tr.name.c_str();
+#define ROCKE_GD_COPY_OI(name)           \
+    ct.name##_set = tr.name.has_value(); \
+    if(tr.name.has_value())              \
+        ct.name = (int)*tr.name;
+#define ROCKE_GD_COPY_OB(name)           \
+    ct.name##_set = tr.name.has_value(); \
+    if(tr.name.has_value())              \
+        ct.name = *tr.name;
+#define ROCKE_GD_TRAIT(kind, name, dflt) \
+    if constexpr(requires { ct.name; })  \
+    {                                    \
+        ROCKE_GD_COPY_##kind(name)       \
+    }
+#include "rocke/gemm_dispatch_fields.inc"
+#undef ROCKE_GD_TRAIT
+#undef ROCKE_GD_COPY_B
+#undef ROCKE_GD_COPY_I
+#undef ROCKE_GD_COPY_S
+#undef ROCKE_GD_COPY_OI
+#undef ROCKE_GD_COPY_OB
+    };
+    copy_trait(c.trait, u.trait);
+    /* the dataclass always carries mn_pad (the binding sets it from the dict) */
+    c.trait.mn_pad_set = true;
+    c.data.dtype_a = u.data.dtype_a.c_str();
+    c.data.dtype_b = u.data.dtype_b.c_str();
+    c.data.dtype_c = u.data.dtype_c.c_str();
+    c.data.dtype_acc = u.data.dtype_acc.c_str();
+    c.data.layout = u.data.layout.c_str();
+    c.wave_size = (int)u.wave_size;
+    c.block_size = (int)u.block_size;
+    c.batched = u.batched;
+    return c;
+}
+
+namespace rocke
+{
+namespace gemm_dispatch
+{
+namespace detail
+{
 
 /* -------------------------------------------------------------- launch rules */
 
@@ -2031,6 +1318,12 @@ std::string launch_shape_error(const UGemm& spec, int64_t M, int64_t N, int64_t 
 {
     const Tile& t = spec.tile;
     const Trait& tr = spec.trait;
+    /* every rule below divides by a tile extent: a public caller's non-positive
+     * extent is refused here instead of dividing by zero (Python raises
+     * ZeroDivisionError) */
+    if(t.tile_m <= 0 || t.tile_n <= 0 || t.tile_k <= 0)
+        return "tile_m / tile_n / tile_k must be positive (got " + std::to_string(t.tile_m) + " / "
+               + std::to_string(t.tile_n) + " / " + std::to_string(t.tile_k) + ")";
     if(!tr.pad_m && pmod(M, t.tile_m))
         return "M is not a multiple of tile_m and pad_m is off";
     if(!tr.pad_n && pmod(N, t.tile_n))

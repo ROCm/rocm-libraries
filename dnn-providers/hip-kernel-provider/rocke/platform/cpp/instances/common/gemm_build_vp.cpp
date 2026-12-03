@@ -704,7 +704,7 @@ bool vp_tile(vp_ilv* s,
     int reads_per_atom = mm + mn;
     std::vector<int> free_;
     /* vp_release_atoms R (single LDS buffer, not the last tile) */
-    int R = s->single ? (tr->vp_release_atoms ? tr->vp_release_atoms : 1) : 1;
+    int R = s->single ? tr->vp_release_atoms : 1;
     if(nxt == NULL)
         R = 1;
     if(R > 1)

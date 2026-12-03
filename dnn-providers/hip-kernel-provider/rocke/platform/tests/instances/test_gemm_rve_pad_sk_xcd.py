@@ -8,9 +8,10 @@
 * ``sk_xcd_local``: XCD-major stream-K ranks (owner and partners on one L2;
   workgroup-scope fences for same-XCD hand-offs).
 
-Both are Python-engine-only, default-off levers: the default trait keeps the
-historical emission, the kernel name gets a flag only when they are on, the
-C-engine converters refuse them, and the validity / launch rules hold.
+Both are default-off levers: the default trait keeps the historical emission,
+the kernel name gets a flag only when they are on, and the validity / launch
+rules hold. ``rve_pad`` is mirrored by the C++ engine; ``sk_xcd_local`` is
+Python-engine only, and the C-engine converters refuse it.
 """
 
 from __future__ import annotations

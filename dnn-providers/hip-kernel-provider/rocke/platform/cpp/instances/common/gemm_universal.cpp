@@ -23,9 +23,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "rocke/instance_gemm_gett_hooks.h" /* the _gett side channel */
 #include "rocke/instance_gemm_internal.h"
 #include "rocke/instance_gemm_universal.h"
-#include "rocke/instance_gemm_gett_hooks.h" /* the _gett side channel */
 #include "rocke/ir_internal.h" /* rocke_i_set_err */
 
 #include "rocke/error_boundary.hpp" /* ckc::guard_builder boundary shim */
@@ -1336,8 +1336,8 @@ rocke_kernel_def_t* rocke_build_universal_gemm(rocke_ir_builder_t* b,
                                       &def_l);
         if(spec->trait.lds_swizzle_r >= 0)
             def_r = spec->trait.lds_swizzle_r; /* AGPR / interleave knob */
-        /* lds_swizzle_l (vgpr_prefetch): L and W = log2(tile_k >> L) (0 reads as -1) */
-        if(spec->trait.lds_swizzle_l > 0)
+        /* lds_swizzle_l (vgpr_prefetch): L and W = log2(tile_k >> L) (-1: off) */
+        if(spec->trait.lds_swizzle_l >= 0)
             rocke_gemm_spec_swizzle_params(
                 spec, ctx.a_per_lane, ctx.b_per_lane, &def_r, &def_w, &def_l);
         ctx.swz_r = rocke_gemm_env_int("CK_SWZ_R", def_r);
@@ -1497,7 +1497,7 @@ rocke_kernel_def_t* rocke_build_universal_gemm(rocke_ir_builder_t* b,
             /* lds_row_interleave: rows of 8 x block_k elements + rilv_pad bytes of
              * pad (one DTL instruction per wave fills exactly one such row; an
              * MN-contiguous operand keeps its gemm_mn_operand block layout) */
-            int rpad = spec->trait.rilv_pad ? spec->trait.rilv_pad : 16;
+            int rpad = spec->trait.rilv_pad;
             ctx.rilv_cols = 8 * ctx.block_k + rpad / (rocke_i_type_bits(ctx.storage_dtype) / 8);
             a_shape[0] = ctx.block_m / 8;
             a_shape[1] = ctx.rilv_cols;
@@ -1817,7 +1817,7 @@ rocke_kernel_def_t* rocke_build_universal_gemm(rocke_ir_builder_t* b,
     /* ---- vgpr_prefetch: the register-staged global prefetch loader state
      * (Python: the `if _vpf:` block right after emit_load_phase) -- */
     ctx.vpf = spec->trait.vgpr_prefetch;
-    ctx.vpd = spec->trait.vgpr_prefetch_depth ? spec->trait.vgpr_prefetch_depth : 1;
+    ctx.vpd = spec->trait.vgpr_prefetch_depth;
     if(ctx.vpf)
     {
         rocke_gemm_vp_setup(&ctx);

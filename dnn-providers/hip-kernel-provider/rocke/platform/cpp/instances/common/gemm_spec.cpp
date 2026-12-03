@@ -36,13 +36,19 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "rocke/arch_num_cus.h"
 #include "rocke/arch_target_internal.h" /* rocke_ati_gemm_caps */
 #include "rocke/dtypes.h" /* rocke_dtype_info                   */
 #include "rocke/helper_rocke.core.arch.h" /* rocke_archtarget_*, rocke_mmaop_* */
 #include "rocke/helper_rocke.helpers.io.h" /* rocke_io_ir_type               */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join, ...  */
-#include "rocke/arch_num_cus.h"
 #include "rocke/instance_gemm_internal.h" /* rocke_gemm_ab_db_decision */
+#include "rocke/instance_gemm_mn_operand.h"
+
+#include <string>
+
+#include "gemm_dispatch_internal.h" /* the dispatcher spec mirror (uses_mn_dtl) */
+#include "gemm_universal_rules.h"
 
 /* Reproduce str(KeyError(_build_target message)) for an unknown gfx target:
  *
@@ -282,7 +288,7 @@ rocke_gemm_universal_spec_t rocke_gemm_universal_spec_default(void)
     s.trait.ilv_read_span = 0;
     s.trait.ilv_dtl_span = 0;
     s.trait.lds_row_interleave = false; /* row interleave / 64-bit origins: off */
-    s.trait.rilv_pad = 16; /* Python default (0 reads as 16 too) */
+    s.trait.rilv_pad = 16; /* Python default */
     s.trait.rilv_vec_epilogue = false;
     s.trait.rve_store_nt = false;
     s.trait.dtl_soff0 = false;
@@ -540,7 +546,7 @@ rocke_status_t rocke_gemm_universal_kernel_name(const rocke_gemm_universal_spec_
      * DTL origin / issue levers in the Python order (the Python-engine-only
      * flags between them are never on here) */
     flag_names[46] = "rilv";
-    snprintf(part_rp, sizeof(part_rp), "rp%d", tr->rilv_pad ? tr->rilv_pad : 16);
+    snprintf(part_rp, sizeof(part_rp), "rp%d", tr->rilv_pad);
     flag_names[47] = part_rp;
     flag_names[48] = "hbs";
     snprintf(part_hr, sizeof(part_hr), "hr%d", tr->hb_rel_slot);
@@ -579,14 +585,13 @@ rocke_status_t rocke_gemm_universal_kernel_name(const rocke_gemm_universal_spec_
      * f"vpl{n}", f"vpr{n}", f"vtp{n}", f"vpp{n}", f"vmf{n}") */
     snprintf(part_vp, sizeof(part_vp), "vp%d", tr->vgpr_prefetch);
     flag_names[69] = part_vp;
-    snprintf(
-        part_vpd, sizeof(part_vpd), "vpd%d", tr->vgpr_prefetch_depth ? tr->vgpr_prefetch_depth : 1);
+    snprintf(part_vpd, sizeof(part_vpd), "vpd%d", tr->vgpr_prefetch_depth);
     flag_names[70] = part_vpd;
     snprintf(part_vpu, sizeof(part_vpu), "vpu%d", tr->vp_unroll);
     flag_names[71] = part_vpu;
     snprintf(part_vpl, sizeof(part_vpl), "vpl%d", tr->vp_late_reads);
     flag_names[72] = part_vpl;
-    snprintf(part_vpr, sizeof(part_vpr), "vpr%d", tr->vp_release_atoms ? tr->vp_release_atoms : 1);
+    snprintf(part_vpr, sizeof(part_vpr), "vpr%d", tr->vp_release_atoms);
     flag_names[73] = part_vpr;
     snprintf(part_vtp, sizeof(part_vtp), "vtp%d", tr->vp_tail_pack);
     flag_names[74] = part_vtp;
@@ -594,7 +599,7 @@ rocke_status_t rocke_gemm_universal_kernel_name(const rocke_gemm_universal_spec_
     flag_names[75] = part_vpp;
     snprintf(part_vmf, sizeof(part_vmf), "vmf%d", tr->vp_mfma_first);
     flag_names[76] = part_vmf;
-    /* lds_swizzle_l (Python f"swl{L}"; 0 reads as -1) */
+    /* lds_swizzle_l (Python f"swl{L}" when L >= 0) */
     snprintf(part_swl, sizeof(part_swl), "swl%d", tr->lds_swizzle_l);
     flag_names[77] = part_swl;
     flag_names[78] = "msp";
@@ -668,7 +673,7 @@ rocke_status_t rocke_gemm_universal_kernel_name(const rocke_gemm_universal_spec_
     flag_on[44] = (tr->ilv_read_span > 0) ? 1 : 0;
     flag_on[45] = (tr->ilv_dtl_span > 0) ? 1 : 0;
     flag_on[46] = tr->lds_row_interleave ? 1 : 0;
-    flag_on[47] = (tr->lds_row_interleave && tr->rilv_pad != 0 && tr->rilv_pad != 16) ? 1 : 0;
+    flag_on[47] = (tr->lds_row_interleave && tr->rilv_pad != 16) ? 1 : 0;
     flag_on[48] = tr->hb_sched ? 1 : 0;
     flag_on[49] = (tr->hb_sched && tr->hb_rel_slot >= 0) ? 1 : 0;
     flag_on[50] = (tr->hb_sched && tr->hb_acq_slot >= 0) ? 1 : 0;
@@ -691,14 +696,14 @@ rocke_status_t rocke_gemm_universal_kernel_name(const rocke_gemm_universal_spec_
     flag_on[67] = tr->das_anchor ? 1 : 0;
     flag_on[68] = tr->das_late ? 1 : 0;
     flag_on[69] = (tr->vgpr_prefetch > 0) ? 1 : 0;
-    flag_on[70] = (tr->vgpr_prefetch_depth != 0 && tr->vgpr_prefetch_depth != 1) ? 1 : 0;
+    flag_on[70] = (tr->vgpr_prefetch_depth != 1) ? 1 : 0;
     flag_on[71] = (tr->vp_unroll > 0) ? 1 : 0;
     flag_on[72] = (tr->vp_late_reads > 0) ? 1 : 0;
-    flag_on[73] = (tr->vp_release_atoms != 0 && tr->vp_release_atoms != 1) ? 1 : 0;
+    flag_on[73] = (tr->vp_release_atoms != 1) ? 1 : 0;
     flag_on[74] = (tr->vp_tail_pack > 0) ? 1 : 0;
     flag_on[75] = (tr->vp_pair_reads > 0) ? 1 : 0;
     flag_on[76] = (tr->vp_mfma_first > 0) ? 1 : 0;
-    flag_on[77] = (tr->lds_swizzle_l > 0) ? 1 : 0;
+    flag_on[77] = (tr->lds_swizzle_l >= 0) ? 1 : 0;
     flag_on[78] = tr->mfma_serpentine ? 1 : 0;
     flag_on[79] = (tr->mfma_order > 0) ? 1 : 0;
     flag_on[80] = tr->split_k_aligned ? 1 : 0;
@@ -1099,7 +1104,7 @@ void rocke_gemm_spec_swizzle_params(const rocke_gemm_universal_spec_t* spec,
                                     int* out_l)
 {
     int r = 0, w = 0, l = 0;
-    int swl = spec->trait.lds_swizzle_l == 0 ? -1 : spec->trait.lds_swizzle_l;
+    int swl = spec->trait.lds_swizzle_l;
     /* _choose_load_vec(spec); 0 when there is no legal load vector (the gate
      * rejects the spec elsewhere) */
     int load_vec = rocke_gemm_choose_load_vec(spec);
@@ -1320,11 +1325,27 @@ void rocke_gemm_mfma_order_perm(int mo, int mfmas_m, int mfmas_n, int* even, int
         odd[i] = mo == 2 ? even[n - 1 - i] : even[i];
 }
 
-bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
-                                        const char* arch,
-                                        char* reason,
-                                        size_t reason_cap)
+/* v in (2, 4, 8, 16, 32, 64): the StaggerU tile counts */
+static bool ck_gemm_pow2_2_64(int64_t v)
 {
+    return v == 2 || v == 4 || v == 8 || v == 16 || v == 32 || v == 64;
+}
+
+/* rocke_gemm_universal_rules -- is_valid_spec(spec, arch): the one C++ home of
+ * the universal GEMM validity rules (gemm_universal_rules.h). The rules run in
+ * the Python predicate's order with its reason text. `px` is the Python-only
+ * trait of ext->full, or the TraitSpec defaults when there is none: every rule
+ * of a Python-engine-only lever reads it, and holds trivially at the defaults
+ * on the C++ engine's own path. */
+bool rocke_gemm_universal_rules(const rocke_gemm_universal_spec_t* spec,
+                                const char* arch,
+                                const rocke_gemm_rules_ext_t* ext,
+                                char* reason,
+                                size_t reason_cap)
+{
+    static const rocke::gemm_dispatch::Trait k_py_defaults;
+    const rocke::gemm_dispatch::UGemm* full = ext != NULL ? ext->full : NULL;
+    const rocke::gemm_dispatch::Trait& px = full != NULL ? full->trait : k_py_defaults;
     const rocke_archtarget_t* target;
     const rocke_gemm_tile_spec_t* t;
     const char* family;
@@ -1360,6 +1381,11 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
     {
         arch = "gfx950";
     }
+    /* the GETT side channel: the engine spec's hooks, or the dispatcher's flag */
+    const bool has_gett = spec->_gett != NULL || (ext != NULL && ext->gett);
+    const bool a_sub_perm = ext != NULL && ext->a_sub_perm;
+    const bool px_asm = !px.asm_loop.empty();
+    const bool layout_rcr = spec->data.layout != NULL && strcmp(spec->data.layout, "RCR") == 0;
 
     /* try: target = ArchTarget.from_gfx(arch) except KeyError as e: return False, str(e) */
     target = rocke_archtarget_from_gfx(arch);
@@ -1395,7 +1421,36 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
                        arch,
                        rocke_gemm_arches_with(ROCKE_GEMM_CAP_FP8_AB, supported, sizeof(supported)));
     }
-
+    /* Bodies whose epilogue has no fused-epilogue hook: split-K / stream-K
+     * write f32 partial sums, and the other side channels own the epilogue
+     * themselves (Python's _mono hook has no C++ side channel). */
+    if(spec->_fused_epilogue != NULL)
+    {
+        if(spec->trait.persistent_ctas > 0)
+        {
+            CK_GEMM_REJECT("persistent_ctas does not support a fused epilogue");
+        }
+        if(spec->trait.mfma_swap_ab)
+        {
+            CK_GEMM_REJECT("mfma_swap_ab does not support a fused epilogue");
+        }
+        if(spec->trait.split_k > 1)
+        {
+            CK_GEMM_REJECT("split_k does not support a fused epilogue");
+        }
+        if(spec->trait.streamk)
+        {
+            CK_GEMM_REJECT("streamk does not support a fused epilogue");
+        }
+        if(has_gett)
+        {
+            CK_GEMM_REJECT("the GETT epilogue does not support a fused epilogue");
+        }
+        if(spec->_prologue != NULL && spec->_prologue->out_f32)
+        {
+            CK_GEMM_REJECT("prologue out_f32 does not support a fused epilogue");
+        }
+    }
     /* MMA atom must be in the target's catalog for this dtype combo. */
     family = ck_gemm_mma_family(target);
     a_name = spec->data.dtype_a;
@@ -1712,7 +1767,12 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
         }
     }
 
-    /* Geometry divisibility. */
+    /* Geometry divisibility (a zero divisor is Python's ZeroDivisionError;
+     * refused here rather than dividing by it). */
+    if(t->warp_m * t->warp_tile_m == 0 || t->warp_n * t->warp_tile_n == 0 || t->warp_tile_k == 0)
+    {
+        CK_GEMM_REJECT("integer modulo by zero");
+    }
     if((t->tile_m % (t->warp_m * t->warp_tile_m)) != 0)
     {
         CK_GEMM_REJECT("tile_m not divisible by warp_m * warp_tile_m");
@@ -1827,6 +1887,11 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
                            "slot is sized tile_m x tile_n",
                            spec->tile.warp_k);
         }
+        if(px.sk_xcd_local && !(tr->streamk && tr->chiplet_swizzle))
+        {
+            CK_GEMM_REJECT("sk_xcd_local requires streamk and chiplet_swizzle (the XCD-major "
+                           "rank order assumes workgroup w on XCD w mod chiplet_num_xcds)");
+        }
         if(tr->dtl_tight_rsrc && (tr->dtl_stages < 2 || spec->batched))
         {
             CK_GEMM_REJECT("dtl_tight_rsrc requires dtl_stages >= 2 and a non-batched body");
@@ -1938,8 +2003,8 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
                            tr->lds_swizzle_r);
         }
         {
-            /* lds_swizzle_l (0 reads as -1, the geometry rule) */
-            int swl = tr->lds_swizzle_l == 0 ? -1 : tr->lds_swizzle_l;
+            /* lds_swizzle_l (-1: the geometry rule) */
+            int swl = tr->lds_swizzle_l;
             if(swl != -1
                && !(tr->lds_swizzle && tr->vgpr_prefetch && 1 <= swl && swl <= 4
                     && t->tile_k % (1 << swl) == 0 && ck_gemm_ilog2_exact(t->tile_k >> swl) >= 1))
@@ -1953,14 +2018,13 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
         {
             CK_GEMM_REJECT("dtl_hoist requires dtl_stages >= 2");
         }
-        /* the register-staged prefetch body and its main-loop levers (same order
-         * and reasons as the Python predicate; the MN-contiguous vp_mn_* levers
-         * are Python-engine-only, so an MN-contiguous layout is refused) */
+        /* the register-staged prefetch body and its main-loop levers (the
+         * MN-contiguous vp_mn_* levers are Python-engine-only: the C++ engine
+         * refuses an MN-contiguous layout on this body) */
         {
-            /* 0 reads as the Python default 1 (a zero-initialised trait is valid) */
             int vpf = tr->vgpr_prefetch;
-            int vpd = tr->vgpr_prefetch_depth ? tr->vgpr_prefetch_depth : 1;
-            int vrel = tr->vp_release_atoms ? tr->vp_release_atoms : 1;
+            int vpd = tr->vgpr_prefetch_depth;
+            int vrel = tr->vp_release_atoms;
             int k_atoms = rocke_gemm_tile_k_atoms_per_tile_k(&spec->tile);
             /* K atoms as the MFMA stream issues them (an f32 pair-view prologue
              * packs two 16-bit atoms into one) */
@@ -2000,6 +2064,13 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
                 CK_GEMM_REJECT("vp_pair_reads must be 0 / 1 / 2 and requires vgpr_prefetch 4 with "
                                "depth 1, the RCR layout, no vp_late_reads and vp_tail_pack 0 / 1 "
                                "/ 3");
+            }
+            if((px.vp_mn_kv || px.vp_mn_order || px.vp_mn_worder || px.vp_mn_pipe || px.vp_mn_wrap)
+               && (!vpf || layout_rcr))
+            {
+                CK_GEMM_REJECT("vp_mn_kv / vp_mn_order / vp_mn_worder / vp_mn_pipe / vp_mn_wrap "
+                               "require vgpr_prefetch and an MN-contiguous operand (layout RRR / "
+                               "CRR / CCR)");
             }
             if(spec->_prologue != NULL && spec->_prologue->split_mode != NULL
                && strcmp(spec->_prologue->split_mode, "rne") != 0
@@ -2042,7 +2113,7 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
                     {
                         int fa = vop != NULL ? vop->srcs[0].frag_len : 0;
                         int fb = vop != NULL ? vop->srcs[1].frag_len : 0;
-                        if(tr->lds_swizzle_l > 0 && (1 << vl) < (fa > fb ? fa : fb))
+                        if(tr->lds_swizzle_l >= 0 && (1 << vl) < (fa > fb ? fa : fb))
                         {
                             /* the fragment reads without a prologue are one ds_read of a
                              * whole fragment at one swizzled column */
@@ -2120,9 +2191,11 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
                                        lv);
                     }
                 }
-                if(strcmp(spec->data.layout, "RCR") != 0)
+                if(full == NULL && !layout_rcr)
                 {
-                    /* the MN-contiguous operand loader (vp_mn_*) is Python-only */
+                    /* the MN-contiguous operand loader (vp_mn_*) is Python-only:
+                     * the C++ engine cannot build it (the dispatcher's mirror
+                     * keeps Python's verdict) */
                     CK_GEMM_REJECT("vgpr_prefetch with an MN-contiguous operand (layout %s): "
                                    "implemented by the Python engine only",
                                    spec->data.layout);
@@ -2195,6 +2268,14 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
             CK_GEMM_REJECT("rve_pad requires rilv_vec_epilogue, pad_m or pad_n and dtl_tight_rsrc "
                            "(exact DTL bounds for the rows past M / N)");
         }
+        if(tr->rve_pad == 1 && tr->pad_n && rocke_gemm_tile_mfmas_per_warp_n(&spec->tile) != 8)
+        {
+            /* the epilogue guards a lane's columns col0 .. col0 + 7 with one
+             * column check (N % 8 == 0): a wider lane would store past N */
+            CK_GEMM_REJECT("rve_pad 1 with pad_n guards 8 columns per lane: it requires "
+                           "mfmas_per_warp_n == 8 (got %d)",
+                           rocke_gemm_tile_mfmas_per_warp_n(&spec->tile));
+        }
         if(tr->rve_pad == 2 && spec->batched)
         {
             CK_GEMM_REJECT("rve_pad 2 (buffer stores over C) requires a non-batched body");
@@ -2203,9 +2284,25 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
         {
             CK_GEMM_REJECT("rve_store_nt requires rilv_vec_epilogue");
         }
+        if(px.dtl_rsrc_word3
+           && !(tr->direct_to_lds && tr->dtl_stages >= 2 && 0 < px.dtl_rsrc_word3
+                && px.dtl_rsrc_word3 < (int64_t(1) << 32)))
+        {
+            CK_GEMM_REJECT("dtl_rsrc_word3 requires direct_to_lds with dtl_stages >= 2 and a u32 "
+                           "value (got %lld)",
+                           (long long)px.dtl_rsrc_word3);
+        }
         if(tr->dtl_addr_spread && !(tr->hb_sched && tr->dtl_hoist))
         {
             CK_GEMM_REJECT("dtl_addr_spread requires hb_sched and dtl_hoist");
+        }
+        if(px.k_stagger_rc
+           && !(ck_gemm_pow2_2_64(px.k_stagger_rc) && tr->direct_to_lds && tr->dtl_stages >= 2
+                && !px.pingpong && !tr->streamk && !px_asm && tr->split_k == 1))
+        {
+            CK_GEMM_REJECT("k_stagger_rc requires a power of two 2..64, direct_to_lds, dtl_stages "
+                           ">= 2, split_k 1 and no pingpong / streamk / asm_loop (got %lld)",
+                           (long long)px.k_stagger_rc);
         }
         if(tr->dtl_tight_ragged_only
            && !(tr->dtl_tight_rsrc && tr->dtl_hoist && (tr->pad_m || tr->pad_n)))
@@ -2213,19 +2310,46 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
             CK_GEMM_REJECT(
                 "dtl_tight_ragged_only requires dtl_tight_rsrc, dtl_hoist and pad_m / pad_n");
         }
-        /* asm_loop and pingpong are Python-engine-only levers (off here) */
-        if(tr->hb_skew && !((tr->hb_skew == 1 || tr->hb_skew == 2) && tr->hb_sched))
+        if(tr->hb_skew
+           && !((tr->hb_skew == 1 || tr->hb_skew == 2) && tr->hb_sched && !px_asm && !px.pingpong))
         {
             CK_GEMM_REJECT("hb_skew requires 1 or 2 with hb_sched, no asm_loop / pingpong (got %d)",
                            tr->hb_skew);
         }
         if(tr->hb_tile_lgkm0
            && !(tr->hb_tile_lgkm0 == 1 && tr->hb_sched && tr->dtl_frag_prefetch
-                && tr->mfma_interleave))
+                && tr->mfma_interleave && !px_asm && !px.pingpong))
         {
             CK_GEMM_REJECT("hb_tile_lgkm0 requires 1 with hb_sched + dtl_frag_prefetch + "
                            "mfma_interleave, no asm_loop / pingpong (got %d)",
                            tr->hb_tile_lgkm0);
+        }
+        if(px.k_stagger
+           && !(ck_gemm_pow2_2_64(px.k_stagger) && tr->direct_to_lds && tr->dtl_stages >= 2
+                && !tr->dtl_tight_rsrc && !tr->streamk && tr->split_k == 1 && !tr->pad_k
+                && !px.pingpong))
+        {
+            CK_GEMM_REJECT("k_stagger requires 2..64 (power of two) with direct_to_lds, "
+                           "dtl_stages >= 2, no dtl_tight_rsrc / streamk / split_k / pad_k / "
+                           "pingpong (got %lld)",
+                           (long long)px.k_stagger);
+        }
+        if(px.dtl_clamp_k
+           && !(tr->dtl_soff0 && tr->dtl_hoist && !tr->dtl_tight_rsrc && !tr->persistent_ctas
+                && !tr->streamk && tr->split_k == 1 && !tr->pad_k && !px.pingpong
+                && strcmp(tr->epilogue, "cshuffle") != 0))
+        {
+            CK_GEMM_REJECT("dtl_clamp_k requires dtl_soff0 + dtl_hoist, a non-persistent grid, "
+                           "no dtl_tight_rsrc / streamk / split_k / pad_k / pingpong / cshuffle");
+        }
+        if(px.k_stagger_map && !(px.k_stagger && px.k_stagger_map == 1))
+        {
+            CK_GEMM_REJECT("k_stagger_map requires k_stagger and 1");
+        }
+        if(px.k_stagger_tiles
+           && !(px.k_stagger && 0 < px.k_stagger_tiles && px.k_stagger_tiles <= 16))
+        {
+            CK_GEMM_REJECT("k_stagger_tiles requires k_stagger and 1..16");
         }
         if(tr->das_late && !(tr->dtl_addr_spread && tr->hb_sched))
         {
@@ -2239,15 +2363,72 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
         {
             CK_GEMM_REJECT("hb_skew_dtl requires hb_skew and 1..8 slots (got %d)", tr->hb_skew_dtl);
         }
-        /* sia_sched and asm_loop are Python-engine-only levers (off here) */
-        if(tr->mfma_serpentine && !(tr->hb_sched || tr->mfma_interleave))
+        if(px.dtl_base_fold
+           && !(tr->dtl_soff0 && tr->dtl_hoist && !tr->dtl_tight_rsrc && !tr->persistent_ctas
+                && !tr->streamk))
+        {
+            CK_GEMM_REJECT("dtl_base_fold requires dtl_soff0 + dtl_hoist, no dtl_tight_rsrc and a "
+                           "non-persistent grid");
+        }
+        if(tr->wide_addr && tr->vgpr_prefetch)
+        {
+            /* the register-staged body: 64-bit operand bases at the batch + tile
+             * origin and a 64-bit C base at the batch + first tile row */
+            if(tr->direct_to_lds || strcmp(tr->epilogue, "default") != 0 || tr->rilv_vec_epilogue
+               || tr->split_k > 1 || tr->split_k_serial || tr->persistent_ctas || tr->streamk
+               || !layout_rcr || has_gett
+               || (spec->_prologue != NULL && spec->_prologue->epi != NULL
+                   && spec->_prologue->epi[0] != 0))
+            {
+                CK_GEMM_REJECT("wide_addr on the vgpr_prefetch body requires the default (scatter) "
+                               "epilogue without split-K / persistent / stream-K, the RCR layout, "
+                               "no GETT / rich-epilogue hook and no prologue epi");
+            }
+        }
+        else if(tr->wide_addr
+                && !(tr->direct_to_lds && tr->dtl_hoist && (tr->dtl_soff0 || tr->dtl_tight_rsrc)
+                     && tr->rilv_vec_epilogue && !px.dtl_base_fold && !tr->persistent_ctas
+                     && !tr->streamk && tr->split_k <= 1 && !tr->split_k_serial && !px.pingpong
+                     && !px_asm && !px.dtl_k_tail && layout_rcr && !spec->batched && !has_gett))
+        {
+            CK_GEMM_REJECT("wide_addr requires the direct-to-LDS ring with dtl_hoist and "
+                           "dtl_soff0 or dtl_tight_rsrc, the row-interleave vector epilogue, a "
+                           "non-persistent grid without split-K / stream-K / pingpong / asm_loop "
+                           "/ dtl_k_tail / dtl_base_fold / batching, the RCR layout and no "
+                           "tensor GETT / rich-epilogue hook");
+        }
+        if((px.stagger_u || px.stagger_u_stride != 1 || px.stagger_u_map)
+           && !(ck_gemm_pow2_2_64(px.stagger_u) && 1 <= px.stagger_u_stride
+                && px.stagger_u_stride <= 64 && 0 <= px.stagger_u_map && px.stagger_u_map <= 2
+                && (px.stagger_u_map != 2 || tr->chiplet_swizzle) && tr->direct_to_lds
+                && tr->dtl_stages >= 2 && !tr->persistent_ctas && !tr->streamk && !px.pingpong
+                && tr->split_k == 1))
+        {
+            CK_GEMM_REJECT("stagger_u requires a power of two 2..64 (stride 1..64 tiles, map 0..2; "
+                           "map 2 needs chiplet_swizzle) with direct_to_lds and dtl_stages >= 2, "
+                           "no persistent_ctas / streamk / pingpong / split-K (got %lld/%lld/%lld)",
+                           (long long)px.stagger_u,
+                           (long long)px.stagger_u_stride,
+                           (long long)px.stagger_u_map);
+        }
+        if((px.k_stagger ? 1 : 0) + (px.stagger_u ? 1 : 0) + (px.k_stagger_rc ? 1 : 0) > 1)
+        {
+            CK_GEMM_REJECT("k_stagger, stagger_u and k_stagger_rc are alternative StaggerU forms "
+                           "(at most one)");
+        }
+        if(px.stagger_u && px.dtl_clamp_k)
+        {
+            CK_GEMM_REJECT("stagger_u does not combine with dtl_clamp_k");
+        }
+        if(tr->mfma_serpentine && !(tr->hb_sched || px.sia_sched || tr->mfma_interleave))
         {
             CK_GEMM_REJECT("mfma_serpentine requires hb_sched / asm_loop / sia_sched / "
                            "mfma_interleave");
         }
         if(tr->mfma_order
            && !((tr->mfma_order == 2 || tr->mfma_order == 3)
-                && (tr->hb_sched || tr->mfma_interleave) && (tr->mfma_order != 2 || tr->hb_sched)
+                && (tr->hb_sched || px.sia_sched || tr->mfma_interleave)
+                && (tr->mfma_order != 2 || tr->hb_sched || px.sia_sched) && !px_asm
                 && !tr->mfma_serpentine))
         {
             CK_GEMM_REJECT("mfma_order requires 2 or 3 (order 1 is mfma_serpentine) with "
@@ -2263,11 +2444,26 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
         /* STREAMK_KLOOP_UNROLL is on: stream-K bodies may unroll too */
         if(tr->kloop_unroll != 1
            && !((tr->kloop_unroll == 2 || tr->kloop_unroll == 4) && tr->direct_to_lds
-                && tr->dtl_stages >= 2))
+                && tr->dtl_stages >= 2 && !px.pingpong))
         {
             CK_GEMM_REJECT("kloop_unroll requires 2 or 4 with direct_to_lds, dtl_stages >= 2, "
                            "no pingpong / streamk (got %d)",
                            tr->kloop_unroll);
+        }
+        if(tr->dtl_soff0
+           && !(tr->direct_to_lds && tr->dtl_stages >= 2 && tr->dtl_hoist && !tr->dtl_tight_rsrc
+                && !px.pingpong))
+        {
+            CK_GEMM_REJECT("dtl_soff0 requires direct_to_lds, dtl_stages >= 2 and dtl_hoist, "
+                           "without dtl_tight_rsrc / pingpong");
+        }
+        if(tr->rilv_pad != 16
+           && !(tr->lds_row_interleave
+                && (tr->rilv_pad == 32 || tr->rilv_pad == 48 || tr->rilv_pad == 64)))
+        {
+            CK_GEMM_REJECT("rilv_pad requires lds_row_interleave and one of 16, 32, 48, 64 bytes "
+                           "(got %d)",
+                           tr->rilv_pad);
         }
         if(tr->hb_sched)
         {
@@ -2331,59 +2527,234 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
             CK_GEMM_REJECT(
                 "hb_rel_slot / hb_acq_slot / hb_read_every / hb_dtl_every require hb_sched");
         }
-        /* the K-tile schedule families (ilv_early_free, ilv_split_wait, sia_sched
-         * and pingpong are Python-engine-only levers) */
-        if(tr->ilv_early_release && tr->hb_sched)
+        if(px.sia_sched)
         {
-            CK_GEMM_REJECT("at most one K-tile schedule family per kernel (got ilv_early_release, "
-                           "hb_sched)");
+            int sia_mn = rocke_gemm_tile_mfmas_per_warp_n(&spec->tile);
+            if(!(tr->dtl_frag_prefetch && tr->mfma_interleave && tr->lds_row_interleave))
+            {
+                CK_GEMM_REJECT("sia_sched requires dtl_frag_prefetch, mfma_interleave and "
+                               "lds_row_interleave");
+            }
+            if(tr->ilv_merge || tr->ilv_barrier_after || tr->ilv_dtl_every || tr->iglp_opt_set
+               || tr->ilv_read_span || tr->ilv_dtl_span || tr->mfma_swap_ab || tr->streamk)
+            {
+                CK_GEMM_REJECT("sia_sched is its own MFMA-slot schedule: it excludes ilv_merge, "
+                               "ilv_barrier_after, ilv_dtl_every, ilv_read_span, ilv_dtl_span, "
+                               "iglp_opt, mfma_swap_ab and streamk");
+            }
+            if(rocke_gemm_tile_k_atoms_per_tile_k(&spec->tile) != 2)
+            {
+                CK_GEMM_REJECT("sia_sched needs exactly 2 K atoms per tile");
+            }
+            if(px.sia_read_every < 1 || px.sia_rel_gap < 1
+               || px.sia_acq_gap < (px.sia_merge_sync ? -sia_mn : 0) || px.sia_dtl_stride < 1)
+            {
+                CK_GEMM_REJECT("sia_read_every / sia_rel_gap / sia_dtl_stride must be >= 1 and "
+                               "sia_acq_gap >= 0 (>= -mfmas_n with sia_merge_sync)");
+            }
+            if((px.sia_use_order || px.sia_merge_sync)
+               && (px.sia_split_rel || px.sia_split_acq || px.sia_tensile))
+            {
+                CK_GEMM_REJECT("sia_use_order / sia_merge_sync need one release and one acquire "
+                               "(no sia_split_rel / sia_split_acq / sia_tensile)");
+            }
+            std::string w = rocke::gemm_dispatch::detail::rules_sia_table_error(*full);
+            if(!w.empty())
+            {
+                CK_GEMM_REJECT("sia_sched: %s", w.c_str());
+            }
+        }
+        else if(px.sia_b_first || px.sia_plr || px.sia_single_lgkm || px.sia_split_rel
+                || px.sia_split_acq || px.sia_dtl_spread || px.sia_read_every != 2
+                || px.sia_rel_gap != 4 || px.sia_acq_gap != 3 || px.sia_dtl_stride != 3
+                || px.sia_tensile || px.sia_use_order || px.sia_merge_sync)
+        {
+            CK_GEMM_REJECT("sia_* sub-levers require sia_sched");
+        }
+        if(px.fr0_loop_order && (px_asm || !(tr->dtl_frag_prefetch && tr->mfma_interleave)))
+        {
+            CK_GEMM_REJECT("fr0_loop_order requires dtl_frag_prefetch + mfma_interleave and no "
+                           "asm_loop (asm_loop orders the first fragments itself)");
+        }
+        if(!(px.asm_loop.empty() || px.asm_loop == "tensile" || px.asm_loop == "custom"
+             || px.asm_loop == "hbr" || px.asm_loop == "table"))
+        {
+            char rep[256];
+            rocke_py_str_repr(px.asm_loop.c_str(), rep, sizeof rep);
+            CK_GEMM_REJECT("asm_loop must be one of ('', 'tensile', 'custom', 'hbr', 'table') "
+                           "(got %s)",
+                           rep);
+        }
+        if(!px_asm
+           && (!px.asm_loop_table.empty() || px.asm_loop_prio || px.asm_loop_skew
+               || px.asm_loop_rawrd))
+        {
+            CK_GEMM_REJECT("asm_loop_table / asm_loop_prio / asm_loop_skew require asm_loop");
+        }
+        if(px_asm)
+        {
+            if(!px.asm_loop_table.empty() && px.asm_loop != "table")
+            {
+                CK_GEMM_REJECT("asm_loop_table requires asm_loop='table'");
+            }
+            if(!(tr->hb_sched && tr->lds_row_interleave && tr->dtl_stages == 2))
+            {
+                CK_GEMM_REJECT("asm_loop requires hb_sched, lds_row_interleave and dtl_stages 2");
+            }
+            if(tr->hb_rel_slot != -1 || tr->hb_acq_slot != -1 || tr->hb_read_every != 1
+               || tr->hb_dtl_every != 0 || tr->hb_acq_b_slot != -1 || tr->hb_split_rel
+               || tr->hb_rel_gap != 4)
+            {
+                CK_GEMM_REJECT("asm_loop places every event itself (no hb_* slot knob)");
+            }
+            if(!(t->tile_m == 256 && t->tile_n == 256 && t->tile_k == 64)
+               || !(t->warp_m == 2 && t->warp_n == 2 && t->warp_k == 1)
+               || !(t->warp_tile_m == 16 && t->warp_tile_n == 16 && t->warp_tile_k == 32))
+            {
+                CK_GEMM_REJECT("asm_loop tables are written for the 256x256x64 tile, 2x2x1 waves "
+                               "and 16x16x32 atoms (8 x 8 atoms, 2 K atoms, 8 + 8 DTL per tile)");
+            }
+            if(tr->streamk || tr->interwave_setprio)
+            {
+                CK_GEMM_REJECT("asm_loop excludes streamk and interwave_setprio");
+            }
+            if(!(0 <= px.asm_loop_prio && px.asm_loop_prio <= 3))
+            {
+                CK_GEMM_REJECT("asm_loop_prio must be 0..3 (got %lld)",
+                               (long long)px.asm_loop_prio);
+            }
+            std::string w = rocke::gemm_dispatch::detail::rules_asm_table_error(px);
+            if(!w.empty())
+            {
+                CK_GEMM_REJECT("asm_loop table: %s", w.c_str());
+            }
+            if(!(px.asm_loop_skew == 0 || px.asm_loop_skew == 1 || px.asm_loop_skew == 2))
+            {
+                CK_GEMM_REJECT("asm_loop_skew must be 0, 1 or 2 (got %lld)",
+                               (long long)px.asm_loop_skew);
+            }
+            if(px.asm_loop_skew)
+            {
+                w = rocke::gemm_dispatch::detail::rules_asm_skew_error(px);
+                if(!w.empty())
+                {
+                    CK_GEMM_REJECT("asm_loop_skew: %s", w.c_str());
+                }
+            }
+        }
+        if(px.pp_wait_late && !px.pingpong)
+        {
+            CK_GEMM_REJECT("pp_wait_late requires pingpong");
+        }
+        if(px.pp_spread_lo
+           && !(px.pingpong == 6 && 0 < px.pp_spread_lo
+                && px.pp_spread_lo < (int64_t)rocke_gemm_tile_mfmas_per_warp_m(&spec->tile)
+                                         * rocke_gemm_tile_mfmas_per_warp_n(&spec->tile)
+                                         * rocke_gemm_tile_k_atoms_per_tile_k(&spec->tile)))
+        {
+            CK_GEMM_REJECT("pp_spread_lo requires pingpong 6 and 0 < k < the MFMAs of one K tile "
+                           "(got %lld)",
+                           (long long)px.pp_spread_lo);
+        }
+        if(px.pp_mix_reads && (px.pp_mix_reads < 0 || px.pingpong < 4))
+        {
+            CK_GEMM_REJECT("pp_mix_reads must be >= 0 and requires pingpong 4 / 5 / 6");
+        }
+        if(px.pingpong)
+        {
+            int nw = t->warp_m * t->warp_n * t->warp_k;
+            if(!(px.pingpong >= 1 && px.pingpong <= 7))
+            {
+                CK_GEMM_REJECT("pingpong must be 0..7 (got %lld)", (long long)px.pingpong);
+            }
+            if(px.pingpong == 7 && (tr->dtl_hoist || tr->dtl_tight_rsrc))
+            {
+                CK_GEMM_REJECT(
+                    "pingpong 7 builds its own DMA resources (no dtl_hoist / dtl_tight_rsrc)");
+            }
+            if(px.pingpong == 6 || px.pingpong == 7)
+            {
+                int eb = (strcmp(spec->data.dtype_a, "fp16") == 0
+                          || strcmp(spec->data.dtype_a, "bf16") == 0)
+                             ? 2
+                             : 4;
+                int l6 = (2 * t->tile_m + 3 * t->tile_n) * t->tile_k * eb;
+                if(l6 > 163840)
+                {
+                    CK_GEMM_REJECT("pingpong 6 / 7 need 2 A + 3 B stages = %d B of LDS > 163840",
+                                   l6);
+                }
+            }
+            if(px.pingpong >= 4 && tr->dtl_stages != 2)
+            {
+                CK_GEMM_REJECT("pingpong 4 / 5 / 6 requires dtl_stages == 2");
+            }
+            if(px.pingpong < 4 && tr->dtl_stages < 3)
+            {
+                CK_GEMM_REJECT("pingpong 1..3 requires dtl_stages >= 3");
+            }
+            if(px.pingpong >= 4 && px.pp_wait_late)
+            {
+                CK_GEMM_REJECT("pingpong 4 / 5 place their own waits (exclude pp_wait_late)");
+            }
+            if(px.pingpong >= 4
+               && (strcmp(tr->epilogue, "default") != 0 || tr->split_k > 1 || spec->batched))
+            {
+                CK_GEMM_REJECT("pingpong 4 emits one K loop + epilogue per wave group: it needs "
+                               "the default epilogue (a cshuffle C tile per copy would not fit the "
+                               "LDS), split_k == 1 and a non-batched body");
+            }
+            if(t->warp_k != 1 || nw < 2 || nw % 2)
+            {
+                CK_GEMM_REJECT("pingpong requires warp_k == 1 and an even wave count");
+            }
+            if(tr->dtl_frag_prefetch || tr->dtl_stream_barrier || tr->dtl_issue_spread
+               || tr->mfma_interleave || tr->iglp_opt_set
+               || (tr->persistent_ctas && px.pingpong < 4) || tr->streamk)
+            {
+                CK_GEMM_REJECT("pingpong is its own staged order: it excludes dtl_frag_prefetch, "
+                               "dtl_stream_barrier, dtl_issue_spread, mfma_interleave, iglp_opt "
+                               "and streamk (persistent_ctas: pingpong 4 / 5 only)");
+            }
+        }
+        /* the K-tile schedule families are separate bodies; at most one of
+         * them per kernel */
+        {
+            const char* fam_names[6] = {"ilv_early_release",
+                                        "ilv_early_free",
+                                        "ilv_split_wait",
+                                        "hb_sched",
+                                        "sia_sched",
+                                        "pingpong"};
+            bool fam_on[6] = {tr->ilv_early_release != 0,
+                              px.ilv_early_free != 0,
+                              px.ilv_split_wait != 0,
+                              tr->hb_sched,
+                              px.sia_sched,
+                              px.pingpong != 0};
+            char fams[160] = "";
+            int n_fam = 0;
+            for(int i = 0; i < 6; ++i)
+            {
+                if(!fam_on[i])
+                    continue;
+                size_t used = strlen(fams);
+                snprintf(fams + used, sizeof fams - used, "%s%s", n_fam ? ", " : "", fam_names[i]);
+                ++n_fam;
+            }
+            if(n_fam > 1)
+            {
+                CK_GEMM_REJECT("at most one K-tile schedule family per kernel (got %s)", fams);
+            }
         }
         if(tr->hb_sched && (tr->ilv_read_span || tr->ilv_dtl_span))
         {
             CK_GEMM_REJECT(
                 "hb_sched places its own reads / DTL issues (no ilv_read_span / ilv_dtl_span)");
         }
-        if(tr->wide_addr && tr->vgpr_prefetch)
+        if(px.pingpong && tr->lds_row_interleave)
         {
-            /* the register-staged body: 64-bit operand bases at the batch + tile
-             * origin and a 64-bit C base at the batch + first tile row */
-            if(tr->direct_to_lds || strcmp(tr->epilogue, "default") != 0 || tr->rilv_vec_epilogue
-               || tr->split_k > 1 || tr->split_k_serial || tr->persistent_ctas || tr->streamk
-               || strcmp(spec->data.layout, "RCR") != 0 || spec->_gett != NULL
-               || (spec->_prologue != NULL && spec->_prologue->epi != NULL
-                   && spec->_prologue->epi[0] != 0))
-            {
-                CK_GEMM_REJECT("wide_addr on the vgpr_prefetch body requires the default (scatter) "
-                               "epilogue without split-K / persistent / stream-K, the RCR layout, "
-                               "no GETT / rich-epilogue hook and no prologue epi");
-            }
-        }
-        else if(tr->wide_addr
-                && !(tr->direct_to_lds && tr->dtl_hoist && (tr->dtl_soff0 || tr->dtl_tight_rsrc)
-                     && tr->rilv_vec_epilogue && !tr->persistent_ctas && !tr->streamk
-                     && tr->split_k <= 1 && !tr->split_k_serial
-                     && strcmp(spec->data.layout, "RCR") == 0 && !spec->batched
-                     && spec->_gett == NULL))
-        {
-            CK_GEMM_REJECT("wide_addr requires the direct-to-LDS ring with dtl_hoist and "
-                           "dtl_soff0 or dtl_tight_rsrc, the row-interleave vector epilogue, a "
-                           "non-persistent grid without split-K / stream-K / pingpong / asm_loop "
-                           "/ dtl_k_tail / dtl_base_fold / batching, the RCR layout and no "
-                           "tensor GETT / rich-epilogue hook");
-        }
-        if(tr->dtl_soff0
-           && !(tr->direct_to_lds && tr->dtl_stages >= 2 && tr->dtl_hoist && !tr->dtl_tight_rsrc))
-        {
-            CK_GEMM_REJECT("dtl_soff0 requires direct_to_lds, dtl_stages >= 2 and dtl_hoist, "
-                           "without dtl_tight_rsrc / pingpong");
-        }
-        if(tr->rilv_pad != 0 && tr->rilv_pad != 16
-           && !(tr->lds_row_interleave
-                && (tr->rilv_pad == 32 || tr->rilv_pad == 48 || tr->rilv_pad == 64)))
-        {
-            CK_GEMM_REJECT("rilv_pad requires lds_row_interleave and one of 16, 32, 48, 64 bytes "
-                           "(got %d)",
-                           tr->rilv_pad);
+            CK_GEMM_REJECT("pingpong builds its own DTL lane layout (no lds_row_interleave)");
         }
         if(tr->acc_agpr_pin && !tr->acc_agpr)
         {
@@ -2392,6 +2763,45 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
         if(tr->mfma_interleave && !tr->dtl_frag_prefetch)
         {
             CK_GEMM_REJECT("mfma_interleave requires dtl_frag_prefetch (dtl_stages >= 2)");
+        }
+        {
+            /* MFMAs per K atom (the geometry rules above make the divisions exact) */
+            int64_t ilv_n = (int64_t)rocke_gemm_tile_mfmas_per_warp_m(&spec->tile)
+                            * rocke_gemm_tile_mfmas_per_warp_n(&spec->tile);
+            if(px.ilv_split_wait)
+            {
+                if(!tr->mfma_interleave || px.ilv_early_free)
+                {
+                    CK_GEMM_REJECT(
+                        "ilv_split_wait requires mfma_interleave without ilv_early_free");
+                }
+                if(!(tr->ilv_barrier_after < px.ilv_split_wait && px.ilv_split_wait < ilv_n))
+                {
+                    CK_GEMM_REJECT("ilv_split_wait must be in (ilv_barrier_after, MFMAs per K atom "
+                                   "= %lld) (got %lld)",
+                                   (long long)ilv_n,
+                                   (long long)px.ilv_split_wait);
+                }
+            }
+            if(px.ilv_ef_spread && !px.ilv_early_free)
+            {
+                CK_GEMM_REJECT("ilv_ef_spread requires ilv_early_free");
+            }
+            if(px.ilv_early_free)
+            {
+                if(!tr->mfma_interleave || rocke_gemm_tile_k_atoms_per_tile_k(&spec->tile) < 2)
+                {
+                    CK_GEMM_REJECT(
+                        "ilv_early_free requires mfma_interleave and >= 2 K atoms per tile");
+                }
+                if(!(4 <= px.ilv_early_free && px.ilv_early_free < ilv_n))
+                {
+                    CK_GEMM_REJECT("ilv_early_free must be in [4, MFMAs per K atom = %lld) (got "
+                                   "%lld)",
+                                   (long long)ilv_n,
+                                   (long long)px.ilv_early_free);
+                }
+            }
         }
         if(tr->mfma_interleave && tr->dtl_issue_spread)
         {
@@ -2419,6 +2829,49 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
             {
                 CK_GEMM_REJECT("mfma_swap_ab requires warp_tile_m == warp_tile_n");
             }
+        }
+        if(px.sab_vec16)
+        {
+            /* _sab_vec16_error */
+            bool a_mn = false, b_mn = false;
+            if(!tr->mfma_swap_ab)
+            {
+                CK_GEMM_REJECT("sab_vec16 requires mfma_swap_ab");
+            }
+            if(strcmp(arch, "gfx950") != 0)
+            {
+                CK_GEMM_REJECT("sab_vec16 needs v_permlane32_swap (gfx950)");
+            }
+            if(spec->wave_size != 64)
+            {
+                CK_GEMM_REJECT("sab_vec16 needs wave64");
+            }
+            if(!(t->warp_tile_m == 16 && t->warp_tile_n == 16))
+            {
+                CK_GEMM_REJECT("sab_vec16 is built for 16x16 atoms");
+            }
+            if(rocke_gemm_tile_mfmas_per_warp_m(&spec->tile) % 2)
+            {
+                CK_GEMM_REJECT("sab_vec16 pairs M atoms: mfmas_per_warp_m must be even");
+            }
+            if(strcmp(spec->data.dtype_c, "fp16") != 0 && strcmp(spec->data.dtype_c, "bf16") != 0)
+            {
+                CK_GEMM_REJECT("sab_vec16 stores 16-bit C");
+            }
+            if(spec->batched)
+            {
+                CK_GEMM_REJECT("sab_vec16 is built for the non-batched body");
+            }
+            rocke_gemm_mn_layout_letters(spec->data.layout, &a_mn, &b_mn);
+            if(!(b_mn && rocke::gemm_dispatch::detail::uses_mn_dtl(*full)))
+            {
+                CK_GEMM_REJECT("sab_vec16 permutes the transpose reads of an N-contiguous B on the "
+                               "DTL ring (layout RRR / CRR)");
+            }
+        }
+        if(px.sab_store_nt && !px.sab_vec16)
+        {
+            CK_GEMM_REJECT("sab_store_nt requires sab_vec16");
         }
     }
 
@@ -2535,6 +2988,30 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
                   && !spec->trait.cshuffle_no_alias && !spec->trait.persistent;
 #define CK_GEMM_LDS_POOL(ab, c) (lds_aliased ? ((ab) > (c) ? (ab) : (c)) : (ab) + (c))
     bytes_lds = CK_GEMM_LDS_POOL(ab_bytes, c_bytes);
+    if(!px.sched_strategy.empty())
+    {
+        char why[512];
+        if(rocke_scheduler_strategy_reason(px.sched_strategy.c_str(), why, sizeof why))
+        {
+            CK_GEMM_REJECT("%s", why);
+        }
+    }
+    if(px.kc_row_guard && spec->trait.direct_to_lds)
+    {
+        CK_GEMM_REJECT("kc_row_guard is a VGPR-staged loader lever (no direct_to_lds)");
+    }
+    if(full != NULL)
+    {
+        /* mn_layout_error(spec, arch) over the full spec (the VGPR-staged MN
+         * loader included) */
+        std::string mn_err
+            = rocke::gemm_dispatch::detail::rules_mn_layout_error(*full, arch, a_sub_perm);
+        if(!mn_err.empty())
+        {
+            CK_GEMM_REJECT("%s", mn_err.c_str());
+        }
+    }
+    else
     {
         /* mn_layout_error(spec, arch) */
         char mn_reason[512] = {0};
@@ -2543,10 +3020,13 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
             CK_GEMM_REJECT("%s", mn_reason);
         }
     }
-    if(strcmp(spec->data.layout, "RCR") != 0)
+    if(!layout_rcr)
     {
         /* the 1 KiB-block pad of the MN-contiguous operand stages */
-        ab_bytes += rocke_gemm_mn_lds_extra_bytes(spec);
+        ab_bytes
+            += full != NULL
+                   ? (int)rocke::gemm_dispatch::detail::rules_mn_lds_extra_bytes(*full, a_sub_perm)
+                   : rocke_gemm_mn_lds_extra_bytes(spec);
         bytes_lds = CK_GEMM_LDS_POOL(ab_bytes, c_bytes);
     }
     if(spec->trait.lds_row_interleave)
@@ -2554,7 +3034,7 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
         /* rilv_pad bytes of padding per 8 LDS rows, per operand and stage (an
          * MN-contiguous operand's stages are gemm_mn_operand blocks, counted
          * above) */
-        int rpad = spec->trait.rilv_pad ? spec->trait.rilv_pad : 16;
+        int rpad = spec->trait.rilv_pad;
         bool a_mn = false, b_mn = false;
         rocke_gemm_mn_layout_letters(spec->data.layout, &a_mn, &b_mn);
         ab_bytes += (((a_mn ? 0 : t->tile_m) + (b_mn ? 0 : t->tile_n)) / 8) * rpad
@@ -2574,15 +3054,22 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
 
     /* Stream-K co-residency (streamk_resident_ctas): an owner spins on
      * higher-index workgroups of the pool, so all P must be resident at once.
-     * per_cu = min(LDS cap / bytes, max(1, 4 / waves)) (one wave per SIMD at the
-     * 512-register worst case). */
+     * per_cu = min(LDS cap / bytes, max(1, 4 * wpe / waves)): one wave per SIMD
+     * at the 512-register worst case, or waves_per_eu waves when the hint is set
+     * (STREAMK_RESIDENCY_WPE: the backend meets the hint's register budget). */
     if(spec->trait.streamk)
     {
         int sk_waves = t->warp_m * t->warp_n * t->warp_k;
         int sk_per_lds = target->lds_capacity_bytes / (bytes_lds > 1 ? bytes_lds : 1);
-        int sk_per_reg = 4 / (sk_waves > 1 ? sk_waves : 1);
+        int sk_wpe = 1;
+        if(spec->trait.waves_per_eu_set && spec->trait.waves_per_eu > sk_wpe)
+        {
+            sk_wpe = spec->trait.waves_per_eu;
+        }
+        int sk_per_reg = (4 * sk_wpe) / (sk_waves > 1 ? sk_waves : 1);
         int sk_per_cu;
-        int sk_cus = ck_gemm_arch_num_cus(arch);
+        int sk_cus
+            = ext != NULL && ext->num_cus > 0 ? (int)ext->num_cus : ck_gemm_arch_num_cus(arch);
         if(sk_per_reg < 1)
         {
             sk_per_reg = 1;
@@ -2638,10 +3125,25 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
         }
         /* coverage / correctness levers: split-K slices of whole tiles and the
          * in-launch reduction (Python SPLIT_K_ALIGNED_DTL / SPLIT_K_SERIAL_DTL are
-         * on, SPLIT_K_SERIAL_FENCED_VALID off; pingpong, asm_loop and dtl_k_tail
-         * are Python-engine-only levers, off here) */
+         * on, SPLIT_K_SERIAL_FENCED_VALID off) */
         const rocke_gemm_trait_spec_t* tr = &spec->trait;
-        bool ska_ring = tr->direct_to_lds && !tr->pad_k && !tr->persistent_ctas;
+        /* the builder raises on this combination (it would be admitted, then
+         * fail to build) */
+        if(tr->dtl_prefetch && !tr->direct_to_lds)
+        {
+            CK_GEMM_REJECT("dtl_prefetch requires direct_to_lds");
+        }
+        if(px.pad_row_clamp && (!(tr->pad_m || tr->pad_n) || tr->direct_to_lds || tr->preshuffle_b))
+        {
+            CK_GEMM_REJECT("pad_row_clamp requires pad_m or pad_n on the global-load body (no "
+                           "direct_to_lds / preshuffle_b)");
+        }
+        if(px.pad_k_fast && (!tr->pad_k || tr->direct_to_lds))
+        {
+            CK_GEMM_REJECT("pad_k_fast requires pad_k on the global-load body");
+        }
+        bool ska_ring = tr->direct_to_lds && !tr->pad_k && !px.dtl_k_tail && !px.pingpong && !px_asm
+                        && !tr->persistent_ctas;
         if(tr->split_k_aligned
            && (sk < 2 || !((tr->pad_k && !tr->direct_to_lds) || ska_ring) || tr->streamk
                || tr->preshuffle_b))
@@ -2654,18 +3156,34 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
         {
             CK_GEMM_REJECT("split_k_serial must be 0, 1, 2 or 3 (got %d)", tr->split_k_serial);
         }
+        bool sks_ring = tr->direct_to_lds && !px.pingpong && !px_asm;
         if(tr->split_k_serial == 1)
         {
             CK_GEMM_REJECT("split_k_serial 1 (fenced partials) returned wrong results: use 2");
         }
         if(tr->split_k_serial
-           && (sk < 2 || !(tr->vgpr_prefetch || tr->direct_to_lds)
-               || strcmp(tr->epilogue, "default") != 0 || tr->streamk || tr->persistent_ctas
-               || spec->batched || t->warp_k != 1))
+           && (sk < 2 || !(tr->vgpr_prefetch || sks_ring) || strcmp(tr->epilogue, "default") != 0
+               || tr->streamk || tr->persistent_ctas || spec->batched || t->warp_k != 1))
         {
             CK_GEMM_REJECT("split_k_serial requires split_k > 1 on the vgpr_prefetch body or a "
                            "direct_to_lds ring without ping-pong / asm loop, with the default "
                            "epilogue (no streamk / persistent_ctas / batched; warp_k 1)");
+        }
+        if(!(px.dtl_k_tail >= 0 && px.dtl_k_tail <= 2))
+        {
+            CK_GEMM_REJECT("dtl_k_tail must be 0, 1 or 2 (got %lld)", (long long)px.dtl_k_tail);
+        }
+        if(px.dtl_k_tail == 2 && px.pingpong)
+        {
+            CK_GEMM_REJECT("dtl_k_tail 2 (peeled tail tile) has no ping-pong form");
+        }
+        if(px.dtl_k_tail
+           && (!tr->direct_to_lds || tr->dtl_stages < 2 || px.pingpong == 7 || px_asm || tr->streamk
+               || sk > 1 || px.dtl_clamp_k || spec->batched || px.k_stagger || px.k_stagger_rc
+               || px.stagger_u))
+        {
+            CK_GEMM_REJECT("dtl_k_tail requires direct_to_lds with dtl_stages >= 2 (no pingpong "
+                           "7 / asm_loop / streamk / split_k / dtl_clamp_k / batched / K stagger)");
         }
     }
 
@@ -2676,6 +3194,14 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
     return true;
 
 #undef CK_GEMM_REJECT
+}
+
+bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
+                                        const char* arch,
+                                        char* reason,
+                                        size_t reason_cap)
+{
+    return rocke_gemm_universal_rules(spec, arch, NULL, reason, reason_cap);
 }
 
 /* ck_gemm_mfma_atom_widths is a pure parity surface mirroring the Python

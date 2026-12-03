@@ -20,8 +20,8 @@
 #include "rocke/arena.h"
 #include "rocke/helper_rocke.helpers.grid.h"
 #include "rocke/helper_rocke.helpers.streamk.h"
-#include "rocke/instance_gemm_internal.h"
 #include "rocke/instance_gemm_gett_hooks.h" /* the _gett side channel */
+#include "rocke/instance_gemm_internal.h"
 #include "rocke/ir_internal.h" /* rocke_i_set_err */
 
 #include <algorithm>
@@ -30,7 +30,7 @@
 
 #define STG_MAX_STAGES 4
 #define STG_MAX_FRAGS 64
-#define STG_MAX_ISSUES 64
+#define STG_MAX_ISSUES (2 * ROCKE_GEMM_MAX_DTL_PASSES) /* A passes + B passes */
 
 typedef struct staged_state
 {
@@ -380,28 +380,34 @@ static void staged_issue_all(staged_state_t* st, const staged_issue_set_t* s)
 }
 
 /* _spread_pos(issues, first, span): issue j at MFMA index first + (j*span)//n.
- * pos_issue[idx] lists issue indices (in j order) for MFMA index idx. */
+ * rel[j] is issue j's MFMA index relative to first. The table is indexed by
+ * issue, not by MFMA index: span (an MFMA count of a K atom or a whole tile)
+ * has no bound of its own, the issue count does. rel is non-decreasing in j,
+ * so the issues at one MFMA index are visited in j order. */
 typedef struct staged_pos
 {
-    int n_at[ROCKE_GEMM_MAX_ACCS];
-    int at[ROCKE_GEMM_MAX_ACCS][STG_MAX_ISSUES];
+    int rel[STG_MAX_ISSUES];
+    int n;
     int first;
     int span;
     bool on;
 } staged_pos_t;
 
-static void staged_spread_pos(staged_pos_t* pos, int n, int first, int span)
+static void staged_spread_pos(staged_state_t* st, staged_pos_t* pos, int n, int first, int span)
 {
     int j;
-    memset(pos->n_at, 0, sizeof(pos->n_at));
+    if(n > STG_MAX_ISSUES)
+        rocke_i_set_err(st->b,
+                        ROCKE_ERR_VALUE,
+                        "dtl_issue_spread: %d DTL issues exceed the %d the spread can place",
+                        n,
+                        STG_MAX_ISSUES);
+    pos->n = n;
     pos->first = first;
     pos->span = span;
     pos->on = true;
     for(j = 0; j < n; ++j)
-    {
-        int idx = first + (j * span) / n - first; /* stored relative to first */
-        pos->at[idx][pos->n_at[idx]++] = j;
-    }
+        pos->rel[j] = (j * span) / n;
 }
 
 static void staged_stage_bases(staged_state_t* st)
@@ -678,8 +684,9 @@ static void staged_cluster(staged_state_t* st,
                 if(rel >= 0 && rel < pos->span)
                 {
                     int q;
-                    for(q = 0; q < pos->n_at[rel]; ++q)
-                        staged_issue_one(st, iss, pos->at[rel][q]);
+                    for(q = 0; q < pos->n; ++q)
+                        if(pos->rel[q] == rel)
+                            staged_issue_one(st, iss, q);
                 }
             }
             acc[flat] = staged_mma_ab(st, fa[mi], fb[ni], acc[flat], ni);
@@ -1646,7 +1653,7 @@ static void staged_tile(staged_state_t* st,
                     rocke_value_t* kld = rocke_b_add(b, k_i, cst);
                     iss = staged_dtl_issues(st, s, kld, tile0s, NULL);
                     if(st->spread)
-                        staged_spread_pos(&pos, iss.count, kk * per, per);
+                        staged_spread_pos(st, &pos, iss.count, kk * per, per);
                     else
                         staged_issue_all(st, &iss);
                 }
@@ -1666,7 +1673,7 @@ static void staged_tile(staged_state_t* st,
             rocke_value_t* kld = rocke_b_add(b, k_i, cst);
             iss = staged_dtl_issues(st, (s + S - 1) % S, kld, tile0s, NULL);
             if(st->spread)
-                staged_spread_pos(&pos, iss.count, 0, st->n_mfma_tile);
+                staged_spread_pos(st, &pos, iss.count, 0, st->n_mfma_tile);
             else
                 staged_issue_all(st, &iss);
         }
@@ -1843,7 +1850,7 @@ static void staged_tile(staged_state_t* st,
                 rocke_value_t* kld = rocke_b_add(b, k_i, cst);
                 iss = staged_dtl_issues(st, s, kld, tile0s, NULL);
                 if(st->spread)
-                    staged_spread_pos(&pos, iss.count, kk * per, per);
+                    staged_spread_pos(st, &pos, iss.count, kk * per, per);
                 else
                     staged_issue_all(st, &iss);
             }
@@ -2690,7 +2697,7 @@ void rocke_gemm_emit_kloop_staged(rocke_gemm_build_ctx_t* ctx)
         {
             /* every wave's 1 KiB DTL block is followed by the rilv_pad-byte row
              * pad (one padded alloc row per wave and pass) */
-            wave_bytes += spec->trait.rilv_pad ? spec->trait.rilv_pad : 16;
+            wave_bytes += spec->trait.rilv_pad;
             st->pass_bytes = (spec->block_size / spec->wave_size) * wave_bytes;
         }
         if(t->warp_m * t->warp_n * t->warp_k > 1)

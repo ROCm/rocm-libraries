@@ -63,7 +63,17 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass, field, replace as _dc_replace
-from typing import Any, Callable, Dict, Iterator, List, Literal, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Literal,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from ...core.dtypes import dtype_info
 from ...core.ir import (
@@ -1918,7 +1928,9 @@ def _g1_launch_error(
     if K < 1 or M < 1 or N < 1:
         return f"empty GEMM {M}x{N}x{K}"
     if not tr.persistent_ctas and -(-M // t.tile_m) > _GRID_YZ_MAX:
-        return f"{-(-M // t.tile_m)} row tiles exceed the grid.y limit {_GRID_YZ_MAX}"
+        return (
+            f"{-(-M // t.tile_m)} row tiles exceed the grid.y limit {_GRID_YZ_MAX}"
+        )
     if tr.split_k > _GRID_YZ_MAX:
         return f"split_k {tr.split_k} exceeds the grid.z limit {_GRID_YZ_MAX}"
     _ra, _rb = _operand_rows(spec, M, N)
@@ -2540,6 +2552,8 @@ def _tdm_ring_depth(trait: "TraitSpec") -> int:
     being read nor the single other half of a ping-pong.
     """
     return trait.tdm_depth if (bool(trait.tdm) and trait.tdm_depth >= 3) else 0
+
+
 def _ilog2_exact(x: int) -> Optional[int]:
     """``log2(x)`` for a positive power of two, else ``None``."""
     return x.bit_length() - 1 if x and (x & (x - 1)) == 0 else None
@@ -2932,6 +2946,15 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
             False,
             f"interwave_setprio is MFMA-only (got family {family!r} on {arch})",
         )
+    if spec.trait.ab_double_buffer is not None and not isinstance(
+        spec.trait.ab_double_buffer, bool
+    ):
+        # the kernel name keys on `is True` / `is False`, the body on bool():
+        # a 1 would build the double-buffered body under the automatic name
+        return False, (
+            "ab_double_buffer must be None, True or False "
+            f"(got {spec.trait.ab_double_buffer!r})"
+        )
     if spec.trait.ab_double_buffer is not None and (
         spec.trait.pipeline != "compv4" or spec.trait.direct_to_lds
     ):
@@ -3293,6 +3316,13 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
         return False, (
             "rve_pad requires rilv_vec_epilogue, pad_m or pad_n and dtl_tight_rsrc "
             "(exact DTL bounds for the rows past M / N)"
+        )
+    if tr.rve_pad == 1 and tr.pad_n and t.mfmas_per_warp_n != 8:
+        # the epilogue guards a lane's columns _col0 .. _col0 + 7 with one
+        # column check (N % 8 == 0): a wider lane would store past N
+        return False, (
+            "rve_pad 1 with pad_n guards 8 columns per lane: it requires "
+            f"mfmas_per_warp_n == 8 (got {t.mfmas_per_warp_n})"
         )
     if tr.rve_pad == 2 and spec.batched:
         return False, "rve_pad 2 (buffer stores over C) requires a non-batched body"
@@ -3941,7 +3971,11 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
     ab_single, _, _ab_dbl = _ab_lds_plan(spec, arch)
     _ring = _tdm_ring_depth(spec.trait)
     ab_bytes = ab_single * (_ring if _ring else (2 if _ab_dbl else 1))
-    if spec.trait.direct_to_lds and spec.trait.dtl_prefetch and spec.trait.dtl_stages >= 2:
+    if (
+        spec.trait.direct_to_lds
+        and spec.trait.dtl_prefetch
+        and spec.trait.dtl_stages >= 2
+    ):
         # alias-scoped DTL ring: one A + one B allocation per stage
         ab_bytes = ab_single * int(spec.trait.dtl_stages)
     c_bytes = (
@@ -4366,6 +4400,77 @@ def _emit_hotloop_schedule(b: IRBuilder, spec: UniversalGemmSpec, load_vec: int)
     b.sched_group_barrier(0x008, t.mfmas_per_warp_m * t.mfmas_per_warp_n, 0)
 
 
+def _spread_positions(issues: list, first: int, span: int) -> dict[int, list]:
+    """``dtl_issue_spread``: issue j at MFMA index ``first + (j * span) // n``
+    (spread evenly over MFMA indices [first, first + span))."""
+    pos: dict[int, list] = {}
+    n = len(issues)
+    for j, f in enumerate(issues):
+        pos.setdefault(first + (j * span) // n, []).append(f)
+    return pos
+
+
+def _ilv_slot_plan(
+    trait: TraitSpec, loads: list, issues: list, lo: int, n: int
+) -> dict[int, list]:
+    """``mfma_interleave``: slot (MFMA index) of every load / DTL issue of a
+    cluster, spread evenly over MFMAs [lo, n), loads first at a shared slot
+    (``ilv_read_span`` / ``ilv_dtl_span`` front-load them, ``ilv_merge`` ranks
+    both lists into one order, ``ilv_dtl_every`` spaces the issues)."""
+    slot: dict[int, list] = {}
+    span = n - lo
+    rp, ip = int(trait.ilv_read_span), int(trait.ilv_dtl_span)
+    if rp or ip:
+        # front-loaded spreads: the reads over the first rp % of the
+        # cluster's MFMAs, the DTL issues over the first ip %
+        for lst, pct in ((loads, rp or 100), (issues, ip or 100)):
+            sp = max(1, (span * pct) // 100)
+            for j, f in enumerate(lst):
+                slot.setdefault(lo + (j * sp) // len(lst), []).append(f)
+        return slot
+    if trait.ilv_merge:
+        # one schedule: rank every op by its fractional position in its
+        # own list ((2j+1) / 2len, integer cross-multiplied; reads first
+        # on a tie), then spread the ranks evenly over the slots
+        nl, ni = len(loads), len(issues)
+        ev = [((2 * j + 1) * max(ni, 1), 0, j) for j in range(nl)]
+        ev += [((2 * j + 1) * max(nl, 1), 1, j) for j in range(ni)]
+        ev.sort()
+        for r, (_k, kind, j) in enumerate(ev):
+            f = loads[j] if kind == 0 else issues[j]
+            slot.setdefault(lo + (r * span) // len(ev), []).append(f)
+        return slot
+    for j, f in enumerate(loads):
+        slot.setdefault(lo + (j * span) // len(loads), []).append(f)
+    every = int(trait.ilv_dtl_every)
+    for j, f in enumerate(issues):
+        if every:
+            at = lo + min(span - 1, j * every)
+        else:
+            at = lo + (j * span) // len(issues)
+        slot.setdefault(at, []).append(f)
+    return slot
+
+
+@dataclass
+class _StagedLeverState:
+    """The lever state of the staged (``dtl_stages``) K loop that its tile
+    loops set while they emit and its emitters read: one object shared by the
+    closures of :func:`build_universal_gemm`."""
+
+    # ``k_stagger_rc``: the current output tile's K start (elements, SGPR);
+    # set by the tile loops before they emit that tile's prologue / K loop
+    k_stagger: Value | None = None
+    # ``hb_skew``: MFMA-slot shift of the reads / DTL issues of the loop copy
+    # being emitted (0: the even copy, prologue and tail; 1: the odd copy)
+    hb_shift: int = 0
+    # ``asm_loop``: the table the next _tile_asm emits (asm_loop_skew: the odd
+    # copy while its main loop is emitted)
+    asm_events: list = field(default_factory=list)
+    # ``pingpong`` 4: the wave group being emitted
+    pp_group: int | None = None
+
+
 # ---------------------------------------------------------------------
 # The kernel
 # ---------------------------------------------------------------------
@@ -4524,7 +4629,8 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
         C = b.param(
             "C",
             PtrType(
-                F32 if (_pro is not None and _pro.out_f32) else c_storage_dtype, "global"
+                F32 if (_pro is not None and _pro.out_f32) else c_storage_dtype,
+                "global",
             ),
             noalias=True,
             writeonly=True,
@@ -8143,15 +8249,14 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
             _tight_ops = (bool(spec.trait.pad_m), bool(spec.trait.pad_n))
         else:
             _tight_ops = (tight, tight)
-        # ``k_stagger_rc``: the current output tile's K start (elements, SGPR);
-        # set by the tile loops before they emit that tile's prologue / K loop
-        _ksr: List[Optional[Value]] = [None]
+        # the lever state the tile loops set and the emitters below read
+        _lv = _StagedLeverState()
 
         def _k_wrap(k_ld: Value) -> Value:
             """``k_stagger_rc``: K offset of the (unwrapped) tile at ``k_ld``."""
-            if _ksr[0] is None:
+            if _lv.k_stagger is None:
                 return k_ld
-            ke = b.add(k_ld, _ksr[0])
+            ke = b.add(k_ld, _lv.k_stagger)
             return b.select(b.cmp_lt(ke, k_up), ke, b.sub(ke, b.sub(k_up, k_lo)))
 
         def _tight_rs(ptr: Value, tile0: Value, k_ld: Value, ok: Value, nbytes: Value):
@@ -8408,7 +8513,12 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                 # ``_k_wrap``)
                 hold["ka"] = (
                     b.pin_sgpr(_ka(_k_wrap(k_ld)))
-                    if (_kst or _clampk or _su_off is not None or _ksr[0] is not None)
+                    if (
+                        _kst
+                        or _clampk
+                        or _su_off is not None
+                        or _lv.k_stagger is not None
+                    )
                     else k_ld
                 )
 
@@ -8842,43 +8952,6 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
             order += [lambda mi=mi: _ld_a(mi) for mi in range(1, mfmas_m)]
             return out, order
 
-        def _ilv_slots(loads: List, issues: List, lo: int, n: int) -> Dict[int, List]:
-            """Slot (MFMA index) of every load / DTL issue: spread evenly over
-            MFMAs [lo, n), loads first at a shared slot."""
-            slot: Dict[int, List] = {}
-            span = n - lo
-            rp, ip = int(spec.trait.ilv_read_span), int(spec.trait.ilv_dtl_span)
-            if rp or ip:
-                # front-loaded spreads: the reads over the first rp % of the
-                # cluster's MFMAs, the DTL issues over the first ip %
-                for lst, pct in ((loads, rp or 100), (issues, ip or 100)):
-                    sp = max(1, (span * pct) // 100)
-                    for j, f in enumerate(lst):
-                        slot.setdefault(lo + (j * sp) // len(lst), []).append(f)
-                return slot
-            if spec.trait.ilv_merge:
-                # one schedule: rank every op by its fractional position in its
-                # own list ((2j+1) / 2len, integer cross-multiplied; reads first
-                # on a tie), then spread the ranks evenly over the slots
-                nl, ni = len(loads), len(issues)
-                ev = [((2 * j + 1) * max(ni, 1), 0, j) for j in range(nl)]
-                ev += [((2 * j + 1) * max(nl, 1), 1, j) for j in range(ni)]
-                ev.sort()
-                for r, (_k, kind, j) in enumerate(ev):
-                    f = loads[j] if kind == 0 else issues[j]
-                    slot.setdefault(lo + (r * span) // len(ev), []).append(f)
-                return slot
-            for j, f in enumerate(loads):
-                slot.setdefault(lo + (j * span) // len(loads), []).append(f)
-            every = int(spec.trait.ilv_dtl_every)
-            for j, f in enumerate(issues):
-                if every:
-                    at = lo + min(span - 1, j * every)
-                else:
-                    at = lo + (j * span) // len(issues)
-                slot.setdefault(at, []).append(f)
-            return slot
-
         def _ilv_cluster(
             acc: List[Value],
             fr: List[Value],
@@ -8896,7 +8969,11 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
             spread over MFMAs [pre, n)."""
             fa, fb = fr[:mfmas_m], fr[mfmas_m:]
             n = mfmas_m * mfmas_n
-            slot = _ilv_slots(loads, issues, 0, n) if at_barrier is None else {}
+            slot = (
+                _ilv_slot_plan(spec.trait, loads, issues, 0, n)
+                if at_barrier is None
+                else {}
+            )
             if _interwave:
                 b.sched_barrier(0)
                 b.s_setprio(1)
@@ -8904,7 +8981,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                 mi, ni = divmod(flat, mfmas_n)
                 if at_barrier is not None and pos == pre:
                     ld_, is_ = at_barrier()
-                    slot = _ilv_slots(ld_, is_, pre, n)
+                    slot = _ilv_slot_plan(spec.trait, ld_, is_, pre, n)
                 acc[flat] = _mma_ab(fa[mi], fb[ni], acc[flat], ni=ni)
                 for f in slot.get(pos, ()):
                     f()
@@ -8935,7 +9012,9 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                     fn, hi = evs[pos]
                     ld_, is_ = fn()
                     if ld_ or is_:
-                        for k_, v_ in _ilv_slots(ld_, is_, pos, hi).items():
+                        for k_, v_ in _ilv_slot_plan(
+                            spec.trait, ld_, is_, pos, hi
+                        ).items():
                             slot.setdefault(k_, []).extend(v_)
                     b.sched_barrier(0)
                 acc[flat] = _mma_ab(fa[mi], fb[ni], acc[flat], ni=ni)
@@ -8973,22 +9052,9 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                 b.sched_barrier(0)
             return acc
 
-        def _spread_pos(issues: List, first: int, span: int) -> Dict[int, List]:
-            """Spread the issues evenly over MFMA indices [first, first+span)."""
-            pos: Dict[int, List] = {}
-            n = len(issues)
-            for j, f in enumerate(issues):
-                pos.setdefault(first + (j * span) // n, []).append(f)
-            return pos
-
         _hb_rel, _hb_acq = hb_slots(spec) if spec.trait.hb_sched else (0, 0)
-        # hb_skew: MFMA-slot shift of the reads / DTL issues of the loop copy
-        # being emitted (0: the even copy, prologue and tail; 1: the odd copy)
-        _hb_shift = [0]
-
-        # the table the next _tile_asm emits (asm_loop_skew: the odd copy
-        # while its main loop is emitted)
-        _asm_cur = [_asm.table_events(spec.trait) if spec.trait.asm_loop else []]
+        _lv.hb_shift = 0
+        _lv.asm_events = _asm.table_events(spec.trait) if spec.trait.asm_loop else []
 
         _serp = bool(spec.trait.mfma_serpentine)
 
@@ -9003,7 +9069,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
             ``gemm_asm_loop``): MFMA x, then every event with K = x + 1, then a
             ``sched_barrier(0)``. Returns (acc, frags-for-next-tile)."""
             acc = list(acc)
-            _asm_evs = _asm_cur[0]
+            _asm_evs = _lv.asm_events
             n = mfmas_m * mfmas_n
             out1, ord1 = _frag_loaders(s, 1)
             out0, ord0 = _frag_loaders((s + 1) % S, 0)
@@ -9152,7 +9218,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                     # all A fragments first, then all B
                     order = [order[0]] + order[1 + mfmas_n :] + order[1 : 1 + mfmas_n]
                 for j, f in enumerate(order):
-                    at = kk * n + min(n - 1, j * e_rd + _hb_shift[0])
+                    at = kk * n + min(n - 1, j * e_rd + _lv.hb_shift)
                     ops.setdefault(at, []).append(f)
                     last_rd = max(last_rd, at)
                     if j < mfmas_m:
@@ -9199,8 +9265,8 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                     iss_at.append(rel + dly + min(span - 1, j * every))
                 else:
                     iss_at.append(rel + dly + (j * span) // max(1, len(issues)))
-            if _hb_shift[0]:
-                _dsh = int(spec.trait.hb_skew_dtl) or _hb_shift[0]
+            if _lv.hb_shift:
+                _dsh = int(spec.trait.hb_skew_dtl) or _lv.hb_shift
                 iss_at = [min(ntot - 1, a + _dsh) for a in iss_at]
             n_before_acq = sum(1 for a in iss_at if a < acq)
             acq_b = int(spec.trait.hb_acq_b_slot)
@@ -9218,7 +9284,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                     nxt_holder.append(nx)
                     for j, f in enumerate(ld):
                         ops.setdefault(
-                            min(ntot - 1, acq + 1 + j * e_rd + _hb_shift[0]), []
+                            min(ntot - 1, acq + 1 + j * e_rd + _lv.hb_shift), []
                         ).append(f)
                     return
                 # split: A now (the previous tile's B loads may stay in flight)
@@ -9257,7 +9323,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                 first_iss = min(iss_at) if iss_at else ntot
                 free = [
                     x
-                    for x in range(1 + _hb_shift[0], first_iss)
+                    for x in range(1 + _lv.hb_shift, first_iss)
                     if x not in ops and x not in pre
                 ]
                 free = free[::2] + free[1::2]  # every other free slot first
@@ -9422,7 +9488,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                             else []
                         )
                         if spread and issues:
-                            pos = _spread_pos(
+                            pos = _spread_positions(
                                 issues, kk * mfmas_m * mfmas_n, mfmas_m * mfmas_n
                             )
                         else:
@@ -9444,7 +9510,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                     else []
                 )
                 if spread and issues:
-                    pos = _spread_pos(issues, 0, n_mfma_tile)
+                    pos = _spread_positions(issues, 0, n_mfma_tile)
                 else:
                     for f in issues:
                         f()
@@ -9821,7 +9887,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                         else []
                     )
                     if spread and issues:
-                        pos = _spread_pos(
+                        pos = _spread_positions(
                             issues, kk * mfmas_m * mfmas_n, mfmas_m * mfmas_n
                         )
                     else:
@@ -9839,7 +9905,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
             pp_grp1 = b.cmp_ge(_wsg, b.const_i32(_nw // 2))
             pp_grp0 = b.cmp_lt(_wsg, b.const_i32(_nw // 2))
         pp_late = bool(spec.trait.pp_wait_late)
-        _ppg: List[Optional[int]] = [None]  # pingpong 4: the group being emitted
+        _lv.pp_group = None
 
         def _pp_barrier() -> None:
             b.sched_barrier(0)
@@ -9853,7 +9919,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
             it (5) and waits for it at the end of its next memory phase. Both
             windows span about two phases (see TraitSpec)."""
             acc = list(acc)
-            g = _ppg[0]
+            g = _lv.pp_group
             mix = int(spec.trait.pp_mix_reads)
             if g == 0 and with_load and mix:
                 # pp_mix_reads: one DTL issue after every `mix` fragment reads
@@ -9938,7 +10004,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
             last reads ended before the barrier that opened the issuing phase;
             both groups' DMAs split evenly over the two phases."""
             acc = list(acc)
-            g = _ppg[0]
+            g = _lv.pp_group
             sa, sb = t_ % 2, t_ % 3
             LB = _dtl_b_passes
             k1 = b.add(k_i, c_block_k)
@@ -10037,7 +10103,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
             in flight). Both targets were last read before the barrier that opened
             the issuing phase; compute phases are pure MFMA."""
             acc = list(acc)
-            g = _ppg[0]
+            g = _lv.pp_group
             sa, sb = t_ % 2, t_ % 3
             mix = int(spec.trait.pp_mix_reads)
             if g == 0:
@@ -10267,7 +10333,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                 b.s_waitcnt(vmcnt=(S - (3 if pp_late else 2)) * L, lgkmcnt=0)
                 _pp_barrier()
                 if pp == 7:
-                    if _ppg[0] == 1:
+                    if _lv.pp_group == 1:
                         for f in _dtl_issues_g(
                             "B", 1, b.add(kl_, c_block_k), tile0s, kup
                         ):
@@ -10275,7 +10341,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                         b.s_barrier_bare()
                 elif pp == 6:
                     # steady-state issues that tile 0 would have inherited
-                    if _ppg[0] == 0:
+                    if _lv.pp_group == 0:
                         for f in _dtl_issues(
                             0,
                             b.add(kl_, c_block_k),
@@ -10290,7 +10356,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                             f()
                         b.s_barrier_bare()
                 elif pp in (4, 5):
-                    if _ppg[0] == 1:
+                    if _lv.pp_group == 1:
                         # group 1's share of tile 1 (later tiles: end of its
                         # memory phases), then its one-phase lag
                         for f in _dtl_issues(1, b.add(kl_, c_block_k), tile0s, kup=kup):
@@ -10309,7 +10375,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                 _pos = {("A", 0): 0}
                 _pos.update({("B", j): 1 + j for j in range(mfmas_n)})
                 _pos.update({("A", j): mfmas_n + j for j in range(1, mfmas_m)})
-                for _k, _kind, _op, _j in _asm_cur[0]:
+                for _k, _kind, _op, _j in _lv.asm_events:
                     if _kind == "r0":
                         _ld0[_pos[(_op, _j)]]()
                 if spec.trait.asm_loop_rawrd:
@@ -10373,9 +10439,9 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                 ]
             for _evs_l, _hi_l, _sfx in _loops:
                 if isinstance(_evs_l, tuple) and _evs_l and _evs_l[0] == "hbs":
-                    _hb_shift[0] = _evs_l[1]
+                    _lv.hb_shift = _evs_l[1]
                 elif _evs_l is not None:
-                    _asm_cur[0] = _evs_l
+                    _lv.asm_events = _evs_l
                 if _sfx:
                     args = [
                         (f"{tag}{_sfx}{nm_a}", v_a)
@@ -10401,8 +10467,8 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                     # any copy of the loop results
                     b.s_waitcnt(lgkmcnt=0)
             if spec.trait.asm_loop_skew:
-                _asm_cur[0] = _asm.table_events(spec.trait)
-            _hb_shift[0] = 0
+                _lv.asm_events = _asm.table_events(spec.trait)
+            _lv.hb_shift = 0
             res = list(loop.results)
             acc = res[: len(accs)]
             fr = res[len(accs) :] if fprf else None
@@ -10441,7 +10507,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
             if pp:
                 b.sched_barrier(0)
                 if pp in (4, 5, 6, 7):
-                    if _ppg[0] == 0:
+                    if _lv.pp_group == 0:
                         b.s_barrier_bare()
                 else:
                     with b.scf_if(pp_grp0):
@@ -10704,7 +10770,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
 
         if not pers:
             if spec.trait.k_stagger_rc:
-                _ksr[0] = _stag_of(block_m_off, block_n_off)
+                _lv.k_stagger = _stag_of(block_m_off, block_n_off)
             _prologue()
             if pp in (4, 5, 6, 7):
                 # one specialised K loop + epilogue per wave group (no branch
@@ -10713,7 +10779,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                 with b.scf_if_else(pp_grp0) as (_th, _el):
                     for _g, _ctx in ((0, _th), (1, _el)):
                         with _ctx:
-                            _ppg[0] = _g
+                            _lv.pp_group = _g
                             _for_results = _kloop([a for (_n, a) in accs], tag=f"g{_g}")
                             _emit_epilogue()
                 _for_results = None
@@ -10793,7 +10859,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
         first = b.to_sgpr_u32(b.select(b.cmp_lt(wg, total), wg, c0))
         _bm0, _bn0, t00 = _tile_offs(first)
         if spec.trait.k_stagger_rc:
-            _ksr[0] = _stag_of(_bm0, _bn0)
+            _lv.k_stagger = _stag_of(_bm0, _bn0)
         if _mono is not None:
             _mono.pre_tasks(b, wg=wg, nwg=c_p, tid=tid)
             _mono.wait_tile(b, _bm0, _bn0, mine, tid=tid)
@@ -10805,13 +10871,13 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
             with b.scf_for(wg, hi, c_p, iv_name=f"{tag}tile") as tcur:
                 bm, bn, t0 = _tile_offs(tcur)
                 if spec.trait.k_stagger_rc:
-                    _ksr[0] = _stag_of(bm, bn)
+                    _lv.k_stagger = _stag_of(bm, bn)
                 acc = _kloop(acc_zero, t0, tag=tag)
                 tnext = b.add(tcur, c_p)
                 has_next = b.cmp_lt(tnext, total)
                 _bm1, _bn1, t01 = _tile_offs(b.select(has_next, tnext, tcur))
                 if spec.trait.k_stagger_rc:
-                    _ksr[0] = _stag_of(_bm1, _bn1)
+                    _lv.k_stagger = _stag_of(_bm1, _bn1)
                 # every wave has finished reading the ring before it is refilled
                 b.s_waitcnt(lgkmcnt=0)
                 b.s_barrier_bare()
@@ -10830,7 +10896,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
             with b.scf_if_else(pp_grp0) as (_th, _el):
                 for _g, _ctx in ((0, _th), (1, _el)):
                     with _ctx:
-                        _ppg[0] = _g
+                        _lv.pp_group = _g
                         _persistent_tiles(f"p{_g}")
         else:
             _persistent_tiles("p")

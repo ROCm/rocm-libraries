@@ -130,6 +130,12 @@ using rocke_bind::serialize_kernel;
 using rocke_bind::take_lowered;
 using rocke_bind::verify_kernel;
 
+/* The reason buffer of the is_valid_spec wrappers. A validator writes its full
+ * refusal text (bounded by the capacity it is given, not by ROCKE_ERR_MSG_CAP);
+ * the differential tests compare it verbatim with the Python reason, and some
+ * reasons (the wide_addr rules) are longer than ROCKE_ERR_MSG_CAP. */
+constexpr size_t k_spec_reason_cap = 1024;
+
 /* --------------------------------------------------------------------------
  * String-lifetime helper.
  *
@@ -523,7 +529,7 @@ py::tuple gemm_is_valid(const py::dict& spec_dict, const std::string& arch)
 {
     require_arch(arch);
     SpecHolder h = build_spec(spec_dict);
-    char reason[ROCKE_ERR_MSG_CAP];
+    char reason[k_spec_reason_cap];
     reason[0] = '\0';
     bool ok = rocke_gemm_universal_is_valid_spec(&h.spec, arch.c_str(), reason, sizeof reason);
     return py::make_tuple(ok, std::string(reason));
@@ -607,7 +613,7 @@ py::tuple batched_gemm_is_valid(const py::dict& d, const std::string& arch)
     require_arch(arch);
     std::deque<std::string> store;
     rocke_batched_gemm_spec_t s = bg_build_spec(d, store);
-    char reason[ROCKE_ERR_MSG_CAP];
+    char reason[k_spec_reason_cap];
     reason[0] = '\0';
     bool ok = rocke_batched_gemm_is_valid_spec(&s, arch.c_str(), reason, sizeof reason);
     return py::make_tuple(ok, std::string(reason));
@@ -675,7 +681,7 @@ py::tuple grouped_gemm_is_valid(const py::dict& d, const std::string& arch)
     require_arch(arch);
     std::deque<std::string> store;
     rocke_grouped_gemm_spec_t s = gg_build_spec(d, store);
-    char reason[ROCKE_ERR_MSG_CAP];
+    char reason[k_spec_reason_cap];
     reason[0] = '\0';
     bool ok = rocke_grouped_gemm_is_valid_spec(&s, arch.c_str(), reason, sizeof reason);
     return py::make_tuple(ok, std::string(reason));
@@ -1033,7 +1039,7 @@ py::tuple mfma_gemm_is_valid(const py::dict& d, const std::string& arch)
     require_arch(arch);
     std::deque<std::string> store;
     rocke_mfma_gemm_spec_t s = mfma_build_spec(d, store);
-    char reason[ROCKE_ERR_MSG_CAP];
+    char reason[k_spec_reason_cap];
     reason[0] = '\0';
     bool ok = rocke_mfma_gemm_is_valid_spec(&s, arch.c_str(), reason, sizeof reason);
     return py::make_tuple(ok, std::string(reason));
@@ -2967,7 +2973,7 @@ rocke_kernel_def_t* w1151dec_build(rocke_ir_builder_t* b,
     const bool merge = dict_str(d, "kind", kind) && kind == "merge";
     char kname[512];
     kname[0] = '\0';
-    char reason[ROCKE_ERR_MSG_CAP];
+    char reason[k_spec_reason_cap];
     reason[0] = '\0';
     if(merge)
         rocke_wmma_fmha_decode_merge_kernel_name(&s, kname, sizeof kname);

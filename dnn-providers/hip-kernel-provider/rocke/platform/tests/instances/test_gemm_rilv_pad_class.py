@@ -13,8 +13,14 @@
 * The dispatched pad bodies: the tuned row-interleave body (hb_sched + its
   levers) on every pad class, with wgm 32 / chunk 2 on the long-K pad class.
 
-Default-off, unique kernel-name flag, rejected outside its scope, refused by
-the C-engine converters (Python-engine only).
+* ``rve_pad`` 1 with ``pad_n``: the epilogue guards a lane's 8 columns with one
+  check, so a lane wider than 8 columns (mfmas_per_warp_n 16) is refused in
+  both engines' validators.
+
+Each lever is default-off, adds a unique kernel-name flag and is rejected
+outside its scope. ``k_stagger_rc`` is refused by the C-engine converters
+(Python-engine only); ``dtl_addr_spread`` and ``dtl_tight_ragged_only`` are
+mirrored by the C++ engine.
 """
 
 from __future__ import annotations
@@ -261,6 +267,62 @@ class DispatchTest(unittest.TestCase):
             self.assertEqual(r.spec.trait.kloop_unroll, 1)
         finally:
             C.RILV_PAD_HB_GRID, C.RILV_PAD_PERSIST_TUNED, C.RILV_PAD_HB_TUNED = old
+
+
+# 256x512 tile, 2x2 waves: mfmas_per_warp_n 16 (two 8-column groups per lane)
+_T_N16 = TileSpec(256, 512, 64, 2, 2, 1, 16, 16, 32)
+_RVE1_N16_WHY = "rve_pad 1 with pad_n guards 8 columns per lane"
+
+
+def _engine():
+    try:
+        import rocke_engine  # type: ignore
+    except ImportError:
+        return None
+    return rocke_engine
+
+
+class RvePadColumnGuardTest(unittest.TestCase):
+    """rve_pad 1 guards each lane's columns with one ``col0 < N`` check that
+    covers 8 columns: a lane with 16 columns would store its second group past
+    N on a ragged tile (the Python build asserts, the C++ epilogue does not)."""
+
+    def _n16(self, **kw):
+        tr = replace(_PAD, **{"rve_pad": 1, **kw})
+        return UniversalGemmSpec(
+            name="t", tile=_T_N16, trait=tr, data=mono_data_spec("bf16")
+        )
+
+    def test_refused_with_16_columns_per_lane(self):
+        ok, why = is_valid_spec(self._n16(), arch="gfx950")
+        self.assertFalse(ok)
+        self.assertIn(_RVE1_N16_WHY, why)
+        self.assertIn("(got 16)", why)
+
+    def test_other_forms_still_valid(self):
+        # 8 columns per lane, the branch-free buffer form (rve_pad 2) and the
+        # row guard only (pad_m without pad_n) keep their verdicts
+        for s in (
+            _spec(replace(_PAD, rve_pad=1)),
+            self._n16(rve_pad=2),
+            self._n16(pad_n=False, pad_m=True, pad_fast_tile=True),
+        ):
+            with self.subTest(trait=s.trait.rve_pad, pad_n=s.trait.pad_n):
+                ok, why = is_valid_spec(s, arch="gfx950")
+                self.assertNotIn(_RVE1_N16_WHY, why)
+
+    def test_cpp_engine_agrees(self):
+        eng = _engine()
+        if eng is None:
+            self.skipTest("rocke_engine binding not built")
+        for s in (self._n16(), _spec(replace(_PAD, rve_pad=1))):
+            py_ok, py_why = is_valid_spec(s, arch="gfx950")
+            c_ok, c_why = eng.gemm_is_valid(
+                _be.universal_gemm_spec_to_dict(s), "gfx950"
+            )
+            self.assertEqual(bool(c_ok), py_ok, (py_why, c_why))
+            if not py_ok:
+                self.assertEqual(c_why, py_why)
 
 
 class PythonOnlyTest(unittest.TestCase):

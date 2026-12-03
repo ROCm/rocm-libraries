@@ -177,7 +177,8 @@ class Prologue:
     # a recipe of >= 2 parts (no cvt). trunc never overflows (|part| <= |x|);
     # rnef, like rne, rounds |x| >= 0x7F7F8000 to an Inf part (the residual
     # is then -+Inf: the output is NaN) unless ``cap``. bf16 compute only
-    # (refused for an f16 storage type). Python only.
+    # (refused for an f16 storage type). Mirrored by the C++ engine
+    # (gemm_prologue.cpp).
     split_mode: str = "rne"
 
     def check(self) -> None:
