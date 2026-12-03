@@ -356,7 +356,11 @@ TEST(TestGpuSdpaFwdLaunchLimits, TableMatchesKernelMaxThreadsPerBlock)
             const auto data
                 = std::unique_ptr<void, decltype(&kpack_free_kernel)>(rawData, &kpack_free_kernel);
 
-            const auto kernel = loadKernelModuleFromMemory(data.get(), size, row.knlName.c_str());
+            const auto kernel
+                = loadKernelModuleFromMemory(data.get(),
+                                             size,
+                                             row.knlName.c_str(),
+                                             hip_kernel_provider::device::currentDeviceOrdinal());
             ASSERT_TRUE(kernel.has_value());
 
             int maxThreads = 0;
