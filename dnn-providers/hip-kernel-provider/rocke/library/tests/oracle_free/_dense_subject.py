@@ -131,6 +131,12 @@ def softmax_scale(case: DenseCase) -> float:
     return 1.0 / math.sqrt(case.head_dim)
 
 
+def subject_case_id(item: tuple[str, DenseCase]) -> str:
+    """The pytest id of one ``(arch, case)`` entry of a lane's matrix."""
+    arch, case = item
+    return f"{arch}-{case.case_id}"
+
+
 def _validate_host_bits(case: DenseCase, q, k, v) -> None:
     """Validate the dense ABI on the raw-bit host inputs."""
     expected_shapes = {

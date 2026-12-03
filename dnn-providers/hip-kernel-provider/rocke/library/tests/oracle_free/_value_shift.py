@@ -24,17 +24,25 @@ import numpy as np
 from rocke.numeric.bf16 import f32_to_bf16
 
 from ._analytical import _DTYPES, _FORMAT, DenseCaseShape, decode_bits, encode_bits
+from ._permutation import (
+    ATOM_PRODUCTS,
+    ATOM_UNDERFLOW,
+    FP32_UNDERFLOW,
+    FP32_UNIT,
+    LATTICE_LIMIT,
+    LATTICE_STEPS,
+    float_not_below,
+    lattice_values,
+    sign_values,
+)
 
 # One period of the shift: alternating signs and three magnitudes, every
 # component nonzero and exact in both subject dtypes.
 _SHIFT_PERIOD = (0.5, -0.25, 0.125, -0.5)
 
-# Q and K entries are n/8 with |n| <= 24, so every score is finite and far from
-# the kernel's initial running maximum, whatever the keys are.
-_LATTICE_STEPS = 8
-_LATTICE_LIMIT = 24
-_LATTICE_DRAWS = 4
-_LATTICE_DRAW_VALUES = 2 * _LATTICE_LIMIT // _LATTICE_DRAWS + 1
+# Q and K are on the key-permutation lane's lattice, n/8 with |n| <= 24, so
+# every score is finite and far from the kernel's initial running maximum,
+# whatever the keys are. The seeds are this lane's own.
 _SEED_Q = 0x71
 _SEED_K = 0x6B
 _SEED_V = 0x76
@@ -44,15 +52,11 @@ _PROFILES = ("moderate", "concentrated")
 _DOMINANT_KEY = 70
 _DOMINANT_LEVEL = 2.0
 
-# One FP32 unit of faithful rounding: an operation returns one of the two FP32
-# neighbours of its exact result.
-_FP32_UNIT = Fraction(1, 2**23)
-# Products one MFMA call adds to its accumulator.
-_ATOM_PRODUCTS = 8
-# Largest absolute error of an FP32 product whose exact value is below the
-# normal range, and of an MFMA result that is subnormal.
-_FP32_UNDERFLOW = Fraction(1, 2**126)
-_ATOM_UNDERFLOW = Fraction(1, 2**150)
+# The FP32 error constants of the path, as the exact rationals the tolerance is
+# evaluated in. Each is a power of two, so the conversion is exact.
+_FP32_UNIT = Fraction(FP32_UNIT)
+_FP32_UNDERFLOW = Fraction(FP32_UNDERFLOW)
+_ATOM_UNDERFLOW = Fraction(ATOM_UNDERFLOW)
 # The residual is two FP64 operations on decoded values; each rounds by at most
 # this fraction of its operands.
 _HOST_UNIT = 2.0**-52
@@ -103,15 +107,15 @@ class ValueShiftCase(DenseCaseShape):
         The accumulation term counts MFMA calls of eight products, the lattice
         keeps every score finite only while the contraction stays in the exact
         FP32 range, and the concentrated profile needs its dominant key."""
-        if self.seqlen_k % _ATOM_PRODUCTS:
+        if self.seqlen_k % ATOM_PRODUCTS:
             raise ValueError(
                 f"case {self.case_id}: seqlen_k must be a multiple of "
-                f"{_ATOM_PRODUCTS}, the products of one MFMA call"
+                f"{ATOM_PRODUCTS}, the products of one MFMA call"
             )
-        if self.head_dim * _LATTICE_LIMIT**2 > 1 << 24:
+        if self.head_dim * LATTICE_LIMIT**2 > 1 << 24:
             raise ValueError(
                 f"case {self.case_id}: the lattice contraction is exact in FP32 "
-                f"only while head_dim * {_LATTICE_LIMIT}**2 <= 2**24"
+                f"only while head_dim * {LATTICE_LIMIT}**2 <= 2**24"
             )
         if self.profile == "concentrated" and self.seqlen_k <= _DOMINANT_KEY:
             raise ValueError(
@@ -132,40 +136,6 @@ VALUE_SHIFT_QUICK_CASES = tuple(
 )
 
 
-def _hash64(count: int, seed: int) -> np.ndarray:
-    """splitmix64 of the flat element index offset by ``seed``, as ``uint64``.
-
-    An explicit integer hash, so the fixture does not depend on a library's
-    random stream."""
-    state = np.arange(count, dtype=np.uint64) + (np.uint64(seed) << np.uint64(32))
-    state = state + np.uint64(0x9E3779B97F4A7C15)
-    state = (state ^ (state >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
-    state = (state ^ (state >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
-    return state ^ (state >> np.uint64(31))
-
-
-def _lattice(shape: tuple[int, ...], seed: int) -> np.ndarray:
-    """Bell-shaped pseudo-random multiples of 1/8 in ``[-3, 3]``.
-
-    The centred sum of four uniform draws from ``0..12``, each taken from one
-    16-bit field of the element's hash."""
-    bits = _hash64(int(np.prod(shape)), seed)
-    total = np.zeros(bits.shape, dtype=np.int64)
-    for field in range(_LATTICE_DRAWS):
-        draw = (bits >> np.uint64(16 * field)) & np.uint64(0xFFFF)
-        scaled = (draw * np.uint64(_LATTICE_DRAW_VALUES)) >> np.uint64(16)
-        total += scaled.astype(np.int64)
-    values = (total - _LATTICE_LIMIT).astype(np.float32) / np.float32(_LATTICE_STEPS)
-    return values.reshape(shape)
-
-
-def _signs(shape: tuple[int, ...], seed: int) -> np.ndarray:
-    """Pseudo-random ``+1`` / ``-1`` values from the top bit of each element's hash."""
-    bits = _hash64(int(np.prod(shape)), seed)
-    negative = (bits >> np.uint64(63)).astype(np.float32)
-    return (np.float32(1.0) - np.float32(2.0) * negative).reshape(shape)
-
-
 def value_shift_inputs(
     case: ValueShiftCase,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -179,9 +149,9 @@ def value_shift_inputs(
     cast as subnormals. V is ``+1`` or ``-1`` per element, so ``V + c`` is exact
     for the lane's shift."""
     case.require_scope()
-    q = _lattice(case.output_shape, _SEED_Q)
-    k = _lattice(case.key_shape, _SEED_K)
-    v = _signs(case.key_shape, _SEED_V)
+    q = lattice_values(case.output_shape, _SEED_Q)
+    k = lattice_values(case.key_shape, _SEED_K)
+    v = sign_values(case.key_shape, _SEED_V)
     if case.profile == "concentrated":
         q = np.abs(q)
         k[:, _DOMINANT_KEY] = np.float32(_DOMINANT_LEVEL)
@@ -197,16 +167,16 @@ def require_finite_scores(q: np.ndarray, k: np.ndarray) -> None:
     arithmetic; for other inputs it is not certified and the lane must not
     launch."""
     for name, values in (("Q", q), ("K", k)):
-        scaled = np.asarray(values, dtype=np.float64) * _LATTICE_STEPS
+        scaled = np.asarray(values, dtype=np.float64) * LATTICE_STEPS
         if scaled.size == 0 or not np.all(np.isfinite(scaled)):
             raise ValueError(f"cannot certify finite scores: {name} is not finite")
         if (
             not np.array_equal(scaled, np.rint(scaled))
-            or np.max(np.abs(scaled)) > _LATTICE_LIMIT
+            or np.max(np.abs(scaled)) > LATTICE_LIMIT
         ):
             raise ValueError(
                 f"cannot certify finite scores: {name} is not on the lattice "
-                f"n/{_LATTICE_STEPS} with |n| <= {_LATTICE_LIMIT}"
+                f"n/{LATTICE_STEPS} with |n| <= {LATTICE_LIMIT}"
             )
 
 
@@ -307,14 +277,6 @@ def _min_exponent(dtype: str) -> int:
     return 1 - _FORMAT[dtype][2]
 
 
-def _float_not_below(value: Fraction) -> float:
-    """The float nearest ``value``, moved up one step if it lies below it."""
-    nearest = float(value)
-    if Fraction(nearest) >= value:
-        return nearest
-    return math.nextafter(nearest, math.inf)
-
-
 def _floor_log2(value: Fraction) -> int:
     """``floor(log2(value))`` of a positive rational, exactly."""
     exponent = value.numerator.bit_length() - value.denominator.bit_length()
@@ -392,9 +354,9 @@ def value_shift_bound(dtype: str, *, keys: int, key_tiles: int) -> ValueShiftBou
     else is refused."""
     if dtype not in _DTYPES:
         raise ValueError(f"dtype must be one of {sorted(_DTYPES)}")
-    if keys < _ATOM_PRODUCTS or keys % _ATOM_PRODUCTS:
+    if keys < ATOM_PRODUCTS or keys % ATOM_PRODUCTS:
         raise ValueError(
-            f"keys must be a positive multiple of {_ATOM_PRODUCTS}, the products "
+            f"keys must be a positive multiple of {ATOM_PRODUCTS}, the products "
             "of one MFMA call"
         )
     if not 1 <= key_tiles <= keys:
@@ -421,7 +383,7 @@ def value_shift_bound(dtype: str, *, keys: int, key_tiles: int) -> ValueShiftBou
     accumulator_underflow = (
         rescaled
         * (1 + gamma)
-        * (keys // _ATOM_PRODUCTS * _ATOM_UNDERFLOW + key_tiles * _FP32_UNDERFLOW)
+        * (keys // ATOM_PRODUCTS * _ATOM_UNDERFLOW + key_tiles * _FP32_UNDERFLOW)
     )
     return ValueShiftBound(
         dtype=dtype,
@@ -612,12 +574,12 @@ def value_shift_contract(
                 f"the tolerance of column {dim} ({float(widest):.6g}) is not below "
                 f"the shift it must resolve ({float(expected):.6g})"
             )
-        column_tolerance[dim] = _float_not_below(column)
-        base_guard[dim] = _float_not_below(guards[0])
-        follow_up_guard[dim] = _float_not_below(guards[1])
-        apriori[dim] = _float_not_below(widest)
-        floor[dim] = _float_not_below((2 * widest + sum(stores)) / (expected - widest))
-        cast_normalizer[dim] = _float_not_below(
+        column_tolerance[dim] = float_not_below(column)
+        base_guard[dim] = float_not_below(guards[0])
+        follow_up_guard[dim] = float_not_below(guards[1])
+        apriori[dim] = float_not_below(widest)
+        floor[dim] = float_not_below((2 * widest + sum(stores)) / (expected - widest))
+        cast_normalizer[dim] = float_not_below(
             column - expected * (bound.row_sum - bound.cast_normalizer_row_sum)
         )
     arrays = (
