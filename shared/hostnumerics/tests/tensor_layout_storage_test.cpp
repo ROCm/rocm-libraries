@@ -1,13 +1,24 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include "_tensor_core_test_support.hpp"
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <roc/hostnumerics/tensor.hpp>
+#include <span>
+#include <vector>
+
 #include "test_support.hpp"
 
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace tensor_core_test {
-void testTensorLayoutsAndBounds() {
+namespace {
+using roc::hostnumerics::test::require;
+using roc::hostnumerics::test::requireError;
+
+TEST(TensorCore, TensorLayoutsAndBounds) {
     using namespace roc::hostnumerics;
     Tensor paddedTensor(ScalarType::Int32, Layout(Shape{2, 2}, std::vector<ptrdiff_t>{1, 3}, 1));
     paddedTensor.storeFrom({0, 0}, 4, truncateAndWrap);
@@ -40,4 +51,4 @@ void testTensorLayoutsAndBounds() {
                 reversedFloat.loadAs<float>({2}, truncateAndWrap) == 1.0f,
             "Tensor conversion did not preserve the logical layout.");
 }
-}  // namespace tensor_core_test
+}  // namespace

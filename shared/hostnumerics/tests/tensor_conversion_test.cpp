@@ -1,18 +1,30 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include "_tensor_core_test_support.hpp"
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <complex>
+#include <cstddef>
+#include <cstdint>
+#include <roc/hostnumerics/tensor.hpp>
+#include <span>
+#include <stdexcept>
+#include <vector>
+
 #include "test_support.hpp"
 
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace tensor_core_test {
 namespace {
+using roc::hostnumerics::test::require;
+using roc::hostnumerics::test::requireError;
+
 template <typename... Args>
 concept CanCopyConvertedTo = requires(const roc::hostnumerics::Tensor& tensor, Args... args) {
     tensor.copyConvertedTo(args...);
 };
-}  // namespace
 
 TEST(TensorCore, ConversionRejectsAnInvalidDestinationType) {
     using namespace roc::hostnumerics;
@@ -24,7 +36,7 @@ TEST(TensorCore, ConversionRejectsAnInvalidDestinationType) {
         std::runtime_error);
 }
 
-void testTensorConversions() {
+TEST(TensorCore, TensorConversions) {
     using namespace roc::hostnumerics;
     static_assert(!CanCopyConvertedTo<ScalarType>);
     static_assert(!CanCopyConvertedTo<ScalarType, Layout>);
@@ -205,4 +217,4 @@ void testTensorConversions() {
     ASSERT_NEAR(float8.loadAs<float>({0}, truncateAndWrap), 1.25f, 0.0f)
         << "Float8 codec mismatch.";
 }
-}  // namespace tensor_core_test
+}  // namespace
