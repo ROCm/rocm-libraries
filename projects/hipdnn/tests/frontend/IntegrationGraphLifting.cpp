@@ -8,6 +8,7 @@
 #include <hip/hip_runtime.h>
 #include <limits>
 #include <memory>
+#include <nlohmann/json.hpp>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -735,6 +736,31 @@ TEST(IntegrationGraphSerialization, RejectsNonFinitePointwiseValuesInJsonButPres
             EXPECT_TRUE(std::isinf(*liftedClip));
             EXPECT_EQ(std::signbit(*liftedClip), std::signbit(clip));
         }
+    }
+}
+
+TEST(IntegrationGraphSerialization, JsonDeserializeRejectsMissingRequiredNodeGroups)
+{
+    using Json = nlohmann::json;
+    const auto source = buildConvFpropGraph();
+    auto [json, jsonErr] = source->to_json();
+    ASSERT_TRUE(jsonErr.is_good()) << jsonErr.get_message();
+    const auto valid = Json::parse(json);
+
+    Graph baseline;
+    const auto baselineResult = baseline.deserialize(nullptr, valid.dump());
+    ASSERT_TRUE(baselineResult.is_good()) << baselineResult.get_message();
+
+    for(const char* group : {"inputs", "outputs", "parameters"})
+    {
+        SCOPED_TRACE(group);
+        auto graph = valid;
+        ASSERT_EQ(graph.at("nodes").at(0).erase(group), 1u);
+
+        TestableGraphLifting lifted;
+        const auto result = lifted.deserialize(nullptr, graph.dump());
+        EXPECT_EQ(result.code, ErrorCode::HIPDNN_BACKEND_ERROR) << result.get_message();
+        EXPECT_TRUE(lifted.getSubNodes().empty());
     }
 }
 

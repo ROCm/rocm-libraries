@@ -930,6 +930,23 @@ TEST_F(TestGraphDescriptor, JsonImportRejectsMissingGraphNodeAndTensorNames)
     }
 }
 
+TEST_F(TestGraphDescriptor, JsonImportRejectsMissingRequiredNodeGroups)
+{
+    using Json = nlohmann::json;
+    using hipdnn_flatbuffers_sdk::data_objects::GetGraph;
+    const auto source = hipdnn_test_sdk::utilities::createValidConvFwdGraph();
+    const Json valid = *GetGraph(source.GetBufferPointer());
+    expectJsonImportStatus(valid, HIPDNN_STATUS_SUCCESS);
+
+    for(const char* group : {"inputs", "outputs", "parameters"})
+    {
+        SCOPED_TRACE(group);
+        auto graph = valid;
+        ASSERT_EQ(graph.at("nodes").at(0).erase(group), 1u);
+        expectJsonImportStatus(graph, HIPDNN_STATUS_BAD_PARAM);
+    }
+}
+
 TEST_F(TestGraphDescriptor, JsonImportDistinguishesAbsentSupportedAndInvalidVersions)
 {
     using Json = nlohmann::json;

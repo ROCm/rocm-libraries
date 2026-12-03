@@ -986,23 +986,21 @@ TEST(TestJson, ConvolutionReadersRequireInputsOutputsAndParameters)
         createValidConvWrwGraph(), NodeAttributes::ConvolutionWrwAttributes, groups);
 }
 
-TEST(TestJson, InferenceNormalizationAndBlockScaleReadersRequireInputs)
+TEST(TestJson, InferenceNormalizationAndBlockScaleReadersRequireInputsAndOutputs)
 {
     using namespace hipdnn_test_sdk::utilities;
-    expectRequiredNodeGroups(createValidBatchnormInferenceGraph(),
-                             NodeAttributes::BatchnormInferenceAttributes,
-                             {"inputs"});
+    const std::initializer_list<const char*> groups = {"inputs", "outputs"};
+    expectRequiredNodeGroups(
+        createValidBatchnormInferenceGraph(), NodeAttributes::BatchnormInferenceAttributes, groups);
     expectRequiredNodeGroups(createValidBatchnormWithVarianceInferenceGraph(),
                              NodeAttributes::BatchnormInferenceAttributesVarianceExt,
-                             {"inputs"});
-    expectRequiredNodeGroups(
-        createValidRMSNormGraph(), NodeAttributes::RMSNormAttributes, {"inputs"});
+                             groups);
+    expectRequiredNodeGroups(createValidRMSNormGraph(), NodeAttributes::RMSNormAttributes, groups);
     expectRequiredNodeGroups(createValidBlockScaleDequantizeGraph(),
                              NodeAttributes::BlockScaleDequantizeAttributes,
-                             {"inputs"});
-    expectRequiredNodeGroups(createValidBlockScaleQuantizeGraph(),
-                             NodeAttributes::BlockScaleQuantizeAttributes,
-                             {"inputs"});
+                             groups);
+    expectRequiredNodeGroups(
+        createValidBlockScaleQuantizeGraph(), NodeAttributes::BlockScaleQuantizeAttributes, groups);
 }
 
 TEST(TestJson, GraphEnumsKeepWireTokensAndRejectUnmappedValues)
@@ -1094,6 +1092,72 @@ TEST(TestJson, NormalizationPhasesKeepWireEncodingAndRejectInvalidValues)
     }
 }
 
+TEST(TestJson, LayernormForwardPhaseReadsUnsignedIntegers)
+{
+    using Json = nlohmann::json;
+    using namespace hipdnn_test_sdk::utilities;
+    const auto layerBuilder = createValidLayernormFpropGraph();
+    const Json layerGraph = *GetGraph(layerBuilder.GetBufferPointer());
+    auto layerNode = layerGraph.at("nodes").at(0);
+
+    const auto decode = [](const Json& node, flatbuffers::FlatBufferBuilder& builder) {
+        builder.Finish(hipdnn_flatbuffers_sdk::json::to<Node>(builder, node));
+        return flatbuffers::GetRoot<Node>(builder.GetBufferPointer())
+            ->attributes_as_LayernormAttributes();
+    };
+
+    const std::array<std::pair<const char*, NormFwdPhase>, 3> validTexts
+        = {{{"0", NormFwdPhase::NOT_SET},
+            {"1", NormFwdPhase::INFERENCE},
+            {"2", NormFwdPhase::TRAINING}}};
+    for(const auto& [text, expected] : validTexts)
+    {
+        SCOPED_TRACE(text);
+        const auto phase = Json::parse(text);
+        ASSERT_TRUE(phase.is_number_unsigned());
+        layerNode["forward_phase"] = phase;
+        flatbuffers::FlatBufferBuilder builder;
+        const auto* layer = decode(layerNode, builder);
+        ASSERT_NE(layer, nullptr);
+        EXPECT_EQ(layer->forward_phase(), expected);
+    }
+
+    for(const auto expected : EnumValuesNormFwdPhase())
+    {
+        SCOPED_TRACE(EnumNameNormFwdPhase(expected));
+        const Json phase = static_cast<uint64_t>(expected);
+        ASSERT_TRUE(phase.is_number_unsigned());
+        layerNode["forward_phase"] = phase;
+        flatbuffers::FlatBufferBuilder builder;
+        const auto* layer = decode(layerNode, builder);
+        ASSERT_NE(layer, nullptr);
+        EXPECT_EQ(layer->forward_phase(), expected);
+    }
+
+    constexpr auto INT64_MAX_VALUE = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+    constexpr auto UINT64_MAX_VALUE = std::numeric_limits<uint64_t>::max();
+    const std::array<Json, 6> outOfRangeUnsigned = {Json(static_cast<uint64_t>(3)),
+                                                    Json(static_cast<uint64_t>(256)),
+                                                    Json(INT64_MAX_VALUE),
+                                                    Json(INT64_MAX_VALUE + 1),
+                                                    Json(UINT64_MAX_VALUE),
+                                                    Json::parse("9223372036854775808")};
+    for(const auto& phase : outOfRangeUnsigned)
+    {
+        SCOPED_TRACE(phase.dump());
+        ASSERT_TRUE(phase.is_number_unsigned());
+        layerNode["forward_phase"] = phase;
+        flatbuffers::FlatBufferBuilder builder;
+        EXPECT_THROW((void)decode(layerNode, builder), std::invalid_argument);
+    }
+
+    const auto beyondUint64 = Json::parse("18446744073709551616");
+    ASSERT_FALSE(beyondUint64.is_number_integer());
+    layerNode["forward_phase"] = beyondUint64;
+    flatbuffers::FlatBufferBuilder beyondBuilder;
+    EXPECT_THROW((void)decode(layerNode, beyondBuilder), std::invalid_argument);
+}
+
 TEST(TestJson, GraphVersionRequiresAllThreeUint32ComponentsAndNonzeroMajor)
 {
     using Json = nlohmann::json;
@@ -1171,12 +1235,7 @@ TEST(TestJson, GraphNamesAndCustomOpIdPreserveCountedBytes)
     EXPECT_EQ(encoded.at("tensors").at(1).at("name").dump(), R"("t\u0000ensor\u0000")");
     EXPECT_EQ(encoded.at("nodes").at(0).at("custom_op_id").dump(), R"("\u0000op.id\u0000")");
 
-    auto input = Json::parse(encoded.dump());
-    input["name"] = graphName;
-    input["nodes"][0]["name"] = nodeName;
-    input["nodes"][0]["custom_op_id"] = opId;
-    input["tensors"][0]["name"] = tensorName;
-    input["tensors"][1]["name"] = tensorName;
+    const auto input = Json::parse(encoded.dump());
     flatbuffers::FlatBufferBuilder decoded;
     decoded.Finish(hipdnn_flatbuffers_sdk::json::to<Graph>(decoded, input));
     const auto restored = UnPackGraph(decoded.GetBufferPointer());
