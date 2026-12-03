@@ -153,6 +153,7 @@ struct GraphSpec
     std::optional<int64_t> alignmentUid;
     int64_t alignmentBytes = 8;
     std::optional<int64_t> passByValueUid;
+    bool overrideShape = false;
 
     /// Tensors the node does not name, after the operands.
     std::vector<TensorSpec> unnamedTensors;
@@ -615,6 +616,7 @@ inline flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
     graphBuilder.add_name(name);
     graphBuilder.add_tensors(tensorsVector);
     graphBuilder.add_nodes(nodesVector);
+    graphBuilder.add_is_override_shape_enabled(spec.overrideShape);
     builder.Finish(graphBuilder.Finish());
     return builder;
 }

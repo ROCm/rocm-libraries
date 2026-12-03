@@ -20,7 +20,7 @@ authored_subpath: rocKE/gfx950_attention_dense_dropout
 engine:
   name: hipkernel:Gfx950AttentionDense
   census_name_symbol: GFX950_ATTENTION_DENSE_ENGINE_NAME
-  sdk_version: 1.0.0
+  sdk_version: 1.2.0
   behavior_notes:
   - supports_graph_capture
   numerical_notes: []

@@ -456,7 +456,7 @@ TEST_F(TestGfx942AttentionDensePacks, EveryKernelDeclaresTheEmittedRuntimeSource
 
 TEST_F(TestGfx942AttentionDensePacks, DeclaresTheConfiguredSdkVersion)
 {
-    EXPECT_EQ(_set->engine.sdkVersion, hipdnn_data_sdk::utilities::Version{std::string("1.0.0")});
+    EXPECT_EQ(_set->engine.sdkVersion, hipdnn_data_sdk::utilities::Version{std::string("1.2.0")});
 }
 
 TEST_F(TestGfx942AttentionDensePacks, ExposesTheConfiguredKnobs)

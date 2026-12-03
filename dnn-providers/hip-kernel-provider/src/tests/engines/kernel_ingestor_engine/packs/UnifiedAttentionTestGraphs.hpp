@@ -137,6 +137,7 @@ struct BasicGraphSpec
     std::optional<int64_t> raggedOperand;
 
     bool twoNodes = false;
+    bool overrideShape = false;
     /// One RELU node from Q to O in place of the SDPA node.
     bool pointwiseOnly = false;
 };
@@ -367,6 +368,7 @@ flatbuffers::FlatBufferBuilder buildSdpaGraph(const Spec& spec)
     graphBuilder.add_name(name);
     graphBuilder.add_tensors(tensorsVector);
     graphBuilder.add_nodes(nodesVector);
+    graphBuilder.add_is_override_shape_enabled(spec.overrideShape);
     builder.Finish(graphBuilder.Finish());
     return builder;
 }
