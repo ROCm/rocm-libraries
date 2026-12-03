@@ -49,6 +49,9 @@ if(Python3_FOUND)
   # The knob-space walk (enumerate, hipdnn): brute-force equality, pruning, the budget diagnostic.
   add_test(NAME jitkc_knob_walk COMMAND ${_py} ${_B}/tests/robust/knob_walk.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_knob_walk PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  # Size limits on the inputs a host reads (descriptor, kernel, modules, fusion, knobs, catalog).
+  add_test(NAME jitkc_input_limits COMMAND ${_py} ${_B}/tests/robust/input_limits.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_input_limits PROPERTIES LABELS "nogpu" TIMEOUT 600)
   add_test(NAME jitkc_determinism COMMAND ${_py} ${_B}/tests/robust/determinism.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_determinism PROPERTIES LABELS "nogpu;slow" TIMEOUT 3600)
 

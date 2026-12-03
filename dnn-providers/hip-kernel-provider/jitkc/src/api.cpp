@@ -5,6 +5,7 @@
 
 #include "api_internal.h"
 #include "core/compiler.h"
+#include "core/input_limits.h"
 #include "core/portable_math.h"
 #include "runtime/hip_runtime.h"
 #include "worker/client.h"
@@ -85,9 +86,22 @@ jitkcStatus_t fail(jitkcDiag_t** diag, jitkcStatus_t s, const std::string& msg)
 {
     if(diag != nullptr)
     {
-        *diag = new jitkcDiag_t{.msg = msg};
+        *diag = new jitkcDiag_t{.msg = msg,
+                                .failure = jitkc::isInputLimitDiagnostic(msg)
+                                               ? JITKC_FAILURE_INPUT_LIMIT
+                                               : JITKC_FAILURE_NONE};
     }
     return s;
+}
+
+// The failure class of a compile outcome: the worker's, or input-limit for a request over a size limit.
+jitkcFailure_t failureOf(const jitkc::worker::Outcome& o)
+{
+    if(o.failure == jitkc::worker::Failure::NONE && jitkc::isInputLimitDiagnostic(o.diag))
+    {
+        return JITKC_FAILURE_INPUT_LIMIT;
+    }
+    return static_cast<jitkcFailure_t>(o.failure);
 }
 
 jitkcStatus_t stageStatus(jitkc::Stage s)
@@ -393,15 +407,27 @@ std::string checkBool(const std::string& text, const jitkc::desc::Expr::Env& env
 }
 
 // Reads a descriptor or kernel file: regular files only (not /dev/zero, a FIFO or a directory)
-// and at most 16 MiB, so a bad path cannot hang the caller or exhaust its memory.
-std::string readFile(const std::string& path, bool& ok)
+// and at most `limit` bytes (its size limit, core/input_limits.h), so a bad path cannot hang the caller or
+// exhaust its memory. tooLarge: the file's size when it is over the limit (0 otherwise).
+std::string readFile(const std::string& path, bool& ok, uint64_t limit, uint64_t& tooLarge)
 {
-    constexpr std::uintmax_t MAX_FILE = 16u << 20;
     std::error_code ec;
-    ok = std::filesystem::is_regular_file(path, ec)
-         && std::filesystem::file_size(path, ec) <= MAX_FILE && !ec;
+    tooLarge = 0;
+    ok = std::filesystem::is_regular_file(path, ec) && !ec;
     if(!ok)
     {
+        return {};
+    }
+    const std::uintmax_t size = std::filesystem::file_size(path, ec);
+    if(ec)
+    {
+        ok = false;
+        return {};
+    }
+    if(size > limit)
+    {
+        ok = false;
+        tooLarge = size;
         return {};
     }
     const std::ifstream f(path, std::ios::binary);
@@ -683,14 +709,30 @@ jitkcStatus_t jitkcKernelLoadFile(jitkcContext_t* ctx,
     }
     try
     {
+        std::string limitErr;
+        const jitkc::InputLimits limits = jitkc::inputLimits(limitErr);
+        if(!limitErr.empty())
+        {
+            return fail(diag, JITKC_STATUS_INVALID_ARGUMENT, limitErr);
+        }
         bool ok = false;
-        const std::string dj = readFile(descriptorPath, ok);
+        uint64_t tooLarge = 0;
+        const std::string dj = readFile(descriptorPath, ok, limits.descriptor, tooLarge);
+        if(tooLarge != 0)
+        {
+            return fail(diag,
+                        JITKC_STATUS_INVALID_ARGUMENT,
+                        jitkc::inputLimitDiagnostic("descriptor",
+                                                    std::string("descriptor ") + descriptorPath,
+                                                    tooLarge,
+                                                    limits.descriptor));
+        }
         if(!ok)
         {
             return fail(diag,
                         JITKC_STATUS_IO_ERROR,
                         std::string("cannot read ") + descriptorPath
-                            + " (missing, not a regular file, or over 16 MiB)");
+                            + " (missing or not a regular file)");
         }
         jitkc::desc::Descriptor probe;
         if(const auto e = jitkc::desc::parseDescriptor(dj, probe); !e.empty())
@@ -708,13 +750,20 @@ jitkcStatus_t jitkcKernelLoadFile(jitkcContext_t* ctx,
                             + "' must be a relative path inside the descriptor's directory");
         }
         const auto kpath = std::filesystem::path(descriptorPath).parent_path() / rel;
-        const std::string kt = readFile(kpath.string(), ok);
+        const std::string kt = readFile(kpath.string(), ok, limits.kernel, tooLarge);
+        if(tooLarge != 0)
+        {
+            return fail(diag,
+                        JITKC_STATUS_INVALID_ARGUMENT,
+                        jitkc::inputLimitDiagnostic(
+                            "kernel", "kernel file " + kpath.string(), tooLarge, limits.kernel));
+        }
         if(!ok)
         {
             return fail(diag,
                         JITKC_STATUS_IO_ERROR,
                         "cannot read kernel file " + kpath.string()
-                            + " (missing, not a regular file, or over 16 MiB)");
+                            + " (missing or not a regular file)");
         }
         const jitkcStatus_t st = loadKernel(dj, kt, out, diag);
         if(st == JITKC_STATUS_SUCCESS)
@@ -749,6 +798,25 @@ jitkcStatus_t jitkcKernelLoad(jitkcContext_t* ctx,
     }
     try
     {
+        std::string limitErr;
+        const jitkc::InputLimits limits = jitkc::inputLimits(limitErr);
+        if(!limitErr.empty())
+        {
+            return fail(diag, JITKC_STATUS_INVALID_ARGUMENT, limitErr);
+        }
+        if(const size_t n = std::strlen(descriptorJson); n > limits.descriptor)
+        {
+            return fail(diag,
+                        JITKC_STATUS_INVALID_ARGUMENT,
+                        jitkc::inputLimitDiagnostic(
+                            "descriptor", "the descriptor JSON", n, limits.descriptor));
+        }
+        if(const size_t n = std::strlen(kernelText); n > limits.kernel)
+        {
+            return fail(diag,
+                        JITKC_STATUS_INVALID_ARGUMENT,
+                        jitkc::inputLimitDiagnostic("kernel", "the kernel text", n, limits.kernel));
+        }
         return loadKernel(descriptorJson, kernelText, out, diag);
     }
     catch(const std::exception& e)
@@ -908,6 +976,20 @@ jitkcStatus_t jitkcKnobsSetJson(jitkcKnobs_t* kn, const char* text, jitkcDiag_t*
     {
         return JITKC_STATUS_INVALID_ARGUMENT;
     }
+    {
+        std::string limitErr;
+        const jitkc::InputLimits limits = jitkc::inputLimits(limitErr);
+        if(!limitErr.empty())
+        {
+            return fail(diag, JITKC_STATUS_INVALID_ARGUMENT, limitErr);
+        }
+        if(const size_t n = std::strlen(text); n > limits.knobs)
+        {
+            return fail(diag,
+                        JITKC_STATUS_INVALID_ARGUMENT,
+                        jitkc::inputLimitDiagnostic("knobs", "the knob JSON", n, limits.knobs));
+        }
+    }
     json j;
     try
     {
@@ -998,6 +1080,16 @@ static std::string compileRequest(const jitkcContext_t* ctx,
        && opts->structSize >= offsetof(jitkcCompileOptions_t, fusionJson) + sizeof(const char*)
        && (opts->fusionJson != nullptr))
     {
+        std::string limitErr;
+        const jitkc::InputLimits limits = jitkc::inputLimits(limitErr);
+        if(!limitErr.empty())
+        {
+            return limitErr;
+        }
+        if(const size_t n = std::strlen(opts->fusionJson); n > limits.fusion)
+        {
+            return jitkc::inputLimitDiagnostic("fusion", "the fusion request", n, limits.fusion);
+        }
         req.fusionJson = opts->fusionJson;
     }
     req.emitBir = ((emit & JITKC_EMIT_BIR) != 0u);
@@ -1033,9 +1125,7 @@ jitkcStatus_t jitkcCompileKey(jitkcContext_t* ctx,
         {
             if(diag != nullptr)
             {
-                *diag = new jitkcDiag_t{.msg = o.diag,
-                                        .failure = static_cast<jitkcFailure_t>(o.failure),
-                                        .cached = false};
+                *diag = new jitkcDiag_t{.msg = o.diag, .failure = failureOf(o), .cached = false};
             }
             return stageStatus(o.stage);
         }
@@ -1090,9 +1180,8 @@ jitkcStatus_t jitkc::api::frontEnd(jitkcContext_t* ctx,
         {
             if(diag != nullptr)
             {
-                *diag = new jitkcDiag_t{.msg = o.diag,
-                                        .failure = static_cast<jitkcFailure_t>(o.failure),
-                                        .cached = o.fromNegativeCache};
+                *diag = new jitkcDiag_t{
+                    .msg = o.diag, .failure = failureOf(o), .cached = o.fromNegativeCache};
             }
             return stageStatus(o.stage);
         }
@@ -1132,9 +1221,8 @@ jitkcStatus_t jitkcCompile(jitkcContext_t* ctx,
         {
             if(diag != nullptr)
             {
-                *diag = new jitkcDiag_t{.msg = o.diag,
-                                        .failure = static_cast<jitkcFailure_t>(o.failure),
-                                        .cached = o.fromNegativeCache};
+                *diag = new jitkcDiag_t{
+                    .msg = o.diag, .failure = failureOf(o), .cached = o.fromNegativeCache};
             }
             return stageStatus(o.stage);
         }

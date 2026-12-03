@@ -38,6 +38,10 @@
 //                (jitkcCompileKey), a jitkc convenience; the C API has no disk cache.
 //   --walk-budget N (enumerate, hipdnn): the visited-node budget of the knob-space walk (default
 //                JITKC_KNOB_WALK_BUDGET, else 2^25; 0: none); at it the run fails with {"stage": "knob space"}.
+//   --input-limits SPEC (every command): size limits on the inputs, as JITKC_INPUT_LIMITS
+//                ("descriptor=8MiB,kernel=8MiB,module=8MiB,modules=128MiB,module_count=2048,fusion=2MiB,knobs=2MiB,
+//                catalog=128MiB"; the defaults are half of those); an input over its limit fails with an
+//                "input limit:" diagnostic.
 //   --memory-cap-mb N (every command): this process's memory cap in MiB (default JITKC_MEMORY_CAP_MB, else
 //                16384; 0: none). At the cap the run ends with a JSON result {"stage": "memory", "memory":
 //                {phase, cap, peak RSS, address space, command, descriptor, target, knobs}} and exit code 86.
@@ -46,6 +50,7 @@
 
 #include "api_internal.h"
 #include "core/env.h"
+#include "core/input_limits.h"
 #include "core/local_compiler.h"
 #include "core/modules.h"
 #include "core/phase.h"
@@ -114,6 +119,8 @@ struct Args
     std::string walkBudgetText; // --walk-budget N
     uint64_t walkBudget
         = 0; // visited nodes of a knob-space walk (enumerate, hipdnn); set in runCli
+    std::string inputLimitsText; // --input-limits SPEC (as JITKC_INPUT_LIMITS)
+    jitkc::InputLimits limits; // set in runCli
 };
 
 int usage()
@@ -131,6 +138,7 @@ int usage()
         "            [--emit-knobs]\n"
         "       every command: [--memory-cap-mb N] (default JITKC_MEMORY_CAP_MB, else 16384; 0: "
         "none)\n"
+        "            [--input-limits kind=bytes,...] (as JITKC_INPUT_LIMITS)\n"
         "       enumerate, hipdnn: [--walk-budget N] (default JITKC_KNOB_WALK_BUDGET, else "
         "33554432; 0: "
         "none)\n");
@@ -177,6 +185,26 @@ std::string idFor(const std::string& name)
                   0x8000 | ((c >> 48) & 0x3fff),
                   c & 0xffffffffffffull);
     return b.data();
+}
+
+// A file the run reads as input, at most `limit` bytes (core/input_limits.h). err: the input-limit diagnostic, or
+// that the file cannot be read.
+std::string readInput(const std::string& path, const char* kind, uint64_t limit, std::string& err)
+{
+    std::error_code ec;
+    const std::uintmax_t size = std::filesystem::file_size(path, ec);
+    if(ec || !std::filesystem::is_regular_file(path, ec))
+    {
+        err = "cannot read " + path + " (missing or not a regular file)";
+        return {};
+    }
+    if(size > limit)
+    {
+        err = jitkc::inputLimitDiagnostic(kind, std::string(kind) + " file " + path, size, limit);
+        return {};
+    }
+    std::ifstream f(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
 }
 
 std::string readText(const std::string& path)
@@ -1374,7 +1402,13 @@ int runHipdnn(const Args& a,
     {
         const fs::path cp = fs::path(a.desc).parent_path() / src["catalog"].get<std::string>();
         inputs.push_back(fs::absolute(cp).string());
-        catalog = json::parse(readText(cp.string()));
+        std::string err;
+        const std::string text = readInput(cp.string(), "catalog", a.limits.catalog, err);
+        if(!err.empty())
+        {
+            return report(false, {{"stage", "input"}, {"diagnostic", err}});
+        }
+        catalog = json::parse(text);
     }
 
     // The manifest: -o's <name>.manifest.json, or --manifest outside -o (a hipDNN descriptor tree takes
@@ -2421,6 +2455,10 @@ int runCli(int argc, char** argv)
         {
             a.emitKnobs = true;
         }
+        else if(s == "--input-limits")
+        {
+            a.inputLimitsText = next();
+        }
         else if(s == "--walk-budget")
         {
             a.walkBudgetText = next();
@@ -2457,6 +2495,24 @@ int runCli(int argc, char** argv)
            !e.empty())
         {
             std::fprintf(stderr, "jitkc: %s\n", e.c_str());
+            return 2;
+        }
+    }
+    {
+        // --input-limits: the same setting as JITKC_INPUT_LIMITS, for this run (the C API reads the variable).
+        if(!a.inputLimitsText.empty())
+        {
+#if defined(_WIN32)
+            _putenv_s("JITKC_INPUT_LIMITS", a.inputLimitsText.c_str());
+#else
+            ::setenv("JITKC_INPUT_LIMITS", a.inputLimitsText.c_str(), 1);
+#endif
+        }
+        std::string err;
+        a.limits = jitkc::inputLimits(err);
+        if(!err.empty())
+        {
+            std::fprintf(stderr, "jitkc: %s\n", err.c_str());
             return 2;
         }
     }
@@ -2685,8 +2741,12 @@ int runCli(int argc, char** argv)
             .structSize = sizeof(jitkcCompileOptions_t), .emit = 0, .fusionJson = nullptr};
         if(!a.fusion.empty())
         {
-            std::ifstream ff(a.fusion);
-            birFusion.assign(std::istreambuf_iterator<char>(ff), std::istreambuf_iterator<char>());
+            std::string err;
+            birFusion = readInput(a.fusion, "fusion", a.limits.fusion, err);
+            if(!err.empty())
+            {
+                return report(false, {{"stage", "input"}, {"diagnostic", err}});
+            }
             birOpts.fusionJson = birFusion.c_str();
         }
         if(!a.batch)
@@ -2753,8 +2813,12 @@ int runCli(int argc, char** argv)
     std::string fusionText;
     if(!a.fusion.empty())
     {
-        std::ifstream ff(a.fusion);
-        fusionText.assign(std::istreambuf_iterator<char>(ff), std::istreambuf_iterator<char>());
+        std::string err;
+        fusionText = readInput(a.fusion, "fusion", a.limits.fusion, err);
+        if(!err.empty())
+        {
+            return report(false, {{"stage", "input"}, {"diagnostic", err}});
+        }
         opts.fusionJson = fusionText.c_str();
     }
     if(a.emit.find("bir") != std::string::npos)

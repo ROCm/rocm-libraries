@@ -3,6 +3,7 @@
 #include "core/modules.h"
 #include "core/compiler.h"
 #include "core/embedded_std.h"
+#include "core/input_limits.h"
 
 #include <algorithm>
 #include <nlohmann/json.hpp>
@@ -299,6 +300,52 @@ static std::string trimmed(const std::string& s)
 std::string resolveModules(const std::string& code, const ModuleSearch& search, ModuleSet& out)
 {
     out = ModuleSet{};
+    // Size limits (core/input_limits.h): each module file, all of them together, and their number.
+    std::string limitErr;
+    const InputLimits limits = inputLimits(limitErr);
+    if(!limitErr.empty())
+    {
+        return limitErr;
+    }
+    std::string over; // the diagnostic for a module file over its limit
+    const auto readModule = [&](const fs::path& p, std::string& text) {
+        std::error_code ec;
+        if(!fs::is_regular_file(p, ec))
+        {
+            return false;
+        }
+        const std::uintmax_t size = fs::file_size(p, ec);
+        if(ec)
+        {
+            return false;
+        }
+        if(size > limits.module)
+        {
+            over = inputLimitDiagnostic("module", "module file " + p.string(), size, limits.module);
+            return false;
+        }
+        return readText(p, text);
+    };
+    uint64_t totalBytes = 0;
+    const auto admit = [&](const Module& m) -> std::string {
+        totalBytes += m.text.size();
+        if(out.found.size() + 1 > limits.moduleCount)
+        {
+            return inputLimitDiagnostic("module_count",
+                                        "the number of modules the kernel imports (with " + m.name
+                                            + ")",
+                                        out.found.size() + 1,
+                                        limits.moduleCount);
+        }
+        if(totalBytes > limits.modulesTotal)
+        {
+            return inputLimitDiagnostic("modules",
+                                        "the modules the kernel imports (with " + m.name + ")",
+                                        totalBytes,
+                                        limits.modulesTotal);
+        }
+        return {};
+    };
     const std::string stdDir = search.stdDir.empty() ? defaultStdDir() : search.stdDir;
     const bool embeddedStd = stdDir.empty();
     if(embeddedStd)
@@ -319,8 +366,12 @@ std::string resolveModules(const std::string& code, const ModuleSearch& search, 
         if(fs::exists(dj, ec))
         {
             std::string text;
-            nlohmann::json j = readText(dj, text) ? nlohmann::json::parse(text, nullptr, false)
-                                                  : nlohmann::json();
+            nlohmann::json j = readModule(dj, text) ? nlohmann::json::parse(text, nullptr, false)
+                                                    : nlohmann::json();
+            if(!over.empty())
+            {
+                return over;
+            }
             if(!j.is_object() || !j.contains("modules") || !j["modules"].is_object())
             {
                 return "module bundle " + dj.string()
@@ -370,8 +421,12 @@ std::string resolveModules(const std::string& code, const ModuleSearch& search, 
             const fs::path rel = isStd ? fs::path("std") / relPath(name.substr(4)) : relPath(name);
             const fs::path file = fs::path(search.bundleDir) / rel;
             m.chunk = rel.generic_string();
-            if(!readText(file, m.text))
+            if(!readModule(file, m.text))
             {
+                if(!over.empty())
+                {
+                    return over;
+                }
                 return "module bundle: " + name + " is listed in " + BUNDLE_DIGESTS + " but "
                        + file.string() + " is missing";
             }
@@ -387,6 +442,10 @@ std::string resolveModules(const std::string& code, const ModuleSearch& search, 
             {
                 todo.push_back(nm);
             }
+            if(auto e = admit(m); !e.empty())
+            {
+                return e;
+            }
             out.found[name] = std::move(m);
             continue;
         }
@@ -401,6 +460,10 @@ std::string resolveModules(const std::string& code, const ModuleSearch& search, 
                 for(const std::string& nm : scanImports(m.text))
                 {
                     todo.push_back(nm);
+                }
+                if(auto e = admit(m); !e.empty())
+                {
+                    return e;
                 }
                 out.found[name] = std::move(m);
                 continue;
@@ -438,11 +501,15 @@ std::string resolveModules(const std::string& code, const ModuleSearch& search, 
         bool ok = false;
         for(const fs::path& c : candidates)
         {
-            if(readText(c, m.text))
+            if(readModule(c, m.text))
             {
                 m.path = c.string();
                 ok = true;
                 break;
+            }
+            if(!over.empty())
+            {
+                return over;
             }
         }
         if(!ok)
@@ -470,6 +537,10 @@ std::string resolveModules(const std::string& code, const ModuleSearch& search, 
         for(const std::string& n : scanImports(m.text))
         {
             todo.push_back(n);
+        }
+        if(auto e = admit(m); !e.empty())
+        {
+            return e;
         }
         out.found[name] = std::move(m);
     }

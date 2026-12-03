@@ -342,6 +342,7 @@ For compile failures in or around the worker, `jitkcDiagFailure(d)` gives the fa
 |---|---|
 | `JITKC_FAILURE_CRASH`, `JITKC_FAILURE_ABORT` | The worker died from a signal or exited unexpectedly, or aborted |
 | `JITKC_FAILURE_TIMEOUT` | The compile passed the deadline; the worker was killed |
+| `JITKC_FAILURE_INPUT_LIMIT` | An input is over its size limit: a descriptor or kernel file or text, a module, the modules one kernel imports (their total size or number), a fusion request or a knob JSON. Status `JITKC_STATUS_INVALID_ARGUMENT` (`JITKC_STATUS_PARSE_ERROR` from a compile when a module is too large); the diagnostic starts `input limit:` and names the input, its size and the limit. `JITKC_INPUT_LIMITS` changes the limits (`descriptor=8MiB,module=16MiB`; kinds `descriptor`, `kernel`, `module`, `modules`, `module_count`, `fusion`, `knobs`; defaults 4 MiB, 4 MiB, 4 MiB, 64 MiB, 1,024, 1 MiB, 1 MiB) |
 | `JITKC_FAILURE_MEMORY` | The worker passed its memory limit. The diagnostic names the phase that was growing, the worker's peak RSS and address space, and the kernel, target and knob vector; a hit is a defect to root-cause ([memory policy](../kb/policy/memory.md)) |
 | `JITKC_FAILURE_LLD`, `JITKC_FAILURE_LLVM_FATAL` | A linker error, or an LLVM fatal error caught in the worker (status `JITKC_STATUS_COMPILE_ERROR`) |
 | `JITKC_FAILURE_PROTOCOL` | A malformed or inconsistent reply from the worker |

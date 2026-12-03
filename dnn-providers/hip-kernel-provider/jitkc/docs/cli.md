@@ -162,6 +162,13 @@ names; otherwise the one beside its own executable (the resolved file, also when
 through a symlink), then the one in the installed library directory (`<prefix>/lib/jitkc-worker`), then the one in
 its build tree. `JITKC_WORKER_DEADLINE_MS` and `JITKC_WORKER_MEMORY_MB` change the limits, as for a C API host.
 
+Every input `jitkc` and a C API host read has a size limit: descriptor 4 MiB, kernel file 4 MiB, each module 4 MiB,
+the modules of one kernel 64 MiB together and 1,024 in number, fusion request 1 MiB, knob JSON 1 MiB, hipdnn catalog
+file 64 MiB. `--input-limits` or `JITKC_INPUT_LIMITS` changes them (`descriptor=8MiB,module_count=2048`; kinds
+`descriptor`, `kernel`, `module`, `modules`, `module_count`, `fusion`, `knobs`, `catalog`; sizes in bytes or with
+`K`/`KiB`, `M`/`MiB`, `G`/`GiB`). An input over its limit fails with a diagnostic `input limit: <input> is N bytes,
+more than the limit of M on <kind> (...)`.
+
 `jitkc` caps its own memory too, for the work it does itself (descriptors, `enumerate`, `hipdnn` catalogs, and
 the front end for `bir`): 16 GiB of address space by default, `--memory-cap-mb N` or `JITKC_MEMORY_CAP_MB=N` to
 change it, 0 for none. A run that reaches the cap prints one JSON result with `"stage": "memory"` and a `memory`

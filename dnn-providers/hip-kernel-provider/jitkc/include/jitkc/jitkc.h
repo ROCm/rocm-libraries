@@ -77,7 +77,10 @@ typedef enum JitkcFailure
     = 6, /* LLVM fatal error, contained (status JITKC_STATUS_COMPILE_ERROR) */
     JITKC_FAILURE_PROTOCOL = 7, /* malformed or inconsistent worker reply, version mismatch */
     JITKC_FAILURE_SPAWN
-    = 8 /* JIT unavailable: no worker could be started (status JITKC_STATUS_WORKER_ERROR) */
+    = 8, /* JIT unavailable: no worker could be started (status JITKC_STATUS_WORKER_ERROR) */
+    JITKC_FAILURE_INPUT_LIMIT
+    = 9 /* an input (descriptor, kernel file, module, fusion request, knob JSON) is over its size limit
+           (JITKC_INPUT_LIMITS); status JITKC_STATUS_INVALID_ARGUMENT */
 } jitkcFailure_t;
 
 typedef struct JitkcContext jitkcContext_t;

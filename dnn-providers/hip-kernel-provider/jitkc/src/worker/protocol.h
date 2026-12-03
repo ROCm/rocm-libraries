@@ -59,6 +59,8 @@ enum class Failure : uint32_t
     LLVM_FATAL = 6, // LLVM report_fatal_error, contained by the worker
     PROTOCOL = 7, // malformed frame, version or build mismatch, inconsistent result
     SPAWN = 8, // no worker could be started
+    INPUT_LIMIT
+    = 9, // an input over its size limit (core/input_limits.h); set by the host, never sent by a worker
 };
 const char* failureName(Failure f);
 

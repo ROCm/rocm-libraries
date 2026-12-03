@@ -137,6 +137,7 @@ set(JITKC_CLIENT_SOURCES
   src/desc/knob_space.cpp
   src/core/compiler.cpp
   src/core/fusion.cpp
+  src/core/input_limits.cpp
   src/core/modules.cpp
   src/worker/protocol.cpp
   src/worker/process.cpp

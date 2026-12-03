@@ -275,6 +275,8 @@ const char* failureName(Failure f)
         return "protocol";
     case Failure::SPAWN:
         return "spawn";
+    case Failure::INPUT_LIMIT:
+        return "input-limit";
     }
     return "unknown";
 }
