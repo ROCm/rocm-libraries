@@ -22,6 +22,7 @@ appends journal entries as it works and promotes findings at the end (`policy/no
 | Call a kernel from C++ (tests, hosts): compile, bind args, launch | `language/c-api.md` |
 | Emit hipDNN descriptors (`jitkc hipdnn`) | `language/descriptor.md` (§hipdnn, §jitkc) |
 | Use or write a module (`jitkc.import`, jitkc-std in `B/std/`) | `language/modules.md` → the module's file header |
+| A compile or a `jitkc` run hit a memory cap (`stage` `memory`, `JITKC_FAILURE_MEMORY`) | `policy/memory.md` (a defect: root-cause it) |
 | A jkl error you do not understand | `language/pitfalls.md` → `language/reference.md` |
 | Which language features kernel code may use (jkl, the kernel language), or change the interpreter | `language/jkl.md` |
 | Run, check or time one variant (no harness) | `policy/testing.md` → the descriptor's `op` and `B/ops/<name>.json` (add the operation if the library lacks it) |

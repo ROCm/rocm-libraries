@@ -1,0 +1,47 @@
+# Memory caps: a hit is a defect to root-cause
+
+Every jitkc process that runs compiler work has a memory cap, so no kernel, descriptor or knob vector can take
+the host down:
+
+| Process | Cap | Change it | At the cap |
+|---|---|---|---|
+| `jitkc-worker` (every compile: front end, BIR, LLVM, comgr link) | 4 GiB address space (Linux `RLIMIT_AS`, Windows Job Object) | `JITKC_WORKER_MEMORY_MB`, `jitkcContextOptions_t::workerMemoryCapBytes` | the compile fails with `JITKC_FAILURE_MEMORY`; the diagnostic names the phase, the worker's peak RSS and address space, and the kernel, target and knob vector |
+| `jitkc` (the CLI: descriptor work, `enumerate`, `hipdnn` catalogs, and `bir`, which runs the front end in its own process) | 16 GiB (Linux soft `RLIMIT_AS`, Windows Job Object) | `--memory-cap-mb N`, `JITKC_MEMORY_CAP_MB=N` (0: none) | the run prints one JSON result, `{"ok": false, "stage": "memory", "memory": {"phase", "cap_mib", "peak_rss_mib", "address_space_mib", "command", "descriptor", "target", "knobs"}}`, and exits with code 86 |
+| a C API host (hipDNN's kernel provider) | none from jitkc: a library does not cap its application | | every compile runs in the worker, under its cap; the host itself only parses descriptors and kernel files, resolves modules, evaluates descriptor expressions and packs arguments |
+
+The phases a diagnostic names: `load descriptor and kernel file`, `check`, `enumerate`, `key`, `hipdnn
+(descriptor files, catalog)`, `compile (code generation runs in jitkc-worker)` in the CLI; `resolve (knobs, modules,
+fusion request, key)`, `front end (kernel code builds BIR)`, `BIR verify and checks`, `LLVM IR emission`, `LLVM
+verify and bitcode round trip`, `LLVM optimization (O3)`, `LLVM backend optimization (O3)`, `LLVM code generation`,
+`comgr link`, `code object metadata` in the worker (the front end and BIR phases also in `jitkc bir`).
+
+## Policy
+
+A cap is a fuse, not a budget. **Hitting one is a defect** in jitkc, in a std module or in the kernel, never an
+expected outcome: raising the cap or skipping the knob vector is not a fix. Every hit gets a root cause and a fix,
+recorded in the family's `NOTES.md` journal (kernel or std cause) or in the commit that fixes jitkc.
+
+## Root-cause steps
+
+1. **Take the request from the diagnostic**: descriptor, target, knob vector, phase, peak RSS. A worker hit also
+   says `compiling kernel <name> for <target> with knobs <json>`.
+2. **Reproduce it where a large allocation cannot hurt anything**: a Slurm job with a memory limit of its own
+   (never a laptop or a shared workstation), the same descriptor, target and knobs, under the cap
+   (`jitkc compile ... --memory-cap-mb N`, `JITKC_WORKER_MEMORY_MB=N`). Record the peak RSS of the `jitkc` process
+   and of its worker separately.
+3. **Find the phase that grows**: the diagnostic's phase; then shrink the input (lower an unroll knob, a smaller
+   target-independent case) and watch where the growth starts: `jitkc bir` (front end only, `--locations` names the
+   kernel lines that built each op), `JITKC_PHASE_TIMES=1` (per-phase times and the BIR op count),
+   `--emit llvm` / `JITKC_LLVM_PREOPT=1` (the LLVM module before and after O3).
+4. **Fix the cause**, by what it is:
+   - an unroll or a jkl loop that builds far more BIR than intended: fix the kernel or module, and add a
+     descriptor constraint that keeps `enumerate` from proposing the vector;
+   - an enumeration or catalog explosion (a knob space scanned point by point): bound it in the tool (a limit, a
+     constraint the tool can apply per knob) and say so in the diagnostic;
+   - an LLVM pass that grows on a pattern jitkc emits: change what jitkc emits, or turn the pass off for that
+     pattern, with a test that compiles the pattern under a small cap;
+   - a host-side structure that grows with the input: give it a size limit with its own diagnostic.
+   Where no cause can be removed, replace the cap hit with a **precise budget and diagnostic** at the point that
+   grows (as the BIR op cap and the jkl memory budget do), so the next hit names the cause instead of a phase.
+5. **Add a regression**: the reproducer as a test (a negative compile that must fail with the new diagnostic, or a
+   compile that must stay under a stated peak RSS).
