@@ -265,6 +265,24 @@ namespace
     }
 }
 
+TEST(LaunchDimGuard, ZeroBatchCannotBeDispatchedWithFreshOrReusedInputs)
+{
+    using namespace TensileLite;
+    AMDGPU              hardware(AMDGPU::Processor::gfx950, 256, "gfx950");
+    ContractionSolution solution;
+    initClusterSolution(solution, {1, 1, 1});
+    auto problem
+        = ContractionProblemGemm::GEMM(false, false, 16, 16, 64, 16, 64, 16, 0.0, false, 0);
+    ContractionInputs inputs;
+    inputs.alpha = 1.0f;
+    inputs.beta  = 0.0f;
+    EXPECT_THROW(solution.solve(problem, inputs, hardware), std::invalid_argument);
+
+    float storage{};
+    inputs.a = inputs.b = inputs.c = inputs.d = &storage;
+    EXPECT_THROW(solution.solve(problem, inputs, hardware), std::invalid_argument);
+}
+
 // Selection must not pick a cluster solution whose launch would exceed the
 // cluster count limit in y or z, so another solution serves the problem instead.
 TEST(LaunchDimGuard, LaunchLimitsRejectsClusterGridBeyond16Bits)

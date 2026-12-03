@@ -3,9 +3,6 @@
 
 add_library(sample-helper INTERFACE)
 
-if(HIPBLASLT_ENABLE_BLIS)
-    target_link_libraries(sample-helper INTERFACE BLIS::BLIS)
-endif()
 target_link_libraries(sample-helper INTERFACE hip::device)
 
 target_compile_features(sample-helper INTERFACE cxx_std_17)
@@ -19,6 +16,7 @@ target_include_directories(sample-helper
     INTERFACE
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/common>
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../common/include>
+        $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/tensilelite/client/include>
         $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/library/src/amd_detail/include>
 )
 
@@ -29,6 +27,7 @@ endif()
 target_link_libraries(sample-helper
     INTERFACE
         roc::hipblaslt
+        roc::hostnumerics
 )
 
 add_subdirectory(01_hipblaslt_gemm)
