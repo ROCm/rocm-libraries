@@ -46,7 +46,9 @@ _ARTIFACTS = {}
 
 # Mean of the batch statistics inputs: a large mean with a small spread is where a variance
 # computed as E[x^2] - E[x]^2 loses every significant bit.  0 is the plain O(1) data.
-OFFSETS = pytest.mark.parametrize("offset", (0.0, 1e3, 1e4, 1e5), ids=lambda o: f"off{o:g}")
+OFFSETS = pytest.mark.parametrize(
+    "offset", (0.0, 1e3, 1e4, 1e5), ids=lambda o: f"off{o:g}"
+)
 
 
 def _ulp(value, dtype):
@@ -62,7 +64,8 @@ def _skip_offset(dtype, offset):
 
 def _x_data(rng, shape, dtype, offset):
     """``x`` in [offset - spread, offset + spread] rounded to ``dtype``; the spread is a few
-    dozen steps of the dtype at ``offset`` (at least 1), so x keeps many distinct values."""
+    dozen steps of the dtype at ``offset`` (at least 1), so x keeps many distinct values.
+    """
     if not offset:
         return round_to_dtype(rng.uniform(-1.0, 1.0, shape), dtype)
     spread = max(1.0, 24 * _ulp(offset, dtype))
@@ -74,6 +77,7 @@ def _offset_slack(offset, scale):
     is off by half a step of f32 at ``offset``; the slack is two steps (``scale`` = the
     largest ``invstd * gamma`` of the case)."""
     return 2.0 * _ulp(offset, "f32") * scale if offset else 0.0
+
 
 # ``Y`` / ``dY`` stream dtype of a case: ``None`` = same as ``x``, ``"f32"`` = the mixed
 # (upcast) form that only an f16 / bf16 ``x`` has.

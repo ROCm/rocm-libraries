@@ -238,7 +238,9 @@ def bn_channel_shift(b, spec, X, channel, hw):
     ``E[x^2] - E[x]^2`` suffers when the mean dwarfs the spread. Every thread
     and every block of one channel reads the same element (sample 0, pixel 0),
     so split partials of a channel share the shift."""
-    flat = b.mul(channel, b.const_i32(hw)) if isinstance(hw, int) else b.mul(channel, hw)
+    flat = (
+        b.mul(channel, b.const_i32(hw)) if isinstance(hw, int) else b.mul(channel, hw)
+    )
     return load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
 
 
@@ -745,9 +747,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
             sum_p = b.const_f32(0.0)
             sumsq_p = b.const_f32(0.0)
             tail_count_p = b.const_f32(0.0) if tail_chunks else None
-            shift = (
-                bn_channel_shift(b, spec, X, channel, HW) if spec.training else None
-            )
+            shift = bn_channel_shift(b, spec, X, channel, HW) if spec.training else None
 
             def pass1_body(_n_off, x_scalars):
                 nonlocal sum_p, sumsq_p
@@ -795,7 +795,9 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                         idx_safe = b.smin(idx_col, b.const_i32(HW - 1))
                         flat = b.add(b.mul(row_n, b.const_i32(HW)), idx_safe)
                         x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
-                        x_masked = b.select(valid, b.fsub(x_raw, shift), b.const_f32(0.0))
+                        x_masked = b.select(
+                            valid, b.fsub(x_raw, shift), b.const_f32(0.0)
+                        )
                         valid_f = b.select(valid, b.const_f32(1.0), b.const_f32(0.0))
                         sum_p = b.fadd(sum_p, x_masked)
                         sumsq_p = b.fadd(sumsq_p, b.fmul(x_masked, x_masked))
@@ -1033,7 +1035,9 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                         idx_safe = b.smin(idx_col, b.const_i32(HW - 1))
                         flat = b.add(b.mul(row_n, b.const_i32(HW)), idx_safe)
                         x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
-                        x_masked = b.select(valid, b.fsub(x_raw, shift), b.const_f32(0.0))
+                        x_masked = b.select(
+                            valid, b.fsub(x_raw, shift), b.const_f32(0.0)
+                        )
                         valid_f = b.select(valid, b.const_f32(1.0), b.const_f32(0.0))
                         sum_p = b.fadd(sum_p, x_masked)
                         sumsq_p = b.fadd(sumsq_p, b.fmul(x_masked, x_masked))
@@ -1330,6 +1334,7 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
         if NG == 1:
             if spec.training:
                 shift = bn_channel_shift(b, spec, X, channel, HW)
+
                 # --- Pass 1: runtime N-loop of runtime-trip-count row sweeps -
                 def pass1_body(_n_off, x_scalars, iter_vars):
                     sum_p, sumsq_p = iter_vars
@@ -1362,7 +1367,9 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                         idx_safe = b.smin(idx_col, b.sub(HW, b.const_i32(1)))
                         flat = b.add(b.mul(row_n, HW), idx_safe)
                         x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
-                        x_masked = b.select(valid, b.fsub(x_raw, shift), b.const_f32(0.0))
+                        x_masked = b.select(
+                            valid, b.fsub(x_raw, shift), b.const_f32(0.0)
+                        )
                         valid_f = b.select(valid, b.const_f32(1.0), b.const_f32(0.0))
                         sum_p = b.fadd(sum_p, x_masked)
                         sumsq_p = b.fadd(sumsq_p, b.fmul(x_masked, x_masked))
@@ -1546,7 +1553,9 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                         idx_safe = b.smin(idx_col, b.sub(HW, b.const_i32(1)))
                         flat = b.add(b.mul(row_n, HW), idx_safe)
                         x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
-                        x_masked = b.select(valid, b.fsub(x_raw, shift), b.const_f32(0.0))
+                        x_masked = b.select(
+                            valid, b.fsub(x_raw, shift), b.const_f32(0.0)
+                        )
                         valid_f = b.select(valid, b.const_f32(1.0), b.const_f32(0.0))
                         sum_p = b.fadd(sum_p, x_masked)
                         sumsq_p = b.fadd(sumsq_p, b.fmul(x_masked, x_masked))
