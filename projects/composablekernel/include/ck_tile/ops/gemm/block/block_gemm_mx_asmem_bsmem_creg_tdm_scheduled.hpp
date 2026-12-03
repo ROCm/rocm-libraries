@@ -19,7 +19,10 @@ namespace ck_tile {
 /// fragments and scales and a range of its B fragments (LocalPrefetchScales and
 /// LocalPrefetchARows the scales and a range of A rows alone), and Run issues a range of the
 /// WMMAs of a range of B fragments, as V1's hot loop does: half B issues each half's WMMAs after
-/// that half's reads, and GroupLdsReads a K step's WMMAs in L-order chunks.
+/// that half's reads, and GroupLdsReads a K step's WMMAs in L-order chunks. With RegisterScales
+/// the pipeline hands LocalPrefetchA a K step's scale words, and LocalPrefetchA reads only the A
+/// fragments from LDS (the scales have no LDS windows, reads or origins); each WMMA takes its A
+/// and B repeats' words with the scale selectors of the lane halves holding them.
 ///
 /// With PackMNIter, V1's M (N) index is (warp, repeat, atom row): the fragment order of the
 /// policy's MakeLdsBlockDescriptor. The reads go through word windows whose distribution keeps
@@ -42,11 +45,24 @@ struct BlockGemmMxAsmemBsmemCRegTDMScheduled
     using ADataType = typename Base::ADataType;
     using BDataType = typename Base::BDataType;
 
-    static constexpr index_t kRm        = Base::MIterPerWarp;
-    static constexpr index_t kRn        = Base::NIterPerWarp;
-    static constexpr index_t kStepBytes = Policy::template GetStepBytes<Problem>();
+    static constexpr index_t kRm          = Base::MIterPerWarp;
+    static constexpr index_t kRn          = Base::NIterPerWarp;
+    static constexpr index_t kStepBytes   = Policy::template GetStepBytes<Problem>();
+    static constexpr bool kRegisterScales = Policy::template GetRegisterScales<Problem>();
+    static constexpr index_t kScaleWordsA = Policy::template GetScaleWords<Problem, true>();
+    static constexpr index_t kScaleWordsB = Policy::template GetScaleWords<Problem, false>();
     static_assert(Base::PackMNIter && Base::KPerSubTile == 1 && !Base::UseDefaultScheduler,
                   "comp_tdm_scheduled: V1 with PackMNIter, one K step per sub-tile");
+    // Protects Run's register scale operands: the pipeline places the words by the policy's
+    // repeats and Run picks them by V1's, so the counts must agree, and repeat r is word
+    // r % words of lane half r / words, so each lane half holds half the repeats (one repeat:
+    // both halves hold it) and the scale selector is 0 or 1.
+    static_assert(!kRegisterScales || (kRm == Policy::template GetWaveRepeatM<Problem>() &&
+                                       kRn == Policy::template GetWaveRepeatN<Problem>() &&
+                                       (kRm == 1 || kRm == 2 * kScaleWordsA) &&
+                                       (kRn == 1 || kRn == 2 * kScaleWordsB)),
+                  "comp_tdm_scheduled: RegisterScales splits each operand's repeats over the two "
+                  "lane halves");
 
     /// The accumulators: V1's C block tile, in fragment order.
     using AccTile = decltype(Base::MakeCBlockTile());
@@ -90,11 +106,31 @@ struct BlockGemmMxAsmemBsmemCRegTDMScheduled
                                 make_multi_index(0, wave * atom, 0),
                                 Policy::template MakeLdsScaleReadDistribution<Problem, IsA>());
     }
-    using AScaleWindow = decltype(MakeLdsScaleWindow<true>(nullptr, 0));
-    using BScaleWindow = decltype(MakeLdsScaleWindow<false>(nullptr, 0));
-    /// A K step's per-lane E8M0 words of A's or B's repeats: element r is repeat r's.
-    using AScaleTile = decltype(std::declval<const AScaleWindow&>().load_with_offset(0));
-    using BScaleTile = decltype(std::declval<const BScaleWindow&>().load_with_offset(0));
+    /// A's or B's LDS scale window and the tile it reads (a K step's per-lane E8M0 words of the
+    /// operand's repeats: element r is repeat r's); null_type with RegisterScales, whose scales
+    /// never reach LDS, so neither the windows nor their descriptors are instantiated.
+    template <bool IsA, bool InLds = !kRegisterScales>
+    struct LdsScaleTypes
+    {
+        using Window = decltype(MakeLdsScaleWindow<IsA>(nullptr, 0));
+        using Tile   = decltype(std::declval<const Window&>().load_with_offset(0));
+    };
+    template <bool IsA>
+    struct LdsScaleTypes<IsA, false>
+    {
+        using Window = null_type;
+        using Tile   = null_type;
+    };
+    using AScaleWindow = typename LdsScaleTypes<true>::Window;
+    using BScaleWindow = typename LdsScaleTypes<false>::Window;
+    using AScaleTile   = typename LdsScaleTypes<true>::Tile;
+    using BScaleTile   = typename LdsScaleTypes<false>::Tile;
+    /// With RegisterScales, a K step's per-lane E8M0 words of A's or B's repeats (the policy's
+    /// GetScaleWords): element w is word w of the lane's half (the policy's GetScalePlace), the
+    /// word of repeat w in lanes 0-15 and of repeat w + words in lanes 16-31 (of repeat 0 in both
+    /// with one repeat).
+    using AScaleWords = array<int32_t, kScaleWordsA>;
+    using BScaleWords = array<int32_t, kScaleWordsB>;
 
     /// One repeat's A or B fragment of a K step, as the words of V1's warp tensor: one vector
     /// when the word count is a power of two, else vectors of 4 words (FP6's 12: an ext_vector of
@@ -114,12 +150,13 @@ struct BlockGemmMxAsmemBsmemCRegTDMScheduled
     using CVec = ext_vector_t<float, WarpGemm::CWarpTensor::get_thread_buffer_size()>;
     static_assert(AccTile::get_thread_buffer_size() == kRm * kRn * sizeof(CVec) / sizeof(float),
                   "comp_tdm_scheduled: the accumulators are one C fragment per WMMA");
-    /// A K step's A fragments and the A and B scales.
+    /// A K step's A fragments and the A and B scales: as read from LDS, or the lane's words
+    /// with RegisterScales.
     struct ATile
     {
         AFrag a[kRm];
-        AScaleTile as;
-        BScaleTile bs;
+        std::conditional_t<kRegisterScales, AScaleWords, AScaleTile> as;
+        std::conditional_t<kRegisterScales, BScaleWords, BScaleTile> bs;
     };
     /// A K step's B fragments: all of them, or two halves with half-B.
     struct BTile
@@ -138,24 +175,47 @@ struct BlockGemmMxAsmemBsmemCRegTDMScheduled
           wave_n(wave_n_),
           a_window(MakeLdsWindow<true>(smem_)),
           b_window(MakeLdsWindow<false>(smem_)),
-          as_window(MakeLdsScaleWindow<true>(smem_, wave_m_)),
-          bs_window(MakeLdsScaleWindow<false>(smem_, wave_n_))
+          as_window(MakeScaleWindowMember<true>(smem_, wave_m_)),
+          bs_window(MakeScaleWindowMember<false>(smem_, wave_n_))
     {
         static_for<0, kLdsBuffers, 1>{}([&](auto parity) {
             const index_t buffer = parity * kBufferStride;
             origins[0][parity]   = detail::opaque_scalar(FragmentOrigin<true>(buffer));
             origins[1][parity]   = detail::opaque_scalar(FragmentOrigin<false>(buffer));
-            origins[2][parity]   = detail::opaque_scalar(ScaleOrigin<true>(buffer));
-            origins[3][parity]   = detail::opaque_scalar(ScaleOrigin<false>(buffer));
+            if constexpr(!kRegisterScales)
+            {
+                origins[2][parity] = detail::opaque_scalar(ScaleOrigin<true>(buffer));
+                origins[3][parity] = detail::opaque_scalar(ScaleOrigin<false>(buffer));
+            }
         });
     }
 
     /// A K step's scales and A fragments in LDS buffer `buffer` (a byte offset).
     CK_TILE_DEVICE ATile LocalPrefetchA(index_t buffer, index_t step) const
     {
+        // Protects ATile's scale members: they are LDS scale tiles only without RegisterScales.
+        static_assert(
+            !kRegisterScales,
+            "comp_tdm_scheduled: with RegisterScales the pipeline passes the scale words");
         ATile h;
         h.as = LdsScales<true>(buffer, step);
         h.bs = LdsScales<false>(buffer, step);
+        static_for<0, kRm, 1>{}([&](auto rm) { h.a[rm] = LdsFragment<true>(buffer, rm, step); });
+        return h;
+    }
+
+    /// With RegisterScales, a K step's A fragments in LDS buffer `buffer` (a byte offset) and its
+    /// scale words `as` and `bs`, which the pipeline loads (ScaleRegisters).
+    CK_TILE_DEVICE ATile LocalPrefetchA(index_t buffer,
+                                        index_t step,
+                                        const AScaleWords& as,
+                                        const BScaleWords& bs) const
+    {
+        // Protects ATile's scale members: they are words only with RegisterScales.
+        static_assert(kRegisterScales, "comp_tdm_scheduled: scale words need RegisterScales");
+        ATile h;
+        h.as = as;
+        h.bs = bs;
         static_for<0, kRm, 1>{}([&](auto rm) { h.a[rm] = LdsFragment<true>(buffer, rm, step); });
         return h;
     }
@@ -171,6 +231,10 @@ struct BlockGemmMxAsmemBsmemCRegTDMScheduled
     /// A K step's A and B scales into a.
     CK_TILE_DEVICE void LocalPrefetchScales(ATile& a, index_t buffer, index_t step) const
     {
+        // Protects ATile's scale members: they are LDS scale tiles only without RegisterScales.
+        static_assert(
+            !kRegisterScales,
+            "comp_tdm_scheduled: with RegisterScales the pipeline passes the scale words");
         a.as = LdsScales<true>(buffer, step);
         a.bs = LdsScales<false>(buffer, step);
     }
@@ -189,7 +253,8 @@ struct BlockGemmMxAsmemBsmemCRegTDMScheduled
     /// WMMAs [IssueBegin, IssueEnd) of the kRm x NCount WMMAs of B fragments [NFirst, NFirst +
     /// NCount): half-B order (rn outer, rm inner) with NOuter, else rm outer; with LOrder the
     /// policy's L order (GetLOrderWmma) of all kRn B fragments. The body is V1's scaled hot loop
-    /// with the K step's scales.
+    /// with the K step's scales; with RegisterScales each repeat takes the word and scale
+    /// selector (OpSelA, OpSelB) of the policy's GetScalePlace.
     template <index_t NFirst,
               index_t NCount,
               bool NOuter,
@@ -236,13 +301,30 @@ struct BlockGemmMxAsmemBsmemCRegTDMScheduled
             CWarpTensor c_warp_tensor;
             c_warp_tensor.get_thread_buffer().template set_as<CVec>(number<0>{}, c_vec);
 
-            WarpGemm{}
-                .template operator()<AScaleDataType<AScaleTypeVal>, BScaleDataType<BScaleTypeVal>>(
+            if constexpr(kRegisterScales)
+            {
+                constexpr auto a_place = Policy::template GetScalePlace<Problem, true>(mIter);
+                constexpr auto b_place = Policy::template GetScalePlace<Problem, false>(nIter);
+                WarpGemm{}
+                    .template operator()<AScaleDataType<AScaleTypeVal>,
+                                         BScaleDataType<BScaleTypeVal>,
+                                         OpSelA<a_place.half>,
+                                         OpSelB<b_place.half>>(c_warp_tensor,
+                                                               a_warp_tensor,
+                                                               b_warp_tensor,
+                                                               a.as[a_place.word],
+                                                               a.bs[b_place.word]);
+            }
+            else
+            {
+                WarpGemm{}.template
+                operator()<AScaleDataType<AScaleTypeVal>, BScaleDataType<BScaleTypeVal>>(
                     c_warp_tensor,
                     a_warp_tensor,
                     b_warp_tensor,
                     a.as.get_thread_buffer()[number<mIter>{}],
                     a.bs.get_thread_buffer()[number<nIter>{}]);
+            }
 
             c_vec = c_warp_tensor.get_thread_buffer().template get_as<CVec>()[number<0>{}];
         });
@@ -272,6 +354,16 @@ struct BlockGemmMxAsmemBsmemCRegTDMScheduled
         constexpr index_t wave_words =
             Policy::template GetLdsRowOffset<Problem, IsA>(repeats * atom);
         return buffer / 4 + base + (IsA ? wave_m : wave_n) * wave_words;
+    }
+
+    /// A's or B's LDS scale window, or null_type with RegisterScales.
+    template <bool IsA>
+    CK_TILE_DEVICE static auto MakeScaleWindowMember(CK_TILE_LDS_ADDR uint8_t* smem, index_t wave)
+    {
+        if constexpr(kRegisterScales)
+            return null_type{};
+        else
+            return MakeLdsScaleWindow<IsA>(smem, wave);
     }
 
     /// The word offset, from a linear scale window's, of K step 0's scales of A or B in LDS
@@ -370,10 +462,11 @@ struct BlockGemmMxAsmemBsmemCRegTDMScheduled
     index_t wave_m;
     index_t wave_n;
     /// Word origins of the linear reads, [A, B, A scales, B scales][buffer parity], from
-    /// FragmentOrigin and ScaleOrigin. Opaque, so that each operand and buffer keeps one address
-    /// VGPR and the reads' remaining offsets fit the 16-bit DS immediate; folded into each
-    /// read's constant, the offsets pass 64 KiB and every read holds its own address VGPR.
-    index_t origins[4][kLdsBuffers];
+    /// FragmentOrigin and ScaleOrigin (A and B alone with RegisterScales). Opaque, so that each
+    /// operand and buffer keeps one address VGPR and the reads' remaining offsets fit the 16-bit
+    /// DS immediate; folded into each read's constant, the offsets pass 64 KiB and every read
+    /// holds its own address VGPR.
+    index_t origins[kRegisterScales ? 2 : 4][kLdsBuffers];
     ALdsWindow a_window;
     BLdsWindow b_window;
     AScaleWindow as_window;

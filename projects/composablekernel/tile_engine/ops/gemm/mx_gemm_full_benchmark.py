@@ -29,22 +29,22 @@ Examples:
     python mx_gemm_full_benchmark.py mx_gemm/configs/default_config.json \\
         --dtype fp8 --verify --devices 4 --csv mx_out.csv
 
-    # FP6 with a bf16 C on the comp_tdm_scheduled FP6 tuning config:
-    python mx_gemm_full_benchmark.py comp_tdm_scheduled_fp6_tuning_gfx1250.json \\
-        --dtype fp6 --c-dtype bf16 --problems \\
-        mx_gemm/configs/comp_tdm_scheduled_fp6_problems.json --verify
+    # FP6 with a bf16 C on the comp_tdm_scheduled kernels for compute-bound problems:
+    python mx_gemm_full_benchmark.py comp_tdm_scheduled_fp6_comp_gfx1250.json \\
+        --dtype fp6 --c-dtype bf16 --problems my_problems.json --verify
 
     # FP6 with a bf16 C on TDM V1 and V2 (the gfx1250 full sweep):
     python mx_gemm_full_benchmark.py default_config_gfx1250.json \\
         --dtype fp6 --c-dtype bf16 --verify
 
-    # The ring and tile pipeline instances of MAF side by side, on example 56's FP6 data:
-    python mx_gemm_full_benchmark.py comp_tdm_scheduled_maf_fp6_gfx1250.json \\
+    # The ring's MAF instance beside the tile pipeline's compute-bound FP6 kernels, on example
+    # 56's FP6 data:
+    python mx_gemm_full_benchmark.py comp_tdm_scheduled_fp6_comp_gfx1250.json \\
         comp_tdm_ring_maf_fp6_gfx1250.json --dtype fp6 --c-dtype bf16 --init random \\
-        --problems mx_gemm/configs/comp_tdm_scheduled_fp6_problems.json
+        --problems my_problems.json
 
     # Problems with any K, each kernel padding K with zeros to the smallest K it runs:
-    python mx_gemm_full_benchmark.py comp_tdm_scheduled_fp6_k_tails_gfx1250.json \\
+    python mx_gemm_full_benchmark.py comp_tdm_scheduled_fp6_small_gfx1250.json \\
         --dtype fp6 --c-dtype bf16 --pad-k kernel --max-instances 200 --problems my_problems.json
 
 A bare config file name is looked up in mx_gemm/configs/. When no config is

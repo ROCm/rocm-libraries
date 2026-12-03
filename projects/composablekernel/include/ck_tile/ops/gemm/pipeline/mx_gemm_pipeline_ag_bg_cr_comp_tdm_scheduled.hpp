@@ -90,16 +90,17 @@ struct BaseMxGemmPipelineAgBgCrCompTDMScheduled
 };
 
 /**
- * @brief MX GEMM main loop for gfx1250: TDM loads of A, B and their K-major scales into two or
- *        three LDS buffers, scaled WMMAs scheduled explicitly, optional cluster multicast and GL2
- *        prefetch.
+ * @brief MX GEMM main loop for gfx1250: TDM loads of A, B and (without RegisterScales) their
+ *        K-major scales into two or three LDS buffers, scaled WMMAs scheduled explicitly,
+ *        optional cluster multicast and GL2 prefetch.
  *
  * PipelineImpl has five roles: TdmLoader (descriptors built once, each tile patches only its LDS
  * address, global address and remaining sizes; even waves load one B component, odd waves one A
  * component), Gl2Prefetcher, LdsReader (16 B reads; FP6 8 B), TileCompute (PrefetchLdsRead,
  * SplitBLdsRead and GroupLdsReads) and Pipeline (PrefetchStages B, the policy's LdsBuffers: tile k
  * refills its own buffer with tile k+B once the cluster has read it; tile k+1 is waited for at tile
- * k's last K step).
+ * k's last K step). With RegisterScales a sixth, ScaleRegisters, loads each tile's E8M0 scale
+ * words into registers one tile ahead, and the TDM loads data only.
  *
  * The schedule is one intrawave loop, so Problem::Scheduler must be
  * GemmPipelineScheduler::Intrawave. The machine scheduler orders each region (a half K step, a K
@@ -289,6 +290,9 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
     static constexpr bool kPrefetchLdsRead     = Policy::template GetPrefetchLdsRead<Problem>();
     static constexpr bool kSplitBLdsRead       = Policy::template GetSplitBLdsRead<Problem>();
     static constexpr bool kGroupLdsReads       = Policy::template GetGroupLdsReads<Problem>();
+    static constexpr bool kRegisterScales      = Policy::template GetRegisterScales<Problem>();
+    static constexpr index_t kScaleWordsA      = Policy::template GetScaleWords<Problem, true>();
+    static constexpr index_t kScaleWordsB      = Policy::template GetScaleWords<Problem, false>();
     static constexpr index_t kHalf             = kRn / 2;
     static constexpr bool kHasCluster          = Policy::template HasCluster<Problem>();
     static constexpr index_t kClusterX         = BlockGemmShape::kclusterN;
@@ -300,8 +304,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
     static constexpr index_t kReadsPerStep    = Policy::template GetReadsPerStep<Problem>();
     static constexpr index_t kLdsBufferStride = Policy::template GetLdsBufferStride<Problem>();
     static constexpr index_t kLatePending     = Policy::template GetLatePendingReads<Problem>();
-    /// TDM loads a wave issues per tile: its data and its scales.
-    static constexpr index_t kTdmLoadsPerTile = 2;
+    /// TDM loads a wave issues per tile: its data and, without RegisterScales, its scales.
+    static constexpr index_t kTdmLoadsPerTile = kRegisterScales ? 1 : 2;
     // Protects the 2-buffer loop, which has no TailNumber::Three branch: it would run a tile
     // count that is a multiple of 3 as pairs.
     static_assert(Problem::TailNum != TailNumber::Three || kLdsBuffers == 3,
@@ -318,11 +322,12 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
     /// The refill's cluster barrier in two halves: the arrival once every wave has drained its
     /// reads of the buffer, the wait after the last K step's WMMAs (fill_arrive, fill_wait).
     static constexpr bool kSplitCluster = kHasCluster && !kSourceOrder;
-    /// A K step's ds_loads as the policy counts them (GetReadsPerFragment, a lower bound;
-    /// unclamped): kReadsA with LocalPrefetchA (scales and A), kReadsBFrag per B fragment.
+    /// A K step's ds_loads as the policy counts them (GetScaleReads, and GetReadsPerFragment, a
+    /// lower bound; unclamped): kReadsA with LocalPrefetchA (the scales without RegisterScales,
+    /// and A), kReadsBFrag per B fragment.
     static constexpr index_t kReadsBFrag = Policy::template GetReadsPerFragment<Problem>();
     static constexpr index_t kReadsA =
-        (kRm < 8 ? 1 : kRm / 4) + (kRn < 8 ? 1 : kRn / 4) + kReadsBFrag * (kAtomM / 16) * kRm;
+        Policy::template GetScaleReads<Problem>() + kReadsBFrag * (kAtomM / 16) * kRm;
     /// Half B's reads before its first half's WMMAs, and the s_wait_dscnt of a refill after them.
     static constexpr index_t kReadsHalfB   = kReadsA + kReadsBFrag * kHalf;
     static constexpr index_t kPendingHalfB = kReadsHalfB < 63 ? kReadsHalfB : 63;
@@ -483,20 +488,44 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
         index_t k_atoms;
         uint16_t a_mask = 0;
         uint16_t b_mask = 0;
+        /// T for a member of the scale TDM loads' state, null_type with RegisterScales (no scale
+        /// TDM loads).
+        template <typename T>
+        using TdmScales = std::conditional_t<kRegisterScales, null_type, T>;
         TDMGroups data{};
-        TDMGroups scale{};
+        TdmScales<TDMGroups> scale{};
         // Group 0 of each load is rebuilt from these: patching the hoisted descriptor's own
         // words keeps it live, and every load then copies it into a fresh register quad.
-        uint32_t data_lds     = 0;
-        uint32_t scale_lds    = 0;
-        uint64_t data_global  = 0;
-        uint64_t scale_global = 0;
-        index_t scale_stride  = 0;
-        // Scale row bytes for the GL2 prefetch: as M * 4 / N * 4, LLVM factors the 4 out of
-        // row * stride + offset and the address takes an extra VALU op.
+        uint32_t data_lds = 0;
+        TdmScales<uint32_t> scale_lds{};
+        uint64_t data_global = 0;
+        TdmScales<uint64_t> scale_global{};
+        TdmScales<index_t> scale_stride{};
+        // Scale row bytes for the GL2 prefetch and, with RegisterScales, the scale loads' K step
+        // offset: as M * 4 / N * 4, LLVM factors the 4 out of row * stride + offset and the
+        // address takes an extra VALU op.
         index_t a_scale_stride;
         index_t b_scale_stride;
         BlockGemm block_gemm;
+
+        // RegisterScales (ScaleRegisters): a lane loads its words of a K step with one load, or,
+        // with EdgeM (EdgeN) and more than one word, with one load per word, as a lane's words may
+        // run past M (N); in EdgeM (EdgeN) instances a row past M (N) takes M - 1 (N - 1).
+        static constexpr bool kPerWordScaleLoadsA = Traits::kEdgeM && kScaleWordsA > 1;
+        static constexpr bool kPerWordScaleLoadsB = Traits::kEdgeN && kScaleWordsB > 1;
+        static constexpr index_t kScaleOffsetsA   = kPerWordScaleLoadsA ? kScaleWordsA : 1;
+        static constexpr index_t kScaleOffsetsB   = kPerWordScaleLoadsB ? kScaleWordsB : 1;
+        /// RegisterScales: A's and B's scales as buffer resources, and the lane's byte offset of
+        /// each load in a K step's row of scales.
+        struct ScaleLoadState
+        {
+            int32x4_t a_rsrc;
+            int32x4_t b_rsrc;
+            array<index_t, kScaleOffsetsA> a_offsets;
+            array<index_t, kScaleOffsetsB> b_offsets;
+        };
+        using ScaleLoads = std::conditional_t<kRegisterScales, ScaleLoadState, null_type>;
+        CK_TILE_NO_UNIQUE_ADDRESS ScaleLoads scale_loads{};
 
         CK_TILE_DEVICE PipelineImpl(const ADramWindow& a_dram_,
                                     const BDramWindow& b_dram_,
@@ -751,8 +780,9 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 Config<IsA, true>(), LdsScaleComponentWindow<IsA>(component));
         }
 
-        /// Both descriptors for tile 0, buffer 0, of this wave's loads; every word uniform. Even
-        /// waves issue B's loads and odd waves A's, each one component: wave / 2.
+        /// The descriptors for tile 0, buffer 0, of this wave's loads (data and, without
+        /// RegisterScales, scales); every word uniform. Even waves issue B's loads and odd waves
+        /// A's, each one component: wave / 2.
         CK_TILE_DEVICE void Hoist()
         {
             const bool is_b_issuer  = integer_modulo_nonnegative<2>(wave) == 0;
@@ -760,16 +790,22 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
             const auto select       = [&](const TDMGroups& b, const TDMGroups& a) {
                 return amd_wave_read_first_lane(is_b_issuer ? b : a);
             };
-            data      = select(DataDescriptor<false>(component), DataDescriptor<true>(component));
-            scale     = select(ScaleDescriptor<false>(component), ScaleDescriptor<true>(component));
-            data_lds  = data.g0.lds_addr;
-            scale_lds = scale.g0.lds_addr;
-            data_global  = data.g0.getGlobalAddr();
-            scale_global = scale.g0.getGlobalAddr();
-            scale_stride = is_b_issuer ? N * 4 : M * 4;
+            data = select(DataDescriptor<false>(component), DataDescriptor<true>(component));
+            if constexpr(!kRegisterScales)
+                scale = select(ScaleDescriptor<false>(component), ScaleDescriptor<true>(component));
+            data_lds = data.g0.lds_addr;
+            if constexpr(!kRegisterScales)
+                scale_lds = scale.g0.lds_addr;
+            data_global = data.g0.getGlobalAddr();
+            if constexpr(!kRegisterScales)
+            {
+                scale_global = scale.g0.getGlobalAddr();
+                scale_stride = is_b_issuer ? N * 4 : M * 4;
+            }
         }
 
-        /// This wave's data and scale loads of the tile at k0 into buffer parity.
+        /// This wave's data and (without RegisterScales) scale loads of the tile at k0 into buffer
+        /// parity.
         CK_TILE_DEVICE void Issue(index_t k0, index_t parity) const
         {
             const index_t k_byte      = Policy::template GetKBytes<Problem>(k0);
@@ -779,13 +815,16 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 data_lds + static_cast<uint32_t>(BufferBase(parity)),
                 data_global + static_cast<uint32_t>(k_byte),
                 static_cast<uint32_t>(remaining_k));
-            const index_t k_step     = integer_divide_nonnegative<Policy::kAtomK>(k0);
-            const index_t steps_left = k_atoms - k_step;
-            PipelineImplBase::template GlobalPrefetchTDM<1>(
-                scale,
-                scale_lds + static_cast<uint32_t>(BufferBase(parity)),
-                scale_global + static_cast<uint32_t>(k_step * scale_stride),
-                static_cast<uint32_t>(steps_left));
+            if constexpr(!kRegisterScales)
+            {
+                const index_t k_step     = integer_divide_nonnegative<Policy::kAtomK>(k0);
+                const index_t steps_left = k_atoms - k_step;
+                PipelineImplBase::template GlobalPrefetchTDM<1>(
+                    scale,
+                    scale_lds + static_cast<uint32_t>(BufferBase(parity)),
+                    scale_global + static_cast<uint32_t>(k_step * scale_stride),
+                    static_cast<uint32_t>(steps_left));
+            }
         }
 
         /// Issue split in two, the descriptor arithmetic ahead of the refill's barrier and the
@@ -793,28 +832,139 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
         struct Refill
         {
             TDMGroups data;
-            TDMGroups scale;
+            TdmScales<TDMGroups> scale;
         };
         CK_TILE_DEVICE Refill PrepareIssue(index_t k0, index_t parity) const
         {
-            const index_t k_byte     = Policy::template GetKBytes<Problem>(k0);
-            const index_t k_step     = integer_divide_nonnegative<Policy::kAtomK>(k0);
-            const uint32_t lds_shift = static_cast<uint32_t>(BufferBase(parity));
+            const index_t k_byte                  = Policy::template GetKBytes<Problem>(k0);
+            [[maybe_unused]] const index_t k_step = integer_divide_nonnegative<Policy::kAtomK>(k0);
+            const uint32_t lds_shift              = static_cast<uint32_t>(BufferBase(parity));
             Refill r{data, scale};
             r.data.g0 =
                 TDM_GROUP0{data_lds + lds_shift, data_global + static_cast<uint32_t>(k_byte), 0, 0};
             r.data.g1.tensorDim0(static_cast<uint32_t>(packed_k - k_byte));
-            r.scale.g0 = TDM_GROUP0{scale_lds + lds_shift,
-                                    scale_global + static_cast<uint32_t>(k_step * scale_stride),
-                                    0,
-                                    0};
-            r.scale.g1.tensorDim1(static_cast<uint32_t>(k_atoms - k_step));
+            if constexpr(!kRegisterScales)
+            {
+                r.scale.g0 = TDM_GROUP0{scale_lds + lds_shift,
+                                        scale_global + static_cast<uint32_t>(k_step * scale_stride),
+                                        0,
+                                        0};
+                r.scale.g1.tensorDim1(static_cast<uint32_t>(k_atoms - k_step));
+            }
             return r;
         }
         CK_TILE_DEVICE static void IssuePrepared(const Refill& r)
         {
             amd_tdm_load(r.data.g0, r.data.g1, r.data.g2);
-            amd_tdm_load(r.scale.g0, r.scale.g1, r.scale.g2);
+            if constexpr(!kRegisterScales)
+                amd_tdm_load(r.scale.g0, r.scale.g1, r.scale.g2);
+        }
+
+        // ---------------------------------------------------------------- ScaleRegisters
+
+        /// RegisterScales: the lane's E8M0 words of a tile's K steps, A's and B's
+        /// (GetScaleWords per K step); ScaleWords is null_type without it.
+        struct RegisterScaleWords
+        {
+            array<typename BlockGemm::AScaleWords, kKSteps> a;
+            array<typename BlockGemm::BScaleWords, kKSteps> b;
+        };
+        using ScaleWords = std::conditional_t<kRegisterScales, RegisterScaleWords, null_type>;
+
+        /// The byte offset of the lane's word j of A's or B's scales in a K step's row of scales:
+        /// 4 * row, row = block_m (block_n) + wave_m (wave_n) * atom * repeats + the policy's
+        /// GetScaleWordRow. With Clamp, a row past M (N) takes M - 1 (N - 1).
+        template <bool IsA, bool Clamp>
+        CK_TILE_DEVICE index_t ScaleRowOffset(index_t j) const
+        {
+            constexpr index_t atom    = Policy::template GetAtom<Problem, IsA>();
+            constexpr index_t repeats = IsA ? kRm : kRn;
+            const index_t row         = (IsA ? block_m : block_n) +
+                                (IsA ? wave_m : wave_n) * (atom * repeats) +
+                                Policy::template GetScaleWordRow<Problem, IsA>(get_lane_id(), j);
+            if constexpr(Clamp)
+                return 4 * min(row, (IsA ? M : N) - 1);
+            else
+                return 4 * row;
+        }
+
+        /// RegisterScales: the buffer resources of A's and B's K-major scales ([ceil(K / 128)][MN]
+        /// int32 words) and the lane's offsets of each load, made once before the K loop. Every
+        /// load stays inside its scale tensor by the clamps (LoadScales' K steps, and here the
+        /// rows of EdgeM / EdgeN instances), so no load relies on the resource's range check; the
+        /// record count is the tensor's size.
+        CK_TILE_DEVICE void HoistScaleRegisters()
+        {
+            // The scales' byte counts are at most 2^31 each (the pipeline's ScaleSpan rule), so
+            // they fit in uint32_t.
+            scale_loads.a_rsrc = make_wave_buffer_resource(Bytes(a_scale_dram),
+                                                           static_cast<uint32_t>(k_atoms) *
+                                                               static_cast<uint32_t>(M) * 4u,
+                                                           std::true_type{});
+            scale_loads.b_rsrc = make_wave_buffer_resource(Bytes(b_scale_dram),
+                                                           static_cast<uint32_t>(k_atoms) *
+                                                               static_cast<uint32_t>(N) * 4u,
+                                                           std::true_type{});
+            static_for<0, kScaleOffsetsA, 1>{}([&](auto j) {
+                scale_loads.a_offsets[j] = ScaleRowOffset<true, Traits::kEdgeM>(j);
+            });
+            static_for<0, kScaleOffsetsB, 1>{}([&](auto j) {
+                scale_loads.b_offsets[j] = ScaleRowOffset<false, Traits::kEdgeN>(j);
+            });
+        }
+
+        /// The lane's words of A's or B's scales at K step `k_step` into `words`: one load of all
+        /// of them, or one load per word (kPerWordScaleLoadsA / B). The K step's row of scales is
+        /// the SGPR offset, the lane's rows the VGPR offsets of HoistScaleRegisters.
+        template <bool IsA, typename Words>
+        CK_TILE_DEVICE void LoadScaleWords(Words& words, index_t k_step) const
+        {
+            constexpr index_t count = IsA ? kScaleWordsA : kScaleWordsB;
+            constexpr bool per_word = IsA ? kPerWordScaleLoadsA : kPerWordScaleLoadsB;
+            const int32x4_t& rsrc   = IsA ? scale_loads.a_rsrc : scale_loads.b_rsrc;
+            const auto& offsets     = [&]() -> const auto& {
+                if constexpr(IsA)
+                    return scale_loads.a_offsets;
+                else
+                    return scale_loads.b_offsets;
+            }();
+            const index_t step_offset = k_step * (IsA ? a_scale_stride : b_scale_stride);
+            if constexpr(per_word)
+            {
+                static_for<0, count, 1>{}([&](auto j) {
+                    words[j] = amd_buffer_load_impl<int32_t, 1>(
+                        rsrc, offsets[j], step_offset)[number<0>{}];
+                });
+            }
+            else
+            {
+                // Protects the one load of a lane's words (LoadScaleWords' contract): one
+                // buffer_load_dword, _dwordx2 or _dwordx4 of at most 16 B. amd_buffer_load_impl
+                // would split more words into several loads. RegisterScales' wave repeats (powers
+                // of two, at most 8) give 1, 2 or 4 words.
+                static_assert(count == 1 || count == 2 || count == 4,
+                              "comp_tdm_scheduled: a register scale load takes 1, 2 or 4 words");
+                const auto loaded =
+                    amd_buffer_load_impl<int32_t, count>(rsrc, offsets[0], step_offset);
+                static_for<0, count, 1>{}([&](auto i) { words[i] = loaded[i]; });
+            }
+        }
+
+        /// RegisterScales: every K step's A and B words of the tile at k0. A K step past the last
+        /// reads the last (it scales no WMMA), so every load stays inside the scale tensor. Then
+        /// gl2_address_wait, so that a WMMA whose accumulators the register allocator places in
+        /// the loads' offset VGPRs cannot overwrite them before the loads have read them.
+        CK_TILE_DEVICE ScaleWords LoadScales(index_t k0) const
+        {
+            ScaleWords w;
+            const index_t first = integer_divide_nonnegative<Policy::kAtomK>(k0);
+            static_for<0, kKSteps, 1>{}([&](auto s) {
+                const index_t k_step = min(first + decltype(s)::value, k_atoms - 1);
+                LoadScaleWords<true>(w.a[s], k_step);
+                LoadScaleWords<false>(w.b[s], k_step);
+            });
+            gl2_address_wait();
+            return w;
         }
 
         // ---------------------------------------------------------------- Gl2Prefetcher
@@ -829,7 +979,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                     make_multi_index(1, 0)));
         }
 
-        /// The GL2 prefetch of what the cluster's TDM loads of the tile at k_ahead read, as
+        /// The GL2 prefetch of what the cluster's TDM loads of the tile at k_ahead read (with
+        /// RegisterScales, the scale lines its buffer loads read), as
         /// tile_window::prefetch_for_tdm with DataCachePrefetchKind::L2 but for the whole cluster
         /// at once: A's and B's data and scale lines are split over every thread of the cluster,
         /// one 256 B line each, with SE_NT coherence. A line out of a partial tile is clamped to
@@ -973,7 +1124,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
         /// instruction that reads it. LLVM inserts this wait when a VALU overwrites a register a
         /// GL2 prefetch reads, but not when a WMMA does, and with GroupLdsReads the register
         /// allocator may give a pending prefetch's address registers to WMMA accumulators: each
-        /// group of GroupLdsReads' GL2 prefetches ends with it.
+        /// group of GroupLdsReads' GL2 prefetches ends with it, and so does each tile's LoadScales
+        /// (RegisterScales), whose buffer loads read offset VGPRs.
         CK_TILE_DEVICE static void gl2_address_wait()
         {
 #if defined(__gfx12__)
@@ -1367,16 +1519,26 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
         /// PrefetchLdsRead off: each K step reads, drains and computes. The tile's last read is the
         /// last K step's: its refill (GL2 prefetch, barrier, TDM) follows the drain, before the
         /// step's WMMAs; with kSplitCluster only the arrival does, and the wait and TDM follow
-        /// the WMMAs.
+        /// the WMMAs. With RegisterScales the tile first loads the next tile's scale words, and
+        /// its K steps take theirs from `words`, which it leaves holding the next tile's.
         template <index_t Steps, index_t StaticParity>
-        CK_TILE_DEVICE void
-        k_tile_direct(AccTile& acc, index_t k0, index_t parity, index_t buffer) const
+        CK_TILE_DEVICE void k_tile_direct(
+            AccTile& acc, ScaleWords& words, index_t k0, index_t parity, index_t buffer) const
         {
             Refill refill;
+            ScaleWords next;
+            if constexpr(kRegisterScales)
+                next = LoadScales(k0 + kTileK);
             static_for<0, Steps, 1>{}([&](auto s) {
                 constexpr index_t step = decltype(s)::value;
                 constexpr bool last    = step + 1 == Steps;
-                const ATile h          = block_gemm.LocalPrefetchA(buffer, step);
+                const ATile h          = [&] {
+                    if constexpr(kRegisterScales)
+                        return block_gemm.LocalPrefetchA(
+                            buffer, step, words.a[step], words.b[step]);
+                    else
+                        return block_gemm.LocalPrefetchA(buffer, step);
+                }();
                 BTile b;
                 block_gemm.template LocalPrefetchB<0, kRn>(b, buffer, step);
                 step_wait<0>();
@@ -1407,21 +1569,29 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 if constexpr(last && kSplitCluster)
                     fill_wait(refill);
             });
+            if constexpr(kRegisterScales)
+                words = next;
         }
 
         /// One K tile at k0 in buffer parity: StaticParity is its buffer when known at compile
         /// time (with 2 buffers the tile's parity, which picks the GL2 prefetch of rows that
-        /// divide a line; 3 buffers take no such rows), Steps its K step count.
+        /// divide a line; 3 buffers take no such rows), Steps its K step count. With
+        /// RegisterScales, `words` holds the tile's scale words on entry and the next tile's on
+        /// return.
         template <index_t Steps, index_t StaticParity>
-        CK_TILE_DEVICE void
-        k_tile(AccTile& acc, ATile& a_tile, BTile& b_tile, index_t k0, index_t parity) const
+        CK_TILE_DEVICE void k_tile(AccTile& acc,
+                                   ATile& a_tile,
+                                   BTile& b_tile,
+                                   ScaleWords& words,
+                                   index_t k0,
+                                   index_t parity) const
         {
             const index_t buffer      = BufferBase(parity);
             const index_t next_buffer = BufferBase(NextParity(parity));
             if constexpr(!kPrefetchLdsRead)
             {
                 wait_next_tile();
-                k_tile_direct<Steps, StaticParity>(acc, k0, parity, buffer);
+                k_tile_direct<Steps, StaticParity>(acc, words, k0, parity, buffer);
             }
             else if constexpr(kSplitBLdsRead)
                 k_tile_half_b<Steps, StaticParity>(
@@ -1437,10 +1607,15 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
         /// The last K tile, after the loop: Steps K steps in buffer parity and nothing else. No
         /// tile follows, so it reads no next tile, refills no buffer and prefetches nothing: a
         /// refill's s_wait_dscnt counts next-tile reads, which the compiler drops here. With
-        /// PrefetchLdsRead, a_tile and b_tile hold step 0, read by the tile before.
+        /// PrefetchLdsRead, a_tile and b_tile hold step 0, read by the tile before; with
+        /// RegisterScales, `words` holds the tile's scale words, loaded by the tile before, or
+        /// before the loop when it is the first tile.
         template <index_t Steps>
-        CK_TILE_DEVICE void
-        tail_tile(AccTile& acc, ATile& a_tile, BTile& b_tile, index_t parity) const
+        CK_TILE_DEVICE void tail_tile(AccTile& acc,
+                                      ATile& a_tile,
+                                      BTile& b_tile,
+                                      const ScaleWords& words,
+                                      index_t parity) const
         {
             const index_t buffer = BufferBase(parity);
             if constexpr(!kPrefetchLdsRead)
@@ -1449,7 +1624,11 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 constexpr index_t step = decltype(s)::value;
                 if constexpr(!kPrefetchLdsRead || step > 0)
                 {
-                    a_tile = block_gemm.LocalPrefetchA(buffer, step);
+                    if constexpr(kRegisterScales)
+                        a_tile =
+                            block_gemm.LocalPrefetchA(buffer, step, words.a[step], words.b[step]);
+                    else
+                        a_tile = block_gemm.LocalPrefetchA(buffer, step);
                     block_gemm.template LocalPrefetchB<0, kRn>(b_tile, buffer, step);
                     step_wait<0>();
                 }
@@ -1469,13 +1648,16 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
         {
             // builds the TDM descriptors once, before the loop and patch per tile
             Hoist();
+            if constexpr(kRegisterScales)
+                HoistScaleRegisters();
             if constexpr(kHasCluster)
                 cluster_barrier();
             else
                 s_barrier();
-            // TDM loads of tiles 0 .. kLdsBuffers - 1 (data and scales) into their buffers. With
-            // fewer tiles than buffers, a later buffer gets the K window ClampK picks (the last
-            // tile_k values of K, or tile 0 when K < tile_k) and is never read (a).
+            // TDM loads of tiles 0 .. kLdsBuffers - 1 (data, and scales without RegisterScales)
+            // into their buffers. With fewer tiles than buffers, a later buffer gets the K window
+            // ClampK picks (the last tile_k values of K, or tile 0 when K < tile_k) and is never
+            // read (a).
             Issue(0, 0);
             Issue(ClampK(kTileK), 1);
             if constexpr(kLdsBuffers == 3)
@@ -1487,6 +1669,10 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 });
             if constexpr(kGroupLdsReads && kGl2Distance > kLdsBuffers)
                 gl2_address_wait();
+            // RegisterScales: tile 0's scale words; each tile then loads the next one's.
+            ScaleWords words{};
+            if constexpr(kRegisterScales)
+                words = LoadScales(0);
             if constexpr(kPrefetchLdsRead)
                 wait_next_tile();
             clear_tile(acc);
@@ -1516,19 +1702,19 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                         : full_tiles * kTileK;
                 if constexpr(TailNum == TailNumber::One)
                 {
-                    k_tile<kKSteps, 0>(acc, a_tile, b_tile, 0, 0);
+                    k_tile<kKSteps, 0>(acc, a_tile, b_tile, words, 0, 0);
                     for(index_t k0 = kTileK; k0 < pairs_end; k0 += 2 * kTileK)
                     {
-                        k_tile<kKSteps, 1>(acc, a_tile, b_tile, k0, 1);
-                        k_tile<kKSteps, 0>(acc, a_tile, b_tile, k0 + kTileK, 0);
+                        k_tile<kKSteps, 1>(acc, a_tile, b_tile, words, k0, 1);
+                        k_tile<kKSteps, 0>(acc, a_tile, b_tile, words, k0 + kTileK, 0);
                     }
                 }
                 else
                 {
                     for(index_t k0 = 0; k0 < pairs_end; k0 += 2 * kTileK)
                     {
-                        k_tile<kKSteps, 0>(acc, a_tile, b_tile, k0, 0);
-                        k_tile<kKSteps, 1>(acc, a_tile, b_tile, k0 + kTileK, 1);
+                        k_tile<kKSteps, 0>(acc, a_tile, b_tile, words, k0, 0);
+                        k_tile<kKSteps, 1>(acc, a_tile, b_tile, words, k0 + kTileK, 1);
                     }
                 }
                 if constexpr(TailNum == TailNumber::Full)
@@ -1537,9 +1723,9 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                     {
                         // The odd tile feeds the K tail, or without one is the last tile.
                         if constexpr(Traits::kHasTail)
-                            k_tile<kKSteps, 0>(acc, a_tile, b_tile, pairs_end, 0);
+                            k_tile<kKSteps, 0>(acc, a_tile, b_tile, words, pairs_end, 0);
                         else
-                            tail_tile<kKSteps>(acc, a_tile, b_tile, 0);
+                            tail_tile<kKSteps>(acc, a_tile, b_tile, words, 0);
                     }
                 }
                 if constexpr(Traits::kHasTail)
@@ -1552,6 +1738,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                     tail_tile<Traits::kTailSteps>(acc,
                                                   a_tile,
                                                   b_tile,
+                                                  words,
                                                   TailNum == TailNumber::Full
                                                       ? integer_modulo_nonnegative<2>(full_tiles)
                                                       : kTailParity);
@@ -1570,9 +1757,9 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                                           : TailNum == TailNumber::Two ? 2
                                                                        : 0;
                 if constexpr(kPeel > 0)
-                    k_tile<kKSteps, 0>(acc, a_tile, b_tile, 0, 0);
+                    k_tile<kKSteps, 0>(acc, a_tile, b_tile, words, 0, 0);
                 if constexpr(kPeel > 1)
-                    k_tile<kKSteps, 1>(acc, a_tile, b_tile, kTileK, 1);
+                    k_tile<kKSteps, 1>(acc, a_tile, b_tile, words, kTileK, 1);
                 const index_t loop_end = kFull
                                              ? integer_divide_nonnegative<kLdsBuffers>(full_tiles) *
                                                    (kLdsBuffers * kTileK)
@@ -1583,9 +1770,10 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 constexpr index_t kParity2 = (kPeel + 2) % kLdsBuffers;
                 for(index_t k0 = kPeel * kTileK; k0 < loop_end; k0 += kLdsBuffers * kTileK)
                 {
-                    k_tile<kKSteps, kPeel>(acc, a_tile, b_tile, k0, kPeel);
-                    k_tile<kKSteps, kParity1>(acc, a_tile, b_tile, k0 + kTileK, kParity1);
-                    k_tile<kKSteps, kParity2>(acc, a_tile, b_tile, k0 + 2 * kTileK, kParity2);
+                    k_tile<kKSteps, kPeel>(acc, a_tile, b_tile, words, k0, kPeel);
+                    k_tile<kKSteps, kParity1>(acc, a_tile, b_tile, words, k0 + kTileK, kParity1);
+                    k_tile<kKSteps, kParity2>(
+                        acc, a_tile, b_tile, words, k0 + 2 * kTileK, kParity2);
                 }
                 if constexpr(kFull)
                 {
@@ -1595,16 +1783,16 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                     if(rest > 0)
                     {
                         if(Traits::kHasTail || rest == 2)
-                            k_tile<kKSteps, 0>(acc, a_tile, b_tile, loop_end, 0);
+                            k_tile<kKSteps, 0>(acc, a_tile, b_tile, words, loop_end, 0);
                         else
-                            tail_tile<kKSteps>(acc, a_tile, b_tile, 0);
+                            tail_tile<kKSteps>(acc, a_tile, b_tile, words, 0);
                     }
                     if(rest == 2)
                     {
                         if constexpr(Traits::kHasTail)
-                            k_tile<kKSteps, 1>(acc, a_tile, b_tile, loop_end + kTileK, 1);
+                            k_tile<kKSteps, 1>(acc, a_tile, b_tile, words, loop_end + kTileK, 1);
                         else
-                            tail_tile<kKSteps>(acc, a_tile, b_tile, 1);
+                            tail_tile<kKSteps>(acc, a_tile, b_tile, words, 1);
                     }
                 }
                 if constexpr(Traits::kHasTail)
@@ -1618,6 +1806,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                         acc,
                         a_tile,
                         b_tile,
+                        words,
                         kFull ? integer_modulo_nonnegative<kLdsBuffers>(full_tiles) : kPeel);
                 }
             }

@@ -106,7 +106,8 @@ Its epilogue is `tdm` (`MxTdmStoreEpilogue`, a `TdmEpilogue` as for `comp_tdm`):
 stages the E tile in LDS and stores it with TDM, for any N.
 
 Scales are K-major, `[ceil(K / 128)][MN][4]` E8M0 bytes. The kernel reads the
-scales of one tile with a single TDM box. Callers pass the natural `[MN][ceil(K / 32)]`
+scales of one tile with a single TDM box, or with `register_scales` loads
+them into registers with buffer loads. Callers pass the natural `[MN][ceil(K / 32)]`
 scales as for the other pipelines; the bridge converts them with
 `ck_tile::mx_scale_to_kmajor` when the generated `SelectedKernel` declares
 `KMajorScales`. The kernel checks the problem itself
@@ -129,20 +130,21 @@ M and N tiles must match the instance's shape traits.
 | `interleave_lds_regions` | `true` | Place the A and B components in different 64 KiB LDS segments |
 | `lds_buffers` | `2` | K tiles the LDS holds, 2 or 3: tile k refills its buffer with tile k + `lds_buffers` (A and B rows that divide a 256 B GL2 line, 64 or 128 B, need 2) |
 | `group_lds_reads` | `false` | Run a K step's WMMAs in chunks, those of A row and B fragment p after those of rows and fragments 0 .. p - 1 (L order), and read the next K step in groups between the chunks (needs `prefetch_lds_read`, no `split_b_lds_read` and a 16 × 16 warp tile) |
+| `register_scales` | `false` | Load the E8M0 scales from global memory into registers, one K tile ahead, instead of staging them in LDS with the TDM: no scale TDM loads, LDS regions or LDS reads (needs `prefetch_lds_read` and `split_b_lds_read` off, a 16 × 16 warp tile and wave repeats of at most 8) |
 | `edge_m`, `edge_n` | `true` | Partial M or N tiles (`false` drops that edge code) |
 | `tail_steps` | `0` | K tail in 128-wide steps: ceil((K mod `tile_k`) / 128), or 0 when K mod `tile_k` exceeds `tile_k` - 128 (that partial tile runs in the loop) |
 | `wide_a`, `wide_b`, `wide_d` | `false` | 64-bit offsets for A, B or D past 2^31 bytes |
 
-The first seven are the tuning knobs; the rest are shape traits fixed at compile
+The first eight are the tuning knobs; the rest are shape traits fixed at compile
 time, one key per trait. Two shorthands set several traits at once: `edge` sets
 `edge_m` and `edge_n`, and `wide` sets `wide_a`, `wide_b` and `wide_d`; a trait's
 own key, if given, wins. Every kernel runs any K tile count: the pipeline picks the variant at run
 time (odd or even with 2 LDS buffers, the count modulo 3 with 3), as the other TDM
 pipelines do. The kernel name adds the C type when it is not FP16 (`_cbf16`, `_cfp8`),
 the tuning suffix (`_pf<n>`; `_lp0`, `_hplrnone` and `_lsi0` for the three knobs turned
-off; `_lb3` for 3 LDS buffers; `_rg` for grouped reads) and the non-default traits
-(`_noedge` for both edges off, else `_noedgem` or `_noedgen`; `_tail<n>`; `_wide` for all
-three operands, else `_wide` and their letters, such as `_widea`), for example
+off; `_lb3` for 3 LDS buffers; `_rg` for grouped reads; `_sreg` for register scales) and the
+non-default traits (`_noedge` for both edges off, else `_noedgem` or `_noedgen`; `_tail<n>`;
+`_wide` for all three operands, else `_wide` and their letters, such as `_widea`), for example
 `..._256x256x512_2x2x1_32x16x128_c2x2_pf2_noedge`.
 
 In the dispatcher, put the keys at the top level of the configuration, or in
@@ -214,10 +216,6 @@ On `comp_tdm_scheduled`, these are the values each key takes with FP6 (the polic
 drop combinations that do not build; `mx_gemm/mx_tdm_scheduled.py` holds them; for
 `comp_tdm_ring` see [comp_tdm_ring](#comp_tdm_ring)). Each
 instance runs one K tail (`tail_steps`), and its cluster must divide the problem's tile grid:
-`mx_gemm/configs/comp_tdm_scheduled_fp6_k_tails_gfx1250.json` sweeps every `tail_steps`
-with clusters one M tile high (1 × 1, 2 × 1, 4 × 1) and M tiles from 16, so every K tail,
-K below `tile_k` and an M of a single row all have kernels (about 4,700; sample them with
-`--max-instances`):
 
 | Key | FP6 values | Limits |
 | --- | --- | --- |
@@ -232,26 +230,41 @@ K below `tile_k` and an M of a single row all have kernels (about 4,700; sample 
 | `interleave_lds_regions` | `true`, `false` | LDS capacity |
 | `lds_buffers` | 2, 3 | LDS capacity (at `tile_k` 512 about half the tiles take 3) |
 | `group_lds_reads` | `true`, `false` | needs `prefetch_lds_read` and no `split_b_lds_read` |
+| `register_scales` | `true`, `false` | needs `prefetch_lds_read` off and wave repeats of at most 8: at 16 a lane holds the scale words of two tiles beside the fragments and accumulators, and the K loop spills |
 | `edge_m`, `edge_n` | `true`, `false` | |
 | `tail_steps` | 0 to `tile_k` / 128 - 1 | ceil((K mod `tile_k`) / 128), or 0 when K mod `tile_k` exceeds `tile_k` - 128 |
 | `wide_a`, `wide_b`, `wide_d` | `true`, `false` | needed past 2^31 bytes |
 
-`mx_gemm/configs/comp_tdm_scheduled_fp6_tuning_gfx1250.json` lists every key with some
-of these values (about 1,700 kernels; sample them with `--max-instances`), and
-`comp_tdm_scheduled_fp6_problems.json` the FP6 problems of the tuning work: 256 x 2048 x 2048,
-49152 x 16 x 32768, 65536 x 16 x 65536, 2048 x 2048 x 65536, 3072 x 4096 x 65536 and
-4096 x 4096 x 65536. The configs `comp_tdm_scheduled_sm_fp6_gfx1250.json`, `..._mab_fp6_...`,
-`..._mab_fp6_t128_lb3_...`, `..._mab_fp6_wide_...`, `..._med_fp6_...` and `..._maf_fp6_...`
-build example 56's FP6 instances of the same names; with `--c-dtype bf16` they write the
-example's BF16 E. `--init random` gives them example 56's FP6 timing data, random E2M3
-codes with the exponent's top bit clear and E8M0 scales between 2^-3 and 2^3, written
-straight into the packed rows; `grid` inputs and `--verify` keep float copies of A and B
-on the host, so check correctness on small problems:
+Three configs build the FP6 kernels that are fastest on the problems they serve, each as
+the product of the values those kernels use, so they build some neighbours of them too:
+
+- `comp_tdm_scheduled_fp6_comp_gfx1250.json`, compute-bound problems (2048 x 2048 x 65536,
+  3072 x 4096 x 65536): 128 x 128 x 512 and 256 x 128 x 512 tiles on 2 x 2 and 4 x 1 waves,
+  clusters 4 x 4 and 2 x 4, GL2 distance 4, read-ahead (B read whole) and direct reads
+  (44 kernels);
+- `comp_tdm_scheduled_fp6_mem_gfx1250.json`, memory-bound problems (49152 x 16 x 32768;
+  65536 x 16 x 65536 with `wide_a`): 128 x 16 x 512 and 256 x 16 x 512 tiles on 4 x 1
+  waves, a 1 x 2 cluster, no GL2 prefetch, direct reads (10 kernels);
+- `comp_tdm_scheduled_fp6_small_gfx1250.json`, small problems, whose time is close to the
+  launch cost (256 x 2048 x 2048 and below): tiles from 16 x 64 x 256 to 128 x 128 x 512,
+  clusters 1 x 1 and 4 x 4, GL2 distance 0, 2 and 4, direct reads with the scales in LDS or
+  in registers, read-ahead with split B or grouped reads, `edge_m` for M below a tile, and
+  `tail_steps` 0 and 3 (4,128 kernels; sample them with `--max-instances`).
+
+A problem with a K tail that no kernel of the config takes runs with `--pad-k kernel` (K padded
+with zeros to the smallest K the kernel runs), or with a config that lists its `tail_steps`.
+The comp and mem configs hold example 56's `maf_fp6`, `med_fp6`, `mab_fp6`,
+`mab_fp6_t128_lb3` and `mab_fp6_wide`, and the small config its `sm_fp6` and `sm_fp6_rg` with
+`edge_m`; with `--c-dtype bf16` they write the example's BF16 E. `--init random` gives them
+example 56's FP6 timing data, random E2M3 codes with the exponent's top bit clear and E8M0
+scales between 2^-3 and 2^3, written straight into the packed rows; `grid` inputs and
+`--verify` keep float copies of A and B on the host, so check correctness on small problems.
+With `my_problems.json` holding `{"problems": [{"M": 49152, "N": 16, "K": 32768}]}`:
 
 ```bash
-python3 mx_gemm_full_benchmark.py comp_tdm_scheduled_sm_fp6_gfx1250.json \
+python3 mx_gemm_full_benchmark.py comp_tdm_scheduled_fp6_mem_gfx1250.json \
     --arch gfx1250 --dtype fp6 --c-dtype bf16 --init random \
-    --problems mx_gemm/configs/comp_tdm_scheduled_fp6_problems.json --csv sm_fp6.csv
+    --problems my_problems.json --csv mem_fp6.csv
 ```
 
 Python callers that build their own problems with a K that is not a multiple of 32 pass
@@ -313,13 +326,15 @@ runs. The configs `comp_tdm_ring_maf_fp6_gfx1250.json` (256 x 256 x 256, cluster
 `comp_tdm_ring_med_fp6_gfx1250.json` (cluster 2 x 4) build the ring instances example 56
 times on 3072 x 4096 x 65536, 4096 x 4096 x 65536 and 2048 x 2048 x 65536, and
 `comp_tdm_ring_fp6_tuning_gfx1250.json` sweeps the tiles, clusters, GL2 prefetch distances
-and traits (96 kernels). The ring and tile pipeline instances side by side:
+and traits (96 kernels). The ring and the tile pipeline's compute-bound FP6 kernels side by
+side, with `maf_med.json` holding `{"problems": [{"M": 3072, "N": 4096, "K": 65536}, {"M": 4096,
+"N": 4096, "K": 65536}, {"M": 2048, "N": 2048, "K": 65536}]}`:
 
 ```bash
-python3 mx_gemm_full_benchmark.py comp_tdm_scheduled_maf_fp6_gfx1250.json \
+python3 mx_gemm_full_benchmark.py comp_tdm_scheduled_fp6_comp_gfx1250.json \
     comp_tdm_ring_maf_fp6_gfx1250.json comp_tdm_ring_med_fp6_gfx1250.json \
     --arch gfx1250 --dtype fp6 --c-dtype bf16 --init random \
-    --problems mx_gemm/configs/comp_tdm_scheduled_fp6_problems.json --csv maf_med_fp6.csv
+    --problems maf_med.json --csv maf_med_fp6.csv
 ```
 
 ## Run the bridge
@@ -415,8 +430,9 @@ used as given.
 | --- | --- |
 | `bridge_ci_config_gfx950.json` | Default on gfx950. Small sweep covering all three gfx950 pipelines. |
 | `bridge_ci_config_gfx1250.json` | Default on gfx1250. Small sweep covering all seven gfx1250 pipelines (`comp_tdm_ring` with `--dtype fp6`). |
-| `comp_tdm_scheduled_tuning_gfx1250.json` | `comp_tdm_scheduled` with every tuning key listed: a product of the five knobs (270 FP4 kernels). |
+| `comp_tdm_scheduled_tuning_gfx1250.json` | `comp_tdm_scheduled` with every tuning key listed: a product of the tuning knobs (405 FP4 kernels). |
 | `comp_tdm_scheduled_{maf,medium,mab}_gfx1250.json` | The tuned `comp_tdm_scheduled` instance of each problem (1 FP4 kernel each). |
+| `comp_tdm_scheduled_fp6_{comp,mem,small}_gfx1250.json` | FP6 `comp_tdm_scheduled` kernels for compute-bound, memory-bound and small problems (44, 10 and 4,128 kernels; see [FP6](#fp6)). |
 | `comp_tdm_ring_{maf,med}_fp6_gfx1250.json` | The `comp_tdm_ring` instances of the MAF and MED problems (1 FP6 kernel each). |
 | `comp_tdm_ring_fp6_tuning_gfx1250.json` | `comp_tdm_ring` with every tuning key listed (96 FP6 kernels). |
 | `default_ci_config.json` | Old-TE CI sweep: `comp_async`, with and without persistence. |

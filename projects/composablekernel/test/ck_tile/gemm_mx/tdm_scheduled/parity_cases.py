@@ -53,6 +53,7 @@ T128X128X256 = _tile(128, 128, 256, 2, 2, 16)
 T64X128X512 = _tile(64, 128, 512, 2, 2, 16)
 T256X16X512 = _tile(256, 16, 512, 4, 1, 16)
 T128X128X512 = _tile(128, 128, 512, 2, 2, 16)
+T64X64X128 = _tile(64, 64, 128, 4, 1, 16)
 NO_CLUSTER = {"cluster_dim": (1, 1)}
 #: The FP6 tunings of 64x128x512 (SM: GL2 distance 2, PrefetchLdsRead, no SplitBLdsRead, regions
 #: not interleaved) and 256x16x512 4x1 (MAB: 1x2 cluster, no GL2 prefetch, no PrefetchLdsRead, no
@@ -67,6 +68,15 @@ FP6_MAB = {
     "gl2_prefetch_distance": 0,
     "prefetch_lds_read": False,
     "split_b_lds_read": False,
+}
+#: An FP6 tuning with RegisterScales: no cluster, no GL2 prefetch, direct reads (no
+#: PrefetchLdsRead, no SplitBLdsRead).
+FP6_SREG = {
+    "cluster_dim": (1, 1),
+    "gl2_prefetch_distance": 0,
+    "prefetch_lds_read": False,
+    "split_b_lds_read": False,
+    "register_scales": True,
 }
 #: The FP6 tuning of 128x128x512 (MED: 2x4 cluster, PrefetchLdsRead, no SplitBLdsRead, regions
 #: not interleaved, 3 LDS buffers).
@@ -447,6 +457,165 @@ PARITY_CASES = [
         T256X256X512,
         "grouped_reads",
         tuning={"gl2_prefetch_distance": 1, "group_lds_reads": True},
+    ),
+    # RegisterScales: direct reads with the 16x16 atom, FP6 on a 4x1 64x64x128 tile (no cluster, no
+    # GL2 prefetch), also at K 400, whose partial last tile runs in the loop; the FP6 MAB tuning at
+    # the problem it is tuned for, and FP8 and FP4; wave repeats of 8 along M, along N and 8 x 2;
+    # rejected with PrefetchLdsRead, with the 32x16 atom and with 16 wave repeats along M (FP6) or
+    # N (FP8: unlike Fp6ReadAheadRepeat, the cap holds for every type).
+    # Without scale regions the FP6 MAB tile takes 3 LDS buffers with its regions not interleaved,
+    # which do not fit with the scales in LDS (fp6_mab_lb3_lsi0); interleaved, 3 still do not fit
+    # (fp6_mab_sreg_lb3). The rule sits after Fp6ReadAheadRepeat (a tuning breaking both reports
+    # fp6_read_ahead_repeat) and before Gl2Distance (a tuning breaking both reports
+    # register_scales); a tuning that also breaks SplitBRead reports split_b_read.
+    _row(
+        "fp6_sreg_t64x64x128",
+        T64X64X128,
+        "ok",
+        a="fp6",
+        out="bf16",
+        tuning=FP6_SREG,
+    ),
+    _row(
+        "fp6_sreg_t64x64x128_k_400",
+        T64X64X128,
+        "ok",
+        a="fp6",
+        out="bf16",
+        tuning=FP6_SREG,
+        mnk=(512, 1024, 400),
+    ),
+    _row(
+        "fp6_mab_sreg_49152x16x32768",
+        T256X16X512,
+        "ok",
+        a="fp6",
+        out="bf16",
+        tuning={**FP6_MAB, "register_scales": True},
+        mnk=(49152, 16, 32768),
+    ),
+    _row(
+        "fp6_mab_sreg_lb3_lsi0",
+        T256X16X512,
+        "ok",
+        a="fp6",
+        out="bf16",
+        tuning={
+            **FP6_MAB,
+            "interleave_lds_regions": False,
+            "lds_buffers": 3,
+            "register_scales": True,
+        },
+    ),
+    _row(
+        "fp6_mab_sreg_lb3",
+        T256X16X512,
+        "interleave_capacity",
+        a="fp6",
+        out="bf16",
+        tuning={**FP6_MAB, "lds_buffers": 3, "register_scales": True},
+    ),
+    _row(
+        "fp6_sreg_repeat_8x1",
+        _tile(128, 64, 128, 1, 4, 16),
+        "ok",
+        a="fp6",
+        out="bf16",
+        tuning=FP6_SREG,
+    ),
+    _row(
+        "fp6_sreg_repeat_1x8",
+        _tile(64, 128, 128, 4, 1, 16),
+        "ok",
+        a="fp6",
+        out="bf16",
+        tuning=FP6_SREG,
+    ),
+    _row(
+        "fp6_sreg_repeat_8x2",
+        _tile(128, 128, 128, 1, 4, 16),
+        "ok",
+        a="fp6",
+        out="bf16",
+        tuning=FP6_SREG,
+    ),
+    _row(
+        "sreg_fp6_repeat_16x1",
+        _tile(256, 64, 128, 1, 4, 16),
+        "register_scales",
+        a="fp6",
+        out="bf16",
+        tuning=FP6_SREG,
+    ),
+    _row(
+        "sreg_fp8_repeat_1x16",
+        _tile(64, 256, 128, 4, 1, 16),
+        "register_scales",
+        a="fp8",
+        tuning=FP6_SREG,
+    ),
+    _row(
+        "fp8_sreg",
+        T128X128X256,
+        "ok",
+        a="fp8",
+        tuning={
+            "prefetch_lds_read": False,
+            "split_b_lds_read": False,
+            "register_scales": True,
+        },
+    ),
+    _row(
+        "fp4_16x16_sreg",
+        T128X128X512,
+        "ok",
+        tuning={
+            "prefetch_lds_read": False,
+            "split_b_lds_read": False,
+            "register_scales": True,
+        },
+    ),
+    _row(
+        "sreg_prefetch",
+        T64X128X512,
+        "register_scales",
+        a="fp6",
+        out="bf16",
+        tuning={**FP6_SM, "register_scales": True},
+    ),
+    _row(
+        "sreg_fp4_32x16",
+        T256X256X512,
+        "register_scales",
+        tuning={
+            "prefetch_lds_read": False,
+            "split_b_lds_read": False,
+            "register_scales": True,
+        },
+    ),
+    _row(
+        "sreg_fp6_read_ahead_repeat_m16",
+        _tile(256, 64, 128, 1, 4, 16),
+        "fp6_read_ahead_repeat",
+        a="fp6",
+        tuning={"split_b_lds_read": False, "register_scales": True},
+    ),
+    _row(
+        "sreg_split_b_no_prefetch",
+        T256X256X512,
+        "split_b_read",
+        tuning={"prefetch_lds_read": False, "register_scales": True},
+    ),
+    _row(
+        "sreg_gl2_1",
+        T128X128X256,
+        "register_scales",
+        a="fp8",
+        tuning={
+            "split_b_lds_read": False,
+            "gl2_prefetch_distance": 1,
+            "register_scales": True,
+        },
     ),
 ]
 

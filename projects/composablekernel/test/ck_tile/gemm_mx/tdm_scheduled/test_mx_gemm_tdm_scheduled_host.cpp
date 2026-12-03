@@ -3,7 +3,7 @@
 
 // Host-only checks of MxGemmPipelineAgBgCrCompTDMScheduled's compile-time rules: the LDS layout of
 // the tuned instances, the lane chunks of a K step, GroupLdsReads' L order, WMMA chunks and read
-// groups, and the policy building and rejecting Problems and policies.
+// groups, RegisterScales' scale words, and the policy building and rejecting Problems and policies.
 
 #include <algorithm>
 #include <set>
@@ -469,6 +469,110 @@ TEST(MxGemmTdmScheduledHost, GroupedReadsOrderChunksAndGroups)
         const auto med = Rg::GetLOrderWmma<Fp6Med>(9 + i);
         EXPECT_EQ(med.m, want_med[i][0]) << i;
         EXPECT_EQ(med.n, want_med[i][1]) << i;
+    }
+}
+
+// RegisterScales on one operand with `repeats` wave repeats: a lane holds GetScaleWords words, half
+// its repeats (one for a single repeat); GetScalePlace puts every repeat at its own (word, lane
+// half), and the row each lane loads as word j (GetScaleWordRow) is that of the repeat
+// GetScalePlace puts there, the word its WMMAs take.
+template <typename P, typename Policy, bool IsA>
+void check_scale_operand(index_t repeats)
+{
+    const index_t words = Policy::template GetScaleWords<P, IsA>();
+    EXPECT_EQ(words, std::max<index_t>(1, repeats / 2)) << repeats;
+    std::set<std::pair<index_t, index_t>> places;
+    for(index_t r = 0; r < repeats; ++r)
+    {
+        const auto place = Policy::template GetScalePlace<P, IsA>(r);
+        EXPECT_LT(place.word, words) << r;
+        EXPECT_LT(place.half, 2) << r;
+        places.insert({place.word, place.half});
+    }
+    EXPECT_EQ(static_cast<index_t>(places.size()), repeats);
+    for(index_t lane = 0; lane < 32; ++lane)
+        for(index_t j = 0; j < words; ++j)
+        {
+            const index_t r =
+                Policy::template GetScaleWordRow<P, IsA>(lane, j) - lane % 16 * repeats;
+            ASSERT_TRUE(0 <= r && r < repeats) << "lane " << lane << ", word " << j;
+            const auto place = Policy::template GetScalePlace<P, IsA>(r);
+            EXPECT_EQ(place.word, j) << "lane " << lane;
+            EXPECT_EQ(place.half, repeats >= 2 ? lane / 16 : 0) << "lane " << lane;
+        }
+}
+
+template <index_t Rm, index_t Rn, typename P, typename Policy>
+void check_scale_words()
+{
+    SCOPED_TRACE(std::to_string(Rm) + " x " + std::to_string(Rn) + " repeats");
+    EXPECT_EQ(Policy::template Validate<P>(), nullptr);
+    EXPECT_EQ((Policy::template GetWaveRepeatM<P>()), Rm);
+    EXPECT_EQ((Policy::template GetWaveRepeatN<P>()), Rn);
+    check_scale_operand<P, Policy, true>(Rm);
+    check_scale_operand<P, Policy, false>(Rn);
+}
+
+// RegisterScales: the words of 1, 2, 4 and 8 repeats along M and N (at most 8), and of both
+// operands above one word; the FP6 MAB tile without scale reads, scale TDM loads or scale regions
+// (both scale bases where the B scales would start, 4608 B less LDS than with the scales in LDS),
+// which then takes 3 LDS buffers when its regions are not interleaved; no scale pads where the
+// scales in LDS have them, on A and on B; sreg in the names.
+TEST(MxGemmTdmScheduledHost, RegisterScales)
+{
+    using ck_tile::bf16_t;
+    using ck_tile::pk_fp6x16_t;
+    using Sreg =
+        ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<0, false, false, true, 2, false, true>;
+    using Sreg3 =
+        ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<0, false, false, false, 3, false, true>;
+    using MabLds = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<0, false, false>;
+    check_scale_words<1, 1, ProblemOf<pk_fp6x16_t, bf16_t, 64, 16, 128, 4, 1, 16, 1, 1>, Sreg>();
+    check_scale_words<2, 2, ProblemOf<pk_fp6x16_t, bf16_t, 128, 32, 128, 4, 1, 16, 1, 1>, Sreg>();
+    check_scale_words<1, 4, ProblemOf<pk_fp6x16_t, bf16_t, 64, 64, 128, 4, 1, 16, 1, 1>, Sreg>();
+    check_scale_words<2, 8, ProblemOf<pk_fp6x16_t, bf16_t, 128, 128, 128, 4, 1, 16, 1, 1>, Sreg>();
+    check_scale_words<4, 1, ProblemOf<pk_fp6x16_t, bf16_t, 256, 16, 512, 4, 1, 16, 1, 2>, Sreg>();
+    check_scale_words<8, 1, ProblemOf<pk_fp6x16_t, bf16_t, 128, 64, 128, 1, 4, 16, 1, 1>, Sreg>();
+    check_scale_words<4, 4, ProblemOf<pk_fp6x16_t, bf16_t, 128, 128, 128, 2, 2, 16, 1, 1>, Sreg>();
+    check_scale_words<8, 2, ProblemOf<pk_fp6x16_t, bf16_t, 128, 128, 128, 1, 4, 16, 1, 1>, Sreg>();
+
+    using Fp6Mab = ProblemOf<pk_fp6x16_t, bf16_t, 256, 16, 512, 4, 1, 16, 1, 2>;
+    {
+        // As the FP6 MAB layout without its scale regions: both scale bases at 115200, where the
+        // B scales start. Buffer 115200, stride 131072: LDS 131072 + 115200.
+        SCOPED_TRACE("fp6 256x16x512, register scales");
+        check_layout<Fp6Mab, Sreg>(
+            49152,
+            16,
+            32768,
+            {49664, 3136, 0, 65536, 115200, 115200, 131072, 246272, 4, 1552, 2, 784});
+    }
+    {
+        // Not interleaved: B twice (6272, rounded to 6656), no scale regions (both scale bases at
+        // 6656), A at 6656. The 105984 B buffer is its stride (two 128 KiB strides and the buffer
+        // exceed the LDS): LDS 3 x 105984.
+        SCOPED_TRACE("fp6 256x16x512, register scales, 3 buffers");
+        check_layout<Fp6Mab, Sreg3>(
+            49152, 16, 32768, {0, 3136, 6656, 49664, 6656, 6656, 105984, 317952, 4, 1552, 2, 784});
+    }
+    EXPECT_EQ(MabLds::GetSmemSize<Fp6Mab>() - Sreg::GetSmemSize<Fp6Mab>(), 4608);
+    EXPECT_EQ(MabLds::GetReadsPerStep<Fp6Mab>(), 17);
+    EXPECT_EQ(Sreg::GetReadsPerStep<Fp6Mab>(), 15);
+    EXPECT_EQ((PipelineOf<Fp6Mab, MabLds>::kTdmLoadsPerTile), 2);
+    EXPECT_EQ((PipelineOf<Fp6Mab, Sreg>::kTdmLoadsPerTile), 1);
+    EXPECT_EQ(
+        (PipelineOf<Fp6Mab, Sreg>::GetKernelName()),
+        "mx_gemm_tdm_scheduled_mxfp6_t256x16x512_c1x2_bf16_wg4x1_pf0_lp0_hplrnone_sreg_mma16");
+    EXPECT_EQ((Sreg3::GetTuningName<Fp6Mab>()), "_c1x2_pf0_lp0_hplrnone_lsi0_lb3_sreg");
+    {
+        // 2 x 8 and 8 x 2 repeats: with the scales in LDS the operand with 8 repeats has its scales
+        // padded (16 B per 256 B).
+        using P28 = ProblemOf<pk_fp6x16_t, bf16_t, 128, 128, 128, 4, 1, 16, 1, 1>;
+        using P82 = ProblemOf<pk_fp6x16_t, bf16_t, 128, 128, 128, 1, 4, 16, 1, 1>;
+        EXPECT_EQ((MabLds::GetLdsOperand<P28, false, true>().pad_bytes), 16);
+        EXPECT_EQ((Sreg::GetLdsOperand<P28, false, true>().pad_bytes), 0);
+        EXPECT_EQ((MabLds::GetLdsOperand<P82, true, true>().pad_bytes), 16);
+        EXPECT_EQ((Sreg::GetLdsOperand<P82, true, true>().pad_bytes), 0);
     }
 }
 

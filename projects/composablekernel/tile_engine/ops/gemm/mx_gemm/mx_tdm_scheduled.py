@@ -55,10 +55,13 @@ GL2_LINE_BYTES = 256
 #: The largest FP6 wave repeat along M or N with prefetch_lds_read (the policy's
 #: kFp6ReadAheadRepeatMax).
 FP6_READ_AHEAD_REPEAT_MAX = 8
+#: The largest wave repeat along M or N with register_scales (the policy's
+#: kRegisterScalesRepeatMax).
+REGISTER_SCALES_REPEAT_MAX = 8
 
 #: The tuning knobs and their defaults: the cluster and the policy's template parameters
 #: (Gl2PrefetchDistance, PrefetchLdsRead, SplitBLdsRead, InterleaveLdsRegions, LdsBuffers,
-#: GroupLdsReads).
+#: GroupLdsReads, RegisterScales).
 TUNING_DEFAULTS: Dict[str, object] = {
     "cluster_dim": (4, 4, 1),
     "gl2_prefetch_distance": 4,
@@ -67,6 +70,7 @@ TUNING_DEFAULTS: Dict[str, object] = {
     "interleave_lds_regions": True,
     "lds_buffers": 2,
     "group_lds_reads": False,
+    "register_scales": False,
 }
 
 #: Shape-dependent code paths of an instance (the Problem's MxTdmScheduledGemmTraits, one key per
@@ -107,6 +111,7 @@ REASONS = (
     "split_b_read",
     "grouped_reads",
     "fp6_read_ahead_repeat",
+    "register_scales",
     "gl2_distance",
     "lds_buffers",
     "lds_buffers_row",
@@ -242,6 +247,7 @@ class MxTdmScheduledSpec:
     interleave_lds_regions: bool = True
     lds_buffers: int = 2
     group_lds_reads: bool = False
+    register_scales: bool = False
     mma: str = "32x16"
     a_dtype: str = "fp4"
     b_dtype: str = "fp4"
@@ -368,12 +374,22 @@ class MxTdmScheduledSpec:
         return self.prefetch_lds_read and self.split_b_lds_read
 
     @property
+    def uses_register_scales(self) -> bool:
+        """Whether the scale words bypass LDS (the policy's GetRegisterScales): register_scales
+        with prefetch_lds_read off."""
+        return self.register_scales and not self.prefetch_lds_read
+
+    @property
     def a_scale_reads(self) -> int:
-        return max(1, self.wave_repeat_m // 4)
+        """LDS reads of a K step's A scales (A's part of the policy's GetScaleReads): none with
+        register_scales."""
+        return 0 if self.uses_register_scales else max(1, self.wave_repeat_m // 4)
 
     @property
     def b_scale_reads(self) -> int:
-        return max(1, self.wave_repeat_n // 4)
+        """LDS reads of a K step's B scales (B's part of the policy's GetScaleReads): none with
+        register_scales."""
+        return 0 if self.uses_register_scales else max(1, self.wave_repeat_n // 4)
 
     @property
     def reads_per_step(self) -> int:
@@ -413,11 +429,12 @@ class MxTdmScheduledSpec:
             return Pad(MXS_PAD_BYTES, MXS_BLOCK_BYTES)
 
         rm, rn = self.wave_repeat_m, self.wave_repeat_n
+        # With register_scales the scales have no LDS region and no padding.
         return {
             "a": Pad(DATA_PAD_BYTES, data_block(rm)),
             "b": Pad(DATA_PAD_BYTES, data_block(rn)),
-            "a_scale": scale_pad(rm),
-            "b_scale": scale_pad(rn),
+            "a_scale": Pad() if self.uses_register_scales else scale_pad(rm),
+            "b_scale": Pad() if self.uses_register_scales else scale_pad(rn),
         }
 
     def _interleave_placement(
@@ -467,7 +484,9 @@ class MxTdmScheduledSpec:
         return _place(True, comp_b, pair, pair, 2 * pair)
 
     def lds_layout(self) -> LdsLayout:
-        """The LDS layout of a spec whose tile, types and wave group are valid."""
+        """The LDS layout of a spec whose tile, types and wave group are valid (the policy's
+        GetLdsLayout); with register_scales the scale regions are empty, both starting at the B
+        scales' base, with components of 0 bytes."""
         pads = self.derived_pads()
         row_bytes = self.k_bytes(self.tile_k)
         steps = self.k_steps
@@ -484,6 +503,8 @@ class MxTdmScheduledSpec:
             return size, 0, 0
 
         def scale_region(rows: int, pad: Pad) -> int:
+            if self.uses_register_scales:
+                return 0
             size = 2 * rows * steps * 4
             return (
                 size // pad.block_bytes * (pad.block_bytes + pad.pad_bytes)
@@ -492,6 +513,8 @@ class MxTdmScheduledSpec:
             )
 
         def scale_component(rows: int, pad: Pad) -> int:
+            if self.uses_register_scales:
+                return 0
             size = steps * rows * 4
             return size + (size // pad.block_bytes * pad.pad_bytes if pad.on else 0)
 
@@ -658,6 +681,12 @@ class MxTdmScheduledSpec:
             return "grouped_reads"
         if fp6 and self.prefetch_lds_read and max(rm, rn) > FP6_READ_AHEAD_REPEAT_MAX:
             return "fp6_read_ahead_repeat"
+        if self.register_scales and (
+            self.prefetch_lds_read
+            or self.atom_m != 16
+            or max(rm, rn) > REGISTER_SCALES_REPEAT_MAX
+        ):
+            return "register_scales"
         if self.gl2_prefetch_distance != 0 and not 2 <= self.gl2_prefetch_distance <= 8:
             return "gl2_distance"
         if self.lds_buffers not in LDS_BUFFERS:
@@ -727,6 +756,8 @@ class MxTdmScheduledSpec:
             name += f"_lb{self.lds_buffers}"
         if self.group_lds_reads:
             name += "_rg"
+        if self.register_scales:
+            name += "_sreg"
         if with_shape_parts and self.mma == "16x16":
             name += "_mma16"
         return name
@@ -765,6 +796,7 @@ def normalize_tuning(tuning: Optional[Dict]) -> Dict[str, object]:
         "split_b_lds_read",
         "interleave_lds_regions",
         "group_lds_reads",
+        "register_scales",
     ):
         out[key] = bool(out[key])
     buffers = out["lds_buffers"]
@@ -787,7 +819,7 @@ def is_default_tuning(tuning: Optional[Dict]) -> bool:
 def schedule_tunings() -> List[Dict[str, object]]:
     """Tunings that reach every tile-dependent outcome of validate() (the defaults first): the
     knobs a tile's validity turns on are SplitBLdsRead, PrefetchLdsRead, InterleaveLdsRegions,
-    LdsBuffers and GroupLdsReads.
+    LdsBuffers, GroupLdsReads and RegisterScales.
     """
     return [
         normalize_tuning(
@@ -797,10 +829,16 @@ def schedule_tunings() -> List[Dict[str, object]]:
                 "interleave_lds_regions": interleave,
                 "lds_buffers": buffers,
                 "group_lds_reads": grouped,
+                "register_scales": registers,
             }
         )
-        for grouped, buffers, split_b, prefetch, interleave in itertools.product(
-            (False, True), LDS_BUFFERS, (True, False), (True, False), (True, False)
+        for registers, grouped, buffers, split_b, prefetch, interleave in itertools.product(
+            (False, True),
+            (False, True),
+            LDS_BUFFERS,
+            (True, False),
+            (True, False),
+            (True, False),
         )
     ]
 
@@ -867,6 +905,7 @@ def spec_from_tile(
         interleave_lds_regions=t["interleave_lds_regions"],
         lds_buffers=t["lds_buffers"],
         group_lds_reads=t["group_lds_reads"],
+        register_scales=t["register_scales"],
         mma=mma,
         a_dtype=a_dtype,
         b_dtype=b_dtype or a_dtype,
@@ -910,8 +949,9 @@ def cpp_cluster_sequence(tuning: Optional[Dict]) -> str:
 
 def cpp_policy_type(tuning: Optional[Dict]) -> str:
     """The MxGemmPipelineAgBgCrCompTDMScheduledPolicy<...> spelling of a tuning's other knobs.
-    The defaulted parameters after InterleaveLdsRegions (LdsBuffers 2, GroupLdsReads false) are
-    spelled up to the last one that is not its default, as C++ fills in the rest."""
+    The defaulted parameters after InterleaveLdsRegions (LdsBuffers 2, GroupLdsReads false,
+    RegisterScales false) are spelled up to the last one that is not its default, as C++ fills
+    in the rest."""
     t = normalize_tuning(tuning)
     knobs = ("prefetch_lds_read", "split_b_lds_read", "interleave_lds_regions")
     args = [str(t["gl2_prefetch_distance"])]
@@ -920,6 +960,7 @@ def cpp_policy_type(tuning: Optional[Dict]) -> str:
     defaulted = [
         (str(t["lds_buffers"]), "2"),
         ("true" if t["group_lds_reads"] else "false", "false"),
+        ("true" if t["register_scales"] else "false", "false"),
     ]
     while defaulted and defaulted[-1][0] == defaulted[-1][1]:
         defaulted.pop()

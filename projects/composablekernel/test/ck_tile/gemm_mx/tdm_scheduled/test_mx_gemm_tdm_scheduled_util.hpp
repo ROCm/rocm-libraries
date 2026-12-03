@@ -105,15 +105,16 @@ using Kernel =
 
 /// A tuning: the cluster (CX N tiles by CY M tiles), then the policy's knobs with its defaults:
 /// GL2 prefetch distance, PrefetchLdsRead, SplitBLdsRead, InterleaveLdsRegions, LdsBuffers,
-/// GroupLdsReads.
+/// GroupLdsReads, RegisterScales.
 template <index_t CX,
           index_t CY,
-          index_t Gl2        = 4,
-          bool LdsPrefetch   = true,
-          bool SplitB        = true,
-          bool Interleave    = true,
-          index_t LdsBuffers = 2,
-          bool GroupReads    = false>
+          index_t Gl2         = 4,
+          bool LdsPrefetch    = true,
+          bool SplitB         = true,
+          bool Interleave     = true,
+          index_t LdsBuffers  = 2,
+          bool GroupReads     = false,
+          bool RegisterScales = false>
 struct Tu
 {
     using Cluster = ck_tile::sequence<CY, CX, 1>;
@@ -122,11 +123,26 @@ struct Tu
                                                                         SplitB,
                                                                         Interleave,
                                                                         LdsBuffers,
-                                                                        GroupReads>;
+                                                                        GroupReads,
+                                                                        RegisterScales>;
 };
 
 template <bool EdgeM, bool EdgeN, index_t TailSteps>
 using Shape = ck_tile::MxTdmScheduledGemmTraits<EdgeM, EdgeN, false, false, false, TailSteps>;
+
+/// FP6 on the MAB tuning's tile, bf16 out: 256x16x512, 4x1 waves, the 16x16 atom.
+template <typename Tuning, typename Traits>
+using Fp6Mab = Kernel<ck_tile::pk_fp6x16_t,
+                      ck_tile::pk_fp6x16_t,
+                      ck_tile::bf16_t,
+                      256,
+                      16,
+                      512,
+                      4,
+                      1,
+                      16,
+                      Tuning,
+                      Traits>;
 
 /// The sparse check: A and B nonzero only in a few 128-K steps
 /// (the first and last, both sides of the first and last tile boundaries, then random ones up to

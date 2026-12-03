@@ -1,10 +1,10 @@
 {
     "tile_config": {
-        "tile_m": {"values": [256]},
-        "tile_n": {"values": [16]},
+        "tile_m": {"values": [128, 256]},
+        "tile_n": {"values": [128]},
         "tile_k": {"values": [512]},
-        "warp_m": {"values": [4]},
-        "warp_n": {"values": [1]},
+        "warp_m": {"values": [2, 4]},
+        "warp_n": {"values": [1, 2]},
         "warp_k": {"values": [1]},
         "warp_tile_m": {"values": [16]},
         "warp_tile_n": {"values": [16]},
@@ -20,16 +20,20 @@
         "persistent": {"values": [false]}
     },
     "tuning_config": {
-        "cluster_dim": {"values": [[1, 2]]},
-        "gl2_prefetch_distance": {"values": [0]},
-        "prefetch_lds_read": {"values": [false]},
+        "cluster_dim": {"values": [[4, 4], [2, 4]]},
+        "gl2_prefetch_distance": {"values": [4]},
+        "prefetch_lds_read": {"values": [true, false]},
         "split_b_lds_read": {"values": [false]},
-        "interleave_lds_regions": {"values": [true]},
-        "lds_buffers": {"values": [2]},
+        "interleave_lds_regions": {"values": [true, false]},
+        "lds_buffers": {"values": [2, 3]},
         "group_lds_reads": {"values": [false]},
-        "edge": {"values": [false]},
+        "register_scales": {"values": [false]},
+        "edge_m": {"values": [false]},
+        "edge_n": {"values": [false]},
         "tail_steps": {"values": [0]},
-        "wide": {"values": [false]}
+        "wide_a": {"values": [false]},
+        "wide_b": {"values": [false]},
+        "wide_d": {"values": [false]}
     },
     "k_block_per_cu": 1
 }

@@ -112,9 +112,9 @@ float launch(const ck_tile::stream_config& s, const typename K::KernelArgs& karg
     }
 }
 
-/// A tuning: the cluster (CX N tiles by CY M tiles), then the policy's knobs with its defaults:
-/// GL2 prefetch distance, PrefetchLdsRead, SplitBLdsRead, InterleaveLdsRegions, LdsBuffers,
-/// GroupLdsReads.
+/// A tuning: the cluster (CX N tiles by CY M tiles), then the policy's first six knobs, with the
+/// policy's defaults: GL2 prefetch distance, PrefetchLdsRead, SplitBLdsRead, InterleaveLdsRegions,
+/// LdsBuffers, GroupLdsReads. The seventh, RegisterScales, keeps the policy's default (off).
 template <index_t CX,
           index_t CY,
           index_t Gl2        = 4,
@@ -834,17 +834,17 @@ const std::map<std::string, std::pair<const char*, std::function<int(const Optio
                            Tu<1, 2, 0, false, false, false, 3>,
                            Whole>>}},
             {"maf_fp6",
-             {"mxfp6 t256x128x512 16x16 atom, c4x4, bf16 out (MAF)",
+             {"mxfp6 t128x128x512 16x16 atom, c4x4, no SplitBLdsRead, bf16 out (MAF)",
               run<Pipeline<pk_fp6x16_t,
                            pk_fp6x16_t,
                            bf16_t,
-                           256,
+                           128,
                            128,
                            512,
                            2,
                            2,
                            16,
-                           Tu<4, 4>,
+                           Tu<4, 4, 4, true, false>,
                            Whole>>}},
             {"med_fp6",
              {"mxfp6 t128x128x512 16x16 atom, c2x4, 3 LDS buffers, no SplitBLdsRead or "

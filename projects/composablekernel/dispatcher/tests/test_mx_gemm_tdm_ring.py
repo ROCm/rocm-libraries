@@ -64,7 +64,17 @@ BASE = (
     "256x256x256_2x2x1_16x16x128"
 )
 #: The FP6 problems of the tuning work: SM, the two MAB, MED and the two MAF.
-FP6_PROBLEMS = _CONFIGS / "comp_tdm_scheduled_fp6_problems.json"
+FP6_PROBLEMS = [
+    {"M": 256, "N": 2048, "K": 2048},
+    {"M": 49152, "N": 16, "K": 32768},
+    {"M": 65536, "N": 16, "K": 65536},
+    {"M": 2048, "N": 2048, "K": 65536},
+    {"M": 3072, "N": 4096, "K": 65536},
+    {"M": 4096, "N": 4096, "K": 65536},
+]
+#: The tile pipeline's FP6 kernels for compute-bound and memory-bound problems.
+FP6_COMP = _CONFIGS / "comp_tdm_scheduled_fp6_comp_gfx1250.json"
+FP6_MEM = _CONFIGS / "comp_tdm_scheduled_fp6_mem_gfx1250.json"
 
 
 def _spec(tile=None, tuning=None, out="bf16", mnk=(0, 0, 0), **kw):
@@ -741,9 +751,17 @@ class TestSweepDriver(unittest.TestCase):
         import mx_gemm_full_benchmark
 
         cls.drv = mx_gemm_full_benchmark
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.fp6_problems = Path(cls._tmp.name) / "fp6_problems.json"
+        cls.fp6_problems.write_text(json.dumps({"problems": FP6_PROBLEMS}))
 
-    def _main(self, *configs, problems=FP6_PROBLEMS, extra=()):
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def _main(self, *configs, problems=None, extra=()):
         drv = self.drv
+        problems = problems or self.fp6_problems
         built, measured = [], {}
 
         def build(configs, **kwargs):
@@ -784,15 +802,14 @@ class TestSweepDriver(unittest.TestCase):
 
     def test_side_by_side(self):
         rc, built, measured = self._main(
-            _CONFIGS / "comp_tdm_scheduled_maf_fp6_gfx1250.json",
+            FP6_COMP,
             _CONFIGS / "comp_tdm_ring_maf_fp6_gfx1250.json",
             _CONFIGS / "comp_tdm_ring_med_fp6_gfx1250.json",
         )
         self.assertEqual(rc, 0)
-        self.assertEqual(
-            [c.pipeline for c in built],
-            ["comp_tdm_scheduled", "comp_tdm_ring", "comp_tdm_ring"],
-        )
+        pipelines = [c.pipeline for c in built]
+        self.assertEqual(pipelines.count("comp_tdm_ring"), 2)
+        self.assertGreater(pipelines.count("comp_tdm_scheduled"), 0)
         names = [cfg.name for cfg, _ in measured["kernels"]]
         shapes = [(p["M"], p["N"], p["K"]) for p in measured["problems"]]
         ran = {
@@ -802,9 +819,9 @@ class TestSweepDriver(unittest.TestCase):
             }
             for shape, idx in zip(shapes, measured["pairs"])
         }
-        # MAF and MED on all three kernels (both clusters divide their tile grids); SM and the
-        # MAB shapes on the tile pipeline only: 256 x 2048 has one M tile, which neither cluster
-        # divides, and N 16 is not a whole ring tile.
+        # MAF and MED on the tile kernels and both ring kernels (both clusters divide their tile
+        # grids); SM and the MAB shapes on the tile kernels only: 256 x 2048 has one M tile, which
+        # neither cluster divides, and N 16 is not a whole ring tile.
         self.assertEqual(ran[(3072, 4096, 65536)], {"tile", "c4x4", "c2x4"})
         self.assertEqual(ran[(4096, 4096, 65536)], {"tile", "c4x4", "c2x4"})
         self.assertEqual(ran[(2048, 2048, 65536)], {"tile", "c4x4", "c2x4"})
@@ -820,20 +837,21 @@ class TestSweepDriver(unittest.TestCase):
             problems.write_text(
                 json.dumps({"problems": [{"M": 3072, "N": 4096, "K": 65000}]})
             )
-            for pad_k, pipelines in (
-                ("storage", ["comp_tdm_scheduled"]),
-                ("kernel", ["comp_tdm_scheduled", "comp_tdm_ring"]),
-            ):
+            for pad_k in ("storage", "kernel"):
                 with self.subTest(pad_k=pad_k):
                     rc, built, measured = self._main(
-                        _CONFIGS / "comp_tdm_scheduled_maf_fp6_gfx1250.json",
+                        FP6_COMP,
                         _CONFIGS / "comp_tdm_ring_maf_fp6_gfx1250.json",
                         problems=problems,
                         extra=("--pad-k", pad_k),
                     )
                     self.assertEqual(rc, 0)
-                    self.assertEqual([c.pipeline for c in built], pipelines)
-                    self.assertEqual(measured["pairs"], [list(range(len(pipelines)))])
+                    pipelines = [c.pipeline for c in built]
+                    self.assertEqual("comp_tdm_ring" in pipelines, pad_k == "kernel")
+                    self.assertGreater(pipelines.count("comp_tdm_scheduled"), 0)
+                    self.assertEqual(
+                        measured["pairs"], [list(range(len(measured["kernels"])))]
+                    )
 
     def test_ring_kernels_running_no_problem_are_not_built(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -842,13 +860,13 @@ class TestSweepDriver(unittest.TestCase):
                 json.dumps({"problems": [{"M": 49152, "N": 16, "K": 32768}]})
             )
             rc, built, measured = self._main(
-                _CONFIGS / "comp_tdm_scheduled_mab_fp6_gfx1250.json",
+                FP6_MEM,
                 _CONFIGS / "comp_tdm_ring_maf_fp6_gfx1250.json",
                 problems=problems,
                 extra=("--compile-only",),
             )
         self.assertEqual(rc, 0)
-        self.assertEqual([c.pipeline for c in built], ["comp_tdm_scheduled"])
+        self.assertEqual({c.pipeline for c in built}, {"comp_tdm_scheduled"})
         self.assertEqual(measured, {})
 
 
