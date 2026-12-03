@@ -100,7 +100,8 @@ ComparisonReport compareIntegerAndFloating(const Tensor& observed, const Tensor&
                           IntegerTag::type == ScalarType::UInt64) {
                 // Both 32-bit parts are exact in double, even when UInt64 maximum rounds to 2^64.
                 constexpr int64_t radix = int64_t{1} << 32;
-                const double high = static_cast<double>(native / radix) * radix;
+                const auto quotient = native / radix;
+                const double high = static_cast<double>(quotient) * radix;
                 remainder = (high - intValue.real) + static_cast<double>(native % radix);
             }
             if (remainder == 0.0 &&
