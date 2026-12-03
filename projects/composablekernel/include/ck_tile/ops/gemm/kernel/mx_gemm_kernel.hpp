@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "ck_tile/ops/epilogue/exp_timestamps.hpp"
 #include "ck_tile/ops/gemm/kernel/gemm_tile_partitioner.hpp"
 #include "ck_tile/ops/gemm/kernel/universal_gemm_kernel.hpp"
 
@@ -957,6 +958,7 @@ struct MxGemmKernel
                                        [[maybe_unused]] int32_t* sk_target   = nullptr,
                                        [[maybe_unused]] bool sk_own          = true)
     {
+        CK_EXP_STAMP(0);
         [[maybe_unused]] const KernelArgs kargs_full = kargs; // before the per-tile M clamp
         [[maybe_unused]] const auto* sk_tile         = static_cast<const CoopTile*>(sk_tile_);
         std::array<ScalePtrType, NumATensor> as_scale_ptr;
@@ -1064,6 +1066,7 @@ struct MxGemmKernel
                                                                         num_loop,
                                                                         smem_ptr);
 
+        CK_EXP_STAMP(1);
         // Dispatch epilogue: when k_batch > 1 each split accumulates a partial result into
         // the same C tile, so we need atomic add (universal_gemm_kernel pattern). The
         // fp16/bf16 even-vector-size precondition is captured once in kSplitKAtomicAddSupported
@@ -1087,9 +1090,19 @@ struct MxGemmKernel
                 return;
             }
         }
+#if defined(CK_TILE_EXP_NO_CSTORE) // SCRATCH diagnostic: skip the C store (never-true guard keeps
+                                   // the accumulators and the epilogue code live)
+        {
+            int opaque_zero;
+            asm volatile("s_mov_b32 %0, 0" : "=s"(opaque_zero));
+            if(opaque_zero == 0)
+                return;
+        }
+#endif
         auto c_block_window = BaseKernel::template MakeCBlockWindows<DstInMemOp>(
             e_ptr, kargs, block_idx_m_, block_idx_n);
         EpiloguePipeline{}(c_block_window, c_block_tile, ds_block_window, smem_ptr);
+        CK_EXP_STAMP(4);
     }
 
     // kSplitKCoop (split-K and Stream-K). A tile is reduced from `pieces` partial tiles. Its rows

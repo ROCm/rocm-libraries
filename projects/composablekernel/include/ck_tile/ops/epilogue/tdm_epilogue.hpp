@@ -6,6 +6,7 @@
 #include "ck_tile/core.hpp"
 #include "ck_tile/ops/common/tensor_layout.hpp"
 #include "ck_tile/ops/elementwise/unary_element_wise_operation.hpp"
+#include "ck_tile/ops/epilogue/exp_timestamps.hpp"
 
 namespace ck_tile {
 
@@ -433,6 +434,7 @@ struct TdmEpilogueStaged
 
         // The pipeline's LDS traffic must finish before the slabs overwrite its buffers.
         s_wait_tensorcnt_barrier<0 /*tensor_cnt*/, 0 /*lgkmcnt*/>();
+        CK_EXP_STAMP(2);
 
         // Slab s covers rows [s * kStageRows, (s + 1) * kStageRows) of the tile.
         static_for<0, kNumStages, 1>{}([&](auto stage) {
@@ -466,8 +468,12 @@ struct TdmEpilogueStaged
                 y_origin_zeros.modify(number<0>{}, number<stage.value * kMIterPerStage>{}),
                 stage_y_lengths);
             write_stage(stage_tile, in_lds_window, stage);
+            if constexpr(stage.value == 0)
+                CK_EXP_STAMP(5);
             // Every wave's part of the slab must be in LDS before any wave's TDM store reads it.
             block_sync_lds();
+            if constexpr(stage.value == 0)
+                CK_EXP_STAMP(6);
 
             // A slab-tall window at the slab's rows; TDM clips rows past the end of the tensor.
             auto stage_dram_window =
@@ -481,12 +487,23 @@ struct TdmEpilogueStaged
             }
             else
             {
-                store_tile_tdm(tdm_config, stage_dram_window, out_lds_window);
+#if defined(CK_TILE_EXP_EPI_NOTDM) // SCRATCH diagnostic: stage C in LDS, skip the TDM store
+                int opaque_zero;
+                asm volatile("s_mov_b32 %0, 0" : "=s"(opaque_zero));
+                if(opaque_zero != 0)
+#endif
+                    store_tile_tdm(tdm_config, stage_dram_window, out_lds_window);
             }
+            if constexpr(stage.value == 0)
+                CK_EXP_STAMP(7);
         });
 
+        CK_EXP_STAMP(3);
         // The stores read p_smem asynchronously; retire them before the caller reuses LDS.
+#if !defined(CK_TILE_EXP_EPI_NOWAIT) // SCRATCH timing diagnostic: exit with the stores in flight
         s_wait_tensorcnt();
+#endif
+        CK_EXP_STAMP(4);
     }
 };
 
