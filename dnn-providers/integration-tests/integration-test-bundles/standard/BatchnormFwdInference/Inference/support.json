@@ -69,6 +69,19 @@
           ]
         }
       }
+    ],
+    "hipkernel:Gfx950BatchnormInferAot": [
+      {
+        "cases": [
+          "large_fp32_nchw",
+          "tiny_fp32_nchw"
+        ],
+        "support": {
+          "gfx950": [
+            "linux"
+          ]
+        }
+      }
     ]
   },
   "version": 1

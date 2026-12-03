@@ -90,6 +90,29 @@
           ]
         }
       }
+    ],
+    "hipkernel:Gfx950BatchnormFwdTrainAot": [
+      {
+        "cases": [
+          "2_3_1_1_bfp16_nhwc",
+          "2_3_1_1_bfp16_upcast_nhwc",
+          "2_3_1_1_fp16_nchw",
+          "2_3_1_1_fp16_upcast_nchw",
+          "2_3_1_fp16_nlc",
+          "2_3_1_fp16_upcast_nlc",
+          "2_3_1_fp32_ncl",
+          "2_3_3_1_1_bfp16_ncdhw",
+          "2_3_3_1_1_bfp16_upcast_ncdhw",
+          "2_3_3_1_1_fp32_ndhwc",
+          "4_3_1_fp16_upcast_ncl",
+          "4_3_1_fp16_upcast_nlc"
+        ],
+        "support": {
+          "gfx950": [
+            "linux"
+          ]
+        }
+      }
     ]
   },
   "version": 1
