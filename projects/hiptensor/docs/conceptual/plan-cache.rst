@@ -16,7 +16,7 @@ Key features
 
 - **Reduced Launch Overhead:** Reuses plans to minimize time spent on kernel selection and setup.
 - **Autotuning (Incremental Autotuning):** Automatically benchmarks multiple kernel candidates to select the best-performing one.
-- **Thread-Safe Design:** The cache is safe for concurrent use and is shared across all threads operating under a single `hiptensorHandle_t  <../api-reference/api-reference.html#hiptensorHandle>`_.
+- **Thread-Safe Design:** The cache is safe for concurrent use and is shared across all threads operating under a single `hiptensorHandle_t  <../api-reference/api-reference.html#hiptensorHandle>`_. Plans can be created and executed concurrently, including one plan shared by several threads; see :ref:`api-reference` for the full threading rules.
 - **Persistence Support:** The cache state can be saved to disk and reloaded in future runs, avoiding repeated tuning.
 
 At its core, the plan cache maps a specific problem configuration (represented by `hiptensorOperationDescriptor_t <../api-reference/api-reference.html#hiptensorOperationDescriptor>`_) to an optimized execution plan (`hiptensorPlan_t <../api-reference/api-reference.html#hiptensorPlan>`_).
@@ -56,6 +56,11 @@ Save and load from disk
 ------------------------------------
 
 When paired with cache serialization APIs like `hiptensorHandleWritePlanCacheToFile() <../api-reference/api-reference.html#hiptensorhandlewriteplancachetofile>`_ and `hiptensorHandleReadPlanCacheFromFile() <../api-reference/api-reference.html#hiptensorhandlereadplancachefromfile>`_, plan cache lines can be saved to disk and reloaded later to avoid the repeated benchmarking in future application runs.
+
+Plan cache entries are kept per backend, so entries of one backend are never applied to plans that another backend
+serves. Composable Kernel entries keep the keys of earlier versions, so plan cache files written by them still apply.
+The keys of the other backends' entries take every field of the problem, including the unary operators, the operators of
+elementwise operations and reductions, the alignments, and the output tensor of trinary contractions.
 
 ------------------------------------
 Plan cache example

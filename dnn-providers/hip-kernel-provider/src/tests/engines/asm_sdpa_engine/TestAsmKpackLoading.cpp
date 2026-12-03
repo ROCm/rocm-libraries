@@ -1,13 +1,14 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-// Real kpack archive loading tests. These open the build-tree .kpack archives
-// and extract known TOC keys to verify end-to-end packing + loading for each
-// supported architecture and kernel variant.
+// Real kpack archive loading tests. These open the .kpack archives -- the
+// build-tree copies, or the installed ones when the build tree is absent (as in
+// TheRock CI) -- and extract known TOC keys, and every TOC key the kernel
+// registries name, to verify end-to-end packing + loading for each supported
+// architecture and kernel variant.
 //
 // The tests use the kpack C API directly (not AsmKpackArchive singleton) so
-// they are independent of the plugin directory resolution and can run as unit
-// tests against the build-tree archives.
+// they are independent of the plugin directory resolution.
 
 #include <rocm_kpack/kpack.h>
 
@@ -16,7 +17,9 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <type_traits>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
@@ -24,9 +27,9 @@
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
-#include "asm_fmha_v3_fwd_configs.hpp"
+#include "AsmSdpaTestSupport.hpp"
+#include "asm_fmha_v3_bwd_configs.hpp"
 #include "engines/asm_sdpa_engine/asm/AsmKernelPath.hpp"
-#include "engines/asm_sdpa_engine/plans/SdpaFwdLaunchParams.hpp"
 #include "engines/asm_sdpa_engine/plans/SdpaKernelUtils.hpp"
 #include "hip_kernel_provider_common/HipDeviceUtils.hpp"
 
@@ -89,8 +92,8 @@ std::string kpackDir()
     //   <prefix>/bin/<exe> → <prefix>/<ASM_KPACK_INSTALL_DIR>
     if(const std::string_view installDir{ASM_KPACK_INSTALL_DIR}; !installDir.empty())
     {
-        auto candidate = hipdnn_data_sdk::utilities::getCurrentExecutableDirectory() / ".."
-                         / std::string(installDir);
+        const auto candidate = hipdnn_data_sdk::utilities::getCurrentExecutableDirectory() / ".."
+                               / std::string(installDir);
         std::error_code ec;
         if(std::filesystem::is_directory(candidate, ec))
         {
@@ -166,13 +169,130 @@ TEST(TestAsmKpackLoading, Gfx950BwdHd64Odo)
     verifyKernelExtraction(kpackPath("gfx950"), "fmha_v3_bwd/bwd_hd64_odo_bf16.co", "gfx950");
 }
 
+// The A16 post stage (cfg_fmha_bwd_dq_shuffle), gfx950 only.
+TEST(TestAsmKpackLoading, Gfx950BwdDqShuffle)
+{
+    for(const char* tocKey :
+        {"fmha_v3_bwd/bwd_hd128_dq_shuffle.co", "fmha_v3_bwd/bwd_hd192_dq_shuffle.co"})
+    {
+        verifyKernelExtraction(kpackPath("gfx950"), tocKey, "gfx950");
+    }
+}
+
+// =============================================================================
+// Every registry row, both architectures
+// =============================================================================
+
+// Each row of every kernel registry names a code object that its architecture's
+// archive carries, and that object defines the row's kernel symbol. The plan
+// builders derive TOC keys the same way, so a stale co_name or knl_name would
+// otherwise surface only when a graph first selects the row on a device.
+TEST(TestAsmKpackLoading, EveryRegistryRowResolvesInItsArchive)
+{
+    size_t archivesChecked = 0;
+    for(const std::string arch : {"gfx942", "gfx950"})
+    {
+        SCOPED_TRACE("arch=" + arch);
+        const auto path = kpackPath(arch);
+        if(!std::filesystem::exists(path))
+        {
+            continue;
+        }
+
+        std::vector<AsmKernelTocEntry> entries = getFwdKernelTocEntries(arch);
+        for(const CFG* registry : {&cfg_fmha_bwd_odo,
+                                   &cfg_fmha_bwd_dqdkdv,
+                                   &cfg_fmha_bwd_dq_convert,
+                                   &cfg_fmha_bwd_dq_shuffle})
+        {
+            for(const auto& [key, config] : *registry)
+            {
+                if(config.arch == arch)
+                {
+                    entries.push_back({getAsmKernelTocKey(config.co_name), config.knl_name});
+                }
+            }
+        }
+        ASSERT_FALSE(entries.empty()) << "No registry row names " << arch;
+
+        kpack_archive_t archive = nullptr;
+        ASSERT_EQ(kpack_open(path.c_str(), &archive), KPACK_SUCCESS)
+            << "kpack_open failed for " << path;
+        for(const auto& entry : entries)
+        {
+            void* data = nullptr;
+            size_t size = 0;
+            const kpack_error_t err
+                = kpack_get_kernel(archive, entry.tocKey.c_str(), arch.c_str(), &data, &size);
+            if(err != KPACK_SUCCESS || data == nullptr)
+            {
+                ADD_FAILURE() << "The " << arch << " archive has no object '" << entry.tocKey
+                              << "'";
+            }
+            else if(std::string_view(static_cast<const char*>(data), size).find(entry.knlName)
+                    == std::string_view::npos)
+            {
+                ADD_FAILURE() << "'" << entry.tocKey << "' does not define " << entry.knlName;
+            }
+            if(data != nullptr)
+            {
+                kpack_free_kernel(data);
+            }
+        }
+        kpack_close(archive);
+        ++archivesChecked;
+    }
+
+    if(archivesChecked == 0)
+    {
+        GTEST_SKIP() << "No archive found under " << kpackDir();
+    }
+}
+
+// =============================================================================
+// Packaging guard: the running device's archive must be present
+// =============================================================================
+//
+// The per-kernel tests above skip a missing archive, because an artifact only
+// carries the archives of the arches it was built for. That leaves nothing to
+// notice if packaging drops the archive the engine needs on this device -- the
+// failure mode of ALMIOPEN-2767, where TheRock artifacts shipped no ASM kernels
+// and the suites stayed green. On a gfx942/gfx950 device the archive for that
+// arch must ship, so its absence fails here.
+
+TEST(TestGpuAsmKpackLoading, DeviceArchArchiveIsInstalled)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const auto arch = hip_kernel_provider_common::getDeviceString(nullptr);
+    std::string tocKey;
+    if(arch == "gfx942")
+    {
+        tocKey = "fmha_v3_fwd/MI300/fwd_hd128_bf16_rtne.co";
+    }
+    else if(arch == "gfx950")
+    {
+        tocKey = "fmha_v3_fwd/fwd_hd128_bf16.co";
+    }
+    else
+    {
+        GTEST_SKIP() << "ASM SDPA ships no kernels for " << arch;
+    }
+
+    const auto path = kpackPath(arch);
+    ASSERT_TRUE(std::filesystem::exists(path))
+        << "ASM SDPA archive for the device arch " << arch << " is missing: " << path;
+
+    verifyKernelExtraction(path, tocKey, arch);
+}
+
 // =============================================================================
 // Negative: valid archive, missing TOC key
 // =============================================================================
 
 TEST(TestAsmKpackLoading, MissingTocKeyReturnsError)
 {
-    auto path = kpackPath("gfx942");
+    const auto path = kpackPath("gfx942");
     if(!std::filesystem::exists(path))
     {
         GTEST_SKIP() << "gfx942 archive not found at " << path;
@@ -217,20 +337,15 @@ TEST(TestGpuSdpaFwdLaunchLimits, TableMatchesKernelMaxThreadsPerBlock)
         = std::unique_ptr<std::remove_pointer_t<kpack_archive_t>, decltype(&kpack_close)>(
             rawArchive, &kpack_close);
 
-    size_t checked = 0;
-    for(const auto& [name, config] : cfg_fmha_fwd)
+    const auto rows = getFwdLaunchLimitRows(arch);
+    for(const auto& row : rows)
     {
-        if(config.arch != arch)
-        {
-            continue;
-        }
-        SCOPED_TRACE("kernel=" + config.knl_name);
+        SCOPED_TRACE("kernel=" + row.knlName);
 
         // The table records the smallest limit among the builds a row resolves to.
         int smallestLimit = std::numeric_limits<int>::max();
-        for(const bool isMi308 : {false, true})
+        for(const auto& tocKey : row.tocKeys)
         {
-            const auto tocKey = getFwdKernelTocKey(config.co_name, arch, isMi308);
             SCOPED_TRACE("tocKey=" + tocKey);
 
             void* rawData = nullptr;
@@ -241,8 +356,7 @@ TEST(TestGpuSdpaFwdLaunchLimits, TableMatchesKernelMaxThreadsPerBlock)
             const auto data
                 = std::unique_ptr<void, decltype(&kpack_free_kernel)>(rawData, &kpack_free_kernel);
 
-            const auto kernel
-                = loadKernelModuleFromMemory(data.get(), size, config.knl_name.c_str());
+            const auto kernel = loadKernelModuleFromMemory(data.get(), size, row.knlName.c_str());
             ASSERT_TRUE(kernel.has_value());
 
             int maxThreads = 0;
@@ -253,14 +367,11 @@ TEST(TestGpuSdpaFwdLaunchLimits, TableMatchesKernelMaxThreadsPerBlock)
             smallestLimit = std::min(smallestLimit, maxThreads);
         }
 
-        EXPECT_EQ(config.max_flat_workgroup_size, smallestLimit);
-        EXPECT_LE(fwdBlockDimX(static_cast<unsigned int>(config.hdim_q),
-                               static_cast<unsigned int>(config.hdim_v)),
-                  static_cast<unsigned int>(config.max_flat_workgroup_size));
-        ++checked;
+        EXPECT_EQ(row.maxFlatWorkgroupSize, smallestLimit);
+        EXPECT_LE(row.blockDimX, static_cast<unsigned int>(row.maxFlatWorkgroupSize));
     }
 
-    if(checked == 0)
+    if(rows.empty())
     {
         GTEST_SKIP() << "No forward config rows for " << arch;
     }

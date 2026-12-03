@@ -49,7 +49,7 @@ struct BlockFmhaFwdPagedKVPipelineQRKSVSTdmSched
     using ODataType           = remove_cvref_t<typename Problem::ODataType>;
     using AttentionVariant    = remove_cvref_t<typename Problem::AttentionVariant>;
     using FmhaMask            = remove_cvref_t<typename Problem::FmhaMask>;
-    using SplitSoftmax        = FmhaTdmSchedSplitSoftmaxFor<Policy::Geometry::kQkStages>;
+    using SplitSoftmax        = typename Policy::ScoreSoftmax;
     using Schedule            = typename Policy::Schedule;
     using Mode                = FmhaTdmSchedMode<Problem, Policy>;
     static_assert(
@@ -546,7 +546,7 @@ struct BlockFmhaFwdPagedKVPipelineQRKSVSTdmSched
                             KDataType* __restrict__ k_lds_read_ptr,
                             KDataType* __restrict__ v_lds_write_ptr,
                             KDataType* __restrict__ v_lds_read_ptr) {
-            FmhaTdmPreparedKRead::Address qk_stage0_base{};
+            typename Policy::PreparedLdsReadContext prepared_lds_reads{};
 
             decltype(load_tile_transpose(v_lds_read_window)) v_tile;
             [[maybe_unused]] float pv_output_scale_m0 = 1.0f;
@@ -610,8 +610,8 @@ struct BlockFmhaFwdPagedKVPipelineQRKSVSTdmSched
                     rescale_fragment(ordinal);
                 };
 
-                Policy::template RunPvScheduledStageWithWmma<decltype(stage)::value, Mode>(
-                    next_b_block_tensor, b_lds_window, emit_wmma, emit_rescale);
+                Policy::template RunPvScheduledStageWithWmma<decltype(stage)::value, Mode, Problem>(
+                    next_b_block_tensor, b_lds_window, emit_wmma, emit_rescale, prepared_lds_reads);
             };
 
             auto run_pv = [&](const auto& p_tile) {
@@ -646,13 +646,11 @@ struct BlockFmhaFwdPagedKVPipelineQRKSVSTdmSched
 
             auto begin_iteration = [&]() {
                 // Fixed boundary: start the current V TDM transfer.
-                auto next_su_window = make_tile_window(
-                    k_lds_read_view,
-                    make_tuple(number<Geometry::kQkSuColumns>{}, number<kQKHeaddim>{}),
-                    {Geometry::kQkSuColumns, 0},
-                    Policy::template MakeKSuRegTileDistribution<Problem>());
-                next_su_window.set_bottom_tensor_view_data_ptr(k_lds_write_ptr);
-                qk_stage0_base = FmhaTdmPreparedKRead::Prepare<0>(next_su_window);
+                Policy::template PrepareIterationLdsReads<Problem>(prepared_lds_reads,
+                                                                   k_lds_read_view,
+                                                                   k_lds_write_ptr,
+                                                                   v_lds_read_window,
+                                                                   k_lds_read_ptr);
                 __builtin_amdgcn_sched_barrier(0);
 
                 // Reuse the V LDS buffer only after the preceding reads have completed.
@@ -707,21 +705,28 @@ struct BlockFmhaFwdPagedKVPipelineQRKSVSTdmSched
                         move_tile_window(k_lds_su_read_window, {Geometry::kQkSuColumns, 0});
                         decltype(k_su_tile) k_su_tile_next;
 
-                        Policy::template RunQkScheduledStage<decltype(i_su)::value, Mode>(
+                        Policy::template RunQkScheduledStage<decltype(i_su)::value, Mode, Problem>(
                             gemm_0_su,
                             s_acc_su,
                             q_tile,
                             k_su_tile,
                             k_su_tile_next,
                             k_lds_su_read_window,
-                            &qk_stage0_base);
+                            prepared_lds_reads);
 
                         k_su_tile = k_su_tile_next;
                     }
                     else
                     {
-                        Policy::template RunQkScheduledStage<Geometry::kQkStages - 1, Mode>(
-                            gemm_0_su, s_acc_su, q_tile, k_su_tile, v_tile, v_lds_read_window);
+                        Policy::template RunQkScheduledStage<Geometry::kQkStages - 1,
+                                                             Mode,
+                                                             Problem>(gemm_0_su,
+                                                                      s_acc_su,
+                                                                      q_tile,
+                                                                      k_su_tile,
+                                                                      v_tile,
+                                                                      v_lds_read_window,
+                                                                      prepared_lds_reads);
                     }
                     set_slice_tile(
                         s_acc,
@@ -868,8 +873,7 @@ struct BlockFmhaFwdPagedKVPipelineQRKSVSTdmSched
                                     const auto col = k_col0 + tile_idx.at(I1);
                                     if constexpr(kHasSink)
                                         return mask.IsOutOfSinkBound(row, col);
-                                    else if constexpr(Policy::kUseUnsignedCausalMask &&
-                                                      std::is_same_v<
+                                    else if constexpr(std::is_same_v<
                                                           FmhaMask,
                                                           SimplifiedGenericAttentionMask<true>>)
                                         return mask.IsOutOfBoundUnsigned(row, col);
