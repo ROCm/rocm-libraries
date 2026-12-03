@@ -290,6 +290,8 @@ namespace TensileLite
                     .batch       = batch,
                     // CU budget hint; 0 = use all CUs.
                     .num_cus     = static_cast<size_t>(problem.getParams().smCountTarget()),
+                    // Ranks with the StreamK sub-path the launch will take.
+                    .contention_unknown = problem.getParams().cuContentionUnknown(),
                     .a_transpose = problem.transA() ? origami::transpose_t::T : origami::transpose_t::N,
                     .b_transpose = problem.transB() ? origami::transpose_t::T : origami::transpose_t::N,
                     .a_dtype     = datatypeToAnalyticalDatatype(problem.a().dataType()),
