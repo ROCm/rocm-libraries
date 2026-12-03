@@ -9,39 +9,38 @@ This project provides Python bindings for the hipDNN frontend library using the 
 ## Project Structure
 
 ```
-python/
+bindings/python/hipdnn-frontend/
 ├── README.md
-├── download_third_party_deps.py             # Downloads pinned CI third-party source archives
-├── frontend_bindings/
-│   ├── CMakeLists.txt                     # CMake build; superbuild component or standalone
-│   └── src/
-│       ├── module.cpp                     # Main nanobind module entry point
-│       ├── bindings.hpp                   # Shared binding declarations
-│       ├── device_buffer.hpp              # hipdnn.DeviceBuffer
-│       ├── dlpack_adapter.cpp             # DLPack (__dlpack__) import for variant packs and tensor_like
-│       ├── dlpack_adapter.hpp
-│       ├── autotune_bindings.cpp
-│       ├── graph_bindings.cpp
-│       ├── graph_kwargs_bindings.cpp      # cuDNN-style keyword overloads for Graph ops
-│       ├── pointwise_bindings.cpp         # cuDNN-style named pointwise methods
-│       ├── pygraph_bindings.cpp           # hipdnn.pygraph (cuDNN lifecycle semantics)
-│       ├── cudnn_compat.cpp               # Shared helpers for the cuDNN-style API
-│       ├── cudnn_compat.hpp
-│       ├── handle_bindings.cpp
-│       ├── handle_wrapper.hpp             # hipdnn.Handle implementation
-│       ├── memory_bindings.cpp
-│       ├── tensor_bindings.cpp
-│       ├── attributes_bindings.cpp
-│       ├── hip_bindings.cpp
-│       └── types_bindings.cpp
-└── frontend_wheel_package/
-    ├── src/
-    │   └── hipdnn_frontend/
-    │       └── __init__.py                # Runtime package initializer
-    ├── samples/                           # Source-tree sample scripts
-    ├── tests/                             # Source-tree tests
-    ├── pyproject.toml                     # Wheel metadata and pytest config
-    └── pack_frontend_wheel.py             # Stages and packs the wheel package
+├── LICENSE
+├── CMakeLists.txt                       # CMake build; superbuild component or standalone
+├── pyproject.toml                       # Wheel metadata and pytest config
+├── pack_frontend_wheel.py               # Stages and packs the wheel package
+├── download_third_party_deps.py         # Downloads pinned CI third-party source archives
+├── csrc/
+│   ├── module.cpp                       # Main nanobind module entry point
+│   ├── bindings.hpp                     # Shared binding declarations
+│   ├── device_buffer.hpp                # hipdnn.DeviceBuffer
+│   ├── dlpack_adapter.cpp               # DLPack (__dlpack__) import for variant packs and tensor_like
+│   ├── dlpack_adapter.hpp
+│   ├── autotune_bindings.cpp
+│   ├── graph_bindings.cpp
+│   ├── graph_kwargs_bindings.cpp        # cuDNN-style keyword overloads for Graph ops
+│   ├── pointwise_bindings.cpp           # cuDNN-style named pointwise methods
+│   ├── pygraph_bindings.cpp             # hipdnn.pygraph (cuDNN lifecycle semantics)
+│   ├── cudnn_compat.cpp                 # Shared helpers for the cuDNN-style API
+│   ├── cudnn_compat.hpp
+│   ├── handle_bindings.cpp
+│   ├── handle_wrapper.hpp               # hipdnn.Handle implementation
+│   ├── memory_bindings.cpp
+│   ├── tensor_bindings.cpp
+│   ├── attributes_bindings.cpp
+│   ├── hip_bindings.cpp
+│   └── types_bindings.cpp
+├── src/
+│   └── hipdnn_frontend/
+│       └── __init__.py                  # Runtime package initializer
+├── samples/                             # Source-tree sample scripts
+└── tests/                               # Source-tree tests
 ```
 
 ## Prerequisites
@@ -70,7 +69,7 @@ cmake --preset hipdnn-python -GNinja -DROCM_PATH=/path/to/rocm
 cmake --build build --target hipdnn_frontend_bindings
 ```
 
-See [Superbuild](../docs/Building.md#superbuild) for preset details; e.g.
+See [Superbuild](../../../projects/hipdnn/docs/Building.md#superbuild) for preset details; e.g.
 `hipdnn-dev-all` builds the bindings alongside every provider.
 
 The bindings can also be built standalone against an already-installed hipDNN
@@ -78,7 +77,7 @@ The bindings can also be built standalone against an already-installed hipDNN
 checkout:
 
 ```bash
-cmake -S projects/hipdnn/python/frontend_bindings -B build/hipdnn-python -GNinja \
+cmake -S bindings/python/hipdnn-frontend -B build/hipdnn-python -GNinja \
     -DCMAKE_PREFIX_PATH=/path/to/hipdnn/install
 cmake --build build/hipdnn-python
 ```
@@ -111,7 +110,7 @@ artifact prefix on Windows so `hipdnn_frontend/__init__.py` can register `bin/`.
 After building the bindings, run the packer script:
 
 ```bash
-python projects/hipdnn/python/frontend_wheel_package/pack_frontend_wheel.py \
+python bindings/python/hipdnn-frontend/pack_frontend_wheel.py \
     --build-dir <build-dir> \
     --wheel-dir <build-dir>/wheel_package
 ```
@@ -131,18 +130,18 @@ discoverable through ROCm wheels, `ROCM_PATH`, or the platform loader path.
 The `hipDNN Superbuild CI` workflow validates the wheel end-to-end inside the
 matching Linux and Windows superbuild jobs after installing the superbuild
 outputs into the ROCm SDK path. The workflow calls
-`projects/hipdnn/python/download_third_party_deps.py` to download and verify
+`bindings/python/hipdnn-frontend/download_third_party_deps.py` to download and verify
 pinned third-party source archives from `rocm-third-party-deps`, then passes
 those source directories to CMake FetchContent as part of the single
 superbuild configure. It then builds hipDNN and the bindings together, packs
 the wheel, installs that wheel into the same venv, and runs:
 
 ```bash
-python -m pytest -q projects/hipdnn/python/frontend_wheel_package/tests
+python -m pytest -q bindings/python/hipdnn-frontend/tests
 ```
 
-The wheel package uses a `src/` layout, so running pytest from
-`frontend_wheel_package/` does not accidentally import the source package.
+The package uses a `src/` layout, so running pytest from
+`bindings/python/hipdnn-frontend/` does not accidentally import the source package.
 
 ## DLPack Interoperability
 
@@ -334,10 +333,10 @@ clears it.
 Sample scripts are source-tree utilities and are not included in the wheel.
 
 ```bash
-python projects/hipdnn/python/frontend_wheel_package/samples/conv_fprop.py
-python projects/hipdnn/python/frontend_wheel_package/samples/conv_dgrad.py
-python projects/hipdnn/python/frontend_wheel_package/samples/conv_wgrad.py
-python projects/hipdnn/python/frontend_wheel_package/samples/matmul.py
-python projects/hipdnn/python/frontend_wheel_package/samples/autotune.py
-python projects/hipdnn/python/frontend_wheel_package/samples/cudnn_style_conv_bias_relu.py
+python bindings/python/hipdnn-frontend/samples/conv_fprop.py
+python bindings/python/hipdnn-frontend/samples/conv_dgrad.py
+python bindings/python/hipdnn-frontend/samples/conv_wgrad.py
+python bindings/python/hipdnn-frontend/samples/matmul.py
+python bindings/python/hipdnn-frontend/samples/autotune.py
+python bindings/python/hipdnn-frontend/samples/cudnn_style_conv_bias_relu.py
 ```

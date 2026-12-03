@@ -336,7 +336,7 @@ add_subdirectory(tools)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/${PROJECT_NAME}" COMPONENT Runtime)
 
 # Python bindings are a standalone CMake project that consumes installed hipDNN
-# artifacts. Configure projects/hipdnn/python/frontend_bindings separately after
+# artifacts. Configure bindings/python/hipdnn-frontend separately after
 # installing hipDNN.
 
 if(NOT HIPDNN_SKIP_TESTS)

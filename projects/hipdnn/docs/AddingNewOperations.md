@@ -78,7 +78,7 @@ After the agent finishes, go through the output before opening a PR:
 **Optional (if applicable):**
 
 - **End-user sample** under `samples/<op>/` — add if an engine is available for the op. Wrap `graph->build(handle)` with `HIPDNN_FE_CHECK_SKIPPABLE` so the test is gracefully skipped when no engine supports the configuration. See `samples/convolution/ConvFprop.cpp` as a template.
-- **Python bindings** — the one piece the agent does not generate automatically. Add a `.def(...)` line in `python/frontend_bindings/src/graph_bindings.cpp` and register the attributes class in `python/frontend_bindings/src/attributes_bindings.cpp` (check that file for the current curated set). When cuDNN's Python frontend has the op, also add its cuDNN keyword overload in `python/frontend_bindings/src/graph_kwargs_bindings.cpp`; a new pointwise mode gets its cuDNN-named method in `python/frontend_bindings/src/pointwise_bindings.cpp`. You can also explicitly ask the agent to do this before it finishes.
+- **Python bindings** — the one piece the agent does not generate automatically. Add a `.def(...)` line in `bindings/python/hipdnn-frontend/csrc/graph_bindings.cpp` and register the attributes class in `bindings/python/hipdnn-frontend/csrc/attributes_bindings.cpp` (check that file for the current curated set). When cuDNN's Python frontend has the op, also add its cuDNN keyword overload in `bindings/python/hipdnn-frontend/csrc/graph_kwargs_bindings.cpp`; a new pointwise mode gets its cuDNN-named method in `bindings/python/hipdnn-frontend/csrc/pointwise_bindings.cpp`. You can also explicitly ask the agent to do this before it finishes.
 
 ## PR Checklist
 
@@ -337,7 +337,7 @@ The complete surface area for a single op, using **Matmul** as the canonical exa
 | Frontend Graph API | `frontend/include/hipdnn_frontend/Graph.hpp` (`Graph::matmul(...)`) |
 | JSON utility | `flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/utilities/json/MatmulAttributes.hpp` |
 | Work model (FLOPs) | `plugin_sdk/include/hipdnn_plugin_sdk/heuristics/EngineFeatures.hpp` (`nodeFlops` overload + `logicalFlops` case, or a `NO_COUNTING_CONVENTION` entry — see [Work Model (FLOPs)](#work-model-flops)) |
-| Python bindings (optional) | `python/frontend_bindings/src/graph_bindings.cpp`, `python/frontend_bindings/src/attributes_bindings.cpp`; cuDNN keyword overload in `python/frontend_bindings/src/graph_kwargs_bindings.cpp`; named pointwise methods in `python/frontend_bindings/src/pointwise_bindings.cpp` |
+| Python bindings (optional) | `bindings/python/hipdnn-frontend/csrc/graph_bindings.cpp`, `bindings/python/hipdnn-frontend/csrc/attributes_bindings.cpp`; cuDNN keyword overload in `bindings/python/hipdnn-frontend/csrc/graph_kwargs_bindings.cpp`; named pointwise methods in `bindings/python/hipdnn-frontend/csrc/pointwise_bindings.cpp` |
 | Backend descriptor unit test | `backend/tests/descriptors/TestMatmulOperationDescriptor.cpp` |
 | Backend fromNode test | `backend/tests/descriptors/TestMatmulOperationFromNode.cpp` |
 | Backend graph descriptor test | `backend/tests/descriptors/TestGraphDescriptorMatmul.cpp` |

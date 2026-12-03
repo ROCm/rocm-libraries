@@ -14,6 +14,7 @@ on:
       - '.github/requirements-hipdnn-superbuild-ci.txt'
       - 'projects/hipdnn/**'
       - 'dnn-providers/**'
+      - 'bindings/python/hipdnn-frontend/**'
   schedule:
     - cron: '17 7 * * *'
   workflow_dispatch:
@@ -60,7 +61,7 @@ jobs:
           predicate-quantifier: every
           filters: |
             code:
-              - '{projects/hipdnn/**,dnn-providers/**,.github/workflows/hipdnn-superbuild-ci.yml,.github/requirements-hipdnn-superbuild-ci.txt}'
+              - '{projects/hipdnn/**,dnn-providers/**,bindings/python/hipdnn-frontend/**,.github/workflows/hipdnn-superbuild-ci.yml,.github/requirements-hipdnn-superbuild-ci.txt}'
               - '!**/*.md'
               - '!**/*.rst'
               - '!projects/hipdnn/docs/**'
@@ -101,6 +102,7 @@ jobs:
           sparse-checkout: |
             .dvc
             .github
+            bindings/python/hipdnn-frontend
             cmake
             dnn-providers
             projects/hipdnn
@@ -157,7 +159,7 @@ jobs:
       - name: Download third-party dependency sources
         run: |
           set -euo pipefail
-          "$VENV_PYTHON" projects/hipdnn/python/download_third_party_deps.py \
+          "$VENV_PYTHON" bindings/python/hipdnn-frontend/download_third_party_deps.py \
             --deps-dir "$THIRD_PARTY_DEPS_DIR"
 
       - name: Install rocm_kpack
@@ -334,7 +336,7 @@ jobs:
 
       - name: Pack frontend wheel
         run: |
-          "$VENV_PYTHON" projects/hipdnn/python/frontend_wheel_package/pack_frontend_wheel.py \
+          "$VENV_PYTHON" bindings/python/hipdnn-frontend/pack_frontend_wheel.py \
             --build-dir build \
             --wheel-dir build/wheel_package
 
@@ -352,7 +354,7 @@ jobs:
           ROCM_PATH="$ROCM_SDK_PATH" \
             HIP_PATH="$ROCM_SDK_PATH" \
             PATH="$(cygpath -u "$ROCM_SDK_PATH/bin"):$(cygpath -u "$ROCM_SDK_PATH/lib"):$PATH" \
-            "$VENV_PYTHON" -m pytest -q projects/hipdnn/python/frontend_wheel_package/tests
+            "$VENV_PYTHON" -m pytest -q bindings/python/hipdnn-frontend/tests
 
   hipdnn-linux-superbuild:
     name: HipDNN Linux Superbuild
@@ -385,6 +387,7 @@ jobs:
           sparse-checkout: |
             .dvc
             .github
+            bindings/python/hipdnn-frontend
             cmake
             dnn-providers
             projects/hipdnn
@@ -458,7 +461,7 @@ jobs:
       - name: Download third-party dependency sources
         run: |
           set -euo pipefail
-          "$VENV_PYTHON" projects/hipdnn/python/download_third_party_deps.py \
+          "$VENV_PYTHON" bindings/python/hipdnn-frontend/download_third_party_deps.py \
             --deps-dir "$THIRD_PARTY_DEPS_DIR"
 
       - name: Install rocm_kpack
@@ -690,7 +693,7 @@ jobs:
 
       - name: Pack frontend wheel
         run: |
-          "$VENV_PYTHON" projects/hipdnn/python/frontend_wheel_package/pack_frontend_wheel.py \
+          "$VENV_PYTHON" bindings/python/hipdnn-frontend/pack_frontend_wheel.py \
             --build-dir build \
             --wheel-dir build/wheel_package
 
@@ -706,7 +709,7 @@ jobs:
           # LD_LIBRARY_PATH is how the wheel's extension finds libhipdnn_backend.
           ROCM_PATH="$ROCM_SDK_PATH" \
             LD_LIBRARY_PATH="$ROCM_SDK_PATH/lib:${LD_LIBRARY_PATH:-}" \
-            "$VENV_PYTHON" -m pytest -q projects/hipdnn/python/frontend_wheel_package/tests
+            "$VENV_PYTHON" -m pytest -q bindings/python/hipdnn-frontend/tests
 
   # The HIP MLOps operations, served by the kernel ingestor's engines, one per operation
   # (ALMIOPEN-3066; the hand-written HIP_MLOPS_ENGINE was removed in ALMIOPEN-3078). This job

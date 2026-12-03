@@ -8,7 +8,7 @@ declared with ``Graph.tensor_like`` from the caller's torch tensor, then re-decl
 with the slot's dims and strides (they differ only for packed varlen). The graph can
 be serialized with ``Graph.to_json()`` straight after :func:`build`.
 
-Bindings used (``projects/hipdnn/python/frontend_bindings/src``):
+Bindings used (``bindings/python/hipdnn-frontend/csrc``):
 
 * ``Graph.tensor_like`` ``graph_bindings.cpp:797``; ``Graph.sdpa`` ``:719``;
   ``Graph.sdpa_backward`` ``:729``; ``Graph.set_{compute,intermediate,io}_data_type``

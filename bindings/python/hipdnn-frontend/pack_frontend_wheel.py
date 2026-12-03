@@ -197,8 +197,6 @@ def stage_package_from_build(
 
 def write_project_files(build_root: Path) -> None:
     readme_file = SCRIPT_DIR / "README.md"
-    if not readme_file.is_file():
-        readme_file = SCRIPT_DIR.parent / "README.md"
     shutil.copy2(PYPROJECT_FILE, build_root / "pyproject.toml")
     (build_root / "setup.py").write_text(SETUP_PY_TEMPLATE, encoding="utf-8")
     shutil.copy2(readme_file, build_root / "README.md")

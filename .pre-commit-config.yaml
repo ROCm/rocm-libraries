@@ -110,6 +110,7 @@ repos:
           projects/rocsparse/.*|
           shared/tensile/.*|
           ^projects/hipdnn/\.clang-format$|
+          ^bindings/python/hipdnn-frontend/\.clang-format$|
           ^projects/miopen/\.clang-format$|
           ^dnn-providers/miopen-provider/\.clang-format$|
           ^dnn-providers/hipblaslt-provider/\.clang-format$|

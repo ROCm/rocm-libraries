@@ -8,7 +8,7 @@ import hipdnn_frontend as hipdnn
 def run_convolution_dgrad():
     """
     Demonstrates building and executing a convolution backward data gradient graph using hipdnn_frontend.
-    This is the Python equivalent of samples/convolution/ConvDgrad.cpp
+    This is the Python equivalent of projects/hipdnn/samples/convolution/ConvDgrad.cpp
     Computes dx (input gradient) given dy (output gradient) and weights.
     """
 

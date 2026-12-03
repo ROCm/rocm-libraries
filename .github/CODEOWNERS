@@ -49,6 +49,7 @@
 /.github/instructions/rocke-pr-review.instructions.md            @ROCm/rocke-platform @ROCm/rocke-lib @ROCm/dnn-providers-core @ROCm/hip-kernel-provider-reviewers
 
 # Project-specific ownership
+/bindings/python/hipdnn-frontend/                   @ROCm/hipdnn-reviewers
 /dnn-providers/                                     @ROCm/hipdnn-reviewers
 # Shared rocke root (docs, build glue, tools) -- must precede the platform/style/library
 # lines below, since CODEOWNERS is last-match-wins and this would otherwise swallow them.

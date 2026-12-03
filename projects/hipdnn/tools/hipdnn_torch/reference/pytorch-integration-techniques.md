@@ -98,7 +98,7 @@ Graph() → add ops → validate() → build_operation_graph(handle)
 Key source files:
 - Frontend Graph API: `projects/hipdnn/frontend/include/hipdnn_frontend/Graph.hpp`
 - Backend C API: `<rocm-sdk>/include/hipdnn/backend/hipdnn_backend.h`
-- Python bindings: `projects/hipdnn/python/frontend_bindings/build/hipdnn_frontend_python.abi3.so`
+- Python bindings: `bindings/python/hipdnn-frontend/build/hipdnn_frontend_python.abi3.so`
 - Installed library: `<rocm-sdk>/lib/libhipdnn_backend.so`
 
 ### 2.2 PyTorch ROCm Dispatch
@@ -1171,8 +1171,8 @@ The gaps are primarily in (1) operations specific to modern architecture innovat
 | MIOpen provider support | `dnn-providers/miopen-provider/docs/OperationSupport.md` |
 | hipBLASLt provider support | `dnn-providers/hipblaslt-provider/docs/OperationSupport.md` |
 | hip-kernel-provider (rocKE) | `dnn-providers/hip-kernel-provider/` |
-| Python bindings | `projects/hipdnn/python/frontend_bindings/` |
-| Python binding tests | `projects/hipdnn/python/frontend_wheel_package/tests/` |
+| Python bindings | `bindings/python/hipdnn-frontend/` |
+| Python binding tests | `bindings/python/hipdnn-frontend/tests/` |
 | hipDNN Roadmap | `projects/hipdnn/docs/Roadmap.md` |
 | Environment variables | `projects/hipdnn/docs/Environment.md` |
 | MKLDNN fusion template | `torch/_inductor/fx_passes/mkldnn_fusion.py` |
