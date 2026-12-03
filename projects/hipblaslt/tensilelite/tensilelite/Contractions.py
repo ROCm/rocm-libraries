@@ -1035,6 +1035,7 @@ class SizeMapping:
                  'synchronizerSizePerWG',
                  'TDMInst',
                  'TDMFuse',
+                 'tdmStoreInst',
                  'temporalHintA',
                  'temporalHintB',
                  'temporalHintD',
@@ -1159,6 +1160,8 @@ class SizeMapping:
                    synchronizerSizePerWG    = synchronizerSizePerWG,
                    TDMInst                  = int(d.get('TDMInst', 0)),
                    TDMFuse                  = int(d.get('TDMFuse', 0)),
+                   # Selects the PostGSU kernel KernelWriterConversion names with TDM_STORE_INST_SUFFIX.
+                   tdmStoreInst             = bool(d.get('TDMStoreInst', False)),
                    temporalHintA            = d.get('TemporalHintA', 0),
                    temporalHintB            = d.get('TemporalHintB', 0),
                    temporalHintD            = d.get('TemporalHintD', 0),

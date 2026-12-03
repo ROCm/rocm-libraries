@@ -1327,7 +1327,8 @@ validParameters = { # we need to make sure this matches develop
     # Off keeps the buffer_store epilogue. On stores every tile of a final-D store through
     # the TDM block, bounded by tensor_dim. Without per-element outputs beyond C and D that is
     # one store path per beta, with no edge checks. With those outputs the edge cascade stays.
-    # Off by default.
+    # On also stores the workspace writes the block can take and the D of the solution's PostGSU
+    # kernel (KernelWriterConversion) with tensor_store_from_lds. Off by default.
     "TDMStoreInst": [False, True],
     # StinkyTofu module-option overrides, e.g. {WmmaBatchSize: 2}. Tuning-only:
     # Solution moves it to the internal _StinkyTofuParameters, which tags the kernel name
