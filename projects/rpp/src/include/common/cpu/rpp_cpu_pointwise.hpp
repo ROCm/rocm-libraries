@@ -28,6 +28,7 @@ SOFTWARE.
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <cstring>
 
 #include "rpp_cpu_common.hpp"
 #include "rpp_pixel_traits.hpp"
@@ -247,6 +248,51 @@ struct HostByteOp {
     static constexpr bool enabled = false;
 };
 
+// Ops with costly per-pixel math can set this to run U8/I8 through a 256-entry table built once
+// per image from the op itself.
+template <typename Op>
+struct HostByteLut : std::false_type {};
+
+template <typename Op, typename T>
+struct LutOp {
+    Op op;
+    alignas(32) Rpp8u table[256];
+    template <typename V>
+    V operator()(V x) const {
+        return op(x);
+    }
+};
+
+template <typename Op, typename T>
+struct HostByteOp<LutOp<Op, T>, T> {
+    static constexpr bool enabled = true;
+    static __m256i apply(const LutOp<Op, T>& op, __m256i x) {
+        alignas(32) Rpp8u b[32];
+        _mm256_store_si256(reinterpret_cast<__m256i*>(b), x);
+        for (int k = 0; k < 32; k++) b[k] = op.table[b[k]];
+        return _mm256_load_si256(reinterpret_cast<const __m256i*>(b));
+    }
+};
+
+// The op the HOST driver runs for T: op itself, or op with its byte table.
+template <typename T, typename Op>
+auto host_op(const Op& op) {
+    if constexpr (sizeof(T) == 1 && HostByteLut<Op>::value) {
+        using IO = HostPixelIO<T>;
+        LutOp<Op, T> lut{op, {}};
+        for (int i = 0; i < 256; i++) {
+            T v, r;
+            const Rpp8u byte = static_cast<Rpp8u>(i);
+            std::memcpy(&v, &byte, 1);
+            r = IO::from_float(op(IO::to_float(v)));
+            std::memcpy(&lut.table[i], &r, 1);
+        }
+        return lut;
+    } else {
+        return op;
+    }
+}
+
 // The vector part of a HOST pointwise row loop. kStep3 is elements per PKD3 <-> PLN3 step, kStep
 // per same-layout step, kSpill how far a PKD3 step reads or writes past its nominal width.
 template <typename T, typename Op, bool Bytes = HostByteOp<Op, T>::enabled>
@@ -384,8 +430,8 @@ RppStatus pointwise_host(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDes
         compute_roi_validation_host(&roiTensor[b], &roi, &roiDefault, roiType);
         const Rpp32u intraThreads = get_intra_image_threads(handle, n, roi.xywhROI.roiHeight);
         pointwise_host_image(src + b * srcDesc->strides.nStride, srcDesc,
-                             dst + b * dstDesc->strides.nStride, dstDesc, roi, makeOp(b),
-                             intraThreads);
+                             dst + b * dstDesc->strides.nStride, dstDesc, roi,
+                             host_op<T>(makeOp(b)), intraThreads);
     }
     return RPP_SUCCESS;
 }
