@@ -476,7 +476,7 @@ model is `library/tests/test_library_layering.py`. Each test has a
 | **R5** | `tuning/` modules import only `tuning_table` and the standard library. | None |
 | **R6** | `kernels/<family>/` imports no other `kernels/<family2>/`. Shared atoms go to `rocke/tiling/atoms/`. Other shared code goes to `helpers/`. | None |
 | **R7** | An identifier with the segment `atom` or `atoms` must also have the segment `mma`, `mfma`, `wmma`, `copy`, `lds`, `epilogue`, or `schedule`. The segment test ignores `atomic`. | `atoms/` directories, where a class implements the contract in §5 |
-| **R8** | `rocke/tiling/` imports only `rocke.core` and the standard library. It imports no `helpers/`, `kernels/`, `instances/`, or `dispatch/` module. | `rocke/tiling/probes/` (GPU probes) can also import `rocke.runtime`, `helpers.compile`, and `helpers.spec` |
+| **R8** | Every `rocke.*` import in `rocke/tiling/` resolves into `rocke.core` or `rocke.tiling`. Third-party and standard-library imports are free. | `rocke/tiling/probes/` can also import `rocke.runtime`, `rocke.helpers.compile`, `rocke.helpers.spec`, and `rocke.analysis`. Known violations: 3 imports of `helpers.mma_io` and 1 of `helpers.magic_division`. Both have C++ twins, so they move to `rocke.core` together with the twins. |
 
 ### 8.1 Compile matrix
 
@@ -534,7 +534,7 @@ flavor, or re-blesses the goldens in the same PR with a reason.
 1. Merge this RFC.
 2. Add lint tests R1 to R8 with the current violations in `KNOWN_VIOLATIONS`.
    R7 lists every bare `atom` identifier (§3.2.1).
-   R8 starts with an empty list.
+   R8 starts with 4 known violations (see the R8 row).
 3. Add the compile matrix job for GEMM.
 
 ### Phase 1: GEMM pilot
