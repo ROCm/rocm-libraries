@@ -281,8 +281,8 @@ class _SetupNewTilePapTdmWriter:
     def calculateLoopNumIter(self, kernel, tpa, tpb, loop_idx):
         return self._module("calculateLoopNumIter")
 
-    def openA2AShardLoop(self, kernel, tpa, tpb):
-        return self._module("openA2AShardLoop")
+    def a2aSetupSegments(self, kernel, tpa, tpb):
+        return self._module("a2aSetupSegments")
 
     def localReadInitPointers(self, kernel, tpa, tpb):
         return self._module("localReadInitPointers_%s" % tpb["tensorChar"])
@@ -1099,6 +1099,44 @@ def test_classic_pap_saves_direct_to_lds_bank_state_after_priming():
 
     assert primed < save_lds_bank
     assert writer.states.ldsTensorTokenIdx == writer.states.memTokenLdsBuffer1
+
+
+@pytest.mark.parametrize(
+    "no_tail_loop, k_start, guarded",
+    [(False, "StreamKLocalStart", True), (True, "StreamKLocalStart", False), (False, None, False)],
+    ids=["streamk-tail", "streamk-no-tail-loop", "data-parallel"],
+)
+def test_classic_tdm_pap_skips_loads_for_next_range_without_full_iteration(no_tail_loop, k_start, guarded):
+    """A StreamK range holding only the partial last K iteration must not issue PAP loads.
+
+    Its first-PGR TDM read starts at the K-advanced base, where tensor dim1 no
+    longer clips K, so the full-DepthU read can run past the end of A/B.
+    """
+    from rocisa.code import Label
+
+    writer = _ClassicPapWriter(version=(12, 5, 0))
+    writer.labels = _StubLabels()
+    writer.loopCounterName = lambda kernel, loop_idx: "LoopCounterL"
+    writer.states.currentTileWork = SimpleNamespace(k_start=k_start)
+    kernel = _classic_kernel(enableTDMA=True, enableTDMB=True, NoTailLoop=no_tail_loop)
+    tpa, tpb = _tensor_parameters()
+
+    items = _module_items(writer.setupPrefetchAcrossPersistentLoads(kernel, tpa, tpb))
+    checks = _instruction_indices(items, kwa_module.SCmpEQU32, src_contains="LoopCounterL")
+    skips = [i for i, item in enumerate(items)
+             if isinstance(item, kwa_module.SCBranchSCC1) and "PapSkipZeroIterLoads" in str(item)]
+    joins = [i for i, item in enumerate(items)
+             if isinstance(item, Label) and "PapSkipZeroIterLoads" in str(item)]
+
+    if not guarded:
+        assert not checks and not skips and not joins
+        return
+    gr_a = _module_index(items, "globalReadDo_A")
+    gr_b = _module_index(items, "globalReadDo_B")
+    primed = _instruction_index(items, kwa_module.SMovB32, "s[sgprPersistentPrefetchState]", "1")
+    assert len(checks) == len(skips) == len(joins) == 1
+    assert checks[0] < skips[0] < gr_a
+    assert gr_b < joins[0] < primed
 
 
 def _assert_loop_counters_checkpointed_in_vgprs(writer, items):
@@ -2317,6 +2355,46 @@ def test_cluster_close_handoff_covers_only_reachable_backedges(
     assert exhausted.count("s_barrier_wait -1") == int(debug or vector)
     assert "s_barrier_signal -3" not in exhausted
     assert "s_wait_tensorcnt" not in close
+
+
+def test_cluster_pap_hands_off_the_prefetch_bank_across_the_cluster(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys):
+    """A peer's multicast load can land in this workgroup's LDS, so the PAP
+    prefetch waits for one full cluster phase, a primed tile still waits for
+    the tile-close arrive, and the current peer's phantom flag survives PAP."""
+    sol, asm = _emit_asm(gfx1250_iim, assembler, **_NO_MX_EMIT,
+                         ClusterDim=[2, 2], PrefetchAcrossPersistent=1,
+                         ForceDisableShadowInit=True, ClusterLocalRead=0)
+    assert sol.get("Valid") and asm, capsys.readouterr().out
+    barrier = r"s_barrier_(?:signal|wait) -[13]"
+    prefetch = asm[asm.index("Do not prefetch a reservation twice"):]
+    prefetch = prefetch[:prefetch.index("checkpoint WorkGroup0 for PAP restore")]
+    assert re.findall(barrier, prefetch) == [
+        "s_barrier_signal -1", "s_barrier_wait -1", "s_barrier_signal -3", "s_barrier_wait -3"]
+    primed = re.findall(r"s_cbranch_scc1\s+(\w+)\s*//\s*skip first PGR group if primed", asm)
+    assert primed
+    for target in primed:
+        entry = asm[asm.index(target + ":"):]
+        entry = entry[:re.search(r"^label_SK_PrefetchPrimedMerge\w*:", entry, re.M).start()]
+        assert re.findall(barrier, entry) == ["s_barrier_wait -3"]
+    assert "restore current PersistentPhantomTile after PAP" in asm
+
+
+@pytest.mark.parametrize("wave_group", [[2, 1], [2, 2]], ids=["4-waves", "8-waves"])
+def test_pap_local_split_u_reduction_follows_the_compute_banks(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, wave_group):
+    """PAP's next-tile banks are live during the epilogue, so the LocalSplitU
+    reduction is based past them instead of at LDS 0."""
+    common = dict(mi=_MI_W4[:-2] + wave_group, PrefetchAcrossPersistent=1)
+    ref, _ = _derive(gfx1250_iim, assembler, capsys, **common)
+    sol, asm = _emit_asm(gfx1250_iim, assembler, LocalSplitU=2, WorkGroup=[16, 16, 2], **common)
+    assert sol.get("Valid") and asm, capsys.readouterr().out
+    offset = sol["LdsOffsetLSU"]
+    assert offset == (ref["LdsNumBytes"] + 15) // 16 * 16
+    assert sol["LdsNumBytes"] >= offset + 2 * sol["MacroTile0"] * sol["MacroTile1"] * 4
+    for begin, op in (("LocalSplitU: local write", "ds_store"), ("LocalSplitU: local read", "ds_load")):
+        section = asm[asm.index(begin):]
+        assert re.search(r"v_add_nc_u32 v\d+, %s, v\d+" % hex(offset), section[:section.index(op)])
 
 
 @pytest.mark.parametrize("assignment,tdma,tdmb,threads,drains,barriers", [
