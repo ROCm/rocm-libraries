@@ -6,18 +6,16 @@
 #include <cstddef>
 #include <initializer_list>
 #include <memory>
-#include <roc/hostnumerics/expected.hpp>
 #include <roc/hostnumerics/index_range.hpp>
 #include <roc/hostnumerics/layout.hpp>
 #include <roc/hostnumerics/permutation.hpp>
 #include <roc/hostnumerics/scalar_storage.hpp>
 #include <roc/hostnumerics/shape.hpp>
+#include <roc/hostnumerics/storage_size.hpp>
 #include <set>
 #include <span>
 #include <stdexcept>
-#include <string>
 #include <utility>
-#include <variant>
 #include <vector>
 
 namespace roc::hostnumerics {
@@ -34,32 +32,7 @@ void requireEncodableValue(ScalarType type, const Source& value) {
         real = static_cast<double>(value);
     if (real < 0) throw std::runtime_error("Unsigned scale formats cannot encode negative values.");
 }
-
-template <typename Tag, NativeScalar Source>
-ScalarCode<Tag> encodeCheckedScalarCode(Source value, const ScalarConversionOptions& options) {
-    if constexpr (Tag::type == ScalarType::E4M3 || Tag::type == ScalarType::E5M3 ||
-                  Tag::type == ScalarType::E8M0)
-        requireEncodableValue(Tag::type, value);
-    return encodeScalarCode<Tag>(value, options);
-}
-
-// Checked storage geometry shared by throwing factories and product translators.
-enum class StorageError {
-    InvalidScalarType,
-    BeforeStorageBase,
-    SizeOverflow,
-    ByteCountOverflow,
-};
-
-using StorageFailure = std::variant<StorageError, LayoutFailure>;
-std::string message(const StorageFailure& failure);
-
-Expected<size_t, StorageFailure> getStorageBytesForLayout(ScalarType type,
-                                                          const Layout& layout) noexcept;
 }  // namespace detail
-// Minimum backing bytes needed to reach the last element, including leading
-// and interior padding. An empty shape requires zero bytes.
-size_t storageBytesForLayout(ScalarType type, const Layout& layout);
 
 // Runtime tensor handle consisting of a ScalarType, Layout, and owner-anchored
 // storage. Copying or moving a handle shares the same view. deepCopy() duplicates
