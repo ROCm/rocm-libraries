@@ -11,14 +11,13 @@
 #include <optional>
 #include <set>
 #include <string>
-#include <unordered_map>
 
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 
 #include "Workarounds.hpp"
-#include "engines/plans/MiopenRMSNormFwdChecks.hpp"
+#include "engines/plans/MiopenRMSNormFwdApplicabilityChecks.hpp"
 
 namespace miopen_plugin::rmsnorm_fwd_applicability
 {
@@ -39,9 +38,9 @@ constexpr auto LOG_PREFIX = "RMSNorm forward plan builder: ";
     throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM, message);
 }
 
-const TensorAttributes&
-    lookupTensor(const std::unordered_map<int64_t, const TensorAttributes*>& tensors, int64_t uid)
+const TensorAttributes& lookupTensor(const IGraph& graph, int64_t uid)
 {
+    const auto& tensors = graph.getTensorMap();
     const auto it = tensors.find(uid);
     if(it == tensors.end() || it->second == nullptr)
     {
@@ -125,7 +124,7 @@ struct TensorInfo
 
 } // namespace
 
-const RMSNormAttributes& getCheckedAttributes(const IGraph& opGraph)
+RMSNormFwdConfig resolve(const IGraph& opGraph)
 {
     if(opGraph.nodeCount() != 1)
     {
@@ -147,12 +146,7 @@ const RMSNormAttributes& getCheckedAttributes(const IGraph& opGraph)
         decline("only supports nodes with an fp32 compute_data_type");
     }
 
-    return opGraph.getNodeWrapper(0).attributesAs<RMSNormAttributes>();
-}
-
-RMSNormFwdConfig resolve(const RMSNormAttributes& attrs,
-                         const std::unordered_map<int64_t, const TensorAttributes*>& tensors)
-{
+    const auto& attrs = opGraph.getNodeWrapper(0).attributesAs<RMSNormAttributes>();
     if(attrs.bias_tensor_uid().has_value())
     {
         decline("RMSNorm bias is not supported: MIOpen's T5LayerNorm has no bias input");
@@ -163,11 +157,11 @@ RMSNormFwdConfig resolve(const RMSNormAttributes& attrs,
     const auto yUid = attrs.y_tensor_uid();
     const auto epsilonUid = attrs.epsilon_tensor_uid();
     const auto invUid = attrs.inv_rms_tensor_uid();
-    const auto& x = lookupTensor(tensors, xUid);
-    const auto& scale = lookupTensor(tensors, scaleUid);
-    const auto& y = lookupTensor(tensors, yUid);
-    const auto& epsilonTensor = lookupTensor(tensors, epsilonUid);
-    const TensorAttributes* invRms = invUid.has_value() ? &lookupTensor(tensors, *invUid) : nullptr;
+    const auto& x = lookupTensor(opGraph, xUid);
+    const auto& scale = lookupTensor(opGraph, scaleUid);
+    const auto& y = lookupTensor(opGraph, yUid);
+    const auto& epsilonTensor = lookupTensor(opGraph, epsilonUid);
+    const TensorAttributes* invRms = invUid.has_value() ? &lookupTensor(opGraph, *invUid) : nullptr;
 
     const std::array<int64_t, 4> requiredUids{xUid, scaleUid, yUid, epsilonUid};
     for(size_t i = 0; i < requiredUids.size(); ++i)
@@ -264,7 +258,8 @@ RMSNormFwdConfig resolve(const RMSNormAttributes& attrs,
     hipdnn_plugin_sdk::ScalarOperand epsilon;
     try
     {
-        epsilon = hipdnn_plugin_sdk::makeScalarOperand(tensors, epsilonUid, "Epsilon");
+        epsilon
+            = hipdnn_plugin_sdk::makeScalarOperand(opGraph.getTensorMap(), epsilonUid, "Epsilon");
     }
     catch(const std::exception& e)
     {
@@ -376,12 +371,6 @@ RMSNormFwdConfig resolve(const RMSNormAttributes& attrs,
                             yUid,
                             realInvRms != nullptr ? invUid : std::nullopt,
                             epsilon};
-}
-
-RMSNormFwdConfig resolve(const IGraph& opGraph)
-{
-    const auto& attrs = getCheckedAttributes(opGraph);
-    return resolve(attrs, opGraph.getTensorMap());
 }
 
 bool isSupported(const IGraph& opGraph)

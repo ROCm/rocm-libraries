@@ -5,7 +5,6 @@
 
 #include <cstdint>
 #include <optional>
-#include <unordered_map>
 
 #include <hipdnn_flatbuffers_sdk/data_objects/rmsnorm_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
@@ -26,15 +25,6 @@ struct RMSNormFwdConfig
     std::optional<int64_t> invRmsUid;
     hipdnn_plugin_sdk::ScalarOperand epsilon;
 };
-
-const hipdnn_flatbuffers_sdk::data_objects::RMSNormAttributes&
-    getCheckedAttributes(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph);
-
-RMSNormFwdConfig
-    resolve(const hipdnn_flatbuffers_sdk::data_objects::RMSNormAttributes& attrs,
-            const std::unordered_map<int64_t,
-                                     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
-                tensors);
 
 // Throws BAD_PARAM with the first reason the graph cannot be served.
 RMSNormFwdConfig resolve(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph);
