@@ -36,7 +36,7 @@ kernels in `B/kernels/` are optional extra examples.
    - launch: `workgroup` from knobs, `grid` in workgroups (`ceil_div`).
    - fusion hooks on the main input (prologue) and output (epilogue) when the operation is a fusion target.
 3. **Kernel file** `<name>.jitkc`: header comment (math, layout, decomposition, lane maps), then code following
-   `kernel-file.md`'s layout. Device control flow only via `jitkc.if_`/`jitkc.for_`; carry values out of bodies with
+   `kernel-file.md`'s layout. Device control flow only via `jitkc.if_`/`jitkc.for_`/`jitkc.while_` (exits: `jitkc.break_`/`jitkc.continue_`); carry values out of bodies with
    `jitkc.var`; comparisons as methods.
 4. **Compile and read it** (no GPU):
    ```

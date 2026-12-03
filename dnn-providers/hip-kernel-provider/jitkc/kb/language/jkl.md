@@ -17,7 +17,7 @@ Measured over the tree (about 7,900 lines of kernel and std code; counts are app
 
 | Feature | Use |
 |---|---|
-| `local`, closures, nested and higher-order functions, recursion | everywhere; device loop and branch bodies are closures passed to `jitkc.for_` / `jitkc.if_` / `jitkc.func` |
+| `local`, closures, nested and higher-order functions, recursion | everywhere; device loop and branch bodies are closures passed to `jitkc.for_` / `jitkc.while_` / `jitkc.if_` / `jitkc.func` |
 | Numeric `for` (compile-time unrolling), generic `for` with `ipairs` / `pairs`, `while`, `repeat`, `break` | 323 / 46 / 11 / 5 / 1 |
 | `if` / `elseif`, `a and b or c` defaults | 419 / 114, about 156 lines |
 | Multiple assignment and results, varargs `...`, `select` | about 235 lines, 10, 129 |
