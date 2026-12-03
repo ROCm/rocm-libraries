@@ -572,7 +572,11 @@ class BaseTuner(ABC):
             # Same file names as the wrapper: <name>=<value>_..._size<bytes>.json
             prefix = "_".join(f"{k}={entry.get(k)}" for k in keys)
             path = case_results_dir / f"{prefix}_size{self.bytes_size}.json"
-            if path.exists() and '"noise_timeout":true' in path.read_text():
+            if not path.exists():
+                continue
+            with open(path, "r") as f:
+                specializations = json.load(f).get("specializations", [])
+            if any(s.get("noise_timeout") for s in specializations):
                 noise_timeouts.append(cache_key)
         return noise_timeouts
 
