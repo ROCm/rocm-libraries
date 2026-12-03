@@ -1014,3 +1014,28 @@ TEST(CustomKernelTest, StreamKCustomRejectsADescriptorWithoutDepthU)
     solution.sizeMapping.depthU = 0;
     EXPECT_THROW(packCustomCall(solution), std::runtime_error);
 }
+
+// A handwritten kernel sizes its workspace from its own metadata, which holds no
+// split partials, so its dynamic words keep every tile whole under the
+// TENSILE_STREAMK_TILES / _SPLIT overrides.
+TEST(CustomKernelTest, StreamKDynamicHandwrittenKeepsTilesWholeUnderSplitOverrides)
+{
+    ContractionSolution solution;
+    setUpHandwritten(
+        solution, StreamK::WorkAssignment::DynamicWorkQueue, semanticsOf(StreamKMode::Dynamic));
+    StreamKSettings launch;
+    launch.grid    = 36;
+    auto device    = probeDevice();
+    device.skTiles = 1;
+    device.skSplit = 4;
+    const auto invocation
+        = solution.generateCustomCall<false>(streamKProblem(), ContractionInputs{}, device, launch);
+
+    // ItersPerTile, TotalItems, SKTiles, SKSplit, SKItersPerWI, SKGrid.
+    ASSERT_EQ(invocation.args.size(), 6 * sizeof(uint32_t));
+    uint32_t words[6];
+    std::memcpy(words, invocation.args.data(), sizeof(words));
+    // 3 x 4 tiles of 128x128 over a batch of 3.
+    EXPECT_EQ(words[1], 36u) << "TotalItems";
+    EXPECT_EQ(words[2], 0u) << "SKTiles";
+}
