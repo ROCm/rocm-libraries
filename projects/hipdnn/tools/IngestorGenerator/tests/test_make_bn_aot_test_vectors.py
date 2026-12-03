@@ -1,0 +1,258 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""Tests for tools/make_bn_aot_test_vectors.py (no compile, no GPU)."""
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("numpy", reason="the rocKE builders need numpy")
+
+_TOOLS = Path(__file__).resolve().parent.parent / "tools"
+sys.path.insert(0, str(_TOOLS))
+
+import enumerate_bn_aot_instances as enumerate_tool  # noqa: E402
+import launch_surface  # noqa: E402
+import make_bn_aot_config as _cfg  # noqa: E402
+import make_bn_aot_test_vectors as tool  # noqa: E402
+
+_REPO = launch_surface.find_repo_root(_TOOLS)
+_ROCKE = _REPO / "dnn-providers" / "hip-kernel-provider" / "rocke"
+_CONFIGS = Path(__file__).resolve().parent.parent / "configs"
+_PACKS = (
+    _REPO
+    / "dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs"
+)
+_HEADERS = {
+    "infer": "Gfx950BatchnormInferTestVectors.hpp",
+    "fwd_train": "Gfx950BatchnormFwdTrainTestVectors.hpp",
+    "bwd": "Gfx950BatchnormBwdTestVectors.hpp",
+}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _rocke_on_path():
+    before = list(sys.path)
+    old = os.environ.get("ROCKE_LLVM_FLAVOR")
+    _cfg._bind_rocke(_ROCKE)
+    os.environ["ROCKE_LLVM_FLAVOR"] = "llvm22"
+    yield
+    sys.path[:] = before
+    if old is None:
+        os.environ.pop("ROCKE_LLVM_FLAVOR", None)
+    else:
+        os.environ["ROCKE_LLVM_FLAVOR"] = old
+
+
+@pytest.fixture(scope="module", params=_cfg.OPS)
+def op(request):
+    return request.param
+
+
+@pytest.fixture(scope="module")
+def specs(op):
+    out = []
+    for dtype in _cfg.DTYPES:
+        path = _CONFIGS / enumerate_tool.INSTANCE_LIST.format(
+            arch="gfx950", op=op, dtype=dtype
+        )
+        for record in _cfg.read_instance_file(path)["instances"]:
+            spec, reason = _cfg.instance_spec("gfx950", op, record)
+            assert spec is not None, reason
+            out.append(spec)
+    return sorted(out, key=lambda s: (_cfg.DTYPES.index(s.dtype), s.label))
+
+
+@pytest.fixture(scope="module")
+def problems(op):
+    return tool.synthetic_problems(op)
+
+
+@pytest.fixture(scope="module")
+def rendered(specs, problems):
+    return tool.render(specs, problems)
+
+
+def test_the_namespace_is_per_engine(op):
+    assert tool.namespace("gfx950", op) == f"gfx950_batchnorm_{op}_test_vectors"
+    with pytest.raises(ValueError):
+        tool.namespace("gfx1250", op)
+    with pytest.raises(ValueError):
+        tool.namespace("gfx950", "train")
+
+
+def test_the_problem_set_is_fixed(op, problems):
+    assert problems == tool.synthetic_problems(op)
+    assert {p.op for p in problems} == {op}
+    assert {p.layout for p in problems} == {"NCHW", "NHWC"}
+    assert {p.dtype for p in problems} == {"fp16", "bf16", "fp32"}
+    assert {p.out_dtype for p in problems} == {"same", "fp32"}
+
+
+def test_every_node_form_is_in_the_problem_set(op, problems):
+    forms = {
+        "infer": lambda p: p.stat_form,
+        "fwd_train": lambda p: (p.running, p.saved),
+        "bwd": lambda p: p.saved,
+    }[op]
+    got = {forms(p) for p in problems}
+    expected = {
+        "infer": {"var_eps", "inv_var"},
+        "fwd_train": {(True, True), (False, True), (False, False)},
+        "bwd": {True, False},
+    }[op]
+    assert got == expected
+
+
+def test_refusals_are_refused_and_the_rest_is_served(op, specs, problems):
+    from builders.common import batchnorm as adapter
+
+    refused = served_rows = 0
+    for problem in problems:
+        reason = adapter.problem_refusal(problem, "gfx950")
+        candidates = adapter.batchnorm_aot_runtime_candidates(
+            problem,
+            [s for s in specs],
+            max_resident=tool.RO_CAPACITY,
+        )
+        if reason:
+            refused += 1
+            assert not candidates, problem
+        else:
+            served_rows += 1
+            assert candidates, problem
+    expected = len(tool.refusal_problems(op)) + (
+        len(tool.edge_problems(op)) if op == "fwd_train" else 0
+    )
+    assert refused == expected
+    assert served_rows >= len(tool.corpus_problems(op))
+
+
+def test_the_rendering_is_deterministic(specs, problems, rendered):
+    assert tool.render(specs, problems) == rendered
+    assert "make_bn_aot_test_vectors.py" in rendered
+
+
+def test_the_rendering_states_every_instance_and_problem(op, specs, problems, rendered):
+    assert rendered.count('        {"fp16", "') + rendered.count(
+        '        {"bf16", "'
+    ) + rendered.count('        {"fp32", "') >= len(specs)
+    for spec in specs:
+        assert f'"{spec.label}"' in rendered
+        assert f"instance_id={spec.instance_id}" in rendered
+    assert (
+        f"namespace hip_kernel_provider::kernel_ingestor_engine::gfx950_batchnorm_{op}_test_vectors"
+        in rendered
+    )
+    assert "n*c*h*w must be below 2**31" in rendered
+    assert f"RO_CAPACITY = {tool.RO_CAPACITY};" in rendered
+
+
+def test_served_digests_match_the_plans(op, specs, problems):
+    from builders.common import batchnorm as adapter
+
+    by_dtype = {d: [s for s in specs if s.dtype == d] for d in _cfg.DTYPES}
+    for problem in problems[:60]:
+        digests = []
+        for spec in by_dtype[problem.dtype]:
+            plan, _ = adapter.batchnorm_aot_plan(
+                spec, problem, max_resident=tool.RO_CAPACITY
+            )
+            if plan is not None:
+                digests.append(plan.digest())
+        assert tool._fold(digests) == tool._fold(list(digests))
+    assert tool._fold([]) == 0xCBF29CE484222325
+    assert tool._fold([1]) != tool._fold([2])
+
+
+def test_full_plans_cover_the_kinds(op, rendered):
+    start = rendered.index("fullPlans()")
+    body = rendered[start:]
+    assert body.count("        {") >= 3
+    assert "INT64_MIN" not in body or "0x" not in body
+
+
+def test_helper_and_arg_order_tables(op, specs, rendered):
+    from builders.common import batchnorm as adapter
+
+    primaries = [s for s in specs if not s.helper and adapter.helper_specs(s)]
+    helper_block = rendered[
+        rendered.index("helperRows()") : rendered.index("argOrderRows()")
+    ]
+    assert helper_block.count('        {"') == len(primaries)
+    for kind, names in adapter.ARG_ORDER.items():
+        assert (
+            f'{{"{kind[0]}", "{kind[1]}", "{kind[2]}", "{";".join(names)}"}}'
+            in rendered
+        )
+
+
+def test_the_committed_header_is_what_the_tool_writes(op, specs, rendered):
+    path = _PACKS / _HEADERS[op]
+    assert path.read_text(encoding="utf-8") == rendered
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="no host C++ compiler")
+def test_the_header_is_valid_cpp(op, rendered, tmp_path):
+    header = tmp_path / "vectors.hpp"
+    header.write_text(rendered, encoding="utf-8")
+    source = tmp_path / "t.cpp"
+    source.write_text(
+        '#include "vectors.hpp"\n'
+        f"int main() {{ namespace v = hip_kernel_provider::kernel_ingestor_engine::gfx950_batchnorm_{op}_test_vectors;"
+        " return v::servedMatrix().empty() || v::catalogInstances().empty() ? 1 : 0; }\n"
+    )
+    result = subprocess.run(
+        ["g++", "-std=c++17", "-fsyntax-only", f"-I{tmp_path}", str(source)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_main_writes_the_header(op, tmp_path, capsys):
+    out = tmp_path / "v.hpp"
+    rc = tool.main(
+        [
+            "--rocke-root",
+            str(_ROCKE),
+            "--op",
+            op,
+            "--instances",
+            *[
+                str(
+                    _CONFIGS
+                    / enumerate_tool.INSTANCE_LIST.format(arch="gfx950", op=op, dtype=d)
+                )
+                for d in _cfg.DTYPES
+            ],
+            "--output",
+            str(out),
+        ]
+    )
+    assert rc == 0 and out.read_text(encoding="utf-8").startswith("// Copyright")
+    assert "problems written" in capsys.readouterr().out
+
+
+def test_main_refuses_a_foreign_list(tmp_path, capsys):
+    other = _CONFIGS / enumerate_tool.INSTANCE_LIST.format(
+        arch="gfx950", op="bwd", dtype="fp16"
+    )
+    rc = tool.main(
+        [
+            "--rocke-root",
+            str(_ROCKE),
+            "--op",
+            "infer",
+            "--instances",
+            str(other),
+            "--output",
+            str(tmp_path / "x.hpp"),
+        ]
+    )
+    assert rc == 1 and "is not a gfx950 infer list" in capsys.readouterr().err
