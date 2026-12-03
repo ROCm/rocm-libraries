@@ -947,6 +947,10 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         TDMConfig tdm_config_v =
             MakeTdmConfig<typename Policy::template LdsPaddingConfigV<Problem>>();
 
+        // The LDS may hold queued writes of the workgroup that had it before: they must be in
+        // the LDS banks ahead of the wave's first transfer (see lds_flush).
+        lds_flush(smem_arena);
+
         if(kWaveSplitMinTiles <= num_total_loop)
         {
             RunWaveSplit(q_in,
