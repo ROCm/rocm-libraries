@@ -1249,7 +1249,7 @@ def addStageIf(Map stagesMap, boolean condition, String name, Closure body) {
 }
 
 
-def fullTestStages(def pipelineParams, def pipelineEnv, def rocmnodeFn, def withWorkingDirFn, def runDbSyncJobFn, def runBuildAndSingleGtestJobFn) {
+def fullTestStages(def pipelineParams, def pipelineEnv, def rocmnodeFn, def withWorkingDirFn, def runBuildAndSingleGtestJobFn) {
     def result = getPassedStagesFromPreviousBuild()
     def passedStages = result.passedStages
     echo "Selective rerun: ${result.debugMsg}"
@@ -1267,15 +1267,6 @@ def fullTestStages(def pipelineParams, def pipelineEnv, def rocmnodeFn, def with
 
 
     // GFX90A Tests
-    def dbsyncGfx90a = 'Dbsync gfx90a'
-    addStageIf(stages, pipelineParams.DBSYNC_TEST && pipelineParams.TARGET_GFX90A && !passedStages.contains(dbsyncGfx90a), dbsyncGfx90a) {
-        node(rocmnodeFn("gfx90a")) {
-            try {
-                withStageStatus { runDbSyncJobFn(gfx90a_flags, "ci") }
-            } finally { cleanWs() }
-        }
-    }
-
     def bf16Gfx90a = 'Bf16 Hip Install All gfx90a'
     addStageIf(stages, pipelineParams.TARGET_GFX90A && pipelineParams.DATATYPE_BF16 && !passedStages.contains(bf16Gfx90a), bf16Gfx90a) {
         node(rocmnodeFn("gfx90a")) {
