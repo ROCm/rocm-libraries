@@ -396,8 +396,10 @@ the refusal. Set it by hand to run `hipblaslt-bench --partitions` or the
 built from this file ([TheRock#5230](https://github.com/ROCm/TheRock/pull/5230)), so the tiers above
 are what CI actually runs. A pull request to this repository gets the `standard` tier in Multi-Arch
 CI, because TheRock treats any rocm-libraries change as a submodule change. On gfx950, hipBLASLt
-tests run only for a pull request that touches `projects/hipblaslt/`, and they get the same tier as
-gfx94X. Scheduled nightly runs get `comprehensive`. The hipBLASLt ASAN lane drives
+tests run only for a pull request that touches `projects/hipblaslt/`, `shared/origami/` or
+`shared/stinkytofu/`, and they get the same tier as gfx94X. Such a pull request also runs the
+hipSPARSELt tests on gfx950, because hipSPARSELt builds on these components. Scheduled nightly
+runs get `comprehensive`. The hipBLASLt ASAN lane drives
 `hipblaslt-test` directly through [`test/therock/test_hipblaslt.py`](../../test/therock/test_hipblaslt.py)
 with these filters:
 
@@ -725,7 +727,8 @@ tracked as a gap.
 - Build on both platforms, which includes the `TensileLogic --check-all` library logic validation
   and the Windows version-resource completeness check
 - Client GTest `standard` tier on gfx94X-dcgpu and gfx950-dcgpu (Linux) and gfx110X (Windows),
-  through Multi-Arch CI; gfx950 only for pull requests that touch `projects/hipblaslt/`
+  through Multi-Arch CI; gfx950 only for pull requests that touch `projects/hipblaslt/`,
+  `shared/origami/` or `shared/stinkytofu/`
 - The Math CI client suite on gfx90a, gfx942, gfx950 and gfx12, plus the multi-GPU cases on two
   gfx950 GPUs
 - The Math CI sensitive-word scan, the job named `static-analysis`
