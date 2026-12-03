@@ -67,6 +67,8 @@ __all__ = [
     "ENGINE_ARCHS",
     "ENGINE_NAME",
     "LOWERING",
+    "MAIN_KNOBS",
+    "MAIN_PINNED_FIELDS",
     "MAIN_TOKENS",
     "PREP_TOKENS",
     "WS_REGIONS",
@@ -879,6 +881,32 @@ MAIN_TOKENS = (
     "main_worklist",
     "main_static_scale",
 )
+# The main fields the graph pins: what the main kernel computes, so what the other slot and
+# the shared workspace were built for. The engine admits a main kernel only when it agrees
+# on all of them; the rest of MAIN_TOKENS choose among kernels that compute the same result.
+MAIN_PINNED_FIELDS = (
+    "dtype",
+    "head_size",
+    "seq_mode",
+    "stage_vec",
+    "dkv_mode",
+    "mask_class",
+    "dq_mode",
+)
+# The int KMD fields a main-slot ranker reads as `$kernel.*` (RFC 0021 section 4). A slot
+# knob must be int-typed, so the bool and string choices among MAIN_TOKENS are restated as
+# ints; together they tell apart every main kernel of one class.
+MAIN_KNOBS = (
+    "main_block_n",
+    "tuning_key_id",
+    "head_pack_on",
+    "lb_mirror_on",
+    "lb_interleave_on",
+    "worklist_on",
+    "static_scale_id",
+)
+if not set(MAIN_PINNED_FIELDS) <= set(MAIN_TOKENS):
+    raise AssertionError("MAIN_PINNED_FIELDS names a field MAIN_TOKENS lacks")
 
 
 def _encode(field: str, value) -> int:
