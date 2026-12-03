@@ -26,6 +26,7 @@ SOFTWARE.
 #define RPP_CPU_POINTWISE_HPP
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 
 #include "rpp_cpu_common.hpp"
@@ -64,6 +65,44 @@ inline vfloat8 vfloor(vfloat8 a) {
 }
 inline vfloat8 vmin(vfloat8 a, float hi) {
     return {_mm256_min_ps(a.v, _mm256_set1_ps(hi))};
+}
+inline vfloat8 vmax(vfloat8 a, float lo) {
+    return {_mm256_max_ps(a.v, _mm256_set1_ps(lo))};
+}
+// x^g for x >= 0 as exp2(g * log2(x)): log2 is a degree-7 fit on [sqrt(1/2), sqrt(2)), exp2 a
+// degree-5 fit on [0, 1); max error ~1e-6 for g <= 5. 0^g is 0 for g > 0 and 1 for g = 0.
+inline vfloat8 vpow(vfloat8 a, float g) {
+    __m256 x = a.v;
+    x = _mm256_max_ps(x, _mm256_set1_ps(FLT_MIN));
+    const __m256i bits = _mm256_castps_si256(x);
+    __m256i e = _mm256_sub_epi32(_mm256_srli_epi32(bits, 23), _mm256_set1_epi32(127));
+    __m256 m = _mm256_castsi256_ps(_mm256_or_si256(
+        _mm256_and_si256(bits, _mm256_set1_epi32(0x7fffff)), _mm256_set1_epi32(0x3f800000)));
+    const __m256 big = _mm256_cmp_ps(m, _mm256_set1_ps(1.41421356f), _CMP_GT_OQ);
+    m = _mm256_blendv_ps(m, _mm256_mul_ps(m, _mm256_set1_ps(0.5f)), big);
+    e = _mm256_sub_epi32(e, _mm256_castps_si256(big));  // big lanes are -1: e += 1
+    const __m256 t = _mm256_sub_ps(m, _mm256_set1_ps(1.0f));
+    __m256 p = _mm256_set1_ps(0.167204097f);
+    p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-0.2719863f));
+    p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(0.297994098f));
+    p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-0.359034221f));
+    p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(0.480411578f));
+    p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-0.721376282f));
+    p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(1.44270094f));
+    p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(9.28311436e-08f));
+    __m256 y = _mm256_mul_ps(_mm256_add_ps(_mm256_cvtepi32_ps(e), p), _mm256_set1_ps(g));
+    y = _mm256_min_ps(_mm256_max_ps(y, _mm256_set1_ps(-126.0f)), _mm256_set1_ps(127.0f));
+    const __m256 i = _mm256_floor_ps(y);
+    const __m256 f = _mm256_sub_ps(y, i);
+    __m256 q = _mm256_set1_ps(0.0018951079684618411f);
+    q = _mm256_fmadd_ps(q, f, _mm256_set1_ps(0.008946219806581583f));
+    q = _mm256_fmadd_ps(q, f, _mm256_set1_ps(0.05586327051574239f));
+    q = _mm256_fmadd_ps(q, f, _mm256_set1_ps(0.24014077846855472f));
+    q = _mm256_fmadd_ps(q, f, _mm256_set1_ps(0.6931546179603254f));
+    q = _mm256_fmadd_ps(q, f, _mm256_set1_ps(0.9999998958927303f));
+    const __m256i scale =
+        _mm256_slli_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(i), _mm256_set1_epi32(127)), 23);
+    return {_mm256_mul_ps(q, _mm256_castsi256_ps(scale))};
 }
 
 // Per-dtype HOST loads and stores. Vector loads widen to f32 in the working range (I8 shifted

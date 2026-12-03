@@ -25,6 +25,7 @@ SOFTWARE.
 #ifndef RPP_POINTWISE_MATH_HPP
 #define RPP_POINTWISE_MATH_HPP
 
+#include <cfloat>
 #include <cmath>
 
 #include "rppdefs.h"  // RPP_HOST_DEVICE
@@ -43,6 +44,13 @@ RPP_HOST_DEVICE inline float vfloor(float x) {
 RPP_HOST_DEVICE inline float vmin(float x, float hi) {
     return fminf(x, hi);
 }
+RPP_HOST_DEVICE inline float vmax(float x, float lo) {
+    return fmaxf(x, lo);
+}
+// x^g for x >= 0.
+RPP_HOST_DEVICE inline float vpow(float x, float g) {
+    return powf(x, g);
+}
 
 #if defined(__HIPCC__)
 __device__ inline float4 vfloor(float4 v) {
@@ -50,6 +58,16 @@ __device__ inline float4 vfloor(float4 v) {
 }
 __device__ inline float4 vmin(float4 v, float hi) {
     return make_float4(fminf(v.x, hi), fminf(v.y, hi), fminf(v.z, hi), fminf(v.w, hi));
+}
+__device__ inline float4 vmax(float4 v, float lo) {
+    return make_float4(fmaxf(v.x, lo), fmaxf(v.y, lo), fmaxf(v.z, lo), fmaxf(v.w, lo));
+}
+// x^g as exp2(g * log2(x)); x is raised to FLT_MIN so 0^g is 0 for g > 0 and 1 for g = 0.
+__device__ inline float vpow1(float x, float g) {
+    return exp2f(g * log2f(fmaxf(x, FLT_MIN)));
+}
+__device__ inline float4 vpow(float4 v, float g) {
+    return make_float4(vpow1(v.x, g), vpow1(v.y, g), vpow1(v.z, g), vpow1(v.w, g));
 }
 #endif
 
