@@ -1027,6 +1027,77 @@ TEST_F(PrecondGeneric, spic0_csr_value_and_index_type_combinations)
 TEST_F(PrecondGeneric, spildlt0_csr_value_and_index_type_combinations)
 {
     check_value_types<Kind::ildlt>(handle, "spildlt0");
+    // The column base of the binary-search kernel with 32-bit row offsets and 64-bit columns.
+    check_csr_matrix<Kind::ildlt, double, int32_t, int64_t>(handle,
+                                                            make_fat_row_matrix<double>(520, 3),
+                                                            run_options{},
+                                                            "spildlt0 double i32/i64 fat row 520",
+                                                            rocsparse_index_base_one);
+}
+
+// An integer matrix with a matching compute type passes the analysis, the binary-search
+// kernel then rejects the value type and the matrix is left untouched.
+TEST_F(PrecondGeneric, spildlt0_binsearch_unsupported_value_type)
+{
+    using A                       = api<Kind::ildlt>;
+    const csr_matrix<double> base = make_fat_row_matrix<double>(520, 3);
+    std::vector<int32_t>     hval(base.nnz());
+    for(int32_t p = 0; p < base.nnz(); ++p)
+        hval[p] = p + 1;
+    device_vector<int32_t> row(base.ptr);
+    device_vector<int32_t> col(base.ind);
+    device_vector<int32_t> val(hval);
+    ASSERT_TRUE(row.ptr && col.ptr && val.ptr);
+
+    rocsparse_spmat_descr mat = nullptr;
+    ASSERT_EQ(rocsparse_create_csr_descr(&mat,
+                                         base.n,
+                                         base.n,
+                                         base.nnz(),
+                                         row.ptr,
+                                         col.ptr,
+                                         val.ptr,
+                                         rocsparse_indextype_i32,
+                                         rocsparse_indextype_i32,
+                                         rocsparse_index_base_zero,
+                                         rocsparse_datatype_i32_r),
+              rocsparse_status_success);
+    std::unique_ptr<_rocsparse_spmat_descr, decltype(&rocsparse_destroy_spmat_descr)> mat_guard(
+        mat, &rocsparse_destroy_spmat_descr);
+
+    descr_guard<Kind::ildlt> guard(handle);
+    auto&                    descr = guard.descr;
+    ASSERT_EQ(A::create(handle, &descr), rocsparse_status_success);
+    const rocsparse_datatype dtype = rocsparse_datatype_i32_r;
+    ASSERT_EQ(A::set(handle, descr, A::input(In::dtype), &dtype, sizeof(dtype)),
+              rocsparse_status_success);
+    const rocsparse_analysis_policy policy = rocsparse_analysis_policy_reuse;
+    ASSERT_EQ(A::set(handle, descr, A::input(In::policy), &policy, sizeof(policy)),
+              rocsparse_status_success);
+
+    size_t size = 0;
+    ASSERT_EQ(A::buffer_size(handle, descr, mat, mat, A::stage(Stage::analysis), &size),
+              rocsparse_status_success);
+    device_vector<char> buffer{size ? size : size_t{1}};
+    ASSERT_TRUE(buffer.ptr);
+    ASSERT_EQ(A::run(handle, descr, mat, mat, A::stage(Stage::analysis), size, buffer.ptr),
+              rocsparse_status_success);
+
+    size_t compute_size = 0;
+    ASSERT_EQ(A::buffer_size(handle, descr, mat, mat, A::stage(Stage::compute), &compute_size),
+              rocsparse_status_success);
+    device_vector<char> compute_buffer{compute_size ? compute_size : size_t{1}};
+    ASSERT_TRUE(compute_buffer.ptr);
+    EXPECT_EQ(A::run(handle,
+                     descr,
+                     mat,
+                     mat,
+                     A::stage(Stage::compute),
+                     compute_size,
+                     compute_size ? compute_buffer.ptr : nullptr),
+              rocsparse_status_invalid_value);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    EXPECT_EQ(to_host(val), hval);
 }
 
 namespace
