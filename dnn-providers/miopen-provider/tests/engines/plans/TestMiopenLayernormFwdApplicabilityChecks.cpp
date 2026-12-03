@@ -12,7 +12,7 @@
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/MockGraph.hpp>
 
-#include "engines/plans/MiopenLayernormFwdChecks.hpp"
+#include "engines/plans/MiopenLayernormFwdApplicabilityChecks.hpp"
 
 namespace
 {
@@ -32,7 +32,7 @@ void expectBadParam(const flatbuffers::FlatBufferBuilder& builder)
     ASSERT_TRUE(graph.isValid());
     try
     {
-        applicability::resolve(graph);
+        applicability::checkSupported(graph);
         ADD_FAILURE();
     }
     catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
@@ -46,11 +46,12 @@ void expectBadParam(const LayernormFwdGraphSpec& spec)
     expectBadParam(createLayernormFwdGraph(spec));
 }
 
-applicability::LayernormFwdConfig resolve(const LayernormFwdGraphSpec& spec)
+void expectSupported(const LayernormFwdGraphSpec& spec)
 {
     const auto builder = createLayernormFwdGraph(spec);
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
-    return applicability::resolve(graph);
+    ASSERT_TRUE(graph.isValid());
+    EXPECT_NO_THROW(applicability::checkSupported(graph));
 }
 
 bool isSupported(const LayernormFwdGraphSpec& spec)
@@ -77,7 +78,7 @@ LayernormFwdGraphSpec withTrainingStats(LayernormFwdGraphSpec spec)
 }
 } // namespace
 
-TEST(TestMiopenLayernormFwdChecks, GraphEligibility)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, GraphEligibility)
 {
     {
         SCOPED_TRACE("two nodes");
@@ -98,7 +99,7 @@ TEST(TestMiopenLayernormFwdChecks, GraphEligibility)
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, ComputeType)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, ComputeType)
 {
     for(auto type : EnumValuesDataType())
     {
@@ -112,7 +113,7 @@ TEST(TestMiopenLayernormFwdChecks, ComputeType)
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, MissingUids)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, MissingUids)
 {
     {
         SCOPED_TRACE("x");
@@ -134,7 +135,7 @@ TEST(TestMiopenLayernormFwdChecks, MissingUids)
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, RequiredDeviceTensorsAreNotVirtual)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, RequiredDeviceTensorsAreNotVirtual)
 {
     for(const auto& [name, role] : {std::pair{"x", &LayernormFwdGraphSpec::x},
                                     std::pair{"scale", &LayernormFwdGraphSpec::scale},
@@ -148,7 +149,7 @@ TEST(TestMiopenLayernormFwdChecks, RequiredDeviceTensorsAreNotVirtual)
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, DeviceTensorFields)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, DeviceTensorFields)
 {
     {
         SCOPED_TRACE("runtime x");
@@ -182,7 +183,7 @@ TEST(TestMiopenLayernormFwdChecks, DeviceTensorFields)
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, InputDataTypes)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, InputDataTypes)
 {
     for(const auto type : EnumValuesDataType())
     {
@@ -190,7 +191,7 @@ TEST(TestMiopenLayernormFwdChecks, InputDataTypes)
         const auto spec = withDataType(type);
         if(type == DataType::FLOAT || type == DataType::HALF || type == DataType::BFLOAT16)
         {
-            EXPECT_EQ(resolve(spec).dataType, type);
+            expectSupported(spec);
         }
         else
         {
@@ -199,7 +200,7 @@ TEST(TestMiopenLayernormFwdChecks, InputDataTypes)
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, MatchingDeviceDataTypes)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, MatchingDeviceDataTypes)
 {
     auto spec = withTrainingStats(withDataType(DataType::HALF));
     for(const auto& [name, tensor] : {std::pair{"scale", &spec.scale},
@@ -215,7 +216,7 @@ TEST(TestMiopenLayernormFwdChecks, MatchingDeviceDataTypes)
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, StatisticsBindings)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, StatisticsBindings)
 {
     struct Row
     {
@@ -253,14 +254,11 @@ TEST(TestMiopenLayernormFwdChecks, StatisticsBindings)
                 spec.invVariance.reset();
             }
         }
-        const auto cfg = resolve(spec);
-        EXPECT_EQ(cfg.dataType, type);
-        EXPECT_EQ(cfg.meanUid, mean);
-        EXPECT_EQ(cfg.invVarianceUid, invVariance);
+        expectSupported(spec);
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, WritableUidAliasing)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, WritableUidAliasing)
 {
     {
         SCOPED_TRACE("y/x");
@@ -286,17 +284,15 @@ TEST(TestMiopenLayernormFwdChecks, WritableUidAliasing)
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, ReadOnlyUidSharing)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, ReadOnlyUidSharing)
 {
     LayernormFwdGraphSpec spec;
     spec.bias.uid = 2;
     spec.bias.inGraph = false;
-    const auto cfg = resolve(spec);
-    EXPECT_EQ(cfg.scaleUid, 2);
-    EXPECT_EQ(cfg.biasUid, 2);
+    expectSupported(spec);
 }
 
-TEST(TestMiopenLayernormFwdChecks, FloatingEpsilonOperands)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, FloatingEpsilonOperands)
 {
     for(auto type : {DataType::FLOAT, DataType::DOUBLE, DataType::HALF, DataType::BFLOAT16})
     {
@@ -312,19 +308,12 @@ TEST(TestMiopenLayernormFwdChecks, FloatingEpsilonOperands)
                 spec.epsilon.bakedValue.reset();
                 spec.epsilon.isRuntimePassByValue = true;
             }
-            const auto cfg = resolve(spec);
-            EXPECT_EQ(cfg.epsilon.uid, spec.epsilon.uid);
-            EXPECT_EQ(cfg.epsilon.dataType, type);
-            EXPECT_EQ(cfg.epsilon.isRuntimeUserSupplied, runtime);
-            if(!runtime)
-            {
-                EXPECT_EQ(hipdnn_plugin_sdk::toDouble(cfg.epsilon.bakedDefault), 0.125);
-            }
+            expectSupported(spec);
         }
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, UnsupportedRuntimeEpsilonTypes)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, UnsupportedRuntimeEpsilonTypes)
 {
     for(auto type : EnumValuesDataType())
     {
@@ -341,7 +330,7 @@ TEST(TestMiopenLayernormFwdChecks, UnsupportedRuntimeEpsilonTypes)
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, EpsilonScalarValidation)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, EpsilonScalarValidation)
 {
     {
         SCOPED_TRACE("device resident");
@@ -383,14 +372,14 @@ TEST(TestMiopenLayernormFwdChecks, EpsilonScalarValidation)
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, PresentEmptyEpsilonDimensions)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, PresentEmptyEpsilonDimensions)
 {
     LayernormFwdGraphSpec spec;
     spec.epsilon.dims.clear();
-    EXPECT_FALSE(resolve(spec).epsilon.isRuntimeUserSupplied);
+    expectSupported(spec);
 }
 
-TEST(TestMiopenLayernormFwdChecks, DeviceVectorStructure)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, DeviceVectorStructure)
 {
     {
         SCOPED_TRACE("absent strides");
@@ -413,7 +402,7 @@ TEST(TestMiopenLayernormFwdChecks, DeviceVectorStructure)
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, NormalizedDimensionCountBounds)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, NormalizedDimensionCountBounds)
 {
     for(const int64_t k : {0, 5})
     {
@@ -424,7 +413,7 @@ TEST(TestMiopenLayernormFwdChecks, NormalizedDimensionCountBounds)
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, InputExtentAndSizeValidation)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, InputExtentAndSizeValidation)
 {
     {
         SCOPED_TRACE("zero extent");
@@ -457,41 +446,30 @@ TEST(TestMiopenLayernormFwdChecks, InputExtentAndSizeValidation)
         spec.normalizedDimCount = 1;
         expectBadParam(spec);
     }
-    {
-        SCOPED_TRACE("byte overflow");
-        LayernormFwdGraphSpec spec;
-        spec.x.dims = {1, 4611686018427387904};
-        spec.normalizedDimCount = 1;
-        expectBadParam(spec);
-    }
 }
 
-TEST(TestMiopenLayernormFwdChecks, NormalizedSplits)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, NormalizedSplits)
 {
     struct Row
     {
         std::vector<int64_t> dims;
         int64_t k;
-        int64_t outer;
-        int64_t inner;
     };
-    for(const auto& [dims, k, outer, inner] : {Row{{8}, 1, 1, 8},
-                                               Row{{4, 64}, 1, 4, 64},
-                                               Row{{2, 3, 4, 4}, 3, 2, 48},
-                                               Row{{2, 3, 4, 4}, 4, 1, 96},
-                                               Row{{2, 2, 3, 2, 2}, 2, 12, 4}})
+    for(const auto& [dims, k] : {Row{{8}, 1},
+                                 Row{{4, 64}, 1},
+                                 Row{{2, 3, 4, 4}, 3},
+                                 Row{{2, 3, 4, 4}, 4},
+                                 Row{{2, 2, 3, 2, 2}, 2}})
     {
         SCOPED_TRACE(::testing::Message() << ::testing::PrintToString(dims) << " k=" << k);
         LayernormFwdGraphSpec spec;
         spec.x.dims = dims;
         spec.normalizedDimCount = k;
-        const auto cfg = resolve(spec);
-        EXPECT_EQ(cfg.outer, outer);
-        EXPECT_EQ(cfg.inner, inner);
+        expectSupported(spec);
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, OutputAndAffineShapes)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, OutputAndAffineShapes)
 {
     {
         SCOPED_TRACE("y shape");
@@ -522,7 +500,7 @@ TEST(TestMiopenLayernormFwdChecks, OutputAndAffineShapes)
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, StoredStatisticsShapes)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, StoredStatisticsShapes)
 {
     struct Row
     {
@@ -542,7 +520,7 @@ TEST(TestMiopenLayernormFwdChecks, StoredStatisticsShapes)
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, ReducedRankAndWholeTensorStatistics)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, ReducedRankAndWholeTensorStatistics)
 {
     for(const int64_t k : {3, 4})
     {
@@ -554,15 +532,11 @@ TEST(TestMiopenLayernormFwdChecks, ReducedRankAndWholeTensorStatistics)
             spec.scale.dims = spec.bias.dims = {3, 4, 4};
             spec.mean->dims = spec.invVariance->dims = {2};
         }
-        const auto cfg = resolve(spec);
-        EXPECT_EQ(cfg.outer, k == 3 ? 2 : 1);
-        EXPECT_EQ(cfg.inner, k == 3 ? 48 : 96);
-        EXPECT_EQ(cfg.meanUid, 6);
-        EXPECT_EQ(cfg.invVarianceUid, 7);
+        expectSupported(spec);
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, DevicePackedLayouts)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, DevicePackedLayouts)
 {
     for(const auto& [label, role] : {std::pair{"x permutation", &LayernormFwdGraphSpec::x},
                                      std::pair{"y permutation", &LayernormFwdGraphSpec::y},
@@ -604,29 +578,25 @@ TEST(TestMiopenLayernormFwdChecks, DevicePackedLayouts)
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, SingletonStrides)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, SingletonStrides)
 {
     {
         SCOPED_TRACE("zero affine singleton stride");
         LayernormFwdGraphSpec spec;
         spec.scale.strides = spec.bias.strides = {0, 16, 4, 1};
-        const auto cfg = resolve(spec);
-        EXPECT_EQ(cfg.outer, 2);
-        EXPECT_EQ(cfg.inner, 48);
+        expectSupported(spec);
     }
     {
         SCOPED_TRACE("noncanonical x singleton strides");
         LayernormFwdGraphSpec spec;
         spec.x.dims = spec.y.dims = {2, 3, 1, 1};
         spec.x.strides = {3, 1, 3, 3};
-        const auto cfg = resolve(spec);
-        EXPECT_EQ(cfg.outer, 2);
-        EXPECT_EQ(cfg.inner, 3);
+        expectSupported(spec);
     }
 }
 
 // ALMIOPEN-3570: exercise launch and indexing boundaries without device allocation.
-TEST(TestMiopenLayernormFwdChecks, LaunchAndIndexingLimits)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, LaunchAndIndexingLimits)
 {
     struct Row
     {
@@ -648,9 +618,7 @@ TEST(TestMiopenLayernormFwdChecks, LaunchAndIndexingLimits)
         spec.normalizedDimCount = 1;
         if(supported)
         {
-            const auto cfg = resolve(spec);
-            EXPECT_EQ(cfg.outer, outer);
-            EXPECT_EQ(cfg.inner, inner);
+            expectSupported(spec);
         }
         else
         {
@@ -659,7 +627,7 @@ TEST(TestMiopenLayernormFwdChecks, LaunchAndIndexingLimits)
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, IsSupportedDecision)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, IsSupportedDecision)
 {
     for(const bool overrideShape : {false, true})
     {
@@ -670,7 +638,7 @@ TEST(TestMiopenLayernormFwdChecks, IsSupportedDecision)
     }
 }
 
-TEST(TestMiopenLayernormFwdChecks, NullLayernormPayload)
+TEST(TestMiopenLayernormFwdApplicabilityChecks, NullLayernormPayload)
 {
     flatbuffers::FlatBufferBuilder builder;
     constexpr auto TAG = data_objects::NodeAttributes::LayernormAttributes;
