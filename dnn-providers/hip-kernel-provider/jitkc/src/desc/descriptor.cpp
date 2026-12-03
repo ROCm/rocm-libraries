@@ -660,6 +660,38 @@ static std::string parseDescriptorJson(const std::string& text, Descriptor& d)
     {
         return e;
     }
+    // The hipdnn section is read by `jitkc hipdnn` only, but a misspelt key ("behaviour_notes") would be
+    // silently ignored there, so every load checks its keys (kb/language/descriptor.md, `hipdnn`).
+    if(const auto hd = j.find("hipdnn"); hd != j.end())
+    {
+        if(!hd->is_object())
+        {
+            return "descriptor: hipdnn must be an object";
+        }
+        if(auto e = checkKeys(*hd,
+                              {"engine",
+                               "symbols",
+                               "sdk_version",
+                               "metadata_knobs",
+                               "catalog",
+                               "behavior_notes",
+                               "numerical_notes",
+                               "doc"},
+                              "hipdnn");
+           !e.empty())
+        {
+            return e;
+        }
+        if(const auto sym = hd->find("symbols"); sym != hd->end())
+        {
+            if(auto e = checkKeys(
+                   *sym, {"graph_match", "kernel_match", "score", "dispatch"}, "hipdnn.symbols");
+               !e.empty())
+            {
+                return e;
+            }
+        }
+    }
     d.name = j.value("name", "");
     if(d.name.empty())
     {

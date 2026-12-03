@@ -4,7 +4,7 @@ The descriptor is the single source of truth for a kernel's params, knobs, const
 launch geometry and fusion hooks. The kernel file uses these names and never redeclares them. Anything the
 compiler observes (kernarg offsets, resources) is derived and lands in the artifact metadata.
 Unknown keys are rejected in every section the loader parses (top level, params, fields, knobs, launch, fusion,
-hooks, tensor, op). Source: `src/desc/descriptor.{h,cpp}`, `src/desc/expr.{h,cpp}`, `src/core/fusion.cpp` (`parseHooks`),
+hooks, tensor, op, hipdnn, hipdnn.symbols). Source: `src/desc/descriptor.{h,cpp}`, `src/desc/expr.{h,cpp}`, `src/core/fusion.cpp` (`parseHooks`),
 `tools/jitkc.cpp` (`hipdnn`).
 
 The descriptor holds only what the compiler and the kernel's consumers use; its text is part of the artifact

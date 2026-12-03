@@ -137,6 +137,21 @@ MUTATIONS = [
         ),
         "unknown key 'coord' in fusion.epilogues",
     ),
+    (
+        "unknown hipdnn key",
+        mutate(["hipdnn"], {"engine": "test:x", "behaviour_notes": []}),
+        "unknown key 'behaviour_notes' in hipdnn",
+    ),
+    (
+        "unknown hipdnn.symbols key",
+        mutate(["hipdnn"], {"symbols": {"graph_match": "a", "graphmatch": "b"}}),
+        "unknown key 'graphmatch' in hipdnn.symbols",
+    ),
+    (
+        "hipdnn not an object",
+        mutate(["hipdnn"], ["jitkc:x"]),
+        "hipdnn must be an object",
+    ),
     # tensor
     (
         "tensor on a scalar param",
