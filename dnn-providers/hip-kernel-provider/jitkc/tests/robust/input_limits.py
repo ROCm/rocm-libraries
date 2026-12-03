@@ -29,9 +29,6 @@ MOD = os.path.join(ROOT, "tests", "diagnostics", "mod.jitkcd.json")
 MATH = os.path.join(ROOT, "tests", "std", "selftest", "math.jitkcd.json")
 FUSION = os.path.join(ROOT, "tests", "lang", "relu.fusion.json")
 LANG = os.path.join(ROOT, "tests", "lang", "lang.jitkcd.json")
-FLYDSL = os.path.join(
-    ROOT, "kernels", "attention", "fwd_prefill_flydsl", "flydsl_sdpa_cdna.jitkcd.json"
-)
 JITKC_FAILURE_INPUT_LIMIT = 9
 
 
@@ -141,10 +138,46 @@ def main():
             "knobs=8",
             ["the knob JSON", "on knobs"],
         )
+        # A copy of vadd with a hipdnn section and a per-arch catalog file.
+        cat = os.path.join(tmp, "cat")
+        os.makedirs(cat)
+        shutil.copy(os.path.join(os.path.dirname(VADD), "vadd.jitkc"), cat)
+        d = json.load(open(VADD))
+        d.pop("op", None)
+        d["hipdnn"] = {
+            "engine": "test:vadd",
+            "symbols": {
+                s: "test.vadd." + s
+                for s in ("graph_match", "kernel_match", "score", "dispatch")
+            },
+        }
+        d["catalog"] = "vadd.catalog.json"
+        json.dump(d, open(os.path.join(cat, "vadd.jitkcd.json"), "w"))
+        json.dump(
+            {
+                "archs": {
+                    "gfx942": [
+                        {
+                            "name": "v",
+                            "priority": 0,
+                            "knobs": {"dtype": "f32", "block": 256},
+                        }
+                    ]
+                }
+            },
+            open(os.path.join(cat, "vadd.catalog.json"), "w"),
+        )
         refused(
             "hipdnn catalog file over its limit",
-            ["hipdnn", FLYDSL, "-o", os.path.join(tmp, "h"), "--arch", "gfx942"],
-            "catalog=1000",
+            [
+                "hipdnn",
+                os.path.join(cat, "vadd.jitkcd.json"),
+                "-o",
+                os.path.join(tmp, "h"),
+                "--arch",
+                "gfx942",
+            ],
+            "catalog=10",
             ["catalog file ", "on catalog"],
         )
 

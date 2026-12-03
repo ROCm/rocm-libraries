@@ -38,10 +38,12 @@ bool knobSpaceSize(const std::vector<KnobAxis>& axes, uint64_t& out)
     out = 1;
     for(const KnobAxis& a : axes)
     {
-        if(__builtin_mul_overflow(out, static_cast<uint64_t>(a.values.size()), &out))
+        const auto n = static_cast<uint64_t>(a.values.size());
+        if(n != 0 && out > UINT64_MAX / n)
         {
             return false;
         }
+        out *= n;
     }
     return true;
 }
