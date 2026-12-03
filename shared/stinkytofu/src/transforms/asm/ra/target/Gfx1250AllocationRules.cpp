@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <optional>
 #include <span>
 #include <tuple>
 #include <vector>
@@ -74,6 +75,27 @@ uint32_t scalarTupleAlign(uint32_t width) {
     return width < 4 ? 2 : 4;
 }
 
+/// The source operand a matrix instruction adds into, src2, as an index into
+/// its sources; none when C is not a source.
+///
+/// By encoding field rather than by operand number or mnemonic: the position
+/// of src2 is a property of the format, and a new matrix opcode should not
+/// need a rule edited. A v_swmmac has a read-write destination, which is its
+/// accumulator, and its src2 is the sparse index.
+std::optional<size_t> accumulatorOperand(const StinkyInstruction& inst) {
+    const HwInstDesc* desc = inst.getHwInstDesc();
+    if (desc == nullptr) return std::nullopt;
+    std::optional<size_t> accumulator;
+    size_t srcIdx = 0;
+    for (const HwInstDesc::OperandFieldDesc& field : desc->operandFields) {
+        if (field.isReadWrite) return std::nullopt;
+        if (field.isDest) continue;
+        if (field.encodeField == EncodeField::src2) accumulator = srcIdx;
+        ++srcIdx;
+    }
+    return accumulator;
+}
+
 /// Pair a matrix destination with the accumulator it adds into.
 ///
 /// Every WMMA is D = A*B + C, and the producer names one register range for D
@@ -90,28 +112,11 @@ uint32_t scalarTupleAlign(uint32_t width) {
 void pairMatrixAccumulator(const StinkyInstruction& inst, const OperandValues& values,
                            std::vector<Preference>& preferences) {
     if (!isMatrixInstruction(inst)) return;
-    const HwInstDesc* desc = inst.getHwInstDesc();
-    if (desc == nullptr) return;
-
-    // By encoding field rather than by operand number or mnemonic: the position
-    // of src2 is a property of the format, and a new matrix opcode should not
-    // need this rule edited.
-    size_t srcIdx = 0;
-    size_t accumulator = 0;
-    bool found = false;
-    for (const HwInstDesc::OperandFieldDesc& field : desc->operandFields) {
-        if (field.isDest || field.isReadWrite) continue;
-        if (field.encodeField == EncodeField::src2) {
-            accumulator = srcIdx;
-            found = true;
-            break;
-        }
-        ++srcIdx;
-    }
-    if (!found) return;
+    const std::optional<size_t> accumulator = accumulatorOperand(inst);
+    if (!accumulator.has_value()) return;
 
     const std::span<const SSAValueID> dest = values(0, /*isDest=*/true);
-    const std::span<const SSAValueID> from = values(accumulator, /*isDest=*/false);
+    const std::span<const SSAValueID> from = values(*accumulator, /*isDest=*/false);
     // Unit by unit, so DWORD i of the destination wants DWORD i of the
     // accumulator. Pairing only the bases would leave the rest of the tuple
     // free to drift and satisfy nothing.
@@ -222,6 +227,48 @@ void tieMatrixProducerShapes(const Function& function, std::vector<TupleRun>& /*
     }
 }
 
+/// Keep the sources of a matrix instruction off its destination, all but an
+/// accumulator the producer wrote the destination over, which stays under it.
+///
+/// LLVM's VOP3PInstructions.td: "Matrices A and B cannot overlap with D. C
+/// cannot partially overlap with D, but it is OK for them to be the same."
+/// Every VGPR source but C is read late, then: A, B, the scales of a
+/// v_wmma_scale, the index of a v_swmmac. C may be all of D, unit for unit,
+/// or none of it, and the allocator can only be told one of the two, so the
+/// producer chooses: a C it wrote D over is tied to D, and any other is kept
+/// apart like A and B. TensileLite writes every accumulator chain in place.
+///
+/// A v_swmmac leaves nothing to choose. Its destination is read-write, and
+/// the lift already ties the value it reads there to the one it writes.
+void limitMatrixOverlap(const StinkyInstruction& inst, const OperandValues& values,
+                        OperandOverlap& overlap) {
+    if (!isMatrixInstruction(inst)) return;
+    const std::vector<StinkyRegister>& dests = inst.getDestRegs();
+    if (dests.empty() || !dests.front().isRegister()) return;
+    const StinkyRegister& d = dests.front();
+    const std::optional<size_t> accumulator = accumulatorOperand(inst);
+    const std::span<const SSAValueID> dest = values(0, /*isDest=*/true);
+
+    forEachVgprOperandField(
+        inst, [&](const StinkyRegister& reg, size_t operand, bool isDest, int /*slot*/) {
+            if (isDest || !reg.isRegister() || reg.reg.type != RegType::V) return;
+            const std::span<const SSAValueID> source = values(operand, /*isDest=*/false);
+            const bool inPlace = operand == accumulator && reg.reg.type == d.reg.type &&
+                                 reg.reg.idx == d.reg.idx && reg.reg.num == d.reg.num;
+            if (inPlace) {
+                for (size_t unit = 0; unit < dest.size() && unit < source.size(); ++unit) {
+                    if (dest[unit] == kInvalidSSAValueID || source[unit] == kInvalidSSAValueID)
+                        continue;
+                    overlap.inPlace.emplace_back(dest[unit], source[unit]);
+                }
+                return;
+            }
+            for (const SSAValueID id : source) {
+                if (id != kInvalidSSAValueID) overlap.readLate.push_back(id);
+            }
+        });
+}
+
 // A literal triple, not getArchTriple(GfxArchID::Gfx1250): this TU is compiled
 // into a Gfx1250v0-only build where that enumerator does not exist, and keying
 // on {12,5,0} is what gives v0 the same rules as v1.
@@ -274,6 +321,21 @@ AllocationRules buildGfx1250Rules(const AsmCapsConfig& caps) {
         return regClass == RegType::V && width > 1 && base % 2 != 0;
     };
 
+    /// limitsOverlap rather than clobbersEarly, which would keep C off D too
+    /// and so forbid accumulating in place.
+    ///
+    /// Active: the producer's colouring keeps the C half by construction, since
+    /// where it put C decides how C is held, and TensileLite's gfx1250 maf
+    /// kernels never put a destination on A or B. What it prevents is a
+    /// colouring that does, as colourings without ProducerPinMatrix did.
+    AllocationRule matrixOverlap;
+    matrixOverlap.name = "MatrixDestinationOverlap";
+    matrixOverlap.description =
+        "a matrix destination overlaps none of its sources but its accumulator, "
+        "and that one exactly";
+    matrixOverlap.status = RuleStatus::Active;
+    matrixOverlap.limitsOverlap = limitMatrixOverlap;
+
     /// Keeps an accumulator chain in one register range rather than one range
     /// per link. That lowers how many registers a WMMA-heavy kernel needs at
     /// once.
@@ -323,8 +385,8 @@ AllocationRules buildGfx1250Rules(const AsmCapsConfig& caps) {
     producerPinAccumulator.role = MatrixRole::PinAccumulator;
     producerPinAccumulator.pinToProducer = pinMatrixAccumulatorRegisters;
 
-    return AllocationRules({smemSelfOverlap, scalarAlignment, vectorAlignment, wmmaAccumulator,
-                            producerPin, producerShape, producerPinAccumulator});
+    return AllocationRules({smemSelfOverlap, scalarAlignment, vectorAlignment, matrixOverlap,
+                            wmmaAccumulator, producerPin, producerShape, producerPinAccumulator});
 }
 
 struct Gfx1250RulesRegistrar {

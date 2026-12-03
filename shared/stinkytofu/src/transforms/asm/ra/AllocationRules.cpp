@@ -76,6 +76,7 @@ RuleKind AllocationRule::kind() const {
     // make every pairing rule look like two rules at once.
     const int filled = static_cast<int>(static_cast<bool>(forbidsBase)) +
                        static_cast<int>(static_cast<bool>(clobbersEarly)) +
+                       static_cast<int>(static_cast<bool>(limitsOverlap)) +
                        static_cast<int>(static_cast<bool>(addRelations)) +
                        static_cast<int>(static_cast<bool>(baseCost)) +
                        static_cast<int>(static_cast<bool>(addPreferences)) +
@@ -83,6 +84,7 @@ RuleKind AllocationRule::kind() const {
     if (filled != 1) return RuleKind::Empty;
     if (forbidsBase) return RuleKind::Placement;
     if (clobbersEarly) return RuleKind::Interference;
+    if (limitsOverlap) return RuleKind::Overlap;
     if (addRelations) return RuleKind::Offset;
     if (addPreferences) return RuleKind::Pairing;
     if (pinToProducer) return RuleKind::Pin;
@@ -109,6 +111,8 @@ const char* ruleKindName(RuleKind kind) {
             return "placement";
         case RuleKind::Interference:
             return "interference";
+        case RuleKind::Overlap:
+            return "overlap";
         case RuleKind::Offset:
             return "offset";
         case RuleKind::Pin:
@@ -135,8 +139,9 @@ AllocationRules::AllocationRules(std::vector<AllocationRule> rules) : rules_(std
         if (rule.kind() == RuleKind::Empty) {
             problems_.push_back(
                 "rule " + std::string(rule.name) +
-                " fills in none or several of forbidsBase, clobbersEarly, addRelations, "
-                "baseCost, addPreferences, pinToProducer; exactly one is required" +
+                " fills in none or several of forbidsBase, clobbersEarly, limitsOverlap, "
+                "addRelations, baseCost, addPreferences, pinToProducer; exactly one is "
+                "required" +
                 // satisfiedBy is the easiest one to fill in alone, and it is
                 // not on the list above, so the message would otherwise name
                 // nothing the author actually wrote.
@@ -179,6 +184,9 @@ void AllocationRules::refresh() {
     pins_ = std::any_of(rules_.begin(), rules_.end(), [](const AllocationRule& rule) {
         return rule.status == RuleStatus::Active && static_cast<bool>(rule.pinToProducer);
     });
+    separates_ = std::any_of(rules_.begin(), rules_.end(), [](const AllocationRule& rule) {
+        return rule.status == RuleStatus::Active && static_cast<bool>(rule.limitsOverlap);
+    });
 }
 
 void AllocationRules::addPreferences(const StinkyInstruction& inst, const OperandValues& values,
@@ -217,6 +225,14 @@ const AllocationRule* AllocationRules::clobbersEarly(const StinkyInstruction& in
         if (rule.clobbersEarly(inst)) return &rule;
     }
     return nullptr;
+}
+
+void AllocationRules::limitsOverlap(const StinkyInstruction& inst, const OperandValues& values,
+                                    OperandOverlap& overlap) const {
+    for (const AllocationRule& rule : rules_) {
+        if (rule.status != RuleStatus::Active || !rule.limitsOverlap) continue;
+        rule.limitsOverlap(inst, values, overlap);
+    }
 }
 
 void AllocationRules::addRelations(const Function& function, std::vector<TupleRun>& tupleRuns,
@@ -331,21 +347,41 @@ SSALiveIntervals applyEarlyClobber(const Function& function, const SSALiveInterv
     if (!function.hasAttachedSSA() || rules.empty()) return base;
 
     const SSASlotIndexes& slots = base.slots();
+    const RegClassSet& lifted = function.ssaArena().liftedClasses();
     std::vector<std::pair<SSAValueID, SlotIndex>> earliest;
+    std::vector<std::pair<SSAValueID, SlotIndex>> readLate;
 
     for (const BasicBlock& block : function) {
         for (const IRBase& ir : block) {
             const auto* instruction = dyn_cast<StinkyInstruction>(&ir);
             if (instruction == nullptr || !instruction->hasAttachedSSA()) continue;
-            if (rules.clobbersEarly(*instruction) == nullptr) continue;
 
-            const SlotIndex use = slots.useSlot(instruction);
-            if (use == SSASlotIndexes::kInvalidSlot) continue;
-            forEachResult(*instruction, [&](SSAValueID id) { earliest.emplace_back(id, use); });
+            if (rules.clobbersEarly(*instruction) != nullptr) {
+                const SlotIndex use = slots.useSlot(instruction);
+                if (use != SSASlotIndexes::kInvalidSlot) {
+                    forEachResult(*instruction,
+                                  [&](SSAValueID id) { earliest.emplace_back(id, use); });
+                }
+            }
+
+            // The other half of an overlap rule, its ties, is collected by
+            // AllocationConstraints::build().
+            if (rules.separates()) {
+                const SlotIndex def = slots.defSlot(instruction);
+                if (def == SSASlotIndexes::kInvalidSlot) continue;
+                const OperandGroups groups = operandGroupsOf(*instruction, lifted);
+                const OperandValues values = [&groups](size_t operand, bool isDest) {
+                    return groups.at(operand, isDest);
+                };
+                OperandOverlap overlap;
+                rules.limitsOverlap(*instruction, values, overlap);
+                for (const SSAValueID id : overlap.readLate) readLate.emplace_back(id, def);
+            }
         }
     }
 
-    return SSALiveIntervals::withEarlierStarts(base, earliest);
+    return SSALiveIntervals::withLiveAt(SSALiveIntervals::withEarlierStarts(base, earliest),
+                                        readLate);
 }
 
 std::vector<std::string> auditRules(const Function& function, const AllocationResult& coloring,
@@ -435,6 +471,44 @@ std::vector<std::string> auditRules(const Function& function, const AllocationRe
                                                  mnemonicOf(*instruction));
                             });
                         });
+                    }
+                }
+                break;
+            }
+            case RuleKind::Overlap: {
+                const RegClassSet& classes = function.ssaArena().liftedClasses();
+                for (const BasicBlock& block : function) {
+                    for (const IRBase& ir : block) {
+                        const auto* instruction = dyn_cast<StinkyInstruction>(&ir);
+                        if (instruction == nullptr || !instruction->hasAttachedSSA()) continue;
+                        const OperandGroups groups = operandGroupsOf(*instruction, classes);
+                        const OperandValues values = [&groups](size_t operand, bool isDest) {
+                            return groups.at(operand, isDest);
+                        };
+                        OperandOverlap overlap;
+                        rule.limitsOverlap(*instruction, values, overlap);
+
+                        for (const SSAValueID src : overlap.readLate) {
+                            if (!coloring.isAssigned(src)) continue;
+                            const RegKey srcReg = coloring.assignmentOf(src);
+                            forEachResult(*instruction, [&](SSAValueID dest) {
+                                if (!coloring.isAssigned(dest)) return;
+                                if (coloring.assignmentOf(dest) != srcReg) return;
+                                report(rule, valueName(dest) + " and " + valueName(src) +
+                                                 " share " + regKeyToString(srcReg) + " across " +
+                                                 mnemonicOf(*instruction) + ", which reads " +
+                                                 valueName(src) + " after it starts writing");
+                            });
+                        }
+                        for (const auto& [dest, src] : overlap.inPlace) {
+                            if (!coloring.isAssigned(dest) || !coloring.isAssigned(src)) continue;
+                            if (coloring.assignmentOf(dest) == coloring.assignmentOf(src)) continue;
+                            report(rule, valueName(dest) + " is " +
+                                             regKeyToString(coloring.assignmentOf(dest)) + " but " +
+                                             mnemonicOf(*instruction) + " writes it over " +
+                                             valueName(src) + " on " +
+                                             regKeyToString(coloring.assignmentOf(src)));
+                        }
                     }
                 }
                 break;

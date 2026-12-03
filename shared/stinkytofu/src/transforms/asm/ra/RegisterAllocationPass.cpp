@@ -715,9 +715,9 @@ struct RuleRun {
     const ProgramFacts& facts;
     const AllocationRules rules;
     const AllocationConstraints constraints;
-    /// The ranges with early-clobber widening, which the allocator and the
-    /// verifier read. Identical to `facts.intervals` while no clobbersEarly
-    /// rule is Active.
+    /// The ranges with early-clobber and read-late widening, which the
+    /// allocator and the verifier read. Identical to `facts.intervals` while no
+    /// clobbersEarly or limitsOverlap rule is Active.
     const SSALiveIntervals ruleIntervals;
     /// The scope every attempt starts from: classes and region, nothing held.
     const AllocationScope regionScope;
