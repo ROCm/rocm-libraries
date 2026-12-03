@@ -1367,9 +1367,10 @@ its engine estimate is the `default` slot the loader disables, and autotune meas
 order. Each installed model records the selector revision it was trained against, which
 digests the engine's kernel catalog and ranker: a change to an SDPA catalog, its kernel
 fields or a ranker makes those models refused at run time, so such a change retrains or
-re-stamps them in the same pull request (by hand until the engine has a restamp tool; the
-failure gives the steps). `TestShippedEnginePredictors` (the engine-predictor census) fails
-the build on a stale L1 stamp, and `TestFlydslModelBinding` on a ranker the loader refuses.
+re-stamps them in the same pull request (`python -m uhd_gen restamp`, which the failure
+names, or by hand when the tool refuses and its steps say so). `TestShippedEnginePredictors`
+(the engine-predictor census) fails the build on a stale L1 stamp, and
+`TestFlydslModelBinding` on a ranker the loader refuses.
 The RMSNorm engines (`rmsnorm`, `rmsnorm_bwd`) keep their trained
 models; their catalog is unchanged.
 

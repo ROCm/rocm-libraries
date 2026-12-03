@@ -364,7 +364,8 @@ inline std::string
 
 /// The failure message for an L1 whose recorded selector revision this build no longer
 /// computes: which model, both revisions, what the model's own provenance shows moved, where
-/// this build's selector document is, and the two ways to fix it.
+/// this build's selector document is, the `uhd_gen restamp` command to try first, and what to
+/// do when it refuses.
 inline std::string
     describeRevisionMismatch(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set,
                              const hipdnn_plugin_sdk::ingestor::HeuristicDescriptor& model,
@@ -387,23 +388,31 @@ inline std::string
         << detail::describeCodeObjectChange(set, model)
         << "\n  This build's selector document, every input of the revision by name: " << dump
         << "\n    Run this census on the commit the model was trained at (or on this branch's "
-           "base) and compare the two documents to see exactly which inputs moved: a kernel's "
-           "priority, arch, symbol, TOC key, source file, code identity or sha256 and metadata; "
-           "a ranker's id, model_hash or features_hash; the knobs; the matcher, dispatch and "
-           "graph-match symbols.\n"
-        << "  Fix it in this change, one of:\n"
-        << "    - Retrain: the kernels or rankers now perform differently from what the model "
-           "measured. Measure the engine at this revision and generate a new L1 with the UHD "
-           "pipeline, then install it with `uhd_gen promote` (procedure: "
+           "base) for the other document; the two show exactly which inputs moved.\n"
+        << "  Fix it in this change. First ask the restamp tool, which rewrites the recorded "
+           "revision only when a rule proves the change leaves what the model measured valid "
+           "(a moved source file or TOC key, kernels regrouped into other packs), and "
+           "otherwise explains each change and what to do instead. From projects/hipdnn/tools:\n"
+           "      python -m uhd_gen restamp <the model's heuristic.uhd.json in the source tree "
+           "(its path above, after arch_content/hip-kernel-provider/<arch>/, under "
+           "src/engines/kernel_ingestor_engine/descriptors/)> --selector-before <the base's "
+           "document> --selector-after "
+        << dump
+        << " --write\n"
+           "  If it refuses, in this order:\n"
+           "    - Retrain: the kernels or rankers may now perform differently from what the "
+           "model measured. Measure the engine at this revision and generate a new L1 with the "
+           "UHD pipeline, then install it with `uhd_gen promote` (procedure: "
            "projects/hipdnn/tools/ai/skills/hipdnn-uhd). A retrained L2 moves this revision "
            "too, so retrain the L1 after the L2s.\n"
-        << "    - Restamp: the change leaves what the model measured valid (a renamed symbol or "
-           "TOC key, a moved source file, metadata no kernel reads). Restamp tools are made per "
-           "engine, because only the engine knows which of its revision inputs leave its "
-           "measurements valid, and no engine ships one yet. Until this engine has one, restamp "
-           "by hand in this change: set the model's trained_against.selector_revision to the "
+           "    - Teach the tool a rule (projects/hipdnn/tools/uhd_gen/restamp.py), when the two "
+           "documents alone prove the change harmless.\n"
+           "    - Stop hashing the input (engineSelectorDocument() in the plugin SDK's "
+           "MakeEngine.hpp), when it never affects which kernel runs, how it is launched or "
+           "how fast; every UED engine's revision then moves once.\n"
+           "    - Restamp by hand: set the model's trained_against.selector_revision to the "
            "value this build computes (above), say in the PR why the measurements still hold, "
-           "and attach this build's selector document and the base's, which show what moved.";
+           "and attach this build's selector document and the base's.";
     return message.str();
 }
 
