@@ -1,0 +1,141 @@
+{
+ "_comment": "f19-17 (96 CUs), 512x7168x16384: the 256x224 tile with 4x1 waves (14 N iterations per wave), no split (64 workgroups), at five cluster shapes, against the f19-17 bests (read-ahead 256x256 2x2 cluster, 128x128 4x4). Variants: L2 prefetch 4 (the f19-17 setting) and none (the 4x1 tiles spill with prefetch on B0; spilling arms are skipped).",
+ "default_defines": [
+  "-DCK_EX55_WMMA_K16=1",
+  "-DCK_EX55_MX_SCALE_WIDE=1",
+  "-DCK_EX55_A_ROW_PREFETCH=1"
+ ],
+ "variants": [
+  {
+   "name": "ra_pf4",
+   "defines": [
+    "-DCK_EX55_RA=1",
+    "-DCK_EX55_MX_SCALE_LDS=1",
+    "-DCK_EX55_RA_CB=2",
+    "-DCK_EX55_RA_BLOCKB=0",
+    "-DCK_EX55_RA_SPLITA=1",
+    "-DCK_EX55_RA_PACK=1",
+    "-DCK_EX55_RA_LATEAT=8",
+    "-DCK_EX55_RA_GL2=4",
+    "-DCK_EX55_W4X1"
+   ]
+  },
+  {
+   "name": "ra_nogl2",
+   "defines": [
+    "-DCK_EX55_RA=1",
+    "-DCK_EX55_MX_SCALE_LDS=1",
+    "-DCK_EX55_RA_CB=2",
+    "-DCK_EX55_RA_BLOCKB=0",
+    "-DCK_EX55_RA_SPLITA=1",
+    "-DCK_EX55_RA_PACK=1",
+    "-DCK_EX55_RA_LATEAT=8",
+    "-DCK_EX55_W4X1"
+   ]
+  }
+ ],
+ "arms": [
+  {
+   "tile": "256x256x256",
+   "warps": "2x2",
+   "wt": 16,
+   "cluster": "2x2",
+   "shapes": [
+    [
+     512,
+     7168,
+     16384
+    ]
+   ]
+  },
+  {
+   "tile": "128x128x256",
+   "warps": "2x2",
+   "wt": 16,
+   "cluster": "4x4",
+   "shapes": [
+    [
+     512,
+     7168,
+     16384
+    ]
+   ]
+  },
+  {
+   "tile": "256x224x256",
+   "warps": "4x1",
+   "wt": 16,
+   "cluster": "1x1",
+   "shapes": [
+    [
+     512,
+     7168,
+     16384
+    ]
+   ]
+  },
+  {
+   "tile": "256x224x256",
+   "warps": "4x1",
+   "wt": 16,
+   "cluster": "2x1",
+   "shapes": [
+    [
+     512,
+     7168,
+     16384
+    ]
+   ]
+  },
+  {
+   "tile": "256x224x256",
+   "warps": "4x1",
+   "wt": 16,
+   "cluster": "1x4",
+   "shapes": [
+    [
+     512,
+     7168,
+     16384
+    ]
+   ]
+  },
+  {
+   "tile": "256x224x256",
+   "warps": "4x1",
+   "wt": 16,
+   "cluster": "2x2",
+   "shapes": [
+    [
+     512,
+     7168,
+     16384
+    ]
+   ]
+  },
+  {
+   "tile": "256x224x256",
+   "warps": "4x1",
+   "wt": 16,
+   "cluster": "2x4",
+   "shapes": [
+    [
+     512,
+     7168,
+     16384
+    ]
+   ]
+  }
+ ],
+ "shapes": [
+  [
+   512,
+   7168,
+   16384
+  ]
+ ],
+ "c_dtype": "bf16",
+ "rounds": 5,
+ "warmup": 50,
+ "repeat": 100
+}
