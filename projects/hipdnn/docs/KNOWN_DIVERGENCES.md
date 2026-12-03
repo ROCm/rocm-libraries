@@ -76,9 +76,13 @@ Engines verified for stream capture report `SUPPORTS_GRAPH_CAPTURE`, so `select_
 
 `deselect_numeric_notes({NONDETERMINISTIC})` keeps only engines whose reported numerical notes omit `NONDETERMINISTIC`. A provider claims determinism with an explicit empty list; an engine that declares nothing is reported `NONDETERMINISTIC`, so a missing claim proves nothing. A failed note query for an engine fails the filter instead of passing it.
 
+Separately, `SdpaBackwardAttributes::set_deterministic_algorithm(true)` requests deterministic execution for the backward graph. An engine that cannot honor the request declines the graph ([SEM-029](./SdpaSemanticsRegister.md)). The numerical-note filter does not set this graph attribute.
+
 A claim is made for the engine ID and the finalized graph, never per plan, configuration or knob.
 
-The hip-kernel-provider SDPA engines report these claims. A claim rests on a source trace (no atomics, every split or cross-workgroup combine in a fixed order, every output byte written by one writer or by writers that store the same value), on the engine declining every output and stats tensor whose strides map two logical elements to one address, and on a device test that runs every launch structure of the engine on one device per code-object target it ships. The claim also covers the target's other devices, which run the same code objects and have no device run of their own: gfx11-generic is proven on gfx1100 (gfx1101 to gfx1103 and gfx1150 to gfx1153 not run), gfx12-generic on gfx1201 (gfx1200 not run), gfx942 on MI300X and MI325X (MI308X and MI300A not run), gfx90a on MI210 (MI250 and MI250X not run).
+The hip-kernel-provider SDPA and HIP MLOps engines report these claims. An SDPA claim rests on a source trace (no atomics, every split or cross-workgroup combine in a fixed order, every output byte written by one writer or by writers that store the same value), on the engine declining every output and stats tensor whose strides map two logical elements to one address, and on a device test that runs every launch structure of the engine on one device per code-object target it ships. The claim also covers the target's other devices, which run the same code objects and have no device run of their own: gfx11-generic is proven on gfx1100 (gfx1101 to gfx1103 and gfx1150 to gfx1153 not run), gfx12-generic on gfx1201 (gfx1200 not run), gfx942 on MI300X and MI325X (MI308X and MI300A not run), gfx90a on MI210 (MI250 and MI250X not run).
+
+A HIP MLOps claim rests on a source trace (no kernel uses atomics, and each cross-workgroup reduction is a separate launch of the same plan in a fixed order) and on `TestHipMlopsDeterminism`, which runs every kernel each engine ships, every knob instance, the same way. Its kernels compile from source at plan build for the device, so there is no shared code object to cover other devices: an architecture not run is source-traced only. Batchnorm variant 2 and the layernorm backward reduction size their launch from the compute-unit count, so a device with another count can run a shape the test did not.
 
 `flydsl_sdpa_cdna`, `flydsl_sdpa_rdna` and `flydsl_sdpa_aiw` are not claimed: their head-pad copy, which pads a head dim that is not a multiple of 8, sizes its buffers from the tensor shape and can still write past a packed operand's region when per-batch origins run past `B*S` tokens. The three engines keep the default `NONDETERMINISTIC` note until that copy is fixed.
 
@@ -93,6 +97,7 @@ The hip-kernel-provider SDPA engines report these claims. A claim rests on a sou
 | `hipkernel:flydsl_sdpa_cdna`, `hipkernel:flydsl_sdpa_rdna`, `hipkernel:flydsl_sdpa_aiw` | forward | absent (`{NONDETERMINISTIC}`) | not claimed: the head-pad copy that pads a head dim not a multiple of 8 sizes its buffers from the tensor shape and can write past a packed operand's region when a per-batch origin runs past `B*S` tokens | none |
 | `hipkernel:flydsl_sdpa_bwd_merged` | backward | `[]` | source trace, repeat test | gfx950 (MI355X) |
 | `hipkernel:flydsl_sdpa_bwd_split` | backward | `[]` | source trace, repeat test | gfx90a (MI210), gfx942 (MI300X; repeated on MI325X), gfx950 (MI355X), gfx11-generic (gfx1100), gfx12-generic (gfx1201) |
+| `hipkernel:ResampleFwd`, `hipkernel:ResampleBwd`, `hipkernel:LayernormFwd`, `hipkernel:LayernormBwd`, `hipkernel:RmsNormFwd`, `hipkernel:RmsNormBwd`, `hipkernel:BatchnormInference`, `hipkernel:BatchnormTraining`, `hipkernel:BatchnormBackward` | resample, layernorm, RMSnorm and batchnorm, forward and backward, with their fused activations | `[]` | source trace (no atomics; each cross-workgroup reduction a separate, fixed-order launch), repeat test of every knob instance | gfx90a (MI210), gfx942 (MI308X; also TheRock CI gfx942 runners), gfx950 (MI350X), gfx1100 (Radeon RX 7900 XTX), gfx1150, gfx1151 (Radeon 8050S), gfx1200 (Radeon RX 9060 XT), gfx1201 (Radeon AI PRO R9700) |
 | `ASM_SDPA_ENGINE` | backward | absent (`{NONDETERMINISTIC}`) | dQ is accumulated with atomics (fp32 under the default a32 accumulator, 16-bit under a16), so repeated launches of one plan can give different dQ bytes; measured nondeterministic dQ on gfx942 with A32 (dK and dV identical in the measured rows); gfx950 and A16 unmeasured. The engine serves backward on gfx942 and gfx950; neither is claimed | none |
 | `ASM_SDPA_ENGINE` | forward | absent (`{NONDETERMINISTIC}`) | not claimed: the engine declines an O or stats tensor whose strides map two logical elements to one address (`checkFwdIoLayouts`, `isNonOverlappingView`, `checkStatsTensor` in `SdpaFwdPlanBuilder.cpp`), but not every forward object class it ships has a passing device repeat test; MI308X objects have not run | none |
 | `HIP_FLASH2_ENGINE` | forward | absent (`{NONDETERMINISTIC}`) | held: the engine accepts an O tensor whose strides map two logical elements to one address, and its variant objects (`HIP_FLASH2_BUILD_VARIANTS`) have not run. Every repeat test of the legacy object on a layout without aliasing gives identical bytes | none |
@@ -147,6 +152,16 @@ hipDNN knob IDs are matched to `KnobType_t` by their last dot-separated segment,
 | `set_sm_count`, `set_sm_version`, `set_device_properties` | Record `INVALID_VALUE`. |
 | `deselect_workspace_greater_than` | Forwarded; reapplied after plan creation. |
 | `deselect_shared_mem_greater_than` | `0`: no-op. Non-zero: records `GRAPH_NOT_SUPPORTED` (no shared-memory metadata). |
+
+## SDPA operands
+
+One accepted range is wider than cuDNN's documented contract. It is a supported superset: every graph cuDNN accepts is accepted unchanged. The sink range admits a BFLOAT16 or HALF sink in the model data type (vLLM, HF) without a conversion; the FlyDSL forward sink objects already read a 16-bit sink (hip-kernel-provider `flydsl/COVERAGE.md`).
+
+| Operand | cuDNN | hipDNN |
+|---|---|---|
+| `sink_token`, `dsink_token` (forward and backward) | Documented and tested as FLOAT `[1, H_q, 1, 1]`; the frontend checks nothing | FLOAT, or BFLOAT16 or HALF equal to Q's data type (the graph I/O data type when Q's is unset) set on the tensor itself; any other type, an FP8 sink in an FP8 graph included, is rejected; an untyped sink or dSink takes the graph I/O type and must then be FLOAT. Dims exactly `[1, H_q, 1, 1]`; `dsink_token` must have the sink's data type ([SEM-022](./SdpaSemanticsRegister.md)) |
+
+The forward sink follows the sink rule above: FLOAT, or BFLOAT16 or HALF equal to Q's data type set on the sink itself (an FP8 Q's own type is not accepted); an untyped sink in a 16-bit graph fails `validate()` with `INVALID_VALUE`. The frontend tests `TestSdpaFwdNode.PreValidateSinkShapeAndType`, `PreValidateSinkTypeFilledFromTheGraphIsUntyped`, `GraphValidateRejectsUntypedSinkInAHalfGraph`, `GraphValidateAcceptsASinkTypedInQsDataType` and `PreValidateSinkDataTypeReferentIsQ` cover the forward sink rules.
 
 ## SDPA cumulative sequence lengths
 
