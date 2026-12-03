@@ -1015,7 +1015,8 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
                       << ") exceeds INT_MAX; if verification fails, byte-offset overflow is the "
                          "prime suspect."
                       << std::endl;
-        ASSERT_LE(B_off, kIntMax) << "B offset exceeds INT_MAX";
+        // B_off may exceed INT_MAX: the kernel shifts a column-major B to its N tile, and
+        // invoke_mx_gemm throws if IsSupportedArgument rejects the shape.
         total_MN += MN;
 
         const long a_bytes = (A_elems + psize - 1) / psize;
