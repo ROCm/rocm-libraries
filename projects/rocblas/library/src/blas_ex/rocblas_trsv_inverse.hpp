@@ -945,18 +945,26 @@ ROCBLAS_INTERNAL_EXPORT_NOINLINE rocblas_status
 
         // copy solution X into B
         // TODO: workaround to fix negative incx issue
-        RETURN_IF_ROCBLAS_ERROR(
-            (rocblas_internal_strided_vector_copy<BLOCK, T>(handle,
-                                                            B,
-                                                            abs_incx,
-                                                            stride_B,
-                                                            (V)(BATCHED ? x_temparr : x_temp),
-                                                            incx < 0 ? -1 : 1,
-                                                            x_temp_els,
-                                                            m,
-                                                            batch_count,
-                                                            offset_B,
-                                                            incx < 0 ? m - 1 : 0)));
+        status = rocblas_internal_strided_vector_copy<BLOCK, T>(handle,
+                                                                B,
+                                                                abs_incx,
+                                                                stride_B,
+                                                                (V)(BATCHED ? x_temparr : x_temp),
+                                                                incx < 0 ? -1 : 1,
+                                                                x_temp_els,
+                                                                m,
+                                                                batch_count,
+                                                                offset_B,
+                                                                incx < 0 ? m - 1 : 0);
+
+        // The copy writes B in caller order, so a copy that never ran leaves B reversed.
+        if(status != rocblas_status_success)
+        {
+            if(incx < 0)
+                RETURN_IF_ROCBLAS_ERROR((rocblas_internal_flip_vector<BLOCK, T>(
+                    handle, B, m, abs_incx, stride_B, batch_count, offset_B)));
+            return status;
+        }
     }
 
     return status;
