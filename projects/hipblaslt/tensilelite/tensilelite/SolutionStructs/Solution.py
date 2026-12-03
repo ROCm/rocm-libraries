@@ -75,7 +75,7 @@ from ..SolutionStructs.LdsPadding import get_fp4_mt_config, get_fp8_mt_config, g
 from ..Common.GlobalParameters import defaultSolution, \
                                             defaultInternalSupportParams, \
                                             globalParameters
-from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxLdsAlign, mxLdsNumBytes, mxReadVectorWidth, mxTdmTileM
+from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxLdsAlign, mxLdsNumBytes, mxTdmTileM
 from ..Common.ValidParameters import validParameters, \
                                             _getExpectedTypes, \
                                             _expectedParamTypes, \
@@ -5224,7 +5224,7 @@ class Solution(collections.abc.Mapping):
           if not state["ProblemType"][f"MXBlock{sub}"]:
             return 0
           if wmmaV3:
-            vectorWidth = mxReadVectorWidth(state, tc) if state.get("_WaveTileContiguousA") and tc == "MXSA" else state[f"VectorWidth{sub}"]
+            vectorWidth = state[f"VectorWidth{sub}"]
             return get_mxs_mt_config(state["MatrixInstK"],
                                       state["ProblemType"][f"MXBlock{sub}"],
                                       vectorWidth, "pad")
@@ -5307,7 +5307,7 @@ class Solution(collections.abc.Mapping):
           mxBlock = state["ProblemType"]["MXBlock%s"%subTc]
           if not mxBlock:
             return 0
-          vectorWidth = mxReadVectorWidth(state, tc) if state.get("_WaveTileContiguousA") and tc == "MXSA" else state["VectorWidth%s"%subTc]
+          vectorWidth = state["VectorWidth%s"%subTc]
           return get_mxs_mt_config(state["MatrixInstK"], mxBlock,
                                    vectorWidth, "perBlock")
         return 0
@@ -5370,6 +5370,9 @@ class Solution(collections.abc.Mapping):
           return calcMXSLdsBlockSizePerPad(tc, lrvw)
         if tc == "Metadata":
           return calcMetadataLdsBlockSizePerPad()
+        if tc == "A" and state.get("_WaveTileContiguousA") and state["LdsPadA"] == 0:
+          # Resolve before the pad_interval check, not only after LDS sizing.
+          return 0
         mt = state["MacroTile0"] if ("A" in tc) else state["MacroTile1"]
         LdsBlockSizePerPad = state["LdsBlockSizePerPad%s"%tc]
         tmpBpe = getLdsBpe(tc)
@@ -5377,7 +5380,7 @@ class Solution(collections.abc.Mapping):
         if LdsBlockSizePerPad == -1:
           if state["EnableMatrixInstruction"] and tmpBpe != 0.75:
             if state["UnrollMajorLDS%s"%tc]:
-              rowStride = 1 if tc == "A" and state.get("_WaveTileContiguousA") else state["VectorWidth%s"%tc]
+              rowStride = state["VectorWidth%s"%tc]
               LdsBlockSizePerPad = roundUpToNearestMultiple(int(state["_DepthU%s"%tc] * tmpBpe), multiple)
               if state["_DepthU%s"%tc] * tmpBpe * rowStride > multiple:
                 LdsBlockSizePerPad = roundUpToNearestMultiple(int(state["_DepthU%s"%tc] * tmpBpe * rowStride), multiple)
@@ -6371,10 +6374,7 @@ class Solution(collections.abc.Mapping):
 
     # Default GlobalStoreVectorWidth
     if state["StoreVectorWidth"] == -1:
-      if state.get("_WaveTileContiguousA") and state["EnableMatrixInstruction"]:
-        # Wider stores would need results from another lane.
-        state["StoreVectorWidth"] = 1 if state["SourceSwap"] else state["MIOutputVectorWidth"]
-      elif state["SourceSwap"]:
+      if state["SourceSwap"]:
         state["StoreVectorWidth"] = state["VectorWidthA"]
       else:
         if state["EnableMatrixInstruction"]:
@@ -6401,13 +6401,10 @@ class Solution(collections.abc.Mapping):
     # and 6), and the store coordinate code multiplies by VectorWidthA with a
     # log2-based shift. The config validator still allows 3 and 6, and TDM
     # kernels whose LdsBlockSizePerPad is forced to 0 (F6/BF6) skip the pad
-    # check that would otherwise reject them. WaveTileContiguousA lays out the
-    # A wave tile without VectorWidthA, so it is exempt.
+    # check that would otherwise reject them.
     if state["EnableMatrixInstruction"]:
       for tc in ("A", "B"):
         vw = state["VectorWidth%s" % tc]
-        if tc == "A" and state.get("_WaveTileContiguousA"):
-          continue
         if vw < 1 or (vw & (vw - 1)) != 0:
           reject(state, printRejectionReason,
                  "VectorWidth%s %u is not a power of two" % (tc, vw))
@@ -6423,7 +6420,7 @@ class Solution(collections.abc.Mapping):
       return
 
     if state.get("_WaveTileContiguousA") and state["EnableMatrixInstruction"]:
-      nativeStoreWidth = 1 if state["SourceSwap"] else state["MIOutputVectorWidth"]
+      nativeStoreWidth = state["VectorWidthA"] * (1 if state["SourceSwap"] else state["MIOutputVectorWidth"])
       if state["StoreVectorWidth"] > nativeStoreWidth:
         reject(state, printRejectionReason,
                "_WaveTileContiguousA requires StoreVectorWidth <= %u for direct stores; requested %u"
@@ -8152,16 +8149,20 @@ class Solution(collections.abc.Mapping):
                    and not state["StoreRemapVectorWidth"]
                    and not state.get("UseSubtileImpl"))
       if pt.get("MXBlockA"):
-        width = mxReadVectorWidth(state, "MXSA")
+        width = state["VectorWidthMXSA"]
         # LRA and DS immediates apply padding separately; their phases must agree.
         scaleBlock = state["LdsBlockSizePerPadMXSA"]
         if scaleBlock and state["LdsPadMXSA"]:
           matrixDim = state["MatrixInstM"]
-          scaleTile = matrixDim * (state["MatrixInstK"] // pt["MXBlockA"])
+          scaleUnit = state["MatrixInstK"] // pt["MXBlockA"]
+          scaleTile = matrixDim * scaleUnit
+          laneBytes = width * scaleUnit
           vectors = state["MIWaveTile"][0] // width
           tileSpan = matrixDim == state["WavefrontSize"] // 2 and vectors >= 2 and vectors % 2 == 0
           groupTiles = width * (2 if tileSpan else 1)
+          # A lane's row group must not straddle a separately padded DS offset.
           supported &= (scaleTile > 0 and (scaleTile % scaleBlock == 0 or scaleBlock % scaleTile == 0)
+                        and (laneBytes % scaleBlock == 0 or scaleBlock % laneBytes == 0)
                         and scaleTile * groupTiles % scaleBlock == 0
                         and scaleTile * state["MIWaveTile"][0] % scaleBlock == 0)
         supported &= (state["MXScaleFormat"] == "InMemorySwizzle"
