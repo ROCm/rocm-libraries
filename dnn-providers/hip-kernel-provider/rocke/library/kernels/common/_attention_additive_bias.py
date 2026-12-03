@@ -253,11 +253,10 @@ def add_additive_bias_x4_at(
 
     The load is plain and unchecked, like ``mask=None`` in the scalar form: all
     four keys must be in range. It is only element-aligned (``align=4``): the
-    host contract does not guarantee 16-byte alignment of the address."""
-    if len(scores) != 4:
-        raise ValueError(
-            f"add_additive_bias_x4_at takes exactly 4 scores, got {len(scores)}"
-        )
+    host contract does not guarantee 16-byte alignment of the address.
+
+    Raises ``ValueError`` unless ``scores`` has four entries (checked by
+    :func:`apply_additive_bias_x4`, which this calls after the load)."""
     vec = load_additive_bias_x4_at(b, ptr, offset=offset)
     return apply_additive_bias_x4(b, scores, vec, rcp_ln2=rcp_ln2, floor=floor)
 

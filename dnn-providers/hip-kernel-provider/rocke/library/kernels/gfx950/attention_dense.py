@@ -1723,18 +1723,33 @@ def build_attention_dense(
         and IGLP == _IGLP_OFF
     )
 
+    def bias_x4_tile_ptr(tile_key0):
+        """The x4 path's one bias pointer per KV tile (``tile_key0`` is the tile's
+        first key), at the lane's first key. The x4 loads read at constant element
+        offsets from it (``bias_x4_offset``), which the backend folds into their
+        immediates instead of extending and scaling an i32 index per load."""
+        c_row_lane = _mfma_32x32_c_row(b, lane, 0)
+        key0 = b.add(tile_key0, c_row_lane)
+        return additive_bias_elem_ptr(b, additive_bias, row=bias_row, col=key0)
+
+    def bias_x4_offset(nsub, i0):
+        """Element offset of the x4 load for C elements ``i0..i0+3`` of sub-tile
+        ``nsub``, from ``bias_x4_tile_ptr``. They are keys c_row(i0)..c_row(i0)+3 of
+        the lane's bias row (_mfma_32x32_c_row: c_row(i) = (i//4)*8 + (lane//32)*4 +
+        i%4), so one 16-byte load per group replaces four scalar ones, at
+        nsub*32 + c_row(i0) - c_row(0) = nsub*32 + (i0//4)*8 keys past the pointer.
+        Every key is in range here, so the scalar path's per-key mask is not needed."""
+        return nsub * 32 + (i0 // 4) * 8
+
     def load_bias_x4(tile_idx):
         """All N_SUB * 4 bias x4 loads of KV tile ``tile_idx``, into distinct values
         (``[nsub][i0 // 4]``). Their address does not depend on the scores, so the
         loop body issues them before the QK step reads LDS; the prologue's tile 0,
         whose scores come from the peeled QK, issues them after it."""
-        tile_key0 = b.mul(tile_idx, b.const_i32(BN))
-        c_row_lane = _mfma_32x32_c_row(b, lane, 0)
-        key0 = b.add(tile_key0, c_row_lane)
-        tile_ptr = additive_bias_elem_ptr(b, additive_bias, row=bias_row, col=key0)
+        tile_ptr = bias_x4_tile_ptr(b.mul(tile_idx, b.const_i32(BN)))
         return [
             [
-                load_additive_bias_x4_at(b, tile_ptr, offset=nsub * 32 + (i0 // 4) * 8)
+                load_additive_bias_x4_at(b, tile_ptr, offset=bias_x4_offset(nsub, i0))
                 for i0 in range(0, 16, 4)
             ]
             for nsub in range(N_SUB)
@@ -1778,28 +1793,16 @@ def build_attention_dense(
         tile_key0 = b.mul(tile_idx, b.const_i32(BN))
         x4 = BIAS_X4
         if x4:
-            # One bias pointer per KV tile, at the lane's first key; the x4 loads
-            # below read at constant element offsets from it, which the backend
-            # folds into their immediates instead of extending and scaling an i32
-            # index per load.
-            c_row_lane = _mfma_32x32_c_row(b, lane, 0)
-            key0 = b.add(tile_key0, c_row_lane)
-            tile_ptr = additive_bias_elem_ptr(b, additive_bias, row=bias_row, col=key0)
+            tile_ptr = bias_x4_tile_ptr(tile_key0)
         for nsub in range(N_SUB):
             if x4:
-                # C elements i0..i0+3 are keys c_row(i0)..c_row(i0)+3 of the
-                # lane's bias row (_mfma_32x32_c_row: c_row(i) = (i//4)*8 +
-                # (lane//32)*4 + i%4), so one 16-byte load per group replaces
-                # four scalar ones, at nsub*32 + c_row(i0) - c_row(0) =
-                # nsub*32 + (i0//4)*8 keys past the tile pointer. Every key is in
-                # range here, so the scalar path's per-key mask is not needed.
                 for i0 in range(0, 16, 4):
                     scaled = [b.fmul(s_reg[nsub][i0 + j], qk_scale) for j in range(4)]
                     s_reg[nsub][i0 : i0 + 4] = add_additive_bias_x4_at(
                         b,
                         scaled,
                         tile_ptr,
-                        offset=nsub * 32 + (i0 // 4) * 8,
+                        offset=bias_x4_offset(nsub, i0),
                         rcp_ln2=bias_log2e,
                         floor=bias_floor,
                     )
