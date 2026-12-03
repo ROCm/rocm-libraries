@@ -1332,6 +1332,30 @@ void testing_aux_matmul_pref_get_attr_bad_arg(const Arguments& arg)
         HIPBLAS_STATUS_SUCCESS);
     // The rejected set above left the default (0) in place.
     EXPECT_EQ(data, 0u);
+
+    // sizeWritten may be NULL when sizeInBytes is non-zero. Each attribute still returns its value.
+    const std::vector<std::tuple<hipblasLtMatmulPreferenceAttributes_t, size_t, uint64_t>>
+        attr_values
+        = {{HIPBLASLT_MATMUL_PREF_SEARCH_MODE, sizeof(uint32_t), 1},
+           {HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, sizeof(uint64_t), 1 << 20},
+           {HIPBLASLT_MATMUL_PREF_SM_COUNT_TARGET, sizeof(int32_t), 40},
+           {HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_ROWS, sizeof(int64_t), 11},
+           {HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_COLS, sizeof(int64_t), 12},
+           {HIPBLASLT_MATMUL_PREF_GROUPED_AVERAGE_REDUCTION_DIM, sizeof(int64_t), 13},
+           {HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_ROWS_EXT, sizeof(int64_t), 14},
+           {HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_COLS_EXT, sizeof(int64_t), 15},
+           {HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_ROWS_EXT, sizeof(int64_t), 16},
+           {HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_COLS_EXT, sizeof(int64_t), 17}};
+    for(const auto& [attr, size, value] : attr_values)
+    {
+        EXPECT_HIPBLAS_STATUS(hipblasLtMatmulPreferenceSetAttribute(pref, attr, &value, size),
+                              HIPBLAS_STATUS_SUCCESS);
+        uint64_t out = 0;
+        EXPECT_HIPBLAS_STATUS(
+            hipblasLtMatmulPreferenceGetAttribute(pref, attr, &out, size, nullptr),
+            HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(out, value) << "attribute " << attr;
+    }
 }
 
 void testing_aux_matmul_pref_get_attr(const Arguments& arg)
