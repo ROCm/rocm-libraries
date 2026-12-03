@@ -6854,8 +6854,7 @@ namespace
         ASSERT_EQ(hiptensorPermute(api.handle, plan, &alpha, a.ptr, b.ptr, nullptr),
                   HIPTENSOR_STATUS_SUCCESS)
             << log.all();
-        EXPECT_TRUE(log.contains("hiptensorPermute")) << log.all();
-        EXPECT_TRUE(log.contains("handle=")) << log.all();
+        EXPECT_TRUE(log.contains("[hiptensorPermute] handle=")) << log.all();
         EXPECT_TRUE(log.contains("backend=rocke, kernel=")) << log.all();
         EXPECT_TRUE(log.contains(" ms")) << log.all();
     }
@@ -8429,7 +8428,10 @@ namespace
                 want[m + n * M] = cplx(roundTo(v.real(), type), roundTo(v.imag(), type));
             }
         }
-        for(int32_t rank = 0;; rank++)
+        // every candidate the first selection reports, so a rank that fails is a failure rather
+        // than the end of the loop
+        int32_t candidates = 1;
+        for(int32_t rank = 0; rank < candidates; rank++)
         {
             ApiObjects                     api;
             LogCapture                     log;
@@ -8467,18 +8469,17 @@ namespace
             hiptensorPlan_t plan   = nullptr;
             auto            status = hiptensorCreatePlan(api.handle, &plan, desc, pref, ws);
             static_cast<void>(hiptensorDestroyPlanPreference(pref));
-            if((status == HIPTENSOR_STATUS_NOT_SUPPORTED || status == HIPTENSOR_STATUS_INVALID_VALUE)
-               && rank > 0)
-            {
-                break; // past the candidates
-            }
-            EXPECT_EQ(status, HIPTENSOR_STATUS_SUCCESS) << log.all();
+            EXPECT_EQ(status, HIPTENSOR_STATUS_SUCCESS) << "rank " << rank << ": " << log.all();
             if(plan == nullptr)
             {
                 break;
             }
             api.plans.push_back(plan);
             auto const sel = selectionOf(log);
+            if(rank == 0)
+            {
+                candidates = sel.candidates;
+            }
             picks.push_back(sel.pick);
             if(launches != nullptr)
             {

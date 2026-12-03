@@ -1523,8 +1523,9 @@ TEST(RockeGettJit, DisabledByKnobs)
 
 #ifndef _WIN32
 // The planner's selection models are data next to the pack (<target>/gemm_models with an index
-// of SHA-256 digests): a pack directory without them, or with a model file that does not match
-// its digest, has no JIT route (fresh processes; the plans take the other routes, exactly).
+// of SHA-256 digests): a pack directory without them, with a model file that does not match its
+// digest, or missing a model file its index names, has no JIT route (fresh processes; the plans
+// take the other routes, exactly).
 TEST(RockeGettJit, ModelsMissingOrDamaged)
 {
     if(!plannerTarget())
@@ -1579,6 +1580,16 @@ TEST(RockeGettJit, ModelsMissingOrDamaged)
         ScopedEnvironmentVariable child("HIPTENSOR_ROCKE_TEST_GETT_JIT_CHILD", "damaged");
         EXPECT_TRUE(runChild("RockeGettJitChild.NoJitRoute"));
     }
+    // the models, one of those the index names deleted
+    cmd = "rm -rf \"" + dir + "/" + target + "/gemm_models\" && cp -r \"" + models + "\" \"" + dir
+          + "/" + target + "/\" && rm \"$(ls \"" + dir + "/" + target
+          + "/gemm_models\"/*.model.txt | head -1)\"";
+    ASSERT_EQ(std::system(cmd.c_str()), 0);
+    {
+        ScopedEnvironmentVariable packPath("HIPTENSOR_ROCKE_PACK_PATH", dir.c_str());
+        ScopedEnvironmentVariable child("HIPTENSOR_ROCKE_TEST_GETT_JIT_CHILD", "unreadable");
+        EXPECT_TRUE(runChild("RockeGettJitChild.NoJitRoute"));
+    }
     // intact again: the route is back (the copy of the pack directory is complete)
     cmd = "rm -rf \"" + dir + "/" + target + "/gemm_models\" && cp -r \"" + models + "\" \"" + dir
           + "/" + target + "/\"";
@@ -1624,7 +1635,7 @@ TEST(RockeGettJitChild, NoJitRoute)
     char const* c = std::getenv("HIPTENSOR_ROCKE_TEST_GETT_JIT_CHILD");
     if(c == nullptr
        || (std::string(c) != "nomodels" && std::string(c) != "damaged"
-           && std::string(c) != "intact"))
+           && std::string(c) != "unreadable" && std::string(c) != "intact"))
     {
         GTEST_SKIP() << "run by RockeGettJit.ModelsMissingOrDamaged";
     }
@@ -1639,9 +1650,16 @@ TEST(RockeGettJitChild, NoJitRoute)
         return;
     }
     EXPECT_FALSE(o.jit) << o.pick;
-    EXPECT_TRUE(log.contains(std::string(c) == "nomodels" ? "has no GEMM selection models"
-                                                          : "does not match its digest"))
-        << log.all();
+    std::string want = "could not be read";
+    if(std::string(c) == "nomodels")
+    {
+        want = "has no GEMM selection models";
+    }
+    else if(std::string(c) == "damaged")
+    {
+        want = "does not match its digest";
+    }
+    EXPECT_TRUE(log.contains(want)) << log.all();
 }
 
 // A JIT plan executed with its handle while another device is current is refused with
