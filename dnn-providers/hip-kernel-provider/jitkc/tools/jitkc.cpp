@@ -57,6 +57,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -1354,10 +1355,13 @@ int runHipdnn(const Args& a,
         size_t total = 1;
         for(auto& [n, v] : dims)
         {
-            if(__builtin_mul_overflow(total, std::max<size_t>(v.size(), 1), &total))
+            // No __builtin_mul_overflow: jitkc also builds with MSVC.
+            const size_t values = std::max<size_t>(v.size(), 1);
+            if(total > std::numeric_limits<size_t>::max() / values)
             {
                 return fail("the knob space has more vectors than a size_t counts");
             }
+            total *= values;
         }
         // The candidate vectors, as mixed-radix indices into the knob product (the first knob
         // fastest). With a hipdnn.catalog filter, only the sub-product each entry spans is
