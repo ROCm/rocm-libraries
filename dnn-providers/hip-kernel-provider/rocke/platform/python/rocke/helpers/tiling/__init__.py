@@ -1,176 +1,73 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""rocke.helpers.tiling -- the public API surface for the tiling primitives layer.
+"""Compatibility alias: the tiling language moved to :mod:`rocke.tiling`.
 
-A human-approachable tiling layer over rocke's static tile-distribution substrate. Authors
-import everything they need from this one module (``from rocke.helpers.tiling import TileMma,
-make_tile_desc, make_tensor_desc, ...``) -- never by reaching into submodules. The raw
-``WarpDistributionEncoding`` integer sequences stay behind the named factories.
+This package keeps two things for one release:
 
-The surface is grouped by AUDIENCE tier. START HERE: to WRITE a kernel, read
-``docs/tiling_api_surface.md`` (its sec 2 is a complete minimal ``load -> mma -> store`` body) and reach
-for the FRONT DOOR names below. To understand WHY the surface is shaped this way -- and the rules for
-adding to it -- read ``docs/tiling_api_contract.md``.
+- The old import paths. Every ``rocke.helpers.tiling.<module>`` name resolves to the module
+  object ``rocke.tiling.<module>``. The alias is the same object, not a copy, so classes and
+  ``isinstance`` checks agree under both names.
+- The ``kernels`` subpackage. The GEMM kernels stay here until they move to ``rocke.kernels``.
+  They import the tiling names from this package.
 
-FRONT DOOR -- what you reach for by default:
-    ``TileMma``   resolve a concrete intrinsic + A/B/C layouts and drive the atom grid.
-    ``make_tensor_desc`` / ``make_window``   where a tensor sits + which sub-box a tile covers.
-    ``check_gemm_shapes``   check at build time that a GEMM's A, B (and C) agree on their extents.
-    ``make_tile_desc``   author a custom (non-MMA) tile layout; for MMA operands use
-        ``mma.a_desc`` / ``b_desc`` / ``c_desc``.
-    ``make_fragment``    a ``TileDesc`` bound to a dtype + its SSA registers.
-    ``load_fragment`` / ``store_fragment`` / ``fill_fragment`` / ``transform_fragment``   the IR verbs
-        (these thread the IRBuilder ``b``).
-
-TOOLBOX -- the primitives the front door composes, callable directly for finer control:
-    ``Tiling``   optional knobs for ``TileMma`` (pin the atom / the subtile order); not needed by default.
-    ``TileMmaPlan`` / ``TileMmaDriver``   the design + iteration halves ``TileMma`` composes -- reach for
-        these to hold the resolved layouts (plan) or drive the atom grid (driver) yourself.
-    ``LayoutStyle`` / ``CanonicalStyle`` / ``InterleavedStyle``   the operand-layout STRATEGY -- pass
-        ``style=`` to pick a profile (default canonical), or subclass to add one (docs/tiling_api_contract.md).
-    ``cooperative_load_desc`` / ``cooperative_load_width`` / ``lds_tile_desc`` / ``lds_store`` /
-        ``lds_read``   the style-agnostic global->LDS memory bridge a style composes (full-tile LDS
-        descriptor, unmasked LDS verbs, extent-vs-descriptor guard).
-    ``TensorDesc`` / ``TensorWindow`` / ``TileDesc`` / ``Fragment`` / ``fragment_length``   the value types.
-    ``load_mma_traits`` / ``MmaTraits`` / ``MmaTraitsCatalog`` / ``MmaLayoutParams`` / ``MmaScale`` /
-        ``DEFAULT_TRAITS_PATH``   the MMA catalog (one row per instruction variant).
-    ``describe`` / ``render_forward_map`` / ``render_inverse_map``   see a layout instead of decoding it.
-    ``emit_tensor_coordinates``   lower a desc to per-lane tensor coordinates.
-    ``classify_transform`` / ``describe_edge`` / ``mma_pair_k_aligned`` / ``mma_operand_layout_sound`` /
-        ``mma_accumulator_flow_consistent`` / ``mma_pair_compatible`` / ``reorder_between`` /
-        ``derive_c_distribution``   the read-only transform observers -- classify an edge, check MMA
-        soundness, derive C (never mutate/emit).
-    ``Diagnostic`` / ``TransformPlan`` / ``ReorderPlan``   the observers' result types (the objects the
-        observers above hand back).
-    ``WarpDistributionEncoding``   the raw coordinate-transform encoding (extension substrate; rarely
-        built by hand).
-    ``tensor_transforms`` -- coordinate graphs, split addresses and bound checks (import from
-        ``rocke.helpers.tiling.tensor_transforms``).
-
-MACHINERY -- internal, NOT re-exported (``RegisterMapper``, the warp-encoding calculators, the transform
-solver core): import from its own module only if you are extending the layer.
+New code imports :mod:`rocke.tiling`. Rule R8 of the multi-arch RFC forbids ``rocke.tiling`` from
+importing this package.
 """
 
 from __future__ import annotations
 
-from .descriptors import (
-    TensorDesc,
-    TensorWindow,
-    check_gemm_shapes,
-    make_tensor_desc,
-    make_window,
-)
-from .emit import (
-    emit_tensor_coordinates,
-    fill_fragment,
-    lds_allocation,
-    lds_element_span,
-    load_fragment,
-    store_fragment,
-)
-from .encoding import WarpDistributionEncoding
-from .fragments import Fragment, TileDesc, fragment_length, make_fragment
-from .layouts import make_tile_desc
-from .scheduling import InstrClass, derive_sched_group_counts
-from .mma import (
-    TileMma,
-    Tiling,
-    TileMmaPlan,
-    TileMmaDriver,
-    LayoutStyle,
-    CanonicalStyle,
-    InterleavedStyle,
-)
-from .memory import (
-    cooperative_load_desc,
-    cooperative_load_width,
-    lds_tile_desc,
-    lds_store,
-    lds_read,
-)
-from .visualization import describe, render_forward_map, render_inverse_map
-from .traits import (
-    DEFAULT_TRAITS_PATH,
-    MmaLayoutParams,
-    MmaScale,
-    MmaTraits,
-    MmaTraitsCatalog,
-    load_mma_traits,
-)
-from .transforms import (
-    transform_fragment,
-    classify_transform,
-    describe_edge,
-    mma_pair_k_aligned,
-    mma_operand_layout_sound,
-    mma_accumulator_flow_consistent,
-    mma_pair_compatible,
-    reorder_between,
-    derive_c_distribution,
-    Diagnostic,
-    TransformPlan,
-    ReorderPlan,
-)
+import importlib
+import importlib.abc
+import importlib.util
+import sys
 
-__all__ = [
-    # ---- FRONT DOOR: reach for these by default -------------------------------------------------
-    "TileMma",
-    "make_tensor_desc",
-    "make_window",
-    "check_gemm_shapes",
-    "make_tile_desc",
-    "make_fragment",
-    "lds_allocation",
-    "lds_element_span",
-    "load_fragment",
-    "store_fragment",
-    "fill_fragment",
-    "transform_fragment",
-    # ---- TOOLBOX: the primitives the front door composes, callable directly ---------------------
-    "Tiling",
-    "TileMmaPlan",
-    "TileMmaDriver",
-    # layout styles (the operand-layout strategy seam) + the cooperative memory bridge they compose
-    "LayoutStyle",
-    "CanonicalStyle",
-    "InterleavedStyle",
-    "cooperative_load_desc",
-    "cooperative_load_width",
-    "lds_tile_desc",
-    "lds_store",
-    "lds_read",
-    "TensorDesc",
-    "TensorWindow",
-    "TileDesc",
-    "Fragment",
-    "fragment_length",
-    "load_mma_traits",
-    "MmaTraits",
-    "MmaTraitsCatalog",
-    "MmaLayoutParams",
-    "MmaScale",
-    "DEFAULT_TRAITS_PATH",
-    "describe",
-    "render_forward_map",
-    "render_inverse_map",
-    "emit_tensor_coordinates",
-    # transform observers (read-only analysis): classify an edge, check MMA soundness, derive C
-    "classify_transform",
-    "describe_edge",
-    "mma_pair_k_aligned",
-    "mma_operand_layout_sound",
-    "mma_accumulator_flow_consistent",
-    "mma_pair_compatible",
-    "reorder_between",
-    "derive_c_distribution",
-    # the observers' result types (so an exported function's return type is importable from the root)
-    "Diagnostic",
-    "TransformPlan",
-    "ReorderPlan",
-    "WarpDistributionEncoding",  # extension substrate (rarely built by hand)
-    # instruction-scheduling helpers (generic classes, not MMA-specific -> package root)
-    "InstrClass",
-    "derive_sched_group_counts",
-    # ---- MACHINERY is intentionally NOT re-exported (see the module docstring) ------------------
-]
+import rocke.tiling as _tiling
+
+_OLD = __name__  # "rocke.helpers.tiling"
+_NEW = _tiling.__name__  # "rocke.tiling"
+_KEEP = (_OLD + ".kernels",)  # subpackages that still live in this directory
+# Modules that moved inside rocke.tiling: old relative name -> new relative name.
+_RENAMED: dict = {"coalescing_probe": "probes.coalescing_probe"}
+
+
+class _AliasFinder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    """Resolve ``rocke.helpers.tiling.<x>`` to the already-loaded ``rocke.tiling.<x>``."""
+
+    def find_spec(self, fullname, path=None, target=None):
+        if not fullname.startswith(_OLD + "."):
+            return None
+        if any(fullname == k or fullname.startswith(k + ".") for k in _KEEP):
+            return None
+        return importlib.util.spec_from_loader(fullname, self)
+
+    def __init__(self):
+        self._real_spec = {}
+
+    def create_module(self, spec):
+        rel = spec.name[len(_OLD) + 1 :]
+        head, _, tail = rel.partition(".")
+        head = _RENAMED.get(head, head)
+        module = importlib.import_module(
+            f"{_NEW}.{head}" + (f".{tail}" if tail else "")
+        )
+        # The import system overwrites `module.__spec__` with the alias spec. Keep the real one.
+        self._real_spec[id(module)] = module.__spec__
+        return module
+
+    def exec_module(self, module):  # the module is already executed under its real name
+        module.__spec__ = self._real_spec.pop(id(module))
+
+
+if not any(isinstance(f, _AliasFinder) for f in sys.meta_path):
+    sys.meta_path.insert(0, _AliasFinder())
+
+# Re-export the package namespace, private names and submodule attributes included.
+globals().update(
+    {
+        k: v
+        for k, v in vars(_tiling).items()
+        if not (k.startswith("__") and k.endswith("__"))
+    }
+)
+__all__ = list(getattr(_tiling, "__all__", ()))

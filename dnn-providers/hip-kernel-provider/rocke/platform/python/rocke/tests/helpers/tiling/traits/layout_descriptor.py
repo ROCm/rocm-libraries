@@ -4,7 +4,7 @@
 """Interpreter for the MMA catalog's hardware-notation layout strings (test helper).
 
 A layout string such as ``K{2, 4} L{K1M} V{K2K0}`` says which matrix element each (lane, register
-slot) of one wave holds. The grammar is documented in ``helpers/tiling/traits/README.md``
+slot) of one wave holds. The grammar is documented in ``tiling/traits/README.md``
 ("Layout strings"); in short:
 
 - ``X{s0}`` / ``X{s1, s0}`` splits dim ``X`` (``M``, ``N``, ``K`` or ``KP``) into sub-dims: ``X0``

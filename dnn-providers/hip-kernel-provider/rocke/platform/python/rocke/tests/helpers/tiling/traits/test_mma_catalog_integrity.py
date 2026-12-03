@@ -181,7 +181,7 @@ def test_old_schema_version_fails(tmp_path) -> None:
     document = _document()
     document["_meta"]["schema_version"] = 1
     assert _load_error(tmp_path, document) == (
-        "mma_traits.json schema_version=1, expected 2 -- see helpers/tiling/traits/README.md"
+        "mma_traits.json schema_version=1, expected 2 -- see tiling/traits/README.md"
     )
 
 
@@ -193,12 +193,12 @@ def test_row_with_missing_and_unexpected_fields_fails(tmp_path) -> None:
     assert _load_error(tmp_path, document) == (
         "mma_traits.json row 'mfma_f32_32x32x8f16': missing fields ['d_dtype']; unexpected "
         "fields ['note'] -- a row carries exactly the fields listed in "
-        "helpers/tiling/traits/README.md"
+        "tiling/traits/README.md"
     )
     del row["note"]
     assert _load_error(tmp_path, document) == (
         "mma_traits.json row 'mfma_f32_32x32x8f16': missing fields ['d_dtype'] -- a row "
-        "carries exactly the fields listed in helpers/tiling/traits/README.md"
+        "carries exactly the fields listed in tiling/traits/README.md"
     )
 
 
@@ -221,14 +221,14 @@ def test_non_integer_dim_or_layout_parameter_fails(tmp_path) -> None:
     assert _load_error(tmp_path, document) == (
         "mma_traits.json row 'mfma_f32_32x32x1f32': dims['M']='32X' is not a positive integer "
         "-- every dims value counts elements, runs or blocks, so it is at least 1 "
-        "(helpers/tiling/traits/README.md lists what each one counts)"
+        "(tiling/traits/README.md lists what each one counts)"
     )
     document = _document()
     _row(document, "mfma_f32_32x32x1f32")["layout_params"]["AR"] = "Y"
     assert _load_error(tmp_path, document) == (
         "mma_traits.json row 'mfma_f32_32x32x1f32': layout_params['AR']='Y' is not a positive "
         "integer -- every layout_params value counts elements, runs or blocks, so it is at "
-        "least 1 (helpers/tiling/traits/README.md lists what each one counts)"
+        "least 1 (tiling/traits/README.md lists what each one counts)"
     )
 
 
@@ -400,7 +400,7 @@ def test_excluded_target_without_a_reason_fails(tmp_path) -> None:
     document["_meta"]["excluded_targets"]["gfx940"] = ""
     assert _load_error(tmp_path, document) == (
         "mma_traits.json _meta.excluded_targets must map each excluded target id to the "
-        "reason it is not listed -- see helpers/tiling/traits/README.md"
+        "reason it is not listed -- see tiling/traits/README.md"
     )
 
 

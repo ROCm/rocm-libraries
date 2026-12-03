@@ -429,7 +429,7 @@ def _assert_same_record(measured: dict, recorded: dict) -> None:
     assert now == before, (
         f"backend coverage changed -- now issuable: {sorted(now - before)}; no longer "
         f"issuable: {sorted(before - now)} -- if a backend op was added or removed, update "
-        f"helpers/tiling/traits/data/backend_coverage.json"
+        f"tiling/traits/data/backend_coverage.json"
     )
     changed = sorted(
         (op_id, target)
@@ -442,11 +442,11 @@ def _assert_same_record(measured: dict, recorded: dict) -> None:
     assert not changed, (
         f"backend coverage changed -- class or backend op differs for: {changed} -- if a "
         f"backend op was added or removed, update "
-        f"helpers/tiling/traits/data/backend_coverage.json"
+        f"tiling/traits/data/backend_coverage.json"
     )
     assert measured == recorded, (
         "backend coverage changed -- backend_ops_without_row or _meta differs -- update "
-        "helpers/tiling/traits/data/backend_coverage.json"
+        "tiling/traits/data/backend_coverage.json"
     )
 
 
@@ -558,7 +558,7 @@ def test_backend_coverage_compiles(target: str) -> None:
     assert not now_issuable, (
         f"backend coverage changed -- now issuable: {now_issuable}; no longer issuable: [] "
         f"-- if a backend op was added or removed, update "
-        f"helpers/tiling/traits/data/backend_coverage.json"
+        f"tiling/traits/data/backend_coverage.json"
     )
     for key, (verdict, diagnostic) in verdicts.items():
         assert verdict == "accepted" or recorded[key].status != "issuable", (
@@ -898,7 +898,7 @@ def test_a_record_naming_an_op_core_does_not_register_is_refused(
         "backend coverage names backend op 'mfma_gfx90a_retired' for "
         "'mfma_f32_16x16x16f16' on 'gfx90a', but 'gfx90a' has no such op -- the record no "
         "longer matches the ops core registers; regenerate it as "
-        "helpers/tiling/traits/README.md describes under Backend coverage"
+        "tiling/traits/README.md describes under Backend coverage"
     )
 
 
@@ -927,7 +927,7 @@ def test_reader_names_an_unrecorded_pair(tmp_path: Path) -> None:
     assert error.value.args[0] == (
         "no backend coverage recorded for ('x', 'gfx950') -- the record holds every (row, "
         "target) pair of the catalog it was measured from; after a row or target is added, "
-        "regenerate it as helpers/tiling/traits/README.md describes under Backend coverage"
+        "regenerate it as tiling/traits/README.md describes under Backend coverage"
     )
 
 

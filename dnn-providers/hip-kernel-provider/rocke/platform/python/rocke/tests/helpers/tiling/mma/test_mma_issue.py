@@ -129,8 +129,8 @@ def test_emit_op_refuses_a_pair_rocke_does_not_issue_naming_its_class() -> None:
     assert str(excinfo.value) == (
         "'smfmac_f32_16x16x32_f16' on 'gfx950' is not issued by rocke (backend coverage: "
         "other_instruction) -- the plan can be visualised but not issued; pin an instruction the "
-        "record classes 'issuable' on 'gfx950' (helpers/tiling/traits/data/backend_coverage.json; "
-        "the classes are described in helpers/tiling/traits/README.md)"
+        "record classes 'issuable' on 'gfx950' (tiling/traits/data/backend_coverage.json; "
+        "the classes are described in tiling/traits/README.md)"
     )
 
 
