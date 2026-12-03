@@ -1590,8 +1590,9 @@ def mainLoop(writer, kernel):
       numVgpr = scheduler.getNumVgpr(tiA, tiB, scaleTiA, scaleTiB)
       if vgprUsed + numVgpr <= vgprBudget:
           break
-  # A half-disjoint dual-period main loop has no fallback.  Raising rejects the
-  # kernel: getSourceFileString turns a RuntimeError into a codegen failure.
+  # A half-disjoint dual-period main loop has no fallback.  getSourceFileString
+  # turns the RuntimeError into a codegen failure: tuning drops the kernel, and
+  # a library build stops unless it is error tolerant.
   if scheduler is None:
       raise RuntimeError(
           "%s: no dual-period MXFP8 partition candidate has a half-disjoint schedule (%s)"

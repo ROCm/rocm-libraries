@@ -2739,8 +2739,9 @@ def _mainLoopLdsSequence(bodies, origins):
     instruction id to (body name, 'lr' or 'gr', tensor, mtIteration,
     tiles) of the placement it was emitted for. Each entry is (inst, tag),
     tag None or (kind, tensor, absolute MT, tiles, iteration, body name):
-    body b of the loop issues MT b + mtIteration, and a read moved into
-    the body ahead of its own reads the next MT there. Scales get no tag.
+    body b of the loop issues MT b + mtIteration. Scales get no tag.
+    Raises when an instruction sits in a body other than the one it was
+    emitted for, since its MT would then be unknown.
     """
     seq = []
     for rep in range(2):
@@ -2752,7 +2753,10 @@ def _mainLoopLdsSequence(bodies, origins):
                     seq.append((inst, None))
                     continue
                 home, kind, tensor, mt, tiles = origin
-                seq.append((inst, (kind, tensor, at + (home != name) + mt, tiles, rep, name)))
+                if home != name:
+                    raise RuntimeError(
+                        f"{name}: {kind} of {tensor} was emitted for {home}")
+                seq.append((inst, (kind, tensor, at + mt, tiles, rep, name)))
     return seq
 
 
@@ -3686,7 +3690,7 @@ def retireScaleLoadsBeforeShadowReads(c0Schedule, c1Module, entryRegisters):
     c0 = list(c0Schedule.flatitems())
     scaleLoads = [i for i, inst in enumerate(c0) if _isScaleLoad(inst)]
     if not scaleLoads:
-        return None
+        raise RuntimeError("C0 issues no scale load for the C0-entry scale refreshes")
     issued = sum(
         1 for inst in c0[scaleLoads[-1] + 1:]
         if _isBufferLoad(inst) or _isBufferStore(inst))
