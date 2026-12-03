@@ -1455,12 +1455,21 @@ int runHipdnn(const Args& a,
                 ++outsideCatalog;
                 continue;
             }
+            // Only vectors valid on some listed arch are kept: everything below reads the shipped ones,
+            // and keeping every enumerated vector made memory grow with the knob product (about 1.3 KB a
+            // vector), not with the catalog.
+            bool anywhere = false;
             for(size_t i = 0; i < archs.size(); ++i)
             {
                 if(validOn(kv, archs[i]))
                 {
                     shipped[i].push_back(variants.size());
+                    anywhere = true;
                 }
+            }
+            if(!anywhere)
+            {
+                continue;
             }
             variants.push_back({.name = cat({name, ".", tag}),
                                 .priority = 0,
