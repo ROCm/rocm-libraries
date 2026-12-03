@@ -493,12 +493,6 @@ private:
             savedInvVar.generate(
                 uniform_signed_initializer<MeanVarDataType>(2e-3 /*scale*/, 1000 /*range*/), 5);
         }
-        else
-        {
-            // This branch is possibly not needed
-            std::fill(savedMean.begin(), savedMean.end(), 0.);
-            std::fill(savedInvVar.begin(), savedInvVar.end(), 0.);
-        }
         std::fill(dScale.begin(), dScale.end(), 0.);
         std::fill(dBias.begin(), dBias.end(), 0.);
 
