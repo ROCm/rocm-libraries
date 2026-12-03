@@ -29,7 +29,7 @@ GlobalParameters:
 
 BenchmarkProblems:
 ########################################################
-# fp16, sparse A, HalfPLR with and without a K tail
+# fp16, sparse A, HalfPLR 0-3, one and four waves
 ########################################################
   -
     - # ProblemType
@@ -52,7 +52,7 @@ BenchmarkProblems:
           - [16, 16, 64, 1, 1, 4, 4, 1, 1]
           - [16, 16, 64, 1, 1, 4, 4, 2, 2]
         - DepthU: [128]
-        - HalfPLR: [1, 2, 3]
+        - HalfPLR: [0, 1, 2, 3]
         - TransposeLDS: [-1]
         - TDMInst: [3]
         - ScheduleIterAlg: [4]
@@ -69,14 +69,12 @@ BenchmarkProblems:
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
-          - Exact: [256, 256, 1, 64]
-          - Exact: [256, 256, 1, 192]
           - Exact: [256, 256, 1, 320]
           - Exact: [264, 200, 1, 1000]
           - Exact: [256, 256, 1, 1024]
 
 ########################################################
-# fp16, sparse B, HalfPLR with and without a K tail
+# fp16, sparse B, HalfPLR 0-3, one and four waves
 ########################################################
   -
     - # ProblemType
@@ -99,7 +97,7 @@ BenchmarkProblems:
           - [16, 16, 64, 1, 1, 4, 4, 1, 1]
           - [16, 16, 64, 1, 1, 4, 4, 2, 2]
         - DepthU: [128]
-        - HalfPLR: [1, 2, 3]
+        - HalfPLR: [0, 1, 2, 3]
         - TransposeLDS: [-1]
         - TDMInst: [3]
         - ScheduleIterAlg: [4]
@@ -116,14 +114,12 @@ BenchmarkProblems:
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
-          - Exact: [256, 256, 1, 64]
-          - Exact: [256, 256, 1, 192]
           - Exact: [256, 256, 1, 320]
           - Exact: [264, 200, 1, 1000]
           - Exact: [256, 256, 1, 1024]
 
 ########################################################
-# fp16, sparse A, HalfPLR with StaggerU
+# fp16, sparse A, HalfPLR 0-3 with StaggerU
 ########################################################
   -
     - # ProblemType
@@ -145,7 +141,7 @@ BenchmarkProblems:
         - MatrixInstruction:
           - [16, 16, 64, 1, 1, 4, 4, 2, 2]
         - DepthU: [128]
-        - HalfPLR: [3]
+        - HalfPLR: [0, 1, 2, 3]
         - TransposeLDS: [-1]
         - TDMInst: [3]
         - ScheduleIterAlg: [4]
@@ -163,14 +159,12 @@ BenchmarkProblems:
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
-          - Exact: [256, 256, 1, 64]
-          - Exact: [256, 256, 1, 192]
           - Exact: [256, 256, 1, 320]
           - Exact: [264, 200, 1, 1000]
           - Exact: [256, 256, 1, 1024]
 
 ########################################################
-# fp16, sparse B, HalfPLR with StaggerU
+# fp16, sparse B, HalfPLR 0-3 with StaggerU
 ########################################################
   -
     - # ProblemType
@@ -192,7 +186,7 @@ BenchmarkProblems:
         - MatrixInstruction:
           - [16, 16, 64, 1, 1, 4, 4, 2, 2]
         - DepthU: [128]
-        - HalfPLR: [3]
+        - HalfPLR: [0, 1, 2, 3]
         - TransposeLDS: [-1]
         - TDMInst: [3]
         - ScheduleIterAlg: [4]
@@ -210,14 +204,12 @@ BenchmarkProblems:
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
-          - Exact: [256, 256, 1, 64]
-          - Exact: [256, 256, 1, 192]
           - Exact: [256, 256, 1, 320]
           - Exact: [264, 200, 1, 1000]
           - Exact: [256, 256, 1, 1024]
 
 ########################################################
-# f8, sparse A, MT256x256x256 HalfPLR with bias and activation
+# f8, sparse A, MT256x256x256 HalfPLR 0-3 with bias and activation
 ########################################################
   -
     - # ProblemType
@@ -243,7 +235,7 @@ BenchmarkProblems:
         - MatrixInstruction:
           - [16, 16, 128, 1, 1, 8, 8, 2, 2]
         - DepthU: [256]
-        - HalfPLR: [3]
+        - HalfPLR: [0, 1, 2, 3]
         - TransposeLDS: [-1]
         - TDMInst: [3]
         - ScheduleIterAlg: [4]
@@ -260,7 +252,6 @@ BenchmarkProblems:
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
-          - Exact: [512, 512, 1, 128]
           - Exact: [512, 512, 1, 320]
           - Exact: [264, 520, 1, 2176]
           - Exact: [512, 512, 1, 4096]
@@ -270,7 +261,7 @@ BenchmarkProblems:
           - [Enum: none]
 
 ########################################################
-# f8, sparse B, MT256x256x256 HalfPLR with bias and activation
+# f8, sparse B, MT256x256x256 HalfPLR 0-3 with bias and activation
 ########################################################
   -
     - # ProblemType
@@ -296,7 +287,7 @@ BenchmarkProblems:
         - MatrixInstruction:
           - [16, 16, 128, 1, 1, 8, 8, 2, 2]
         - DepthU: [256]
-        - HalfPLR: [3]
+        - HalfPLR: [0, 1, 2, 3]
         - TransposeLDS: [-1]
         - TDMInst: [3]
         - ScheduleIterAlg: [4]
@@ -313,7 +304,6 @@ BenchmarkProblems:
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
-          - Exact: [512, 512, 1, 128]
           - Exact: [512, 512, 1, 320]
           - Exact: [264, 520, 1, 2176]
           - Exact: [512, 512, 1, 4096]
@@ -321,4 +311,3 @@ BenchmarkProblems:
         - FactorDimArgs: [0]
         - ActivationArgs:
           - [Enum: none]
-
