@@ -116,6 +116,13 @@ def instance_lists(arch):
 
 @functools.cache
 def load_identities(arch):
+    missing = [path for path in instance_lists(arch) if not path.is_file()]
+    if missing:
+        pytest.skip(
+            "instance lists not in this checkout (dvc pull "
+            + " ".join(f"{path}.dvc" for path in missing)
+            + ")"
+        )
     return tuple(
         i for path in instance_lists(arch) for i in json.loads(path.read_text())
     )
