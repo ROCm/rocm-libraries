@@ -219,6 +219,44 @@ TEST_F(TestHipFlash2FwdPlanBuilder, RejectsBF16)
     EXPECT_FALSE(_builder.isApplicable(_handle, graph));
 }
 
+// The frontend accepts K and V head counts that differ (each dividing num_heads_q), but the
+// kernel indexes V with K's head mapping. The K==V graph is accepted; V with fewer heads than K
+// (read past V's end) or more (wrong V heads) is declined.
+TEST_F(TestHipFlash2FwdPlanBuilder, RejectsValueHeadsDifferentFromKeyHeads)
+{
+    SKIP_IF_NO_DEVICES();
+    const auto arch = hip_kernel_provider_common::getDeviceString(_handle.getStream());
+    if(arch != "gfx942")
+    {
+        GTEST_SKIP();
+    }
+
+    const std::vector<int64_t> qDims{1, 32, 4096, 128};
+    const auto qStrides = hipdnn_data_sdk::utilities::generateStrides(qDims);
+    const auto isApplicableFor = [&](int64_t kHeads, int64_t vHeads) {
+        const std::vector<int64_t> kDims{1, kHeads, 4096, 128};
+        const std::vector<int64_t> vDims{1, vHeads, 4096, 128};
+        auto builder = hipdnn_test_sdk::utilities::createValidSdpaFwdGraph(
+            qDims,
+            qStrides,
+            kDims,
+            hipdnn_data_sdk::utilities::generateStrides(kDims),
+            vDims,
+            hipdnn_data_sdk::utilities::generateStrides(vDims),
+            qDims,
+            qStrides,
+            hipdnn_flatbuffers_sdk::data_objects::DataType::HALF);
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+            builder.GetBufferPointer(), builder.GetSize());
+        return _builder.isApplicable(_handle, graph);
+    };
+
+    ASSERT_TRUE(isApplicableFor(8, 8));
+    EXPECT_FALSE(isApplicableFor(8, 2));
+    EXPECT_FALSE(isApplicableFor(2, 8));
+    EXPECT_FALSE(isApplicableFor(32, 8));
+}
+
 // cu_seq_len_* is unsupported. padding_mask stays false so only the cu_seq_len reject can
 // decline the graph; the same graph without cu_seq_len is accepted.
 TEST_F(TestHipFlash2FwdPlanBuilder, RejectsCuSeqLen)
