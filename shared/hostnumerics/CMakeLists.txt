@@ -116,6 +116,11 @@ add_library(hostnumerics STATIC
 )
 add_library(roc::hostnumerics ALIAS hostnumerics)
 
+if(MSVC)
+    # Recipe and storage type instantiations exceed the standard COFF section limit.
+    set_property(SOURCE src/generation_recipe_access.cpp APPEND PROPERTY COMPILE_OPTIONS /bigobj)
+endif()
+
 target_compile_features(hostnumerics-core PUBLIC cxx_std_20)
 target_include_directories(hostnumerics-core
     PUBLIC
