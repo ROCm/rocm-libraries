@@ -10,7 +10,8 @@ Outputs boolean flags per component via GITHUB_OUTPUT:
   - hipblaslt_logic_corpus=true/false
   - hipblaslt_rocjitsu_scripts=true/false
   - diff_base=<sha>, the commit the changes were diffed against, or empty when
-    every component runs
+    there was no diff: every component runs, or none does for a branch
+    deletion
 
 Each component defines a set of path patterns. If any changed file matches,
 that component is marked as triggered. A component may also list exclusions:
@@ -267,7 +268,7 @@ def main():
     print(f"Changed components: {changed}")
     outputs = {k: str(v).lower() for k, v in changed.items()}
     # Lanes that scope their own checks diff against the same commit; empty
-    # means everything runs.
+    # means a selected lane checks everything.
     outputs["diff_base"] = diff_base or ""
     set_github_output(outputs)
 
