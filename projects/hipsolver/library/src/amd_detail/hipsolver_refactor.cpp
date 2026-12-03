@@ -284,12 +284,10 @@ try
 
     if((status = rocsolver_create_rfinfo(&rf->rfinfo, rf->handle)) != rocblas_status_success)
     {
-        rocblas_destroy_handle(rf->handle);
+        (void)rocblas_destroy_handle(rf->handle);
         delete rf;
         return hipsolver::rocblas2hip_status(status);
     }
-
-    *handle = rf;
 
     // we check if rocsolver logging needs to be started
     bool enable_rocsolver_logging = false;
@@ -311,11 +309,15 @@ try
             enable_rocsolver_logging = true;
     }
 
-    if(enable_rocsolver_logging)
+    if(enable_rocsolver_logging && (status = rocsolver_log_begin()) != rocblas_status_success)
     {
-        rocsolver_log_begin();
+        (void)rocsolver_destroy_rfinfo(rf->rfinfo);
+        (void)rocblas_destroy_handle(rf->handle);
+        delete rf;
+        return hipsolver::rocblas2hip_status(status);
     }
 
+    *handle = rf;
     return HIPSOLVER_STATUS_SUCCESS;
 }
 catch(...)
@@ -329,13 +331,15 @@ try
     if(!handle)
         return HIPSOLVER_STATUS_INVALID_VALUE;
 
-    hipsolverRfHandle* rf     = (hipsolverRfHandle*)handle;
-    hipsolverStatus_t  status = rf->free_all();
-    rocsolver_destroy_rfinfo(rf->rfinfo);
-    rocblas_destroy_handle(rf->handle);
+    hipsolverRfHandle* rf            = (hipsolverRfHandle*)handle;
+    hipsolverStatus_t  status        = rf->free_all();
+    rocblas_status     rfinfo_status = rocsolver_destroy_rfinfo(rf->rfinfo);
+    rocblas_status     handle_status = rocblas_destroy_handle(rf->handle);
     delete rf;
     if(status != HIPSOLVER_STATUS_SUCCESS)
         return status;
+    CHECK_ROCBLAS_ERROR(rfinfo_status);
+    CHECK_ROCBLAS_ERROR(handle_status);
 
     // we check if rocsolver logging needs to be ended
     bool enable_rocsolver_logging = false;
@@ -358,9 +362,7 @@ try
     }
 
     if(enable_rocsolver_logging)
-    {
-        rocsolver_log_end();
-    }
+        CHECK_ROCBLAS_ERROR(rocsolver_log_end());
 
     return HIPSOLVER_STATUS_SUCCESS;
 }
