@@ -34,6 +34,7 @@
 #include "stinkytofu/analysis/asm/GirFrameAnalysis.hpp"
 #include "stinkytofu/core/BasicBlock.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
+#include "stinkytofu/support/LoopDetection.hpp"
 
 namespace stinkytofu {
 namespace dag {
@@ -70,6 +71,16 @@ inline bool hasPath(const std::vector<std::unordered_set<unsigned>>& graph, unsi
     return false;
 }
 
+/// Merge scheduler-policy \p requests into \p graph in request order. A request with an end
+/// outside the region, or already an edge, is skipped; one that would close a cycle is dropped
+/// and appended to \p cycleFormingDrops. Returns the edges added. The scheduler merges a region's
+/// requests this way, and a queue planning their order runs it on a copy of the graph.
+std::vector<std::pair<unsigned, unsigned>> mergeRequestedConstraints(
+    std::vector<std::unordered_set<unsigned>>& graph,
+    const std::unordered_map<StinkyInstruction*, unsigned>& instToId,
+    const std::vector<HardSchedulingConstraint>& requests,
+    std::vector<std::pair<unsigned, unsigned>>* cycleFormingDrops = nullptr);
+
 /// Add a non-duplicate DAG edge and update the destination in-degree.
 inline void addEdgeById(DAGNode* from, DAGNode* to,
                         std::vector<std::unordered_set<unsigned>>& graph) {
@@ -98,6 +109,11 @@ void addGirFrameHazardEdges(RegionDAG& dag, const GirFrameHazardAnalysis::Result
 /// graph.
 void dumpDAGGraph(const RegionDAG& dag, std::ostream& os,
                   const std::set<std::pair<unsigned, unsigned>>& hardConstraintEdges = {});
+
+/// The ds_reads in \p loops that prefetch for a later trip: following def-use through any
+/// non-matrix instruction, at least one matrix consumer is reached and every one is reached
+/// across a loop back edge. Reads the def-use chains buildUseDefChain() built.
+std::unordered_set<StinkyInstruction*> findNextTripPrefetches(const std::vector<Loop>& loops);
 
 }  // namespace dag
 }  // namespace stinkytofu

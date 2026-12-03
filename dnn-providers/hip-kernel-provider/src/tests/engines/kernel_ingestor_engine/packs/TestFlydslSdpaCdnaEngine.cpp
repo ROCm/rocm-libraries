@@ -3141,7 +3141,7 @@ void fillCdnaInputValues(const SdpaGraphSpec& spec,
     ASSERT_FALSE(spec.packedQkv);
     for(auto [operand, seed] : {std::pair{&q, 1U}, std::pair{&k, 2U}, std::pair{&v, 3U}})
     {
-        auto next = sdpaInputValueSource(spec, seed);
+        const auto next = sdpaInputValueSource(spec, seed);
         for(auto& value : *operand)
         {
             value = T(next());
@@ -4720,7 +4720,7 @@ constexpr double F32_TOLERANCE = 1e-5;
 /// shapes (on every arch), and the dispatch cases whose features keep a smaller standard case
 /// in TestGpuFlydslSdpaCdnaDispatch (the frontend lanes keep theirs; COVERAGE.md lists the
 /// families). Instantiated once under the `Comprehensive` prefix (below), which
-/// HIP_MLOPS_ENGINE_test_categories.yaml excludes from the quick and standard tiers; the
+/// HIP_KERNEL_PROVIDER_test_categories.yaml excludes from the quick and standard tiers; the
 /// parameter only carries that prefix.
 class TestGpuFlydslSdpaCdnaComprehensiveTier : public ::testing::TestWithParam<int>
 {
@@ -5200,7 +5200,7 @@ TEST(TestGpuFlydslSdpaCdnaDispatch, ServesMoreQueriesThanKeysWithRowsNoKeyReache
 
 // The full tier only: sweeps and large shapes whose reference costs tens of seconds on a CDNA
 // runner, beside the standard tier's budget. Instantiated once under
-// the `Full` prefix (below), which HIP_MLOPS_ENGINE_test_categories.yaml excludes from the
+// the `Full` prefix (below), which HIP_KERNEL_PROVIDER_test_categories.yaml excludes from the
 // quick, standard and comprehensive tiers; the parameter only carries that prefix.
 class TestGpuFlydslSdpaCdnaFullTier : public ::testing::TestWithParam<int>
 {
@@ -8062,7 +8062,7 @@ TEST(TestFlydslSdpaCdnaF32KernelMatch, RunsAnF32BiasDropoutAndZeroBiasOnTheF32Bu
     EXPECT_TRUE(cdnaAdmits(bias, f32Bucket(128, 0, 1)));
     EXPECT_FALSE(cdnaAdmits(bias, f32Bucket(128, 0, 0))) << "a plain object";
     // A vectorized-bias f32 object (none ships) never reads an f32 graph's bias.
-    auto vectorized
+    const auto vectorized
         = makeCdnaKernel("generic", 128, 0, "f32", 128, 0, 1, 1, std::nullopt, int64_t{1});
     EXPECT_FALSE(cdnaAdmits(bias, vectorized));
     auto dropout = cdnaF32Spec();
@@ -8633,7 +8633,7 @@ TEST_P(TestGpuFlydslSdpaCdnaComprehensiveTier, MirrorsSequsedKWithoutSeqLenQ)
 }
 
 // Four packed, padded sequences of 150, 64, 8 and 90 query tokens at out-of-order origins.
-SdpaGraphSpec packedOriginsSpec()
+static SdpaGraphSpec packedOriginsSpec()
 {
     auto spec = packedGpuSpec();
     spec.batch = 4;
