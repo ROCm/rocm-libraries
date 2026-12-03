@@ -2354,10 +2354,7 @@ void testing_matmul_with_bias(const Arguments&                                  
             if(sm != 0)
             {
                 CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
-                    primaryMatmul,
-                    HIPBLASLT_MATMUL_DESC_SM_COUNT_TARGET,
-                    &sm,
-                    sizeof(sm)));
+                    primaryMatmul, HIPBLASLT_MATMUL_DESC_SM_COUNT_TARGET, &sm, sizeof(sm)));
             }
             int32_t dyn = hipblaslt_bench_options::streamk_tile_scheduling_mode();
             if(dyn >= 0)
@@ -4044,10 +4041,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                 if(sm != 0)
                 {
                     CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
-                        blockMatmul,
-                        HIPBLASLT_MATMUL_DESC_SM_COUNT_TARGET,
-                        &sm,
-                        sizeof(sm)));
+                        blockMatmul, HIPBLASLT_MATMUL_DESC_SM_COUNT_TARGET, &sm, sizeof(sm)));
                 }
                 int32_t dyn = hipblaslt_bench_options::streamk_tile_scheduling_mode();
                 if(dyn >= 0)
