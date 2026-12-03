@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
-from typing import Callable, NamedTuple
+from typing import NamedTuple
 
 import numpy as np
 from kernels.common import attention_unified as au
@@ -175,14 +175,23 @@ def _keep(case: Case, problem):
     )
 
 
-def _check_body(case, problem, arch: str, body_of: Callable) -> None:
+def body_of(spec) -> str:
+    """The tiled 2D body of ``spec``, in the names the cases use."""
+    if spec.use_mfma_32x32 or getattr(spec, "use_mfma_32x32x8", False):
+        return "t32ring" if getattr(spec, "use_k_sliced_ring", False) else "t32"
+    if spec.use_register_pv:
+        return "regpv_d256" if spec.head_size == 256 else "regpv"
+    return "plds"
+
+
+def _check_body(case, problem, arch: str) -> None:
     got = body_of(au._tiled_spec_from_problem(problem, arch))
     assert got == case.body, f"{case.name} dispatches to {got}"
 
 
-def check_mask(case: Case, arch: str, body_of: Callable) -> None:
+def check_mask(case: Case, arch: str) -> None:
     inputs = _inputs(case, identity=True, dropout=True)
-    _check_body(case, inputs.problem, arch, body_of)
+    _check_body(case, inputs.problem, arch)
     out, _ = _run(inputs, inputs.problem, case, **dropout_args(case.form, case.p))
     keep = _keep(case, inputs.problem)
     expected = np.zeros(inputs.q.shape, bool)
@@ -199,13 +208,16 @@ def check_mask(case: Case, arch: str, body_of: Callable) -> None:
     assert_mask_bit_exact(out, expected, case.name)
 
 
-def check_output_and_lse(case: Case, arch: str, body_of: Callable) -> None:
-    inputs = _inputs(case, identity=False, seed=1, dropout=True)
-    _check_body(case, inputs.problem, arch, body_of)
-    out, lse = _run(inputs, inputs.problem, case, **dropout_args(case.form, case.p))
+def _check_o_and_lse(
+    case, inputs, dropout, off_flag, ref_kwargs, *, finite_lse=False
+) -> None:
+    """O against ``sdpa_reference(**ref_kwargs)``, LSE against its LSE and equal
+    bit for bit to the launch with ``off_flag`` off."""
+    problem = inputs.problem
+    out, lse = _run(inputs, problem, case, **dropout)
     # Auto routing sends the long dropout-off rows to split-KV, whose LSE differs
     # by a few ulp; on the same tiled 2D kernel LSE must not change at all.
-    off = dataclasses.replace(inputs.problem, dropout=False)
+    off = dataclasses.replace(problem, **{off_flag: False})
     _, lse_off = _run(inputs, off, case, backend="tiled")
     offsets = [list(itertools.accumulate((0, *n))) for n in (case.q_lens, case.kv_lens)]
     ref, ref_lse = sdpa_reference(
@@ -214,14 +226,31 @@ def check_output_and_lse(case: Case, arch: str, body_of: Callable) -> None:
         inputs.v,
         q_offsets=offsets[0],
         kv_offsets=offsets[1],
-        causal_bottom_right=case.causal,
-        dropout_mask=_keep(case, inputs.problem),
-        dropout_scale=dropout_scale(case.p),
+        **ref_kwargs,
     )
     assert_close(out, ref, attention_tolerance(case.dtype), case.name)
+    if finite_lse:
+        # A keyless row's LSE is -inf, which assert_close takes for a mismatch.
+        assert np.isfinite(ref_lse).all(), f"{case.name}: a query row sees no key"
     got, off_lse = (host_values(x).reshape(-1, HQ) for x in (lse, lse_off))
     assert_close(got, ref_lse, LSE_TOLERANCE, f"{case.name}: LSE")
     np.testing.assert_array_equal(got, off_lse)
+
+
+def check_output_and_lse(case: Case, arch: str) -> None:
+    inputs = _inputs(case, identity=False, seed=1, dropout=True)
+    _check_body(case, inputs.problem, arch)
+    _check_o_and_lse(
+        case,
+        inputs,
+        dropout_args(case.form, case.p),
+        "dropout",
+        dict(
+            causal_bottom_right=case.causal,
+            dropout_mask=_keep(case, inputs.problem),
+            dropout_scale=dropout_scale(case.p),
+        ),
+    )
 
 
 def _mask_inputs(case: MaskCase, problem) -> tuple:
@@ -243,33 +272,24 @@ def _mask_inputs(case: MaskCase, problem) -> tuple:
     return mask, stored[..., :sk]
 
 
-def check_explicit_mask(case: MaskCase, arch: str, body_of: Callable) -> None:
+def check_explicit_mask(case: MaskCase, arch: str) -> None:
     inputs = _inputs(case, identity=False, seed=2, dropout_mask=True)
-    problem = inputs.problem
-    _check_body(case, problem, arch, body_of)
-    mask, stored = _mask_inputs(case, problem)
+    _check_body(case, inputs.problem, arch)
+    mask, stored = _mask_inputs(case, inputs.problem)
     scale = scale_arg(MASK_SCALE, case.scale_form)
-    out, lse = _run(inputs, problem, case, dropout_mask=mask, dropout_scale=scale)
-    off = dataclasses.replace(problem, dropout_mask=False)
-    _, lse_off = _run(inputs, off, case, backend="tiled")
-    offsets = [list(itertools.accumulate((0, *n))) for n in (case.q_lens, case.kv_lens)]
-    # The problem's window W keeps W keys up to the diagonal: the reference's
-    # left bound W - 1.
-    ref, ref_lse = sdpa_reference(
-        inputs.q,
-        inputs.k,
-        inputs.v,
-        q_offsets=offsets[0],
-        kv_offsets=offsets[1],
-        left_bound=case.sliding_window - 1 if case.sliding_window else -1,
-        right_bound=case.right_bound,
-        top_left=False,
-        dropout_mask=stored,
-        dropout_scale=MASK_SCALE,
+    _check_o_and_lse(
+        case,
+        inputs,
+        dict(dropout_mask=mask, dropout_scale=scale),
+        "dropout_mask",
+        # The problem's window W keeps W keys up to the diagonal: the reference's
+        # left bound W - 1.
+        dict(
+            left_bound=case.sliding_window - 1 if case.sliding_window else -1,
+            right_bound=case.right_bound,
+            top_left=False,
+            dropout_mask=stored,
+            dropout_scale=MASK_SCALE,
+        ),
+        finite_lse=True,
     )
-    assert_close(out, ref, attention_tolerance(case.dtype), case.name)
-    # A keyless row's LSE is -inf, which assert_close takes for a mismatch.
-    assert np.isfinite(ref_lse).all(), f"{case.name}: a query row sees no key"
-    got, off_lse = (host_values(x).reshape(-1, HQ) for x in (lse, lse_off))
-    assert_close(got, ref_lse, LSE_TOLERANCE, f"{case.name}: LSE")
-    np.testing.assert_array_equal(got, off_lse)

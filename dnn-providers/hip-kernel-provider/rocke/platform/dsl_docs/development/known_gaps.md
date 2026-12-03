@@ -251,7 +251,7 @@ mirrors; until then, keep emission changes gated by the two tests above.
 
 ---
 
-## 7. Unified attention LSE output (`emit_lse`) — not requestable from C
+## 7. Unified attention LSE output (`emit_lse`) and dropout — not requestable from C
 
 **Subsystem:** `instances/common/attention_unified_selectors.cpp` (and its
 header), `rocke_unified_attn_problem_t`
@@ -270,6 +270,7 @@ What is still Python-only is *asking* for LSE: the request side.
 | What's missing | Where |
 |---|---|
 | `emit_lse` on the unified problem, the `_reject_lse` support gate, and the gfx942 4-warp cohort exclusion (`library/kernels/common/attention_unified.py`: `_gfx942_4warp_eligible` is false under LSE, so the D256 bf16 and D128 sliding-window cohorts take the default 2D builder) | `rocke_unified_attn_problem_t`; the C selectors have no support gates yet, and `d256_gfx942_fast` (`attention_unified_selectors.cpp`) has no LSE clause. No C selector sets `emit_lse`, so a C-selected spec is always LSE-off and C output is unaffected |
+| Dropout (`dropout`, `dropout_mask`): the C tiled 2D twins build both forms byte-identically, but `rocke_unified_attn_problem_t` has no dropout field and the C selector refuses every dropout problem | `rocke_unified_attn_problem_t`, `attention_unified_selectors.cpp`; Python dispatch is the only request path |
 
 Out of scope here: the gfx950 tiled 2D C twin has no additive-bias params at
 all (the Python builder's `use_additive_bias` has no field on the C spec), so

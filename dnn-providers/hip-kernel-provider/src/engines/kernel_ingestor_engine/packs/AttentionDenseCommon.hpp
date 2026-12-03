@@ -197,16 +197,7 @@ struct AttentionDenseTokens
     /// The stats output's uid, or ATTENTION_DENSE_NO_STATS. Bound only by an arch that
     /// serves stats; empty for one that does not.
     std::string_view stats;
-    /// The DropoutForm, bound for every graph; the uids and the probability (f32 bits) only
-    /// for the form that reads them.
-    std::string_view dropoutForm;
-    std::string_view dropoutProbabilityBits;
-    std::string_view dropoutSeed;
-    std::string_view dropoutOffset;
-    std::string_view dropoutMask;
-    std::string_view dropoutScale;
-    /// The rng_dump's uid, or NO_DROPOUT_DUMP, bound for every graph.
-    std::string_view dropoutDump;
+    attention_dropout::DropoutTokenNames dropout;
 };
 
 /// The grid and block a variant must launch with.

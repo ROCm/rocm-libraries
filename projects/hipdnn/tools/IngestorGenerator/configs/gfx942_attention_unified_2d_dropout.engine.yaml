@@ -297,36 +297,6 @@ ground_truth:
 
 # Launch-surface audit (`tools/launch_surface.py --check <this file>`).
 launch_surface:
-  - name: grid
-    python_source: dispatch/attention/common.py:launch_grid
-    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified2DGeometry.hpp
-    kmd_fields: [num_warps, block_m_per_warp, num_queries_per_kv]
-    guard: >
-      gfx942Unified2DLaunchGeometry() throws HipdnnPluginException for non-positive
-      dimensions, num_queries_per_kv outside 1..16 or a non-dividing GQA ratio. Grid is
-      (Hkv, total_q // block_q + batch, 1) with block_q = block_m / (Hq / Hkv), Hq and
-      Hkv the graph's.
-    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx942AttentionUnified2DGeometry.cpp
-
-  - name: block
-    python_source: dispatch/attention/common.py:launch_block
-    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified2DGeometry.hpp
-    kmd_fields: [num_warps]
-    guard: >
-      64 * num_warps threads; num_warps outside {1, 2, 4, 8} throws.
-    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx942AttentionUnified2DGeometry.cpp
-
-  - name: workspace
-    python_source: kernels/common/attention_unified.py:tiled_2d_signature
-    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified2DGeometry.hpp
-    kmd_fields: [block_size]
-    guard: >
-      gfx942Unified2DWorkspaceLayout() lays out the identity block_tables
-      [B, Skv / block_size], seq_lens [B] and query_start_len [B + 1] (int32, each 256-byte
-      aligned) the kernel reads as paged-KV metadata; it throws for a Skv that block_size
-      does not divide.
-    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx942AttentionUnified2DGeometry.cpp
-
   - name: matcher
     python_source: kernels/gfx942/attention_tiled_2d.py:supports_tiled_2d
     cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified2DNative.cpp
@@ -343,17 +313,6 @@ launch_surface:
       production stack for the cell, then the cell's default geometry, then ascending
       (tile_size, num_warps, block_m_per_warp, the MFMA flags, the codegen stack).
     test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx942AttentionUnified2DMatchers.cpp
-
-  - name: kernargs
-    python_source: kernels/common/attention_unified.py:tiled_2d_signature
-    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified2DNative.cpp
-    kmd_fields: [dtype]
-    guard: >
-      gfx942Unified2DKernelSignature() is the 21-argument form (10 pointers, 5 f32, then
-      num_seqs, block_table_stride, qq_bias_stride0, num_query_heads, num_kv_heads,
-      sliding_window as i32). Validated at prepare() time by
-      buildIngestorKernelCode(..., expectedSignature); names are load-bearing.
-    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx942AttentionUnified2DSignature.cpp
 
   # A dropout kernel's form and its launch block (dispatch.dropout.v1 / .dropout_mask.v1).
   - name: dropout

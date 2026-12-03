@@ -30,12 +30,6 @@ def gfx950():
     current_device_arch_in((_ARCH,), "the gfx950 tiled 2D dropout kernels")
 
 
-def _body(spec) -> str:
-    if spec.use_mfma_32x32:
-        return "t32"
-    return "regpv" if spec.use_register_pv else "plds"
-
-
 # V = identity: non-causal, every kv_len <= head_size.
 _MASK_CASES = [
     Case("t32_llvm", (300, 40, 260), (128, 100, 128), False, "bf16", 128, "t32", 0.5, "value", "llvm"),
@@ -71,14 +65,14 @@ def _ids(cases):
 
 @pytest.mark.parametrize("case", _ids(_MASK_CASES))
 def test_mask_bit_exact(gfx950, case):
-    check_mask(case, _ARCH, _body)
+    check_mask(case, _ARCH)
 
 
 @pytest.mark.parametrize("case", _ids(_OUTPUT_CASES))
 def test_output_and_lse(gfx950, case):
-    check_output_and_lse(case, _ARCH, _body)
+    check_output_and_lse(case, _ARCH)
 
 
 @pytest.mark.parametrize("case", _ids(_EXPLICIT_CASES))
 def test_explicit_mask(gfx950, case):
-    check_explicit_mask(case, _ARCH, _body)
+    check_explicit_mask(case, _ARCH)

@@ -65,39 +65,6 @@ void rocke_b_mulhilo_u32_wide(
     *lo = rocke_b_trunc(b, prod, rocke_i32());
 }
 
-void rocke_b_philox4x32_10(rocke_ir_builder_t* b,
-                           rocke_value_t* c0,
-                           rocke_value_t* c1,
-                           rocke_value_t* c2,
-                           rocke_value_t* c3,
-                           rocke_value_t* k0,
-                           rocke_value_t* k1,
-                           rocke_value_t* out[4])
-{
-    for(int round = 0; round < ROCKE_PHILOX_ROUNDS; ++round)
-    {
-        rocke_value_t *hi0, *lo0, *hi1, *lo1;
-        rocke_b_mulhilo_u32(b, c0, ROCKE_PHILOX_M0, &hi0, &lo0);
-        rocke_b_mulhilo_u32(b, c2, ROCKE_PHILOX_M1, &hi1, &lo1);
-        rocke_value_t* x0 = rocke_b_xor(b, hi1, c1);
-        rocke_value_t* n0 = rocke_b_xor(b, x0, k0);
-        rocke_value_t* x2 = rocke_b_xor(b, hi0, c3);
-        rocke_value_t* n2 = rocke_b_xor(b, x2, k1);
-        c0 = n0;
-        c1 = lo1;
-        c2 = n2;
-        c3 = lo0;
-        rocke_value_t* w0 = rocke_b_u32_const(b, ROCKE_PHILOX_W0);
-        k0 = rocke_b_add_u32_wrap(b, k0, w0);
-        rocke_value_t* w1 = rocke_b_u32_const(b, ROCKE_PHILOX_W1);
-        k1 = rocke_b_add_u32_wrap(b, k1, w1);
-    }
-    out[0] = c0;
-    out[1] = c1;
-    out[2] = c2;
-    out[3] = c3;
-}
-
 void rocke_b_philox_counter_add(rocke_ir_builder_t* b,
                                 rocke_value_t* base_lo,
                                 rocke_value_t* base_hi,

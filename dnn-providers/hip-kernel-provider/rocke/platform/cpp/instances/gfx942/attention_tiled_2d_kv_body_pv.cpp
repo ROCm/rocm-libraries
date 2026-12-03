@@ -73,7 +73,7 @@ static rocke_value_t* lane_col32_of(rocke_gfx942_attn2d_build_ctx_t* ctx)
     return rocke_b_mod(B, ctx->lane, rocke_b_const_i32(B, 32));
 }
 
-/* Python _pv_a_operand_key: the key, within its 16-key PV K step, of slot
+/* Python pv_a_operand_key: the key, within its 16-key PV K step, of slot
  * `slot` of this lane's PV A operand (the dropout slot_key of the 16x16 body). */
 static rocke_value_t* pv_a_key(void* user, int slot)
 {
@@ -84,21 +84,6 @@ static rocke_value_t* pv_a_key(void* user, int slot)
         return key0;
     rocke_value_t* off = rocke_b_const_i32(B, slot);
     return rocke_b_add(B, key0, off);
-}
-
-/* Python _drop_a: zero the dropped elements of one 16x16x16 PV A operand. */
-static rocke_value_t*
-    drop_a(rocke_gfx942_attn2d_build_ctx_t* ctx, rocke_value_t* a_vec, rocke_value_t* const* keep)
-{
-    rocke_value_t* zero_f32 = rocke_b_const_f32(B, 0.0);
-    rocke_value_t* zero = rocke_b_cast_f32_to(B, zero_f32, DT);
-    rocke_value_t* comps[4];
-    for(int e = 0; e < 4; ++e)
-    {
-        rocke_value_t* elem = rocke_b_vec_extract(B, a_vec, e);
-        comps[e] = rocke_b_select(B, keep[e], elem, zero);
-    }
-    return rocke_b_vec_pack(B, comps, 4, DT);
 }
 
 static bool dtype_is(const rocke_type_t* dt, const char* nm)
@@ -697,7 +682,7 @@ void rocke_gfx942_attn2d_emit_pv_bucket(rocke_gfx942_attn2d_build_ctx_t* ctx,
                         A_p = rocke_b_smem_load_vN(B, ctx->P_lds, pidx, 2, DT, 4);
                     }
                     if(has_drop_keep)
-                        A_p = drop_a(ctx, A_p, drop_keep[k][atom]);
+                        A_p = rocke_dropout_select_vec(B, A_p, drop_keep[k][atom], 4, DT);
                     acc_per_atom[atom] = mfma_16x16x16(ctx, A_p, B_v, acc_per_atom[atom]);
                 }
             }

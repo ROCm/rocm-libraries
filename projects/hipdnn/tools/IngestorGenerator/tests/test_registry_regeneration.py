@@ -26,6 +26,7 @@ import yaml
 from codegen import prior_ids
 from codegen.config_loader import load_config
 from codegen.generator import IngestorGenerator, resolve_ids
+from tests.helpers import MANIFESTLESS_BUNDLES, is_satellite
 
 _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT / "tools"))
@@ -90,7 +91,7 @@ def _engine_ids_from(config, shipped_dir: Path) -> list[Path]:
     """A satellite bundle holds only its KDP (generator README, "More than one bundle
     for one engine"), so its engine ids come from the engine's other installed
     bundles; a home holds its UED and needs none."""
-    if any(shipped_dir.glob("*.ued.json")):
+    if not is_satellite(config.authored_subpath):
         return []
     return prior_ids.discover_siblings(
         shipped_dir.parent, config.engine.name, shipped_dir
@@ -368,6 +369,28 @@ def test_g2_the_shipped_catalog_is_generated_from_the_selection(
     others = sorted(p.name for p in descriptors.glob("*.json") if p != kdp)
     assert others == sorted(p.name for p in shipped_dir.glob("*.json"))
     for name in others:
+        if (descriptors / name).read_text(encoding="utf-8") != (
+            shipped_dir / name
+        ).read_text(encoding="utf-8"):
+            pytest.fail(f"{name}: text differs from the shipped {shipped_dir / name}")
+
+
+@pytest.mark.parametrize("bundle", MANIFESTLESS_BUNDLES)
+def test_g2_a_manifestless_bundle_regenerates_its_shipped_descriptors(tmp_path, bundle):
+    """A bundle without an engine manifest has no registry for g1/g3 to enumerate, but
+    its shipped descriptors are still the generator's output from its config, byte for
+    byte with the shipped ids reused."""
+    config = load_config(_ROOT / "configs" / f"{bundle}.yaml")
+    shipped_dir = _DESCRIPTORS / config.authored_subpath
+    IngestorGenerator(_ROOT / "templates").render(
+        config,
+        tmp_path,
+        resolution=resolve_ids(config, tmp_path, ids_from=shipped_dir),
+    )
+    descriptors = tmp_path / config.descriptor_dir
+    names = sorted(p.name for p in shipped_dir.glob("*.json"))
+    assert sorted(p.name for p in descriptors.glob("*.json")) == names
+    for name in names:
         if (descriptors / name).read_text(encoding="utf-8") != (
             shipped_dir / name
         ).read_text(encoding="utf-8"):

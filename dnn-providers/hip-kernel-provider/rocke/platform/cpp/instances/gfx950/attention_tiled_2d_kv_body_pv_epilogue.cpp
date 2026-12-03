@@ -81,7 +81,7 @@ static rocke_value_t* rocke__attn2d_mfma_16x16x32(rocke_ir_builder_t* b,
 
 #define MFMA_N_CONST 16 /* Python module constant MFMA_N = 16 */
 
-/* Python _pv_a_operand_key: the key, within its PV K step, of slot `slot` of
+/* Python pv_a_operand_key: the key, within its PV K step, of slot `slot` of
  * this lane's PV A operand (the dropout slot_key of the 16x16 body). */
 static rocke_value_t* pv_a_key(void* user, int slot)
 {
@@ -93,25 +93,6 @@ static rocke_value_t* pv_a_key(void* user, int slot)
         return key0;
     rocke_value_t* off = rocke_b_const_i32(b, slot);
     return rocke_b_add(b, key0, off);
-}
-
-/* Python _drop_a: zero the dropped elements of one PV A operand. */
-static rocke_value_t* drop_a(rocke_gfx950_attn2d_build_ctx_t* ctx,
-                             rocke_value_t* a_vec,
-                             rocke_value_t* const* keep,
-                             int n,
-                             const rocke_type_t* dtype)
-{
-    rocke_ir_builder_t* b = ctx->b;
-    rocke_value_t* zero_f32 = rocke_b_const_f32(b, 0.0);
-    rocke_value_t* zero = rocke_b_cast_f32_to(b, zero_f32, dtype);
-    rocke_value_t* comps[8];
-    for(int e = 0; e < n; ++e)
-    {
-        rocke_value_t* elem = rocke_b_vec_extract(b, a_vec, e);
-        comps[e] = rocke_b_select(b, keep[e], elem, zero);
-    }
-    return rocke_b_vec_pack(b, comps, n, dtype);
 }
 
 /* ============================================================ *
@@ -597,7 +578,8 @@ void rocke_gfx950_attn2d_emit_pv_bucket(rocke_gfx950_attn2d_build_ctx_t* ctx,
                                 A_p = rocke_b_smem_load_vN(b, ctx->P_lds, pidx, 2, dtype, 8);
                             }
                             if(has_drop_keep)
-                                A_p = drop_a(ctx, A_p, drop_keep[k][atom], 8, dtype);
+                                A_p = rocke_dropout_select_vec(
+                                    b, A_p, drop_keep[k][atom], 8, dtype);
                             acc_per_atom[atom] = rocke__attn2d_mfma_16x16x32(
                                 b, dtype, A_p, B_v, acc_per_atom[atom]);
                         }
@@ -655,7 +637,7 @@ void rocke_gfx950_attn2d_emit_pv_bucket(rocke_gfx950_attn2d_build_ctx_t* ctx,
                             A_p = rocke_b_smem_load_vN(b, ctx->P_lds, pidx, 2, dtype, 4);
                         }
                         if(has_drop_keep)
-                            A_p = drop_a(ctx, A_p, drop_keep[k][atom], 4, dtype);
+                            A_p = rocke_dropout_select_vec(b, A_p, drop_keep[k][atom], 4, dtype);
                         acc_per_atom[atom]
                             = rocke__attn2d_mfma_16x16x16(b, dtype, A_p, B_v, acc_per_atom[atom]);
                     }
@@ -801,17 +783,11 @@ rocke_kernel_def_t* rocke_gfx950_attn2d_emit_epilogue(rocke_gfx950_attn2d_build_
      * ALL rcps first (list comp), THEN all fcmps -- two loops. */
     for(r = 0; r < ctx->SOFTMAX_STATE_SLOTS; ++r)
         ctx->rcp_l[r] = rocke_b_rcp(b, ctx->l_final[r]);
-    if(ctx->spec->dropout)
-    {
-        /* 1 / (1 - p) folded into 1 / l; LSE keeps the pre-dropout l. */
-        for(r = 0; r < ctx->SOFTMAX_STATE_SLOTS; ++r)
-            ctx->rcp_l[r] = rocke_b_fmul(b, ctx->rcp_l[r], ctx->drop.scale);
-    }
-    if(ctx->spec->dropout_mask)
-    {
-        for(r = 0; r < ctx->SOFTMAX_STATE_SLOTS; ++r)
-            ctx->rcp_l[r] = rocke_b_fmul(b, ctx->rcp_l[r], ctx->dmask.scale);
-    }
+    for(r = 0; r < ctx->SOFTMAX_STATE_SLOTS; ++r)
+        ctx->rcp_l[r] = rocke_fold_dropout_scale(b,
+                                                 ctx->rcp_l[r],
+                                                 ctx->spec->dropout ? &ctx->drop : NULL,
+                                                 ctx->spec->dropout_mask ? &ctx->dmask : NULL);
     for(r = 0; r < ctx->SOFTMAX_STATE_SLOTS; ++r)
         ctx->l_zero[r] = rocke_b_fcmp(b, "oeq", ctx->l_final[r], ctx->zero_f);
 
@@ -861,10 +837,10 @@ rocke_kernel_def_t* rocke_gfx950_attn2d_emit_epilogue(rocke_gfx950_attn2d_build_
                 return NULL;
 
             inv_l_t = rocke_b_rcp(b, ctx->l_final[0]);
-            if(ctx->spec->dropout)
-                inv_l_t = rocke_b_fmul(b, inv_l_t, ctx->drop.scale);
-            if(ctx->spec->dropout_mask)
-                inv_l_t = rocke_b_fmul(b, inv_l_t, ctx->dmask.scale);
+            inv_l_t = rocke_fold_dropout_scale(b,
+                                               inv_l_t,
+                                               ctx->spec->dropout ? &ctx->drop : NULL,
+                                               ctx->spec->dropout_mask ? &ctx->dmask : NULL);
             l_zero_t = rocke_b_fcmp(b, "oeq", ctx->l_final[0], ctx->zero_f);
             if(ctx->spec->emit_lse)
             {

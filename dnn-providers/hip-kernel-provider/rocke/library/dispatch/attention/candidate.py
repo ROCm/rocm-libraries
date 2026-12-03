@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Callable, Mapping, Optional
 
+from kernels.common._attention_dropout import DROPOUT_ROUND_FORMS
 from kernels.common.attention_unified import (
     supports_native_unified_attention_coverage,
     unified_lse_path_gate,
@@ -77,13 +78,13 @@ _NO_DROPOUT_CODEPATHS = frozenset({("gfx950", "wide32"), ("gfx942", "wide32x8")}
 
 def _tuning_features(variant: AttentionGeometryVariant) -> frozenset:
     """The features one unified geometry serves; the gfx942 4-warp GQA builder
-    refuses LSE (see _GFX942_4WARP_LSE_REFUSAL)."""
+    refuses LSE and dropout (see _GFX942_4WARP_LSE_REFUSAL)."""
     if variant.builder_kind == "gfx942_4warp_gqa":
         return ATTENTION_FEATURES
     features = ATTENTION_FEATURES | {"lse"}
     if (
         variant.path == "2d"
-        and variant.arch in ("gfx942", "gfx950")
+        and variant.arch in DROPOUT_ROUND_FORMS
         and (variant.arch, variant.codepath) not in _NO_DROPOUT_CODEPATHS
     ):
         features |= DROPOUT_FEATURES

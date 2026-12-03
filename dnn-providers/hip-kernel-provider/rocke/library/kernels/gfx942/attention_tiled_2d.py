@@ -39,18 +39,19 @@ import os
 from typing import ClassVar, Optional, Tuple
 
 from kernels.common._attention_dropout import (
-    apply_dropout_mask_tile,
-    apply_dropout_tile,
+    apply_tiled_dropout,
     declare_dropout_mask_params,
     declare_dropout_params,
     dropout_form,
-    dropout_keep_run,
     dropout_mask_mul,
-    dropout_mask_row,
-    dropout_query_counter,
-    dropout_row_coords,
-    dropout_tile_counter,
+    dropout_select_vec,
+    fold_dropout_scale,
     load_dropout_mask_slots,
+    pv_a_keep_flags,
+    pv_a_operand_key,
+    pv_a_operand_row,
+    tiled_dropout_counters,
+    tiled_dropout_mask_rows,
 )
 from kernels.common._fmha_common import check_head_counts, gqa_ratio
 from kernels.common._lse_store import lse_row_has_mass, lse_store
@@ -162,21 +163,6 @@ def _mfma_32x32_c_col(b, lane, n_tile32: int = 0):
     if n_tile32 == 0:
         return col
     return b.add(b.const_i32(n_tile32 * 32), col)
-
-
-def _pv_a_operand_row(b, lane_col, atom: int):
-    """In-warp P row of a lane's 16x16x16 PV A operand in atom ``atom``.
-
-    Module level so the host test of the dropout counter map uses the kernel's
-    own lane-to-element map.
-    """
-    return b.add(b.const_i32(atom * 16), lane_col)
-
-
-def _pv_a_operand_key(b, lane_rg, slot: int):
-    """Key, within its 16-key PV K step, of slot ``slot`` of a lane's A operand."""
-    key0 = b.mul(lane_rg, b.const_i32(4))
-    return key0 if slot == 0 else b.add(key0, b.const_i32(slot))
 
 
 # Backwards-compatible aliases. The 3D tiled kernel currently imports these
@@ -1637,9 +1623,7 @@ def build_unified_attention_2d_tiled(
         else None
     )
     if spec.dropout:
-        drop = declare_dropout_params(b)
-        drop_max_sq = b.param("dropout_max_seqlen_q", I32)
-        drop_max_sk = b.param("dropout_max_seqlen_k", I32)
+        drop = declare_dropout_params(b, arch="gfx942", extents=True)
     else:
         drop = None
     dmask = declare_dropout_mask_params(b) if spec.dropout_mask else None
@@ -2366,36 +2350,26 @@ def build_unified_attention_2d_tiled(
         return _in_warp_row(r)
 
     def _pv_a_row(atom: int) -> Value:
-        return _pv_a_operand_row(b, lane_col, atom)
+        return pv_a_operand_row(b, lane_col, atom)
 
     def _pv_a_key(slot: int) -> Value:
-        return _pv_a_operand_key(b, lane_rg, slot)
+        return pv_a_operand_key(b, lane_rg, PV_K_STEP, slot)
 
-    coords = dict(nqk=NQK, kv_head_idx=kv_head_idx, qb_start_pos=qb_start_pos)
+    coords = dict(
+        wave_row_base=wave_row_base,
+        nqk=NQK,
+        kv_head_idx=kv_head_idx,
+        qb_start_pos=qb_start_pos,
+    )
     drop_rows = []
     if drop is not None:
-        # Mask row counters, once per CTA, for the rows this lane masks: one
-        # per PV A atom, or the transposed 32x32x8 body's S^T column.
         if USE_MFMA_32X32:
             drop_in_warp = [_mfma_32x32_c_col(b, lane, 0)]
         else:
             drop_in_warp = [_pv_a_row(atom) for atom in range(M_ATOMS_PER_WARP)]
-        for in_warp in drop_in_warp:
-            row_head, row_query = dropout_row_coords(
-                b, b.add(wave_row_base, in_warp), **coords
-            )
-            drop_rows.append(
-                dropout_query_counter(
-                    b,
-                    drop,
-                    batch=seq_idx,
-                    head=row_head,
-                    query=row_query,
-                    num_heads=num_qh_p,
-                    seqlen_q=drop_max_sq,
-                    seqlen_kv=drop_max_sk,
-                )
-            )
+        drop_rows = tiled_dropout_counters(
+            b, drop, drop_in_warp, batch=seq_idx, num_heads=num_qh_p, **coords
+        )
 
     dmask_rows = []
     if dmask is not None:
@@ -2407,20 +2381,9 @@ def build_unified_attention_2d_tiled(
             dmask_in_warp = [_mfma_32x32_c_col(b, lane, 0)]
         else:
             dmask_in_warp = [_in_warp_row(reg) for reg in range(REGS_PER_LANE)]
-        for in_warp in dmask_in_warp:
-            row_head, row_query = dropout_row_coords(
-                b, b.add(wave_row_base, in_warp), **coords
-            )
-            dmask_rows.append(
-                dropout_mask_row(
-                    b,
-                    dmask,
-                    batch=seq_idx,
-                    head=row_head,
-                    query=row_query,
-                    seqlen_q=cur_batch_q_len,
-                )
-            )
+        dmask_rows = tiled_dropout_mask_rows(
+            b, dmask, dmask_in_warp, batch=seq_idx, seqlen_q=cur_batch_q_len, **coords
+        )
 
     def _bit2(v: Value, bit: int) -> Value:
         return b.land(b.lshr(v, b.const_i32(bit)), b.const_i32(1))
@@ -4746,40 +4709,20 @@ def build_unified_attention_2d_tiled(
                             )
                             PT32_groups[group_idx][n][reg] = p_t
                             st_l_local = b.fadd(st_l_local, p_t)
-                if drop is not None:
-                    # After the row sum: l stays pre-dropout. S^T slot ``reg``
-                    # of sub-tile n holds key n * 32 + C row of ``reg``.
-                    PT32_groups = [
-                        apply_dropout_tile(
-                            b,
-                            drop,
-                            drop_rows[0],
-                            p_group,
-                            tile_key0=group_tile_off,
-                            slot_key=lambda slot: _mfma_32x32_c_row(b, lane, slot),
-                            sub_keys=32,
-                        )
-                        for p_group, (_regs, group_tile_off) in zip(
-                            PT32_groups, st_groups
-                        )
-                    ]
-                if dmask is not None:
-                    # As the dropout above. Keys past the sequence's KV length
-                    # hold P = 0 and are not read.
-                    PT32_groups = [
-                        apply_dropout_mask_tile(
-                            b,
-                            dmask_rows[0],
-                            p_group,
-                            tile_key0=group_tile_off,
-                            slot_key=lambda slot: _mfma_32x32_c_row(b, lane, slot),
-                            sub_keys=32,
-                            seqlen_kv=seq_len,
-                        )
-                        for p_group, (_regs, group_tile_off) in zip(
-                            PT32_groups, st_groups
-                        )
-                    ]
+                # After the row sum: l stays pre-dropout. S^T slot ``reg`` of
+                # sub-tile n holds key n * 32 + C row of ``reg``.
+                PT32_groups = apply_tiled_dropout(
+                    b,
+                    drop,
+                    dmask,
+                    drop_rows,
+                    dmask_rows,
+                    PT32_groups,
+                    [group_tile_off for _regs, group_tile_off in st_groups],
+                    slot_key=lambda slot: _mfma_32x32_c_row(b, lane, slot),
+                    sub_keys=32,
+                    seqlen_kv=seq_len,
+                )
                 PT32_n = PT32_groups[0]
                 if GROUPED_KV2:
                     PT32_n_g1 = PT32_groups[1]
@@ -5527,34 +5470,24 @@ def build_unified_attention_2d_tiled(
                         B_v32 = b.vec_concat(B32_r0, B32_r1)
                         acc32 = _mfma_32x32x16(b, dtype, A_p32, B_v32, acc32)
                     new_acc[n] = acc32
-        # Dropout keep flags of each (k, atom) A operand, drawn once per KV tile
-        # and shared by the N tiles.
-        drop_keep = {}
-        if drop is not None and not USE_MFMA_32X32:
-            for atom in range(M_ATOMS_PER_WARP):
-                tile_ctr = dropout_tile_counter(b, drop_rows[atom], tile_off, _pv_a_key)
-                for k in range(PV_K_ITERS):
-                    drop_keep[k, atom] = dropout_keep_run(
-                        b,
-                        drop,
-                        tile_ctr,
-                        nsub=k,
-                        g=0,
-                        slot_key=_pv_a_key,
-                        sub_keys=PV_K_STEP,
-                    )
+        drop_keep = (
+            pv_a_keep_flags(
+                b,
+                drop,
+                drop_rows,
+                tile_key0=tile_off,
+                slot_key=_pv_a_key,
+                k_iters=PV_K_ITERS,
+                pv_k_step=PV_K_STEP,
+            )
+            if drop is not None and not USE_MFMA_32X32
+            else {}
+        )
 
         def _drop_a(a_vec: Value, k: int, atom: int) -> Value:
             if not drop_keep:
                 return a_vec
-            zero = b.cast_f32_to(b.const_f32(0.0), dtype)
-            return b.vec_pack(
-                [
-                    b.select(f, b.vec_extract(a_vec, e), zero)
-                    for e, f in enumerate(drop_keep[k, atom])
-                ],
-                dtype,
-            )
+            return dropout_select_vec(b, a_vec, drop_keep[k, atom], dtype)
 
         for n in range(0 if USE_MFMA_32X32 else PV_N_TILES):
             # Per-atom: scale the inherited acc by per-row alpha, then add P @ V.
@@ -5811,11 +5744,7 @@ def build_unified_attention_2d_tiled(
     # Per-row reciprocal of L (computed once, reused across stripes). Only an
     # exact-zero L marks a keyless row (stored as 0); a NaN L stays NaN in O.
     rcp_l = [b.rcp(l_final[r]) for r in range(SOFTMAX_STATE_SLOTS)]
-    if drop is not None:
-        # 1 / (1 - p) folded into 1 / l; LSE keeps the pre-dropout l.
-        rcp_l = [b.fmul(r, drop.scale) for r in rcp_l]
-    if dmask is not None:
-        rcp_l = [b.fmul(r, dmask.scale) for r in rcp_l]
+    rcp_l = [fold_dropout_scale(b, r, drop, dmask) for r in rcp_l]
     l_zero = [b.fcmp("oeq", l_final[r], zero_f) for r in range(SOFTMAX_STATE_SLOTS)]
 
     def _store_row_lse(row: Value, slot: int, writer: Value) -> None:
@@ -5875,10 +5804,7 @@ def build_unified_attention_2d_tiled(
                 dim=b.const_i32(0),
             )
             inv_l_t = b.rcp(l_final[0])
-            if drop is not None:
-                inv_l_t = b.fmul(inv_l_t, drop.scale)
-            if dmask is not None:
-                inv_l_t = b.fmul(inv_l_t, dmask.scale)
+            inv_l_t = fold_dropout_scale(b, inv_l_t, drop, dmask)
             l_zero_t = b.fcmp("oeq", l_final[0], zero_f)
             if spec.emit_lse:
                 # One query row per lane (lane % 32); lanes l and l^32 hold the

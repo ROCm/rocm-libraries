@@ -120,20 +120,11 @@ def philox4x32_10(
 ) -> Tuple[Value, Value, Value, Value]:
     """Philox4x32-10 of counter words ``c0..c3`` and key words ``k0, k1`` (all i32 as u32).
 
-    Bit-exact against ``rocke.numeric.philox_dropout.philox4x32_10``.
+    A :class:`PhiloxCall`, so a known-answer test of this covers the kernels'
+    rounds. Bit-exact against ``rocke.numeric.philox_dropout.philox4x32_10``.
     """
-    for _ in range(PHILOX_ROUNDS):
-        hi0, lo0 = _mulhilo32(b, c0, PHILOX_M0)
-        hi1, lo1 = _mulhilo32(b, c2, PHILOX_M1)
-        c0, c1, c2, c3 = (
-            b.xor(b.xor(hi1, c1), k0),
-            lo1,
-            b.xor(b.xor(hi0, c3), k1),
-            lo0,
-        )
-        k0 = add_u32_wrap(b, k0, _u32_const(b, PHILOX_W0))
-        k1 = add_u32_wrap(b, k1, _u32_const(b, PHILOX_W1))
-    return c0, c1, c2, c3
+    call = PhiloxCall(b, seed_lo=k0, seed_hi=k1, ctr_lo=c0, ctr_hi=c1, ctr2=c2, ctr3=c3)
+    return call.finish()
 
 
 def philox_counter_add(
@@ -150,27 +141,37 @@ def philox_counter_add(
 
 
 class PhiloxCall:
-    """One Philox4x32-10 call of the counter ``(ctr_lo, ctr_hi, 0, 0)``, emitted a
-    round at a time.
+    """One Philox4x32-10 call of the counter ``(ctr_lo, ctr_hi, ctr2, ctr3)``,
+    emitted a round at a time.
 
     A body can spread a tile's calls over its MFMA sequence (``step``) and take
-    the words once all rounds are emitted (``finish``); the result equals
-    :func:`philox4x32_10` of the counter ``(ctr_lo, ctr_hi, 0, 0)``.
+    the words once all rounds are emitted (``finish``).
 
     ``xor3`` (targets with ``v_bitop3_b32``): each round's two ``hi ^ c ^ k``
     become one ``v_bitop3_b32`` (LLVM forms none from the xor pair). ``mad64``:
     each product's two halves come from one u64 product (one ``v_mad_u64_u32``).
-    Counter words 2 and 3 start at zero, and the round-0 products of word 2 stay
-    zero: those words are tracked here so no multiply or xor is emitted for them.
+    Counter words 2 and 3 default to a known zero (the dropout counters), and the
+    round-0 products of a zero word 2 stay zero: such words are tracked here so
+    no multiply or xor is emitted for them.
     """
 
     def __init__(
-        self, b: IRBuilder, *, seed_lo, seed_hi, ctr_lo, ctr_hi, xor3=False, mad64=False
+        self,
+        b: IRBuilder,
+        *,
+        seed_lo,
+        seed_hi,
+        ctr_lo,
+        ctr_hi,
+        ctr2=None,
+        ctr3=None,
+        xor3=False,
+        mad64=False,
     ):
         self.b = b
         self.xor3 = xor3
         self.mad64 = mad64
-        self.c = (ctr_lo, ctr_hi, None, None)  # None = known zero
+        self.c = (ctr_lo, ctr_hi, ctr2, ctr3)  # None = known zero
         self.k = (seed_lo, seed_hi)
         self.rounds = 0
 

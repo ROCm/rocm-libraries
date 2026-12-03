@@ -197,27 +197,23 @@ def test_all_three_are_empty_when_both_gates_decline(arch, feature):
 
 
 @pytest.mark.parametrize("arch", ARCHES)
-def test_seeded_dropout_reaches_only_dropout_specs(arch):
-    """Dropout off and on are distinct kernels: every combo a seeded dropout
-    request reaches builds the dropout one."""
-    req = replace(_ADMITTED[arch], dropout=seeded_dropout())
+@pytest.mark.parametrize(
+    "group,flag,other",
+    [
+        (seeded_dropout, "dropout", "dropout_mask"),
+        (explicit_dropout, "dropout_mask", "dropout"),
+    ],
+    ids=["seeded", "mask"],
+)
+def test_dropout_reaches_only_its_own_specs(arch, group, flag, other):
+    """Dropout off, Philox and explicit mask are distinct kernels: every combo
+    a dropout request reaches builds the kernel of its own form."""
+    req = replace(_ADMITTED[arch], dropout=group())
     combos = registered_sdpa_combos(req)
     assert combos
     for _, spec in combos:
-        assert spec.kernel_spec.dropout, spec
-    assert len(dispatch_sdpa_all(req)) == len(combos)
-
-
-@pytest.mark.parametrize("arch", ARCHES)
-def test_explicit_dropout_mask_reaches_only_dropout_mask_specs(arch):
-    """An explicit mask builds the mask kernel, never the Philox one or the
-    kernel without dropout."""
-    req = replace(_ADMITTED[arch], dropout=explicit_dropout())
-    combos = registered_sdpa_combos(req)
-    assert combos
-    for _, spec in combos:
-        assert spec.kernel_spec.dropout_mask, spec
-        assert not spec.kernel_spec.dropout, spec
+        assert getattr(spec.kernel_spec, flag), spec
+        assert not getattr(spec.kernel_spec, other), spec
     assert len(dispatch_sdpa_all(req)) == len(combos)
 
 

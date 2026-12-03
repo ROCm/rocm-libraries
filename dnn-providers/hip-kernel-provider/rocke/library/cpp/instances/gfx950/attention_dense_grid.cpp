@@ -98,7 +98,7 @@ void Grid::declare_params()
     if(KVS > 1)
         workspace = segment_params(b);
     if(spec.dropout)
-        rocke_declare_dropout_params(b, true, true, &drop);
+        rocke_declare_dropout_params(b, "gfx950", false, &drop);
     if(spec.dropout_mask)
         rocke_declare_dropout_mask_params(b, &dmask);
 }
@@ -333,10 +333,8 @@ void Grid::epilogue(V m, V l, Acc& o_acc, const Packs& p_prev)
         denom = DENSE_OP(select, positive, l, DENSE_OP(const_f32, 1.0));
     }
     V rcp_l = DENSE_OP(rcp, denom);
-    if(spec.dropout)
-        rcp_l = DENSE_OP(fmul, rcp_l, drop.scale);
-    if(spec.dropout_mask)
-        rcp_l = DENSE_OP(fmul, rcp_l, dmask.scale);
+    rcp_l = rocke_fold_dropout_scale(
+        b, rcp_l, spec.dropout ? &drop : nullptr, spec.dropout_mask ? &dmask : nullptr);
     if(EMPTY_ROWS && !runtime_shape)
         rcp_l = DENSE_OP(select,
                          DENSE_OP(fcmp, "ogt", m, DENSE_OP(const_f32, -0x1p33)),

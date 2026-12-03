@@ -18,31 +18,11 @@
 #include "rocke/ir.h"
 #include "rocke/ir_internal.h" /* rocke_i_set_err */
 
-/* _ROUND_FORMS: (xor3, mad64) per arch, as its attention kernels draw them. */
-static bool dump_round_forms(const char* arch, bool* xor3, bool* mad64)
-{
-    if(arch == NULL)
-        return false;
-    if(strcmp(arch, "gfx942") == 0)
-    {
-        *xor3 = false;
-        *mad64 = false;
-        return true;
-    }
-    if(strcmp(arch, "gfx950") == 0)
-    {
-        *xor3 = true;
-        *mad64 = true;
-        return true;
-    }
-    return false;
-}
-
 bool rocke_attention_dropout_dump_is_valid_arch(const char* arch, char* reason, size_t reason_cap)
 {
     bool xor3;
     bool mad64;
-    if(dump_round_forms(arch, &xor3, &mad64))
+    if(rocke_dropout_round_forms(arch, &xor3, &mad64))
         return true;
     if(reason && reason_cap > 0)
         snprintf(reason,
@@ -56,8 +36,6 @@ rocke_kernel_def_t* rocke_build_attention_dropout_dump(
     rocke_ir_builder_t* b, const rocke_attention_dropout_dump_spec_t* spec, const char* arch)
 {
     char reason[256];
-    bool xor3 = false;
-    bool mad64 = false;
     if(b == NULL)
         return NULL;
     if(spec == NULL)
@@ -85,7 +63,6 @@ rocke_kernel_def_t* rocke_build_attention_dropout_dump(
     int block_log2 = 0;
     while((1 << block_log2) < block_threads)
         ++block_log2;
-    dump_round_forms(arch, &xor3, &mad64);
     rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", block_threads);
 
     rocke_param_opts_t wo;
@@ -97,7 +74,7 @@ rocke_kernel_def_t* rocke_build_attention_dropout_dump(
     rocke_value_t* dump
         = rocke_b_param(b, "rng_dump", rocke_ptr_type(b, rocke_f32(), "global"), &wo);
     rocke_dropout_state_t st;
-    rocke_declare_dropout_params(b, xor3, mad64, &st);
+    rocke_declare_dropout_params(b, arch, false, &st);
     rocke_value_t* seqlen_kv = rocke_b_param(b, "seqlen_kv", rocke_i32(), NULL);
 
     rocke_value_t* bid = rocke_b_block_id_x(b);
@@ -142,7 +119,7 @@ rocke_kernel_def_t* rocke_build_attention_dropout_dump(
             rocke_value_t* c_hi;
             rocke_b_philox_counter_add(b, row_ctr[0], row_ctr[1], call, &c_lo, &c_hi);
             rocke_value_t* words[4];
-            rocke_b_dropout_words(b, st.seed_lo, st.seed_hi, c_lo, c_hi, xor3, mad64, words);
+            rocke_b_dropout_words(b, st.seed_lo, st.seed_hi, c_lo, c_hi, st.xor3, st.mad64, words);
             rocke_value_t* kpc = rocke_b_const_i32(b, ROCKE_DROPOUT_KEYS_PER_CALL);
             rocke_value_t* key0 = rocke_b_mul(b, call, kpc);
             for(int w = 0; w < 4; ++w)

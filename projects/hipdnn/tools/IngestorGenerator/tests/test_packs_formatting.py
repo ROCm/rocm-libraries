@@ -25,13 +25,19 @@ import pytest
 from codegen.config_loader import load_config
 from codegen.generator import IngestorGenerator
 from codegen.models import IngestorConfig
-from tests.helpers import make_engine, make_minimal_config, shipped_bundles
+from tests.helpers import (
+    MANIFESTLESS_BUNDLES,
+    is_satellite,
+    make_engine,
+    make_minimal_config,
+    shipped_bundles,
+)
 
 _ROOT = Path(__file__).resolve().parents[1]
 _REPO_ROOT = Path(__file__).resolve().parents[5]
 _PROVIDER = _REPO_ROOT / "dnn-providers" / "hip-kernel-provider"
 _LIVE_PACKS_DIR = _PROVIDER / "src/tests/engines/kernel_ingestor_engine/packs"
-_BUNDLES = shipped_bundles()
+_BUNDLES = shipped_bundles() + MANIFESTLESS_BUNDLES
 # Config stems under configs/.
 _SHIPPED_CONFIGS = (
     "axes_example",
@@ -59,26 +65,19 @@ def _render_shipped_packs_file(stem: str, out: Path) -> Path:
     return _render_packs_file(load_config(_ROOT / "configs" / f"{stem}.yaml"), out)
 
 
-_DESCRIPTORS = _PROVIDER / "src/engines/kernel_ingestor_engine/descriptors"
-
 #: One name array of a census test: ``constexpr std::array<const char*, N> <NAME> = {...};``.
 _NAME_ARRAY = re.compile(
     r"constexpr std::array<const char\*, (\d+)> (\w+_NAMES) = \{\n(.*?)\n\};", re.S
 )
 
 
-def _is_satellite(config: IngestorConfig) -> bool:
-    """A satellite bundle's installed directory holds only its KDP, no UED (generator
-    README, "More than one bundle for one engine")."""
-    installed = _DESCRIPTORS / config.authored_subpath
-    return installed.is_dir() and not any(installed.glob("*.ued.json"))
-
-
 def _satellites_of(home: IngestorConfig) -> list:
     """The shipped satellite bundles of ``home``'s engine."""
     configs = [load_config(_ROOT / "configs" / f"{b}.yaml") for b in _BUNDLES]
     return [
-        c for c in configs if c.engine.name == home.engine.name and _is_satellite(c)
+        c
+        for c in configs
+        if c.engine.name == home.engine.name and is_satellite(c.authored_subpath)
     ]
 
 
@@ -120,7 +119,7 @@ def test_census_test_regenerates_the_live_file(tmp_path, bundle):
     live = _LIVE_PACKS_DIR / rendered.name
     assert live.is_file(), f"{rendered.name} is not committed in {_LIVE_PACKS_DIR}"
     live_text = live.read_text(encoding="utf-8")
-    if _is_satellite(config):
+    if is_satellite(config.authored_subpath):
         live_arrays = _name_arrays(live_text)
         for name, entries in _name_arrays(rendered.read_text(encoding="utf-8")).items():
             assert set(entries) <= set(live_arrays.get(name, [])), (name, live.name)

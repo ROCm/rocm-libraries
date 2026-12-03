@@ -509,26 +509,12 @@ TEST_P(TestAttentionDenseMatch, DeclinesAnOverrideShapeGraph)
     EXPECT_EQ(loggedDecline(arch(), spec).cause, "override_shape");
 }
 
+/// The pairing rules are TestAttentionDropout.cpp's; this checks the matcher applies them.
 TEST_P(TestAttentionDenseMatch, PairsACandidateOnlyWithAGraphOfItsDropoutForm)
 {
-    const auto plain = baseGraph();
-    const auto philox = withPhiloxDropout(baseGraph());
-    const auto mask = withMaskDropout(baseGraph());
-    const auto kernel = makeKernel(arch(), plain);
-    EXPECT_FALSE(matchesKernel(arch(), plain, withDropoutForm(kernel, DropoutForm::PHILOX)));
-    EXPECT_FALSE(matchesKernel(arch(), plain, withDropoutForm(kernel, DropoutForm::MASK)));
-    EXPECT_FALSE(matchesKernel(arch(), philox, kernel));
-    EXPECT_FALSE(matchesKernel(arch(), mask, kernel));
-    EXPECT_FALSE(matchesKernel(arch(), philox, withDropoutForm(kernel, DropoutForm::MASK)));
-    EXPECT_FALSE(matchesKernel(arch(), mask, withDropoutForm(kernel, DropoutForm::PHILOX)));
-
-    // rocKE builds no kernel with both forms, nor a field outside 0/1.
-    auto both = withDropoutForm(withDropoutForm(kernel, DropoutForm::PHILOX), DropoutForm::MASK);
-    EXPECT_FALSE(matchesKernel(arch(), philox, both));
-    auto malformed = kernel;
-    malformed.metadata[std::string("dropout")] = int64_t{2};
-    EXPECT_FALSE(matchesKernel(arch(), plain, malformed));
-    EXPECT_FALSE(matchesKernel(arch(), philox, malformed));
+    const auto kernel = makeKernel(arch(), baseGraph());
+    EXPECT_FALSE(matchesKernel(
+        arch(), withPhiloxDropout(baseGraph()), withDropoutForm(kernel, DropoutForm::MASK)));
 }
 
 /// Stats beside dropout is served exactly where stats is (gfx942); gfx950 declines the
@@ -565,7 +551,6 @@ TEST_P(TestAttentionDenseMatch, BindsTheDropoutDumpAndNeedsTheDumpOpInTheShard)
     const auto kernel = withDropoutForm(makeKernel(arch(), dumping), DropoutForm::PHILOX);
     EXPECT_FALSE(matchesKernel(arch(), dumping, kernel));
     EXPECT_TRUE(matchesKernel(arch(), dumping, withDropoutDumpPack(kernel)));
-    EXPECT_TRUE(matchesKernel(arch(), philox, kernel));
 }
 
 TEST_P(TestAttentionDenseMatch, DeclinesADropoutDumpWithoutDropout)

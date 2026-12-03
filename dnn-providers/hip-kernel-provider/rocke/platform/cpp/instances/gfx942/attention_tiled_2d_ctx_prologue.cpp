@@ -435,15 +435,9 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
             o.align_set = true;
             ctx->lse = rocke_b_param(b, "lse_ptr", ptr_f32, &o);
         }
-        /* Trailing dropout params and declared extents (Python: after lse_ptr).
-         * Off -> no param, ABI unchanged. Neither xor3 nor mad64, as the
-         * gfx942 dense kernel. */
+        /* Trailing dropout params and declared extents (Python: after lse_ptr). */
         if(spec->dropout)
-        {
-            rocke_declare_dropout_params(b, /*xor3=*/false, /*mad64=*/false, &ctx->drop);
-            ctx->drop_max_sq = rocke_b_param(b, "dropout_max_seqlen_q", rocke_i32(), NULL);
-            ctx->drop_max_sk = rocke_b_param(b, "dropout_max_seqlen_k", rocke_i32(), NULL);
-        }
+            rocke_declare_dropout_params(b, "gfx942", true, &ctx->drop);
         if(spec->dropout_mask)
             rocke_declare_dropout_mask_params(b, &ctx->dmask);
     }

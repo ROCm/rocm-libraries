@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <optional>
 #include <string>
@@ -15,6 +16,7 @@
 #include <tuple>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include <hipdnn_flatbuffers_sdk/data_objects/sdpa_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
@@ -22,6 +24,7 @@
 #include <hipdnn_plugin_sdk/PluginDeviceBuffers.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/RuntimePassByValue.hpp>
+#include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
 
@@ -74,6 +77,87 @@ struct AttentionDropout
     int64_t mask = NO_DROPOUT_TENSOR;
     int64_t scale = NO_DROPOUT_TENSOR;
 };
+
+/// The tokens a graph match binds for dropout, spelled per engine.
+struct DropoutTokenNames
+{
+    /// The DropoutForm, bound for every graph of an engine that serves dropout. Empty for an
+    /// engine that declines dropout, which binds none of these.
+    std::string_view form;
+    /// PHILOX: the probability's f32 bits and the seed and offset uids.
+    std::string_view probabilityBits;
+    std::string_view seed;
+    std::string_view offset;
+    /// MASK: the mask and scale uids.
+    std::string_view mask;
+    std::string_view scale;
+    /// The rng_dump's uid, or NO_DROPOUT_DUMP.
+    std::string_view dump;
+};
+
+/// Binds @p dropout and the graph's rng_dump under @p names: the form always, the other
+/// values only for the form that reads them.
+inline void bindDropoutTokens(hipdnn_plugin_sdk::ingestor::BoundTokens& bound,
+                              const DropoutTokenNames& names,
+                              const AttentionDropout& dropout,
+                              const data_objects::SdpaAttributes& attributes)
+{
+    bound[std::string(names.form)] = static_cast<int64_t>(dropout.form);
+    if(dropout.form == DropoutForm::PHILOX)
+    {
+        int32_t probabilityBits = 0;
+        static_assert(sizeof(probabilityBits) == sizeof(dropout.probability),
+                      "float must be 32-bit to round-trip");
+        std::memcpy(&probabilityBits, &dropout.probability, sizeof(dropout.probability));
+        bound[std::string(names.probabilityBits)] = static_cast<int64_t>(probabilityBits);
+        bound[std::string(names.seed)] = dropout.seed;
+        bound[std::string(names.offset)] = dropout.offset;
+    }
+    else if(dropout.form == DropoutForm::MASK)
+    {
+        bound[std::string(names.mask)] = dropout.mask;
+        bound[std::string(names.scale)] = dropout.scale;
+    }
+    bound[std::string(names.dump)] = attributes.rng_dump_tensor_uid().value_or(NO_DROPOUT_DUMP);
+}
+
+/**
+ * @brief Re-reads what bindDropoutTokens bound: the dropout and the rng_dump's uid.
+ *
+ * @p read is the engine's reader of one bound integer, which throws in the engine's words
+ * when the token is missing. A form token naming no DropoutForm throws under
+ * @p dispatchLabel.
+ */
+template <typename ReadToken>
+std::pair<AttentionDropout, int64_t> readDropoutTokens(const DropoutTokenNames& names,
+                                                       const ReadToken& read,
+                                                       std::string_view dispatchLabel)
+{
+    AttentionDropout dropout;
+    const int64_t form = read(names.form);
+    if(form == static_cast<int64_t>(DropoutForm::PHILOX))
+    {
+        dropout.form = DropoutForm::PHILOX;
+        const auto probabilityBits = static_cast<int32_t>(read(names.probabilityBits));
+        std::memcpy(&dropout.probability, &probabilityBits, sizeof(dropout.probability));
+        dropout.seed = read(names.seed);
+        dropout.offset = read(names.offset);
+    }
+    else if(form == static_cast<int64_t>(DropoutForm::MASK))
+    {
+        dropout.form = DropoutForm::MASK;
+        dropout.mask = read(names.mask);
+        dropout.scale = read(names.scale);
+    }
+    else if(form != static_cast<int64_t>(DropoutForm::NONE))
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+            std::string(dispatchLabel) + " dispatch reads bound token '" + std::string(names.form)
+                + "' = " + std::to_string(form) + ", which names no dropout form");
+    }
+    return {dropout, read(names.dump)};
+}
 
 /// The verdict on a graph's dropout fields: what they bind, or why the kernels cannot take
 /// them (each a wrong answer if it were ignored, so the graph declines).
@@ -382,6 +466,43 @@ inline std::optional<DropoutForm>
     return *mask ? DropoutForm::MASK : DropoutForm::NONE;
 }
 
+/// Appends @p form's dropout block to a kernel @p signature, each argument at its next
+/// aligned offset, in rocKE's order (`DROPOUT_PARAMS` and `DROPOUT_MASK_PARAMS` of
+/// kernels/common/_attention_dropout.py). An engine whose kernels take more dropout arguments
+/// appends them after.
+inline void
+    appendDropoutArguments(std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>& signature,
+                           DropoutForm form)
+{
+    constexpr auto PTR = static_cast<uint32_t>(sizeof(void*));
+    constexpr auto I32 = static_cast<uint32_t>(sizeof(int32_t));
+    constexpr auto I64 = static_cast<uint32_t>(sizeof(int64_t));
+    constexpr auto F32 = static_cast<uint32_t>(sizeof(float));
+    const auto append = [&signature](const char* kind, uint32_t size, const char* name) {
+        const uint32_t end = signature.back().offset + signature.back().size;
+        signature.push_back(hipdnn_plugin_sdk::ingestor::KernelArgument{
+            kind, size, (end + size - 1) / size * size, name});
+    };
+    if(form == DropoutForm::PHILOX)
+    {
+        append("global_buffer", PTR, "dropout_seed_ptr");
+        append("global_buffer", PTR, "dropout_offset_ptr");
+        append("by_value", I64, "dropout_seed");
+        append("by_value", I64, "dropout_offset");
+        append("by_value", I32, "dropout_threshold");
+        append("by_value", F32, "dropout_scale");
+    }
+    else if(form == DropoutForm::MASK)
+    {
+        append("global_buffer", PTR, "dropout_mask");
+        append("by_value", I64, "dropout_mask_stride_b");
+        append("by_value", I64, "dropout_mask_stride_h");
+        append("by_value", I64, "dropout_mask_stride_q");
+        append("global_buffer", PTR, "dropout_scale_ptr");
+        append("by_value", F32, "dropout_scale");
+    }
+}
+
 /// Throws HIPDNN_PLUGIN_STATUS_BAD_PARAM with @p text under @p prefix, the engine's error
 /// head (each engine words its own).
 [[noreturn]] inline void refuseDropout(std::string_view prefix, const std::string& text)
@@ -466,6 +587,21 @@ inline DropoutLaunch dropoutLaunchFor(const hipdnn_plugin_sdk::ingestor::MatchCo
     return launch;
 }
 
+/// A seed or offset value as the kernels take it, i64 (an INT32 one sign-extended), or
+/// nullopt for a value of any other type.
+inline std::optional<int64_t> widenPhiloxValue(const hipdnn_plugin_sdk::ScalarValue& value)
+{
+    if(const auto* wide = std::get_if<int64_t>(&value))
+    {
+        return *wide;
+    }
+    if(const auto* narrow = std::get_if<int32_t>(&value))
+    {
+        return static_cast<int64_t>(*narrow);
+    }
+    return std::nullopt;
+}
+
 /// The dropout block's kernel arguments, resolved at execute: device tensors by address with
 /// 0 in the value argument, host ones by value with a null pointer, which tells the kernel to
 /// take the value.
@@ -497,16 +633,10 @@ inline DropoutArguments resolveDropoutArguments(const AttentionDropout& dropout,
         return hipdnn_plugin_sdk::resolveScalarOperand(
             scalar.operand, deviceBuffers, numDeviceBuffers);
     };
-    // The kernels take a seed and offset as i64: an INT32 one is sign-extended.
     const auto philoxValue = [&](const DropoutScalar& scalar) -> int64_t {
-        const auto resolved = value(scalar);
-        if(const auto* wide = std::get_if<int64_t>(&resolved))
+        if(const auto widened = widenPhiloxValue(value(scalar)))
         {
-            return *wide;
-        }
-        if(const auto* narrow = std::get_if<int32_t>(&resolved))
-        {
-            return static_cast<int64_t>(*narrow);
+            return *widened;
         }
         refuseDropout(errorPrefix,
                       "a dropout seed or offset given by value must be INT64 or INT32");

@@ -2307,23 +2307,6 @@ class TestDenseDropoutNumericGfx942:
             tol=attention_tolerance("bf16"),
         )
 
-    @requires_gfx942_gpu
-    @pytest.mark.gpu
-    def test_paged_matches_contiguous(self):
-        shipped = _spec("bf16", 128, 8, 2, False, sq=512, kv_block_size=16)
-        paged = dataclasses.replace(shipped, dropout=True)
-        contiguous = dataclasses.replace(
-            paged, paged=False, block_size=0, num_kv_blocks=0, use_cfvst=False
-        )
-        check_paged(
-            run_attention_dense_torch,
-            paged,
-            contiguous,
-            form="mixed",
-            p=0.3,
-            tol=attention_tolerance("bf16"),
-        )
-
 
 class TestDenseDropoutMaskNumericGfx942:
     """Explicit-mask dropout on both grids against the reference."""
@@ -2352,23 +2335,29 @@ class TestDenseDropoutMaskNumericGfx942:
             tol=attention_tolerance("bf16"),
         )
 
-    @requires_gfx942_gpu
-    @pytest.mark.gpu
-    def test_paged_matches_contiguous(self):
-        shipped = _spec("bf16", 128, 8, 2, False, sq=512, kv_block_size=16)
-        paged = dataclasses.replace(shipped, dropout_mask=True)
-        contiguous = dataclasses.replace(
-            paged, paged=False, block_size=0, num_kv_blocks=0, use_cfvst=False
-        )
-        check_paged(
-            run_attention_dense_torch,
-            paged,
-            contiguous,
-            form="device",
-            p=0.3,
-            tol=attention_tolerance("bf16"),
-            explicit=True,
-        )
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "flag,form,explicit",
+    [("dropout", "mixed", False), ("dropout_mask", "device", True)],
+    ids=["philox", "mask"],
+)
+def test_dropout_paged_matches_contiguous(flag, form, explicit):
+    shipped = _spec("bf16", 128, 8, 2, False, sq=512, kv_block_size=16)
+    paged = dataclasses.replace(shipped, **{flag: True})
+    contiguous = dataclasses.replace(
+        paged, paged=False, block_size=0, num_kv_blocks=0, use_cfvst=False
+    )
+    check_paged(
+        run_attention_dense_torch,
+        paged,
+        contiguous,
+        form=form,
+        p=0.3,
+        tol=attention_tolerance("bf16"),
+        explicit=explicit,
+    )
 
 
 if __name__ == "__main__":

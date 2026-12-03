@@ -68,8 +68,10 @@ from rocke.runtime.torch_interop import is_torch_tensor
 
 from ._attention_additive_bias import append_additive_bias_signature
 from ._attention_dropout import (
+    DROPOUT_ROUND_FORMS,
     dropout_form,
     dropout_launch_args,
+    dropout_mask_shape,
     dropout_mask_launch_args,
     dropout_mask_signature,
     dropout_signature,
@@ -636,9 +638,6 @@ def _reject_lse(
     return None
 
 
-_DROPOUT_ARCHES = ("gfx942", "gfx950")
-
-
 def _reject_dropout(
     problem: UnifiedAttentionProblem, arch: str, path: str
 ) -> Optional[Tuple[bool, str]]:
@@ -650,7 +649,7 @@ def _reject_dropout(
         return None
     if path != "tiled 2D":
         return False, f"{name} is not implemented on the {path} attention path"
-    if arch not in _DROPOUT_ARCHES:
+    if arch not in DROPOUT_ROUND_FORMS:
         return False, f"{name} is not implemented on {arch} tiled 2D attention"
     # SdpaSemanticsRegister SEM-024 declines dropout with fp8 scaling.
     if problem.use_fp8:
@@ -4632,8 +4631,7 @@ def _attn_signature(
     if emit_lse:
         sb.ptr("lse_ptr", "f32")
     if dropout:
-        dropout_signature(sb)
-        sb.scalar("dropout_max_seqlen_q", "i32").scalar("dropout_max_seqlen_k", "i32")
+        dropout_signature(sb, extents=True)
     if dropout_mask:
         dropout_mask_signature(sb)
     return sb.build()
@@ -6481,12 +6479,7 @@ def run_unified_attention_torch(
     from rocke.runtime.device_array import array_info
 
     # Before any compile: the dropout inputs must agree with problem.dropout.
-    mask_shape = (
-        problem.num_seqs,
-        problem.num_query_heads,
-        problem.max_seqlen_q,
-        problem.max_seqlen_k,
-    )
+    mask_shape = dropout_mask_shape(problem)
     drop_vals = dropout_launch_args(
         problem.dropout,
         dropout_seed=dropout_seed,
@@ -6494,10 +6487,8 @@ def run_unified_attention_torch(
         dropout_p=dropout_p,
         q=q,
         mask_shape=mask_shape,
+        extents=True,
     )
-    if problem.dropout:
-        drop_vals["dropout_max_seqlen_q"] = int(problem.max_seqlen_q)
-        drop_vals["dropout_max_seqlen_k"] = int(problem.max_seqlen_k)
     drop_vals.update(
         dropout_mask_launch_args(
             problem.dropout_mask,

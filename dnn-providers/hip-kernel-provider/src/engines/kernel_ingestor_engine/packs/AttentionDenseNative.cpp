@@ -865,24 +865,7 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context, const Atten
     {
         bound[std::string(arch.tokens.stats)] = statsUid;
     }
-    const auto& drop = dropout.dropout;
-    bound[std::string(arch.tokens.dropoutForm)] = static_cast<int64_t>(drop.form);
-    if(drop.form == attention_dropout::DropoutForm::PHILOX)
-    {
-        int32_t probabilityBits = 0;
-        std::memcpy(&probabilityBits, &drop.probability, sizeof(drop.probability));
-        bound[std::string(arch.tokens.dropoutProbabilityBits)]
-            = static_cast<int64_t>(probabilityBits);
-        bound[std::string(arch.tokens.dropoutSeed)] = drop.seed;
-        bound[std::string(arch.tokens.dropoutOffset)] = drop.offset;
-    }
-    else if(drop.form == attention_dropout::DropoutForm::MASK)
-    {
-        bound[std::string(arch.tokens.dropoutMask)] = drop.mask;
-        bound[std::string(arch.tokens.dropoutScale)] = drop.scale;
-    }
-    bound[std::string(arch.tokens.dropoutDump)]
-        = attributes.rng_dump_tensor_uid().value_or(attention_dropout::NO_DROPOUT_DUMP);
+    attention_dropout::bindDropoutTokens(bound, arch.tokens.dropout, dropout.dropout, attributes);
     return bound;
 }
 
@@ -920,31 +903,8 @@ AttentionDenseBinding attentionDenseBinding(const BoundTokens& bound,
         binding.stats = read(arch.tokens.stats);
     }
 
-    auto& dropout = binding.dropout;
-    const int64_t form = read(arch.tokens.dropoutForm);
-    if(form == static_cast<int64_t>(attention_dropout::DropoutForm::PHILOX))
-    {
-        dropout.form = attention_dropout::DropoutForm::PHILOX;
-        const auto probabilityBits = static_cast<int32_t>(read(arch.tokens.dropoutProbabilityBits));
-        std::memcpy(&dropout.probability, &probabilityBits, sizeof(dropout.probability));
-        dropout.seed = read(arch.tokens.dropoutSeed);
-        dropout.offset = read(arch.tokens.dropoutOffset);
-    }
-    else if(form == static_cast<int64_t>(attention_dropout::DropoutForm::MASK))
-    {
-        dropout.form = attention_dropout::DropoutForm::MASK;
-        dropout.mask = read(arch.tokens.dropoutMask);
-        dropout.scale = read(arch.tokens.dropoutScale);
-    }
-    else if(form != static_cast<int64_t>(attention_dropout::DropoutForm::NONE))
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-            std::string(arch.label) + " attention_dense dispatch reads bound token '"
-                + std::string(arch.tokens.dropoutForm) + "' = " + std::to_string(form)
-                + ", which names no dropout form");
-    }
-    binding.dropoutDump = read(arch.tokens.dropoutDump);
+    std::tie(binding.dropout, binding.dropoutDump) = attention_dropout::readDropoutTokens(
+        arch.tokens.dropout, read, std::string(arch.label) + " attention_dense");
     return binding;
 }
 
@@ -1126,20 +1086,7 @@ bool kernelMatches(const MatchContext& context,
         }
     }
 
-    const auto dropoutForm
-        = hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, arch.tokens.dropoutForm);
-    const auto candidateForm = attention_dropout::candidateDropoutForm(kernel);
-    if(!dropoutForm.has_value() || !candidateForm.has_value()
-       || static_cast<int64_t>(*candidateForm) != *dropoutForm)
-    {
-        return false;
-    }
-    // A graph with an rng_dump needs the dump op in the candidate's shard.
-    const auto dropoutDump
-        = hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, arch.tokens.dropoutDump);
-    if(!dropoutDump.has_value()
-       || (*dropoutDump != attention_dropout::NO_DROPOUT_DUMP
-           && !attention_dropout::hasDropoutDumpPack(kernel)))
+    if(!attention_dropout::candidateServesDropout(bound, arch.tokens.dropout, kernel))
     {
         return false;
     }
@@ -1245,7 +1192,6 @@ std::vector<KernelArgument> kernelSignature(AttentionDenseAbi abi,
 {
     constexpr auto PTR = static_cast<uint32_t>(sizeof(void*));
     constexpr auto I32 = static_cast<uint32_t>(sizeof(int32_t));
-    constexpr auto I64 = static_cast<uint32_t>(sizeof(int64_t));
     constexpr auto F32 = static_cast<uint32_t>(sizeof(float));
 
     std::vector<KernelArgument> signature{KernelArgument{"global_buffer", PTR, 0, "q_ptr"},
@@ -1281,28 +1227,7 @@ std::vector<KernelArgument> kernelSignature(AttentionDenseAbi abi,
         signature.push_back(
             KernelArgument{"global_buffer", PTR, (end + PTR - 1) / PTR * PTR, "lse_ptr"});
     }
-    const auto append = [&signature](const char* kind, uint32_t size, const char* name) {
-        const uint32_t end = signature.back().offset + signature.back().size;
-        signature.push_back(KernelArgument{kind, size, (end + size - 1) / size * size, name});
-    };
-    if(dropout == attention_dropout::DropoutForm::PHILOX)
-    {
-        append("global_buffer", PTR, "dropout_seed_ptr");
-        append("global_buffer", PTR, "dropout_offset_ptr");
-        append("by_value", I64, "dropout_seed");
-        append("by_value", I64, "dropout_offset");
-        append("by_value", I32, "dropout_threshold");
-        append("by_value", F32, "dropout_scale");
-    }
-    else if(dropout == attention_dropout::DropoutForm::MASK)
-    {
-        append("global_buffer", PTR, "dropout_mask");
-        append("by_value", I64, "dropout_mask_stride_b");
-        append("by_value", I64, "dropout_mask_stride_h");
-        append("by_value", I64, "dropout_mask_stride_q");
-        append("global_buffer", PTR, "dropout_scale_ptr");
-        append("by_value", F32, "dropout_scale");
-    }
+    attention_dropout::appendDropoutArguments(signature, dropout);
     return signature;
 }
 
@@ -1979,15 +1904,7 @@ int64_t savedPhiloxValue(const attention_dropout::DropoutScalar& scalar)
     {
         return 0;
     }
-    if(const auto* wide = std::get_if<int64_t>(&scalar.operand.bakedDefault))
-    {
-        return *wide;
-    }
-    if(const auto* narrow = std::get_if<int32_t>(&scalar.operand.bakedDefault))
-    {
-        return static_cast<int64_t>(*narrow);
-    }
-    return 0;
+    return attention_dropout::widenPhiloxValue(scalar.operand.bakedDefault).value_or(0);
 }
 
 /// Reads a saved seed or offset. A device one must be INT64 (the kernels read 8 bytes
@@ -2119,8 +2036,8 @@ void readSavedDropout(const SavedLaunchInputs& inputs,
     dropout.form = form;
     if(form == attention_dropout::DropoutForm::PHILOX)
     {
-        // graph_match serves no PHILOX graph at p = 0 (the undropped result), and admits
-        // only p < 1.
+        // A saved PHILOX plan has p in (0, 1): a p = 0 PHILOX graph only writes a dump,
+        // and such graphs are saved without a plan.
         const double probability = requireLaunchDouble(inputs, DROPOUT_PROBABILITY_VALUE);
         if(std::isnan(probability) || probability <= 0.0 || probability >= 1.0
            || static_cast<double>(static_cast<float>(probability)) != probability)

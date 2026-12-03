@@ -297,29 +297,12 @@ TYPED_TEST(TestUnifiedAttention2DDropout, KeepsADropoutDecode)
     }
 }
 
-/// A candidate serves only graphs of its own form: the arguments and results differ. A record
-/// with both fields set, or one out of range, is no kernel rocKE builds.
-TYPED_TEST(TestUnifiedAttention2DDropout, KernelMatchPairsTheDropoutFormBothWays)
+/// The pairing rules are TestAttentionDropout.cpp's; this checks the matcher applies them.
+TYPED_TEST(TestUnifiedAttention2DDropout, KernelMatchPairsTheDropoutForm)
 {
-    for(const auto graphForm : ALL_FORMS)
-    {
-        const typename TypeParam::Graph graph(dropoutSpec<TypeParam>(graphForm));
-        for(const auto candidateForm : ALL_FORMS)
-        {
-            EXPECT_EQ(
-                TypeParam::kernelMatches(
-                    graph, unified_attention::withDropoutForm(TypeParam::kernel(), candidateForm)),
-                graphForm == candidateForm)
-                << "graph form " << static_cast<int>(graphForm) << ", candidate form "
-                << static_cast<int>(candidateForm);
-        }
-        auto both = unified_attention::withDropoutForm(TypeParam::kernel(), DropoutForm::PHILOX);
-        both.metadata[std::string("dropout_mask")] = int64_t{1};
-        EXPECT_FALSE(TypeParam::kernelMatches(graph, both));
-        auto outOfRange = TypeParam::kernel();
-        outOfRange.metadata[std::string("dropout")] = int64_t{2};
-        EXPECT_FALSE(TypeParam::kernelMatches(graph, outOfRange));
-    }
+    const typename TypeParam::Graph graph(dropoutSpec<TypeParam>(DropoutForm::PHILOX));
+    EXPECT_FALSE(TypeParam::kernelMatches(
+        graph, unified_attention::withDropoutForm(TypeParam::kernel(), DropoutForm::MASK)));
 }
 
 /// The builder refuses dropout on the non-transposed 32x32 body, so its record is declined
@@ -373,7 +356,6 @@ TYPED_TEST(TestUnifiedAttention2DDropout, BindsTheDropoutDumpAndNeedsTheDumpOpIn
         = unified_attention::withDropoutForm(TypeParam::kernel(), DropoutForm::PHILOX);
     EXPECT_FALSE(TypeParam::kernelMatches(dumping, kernel));
     EXPECT_TRUE(TypeParam::kernelMatches(dumping, withDropoutDumpPack(kernel)));
-    EXPECT_TRUE(TypeParam::kernelMatches(philox, kernel));
 }
 
 /// A dump needs a mask drawn from Philox: no dropout and an explicit mask draw none.

@@ -347,45 +347,6 @@ ground_truth:
 
 # Launch-surface audit (`tools/launch_surface.py --check <this file>`).
 launch_surface:
-  - name: grid
-    python_source: dispatch/attention/common.py:launch_grid
-    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx950AttentionUnified2DGeometry.hpp
-    kmd_fields: [num_warps, block_m_per_warp, num_query_heads, num_kv_heads]
-    guard: >
-      gfx950Unified2DLaunchGeometry() throws HipdnnPluginException for non-positive
-      dimensions, num_queries_per_kv outside 1..16 or a non-dividing GQA ratio. Grid is
-      (Hkv, total_q // block_q + batch, 1) with block_q = block_m / (Hq / Hkv).
-    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx950AttentionUnified2DGeometry.cpp
-
-  - name: block
-    python_source: dispatch/attention/common.py:launch_block
-    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx950AttentionUnified2DGeometry.hpp
-    kmd_fields: [num_warps]
-    guard: >
-      64 * num_warps threads; num_warps outside {1, 2, 4, 8} throws.
-    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx950AttentionUnified2DGeometry.cpp
-
-  - name: capacity
-    python_source: kernels/gfx950/attention_tiled_2d.py:binary_search_iters
-    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx950AttentionUnified2DGeometry.hpp
-    kmd_fields: [num_seqs]
-    guard: >
-      gfx950Unified2DBatchCapacity() restates max(1, ceil(log2(num_seqs + 1)))
-      iterations and the 2^iters - 1 sequence bound; kernel_match declines a graph whose
-      batch exceeds it, and prepare() refuses one.
-    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx950AttentionUnified2DGeometry.cpp
-
-  - name: workspace
-    python_source: kernels/common/attention_unified.py:_attn_signature
-    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx950AttentionUnified2DGeometry.hpp
-    kmd_fields: [block_size]
-    guard: >
-      gfx950Unified2DWorkspaceLayout() lays out the identity block_tables
-      [B, Skv / block_size], seq_lens [B] and query_start_len [B + 1] (int32, each 256-byte
-      aligned) the kernel reads as paged-KV metadata; it throws for a Skv that block_size
-      does not divide.
-    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx950AttentionUnified2DGeometry.cpp
-
   - name: matcher
     python_source: kernels/gfx950/attention_tiled_2d.py:supports_tiled_2d
     cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx950AttentionUnified2DNative.cpp
@@ -401,16 +362,6 @@ launch_surface:
       ranks the applicable baseline geometry first, then ascending (tile_size, num_warps,
       block_m_per_warp).
     test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx950AttentionUnified2DMatchers.cpp
-
-  - name: kernargs
-    python_source: kernels/common/attention_unified.py:_attn_signature
-    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx950AttentionUnified2DNative.cpp
-    kmd_fields: [dtype]
-    guard: >
-      unified2DKernelSignature() is the 18-argument form (10 pointers, 6 f32/i32 scalars,
-      block_table_stride, qq_bias_stride0). Validated at prepare() time by
-      buildIngestorKernelCode(..., expectedSignature); names are load-bearing.
-    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx950AttentionUnified2DSignature.cpp
 
   # A dropout kernel's form and its launch block (dispatch.dropout.v1 / .dropout_mask.v1).
   - name: dropout

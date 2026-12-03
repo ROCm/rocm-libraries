@@ -28,6 +28,7 @@
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "engines/kernel_ingestor_engine/packs/AttentionDropout.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/AttentionDropoutDumpTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/SdpaLayoutTestSupport.hpp"
 
 /**
@@ -402,22 +403,7 @@ private:
     DeviceProperties _properties;
 };
 
-/// @p kernel as a dropout catalog records it: `dropout: 1` for PHILOX, `dropout_mask: 1` for
-/// MASK. A plain catalog records neither, which reads as 0.
-inline hipdnn_plugin_sdk::ingestor::KernelDefinition
-    withDropoutForm(hipdnn_plugin_sdk::ingestor::KernelDefinition kernel,
-                    attention_dropout::DropoutForm form)
-{
-    if(form == attention_dropout::DropoutForm::PHILOX)
-    {
-        kernel.metadata[std::string("dropout")] = int64_t{1};
-    }
-    else if(form == attention_dropout::DropoutForm::MASK)
-    {
-        kernel.metadata[std::string("dropout_mask")] = int64_t{1};
-    }
-    return kernel;
-}
+using hip_kernel_provider::kernel_ingestor_engine::testing::withDropoutForm;
 
 /// A descriptor id ending in @p lastByte, ordered by the byte.
 inline hipdnn_plugin_sdk::ingestor::DescriptorId idEndingIn(unsigned lastByte)

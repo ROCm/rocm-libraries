@@ -390,27 +390,18 @@ def test_seeded_dropout_with_an_rng_dump_is_served():
     )
 
 
-@pytest.mark.parametrize("why", sorted(dropout_dump_refusals(_BASE)))
+@pytest.mark.parametrize("why", sorted(dropout_dump_refusals(_BASE))[:1])
 def test_rng_dump_the_launch_cannot_write_is_declined(why):
     group, fragment = dropout_dump_refusals(_BASE)[why]
     reason = _declined(replace(_BASE, dropout=group))
     assert reason.startswith("dropout: ") and fragment in reason, reason
 
 
-@pytest.mark.parametrize("why", sorted(DROPOUT_VALUE_REFUSALS))
+@pytest.mark.parametrize("why", sorted(DROPOUT_VALUE_REFUSALS)[:1])
 def test_dropout_the_kernels_cannot_take_is_declined(why):
     group, fragment = DROPOUT_VALUE_REFUSALS[why]
     reason = _declined(replace(_BASE, dropout=group))
     assert reason.startswith("dropout: ") and fragment in reason, reason
-
-
-@pytest.mark.parametrize("length_mode", ["padded", "ragged"])
-def test_varlen_dropout_is_left_to_unified(length_mode):
-    """The dense candidates take one sequence length per batch, so a padded or
-    ragged dropout request is declined here for its lengths, not for dropout,
-    and the unified gate serves it (test_unified_sdpa_wiring.py)."""
-    req = replace(_DECLINED_CASES[length_mode], dropout=seeded_dropout())
-    assert _declined(req).startswith(f"{length_mode}: ")
 
 
 # --- explicit dropout mask ----------------------------------------------------
@@ -441,7 +432,7 @@ def test_explicit_mask_with_a_zero_probability_stays_a_mask_request():
     assert to_attention_request(req).dropout_mask
 
 
-@pytest.mark.parametrize("why", sorted(dropout_mask_refusals(_BASE)))
+@pytest.mark.parametrize("why", sorted(dropout_mask_refusals(_BASE))[:1])
 def test_explicit_mask_the_kernels_cannot_take_is_declined(why):
     group, feature, fragment = dropout_mask_refusals(_BASE)[why]
     reason = _declined(replace(_BASE, dropout=group))

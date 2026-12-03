@@ -37,6 +37,7 @@
 #include "engines/kernel_ingestor_engine/packs/AttentionDropout.hpp"
 #include "tests/engines/kernel_ingestor_engine/EmptyDescriptorTree.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/AttentionDenseTestArch.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/AttentionDropoutDumpTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/RockeKernelSignatures.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/SdpaLayoutTestSupport.hpp"
 
@@ -785,21 +786,7 @@ inline KernelDefinition kpackKernel(const AttentionDenseTestArch& arch,
     return kernel;
 }
 
-/// @p kernel as a dropout catalog records it: `dropout: 1` for PHILOX, `dropout_mask: 1` for
-/// MASK. A plain catalog records neither, which reads as 0.
-inline KernelDefinition withDropoutForm(KernelDefinition kernel,
-                                        attention_dropout::DropoutForm form)
-{
-    if(form == attention_dropout::DropoutForm::PHILOX)
-    {
-        kernel.metadata[std::string("dropout")] = int64_t{1};
-    }
-    else if(form == attention_dropout::DropoutForm::MASK)
-    {
-        kernel.metadata[std::string("dropout_mask")] = int64_t{1};
-    }
-    return kernel;
-}
+using hip_kernel_provider::kernel_ingestor_engine::testing::withDropoutForm;
 
 /// The argument list rocKE declares for @p arch's grid form built with @p form's dropout,
 /// with lse_ptr before the dropout block for @p lse (gfx942 only).

@@ -173,7 +173,7 @@ struct Persistent
         if(s.emit_lse)
             lse = pointer_param(b, "lse_ptr", rocke_f32(), true, 4);
         if(s.dropout)
-            rocke_declare_dropout_params(b, true, true, &drop);
+            rocke_declare_dropout_params(b, "gfx950", false, &drop);
         if(s.dropout_mask)
             rocke_declare_dropout_mask_params(b, &dmask);
         qk_scale = OP(fmul, scale, f(log2e));
@@ -859,10 +859,8 @@ struct Persistent
         }
         else
             rcp_l = OP(rcp, l_i);
-        if(s.dropout)
-            rcp_l = OP(fmul, rcp_l, drop.scale);
-        if(s.dropout_mask)
-            rcp_l = OP(fmul, rcp_l, dmask.scale);
+        rcp_l = rocke_fold_dropout_scale(
+            b, rcp_l, s.dropout ? &drop : nullptr, s.dropout_mask ? &dmask : nullptr);
         if(empty_rows && !runtime)
             rcp_l = OP(select, OP(fcmp, "ogt", m_i, f(-1e29)), rcp_l, f(0.0));
 

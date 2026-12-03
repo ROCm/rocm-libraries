@@ -119,17 +119,16 @@ from kernels.common.attention_dense_decode import (
 )
 from kernels.gfx950.attention_tiled_2d import _mfma_32x32_c_row, _mfma_32x32_c_col
 from kernels.common._attention_dropout import (
-    apply_dropout_mask_tile,
-    apply_dropout_tile,
     declare_dropout_mask_params,
     declare_dropout_params,
+    dense_dropout_hook,
     dropout_form,
     dropout_launch_args,
+    dropout_mask_shape,
     dropout_mask_launch_args,
-    dropout_mask_row,
     dropout_mask_signature,
-    dropout_query_counter,
     dropout_signature,
+    fold_dropout_scale,
 )
 from kernels.common._attention_dense_paged import (
     declare_paged_params,
@@ -1024,7 +1023,7 @@ def build_attention_dense(
     KVS = spec.kv_segments
     if KVS > 1:
         segment_params = declare_segment_params(b)
-    drop = declare_dropout_params(b, xor3=True, mad64=True) if spec.dropout else None
+    drop = declare_dropout_params(b, arch="gfx950") if spec.dropout else None
     dmask = declare_dropout_mask_params(b) if spec.dropout_mask else None
     qk_scale = b.fmul(scale, b.const_f32(LOG2E))
 
@@ -1081,49 +1080,20 @@ def build_attention_dense(
         )
     hkv = b.div(hq, _gqa())
     q_tok0 = b.add(b.mul(qb, b.const_i32(BLOCK_M)), b.mul(wave, b.const_i32(32)))
-    if drop is not None:
-        drop_row = dropout_query_counter(
-            b,
-            drop,
-            batch=bt,
-            head=hq,
-            query=b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0)),
-            num_heads=_hq_count(),
-            seqlen_q=seqlen_q_p,
-            seqlen_kv=seqlen_kv_p,
-        )
-    if dmask is not None:
-        dmask_row = dropout_mask_row(
-            b,
-            dmask,
-            batch=bt,
-            head=hq,
-            query=b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0)),
-            seqlen_q=seqlen_q_p,
-        )
-
-    def with_dropout(p, tile_idx):
-        if dmask is not None:
-            return apply_dropout_mask_tile(
-                b,
-                dmask_row,
-                p,
-                tile_key0=b.mul(tile_idx, b.const_i32(BN)),
-                slot_key=lambda slot: _mfma_32x32_c_row(b, lane, slot),
-                sub_keys=32,
-                seqlen_kv=seqlen_kv_p,
-            )
-        if drop is None:
-            return p
-        return apply_dropout_tile(
-            b,
-            drop,
-            drop_row,
-            p,
-            tile_key0=b.mul(tile_idx, b.const_i32(BN)),
-            slot_key=lambda slot: _mfma_32x32_c_row(b, lane, slot),
-            sub_keys=32,
-        )
+    with_dropout = dense_dropout_hook(
+        b,
+        drop,
+        dmask,
+        batch=bt,
+        head=hq,
+        query=lambda: b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0)),
+        num_heads=_hq_count,
+        seqlen_q=lambda: seqlen_q_p,
+        seqlen_kv=lambda: seqlen_kv_p,
+        tile_keys=BN,
+        slot_key=lambda slot: _mfma_32x32_c_row(b, lane, slot),
+        sub_keys=32,
+    )
 
     if varlen:
         # Per-sequence token bases from cu_seqlens; early-exit q-blocks that fall
@@ -1937,10 +1907,7 @@ def build_attention_dense(
         rcp_l = b.rcp(b.select(positive_l, l_i, b.const_f32(1.0)))
     else:
         rcp_l = b.rcp(l_i)
-    if drop is not None:
-        rcp_l = b.fmul(rcp_l, drop.scale)
-    if dmask is not None:
-        rcp_l = b.fmul(rcp_l, dmask.scale)
+    rcp_l = fold_dropout_scale(b, rcp_l, drop, dmask)
     if EMPTY_ROWS and not spec.runtime_shape:
         # A row whose band holds no key never sees a real score, so its running max is
         # still at the mask sentinel and its P is the exp2(0) = 1 of a fully masked tile
@@ -2202,7 +2169,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             writeonly=True,
             align=4,
         )
-    drop = declare_dropout_params(b, xor3=True, mad64=True) if spec.dropout else None
+    drop = declare_dropout_params(b, arch="gfx950") if spec.dropout else None
     dmask = declare_dropout_mask_params(b) if spec.dropout_mask else None
     qk_scale = b.fmul(scale, b.const_f32(LOG2E))
     _exp2 = b.exp2_fast if spec.use_exp2_fast else b.exp2
@@ -2360,49 +2327,20 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             hkv = work_shape.div(hq, "gqa") if RT else b.div(hq, b.const_i32(gqa))
 
         q_tok0 = b.add(b.mul(qb, b.const_i32(BLOCK_M)), b.mul(wave, b.const_i32(32)))
-        if drop is not None:
-            drop_row = dropout_query_counter(
-                b,
-                drop,
-                batch=bt,
-                head=hq,
-                query=b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0)),
-                num_heads=_hq_count(),
-                seqlen_q=_sq(),
-                seqlen_kv=_skv(),
-            )
-        if dmask is not None:
-            dmask_row = dropout_mask_row(
-                b,
-                dmask,
-                batch=bt,
-                head=hq,
-                query=b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0)),
-                seqlen_q=_sq(),
-            )
-
-        def with_dropout(p, tile_idx):
-            if dmask is not None:
-                return apply_dropout_mask_tile(
-                    b,
-                    dmask_row,
-                    p,
-                    tile_key0=b.mul(tile_idx, b.const_i32(BN)),
-                    slot_key=lambda slot: _mfma_32x32_c_row(b, lane, slot),
-                    sub_keys=32,
-                    seqlen_kv=_skv(),
-                )
-            if drop is None:
-                return p
-            return apply_dropout_tile(
-                b,
-                drop,
-                drop_row,
-                p,
-                tile_key0=b.mul(tile_idx, b.const_i32(BN)),
-                slot_key=lambda slot: _mfma_32x32_c_row(b, lane, slot),
-                sub_keys=32,
-            )
+        with_dropout = dense_dropout_hook(
+            b,
+            drop,
+            dmask,
+            batch=bt,
+            head=hq,
+            query=lambda: b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0)),
+            num_heads=_hq_count,
+            seqlen_q=_sq,
+            seqlen_kv=_skv,
+            tile_keys=BN,
+            slot_key=lambda slot: _mfma_32x32_c_row(b, lane, slot),
+            sub_keys=32,
+        )
 
         q_base = b.add(
             b.mul(b.mul(bt, _sq()), _stride_q()),
@@ -3137,10 +3075,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             rcp_l = b.rcp(b.select(positive_l, l_i, b.const_f32(1.0)))
         else:
             rcp_l = b.rcp(l_i)
-        if drop is not None:
-            rcp_l = b.fmul(rcp_l, drop.scale)
-        if dmask is not None:
-            rcp_l = b.fmul(rcp_l, dmask.scale)
+        rcp_l = fold_dropout_scale(b, rcp_l, drop, dmask)
         if EMPTY_ROWS and not RT:
             # See the grid builder: a max still at the mask sentinel means no visible
             # key. Under runtime_shape those rows are zeroed by row_has_key below.
@@ -3478,7 +3413,7 @@ def run_attention_dense_torch(
     from rocke.helpers.compile import compile_kernel
     from rocke.runtime import KernelLauncher, LaunchConfig
 
-    mask_shape = (spec.batch, spec.num_query_heads, spec.seqlen_q, spec.seqlen_kv)
+    mask_shape = dropout_mask_shape(spec)
     drop_vals = dropout_launch_args(
         spec.dropout,
         dropout_seed=dropout_seed,

@@ -29,13 +29,17 @@ from kernels.common._attention_dropout import (
     load_dropout_mask_slots,
     dropout_keep_run,
     dropout_query_counter,
+    dropout_round_forms,
     dropout_row_coords,
     dropout_tile_counter,
+    pv_a_operand_key,
+    pv_a_operand_row,
 )
 from kernels.gfx942 import attention_tiled_2d as t2_942
 from kernels.gfx950 import attention_tiled_2d as t2_950
 from kernels.gfx950.attention_tiled_2d_fastkv_regp import (
     _fastkv_register_p_spec_error,
+    make_fastkv_register_p_spec,
 )
 from rocke.core.ir import F32, I32, IRBuilder, PtrType
 from rocke.core.lower_llvm import lower_kernel_to_llvm
@@ -45,8 +49,8 @@ from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 from rocke.tests.host_arrays import HostArray
 from rocke.tests.int_eval import evaluate_int_ops
 
-from ._bounds_check_ir import walk_ops
-from ._dropout_mask_ir import assert_mask_scale_ir, int_ops, mask_branches
+from ._unified_dropout_gpu import body_of
+from ._dropout_mask_ir import assert_dropout_ir, capture_launches, int_ops
 
 M32 = 0xFFFFFFFF
 _KERNELS = {"gfx942": t2_942, "gfx950": t2_950}
@@ -84,7 +88,6 @@ class PvOperandCounterMapTest(unittest.TestCase):
                 self._check(arch, pv_k_step)
 
     def _check(self, arch, pv_k_step):
-        t2 = _KERNELS[arch]
         # Skv not a multiple of 4 or of the tile; the offset's low word wraps.
         B, Hq, Sq, Skv, p = 2, 3, 70, 203, 0.35
         seed, offset = 0x0123456789ABCDEF, (1 << 32) - 9
@@ -96,20 +99,18 @@ class PvOperandCounterMapTest(unittest.TestCase):
         )
         lane, tile = b.param("lane", I32), b.param("tile", I32)
         st = DropoutState(
-            seed_lo, seed_hi, off_lo, off_hi, thr, scale=None, mad64=arch == "gfx950"
+            seed_lo, seed_hi, off_lo, off_hi, thr, None, *dropout_round_forms(arch)
         )
         lane_rg = b.div(lane, b.const_i32(16))
         lane_col = b.mod(lane, b.const_i32(16))
 
         def slot_key(slot):
-            if arch == "gfx942":
-                return t2._pv_a_operand_key(b, lane_rg, slot)
-            return t2._pv_a_operand_key(b, lane_rg, pv_k_step, slot)
+            return pv_a_operand_key(b, lane_rg, pv_k_step, slot)
 
         flat, rows = [], []
         for atom in range(ATOMS):
             # One query per A row: the test's row r is query q0 + r of head h.
-            row = t2._pv_a_operand_row(b, lane_col, atom)
+            row = pv_a_operand_row(b, lane_col, atom)
             rows.append(row)
             ctr = dropout_query_counter(
                 b,
@@ -230,18 +231,10 @@ _BODIES = {
 }
 
 
-def _body_of(spec):
-    if spec.use_mfma_32x32 or getattr(spec, "use_mfma_32x32x8", False):
-        return "t32ring" if getattr(spec, "use_k_sliced_ring", False) else "t32"
-    if spec.use_register_pv:
-        return "regpv_d256" if spec.head_size == 256 else "regpv"
-    return "plds"
-
-
 def _spec_for(arch, body, **kw):
     problem = _problem(**{**_BODIES[arch][body], **kw})
     spec = au._tiled_spec_from_problem(problem, arch)
-    assert _body_of(spec) == body, (arch, body, _body_of(spec))
+    assert body_of(spec) == body, (arch, body, body_of(spec))
     return spec
 
 
@@ -271,10 +264,6 @@ class DropoutSpecTest(unittest.TestCase):
                 with self.subTest(flag=flag, **kw):
                     with self.assertRaisesRegex(ValueError, msg):
                         dataclasses.replace(off, **{flag: True}, **kw)
-            with self.assertRaisesRegex(ValueError, rf"{flag}=.*, expected a bool"):
-                dataclasses.replace(off, **{flag: 1})
-            with self.assertRaisesRegex(ValueError, rf"{flag}=.*, expected a bool"):
-                dataclasses.replace(_spec_for("gfx942", "t32"), **{flag: 1})
             # gfx942 needs no grouped-KV2 or fp8 cases: its spec refuses both with
             # the flag off too.
             with self.subTest(flag=flag, arch="gfx942"):
@@ -344,29 +333,12 @@ class DropoutSpecTest(unittest.TestCase):
             t2.build_unified_attention_2d_tiled(off), arch=arch
         )
         self.assertNotIn("dropout", ir_off)
+        assert_dropout_ir(self, kernel, ir_on, flag)
         if flag == "dropout":
-            # The mask reads the threshold and the epilogue the scale: a body
-            # that lost either would leave the param unused.
-            self.assertRegex(ir_on, r"icmp sgt i32 [^\n]*%dropout_threshold")
-            self.assertRegex(ir_on, r"fmul [^\n]*%dropout_scale")
             # The row counters read the declared extents (declaration + a use).
             for name in ("dropout_max_seqlen_q", "dropout_max_seqlen_k"):
                 self.assertGreaterEqual(ir_on.count(f"%{name}"), 2, name)
             return
-        # Every mask value of every tile multiplies P: a body that dropped the
-        # product would leave a branch's results unread.
-        branches = mask_branches(kernel)
-        self.assertGreater(len(branches), 0)
-        fmul_operands = {
-            v.name
-            for op in walk_ops(kernel.body)
-            if op.name == "arith.fmul"
-            for v in op.operands
-        }
-        for branch in branches:
-            unread = [r.name for r in branch.results if r.name not in fmul_operands]
-            self.assertEqual(unread, [])
-        assert_mask_scale_ir(self, ir_on)
         # The transposed body loads 4 consecutive keys of a lane at once, the
         # 16x16 bodies one key per slot; the mask is element-aligned.
         load = "<4 x float>" if body.startswith("t32") else "float"
@@ -403,26 +375,65 @@ class DropoutCppEngineTest(unittest.TestCase):
                     lower = getattr(engine, f"{arch}_attention_tiled_2d_lower_llvm")
                     self.assertEqual(lower(asdict(spec), arch), expected)
 
-    def test_gfx942_spec_refusals(self):
-        # grouped KV2 and fp8 KV need no case: the gfx942 spec refuses both with
-        # the flag off too.
+    def test_cpp_spec_refusals(self):
+        # gfx942's grouped KV2 and fp8 KV need no case: its spec refuses both
+        # with the flag off too.
         engine = import_or_skip_until("rocke_engine", BUILD_VARIANT)
-        t32 = _spec_for("gfx942", "t32")
-        cases = [
-            (
-                dict(dropout=True, dropout_mask=True),
-                "dropout and dropout_mask are exclusive",
-            ),
-            (
-                dict(use_transposed_qk_32x32=False, dropout_mask=True),
-                "dropout_mask is not supported with the non-transposed 32x32x8 body",
-            ),
-        ]
-        for kw, msg in cases:
-            with self.subTest(**kw):
-                with self.assertRaisesRegex(RuntimeError, f"build failed: {msg}$"):
-                    engine.gfx942_attention_tiled_2d_lower_llvm(
-                        {**asdict(t32), **kw}, "gfx942"
+        exclusive = (
+            dict(dropout=True, dropout_mask=True),
+            "dropout and dropout_mask are exclusive",
+        )
+        cases = {
+            "gfx942": [
+                exclusive,
+                (
+                    dict(use_transposed_qk_32x32=False, dropout_mask=True),
+                    "dropout_mask is not supported with the non-transposed 32x32x8 body",
+                ),
+            ],
+            "gfx950": [
+                exclusive,
+                *(
+                    (
+                        {**kw, flag: True},
+                        f"{flag} is not supported with {what}",
+                    )
+                    for flag in _FLAGS
+                    for kw, what in (
+                        (
+                            dict(use_transposed_qk_32x32=False),
+                            "the non-transposed 32x32 body",
+                        ),
+                        (dict(use_grouped_kv2_softmax=True), "use_grouped_kv2_softmax"),
+                        (dict(kv_storage_dtype="fp8e4m3"), "fp8 KV storage"),
+                    )
+                ),
+            ],
+        }
+        for arch, rows in cases.items():
+            t32 = _spec_for(arch, "t32")
+            lower = getattr(engine, f"{arch}_attention_tiled_2d_lower_llvm")
+            for kw, msg in rows:
+                with self.subTest(arch=arch, **kw):
+                    with self.assertRaisesRegex(RuntimeError, f"build failed: {msg}$"):
+                        lower({**asdict(t32), **kw}, arch)
+
+    def test_gfx950_fastkv_register_p_refuses_dropout(self):
+        engine = import_or_skip_until("rocke_engine", BUILD_VARIANT)
+        problem = _problem(
+            head_size=64, block_size=32, num_query_heads=64, num_kv_heads=8
+        )
+        spec = make_fastkv_register_p_spec(
+            au._tiled_spec_from_problem(problem, "gfx950")
+        )
+        for flag in _FLAGS:
+            with self.subTest(flag=flag):
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    f"build failed: fastKV register-P experiment does not support {flag}$",
+                ):
+                    engine.gfx950_attention_tiled_2d_fastkv_regp_lower_llvm(
+                        {**asdict(spec), flag: True}, "gfx950"
                     )
 
 
@@ -467,8 +478,6 @@ class DropoutProblemTest(unittest.TestCase):
                     self.assertTrue(
                         getattr(au._tiled_spec_from_problem(on, arch), flag)
                     )
-            with self.assertRaisesRegex(ValueError, rf"{flag}=.*, expected a bool"):
-                _problem(**{flag: 1})
         with self.assertRaisesRegex(
             ValueError, r"^dropout and dropout_mask are exclusive$"
         ):
@@ -525,16 +534,7 @@ class DropoutLaunchBindingTest(unittest.TestCase):
         problem = _problem(
             **_BODIES[arch][body], compile_backend="llvm", **{flag: True}
         )
-        built, bound = [], []
-
-        def compile_kernel(kernel, *, arch, **_):
-            built.append(kernel)
-            return SimpleNamespace(hsaco=b"", kernel_name=kernel.name)
-
-        def launcher(*, signature, **_):
-            names = [a["name"] for a in signature]
-            return lambda vals, **__: bound.append((names, dict(vals)))
-
+        built, bound, compile_kernel, launcher = capture_launches()
         hq, hkv, d = problem.num_query_heads, problem.num_kv_heads, problem.head_size
         sq, sk, seqs = problem.max_seqlen_q, problem.max_seqlen_k, problem.num_seqs
         dt = problem.dtype

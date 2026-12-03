@@ -281,23 +281,17 @@ _DENSE_RUNNER_INPUTS = frozenset(
         "dropout_scale",
     }
 )
-_DENSE_OPTIONAL_INPUTS = {
-    "gfx942": _DENSE_RUNNER_INPUTS,
-    "gfx950": _DENSE_RUNNER_INPUTS,
-}
 # Read per launch as well as at bind time: a training step changes them every call.
 _DROPOUT_INPUTS = ("dropout_seed", "dropout_offset")
 # The explicit mask and its scale, read per launch likewise.
 _DROPOUT_MASK_INPUTS = ("dropout_mask", "dropout_scale")
-# The launch's arrays rng_dump must not overlap: the dump reads the seed and
-# offset, and a later launch reads the rest.
+# The dense launch's arrays rng_dump must not overlap (its call also holds the
+# spec and the stream): the dump reads the seed and offset, a later launch the rest.
 _DENSE_DROPOUT_DUMP_DISJOINT = (
     ("q", "k", "v", "out", "lse", "sinks")
     + ("cu_seqlens_q", "cu_seqlens_kv", "block_tables", "kv_lens")
     + _DROPOUT_INPUTS
 )
-_UNIFIED_DROPOUT_DUMP_DISJOINT = ("q", "k", "v", "out", "cu_seqlens_q", "seqused_k")
-_UNIFIED_DROPOUT_DUMP_DISJOINT += ("block_table", "sinks", "alibi_slopes", "qq_bias")
 
 
 def _dropout_inputs(request, given: Mapping[str, Any]) -> dict:
@@ -382,9 +376,7 @@ def _run_with_dropout_dump(
 
 
 _DENSE_SCALAR_OPTIONS = frozenset({"scale", "stream"})
-_DENSE_LAUNCH_OPTIONS = _DENSE_SCALAR_OPTIONS.union(
-    *_DENSE_OPTIONAL_INPUTS.values(), {"rng_dump"}
-)
+_DENSE_LAUNCH_OPTIONS = _DENSE_SCALAR_OPTIONS.union(_DENSE_RUNNER_INPUTS, {"rng_dump"})
 _DENSE_BIND_OPTIONS = _DENSE_SCALAR_OPTIONS | {"unsafe_skip_paged_value_validation"}
 # Taken only by an fp8 KV spec: on any other spec a scale would be dropped silently.
 _DENSE_FP8_SCALE_OPTIONS = frozenset({"k_scale", "v_scale"})
@@ -450,6 +442,8 @@ def bind_dense_attention_torch(
         else frozenset()
     )
     _refuse_unknown_keywords("bind_torch()", kwargs, _DENSE_BIND_OPTIONS | fp8_scales)
+    from kernels.common._attention_dropout import dropout_mask_shape
+
     run = _dense_runner(str(getattr(request, "arch", "")))
     if tuning_spec.kernel_spec.paged:
         tuning_spec = tuning_spec.with_num_kv_blocks(int(tensors["k"].shape[0]))
@@ -509,7 +503,7 @@ def bind_dense_attention_torch(
             "sinks": _kw.get("sinks", tensors.get("sinks")),
             "lse": _kw.get("lse", tensors.get("lse")),
         }
-        accepted = _DENSE_OPTIONAL_INPUTS[str(request.arch)]
+        accepted = _DENSE_RUNNER_INPUTS
         for name, value in optional.items():
             if value is None:
                 continue
@@ -538,12 +532,7 @@ def bind_dense_attention_torch(
             rng_dump,
             dropout,
             stream=call["stream"],
-            mask_shape=(
-                spec.batch,
-                spec.num_query_heads,
-                spec.seqlen_q,
-                spec.seqlen_kv,
-            ),
+            mask_shape=dropout_mask_shape(spec),
             others={n: call.get(n) for n in _DENSE_DROPOUT_DUMP_DISJOINT},
         )
 
@@ -585,6 +574,7 @@ def bind_tuning_attention_torch(
     ``unsafe_skip_paged_value_validation=True`` to skip the synchronized value
     check; structural ABI validation is never skipped.
     """
+    from kernels.common._attention_dropout import dropout_mask_shape
     from kernels.common.attention_unified import (
         UnifiedAttentionProblem,
         run_unified_attention_torch,
@@ -662,29 +652,32 @@ def bind_tuning_attention_torch(
         )
         lse = _kw.get("lse", tensors.get("lse"))
         launch_stream = int(_kw.get("stream", stream))
-        run = partial(
-            run_unified_attention_torch,
-            problem=problem,
+        arrays = dict(
             q=tensors["q"],
             k=tensors["k"],
             v=tensors["v"],
             out=tensors["out"],
             cu_seqlens_q=tensors["cu_seqlens_q"],
             seqused_k=tensors["seqused_k"],
-            softmax_scale=float(_kw.get("softmax_scale", scale)),
-            k_scale=float(_kw.get("k_scale", bind_k_scale)),
-            v_scale=float(_kw.get("v_scale", bind_v_scale)),
             block_table=tensors["block_table"],
-            softcap=float(_kw.get("softcap", tensors.get("softcap", 0.0))),
             sinks=_kw.get("sinks", tensors.get("sinks")),
             alibi_slopes=_kw.get("alibi_slopes", tensors.get("alibi_slopes")),
             qq_bias=_kw.get("qq_bias", tensors.get("qq_bias")),
-            backend=backend,
-            stream=launch_stream,
-            tuning_spec=spec,
             lse=lse,
             **dropout,
             **dropout_mask,
+        )
+        run = partial(
+            run_unified_attention_torch,
+            problem=problem,
+            softmax_scale=float(_kw.get("softmax_scale", scale)),
+            k_scale=float(_kw.get("k_scale", bind_k_scale)),
+            v_scale=float(_kw.get("v_scale", bind_v_scale)),
+            softcap=float(_kw.get("softcap", tensors.get("softcap", 0.0))),
+            backend=backend,
+            stream=launch_stream,
+            tuning_spec=spec,
+            **arrays,
         )
         return _run_with_dropout_dump(
             request,
@@ -692,15 +685,8 @@ def bind_tuning_attention_torch(
             rng_dump,
             dropout,
             stream=launch_stream,
-            mask_shape=(
-                problem.num_seqs,
-                problem.num_query_heads,
-                problem.max_seqlen_q,
-                problem.max_seqlen_k,
-            ),
-            others={n: tensors.get(n) for n in _UNIFIED_DROPOUT_DUMP_DISJOINT}
-            | {"lse": lse}
-            | dropout,
+            mask_shape=dropout_mask_shape(problem),
+            others=arrays,
         )
 
     return TorchBinding(

@@ -226,7 +226,9 @@ from kernels.common._attention_dropout import (
     dropout_tile_counter,
     declare_dropout_mask_params,
     declare_dropout_params,
+    fold_dropout_scale,
     dropout_launch_args,
+    dropout_mask_shape,
     dropout_mask_launch_args,
     dropout_mask_mul,
     dropout_mask_row,
@@ -1623,7 +1625,7 @@ def _build_attention_dense_single_buffer(
     KVS = spec.kv_segments
     if KVS > 1:
         segment_params = declare_segment_params(b)
-    drop = declare_dropout_params(b) if spec.dropout else None
+    drop = declare_dropout_params(b, arch="gfx942") if spec.dropout else None
     dmask = declare_dropout_mask_params(b) if spec.dropout_mask else None
     qk_scale = b.fmul(scale, b.const_f32(LOG2E))
 
@@ -1890,6 +1892,10 @@ def _build_attention_dense_single_buffer(
             hkv = b.div(hq, gqa_p if spec.runtime_shape else b.const_i32(gqa))
         diag_off = _diag_off() if BR else None
         q_tok0 = b.add(b.mul(qb, b.const_i32(BLOCK_M)), b.mul(wave, b.const_i32(32)))
+
+        def drop_slot_key(slot):
+            return _mfma_32x32_c_row(b, lane, slot)
+
         if drop is not None:
             RT = spec.runtime_shape
             drop_row = dropout_query_counter(
@@ -1902,10 +1908,6 @@ def _build_attention_dense_single_buffer(
                 seqlen_q=seqlen_q_p if RT else b.const_i32(Sq),
                 seqlen_kv=seqlen_kv_p if RT else b.const_i32(Skv),
             )
-
-            def drop_slot_key(slot):
-                return _mfma_32x32_c_row(b, lane, slot)
-
         if dmask is not None:
             dmask_row = dropout_mask_row(
                 b,
@@ -2325,7 +2327,7 @@ def _build_attention_dense_single_buffer(
                     nsub=N_SUB,
                     slots=16,
                     tile_key0=b.mul(j, b.const_i32(BN)),
-                    slot_key=lambda slot: _mfma_32x32_c_row(b, lane, slot),
+                    slot_key=drop_slot_key,
                     sub_keys=32,
                     seqlen_kv=seqlen_kv_p if spec.runtime_shape else b.const_i32(Skv),
                 )
@@ -2760,10 +2762,7 @@ def _build_attention_dense_single_buffer(
             rcp_l = b.rcp(b.select(positive_l, l_i, b.const_f32(1.0)))
         else:
             rcp_l = b.rcp(l_i)
-        if drop is not None:
-            rcp_l = b.fmul(rcp_l, drop.scale)
-        if dmask is not None:
-            rcp_l = b.fmul(rcp_l, dmask.scale)
+        rcp_l = fold_dropout_scale(b, rcp_l, drop, dmask)
         o_base = b.add(
             b.mul(
                 b.mul(bt, seqlen_q_p if spec.runtime_shape else b.const_i32(Sq)),
@@ -3090,7 +3089,7 @@ def run_attention_dense_torch(
     from rocke.helpers.compile import compile_kernel
     from rocke.runtime import KernelLauncher, LaunchConfig
 
-    mask_shape = (spec.batch, spec.num_query_heads, spec.seqlen_q, spec.seqlen_kv)
+    mask_shape = dropout_mask_shape(spec)
     drop_vals = dropout_launch_args(
         spec.dropout,
         dropout_seed=dropout_seed,

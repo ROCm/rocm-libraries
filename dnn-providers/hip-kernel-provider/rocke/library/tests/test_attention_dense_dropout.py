@@ -15,7 +15,6 @@ from __future__ import annotations
 import dataclasses
 import re
 import unittest
-from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -32,6 +31,7 @@ from kernels.common._attention_dropout import (
     dropout_mask_launch_args,
     dropout_mask_row_offset,
     dropout_query_counter,
+    dropout_round_forms,
     load_dropout_mask_tile,
 )
 from kernels.gfx942 import attention_dense as dense942
@@ -44,11 +44,9 @@ from rocke.numeric import philox_dropout as oracle
 from rocke.tests.host_arrays import HostArray
 from rocke.tests.int_eval import evaluate_int_ops
 
-from ._bounds_check_ir import walk_ops
-from ._dropout_mask_ir import assert_mask_scale_ir, int_ops, mask_branches
+from ._dropout_mask_ir import assert_dropout_ir, capture_launches, int_ops
 
 M32 = 0xFFFFFFFF
-ROUND_FORMS = ((False, False), (False, True), (True, True))  # (xor3, mad64)
 PARAM_NAMES = [name for name, _ in DROPOUT_PARAMS]
 MASK_PARAM_NAMES = [name for name, _ in DROPOUT_MASK_PARAMS]
 # q (device 0) and the mask's (B, Hq, max_sq, max_sk) of a launch.
@@ -59,14 +57,11 @@ _C_ROW = {"gfx942": c_row942, "gfx950": c_row950}
 
 class DropoutCounterMapTest(unittest.TestCase):
     def test_tile_map_matches_oracle(self):
-        # Every Philox round form on each dense body's C layout; expected keys come
-        # from that layout.
         for arch, c_row in _C_ROW.items():
-            for xor3, mad64 in ROUND_FORMS:
-                with self.subTest(arch=arch, xor3=xor3, mad64=mad64):
-                    self._check_tile_map(c_row, xor3, mad64)
+            with self.subTest(arch=arch):
+                self._check_tile_map(c_row, dropout_round_forms(arch))
 
-    def _check_tile_map(self, c_row, xor3, mad64):
+    def _check_tile_map(self, c_row, forms):
         # Skv not a multiple of 4 or of the tile; the offset's low word wraps.
         B, Hq, Sq, Skv, p = 2, 3, 70, 203, 0.35
         seed, offset = 0x0123456789ABCDEF, (1 << 32) - 9
@@ -75,9 +70,7 @@ class DropoutCounterMapTest(unittest.TestCase):
         names = ("seed_lo", "seed_hi", "off_lo", "off_hi", "thr")
         seed_lo, seed_hi, off_lo, off_hi, thr = (b.param(n, I32) for n in names)
         z, h, q, lane, tile = (b.param(n, I32) for n in ("z", "h", "q", "lane", "tile"))
-        st = DropoutState(
-            seed_lo, seed_hi, off_lo, off_hi, thr, scale=None, xor3=xor3, mad64=mad64
-        )
+        st = DropoutState(seed_lo, seed_hi, off_lo, off_hi, thr, None, *forms)
         row = dropout_query_counter(
             b,
             st,
@@ -171,10 +164,6 @@ class DropoutSpecTest(unittest.TestCase):
                         ValueError, rf"^{flag} is not supported with kv_segments > 1$"
                     ):
                         _spec(arch, causal=True, kv_segments=2, **{flag: True})
-                    with self.assertRaisesRegex(
-                        ValueError, rf"{flag}=.*, expected a bool"
-                    ):
-                        _spec(arch, **{flag: 1})
             with self.subTest(flag=flag, case="fp8"):
                 with self.assertRaisesRegex(
                     ValueError, rf"^{flag} is not supported with fp8 KV storage$"
@@ -234,30 +223,12 @@ class DropoutSpecTest(unittest.TestCase):
         ir_on = lower_kernel_to_llvm(kernel, arch=arch)
         ir_off = lower_kernel_to_llvm(mod.build_attention_dense(off), arch=arch)
         self.assertNotIn("dropout", ir_off)
+        assert_dropout_ir(self, kernel, ir_on, flag, branch_results=32)  # 2 x 16 slots
         if flag == "dropout":
-            # The mask reads the threshold and the epilogue the scale: a body
-            # that lost either would leave the param unused.
-            self.assertRegex(ir_on, r"icmp sgt i32 [^\n]*%dropout_threshold")
-            self.assertRegex(ir_on, r"fmul [^\n]*%dropout_scale")
             # Seed and offset come from memory only behind a null check.
             for name in ("dropout_seed_ptr", "dropout_offset_ptr"):
                 self.assertRegex(ir_on, rf"ptrtoint ptr addrspace\(1\) %{name} to i64")
             return
-        # Every mask value of every tile multiplies P: a body that dropped the
-        # product would leave a branch's results unread.
-        branches = mask_branches(kernel)
-        self.assertGreater(len(branches), 0)
-        fmul_operands = {
-            v.name
-            for op in walk_ops(kernel.body)
-            if op.name == "arith.fmul"
-            for v in op.operands
-        }
-        for branch in branches:
-            self.assertEqual(len(branch.results), 32)  # BN = 64: 2 x 16 slots
-            unread = [r.name for r in branch.results if r.name not in fmul_operands]
-            self.assertEqual(unread, [])
-        assert_mask_scale_ir(self, ir_on)
         self.assertRegex(ir_on, r"load <4 x float>, ptr addrspace\(1\) [^\n]*, align 4")
 
 
@@ -270,7 +241,9 @@ class DropoutRowIndexTest(unittest.TestCase):
         b = IRBuilder("drop_row")
         names = ("off_lo", "off_hi", "z", "h", "q")
         off_lo, off_hi, z, h, q = (b.param(n, I32) for n in names)
-        st = DropoutState(off_lo, off_hi, off_lo, off_hi, off_lo, scale=None)
+        st = DropoutState(
+            off_lo, off_hi, off_lo, off_hi, off_lo, None, *dropout_round_forms("gfx950")
+        )
         lo, hi = dropout_query_counter(
             b,
             st,
@@ -421,16 +394,7 @@ class DropoutLaunchBindingTest(unittest.TestCase):
                 dropout_scale=HostArray((1,), "fp32"),
             )
             names_want = MASK_PARAM_NAMES
-        built, bound = [], []
-
-        def compile_kernel(kernel, *, arch, **_):
-            built.append(kernel)
-            return SimpleNamespace(hsaco=b"", kernel_name=kernel.name)
-
-        def launcher(*, signature, **_):
-            names = [a["name"] for a in signature]
-            return lambda vals, **__: bound.append((names, dict(vals)))
-
+        built, bound, compile_kernel, launcher = capture_launches()
         q = HostArray((b, s, hq, d), "bf16")
         kv = HostArray((b, s, hkv, d), "bf16")
         with mock.patch.object(

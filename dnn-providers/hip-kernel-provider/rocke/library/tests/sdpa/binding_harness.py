@@ -164,16 +164,6 @@ def bind_and_check(bind, case, req, *, torch_tensors: bool = False) -> list:
     return H.compare(case, o, lse, H.evaluate(inputs))
 
 
-def _strided_device(values: np.ndarray, desc) -> DeviceArray:
-    """Logical ``values`` in device memory laid out with ``desc``'s strides."""
-    span = 1 + sum((n - 1) * s for n, s in zip(desc.dims, desc.strides))
-    flat = np.zeros(span, values.dtype)
-    np.lib.stride_tricks.as_strided(
-        flat, desc.dims, [s * flat.itemsize for s in desc.strides]
-    )[...] = values
-    return DeviceArray(flat).view(desc.dims, desc.strides)
-
-
 def _logical_o(req, o, q_offsets) -> np.ndarray:
     """O read back as ``(B, H_q, S_q, D_v)``; a ragged O is unpacked by the
     token offsets."""
@@ -209,18 +199,18 @@ def bind_and_check_request(bind, req, *, seed: int = 0, atol: float = 1e-2) -> N
     tensors = {}
     for name in ("q", "k", "v"):
         desc = getattr(req, name)
-        tensors[name] = (
-            DeviceArray(host[name])
-            if desc.ragged
-            else _strided_device(host[name], desc)
-        )
+        if desc.ragged:
+            tensors[name] = DeviceArray(host[name])
+        else:
+            tensors[name] = strided_array(desc, values=0)
+            write_values(tensors[name], host[name])
     if req.o.ragged:
         tokens = int(host["ragged_offset_q"][-1])
         tensors["o"] = DeviceArray(
             np.zeros(tokens * req.o.dims[1] * req.o.dims[3], np.float16)
         )
     else:
-        tensors["o"] = _strided_device(np.zeros(req.o.dims, np.float16), req.o)
+        tensors["o"] = strided_array(req.o, values=0)
     for key in ("ragged_offset_q", "ragged_offset_k", "seq_len_q", "seq_len_kv"):
         if key in host:
             tensors[key] = DeviceArray(np.asarray(host[key], np.int32).reshape(-1))

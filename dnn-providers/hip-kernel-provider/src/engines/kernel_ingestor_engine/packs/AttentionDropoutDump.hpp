@@ -98,6 +98,24 @@ inline bool hasDropoutDumpPack(const hipdnn_plugin_sdk::ingestor::KernelDefiniti
            && std::filesystem::is_regular_file(dropoutDumpPackPath(attention), ignored);
 }
 
+/// Whether @p kernel serves the dropout bound under @p names: its form is the graph's, and a
+/// graph with an rng_dump also needs the dump op in the kernel's shard. A missing token or a
+/// candidate of no form (candidateDropoutForm) serves nothing.
+inline bool candidateServesDropout(const hipdnn_plugin_sdk::ingestor::BoundTokens& bound,
+                                   const DropoutTokenNames& names,
+                                   const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel)
+{
+    const auto graphForm = hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, names.form);
+    const auto candidateForm = candidateDropoutForm(kernel);
+    if(!graphForm.has_value() || !candidateForm.has_value()
+       || static_cast<int64_t>(*candidateForm) != *graphForm)
+    {
+        return false;
+    }
+    const auto dump = hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, names.dump);
+    return dump.has_value() && (*dump == NO_DROPOUT_DUMP || hasDropoutDumpPack(kernel));
+}
+
 /// Workgroups of the dump launch: one per row (b, h, i).
 inline std::optional<int64_t> dropoutDumpRows(int64_t batch, int64_t heads, int64_t seqLenQ)
 {

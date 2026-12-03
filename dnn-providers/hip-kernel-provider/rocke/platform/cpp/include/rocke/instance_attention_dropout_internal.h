@@ -7,9 +7,11 @@
  * the ops are created in decides their SSA names. Not a public ABI.
  *
  * Symbol map:
+ *   DROPOUT_ROUND_FORMS / dropout_round_forms -> rocke_dropout_round_forms
  *   DropoutState            -> rocke_dropout_state_t
  *   _value_or_load          -> rocke_dropout_value_or_load
  *   declare_dropout_params  -> rocke_declare_dropout_params
+ *   fold_dropout_scale      -> rocke_fold_dropout_scale (NULL state = form off)
  *   dropout_row_coords      -> rocke_dropout_row_coords
  *   dropout_query_counter   -> rocke_dropout_query_counter
  *   dropout_tile_counter    -> rocke_dropout_tile_counter
@@ -24,6 +26,13 @@
  *   load_dropout_mask_slots -> rocke_load_dropout_mask_slots
  *   dropout_mask_mul        -> rocke_dropout_mask_mul
  *   apply_dropout_mask_tile -> rocke_apply_dropout_mask_tile (in place)
+ *   tiled_dropout_counters  -> rocke_tiled_dropout_counters
+ *   tiled_dropout_mask_rows -> rocke_tiled_dropout_mask_rows
+ *   apply_tiled_dropout     -> rocke_apply_tiled_dropout (in place; NULL state = form off)
+ *   dropout_select_vec      -> rocke_dropout_select_vec
+ * The tiled 2D twins keep pv_a_operand_row / pv_a_operand_key and the keep
+ * flags (pv_a_keep_flags) inline: their arrays differ per arch.
+ * dense_dropout_hook is not ported (the gfx950 dense builders inline it).
  * A Python slot_key callable is a rocke_dropout_slot_key_t (function + user
  * pointer); it emits IR on every call, as the Python closures do.
  * Not ported: _seed_or_offset, dropout_launch_args and its mask form
@@ -35,6 +44,7 @@
 #define ROCKE_INSTANCE_ATTENTION_DROPOUT_INTERNAL_H
 
 #include <stdbool.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "rocke/helper_rocke.helpers.attention_dropout.h"
@@ -44,6 +54,27 @@
 
 /* KEYS_PER_CALL: the four words of one Philox call serve four consecutive keys. */
 #define ROCKE_DROPOUT_KEYS_PER_CALL 4
+
+/* DROPOUT_ROUND_FORMS: the Philox round forms (xor3, mad64) of the dropout
+ * kernels per arch; false for an arch without dropout kernels. */
+static inline bool rocke_dropout_round_forms(const char* arch, bool* xor3, bool* mad64)
+{
+    if(arch == NULL)
+        return false;
+    if(strcmp(arch, "gfx942") == 0)
+    {
+        *xor3 = false;
+        *mad64 = false;
+        return true;
+    }
+    if(strcmp(arch, "gfx950") == 0)
+    {
+        *xor3 = true;
+        *mad64 = true;
+        return true;
+    }
+    return false;
+}
 
 /* DropoutState: what a body reads once per CTA. */
 typedef struct rocke_dropout_state
@@ -56,6 +87,8 @@ typedef struct rocke_dropout_state
     rocke_value_t* scale;
     bool xor3;
     bool mad64;
+    rocke_value_t* max_seqlen_q;
+    rocke_value_t* max_seqlen_k;
 } rocke_dropout_state_t;
 
 /* slot_key(slot): the key a slot holds within its sub-tile. */
@@ -97,12 +130,27 @@ static inline rocke_value_t*
 }
 
 /* declare_dropout_params: the params of DROPOUT_PARAMS in ABI order, then seed
- * and offset resolved and split into SGPR words. */
+ * and offset resolved and split into SGPR words, then (extents) the params of
+ * DROPOUT_EXTENT_PARAMS; arch picks the Philox round forms (a builder error for
+ * an arch without them). */
 static inline void rocke_declare_dropout_params(rocke_ir_builder_t* b,
-                                                bool xor3,
-                                                bool mad64,
+                                                const char* arch,
+                                                bool extents,
                                                 rocke_dropout_state_t* st)
 {
+    bool xor3 = false;
+    bool mad64 = false;
+    if(!rocke_dropout_round_forms(arch, &xor3, &mad64))
+    {
+        char reason[128];
+        snprintf(reason,
+                 sizeof(reason),
+                 "attention dropout: arch must be one of gfx942, gfx950, got '%s'",
+                 arch ? arch : "None");
+        rocke_i_set_err_msg(b, ROCKE_ERR_VALUE, reason);
+        memset(st, 0, sizeof(*st));
+        return;
+    }
     rocke_param_opts_t o;
     memset(&o, 0, sizeof(o));
     o.noalias = true;
@@ -132,6 +180,13 @@ static inline void rocke_declare_dropout_params(rocke_ir_builder_t* b,
     t = rocke_b_lshr(b, offset, shift);
     t = rocke_b_trunc(b, t, rocke_i32());
     st->offset_hi = rocke_b_to_sgpr_u32(b, t);
+    st->max_seqlen_q = NULL;
+    st->max_seqlen_k = NULL;
+    if(extents)
+    {
+        st->max_seqlen_q = rocke_b_param(b, "dropout_max_seqlen_q", rocke_i32(), NULL);
+        st->max_seqlen_k = rocke_b_param(b, "dropout_max_seqlen_k", rocke_i32(), NULL);
+    }
     st->threshold = threshold;
     st->scale = scale;
     st->xor3 = xor3;
@@ -298,6 +353,17 @@ typedef struct rocke_dropout_mask_state
     rocke_value_t* stride_q;
     rocke_value_t* scale;
 } rocke_dropout_mask_state_t;
+
+/* fold_dropout_scale: x times the scale of the active form (at most one state
+ * not NULL); the epilogue folds it into 1 / l, so the LSE keeps the pre-dropout l. */
+static inline rocke_value_t* rocke_fold_dropout_scale(rocke_ir_builder_t* b,
+                                                      rocke_value_t* x,
+                                                      const rocke_dropout_state_t* drop,
+                                                      const rocke_dropout_mask_state_t* dmask)
+{
+    rocke_value_t* scale = drop != NULL ? drop->scale : (dmask != NULL ? dmask->scale : NULL);
+    return scale != NULL ? rocke_b_fmul(b, x, scale) : x;
+}
 
 /* declare_dropout_mask_params: the params of DROPOUT_MASK_PARAMS in ABI order,
  * then the scale resolved (by value or from device memory). */
@@ -520,6 +586,117 @@ static inline void rocke_apply_dropout_mask_tile(rocke_ir_builder_t* b,
         return;
     for(int i = 0; i < nsubs * slots_per_sub; ++i)
         p[i] = rocke_dropout_mask_mul(b, p[i], m[i]);
+}
+
+/* ----- Body blocks shared by several kernels ------------------------------ */
+
+/* tiled_dropout_counters: row counters of a tiled 2D body, once per CTA, one
+ * per in-warp row (the arch's lane map), against the declared extents. */
+static inline void rocke_tiled_dropout_counters(rocke_ir_builder_t* b,
+                                                const rocke_dropout_state_t* st,
+                                                rocke_value_t* const* in_warp_rows,
+                                                int n_rows,
+                                                rocke_value_t* wave_row_base,
+                                                int nqk,
+                                                rocke_value_t* kv_head_idx,
+                                                rocke_value_t* qb_start_pos,
+                                                rocke_value_t* batch,
+                                                rocke_value_t* num_heads,
+                                                rocke_value_t* (*rows)[2])
+{
+    for(int i = 0; i < n_rows; ++i)
+    {
+        rocke_value_t* row = rocke_b_add(b, wave_row_base, in_warp_rows[i]);
+        rocke_value_t* head;
+        rocke_value_t* query;
+        rocke_dropout_row_coords(b, row, nqk, kv_head_idx, qb_start_pos, &head, &query);
+        rocke_dropout_query_counter(
+            b, st, batch, head, query, num_heads, st->max_seqlen_q, st->max_seqlen_k, rows[i]);
+    }
+}
+
+/* tiled_dropout_mask_rows: mask row pointers of a tiled 2D body, as
+ * rocke_tiled_dropout_counters; the sequence's query length bounds the query. */
+static inline void rocke_tiled_dropout_mask_rows(rocke_ir_builder_t* b,
+                                                 const rocke_dropout_mask_state_t* st,
+                                                 rocke_value_t* const* in_warp_rows,
+                                                 int n_rows,
+                                                 rocke_value_t* wave_row_base,
+                                                 int nqk,
+                                                 rocke_value_t* kv_head_idx,
+                                                 rocke_value_t* qb_start_pos,
+                                                 rocke_value_t* batch,
+                                                 rocke_value_t* seqlen_q,
+                                                 rocke_value_t** rows)
+{
+    for(int i = 0; i < n_rows; ++i)
+    {
+        rocke_value_t* row = rocke_b_add(b, wave_row_base, in_warp_rows[i]);
+        rocke_value_t* head;
+        rocke_value_t* query;
+        rocke_dropout_row_coords(b, row, nqk, kv_head_idx, qb_start_pos, &head, &query);
+        rows[i] = rocke_dropout_mask_row(b, st, batch, head, query, seqlen_q);
+    }
+}
+
+/* apply_tiled_dropout: the active form on the P tiles of a body with one row
+ * per lane, in place; tile i starts at key tile_keys[i]. */
+static inline void rocke_apply_tiled_dropout(rocke_ir_builder_t* b,
+                                             const rocke_dropout_state_t* drop,
+                                             const rocke_dropout_mask_state_t* dmask,
+                                             rocke_value_t* const drop_row[2],
+                                             rocke_value_t* dmask_row,
+                                             rocke_value_t** const* tiles,
+                                             rocke_value_t* const* tile_keys,
+                                             int n_tiles,
+                                             int nsubs,
+                                             int slots_per_sub,
+                                             rocke_dropout_slot_key_t slot_key,
+                                             int sub_keys,
+                                             rocke_value_t* seqlen_kv)
+{
+    if(drop != NULL)
+        for(int t = 0; t < n_tiles; ++t)
+            rocke_apply_dropout_tile(b,
+                                     drop,
+                                     drop_row,
+                                     tiles[t],
+                                     nsubs,
+                                     slots_per_sub,
+                                     tile_keys[t],
+                                     slot_key,
+                                     sub_keys);
+    if(dmask != NULL)
+        for(int t = 0; t < n_tiles; ++t)
+            rocke_apply_dropout_mask_tile(b,
+                                          dmask_row,
+                                          tiles[t],
+                                          nsubs,
+                                          slots_per_sub,
+                                          tile_keys[t],
+                                          slot_key,
+                                          sub_keys,
+                                          seqlen_kv);
+}
+
+/* dropout_select_vec: vec with the elements whose keep flag is false zeroed. */
+static inline rocke_value_t* rocke_dropout_select_vec(rocke_ir_builder_t* b,
+                                                      rocke_value_t* vec,
+                                                      rocke_value_t* const* keep,
+                                                      int n,
+                                                      const rocke_type_t* dtype)
+{
+    rocke_value_t* zero_f32 = rocke_b_const_f32(b, 0.0);
+    rocke_value_t* zero = rocke_b_cast_f32_to(b, zero_f32, dtype);
+    rocke_value_t* comps[8];
+    if(n > 8)
+        return NULL;
+    for(int e = 0; e < n; ++e)
+    {
+        rocke_value_t* elem = rocke_b_vec_extract(b, vec, e);
+        comps[e] = rocke_b_select(b, keep[e], elem, zero);
+    }
+    return rocke_b_vec_pack(b, comps, n, dtype);
 }
 
 #endif /* ROCKE_INSTANCE_ATTENTION_DROPOUT_INTERNAL_H */
