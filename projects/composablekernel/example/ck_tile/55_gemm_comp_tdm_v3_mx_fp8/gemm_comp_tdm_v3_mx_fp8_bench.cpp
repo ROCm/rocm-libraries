@@ -438,33 +438,42 @@ struct Instance
                            SplitKCoopPartitioner<BasePartitioner, CDataType>>,
         std::conditional_t<kSplitKWs, SplitKWsPartitioner<BasePartitioner>, BasePartitioner>>;
     // the GEMM's output: f32 workspace slices with CK_EX55_SPLITK_WS, else C
-    using GemmCDataType   = std::conditional_t<kSplitKWs, float, CDataType>;
-    using Traits          = ck_tile::TileGemmUniversalTraits<kPad,
-                                                             kPad,
-                                                             false, // kPadK (MX GEMM forbids it)
-                                                             true,  // DoubleSmemBuffer
-                                                             ALayout,
-                                                             BLayout,
-                                                             CLayout,
-                                                             kTransC,
-                                                             false,  // StructuredSparsity
-                                                             false,  // Persistent
-                                                             1,      // NumWaveGroups
-                                                             false>; // Preshuffle
-    using Problem         = ck_tile::MxGemmPipelineProblem<ADataType,
-                                                           BDataType,
-                                                           AccDataType,
-                                                           TileShape,
-                                                           Traits,
-                                                           ck_tile::GemmPipelineScheduler::Intrawave,
-                                                           ck_tile::element_wise::PassThrough,
-                                                           ck_tile::element_wise::PassThrough,
-                                                           ADataType,
-                                                           BDataType,
-                                                           ScaleDataType,
-                                                           ScaleDataType,
-                                                           kScale>;
-    using Pipeline        = ck_tile::GemmPipelineAgBgCrCompTDMV3<Problem, Ex55Policy>;
+    using GemmCDataType = std::conditional_t<kSplitKWs, float, CDataType>;
+    using Traits        = ck_tile::TileGemmUniversalTraits<kPad,
+                                                           kPad,
+                                                           false, // kPadK (MX GEMM forbids it)
+                                                           true,  // DoubleSmemBuffer
+                                                           ALayout,
+                                                           BLayout,
+                                                           CLayout,
+                                                           kTransC,
+                                                           false,  // StructuredSparsity
+                                                           false,  // Persistent
+                                                           1,      // NumWaveGroups
+                                                           false>; // Preshuffle
+    using Problem       = ck_tile::MxGemmPipelineProblem<ADataType,
+                                                         BDataType,
+                                                         AccDataType,
+                                                         TileShape,
+                                                         Traits,
+                                                         ck_tile::GemmPipelineScheduler::Intrawave,
+                                                         ck_tile::element_wise::PassThrough,
+                                                         ck_tile::element_wise::PassThrough,
+                                                         ADataType,
+                                                         BDataType,
+                                                         ScaleDataType,
+                                                         ScaleDataType,
+                                                         kScale>;
+#if defined(CK_EX55_RA_STAGES) // SCRATCH: kReadAheadStages for the 128-wide K tile instances only
+    struct Ex55PolicyStages : Ex55Policy
+    {
+        static constexpr ck_tile::index_t kReadAheadStages = CK_EX55_RA_STAGES;
+    };
+    using PipelinePolicy = std::conditional_t<TileK == 128, Ex55PolicyStages, Ex55Policy>;
+#else
+    using PipelinePolicy = Ex55Policy;
+#endif
+    using Pipeline        = ck_tile::GemmPipelineAgBgCrCompTDMV3<Problem, PipelinePolicy>;
     using EpilogueProblem = ck_tile::CShuffleEpilogueProblem<ADataType,
                                                              BDataType,
                                                              ck_tile::tuple<>,

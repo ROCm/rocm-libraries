@@ -107,6 +107,9 @@ struct GemmPipelineAgBgCrCompTDMV3Policy : public GemmPipelineAgBgCrCompTDMDefau
     /// inside the range and at the end of K. Off: an even count of whole K tiles only (rejected on
     /// the host otherwise), and the even-count kernels are unchanged.
     static constexpr bool kReadAheadAnyK = false;
+    /// kReadAhead: LDS stages in the ring (2 or 4). With 4, tile t lives in stage t % 4 and three
+    /// fills are in flight; the K tile count must be a multiple of 4 (no kReadAheadAnyK).
+    static constexpr index_t kReadAheadStages = 2;
     /// kReadAhead with a cluster launch: one cluster barrier per K tile before the refill;
     /// kReadAheadClusterEarly signals it in the K atom before the tile's last, right after the
     /// stage's last LDS reads are issued, instead of after the workgroup barrier.
