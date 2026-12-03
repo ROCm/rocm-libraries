@@ -3,32 +3,31 @@
 
 """Unit tests for the workspace writes TDMStoreInst stores through the TDM block: the solutions whose workspace writes
 take the block (_TDMStoreWorkspace) and every bypass that keeps them on buffer_store without rejecting the solution,
-the store blocks they pick, the LDS they reserve, the pad and pitch of the staged workspace tile, the SGPR fallback of
-each store, and the workspace stores they emit."""
+the store blocks they pick, the LDS they reserve, the pad and pitch of the staged workspace tile, the resource limits
+that reject as for the D tile, and the workspace stores they emit."""
 
+import importlib
 import re
 from collections import Counter
-from types import SimpleNamespace
 
 import pytest
 from rocisa.enum import CacheScope
-from rocisa.register import RegisterPool
 
-from tensilelite import KernelWriterAssembly
 from tensilelite.Common.DataType import DataType
 from tensilelite.Common.GlobalParameters import defaultSolution
 from tensilelite.Common.ValidParameters import checkParametersAreValid, validParameters
-from tensilelite.Components import TDMStoreInst
 from tensilelite.Components.TDMStoreInst import DS_OFFSET_MAX, TDM_TILE_DIM_MAX, storesWorkspace, tdmStoreBlocks, \
-  tdmStoreCoherentModifiers, tdmStoreDescriptorFits, tdmStoreLdsBytes, tdmStoreLdsPads, tdmStorePitch, \
-  tdmStoreRejectReason, tdmStoreSinglePath, tdmStoreWorkspaceBypassReason, tdmStoreWorkspaceLdsBytes, \
-  tdmStoreWorkspaceLdsPads, tdmStoreWorkspaceVectorBypassReason
+  tdmStoreCoherentModifiers, tdmStoreLdsBytes, tdmStoreLdsPads, tdmStorePitch, tdmStoreRejectReason, \
+  tdmStoreSinglePath, tdmStoreWorkspaceBypassReason, tdmStoreWorkspaceLdsBytes, tdmStoreWorkspaceLdsPads, \
+  tdmStoreWorkspaceVectorBypassReason
 from tensilelite.SolutionStructs.Naming import getKernelNameMin
 
 from test_TDMStoreInst import _CLOSE, _FLUSH_BARRIER, _LABEL, _MT128, _code, _descriptorTile0, _emit_asm, _kernel, \
   _state, _stores
 
 pytestmark = pytest.mark.unit
+# The module, not the Solution class of the same name the package exports.
+SolutionModule = importlib.import_module("tensilelite.SolutionStructs.Solution")
 
 
 def _inst(**overrides):
@@ -118,27 +117,25 @@ def test_fp32_vectors_the_staging_does_not_cover_keep_buffer_store(svw):
     % (4 * svw, svw)
 
 
-def _blocks(inst=True, flag=True, workspace=True, accumulation="MultipleBuffer", atomic=False, edge=True,
-            vectorWidths=(8, 1)):
+def _blocks(inst=True, flag=True, accumulation="MultipleBuffer", atomic=False, edge=True, vectorWidths=(8, 1)):
   return tdmStoreBlocks({"TDMStoreInst": inst, "_TDMStoreWorkspace": flag, "_GlobalAccumulation": accumulation,
-                         "MbskPrefetchMethod": 0}, edge, atomic, list(vectorWidths), workspace)
+                         "MbskPrefetchMethod": 0}, edge, atomic, list(vectorWidths))
 
 
 def test_picks_every_block_of_the_workspace_store():
-  """A _TDMStoreWorkspace kernel sends the whole store-width cascade of its workspace store through the TDM block where
-  the kernel writer says the descriptor fits, and only that store: the atomic, partial-tile and
-  MultipleBufferSingleKernel stores get no block, and the final-D stores take theirs whatever workspace says."""
+  """A _TDMStoreWorkspace kernel sends the whole store-width cascade of its workspace store through the TDM block, and
+  only that store: the atomic, partial-tile and MultipleBufferSingleKernel stores get no block, and the final-D stores
+  take theirs with or without the flag."""
   cascade = [8, 4, 2, 1]
   assert _blocks(vectorWidths=cascade) == set(cascade)
   assert _blocks(edge=False, vectorWidths=cascade[:1]) == {8}
-  assert _blocks(workspace=False) == set()
   assert _blocks(flag=False) == set()
   assert _blocks(inst=False) == set()
   for accumulation in ("PartialsBuffer", "MultipleBufferSingleKernel", "SingleBuffer"):
     assert _blocks(accumulation=accumulation, atomic=True) == set(), accumulation
   assert _blocks(atomic=True) == set()
-  for workspace in (False, True):
-    assert _blocks(workspace=workspace, accumulation=None, vectorWidths=cascade) == set(cascade), workspace
+  for flag in (False, True):
+    assert _blocks(flag=flag, accumulation=None, vectorWidths=cascade) == set(cascade), flag
 
 
 @pytest.mark.parametrize("accumulation", [None, "PartialsBuffer", "MultipleBuffer", "MultipleBufferSingleKernel",
@@ -152,21 +149,20 @@ def test_stores_workspace_predicate(accumulation, atomic):
 @pytest.mark.parametrize("effect", [None, "UseE", "Gradient", "UseGateResidual", "OutputAmaxD"])
 def test_single_path_covers_the_workspace_store(effect):
   """tensor_dim bounds the GSU slice like D, so the workspace store with edge blocks goes to generateBetaModules as
-  one TDM block, unless the kernel has per-element outputs beyond C and D; where its descriptor does not fit, without
-  _TDMStoreWorkspace, and for any other accumulation, the store keeps its cascade."""
+  one TDM block, unless the kernel has per-element outputs beyond C and D; without _TDMStoreWorkspace, and for any
+  other accumulation, the store keeps its cascade."""
   pt = {"UseE": False, "Gradient": False, "UseGateResidual": False, "OutputAmaxD": False}
   if effect:
     pt[effect] = True
   kernel = lambda flag, accumulation="MultipleBuffer": {
     "TDMStoreInst": True, "_TDMStoreWorkspace": flag, "_GlobalAccumulation": accumulation,
     "MbskPrefetchMethod": 0, "ProblemType": pt}
-  assert tdmStoreSinglePath(kernel(True), True, False, True) == (effect is None)
-  assert not tdmStoreSinglePath(kernel(True), True, False, False)
-  assert not tdmStoreSinglePath(kernel(True), False, False, True)
-  assert not tdmStoreSinglePath(kernel(True), True, True, True)
-  assert not tdmStoreSinglePath(kernel(False), True, False, True)
+  assert tdmStoreSinglePath(kernel(True), True, False) == (effect is None)
+  assert not tdmStoreSinglePath(kernel(True), False, False)
+  assert not tdmStoreSinglePath(kernel(True), True, True)
+  assert not tdmStoreSinglePath(kernel(False), True, False)
   for accumulation in ("SingleBuffer", "MultipleBufferSingleKernel"):
-    assert not tdmStoreSinglePath(kernel(True, accumulation), True, True, True), accumulation
+    assert not tdmStoreSinglePath(kernel(True, accumulation), True, True), accumulation
 
 
 @pytest.mark.parametrize("inst, flag, dest, bpe", [
@@ -178,33 +174,6 @@ def test_lds_bytes_hold_the_wider_staged_tile(inst, flag, dest, bpe):
            "NumThreads": 128, "WavefrontSize": 32,
            "ProblemType": {"DestDataType": DataType(dest), "ComputeDataType": DataType("s")}}
   assert tdmStoreLdsBytes(state) == 256 * 128 * bpe
-
-
-def _writer(used, size, maxSgpr=100):
-  """A kernel writer whose SGPR pool has `size` registers, the ones in `used` checked out."""
-  regs = [SimpleNamespace(status=None if i in used else RegisterPool.Status.Available) for i in range(size)]
-  return SimpleNamespace(sgprPool=SimpleNamespace(getPool=lambda: regs),
-                         states=SimpleNamespace(regCaps={"MaxSgpr": maxSgpr}))
-
-
-@pytest.mark.parametrize("used, size, fits", [
-  (set(), 96, True),
-  (set(range(100)), 100, False),
-  (set(range(86)), 86, True),
-  (set(range(87)), 87, False),
-  (set(range(90)), 100, False),
-  (set(range(84)), 100, True),
-])
-def test_descriptor_fits_takes_its_blocks_together(used, size, fits):
-  """The descriptor holds a quad-aligned group of 8, a quad-aligned group of 4 and 2 temporaries at once, so all three
-  must fit under MaxSgpr from the pool as it is, the pool growing past its end for the ones it has no room for. With
-  86 registers taken they fit exactly, the 8 at 88, the 4 at 96 and the temporaries at 86; with 87 the temporaries no
-  longer do. With the last ten registers free the 8 fit at 92 but the 4 not as well; with the last sixteen all three
-  fit. The check leaves the pool as it was."""
-  writer = _writer(used, size)
-  before = [reg.status for reg in writer.sgprPool.getPool()]
-  assert tdmStoreDescriptorFits(writer) == fits
-  assert [reg.status for reg in writer.sgprPool.getPool()] == before
 
 
 def test_dynamic_gsu_stores_the_workspace_through_the_tdm_block(gp_gfx1250, gfx1250_iim, assembler, capsys):
@@ -235,42 +204,22 @@ def test_a_bypassed_workspace_keeps_the_solution(gp_gfx1250, gfx1250_iim, assemb
   assert "tensor_store_from_lds" in asm
 
 
-def test_a_workspace_tile_that_does_not_fit_keeps_buffer_store(gp_gfx1250, gfx1250_iim, assembler, capsys):
-  """With MaxLDS one byte below what the staged fp32 workspace tile takes even without a pad, the workspace writes keep
-  buffer_store and the kernel reserves the bf16 D tile alone, rather than being rejected."""
+def test_a_workspace_tile_that_does_not_fit_is_rejected(gp_gfx1250, gfx1250_iim, assembler, capsys):
+  """With MaxLDS one byte below what the staged fp32 workspace tile takes even without a pad, the kernel is rejected
+  like one whose D tile does not fit, with the workspace tile named: the workspace writes do not fall back to
+  buffer_store for lack of LDS."""
   args = dict(TDMStoreInst=True, GlobalSplitU=-1, GlobalSplitUAlgorithm="MultipleBuffer")
   base, _ = _emit_asm(gfx1250_iim, assembler, **args)
   assert base.get("Valid") and base.get("_TDMStoreWorkspace"), capsys.readouterr().out
-  unpadded = base["_TDMStoreLdsOffset"] + base["MacroTile0"] * base["MacroTile1"] * 4
-  small, asm = _emit_asm(gfx1250_iim, assembler, MaxLDS=unpadded - 1, **args)
-  assert small.get("Valid"), capsys.readouterr().out
-  assert "_TDMStoreWorkspace" not in small and "_TDMStoreWorkspaceLdsPad" not in small
-  assert small["LdsNumBytes"] < unpadded and small["_TDMStoreLdsPad"] == base["_TDMStoreLdsPad"]
-  stores = _stores(asm)
-  assert stores[("MB", "0")]["buffer"] and not stores[("MB", "0")]["tdm"]
-  assert stores[("GSU1", "0")]["tdm"]
+  unpadded = base["MacroTile0"] * base["MacroTile1"] * 4
+  small, asm = _emit_asm(gfx1250_iim, assembler, MaxLDS=base["_TDMStoreLdsOffset"] + unpadded - 1, **args)
+  assert not small.get("Valid") and asm is None
+  assert "TDMStoreInst stages a %u-byte workspace tile" % unpadded in capsys.readouterr().out
 
 
-def _noDescriptorRoom(monkeypatch):
-  """Make every workspace store find no room for its descriptor, as a busy SGPR pool would."""
-  monkeypatch.setattr(KernelWriterAssembly, "tdmStoreDescriptorFits", lambda writer: False)
-  monkeypatch.setattr(TDMStoreInst, "tdmStoreDescriptorFits", lambda writer: False)
-
-
-def test_a_descriptor_that_does_not_fit_keeps_buffer_store(gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch):
-  """Where the descriptor's SGPRs do not fit, the workspace store keeps its buffer_store cascade, edge blocks
-  included, and the partial tiles keep buffer_store, while D still goes through the block."""
-  _noDescriptorRoom(monkeypatch)
-  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, GlobalSplitU=-1,
-                       GlobalSplitUAlgorithm="MultipleBuffer")
-  assert sol.get("Valid") and sol.get("_TDMStoreWorkspace"), capsys.readouterr().out
-  stores = _stores(asm)
-  workspace = stores[("MB", "0")]
-  assert len(workspace["then"]) > 1 and workspace["buffer"] and not workspace["tdm"], workspace
-  assert stores[("GSU1", "0")]["tdm"]
-  sk, skAsm = _emit_asm(gfx1250_iim, assembler, mi=_MT128, TDMStoreInst=True, TDMInst=0, StreamK=3)
-  assert sk.get("Valid"), capsys.readouterr().out
-  assert re.search(_PARTIAL_STORE, skAsm, re.M)
+def _noWorkspace(monkeypatch):
+  """Keep every workspace write on buffer_store, as a bypass reason does."""
+  monkeypatch.setattr(SolutionModule, "tdmStoreWorkspaceBypassReason", lambda state: "kept on buffer_store")
 
 
 @pytest.mark.parametrize("tdmInst, fenced", [(0, True), (3, False)], ids=["no_tdm_loads", "tdm_loads"])
@@ -373,8 +322,8 @@ def _tdmStores(lines):
 def test_tdm_store_inst_changes_the_kernel(gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch, overrides):
   """TDMStoreInst on stores D through the TDM block, so its kernel always differs from the one with it off by more
   than the TDMSI1 token of the name. Where the kernel takes the workspace writes as well, they change it once more:
-  the same solution with every workspace store kept on buffer_store, as when its descriptor does not fit, sits
-  between the two. The MultipleBufferSingleKernel slots stay on buffer_store, so there the workspace adds nothing."""
+  the same solution with every workspace store kept on buffer_store, as a bypass reason keeps them, sits between the
+  two. The MultipleBufferSingleKernel slots stay on buffer_store, so there the workspace adds nothing."""
   def kernel(**args):
     sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_MT128, **dict(overrides, **args))
     assert sol.get("Valid"), capsys.readouterr().out
@@ -382,7 +331,7 @@ def test_tdm_store_inst_changes_the_kernel(gp_gfx1250, gfx1250_iim, assembler, c
   _, off = kernel(TDMStoreInst=False)
   sol, on = kernel(TDMStoreInst=True)
   with monkeypatch.context() as patch:
-    _noDescriptorRoom(patch)
+    _noWorkspace(patch)
     _, dOnly = kernel(TDMStoreInst=True)
   assert off != dOnly and _tdmStores(off) == 0 < _tdmStores(dOnly)
   if sol.get("_TDMStoreWorkspace"):
