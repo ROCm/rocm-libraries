@@ -41,7 +41,14 @@ LANE_COLS = ["Lane", "Status", "Report", "STOP"]
 DECISION_COLS = ["Round", "Question", "Decision", "Findings affected"]
 QUESTION_COLS = ["ID", "Question", "Options", "Recommendation"]
 IDMAP_COLS = ["Lane / provisional", "Final ID", "SUPERSEDED-BY"]
-THREAD_COLS = ["Thread URL", "Finding", "Opened by", "State", "Last reply", "Round seen"]
+THREAD_COLS = [
+    "Thread URL",
+    "Finding",
+    "Opened by",
+    "State",
+    "Last reply",
+    "Round seen",
+]
 # An inline review comment's web URL (REST `html_url`), not its REST API URL.
 COMMENT_URL = re.compile(
     r"https://[A-Za-z0-9.-]+(?::[0-9]+)?/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
@@ -639,7 +646,8 @@ def cmd_link(a):
     bad_urls = sorted({url for url, _ in pairs if not COMMENT_URL.fullmatch(url)})
     if bad_urls:
         raise rl.Fail(
-            "not a web comment URL (.../pull/<N>#discussion_r<id>): " + ", ".join(bad_urls)
+            "not a web comment URL (.../pull/<N>#discussion_r<id>): "
+            + ", ".join(bad_urls)
         )
     unknown = sorted({fid for _, ids in pairs for fid in ids if fid not in known})
     if unknown:

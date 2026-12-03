@@ -255,7 +255,14 @@ def test_universe_exports_final_tiers_and_carried_fixes_without_pin(
         tmp_path,
         repo,
         [
-            ("CORR-1", "SUGGESTION", "$HEAD:a.txt:5", "narrowed.", "UNVERIFIED", "defect"),
+            (
+                "CORR-1",
+                "SUGGESTION",
+                "$HEAD:a.txt:5",
+                "narrowed.",
+                "UNVERIFIED",
+                "defect",
+            ),
             ("CORR-2", "FUTURE WORK", "a.txt:2", "later.", "OPEN", "process"),
             ("CORR-3", "IMPORTANT", "a.txt:2", "downgraded.", "UNVERIFIED", "defect"),
             ("CORR-4", "BLOCKING", "a.txt:5", "not posted.", "REFUTED", "defect"),
@@ -279,7 +286,9 @@ def test_universe_exports_final_tiers_and_carried_fixes_without_pin(
     (ev / "r1" / "PIN.md").unlink()
     (ev / "r2").mkdir()  # no PIN.md or ID-MAP.md in a published round
     map_path = ev / "r1" / "ID-MAP.md"
-    map_path.write_text(map_path.read_text().replace("| CORR1/CORR1-p2 | CORR-2 |  |\n", ""))
+    map_path.write_text(
+        map_path.read_text().replace("| CORR1/CORR1-p2 | CORR-2 |  |\n", "")
+    )
 
     assert comments.main(["universe", str(ev), "2"]) == 0
     result = json.loads(capsys.readouterr().out)
