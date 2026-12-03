@@ -95,8 +95,8 @@ constexpr bool kSplitKWs = false;
 
 // -DCK_EX55_SPLITK_COOP=1: split-K with the in-kernel cooperative reduction (MxGemmKernel
 // kSplitKCoop). The workspace (k_batch slices of M x N in C's type) and one int32 counter per tile
-// follow C in its allocation; the counters are zeroed once. The last split to arrive at a tile
-// reduces it, so the grid needs no co-residency.
+// follow C in its allocation; the counters are zeroed once. Every workgroup must be resident at
+// once (as for Stream-K): the launch is refused when the grid exceeds CUs x occupancy.
 #if defined(CK_EX55_SPLITK_COOP)
 constexpr bool kSplitKCoop = CK_EX55_SPLITK_COOP != 0;
 #else
@@ -643,7 +643,22 @@ int run_impl(const ck_tile::ArgParser& arg, const std::string& bench_name)
     hipStream_t stream = nullptr;
     const dim3 grids   = Kernel::GridSize(p.M, p.N, k_batch);
     const dim3 blocks  = Kernel::BlockSize();
-    auto launch        = [&] {
+    if constexpr(kSplitKCoop)
+    {
+        // every workgroup must be resident at once: the grid within CUs x occupancy
+        const long long wgs = static_cast<long long>(grids.x) * grids.y * grids.z;
+        const long long cap = Kernel::MaxOccupancyGridSize(ck_tile::stream_config{stream}).x;
+        if(k_batch > 1 && wgs > cap)
+        {
+            std::printf("{\"type\":\"reject\",\"bench\":\"%s\",\"reason\":\"split-K coop: %lld "
+                        "workgroups > %lld resident\"}\n",
+                        bench_name.c_str(),
+                        wgs,
+                        cap);
+            return 2;
+        }
+    }
+    auto launch = [&] {
         if(k_batch > 1 && !kSplitKWs && !kSplitKCoop)
             BENCH_HIP_CHECK(hipMemsetAsync(d.c, 0, c_elems * sizeof(CDataType), stream));
         if constexpr(Inst::kCluster)
@@ -942,6 +957,8 @@ int dispatch_tile(const ck_tile::ArgParser& arg, const std::string& name)
             CK_EX55_W4X1_INST(256, 224, 256, 2, 2)
             CK_EX55_W4X1_INST(256, 224, 256, 1, 1)
             CK_EX55_W4X1_INST(256, 224, 256, 2, 4)
+            CK_EX55_W4X1_INST(256, 224, 256, 2, 8)
+            CK_EX55_W4X1_INST(256, 224, 256, 1, 8)
             CK_EX55_W4X1_INST(256, 224, 256, 1, 4)
             CK_EX55_W4X1_INST(256, 224, 256, 2, 1)
 #undef CK_EX55_W4X1_INST

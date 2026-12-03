@@ -513,8 +513,9 @@ struct MxGemmKernel
     // Split-K with an in-kernel reduction: a tile partitioner that defines
     // GetSplitKCoopWorkspace(kargs) (k_batch slices of M x N in C's type, row-major) and
     // GetSplitKCoopCounters(kargs) (one int32 per output tile, zero-initialised once). Every split
-    // stores its partial tile into its slice and arrives at the tile's counter; the last to arrive
-    // sums the slices into C. No split waits for another.
+    // stores its partial tile into its slice, waits until all the tile's splits have, and sums
+    // 1 / k_batch of the tile's rows over the slices into C. Every workgroup of the grid must be
+    // resident at once (the caller checks), as for Stream-K.
     template <typename T>
     using has_splitk_coop_t = decltype(T::GetSplitKCoopWorkspace(std::declval<KernelArgs&>()));
     static constexpr bool kSplitKCoop = is_detected<has_splitk_coop_t, TilePartitioner>::value &&
@@ -1085,8 +1086,8 @@ struct MxGemmKernel
     }
 
     // kSplitKCoop: store this split's partial tile (C's type, through the epilogue) into its
-    // slice and arrive at the tile's counter; the last split to arrive reduces the whole tile into
-    // C. No split waits for another, so the grid needs no co-residency.
+    // slice, wait at the tile's counter until every split has, then reduce this split's
+    // 1 / k_batch of the tile's rows into C. Needs the whole grid resident.
     template <typename CBlockTile, typename DsBlockWindow>
     CK_TILE_DEVICE static void SplitKCoopReduce(const CBlockTile& c_block_tile,
                                                 const DsBlockWindow& ds_block_window,
@@ -1122,34 +1123,40 @@ struct MxGemmKernel
             __builtin_amdgcn_s_wait_tensorcnt(0);
         }
 
-        // 2. arrive. The counter only grows (k_batch per tile and launch): the split that brings
-        // it to a multiple of k_batch arrived last, and reduces the tile; the others are done.
-        // Nothing waits, so no split depends on another being resident.
+        // 2. arrive, and wait until every split of this tile has stored its slice. The counter
+        // only grows (k_batch per tile and launch): the tile is complete when it reaches the next
+        // multiple of k_batch. Every workgroup of the grid must be resident at once (the caller
+        // checks the grid against the device's occupancy), as for Stream-K.
         const index_t tiles_n = integer_divide_ceil(N, kN);
         const index_t tile    = (block_idx_m / kM) * tiles_n + block_idx_n / kN;
-        __shared__ int32_t s_last;
         __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
         block_sync_lds();
+#if !defined(CK_TILE_EXP_COOP_NOWAIT) // SCRATCH diagnostic
         if(get_thread_id() == 0)
         {
             const int32_t ticket = __scoped_atomic_fetch_add(
                 &counters[tile], 1, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
-            s_last = (ticket % k_batch) == k_batch - 1;
+            const int32_t target = (ticket / k_batch + 1) * k_batch;
+            while(__scoped_atomic_load_n(&counters[tile], __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) <
+                  target)
+                __builtin_amdgcn_s_sleep(2);
         }
+#else
+        ignore = tile;
+        ignore = counters;
+#endif
         block_sync_lds();
-        if(!s_last)
-            return;
         __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
 #if defined(CK_TILE_EXP_COOP_NOREDUCE) // SCRATCH diagnostic
         if(k_batch > 0)
             return;
 #endif
 
-        // 3. the whole tile: this split's partial from the epilogue's LDS tile (dense row-major
-        // at the start of LDS), the other slices by TDM loads, summed in f32 into C. k_batch is a
-        // template argument for the common counts.
+        // 3. this split's rows [k_id, k_id + 1) * MPerBlock / k_batch of the tile: its own partial
+        // from the epilogue's LDS tile (dense row-major at the start of LDS), the other slices by
+        // TDM loads, summed in f32 into C. k_batch is a template argument for the common counts.
         const auto reduce = [&](auto kb_c) {
-            ReduceTileLast<decltype(kb_c)::value>(ws,
+            ReduceTileRows<decltype(kb_c)::value>(ws,
                                                   smem_ptr,
                                                   static_cast<EDataType*>(kargs.e_ptr),
                                                   slice,
@@ -1175,7 +1182,7 @@ struct MxGemmKernel
     // other kB - 1 slices come into LDS after the epilogue's tile with TDM loads, kChunk rows at
     // a time. kB == 0: every other slice read from global memory.
     template <index_t kB>
-    CK_TILE_DEVICE static void ReduceTileLast(const EDataType* ws,
+    CK_TILE_DEVICE static void ReduceTileRows(const EDataType* ws,
                                               void* smem_ptr,
                                               EDataType* c,
                                               const long_index_t slice,
@@ -1214,14 +1221,17 @@ struct MxGemmKernel
             // slices fit the LDS after the epilogue's tile
             constexpr index_t kTileBytes = kM * kN * sizeof(EDataType);
             constexpr index_t kFree      = GetSmemSize() - kTileBytes;
-            constexpr index_t kChunk     = [] {
-                index_t r = kM;
+            constexpr index_t kRowsAll   = kM / kB; // this split's rows
+            static_assert(kM % kB == 0, "split-K coop: whole rows per split");
+            const index_t row0       = k_id * kRowsAll;
+            constexpr index_t kChunk = [] {
+                index_t r = kRowsAll;
                 while(r > kWaves &&
                       (kB - 1) * r * kN * static_cast<index_t>(sizeof(EDataType)) > kFree)
                     r /= 2;
                 return r;
             }();
-            static_assert(kChunk % kWaves == 0 && kM % kChunk == 0 &&
+            static_assert(kChunk % kWaves == 0 && kRowsAll % kChunk == 0 &&
                               (kB - 1) * kChunk * kN * sizeof(EDataType) <= kFree,
                           "split-K coop: the other slices' chunk rows fit the LDS");
             EDataType* other        = own + kM * kN;
@@ -1236,8 +1246,8 @@ struct MxGemmKernel
                                            sequence<1, 0>>{},
                 bool_constant<true>{});
             const TDMConfig cfg{};
-            static_for<0, kM / kChunk, 1>{}([&](auto ch) {
-                constexpr index_t r0 = ch.value * kChunk;
+            static_for<0, kRowsAll / kChunk, 1>{}([&](auto ch) {
+                const index_t r0 = row0 + ch.value * kChunk;
                 // the other slices' rows [r0, r0 + kChunk) into LDS, in slice order without k_id
                 if(ch.value > 0)
                     block_sync_lds(); // the previous chunk's reads are done
@@ -1284,15 +1294,18 @@ struct MxGemmKernel
         }
         else
         {
-            for(index_t i = get_thread_id(); i < kM * kQ; i += get_block_size())
+            const index_t rows = integer_divide_ceil(kM, kb);
+            const index_t rb   = k_id * rows;
+            const index_t re   = min(rb + rows, kM);
+            for(index_t i = get_thread_id(); i < (re - rb) * kQ; i += get_block_size())
             {
-                const index_t r = i / kQ;
+                const index_t r = rb + i / kQ;
                 const index_t m = m0 + r;
                 const index_t n = n0 + (i % kQ) * kV;
                 if(m >= M || n >= N)
                     continue;
                 float acc[kV];
-                const VecE v0 = lds16(own + r * kN + (i % kQ) * kV);
+                const VecE v0 = lds16(own + r * kN + (i % kQ) * kV); // r: tile row
                 static_for<0, kV, 1>{}([&](auto j) { acc[j] = type_convert<float>(v0[j]); });
                 for(index_t sl = 0; sl < kb; ++sl)
                 {
