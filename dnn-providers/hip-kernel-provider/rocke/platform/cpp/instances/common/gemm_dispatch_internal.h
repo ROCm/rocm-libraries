@@ -64,6 +64,27 @@ inline bool set_why(std::string* why, const std::string& m)
     return false;
 }
 
+/* ------------------------------------------------------------------ request entry */
+
+/* dispatch.gemm.common.normalize_dtype: lower case, "f16" / "half" -> "fp16" */
+std::string normalize_dtype(const std::string& dtype);
+/* skinny.skinny_dtype: "fp16" for every fp16 alias, else "bf16" */
+inline bool is_fp16(const std::string& dtype)
+{
+    return normalize_dtype(dtype) == "fp16";
+}
+/* selector.model_dtype: "bf16" for every bf16 alias ("bfloat16" too), else "fp16" */
+inline std::string model_dtype(const std::string& dtype)
+{
+    std::string d = normalize_dtype(dtype);
+    return d == "bf16" || d == "bfloat16" ? "bf16" : "fp16";
+}
+/* the extents and CU count the integer rules are exact for (gemm_dispatch.h, Arithmetic):
+ * false with the reason otherwise */
+bool request_in_bounds(const Request& req, int64_t cus, std::string* why);
+/* every TileSpec extent positive (a zero extent divides by zero in the rules) */
+bool tile_extents_ok(const Tile& t);
+
 /* -------------------------------------------------------------------- CU count */
 
 /* helpers.split_k.arch_num_cus of the dispatch in flight (Context.cus; 256 outside one) */
@@ -109,7 +130,11 @@ FieldValue get_trait_field(const Trait& t, const std::string& name);
 std::vector<std::pair<std::string, FieldValue>> skinny_fields(const Skinny& s);
 /* str(v) as Python formats a dataclass field value ("True", "None", ...) */
 std::string py_str(const FieldValue& v);
-/* the value of one config-string item (selector._parse_value) */
+/* the value of one config-string item (selector._parse_value: True / False / None, then
+ * int(v), then float(v), else the string); false (why) for an int literal outside int64, which
+ * Python would keep and no C++ field holds */
+bool parse_value(const std::string& v, FieldValue* out, std::string* why);
+/* the same, an int literal outside int64 read as a string */
 FieldValue parse_value(const std::string& v);
 bool field_eq(const FieldValue& a, const FieldValue& b);
 
@@ -173,8 +198,9 @@ bool spec_mn_layouts(const UGemm& s,
                      bool* has_b,
                      MnLayout* lb,
                      std::string* why);
-/* is_valid_spec with the GETT side channel's a_sub_perm / presence (the MN / K-contiguous GETT
- * bodies' spec._gett) */
+/* is_valid_spec with the GETT side channel's a_sub_perm / presence (gemm_universal's
+ * spec._gett hooks, rocke/instance_gemm_gett_hooks.h); the dispatcher's own calls pass false
+ * for both: it never builds a GETT body */
 bool is_valid_spec_x(
     const UGemm& s, const std::string& arch, bool gett, bool a_sub_perm, std::string* why);
 

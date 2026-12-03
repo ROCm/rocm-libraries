@@ -11,6 +11,7 @@
 #include "gemm_dispatch_internal.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <map>
 #include <tuple>
@@ -49,6 +50,42 @@ DispatchState& dispatch_state()
 {
     static thread_local DispatchState s;
     return s;
+}
+
+/* ------------------------------------------------------------------ request entry */
+
+std::string normalize_dtype(const std::string& dtype)
+{
+    std::string d = dtype;
+    for(auto& c : d)
+        c = (char)tolower((unsigned char)c);
+    if(d == "f16" || d == "half")
+        return "fp16";
+    return d;
+}
+
+bool request_in_bounds(const Request& req, int64_t cus, std::string* why)
+{
+    if(cus <= 0)
+        return set_why(why, "the CU count must be positive (got " + std::to_string(cus) + ")");
+    if(req.M <= 0 || req.N <= 0 || req.K <= 0)
+        return set_why(why, "M, N and K must be positive");
+    /* M, N, K < 2^31 and each pairwise product < 2^56: the rules' integer expressions (sums
+     * of the pairwise products, split_k * M * N workspaces, byte counts) then stay inside
+     * int64 */
+    const int64_t ext = int64_t(1) << 31;
+    const int64_t prod = int64_t(1) << 56;
+    if(req.M >= ext || req.N >= ext || req.K >= ext)
+        return set_why(why, "M, N and K must be below 2^31");
+    if(req.M > prod / req.N || req.M > prod / req.K || req.N > prod / req.K)
+        return set_why(why, "M*N, M*K and N*K must be below 2^56");
+    return true;
+}
+
+bool tile_extents_ok(const Tile& t)
+{
+    return t.tile_m > 0 && t.tile_n > 0 && t.tile_k > 0 && t.warp_m > 0 && t.warp_n > 0
+           && t.warp_k > 0 && t.warp_tile_m > 0 && t.warp_tile_n > 0 && t.warp_tile_k > 0;
 }
 
 namespace
@@ -757,7 +794,7 @@ bool dtl_pingpong_admit(const Request& req, const UGemm& spec)
     bool ring = spec.trait.dtl_stages >= 2;
     /* (gfx950, dtype, body) cost models: (256x256 candidate, 128x128x32 default) */
     double fa, fb, fth, fga, da, db, dth, dga;
-    if(req.dtype == "fp16")
+    if(normalize_dtype(req.dtype) == "fp16")
     {
         if(ring)
         {
@@ -790,9 +827,9 @@ bool dtl_pingpong_admit(const Request& req, const UGemm& spec)
         return false;
     if(ring)
     {
-        int64_t k_lo = req.dtype == "bf16" ? 64 : 128;
-        int64_t k_hi = req.dtype == "bf16" ? 768 : 1024;
-        int64_t t_min = req.dtype == "bf16" ? 144 : 100;
+        int64_t k_lo = normalize_dtype(req.dtype) == "bf16" ? 64 : 128;
+        int64_t k_hi = normalize_dtype(req.dtype) == "bf16" ? 768 : 1024;
+        int64_t t_min = normalize_dtype(req.dtype) == "bf16" ? 144 : 100;
         int64_t tiles = cdiv(req.M, t.tile_m) * cdiv(req.N, t.tile_n);
         return req.K >= k_hi || (req.K >= k_lo && tiles >= t_min);
     }
@@ -1767,7 +1804,7 @@ bool ring_small_takes(const Request& req)
 {
     if(req.arch != "gfx950")
         return false;
-    std::string dt = (req.dtype == "fp16" || req.dtype == "f16") ? "fp16" : "bf16";
+    std::string dt = is_fp16(req.dtype) ? "fp16" : "bf16";
     Tile t;
     Trait tr;
     dtl_ring_small_tile_trait(req.M, req.N, req.K, &t, &tr);
@@ -1797,7 +1834,7 @@ bool rcr_request_ok(const Request& req, const std::string& dtype)
     ArchFacts f;
     if(!arch_facts(req.arch, &f))
         return false;
-    if(req.dtype != dtype)
+    if(normalize_dtype(req.dtype) != dtype)
         return false;
     std::string lay = upper(req.layout);
     return lay == "RCR" || lay == "RRR" || lay == "CRR" || lay == "CCR";
@@ -2331,7 +2368,12 @@ bool dispatch_impl(const Request& req, const Context& ctx, Pick* out, std::strin
     Spec spec;
     if(have_kp)
     {
+        /* rcr_family.dispatch: an auto request reports the K-proxy candidate (spec_id
+         * cdna_kproxy), which reselects this pick at the real K; the candidate that served
+         * the rounded K need not admit it */
         *out = kp;
+        out->candidate = "universal_gemm_" + req.dtype + "_cdna_kproxy";
+        out->spec_id = "cdna_kproxy";
         spec = kp.spec;
     }
     else
@@ -2382,10 +2424,21 @@ struct MemoValue
 constexpr size_t k_memo_limit = 4096;
 } // namespace
 
-bool dispatch_gemm(const Request& req, const Context& ctx, Pick* out, std::string* why)
+bool dispatch_gemm(const Request& req_in, const Context& ctx, Pick* out, std::string* why)
 {
+    /* GemmRequest.normalized(): the dtype aliases ("half", "FP16", "F16", ...) are the family's
+     * dtype from here on, so no rule sees an alias */
+    Request req = req_in;
+    req.dtype = normalize_dtype(req_in.dtype);
     if(req.dtype != "fp16" && req.dtype != "bf16")
-        return set_why(why, "unsupported dtype '" + req.dtype + "'");
+        return set_why(why, "unsupported dtype '" + req_in.dtype + "'");
+    /* the mirrored rules are gfx950's (gemm_dispatch.h, Scope); the gemm_skinny candidates
+     * list gfx942 too and would answer a gfx942 request the Python rules answer otherwise */
+    if(req.arch != "gfx950")
+        return set_why(why,
+                       "the C++ GEMM dispatcher mirrors gfx950 only (arch '" + req.arch + "')");
+    if(!request_in_bounds(req, ctx.cus, why))
+        return false;
     thread_local std::map<MemoKey, MemoValue> memo;
     MemoKey key{req.M,
                 req.N,

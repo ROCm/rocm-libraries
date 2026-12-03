@@ -2,27 +2,29 @@
 // SPDX-License-Identifier: MIT
 /*
  * gemm_config.cpp -- dispatch/gemm/selector.parse_config into a universal GEMM
- * tile + trait. See rocke/instance_gemm_config.h.
+ * tile + trait. See rocke/instance_gemm_config.h. The config string is parsed by
+ * the GEMM dispatcher's parser (gemm_dispatch::parse_config, the one C++ copy of
+ * the selector's grammar); this file only copies the result into the C ABI
+ * structs, refusing what they cannot hold.
  */
 #include "rocke/instance_gemm_config.h"
 
-#include <ctype.h>
-#include <stdlib.h>
+#include <limits.h>
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "rocke/gemm_dispatch.h"
 
 namespace rocke
 {
 namespace
 {
 
-/* the Python TraitSpec fields and their defaults (json.dumps text) */
-const std::pair<const char*, const char*> k_trait_fields[] = {
-#include "gemm_traitspec_fields.inc"
-};
+using gemm_dispatch::FieldValue;
 
 bool set_why(std::string* why, const std::string& m)
 {
@@ -31,105 +33,21 @@ bool set_why(std::string* why, const std::string& m)
     return false;
 }
 
-} // namespace
-
-
-namespace
+/* a C ABI int field holds an int; Python's is unbounded */
+bool to_int(const std::string& k, int64_t v, int* f, std::string* why)
 {
-
-/* Python selector._parse_value */
-struct PVal
-{
-    enum Kind
-    {
-        BOOL,
-        NONE,
-        INT,
-        FLOAT,
-        STR
-    } k;
-    bool b = false;
-    long long i = 0;
-    std::string s;
-};
-
-PVal parse_value(const std::string& v)
-{
-    PVal p;
-    if(v == "True" || v == "False")
-    {
-        p.k = PVal::BOOL;
-        p.b = v == "True";
-        return p;
-    }
-    if(v == "None")
-    {
-        p.k = PVal::NONE;
-        return p;
-    }
-    {
-        /* int(v): optional sign, digits (Python also strips whitespace) */
-        size_t a = 0;
-        std::string t = v;
-        if(!t.empty() && (t[0] == '-' || t[0] == '+'))
-            a = 1;
-        bool digits = a < t.size();
-        for(size_t i = a; i < t.size(); ++i)
-            digits = digits && isdigit((unsigned char)t[i]);
-        if(digits)
-        {
-            p.k = PVal::INT;
-            p.i = std::stoll(t);
-            return p;
-        }
-    }
-    {
-        char* end = nullptr;
-        (void)strtod(v.c_str(), &end);
-        if(!v.empty() && end != nullptr && *end == '\0')
-        {
-            p.k = PVal::FLOAT;
-            p.s = v;
-            return p;
-        }
-    }
-    p.k = PVal::STR;
-    p.s = v;
-    return p;
-}
-
-bool parse_uint(const std::string& s, size_t* pos, int* out)
-{
-    size_t a = *pos;
-    while(*pos < s.size() && isdigit((unsigned char)s[*pos]))
-        ++*pos;
-    if(*pos == a)
-        return false;
-    *out = std::stoi(s.substr(a, *pos - a));
+    if(v < INT_MIN || v > INT_MAX)
+        return set_why(why, "TraitSpec " + k + "=" + std::to_string(v) + ": out of the int range");
+    *f = (int)v;
     return true;
-}
-
-bool expect(const std::string& s, size_t* pos, char c)
-{
-    if(*pos < s.size() && s[*pos] == c)
-    {
-        ++*pos;
-        return true;
-    }
-    return false;
-}
-
-std::string strip(const std::string& s)
-{
-    size_t a = s.find_first_not_of(" \t\r\n");
-    size_t e = s.find_last_not_of(" \t\r\n");
-    return a == std::string::npos ? std::string() : s.substr(a, e - a + 1);
 }
 
 /* the strings a trait refers to must outlive it */
 const char* intern(const std::string& s)
 {
+    static std::mutex mu;
     static std::vector<std::unique_ptr<std::string>> pool;
+    std::lock_guard<std::mutex> lock(mu);
     for(const auto& p : pool)
         if(*p == s)
             return p->c_str();
@@ -137,44 +55,29 @@ const char* intern(const std::string& s)
     return pool.back()->c_str();
 }
 
-bool set_field(rocke_gemm_trait_spec_t* t, const std::string& k, const PVal& v, std::string* why)
+/* one non-default TraitSpec field of the parsed trait into the C ABI trait (the dispatcher's
+ * parser already checked the kind) */
+bool set_field(rocke_gemm_trait_spec_t* t,
+               const std::string& k,
+               const FieldValue& v,
+               std::string* why)
 {
     auto B = [&](bool* f) {
-        if(v.k != PVal::BOOL && v.k != PVal::INT)
-            return set_why(why, "trait " + k + ": not a bool");
-        *f = v.k == PVal::BOOL ? v.b : v.i != 0;
+        *f = v.kind == FieldValue::BOOL ? v.b : v.i != 0;
         return true;
     };
     auto I = [&](int* f) {
-        if(v.k == PVal::BOOL)
-            *f = v.b ? 1 : 0;
-        else if(v.k == PVal::INT)
-            *f = (int)v.i;
-        else
-            return set_why(why, "trait " + k + ": not an int");
-        return true;
+        return to_int(k, v.kind == FieldValue::BOOL ? (v.b ? 1 : 0) : v.i, f, why);
     };
     auto OI = [&](bool* set, int* f) {
-        if(v.k == PVal::NONE)
-        {
-            *set = false;
-            return true;
-        }
-        *set = true;
-        return I(f);
+        *set = v.kind != FieldValue::NONE;
+        return !*set || I(f);
     };
     auto OB = [&](bool* set, bool* f) {
-        if(v.k == PVal::NONE)
-        {
-            *set = false;
-            return true;
-        }
-        *set = true;
-        return B(f);
+        *set = v.kind != FieldValue::NONE;
+        return !*set || B(f);
     };
     auto S = [&](const char** f) {
-        if(v.k != PVal::STR)
-            return set_why(why, "trait " + k + ": not a string");
         *f = intern(v.s);
         return true;
     };
@@ -350,71 +253,93 @@ bool set_field(rocke_gemm_trait_spec_t* t, const std::string& k, const PVal& v, 
         return B(&t->tdm_alternate_issuers);
     if(k == "tdm_early_refill")
         return B(&t->tdm_early_refill);
-    for(const auto& f : k_trait_fields)
-        if(k == f.first)
-            return set_why(why,
-                           "TraitSpec " + k
-                               + ": implemented by the Python engine only (no C++ mirror yet)");
-    return set_why(why, "TraitSpec has no field '" + k + "'");
+    /* the VGPR-staged prefetch, split-K and LDS swizzle fields */
+    if(k == "vgpr_prefetch")
+        return I(&t->vgpr_prefetch);
+    if(k == "vgpr_prefetch_depth")
+        return I(&t->vgpr_prefetch_depth);
+    if(k == "vp_unroll")
+        return I(&t->vp_unroll);
+    if(k == "vp_late_reads")
+        return I(&t->vp_late_reads);
+    if(k == "vp_release_atoms")
+        return I(&t->vp_release_atoms);
+    if(k == "vp_tail_pack")
+        return I(&t->vp_tail_pack);
+    if(k == "vp_pair_reads")
+        return I(&t->vp_pair_reads);
+    if(k == "vp_mfma_first")
+        return I(&t->vp_mfma_first);
+    if(k == "split_k_aligned")
+        return B(&t->split_k_aligned);
+    if(k == "split_k_serial")
+        return I(&t->split_k_serial);
+    if(k == "lds_swizzle_l")
+        return I(&t->lds_swizzle_l);
+    return set_why(
+        why, "TraitSpec " + k + ": implemented by the Python engine only (no C++ mirror yet)");
 }
 
 } // namespace
 
-bool parse_universal_config(const std::string& cfg_in,
+bool parse_universal_config(const std::string& cfg,
                             rocke_gemm_tile_spec_t* tile,
                             rocke_gemm_trait_spec_t* trait,
                             std::string* why)
 {
-    std::string cfg = strip(cfg_in);
-    size_t pos = 0;
-    int v[9];
-    const char* seps = "xx_xx_xx";
-    bool ok = expect(cfg, &pos, 't');
-    for(int i = 0; ok && i < 9; ++i)
-    {
-        ok = parse_uint(cfg, &pos, &v[i]);
-        if(ok && i < 8)
-        {
-            ok = expect(cfg, &pos, seps[i]);
-            if(ok && i == 2)
-                ok = expect(cfg, &pos, 'w');
-            if(ok && i == 5)
-                ok = expect(cfg, &pos, 'a');
-        }
-    }
-    if(!ok)
-        return set_why(why, "not a gemm config string: '" + cfg_in + "'");
-    expect(cfg, &pos, '|');
-    std::string rest = cfg.substr(pos);
+    gemm_dispatch::Tile t;
+    gemm_dispatch::Trait tr;
+    if(!gemm_dispatch::parse_config(cfg, &t, &tr, why))
+        return false;
+    std::string py = gemm_dispatch::python_only_levers(tr);
+    if(!py.empty())
+        return set_why(
+            why, "TraitSpec " + py + ": implemented by the Python engine only (no C++ mirror yet)");
     rocke_gemm_universal_spec_t d = rocke_gemm_universal_spec_default();
-    *tile = d.tile;
-    tile->tile_m = v[0];
-    tile->tile_n = v[1];
-    tile->tile_k = v[2];
-    tile->warp_m = v[3];
-    tile->warp_n = v[4];
-    tile->warp_k = v[5];
-    tile->warp_tile_m = v[6];
-    tile->warp_tile_n = v[7];
-    tile->warp_tile_k = v[8];
-    *trait = d.trait;
-    size_t a = 0;
-    while(!rest.empty() && a <= rest.size())
+    rocke_gemm_tile_spec_t ot = d.tile;
+    const std::pair<const char*, int64_t> tv[] = {{"tile_m", t.tile_m},
+                                                  {"tile_n", t.tile_n},
+                                                  {"tile_k", t.tile_k},
+                                                  {"warp_m", t.warp_m},
+                                                  {"warp_n", t.warp_n},
+                                                  {"warp_k", t.warp_k},
+                                                  {"warp_tile_m", t.warp_tile_m},
+                                                  {"warp_tile_n", t.warp_tile_n},
+                                                  {"warp_tile_k", t.warp_tile_k}};
+    int* td[] = {&ot.tile_m,
+                 &ot.tile_n,
+                 &ot.tile_k,
+                 &ot.warp_m,
+                 &ot.warp_n,
+                 &ot.warp_k,
+                 &ot.warp_tile_m,
+                 &ot.warp_tile_n,
+                 &ot.warp_tile_k};
+    for(size_t i = 0; i < 9; ++i)
+        if(tv[i].second > INT_MAX)
+            return set_why(why,
+                           std::string("TileSpec ") + tv[i].first + "="
+                               + std::to_string(tv[i].second) + ": out of the int range");
+        else
+            *td[i] = (int)tv[i].second;
+    rocke_gemm_trait_spec_t out = d.trait;
+    /* the fields the string sets away from the TraitSpec defaults (a field set to its default
+     * leaves the C ABI default, which is the Python default) */
+    auto f = gemm_dispatch::trait_fields(tr);
+    auto df = gemm_dispatch::trait_fields(gemm_dispatch::Trait{});
+    for(size_t i = 0; i < f.size(); ++i)
     {
-        size_t e = rest.find(',', a);
-        std::string kv = rest.substr(a, e == std::string::npos ? std::string::npos : e - a);
-        if(!kv.empty())
-        {
-            size_t eq = kv.find('=');
-            std::string key = kv.substr(0, eq);
-            std::string val = eq == std::string::npos ? std::string() : kv.substr(eq + 1);
-            if(!set_field(trait, key, parse_value(val), why))
-                return false;
-        }
-        if(e == std::string::npos)
-            break;
-        a = e + 1;
+        const FieldValue& a = f[i].second;
+        const FieldValue& b = df[i].second;
+        bool same = a.kind == b.kind
+                    && (a.kind == FieldValue::NONE || (a.kind == FieldValue::BOOL && a.b == b.b)
+                        || (a.kind == FieldValue::INT && a.i == b.i)
+                        || (a.kind == FieldValue::STR && a.s == b.s));
+        if(!same && !set_field(&out, f[i].first, a, why))
+            return false;
     }
+    *tile = ot;
+    *trait = out;
     return true;
 }
 

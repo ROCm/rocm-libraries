@@ -238,7 +238,7 @@ typedef struct rocke_gemm_trait_spec
      * elements + rilv_pad bytes; no XOR swizzle. */
     bool lds_row_interleave;
     /* (lds_row_interleave) pad bytes after each LDS row: 16 / 32 / 48 / 64.
-     * 0 means the Python default (16), so a zero-initialised trait is valid. */
+     * 0 is refused, as in Python: set 16 for the default. */
     int rilv_pad;
     /* (lds_row_interleave, default epilogue, no pad_m / pad_n): linear DTL rows
      * and the C mapping carries the interleave -- one 16-byte store per 8
@@ -313,10 +313,10 @@ typedef struct rocke_gemm_trait_spec
      * (before / after the tile's MFMAs, AB LDS double buffer); 3: the
      * instruction-level interleave; 4: as 3 with one LDS buffer */
     int vgpr_prefetch;
-    int vgpr_prefetch_depth; /* register sets in flight (1..3; 0 reads as 1) */
+    int vgpr_prefetch_depth; /* register sets in flight (1..3; 0 is refused) */
     int vp_unroll; /* 1: D + 1 tiles per loop iteration                    */
     int vp_late_reads; /* (4) the global reads behind the LDS writes        */
-    int vp_release_atoms; /* (4) release before atom KA - R (0 reads as 1) */
+    int vp_release_atoms; /* (4) release before atom KA - R (0 is refused)   */
     int vp_tail_pack; /* (4) refill placement in the release window (0..3) */
     int vp_pair_reads; /* (4) load / ds_write pairs in the release window  */
     int vp_mfma_first; /* (3 / 4) sched_barrier after the slot's MFMA      */
@@ -328,7 +328,7 @@ typedef struct rocke_gemm_trait_spec
      * f32 partials (1, the fenced form, is refused) */
     int split_k_serial;
     /* (vgpr_prefetch + lds_swizzle) the XOR group width 2^L halves of the LDS
-     * swizzle (W = log2(tile_k >> L)); -1 (default; 0 reads as -1) = the
+     * swizzle (W = log2(tile_k >> L)); -1 (default; 0 is refused) = the
      * geometry rule (L = log2 of the MFMA fragment length) */
     int lds_swizzle_l;
 } rocke_gemm_trait_spec_t;
@@ -383,7 +383,12 @@ void rocke_gemm_universal_spec_finalize(rocke_gemm_universal_spec_t* spec);
 /* Python acc_agpr_regs(spec): per-lane accumulator registers of one wave. */
 int rocke_gemm_acc_agpr_regs(const rocke_gemm_universal_spec_t* spec);
 
-/* Python DTL_BUFFER_NUM_RECORDS: the bytes one DTL buffer resource addresses. */
+/* Python DTL_BUFFER_NUM_RECORDS (gemm_universal.py): num_records of the A/B
+ * buffer resources of the direct-to-LDS load path, the bytes one DTL buffer
+ * resource addresses. Loads past it return 0, so a DTL kernel is only correct
+ * while each operand is at most this many bytes (the dispatcher enforces it per
+ * request). The one C++ copy of the value; instance_gemm_internal.h aliases it
+ * and the GEMM dispatcher checks its generated copy against it. */
 #define ROCKE_GEMM_UNIVERSAL_DTL_BUFFER_NUM_RECORDS 0x7FFF0000
 
 /* Python streamk_workspace_bytes(spec): (flags_bytes, partials_bytes) of a

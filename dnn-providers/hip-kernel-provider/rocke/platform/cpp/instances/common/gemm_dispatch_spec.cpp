@@ -16,10 +16,17 @@
 #include <map>
 #include <regex>
 
+#include "rocke/instance_gemm_universal.h"
+
 namespace rocke
 {
 namespace gemm_dispatch
 {
+
+/* the generated copy of gemm_universal.DTL_BUFFER_NUM_RECORDS is the builders' value */
+static_assert(detail::DTL_BUFFER_NUM_RECORDS == ROCKE_GEMM_UNIVERSAL_DTL_BUFFER_NUM_RECORDS,
+              "gemm_dispatch_consts.inc and instance_gemm_universal.h disagree on "
+              "DTL_BUFFER_NUM_RECORDS");
 
 /* ---------------------------------------------------------------------- TileSpec */
 
@@ -354,76 +361,146 @@ bool field_eq(const FieldValue& a, const FieldValue& b)
     return a.s == b.s;
 }
 
-FieldValue parse_value(const std::string& v)
+namespace
+{
+
+/* str.strip(): Python's whitespace of an ASCII string */
+std::string py_strip(const std::string& v)
+{
+    size_t a = v.find_first_not_of(" \t\n\r\f\v\x1c\x1d\x1e\x1f");
+    size_t b = v.find_last_not_of(" \t\n\r\f\v\x1c\x1d\x1e\x1f");
+    return a == std::string::npos ? std::string() : v.substr(a, b - a + 1);
+}
+
+/* digit (["_"] digit)* at s[*i]: the digits (underscores dropped) appended to *out; false (and
+ * *i unchanged) without one */
+bool digitpart(const std::string& s, size_t* i, std::string* out)
+{
+    size_t j = *i;
+    if(j >= s.size() || s[j] < '0' || s[j] > '9')
+        return false;
+    std::string d;
+    while(j < s.size())
+    {
+        if(s[j] >= '0' && s[j] <= '9')
+            d.push_back(s[j++]);
+        else if(s[j] == '_' && j + 1 < s.size() && s[j + 1] >= '0' && s[j + 1] <= '9')
+            ++j;
+        else
+            break;
+    }
+    *i = j;
+    *out += d;
+    return true;
+}
+
+/* int(v) of an ASCII string: 1 (an int, *out set), 0 (not an int literal), -1 (an int literal
+ * outside int64) */
+int py_int_literal(const std::string& v, int64_t* out)
+{
+    std::string s = py_strip(v);
+    size_t i = 0;
+    bool neg = false;
+    if(i < s.size() && (s[i] == '+' || s[i] == '-'))
+        neg = s[i++] == '-';
+    std::string d;
+    if(!digitpart(s, &i, &d) || i != s.size())
+        return 0;
+    /* magnitude <= 2^63 (the negative bound) */
+    uint64_t m = 0;
+    const uint64_t lim = neg ? (uint64_t)1 << 63 : (uint64_t)INT64_MAX;
+    for(char c : d)
+    {
+        uint64_t dig = (uint64_t)(c - '0');
+        if(m > (lim - dig) / 10)
+            return -1;
+        m = m * 10 + dig;
+    }
+    *out = neg ? (int64_t)(0 - m) : (int64_t)m;
+    return 1;
+}
+
+/* float(v) of an ASCII string (false: Python's ValueError): [sign] (inf | infinity | nan |
+ * decimal [exponent]), case-insensitive words, underscores between digits; no hex, no
+ * "nan(...)" (which strtod alone would accept) */
+bool py_float_literal(const std::string& v, double* out)
+{
+    std::string s = py_strip(v);
+    size_t i = 0;
+    std::string t;
+    if(i < s.size() && (s[i] == '+' || s[i] == '-'))
+        t.push_back(s[i++]);
+    std::string w = s.substr(i);
+    for(auto& c : w)
+        c = (char)tolower((unsigned char)c);
+    if(w == "inf" || w == "infinity" || w == "nan")
+    {
+        t += w;
+    }
+    else
+    {
+        bool lead = digitpart(s, &i, &t);
+        bool frac = false;
+        if(i < s.size() && s[i] == '.')
+        {
+            t.push_back(s[i++]);
+            frac = digitpart(s, &i, &t);
+        }
+        if(!lead && !frac)
+            return false;
+        if(i < s.size() && (s[i] == 'e' || s[i] == 'E'))
+        {
+            t.push_back(s[i++]);
+            if(i < s.size() && (s[i] == '+' || s[i] == '-'))
+                t.push_back(s[i++]);
+            if(!digitpart(s, &i, &t))
+                return false;
+        }
+        if(i != s.size())
+            return false;
+    }
+    *out = std::strtod(t.c_str(), nullptr);
+    return true;
+}
+
+} // namespace
+
+bool parse_value(const std::string& v, FieldValue* out, std::string* why)
 {
     if(v == "True")
-        return fv_B(true);
-    if(v == "False")
-        return fv_B(false);
-    if(v == "None")
-        return FieldValue{};
-    /* int(v): optional sign, digits, surrounding whitespace, underscores between digits */
+        *out = fv_B(true);
+    else if(v == "False")
+        *out = fv_B(false);
+    else if(v == "None")
+        *out = FieldValue{};
+    else
     {
-        std::string s = v;
-        size_t a = s.find_first_not_of(" \t\n\r\f\v");
-        size_t b = s.find_last_not_of(" \t\n\r\f\v");
-        if(a != std::string::npos)
+        int64_t i = 0;
+        double d = 0.0;
+        int r = py_int_literal(v, &i);
+        if(r < 0)
+            return set_why(why, "integer '" + v + "' is out of range");
+        if(r > 0)
+            *out = fv_I(i);
+        else if(py_float_literal(v, &d))
         {
-            s = s.substr(a, b - a + 1);
-            size_t i = 0;
-            bool neg = false;
-            if(s[0] == '+' || s[0] == '-')
-            {
-                neg = s[0] == '-';
-                i = 1;
-            }
-            std::string digits;
-            bool ok = i < s.size();
-            bool last_us = true;
-            for(; i < s.size(); ++i)
-            {
-                char c = s[i];
-                if(c >= '0' && c <= '9')
-                {
-                    digits.push_back(c);
-                    last_us = false;
-                }
-                else if(c == '_' && !last_us)
-                    last_us = true;
-                else
-                {
-                    ok = false;
-                    break;
-                }
-            }
-            if(ok && !digits.empty() && !last_us)
-            {
-                FieldValue f;
-                f.kind = FieldValue::INT;
-                f.i = std::strtoll(digits.c_str(), nullptr, 10) * (neg ? -1 : 1);
-                return f;
-            }
+            FieldValue f;
+            f.kind = FieldValue::FLOAT;
+            f.f = d;
+            *out = f;
         }
+        else
+            *out = fv_S(v);
     }
-    {
-        const char* c = v.c_str();
-        char* end = nullptr;
-        errno = 0;
-        double d = std::strtod(c, &end);
-        if(end != c)
-        {
-            while(*end != '\0' && isspace((unsigned char)*end))
-                ++end;
-            if(*end == '\0')
-            {
-                FieldValue f;
-                f.kind = FieldValue::FLOAT;
-                f.f = d;
-                return f;
-            }
-        }
-    }
-    return fv_S(v);
+    return true;
+}
+
+FieldValue parse_value(const std::string& v)
+{
+    FieldValue f;
+    if(!parse_value(v, &f, nullptr))
+        return fv_S(v); /* an int outside int64 is no int64 */
+    return f;
 }
 
 } // namespace detail
@@ -499,9 +576,10 @@ std::vector<std::pair<std::string, FieldValue>> trait_fields(const Trait& t)
 std::string trait_json(const Trait& t)
 {
     std::vector<std::pair<std::string, FieldValue>> f = trait_fields(t);
-    /* TraitSpec fields added after the first tensor GETT release are hashed only
-     * when set (Python tensor.gett _GETT_LATE_TRAIT_FIELDS): every earlier GETT
-     * spec keeps its kernel name */
+    /* trait_json is the TraitSpec half of a kernel-name hash: the fields added after the
+     * hash's first release (late[]) enter it only when set away from their defaults, so a
+     * name hashed before a field existed stays valid. The dispatcher itself does not call
+     * it. */
     {
         static const char* const late[] = {"lds_swizzle_l",
                                            "tdm",
@@ -604,9 +682,7 @@ std::string config_string(const Spec& spec)
 bool parse_config(const std::string& cfg, Tile* tile, Trait* trait, std::string* why)
 {
     /* cfg.strip() then the selector's _CFG_RE */
-    size_t a = cfg.find_first_not_of(" \t\n\r\f\v");
-    size_t b = cfg.find_last_not_of(" \t\n\r\f\v");
-    std::string s = a == std::string::npos ? "" : cfg.substr(a, b - a + 1);
+    std::string s = py_strip(cfg);
     static const std::regex re(
         "^t(\\d+)x(\\d+)x(\\d+)_w(\\d+)x(\\d+)x(\\d+)_a(\\d+)x(\\d+)x(\\d+)\\|?(.*)$");
     std::smatch m;
@@ -623,7 +699,9 @@ bool parse_config(const std::string& cfg, Tile* tile, Trait* trait, std::string*
                        &t.warp_tile_n,
                        &t.warp_tile_k};
     for(int i = 0; i < 9; ++i)
-        *dst[i] = std::strtoll(m[i + 1].str().c_str(), nullptr, 10);
+        if(py_int_literal(m[i + 1].str(), dst[i]) <= 0)
+            return set_why(
+                why, "TileSpec value '" + m[i + 1].str() + "' is out of range in '" + cfg + "'");
     Trait tr;
     std::string rest = m[10].str();
     size_t pos = 0;
@@ -634,12 +712,17 @@ bool parse_config(const std::string& cfg, Tile* tile, Trait* trait, std::string*
             = rest.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
         if(!kv.empty())
         {
+            /* kv.partition("=") */
             size_t eq = kv.find('=');
             std::string k = eq == std::string::npos ? kv : kv.substr(0, eq);
             std::string v = eq == std::string::npos ? "" : kv.substr(eq + 1);
             if(trait_field_index(k) < 0)
                 return set_why(why, "unknown TraitSpec field '" + k + "' in '" + cfg + "'");
-            if(!set_trait_field(&tr, k, parse_value(v)))
+            FieldValue fv;
+            std::string w;
+            if(!parse_value(v, &fv, &w))
+                return set_why(why, "TraitSpec field '" + k + "': " + w);
+            if(!set_trait_field(&tr, k, fv))
                 return set_why(why,
                                "TraitSpec field '" + k + "': value '" + v + "' of another type");
         }

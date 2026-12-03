@@ -6,7 +6,9 @@
 * ``cpp/include/rocke/gemm_dispatch_fields.inc``: every field of the Python ``TraitSpec``
   (gemm_universal) and ``SkinnyGemmSpec`` (gemm_skinny) with its kind and default, in dataclass
   order (the C++ mirror's struct members, config strings and selector features follow it), and
-  the Python-engine-only levers (``core.backend._PYTHON_ONLY_GEMM_LEVERS``);
+  the Python-engine-only levers (``core.backend._PYTHON_ONLY_GEMM_LEVERS``). It is the one C++
+  table of the TraitSpec fields: the config-string parser of rocke/instance_gemm_config.h reads
+  it through ``gemm_dispatch::parse_config``;
 * ``cpp/instances/common/gemm_dispatch_consts.inc``: the rule thresholds of the GEMM dispatcher
   (dispatch/gemm/common.py, skinny.py), the selector's margin floors (``SELECTOR_MIN_MARGIN``),
   and the launch limits of gemm_universal. A dispatcher policy knob set to a value the C++

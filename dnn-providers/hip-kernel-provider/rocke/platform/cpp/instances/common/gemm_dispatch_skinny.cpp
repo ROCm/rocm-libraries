@@ -15,6 +15,7 @@
 #include <limits>
 #include <map>
 #include <numeric>
+#include <vector>
 
 namespace rocke
 {
@@ -35,6 +36,16 @@ std::string upper(std::string s)
 
 /* ------------------------------------------------------------------- tables */
 
+/* Built without the DVC-tracked tables (CMakeLists.txt defines ROCKE_GD_NO_SKINNY_TABLES and
+ * the included file has no rows): the gemm_skinny candidates refuse every request, where the
+ * Python skinny path fails reading the missing JSON. They must not fall through to the
+ * table-free fallback plan, which would pick a body the Python dispatcher never picks. */
+#ifdef ROCKE_GD_NO_SKINNY_TABLES
+constexpr bool k_skinny_tables_built = false;
+#else
+constexpr bool k_skinny_tables_built = true;
+#endif
+
 struct TableRow
 {
     const char* dt;
@@ -42,7 +53,8 @@ struct TableRow
     int64_t v[9];
 };
 
-const TableRow k_table[] = {
+/* std::vector, not an array: the stub has no rows */
+const std::vector<TableRow> k_table = {
 #define ROCKE_GD_SKINNY_TABLE(dt, mle, bs, bg, bk, a, b, c, d, e, f, g, h, i) \
     {dt, mle, bs, bg, bk, {a, b, c, d, e, f, g, h, i}},
 #include "gemm_dispatch_skinny_tables.inc"
@@ -57,7 +69,7 @@ struct NativeRow
     int64_t v[10];
 };
 
-const NativeRow k_native[] = {
+const std::vector<NativeRow> k_native = {
 #define ROCKE_GD_SKINNY_NATIVE_TABLE(                              \
     arch, lay, mle, odd, bs, bg, bk, a, b, c, d, e, f, g, h, i, j) \
     {arch, lay, mle, odd, bs, bg, bk, {a, b, c, d, e, f, g, h, i, j}},
@@ -106,7 +118,7 @@ bool skinny_table_entry(
         return false;
     int64_t bg = std::min((int64_t)15, std::max((int64_t)7, floor_log2(std::max((int64_t)1, g))));
     int64_t bk = std::min((int64_t)15, std::max((int64_t)6, floor_log2(std::max((int64_t)1, K))));
-    std::string dt = (dtype == "fp16" || dtype == "f16") ? "f16" : "bf16";
+    std::string dt = is_fp16(dtype) ? "f16" : "bf16";
     auto it = table_index().find({dt, M <= N ? 1 : 0, (int)bs, (int)bg, (int)bk});
     if(it == table_index().end())
         return false;
@@ -549,7 +561,7 @@ bool skinny_native_table_plan(const Request& req, Skinny* out)
     std::array<int64_t, 10> e;
     if(!skinny_native_entry(req.arch, M, N, K, req.layout, req_ld_odd(req), &e))
         return false;
-    std::string dt = (req.dtype == "fp16" || req.dtype == "f16") ? "fp16" : "bf16";
+    std::string dt = is_fp16(req.dtype) ? "fp16" : "bf16";
     Skinny spec = spec_from_entry(dt, e[0], e[1], e[2], e[3], e[4], e[5], e[6], K);
     int64_t split = table_split(spec, e[7], e[4], M, N, K);
     spec.split = split;
@@ -570,7 +582,7 @@ bool skinny_table_plan(
     std::array<int64_t, 9> e;
     if(!skinny_table_entry(M, N, K, dtype, &e))
         return false;
-    std::string dt = (dtype == "fp16" || dtype == "f16") ? "fp16" : "bf16";
+    std::string dt = is_fp16(dtype) ? "fp16" : "bf16";
     Skinny spec = spec_from_entry(dt, e[0], e[1], e[2], e[3], e[4], e[5], e[6], K);
     int64_t split = table_split(spec, e[7], e[4], M, N, K);
     spec.split = split;
@@ -584,7 +596,7 @@ bool skinny_table_plan(
 Skinny skinny_plan(const Request& req, const Context& ctx)
 {
     int64_t M = req.M, N = req.N, K = req.K;
-    std::string dtype = (req.dtype == "fp16" || req.dtype == "f16") ? "fp16" : "bf16";
+    std::string dtype = is_fp16(req.dtype) ? "fp16" : "bf16";
     Skinny spec;
     bool have = false;
     if(native_table_on(req))
@@ -652,7 +664,7 @@ bool skinny_admit_region(const Request& req)
             return true;
         if(req.arch == "gfx950")
             return native_tiles2_admit(req);
-        return false; /* gfx942 rules are not mirrored (the tensor GETT is gfx950 only) */
+        return false; /* gfx942 rules are not mirrored (the scope of rocke/gemm_dispatch.h) */
     }
     if(req.arch != "gfx950")
         return false;
@@ -696,7 +708,9 @@ Candidate make_skinny_candidate(const std::string& name,
     c.admits = [cx, dt, fallback](const Request& req, std::string* why) {
         if(req.arch != "gfx942" && req.arch != "gfx950")
             return set_why(why, "capability");
-        if(req.M <= 0 || req.N <= 0 || req.K <= 0 || req.dtype != dt)
+        if(!k_skinny_tables_built)
+            return set_why(why, "the gemm_skinny tables were not built (dvc pull)");
+        if(req.M <= 0 || req.N <= 0 || req.K <= 0 || normalize_dtype(req.dtype) != dt)
             return set_why(why, "request errors");
         std::string lay = upper(req.layout);
         if(lay != "RCR" && lay != "RRR" && lay != "CRR" && lay != "CCR")
@@ -823,7 +837,7 @@ std::array<int64_t, 7> base_key(const Skinny& s)
 std::vector<Skinny> skinny_menu(const Request& req, const Skinny& plan, const SkinnyModel& model)
 {
     int64_t M = req.M, N = req.N, K = req.K;
-    std::string dt = (req.dtype == "fp16" || req.dtype == "f16") ? "fp16" : "bf16";
+    std::string dt = is_fp16(req.dtype) ? "fp16" : "bf16";
     std::vector<Skinny> out = {plan};
     std::vector<std::pair<std::array<int64_t, 7>, int64_t>> seen = {{base_key(plan), plan.split}};
     std::vector<std::array<int64_t, 7>> bases;
