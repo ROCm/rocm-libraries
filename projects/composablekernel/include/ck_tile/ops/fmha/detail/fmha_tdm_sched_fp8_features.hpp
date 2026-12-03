@@ -35,25 +35,6 @@ struct FmhaTdmSchedFp8Features
     static constexpr bool kMx         = QScale == BlockAttentionQuantScaleEnum::MX;
     static constexpr bool kD256       = Geometry::kHeadDimQK == 256;
 
-    // Numerics: these change the computed values.
-    // Merged PERHEAD/BLOCKSCALE rows fold their own head's q descale into the softmax scale.
-    static constexpr bool kRowScale =
-        Problem::kMergeNumHeadGroupsSeqLenQ &&
-        (QScale == BlockAttentionQuantScaleEnum::PERHEAD || kBlockScale);
-    // Quantized modes cast P to fp8 against this fixed scale and undo it in the epilogue.
-    static constexpr float kPScale = 256.0f;
-    // Normalize O by the row sum of the fp8 P gemm_1 consumed, so a common rounding gain cancels.
-    static constexpr bool kNormalizeQuantizedP = kQuantized && !kMx;
-    // Without LSE or sink nothing needs the unquantized row sum, so l sums q(P) directly.
-    static constexpr bool kQuantizedRowSum =
-        kNormalizeQuantizedP && !Problem::kStoreLSE && !Problem::kHasSink && !EnableVirtualSink;
-    // Where the blockscale K descale is applied.
-    static constexpr FmhaTdmSchedFp8KDescale kKDescale =
-        !kBlockScale                              ? FmhaTdmSchedFp8KDescale::None
-        : Geometry::kQkWmmaK != 128               ? FmhaTdmSchedFp8KDescale::PerStage
-        : Bias == BlockAttentionBiasEnum::NO_BIAS ? FmhaTdmSchedFp8KDescale::InSoftmax
-                                                  : FmhaTdmSchedFp8KDescale::WithScaleS;
-
     // Loop shape: control flow and LDS layout.
     // Dense loops count down and skip the per-tile mask and sink bookkeeping.
     static constexpr bool kUseCountdownLoop = Policy::template UseCountdownLoop<Problem>();
@@ -74,6 +55,29 @@ struct FmhaTdmSchedFp8Features
     // Otherwise sink tiles with a mask run apart, so only they carry the per-lane sink escape.
     static constexpr bool kSinkEscapeLoop =
         Problem::kHasSink && FmhaMask::IsMasking && kBandMask && !kSinkEscapeEveryTile;
+
+    // Numerics: these change the computed values.
+    // Merged PERHEAD/BLOCKSCALE rows fold their own head's q descale into the softmax scale.
+    static constexpr bool kRowScale =
+        Problem::kMergeNumHeadGroupsSeqLenQ &&
+        (QScale == BlockAttentionQuantScaleEnum::PERHEAD || kBlockScale);
+    // Quantized modes cast P to fp8 against this fixed scale and undo it in the epilogue.
+    static constexpr float kPScale = 256.0f;
+    // Normalize O by the row sum of the fp8 P gemm_1 consumed, so a common rounding gain cancels.
+    static constexpr bool kNormalizeQuantizedP = kQuantized && !kMx;
+    // P is rounded stochastically where O is normalized by the sum of the same quantized P.
+    static constexpr bool kStochasticP = kNormalizeQuantizedP;
+    // Without LSE or sink nothing needs the unquantized row sum, so l sums q(P) directly.
+    static constexpr bool kQuantizedRowSum =
+        kNormalizeQuantizedP && !Problem::kStoreLSE && !Problem::kHasSink && !EnableVirtualSink;
+    // Where the blockscale K descale is applied.
+    static constexpr FmhaTdmSchedFp8KDescale kKDescale =
+        !kBlockScale                              ? FmhaTdmSchedFp8KDescale::None
+        : Geometry::kQkWmmaK != 128               ? FmhaTdmSchedFp8KDescale::PerStage
+        : Bias == BlockAttentionBiasEnum::NO_BIAS ? FmhaTdmSchedFp8KDescale::InSoftmax
+                                                  : FmhaTdmSchedFp8KDescale::WithScaleS;
+    // Every-tile sink escape: one P seed per wavefront (not blockscale); other SR draws, same mean.
+    static constexpr bool kScalarPSeed = kSinkEscapeEveryTile && !kBlockScale;
 
     // ISA tuning only: same values, chosen for register use or the instruction schedule.
     // Merged D192 at two workgroups per CU cannot afford IsOutOfBoundUnsigned's per-row VGPRs.
