@@ -11,9 +11,8 @@ set(hostnumerics_core_test_sources
     "${CMAKE_CURRENT_LIST_DIR}/layout_test.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/tensor_basics_test.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/tensor_conversion_test.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/tensor_core_test.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/tensor_encoded_copy_test.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/tensor_layout_storage_test.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/tensor_storage_test.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/tensor_transformations_test.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/tensor_tutorial_test.cpp"
 )
