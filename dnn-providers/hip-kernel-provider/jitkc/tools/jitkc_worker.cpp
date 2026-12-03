@@ -82,7 +82,10 @@ using namespace jitkc::worker;
 using Clock = std::chrono::steady_clock;
 
 constexpr int EXIT_OUT_OF_MEMORY = 86; // also known to the host (client.cpp)
-constexpr int EXIT_AFTER_FAILURE = 3;
+// The worker's own exit after a failure it cannot recover from (the host gone, a protocol error, an LLVM
+// fatal error). Not 3: on Windows the C runtime's abort() exits with 3, and the host would classify this
+// exit as an abort there and as a crash on Linux. 70 is sysexits.h's EX_SOFTWARE.
+constexpr int EXIT_AFTER_FAILURE = 70;
 
 void* gReserve = nullptr;
 bool gReserveUsed = false;
@@ -349,6 +352,8 @@ void injectBefore(TestFault f)
         break;
     case TestFault::EXIT:
         std::exit(1);
+    case TestFault::QUIT:
+        proc::quickExit(EXIT_AFTER_FAILURE);
     default:
         break;
     }

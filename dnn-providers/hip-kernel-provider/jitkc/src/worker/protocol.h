@@ -87,6 +87,7 @@ enum class TestFault : uint32_t
     BAD_CHECKSUM, // a reply whose checksum does not match
     WRONG_KEY, // a well-formed OK reply whose key is not the request's
     DEEP_JSON, // a well-formed OK reply whose metadata JSON nests 200,000 levels deep
+    QUIT, // the worker's own exit after a failure (jitkc-worker's EXIT_AFTER_FAILURE) without replying
 };
 const char* testFaultName(TestFault f);
 bool parseTestFault(const std::string& name, TestFault& out);

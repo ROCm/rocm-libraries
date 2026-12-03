@@ -298,7 +298,8 @@ static const auto FAULT_NAMES = std::to_array<const char*>({"none",
                                                             "bad-field",
                                                             "bad-checksum",
                                                             "wrong-key",
-                                                            "deep-json"});
+                                                            "deep-json",
+                                                            "quit"});
 
 const char* testFaultName(TestFault f)
 {

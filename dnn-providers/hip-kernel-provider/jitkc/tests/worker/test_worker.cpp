@@ -349,6 +349,12 @@ int testFaults()
          .status = JITKC_STATUS_WORKER_ERROR,
          .failure = JITKC_FAILURE_PROTOCOL,
          .diagHas = "nests deeper than 64 levels"},
+        // The worker's own exit after a failure: a crash on every OS (never the code abort() exits with on
+        // Windows, 3).
+        {.name = "quit",
+         .status = JITKC_STATUS_WORKER_ERROR,
+         .failure = JITKC_FAILURE_CRASH,
+         .diagHas = "exit code 70"},
     });
     std::printf("  %-18s %-8s %-11s %-6s %-7s %-9s %s\n",
                 "fault",

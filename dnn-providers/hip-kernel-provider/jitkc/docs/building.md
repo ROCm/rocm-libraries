@@ -190,7 +190,9 @@ or test once:
   (that can be the executable's own delay-load stub).
 - **Process exit.** `abort()` exits with 3 under the runtime's default handler and with `STATUS_BREAKPOINT`
   under LLVM's; `raise(SIGSEGV)` does not fault (it exits with 3). Only a real access violation gives
-  `0xc0000005`.
+  `0xc0000005`. The host reads exit code 3 as an abort, so no jitkc process exits with 3 on purpose:
+  `jitkc-worker` ends with 70 after a failure it cannot recover from, which the host reads as a crash on
+  every OS (the `quit` case of `jitkc_worker_faults`).
 - **Windows-only APIs.** Some have no import library in the Windows SDK (`CompareObjectHandles`): resolve them
   with `GetProcAddress`. Include `windows.h` before headers that need its types (`tlhelp32.h`, `psapi.h`).
 
