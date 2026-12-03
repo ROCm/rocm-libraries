@@ -756,19 +756,7 @@ namespace TensileLite
                                              size_t resolvedGlobalAccumulation) const
     {
         validatePersistentLoopArgsVersion();
-        if(usesStreamKSpatialCluster())
-        {
-            if(!launch.clusterSchedule.enabled || launch.argsVersion != 2
-               || (launch.reduction == origami::reduction_t::parallel
-                   && (handwrittenCustomKernel() || problemType.sparse
-                       || problemType.useGradient || sizeMapping.useSubtileImpl)))
-                throw std::runtime_error("Invalid resolved StreamK cluster schedule");
-            // In-kernel fixup and whole-block fallbacks require a flag buffer.
-            if(launch.reduction == origami::reduction_t::tree && inputs.Synchronizer == nullptr)
-                throw std::runtime_error("StreamK cluster multicast requires a non-null flag buffer");
-            if(launch.workspaceBytes != 0 && inputs.ws == nullptr)
-                throw std::runtime_error("StreamK cluster multicast requires its resolved partial workspace");
-        }
+        validateStreamKClusterLaunch(launch, inputs);
         if(debugKernel)
         {
             args.template appendUnbound<unsigned int*>("debugBuffer");
@@ -2680,8 +2668,9 @@ namespace TensileLite
                                                 PersistentLaunchSettings const&              launch) const
     {
         validatePersistentLoopArgsVersion();
-        if(usesStreamKSpatialCluster())
-            throw std::runtime_error("StreamK scheduling ABI 2 requires generated argument packing");
+        // Handwritten kernels resolve to tree reduction (getSKReduction), so this
+        // also requires the flag buffer.
+        validateStreamKClusterLaunch(launch, inputs);
         KernelInvocation rv;
         rv.isSingleCall = true;
         rv.args = KernelArguments(T_Debug);
@@ -2769,6 +2758,21 @@ namespace TensileLite
                     skItersPerWG = skTotalTiles * paddedItersPerTile / max(uint32_t(1), static_cast<uint32_t>(launch.grid));
                 }
             }
+        }
+
+        if(usesStreamKSpatialCluster())
+        {
+            // Same tree-reduction words as singleCallArgs packs for the generated kernel.
+            const size_t clusterItersPerTile
+                = std::max(size_t{1}, problem.getItersPerTile(sizeMapping));
+            skMagicNumberItersPerTile = magicNumberAlg2(
+                StreamK::paddedItersPerTile(clusterItersPerTile, skKGranularity()),
+                &skMagicShiftItersPerTile);
+            if(StreamK::usePerTileSplit(
+                   *this, problem, launch, launch.clusterSchedule.blocks, clusterItersPerTile))
+                skMagicShiftItersPerTile |= StreamK::Slot2Bits::UniformSummationOrderBit;
+            skItersPerWG = launch.clusterSchedule.split.args.itersPerWG;
+            skTotalTiles = launch.clusterSchedule.split.args.skTiles;
         }
 
         rv.workGroupSize.x = customKernel.threads.x;
@@ -2874,7 +2878,9 @@ namespace TensileLite
                                                  "] launches one GSU slice per tile"));
 
         bool enableCluster = (sizeMapping.clusterDim.x > 1 || sizeMapping.clusterDim.y > 1);
-        if(internalArgsSupport.persistentLoopArgsVersion == 1 && enableCluster)
+        if(usesStreamKSpatialCluster())
+            rv.numWorkGroups = spatialClusterLaunch(launch.grid, sizeMapping.clusterDim);
+        else if(internalArgsSupport.persistentLoopArgsVersion == 1 && enableCluster)
         {
             // DataParallel version-1 cluster kernels fold hardware clusters into
             // cluster ranks. Match the generated-kernel launch.
@@ -2927,9 +2933,9 @@ namespace TensileLite
             = sizeMapping.isStreamK() && launch.reduction == origami::reduction_t::parallel;
         bool useWSStride = gsuWSStride || skWSStride;
         size_t startStrideCD = problemType.useInitialStridesCD ? 0 : 1;
-        const bool usesDataParallelArgsV1 = internalArgsSupport.persistentLoopArgsVersion == 1;
-        const size_t descriptorStrideAB = usesDataParallelArgsV1 && problemType.useInitialStridesAB ? 0 : 1;
-        const size_t descriptorStrideCD = usesDataParallelArgsV1 ? startStrideCD : 1;
+        const bool usesPersistentDescriptor = internalArgsSupport.persistentLoopArgsVersion != 0;
+        const size_t descriptorStrideAB = usesPersistentDescriptor && problemType.useInitialStridesAB ? 0 : 1;
+        const size_t descriptorStrideCD = usesPersistentDescriptor ? startStrideCD : 1;
         bool         sparseA = problemType.sparse == 1;
         bool         sparseB = problemType.sparse == 2;
         auto const&  descriptorA = sparseA ? problem.compressed() : problem.a();
@@ -3125,7 +3131,7 @@ namespace TensileLite
                                          problem.boundIndices()[0].a,
                                          problem.mxBlockA(),
                                          descriptorStrideAB + 1)
-                        : (usesDataParallelArgsV1
+                        : (usesPersistentDescriptor
                                ? problem.mxsa().strides()[descriptorStrideAB + 1]
                                : preSwizzledScaleBatchStride(problem.mxsa(), "StrideScaleA1"));
                     rv.args.appendCustomType("StrideScaleA1", batchStride, arg.type);
@@ -3151,7 +3157,7 @@ namespace TensileLite
                                          problem.boundIndices()[0].b,
                                          problem.mxBlockB(),
                                          descriptorStrideAB + 1)
-                        : (usesDataParallelArgsV1
+                        : (usesPersistentDescriptor
                                ? problem.mxsb().strides()[descriptorStrideAB + 1]
                                : preSwizzledScaleBatchStride(problem.mxsb(), "StrideScaleB1"));
                     rv.args.appendCustomType("StrideScaleB1", batchStride, arg.type);
@@ -3218,7 +3224,7 @@ namespace TensileLite
                     rv.args.append("alpha", inputs.alpha, problem.alphaType());
                     break;
                 case CustomArgSemantic::Beta:
-                    if(internalArgsSupport.persistentLoopArgsVersion == 1 && !problemType.useBeta)
+                    if(usesPersistentDescriptor && !problemType.useBeta)
                         rv.args.append("beta", 0.0f, problem.betaType());
                     else
                         rv.args.append("beta", inputs.beta, problem.betaType());
@@ -3266,7 +3272,7 @@ namespace TensileLite
                 case CustomArgSemantic::AddressA:
                     rv.args.template append<void const*>(
                         "AddressA",
-                        usesDataParallelArgsV1
+                        usesPersistentDescriptor
                             ? (!problemType.stridedBatched || (pointerArrayBatch && inputs.batchA)
                                    ? static_cast<void const*>(inputs.batchA)
                                    : aAddress)
@@ -3275,7 +3281,7 @@ namespace TensileLite
                 case CustomArgSemantic::AddressB:
                     rv.args.template append<void const*>(
                         "AddressB",
-                        usesDataParallelArgsV1
+                        usesPersistentDescriptor
                             ? (!problemType.stridedBatched || (pointerArrayBatch && inputs.batchB)
                                    ? static_cast<void const*>(inputs.batchB)
                                    : bAddress)
@@ -3301,7 +3307,7 @@ namespace TensileLite
                     else
                         rv.args.template append<void const*>(
                             "AddressC",
-                            usesDataParallelArgsV1 && (!problemType.stridedBatched || (pointerArrayBatch && inputs.batchC))
+                            usesPersistentDescriptor && (!problemType.stridedBatched || (pointerArrayBatch && inputs.batchC))
                                 ? static_cast<void const*>(inputs.batchC) : inputs.c);
                     break;
                 }
@@ -3325,7 +3331,7 @@ namespace TensileLite
                     else
                         rv.args.template append<void const*>(
                             "AddressD",
-                            usesDataParallelArgsV1 && (!problemType.stridedBatched || (pointerArrayBatch && inputs.batchD))
+                            usesPersistentDescriptor && (!problemType.stridedBatched || (pointerArrayBatch && inputs.batchD))
                                 ? static_cast<void const*>(inputs.batchD) : inputs.d);
                     break;
                 }
@@ -3385,7 +3391,7 @@ namespace TensileLite
                     else
                         rv.args.template append<void const*>(
                             "AddressBias",
-                            usesDataParallelArgsV1 && !problemType.stridedBatched
+                            usesPersistentDescriptor && !problemType.stridedBatched
                                 ? static_cast<void const*>(inputs.batchBias) : inputs.bias);
                     break;
                 case CustomArgSemantic::AddressGateResidual:
@@ -3461,7 +3467,9 @@ namespace TensileLite
                         = calculateAutoWGM(problem, &hardware, launch.grid);
                     auto [autoStaggerUMapping, autoStaggerU, autoStaggerUStrideShift]
                         = calculateAutoStaggerU(problem, &hardware, launch.grid, autoWGM);
-                    kernelArgs<T_Debug, true>(1, 0, rv.args, getNumWorkGroups(rv),
+                    kernelArgs<T_Debug, true>(1, 0, rv.args,
+                                             usesStreamKSpatialCluster()
+                                                 ? launch.clusterSchedule.physicalGrid : getNumWorkGroups(rv),
                                              &hardware, problem.getParams(),
                                              autoWGM, autoWGMXCC, autoWGMXCCCHUNK,
                                              autoWGMXCCSPLITK,
@@ -3482,7 +3490,8 @@ namespace TensileLite
                     break;
                 case CustomArgSemantic::NumWorkGroups:
                     if(!appendedInternalArgs)
-                        rv.args.appendCustomType("NumWorkGroups", getNumWorkGroups(rv), arg.type);
+                        rv.args.appendCustomType("NumWorkGroups", usesStreamKSpatialCluster()
+                            ? launch.clusterSchedule.physicalGrid : getNumWorkGroups(rv), arg.type);
                     break; // handled by InternalArgs via kernelArgs when present
 
                 // ---- DataParallel scheduling args ----
@@ -5023,8 +5032,72 @@ namespace TensileLite
 
     void ContractionSolution::validateStreamKClusterDescriptor() const
     {
-        if(handwrittenCustomKernel())
-            throw std::runtime_error("External custom kernels do not support StreamK scheduling ABI 2");
+        if(customKernel.name.empty() || customKernel.generated)
+            return;
+
+        const std::array<CustomArgSemantic, 6> semantics{
+            CustomArgSemantic::ItersPerTile, CustomArgSemantic::MagicNumberItersPerTile,
+            CustomArgSemantic::MagicShiftItersPerTile, CustomArgSemantic::SKItersPerWG,
+            CustomArgSemantic::SKGrid, CustomArgSemantic::SKTilesAndSplit};
+        size_t count = 0, previous = 0, workspace = 0, flags = 0;
+        for(size_t i = 0; i < customKernel.args.size(); ++i)
+        {
+            const auto& arg = customKernel.args[i];
+            if(std::find(semantics.begin(), semantics.end(), arg.semantic) != semantics.end())
+            {
+                if(count >= semantics.size() || arg.semantic != semantics[count]
+                   || arg.type != CustomArgType::uint32 || arg.padding != 0
+                   || (count != 0 && i != previous + 1))
+                    throw std::runtime_error("Invalid StreamK version-2 scheduling arguments");
+                previous = i;
+                ++count;
+            }
+            else if(arg.semantic == CustomArgSemantic::AddressWorkspace
+                    || arg.semantic == CustomArgSemantic::AddressFlags)
+            {
+                if(arg.type != CustomArgType::address || arg.padding != 0)
+                    throw std::runtime_error("StreamK version-2 workspace and flags must be pointers");
+                (arg.semantic == CustomArgSemantic::AddressWorkspace ? workspace : flags)++;
+            }
+            else if(arg.semantic == CustomArgSemantic::PersistentGrid
+                    || arg.semantic == CustomArgSemantic::TotalIters
+                    || arg.semantic == CustomArgSemantic::AddressSynchronizer
+                    || arg.semantic == CustomArgSemantic::Synchronizer
+                    || arg.semantic == CustomArgSemantic::GSUSync)
+                throw std::runtime_error("StreamK version-2 descriptor contains incompatible scheduling arguments");
+        }
+        // SizeMapping retains logical WorkGroup dimensions. Custom metadata
+        // describes the flattened physical launch used by calculateGrid.
+        const size_t threads = checkedMultiply(
+            checkedMultiply(sizeMapping.workGroupSize.x, sizeMapping.workGroupSize.y),
+            sizeMapping.workGroupSize.z);
+        if(count != semantics.size() || workspace != 1 || flags != 1
+           || customKernel.workspaceType != CustomWorkspaceType::StreamKWithReduction
+           || customKernel.workspaceSizePerElemC == 0
+           || customKernel.workspaceSizePerElemC != sizeMapping.workspaceSizePerElemC
+           || customKernel.macrotile.x != sizeMapping.macroTile.x
+           || customKernel.macrotile.y != sizeMapping.macroTile.y
+           || customKernel.macrotile.z != sizeMapping.depthU
+           || threads == 0 || customKernel.threads.x != threads
+           || customKernel.threads.y != 1 || customKernel.threads.z != 1)
+            throw std::runtime_error("StreamK version-2 descriptor must match the compiled geometry and partial workspace");
+    }
+
+    void ContractionSolution::validateStreamKClusterLaunch(PersistentLaunchSettings const& launch,
+                                                           ContractionInputs const&        inputs) const
+    {
+        if(!usesStreamKSpatialCluster())
+            return;
+        if(!launch.clusterSchedule.enabled || launch.argsVersion != 2
+           || (launch.reduction == origami::reduction_t::parallel
+               && (handwrittenCustomKernel() || problemType.sparse
+                   || problemType.useGradient || sizeMapping.useSubtileImpl)))
+            throw std::runtime_error("Invalid resolved StreamK cluster schedule");
+        // In-kernel fixup and whole-block fallbacks require a flag buffer.
+        if(launch.reduction == origami::reduction_t::tree && inputs.Synchronizer == nullptr)
+            throw std::runtime_error("StreamK cluster multicast requires a non-null flag buffer");
+        if(launch.workspaceBytes != 0 && inputs.ws == nullptr)
+            throw std::runtime_error("StreamK cluster multicast requires its resolved partial workspace");
     }
 
     void ContractionSolution::validatePersistentLoopArgs() const
@@ -6326,7 +6399,9 @@ namespace TensileLite
     StreamKSettings ContractionSolution::resolveClusteredStreamKSettings(
         Problem const& problem, Hardware const& hardware) const
     {
-        validatePersistentLoopArgs();
+        // The descriptor and cluster shape are checked once at load
+        // (validatePersistentLoopArgs); keep only the constant-time guard here.
+        validatePersistentLoopArgsVersion();
         if(problem.groupedGemm())
             throw std::runtime_error("StreamK cluster multicast does not support grouped GEMM");
         auto const* gpu = dynamic_cast<AMDGPU const*>(&hardware);

@@ -1343,6 +1343,9 @@ namespace TensileLite
 
     private:
         void validateStreamKClusterDescriptor() const;
+        // Per-launch checks of the resolved schedule and the buffers it needs.
+        void validateStreamKClusterLaunch(PersistentLaunchSettings const& launch,
+                                          ContractionInputs const&        inputs) const;
 
         // tiles is the total number of partial tiles, including batches and
         // splits. The caller supplies it using either GSU tiles or a StreamK grid.
