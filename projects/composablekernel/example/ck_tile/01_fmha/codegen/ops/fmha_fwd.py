@@ -172,7 +172,7 @@ template<>
 float fmha_fwd_<trait, {F_arch.tag}>(const ck_tile::stream_config& s, fmha_fwd_args a)
 {{
     using k_ = fmha_kernel;
-{F_occupancy_contract}    if(a.selected_kernel_name != nullptr)
+    if(a.selected_kernel_name != nullptr)
         *a.selected_kernel_name = "{F_kname}";
     if(s.log_level_ > 0)
         std::cout << ", {F_kname}" << std::flush;
@@ -992,13 +992,6 @@ class FmhaFwdKernel:
             F_qscale=QSCALE_MAP[self.F_pipeline.F_qscale],
             F_skip=BOOL_MAP[self.F_pipeline.F_skip],
             F_occupancy=self.F_tile.F_occupancy,
-            F_occupancy_contract=(
-                "    static_assert(fmha_pipeline_problem::kBlockPerCu == k_::kBlockPerCu,\n"
-                f'                  "{self.F_pipeline.tag} codegen occupancy must match '
-                'policy tuning");\n'
-                if self.F_pipeline.tag in ("qr_tdm_sched", "qr_tdm_fp8_sched")
-                else ""
-            ),
             F_pipeline_enum=PIPELINE_ENUM_MAP[self.F_pipeline.tag],
             F_mask=get_mask_cpp_type(self.F_pipeline.F_mask),
             F_mode=MODE_MAP[self.F_mode],

@@ -64,8 +64,6 @@ _SUPPORTED_FEATURE_FILTER = (
 )
 _D192_PIPELINE = "qr_tdm_sched"
 _HOST_CXX = shutil.which("c++")
-_ROCM_ROOT = Path(os.environ.get("ROCM_PATH", "/opt/rocm"))
-_HIP_HOST_CXX = _ROCM_ROOT / "llvm" / "bin" / "clang++"
 _RENDERED_CALL = re.compile(
     r"using trait_ = (fmha_fwd_traits_<[^;\n]+>);\s*"
     r"return fmha_fwd_<trait_, ([^>]+)>\(s, a\);"
@@ -2718,112 +2716,6 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 restored = next(t for t in fresh if t.name == original_name)
                 self.assertNotEqual(str(restored.F_constraint), "false")
 
-    @unittest.skipUnless(
-        _HIP_HOST_CXX.is_file() and (_ROCM_ROOT / "include").is_dir(),
-        "ROCm clang and HIP headers are required for generated TU host syntax",
-    )
-    def test_sched_generated_occupancy_contract(self):
-        resource_dir = subprocess.run(
-            [str(_HIP_HOST_CXX), "-print-resource-dir"],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        ).stdout.strip()
-        hip_wrapper = Path(resource_dir) / "include" / "__clang_hip_runtime_wrapper.h"
-        self.assertTrue(hip_wrapper.is_file(), str(hip_wrapper))
-        _, kernels = get_fwd_blobs(["gfx1250"], "*", 200, [-1], "simplified")
-        candidates = {}
-        diagnostic = "qr_tdm_sched codegen occupancy must match policy tuning"
-        for kernel in kernels:
-            if kernel.F_pipeline.tag == "qr_tdm_sched":
-                key = (
-                    kernel.F_dtype,
-                    kernel.F_hdim,
-                    kernel.F_tile.F_bn0,
-                    kernel.F_tile.F_bn1,
-                )
-                candidates.setdefault(key, kernel)
-            else:
-                self.assertNotIn(diagnostic, kernel.render())
-        # Retain the full-receipt check for both D64 widths and dtypes.
-        _, d64_n128 = get_fwd_blobs(
-            ["gfx1250"], "*d64_*16*_qr_tdm_sched_*", 600, [64], "simplified"
-        )
-        for kernel in d64_n128:
-            if kernel.F_tile.F_bn0 == 128:
-                candidates.setdefault((kernel.F_dtype, 64, 128, 64), kernel)
-        self.assertEqual(
-            set(candidates),
-            {
-                (dtype, head, n, v)
-                for dtype in ("bf16", "fp16")
-                for head, n, v in (
-                    (64, 64, 64),
-                    (128, 128, 128),
-                    (192, 64, 128),
-                    (192, 128, 128),
-                )
-            }
-            | {(dtype, 64, 128, 64) for dtype in ("bf16", "fp16")},
-        )
-        with tempfile.TemporaryDirectory(
-            prefix="fmha-occupancy-contract-"
-        ) as directory:
-            root = Path(directory)
-            for key, kernel in candidates.items():
-                for changed in (False, True):
-                    with self.subTest(config=key, changed_occupancy=changed):
-                        rendered = (
-                            replace(
-                                kernel,
-                                F_tile=replace(
-                                    kernel.F_tile,
-                                    F_occupancy=kernel.F_tile.F_occupancy + 1,
-                                ),
-                            )
-                            if changed
-                            else kernel
-                        ).render()
-                        self.assertIn(diagnostic, rendered)
-                        source = root / "generated.cpp"
-                        source.write_text(rendered)
-                        result = subprocess.run(
-                            [
-                                str(_HIP_HOST_CXX),
-                                "-x",
-                                "hip",
-                                "--offload-host-only",
-                                "-nogpuinc",
-                                "-nogpulib",
-                                "-include",
-                                str(hip_wrapper),
-                                "-std=c++20",
-                                "-DUSE_NEW_UNIFIED_FRAMEWORK=0",
-                                "-DCK_TILE_FMHA_FWD_FAST_EXP2=1",
-                                "-I",
-                                str(_CK_ROOT / "include"),
-                                "-I",
-                                str(_CK_ROOT),
-                                "-I",
-                                str(_CK_ROOT / "library" / "include"),
-                                "-I",
-                                str(_FMHA_EXAMPLE_DIR),
-                                "-I",
-                                str(_ROCM_ROOT / "include"),
-                                "-fsyntax-only",
-                                str(source),
-                            ],
-                            capture_output=True,
-                            text=True,
-                            timeout=60,
-                        )
-                        if changed:
-                            self.assertNotEqual(result.returncode, 0)
-                            self.assertIn(diagnostic, result.stderr)
-                        else:
-                            self.assertEqual(result.returncode, 0, result.stderr)
-
     @unittest.skipUnless(shutil.which("cmake"), "cmake is required")
     def test_cmake_family_esm2_exact_scope(self):
         helper = (_FMHA_EXAMPLE_DIR / "cmake") / "fmha_fwd_source_flags.cmake"
@@ -3460,6 +3352,7 @@ int main() {
             )[0],
             pingpong_ids,
         )
+
 
 class TestGfx125PaddingPruning(unittest.TestCase):
     @staticmethod

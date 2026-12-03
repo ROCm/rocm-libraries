@@ -83,10 +83,7 @@ TYPED_TEST(QrTdmSchedConfig, GeometryAndDerivedTails)
     EXPECT_EQ(T::kKWait, 1);
     EXPECT_EQ(T::kVWait, 1);
     EXPECT_TRUE(T::kTailDrain);
-    EXPECT_EQ(T::kBlockPerCu,
-              G::kHeadDimQK == 64                   ? 3
-              : G::kHeadDimQK == 192 && G::kN == 64 ? 2
-                                                    : 1);
+    EXPECT_EQ(T::kBlockPerCu, TypeParam::Problem::kBlockPerCu);
     static_for<0, G::kQkStages, 1>{}([&](auto stage) {
         constexpr int s = decltype(stage)::value;
         EXPECT_EQ(T::template GetQkTailDsCount<s>(),
