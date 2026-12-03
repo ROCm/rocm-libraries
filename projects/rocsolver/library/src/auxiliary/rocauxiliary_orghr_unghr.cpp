@@ -145,7 +145,7 @@ extern "C" {
     lda         rocblas_int. lda >= n.
                 The leading dimension of A.
     @param[in]
-    tau        pointer to type. Array on the GPU of at least ihi - ilo scalars.
+    tau         pointer to type. Array on the GPU of size at least n-1.
                 The Householder scalars as returned by \ref rocsolver_sgehrd "GEHRD" for reflectors
                 H(ilo) through H(ihi-1).
     ********************************************************************/
@@ -213,7 +213,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_dorghr(rocblas_handle handle,
     lda         rocblas_int. lda >= n.
                 The leading dimension of A.
     @param[in]
-    tau        pointer to type. Array on the GPU of at least ihi - ilo scalars.
+    tau         pointer to type. Array on the GPU of size at least n-1.
                 The Householder scalars as returned by \ref rocsolver_sgehrd "GEHRD" for reflectors
                 H(ilo) through H(ihi-1).
     ********************************************************************/

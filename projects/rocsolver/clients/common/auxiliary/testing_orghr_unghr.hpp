@@ -94,22 +94,30 @@ void orghr_unghr_initData(const rocblas_handle handle,
                           Th& hA,
                           Th& hTau,
                           std::vector<T>& hW,
-                          size_t size_W)
+                          size_t size_W,
+                          Th* hAcpy = nullptr)
 {
     if(CPU)
     {
         rocblas_init<T>(hA, true);
 
-        // scale to avoid singularities
+        // scale to avoid singularities & set out of bounds elements to upper tri.
         for(int i = 0; i < n; ++i)
         {
             for(int j = 0; j < n; ++j)
             {
                 if(i == j)
                     hA[0][i + j * lda] += 400;
+                else if(i > j && (i < ilo - 1 || i >= ihi || j < ilo - 1 || j >= ihi))
+                    hA[0][i + j * lda] = 0;
                 else
                     hA[0][i + j * lda] -= 4;
             }
+        }
+
+        if(hAcpy)
+        {
+            EXPECT_TRUE(hAcpy->copy_from(hA));
         }
 
         // compute gehrd to produce Householder vectors in A and tau in hTau
@@ -135,27 +143,147 @@ void orghr_unghr_getError(const rocblas_handle handle,
                           Th& hA,
                           Th& hAr,
                           Th& hTau,
-                          double* max_err)
+                          double max_errors[3])
 {
+    using S = decltype(std::real(T{}));
+
+    rocblas_pointer_mode old_mode;
+    rocblas_get_pointer_mode(handle, &old_mode);
+    rocblas_set_pointer_mode(handle, rocblas_pointer_mode_host);
+
+    // scalars
+    const T one = 1;
+    const T negone = -1;
+    const T zero = 0;
+
+    // work space for cpu_orghr_unghr
     size_t size_W = n * 32;
     std::vector<T> hW(size_W);
 
-    // initialize data
-    orghr_unghr_initData<true, true, T>(handle, n, ilo, ihi, dA, lda, dTau, hA, hTau, hW, size_W);
+    // work space for norm
+    host_strided_batch_vector<S> hnorm(1, 1, 1, 1);
+    device_strided_batch_vector<S> dnorm(1, 1, 1, 1);
+    CHECK_HIP_ERROR(dnorm.memcheck());
+
+    // work space for backward error
+    size_t size_AC = size_t(lda) * n;
+    std::vector<T> hC(size_AC, 0);
+    device_strided_batch_vector<T> dC(size_AC, 1, size_AC, 1);
+    device_strided_batch_vector<T> dTmp(size_AC, 1, size_AC, 1);
+    CHECK_HIP_ERROR(dC.memcheck());
+    CHECK_HIP_ERROR(dTmp.memcheck());
+
+    // Acpy = A before reduction
+    Th hAcpy(size_AC, 1, size_AC, 1);
+    Td dAcpy(size_AC, 1, size_AC, 1);
+    CHECK_HIP_ERROR(dAcpy.memcheck());
+
+    // initialize data (hA and dA contain H)
+    orghr_unghr_initData<true, true, T>(handle, n, ilo, ihi, dA, lda, dTau, hA, hTau, hW, size_W,
+                                        &hAcpy);
+    CHECK_HIP_ERROR(dAcpy.transfer_from(hAcpy));
+
+    // Compute norm( A ) on GPU.
+    CHECK_ROCBLAS_ERROR(
+        rocsolver_lange(handle, rocsolver_norm_type_one, n, n, dAcpy[0], lda, dnorm[0]));
+    CHECK_HIP_ERROR(hnorm.transfer_from(dnorm));
+    S A_norm = hnorm[0][0];
 
     // execute computations
-    // GPU lapack
+    // GPU lapack (dA = Q)
     CHECK_ROCBLAS_ERROR(rocsolver_orghr_unghr(handle, n, ilo, ihi, dA.data(), lda, dTau.data()));
     CHECK_HIP_ERROR(hAr.transfer_from(dA));
 
-    // CPU lapack
+    //--------------------
+    // Check 0: Backward error: norm( A - Q*H*Q^H ) / (n * norm( A )), using 1-norm.
+    //   1. Extract H (upper tri. + first subdiag.) from hA[b] into hC, zeroing below first sub diagonal.
+    //   2. Upload hC to GPU (dC).
+    //   3. Apply Q: dC = Q * dC * Q^H.
+    //   4. Transfer result back to host.
+    //   5. Compute norm( A - Q*H*Q^H ).
+
+    // Copy H: on & above first sub diagonal, zero elsewhere.
+    for(I j = 0; j < n; ++j)
+    {
+        for(I i = 0; i <= std::min(j + 1, n - 1); ++i)
+        {
+            hC[i + j * lda] = hA[0][i + j * lda];
+        }
+    }
+
+    // Upload H to GPU.
+    CHECK_HIP_ERROR(hipMemcpy(dC[0], hC.data(), sizeof(T) * size_AC, hipMemcpyHostToDevice));
+
+    // Compute A - Q*H*Q^H on GPU using gemm.
+    CHECK_ROCBLAS_ERROR(rocsolver_gemm(false, handle, rocblas_operation_none,
+                                       rocblas_operation_none, n, n, n, // opts
+                                       &one, dA.data(), lda, size_AC, // Q
+                                       dC.data(), lda, size_AC, // H
+                                       &zero, dTmp.data(), lda, size_AC, 1));
+    CHECK_ROCBLAS_ERROR(rocsolver_gemm(false, handle, rocblas_operation_none,
+                                       rocblas_operation_conjugate_transpose, n, n, n, // opts
+                                       &negone, dTmp.data(), lda, size_AC, // Q * H
+                                       dA.data(), lda, size_AC, // Q^H
+                                       &one, dAcpy.data(), lda, size_AC, 1)); // A
+
+    // Compute norm (A - Q*H*Q^H) on GPU.
+    CHECK_ROCBLAS_ERROR(
+        rocsolver_lange(handle, rocsolver_norm_type_one, n, n, dAcpy[0], lda, dnorm[0]));
+    CHECK_HIP_ERROR(hnorm.transfer_from(dnorm));
+    double err = hnorm[0][0];
+
+    if(n > 0)
+        err /= n;
+    if(A_norm != 0)
+        err /= A_norm;
+    max_errors[0] = err;
+
+    //--------------------
+    // Check 1: Orthogonality: norm( I - Q^H * Q ) / n, using 1-norm.
+    //   1. Build identity into hC.
+    //   2. Upload hC to GPU (dC).
+    //   3. Compute dC = I - Q^H * Q.
+    //   4. Transfer result back to host.
+    //   5. Compute norm( I - Q^H * Q ).
+
+    // Build identity matrix.
+    std::fill(hC.begin(), hC.end(), 0);
+    for(I i = 0; i < n; ++i)
+    {
+        hC[i + i * lda] = 1;
+    }
+
+    // Upload I to GPU.
+    CHECK_HIP_ERROR(hipMemcpy(dC[0], hC.data(), sizeof(T) * size_AC, hipMemcpyHostToDevice));
+
+    // Compute dC = I - Q^H * Q.
+    CHECK_ROCBLAS_ERROR(rocsolver_gemm(false, handle, rocblas_operation_conjugate_transpose,
+                                       rocblas_operation_none, n, n, n, // opts
+                                       &negone, dA.data(), lda, size_AC, // Q^H
+                                       dA.data(), lda, size_AC, // Q
+                                       &one, dC[0], lda, size_AC, 1)); // I
+
+    // Compute norm( I - Q^H * Q ).
+    CHECK_ROCBLAS_ERROR(rocsolver_lange(handle, rocsolver_norm_type_one, n, n, dC[0], lda, dnorm[0]));
+    CHECK_HIP_ERROR(hnorm.transfer_from(dnorm));
+
+    err = hnorm[0][0];
+    if(n > 0)
+        err /= n;
+    max_errors[1] = err;
+
+    //--------------------
+    // Check 2: Comparison with CPU LAPACK.
+    // Runs last so hA holds the original A for all checks above.
     cpu_orghr_unghr(n, ilo, ihi, hA[0], lda, hTau[0], hW.data(), (rocblas_int)size_W);
 
     // error is ||hA - hAr|| / ||hA||
     // (THIS DOES NOT ACCOUNT FOR NUMERICAL REPRODUCIBILITY ISSUES.
     // IT MIGHT BE REVISITED IN THE FUTURE)
     // using frobenius norm
-    *max_err = norm_error('F', n, n, lda, hA[0], hAr[0]);
+    max_errors[2] = norm_error('F', n, n, lda, hA[0], hAr[0]);
+
+    rocblas_set_pointer_mode(handle, old_mode);
 }
 
 template <typename T, typename I, typename Td, typename Th>
@@ -244,9 +372,9 @@ void testing_orghr_unghr(Arguments& argus)
 
     // determine sizes
     size_t size_A = size_t(lda) * n;
-    size_t size_P = n > 1 ? size_t(n - 1) : 0;
+    size_t size_Tau = n > 1 ? size_t(n - 1) : 0;
 
-    double max_error = 0, gpu_time_used = 0, cpu_time_used = 0;
+    double max_errors[3] = {0, 0, 0}, gpu_time_used = 0, cpu_time_used = 0;
 
     size_t size_Ar = (argus.unit_check || argus.norm_check) ? size_A : 0;
 
@@ -294,12 +422,12 @@ void testing_orghr_unghr(Arguments& argus)
     // memory allocations
     host_strided_batch_vector<T> hA(size_A, 1, size_A, 1);
     host_strided_batch_vector<T> hAr(size_Ar, 1, size_Ar, 1);
-    host_strided_batch_vector<T> hTau(size_P, 1, size_P, 1);
+    host_strided_batch_vector<T> hTau(size_Tau, 1, size_Tau, 1);
     device_strided_batch_vector<T> dA(size_A, 1, size_A, 1);
-    device_strided_batch_vector<T> dTau(size_P, 1, size_P, 1);
+    device_strided_batch_vector<T> dTau(size_Tau, 1, size_Tau, 1);
     if(size_A)
         CHECK_HIP_ERROR(dA.memcheck());
-    if(size_P)
+    if(size_Tau)
         CHECK_HIP_ERROR(dTau.memcheck());
 
     // check quick return
@@ -316,7 +444,7 @@ void testing_orghr_unghr(Arguments& argus)
 
     // check computations
     if(argus.unit_check || argus.norm_check)
-        orghr_unghr_getError<T>(handle, n, ilo, ihi, dA, lda, dTau, hA, hAr, hTau, &max_error);
+        orghr_unghr_getError<T>(handle, n, ilo, ihi, dA, lda, dTau, hA, hAr, hTau, max_errors);
 
     // collect performance data
     if(argus.timing && hot_calls > 0)
@@ -327,7 +455,11 @@ void testing_orghr_unghr(Arguments& argus)
     // validate results for rocsolver-test
     // using n * machine_precision as tolerance
     if(argus.unit_check)
-        ROCSOLVER_TEST_CHECK(T, max_error, n);
+    {
+        ROCSOLVER_TEST_CHECK(T, max_errors[0], 15);
+        ROCSOLVER_TEST_CHECK(T, max_errors[1], 15);
+        // Do not check forward comparison with LAPACK, since it is unreliable.
+    }
 
     // output results for rocsolver-bench
     if(argus.timing)
@@ -341,8 +473,10 @@ void testing_orghr_unghr(Arguments& argus)
             rocsolver_bench_header("Results:");
             if(argus.norm_check)
             {
-                rocsolver_bench_output("cpu_time_us", "gpu_time_us", "error");
-                rocsolver_bench_output(cpu_time_used, gpu_time_used, max_error);
+                rocsolver_bench_output("cpu_time_us", "gpu_time_us", "backward error",
+                                       "orthogonality", "forward comparison");
+                rocsolver_bench_output(cpu_time_used, gpu_time_used, max_errors[0], max_errors[1],
+                                       max_errors[2]);
             }
             else
             {
@@ -354,7 +488,7 @@ void testing_orghr_unghr(Arguments& argus)
         else
         {
             if(argus.norm_check)
-                rocsolver_bench_output(gpu_time_used, max_error);
+                rocsolver_bench_output(gpu_time_used, max_errors[0], max_errors[1], max_errors[2]);
             else
                 rocsolver_bench_output(gpu_time_used);
         }

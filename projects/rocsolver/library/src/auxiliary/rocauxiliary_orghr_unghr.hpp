@@ -132,6 +132,7 @@ rocblas_status rocsolver_orghr_unghr_template(rocblas_handle handle,
     rocblas_get_stream(handle, &stream);
 
     I nh = ihi - ilo;
+    I sub_dim = n - ihi;
 
     // when nh == 0 (ilo == ihi), Q is the identity
     if(nh == 0)
@@ -152,13 +153,9 @@ rocblas_status rocsolver_orghr_unghr_template(rocblas_handle handle,
     // right border: columns ihi..n-1 (0-indexed)
     if(ihi < n)
     {
-        I sub_dim = n - ihi;
-
         // zero rows 0..ihi-1
-        I bx = (ihi - 1) / BS2 + 1;
-        I by = (sub_dim - 1) / BS2 + 1;
-        ROCSOLVER_LAUNCH_KERNEL(set_zero<T>, dim3(bx, by, batch_count), dim3(BS2, BS2), 0, stream,
-                                ihi, sub_dim, A, shiftA + idx2D(0, ihi, lda), lda, strideA);
+        rocsolver_laset_template<T>(handle, rocblas_fill_full, ihi, sub_dim, T{0}, T{0}, A,
+                                    shiftA + idx2D(0, ihi, lda), lda, strideA, batch_count);
 
         // rows ihi..n-1
         rocsolver_laset_template<T>(handle, rocblas_fill_full, sub_dim, sub_dim, T{0}, T{1}, A,
@@ -168,7 +165,7 @@ rocblas_status rocsolver_orghr_unghr_template(rocblas_handle handle,
     // Shift the nh Householder vectors one column to the right within the active subblock.
     // sets A[ilo:ihi-1, ilo:ihi-1] = A[ilo-1:ihi-1, ilo-1:ihi-2] (0-indexed)
     // sets A[ilo-1:ihi-1, ilo-1] = e0
-    // sets A[ilo-1, ilo-1:ihi-1] = e0
+    // sets A[ilo-1, ilo-1:ihi-1] = e0^T
     I ldw = nh;
     rocblas_stride strideW = rocblas_stride(nh) * (nh + 1) / 2;
     I shift_blocks = (nh - 1) / BS2 + 1;
@@ -188,20 +185,15 @@ rocblas_status rocsolver_orghr_unghr_template(rocblas_handle handle,
     // zero the top part of the active columns A[0:ilo-2, ilo-1:ihi-1]
     if(ilo > 1)
     {
-        I bx = (ilo - 2) / BS2 + 1;
-        I by = nh / BS2 + 1;
-        ROCSOLVER_LAUNCH_KERNEL(set_zero<T>, dim3(bx, by, batch_count), dim3(BS2, BS2), 0, stream,
-                                ilo - 1, nh + 1, A, shiftA + idx2D(0, ilo - 1, lda), lda, strideA);
+        rocsolver_laset_template<T>(handle, rocblas_fill_full, ilo - 1, nh + 1, T{0}, T{0}, A,
+                                    shiftA + idx2D(0, ilo - 1, lda), lda, strideA, batch_count);
     }
 
     // zero the bottom part of the active columns A[ihi:n-1, ilo-1:ihi-1]
     if(ihi < n)
     {
-        I sub_dim = n - ihi;
-        I bx = (sub_dim - 1) / BS2 + 1;
-        I by = nh / BS2 + 1;
-        ROCSOLVER_LAUNCH_KERNEL(set_zero<T>, dim3(bx, by, batch_count), dim3(BS2, BS2), 0, stream,
-                                sub_dim, nh + 1, A, shiftA + idx2D(ihi, ilo - 1, lda), lda, strideA);
+        rocsolver_laset_template<T>(handle, rocblas_fill_full, sub_dim, nh + 1, T{0}, T{0}, A,
+                                    shiftA + idx2D(ihi, ilo - 1, lda), lda, strideA, batch_count);
     }
 
     // apply orgqr/ungqr to the nh x nh subblock at A[ilo, ilo] (0-indexed)

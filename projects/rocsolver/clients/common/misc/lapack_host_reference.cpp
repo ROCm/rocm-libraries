@@ -4755,6 +4755,7 @@ void cpu_orghr_unghr<float>(rocblas_int n,
 {
     int info;
     sorghr_(&n, &ilo, &ihi, A, &lda, tau, work, &size_w, &info);
+    assert(info != 0);
 }
 
 template <>
