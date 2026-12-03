@@ -766,3 +766,42 @@ BenchmarkProblems:
           - Exact: [256, 61, 1, 512]
           - Exact: [255, 61, 2, 512, 264, 264, 512, 512]
           - Exact: [511, 509, 2, 128, 520, 520, 128, 128]
+  ########################################
+  # Static GSU MultipleBuffer: a GlobalSplitU=2 kernel shares its code with GlobalSplitU=-1. The GSU>1
+  # pass it runs stores its fp32 workspace slices, which the PostGSU kernel reduces into D with
+  # buffer_store, and its GSU == 1 path, which a split-K setting can select, stores D. TDMStoreInst
+  # takes it for the slices: the block stores each workgroup's tile of its slice with one
+  # tensor_store_from_lds per wave, as in the GlobalSplitU=-1 group above. MIWaveTile0 1, 2, 4 and 8 stage the slice
+  # in 4-, 8-, 16- and 32-byte fp32 vectors. Every size splits K in two, with NonEdge, M-edge
+  # (M % 8 of 7), N-edge-only and corner (M % 8 of 6) workgroups.
+  ########################################
+  -
+    - *problem_type_bf16
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 1, 2, 2, 2]
+          - [16, 16, 32, 1, 1, 2, 2, 2, 2]
+          - [16, 16, 32, 1, 1, 4, 2, 2, 2]
+          - [16, 16, 32, 1, 1, 8, 2, 2, 2]
+        - WavefrontSize: [32]
+        - DepthU: [64]
+        - PrefetchGlobalRead: [2]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - SourceSwap: [True]
+        - VectorWidthA: [-1]
+        - StoreVectorWidth: [-1]
+        - GlobalSplitU: [2]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - TDMStoreInst: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 64, 1, 512]
+          - Exact: [255, 64, 1, 512]
+          - Exact: [256, 61, 1, 512]
+          - Exact: [254, 61, 1, 512]
+          - Exact: [511, 509, 2, 128, 520, 520, 128, 128]

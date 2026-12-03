@@ -14,9 +14,10 @@ _DIR = Path(__file__).resolve().parents[1] / "common/gemm/gfx12"
 _GROUPS = [(config, index) for config in ("tdm_store_gfx1250.yaml", "tdm_store_beta_gfx1250.yaml")
            for index, _ in config_harness.benchmark_problem_fingerprints(_DIR / config)]
 # The groups that list one MatrixInstruction per vector width: bf16 D and int8 D, and the fp32 workspace of a GSU
-# MultipleBuffer kernel and of the StreamK partial tiles.
+# MultipleBuffer kernel, at GlobalSplitU=-1 and at a static GlobalSplitU, and of the StreamK partial tiles.
 _WIDTH_GROUPS = {("tdm_store_gfx1250.yaml", 0), ("tdm_store_gfx1250.yaml", 2), ("tdm_store_gfx1250.yaml", 16),
-                 ("tdm_store_gfx1250.yaml", 18), ("tdm_store_beta_gfx1250.yaml", 0), ("tdm_store_beta_gfx1250.yaml", 3)}
+                 ("tdm_store_gfx1250.yaml", 18), ("tdm_store_gfx1250.yaml", 21), ("tdm_store_beta_gfx1250.yaml", 0),
+                 ("tdm_store_beta_gfx1250.yaml", 3)}
 # A buffer_store of a MultipleBufferSingleKernel workspace slot, which TDMStoreInst keeps.
 _SLOT_STORE = re.compile(r"^\s*buffer_store\S* [^\n]*store WS", re.M)
 
