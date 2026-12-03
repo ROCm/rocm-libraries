@@ -3,20 +3,12 @@
 
 #pragma once
 
-#include <hipdnn_data_sdk/utilities/VersionUtils.hpp>
 #include <hipdnn_frontend/Logging.hpp>
 #include <hipdnn_frontend/attributes/CustomOpAttributes.hpp>
 #include <hipdnn_frontend/detail/DescriptorHelpers.hpp>
 
 namespace hipdnn_frontend::detail
 {
-
-/// First backend version that accepts HIPDNN_ATTR_OPERATION_CUSTOM_OP_DECLARED_FLOPS_EXT.
-inline hipdnn_data_sdk::utilities::Version declaredFlopsBackendVersion()
-{
-    return {0, 5, 0};
-}
-
 // Builds a custom op operation descriptor from CustomOpAttributes.
 // Tensor descriptors are created/deduplicated via ensureAndSetTensorArrayRef.
 inline Error
@@ -66,24 +58,31 @@ inline Error
                                                 "custom op data"));
     }
 
-    // Set declared logical FLOPs (no-op when undeclared). The value only feeds heuristics, so a
-    // backend that predates the attribute gets the op without it and its work stays unknown
-    // (RFC 0005 §4.6.3), rather than failing the graph build.
-    if(attributes.get_declared_flops().has_value()
-       && hipdnnBackend()->version() < declaredFlopsBackendVersion())
+    // Set declared logical FLOPs (skipped when undeclared). The value only feeds heuristics, so
+    // a backend that does not know the attribute gets the op without it and its work stays
+    // unknown, rather than failing the graph build. That backend answers NOT_SUPPORTED whatever
+    // version it reports: develop builds reported 0.5.0 before the attribute existed. Any other
+    // failure is still an error.
+    if(const auto& declared = attributes.get_declared_flops(); declared.has_value())
     {
-        HIPDNN_FE_LOG_INFO("Backend " << hipdnnBackend()->versionString()
-                                      << " predates declared custom op FLOPs; not sending them,"
-                                         " so the op's work stays unknown to heuristics");
-    }
-    else
-    {
-        HIPDNN_CHECK_ERROR(
-            setDescriptorAttrOptionalScalar(opDesc.get(),
-                                            HIPDNN_ATTR_OPERATION_CUSTOM_OP_DECLARED_FLOPS_EXT,
-                                            HIPDNN_TYPE_INT64,
-                                            attributes.get_declared_flops(),
-                                            "custom op declared FLOPs"));
+        const int64_t value = *declared;
+        const hipdnnStatus_t status = hipdnnBackend()->backendSetAttribute(
+            opDesc.get(),
+            HIPDNN_ATTR_OPERATION_CUSTOM_OP_DECLARED_FLOPS_EXT,
+            HIPDNN_TYPE_INT64,
+            1,
+            &value);
+        if(status == HIPDNN_STATUS_NOT_SUPPORTED)
+        {
+            HIPDNN_FE_LOG_INFO("Backend " << hipdnnBackend()->versionString()
+                                          << " does not accept declared custom op FLOPs; not"
+                                             " sending them, so the op's work stays unknown to"
+                                             " heuristics");
+        }
+        else
+        {
+            HIPDNN_RETURN_ON_BACKEND_FAILURE(status, "Failed to set custom op declared FLOPs");
+        }
     }
 
     // Set compute data type

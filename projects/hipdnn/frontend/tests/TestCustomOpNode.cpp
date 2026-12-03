@@ -36,8 +36,8 @@ std::shared_ptr<TensorAttributes> makeTensor(const std::string& name,
     return tensor;
 }
 
-// Lowers a custom op that declares 4096 FLOPs against a mock backend and records whether
-// the declared FLOPs attribute was sent.
+// Lowers a custom op that declares 4096 FLOPs against a mock backend that gives a chosen
+// answer to the declared FLOPs attribute, and records what it received.
 class TestCustomOpNodeCreateOperation : public ::testing::Test
 {
 protected:
@@ -72,22 +72,29 @@ protected:
         _mockBackend.reset();
     }
 
-    // Lowers the op; returns the declared FLOPs the backend received, or nullopt if none.
-    std::optional<int64_t> lowerAndCaptureDeclaredFlops()
+    struct Lowered
+    {
+        Error error;
+        size_t operations = 0;
+        std::optional<int64_t> received;
+    };
+
+    // Lowers the op; the backend answers `answer` when the declared FLOPs attribute is set.
+    Lowered lower(hipdnnStatus_t answer)
     {
         using ::testing::_;
-        std::optional<int64_t> sent;
+        Lowered result;
         EXPECT_CALL(
             *_mockBackend,
             backendSetAttribute(
                 _, HIPDNN_ATTR_OPERATION_CUSTOM_OP_DECLARED_FLOPS_EXT, HIPDNN_TYPE_INT64, 1, _))
-            .WillRepeatedly([&sent](hipdnnBackendDescriptor_t,
-                                    hipdnnBackendAttributeName_t,
-                                    hipdnnBackendAttributeType_t,
-                                    int64_t,
-                                    const void* arrayOfElements) {
-                sent = *static_cast<const int64_t*>(arrayOfElements);
-                return HIPDNN_STATUS_SUCCESS;
+            .WillRepeatedly([&result, answer](hipdnnBackendDescriptor_t,
+                                              hipdnnBackendAttributeName_t,
+                                              hipdnnBackendAttributeType_t,
+                                              int64_t,
+                                              const void* arrayOfElements) {
+                result.received = *static_cast<const int64_t*>(arrayOfElements);
+                return answer;
             });
 
         const GraphAttributes graphAttrs;
@@ -102,27 +109,39 @@ protected:
         std::unordered_map<int64_t, hipdnn_frontend::detail::ScopedHipdnnBackendDescriptor>
             tensorDescs;
         std::vector<hipdnn_frontend::detail::ScopedHipdnnBackendDescriptor> operations;
-        const auto error = node.create_operation(tensorDescs, operations);
-        EXPECT_TRUE(error.is_good()) << error.err_msg;
-        EXPECT_EQ(operations.size(), 1u);
-        return sent;
+        result.error = node.create_operation(tensorDescs, operations);
+        result.operations = operations.size();
+        return result;
     }
 };
 } // namespace
 
-TEST_F(TestCustomOpNodeCreateOperation, SendsDeclaredFlopsToACurrentBackend)
+TEST_F(TestCustomOpNodeCreateOperation, SendsDeclaredFlopsToTheBackend)
 {
-    EXPECT_EQ(lowerAndCaptureDeclaredFlops(), 4096);
+    const auto lowered = lower(HIPDNN_STATUS_SUCCESS);
+    EXPECT_TRUE(lowered.error.is_good()) << lowered.error.err_msg;
+    EXPECT_EQ(lowered.operations, 1u);
+    EXPECT_EQ(lowered.received, 4096);
 }
 
-// A backend older than 0.5.0 rejects the attribute, so the frontend leaves it out and the op
-// still lowers (RFC 0005 §4.6.3).
-TEST_F(TestCustomOpNodeCreateOperation, OlderBackendGetsTheOpWithoutDeclaredFlops)
+// A backend built before the attribute answers NOT_SUPPORTED, whatever version it reports, so
+// the frontend logs, leaves the value out and the op still lowers.
+TEST_F(TestCustomOpNodeCreateOperation, BackendWithoutTheAttributeStillLowersTheOp)
 {
-    EXPECT_CALL(*_mockBackend, version())
-        .WillRepeatedly(::testing::Return(hipdnn_data_sdk::utilities::Version{0, 4, 0}));
-    EXPECT_CALL(*_mockBackend, versionString()).WillRepeatedly(::testing::Return("0.4.0"));
-    EXPECT_EQ(lowerAndCaptureDeclaredFlops(), std::nullopt);
+    EXPECT_CALL(*_mockBackend, versionString()).WillRepeatedly(::testing::Return("0.5.0"));
+    const auto lowered = lower(HIPDNN_STATUS_NOT_SUPPORTED);
+    EXPECT_TRUE(lowered.error.is_good()) << lowered.error.err_msg;
+    EXPECT_EQ(lowered.operations, 1u);
+}
+
+// Only NOT_SUPPORTED is tolerated: any other failure still fails the lowering.
+TEST_F(TestCustomOpNodeCreateOperation, OtherBackendFailuresStillFail)
+{
+    EXPECT_CALL(*_mockBackend, getLastErrorString(::testing::_, ::testing::_))
+        .Times(::testing::AnyNumber());
+    const auto lowered = lower(HIPDNN_STATUS_BAD_PARAM);
+    EXPECT_EQ(lowered.error.code, ErrorCode::HIPDNN_BACKEND_ERROR);
+    EXPECT_EQ(lowered.operations, 0u);
 }
 
 TEST(TestCustomOpNode, GetNodeName)

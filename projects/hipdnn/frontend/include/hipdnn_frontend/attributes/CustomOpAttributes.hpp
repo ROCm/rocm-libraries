@@ -150,8 +150,9 @@ public:
      * the work model does: a multiply-add is 2, elementwise work 1 per output element, and the
      * same value for every plugin that serves the op. Must be positive.
      *
-     * Introduced in hipdnn_frontend 0.6.0. A backend older than 0.5.0 does not accept the
-     * value: the frontend then leaves it out (logged), and the op's work stays unknown.
+     * Introduced in hipdnn_frontend 0.6.0. A backend built before the attribute (released
+     * 0.4.0, and develop builds that already reported 0.5.0) does not accept the value: the
+     * frontend then leaves it out (logged), and the op's work stays unknown.
      *
      * @param value Logical FLOPs of one execution of the operation
      * @return Reference to this for method chaining
