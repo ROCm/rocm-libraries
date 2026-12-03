@@ -1,6 +1,8 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include "tensor_conversion.hpp"
+
 #include <algorithm>
 #include <array>
 #include <complex>
@@ -15,13 +17,12 @@
 #include <utility>
 #include <vector>
 
-#include "detail/layout_analysis.hpp"
-#include "detail/layout_iteration.hpp"
-#include "detail/prepared_scalar_storage.hpp"
-#include "detail/tensor_conversion.hpp"
-#include "detail/tensor_storage.hpp"
+#include "layout_analysis.hpp"
+#include "layout_iteration.hpp"
+#include "prepared_scalar_storage.hpp"
+#include "tensor_storage.hpp"
 
-namespace roc::hostnumerics {
+namespace roc::hostnumerics::detail {
 namespace {
 constexpr size_t conversionBlockElements = size_t{64} * 1024;
 // Opposite contiguous orders use square tiles. A side spans at least one cache line in the wider
@@ -34,8 +35,7 @@ const std::array<float, size_t{1} << 16>& float16DecodeTable() {
     static const std::array<float, size_t{1} << 16> values = [] {
         std::array<float, size_t{1} << 16> result{};
         for (size_t value = 0; value < result.size(); ++value)
-            result[value] =
-                detail::decodeSmallFloat<ScalarType::Float16>(static_cast<uint16_t>(value));
+            result[value] = decodeSmallFloat<ScalarType::Float16>(static_cast<uint16_t>(value));
         return result;
     }();
     return values;
@@ -78,10 +78,10 @@ void copyConvertedRange(std::span<const std::byte> sourceStorage, ptrdiff_t sour
         } else {
             constexpr uint16_t bits = scalarTypeInfo(SourceTag::type).storageBits;
             for (size_t index = 0; index < count; ++index) {
-                detail::preparedCopyBitRange(
-                    sourceStorage, detail::preparedBitOffset(SourceTag::type, sourceOffset),
-                    destinationStorage,
-                    detail::preparedBitOffset(DestinationTag::type, destinationOffset), bits);
+                preparedCopyBitRange(
+                    sourceStorage, preparedBitOffset(SourceTag::type, sourceOffset),
+                    destinationStorage, preparedBitOffset(DestinationTag::type, destinationOffset),
+                    bits);
                 if (index + 1 < count) {
                     sourceOffset += sourceStride;
                     destinationOffset += destinationStride;
@@ -104,24 +104,22 @@ void copyConvertedRange(std::span<const std::byte> sourceStorage, ptrdiff_t sour
                                                        sizeof(typename SourceTag::Storage),
                             sizeof(encoded));
                 if constexpr (UseFloat16Lookup && SourceTag::type == ScalarType::Float16)
-                    value =
-                        detail::convertNativeScalar<Intermediate>(float16Values[encoded], options);
+                    value = convertNativeScalar<Intermediate>(float16Values[encoded], options);
                 else
-                    value = detail::decodeScalarCode<SourceTag, Intermediate>(encoded, options);
+                    value = decodeScalarCode<SourceTag, Intermediate>(encoded, options);
             } else {
-                value = detail::preparedDecodeScalarKnown<SourceTag, Intermediate>(
-                    sourceStorage, sourceOffset, options);
+                value = preparedDecodeScalarKnown<SourceTag, Intermediate>(sourceStorage,
+                                                                           sourceOffset, options);
             }
 
             if constexpr (!std::is_void_v<typename DestinationTag::Storage>) {
-                const auto encoded =
-                    detail::encodeCheckedScalarCode<DestinationTag>(value, options);
+                const auto encoded = encodeCheckedScalarCode<DestinationTag>(value, options);
                 std::memcpy(destinationStorage.data() +
                                 static_cast<size_t>(destinationOffset) * sizeof(encoded),
                             &encoded, sizeof(encoded));
             } else {
-                detail::preparedEncodeScalarKnown<DestinationTag>(
-                    destinationStorage, destinationOffset, value, options);
+                preparedEncodeScalarKnown<DestinationTag>(destinationStorage, destinationOffset,
+                                                          value, options);
             }
             if (index + 1 < count) {
                 sourceOffset += sourceStride;
@@ -169,27 +167,27 @@ std::vector<size_t> preferredTraversalOrder(const Layout& source, const Layout& 
     std::vector<size_t> axes(source.shape().rank());
     std::iota(axes.begin(), axes.end(), size_t{0});
     std::stable_sort(axes.begin(), axes.end(), [&](size_t left, size_t right) {
-        const auto a = detail::strideMagnitude(source.strides()[left]);
-        const auto b = detail::strideMagnitude(source.strides()[right]);
+        const auto a = strideMagnitude(source.strides()[left]);
+        const auto b = strideMagnitude(source.strides()[right]);
         if (a != b) return a > b;
-        return detail::strideMagnitude(destination.strides()[left]) >
-               detail::strideMagnitude(destination.strides()[right]);
+        return strideMagnitude(destination.strides()[left]) >
+               strideMagnitude(destination.strides()[right]);
     });
     return axes;
 }
 }  // namespace
 
-detail::TensorConversion::TensorConversion(const Tensor& source, Tensor destination,
-                                           const ScalarConversionOptions& options)
+TensorConversion::TensorConversion(const Tensor& source, Tensor destination,
+                                   const ScalarConversionOptions& options)
     : m_source(source), m_destination(std::move(destination)), m_options(options) {
     if (m_source.shape() != m_destination.shape())
         throw std::runtime_error("Tensor conversion requires matching source and output shapes.");
     if (m_destination.layout() != m_source.layout() &&
-        !detail::hasProvablyDistinctElementOffsets(m_destination.layout()))
+        !hasProvablyDistinctElementOffsets(m_destination.layout()))
         throw std::runtime_error(
             "Tensor conversion requires non-overlapping destination elements when relayouting.");
-    if (detail::byteRangesOverlap(m_source.rawEncodedBackingStorage(),
-                                  m_destination.rawEncodedBackingStorage()))
+    if (byteRangesOverlap(m_source.rawEncodedBackingStorage(),
+                          m_destination.rawEncodedBackingStorage()))
         throw std::runtime_error("Tensor conversion source and destination storage overlap.");
 
     const size_t elements = m_source.elementCount();
@@ -198,10 +196,10 @@ detail::TensorConversion::TensorConversion(const Tensor& source, Tensor destinat
         m_source.type() == ScalarType::Float16 && elements >= float16LookupMinimumElements);
     if (elements == 0) return;
 
-    const bool sourceFirst = detail::isContiguousFirstDimensionFastest(m_source.layout());
-    const bool sourceLast = detail::isContiguousLastDimensionFastest(m_source.layout());
-    const bool destinationFirst = detail::isContiguousFirstDimensionFastest(m_destination.layout());
-    const bool destinationLast = detail::isContiguousLastDimensionFastest(m_destination.layout());
+    const bool sourceFirst = isContiguousFirstDimensionFastest(m_source.layout());
+    const bool sourceLast = isContiguousLastDimensionFastest(m_source.layout());
+    const bool destinationFirst = isContiguousFirstDimensionFastest(m_destination.layout());
+    const bool destinationLast = isContiguousLastDimensionFastest(m_destination.layout());
     // Matching dense orders are one physical range even when their logical index order differs.
     if ((sourceFirst && destinationFirst) || (sourceLast && destinationLast)) {
         m_traversal = Traversal::Linear;
@@ -236,15 +234,15 @@ detail::TensorConversion::TensorConversion(const Tensor& source, Tensor destinat
                    static_cast<size_t>(elements % conversionBlockElements != 0);
 }
 
-size_t detail::TensorConversion::elementCount() const {
+size_t TensorConversion::elementCount() const {
     return m_source.elementCount();
 }
 
-size_t detail::TensorConversion::blockCount() const {
+size_t TensorConversion::blockCount() const {
     return m_blockCount;
 }
 
-void detail::TensorConversion::copyBlock(size_t block) const {
+void TensorConversion::copyBlock(size_t block) const {
     if (block >= m_blockCount)
         throw std::runtime_error("Tensor conversion block index is out of range.");
     const auto sourceStorage = m_source.rawEncodedBackingStorage();
@@ -303,7 +301,7 @@ void detail::TensorConversion::copyBlock(size_t block) const {
     const size_t first = block * conversionBlockElements;
     const size_t count = std::min(conversionBlockElements, elementCount() - first);
     const size_t pastLast = first + count;
-    detail::forEachLayoutOffsetPairRunRange(
+    forEachLayoutOffsetPairRunRange(
         m_source.layout(), m_destination.layout(), m_indexOrder, first, pastLast,
         [&](size_t, ptrdiff_t sourceOffset, ptrdiff_t sourceStride, ptrdiff_t destinationOffset,
             ptrdiff_t destinationStride, size_t count) {
@@ -312,102 +310,7 @@ void detail::TensorConversion::copyBlock(size_t block) const {
         });
 }
 
-void detail::TensorConversion::copyAll() const {
+void TensorConversion::copyAll() const {
     for (size_t block = 0; block < blockCount(); ++block) copyBlock(block);
 }
-
-Tensor Tensor::reshapeSharingStorage(Shape shape) const {
-    if (shape.elementCount() != elementCount())
-        throw std::runtime_error("Tensor reshape requires the same logical element count.");
-    if (elementCount() != 0 && !detail::isContiguousLastDimensionFastest(layout()))
-        throw std::runtime_error(
-            "Tensor reshape requires a contiguous last-dimension-fastest layout.");
-    const Layout contiguous = Layout::contiguousLastDimensionFastest(shape);
-    return shareStorageWithLayout(
-        Layout(std::move(shape), contiguous.strides(), layout().offset()));
-}
-
-Tensor Tensor::expandDims(size_t axis) const {
-    if (axis > shape().rank())
-        throw std::runtime_error("Tensor expansion axis exceeds the destination rank.");
-    std::vector<size_t> dimensions(shape().dimensions().begin(), shape().dimensions().end());
-    std::vector<ptrdiff_t> strides(layout().strides().begin(), layout().strides().end());
-    dimensions.insert(dimensions.begin() + static_cast<ptrdiff_t>(axis), 1);
-    strides.insert(strides.begin() + static_cast<ptrdiff_t>(axis), 0);
-    return shareStorageWithLayout(
-        Layout(Shape(std::move(dimensions)), std::move(strides), layout().offset()));
-}
-
-Tensor Tensor::broadcastTo(Shape shape) const {
-    if (shape.rank() < this->shape().rank())
-        throw std::runtime_error("Tensor cannot broadcast to a lower-rank shape.");
-
-    if (!detail::canBroadcastTo(this->shape().dimensions(), shape.dimensions()))
-        throw std::runtime_error("Tensor cannot broadcast to the requested shape.");
-    std::vector<ptrdiff_t> strides(shape.rank(), 0);
-    const size_t leadingDimensions = shape.rank() - this->shape().rank();
-    for (size_t sourceDimension = 0; sourceDimension < this->shape().rank(); ++sourceDimension) {
-        const size_t destinationDimension = leadingDimensions + sourceDimension;
-        const size_t sourceExtent = this->shape()[sourceDimension];
-        const size_t destinationExtent = shape[destinationDimension];
-        if (sourceExtent == destinationExtent)
-            strides[destinationDimension] = layout().stride(sourceDimension);
-    }
-    return shareStorageWithLayout(Layout(std::move(shape), std::move(strides), layout().offset()));
-}
-
-Tensor Tensor::copyWithZeroPadding(Shape shape) const {
-    if (shape.rank() != this->shape().rank())
-        throw std::runtime_error("Tensor padding requires the same rank.");
-    for (size_t dimension = 0; dimension < shape.rank(); ++dimension) {
-        if (shape[dimension] < this->shape()[dimension])
-            throw std::runtime_error("Tensor padding cannot shrink a dimension.");
-    }
-
-    Tensor result(type(), std::move(shape));
-    result.shareStorageWithLayout(Layout(this->shape(), result.layout().strides(), 0))
-        .copyLogicalElementsFrom(*this);
-    return result;
-}
-
-Tensor Tensor::copyWithPermutedDimensions(const Permutation& permutation) const {
-    if (permutation.size() != shape().rank())
-        throw std::runtime_error("Tensor permutation rank does not match the tensor.");
-
-    const Tensor permuted =
-        shareStorageWithLayout(Layout(Shape(permutation.apply(shape().dimensions())),
-                                      permutation.apply(layout().strides()), layout().offset()));
-    Tensor result(type(), permuted.shape());
-    result.copyLogicalElementsFrom(permuted);
-    return result;
-}
-
-Tensor Tensor::copyConvertedTo(ScalarType destinationType,
-                               const ScalarConversionOptions& options) const {
-    return copyConvertedTo(destinationType, layout(), options);
-}
-
-Tensor Tensor::copyConvertedTo(ScalarType destinationType, Layout destinationLayout,
-                               const ScalarConversionOptions& options) const {
-    if (!isConcreteScalarType(destinationType))
-        throw std::runtime_error(detail::message(detail::StorageError::InvalidScalarType));
-    if (destinationLayout.shape() != shape())
-        throw std::runtime_error("Tensor conversion requires matching source and output shapes.");
-    if (destinationType == type() && destinationLayout == layout()) return deepCopy();
-    if (destinationLayout != layout() &&
-        !detail::hasProvablyDistinctElementOffsets(destinationLayout))
-        throw std::runtime_error(
-            "Tensor conversion requires non-overlapping destination elements when relayouting.");
-
-    const bool fullyWritesBackingStorage =
-        !scalarTypeInfo(destinationType).isPacked() && destinationLayout.offset() == 0 &&
-        (detail::isContiguousFirstDimensionFastest(destinationLayout) ||
-         detail::isContiguousLastDimensionFastest(destinationLayout));
-    Tensor result =
-        fullyWritesBackingStorage
-            ? Tensor::allocateUninitialized(destinationType, std::move(destinationLayout))
-            : Tensor(destinationType, std::move(destinationLayout));
-    detail::TensorConversion(*this, result, options).copyAll();
-    return result;
-}
-}  // namespace roc::hostnumerics
+}  // namespace roc::hostnumerics::detail

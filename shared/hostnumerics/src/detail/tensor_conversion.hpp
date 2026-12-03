@@ -9,9 +9,7 @@
 #include <vector>
 
 namespace roc::hostnumerics::detail {
-// Canonical implementation plan for elementwise Tensor copies and conversions.
-// Tensor owns the public NumPy-like allocation API; the plan divides the traversal
-// into independent blocks.
+// Copies or converts encoded elements between two layouts, one block at a time.
 class TensorConversion {
    public:
     TensorConversion(const Tensor& source, Tensor destination,
