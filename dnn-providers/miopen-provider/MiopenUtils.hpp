@@ -72,9 +72,7 @@ bool envFindEnforceIsSet();
 /// If MIOPEN_FIND_ENFORCE names an enforcing action, the guard sets miopenTuningPolicyNone
 /// so MIOpen applies the environment value instead, as it does for PyTorch.
 ///
-/// Batchnorm and fused convolution plans use this guard. Plain convolution plans do
-/// not: they request tuning through Find's exhaustiveSearch argument, as PyTorch does,
-/// so an MIOPEN_FIND_ENFORCE environment setting still applies to them.
+/// Use this guard around a MIOpen call that takes its tuning policy from the handle.
 
 class ScopedTuningPolicy
 {
