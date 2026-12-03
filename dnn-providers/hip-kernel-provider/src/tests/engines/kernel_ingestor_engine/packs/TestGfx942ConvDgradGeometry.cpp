@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -231,6 +232,50 @@ TEST(TestGfx942ConvDgradGeometry, TheMfmaForwardPassStagesWithinGfx942sLds)
     EXPECT_TRUE(dgrad::instancePlan(problem(1, 4, 768, 32, 32, 3, 1, 1), *narrower));
 }
 
+TEST(TestGfx942ConvDgradGeometry, ADirectInstanceTakesItsLdsBudgetFromItsTarget)
+{
+    // No default stands in for the target: a direct instance is built from the one it runs
+    // on, so a gfx942 one is never checked against gfx950's 160 KiB.
+    static_assert(!std::is_default_constructible_v<dgrad::DirectInstance>);
+    static_assert(!std::is_constructible_v<dgrad::DirectInstance,
+                                           dgrad::DirectVariant,
+                                           dgrad::DirectCapabilities>);
+    const dgrad::DirectInstance instance{
+        dgrad::DirectVariant::MFMA, {3, 3, 1, 1, 1, 1, 1, 1, 4, 320}, dgrad::GFX942};
+    EXPECT_EQ(instance.waveSize, dgrad::GFX942.waveSize);
+    EXPECT_EQ(instance.ldsCapacityBytes, dgrad::GFX942.ldsCapacityBytes);
+}
+
+TEST(TestGfx942ConvDgradGeometry, TheFallbackScoreFillsTheDevicesComputeUnits)
+{
+    // The fallback order models grid fill against the device's own CU count: a grid of 280
+    // workgroups fills gfx950's 256 CUs but leaves some of gfx942's 304 idle.
+    for(const auto& row : vectors::servedMatrix())
+    {
+        const auto p = catalog::toProblem(row.problem);
+        const auto& dtypeEntries = entries(row.dtype);
+        for(size_t i = 0; i < dtypeEntries.size(); ++i)
+        {
+            const auto& entry = dtypeEntries[i];
+            if(row.served[i] != '1' || entry.isHelper() || entry.instance->implicit)
+            {
+                continue;
+            }
+            auto plan = dgrad::instancePlan(p, *entry.instance);
+            ASSERT_TRUE(plan) << entry.text("instance_id") << " on " << describe(p);
+            plan->steps.back().grid = {280, 1, 1};
+            const auto onGfx942 = dgrad::planScore(*entry.instance, *plan, 304);
+            const auto on256 = dgrad::planScore(*entry.instance, *plan, 256);
+            EXPECT_LT(onGfx942, on256);
+            EXPECT_DOUBLE_EQ(on256, dgrad::planScore(*entry.instance, *plan, 0));
+            plan->steps.back().grid = {304, 1, 1};
+            EXPECT_DOUBLE_EQ(dgrad::planScore(*entry.instance, *plan, 304), on256);
+            return;
+        }
+    }
+    FAIL() << "no golden problem a shipped direct instance serves";
+}
+
 TEST(TestGfx942ConvDgradGeometry, OnlyTheMfmaPlansDependOnTheLdsBudget)
 {
     // Over the golden problems, every shipped direct instance's plan with gfx950's budget:
@@ -298,9 +343,13 @@ TEST(TestGfx942ConvDgradGeometry, TheKmdHoldsCplButNoneOfGfx1250sKnobs)
         auto scheduled = entry->fields;
         scheduled["sched"] = std::string();
         EXPECT_FALSE(dgrad::parseAotInstance(catalog::FieldsMetadata{scheduled}, dgrad::GFX942));
-        for(size_t i = 1; i < dgrad::GFX1250_DIRECT_KNOB_FIELDS.size(); ++i)
+        for(const auto& [gfx1250Field, member] : dgrad::GFX1250_DIRECT_KNOB_FIELDS)
         {
-            const std::string field(dgrad::GFX1250_DIRECT_KNOB_FIELDS[i].first);
+            const std::string field(gfx1250Field);
+            if(field == "cpl")
+            {
+                continue;
+            }
             for(const int64_t value : {0, 1})
             {
                 auto fields = entry->fields;

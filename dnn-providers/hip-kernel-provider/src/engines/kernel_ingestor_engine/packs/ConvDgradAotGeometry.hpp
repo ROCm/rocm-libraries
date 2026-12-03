@@ -883,9 +883,12 @@ struct DirectKnobs
     int64_t rBlk = 0;
 };
 
+/// A KMD knob field and its member.
+using DirectKnobField = std::pair<std::string_view, int64_t DirectKnobs::*>;
+
 /// The knob fields every engine's KMD holds, in KMD order (_KNOB_DEFAULTS in
 /// convolution_backward_data.py), each with its member.
-constexpr std::array<std::pair<std::string_view, int64_t DirectKnobs::*>, 25> DIRECT_KNOB_FIELDS{{
+constexpr std::array<DirectKnobField, 25> DIRECT_KNOB_FIELDS{{
     {"block_w", &DirectKnobs::blockW},
     {"block_waves", &DirectKnobs::blockWaves},
     {"block_h", &DirectKnobs::blockH},
@@ -915,36 +918,63 @@ constexpr std::array<std::pair<std::string_view, int64_t DirectKnobs::*>, 25> DI
 
 /// The knob fields gfx1250's KMD holds after DIRECT_KNOB_FIELDS, in KMD order
 /// (_GFX1250_KNOB_DEFAULTS), each with its member; "sched" is a string field of its own.
-/// gfx942's KMD holds only the first, cpl (_GFX942_KNOB_DEFAULTS).
-constexpr std::array<std::pair<std::string_view, int64_t DirectKnobs::*>, 16>
-    GFX1250_DIRECT_KNOB_FIELDS{{
-        {"cpl", &DirectKnobs::cpl},
-        {"ck", &DirectKnobs::ck},
-        {"prefetch", &DirectKnobs::prefetch},
-        {"stages", &DirectKnobs::stages},
-        {"tiles_c", &DirectKnobs::tilesC},
-        {"tiles_p", &DirectKnobs::tilesP},
-        {"waves_c", &DirectKnobs::wavesC},
-        {"waves_p", &DirectKnobs::wavesP},
-        {"pack_groups", &DirectKnobs::packGroups},
-        {"split_barrier", &DirectKnobs::splitBarrier},
-        {"batch_tile", &DirectKnobs::batchTile},
-        {"tile_w", &DirectKnobs::tileW},
-        {"wave_epilogue", &DirectKnobs::waveEpilogue},
-        {"out_h", &DirectKnobs::outH},
-        {"out_w", &DirectKnobs::outW},
-        {"r_blk", &DirectKnobs::rBlk},
-    }};
+constexpr std::array<DirectKnobField, 16> GFX1250_DIRECT_KNOB_FIELDS{{
+    {"cpl", &DirectKnobs::cpl},
+    {"ck", &DirectKnobs::ck},
+    {"prefetch", &DirectKnobs::prefetch},
+    {"stages", &DirectKnobs::stages},
+    {"tiles_c", &DirectKnobs::tilesC},
+    {"tiles_p", &DirectKnobs::tilesP},
+    {"waves_c", &DirectKnobs::wavesC},
+    {"waves_p", &DirectKnobs::wavesP},
+    {"pack_groups", &DirectKnobs::packGroups},
+    {"split_barrier", &DirectKnobs::splitBarrier},
+    {"batch_tile", &DirectKnobs::batchTile},
+    {"tile_w", &DirectKnobs::tileW},
+    {"wave_epilogue", &DirectKnobs::waveEpilogue},
+    {"out_h", &DirectKnobs::outH},
+    {"out_w", &DirectKnobs::outW},
+    {"r_blk", &DirectKnobs::rBlk},
+}};
 
-/// How many of GFX1250_DIRECT_KNOB_FIELDS, from the first, @p target's KMD holds: every
-/// one on gfx1250, cpl on gfx942, none on gfx950.
-inline size_t targetExtraKnobFields(const Target& target)
+/// The knob fields gfx942's KMD holds after DIRECT_KNOB_FIELDS (_GFX942_KNOB_DEFAULTS).
+/// Listed on their own, not as a prefix of gfx1250's: neither list's order binds the other.
+constexpr std::array<DirectKnobField, 1> GFX942_DIRECT_KNOB_FIELDS{{
+    {"cpl", &DirectKnobs::cpl},
+}};
+
+/// A run of knob fields.
+struct DirectKnobFieldRange
 {
+    const DirectKnobField* first = nullptr;
+    const DirectKnobField* last = nullptr;
+
+    const DirectKnobField* begin() const
+    {
+        return first;
+    }
+    const DirectKnobField* end() const
+    {
+        return last;
+    }
+    bool contains(std::string_view field) const
+    {
+        return std::any_of(first, last, [&](const auto& f) { return f.first == field; });
+    }
+};
+
+/// The knob fields @p target's KMD holds after DIRECT_KNOB_FIELDS: gfx1250's and gfx942's
+/// own lists, none on gfx950.
+inline DirectKnobFieldRange targetExtraKnobFields(const Target& target)
+{
+    const auto range = [](const auto& fields) {
+        return DirectKnobFieldRange{fields.data(), fields.data() + fields.size()};
+    };
     if(target.arch == GFX1250.arch)
     {
-        return GFX1250_DIRECT_KNOB_FIELDS.size();
+        return range(GFX1250_DIRECT_KNOB_FIELDS);
     }
-    return target.arch == GFX942.arch ? 1 : 0;
+    return target.arch == GFX942.arch ? range(GFX942_DIRECT_KNOB_FIELDS) : DirectKnobFieldRange{};
 }
 
 /// The 0/1 knobs (_BOOL_KNOBS).
@@ -1033,14 +1063,27 @@ inline bool directVariantUses(DirectVariant variant, std::string_view knob)
 }
 
 /// One direct or helper instance (the direct fields of ConvDgradAotSpec), and its
-/// binary's wave size.
+/// binary's wave size and LDS budget. Built from the Target it runs on, so no construction
+/// path can leave either at another target's value.
 struct DirectInstance
 {
+    DirectInstance(DirectVariant variant,
+                   const DirectCapabilities& compiled,
+                   const Target& target,
+                   const DirectKnobs& knobs = {})
+        : variant(variant)
+        , compiled(compiled)
+        , knobs(knobs)
+        , waveSize(target.waveSize)
+        , ldsCapacityBytes(target.ldsCapacityBytes)
+    {
+    }
+
     DirectVariant variant;
     DirectCapabilities compiled;
-    DirectKnobs knobs{};
-    int64_t waveSize = GFX950.waveSize;
-    int64_t ldsCapacityBytes = GFX950.ldsCapacityBytes;
+    DirectKnobs knobs;
+    int64_t waveSize;
+    int64_t ldsCapacityBytes;
 };
 
 /// A knob's value, or rocKE's spec default where the instance left it at 0.
@@ -1140,15 +1183,18 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata, const Targ
     }
     const bool gfx1250 = target.arch == GFX1250.arch;
     // The knobs past the shared ones: a gfx950 kernel carries none of them, a gfx942 one
-    // holds cpl and a gfx1250 one every one (0 where its variant does not use it).
-    const auto extraBegin = GFX1250_DIRECT_KNOB_FIELDS.begin();
-    const auto extraEnd = extraBegin + static_cast<std::ptrdiff_t>(targetExtraKnobFields(target));
+    // holds gfx942's and a gfx1250 one gfx1250's (0 where its variant does not use it); a
+    // knob of another target's list is refused, even at 0.
+    const auto extra = targetExtraKnobFields(target);
+    const auto foreignKnob = [&](const DirectKnobField& f) {
+        return !extra.contains(f.first) && metadata.intField(f.first).has_value();
+    };
     const auto* sched = metadata.stringField("sched");
-    if(gfx1250 ? sched == nullptr
-               : (sched != nullptr
-                  || std::any_of(extraEnd, GFX1250_DIRECT_KNOB_FIELDS.end(), [&](const auto& f) {
-                         return metadata.intField(f.first);
-                     })))
+    if((gfx1250 ? sched == nullptr : sched != nullptr)
+       || std::any_of(
+           GFX1250_DIRECT_KNOB_FIELDS.begin(), GFX1250_DIRECT_KNOB_FIELDS.end(), foreignKnob)
+       || std::any_of(
+           GFX942_DIRECT_KNOB_FIELDS.begin(), GFX942_DIRECT_KNOB_FIELDS.end(), foreignKnob))
     {
         return std::nullopt;
     }
@@ -1179,7 +1225,8 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata, const Targ
                            DIRECT_KNOB_FIELDS.end(),
                            [&](const auto& f) { return isZero(f.first); })
            || (gfx1250 && !sched->empty())
-           || !std::all_of(extraBegin, extraEnd, [&](const auto& f) { return isZero(f.first); }))
+           || !std::all_of(
+               extra.begin(), extra.end(), [&](const auto& f) { return isZero(f.first); }))
         {
             return std::nullopt;
         }
@@ -1370,9 +1417,9 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata, const Targ
             return std::nullopt;
         }
     }
-    for(auto field = extraBegin; field != extraEnd; ++field)
+    for(const auto& [field, member] : extra)
     {
-        if(!readKnob(field->first, field->second))
+        if(!readKnob(field, member))
         {
             return std::nullopt;
         }
@@ -1399,9 +1446,7 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata, const Targ
         return std::nullopt;
     }
     return AotInstance{
-        *family,
-        std::nullopt,
-        DirectInstance{*variant, capabilities, knobs, target.waveSize, target.ldsCapacityBytes}};
+        *family, std::nullopt, DirectInstance{*variant, capabilities, target, knobs}};
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2504,16 +2549,16 @@ inline std::optional<Plan> instancePlan(const Problem& problem, const AotInstanc
 /// single-kernel ones (gfx950's and gfx942's windowed and streaming depthwise, fused, 4c;
 /// gfx1250's depthwise and WMMA dense, small-C and patch) in [3, 3.5], the MFMA pipelines
 /// (gfx950, gfx942) in [2, 2.5); implicit GEMM in [0, 1.01) by the fraction of the
-/// launched tile area that is real output times how well the grid fills a device of 256
-/// compute units (gfx950's; other targets' counts are not modeled), with wider vectors
-/// breaking ties.
-inline double planScore(const AotInstance& instance, const Plan& plan)
+/// launched tile area that is real output times how well the grid fills the device's
+/// @p computeUnits (every grid counts as full when that is unknown, at most 0), with wider
+/// vectors breaking ties.
+inline double planScore(const AotInstance& instance, const Plan& plan, int64_t computeUnits)
 {
-    constexpr double CU_COUNT = 256.0;
     const auto& compute = plan.steps.back();
     const auto blocks = static_cast<double>(compute.grid[0]) * static_cast<double>(compute.grid[1])
                         * static_cast<double>(compute.grid[2]);
-    const auto fill = blocks >= CU_COUNT ? 1.0 : blocks / CU_COUNT;
+    const auto units = static_cast<double>(computeUnits);
+    const auto fill = computeUnits <= 0 || blocks >= units ? 1.0 : blocks / units;
     if(instance.direct)
     {
         return (isMfmaVariant(instance.direct->variant) ? 2.0 : 3.0) + 0.49 * fill;
