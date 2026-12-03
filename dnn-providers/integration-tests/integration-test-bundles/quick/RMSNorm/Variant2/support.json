@@ -1,6 +1,19 @@
 {
   "claims": {
-    "HIP_MLOPS_ENGINE": [
+    "MIOPEN_ENGINE": [
+      {
+        "cases": [
+          "2_1_1_1_fp32_nchw_92b10b",
+          "2_3_4_2_2_fp32_ncdhw_4d59b1"
+        ],
+        "support": {
+          "gfx90a": [
+            "linux"
+          ]
+        }
+      }
+    ],
+    "hipkernel:RmsNormFwd": [
       {
         "cases": [
           "2_1_1_1_fp32_nchw_92b10b",
@@ -54,19 +67,6 @@
             "linux"
           ],
           "gfx950": [
-            "linux"
-          ]
-        }
-      }
-    ],
-    "MIOPEN_ENGINE": [
-      {
-        "cases": [
-          "2_1_1_1_fp32_nchw_92b10b",
-          "2_3_4_2_2_fp32_ncdhw_4d59b1"
-        ],
-        "support": {
-          "gfx90a": [
             "linux"
           ]
         }

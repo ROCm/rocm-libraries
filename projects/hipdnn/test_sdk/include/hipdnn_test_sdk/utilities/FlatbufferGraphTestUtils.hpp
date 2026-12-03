@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -31,7 +32,7 @@ inline flatbuffers::FlatBufferBuilder createEmptyValidGraph()
         tensorAttributes;
     const std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
     flatbuffers::FlatBufferBuilder builder;
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -48,7 +49,7 @@ template <typename Mutate>
 flatbuffers::FlatBufferBuilder mutateGraph(const flatbuffers::FlatBufferBuilder& source,
                                            Mutate&& mutate)
 {
-    auto graph = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(source.GetBufferPointer());
+    const auto graph = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(source.GetBufferPointer());
     mutate(*graph);
     flatbuffers::FlatBufferBuilder builder;
     builder.Finish(hipdnn_flatbuffers_sdk::data_objects::CreateGraph(builder, graph.get()));
@@ -61,10 +62,10 @@ flatbuffers::FlatBufferBuilder mutateGraph(const flatbuffers::FlatBufferBuilder&
 /// has no non-virtual tensor to mark.
 inline flatbuffers::FlatBufferBuilder makeGraphWithRaggedTensor(const void* serializedGraph)
 {
-    auto graph = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(serializedGraph);
+    const auto graph = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(serializedGraph);
 
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT* target = nullptr;
-    for(auto& tensor : graph->tensors)
+    for(const auto& tensor : graph->tensors)
     {
         if(!tensor->virtual_)
         {
@@ -97,7 +98,7 @@ inline flatbuffers::FlatBufferBuilder
 inline flatbuffers::FlatBufferBuilder makeGraphWithTensorAlignment(const void* serializedGraph,
                                                                    int64_t alignment)
 {
-    auto graph = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(serializedGraph);
+    const auto graph = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(serializedGraph);
 
     const auto target = std::find_if(
         graph->tensors.begin(), graph->tensors.end(), [](const auto& tensor) {
@@ -176,18 +177,19 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormInferenceGraph(
         &derivedStrides,
         &derivedDims));
 
-    auto bnormAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormInferenceAttributes(
-        builder,
-        1, // x uid
-        5, // mean uid
-        6, // inv_variance uid
-        3, // scale uid
-        4, // bias uid
-        2 // y uid
-    );
+    const auto bnormAttributes
+        = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormInferenceAttributes(
+            builder,
+            1, // x uid
+            5, // mean uid
+            6, // inv_variance uid
+            3, // scale uid
+            4, // bias uid
+            2 // y uid
+        );
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
-    auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+    const auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "batchnorm",
         computeDataType,
@@ -195,7 +197,7 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormInferenceGraph(
         bnormAttributes.Union());
     nodes.push_back(node);
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -276,7 +278,7 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormWithVarianceInferenceG
         hipdnn_flatbuffers_sdk::data_objects::TensorValue::Float32Value,
         builder.CreateStruct(epsilonVal).Union()));
 
-    auto bnormAttributes
+    const auto bnormAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormInferenceAttributesVarianceExt(
             builder,
             1, // x uid
@@ -289,7 +291,7 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormWithVarianceInferenceG
         );
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
-    auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+    const auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "batchnormWithVariance",
         computeDataType,
@@ -298,7 +300,7 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormWithVarianceInferenceG
         bnormAttributes.Union());
     nodes.push_back(node);
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -395,7 +397,7 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormWithVarianceInferenceA
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
 
-    auto bnormAttributes
+    const auto bnormAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormInferenceAttributesVarianceExt(
             builder,
             xUid,
@@ -414,7 +416,7 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormWithVarianceInferenceA
             BatchnormInferenceAttributesVarianceExt,
         bnormAttributes.Union()));
 
-    auto activAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
+    const auto activAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
         builder,
         hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD,
         flatbuffers::nullopt, // relu_lower_clip
@@ -433,7 +435,7 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormWithVarianceInferenceA
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::PointwiseAttributes,
         activAttributes.Union()));
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -533,23 +535,24 @@ inline flatbuffers::FlatBufferBuilder
     const auto peerStatsOffset = peerStatsTensorUids.empty()
                                      ? flatbuffers::Offset<flatbuffers::Vector<int64_t>>()
                                      : builder.CreateVector(peerStatsTensorUids);
-    auto bnormAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormBackwardAttributes(
-        builder,
-        2, // dy_tensor_uid
-        1, // x_tensor_uid
-        hasOptionalAttributes ? flatbuffers::Optional<int64_t>(7)
-                              : flatbuffers::nullopt, // mean_tensor_uid
-        hasOptionalAttributes ? flatbuffers::Optional<int64_t>(8)
-                              : flatbuffers::nullopt, // inv_variance_tensor_uid
-        4, // scale_tensor_uid
-        peerStatsOffset, // peer_stats_tensor_uid
-        3, // dx_tensor_uid
-        5, // dscale_tensor_uid
-        6 // dbias_tensor_uid
-    );
+    const auto bnormAttributes
+        = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormBackwardAttributes(
+            builder,
+            2, // dy_tensor_uid
+            1, // x_tensor_uid
+            hasOptionalAttributes ? flatbuffers::Optional<int64_t>(7)
+                                  : flatbuffers::nullopt, // mean_tensor_uid
+            hasOptionalAttributes ? flatbuffers::Optional<int64_t>(8)
+                                  : flatbuffers::nullopt, // inv_variance_tensor_uid
+            4, // scale_tensor_uid
+            peerStatsOffset, // peer_stats_tensor_uid
+            3, // dx_tensor_uid
+            5, // dscale_tensor_uid
+            6 // dbias_tensor_uid
+        );
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
-    auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+    const auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "batchnorm_bwd",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -557,7 +560,7 @@ inline flatbuffers::FlatBufferBuilder
         bnormAttributes.Union());
     nodes.push_back(node);
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -610,15 +613,16 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormFwdInferActGraph(
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
 
     // Node 0: Batchnorm Inference
-    auto bnInfAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormInferenceAttributes(
-        builder,
-        1, // x_tensor_uid
-        4, // mean_tensor_uid
-        5, // inv_variance_tensor_uid
-        2, // scale_tensor_uid
-        3, // bias_tensor_uid
-        6 // y_tensor_uid (BN_Y - virtual)
-    );
+    const auto bnInfAttributes
+        = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormInferenceAttributes(
+            builder,
+            1, // x_tensor_uid
+            4, // mean_tensor_uid
+            5, // inv_variance_tensor_uid
+            2, // scale_tensor_uid
+            3, // bias_tensor_uid
+            6 // y_tensor_uid (BN_Y - virtual)
+        );
 
     nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
@@ -628,18 +632,19 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormFwdInferActGraph(
         bnInfAttributes.Union()));
 
     // Node 1: Pointwise (RELU_FWD)
-    auto pointwiseAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
-        builder,
-        hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD,
-        std::nullopt, // relu_lower_clip
-        std::nullopt, // relu_upper_clip
-        std::nullopt, // relu_lower_clip_slope
-        flatbuffers::nullopt, // axis_tensor_uid
-        6, // in_0_tensor_uid (BN_Y)
-        flatbuffers::nullopt, // in_1_tensor_uid
-        flatbuffers::nullopt, // in_2_tensor_uid
-        7 // out_0_tensor_uid (Dy - not virtual)
-    );
+    const auto pointwiseAttributes
+        = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
+            builder,
+            hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD,
+            std::nullopt, // relu_lower_clip
+            std::nullopt, // relu_upper_clip
+            std::nullopt, // relu_lower_clip_slope
+            flatbuffers::nullopt, // axis_tensor_uid
+            6, // in_0_tensor_uid (BN_Y)
+            flatbuffers::nullopt, // in_1_tensor_uid
+            flatbuffers::nullopt, // in_2_tensor_uid
+            7 // out_0_tensor_uid (Dy - not virtual)
+        );
 
     nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
@@ -648,7 +653,7 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormFwdInferActGraph(
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::PointwiseAttributes,
         pointwiseAttributes.Union()));
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -721,15 +726,16 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormInferActBwdGraph(
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
 
     // Node 0: Batchnorm Inference
-    auto bnInfAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormInferenceAttributes(
-        builder,
-        1, // x_tensor_uid
-        hasOptionalAttributes ? 4 : 0, // mean_tensor_uid
-        hasOptionalAttributes ? 5 : 0, // inv_variance_tensor_uid
-        2, // scale_tensor_uid
-        3, // bias_tensor_uid
-        10 // y_tensor_uid (BN_Y - virtual)
-    );
+    const auto bnInfAttributes
+        = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormInferenceAttributes(
+            builder,
+            1, // x_tensor_uid
+            hasOptionalAttributes ? 4 : 0, // mean_tensor_uid
+            hasOptionalAttributes ? 5 : 0, // inv_variance_tensor_uid
+            2, // scale_tensor_uid
+            3, // bias_tensor_uid
+            10 // y_tensor_uid (BN_Y - virtual)
+        );
 
     nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
@@ -739,18 +745,19 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormInferActBwdGraph(
         bnInfAttributes.Union()));
 
     // Node 1: Pointwise (RELU_BWD)
-    auto pointwiseAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
-        builder,
-        hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_BWD,
-        std::nullopt, // relu_lower_clip
-        std::nullopt, // relu_upper_clip
-        std::nullopt, // relu_lower_clip_slope
-        flatbuffers::nullopt, // axis_tensor_uid
-        6, // in_0_tensor_uid (dy)
-        flatbuffers::Optional<int64_t>(10), // in_1_tensor_uid (BN_Y)
-        flatbuffers::nullopt, // in_2_tensor_uid
-        11 // out_0_tensor_uid (DX_drelu - virtual)
-    );
+    const auto pointwiseAttributes
+        = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
+            builder,
+            hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_BWD,
+            std::nullopt, // relu_lower_clip
+            std::nullopt, // relu_upper_clip
+            std::nullopt, // relu_lower_clip_slope
+            flatbuffers::nullopt, // axis_tensor_uid
+            6, // in_0_tensor_uid (dy)
+            flatbuffers::Optional<int64_t>(10), // in_1_tensor_uid (BN_Y)
+            flatbuffers::nullopt, // in_2_tensor_uid
+            11 // out_0_tensor_uid (DX_drelu - virtual)
+        );
 
     nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
@@ -760,20 +767,21 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormInferActBwdGraph(
         pointwiseAttributes.Union()));
 
     // Node 2: Batchnorm Backward
-    auto bnBwdAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormBackwardAttributes(
-        builder,
-        11, // dy_tensor_uid (DX_drelu)
-        1, // x_tensor_uid
-        hasOptionalAttributes ? flatbuffers::Optional<int64_t>(4)
-                              : flatbuffers::nullopt, // mean_tensor_uid
-        hasOptionalAttributes ? flatbuffers::Optional<int64_t>(5)
-                              : flatbuffers::nullopt, // inv_variance_tensor_uid
-        2, // scale_tensor_uid
-        flatbuffers::Offset<flatbuffers::Vector<int64_t>>(), // peer_stats_tensor_uid
-        7, // dx_tensor_uid
-        8, // dscale_tensor_uid
-        9 // dbias_tensor_uid
-    );
+    const auto bnBwdAttributes
+        = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormBackwardAttributes(
+            builder,
+            11, // dy_tensor_uid (DX_drelu)
+            1, // x_tensor_uid
+            hasOptionalAttributes ? flatbuffers::Optional<int64_t>(4)
+                                  : flatbuffers::nullopt, // mean_tensor_uid
+            hasOptionalAttributes ? flatbuffers::Optional<int64_t>(5)
+                                  : flatbuffers::nullopt, // inv_variance_tensor_uid
+            2, // scale_tensor_uid
+            flatbuffers::Offset<flatbuffers::Vector<int64_t>>(), // peer_stats_tensor_uid
+            7, // dx_tensor_uid
+            8, // dscale_tensor_uid
+            9 // dbias_tensor_uid
+        );
 
     nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
@@ -782,7 +790,7 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormInferActBwdGraph(
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::BatchnormBackwardAttributes,
         bnBwdAttributes.Union()));
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -952,7 +960,7 @@ inline flatbuffers::FlatBufferBuilder
         momentumUid = flatbuffers::Optional<int64_t>(10);
     }
 
-    auto bnormAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormAttributes(
+    const auto bnormAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormAttributes(
         builder,
         1, // x_tensor_uid
         3, // scale_tensor_uid
@@ -970,7 +978,7 @@ inline flatbuffers::FlatBufferBuilder
     );
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
-    auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+    const auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "batchnorm_training",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -978,7 +986,7 @@ inline flatbuffers::FlatBufferBuilder
         bnormAttributes.Union());
     nodes.push_back(node);
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -1172,7 +1180,7 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormFwdTrainingActivGraph(
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
 
     // Node 0: Batchnorm forward training
-    auto bnormAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormAttributes(
+    const auto bnormAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormAttributes(
         builder,
         xTensorUid,
         scaleTensorUid,
@@ -1196,7 +1204,7 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormFwdTrainingActivGraph(
         bnormAttributes.Union()));
 
     // Node 1: Activation
-    auto activAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
+    const auto activAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
         builder,
         activMode,
         flatbuffers::nullopt, // relu_lower_clip
@@ -1215,7 +1223,7 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormFwdTrainingActivGraph(
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::PointwiseAttributes,
         activAttributes.Union()));
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -1255,7 +1263,7 @@ inline flatbuffers::FlatBufferBuilder
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 3, "y", dataType, &yStrides, &yDims));
 
-    auto convAttributes
+    const auto convAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateConvolutionFwdAttributesDirect(
             builder,
             1, // x tensor uid
@@ -1268,7 +1276,7 @@ inline flatbuffers::FlatBufferBuilder
             hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION);
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
-    auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+    const auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "conv_fwd",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -1276,7 +1284,7 @@ inline flatbuffers::FlatBufferBuilder
         convAttributes.Union());
     nodes.push_back(node);
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -1317,7 +1325,7 @@ inline flatbuffers::FlatBufferBuilder
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 3, "dx", dataType, &dxStrides, &dxDims));
 
-    auto convAttributes
+    const auto convAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateConvolutionBwdAttributesDirect(
             builder,
             1, // dy tensor uid
@@ -1330,7 +1338,7 @@ inline flatbuffers::FlatBufferBuilder
             hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION);
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
-    auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+    const auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "conv_bwd",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -1338,7 +1346,7 @@ inline flatbuffers::FlatBufferBuilder
         convAttributes.Union());
     nodes.push_back(node);
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -1377,7 +1385,7 @@ inline flatbuffers::FlatBufferBuilder
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 3, "dw", dataType, &dwStrides, &dwDims));
 
-    auto convAttributes
+    const auto convAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateConvolutionWrwAttributesDirect(
             builder,
             1, // x tensor uid
@@ -1390,7 +1398,7 @@ inline flatbuffers::FlatBufferBuilder
             hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION);
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
-    auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+    const auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "conv_wrw",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -1398,7 +1406,7 @@ inline flatbuffers::FlatBufferBuilder
         convAttributes.Union());
     nodes.push_back(node);
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -1614,19 +1622,19 @@ inline flatbuffers::FlatBufferBuilder createPointwiseGraph(const PointwiseGraphS
         in2Uid = 4;
     }
 
-    auto pwAttr = data_objects::CreatePointwiseAttributes(builder,
-                                                          spec.mode,
-                                                          spec.reluLowerClip,
-                                                          spec.reluUpperClip,
-                                                          spec.reluLowerClipSlope,
-                                                          spec.axisTensorUid,
-                                                          1,
-                                                          in1Uid,
-                                                          in2Uid,
-                                                          2,
-                                                          spec.swishBeta,
-                                                          spec.eluAlpha,
-                                                          spec.softplusBeta);
+    const auto pwAttr = data_objects::CreatePointwiseAttributes(builder,
+                                                                spec.mode,
+                                                                spec.reluLowerClip,
+                                                                spec.reluUpperClip,
+                                                                spec.reluLowerClipSlope,
+                                                                spec.axisTensorUid,
+                                                                1,
+                                                                in1Uid,
+                                                                in2Uid,
+                                                                2,
+                                                                spec.swishBeta,
+                                                                spec.eluAlpha,
+                                                                spec.softplusBeta);
 
     std::vector<::flatbuffers::Offset<data_objects::Node>> nodes;
     nodes.push_back(
@@ -1636,15 +1644,15 @@ inline flatbuffers::FlatBufferBuilder createPointwiseGraph(const PointwiseGraphS
                                        data_objects::NodeAttributes::PointwiseAttributes,
                                        pwAttr.Union()));
 
-    auto graphOffset = data_objects::CreateGraphDirect(builder,
-                                                       "test",
-                                                       data_objects::DataType::FLOAT,
-                                                       data_objects::DataType::FLOAT,
-                                                       data_objects::DataType::FLOAT,
-                                                       &tensorAttributes,
-                                                       &nodes,
-                                                       flatbuffers::nullopt,
-                                                       spec.overrideShapeEnabled);
+    const auto graphOffset = data_objects::CreateGraphDirect(builder,
+                                                             "test",
+                                                             data_objects::DataType::FLOAT,
+                                                             data_objects::DataType::FLOAT,
+                                                             data_objects::DataType::FLOAT,
+                                                             &tensorAttributes,
+                                                             &nodes,
+                                                             flatbuffers::nullopt,
+                                                             spec.overrideShapeEnabled);
     builder.Finish(graphOffset);
 
     return builder;
@@ -1716,7 +1724,7 @@ inline flatbuffers::FlatBufferBuilder
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
 
-    auto convAttributes
+    const auto convAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateConvolutionFwdAttributesDirect(
             builder,
             xTensorUid,
@@ -1736,7 +1744,7 @@ inline flatbuffers::FlatBufferBuilder
 
     if(doBias)
     {
-        auto biasAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
+        const auto biasAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
             builder,
             hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::ADD,
             flatbuffers::nullopt,
@@ -1755,7 +1763,7 @@ inline flatbuffers::FlatBufferBuilder
             biasAttributes.Union()));
     }
 
-    auto activAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
+    const auto activAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
         builder,
         activMode,
         reluLowerClip,
@@ -1776,7 +1784,7 @@ inline flatbuffers::FlatBufferBuilder
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::PointwiseAttributes,
         activAttributes.Union()));
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -1899,7 +1907,7 @@ inline flatbuffers::FlatBufferBuilder
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 3, "C", dataType, &cStrides, &cDims));
 
-    auto matmulAttributes
+    const auto matmulAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateMatmulAttributes(builder,
                                                                        1, // A tensor uid
                                                                        2, // B tensor uid
@@ -1914,7 +1922,7 @@ inline flatbuffers::FlatBufferBuilder
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::MatmulAttributes,
         matmulAttributes.Union()));
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -2047,20 +2055,20 @@ inline flatbuffers::FlatBufferBuilder
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
 
     const std::vector<int32_t> blockSizeVec = {blockSize};
-    auto deqAttrA
+    const auto deqAttrA
         = hipdnn_flatbuffers_sdk::data_objects::CreateBlockScaleDequantizeAttributesDirect(
             builder, xAUid, scaleAUid, yAUid, &blockSizeVec, false);
-    auto deqNodeA = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+    const auto deqNodeA = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "deq_a",
         computeType,
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::BlockScaleDequantizeAttributes,
         deqAttrA.Union());
 
-    auto deqAttrB
+    const auto deqAttrB
         = hipdnn_flatbuffers_sdk::data_objects::CreateBlockScaleDequantizeAttributesDirect(
             builder, xBUid, scaleBUid, yBUid, &blockSizeVec, false);
-    auto deqNodeB = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+    const auto deqNodeB = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "deq_b",
         computeType,
@@ -2078,7 +2086,7 @@ inline flatbuffers::FlatBufferBuilder
         nodes.push_back(deqNodeB);
     }
 
-    auto matmulAttr
+    const auto matmulAttr
         = hipdnn_flatbuffers_sdk::data_objects::CreateMatmulAttributes(builder, yAUid, yBUid, cUid);
     nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
@@ -2089,17 +2097,18 @@ inline flatbuffers::FlatBufferBuilder
 
     if(withEpilogue)
     {
-        auto pointwiseAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
-            builder,
-            hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD,
-            flatbuffers::nullopt, // relu_lower_clip
-            flatbuffers::nullopt, // relu_upper_clip
-            flatbuffers::nullopt, // relu_lower_clip_slope
-            flatbuffers::nullopt, // axis_tensor_uid
-            cUid, // in_0_tensor_uid (C)
-            flatbuffers::nullopt, // in_1_tensor_uid
-            flatbuffers::nullopt, // in_2_tensor_uid
-            epilogueOutUid); // out_0_tensor_uid
+        const auto pointwiseAttributes
+            = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
+                builder,
+                hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD,
+                flatbuffers::nullopt, // relu_lower_clip
+                flatbuffers::nullopt, // relu_upper_clip
+                flatbuffers::nullopt, // relu_lower_clip_slope
+                flatbuffers::nullopt, // axis_tensor_uid
+                cUid, // in_0_tensor_uid (C)
+                flatbuffers::nullopt, // in_1_tensor_uid
+                flatbuffers::nullopt, // in_2_tensor_uid
+                epilogueOutUid); // out_0_tensor_uid
         nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
             builder,
             "relu_fwd",
@@ -2108,7 +2117,7 @@ inline flatbuffers::FlatBufferBuilder
             pointwiseAttributes.Union()));
     }
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "mx_matmul_test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -2166,7 +2175,7 @@ inline flatbuffers::FlatBufferBuilder
         hipdnn_flatbuffers_sdk::data_objects::TensorValue::Float32Value,
         builder.CreateStruct(epsilonVal).Union()));
 
-    auto layernormAttributes
+    const auto layernormAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateLayernormAttributes(builder,
                                                                           1, // x tensor uid
                                                                           3, // scale tensor uid
@@ -2177,7 +2186,7 @@ inline flatbuffers::FlatBufferBuilder
         );
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
-    auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+    const auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "layernorm",
         computeDataType,
@@ -2185,7 +2194,7 @@ inline flatbuffers::FlatBufferBuilder
         layernormAttributes.Union());
     nodes.push_back(node);
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -2263,7 +2272,7 @@ inline flatbuffers::FlatBufferBuilder
                 builder.CreateStruct(epsilonVal).Union()));
     }
 
-    auto layernormBackwardAttributes
+    const auto layernormBackwardAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateLayernormBackwardAttributes(
             builder,
             1, // dy tensor uid
@@ -2282,7 +2291,7 @@ inline flatbuffers::FlatBufferBuilder
         );
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
-    auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+    const auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "layernorm_bwd",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -2290,7 +2299,7 @@ inline flatbuffers::FlatBufferBuilder
         layernormBackwardAttributes.Union());
     nodes.push_back(node);
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -2349,7 +2358,7 @@ inline flatbuffers::FlatBufferBuilder
         hipdnn_flatbuffers_sdk::data_objects::TensorValue::Float32Value,
         builder.CreateStruct(epsilonVal).Union()));
 
-    auto rmsnormAttributes
+    const auto rmsnormAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateRMSNormAttributes(builder,
                                                                         1, // x uid
                                                                         3, // scale uid
@@ -2358,7 +2367,7 @@ inline flatbuffers::FlatBufferBuilder
         );
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
-    auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+    const auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "rmsnorm",
         computeDataType,
@@ -2366,7 +2375,7 @@ inline flatbuffers::FlatBufferBuilder
         rmsnormAttributes.Union());
     nodes.push_back(node);
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -2603,7 +2612,7 @@ inline flatbuffers::FlatBufferBuilder
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 5, "yActiv", inputDataType, &strides, &dims));
 
-    auto rmsnormAttributes
+    const auto rmsnormAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateRMSNormAttributes(builder,
                                                                         1, // x uid
                                                                         3, // scale uid
@@ -2611,30 +2620,31 @@ inline flatbuffers::FlatBufferBuilder
                                                                         2 // y uid
         );
 
-    auto pointwiseAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
-        builder,
-        hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD,
-        0.1f,
-        0.5f,
-        std::nullopt,
-        std::nullopt,
-        2, // y uid
-        std::nullopt,
-        std::nullopt,
-        5, // yActiv uid
-        std::nullopt,
-        std::nullopt,
-        std::nullopt);
+    const auto pointwiseAttributes
+        = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
+            builder,
+            hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD,
+            0.1f,
+            0.5f,
+            std::nullopt,
+            std::nullopt,
+            2, // y uid
+            std::nullopt,
+            std::nullopt,
+            5, // yActiv uid
+            std::nullopt,
+            std::nullopt,
+            std::nullopt);
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
-    auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+    const auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "rmsnorm",
         computeDataType,
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::RMSNormAttributes,
         rmsnormAttributes.Union());
     nodes.push_back(node);
-    auto nodePointwise = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+    const auto nodePointwise = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "pointwise",
         computeDataType,
@@ -2642,7 +2652,7 @@ inline flatbuffers::FlatBufferBuilder
         pointwiseAttributes.Union());
     nodes.push_back(nodePointwise);
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -2733,7 +2743,7 @@ inline flatbuffers::FlatBufferBuilder
                 &derivedDims));
     }
 
-    auto rmsnormBwdAttributes
+    const auto rmsnormBwdAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateRMSNormBackwardAttributes(
             builder,
             1, // dy uid
@@ -2747,7 +2757,7 @@ inline flatbuffers::FlatBufferBuilder
         );
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
-    auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+    const auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "rmsnorm_bwd",
         computeDataType,
@@ -2755,7 +2765,7 @@ inline flatbuffers::FlatBufferBuilder
         rmsnormBwdAttributes.Union());
     nodes.push_back(node);
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -2852,22 +2862,23 @@ inline flatbuffers::FlatBufferBuilder createValidRMSNormBwdActivationGraph(
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 9, "dyActiv", inputDataType, &strides, &dims, true));
 
-    auto pointwiseAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
-        builder,
-        hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_BWD,
-        0.1f,
-        0.5f,
-        std::nullopt,
-        std::nullopt,
-        1, // dy uid
-        2, // y uid
-        std::nullopt,
-        9, // dyActiv uid
-        std::nullopt,
-        std::nullopt,
-        std::nullopt);
+    const auto pointwiseAttributes
+        = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
+            builder,
+            hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_BWD,
+            0.1f,
+            0.5f,
+            std::nullopt,
+            std::nullopt,
+            1, // dy uid
+            2, // y uid
+            std::nullopt,
+            9, // dyActiv uid
+            std::nullopt,
+            std::nullopt,
+            std::nullopt);
 
-    auto rmsnormBwdAttributes
+    const auto rmsnormBwdAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateRMSNormBackwardAttributes(
             builder,
             9, // dy uid
@@ -2881,14 +2892,14 @@ inline flatbuffers::FlatBufferBuilder createValidRMSNormBwdActivationGraph(
         );
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
-    auto nodePointwise = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+    const auto nodePointwise = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "pointwise",
         computeDataType,
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::PointwiseAttributes,
         pointwiseAttributes.Union());
     nodes.push_back(nodePointwise);
-    auto nodeBwd = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+    const auto nodeBwd = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "rmsnorm_bwd",
         computeDataType,
@@ -2896,7 +2907,7 @@ inline flatbuffers::FlatBufferBuilder createValidRMSNormBwdActivationGraph(
         rmsnormBwdAttributes.Union());
     nodes.push_back(nodeBwd);
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -2930,6 +2941,13 @@ inline flatbuffers::FlatBufferBuilder
 {
     flatbuffers::FlatBufferBuilder builder;
 
+    // A fused intermediate is virtual: the matmul output when a bias or activation follows,
+    // the bias output when an activation follows.
+    const bool hasActivation
+        = activMode != hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::UNSET;
+    const bool matmulOutputVirtual = doBias || hasActivation;
+    const bool biasOutputVirtual = doBias && hasActivation;
+
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::TensorAttributes>>
         tensorAttributes;
     int64_t tensorUid = 1;
@@ -2944,7 +2962,7 @@ inline flatbuffers::FlatBufferBuilder
 
     const auto cMatmulTensorUid = tensorUid++;
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
-        builder, cMatmulTensorUid, "C_matmul", dataType, &cStrides, &cDims));
+        builder, cMatmulTensorUid, "C_matmul", dataType, &cStrides, &cDims, matmulOutputVirtual));
 
     int64_t biasTensorUid;
     int64_t cBiasTensorUid;
@@ -2961,7 +2979,7 @@ inline flatbuffers::FlatBufferBuilder
         cBiasTensorUid = tensorUid++;
         tensorAttributes.push_back(
             hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
-                builder, cBiasTensorUid, "C_bias", dataType, &cStrides, &cDims));
+                builder, cBiasTensorUid, "C_bias", dataType, &cStrides, &cDims, biasOutputVirtual));
     }
 
     const auto cTensorUid = tensorUid;
@@ -2971,7 +2989,7 @@ inline flatbuffers::FlatBufferBuilder
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
 
     // Node 0: MatMul
-    auto matmulAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateMatmulAttributes(
+    const auto matmulAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateMatmulAttributes(
         builder, aTensorUid, bTensorUid, cMatmulTensorUid);
     nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
@@ -2983,7 +3001,7 @@ inline flatbuffers::FlatBufferBuilder
     // Node 1: Bias (optional)
     if(doBias)
     {
-        auto biasAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
+        const auto biasAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
             builder,
             hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::ADD,
             flatbuffers::nullopt,
@@ -3005,18 +3023,19 @@ inline flatbuffers::FlatBufferBuilder
     // Node 2: Activation (supports RELU_FWD, GELU_FWD, SWISH_FWD, etc.)
     if(activMode != hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::UNSET)
     {
-        auto activAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
-            builder,
-            activMode,
-            reluLowerClip,
-            reluUpperClip,
-            reluLowerClipSlope,
-            flatbuffers::nullopt, // axis_tensor_uid
-            doBias ? cBiasTensorUid : cMatmulTensorUid,
-            flatbuffers::nullopt, // in_1_tensor_uid
-            flatbuffers::nullopt, // in_2_tensor_uid
-            cTensorUid,
-            swishBeta); // swish_beta
+        const auto activAttributes
+            = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
+                builder,
+                activMode,
+                reluLowerClip,
+                reluUpperClip,
+                reluLowerClipSlope,
+                flatbuffers::nullopt, // axis_tensor_uid
+                doBias ? cBiasTensorUid : cMatmulTensorUid,
+                flatbuffers::nullopt, // in_1_tensor_uid
+                flatbuffers::nullopt, // in_2_tensor_uid
+                cTensorUid,
+                swishBeta); // swish_beta
         nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
             builder,
             "activation",
@@ -3025,7 +3044,7 @@ inline flatbuffers::FlatBufferBuilder
             activAttributes.Union()));
     }
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -3171,7 +3190,7 @@ inline flatbuffers::FlatBufferBuilder
     addCuSeqLen(withCuSeqLenQ, "cu_seq_len_q", cuSeqLenQUid);
     addCuSeqLen(withCuSeqLenKv, "cu_seq_len_kv", cuSeqLenKvUid);
 
-    auto sdpaAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateSdpaAttributes(
+    const auto sdpaAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateSdpaAttributes(
         builder,
         qUid,
         kUid,
@@ -3225,7 +3244,7 @@ inline flatbuffers::FlatBufferBuilder
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::SdpaAttributes,
         sdpaAttributes.Union()));
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -3312,7 +3331,7 @@ inline flatbuffers::FlatBufferBuilder createValidBlockScaleQuantizeGraph(
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 3, "scale", scaleDataType, &scaleStrides, &scaleDims));
 
-    auto blockScaleQuantizeAttributes
+    const auto blockScaleQuantizeAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateBlockScaleQuantizeAttributes(
             builder,
             1, // x uid
@@ -3324,7 +3343,7 @@ inline flatbuffers::FlatBufferBuilder createValidBlockScaleQuantizeGraph(
         );
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
-    auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+    const auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "block_scale_quantize",
         computeDataType,
@@ -3332,7 +3351,7 @@ inline flatbuffers::FlatBufferBuilder createValidBlockScaleQuantizeGraph(
         blockScaleQuantizeAttributes.Union());
     nodes.push_back(node);
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -3347,7 +3366,7 @@ inline flatbuffers::FlatBufferBuilder createValidBlockScaleQuantizeGraph(
 inline flatbuffers::FlatBufferBuilder createValidEngineDetails(int64_t engineId)
 {
     flatbuffers::FlatBufferBuilder builder;
-    auto engineDetailsOffset
+    const auto engineDetailsOffset
         = hipdnn_flatbuffers_sdk::data_objects::CreateEngineDetails(builder, engineId);
     builder.Finish(engineDetailsOffset);
     return builder;
@@ -3383,9 +3402,9 @@ inline flatbuffers::FlatBufferBuilder createValidBlockScaleDequantizeGraph(
         builder, 3, "y", outputDataType, &strides, &dims));
 
     const std::vector<int32_t> blockSize = {32};
-    auto blockSizeVector = builder.CreateVector(blockSize);
+    const auto blockSizeVector = builder.CreateVector(blockSize);
 
-    auto blockScaleDequantizeAttributes
+    const auto blockScaleDequantizeAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateBlockScaleDequantizeAttributes(
             builder,
             1, // x uid
@@ -3395,7 +3414,7 @@ inline flatbuffers::FlatBufferBuilder createValidBlockScaleDequantizeGraph(
             isNegativeScale);
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
-    auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+    const auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "block_scale_dequantize",
         computeDataType,
@@ -3403,7 +3422,7 @@ inline flatbuffers::FlatBufferBuilder createValidBlockScaleDequantizeGraph(
         blockScaleDequantizeAttributes.Union());
     nodes.push_back(node);
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -3439,14 +3458,14 @@ inline flatbuffers::FlatBufferBuilder createValidBlockScaleDequantizeMxGraph(
         builder, 3, "y", outputDataType, &strides, &dims));
 
     const std::vector<int32_t> blockSize = {2};
-    auto blockSizeVector = builder.CreateVector(blockSize);
+    const auto blockSizeVector = builder.CreateVector(blockSize);
 
-    auto blockScaleDequantizeAttributes
+    const auto blockScaleDequantizeAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateBlockScaleDequantizeAttributes(
             builder, 1, 2, 3, blockSizeVector, false);
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
-    auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
+    const auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
         builder,
         "block_scale_dequantize",
         computeDataType,
@@ -3454,7 +3473,7 @@ inline flatbuffers::FlatBufferBuilder createValidBlockScaleDequantizeMxGraph(
         blockScaleDequantizeAttributes.Union());
     nodes.push_back(node);
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -3555,30 +3574,31 @@ inline flatbuffers::FlatBufferBuilder
         scaleUid = flatbuffers::Optional<int64_t>(sUid);
     }
 
-    auto sdpaBwdAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateSdpaBackwardAttributes(
-        builder,
-        qUid,
-        kUid,
-        vUid,
-        oUid,
-        doUid,
-        statsUid,
-        dqUid,
-        dkUid,
-        dvUid,
-        scaleUid,
-        flatbuffers::nullopt, // attn_mask_tensor_uid
-        flatbuffers::nullopt, // seq_len_q_tensor_uid
-        flatbuffers::nullopt, // seq_len_kv_tensor_uid
-        flatbuffers::nullopt, // seed_tensor_uid
-        flatbuffers::nullopt, // offset_tensor_uid
-        flatbuffers::nullopt, // dropout_mask_tensor_uid
-        flatbuffers::nullopt, // dropout_scale_tensor_uid
-        flatbuffers::nullopt, // dropout_scale_inv_tensor_uid
-        flatbuffers::nullopt, // dbias_tensor_uid
-        alibiMask,
-        paddingMask,
-        causalMask);
+    const auto sdpaBwdAttributes
+        = hipdnn_flatbuffers_sdk::data_objects::CreateSdpaBackwardAttributes(
+            builder,
+            qUid,
+            kUid,
+            vUid,
+            oUid,
+            doUid,
+            statsUid,
+            dqUid,
+            dkUid,
+            dvUid,
+            scaleUid,
+            flatbuffers::nullopt, // attn_mask_tensor_uid
+            flatbuffers::nullopt, // seq_len_q_tensor_uid
+            flatbuffers::nullopt, // seq_len_kv_tensor_uid
+            flatbuffers::nullopt, // seed_tensor_uid
+            flatbuffers::nullopt, // offset_tensor_uid
+            flatbuffers::nullopt, // dropout_mask_tensor_uid
+            flatbuffers::nullopt, // dropout_scale_tensor_uid
+            flatbuffers::nullopt, // dropout_scale_inv_tensor_uid
+            flatbuffers::nullopt, // dbias_tensor_uid
+            alibiMask,
+            paddingMask,
+            causalMask);
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
     nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
@@ -3588,7 +3608,7 @@ inline flatbuffers::FlatBufferBuilder
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::SdpaBackwardAttributes,
         sdpaBwdAttributes.Union()));
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -3630,7 +3650,7 @@ inline flatbuffers::FlatBufferBuilder createValidCustomOpGraph()
     const std::vector<int64_t> outputUids = {2};
     const std::vector<uint8_t> data = {0x01, 0x02};
 
-    auto customOpAttr = hipdnn_flatbuffers_sdk::data_objects::CreateCustomOpAttributesDirect(
+    const auto customOpAttr = hipdnn_flatbuffers_sdk::data_objects::CreateCustomOpAttributesDirect(
         builder, "my_plugin_op", &inputUids, &outputUids, &data);
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
@@ -3641,7 +3661,7 @@ inline flatbuffers::FlatBufferBuilder createValidCustomOpGraph()
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::CustomOpAttributes,
         customOpAttr.Union()));
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -3829,18 +3849,19 @@ inline flatbuffers::FlatBufferBuilder
         flatbufferGenerateIndex = ::flatbuffers::Optional<bool>(generateIndex.value_or(false));
     }
 
-    auto resampleAttr = hipdnn_flatbuffers_sdk::data_objects::CreateResampleFwdAttributesDirect(
-        builder,
-        1,
-        2,
-        shouldGenerateIndex ? ::flatbuffers::Optional<int64_t>(3) : ::flatbuffers::nullopt,
-        &prePadding,
-        &postPadding,
-        &stride,
-        &window,
-        mode,
-        paddingMode,
-        flatbufferGenerateIndex);
+    const auto resampleAttr
+        = hipdnn_flatbuffers_sdk::data_objects::CreateResampleFwdAttributesDirect(
+            builder,
+            1,
+            2,
+            shouldGenerateIndex ? ::flatbuffers::Optional<int64_t>(3) : ::flatbuffers::nullopt,
+            &prePadding,
+            &postPadding,
+            &stride,
+            &window,
+            mode,
+            paddingMode,
+            flatbufferGenerateIndex);
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
     nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
@@ -3850,7 +3871,7 @@ inline flatbuffers::FlatBufferBuilder
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ResampleFwdAttributes,
         resampleAttr.Union()));
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -3859,6 +3880,208 @@ inline flatbuffers::FlatBufferBuilder
         &tensorAttributes,
         &nodes);
     builder.Finish(graphOffset);
+    return builder;
+}
+
+// A tensor of a ResampleFwdGraphSpec.
+struct ResampleFwdTensorSpec
+{
+    // A dense, non-virtual tensor that is part of the graph.
+    static ResampleFwdTensorSpec dense(int64_t uid,
+                                       std::vector<int64_t> dims,
+                                       std::vector<int64_t> strides,
+                                       hipdnn_flatbuffers_sdk::data_objects::DataType dataType
+                                       = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
+    {
+        ResampleFwdTensorSpec tensor;
+        tensor.uid = uid;
+        tensor.dims = std::move(dims);
+        tensor.strides = std::move(strides);
+        tensor.dataType = dataType;
+        return tensor;
+    }
+
+    int64_t uid = 0;
+    std::vector<int64_t> dims;
+    // nullopt leaves the strides field out of the flatbuffer.
+    std::optional<std::vector<int64_t>> strides;
+    hipdnn_flatbuffers_sdk::data_objects::DataType dataType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
+    bool isVirtual = false;
+    bool isRuntimePassByValue = false;
+    std::optional<int64_t> raggedOffsetTensorUid;
+    // false leaves the tensor out of the graph, so the node's reference to `uid` dangles.
+    bool inGraph = true;
+};
+
+// Configuration for a single-node ResampleFwdAttributes graph. The defaults describe a valid graph:
+// fp32 max pooling of a packed NCHW 2x3x6x6 tensor with a 3x3 window, stride 2 and padding 1
+// (NEG_INF_PAD) into 2x3x3x3, without an index.
+struct ResampleFwdGraphSpec
+{
+    static constexpr int64_t X_UID = 1;
+    static constexpr int64_t Y_UID = 2;
+    static constexpr int64_t INDEX_UID = 3;
+
+    // Pools `xDims` with `window`, `stride` and the same `padding` before and after every spatial
+    // dimension: packed channels-first X and Y of `dataType`, Y sized by the floor-mode formula, and
+    // NEG_INF_PAD for MAXPOOL or ZERO_PAD for the average modes. With `indexType`, the node
+    // generates an index into a packed channels-first tensor shaped like Y.
+    static ResampleFwdGraphSpec
+        packed(hipdnn_flatbuffers_sdk::data_objects::ResampleMode mode,
+               const std::vector<int64_t>& xDims,
+               const std::vector<int64_t>& window,
+               const std::vector<int64_t>& stride,
+               const std::vector<int64_t>& padding,
+               hipdnn_flatbuffers_sdk::data_objects::DataType dataType
+               = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+               std::optional<hipdnn_flatbuffers_sdk::data_objects::DataType> indexType
+               = std::nullopt)
+    {
+        using hipdnn_data_sdk::utilities::generateStrides;
+
+        std::vector<int64_t> yDims{xDims.at(0), xDims.at(1)};
+        for(size_t i = 0; i + 2 < xDims.size(); ++i)
+        {
+            yDims.push_back((xDims[i + 2] + 2 * padding.at(i) - window.at(i)) / stride.at(i) + 1);
+        }
+
+        ResampleFwdGraphSpec spec;
+        spec.mode = mode;
+        spec.paddingMode = mode == hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL
+                               ? hipdnn_flatbuffers_sdk::data_objects::PaddingMode::NEG_INF_PAD
+                               : hipdnn_flatbuffers_sdk::data_objects::PaddingMode::ZERO_PAD;
+        spec.x = ResampleFwdTensorSpec::dense(X_UID, xDims, generateStrides(xDims), dataType);
+        spec.y = ResampleFwdTensorSpec::dense(Y_UID, yDims, generateStrides(yDims), dataType);
+        if(indexType.has_value())
+        {
+            spec.index = ResampleFwdTensorSpec::dense(
+                INDEX_UID, yDims, generateStrides(yDims), indexType.value());
+            spec.generateIndex = true;
+        }
+        spec.window = window;
+        spec.stride = stride;
+        spec.setPadding(padding);
+        return spec;
+    }
+
+    // Gives X and Y packed channels-last strides (NHWC, NDHWC). The index keeps its strides.
+    void makeChannelsLast()
+    {
+        using hipdnn_data_sdk::utilities::generateStrides;
+        using hipdnn_data_sdk::utilities::strideOrderNhwc;
+        x.strides = generateStrides(x.dims, strideOrderNhwc(x.dims.size()));
+        y.strides = generateStrides(y.dims, strideOrderNhwc(y.dims.size()));
+    }
+
+    // Sets the same padding before and after every spatial dimension.
+    void setPadding(const std::vector<int64_t>& padding)
+    {
+        prePadding = padding;
+        postPadding = padding;
+    }
+
+    hipdnn_flatbuffers_sdk::data_objects::ResampleMode mode
+        = hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL;
+    hipdnn_flatbuffers_sdk::data_objects::PaddingMode paddingMode
+        = hipdnn_flatbuffers_sdk::data_objects::PaddingMode::NEG_INF_PAD;
+    ResampleFwdTensorSpec x = ResampleFwdTensorSpec::dense(X_UID, {2, 3, 6, 6}, {108, 36, 6, 1});
+    ResampleFwdTensorSpec y = ResampleFwdTensorSpec::dense(Y_UID, {2, 3, 3, 3}, {27, 9, 3, 1});
+    // Sets the node's index_tensor_uid; nullopt leaves it unset.
+    std::optional<ResampleFwdTensorSpec> index;
+    // nullopt leaves the vector out of the node.
+    std::optional<std::vector<int64_t>> window = std::vector<int64_t>{3, 3};
+    std::optional<std::vector<int64_t>> stride = std::vector<int64_t>{2, 2};
+    std::optional<std::vector<int64_t>> prePadding = std::vector<int64_t>{1, 1};
+    std::optional<std::vector<int64_t>> postPadding = std::vector<int64_t>{1, 1};
+    std::optional<bool> generateIndex;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeDataType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
+    bool overrideShapeEnabled = false;
+    // Number of identical resample nodes in the graph.
+    uint32_t nodeCount = 1;
+};
+
+// Builds a ResampleFwdAttributes graph from `spec`. Graph tensor uids are unique, so a tensor
+// whose uid an earlier one already has is emitted once, and the node references it twice.
+inline flatbuffers::FlatBufferBuilder createResampleFwdGraph(const ResampleFwdGraphSpec& spec)
+{
+    namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
+
+    flatbuffers::FlatBufferBuilder builder;
+    std::vector<flatbuffers::Offset<data_objects::TensorAttributes>> tensorAttributes;
+    std::vector<int64_t> emittedUids;
+
+    const auto addTensor = [&](const ResampleFwdTensorSpec& tensor, const char* name) {
+        if(!tensor.inGraph
+           || std::find(emittedUids.begin(), emittedUids.end(), tensor.uid) != emittedUids.end())
+        {
+            return;
+        }
+        emittedUids.push_back(tensor.uid);
+        tensorAttributes.push_back(data_objects::CreateTensorAttributesDirect(
+            builder,
+            tensor.uid,
+            name,
+            tensor.dataType,
+            tensor.strides.has_value() ? &tensor.strides.value() : nullptr,
+            &tensor.dims,
+            tensor.isVirtual,
+            data_objects::TensorValue::NONE,
+            0,
+            tensor.isRuntimePassByValue,
+            tensor.raggedOffsetTensorUid));
+    };
+
+    addTensor(spec.x, "x");
+    addTensor(spec.y, "y");
+    if(spec.index.has_value())
+    {
+        addTensor(spec.index.value(), "index");
+    }
+
+    const auto optionalVector = [](const std::optional<std::vector<int64_t>>& values) {
+        return values.has_value() ? &values.value() : nullptr;
+    };
+    const auto indexUid = spec.index.has_value()
+                              ? ::flatbuffers::Optional<int64_t>(spec.index->uid)
+                              : ::flatbuffers::Optional<int64_t>(::flatbuffers::nullopt);
+
+    std::vector<flatbuffers::Offset<data_objects::Node>> nodes;
+    for(uint32_t i = 0; i < spec.nodeCount; ++i)
+    {
+        const auto attributes
+            = data_objects::CreateResampleFwdAttributesDirect(builder,
+                                                              spec.x.uid,
+                                                              spec.y.uid,
+                                                              indexUid,
+                                                              optionalVector(spec.prePadding),
+                                                              optionalVector(spec.postPadding),
+                                                              optionalVector(spec.stride),
+                                                              optionalVector(spec.window),
+                                                              spec.mode,
+                                                              spec.paddingMode,
+                                                              spec.generateIndex);
+
+        const auto name = "resample_fwd_" + std::to_string(i);
+        nodes.push_back(
+            data_objects::CreateNodeDirect(builder,
+                                           name.c_str(),
+                                           spec.computeDataType,
+                                           data_objects::NodeAttributes::ResampleFwdAttributes,
+                                           attributes.Union()));
+    }
+
+    const auto graph = data_objects::CreateGraphDirect(builder,
+                                                       "test",
+                                                       data_objects::DataType::FLOAT,
+                                                       data_objects::DataType::FLOAT,
+                                                       data_objects::DataType::FLOAT,
+                                                       &tensorAttributes,
+                                                       &nodes,
+                                                       flatbuffers::nullopt,
+                                                       spec.overrideShapeEnabled);
+    builder.Finish(graph);
     return builder;
 }
 
@@ -3909,17 +4132,18 @@ inline flatbuffers::FlatBufferBuilder
     const std::vector<int64_t> stride = {2, 2};
     const std::vector<int64_t> window = {2, 2};
 
-    auto resampleAttr = hipdnn_flatbuffers_sdk::data_objects::CreateResampleBwdAttributesDirect(
-        builder,
-        1,
-        2,
-        indexTensorUid,
-        &prePadding,
-        &postPadding,
-        &stride,
-        &window,
-        resampleMode,
-        hipdnn_flatbuffers_sdk::data_objects::PaddingMode::ZERO_PAD);
+    const auto resampleAttr
+        = hipdnn_flatbuffers_sdk::data_objects::CreateResampleBwdAttributesDirect(
+            builder,
+            1,
+            2,
+            indexTensorUid,
+            &prePadding,
+            &postPadding,
+            &stride,
+            &window,
+            resampleMode,
+            hipdnn_flatbuffers_sdk::data_objects::PaddingMode::ZERO_PAD);
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
     nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
@@ -3929,7 +4153,7 @@ inline flatbuffers::FlatBufferBuilder
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ResampleBwdAttributes,
         resampleAttr.Union()));
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -4015,16 +4239,17 @@ inline flatbuffers::FlatBufferBuilder createValidMoeGroupedMatmulGraph(
         &outputStrides,
         &outputDims));
 
-    auto moeAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateMoeGroupedMatmulAttributes(
-        builder,
-        1,
-        2,
-        3,
-        hasTokenIndex ? ::flatbuffers::Optional<int64_t>(4) : ::flatbuffers::nullopt,
-        hasTokenKs ? ::flatbuffers::Optional<int64_t>(5) : ::flatbuffers::nullopt,
-        6,
-        mode,
-        hasTokenKs ? 2 : 0);
+    const auto moeAttributes
+        = hipdnn_flatbuffers_sdk::data_objects::CreateMoeGroupedMatmulAttributes(
+            builder,
+            1,
+            2,
+            3,
+            hasTokenIndex ? ::flatbuffers::Optional<int64_t>(4) : ::flatbuffers::nullopt,
+            hasTokenKs ? ::flatbuffers::Optional<int64_t>(5) : ::flatbuffers::nullopt,
+            6,
+            mode,
+            hasTokenKs ? 2 : 0);
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
     nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
@@ -4034,7 +4259,7 @@ inline flatbuffers::FlatBufferBuilder createValidMoeGroupedMatmulGraph(
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::MoeGroupedMatmulAttributes,
         moeAttributes.Union()));
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -4091,7 +4316,7 @@ inline flatbuffers::FlatBufferBuilder createValidMoeGroupedMatmulBwdGraph()
         &dweightStrides,
         &dweightDims));
 
-    auto moeBwdAttributes
+    const auto moeBwdAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateMoeGroupedMatmulBwdAttributes(
             builder, 1, 2, 3, 4);
 
@@ -4103,7 +4328,7 @@ inline flatbuffers::FlatBufferBuilder createValidMoeGroupedMatmulBwdGraph()
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::MoeGroupedMatmulBwdAttributes,
         moeBwdAttributes.Union()));
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -4146,7 +4371,7 @@ inline flatbuffers::FlatBufferBuilder finishLinearAttentionGraph(
         nodeType,
         attributes));
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -4334,7 +4559,7 @@ inline flatbuffers::FlatBufferBuilder createValidGdnGraph()
     attrs.add_gate_domain(hipdnn_flatbuffers_sdk::data_objects::GateDomain::LINEAR);
     attrs.add_batch_invariant(true);
     attrs.add_overwrite_initial_state(false);
-    auto gdnAttributes = attrs.Finish();
+    const auto gdnAttributes = attrs.Finish();
 
     return finishLinearAttentionGraph(
         std::move(builder),
@@ -4377,7 +4602,7 @@ inline flatbuffers::FlatBufferBuilder createValidGdnSafeGateGraph()
     attrs.add_gate_domain(hipdnn_flatbuffers_sdk::data_objects::GateDomain::LOG);
     attrs.add_batch_invariant(false);
     attrs.add_overwrite_initial_state(true);
-    auto gdnAttributes = attrs.Finish();
+    const auto gdnAttributes = attrs.Finish();
 
     return finishLinearAttentionGraph(
         std::move(builder),
@@ -4423,7 +4648,7 @@ inline flatbuffers::FlatBufferBuilder createValidKdaGraph()
     attrs.add_gate_lower_bound(-5.0f);
     attrs.add_batch_invariant(false);
     attrs.add_overwrite_initial_state(true);
-    auto kdaAttributes = attrs.Finish();
+    const auto kdaAttributes = attrs.Finish();
 
     return finishLinearAttentionGraph(
         std::move(builder),
@@ -4464,7 +4689,7 @@ inline flatbuffers::FlatBufferBuilder createValidKdaStatePoolGraph()
     attrs.add_gate_domain(hipdnn_flatbuffers_sdk::data_objects::GateDomain::LINEAR);
     attrs.add_batch_invariant(true);
     attrs.add_overwrite_initial_state(false);
-    auto kdaAttributes = attrs.Finish();
+    const auto kdaAttributes = attrs.Finish();
 
     return finishLinearAttentionGraph(
         std::move(builder),
@@ -4477,7 +4702,7 @@ inline flatbuffers::FlatBufferBuilder createValidKdaStatePoolGraph()
 inline flatbuffers::FlatBufferBuilder createValidEngineConfig(int64_t configId)
 {
     flatbuffers::FlatBufferBuilder builder;
-    auto engineConfigOffset
+    const auto engineConfigOffset
         = hipdnn_flatbuffers_sdk::data_objects::CreateEngineConfig(builder, configId);
     builder.Finish(engineConfigOffset);
     return builder;
