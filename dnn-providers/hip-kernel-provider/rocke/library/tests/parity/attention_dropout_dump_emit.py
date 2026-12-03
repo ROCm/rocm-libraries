@@ -10,19 +10,28 @@
 #   0  -- gfx942
 #   1  -- gfx950
 #   2  -- gfx90a (rejected by both engines: no dump kernel there)
+#   3  -- gfx950, block_threads 128
+#   4  -- gfx942, block_threads 96 (rejected by both engines: not a power of two)
 from kernels.common.attention_dropout_dump import (
     AttentionDropoutDumpSpec,
     build_attention_dropout_dump,
 )
 from _emit_common import run_emit
 
-_ARCHS = ("gfx942", "gfx950", "gfx90a")
+_CONFIGS = (
+    ("gfx942", 256),
+    ("gfx950", 256),
+    ("gfx90a", 256),
+    ("gfx950", 128),
+    ("gfx942", 96),
+)
 
 
 def _spec(idx: int):
-    if not 0 <= idx < len(_ARCHS):
+    if not 0 <= idx < len(_CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
-    return AttentionDropoutDumpSpec(), _ARCHS[idx]
+    arch, block_threads = _CONFIGS[idx]
+    return AttentionDropoutDumpSpec(block_threads=block_threads), arch
 
 
 def main() -> int:

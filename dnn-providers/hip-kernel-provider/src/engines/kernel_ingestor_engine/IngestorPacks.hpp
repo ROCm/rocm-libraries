@@ -291,6 +291,10 @@ void registerGfx942AttentionUnified2DSymbols(
     hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx942AttentionUnified2DModuleCache();
 
+/// @see packs/AttentionDropoutDumpNative.cpp (hipkernel:AttentionDropoutDump)
+void registerAttentionDropoutDumpSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetAttentionDropoutDumpModuleCache();
+
 /// @see packs/Gfx950ConvFwdNative.cpp (hipkernel:Gfx950ConvFwdAot)
 void registerGfx950ConvFwdAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx950ConvFwdAotModuleCache();

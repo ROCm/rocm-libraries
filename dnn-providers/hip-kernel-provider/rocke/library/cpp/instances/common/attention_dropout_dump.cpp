@@ -18,10 +18,6 @@
 #include "rocke/ir.h"
 #include "rocke/ir_internal.h" /* rocke_i_set_err */
 
-/* _BLOCK: threads per row; the step count shifts by its log2. */
-#define DUMP_BLOCK 256
-#define DUMP_BLOCK_LOG2 8
-
 /* _ROUND_FORMS: (xor3, mad64) per arch, as its attention kernels draw them. */
 static bool dump_round_forms(const char* arch, bool* xor3, bool* mad64)
 {
@@ -74,8 +70,23 @@ rocke_kernel_def_t* rocke_build_attention_dropout_dump(
         rocke_i_set_err_msg(b, ROCKE_ERR_VALUE, reason);
         return NULL;
     }
+    const int block_threads = spec->block_threads;
+    /* A power of two: the step count is a shift by its log2. */
+    if(block_threads < 64 || block_threads > 1024 || (block_threads & (block_threads - 1)) != 0)
+    {
+        snprintf(reason,
+                 sizeof(reason),
+                 "attention dropout dump: block_threads must be a power of two in [64, 1024], "
+                 "got %d",
+                 block_threads);
+        rocke_i_set_err_msg(b, ROCKE_ERR_VALUE, reason);
+        return NULL;
+    }
+    int block_log2 = 0;
+    while((1 << block_log2) < block_threads)
+        ++block_log2;
     dump_round_forms(arch, &xor3, &mad64);
-    rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", DUMP_BLOCK);
+    rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", block_threads);
 
     rocke_param_opts_t wo;
     memset(&wo, 0, sizeof(wo));
@@ -104,9 +115,9 @@ rocke_kernel_def_t* rocke_build_attention_dropout_dump(
     t = rocke_b_add(b, seqlen_kv, t);
     rocke_value_t* two = rocke_b_const_i32(b, 2);
     rocke_value_t* calls = rocke_b_lshr(b, t, two);
-    t = rocke_b_const_i32(b, DUMP_BLOCK - 1);
+    t = rocke_b_const_i32(b, block_threads - 1);
     t = rocke_b_add(b, calls, t);
-    rocke_value_t* sh = rocke_b_const_i32(b, DUMP_BLOCK_LOG2);
+    rocke_value_t* sh = rocke_b_const_i32(b, block_log2);
     rocke_value_t* steps = rocke_b_lshr(b, t, sh);
     rocke_value_t* one = rocke_b_const_f32(b, 1.0);
     rocke_value_t* zero = rocke_b_const_f32(b, 0.0);
@@ -118,7 +129,7 @@ rocke_kernel_def_t* rocke_build_attention_dropout_dump(
         return NULL;
     rocke_b_region_enter(b, loop.body);
     {
-        rocke_value_t* block = rocke_b_const_i32(b, DUMP_BLOCK);
+        rocke_value_t* block = rocke_b_const_i32(b, block_threads);
         rocke_value_t* call = rocke_b_mul(b, loop.iv, block);
         call = rocke_b_add(b, call, tid);
         rocke_value_t* live = rocke_b_cmp_lt(b, call, calls);

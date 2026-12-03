@@ -3,6 +3,7 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -379,7 +380,7 @@ TEST_P(TestAttentionDenseSignature, RefusesEachExchangeOfTwoLikeSlots)
 namespace
 {
 
-constexpr DropoutForm DROPOUT_FORMS[] = {DropoutForm::PHILOX, DropoutForm::MASK};
+constexpr std::array<DropoutForm, 2> DROPOUT_FORMS{DropoutForm::PHILOX, DropoutForm::MASK};
 
 const char* formName(DropoutForm form)
 {

@@ -20,6 +20,7 @@
 
 #include "tests/engines/kernel_ingestor_engine/packs/AttentionDenseTestArch.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/AttentionDenseTestGraphs.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/AttentionDropoutDumpTestSupport.hpp"
 
 /**
  * @file TestAttentionDenseMatchers.cpp
@@ -535,6 +536,35 @@ TEST_P(TestAttentionDenseMatch, ServesDropoutWithStatsWhereStatsIsServed)
     {
         EXPECT_EQ(loggedDecline(arch(), spec).cause, "stats");
     }
+}
+
+/// The dump op writes the rng_dump after the attention launch (its rules are
+/// TestAttentionDropoutDump.cpp's): the match binds it, and a candidate serves it only from a
+/// shard that ships the dump op.
+TEST_P(TestAttentionDenseMatch, BindsTheDropoutDumpAndNeedsTheDumpOpInTheShard)
+{
+    const std::string token = std::string(arch().tokenPrefix) + ".dropout.dump.uid";
+    const auto philox = withPhiloxDropout(baseGraph());
+    const auto dumping = withDropoutDump(philox);
+    const auto bound = matchGraph(arch(), dumping);
+    ASSERT_TRUE(bound.has_value());
+    EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*bound, token), DROPOUT_DUMP_UID);
+    const auto plainBound = matchGraph(arch(), philox);
+    ASSERT_TRUE(plainBound.has_value());
+    EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*plainBound, token),
+              attention_dropout::NO_DROPOUT_DUMP);
+
+    const auto kernel = withDropoutForm(makeKernel(arch(), dumping), DropoutForm::PHILOX);
+    EXPECT_FALSE(matchesKernel(arch(), dumping, kernel));
+    EXPECT_TRUE(matchesKernel(arch(), dumping, withDropoutDumpPack(kernel)));
+    EXPECT_TRUE(matchesKernel(arch(), philox, kernel));
+}
+
+TEST_P(TestAttentionDenseMatch, DeclinesADropoutDumpWithoutDropout)
+{
+    EXPECT_EQ(loggedDecline(arch(), withDropoutDump(baseGraph())).cause, "dropout_dump");
+    EXPECT_EQ(loggedDecline(arch(), withDropoutDump(withMaskDropout(baseGraph()))).cause,
+              "dropout");
 }
 
 INSTANTIATE_TEST_SUITE_P(,

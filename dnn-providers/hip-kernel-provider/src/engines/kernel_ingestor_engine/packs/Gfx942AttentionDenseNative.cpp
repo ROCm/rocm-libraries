@@ -212,6 +212,7 @@ constexpr attention_dense::AttentionDenseArch gfx942Arch()
     arch.tokens.dropoutOffset = "gfx942_attention_dense.dropout.offset.uid";
     arch.tokens.dropoutMask = "gfx942_attention_dense.dropout.mask.uid";
     arch.tokens.dropoutScale = "gfx942_attention_dense.dropout.scale.uid";
+    arch.tokens.dropoutDump = "gfx942_attention_dense.dropout.dump.uid";
     // The head fields of the KMD are canonical build inputs, never compared.
     arch.isSupportedTile = &isSupportedGfx942AttentionDenseTile;
     arch.geometry = &gfx942Geometry;

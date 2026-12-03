@@ -90,6 +90,8 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         IntegrationGpuGfx942AttentionUnified3dKnobs.cpp Gfx942AttentionUnified3d
         IntegrationGpuGfx942AttentionUnified2DKnobs.cpp Gfx942AttentionUnified2D
         IntegrationGpuGfx942AttentionDenseKnobs.cpp Gfx942AttentionDense
+        IntegrationGpuAttentionDropoutDump.cpp
+            Gfx942AttentionDense,Gfx942AttentionUnified2D,Gfx950AttentionDense,Gfx950AttentionUnified2D,AttentionDropoutDump
     )
     while(_knob_suites)
         list(POP_FRONT _knob_suites _source _engines)

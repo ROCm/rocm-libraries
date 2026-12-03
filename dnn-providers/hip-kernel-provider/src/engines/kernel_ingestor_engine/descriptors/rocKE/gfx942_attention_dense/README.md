@@ -22,10 +22,11 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
   write the natural-log softmax normalizer through a trailing `lse_ptr`. A graph whose
   stats output is the packed FP32 [B, Hq, Sq, 1] tensor is served only by them, and every
   other graph only by the `emit_lse` 0 variants. The LSE cells are reduced on their own
-  timings, so they need not mirror the non-LSE cells. Max, Sum_exp, the dropout RNG dump
-  and any other stats layout or dtype are declined.
+  timings, so they need not mirror the non-LSE cells. Max, Sum_exp and any other stats
+  layout or dtype are declined.
 - Dropout (`dropout`, `dropout_mask`): the 36 kernels live in the satellite bundle
-  `../gfx942_attention_dense_dropout/` (same engine and KMD, KDP of its own).
+  `../gfx942_attention_dense_dropout/` (same engine and KMD, KDP of its own); an `rng_dump`
+  is written by `../attention_dropout_dump/`.
 - Launch grids: the one-CTA-per-block grid at the `qb_minor` block order (every cell),
   `bt_hkv_minor` and `hq_minor_swz` where the reduction kept them, and at D128 without a
   window the persistent grid: 304 CTAs (`num_persistent`) striding over the work items in

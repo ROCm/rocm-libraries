@@ -1,0 +1,17 @@
+{
+  "version": "1.0",
+  "id": "466efed2-dca5-4bca-bcfb-d4d020498abb",
+  "name": "hipkernel:AttentionDropoutDump",
+  "sdk_version": "1.0.0",
+  "graph_match": {
+    "native": "hipkernel.attention_dropout_dump.graph_match"
+  },
+  "metadata": "37df9297-1be9-4b48-8fda-7a217f8bc0dd",
+  "sort_kernel_catalog": {
+    "default": "ea5c15e6-91e1-4f4c-b0bb-ca0e8629d4b4"
+  },
+  "behavior_notes": [
+    "supports_graph_capture"
+  ],
+  "numerical_notes": []
+}

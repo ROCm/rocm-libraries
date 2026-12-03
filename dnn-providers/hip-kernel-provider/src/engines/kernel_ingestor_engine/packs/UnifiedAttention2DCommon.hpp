@@ -372,6 +372,15 @@ bool kernelMatches(const MatchContext& context,
     {
         return false;
     }
+    // A graph with an rng_dump needs the dump op in the candidate's shard.
+    const auto dropoutDump
+        = hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, arch.graph.tokens.dropoutDump);
+    if(!dropoutDump.has_value()
+       || (*dropoutDump != attention_dropout::NO_DROPOUT_DUMP
+           && !attention_dropout::hasDropoutDumpPack(kernel)))
+    {
+        return false;
+    }
 
     // The identity cache must be whole blocks of THIS candidate's size, and small enough for
     // the table the kernel indexes in 32 bits.
@@ -472,14 +481,17 @@ public:
                       UnifiedAttentionWorkspaceLayout layout,
                       std::vector<unsigned char> workspaceImage,
                       int64_t slidingWindow,
-                      attention_dropout::DropoutLaunch dropout = {})
+                      attention_dropout::DropoutLaunch dropout = {},
+                      std::optional<attention_dropout::DropoutDumpLaunch> dropoutDump
+                      = std::nullopt)
         : _code(std::move(code))
         , _binding(binding)
         , _problem(problem)
         , _layout(layout)
         , _workspaceImage(std::move(workspaceImage))
         , _slidingWindow(slidingWindow)
-        , _dropout(std::move(dropout))
+        , _dropout(dropout)
+        , _dropoutDump(std::move(dropoutDump))
     {
     }
 
@@ -520,6 +532,12 @@ public:
         return _dropout;
     }
 
+    /// The dump kernel's launch after the attention kernel, for a graph with an rng_dump.
+    const std::optional<attention_dropout::DropoutDumpLaunch>& dropoutDump() const
+    {
+        return _dropoutDump;
+    }
+
 private:
     IngestorKernelCode _code;
     UnifiedAttentionBinding _binding;
@@ -528,6 +546,7 @@ private:
     std::vector<unsigned char> _workspaceImage;
     int64_t _slidingWindow = 0;
     attention_dropout::DropoutLaunch _dropout;
+    std::optional<attention_dropout::DropoutDumpLaunch> _dropoutDump;
 };
 
 /// The graph's problem, read from the bound Q and K uids. A null tensor means a bound uid
@@ -670,13 +689,24 @@ public:
         code.setBlockSize(geometry.blockX, 1, 1);
         code.setGridSize(geometry.gridX, geometry.gridY, geometry.gridZ);
 
+        auto dropoutDump = attention_dropout::prepareDropoutDump(_kpackLoader,
+                                                                 context,
+                                                                 kernel,
+                                                                 binding.dropoutDump,
+                                                                 problem.batch,
+                                                                 problem.numQueryHeads,
+                                                                 problem.seqLenQ,
+                                                                 problem.seqLenKv,
+                                                                 errorPrefix(_arch.graph.label));
+
         return std::make_unique<PreparedUnified2D>(std::move(code),
                                                    binding,
                                                    problem,
                                                    layout,
                                                    std::move(*image),
                                                    candidate.slidingWindow,
-                                                   std::move(dropoutLaunch));
+                                                   std::move(dropoutLaunch),
+                                                   std::move(dropoutDump));
     }
 
     void launch(const Handle& handle,
@@ -802,9 +832,15 @@ public:
             const auto stats = hipdnn_plugin_sdk::findDeviceBuffer(
                 binding.stats, deviceBuffers, numDeviceBuffers);
             launchWithDropout(stats.ptr);
-            return;
         }
-        launchWithDropout();
+        else
+        {
+            launchWithDropout();
+        }
+        if(preparedUnified.dropoutDump().has_value())
+        {
+            preparedUnified.dropoutDump()->launch(stream, deviceBuffers, numDeviceBuffers, dropout);
+        }
     }
 
 private:

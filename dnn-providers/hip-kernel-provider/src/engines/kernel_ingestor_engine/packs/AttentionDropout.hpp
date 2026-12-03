@@ -37,8 +37,8 @@
  * (AOTriton 0.14.1's layout, the one FlyDSL's forward and backward draw, so a rocKE forward
  * pairs with a FlyDSL backward), or a mask the graph supplies with its scale. These rules
  * restate rocKE's SDPA binder (`rocke/library/dispatch/sdpa/bind_shared.py`), so a graph is
- * served here exactly when rocKE serves it from Python. The RNG dump output is not read
- * here.
+ * served here exactly when rocKE serves it from Python. The rng_dump output is
+ * AttentionDropoutDump.hpp's.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::attention_dropout
 {
@@ -47,6 +47,9 @@ namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
 
 /// The uid a dropout field holds when the graph has no such tensor.
 inline constexpr int64_t NO_DROPOUT_TENSOR = -1;
+
+/// The uid a dropout dump token holds when the graph names no dump (AttentionDropoutDump.hpp).
+inline constexpr int64_t NO_DROPOUT_DUMP = -1;
 
 /// Which dropout kernels a graph needs. The values are bound in tokens and saved in plans.
 enum class DropoutForm : int64_t

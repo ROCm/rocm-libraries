@@ -289,6 +289,8 @@ inline constexpr int64_t DROPOUT_SEED_UID = 20;
 inline constexpr int64_t DROPOUT_OFFSET_UID = 21;
 inline constexpr int64_t DROPOUT_MASK_UID = 22;
 inline constexpr int64_t DROPOUT_SCALE_UID = 23;
+/// The rng_dump withDropoutDump adds.
+inline constexpr int64_t DROPOUT_DUMP_UID = 24;
 
 /// A one-element tensor, the shape of a dropout seed, offset or scale.
 inline TensorSpec dropoutScalarTensor(int64_t uid, data_objects::DataType dataType, bool byValue)
@@ -341,6 +343,17 @@ inline GraphSpec withDropout(GraphSpec spec, attention_dropout::DropoutForm form
     {
         return withMaskDropout(std::move(spec));
     }
+    return spec;
+}
+
+/// @p spec writing its dropout keep mask to an rng_dump: FLOAT [B, Hq, Sq, Skv], packed.
+inline GraphSpec withDropoutDump(GraphSpec spec)
+{
+    spec.rngDumpUid = DROPOUT_DUMP_UID;
+    TensorSpec dump;
+    dump.uid = DROPOUT_DUMP_UID;
+    dump.dims = {spec.batch, spec.numQueryHeads, spec.seqLenQ, spec.seqLenKv};
+    spec.unnamedTensors.push_back(dump);
     return spec;
 }
 

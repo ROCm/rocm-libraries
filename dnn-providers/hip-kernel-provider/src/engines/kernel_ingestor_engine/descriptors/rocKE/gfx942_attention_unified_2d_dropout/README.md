@@ -19,6 +19,7 @@ the same engine, dispatch and KMD (the descriptors live there), with a KDP of it
 - The native matcher pairs a dropout graph only with the kernels of its form and a graph without dropout only with
   the home's (`packs/AttentionDropout.hpp`, `candidateDropoutForm`); the form's arguments follow the kernel's 21
   (`gfx942Unified2DKernelSignature`).
+- A Philox graph may also name an `rng_dump`, written after the attention launch by `../attention_dropout_dump/`.
 
 ## Files
 

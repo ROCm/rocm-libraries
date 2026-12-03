@@ -1,0 +1,12 @@
+{
+  "version": "1.0",
+  "id": "37df9297-1be9-4b48-8fda-7a217f8bc0dd",
+  "name": "AttentionDropoutDump variant fields",
+  "fields": [
+    {
+      "name": "block_threads",
+      "type": "int",
+      "default_value": 256
+    }
+  ]
+}

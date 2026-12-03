@@ -36,8 +36,10 @@
 
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_data_sdk/utilities/VersionUtils.hpp>
+#include <hipdnn_flatbuffers_sdk/data_objects/engine_details_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <hipdnn_plugin_sdk/BehaviorNote.h>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginVersionConstants.hpp>
 #include <hipdnn_plugin_sdk/interfaces/IEngine.hpp>
@@ -2103,6 +2105,138 @@ TEST_F(TestApplicabilityManager, ListsThePreferredEngineAheadOfTheOtherOnEveryPa
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// The per-graph plan-serialization note (ApplicabilityManager::getEngineDetails)
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+constexpr int32_t SERIALIZATION_NOTE
+    = static_cast<int32_t>(HIPDNN_BEHAVIOR_NOTE_SUPPORTS_EXECUTION_PLAN_SERIALIZATION);
+constexpr int32_t OTHER_NOTE = SERIALIZATION_NOTE + 1;
+constexpr int64_t SAVING_ENGINE = 0x5001;
+
+/// An engine that writes the same notes for every graph, as the SDK's engines do.
+class FakeDetailsEngine : public FakeEngineBase
+{
+public:
+    explicit FakeDetailsEngine(std::optional<std::vector<int32_t>> numericalNotes)
+        : FakeEngineBase(SAVING_ENGINE)
+        , _numericalNotes(std::move(numericalNotes))
+    {
+    }
+
+    bool isApplicable(Handle& /*handle*/, const IGraph& /*graph*/) const override
+    {
+        return true;
+    }
+
+    void getDetails(Handle& handle,
+                    const IGraph& /*graph*/,
+                    hipdnnPluginConstData_t& details) const override
+    {
+        flatbuffers::FlatBufferBuilder builder;
+        const std::vector<int32_t> notes{OTHER_NOTE, SERIALIZATION_NOTE};
+        builder.Finish(hipdnn_flatbuffers_sdk::data_objects::CreateEngineDetailsDirect(
+            builder,
+            id(),
+            nullptr,
+            &notes,
+            "saving",
+            0,
+            _numericalNotes.has_value() ? &*_numericalNotes : nullptr));
+        auto buffer = std::make_unique<flatbuffers::DetachedBuffer>(builder.Release());
+        details.ptr = buffer->data();
+        details.size = buffer->size();
+        handle.storeEngineDetailsDetachedBuffer(details.ptr, std::move(buffer));
+    }
+
+private:
+    std::optional<std::vector<int32_t>> _numericalNotes;
+};
+
+flatbuffers::FlatBufferBuilder sdpaGraph(bool withDump)
+{
+    namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
+    flatbuffers::FlatBufferBuilder builder;
+    data_objects::SdpaAttributesBuilder sdpa(builder);
+    if(withDump)
+    {
+        sdpa.add_rng_dump_tensor_uid(1);
+    }
+    const auto attributes = sdpa.Finish();
+    const std::vector<flatbuffers::Offset<data_objects::Node>> nodes{
+        data_objects::CreateNodeDirect(builder,
+                                       "sdpa_fwd",
+                                       data_objects::DataType::FLOAT,
+                                       data_objects::NodeAttributes::SdpaAttributes,
+                                       attributes.Union())};
+    const auto nodesVector = builder.CreateVector(nodes);
+    data_objects::GraphBuilder graph(builder);
+    graph.add_nodes(nodesVector);
+    builder.Finish(graph.Finish());
+    return builder;
+}
+
+struct DetailsRead
+{
+    std::vector<int32_t> behaviorNotes;
+    /// Absent when the details carry no numerical_notes field.
+    std::optional<std::vector<int32_t>> numericalNotes;
+};
+
+DetailsRead detailsFor(bool withDump, std::optional<std::vector<int32_t>> numericalNotes = {})
+{
+    WorkerBudget budget{1};
+    ApplicabilityPool pool{budget};
+    ApplicabilityManager manager{pool};
+    manager.addEngine(std::make_unique<FakeDetailsEngine>(std::move(numericalNotes)));
+    const auto buffer = sdpaGraph(withDump);
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        buffer.GetBufferPointer(), buffer.GetSize());
+    EXPECT_EQ(graphWritesDropoutDump(graph), withDump);
+
+    Handle handle;
+    hipdnnPluginConstData_t details{nullptr, 0};
+    manager.getEngineDetails(handle, graph, SAVING_ENGINE, details);
+    flatbuffers::Verifier verifier(static_cast<const uint8_t*>(details.ptr), details.size);
+    EXPECT_TRUE(verifier.VerifyBuffer<hipdnn_flatbuffers_sdk::data_objects::EngineDetails>());
+    const auto* read
+        = flatbuffers::GetRoot<hipdnn_flatbuffers_sdk::data_objects::EngineDetails>(details.ptr);
+    EXPECT_EQ(read->engine_id(), SAVING_ENGINE);
+    EXPECT_EQ(read->name()->str(), "saving");
+    DetailsRead result;
+    result.behaviorNotes.assign(read->behavior_notes()->begin(), read->behavior_notes()->end());
+    if(const auto* numerical = read->numerical_notes())
+    {
+        result.numericalNotes.emplace(numerical->begin(), numerical->end());
+    }
+    handle.removeEngineDetailsDetachedBuffer(details.ptr);
+    return result;
+}
+
+} // namespace
+
+TEST(TestEngineDetailsNotes, AGraphWithAnRngDumpLosesOnlyThePlanSerializationNote)
+{
+    EXPECT_EQ(detailsFor(true).behaviorNotes, std::vector<int32_t>{OTHER_NOTE});
+}
+
+TEST(TestEngineDetailsNotes, AGraphWithoutAnRngDumpKeepsTheEnginesNotes)
+{
+    EXPECT_EQ(detailsFor(false).behaviorNotes,
+              (std::vector<int32_t>{OTHER_NOTE, SERIALIZATION_NOTE}));
+}
+
+// An empty numerical_notes claims no numerical caveats; an absent one leaves them unknown.
+TEST(TestEngineDetailsNotes, DroppingTheNoteKeepsTheNumericalNotesPresentOrAbsent)
+{
+    EXPECT_EQ(detailsFor(true, std::vector<int32_t>{}).numericalNotes, std::vector<int32_t>{});
+    EXPECT_EQ(detailsFor(true, std::vector<int32_t>{7}).numericalNotes, std::vector<int32_t>{7});
+    EXPECT_FALSE(detailsFor(true).numericalNotes.has_value());
 }
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR

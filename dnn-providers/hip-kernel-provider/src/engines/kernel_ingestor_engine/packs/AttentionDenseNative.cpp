@@ -42,6 +42,7 @@
 #include "engines/kernel_ingestor_engine/IngestorPreparedDispatch.hpp"
 #include "engines/kernel_ingestor_engine/packs/AttentionDenseCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/AttentionDropout.hpp"
+#include "engines/kernel_ingestor_engine/packs/AttentionDropoutDump.hpp"
 #include "engines/kernel_ingestor_engine/packs/PackFeatures.hpp"
 #include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
 
@@ -414,20 +415,19 @@ std::optional<AttentionDenseMask> maskFor(const data_objects::SdpaAttributes& at
  * served unless generate_stats is explicitly false, because the references write the LSE
  * whenever the uid is set; generate_stats true without a uid names no tensor to write and
  * is declined (stats_flag). The tensor must be FLOAT (stats_dtype) and laid out as
- * isServableStatsTensor describes (stats_layout). Max, Sum_exp and the dropout RNG dump
- * are outputs the kernel cannot write (stats_rowstats).
+ * isServableStatsTensor describes (stats_layout). Max and Sum_exp are outputs the kernel
+ * cannot write (stats_rowstats).
  */
 std::optional<int64_t> statsFor(const MatchContext& context,
                                 const data_objects::SdpaAttributes& attributes,
                                 const AttentionDenseProblem& problem,
                                 const AttentionDenseArch& arch)
 {
-    if(attributes.max_tensor_uid().has_value() || attributes.sum_exp_tensor_uid().has_value()
-       || attributes.rng_dump_tensor_uid().has_value())
+    if(attributes.max_tensor_uid().has_value() || attributes.sum_exp_tensor_uid().has_value())
     {
         HIPDNN_PLUGIN_LOG_INFO(declined(arch, "stats_rowstats")
-                               << "the Max, Sum_exp and dropout RNG dump outputs are not "
-                                  "supported; the kernel writes the LSE (stats) only");
+                               << "the Max and Sum_exp outputs are not supported; the kernel "
+                                  "writes the LSE (stats) only");
         return std::nullopt;
     }
 
@@ -697,12 +697,24 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context, const Atten
                                   "kernel");
         return std::nullopt;
     }
-    // Dropout, served by the kernels built with its form. The RNG dump it may name is an
-    // output these kernels do not write; the stats checks below decline it.
+    // Dropout, served by the kernels built with its form, and its rng_dump, written by the
+    // dump kernel after the attention launch.
     const auto dropout = attention_dropout::admitDropout(context, attributes, problem);
     if(!dropout.served())
     {
         HIPDNN_PLUGIN_LOG_INFO(declined(arch, "dropout") << dropout.declineReason);
+        return std::nullopt;
+    }
+    if(const auto dumpProblem = attention_dropout::dropoutDumpProblem(context,
+                                                                      attributes,
+                                                                      dropout.dropout,
+                                                                      problem.batch,
+                                                                      problem.numQueryHeads,
+                                                                      problem.seqLenQ,
+                                                                      problem.seqLenKv);
+       !dumpProblem.empty())
+    {
+        HIPDNN_PLUGIN_LOG_INFO(declined(arch, "dropout_dump") << dumpProblem);
         return std::nullopt;
     }
     // Paged KV.
@@ -756,11 +768,10 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context, const Atten
     }
     else if(attributes.stats_tensor_uid().has_value() || attributes.max_tensor_uid().has_value()
             || attributes.sum_exp_tensor_uid().has_value()
-            || attributes.rng_dump_tensor_uid().has_value()
             || (attributes.generate_stats().has_value() && attributes.generate_stats().value()))
     {
         HIPDNN_PLUGIN_LOG_INFO(declined(arch, "stats")
-                               << "softmax statistics outputs (stats, max, sum_exp, rng_dump or "
+                               << "softmax statistics outputs (stats, max, sum_exp or "
                                   "generate_stats) are not supported");
         return std::nullopt;
     }
@@ -860,6 +871,8 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context, const Atten
         bound[std::string(arch.tokens.dropoutMask)] = drop.mask;
         bound[std::string(arch.tokens.dropoutScale)] = drop.scale;
     }
+    bound[std::string(arch.tokens.dropoutDump)]
+        = attributes.rng_dump_tensor_uid().value_or(attention_dropout::NO_DROPOUT_DUMP);
     return bound;
 }
 
@@ -921,6 +934,7 @@ AttentionDenseBinding attentionDenseBinding(const BoundTokens& bound,
                 + std::string(arch.tokens.dropoutForm) + "' = " + std::to_string(form)
                 + ", which names no dropout form");
     }
+    binding.dropoutDump = read(arch.tokens.dropoutDump);
     return binding;
 }
 
@@ -1110,6 +1124,15 @@ bool kernelMatches(const MatchContext& context,
     {
         return false;
     }
+    // A graph with an rng_dump needs the dump op in the candidate's shard.
+    const auto dropoutDump
+        = hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, arch.tokens.dropoutDump);
+    if(!dropoutDump.has_value()
+       || (*dropoutDump != attention_dropout::NO_DROPOUT_DUMP
+           && !attention_dropout::hasDropoutDumpPack(kernel)))
+    {
+        return false;
+    }
 
     // No per-block check here: a block that sees no key tile runs a zero-trip key loop and the
     // kernel zeroes its rows. A graph that binds stats and has such rows is declined by the
@@ -1280,11 +1303,13 @@ class PreparedAttentionDense : public IngestorPreparedDispatch
 public:
     PreparedAttentionDense(IngestorKernelCode code,
                            AttentionDenseLaunchInputs launch,
-                           AttentionDenseContract contract)
+                           AttentionDenseContract contract,
+                           std::optional<attention_dropout::DropoutDumpLaunch> dropoutDump)
         : _code(std::move(code))
         , _launch(launch)
         , _contract(contract)
         , _fastDiv(fastDivKernargs(launch.grid, gridShape(launch)))
+        , _dropoutDump(std::move(dropoutDump))
     {
     }
 
@@ -1317,11 +1342,18 @@ public:
         return _fastDiv;
     }
 
+    /// The dump kernel's launch after the attention kernel, for a graph with an rng_dump.
+    const std::optional<attention_dropout::DropoutDumpLaunch>& dropoutDump() const
+    {
+        return _dropoutDump;
+    }
+
 private:
     IngestorKernelCode _code;
     AttentionDenseLaunchInputs _launch;
     AttentionDenseContract _contract;
     std::vector<AttentionDenseFastDivPair> _fastDiv;
+    std::optional<attention_dropout::DropoutDumpLaunch> _dropoutDump;
 };
 
 // Applies the launch geometry to `code` and builds the prepared dispatch. A plan built
@@ -1338,7 +1370,9 @@ std::unique_ptr<PreparedDispatch>
                                const AttentionDenseLaunchInputs& launch,
                                const std::string& kernelName,
                                const AttentionDenseArch& arch,
-                               const AttentionDenseContract& contract)
+                               const AttentionDenseContract& contract,
+                               std::optional<attention_dropout::DropoutDumpLaunch> dropoutDump
+                               = std::nullopt)
 {
     const auto& problem = launch.problem;
     const auto geometry = arch.geometry(
@@ -1377,7 +1411,8 @@ std::unique_ptr<PreparedDispatch>
                          static_cast<unsigned>(dims[2]));
     }
 
-    return std::make_unique<PreparedAttentionDense>(std::move(code), launch, contract);
+    return std::make_unique<PreparedAttentionDense>(
+        std::move(code), launch, contract, std::move(dropoutDump));
 }
 
 const AttentionDenseContract& dropoutContractOf(const AttentionDenseArch& arch,
@@ -1506,13 +1541,23 @@ public:
             context,
             kernel,
             kernelSignature(contract.abi, grid, writesLse, contract.dropout));
+        auto dropoutDump = attention_dropout::prepareDropoutDump(_kpackLoader,
+                                                                 context,
+                                                                 kernel,
+                                                                 binding.dropoutDump,
+                                                                 problem.batch,
+                                                                 problem.numQueryHeads,
+                                                                 problem.seqLenQ,
+                                                                 problem.seqLenKv,
+                                                                 denseErrorPrefix(_arch));
 
         return makePreparedAttentionDense(
             std::move(code),
             AttentionDenseLaunchInputs{binding, problem, tile->blockM, grid, dropoutLaunch},
             toString(kernel.kernelId),
             _arch,
-            contract);
+            contract,
+            std::move(dropoutDump));
     }
 
     std::unique_ptr<PreparedDispatch> restoreLaunch(const SavedLaunchInputs& inputs,
@@ -1563,6 +1608,14 @@ public:
         saveLaunchInputs(const PreparedDispatch& prepared) const override
     {
         const auto& preparedDense = dynamic_cast<const PreparedAttentionDense&>(prepared);
+        // A saved plan restores one launch, so a plan that also writes an rng_dump is not
+        // saved. The engine details of such a graph already lack the serialization note
+        // (ApplicabilityManager::getEngineDetails); this refusal covers a caller that saves
+        // regardless.
+        if(preparedDense.dropoutDump().has_value())
+        {
+            return std::nullopt;
+        }
         const auto& launch = preparedDense.launchInputs();
         return SavedLaunchInputs{
             std::string(preparedDense.contract().symbol),
@@ -1687,6 +1740,11 @@ public:
                     + std::to_string(expected));
         }
         kernel.launchWithParams(handle.getStream(), params.data());
+        if(preparedDense.dropoutDump().has_value())
+        {
+            preparedDense.dropoutDump()->launch(
+                handle.getStream(), deviceBuffers, numDeviceBuffers, dropout);
+        }
     }
 
 private:
@@ -2054,7 +2112,7 @@ void readSavedDropout(const SavedLaunchInputs& inputs,
         // graph_match serves no PHILOX graph at p = 0 (the undropped result), and admits
         // only p < 1.
         const double probability = requireLaunchDouble(inputs, DROPOUT_PROBABILITY_VALUE);
-        if(!(probability > 0.0 && probability < 1.0)
+        if(std::isnan(probability) || probability <= 0.0 || probability >= 1.0
            || static_cast<double>(static_cast<float>(probability)) != probability)
         {
             refuseAttentionDenseLaunchValue(

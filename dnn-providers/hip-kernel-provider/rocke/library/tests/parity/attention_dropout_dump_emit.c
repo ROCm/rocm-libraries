@@ -10,6 +10,8 @@
  *   0  gfx942
  *   1  gfx950
  *   2  gfx90a (rejected by both engines: no dump kernel there)
+ *   3  gfx950, block_threads 128
+ *   4  gfx942, block_threads 96 (rejected by both engines: not a power of two)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,7 +35,12 @@ int main(int argc, char** argv)
     int idx = atoi(argv[1]);
     const char* mode = (argc > 2) ? argv[2] : "ll";
 
-    static const char* const kArchs[] = {"gfx942", "gfx950", "gfx90a"};
+    static const char* const kArchs[] = {"gfx942", "gfx950", "gfx90a", "gfx950", "gfx942"};
+    static const int kBlockThreads[] = {ROCKE_ATTENTION_DROPOUT_DUMP_BLOCK_THREADS,
+                                        ROCKE_ATTENTION_DROPOUT_DUMP_BLOCK_THREADS,
+                                        ROCKE_ATTENTION_DROPOUT_DUMP_BLOCK_THREADS,
+                                        128,
+                                        96};
     if(idx < 0 || idx >= (int)(sizeof(kArchs) / sizeof(kArchs[0])))
     {
         fprintf(stderr, "unknown config index %d\n", idx);
@@ -41,7 +48,7 @@ int main(int argc, char** argv)
     }
     const char* arch = kArchs[idx];
     rocke_attention_dropout_dump_spec_t spec;
-    spec.reserved = 0;
+    spec.block_threads = kBlockThreads[idx];
 
     rocke_ir_builder_t b;
     rocke_kernel_def_t* kernel = rocke_build_attention_dropout_dump_new(&b, &spec, arch);

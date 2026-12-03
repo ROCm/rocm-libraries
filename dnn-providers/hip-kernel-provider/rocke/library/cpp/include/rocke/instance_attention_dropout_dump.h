@@ -9,6 +9,7 @@
  *
  * Symbol map:
  *   AttentionDropoutDumpSpec      -> rocke_attention_dropout_dump_spec_t
+ *   spec.__post_init__            -> checked by rocke_build_attention_dropout_dump
  *   spec.kernel_name()            -> ROCKE_ATTENTION_DROPOUT_DUMP_NAME
  *   _round_forms                  -> rocke_attention_dropout_dump_is_valid_arch
  *   build_attention_dropout_dump  -> rocke_build_attention_dropout_dump(_new)
@@ -30,10 +31,12 @@ extern "C" {
 /* One name for both arches: the arch only picks the Philox round forms. */
 #define ROCKE_ATTENTION_DROPOUT_DUMP_NAME "rocke_attention_dropout_dump"
 
-/* The Python spec has no fields; C needs one member. */
+/* The Python spec's default block_threads. */
+#define ROCKE_ATTENTION_DROPOUT_DUMP_BLOCK_THREADS 256
+
 typedef struct rocke_attention_dropout_dump_spec
 {
-    int reserved;
+    int block_threads; /* workgroup size: a power of two in [64, 1024] */
 } rocke_attention_dropout_dump_spec_t;
 
 /* False + the Python ValueError text in reason for an arch without a dump. */

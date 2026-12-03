@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "b85ffe4d-8feb-44a0-9892-f2890a080d8f",
+  "name": "AttentionDropoutDump dispatch",
+  "dispatch_symbol": "hipkernel.attention_dropout_dump.dispatch"
+}
