@@ -160,7 +160,6 @@ cause = "reference"
 reason = "an unscaled fp32 SDPA backward differs from the reference by up to 1.9e-5, above the fp32 tolerance of 1e-5; the two references differ by 1.04e-5 on one of these cases"
 when = { dtype_io = "fp32", scale_source = "unset" }
 
-# Findings entry F19 in greenfield-spike-findings.md.
 [[defect_skips]]
 ticket = "greenfield-spike-findings.md#F19"
 op = "sdpa_bwd"

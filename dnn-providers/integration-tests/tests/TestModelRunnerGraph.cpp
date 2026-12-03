@@ -87,7 +87,7 @@ TEST(TestModelRunnerGraph, QuickCasesOfEveryModelConvertToFlatbufferGraphs)
     {
         const std::filesystem::path dir = mr::modelDirectory(op);
         const mr::Model model = mr::loadModel(dir);
-        const mr::GraphTemplate tmpl = mr::GraphTemplate::load(dir / "graph.template.json");
+        const mr::GraphTemplate tmpl = mr::GraphTemplate::load(dir / "model.graph-template.json");
         const mr::OpHooks* hooks = mr::findOpHooks(model.operation);
         for(const char* name : {"settings_stepwise_near_base", "plan", "random"})
         {
@@ -143,7 +143,7 @@ SdpaFwdGraph sdpaFwdGraph(const std::map<std::string, std::string>& values)
     const mr::CaseScope scope(model, c);
     SdpaFwdGraph out;
     out.extras = mr::findOpHooks(model.operation)->extras(model, scope, mr::caseKeyOf(model, c));
-    out.graph = mr::GraphTemplate::load(dir / "graph.template.json")
+    out.graph = mr::GraphTemplate::load(dir / "model.graph-template.json")
                     .expand(model, scope, out.extras.bindings);
     return out;
 }

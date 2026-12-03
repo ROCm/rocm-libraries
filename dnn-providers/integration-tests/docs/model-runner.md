@@ -15,7 +15,7 @@ so an edit to an installed file takes effect without a rebuild.
 | File | Contents |
 |---|---|
 | `model.yaml` | Settings, their values, a usage label per value, rules, named bases, tensor shapes, tier counts |
-| `graph.template.json` | The graph, with `${case....}` placeholders that the runner fills |
+| `model.graph-template.json` | The graph, with `${case....}` placeholders that the runner fills |
 | `fingerprint.txt` | The hash of `model.yaml` and the generator version. The runner stops when it does not match |
 | `ledger.support.json` | Per engine and GPU: the case keys that the engine accepted and got right |
 | `pins.yaml` | Optional. Hand-written cases that a tier always runs |
@@ -192,7 +192,7 @@ the engine now declines. Commit the changed `ledger.support.json` when you agree
 ## Schema coverage
 
 Run the schema coverage tool after you edit an operation's `.fbs` file, its `model.yaml` or
-its `graph.template.json`:
+its `model.graph-template.json`:
 
 ```
 python3 scripts/model_runner/schema_coverage.py --op pointwise [--rev <git rev>] [--details]

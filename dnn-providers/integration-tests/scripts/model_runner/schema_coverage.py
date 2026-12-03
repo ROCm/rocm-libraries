@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """Check that a model runner pack covers the FlatBuffers schema of its operation.
 
-Run it after you edit an operation's .fbs file, its model.yaml or its graph.template.json:
+Run it after you edit an operation's .fbs file, its model.yaml or its model.graph-template.json:
 
   schema_coverage.py --op pointwise [--rev <git rev>] [--details]
 
@@ -415,7 +415,9 @@ class Checker:
 
     def walk(self):
         if not isinstance(self.template, dict):
-            self.errors.append("graph.template.json: the top level must be an object")
+            self.errors.append(
+                "model.graph-template.json: the top level must be an object"
+            )
             return
         for key, value in self.template.items():
             if key == "nodes":
@@ -464,7 +466,7 @@ class Item:
 def check(source, root, op):
     model_dir = Path(root) / MODELS_DIR / model_dir_name(op)
     model_path = model_dir / "model.yaml"
-    template_path = model_dir / "graph.template.json"
+    template_path = model_dir / "model.graph-template.json"
     if not model_path.is_file() or not template_path.is_file():
         raise UsageError(f"no model pack for op '{op}' in {model_dir}")
     model = load_yaml(model_path.read_text(encoding="utf-8"), model_path)
@@ -488,7 +490,7 @@ def check(source, root, op):
     for name in model.get("bindings") or {}:
         if name not in checker.used_bindings:
             errors.append(
-                f"model binding '{name}' names no field in graph.template.json"
+                f"model binding '{name}' names no field in model.graph-template.json"
             )
 
     exclusions, categories = {}, {}
@@ -536,7 +538,7 @@ def check(source, root, op):
             elif use is not None and use.default:
                 fields.append(Item(name, "default"))
             else:
-                fields.append(Item(name, "gap", "not in graph.template.json"))
+                fields.append(Item(name, "gap", "not in model.graph-template.json"))
 
     enum_items = []
     for enum in sorted(enum_users):

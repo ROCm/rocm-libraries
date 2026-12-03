@@ -963,6 +963,7 @@ TEST(TestGraphFile, AllowlistsGraphsAndExcludesCompanions)
     EXPECT_FALSE(isGraphFile("dir/resnet50.meta.json"));
     EXPECT_FALSE(isGraphFile("dir/meta.json"));
     EXPECT_FALSE(isGraphFile("dir/graph.template.json"));
+    EXPECT_FALSE(isGraphFile("dir/model.graph-template.json"));
     EXPECT_FALSE(isGraphFile("dir/sweep.json"));
     EXPECT_FALSE(isGraphFile("dir/resnet50.support.json"));
     EXPECT_FALSE(isGraphFile("dir/support.json"));

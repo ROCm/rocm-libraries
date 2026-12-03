@@ -128,7 +128,7 @@ def make_tree(root, model=MODEL, template=None, toy_fbs=TOY_FBS):
     pack = root / schema_coverage.MODELS_DIR / "toy"
     pack.mkdir(parents=True, exist_ok=True)
     (pack / "model.yaml").write_text(model, encoding="utf-8")
-    (pack / "graph.template.json").write_text(
+    (pack / "model.graph-template.json").write_text(
         json.dumps(TEMPLATE if template is None else template), encoding="utf-8"
     )
     return root
@@ -164,7 +164,7 @@ def test_new_schema_field_is_a_gap(tmp_path):
     )
     rc, text = run(make_tree(tmp_path, toy_fbs=fbs))
     assert rc == 1
-    assert "GAP      ToyAttributes.new_knob: not in graph.template.json" in text
+    assert "GAP      ToyAttributes.new_knob: not in model.graph-template.json" in text
 
 
 def test_new_enum_value_is_a_gap_until_excluded(tmp_path):
@@ -196,7 +196,7 @@ def test_unused_binding_is_an_error(tmp_path):
     model = MODEL.replace("bindings:\n", 'bindings:\n  knob: {literal: "1"}\n')
     rc, text = run(make_tree(tmp_path, model=model))
     assert rc == 1
-    assert "model binding 'knob' names no field in graph.template.json" in text
+    assert "model binding 'knob' names no field in model.graph-template.json" in text
 
 
 def test_placeholder_without_binding_is_an_error(tmp_path):

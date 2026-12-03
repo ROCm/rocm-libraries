@@ -128,7 +128,7 @@ CaseExecutor::CaseExecutor(const Model& model,
                            const std::filesystem::path& modelDir,
                            ExecutorOptions options)
     : _model(model)
-    , _state(std::make_unique<State>(GraphTemplate::load(modelDir / "graph.template.json")))
+    , _state(std::make_unique<State>(GraphTemplate::load(modelDir / "model.graph-template.json")))
 {
     State& s = *_state;
     s.options = std::move(options);

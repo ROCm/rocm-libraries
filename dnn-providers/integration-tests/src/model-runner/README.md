@@ -11,7 +11,7 @@ fixed bundle list would never happen to hit.
 
 This document is a tour for someone who has never used the runner: what it is for, the words it
 uses, how to build and run it, and everything its fuzzing mode can and cannot do. For the exact
-file formats (`model.yaml`, `graph.template.json`, …), the per-operation CTest wiring, the ledger
+file formats (`model.yaml`, `model.graph-template.json`, …), the per-operation CTest wiring, the ledger
 and the schema-coverage tool, see the reference document
 [`docs/model-runner.md`](../../docs/model-runner.md) — this README links to it rather than
 repeating it.
@@ -290,7 +290,7 @@ reference doc's [Engine TOML](../../docs/model-runner.md#engine-toml) section.
 
 Adding an operation means creating a `models/` folder for it (the new op's `--op` name with every
 `_` after the first character turned into `-`, as in the table above) with a `model.yaml`, a
-`graph.template.json` and a `fingerprint.txt`, then registering its CTests with
+`model.graph-template.json` and a `fingerprint.txt`, then registering its CTests with
 `hipdnn_add_model_runner_test()`. See the reference doc's
 [Files](../../docs/model-runner.md#files) section for what each file must hold and its
 [Schema coverage](../../docs/model-runner.md#schema-coverage) section for the tool that checks a
