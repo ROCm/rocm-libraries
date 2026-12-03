@@ -419,12 +419,10 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
             {
                 constexpr index_t kWave   = get_warp_size();
                 constexpr index_t kChunks = kWords / 4;
-                static_assert(kWords % 4 == 0 && kChunks % kWave == 0,
-                              "kMxScaleLds: a stage's scale words must split into 16-byte chunks "
-                              "evenly over the issuer wave");
+                static_assert(kWords % 4 == 0,
+                              "kMxScaleLds: a stage's scale words must split into 16-byte chunks");
                 const index_t c0 = 4 * static_cast<index_t>(get_lane_id());
-                static_for<0, kChunks / kWave, 1>{}([&](auto i) {
-                    const index_t c = c0 + 4 * kWave * i.value;
+                const auto copy  = [&](index_t c) {
 #if defined(__gfx125__)
                     using v4i_t = __attribute__((vector_size(16))) int;
                     __builtin_amdgcn_global_load_async_to_lds_b128(
@@ -437,7 +435,16 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                     ignore = dst;
                     ignore = c;
 #endif
-                });
+                };
+                static_for<0, kChunks / kWave, 1>{}(
+                    [&](auto i) { copy(c0 + 4 * kWave * i.value); });
+                // a last partial pass (kChunks not a multiple of the wave): the lanes past the end
+                // copy nothing
+                if constexpr(kChunks % kWave != 0)
+                {
+                    if(get_lane_id() < kChunks % kWave)
+                        copy(c0 + 4 * kWave * (kChunks / kWave));
+                }
             }
             template <index_t S>
             CK_TILE_DEVICE void issue_a()

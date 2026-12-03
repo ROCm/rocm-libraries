@@ -84,6 +84,94 @@ constexpr bool kRebaseE = CK_EX55_REBASE_E != 0;
 constexpr bool kRebaseE = false;
 #endif
 
+// -DCK_EX55_SPLITK_WS=1: split-K into an f32 workspace. Each of the k_batch splits stores its
+// partial C into its own M x N slice (the partitioner's GetOutputOffset, plain TDM or CShuffle
+// stores), and a reduction kernel sums the slices into C. Timed and verified as one GEMM.
+#if defined(CK_EX55_SPLITK_WS)
+constexpr bool kSplitKWs = CK_EX55_SPLITK_WS != 0;
+#else
+constexpr bool kSplitKWs = false;
+#endif
+
+// -DCK_EX55_SPLITK_COOP=1: split-K with the in-kernel cooperative reduction (MxGemmKernel
+// kSplitKCoop). The workspace (k_batch slices of M x N in C's type) and one int32 counter per tile
+// follow C in its allocation; the counters are zeroed once. The last split to arrive at a tile
+// reduces it, so the grid needs no co-residency.
+#if defined(CK_EX55_SPLITK_COOP)
+constexpr bool kSplitKCoop = CK_EX55_SPLITK_COOP != 0;
+#else
+constexpr bool kSplitKCoop = false;
+#endif
+
+// C, then the workspace (256-byte aligned), then the counters.
+template <typename Base, typename CData>
+struct SplitKCoopPartitioner : Base
+{
+    using Base::Base;
+    // no slice offset for C: the kernel stores C itself
+    template <typename KernelArgs>
+    CK_TILE_HOST_DEVICE static ck_tile::index_t GetOutputOffset(const KernelArgs&,
+                                                                ck_tile::index_t) noexcept
+    {
+        return 0;
+    }
+    CK_TILE_HOST_DEVICE static size_t WsOffset(ck_tile::index_t M, ck_tile::index_t N)
+    {
+        return (static_cast<size_t>(M) * N * sizeof(CData) + 255) / 256 * 256;
+    }
+    template <typename KernelArgs>
+    CK_TILE_HOST_DEVICE static void* GetSplitKCoopWorkspace(const KernelArgs& kargs)
+    {
+        return static_cast<char*>(kargs.e_ptr) + WsOffset(kargs.M, kargs.N);
+    }
+    template <typename KernelArgs>
+    CK_TILE_HOST_DEVICE static int32_t* GetSplitKCoopCounters(const KernelArgs& kargs)
+    {
+        return reinterpret_cast<int32_t*>(static_cast<char*>(GetSplitKCoopWorkspace(kargs)) +
+                                          static_cast<size_t>(kargs.k_batch) * kargs.M * kargs.N *
+                                              sizeof(CData));
+    }
+};
+
+// The partitioner with one M x N workspace slice per split (row-major C, stride N).
+template <typename Base>
+struct SplitKWsPartitioner : Base
+{
+    using Base::Base;
+    template <typename KernelArgs>
+    CK_TILE_HOST_DEVICE static ck_tile::index_t GetOutputOffset(const KernelArgs& kargs,
+                                                                ck_tile::index_t k_id) noexcept
+    {
+        return k_id * kargs.M * kargs.N;
+    }
+};
+
+// C[i] = sum over the k_batch slices of ws[s * n + i]: 4 elements per thread, 128-bit loads (n is a
+// multiple of 4: M * N with N a multiple of the tile).
+template <typename CDataType>
+__global__ void
+splitk_ws_reduce(const float* __restrict__ ws, CDataType* __restrict__ c, size_t n, int k_batch)
+{
+    const size_t q = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if(q * 4 >= n)
+        return;
+    const float4* w = reinterpret_cast<const float4*>(ws);
+    const size_t n4 = n / 4;
+    float4 x        = w[q];
+    for(int sl = 1; sl < k_batch; ++sl)
+    {
+        const float4 y = w[sl * n4 + q];
+        x.x += y.x;
+        x.y += y.y;
+        x.z += y.z;
+        x.w += y.w;
+    }
+    c[4 * q + 0] = ck_tile::type_convert<CDataType>(x.x);
+    c[4 * q + 1] = ck_tile::type_convert<CDataType>(x.y);
+    c[4 * q + 2] = ck_tile::type_convert<CDataType>(x.z);
+    c[4 * q + 3] = ck_tile::type_convert<CDataType>(x.w);
+}
+
 using ADataType      = ck_tile::fp8_t;
 using BDataType      = ck_tile::fp8_t;
 using ScaleDataType  = ck_tile::e8m0_t;
@@ -205,10 +293,16 @@ struct Instance
                            ck_tile::TileGemmShape<ck_tile::sequence<TileM, TileN, TileK>,
                                                   ck_tile::sequence<WarpsM, WarpsN, 1>,
                                                   ck_tile::sequence<kWarpM, kWarpN, kWarpK>>>;
-    using Partitioner =
+    using BasePartitioner =
         std::conditional_t<kCluster,
                            ck_tile::GemmClusterTilePartitioner<TileShape>,
                            ck_tile::GemmSpatiallyLocalTilePartitioner<TileShape, 8, 4>>;
+    using Partitioner = std::conditional_t<
+        kSplitKCoop,
+        SplitKCoopPartitioner<BasePartitioner, CDataType>,
+        std::conditional_t<kSplitKWs, SplitKWsPartitioner<BasePartitioner>, BasePartitioner>>;
+    // the GEMM's output: f32 workspace slices with CK_EX55_SPLITK_WS, else C
+    using GemmCDataType   = std::conditional_t<kSplitKWs, float, CDataType>;
     using Traits          = ck_tile::TileGemmUniversalTraits<kPad,
                                                              kPad,
                                                              false, // kPadK (MX GEMM forbids it)
@@ -239,7 +333,7 @@ struct Instance
                                                              BDataType,
                                                              ck_tile::tuple<>,
                                                              AccDataType,
-                                                             CDataType,
+                                                             GemmCDataType,
                                                              ck_tile::tuple<>,
                                                              CLayout,
                                                              ck_tile::element_wise::PassThrough,
@@ -340,9 +434,10 @@ struct DeviceBuffers
     void* sa = nullptr;
     void* sb = nullptr;
     void* c  = nullptr;
+    void* ws = nullptr;
     ~DeviceBuffers()
     {
-        for(void* p : {a, b, sa, sb, c})
+        for(void* p : {a, b, sa, sb, c, ws})
             if(p != nullptr)
                 (void)hipFree(p);
     }
@@ -499,19 +594,31 @@ int run_impl(const ck_tile::ArgParser& arg, const std::string& bench_name)
     BENCH_HIP_CHECK(hipMalloc(&d.b, b.q.size()));
     BENCH_HIP_CHECK(hipMalloc(&d.sa, sa_dev.size()));
     BENCH_HIP_CHECK(hipMalloc(&d.sb, sb_dev.size()));
-    BENCH_HIP_CHECK(hipMalloc(&d.c, c_elems * sizeof(CDataType)));
+    if constexpr(kSplitKCoop)
+    {
+        using P            = typename Inst::Partitioner;
+        const size_t bytes = P::WsOffset(p.M, p.N) + c_elems * k_batch * sizeof(CDataType) +
+                             static_cast<size_t>(ck_tile::integer_divide_ceil(p.M, Inst::kTileM)) *
+                                 ck_tile::integer_divide_ceil(p.N, Inst::kTileN) * sizeof(int32_t);
+        BENCH_HIP_CHECK(hipMalloc(&d.c, bytes));
+        BENCH_HIP_CHECK(hipMemset(d.c, 0, bytes)); // the counters start at 0, once
+    }
+    else
+        BENCH_HIP_CHECK(hipMalloc(&d.c, c_elems * sizeof(CDataType)));
     BENCH_HIP_CHECK(hipMemcpy(d.a, a.q.data(), a.q.size(), hipMemcpyHostToDevice));
     BENCH_HIP_CHECK(hipMemcpy(d.b, b.q.data(), b.q.size(), hipMemcpyHostToDevice));
     BENCH_HIP_CHECK(hipMemcpy(d.sa, sa_dev.data(), sa_dev.size(), hipMemcpyHostToDevice));
     BENCH_HIP_CHECK(hipMemcpy(d.sb, sb_dev.data(), sb_dev.size(), hipMemcpyHostToDevice));
     BENCH_HIP_CHECK(hipMemset(d.c, 0, c_elems * sizeof(CDataType)));
+    if constexpr(kSplitKWs)
+        BENCH_HIP_CHECK(hipMalloc(&d.ws, c_elems * k_batch * sizeof(float)));
 
     const ck_tile::MxGemmHostArgs<1, 1, 0> args({static_cast<const void*>(d.a)},
                                                 {static_cast<const void*>(d.sa)},
                                                 {static_cast<const void*>(d.b)},
                                                 {static_cast<const void*>(d.sb)},
                                                 {},
-                                                d.c,
+                                                kSplitKWs ? d.ws : d.c,
                                                 k_batch,
                                                 p.M,
                                                 p.N,
@@ -537,7 +644,7 @@ int run_impl(const ck_tile::ArgParser& arg, const std::string& bench_name)
     const dim3 grids   = Kernel::GridSize(p.M, p.N, k_batch);
     const dim3 blocks  = Kernel::BlockSize();
     auto launch        = [&] {
-        if(k_batch > 1)
+        if(k_batch > 1 && !kSplitKWs && !kSplitKCoop)
             BENCH_HIP_CHECK(hipMemsetAsync(d.c, 0, c_elems * sizeof(CDataType), stream));
         if constexpr(Inst::kCluster)
             ck_tile::launch_kernel(
@@ -546,6 +653,19 @@ int run_impl(const ck_tile::ArgParser& arg, const std::string& bench_name)
         else
             ck_tile::launch_kernel(ck_tile::stream_config{stream, false},
                                    ck_tile::make_kernel<1>(Kernel{}, grids, blocks, 0, kargs));
+        static const bool ws_noreduce = std::getenv("CK_EX55_WS_NOREDUCE") != nullptr;
+        if constexpr(kSplitKWs)
+            if(!ws_noreduce)
+            {
+                constexpr int kThreads = 256;
+                const size_t blocks_r  = (c_elems / 4 + kThreads - 1) / kThreads;
+                splitk_ws_reduce<CDataType>
+                    <<<dim3(static_cast<unsigned>(blocks_r)), dim3(kThreads), 0, stream>>>(
+                        static_cast<const float*>(d.ws),
+                        static_cast<CDataType*>(d.c),
+                        c_elems,
+                        k_batch);
+            }
     };
 
     if(is_verify)
@@ -808,6 +928,28 @@ int dispatch_tile(const ck_tile::ArgParser& arg, const std::string& name)
         std::printf("-warps=2x2 needs -wt=16 -c_dtype=bf16 -epilogue=tdm\n");
         return 2;
     }
+#if defined(CK_EX55_W4X1) // SCRATCH: 4x1 waves (all along M), 224-wide tiles
+    if(arg.get_str("warps") == "4x1")
+    {
+        if constexpr(TdmEpi && std::is_same_v<CDataType, ck_tile::bf16_t>)
+        {
+#define CK_EX55_W4X1_INST(TM, TN, TK, CM, CN)                 \
+    if(tile == #TM "x" #TN "x" #TK && cluster == #CM "x" #CN) \
+        return run<Instance<TM, TN, TK, 4, 1, TdmEpi, CDataType, 16, CM, CN>>(arg, name);
+            CK_EX55_W4X1_INST(128, 224, 256, 1, 1)
+            CK_EX55_W4X1_INST(128, 224, 256, 2, 2)
+            CK_EX55_W4X1_INST(128, 224, 256, 4, 4)
+            CK_EX55_W4X1_INST(256, 224, 256, 2, 2)
+            CK_EX55_W4X1_INST(256, 224, 256, 1, 1)
+            CK_EX55_W4X1_INST(256, 224, 256, 2, 4)
+            CK_EX55_W4X1_INST(256, 224, 256, 1, 4)
+            CK_EX55_W4X1_INST(256, 224, 256, 2, 1)
+#undef CK_EX55_W4X1_INST
+        }
+        std::printf("-warps=4x1: no such instance\n");
+        return 2;
+    }
+#endif
 #if defined(CK_EX55_RA)
     std::printf("read-ahead build (-DCK_EX55_RA): -warps=2x2 -wt=16 -c_dtype=bf16 -epilogue=tdm "
                 "only\n");

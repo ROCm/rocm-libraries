@@ -624,6 +624,13 @@ struct UniversalGemmKernel
             return false;
     }();
 
+    /// Split-K into a workspace: a pipeline that declares kSupportsTdmSplitK (comp_tdm_v3) with a
+    /// tile partitioner that gives each split its own output slice (GetOutputOffset). Every split
+    /// then stores its partial C with a plain store, so any epilogue, the TDM epilogue included,
+    /// can run k_batch > 1; a separate reduction sums the slices.
+    static constexpr bool kSplitKWorkspace =
+        has_tile_partitioner_output_offset && kPipelineSupportsTdmSplitK;
+
     /// @brief Host checks of the C tensor against the epilogue's vector stores: if the contiguous
     ///        dimension of C is not a multiple of the tile, it needs padding, and it must be a
     ///        multiple of the C vector size.
@@ -886,7 +893,7 @@ struct UniversalGemmKernel
         // for a k_batch beyond the K-step count, where SplitKBatchOffset yields a negative
         // splitted_k and the A/B descriptor extents underflow, and for an epilogue with no split-K
         // store path at all, where RunGemm can only trap.
-        if constexpr(!EpilogueSupportsSplitK)
+        if constexpr(!EpilogueSupportsSplitK && !kSplitKWorkspace)
         {
             if(kargs.k_batch != 1)
             {
@@ -983,8 +990,12 @@ struct UniversalGemmKernel
             // producer/consumer pipeline's whole-tile split checks above already ran.
             constexpr bool kSplitKValidated =
                 kPipelineSupportsTdmSplitK || is_wavelet_pipeline<GemmPipeline>;
+            // Split-K into a workspace (kSplitKWorkspace) stores every split into its own slice,
+            // so the TDM epilogue's overwrite is correct there too.
             const index_t tdm_k_batch =
-                (is_tdm_epilogue_v<EpiloguePipeline> || !kSplitKValidated) ? kargs.k_batch : 1;
+                kSplitKWorkspace || (!is_tdm_epilogue_v<EpiloguePipeline> && kSplitKValidated)
+                    ? 1
+                    : kargs.k_batch;
             if(!IsTdmArgumentSupported(
                    "GEMM", tdm_k_batch, kargs.K, kargs.as_ptr[0], kargs.bs_ptr[0], kargs.e_ptr))
             {
@@ -1741,8 +1752,9 @@ struct UniversalGemmKernel
                                                                  barriers);
 
         const index_t k_batch = amd_wave_read_first_lane(kargs.k_batch);
-        // Run Epilogue Pipeline
-        if(k_batch == 1)
+        // Run Epilogue Pipeline. Split-K into a workspace (kSplitKWorkspace) stores every split
+        // into its own slice, like k_batch == 1.
+        if(kSplitKWorkspace || k_batch == 1)
         {
             RunWaveletAwareEpilogue<GemmPipeline, EpiloguePipeline>([&]() {
                 auto c_block_window = MakeCBlockWindows<memory_operation_enum::set>(
