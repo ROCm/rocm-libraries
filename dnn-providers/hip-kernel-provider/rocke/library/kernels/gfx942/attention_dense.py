@@ -645,11 +645,13 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
     #   barrier per tile. K rows are XOR-swizzled and read 16 B at a time, Q is
     #   transposed into the MFMA layout through V^T slot 1 (free until V(1) is
     #   stored in tile 0), and O is stored as whole lines through the K slots
-    #   (after the last K/V reads), so neither adds LDS: K and V^T fill 64 KiB. Needs bf16 D128 top-left causal on the persistent grid with
-    #   the xcd_local decode, block_m 256, block_n 64, lds_num_buffers=2,
-    #   v_reg_prefetch, causal_diag_split, lds_row_pad=0 and the default
-    #   o_store_width; no window, sinks, LSE, paging, KV segments, iglp or PV
-    #   priority/fence. Off by default.
+    #   (after the last K/V reads), so neither adds LDS: K and V^T fill 64 KiB.
+    #   Needs bf16 D128 top-left causal on the persistent grid with the
+    #   xcd_local decode, block_m 256, block_n 64, lds_num_buffers=2,
+    #   v_reg_prefetch, causal_diag_split, lds_row_pad=0, the CFVST V path
+    #   (use_cfvst resolved on) with v_row_pad=0 and the V swizzle, and the
+    #   default o_store_width; no window, sinks, LSE, paging, KV segments, iglp
+    #   or PV priority/fence. Off by default.
     qk_lookahead: bool = field(default=False, kw_only=True)
 
     @classmethod
