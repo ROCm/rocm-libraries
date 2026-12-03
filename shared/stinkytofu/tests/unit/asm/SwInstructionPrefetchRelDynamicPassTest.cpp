@@ -532,10 +532,10 @@ TEST_F(SwInstructionPrefetchRelDynamicPassTest, EntryWindow_ZeroIsOff) {
     EXPECT_EQ(runRelDynamic(*func, gemmConfig, 0, 0), 0);
 }
 
-TEST(SwInstructionPrefetchRelDynamicDefaults, ModuleOptionsTurnBothOn) {
+TEST(SwInstructionPrefetchRelDynamicDefaults, ModuleOptionsDefaultToOff) {
     const StinkyAsmModule::ModuleOptions opts{};
-    EXPECT_EQ(opts.SwInstructionPrefetchEntryWindowBytes, kSwPrefetchFirstGlobalByte);
-    EXPECT_EQ(opts.SwInstructionPrefetchMinSpacingBytes, 2048);
+    EXPECT_EQ(opts.SwInstructionPrefetchEntryWindowBytes, 0);
+    EXPECT_EQ(opts.SwInstructionPrefetchMinSpacingBytes, 0);
 }
 
 TEST_F(SwInstructionPrefetchRelDynamicPassTest, MinSpacing_DropsHintsAtCloseBlockStarts) {
