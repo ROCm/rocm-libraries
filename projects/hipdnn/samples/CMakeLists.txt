@@ -396,11 +396,12 @@ if(HIPDNN_SAMPLES_CUDNN_COMPATIBILITY)
     add_hipdnn_cudnn_v8_sample_test(pointwise_relu_v8 2 "pointwise relu fp32 [NCHW]")
     add_hipdnn_cudnn_v8_sample_test(batchnorm_v8 4
         "batch norm forward training fp32 [NCHW]" "batch norm backward fp32 [NCHW]")
-    # Floor 0: no engine in TheRock's samples job, which loads only the MIOpen provider. Matmul
-    # needs hipBLASLt, and layer norm and resample need hip-kernel-provider; these floors rise once
-    # that job loads both providers.
+    # The sample's half and bf16 variants have fp32 scale and bias, which the MIOpen provider
+    # declines, and its NHWC variant is not row-major, so it runs the fp32 NCHW forward only.
+    add_hipdnn_cudnn_v8_sample_test(layernorm_v8 1 "layer norm forward training fp32 [NCHW]")
+    # Floor 0: the MIOpen provider serves no variant. Matmul needs hipBLASLt and resample needs
+    # hip-kernel-provider.
     add_hipdnn_cudnn_v8_sample_test(matmul_bias_act_v8 0)
-    add_hipdnn_cudnn_v8_sample_test(layernorm_v8 0)
     add_hipdnn_cudnn_v8_sample_test(resample_v8 0)
     # The sample writes y in fp32, and the MIOpen provider needs x and y in one data type, so it
     # runs the fp32 reductions only; the fp16 and bf16 variants are skipped.
