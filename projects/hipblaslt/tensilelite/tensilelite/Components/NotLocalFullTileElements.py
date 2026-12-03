@@ -90,7 +90,7 @@ class NotLocalFullTileElementsMFMA(NotLocalFullTileElements):
         vectorWidth0 = kernel["VectorWidthA"]        if kernel["SourceSwap"] else kernel["VectorWidthA"] * kernel["MIOutputVectorWidth"]
         vectorWidth1 = kernel["VectorWidthB"] * kernel["MIOutputVectorWidth"] if kernel["SourceSwap"] else kernel["VectorWidthB"]
 
-        if kernel.get("WaveTileContiguousA"):
+        if kernel.get("_WaveTileContiguousA"):
             if kernel["SourceSwap"]:
                 totalTT0, totalTT1 = kernel["MIWaveTile"][0], kernel["MIWaveTile"][1] * outputsPerThread
                 vectorWidth0, vectorWidth1 = 1, 8

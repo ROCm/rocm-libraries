@@ -28,6 +28,7 @@ def _c(name, side="B", dtype="f8", wt=(2, 2), wg=(2, 2), pt=None, **fork):
 
 # Validated combinations: the Solution must accept them.
 ALLOWED = [
+    _c("lsi_A_vwa1", side="A", LDSSegmentInterleave=1),
     _c("base_B"), _c("base_A", side="A"), _c("base_AB", side="AB"),
     # data types (1-/2-byte, and F4 as packed bytes)
     *[_c("dt_%s_%s" % (dt, side), side=side, dtype=dt)
@@ -113,7 +114,6 @@ REJECTED = [
      "swizzle-B LSI: a vIdx group straddles an LDS component"),
     (_c("brot_A", side="A", wt=(2, 4), VectorWidthA=2, VectorWidthB=2, LDSSegmentInterleave=1,
         LDSSegmentBRotate=1), "SwizzleTensorA not supported"),
-    (_c("lsi_A_vwa1", side="A", LDSSegmentInterleave=1), "A: VWA must be WaveTileA"),
 ]
 
 
