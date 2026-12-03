@@ -9,9 +9,9 @@ The schedule families are separate K-tile bodies:
   mirrored in C++),
 * early stage free ``ilv_early_free`` / ``ilv_ef_spread`` / ``ilv_split_wait``
   (Python only),
-* slot schedule ``hb_sched`` (+ slot knobs; Python only; covered in depth by
+* slot schedule ``hb_sched`` (+ slot knobs; covered in depth by
   test_gemm_hb_sched.py) with ``lds_row_interleave`` / ``rilv_vec_epilogue`` /
-  ``rve_store_nt`` (mirrored in C++),
+  ``rve_store_nt`` (all mirrored in C++),
 * wave-specialized ``pingpong`` (+ ``pp_*``; Python only).
 
 These tests pin the composition rules: every lever is default-off (the default

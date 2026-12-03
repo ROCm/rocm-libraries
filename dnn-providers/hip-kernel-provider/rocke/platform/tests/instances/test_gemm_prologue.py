@@ -62,23 +62,27 @@ def _mma_count(k):
     return art.llvm_text.count("call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.bf16(")
 
 
-def test_no_prologue_is_unchanged():
-    from rocke.helpers.compile import compile_kernel
+# sha256 of the Python engine's LLVM IR of _spec() (no prologue) on gfx950. A
+# change to the prologue plumbing that leaks into a body without a prologue
+# changes it. Re-pin only for an intended change to this body's emission, in
+# the same change that re-blesses the GEMM goldens.
+_NO_PROLOGUE_IR_SHA256 = {
+    "llvm20": "bcf74124f700f0731bcd926f23c1c8a74a824a96259c00abd4709c8ed4c4b4bb",
+    "llvm24": "3fbdde81f2d7e47cef3c57e396830afb3036932d5614896e22ede707b5bca8d0",
+}
 
-    a = compile_kernel(
-        build_universal_gemm(_spec(), "gfx950"),
-        arch="gfx950",
-        capture_ir_text=True,
-        backend="python",
-    ).llvm_text
-    b = compile_kernel(
-        build_universal_gemm(_spec(), "gfx950"),
-        arch="gfx950",
-        capture_ir_text=True,
-        backend="python",
-    ).llvm_text
-    assert a == b
-    assert "_pro" not in build_universal_gemm(_spec(), "gfx950").name
+
+@pytest.mark.parametrize("flavor", sorted(_NO_PROLOGUE_IR_SHA256))
+def test_no_prologue_is_unchanged(flavor, monkeypatch):
+    import hashlib
+
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+    monkeypatch.setenv("ROCKE_BACKEND", "python")
+    kernel = build_universal_gemm(_spec(), "gfx950")
+    assert "_pro" not in kernel.name
+    ir = lower_kernel_to_llvm(kernel, llvm_flavor=flavor, arch="gfx950")
+    assert hashlib.sha256(ir.encode()).hexdigest() == _NO_PROLOGUE_IR_SHA256[flavor]
 
 
 @pytest.mark.parametrize(
@@ -117,6 +121,56 @@ def test_suffix_encodes_knobs(pro, suffix):
 )
 def test_invalid_prologues_rejected(kw):
     with pytest.raises(ValueError):
+        Prologue(**kw).check()
+
+
+# One case per Prologue.check guard, in check() order, with the message that
+# names the guard (a case that trips an earlier guard fails the match).
+@pytest.mark.parametrize(
+    "kw,msg",
+    [
+        (dict(src="f64"), r"prologue src 'f64'"),
+        (dict(src="f32", recipe="x5"), r"prologue recipe 'x5'"),
+        (dict(recipe="x6"), r"split recipes need src='f32'"),
+        (dict(unary_b="tanhh"), r"prologue unary 'tanhh'"),
+        (dict(unary_a="relu", unary_impl="int"), r"prologue unary_impl 'int'"),
+        (dict(order="mid_first"), r"prologue order 'mid_first'"),
+        (dict(src="f32", recipe="x3", split_at="store"), r"prologue split_at 'store'"),
+        (dict(stage="smem"), r"prologue stage 'smem'"),
+        (dict(stage="vgpr"), r"stage='vgpr' is built for src='f32', recipe='cvt'"),
+        (dict(src="f32", conj_a=True), r"conj_a / conj_b need cplx_b"),
+        (dict(src="f32", conj_b=True), r"conj_a / conj_b need cplx_b"),
+        (
+            dict(src="f32", recipe="x3", cplx_b=True, split_at="load"),
+            r"cplx_b needs src='f32', stage='lds', split_at='use'",
+        ),
+        (dict(src="f32", recipe="x3", split_mode="rtz"), r"prologue split_mode 'rtz'"),
+        (
+            dict(recipe="cvt", split_mode="trunc"),
+            r"split_mode trunc / rnef needs src='f32', stage='lds'",
+        ),
+        (
+            dict(src="f32", recipe="cvt", split_mode="rnef"),
+            r"split_mode trunc / rnef needs a recipe with >= 2 parts",
+        ),
+        (dict(out_f32=True, epi="beta"), r"prologue epi 'beta'"),
+        (dict(epi="alpha"), r"prologue epi \(alpha / bilinear\) needs out_f32"),
+    ],
+)
+def test_each_check_guard(kw, msg):
+    with pytest.raises(ValueError, match=msg):
+        Prologue(**kw).check()
+
+
+def test_check_guards_admit_their_scope():
+    # the in-scope neighbours of the guards above pass check()
+    for kw in (
+        dict(src="f32", recipe="x3", cplx_b=True, conj_a=True, split_at="use"),
+        dict(src="f32", recipe="x3", split_mode="trunc"),
+        dict(src="f32", recipe="x6", split_mode="rnef"),
+        dict(out_f32=True, epi="bilinear"),
+        dict(src="f32", recipe="cvt", stage="vgpr"),
+    ):
         Prologue(**kw).check()
 
 
