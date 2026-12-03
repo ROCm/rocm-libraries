@@ -11,6 +11,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
 
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
@@ -38,9 +39,9 @@ constexpr auto LOG_PREFIX = "RMSNorm forward plan builder: ";
     throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM, message);
 }
 
-const TensorAttributes& lookupTensor(const IGraph& graph, int64_t uid)
+const TensorAttributes&
+    lookupTensor(const std::unordered_map<int64_t, const TensorAttributes*>& tensors, int64_t uid)
 {
-    const auto& tensors = graph.getTensorMap();
     const auto it = tensors.find(uid);
     if(it == tensors.end() || it->second == nullptr)
     {
@@ -49,7 +50,7 @@ const TensorAttributes& lookupTensor(const IGraph& graph, int64_t uid)
     return *it->second;
 }
 
-// Both factors are positive; the caller chooses the rule-15 overflow reason.
+// Both factors are positive; the caller supplies the overflow message.
 int64_t checkedMultiply(int64_t product, int64_t factor, const char* label, const char* detail)
 {
     if(product > std::numeric_limits<int64_t>::max() / factor)
@@ -124,7 +125,7 @@ struct TensorInfo
 
 } // namespace
 
-RMSNormFwdConfig resolve(const IGraph& opGraph)
+const RMSNormAttributes& getCheckedAttributes(const IGraph& opGraph)
 {
     if(opGraph.nodeCount() != 1)
     {
@@ -146,7 +147,12 @@ RMSNormFwdConfig resolve(const IGraph& opGraph)
         decline("only supports nodes with an fp32 compute_data_type");
     }
 
-    const auto& attrs = opGraph.getNodeWrapper(0).attributesAs<RMSNormAttributes>();
+    return opGraph.getNodeWrapper(0).attributesAs<RMSNormAttributes>();
+}
+
+RMSNormFwdConfig resolve(const RMSNormAttributes& attrs,
+                         const std::unordered_map<int64_t, const TensorAttributes*>& tensors)
+{
     if(attrs.bias_tensor_uid().has_value())
     {
         decline("RMSNorm bias is not supported: MIOpen's T5LayerNorm has no bias input");
@@ -157,11 +163,11 @@ RMSNormFwdConfig resolve(const IGraph& opGraph)
     const auto yUid = attrs.y_tensor_uid();
     const auto epsilonUid = attrs.epsilon_tensor_uid();
     const auto invUid = attrs.inv_rms_tensor_uid();
-    const auto& x = lookupTensor(opGraph, xUid);
-    const auto& scale = lookupTensor(opGraph, scaleUid);
-    const auto& y = lookupTensor(opGraph, yUid);
-    const auto& epsilonTensor = lookupTensor(opGraph, epsilonUid);
-    const TensorAttributes* invRms = invUid.has_value() ? &lookupTensor(opGraph, *invUid) : nullptr;
+    const auto& x = lookupTensor(tensors, xUid);
+    const auto& scale = lookupTensor(tensors, scaleUid);
+    const auto& y = lookupTensor(tensors, yUid);
+    const auto& epsilonTensor = lookupTensor(tensors, epsilonUid);
+    const TensorAttributes* invRms = invUid.has_value() ? &lookupTensor(tensors, *invUid) : nullptr;
 
     const std::array<int64_t, 4> requiredUids{xUid, scaleUid, yUid, epsilonUid};
     for(size_t i = 0; i < requiredUids.size(); ++i)
@@ -258,8 +264,7 @@ RMSNormFwdConfig resolve(const IGraph& opGraph)
     hipdnn_plugin_sdk::ScalarOperand epsilon;
     try
     {
-        epsilon
-            = hipdnn_plugin_sdk::makeScalarOperand(opGraph.getTensorMap(), epsilonUid, "Epsilon");
+        epsilon = hipdnn_plugin_sdk::makeScalarOperand(tensors, epsilonUid, "Epsilon");
     }
     catch(const std::exception& e)
     {
@@ -342,7 +347,7 @@ RMSNormFwdConfig resolve(const IGraph& opGraph)
         }
     }
 
-    // Check x, y, scale and inv_rms in the order specified for layouts.
+    // The first non-row-major tensor, checked in this order, names the decline reason.
     checkRowMajor(x, "x", xUid);
     checkRowMajor(y, "y", yUid);
     checkRowMajor(scale, "scale", scaleUid);
@@ -371,6 +376,12 @@ RMSNormFwdConfig resolve(const IGraph& opGraph)
                             yUid,
                             realInvRms != nullptr ? invUid : std::nullopt,
                             epsilon};
+}
+
+RMSNormFwdConfig resolve(const IGraph& opGraph)
+{
+    const auto& attrs = getCheckedAttributes(opGraph);
+    return resolve(attrs, opGraph.getTensorMap());
 }
 
 bool isSupported(const IGraph& opGraph)

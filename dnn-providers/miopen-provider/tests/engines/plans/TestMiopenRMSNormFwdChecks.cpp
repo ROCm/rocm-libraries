@@ -646,7 +646,8 @@ TEST(TestMiopenRMSNormFwdChecks, ResolvesRankTwo)
     expectFlatten(spec, 2, 4);
 }
 
-// Workaround for ALMIOPEN-3569 (see Workarounds.hpp): MIOpen's T5 forward grid overflows at 2^24 rows.
+// Workaround for ALMIOPEN-3569 (see Workarounds.hpp): MIOpen's T5 forward grid overflows at
+// 2^24 rows.
 TEST(TestMiopenRMSNormFwdChecks, AcceptsRowCountJustBelowLimit)
 {
     RMSNormFwdGraphSpec spec;
@@ -655,7 +656,8 @@ TEST(TestMiopenRMSNormFwdChecks, AcceptsRowCountJustBelowLimit)
     EXPECT_TRUE(isAccepted(spec));
 }
 
-// Workaround for ALMIOPEN-3569 (see Workarounds.hpp): MIOpen's T5 forward grid overflows at 2^24 rows.
+// Workaround for ALMIOPEN-3569 (see Workarounds.hpp): MIOpen's T5 forward grid overflows at
+// 2^24 rows.
 TEST(TestMiopenRMSNormFwdChecks, DeclinesRowCountAtLimit)
 {
     RMSNormFwdGraphSpec spec;
