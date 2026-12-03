@@ -271,12 +271,15 @@ int testFaults()
     CHECK(warm.st == JITKC_STATUS_SUCCESS, "warm-up compile: %s", warm.diag.c_str());
 
 #if defined(_WIN32)
-    // How the host words a crash (src/worker/process.cpp): an NTSTATUS exception code; abort() exits with 3.
+    // How the host words a crash (src/worker/process.cpp): an NTSTATUS exception code. abort() exits with
+    // 3 under the runtime's default handler, and traps (STATUS_BREAKPOINT) under LLVM's.
     const char* const kSegv = "exception 0xc0000005";
-    const char* const kAbort = "exit code 3";
+    const char* const kAbort = "exception 0x80000003";
+    const char* const kAbortUnrecovered = "exit code 3";
 #else
     const char* const kSegv = "signal 11";
     const char* const kAbort = "signal 6";
+    const char* const kAbortUnrecovered = kAbort;
 #endif
     const auto cases = std::to_array<FaultCase>({
         {.name = "segv",
@@ -294,7 +297,7 @@ int testFaults()
         {.name = "abort-unrecovered",
          .status = JITKC_STATUS_WORKER_ERROR,
          .failure = JITKC_FAILURE_ABORT,
-         .diagHas = kAbort},
+         .diagHas = kAbortUnrecovered},
         {.name = "hang",
          .status = JITKC_STATUS_WORKER_ERROR,
          .failure = JITKC_FAILURE_TIMEOUT,

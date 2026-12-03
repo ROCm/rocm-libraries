@@ -101,7 +101,7 @@ def tolerance(op_class, dtype, acc=None, n=None, descriptor=None):
         else []
     )
     if rows:
-        rows = [dict(rows[0], source=os.path.relpath(test_file(descriptor), B))]
+        rows = [dict(rows[0], source=_shown(test_file(descriptor)))]
     else:
         rows = _match(_json(TOLERANCES)["rows"], op_class, dtype, acc)
     if not rows:
@@ -159,8 +159,16 @@ def check_row(where, r):
     return errs
 
 
+def _shown(path):
+    """`path` relative to the jitkc tree, or absolute where it cannot be (Windows, another drive)."""
+    try:
+        return os.path.relpath(path, B)
+    except ValueError:
+        return os.path.abspath(path)
+
+
 def check_test_file(path):
-    rel = os.path.relpath(path, B)
+    rel = _shown(path)
     try:
         t = json.load(open(path))
     except (OSError, ValueError) as e:

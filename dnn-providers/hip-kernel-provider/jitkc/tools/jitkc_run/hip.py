@@ -32,6 +32,19 @@ def loaded_modules():
 
         psapi, k32 = ctypes.WinDLL("psapi"), ctypes.WinDLL("kernel32")
         k32.GetCurrentProcess.restype = wintypes.HANDLE
+        # Declared: ctypes passes an undeclared int argument as a C int, too small for a handle.
+        psapi.EnumProcessModules.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.HMODULE),
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        psapi.GetModuleFileNameExW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.HMODULE,
+            wintypes.LPWSTR,
+            wintypes.DWORD,
+        ]
         proc = k32.GetCurrentProcess()
         mods, need = (wintypes.HMODULE * 4096)(), wintypes.DWORD()
         if not psapi.EnumProcessModules(

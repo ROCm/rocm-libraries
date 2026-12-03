@@ -442,7 +442,8 @@ def check_modules(build, tmp, check, expect):
         False,
         None,
         "module 'std.shadowtest' not found",
-        "/std/shadowtest.lua",
+        # the module root searched, in native form
+        os.path.join(os.sep + "std", "shadowtest.lua"),
     )
     expect(
         "modules: std.wmma require",
@@ -655,7 +656,7 @@ def check_language(build, tmp, check, expect):
         d = os.path.join(tmp, "lang-" + lang)
         os.makedirs(d, exist_ok=True)
         shutil.copy(os.path.join(src, "vadd.jitkcd.json"), d)
-        open(os.path.join(d, "vadd.jitkc"), "w").write(
+        open(os.path.join(d, "vadd.jitkc"), "w", newline="\n").write(
             kernel.replace("language: jkl", "language: " + lang)
         )
         j, _ = jitkc(

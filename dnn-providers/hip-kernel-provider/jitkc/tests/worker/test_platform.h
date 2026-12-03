@@ -26,8 +26,9 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <stdlib.h>
-#include <tlhelp32.h>
 #include <windows.h>
+// tlhelp32.h needs windows.h first (a separate block keeps include sorting from reordering them).
+#include <tlhelp32.h>
 #else
 #include <cerrno>
 #include <csignal>
@@ -408,6 +409,16 @@ public:
     bool workerClean(uint64_t workerPid, std::string& what) const
     {
 #if defined(_WIN32)
+        // CompareObjectHandles is exported by kernelbase.dll only; the Windows SDK has no import library
+        // for it outside the umbrella libraries.
+        using CompareObjectHandlesFn = BOOL(WINAPI*)(HANDLE, HANDLE);
+        const auto compareObjectHandles = reinterpret_cast<CompareObjectHandlesFn>(
+            GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "CompareObjectHandles"));
+        if(compareObjectHandles == nullptr)
+        {
+            what = "CompareObjectHandles not found in kernelbase.dll";
+            return false;
+        }
         HANDLE w = OpenProcess(PROCESS_DUP_HANDLE, FALSE, static_cast<DWORD>(workerPid));
         if(w == nullptr)
         {
@@ -423,7 +434,7 @@ public:
             if(DuplicateHandle(w, mine, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS)
                != FALSE)
             {
-                const bool same = CompareObjectHandles(dup, mine) != FALSE;
+                const bool same = compareObjectHandles(dup, mine) != FALSE;
                 CloseHandle(dup);
                 std::snprintf(b.data(),
                               b.size(),

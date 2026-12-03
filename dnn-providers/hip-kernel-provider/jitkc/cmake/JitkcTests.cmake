@@ -83,7 +83,8 @@ if(Python3_FOUND)
   endif()
   add_test(NAME jitkc_client_no_llvm COMMAND ${Python3_EXECUTABLE} ${_B}/tests/worker/check_no_llvm.py $<TARGET_FILE:jitkc> ${_readobj})
   set_tests_properties(jitkc_client_no_llvm PROPERTIES LABELS "nogpu;worker" TIMEOUT 60)
-  # jitkc-worker and jitkc: the LLVM C API (shared) and comgr only; no LLD, no LLVM C++ symbol.
+  # jitkc-worker and jitkc: comgr and the LLVM C API only (Linux: libLLVM.so, no LLVM C++ symbol; Windows: LLVM
+  # linked statically, no LLVM DLL); no LLD.
   add_test(NAME jitkc_worker_linkage COMMAND ${Python3_EXECUTABLE} ${_B}/tests/worker/check_no_llvm.py --compiler
                                            $<TARGET_FILE:jitkc-worker> $<TARGET_FILE:jitkc_cli> ${_readobj})
   set_tests_properties(jitkc_worker_linkage PROPERTIES LABELS "nogpu;worker" TIMEOUT 60)
@@ -101,6 +102,18 @@ if(JITKC_BUILD_TESTS)
   # Checked int64 arithmetic and f32 -> f16 (src/core/portable_math.h) against the GCC/Clang extensions they replace.
   add_executable(jitkc_test_portable_math ${_B}/tests/unit/test_portable_math.cpp)
   target_include_directories(jitkc_test_portable_math PRIVATE ${_B}/src)
+  if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    # The extensions it compares against (_Float16, __int128) call compiler-rt builtins (__extendhfsf2,
+    # __truncsfhf2, __modti3), which an MSVC-style link does not add: the library beside this clang, for either
+    # driver (clang++, clang-cl).
+    get_filename_component(_llvm_root "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    file(GLOB _clang_rt "${_llvm_root}/../lib/clang/*/lib/windows/clang_rt.builtins-x86_64.lib")
+    if(NOT _clang_rt)
+      message(FATAL_ERROR "jitkc: clang_rt.builtins-x86_64.lib not found beside ${CMAKE_CXX_COMPILER}")
+    endif()
+    list(GET _clang_rt 0 _clang_rt)
+    target_link_libraries(jitkc_test_portable_math PRIVATE "${_clang_rt}")
+  endif()
   add_test(NAME jitkc_portable_math COMMAND jitkc_test_portable_math)
   set_tests_properties(jitkc_portable_math PROPERTIES LABELS "nogpu" TIMEOUT 120)
 

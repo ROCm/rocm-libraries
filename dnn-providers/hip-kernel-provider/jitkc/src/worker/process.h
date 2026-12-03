@@ -115,7 +115,7 @@ bool writeChannel(const uint8_t* p, size_t n);
 std::vector<std::filesystem::path> workerDllDirectories();
 // Windows: restricts this process's DLL search to the system directories plus workerDllDirectories()
 // (SetDefaultDllDirectories: no PATH, no current directory), then loads each DLL in `names`
-// (comma- or semicolon-separated, e.g. "amd_comgr.dll,LLVM-C.dll") that the executable delay-imports
+// (comma- or semicolon-separated, e.g. "amd_comgr0713.dll") that the executable delay-imports
 // (its delay-import table; others are skipped) by absolute path from the first of those
 // directories that has it, so a delay-loaded import binds to that file and never to an older copy
 // elsewhere (System32, PATH). Returns a diagnostic naming the DLL and the directories searched when

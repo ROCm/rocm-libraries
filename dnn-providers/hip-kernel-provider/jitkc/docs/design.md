@@ -156,16 +156,18 @@ kernels/
 The compiler builds LLVM IR through the LLVM C API, optimizes it, and emits a relocatable object, all through
 the C API. The final link, from the relocatable object to the executable code object, runs through the
 code-object manager (comgr), with its link action and nothing else. Both libraries come from the ROCm
-installation and are linked dynamically: LLVM's shared library on Linux, `LLVM-C.dll` on Windows, and
-comgr's shared library on both. The compiler does not generate textual LLVM IR.
+installation. On Linux both are linked dynamically: LLVM's shared library and comgr's. On Windows, where the
+ROCm SDK ships LLVM only as static libraries, LLVM is linked statically into `jitkc-worker` and `jitkc`, and
+comgr's DLL dynamically. The compiler does not generate textual LLVM IR.
 
 *Why:*
 
 - **The C API is LLVM's stable public interface.** Textual IR changes between LLVM versions; IR built
   through the API does not suffer that drift.
-- **A ROCm component links LLVM dynamically.** The C API is the one LLVM interface every ROCm installation
-  ships as a shared library on every platform. The LLD linker exists only as static libraries, which would
-  bring all of LLVM into the compiler statically. comgr already ships the linker as a shared library.
+- **A ROCm component links LLVM dynamically where it can.** On Linux the C API is in the SDK's LLVM shared
+  library. The Windows SDK ships no LLVM DLL, so there jitkc links the static component libraries behind the
+  same C API into its two executables, never into `jitkc.dll`. The LLD linker exists only as static libraries,
+  which would bring all of LLVM into the compiler statically. comgr already ships the linker as a shared library.
 - **Every option and pass is explicit.** The compiler builds its own pass pipelines. comgr does only the
   link: no compilation, no device libraries, no options.
 - **The environment cannot change the result.** comgr reads environment variables that turn on a disk
@@ -173,7 +175,8 @@ comgr's shared library on both. The compiler does not generate textual LLVM IR.
   library that starts it, carries no `AMD_COMGR_*` variable from the application and sets
   `AMD_COMGR_CACHE=0`, so the link has no cache and writes nothing outside its own temporary directory.
 - **The cache key can identify the exact toolchain:** the LLVM and comgr versions and the build identity
-  of each loaded library ([§9](#9-deterministic-compiles)).
+  of each loaded library, or, for LLVM linked statically, a digest of the libraries linked
+  ([§9](#9-deterministic-compiles)).
 
 LLVM's command-line options are global to a process, and the C API can set them but cannot reset them. A
 kernel that sets an LLVM option (`jitkc.llvm_option`) therefore ends its worker: the worker replies, exits,

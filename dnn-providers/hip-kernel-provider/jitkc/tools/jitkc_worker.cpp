@@ -8,9 +8,9 @@
 // the C API library's and jitkc's. The host (worker/client.cpp) starts it lazily, keeps it alive, kills
 // it on a deadline and replaces it after any failure.
 //
-// Loading: on Windows the code generator's DLLs (JITKC_WORKER_DLLS, delay-loaded) are loaded by absolute
-// path before anything uses them (proc::loadWorkerLibraries); on Linux the worker's RUNPATH names the
-// SDK's library directories.
+// Loading: on Windows the code generator's one DLL, comgr (JITKC_WORKER_DLLS, delay-loaded; LLVM is linked
+// statically), is loaded by absolute path before anything uses it (proc::loadWorkerLibraries); on Linux the
+// worker's RUNPATH names the SDK's library directories.
 //
 // Failure containment: the process boundary. The worker uses LLVM through its C API only, so it
 // recovers from nothing in process:
@@ -56,6 +56,11 @@
 
 #if JITKC_WORKER_TEST_FAULTS
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h> // first: SetUnhandledExceptionFilter
+
 #include <io.h>
 #else
 #include <unistd.h>
@@ -274,9 +279,20 @@ void injectBefore(TestFault f)
         break;
     }
     case TestFault::SEGV_UNRECOVERED:
+#if defined(_WIN32)
+    {
+        // No unhandled-exception filter (an LLVM in the process installs one): the access violation
+        // ends the process as is. raise(SIGSEGV) would not fault: the MSVC runtime exits with 3.
+        SetUnhandledExceptionFilter(nullptr);
+        volatile int* p = nullptr;
+        *p = 1;
+        break;
+    }
+#else
         std::signal(SIGSEGV, SIG_DFL);
         std::raise(SIGSEGV);
         break;
+#endif
     case TestFault::ABORT:
         std::abort();
     case TestFault::ABORT_UNRECOVERED:

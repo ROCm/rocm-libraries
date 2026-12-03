@@ -875,9 +875,13 @@ ExitStatus fromExitCode(DWORD code, bool killed)
     s.known = true;
     s.code = static_cast<int>(code);
     s.killedByHost = killed || code == KILLED_BY_HOST_CODE;
-    s.abort = code == 3; // the MSVC runtime's abort() exit code
+    // abort(): the MSVC runtime exits with 3, unless an LLVM in the process has installed its SIGABRT
+    // handler (sys::DisableSystemDialogsOnCrash), which traps instead: STATUS_BREAKPOINT.
+    constexpr DWORD kStatusBreakpoint = 0x80000003u;
+    s.abort = code == 3 || code == kStatusBreakpoint;
+    const bool exception = code >= 0xC0000000u || code == kStatusBreakpoint;
     std::array<char, 64> buf{};
-    if(code >= 0xC0000000u)
+    if(exception)
     {
         std::snprintf(
             buf.data(), buf.size(), "exception 0x%08lx", static_cast<unsigned long>(code));
@@ -887,7 +891,7 @@ ExitStatus fromExitCode(DWORD code, bool killed)
         std::snprintf(buf.data(), buf.size(), "exit code %lu", static_cast<unsigned long>(code));
     }
     s.text = buf.data();
-    s.signaled = code >= 0xC0000000u;
+    s.signaled = exception;
     return s;
 }
 

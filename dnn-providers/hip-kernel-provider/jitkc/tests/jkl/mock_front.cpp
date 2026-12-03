@@ -23,6 +23,11 @@
 #include <utility>
 #include <vector>
 
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 namespace
 {
 
@@ -622,6 +627,10 @@ void budgetHook(jkl_State* l, jkl_Debug* /*ar*/)
 
 int main(int argc, char** argv)
 {
+#if defined(_WIN32)
+    // The trace is compared byte for byte with recorded LF output: no CRLF translation.
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
     std::string file;
     std::vector<std::pair<std::string, std::string>> facts;
     std::string chunkName;
@@ -692,7 +701,7 @@ int main(int argc, char** argv)
     }
     if(chunkName.empty())
     {
-        chunkName = file.substr(file.find_last_of('/') + 1);
+        chunkName = file.substr(file.find_last_of("/\\") + 1);
     }
     g.kernelChunk = chunkName;
 
