@@ -108,8 +108,10 @@ Tensor Tensor::allocateUninitialized(ScalarType type, Shape shape) {
 
 Tensor Tensor::copyEncodedBackingStorage(ScalarType type, Layout layout,
                                          std::span<const std::byte> storage) {
-    return takeOwnershipOfEncodedBackingStorage(
-        type, std::move(layout), std::vector<std::byte>(storage.begin(), storage.end()));
+    auto owner = std::make_shared_for_overwrite<std::byte[]>(storage.size());
+    const Tensor result(type, std::move(layout), owner, std::span(owner.get(), storage.size()));
+    std::ranges::copy(storage, result.rawEncodedBackingStorage().begin());
+    return result;
 }
 
 Tensor Tensor::takeOwnershipOfEncodedBackingStorage(ScalarType type, Layout layout,
@@ -182,7 +184,10 @@ void Tensor::copyLogicalElementsFrom(const Tensor& source) const {
         copyLogicalElementsFrom(staged);
         return;
     }
-    detail::TensorConversion(source, *this, detail::operationStoreOptions(type())).copyAll();
+    // The same-type traversal copies encodings and never converts a value.
+    detail::TensorConversion(source, *this,
+                             {IntegerRounding::TowardZero, IntegerOverflow::ModuloWrap})
+        .copyAll();
 }
 
 Tensor::Tensor(ScalarType type, Layout layout, std::shared_ptr<void> lifetimeAnchor,
