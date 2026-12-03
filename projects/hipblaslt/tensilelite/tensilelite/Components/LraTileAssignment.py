@@ -871,7 +871,7 @@ class LraTileAssignmentMFMA(LraTileAssignment):
         else:
             dividedForBlkId  = (matrixInstTO * kernel["MatrixInstBN"]) if (tile01 == 0) else matrixInstTO
         dividedForWaveId = waveWidth if (tile01 == 0) else (waveWidth * kernel["MIWaveGroup"][0])
-        contiguousA = kernel.get("WaveTileContiguousA", False) and tc in ("A", "MXSA")
+        contiguousA = kernel.get("_WaveTileContiguousA", False) and tc in ("A", "MXSA")
         vectorWidth      = 1 if enableLDSTr or contiguousA else kernel["VectorWidth%s"%tc]
         if isDTVAB:
             if tP["tlu"]:
