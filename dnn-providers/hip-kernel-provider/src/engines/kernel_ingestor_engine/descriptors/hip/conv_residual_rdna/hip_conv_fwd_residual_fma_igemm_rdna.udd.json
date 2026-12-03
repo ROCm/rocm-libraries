@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "a927ef0c-f9b9-428e-9218-617d4c525e2d",
+  "name": "hip_conv_fwd_residual_fma_igemm_rdna dispatch",
+  "dispatch_symbol": "hipkernel.hip_conv_fwd_residual_fma_igemm_rdna.dispatch"
+}
