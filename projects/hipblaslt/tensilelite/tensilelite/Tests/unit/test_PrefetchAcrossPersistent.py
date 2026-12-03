@@ -1890,10 +1890,18 @@ def test_separate_epilogue_guard_accepts_disjoint_scratch(offset):
     assert separateEpilogueLdsOverlap(_guard_state(offset), 1024) is None
 
 
+def test_separate_epilogue_guard_accepts_scratch_after_paired_buffers():
+    # Paired buffers do not repeat at LdsOffsetA_Blk: the scratch after them misses bank 1's unpaired range.
+    paired = {"pairedBuffers": True, "pairedUsedBytes": 20480}
+    assert separateEpilogueLdsOverlap(_guard_state(20480, LDSSegInterleaveOffsets=paired), 1024) is None
+
+
 @pytest.mark.parametrize("offset,overrides,region", [
     (12288 - 16, {}, "compute bank 0 [0, 12288)"),
     (16384 - 16, {}, "compute bank 1 [16384, 28672)"),
     (29696, dict(LdsBytesNoAmax=30208, LdsNumBytes=30464), "AmaxD reduction [30208, 30464)"),
+    (30720, dict(LDSSegInterleaveOffsets={"pairedBuffers": True, "pairedUsedBytes": 31232}),
+     "paired compute buffers [0, 31232)"),
 ])
 def test_separate_epilogue_guard_rejects_overlap(offset, overrides, region):
     assert "overlaps " + region in separateEpilogueLdsOverlap(_guard_state(offset, **overrides), 1024)
@@ -2000,6 +2008,9 @@ class _PapSetRefreshWriter:
         self._next_tmp_sgpr += size + alignment
         yield SimpleNamespace(idx=base, size=size)
 
+    _papPairedLds = staticmethod(kwa_module.KernelWriterAssembly._papPairedLds)
+    _papPairedSwapMask = staticmethod(kwa_module.KernelWriterAssembly._papPairedSwapMask)
+
     def papTdmRefreshPairs(self, kernel, tpa, tpb):
         return kwa_module.KernelWriterAssembly.papTdmRefreshPairs(self, kernel, tpa, tpb)
 
@@ -2095,6 +2106,25 @@ def test_pap_refresh_rebuilds_every_set_before_offsetting_any(monkeypatch, fuse,
         assert restored == [["A"]] + ([["MXSA"]] if mx else [])
     else:
         assert restored == [owners] + ([[]] if mx else [])
+
+
+@pytest.mark.parametrize("fuse, restored_ab, restored_scale", [
+    # Solution pairs only TDMFuse=0: A/B share one set and the scales own the other.
+    (0, [("A", "PairedTDMSwap")], [("MXSA", "PairedTDMScaleSwap")]),
+    # Solution does not produce TDMFuse=2 with paired buffers; this guards the per-owner restore.
+    (2, [("A", "PairedTDMSwap"), ("B", "PairedTDMSwap"), ("MXSB", "PairedTDMScaleSwap")], []),
+], ids=["fuse0", "fuse2-unproduced"])
+def test_paired_pap_refresh_restores_each_set_with_its_own_swap_mask(monkeypatch, fuse, restored_ab, restored_scale):
+    """Paired buffers restore each set's bank through its own mask; a scale set uses the scale mask."""
+    kernel = dict(_pap_set_kernel(fuse, 2, True), LDSSegInterleaveOffsets={"pairedBuffers": True})
+    calls = _pap_set_calls(kernel, kwa_module.KernelWriterAssembly.papTdmUpdateDescriptor, monkeypatch)
+
+    def restored(text):
+        masks = dict(re.findall(r"s_and_b32 (s\d+), s\[sgpr(PairedTDM\w*Swap)\]", text))
+        return [(tc, masks.get(tmp)) for tc, tmp in
+                re.findall(r"s_xor_b32 s\[sgprtdm(\w+)Group0\+1\], s\[sgprtdm\1Group0\+1\], (s\d+)", text)]
+
+    assert [restored(text) for _, text in calls] == [restored_ab, restored_scale]
 
 
 @pytest.mark.parametrize("fuse, num_waves, mx, owners", _PAP_SET_CELLS)
