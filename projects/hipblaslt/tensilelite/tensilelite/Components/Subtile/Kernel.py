@@ -1723,8 +1723,9 @@ def mainLoop(writer, kernel):
     refused.append("%r x %r: %d vgprs%s, %d available" % (
         partSizeM, partSizeN, scheduler.getNumVgpr(tiA, tiB, scaleTiA, scaleTiB),
         " + %d for the tail's iteration count" % tailScratch if tailScratch else "", vgprBudget - vgprUsed))
-  # A half-disjoint dual-period main loop has no fallback.  Raising rejects the
-  # kernel: getSourceFileString turns a RuntimeError into a codegen failure.
+  # A half-disjoint dual-period main loop has no fallback.  getSourceFileString
+  # turns the RuntimeError into a codegen failure: tuning drops the kernel, and
+  # a library build stops unless it is error tolerant.
   if scheduler is None and refusals:
     raise RuntimeError(
         "%s: no dual-period MXFP8 partition candidate has a half-disjoint schedule (%s)"

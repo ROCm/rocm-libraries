@@ -5867,6 +5867,17 @@ class TestMxfp8BodyPasses:
                 with pytest.raises(AssertionError, match="no barrier"):
                     retireScaleLoadsBeforeShadowReads(c0, c1, entry)
 
+    def test_scale_refreshes_need_a_c0_scale_load(self):
+        from rocisa.code import Module
+        from tensilelite.Components.Subtile.InstructionScheduler import (
+            retireScaleLoadsBeforeShadowReads)
+
+        self._gfx950()
+        c0 = Module("MAINLOOP_C0")
+        c0.add(self._dmaLoad("A MT=n+2 tile=0 K=0 i=0"))
+        with pytest.raises(RuntimeError, match="no scale load"):
+            retireScaleLoadsBeforeShadowReads(c0, Module("MAINLOOP_C1"), {17})
+
     @staticmethod
     def _dmaLoad(comment, srd="SrdA"):
         from rocisa.container import MUBUFModifiers, sgpr, vgpr
@@ -6391,6 +6402,17 @@ class TestMainLoopLdsOverwrites:
               (self._read("A n read"), ("lr", "A", 0, 0, 2))]
         with pytest.raises(RuntimeError, match="still reads after it"):
             self._check(c0, [])
+
+    def test_instruction_in_another_body_than_its_own_raises(self):
+        from rocisa.instruction import SBarrier, SWaitCnt
+        bodies, origins = self._loop(
+            self._overwrite(SWaitCnt(dscnt=0), SBarrier()), [])
+        read = next(iter(bodies[0][1].flatitems()))
+        origins[id(read)] = ("C1",) + origins[id(read)][1:]
+        from tensilelite.Components.Subtile.InstructionScheduler import (
+            checkMainLoopLdsOverwrites)
+        with pytest.raises(RuntimeError, match="was emitted for C1"):
+            checkMainLoopLdsOverwrites(bodies, origins)
 
     def test_a_read_of_other_tiles_does_not_constrain_the_load(self):
         # Non-overlapping tiles (4-6 vs 0-2): no overwrite, so no guard needed.
