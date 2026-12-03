@@ -14,8 +14,8 @@ functions that use them, so CPU collection and the analytical contracts need
 neither a GPU nor ROCm.
 
 A lane describes its case through :class:`DenseCase`. Adding an architecture is
-one :data:`DENSE_SUBJECTS` entry plus its cases in :data:`QUICK_SUBJECT_CASES` or
-:data:`PERMUTATION_SUBJECT_CASES`.
+one :data:`DENSE_SUBJECTS` entry plus its cases in :data:`QUICK_SUBJECT_CASES`,
+:data:`PERMUTATION_SUBJECT_CASES` or :data:`KEY_TRANSLATION_SUBJECT_CASES`.
 """
 
 from __future__ import annotations

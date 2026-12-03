@@ -1,12 +1,13 @@
 # Oracle-free attention tests
 
 This suite launches the shipped dense attention kernels and checks them without
-a complete attention oracle. It has two lanes:
+a complete attention oracle. It has three lanes:
 
 | Lane | Checks | Verdict |
 |---|---|---|
 | Uniform probabilities ([Exposures](#exposures) to [Scope](#scope)) | masked attention on zero Q | every stored bit equals a closed form |
 | [Key-permutation relation](#key-permutation-relation) | unmasked attention on nonuniform scores | two launches agree within a derived bound |
+| [Key-translation relation](#key-translation-relation) | unmasked attention on integer-lattice scores | bit equality on level-eligible rows, residual within a ceiling on others, and separation on controls |
 
 The uniform-probability lane sets Q to zero. Zero Q makes every legal score
 equal, so the softmax row for query `q` is uniform over its legal key set
@@ -446,6 +447,94 @@ rational bound, and applies the artifact checks of `_permutation_path.py` to the
 lowered quick kernels of every compiler lane and to edited copies that each
 check must reject.
 
+## Key-translation relation
+
+Adding one common vector to every key token of a KV head adds one constant to
+every logit of a row. Softmax removes a row constant, so the output must not
+change:
+
+`O(Q, K + 1 c^T, V) = O(Q, K, V)`, where `c` is common to all key tokens of a
+KV head.
+
+This lane launches the subject on two baselines and their translations and
+compares the stored outputs with each other. No expected output is computed:
+the verdicts follow from the rows' integer levels and the kernel's arithmetic
+path.
+
+### Inputs
+
+Q, K and V are constructed so that every raw score is a known integer multiple
+of a common quantum. Q components are signed powers of two; K components are
+exact integers in halves of a KV-head scale; V components are in {0, +1, -1}.
+The queries and keys come from the Walsh matrix and a flat-spectrum vector at
+dimension 64. Every raw score is a known integer level, and the constructed
+levels let the fixture place two-level and one-level rows at will.
+
+### Runs
+
+| Run | Baseline | Verdict |
+|---|---|---|
+| Z, W repeated | itself | bit equality (reproducibility) |
+| A | Z (K = 0) | bit equality (one-level rows) |
+| B1, B2 | W (Walsh keys) | bit equality (dyadic two-level rows) |
+| C sweep (8 factors) | W | bit equality on dyadic rows, ceiling on others |
+| N1, N2 | Z | separation on designated coordinate |
+
+### Bit equality
+
+Runs A, B1 and B2 compare their outputs with the baseline for bit equality on
+every row and head. The verdict is conditional on the kernel's compiled path
+satisfying premises E1-E4 of the derivation: determinism under a single
+dispatch, Q and K reaching the output only through the logit path, logits used
+only through max selections and rounded differences, and masked lanes seeded
+from a finite sentinel that is inert under the fixture's level guard. Each
+premise is checked on the LLVM IR and the kernel descriptor before any launch.
+
+### Sweep ceiling
+
+The sweep translations shift every logit of a row by `lambda * g_h / 8`,
+where `lambda` ranges from 1 to 128 and `g_h` is the query head's score gap.
+On rows whose both levels are dyadic (zero or a signed power of two) the
+translation preserves bit equality. On other rows the residual must stay within
+a ceiling derived from the per-run forward error and the logit perturbation.
+The ceiling is per query head and per output coordinate.
+
+### Controls
+
+Two control launches replace K with a tensor whose levels are token-dependent.
+On every designated (row, head) pair, the control must leave the baseline by
+more than twice the forward error on a designated coordinate. A head with no
+designated pair fails; on the quick fixture every row and head is designated.
+
+### Scope checked before a launch
+
+The logit cone, the rounding-mode name-list check, and the kernel-descriptor
+mode check run on the compiled artifact before any launch and fail, never skip,
+when any premise is missing. The number of key tiles comes from the LLVM IR of
+the kernel under test. The fixture's score lattice, level guard, and control
+designation are certified on the host. The skip and failure semantics are those
+of the uniform lane.
+
+### What the relation cannot see
+
+- A scale folded into Q: both launches see the same Q, so the scale cancels.
+  The IR path check refuses it.
+- A defect applied identically to both launches cancels.
+- A wrong KV-head routing or output placement: same Q and V in both launches.
+
+### Cases
+
+| Arch | Dtype | Case |
+|---|---|---|
+| gfx942 | FP16 | `B1,Sq256,Sk256,H8/2,D64`, unmasked |
+| gfx942 | BF16 | `B1,Sq256,Sk256,H8/2,D64`, unmasked |
+
+Each case is 17 launches: Z twice, A, N1, N2, W twice, B1, B2, eight C sweep
+factors. `KEY_TRANSLATION_SUBJECT_CASES` in `_dense_subject.py` lists the
+`(arch, case)` pairs. The CPU contracts in `test_key_translation_contracts.py`
+exercise the fixture, the analyzers, the bound functions, the path checks, and
+six modeled defects through the lane's own analyzers.
+
 ## Oracle prohibition
 
 Verdicts may use only deterministic profile construction, independent legal-key
@@ -474,15 +563,18 @@ From the `rocke/library` directory (NumPy and pytest only; Torch is not needed):
 ```bash
 # CPU contracts: rounding, encoding, mutations, policy, vectorized-versus-scalar
 # analyzer agreement, proof scope, adapter ABI, Torch-free and oracle-free
-# source policy; then the key-permutation maps, inputs, bound and analyzer.
+# source policy; then the key-permutation and key-translation fixtures, bounds
+# and analyzers.
 python -m pytest tests/oracle_free/test_contracts.py \
-  tests/oracle_free/test_permutation_contracts.py -vv
+  tests/oracle_free/test_permutation_contracts.py \
+  tests/oracle_free/test_key_translation_contracts.py -vv
 
-# Uniform-probability and key-permutation production launches on a visible
-# gfx942 device.
+# Uniform-probability, key-permutation and key-translation production launches
+# on a visible gfx942 device.
 HIP_VISIBLE_DEVICES=0 python -m pytest \
   tests/oracle_free/test_analytical_dense.py \
-  tests/oracle_free/test_permutation_dense.py -vv -rs
+  tests/oracle_free/test_permutation_dense.py \
+  tests/oracle_free/test_key_translation_dense.py -vv -rs
 ```
 
 From the installed `bin/hip_kernel_provider` directory, the GPU launches and the
