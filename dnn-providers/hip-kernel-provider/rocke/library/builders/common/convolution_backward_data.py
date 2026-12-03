@@ -337,16 +337,19 @@ _WMMA_KNOBS = {
     "waves_c": "waves_c",
     "waves_p": "waves_p",
 }
-#: The streaming depthwise pipeline's knobs where it takes a channels-per-lane count
-#: (gfx942, gfx1250): gfx950's, plus ``cpl``.
-_DEPTHWISE_CPL_KNOBS = {
-    **AOT_DGRAD_DIRECT_KNOBS[DIRECT_VARIANT_DEPTHWISE],
-    "cpl": "cpl",
-}
+
+
+def _depthwise_cpl_knobs() -> dict:
+    """The streaming depthwise pipeline's knobs where it takes a channels-per-lane count
+    (gfx942, gfx1250): gfx950's, plus ``cpl``. A fresh dict for each arch's table, so an
+    edit to one arch's entry never reaches another's."""
+    return {**AOT_DGRAD_DIRECT_KNOBS[DIRECT_VARIANT_DEPTHWISE], "cpl": "cpl"}
+
+
 #: gfx1250's knob table: the depthwise pipelines as on gfx950, the streaming
 #: depthwise one with its channels per lane, and the WMMA pipelines.
 GFX1250_DGRAD_DIRECT_KNOBS = {
-    DIRECT_VARIANT_DEPTHWISE: _DEPTHWISE_CPL_KNOBS,
+    DIRECT_VARIANT_DEPTHWISE: _depthwise_cpl_knobs(),
     DIRECT_VARIANT_DEPTHWISE_WIN: AOT_DGRAD_DIRECT_KNOBS[DIRECT_VARIANT_DEPTHWISE_WIN],
     DIRECT_VARIANT_WMMA: {
         **_WMMA_KNOBS,
@@ -364,7 +367,7 @@ GFX1250_DGRAD_DIRECT_KNOBS = {
 #: channels per lane as on gfx1250.
 GFX942_DGRAD_DIRECT_KNOBS = {
     **AOT_DGRAD_DIRECT_KNOBS,
-    DIRECT_VARIANT_DEPTHWISE: _DEPTHWISE_CPL_KNOBS,
+    DIRECT_VARIANT_DEPTHWISE: _depthwise_cpl_knobs(),
 }
 #: Knobs whose 0 is a value rather than "not stated": no LDS padding, and the
 #: unset occupancy hint.
