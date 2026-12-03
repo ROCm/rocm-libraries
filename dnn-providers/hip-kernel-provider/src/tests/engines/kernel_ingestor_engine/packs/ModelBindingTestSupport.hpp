@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <random>
 #include <sstream>
 #include <string>
 #include <system_error>
@@ -243,18 +244,45 @@ inline std::filesystem::path selectorDumpPath(const hipdnn_plugin_sdk::ingestor:
 }
 
 /// Writes @p set's selector document (engineSelectorDocument) to selectorDumpPath() and
-/// returns where, or why it could not. Written whether or not the revision matches, so the
+/// returns where, or why it did not. Written whether or not the revision matches, so the
 /// documents of two builds (a branch and its base, say) can be compared.
+///
+/// The directory is in the build tree that compiled this binary. An installed copy run on a
+/// test host has no such tree and writes nothing rather than creating one there. Entries for
+/// one engine and architecture can run at once (an entry and its controls under `ctest
+/// --parallel`), so each writes a private temporary file and renames it into place: a reader
+/// never sees a partial document.
 inline std::string writeSelectorDump(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set)
 {
     const auto path = selectorDumpPath(set);
+    const auto buildTree = path.parent_path().parent_path();
     std::error_code error;
+    if(!std::filesystem::is_directory(buildTree, error))
+    {
+        return "<not written: the build tree " + buildTree.generic_string()
+               + " this binary was compiled in is absent>";
+    }
     std::filesystem::create_directories(path.parent_path(), error);
-    std::ofstream out(path);
-    out << hipdnn_plugin_sdk::ingestor::engineSelectorDocument(set).dump(2) << "\n";
-    out.close();
-    return out ? path.generic_string()
-               : "<not written: " + path.generic_string() + " could not be opened>";
+
+    auto temporary = path;
+    temporary += ".tmp" + std::to_string(std::random_device{}());
+    {
+        std::ofstream out(temporary);
+        out << hipdnn_plugin_sdk::ingestor::engineSelectorDocument(set).dump(2) << "\n";
+        out.close();
+        if(!out)
+        {
+            std::filesystem::remove(temporary, error);
+            return "<not written: " + temporary.generic_string() + " could not be written>";
+        }
+    }
+    std::filesystem::rename(temporary, path, error);
+    if(error)
+    {
+        std::filesystem::remove(temporary, error);
+        return "<not written: " + path.generic_string() + " could not be replaced>";
+    }
+    return path.generic_string();
 }
 
 namespace detail
@@ -370,11 +398,12 @@ inline std::string
            "projects/hipdnn/tools/ai/skills/hipdnn-uhd). A retrained L2 moves this revision "
            "too, so retrain the L1 after the L2s.\n"
         << "    - Restamp: the change leaves what the model measured valid (a renamed symbol or "
-           "TOC key, a moved source file, metadata no kernel reads). Rewrite the model's "
-           "trained_against.selector_revision with this engine's restamp tool, which knows "
-           "which of the engine's revision inputs leave its measurements valid. An engine with "
-           "no restamp tool (a new one, say) needs one written for it first; editing the "
-           "revision by hand skips that judgement.";
+           "TOC key, a moved source file, metadata no kernel reads). Restamp tools are made per "
+           "engine, because only the engine knows which of its revision inputs leave its "
+           "measurements valid, and no engine ships one yet. Until this engine has one, restamp "
+           "by hand in this change: set the model's trained_against.selector_revision to the "
+           "value this build computes (above), say in the PR why the measurements still hold, "
+           "and attach this build's selector document and the base's, which show what moved.";
     return message.str();
 }
 

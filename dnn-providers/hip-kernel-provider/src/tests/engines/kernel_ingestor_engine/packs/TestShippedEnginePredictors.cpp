@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+#include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 
 #include "ShippedEnginePredictorSources.hpp"
@@ -31,9 +32,10 @@
  * L2, a recompiled code object or a source change does this silently. This suite fails the
  * build instead, for every engine the build packs: FlyDSL, rocKE when it is enabled, and
  * any family added later, with no list to keep in step. A change to an engine that moves its
- * revision must therefore retrain or restamp that engine's L1s in the same change; the
- * failure names the model, what its provenance shows moved, this build's selector document
- * and both fixes (ModelBindingTestSupport.hpp, describeRevisionMismatch).
+ * revision must therefore retrain or restamp that engine's L1s in the same change (by hand,
+ * until the engine has its own restamp tool); the failure names the model, what its
+ * provenance shows moved, this build's selector document and both fixes
+ * (ModelBindingTestSupport.hpp, describeRevisionMismatch).
  *
  * The ASM SDPA engine's L1s are not descriptor sets; TestAsmSdpaEngine holds them to its own
  * revision.
@@ -79,7 +81,9 @@ std::set<std::string> loadedMetrics(const ingestor::DescriptorSet& set, const st
 }
 
 /// Whether the source tree binds only native estimates (compiled scorers, which record no
-/// selector revision) under @p archKey of @p engine.
+/// selector revision) under @p archKey of @p engine. The census does not compare such a key,
+/// but checks it with expectNoLoadedModelRecordsARevision(), so a trained L1 the table
+/// misclassified fails instead of being skipped.
 bool bindsOnlyNativeEstimates(std::string_view engine, std::string_view archKey)
 {
     for(const auto& binding : shipped_engine_predictor_sources::BINDINGS)
@@ -90,6 +94,30 @@ bool bindsOnlyNativeEstimates(std::string_view engine, std::string_view archKey)
         }
     }
     return false;
+}
+
+/// A key whose bindings the configure-time table marks native: no model loaded under it may
+/// record a selector revision, since a native estimate records none. One that does is a
+/// trained L1 the table misclassified, which the census would otherwise skip unchecked.
+void expectNoLoadedModelRecordsARevision(const ingestor::DescriptorSet& set,
+                                         const std::string& archKey)
+{
+    for(const auto& [metric, byArch] : set.enginePredictionsByMetric)
+    {
+        const auto model = byArch.find(archKey);
+        if(model == byArch.end())
+        {
+            continue;
+        }
+        EXPECT_TRUE(model->second.trainedAgainstSelectorRevision.empty())
+            << "engine '" << set.engine.name << "': ShippedEnginePredictorSources.hpp marks its "
+            << archKey << " predict_engine binding native, so the census skips it, but the "
+            << metric << " model "
+            << hipdnn_flatbuffers_sdk::utilities::formatUuid(model->second.id)
+            << " loaded under that key records selector revision "
+            << model->second.trainedAgainstSelectorRevision
+            << ": a trained L1 the configure-time table misclassified";
+    }
 }
 
 TEST(TestShippedEnginePredictors, EveryEnginePredictorThisShardShipsMatchesThisBuild)
@@ -107,11 +135,13 @@ TEST(TestShippedEnginePredictors, EveryEnginePredictorThisShardShipsMatchesThisB
         // held to this shard's revision only under the census architecture or `default`.
         // An engine binding nothing under a key is held to loading nothing there, so the check
         // is live the day a UED starts binding one. A native estimate is code, not a trained
-        // model, so it has no revision to hold.
+        // model, so it has no revision to hold; its key is only checked for a misclassified
+        // trained model.
         for(const std::string& archKey : {arch, std::string("default")})
         {
             if(bindsOnlyNativeEstimates(set.engine.name, archKey))
             {
+                expectNoLoadedModelRecordsARevision(set, archKey);
                 continue;
             }
             SCOPED_TRACE("engine '" + set.engine.name + "', predict_engine under " + archKey);

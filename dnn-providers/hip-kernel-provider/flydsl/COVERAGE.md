@@ -276,7 +276,7 @@ Tiers (`HIP_KERNEL_PROVIDER_test_categories.yaml`, matched on the GTest full nam
 
 | Tier | Runs |
 |---|---|
-| quick | Host unit tests only. Excludes every FlyDSL device suite (`TestGpuFlydsl*` and `IntegrationGpuFlydsl*`, bare or behind any instantiation prefix), every `Standard*`, `Comprehensive*` and `Full*` instantiation, and two host checks that read the staged shard and so run from standard: the `TestFlydslSdpaBwdPhiloxForward*` suite (it also reads the loaded aiw pack set) and the gfx1200/gfx1201 `TestFlydslSdpaBwd*` census entries (`HKP_PACK_test_categories_external.yaml`) |
+| quick | Host unit tests only. Excludes every FlyDSL device suite (`TestGpuFlydsl*` and `IntegrationGpuFlydsl*`, bare or behind any instantiation prefix), every `Standard*`, `Comprehensive*` and `Full*` instantiation, and three host checks that read the staged shard and so run from standard: the `TestFlydslSdpaBwdPhiloxForward*` suite (it also reads the loaded aiw pack set), the gfx1200/gfx1201 `TestFlydslSdpaBwd*` census entries and the `TestShippedEnginePredictors` census entries, which load every trained FlyDSL L1 (`HKP_PACK_test_categories_external.yaml`) |
 | standard | Quick plus the FlyDSL device suites: `Standard*` instantiations and the unprefixed `TestGpuFlydsl*` / `IntegrationGpuFlydsl*` cases. Excludes `Comprehensive*` and `Full*` |
 | comprehensive (nightly) | Standard plus the `Comprehensive*` instantiations. Excludes `Full*` |
 | full | Everything not disabled |
