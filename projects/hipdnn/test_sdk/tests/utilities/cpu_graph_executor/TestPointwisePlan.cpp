@@ -756,17 +756,10 @@ TEST(TestPointwisePlanBuilder, PlanConstructionUnary)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const PointwisePlanBuilder<DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT>
-        patient;
+    const PointwisePlanBuilder patient;
     const auto builtPlan = patient.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
-    const bool result
-        = dynamic_cast<PointwisePlan<float, float, float, float, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<PointwisePlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -789,21 +782,11 @@ TEST(TestPointwisePlanBuilder, PlanCarriesNodeComputeType)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const PointwisePlanBuilder<DataType::HALF,
-                               DataType::HALF,
-                               DataType::HALF,
-                               DataType::FLOAT,
-                               DataType::HALF>
-        patient;
+    const PointwisePlanBuilder patient;
     ASSERT_TRUE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
     const auto builtPlan = patient.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
-    EXPECT_NE((dynamic_cast<PointwisePlan<hipdnn_data_sdk::types::half,
-                                          hipdnn_data_sdk::types::half,
-                                          hipdnn_data_sdk::types::half,
-                                          hipdnn_data_sdk::types::half,
-                                          float>*>(builtPlan.get())),
-              nullptr);
+    EXPECT_NE(dynamic_cast<PointwisePlan*>(builtPlan.get()), nullptr);
 }
 
 // 2049 is not representable in half (11-bit significand) but is in float.
@@ -840,12 +823,7 @@ static float executeHalfAddWithCompute()
     input0->markHostModified();
     input1->markHostModified();
 
-    const PointwisePlanBuilder<DataType::HALF,
-                               DataType::HALF,
-                               DataType::FLOAT,
-                               ComputeDataTypeEnum,
-                               DataType::FLOAT>
-        planBuilder;
+    const PointwisePlanBuilder planBuilder;
     const auto plan = planBuilder.buildNodePlan(graphWrapper, graphWrapper.getNode(0));
     plan->execute(variantPack);
 
@@ -881,17 +859,10 @@ TEST(TestPointwisePlanBuilder, PlanConstructionBinary)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const PointwisePlanBuilder<DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT>
-        patient;
+    const PointwisePlanBuilder patient;
     const auto builtPlan = patient.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
-    const bool result
-        = dynamic_cast<PointwisePlan<float, float, float, float, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<PointwisePlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -915,17 +886,10 @@ TEST(TestPointwisePlanBuilder, PlanConstructionUnaryGelu)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const PointwisePlanBuilder<DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT>
-        patient;
+    const PointwisePlanBuilder patient;
     const auto builtPlan = patient.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
-    const bool result
-        = dynamic_cast<PointwisePlan<float, float, float, float, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<PointwisePlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -949,17 +913,10 @@ TEST(TestPointwisePlanBuilder, PlanConstructionUnaryGeluApproxTanh)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const PointwisePlanBuilder<DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT>
-        patient;
+    const PointwisePlanBuilder patient;
     const auto builtPlan = patient.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
-    const bool result
-        = dynamic_cast<PointwisePlan<float, float, float, float, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<PointwisePlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -983,17 +940,10 @@ TEST(TestPointwisePlanBuilder, PlanConstructionUnarySwish)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const PointwisePlanBuilder<DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT>
-        patient;
+    const PointwisePlanBuilder patient;
     const auto builtPlan = patient.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
-    const bool result
-        = dynamic_cast<PointwisePlan<float, float, float, float, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<PointwisePlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -1017,22 +967,8 @@ TEST(TestPointwisePlanBuilder, IsApplicableUnary)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const PointwisePlanBuilder<DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT>
-        floatPlanBuilder;
+    const PointwisePlanBuilder floatPlanBuilder;
     EXPECT_TRUE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
-
-    // Test with mismatched data types
-    const PointwisePlanBuilder<DataType::HALF,
-                               DataType::HALF,
-                               DataType::HALF,
-                               DataType::FLOAT,
-                               DataType::HALF>
-        badTypesPlanBuilder;
-    EXPECT_FALSE(badTypesPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 }
 
 TEST(TestPointwisePlanBuilder, IsApplicableBinary)
@@ -1058,12 +994,7 @@ TEST(TestPointwisePlanBuilder, IsApplicableBinary)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const PointwisePlanBuilder<DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT>
-        floatPlanBuilder;
+    const PointwisePlanBuilder floatPlanBuilder;
     EXPECT_TRUE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
     // Test with missing tensor - erase a tensor from the map
@@ -1092,21 +1023,8 @@ TEST(TestPointwisePlanBuilder, IsApplicableUnaryGelu)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const PointwisePlanBuilder<DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT>
-        floatPlanBuilder;
+    const PointwisePlanBuilder floatPlanBuilder;
     EXPECT_TRUE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
-
-    const PointwisePlanBuilder<DataType::HALF,
-                               DataType::HALF,
-                               DataType::HALF,
-                               DataType::FLOAT,
-                               DataType::HALF>
-        badTypesPlanBuilder;
-    EXPECT_FALSE(badTypesPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 }
 
 TEST(TestPointwisePlanBuilder, IsApplicableUnaryGeluApproxTanh)
@@ -1129,21 +1047,8 @@ TEST(TestPointwisePlanBuilder, IsApplicableUnaryGeluApproxTanh)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const PointwisePlanBuilder<DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT>
-        floatPlanBuilder;
+    const PointwisePlanBuilder floatPlanBuilder;
     EXPECT_TRUE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
-
-    const PointwisePlanBuilder<DataType::HALF,
-                               DataType::HALF,
-                               DataType::HALF,
-                               DataType::FLOAT,
-                               DataType::HALF>
-        badTypesPlanBuilder;
-    EXPECT_FALSE(badTypesPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 }
 
 TEST(TestPointwisePlanBuilder, IsApplicableUnarySwish)
@@ -1166,21 +1071,8 @@ TEST(TestPointwisePlanBuilder, IsApplicableUnarySwish)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const PointwisePlanBuilder<DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT>
-        floatPlanBuilder;
+    const PointwisePlanBuilder floatPlanBuilder;
     EXPECT_TRUE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
-
-    const PointwisePlanBuilder<DataType::HALF,
-                               DataType::HALF,
-                               DataType::HALF,
-                               DataType::FLOAT,
-                               DataType::HALF>
-        badTypesPlanBuilder;
-    EXPECT_FALSE(badTypesPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 }
 
 TEST(TestPointwisePlanBuilder, PlanConstructionUnaryExp)
@@ -1203,17 +1095,10 @@ TEST(TestPointwisePlanBuilder, PlanConstructionUnaryExp)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const PointwisePlanBuilder<DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT>
-        patient;
+    const PointwisePlanBuilder patient;
     const auto builtPlan = patient.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
-    const bool result
-        = dynamic_cast<PointwisePlan<float, float, float, float, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<PointwisePlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -1240,17 +1125,10 @@ TEST(TestPointwisePlanBuilder, PlanConstructionBinaryDiv)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const PointwisePlanBuilder<DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT>
-        patient;
+    const PointwisePlanBuilder patient;
     const auto builtPlan = patient.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
-    const bool result
-        = dynamic_cast<PointwisePlan<float, float, float, float, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<PointwisePlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -1274,21 +1152,8 @@ TEST(TestPointwisePlanBuilder, IsApplicableUnaryExp)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const PointwisePlanBuilder<DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT>
-        floatPlanBuilder;
+    const PointwisePlanBuilder floatPlanBuilder;
     EXPECT_TRUE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
-
-    const PointwisePlanBuilder<DataType::HALF,
-                               DataType::HALF,
-                               DataType::HALF,
-                               DataType::FLOAT,
-                               DataType::HALF>
-        badTypesPlanBuilder;
-    EXPECT_FALSE(badTypesPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 }
 
 TEST(TestPointwisePlanBuilder, PlanConstructionGenIndex)
@@ -1315,17 +1180,10 @@ TEST(TestPointwisePlanBuilder, PlanConstructionGenIndex)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const PointwisePlanBuilder<DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::INT32>
-        patient;
+    const PointwisePlanBuilder patient;
     const auto builtPlan = patient.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
-    const bool result
-        = dynamic_cast<PointwisePlan<float, float, float, int32_t, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<PointwisePlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -1344,12 +1202,7 @@ TEST(TestPointwisePlanBuilder, IsApplicableGenIndexWithoutAxisIsDeclined)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const PointwisePlanBuilder<DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::INT32>
-        planBuilder;
+    const PointwisePlanBuilder planBuilder;
     EXPECT_FALSE(planBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 }
 
@@ -1377,21 +1230,8 @@ TEST(TestPointwisePlanBuilder, IsApplicableGenIndex)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const PointwisePlanBuilder<DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::INT32>
-        floatPlanBuilder;
+    const PointwisePlanBuilder floatPlanBuilder;
     EXPECT_TRUE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
-
-    const PointwisePlanBuilder<DataType::HALF,
-                               DataType::HALF,
-                               DataType::HALF,
-                               DataType::FLOAT,
-                               DataType::HALF>
-        badTypesPlanBuilder;
-    EXPECT_FALSE(badTypesPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 }
 
 TEST(TestPointwisePlanBuilder, IsApplicableLogicalOperationsAreBooleanOnly)
@@ -1410,23 +1250,9 @@ TEST(TestPointwisePlanBuilder, IsApplicableLogicalOperationsAreBooleanOnly)
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     const GraphWrapper graphWrapper(serializedGraph.data(), serializedGraph.size());
 
-    const PointwisePlanBuilder<DataType::BOOLEAN,
-                               DataType::BOOLEAN,
-                               DataType::BOOLEAN,
-                               DataType::FLOAT,
-                               DataType::BOOLEAN>
-        booleanPlanBuilder;
+    const PointwisePlanBuilder booleanPlanBuilder;
     EXPECT_TRUE(
         booleanPlanBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
-
-    const PointwisePlanBuilder<DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::BOOLEAN>
-        floatPlanBuilder;
-    EXPECT_FALSE(
-        floatPlanBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
 }
 
 TEST(TestPointwisePlanBuilder, UnsupportedOperation)
@@ -1465,12 +1291,7 @@ TEST(TestPointwisePlanBuilder, UnsupportedOperation)
         return *flatbuffers::GetRoot<Node>(fbb.GetBufferPointer());
     };
 
-    const PointwisePlanBuilder<DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT>
-        planBuilder;
+    const PointwisePlanBuilder planBuilder;
 
     flatbuffers::FlatBufferBuilder supportedBuilder;
     EXPECT_TRUE(
@@ -2194,22 +2015,8 @@ TEST(TestPointwisePlanBuilder, IsApplicableTernary)
     const GraphWrapper graphWrapper(serializedGraph.data(), serializedGraph.size());
     const auto& attributes = graphWrapper.getNodeWrapper(0).attributesAs<PointwiseAttributes>();
 
-    const PointwisePlanBuilder<DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::BOOLEAN,
-                               DataType::FLOAT,
-                               DataType::FLOAT>
-        planBuilder;
+    const PointwisePlanBuilder planBuilder;
     EXPECT_TRUE(planBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
-
-    const PointwisePlanBuilder<DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT,
-                               DataType::FLOAT>
-        wrongMaskTypePlanBuilder;
-    EXPECT_FALSE(wrongMaskTypePlanBuilder.isApplicable(graphWrapper.getNode(0),
-                                                       graphWrapper.getTensorMap()));
 
     auto tensorMapWithoutMask = graphWrapper.getTensorMap();
     tensorMapWithoutMask.erase(attributes.in_2_tensor_uid().value());
@@ -2366,12 +2173,7 @@ TEST(TestPointwisePlanBuilder, IsApplicableGenIndexAxisOutsideOutputRankIsDeclin
         auto [serializedGraph, serErr] = graph->to_binary();
         ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
         const GraphWrapper graphWrapper(serializedGraph.data(), serializedGraph.size());
-        const PointwisePlanBuilder<DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::INT32>
-            planBuilder;
+        const PointwisePlanBuilder planBuilder;
 
         EXPECT_FALSE(planBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()))
             << "axis " << axis;
@@ -2402,12 +2204,7 @@ TEST(TestPointwisePlanBuilder, IsApplicableGenIndexAcceptsFirstAndLastAxis)
         auto [serializedGraph, serErr] = graph->to_binary();
         ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
         const GraphWrapper graphWrapper(serializedGraph.data(), serializedGraph.size());
-        const PointwisePlanBuilder<DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::INT32>
-            planBuilder;
+        const PointwisePlanBuilder planBuilder;
 
         EXPECT_TRUE(planBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()))
             << "axis " << axis;
@@ -2683,18 +2480,118 @@ TEST(TestPointwisePlanBuilder, DeclinesNonBroadcastableShapes)
                  CpuReferenceNotApplicableError);
 }
 
-TEST(TestPointwisePlanBuilder, MissingPlanBuilderIsNotApplicable)
+// The builder accepts a node exactly when the shared rule accepts its data types: the rule is the
+// only place a data-type combination is listed.
+TEST(TestPointwisePlanBuilder, IsApplicableFollowsTheSharedRule)
 {
-    PlanBuilderRegistry registry;
-    const PointwiseSignatureKey unregistered(
-        PointwiseMode::ADD, DataType::INT32, DataType::HALF, DataType::INT32, DataType::INT32);
+    struct Case
+    {
+        PointwiseMode mode;
+        DataType in0;
+        DataType in1;
+        DataType in2;
+        DataType out;
+        DataType compute;
+        bool accepted;
+    };
+    constexpr auto NONE = DataType::UNSET;
+    constexpr auto F = DataType::FLOAT;
+    constexpr auto H = DataType::HALF;
+    constexpr auto BF = DataType::BFLOAT16;
+    constexpr auto D = DataType::DOUBLE;
+    constexpr auto I = DataType::INT32;
+    constexpr auto E4 = DataType::FP8_E4M3;
+    constexpr auto B = DataType::BOOLEAN;
+    const std::vector<Case> cases = {
+        {PointwiseMode::ABS, F, NONE, NONE, F, F, true},
+        {PointwiseMode::ABS, H, NONE, NONE, F, F, true},
+        {PointwiseMode::ABS, F, NONE, NONE, BF, D, true},
+        {PointwiseMode::ABS, E4, NONE, NONE, E4, H, true},
+        {PointwiseMode::ABS, I, NONE, NONE, I, F, false},
+        {PointwiseMode::SQRT, H, NONE, NONE, H, F, true},
+        {PointwiseMode::SQRT, H, NONE, NONE, H, H, false},
+        {PointwiseMode::EXP, H, NONE, NONE, H, H, true},
+        {PointwiseMode::RELU_FWD, I, NONE, NONE, I, F, true},
+        {PointwiseMode::RELU_FWD, I, NONE, NONE, I, H, false},
+        {PointwiseMode::RELU_FWD, B, NONE, NONE, B, F, false},
+        {PointwiseMode::LOGICAL_NOT, B, NONE, NONE, B, F, true},
+        {PointwiseMode::LOGICAL_NOT, F, NONE, NONE, F, F, false},
+        {PointwiseMode::ADD, F, H, NONE, F, F, true},
+        {PointwiseMode::ADD, H, BF, NONE, F, F, true},
+        {PointwiseMode::ADD, F, H, NONE, F, H, true},
+        {PointwiseMode::ADD, I, I, NONE, I, F, true},
+        {PointwiseMode::ADD, I, F, NONE, F, F, false},
+        {PointwiseMode::DIV, I, I, NONE, I, F, false},
+        {PointwiseMode::CMP_GT, F, D, NONE, B, D, true},
+        {PointwiseMode::CMP_LE, I, I, NONE, B, F, true},
+        {PointwiseMode::CMP_EQ, F, F, NONE, F, F, false},
+        {PointwiseMode::LOGICAL_AND, B, B, NONE, B, F, true},
+        {PointwiseMode::LOGICAL_AND, F, F, NONE, F, F, false},
+        {PointwiseMode::BINARY_SELECT, I, I, B, I, F, true},
+        {PointwiseMode::BINARY_SELECT, D, D, B, D, D, true},
+        {PointwiseMode::BINARY_SELECT, F, H, B, F, F, false},
+        {PointwiseMode::BINARY_SELECT, F, F, F, F, F, false},
+    };
 
-    EXPECT_THROW(registry.getPlanBuilder(unregistered), CpuReferenceNotApplicableError);
+    const std::vector<int64_t> dims = {1, 3, 2, 2};
+    const std::vector<int64_t> strides = {12, 4, 2, 1};
+    const PointwisePlanBuilder patient;
+
+    for(const auto& testCase : cases)
+    {
+        flatbuffers::FlatBufferBuilder builder;
+        std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+        tensors.push_back(
+            CreateTensorAttributesDirect(builder, 1, "in0", testCase.in0, &strides, &dims));
+        tensors.push_back(
+            CreateTensorAttributesDirect(builder, 2, "out", testCase.out, &strides, &dims));
+        flatbuffers::Optional<int64_t> in1Uid = flatbuffers::nullopt;
+        if(testCase.in1 != NONE)
+        {
+            tensors.push_back(
+                CreateTensorAttributesDirect(builder, 3, "in1", testCase.in1, &strides, &dims));
+            in1Uid = 3;
+        }
+        flatbuffers::Optional<int64_t> in2Uid = flatbuffers::nullopt;
+        if(testCase.in2 != NONE)
+        {
+            tensors.push_back(
+                CreateTensorAttributesDirect(builder, 4, "in2", testCase.in2, &strides, &dims));
+            in2Uid = 4;
+        }
+        const auto attributes = CreatePointwiseAttributes(builder,
+                                                          testCase.mode,
+                                                          flatbuffers::nullopt,
+                                                          flatbuffers::nullopt,
+                                                          flatbuffers::nullopt,
+                                                          flatbuffers::nullopt,
+                                                          1,
+                                                          in1Uid,
+                                                          in2Uid,
+                                                          2);
+        std::vector<flatbuffers::Offset<Node>> nodes;
+        nodes.push_back(CreateNodeDirect(builder,
+                                         "pointwise",
+                                         testCase.compute,
+                                         NodeAttributes::PointwiseAttributes,
+                                         attributes.Union()));
+        builder.Finish(CreateGraphDirect(
+            builder, "rule", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes));
+        const GraphWrapper graphWrapper(builder.GetBufferPointer(), builder.GetSize());
+
+        const auto types = reference_rules::pointwiseDataTypes(graphWrapper.getNode(0),
+                                                               graphWrapper.getTensorMap());
+        EXPECT_EQ(reference_rules::acceptsPointwise(testCase.mode, types), testCase.accepted)
+            << EnumNamePointwiseMode(testCase.mode) << " " << types;
+        EXPECT_EQ(patient.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()),
+                  testCase.accepted)
+            << EnumNamePointwiseMode(testCase.mode) << " " << types;
+    }
 }
 
 TEST(TestPointwisePlanBuilder, ExecuteDeclinesUnregisteredDataTypeTuple)
 {
-    // INT32 with HALF compute has no registered plan builder
+    // ABS has no INT32 form and HALF is not a compute type for INT32 data
     auto [graph, tensorBundle, variantPack]
         = buildPointwiseUnaryGraph({1, 1, 1, 1},
                                    {1, 1, 1, 1},

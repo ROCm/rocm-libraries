@@ -1,0 +1,290 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier:  MIT
+
+#pragma once
+
+// Helpers shared by the per-operation data-type tests of the reference executors:
+//
+//   expectExecutorsFollowRule()  no device: for every combination of the probed types, the CPU and
+//                                GPU executors accept the graph exactly when the shared rule does
+//                                (and, on the GPU, an executor-specific limit allows it)
+//   expectExecutorsAgree()       device: one graph run on both executors from the same random
+//                                inputs, every output compared element-wise within a tolerance
+//
+// A test that needs a device belongs to a suite whose name ends in "Device" (standard tier); the
+// rule checks need none and stay in quick.
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <random>
+#include <set>
+#include <sstream>
+#include <unordered_map>
+#include <vector>
+
+#include <flatbuffers/flatbuffers.h>
+#include <hip/hip_runtime.h>
+#include <hipdnn_data_sdk/utilities/Workspace.hpp>
+#include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
+#include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/FlatbufferTypeHelpers.hpp>
+#include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ComputeTypeTensor.hpp>
+
+#include "harness/CpuReferenceGraphExecutorAdapter.hpp"
+#include "harness/gpu-graph-executor/GpuReferenceGraphExecutor.hpp"
+
+namespace hipdnn_integration_tests::test_utils::reference_types
+{
+
+namespace data = hipdnn_flatbuffers_sdk::data_objects;
+
+using TypeCombo = std::vector<data::DataType>;
+
+/// Builds a graph of one operation whose tensor roles take the types in `combo`, in the order
+/// the test defines.
+using ComboGraphBuilder = std::function<flatbuffers::FlatBufferBuilder(const TypeCombo& combo)>;
+
+/// A rule or limit over one combination.
+using ComboPredicate = std::function<bool(const TypeCombo& combo)>;
+
+inline std::string describe(const TypeCombo& combo)
+{
+    std::ostringstream oss;
+    oss << "(";
+    for(size_t i = 0; i < combo.size(); ++i)
+    {
+        oss << (i == 0 ? "" : ", ") << combo[i];
+    }
+    oss << ")";
+    return oss.str();
+}
+
+/// For every combination of `probedTypes[role]` over all roles, the CPU executor accepts the graph
+/// exactly when `rule` does, and the GPU executor exactly when `rule` and `gpuLimit` do. Returns
+/// how many combinations the rule accepted, so a test can check the probe reached them.
+inline size_t expectExecutorsFollowRule(const std::vector<std::vector<data::DataType>>& probedTypes,
+                                        const ComboGraphBuilder& buildGraph,
+                                        const ComboPredicate& rule,
+                                        const ComboPredicate& gpuLimit = nullptr,
+                                        const ComboPredicate& cpuLimit = nullptr)
+{
+    CpuReferenceGraphExecutorAdapter cpuExecutor;
+    gpu_graph_executor::GpuReferenceGraphExecutor gpuExecutor;
+
+    size_t accepted = 0;
+    TypeCombo combo(probedTypes.size());
+    std::vector<size_t> index(probedTypes.size(), 0);
+    while(true)
+    {
+        for(size_t role = 0; role < probedTypes.size(); ++role)
+        {
+            combo[role] = probedTypes[role][index[role]];
+        }
+        auto graph = buildGraph(combo);
+        const bool ruleAccepts = rule(combo);
+        accepted += ruleAccepts ? 1 : 0;
+        const bool cpuExpected = ruleAccepts && (!cpuLimit || cpuLimit(combo));
+        const bool gpuExpected = ruleAccepts && (!gpuLimit || gpuLimit(combo));
+        EXPECT_EQ(cpuExecutor.isApplicable(graph.GetBufferPointer(), graph.GetSize()), cpuExpected)
+            << "CPU " << describe(combo);
+        EXPECT_EQ(gpuExecutor.isApplicable(graph.GetBufferPointer(), graph.GetSize()), gpuExpected)
+            << "GPU " << describe(combo);
+
+        size_t role = probedTypes.size();
+        while(role > 0)
+        {
+            --role;
+            if(++index[role] < probedTypes[role].size())
+            {
+                break;
+            }
+            index[role] = 0;
+            if(role == 0)
+            {
+                return accepted;
+            }
+        }
+        if(probedTypes.empty())
+        {
+            return accepted;
+        }
+    }
+}
+
+inline size_t elementBytes(data::DataType type)
+{
+    size_t bytes = 0;
+    hipdnn_test_sdk::detail::visitStorageType(type, [&](auto tag) { bytes = sizeof(tag); });
+    return bytes;
+}
+
+inline int64_t elementSpace(const data::TensorAttributes& tensor)
+{
+    int64_t space = 1;
+    for(flatbuffers::uoffset_t axis = 0; axis < tensor.dims()->size(); ++axis)
+    {
+        if(tensor.dims()->Get(axis) == 0)
+        {
+            return 0;
+        }
+        space += (tensor.dims()->Get(axis) - 1) * tensor.strides()->Get(axis);
+    }
+    return space;
+}
+
+/// `count` random values of `type`: uniform on [low, high) for floating-point types, integers in
+/// [low, high] for integer types, and a coin flip for BOOLEAN.
+inline std::vector<uint8_t>
+    randomBytes(data::DataType type, int64_t count, uint32_t seed, double low, double high)
+{
+    std::vector<uint8_t> bytes(static_cast<size_t>(count) * elementBytes(type));
+    std::mt19937 generator(seed);
+    hipdnn_test_sdk::detail::visitStorageType(type, [&](auto tag) {
+        using T = decltype(tag);
+        auto* typed = reinterpret_cast<T*>(bytes.data());
+        for(int64_t i = 0; i < count; ++i)
+        {
+            if constexpr(std::is_same_v<T, bool>)
+            {
+                typed[i] = (generator() & 1U) != 0U;
+            }
+            else if constexpr(std::is_integral_v<T>)
+            {
+                std::uniform_int_distribution<int64_t> distribution(static_cast<int64_t>(low),
+                                                                    static_cast<int64_t>(high));
+                typed[i] = static_cast<T>(distribution(generator));
+            }
+            else
+            {
+                std::uniform_real_distribution<double> distribution(low, high);
+                typed[i] = hipdnn_test_sdk::detail::storeAs<T>(distribution(generator));
+            }
+        }
+    });
+    return bytes;
+}
+
+inline std::vector<double> toDoubles(data::DataType type, const std::vector<uint8_t>& bytes)
+{
+    std::vector<double> values;
+    hipdnn_test_sdk::detail::visitStorageType(type, [&](auto tag) {
+        using T = decltype(tag);
+        const auto* typed = reinterpret_cast<const T*>(bytes.data());
+        values.resize(bytes.size() / sizeof(T));
+        for(size_t i = 0; i < values.size(); ++i)
+        {
+            values[i] = hipdnn_test_sdk::detail::loadAs<double>(typed[i]);
+        }
+    });
+    return values;
+}
+
+struct AgreementOptions
+{
+    /// Inputs are drawn from [low, high); integer inputs from [low, high].
+    double low = -1.0;
+    double high = 1.0;
+    /// Per-input overrides of the range, by UID.
+    std::unordered_map<int64_t, std::pair<double, double>> inputRanges;
+    /// |cpu - gpu| <= atol + rtol * |cpu| for every output element.
+    double atol = 1e-3;
+    double rtol = 1e-3;
+    uint32_t seed = 1234;
+};
+
+/// Runs `graph` on both executors from the same random inputs and compares every tensor in
+/// `outputUids`. Inputs are the non-virtual tensors not in `outputUids` that carry no baked
+/// value. Both executors must accept the graph; the test skips when there is no device.
+inline void expectExecutorsAgree(const flatbuffers::FlatBufferBuilder& graph,
+                                 const std::set<int64_t>& outputUids,
+                                 const AgreementOptions& options = {})
+{
+    auto* buffer = const_cast<uint8_t*>(graph.GetBufferPointer());
+    const size_t size = graph.GetSize();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper(buffer, size);
+
+    CpuReferenceGraphExecutorAdapter cpuExecutor;
+    gpu_graph_executor::GpuReferenceGraphExecutor gpuExecutor;
+    ASSERT_TRUE(cpuExecutor.isApplicable(buffer, size));
+    ASSERT_TRUE(gpuExecutor.isApplicable(buffer, size));
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+    {
+        GTEST_SKIP() << "no device";
+    }
+
+    std::unordered_map<int64_t, std::vector<uint8_t>> host;
+    std::unordered_map<int64_t, void*> cpuPack;
+    std::unordered_map<int64_t, void*> gpuPack;
+    std::vector<hipdnn_data_sdk::utilities::Workspace<>> device;
+    device.reserve(wrapper.getTensorMap().size());
+
+    for(const auto& [uid, tensor] : wrapper.getTensorMap())
+    {
+        if(tensor->virtual_() || tensor->value_type() != data::TensorValue::NONE)
+        {
+            continue;
+        }
+        const auto count = elementSpace(*tensor);
+        std::vector<uint8_t> bytes;
+        if(outputUids.count(uid) != 0)
+        {
+            bytes.assign(static_cast<size_t>(count) * elementBytes(tensor->data_type()), 0);
+        }
+        else
+        {
+            auto range = std::make_pair(options.low, options.high);
+            const auto found = options.inputRanges.find(uid);
+            if(found != options.inputRanges.end())
+            {
+                range = found->second;
+            }
+            bytes = randomBytes(tensor->data_type(),
+                                count,
+                                options.seed + static_cast<uint32_t>(uid),
+                                range.first,
+                                range.second);
+        }
+        device.emplace_back(std::max<size_t>(bytes.size(), 1));
+        ASSERT_EQ(hipMemcpy(device.back().get(), bytes.data(), bytes.size(), hipMemcpyHostToDevice),
+                  hipSuccess);
+        gpuPack[uid] = device.back().get();
+        host[uid] = std::move(bytes);
+        cpuPack[uid] = host[uid].data();
+    }
+
+    gpuExecutor.execute(buffer, size, gpuPack);
+    cpuExecutor.execute(buffer, size, cpuPack);
+
+    for(const auto uid : outputUids)
+    {
+        const auto* tensor = wrapper.getTensorMap().at(uid);
+        const auto& cpuBytes = host.at(uid);
+        std::vector<uint8_t> gpuBytes(cpuBytes.size());
+        ASSERT_EQ(
+            hipMemcpy(gpuBytes.data(), gpuPack.at(uid), gpuBytes.size(), hipMemcpyDeviceToHost),
+            hipSuccess);
+        const auto expected = toDoubles(tensor->data_type(), cpuBytes);
+        const auto actual = toDoubles(tensor->data_type(), gpuBytes);
+        size_t reported = 0;
+        for(size_t i = 0; i < expected.size(); ++i)
+        {
+            const double e = expected[i];
+            const double a = actual[i];
+            const bool same = (std::isnan(e) && std::isnan(a)) || e == a
+                              || std::fabs(e - a) <= options.atol + options.rtol * std::fabs(e);
+            if(!same && reported++ < 10)
+            {
+                ADD_FAILURE() << "output " << uid << " element " << i << ": CPU " << e << ", GPU "
+                              << a;
+            }
+        }
+    }
+}
+
+} // namespace hipdnn_integration_tests::test_utils::reference_types

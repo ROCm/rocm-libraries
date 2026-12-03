@@ -7,26 +7,7 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceNotApplicableError.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BatchnormFwdInferencePlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BatchnormFwdInferenceWithVarianceSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BlockScaleDequantizeSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BlockScaleQuantizeSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ConvolutionBwdPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ConvolutionFwdPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ConvolutionWrwPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/LayernormBpropSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/LayernormFpropSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/MatmulPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/MoeGroupedMatmulBwdSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/MoeGroupedMatmulSignatureKey.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanBuilderRegistry.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PointwisePlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/RMSNormFwdSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ReductionPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ResampleFwdSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaBwdSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaFwdSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaRaggedFwdSignatureKey.hpp>
 #include <hipdnn_test_sdk/utilities/detail/RaggedSdpaDensify.hpp>
 #include <hipdnn_test_sdk/utilities/detail/RaggedSdpaFwdSupport.hpp>
 
@@ -247,55 +228,18 @@ private:
         return planBuilder.buildNodePlan(graph, node);
     }
 
+    // Every plan reads its tensor data types at run time, so the key is the operation alone
+    // (plus the plan variant for ragged SDPA); the plan builder asks the operation's data-type
+    // rule whether it accepts the node.
     static detail::PlanRegistrySignatureKey buildSignatureKey(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap,
-        const hipdnn_flatbuffers_sdk::data_objects::DataType computeType)
+        const hipdnn_flatbuffers_sdk::data_objects::DataType /*computeType*/)
     {
-        switch(node.attributes_type())
-        {
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::BatchnormInferenceAttributes:
-            return detail::BatchnormFwdInferenceSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::
-            BatchnormInferenceAttributesVarianceExt:
-            return detail::BatchnormFwdInferenceWithVarianceSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::PointwiseAttributes:
-            return detail::PointwiseSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::BatchnormBackwardAttributes:
-            return detail::BatchnormBwdSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::BatchnormAttributes:
-            return detail::BatchnormTrainSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ConvolutionFwdAttributes:
-            return detail::ConvolutionFwdSignatureKey(node, tensorMap, computeType);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ConvolutionBwdAttributes:
-            return detail::ConvolutionBwdSignatureKey(node, tensorMap, computeType);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ConvolutionWrwAttributes:
-            return detail::ConvolutionWrwSignatureKey(node, tensorMap, computeType);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::LayernormAttributes:
-            return detail::LayernormFpropSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::LayernormBackwardAttributes:
-            return detail::LayernormBpropSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::MatmulAttributes:
-            return detail::MatmulSignatureKey(node, tensorMap, computeType);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::MoeGroupedMatmulAttributes:
-            return detail::MoeGroupedMatmulSignatureKey(node, tensorMap, computeType);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::MoeGroupedMatmulBwdAttributes:
-            return detail::MoeGroupedMatmulBwdSignatureKey(node, tensorMap, computeType);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::RMSNormAttributes:
-            return detail::RMSNormFwdSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::RMSNormBackwardAttributes:
-            return detail::RMSNormBwdSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ResampleFwdAttributes:
-            return detail::ResampleFwdSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ResampleBwdAttributes:
-            return detail::ResampleBwdSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::BlockScaleDequantizeAttributes:
-            return detail::BlockScaleDequantizeSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::BlockScaleQuantizeAttributes:
-            return detail::BlockScaleQuantizeSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::SdpaAttributes:
+        if(node.attributes_type()
+           == hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::SdpaAttributes)
         {
             // A node with any ragged primary is keyed as ragged. A partly ragged node is declined
             // by both plans (the ragged plan needs all four primaries ragged, and the dense plan
@@ -304,18 +248,11 @@ private:
             if(sdpaAttributes != nullptr
                && detail::hasRaggedSdpaPrimary(*sdpaAttributes, tensorMap))
             {
-                return detail::SdpaRaggedFwdSignatureKey(node, tensorMap);
+                return detail::OperationSignatureKey{node.attributes_type(),
+                                                     detail::PlanVariant::RAGGED};
             }
-            return detail::SdpaFwdSignatureKey(node, tensorMap);
         }
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::SdpaBackwardAttributes:
-            return detail::SdpaBwdSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ReductionAttributes:
-            return detail::ReductionSignatureKey(node, tensorMap, computeType);
-        default:
-            throw CpuReferenceNotApplicableError(
-                "Unsupported node type for signature key generation");
-        }
+        return detail::OperationSignatureKey{node.attributes_type()};
     }
 
     detail::PlanBuilderRegistry _planRegistry;

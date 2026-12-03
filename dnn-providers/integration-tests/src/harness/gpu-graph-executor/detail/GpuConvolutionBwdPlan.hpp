@@ -9,7 +9,7 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/FlatbufferTypeHelpers.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_plugin_sdk/RuntimePassByValue.hpp>
-#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
+#include <hipdnn_test_sdk/utilities/ReferenceDataTypeRules.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
 
@@ -30,7 +30,9 @@ struct GpuConvolutionBwdPlanParams
         const std::vector<int64_t>& postPadding,
         const std::vector<int64_t>& stride,
         const std::vector<int64_t>& dilation,
-        const hipdnn_flatbuffers_sdk::data_objects::ConvMode convolutionMode)
+        const hipdnn_flatbuffers_sdk::data_objects::ConvMode convolutionMode,
+        const hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
         : dyTensor(hipdnn_test_sdk::detail::unpackTensorAttributes(dyAttributes))
         , wTensor(hipdnn_test_sdk::detail::unpackTensorAttributes(wAttributes))
         , dxTensor(hipdnn_test_sdk::detail::unpackTensorAttributes(dxAttributes))
@@ -39,6 +41,7 @@ struct GpuConvolutionBwdPlanParams
         , stride(stride)
         , dilation(dilation)
         , convMode(convolutionMode)
+        , computeType(computeType)
     {
     }
 
@@ -50,9 +53,12 @@ struct GpuConvolutionBwdPlanParams
     std::vector<int64_t> stride;
     std::vector<int64_t> dilation;
     hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
 
-template <typename DyDataType, typename WDataType, typename DxDataType, typename ComputeDataType>
+// The tensor data types are read at run time and passed to HipRTC as kernel defines; the
+// kernel for a type combination is compiled the first time it is launched.
 class GpuConvolutionBwdPlan : public IGpuGraphNodePlanExecutor
 {
 public:
@@ -63,50 +69,38 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        hipdnn_gpu_ref::ShallowGpuTensor<DyDataType> dyTensor(
-            variantPack.at(_params.dyTensor.uid), _params.dyTensor.dims, _params.dyTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<WDataType> wTensor(
-            variantPack.at(_params.wTensor.uid), _params.wTensor.dims, _params.wTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<DxDataType> dxTensor(
-            variantPack.at(_params.dxTensor.uid), _params.dxTensor.dims, _params.dxTensor.strides);
-
-        hipdnn_gpu_ref::GpuFpReferenceConvolution::
-            dgrad<DxDataType, WDataType, DyDataType, ComputeDataType>(dxTensor,
-                                                                      wTensor,
-                                                                      dyTensor,
-                                                                      _params.stride,
-                                                                      _params.dilation,
-                                                                      _params.prePadding,
-                                                                      _params.postPadding);
+        hipdnn_gpu_ref::GpuFpReferenceConvolution::dgrad(_params.dxTensor.data_type,
+                                                         _params.wTensor.data_type,
+                                                         _params.dyTensor.data_type,
+                                                         _params.computeType,
+                                                         variantPack.at(_params.dxTensor.uid),
+                                                         variantPack.at(_params.wTensor.uid),
+                                                         variantPack.at(_params.dyTensor.uid),
+                                                         _params.dxTensor.dims,
+                                                         _params.wTensor.dims,
+                                                         _params.dyTensor.dims,
+                                                         _params.dxTensor.strides,
+                                                         _params.wTensor.strides,
+                                                         _params.dyTensor.strides,
+                                                         _params.stride,
+                                                         _params.dilation,
+                                                         _params.prePadding,
+                                                         _params.postPadding);
     }
 
 private:
     GpuConvolutionBwdPlanParams _params;
 };
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType DyDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType WDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType DxDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ComputeDataTypeEnum>
 class GpuConvolutionBwdPlanBuilder : public IGpuGraphNodePlanBuilder
 {
 public:
-    using DyDataType = hipdnn_test_sdk::utilities::DataTypeToNative<DyDataTypeEnum>;
-    using WDataType = hipdnn_test_sdk::utilities::DataTypeToNative<WDataTypeEnum>;
-    using DxDataType = hipdnn_test_sdk::utilities::DataTypeToNative<DxDataTypeEnum>;
-    using ComputeDataType = hipdnn_test_sdk::utilities::DataTypeToNative<ComputeDataTypeEnum>;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap) const override
     {
-        if(node.compute_data_type() != ComputeDataTypeEnum)
-        {
-            return false;
-        }
-
         const auto* nodeAttributes = node.attributes_as_ConvolutionBwdAttributes();
         if(nodeAttributes == nullptr)
         {
@@ -124,9 +118,12 @@ public:
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->w_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->dx_tensor_uid());
 
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dy_tensor_uid(), DyDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->w_tensor_uid(), WDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dx_tensor_uid(), DxDataTypeEnum);
+        if(!hipdnn_test_sdk::utilities::reference_rules::acceptsConvolutionBwd(
+               hipdnn_test_sdk::utilities::reference_rules::convolutionBwdDataTypes(node,
+                                                                                    tensorMap)))
+        {
+            return false;
+        }
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
@@ -159,11 +156,10 @@ public:
                 nodeAttributes->stride()),
             hipdnn_flatbuffers_sdk::utilities::convertFlatBufferVectorToStdVector(
                 nodeAttributes->dilation()),
-            nodeAttributes->conv_mode());
+            nodeAttributes->conv_mode(),
+            node.compute_data_type());
 
-        return std::make_unique<
-            GpuConvolutionBwdPlan<DyDataType, WDataType, DxDataType, ComputeDataType>>(
-            std::move(params));
+        return std::make_unique<GpuConvolutionBwdPlan>(std::move(params));
     }
 };
 

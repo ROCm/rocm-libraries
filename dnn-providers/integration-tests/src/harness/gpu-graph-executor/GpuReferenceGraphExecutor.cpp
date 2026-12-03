@@ -84,6 +84,9 @@ void copyBytes(void* to, const void* from, size_t bytes, hipMemcpyKind kind)
     }
 }
 
+// Every plan passes its tensor data types to HipRTC at run time, so the key is the operation
+// alone (plus the plan variant for ragged SDPA); the plan builder asks the operation's data-type
+// rule whether it accepts the node.
 detail::GpuPlanRegistrySignatureKey buildSignatureKey(
     const hipdnn_flatbuffers_sdk::data_objects::Node& node,
     const std::unordered_map<int64_t,
@@ -94,43 +97,6 @@ detail::GpuPlanRegistrySignatureKey buildSignatureKey(
 
     switch(node.attributes_type())
     {
-    case NodeAttrs::BatchnormBackwardAttributes:
-        return detail::GpuBatchnormBwdSignatureKey(node, tensorMap);
-    case NodeAttrs::BatchnormAttributes:
-        return detail::GpuBatchnormFwdTrainSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::BlockScaleQuantizeAttributes:
-        return detail::GpuBlockScaleQuantizeSignatureKey(node, tensorMap);
-    case NodeAttrs::BlockScaleDequantizeAttributes:
-        return detail::GpuBlockScaleDequantizeSignatureKey(node, tensorMap);
-    case NodeAttrs::ConvolutionFwdAttributes:
-        return detail::GpuConvolutionFwdSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::ConvolutionBwdAttributes:
-        return detail::GpuConvolutionBwdSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::ConvolutionWrwAttributes:
-        return detail::GpuConvolutionWrwSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::LayernormAttributes:
-        return detail::GpuLayernormFwdSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::LayernormBackwardAttributes:
-        return detail::GpuLayernormBwdSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::MatmulAttributes:
-        return detail::GpuMatmulSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::PointwiseAttributes:
-        return detail::GpuPointwiseSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::ReductionAttributes:
-        return detail::GpuReductionSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::ResampleFwdAttributes:
-        return detail::GpuResampleFwdSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::ResampleBwdAttributes:
-        return detail::GpuResampleBwdSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::RMSNormAttributes:
-        return detail::GpuRMSNormFwdSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::RMSNormBackwardAttributes:
-        return detail::GpuRMSNormBwdSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::BatchnormInferenceAttributes:
-        return detail::GpuBatchnormFwdInfSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::BatchnormInferenceAttributesVarianceExt:
-        return detail::GpuBatchnormFwdInfVarianceSignatureKey(
-            node, tensorMap, node.compute_data_type());
     case NodeAttrs::SdpaAttributes:
     {
         // A node with any ragged primary is keyed as ragged. A partly ragged node is declined
@@ -140,18 +106,15 @@ detail::GpuPlanRegistrySignatureKey buildSignatureKey(
         if(sdpaAttributes != nullptr
            && hipdnn_test_sdk::detail::hasRaggedSdpaPrimary(*sdpaAttributes, tensorMap))
         {
-            return detail::GpuSdpaRaggedFwdSignatureKey(node, tensorMap);
+            return detail::GpuOperationSignatureKey{node.attributes_type(),
+                                                    detail::GpuPlanVariant::RAGGED};
         }
-        return detail::GpuSdpaFwdSignatureKey(node, tensorMap);
+        return detail::GpuOperationSignatureKey{node.attributes_type()};
     }
-    case NodeAttrs::SdpaBackwardAttributes:
-        return detail::GpuSdpaBwdSignatureKey(node, tensorMap);
-
     case NodeAttrs::CustomOpAttributes:
         throw ReferenceCapabilityError("GPU reference executor does not support custom operations");
-
     default:
-        throw ReferenceCapabilityError("Unsupported node type for GPU signature key generation");
+        return detail::GpuOperationSignatureKey{node.attributes_type()};
     }
 }
 

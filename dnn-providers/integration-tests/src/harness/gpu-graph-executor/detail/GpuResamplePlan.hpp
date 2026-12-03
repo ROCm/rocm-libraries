@@ -10,10 +10,9 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/FlatbufferTypeHelpers.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_plugin_sdk/RuntimePassByValue.hpp>
-#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ResampleFwdPlan.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
+#include <hipdnn_test_sdk/utilities/reference_rules/ResampleRules.hpp>
 #include <optional>
 
 #include "IGpuGraphNodePlanBuilder.hpp"
@@ -40,7 +39,9 @@ struct GpuResampleParams
         const std::vector<int64_t>& window,
         const hipdnn_flatbuffers_sdk::data_objects::ResampleMode resampleMode,
         const hipdnn_flatbuffers_sdk::data_objects::PaddingMode paddingMode,
-        const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* indexAttributes = nullptr)
+        const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* indexAttributes = nullptr,
+        const hipdnn_flatbuffers_sdk::data_objects::DataType computeDataType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
         : inputTensor(hipdnn_test_sdk::detail::unpackTensorAttributes(inputAttributes))
         , outputTensor(hipdnn_test_sdk::detail::unpackTensorAttributes(outputAttributes))
         , prePadding(prePadding)
@@ -53,6 +54,7 @@ struct GpuResampleParams
                           ? std::make_optional(
                                 hipdnn_test_sdk::detail::unpackTensorAttributes(*indexAttributes))
                           : std::nullopt)
+        , computeType(computeDataType)
     {
     }
 
@@ -67,12 +69,16 @@ struct GpuResampleParams
     hipdnn_flatbuffers_sdk::data_objects::PaddingMode paddingMode
         = hipdnn_flatbuffers_sdk::data_objects::PaddingMode::PADDING_NOT_SET;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> indexTensor;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
 
 using GpuResampleFwdParams = GpuResampleParams;
 using GpuResampleBwdParams = GpuResampleParams;
 
-template <typename XDataType, typename YDataType, typename ComputeDataType, typename IndexDataType>
+// The tensor data types are read at run time and passed to HipRTC as kernel defines; the
+// kernel for a type combination is compiled the first time it is launched. The index tensor,
+// when present, is INT32.
 class GpuResampleFwdPlan : public IGpuGraphNodePlanExecutor
 {
 public:
@@ -83,33 +89,32 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        hipdnn_gpu_ref::ShallowGpuTensor<XDataType> xTensor(variantPack.at(_params.inputTensor.uid),
-                                                            _params.inputTensor.dims,
-                                                            _params.inputTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<YDataType> yTensor(
-            variantPack.at(_params.outputTensor.uid),
-            _params.outputTensor.dims,
-            _params.outputTensor.strides);
-
-        std::optional<hipdnn_gpu_ref::ShallowGpuTensor<IndexDataType>> indexTensor;
+        std::optional<hipdnn_gpu_ref::GpuFpReferenceResample::IndexOperand> index;
         if(_params.indexTensor.has_value())
         {
-            indexTensor.emplace(variantPack.at(_params.indexTensor->uid),
-                                _params.indexTensor->dims,
-                                _params.indexTensor->strides);
+            index.emplace(hipdnn_gpu_ref::GpuFpReferenceResample::IndexOperand{
+                variantPack.at(_params.indexTensor->uid),
+                _params.indexTensor->dims,
+                _params.indexTensor->strides});
         }
 
-        hipdnn_gpu_ref::GpuFpReferenceResample::
-            forward<XDataType, YDataType, ComputeDataType, IndexDataType>(
-                xTensor,
-                yTensor,
-                _params.prePadding,
-                _params.postPadding,
-                _params.stride,
-                _params.window,
-                _params.resampleMode,
-                _params.paddingMode,
-                indexTensor.has_value() ? &indexTensor.value() : nullptr);
+        hipdnn_gpu_ref::GpuFpReferenceResample::forward(_params.inputTensor.data_type,
+                                                        _params.outputTensor.data_type,
+                                                        _params.computeType,
+                                                        variantPack.at(_params.inputTensor.uid),
+                                                        _params.inputTensor.dims,
+                                                        _params.inputTensor.strides,
+                                                        variantPack.at(_params.outputTensor.uid),
+                                                        _params.outputTensor.dims,
+                                                        _params.outputTensor.strides,
+                                                        _params.prePadding,
+                                                        _params.postPadding,
+                                                        _params.stride,
+                                                        _params.window,
+                                                        _params.resampleMode,
+                                                        _params.paddingMode,
+                                                        index.has_value() ? &index.value()
+                                                                          : nullptr);
     }
 
     const GpuResampleParams& params() const
@@ -121,10 +126,6 @@ private:
     GpuResampleFwdParams _params;
 };
 
-template <typename DyDataType,
-          typename DxDataType,
-          typename ComputeDataType,
-          typename IndexDataType>
 class GpuResampleBwdPlan : public IGpuGraphNodePlanExecutor
 {
 public:
@@ -135,34 +136,32 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        hipdnn_gpu_ref::ShallowGpuTensor<DyDataType> dyTensor(
-            variantPack.at(_params.inputTensor.uid),
-            _params.inputTensor.dims,
-            _params.inputTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<DxDataType> dxTensor(
-            variantPack.at(_params.outputTensor.uid),
-            _params.outputTensor.dims,
-            _params.outputTensor.strides);
-
-        std::optional<hipdnn_gpu_ref::ShallowGpuTensor<IndexDataType>> indexTensor;
+        std::optional<hipdnn_gpu_ref::GpuFpReferenceResample::IndexOperand> index;
         if(_params.indexTensor.has_value())
         {
-            indexTensor.emplace(variantPack.at(_params.indexTensor->uid),
-                                _params.indexTensor->dims,
-                                _params.indexTensor->strides);
+            index.emplace(hipdnn_gpu_ref::GpuFpReferenceResample::IndexOperand{
+                variantPack.at(_params.indexTensor->uid),
+                _params.indexTensor->dims,
+                _params.indexTensor->strides});
         }
 
-        hipdnn_gpu_ref::GpuFpReferenceResample::
-            backward<DyDataType, DxDataType, ComputeDataType, IndexDataType>(
-                dyTensor,
-                dxTensor,
-                _params.prePadding,
-                _params.postPadding,
-                _params.stride,
-                _params.window,
-                _params.resampleMode,
-                _params.paddingMode,
-                indexTensor.has_value() ? &indexTensor.value() : nullptr);
+        hipdnn_gpu_ref::GpuFpReferenceResample::backward(_params.inputTensor.data_type,
+                                                         _params.outputTensor.data_type,
+                                                         _params.computeType,
+                                                         variantPack.at(_params.inputTensor.uid),
+                                                         _params.inputTensor.dims,
+                                                         _params.inputTensor.strides,
+                                                         variantPack.at(_params.outputTensor.uid),
+                                                         _params.outputTensor.dims,
+                                                         _params.outputTensor.strides,
+                                                         _params.prePadding,
+                                                         _params.postPadding,
+                                                         _params.stride,
+                                                         _params.window,
+                                                         _params.resampleMode,
+                                                         _params.paddingMode,
+                                                         index.has_value() ? &index.value()
+                                                                           : nullptr);
     }
 
     const GpuResampleParams& params() const
@@ -178,31 +177,15 @@ private:
 // GPU resample forward and backward plan builders
 // ==========================================================================
 
-using hipdnn_test_sdk::detail::ResampleIndexNative;
-
-template <hipdnn_flatbuffers_sdk::data_objects::DataType XDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType YDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ComputeDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType IndexDataTypeEnum>
 class GpuResampleFwdPlanBuilder : public IGpuGraphNodePlanBuilder
 {
 public:
-    using XDataType = hipdnn_test_sdk::utilities::DataTypeToNative<XDataTypeEnum>;
-    using YDataType = hipdnn_test_sdk::utilities::DataTypeToNative<YDataTypeEnum>;
-    using ComputeDataType = hipdnn_test_sdk::utilities::DataTypeToNative<ComputeDataTypeEnum>;
-    using IndexDataType = typename ResampleIndexNative<IndexDataTypeEnum>::type;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap) const override
     {
-        if(node.compute_data_type() != ComputeDataTypeEnum)
-        {
-            return false;
-        }
-
         const auto* nodeAttributes = node.attributes_as_ResampleFwdAttributes();
         if(nodeAttributes == nullptr)
         {
@@ -228,44 +211,32 @@ public:
 
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->x_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->y_tensor_uid());
-
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->x_tensor_uid(), XDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->y_tensor_uid(), YDataTypeEnum);
-
-        if constexpr(IndexDataTypeEnum == hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET)
+        if(nodeAttributes->index_tensor_uid().has_value())
         {
-            if(nodeAttributes->index_tensor_uid().has_value())
-            {
-                return false;
-            }
-        }
-        else
-        {
-            if(!nodeAttributes->index_tensor_uid().has_value())
-            {
-                return false;
-            }
-            if(resampleMode != hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL)
-            {
-                return false;
-            }
             CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->index_tensor_uid().value());
-            CHECK_TENSOR_TYPE(
-                tensorMap, nodeAttributes->index_tensor_uid().value(), IndexDataTypeEnum);
+        }
+
+        if(!hipdnn_test_sdk::utilities::reference_rules::acceptsResampleFwd(
+               hipdnn_test_sdk::utilities::reference_rules::resampleFwdDataTypes(node, tensorMap)))
+        {
+            return false;
+        }
+
+        // Only max pooling produces an index.
+        if(nodeAttributes->index_tensor_uid().has_value()
+           && resampleMode != hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL)
+        {
+            return false;
         }
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
-        const std::vector<int64_t> operandUids = [&]() {
-            std::vector<int64_t> uids
-                = {nodeAttributes->x_tensor_uid(), nodeAttributes->y_tensor_uid()};
-
-            if constexpr(IndexDataTypeEnum != hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET)
-            {
-                uids.push_back(nodeAttributes->index_tensor_uid().value());
-            }
-            return uids;
-        }();
+        std::vector<int64_t> operandUids
+            = {nodeAttributes->x_tensor_uid(), nodeAttributes->y_tensor_uid()};
+        if(nodeAttributes->index_tensor_uid().has_value())
+        {
+            operandUids.push_back(nodeAttributes->index_tensor_uid().value());
+        }
 
         // Reject if any operand is runtime pass-by-value. This plan has no scalar
         // operands, but check anyway so the guard holds if the schema ever adds one.
@@ -298,37 +269,22 @@ public:
             nodeAttributes->padding_mode(),
             nodeAttributes->index_tensor_uid().has_value()
                 ? tensorMap.at(nodeAttributes->index_tensor_uid().value())
-                : nullptr);
+                : nullptr,
+            node.compute_data_type());
 
-        return std::make_unique<
-            GpuResampleFwdPlan<XDataType, YDataType, ComputeDataType, IndexDataType>>(
-            std::move(params));
+        return std::make_unique<GpuResampleFwdPlan>(std::move(params));
     }
 };
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType DyDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType DxDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ComputeDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType IndexDataTypeEnum>
 class GpuResampleBwdPlanBuilder : public IGpuGraphNodePlanBuilder
 {
 public:
-    using DyDataType = hipdnn_test_sdk::utilities::DataTypeToNative<DyDataTypeEnum>;
-    using DxDataType = hipdnn_test_sdk::utilities::DataTypeToNative<DxDataTypeEnum>;
-    using ComputeDataType = hipdnn_test_sdk::utilities::DataTypeToNative<ComputeDataTypeEnum>;
-    using IndexDataType = typename ResampleIndexNative<IndexDataTypeEnum>::type;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap) const override
     {
-        if(node.compute_data_type() != ComputeDataTypeEnum)
-        {
-            return false;
-        }
-
         const auto* nodeAttributes = node.attributes_as_ResampleBwdAttributes();
         if(nodeAttributes == nullptr)
         {
@@ -354,49 +310,33 @@ public:
 
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->dy_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->dx_tensor_uid());
-
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dy_tensor_uid(), DyDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dx_tensor_uid(), DxDataTypeEnum);
-
-        if constexpr(IndexDataTypeEnum == hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET)
+        if(nodeAttributes->index_tensor_uid().has_value())
         {
-            if(nodeAttributes->index_tensor_uid().has_value())
-            {
-                return false;
-            }
-
-            if(resampleMode == hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL)
-            {
-                return false;
-            }
-        }
-        else
-        {
-            if(!nodeAttributes->index_tensor_uid().has_value())
-            {
-                return false;
-            }
-            if(resampleMode != hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL)
-            {
-                return false;
-            }
             CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->index_tensor_uid().value());
-            CHECK_TENSOR_TYPE(
-                tensorMap, nodeAttributes->index_tensor_uid().value(), IndexDataTypeEnum);
+        }
+
+        if(!hipdnn_test_sdk::utilities::reference_rules::acceptsResampleBwd(
+               hipdnn_test_sdk::utilities::reference_rules::resampleBwdDataTypes(node, tensorMap)))
+        {
+            return false;
+        }
+
+        // Max pooling needs the index the forward pass wrote; average pooling takes none.
+        const bool isMaxPool
+            = resampleMode == hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL;
+        if(isMaxPool != nodeAttributes->index_tensor_uid().has_value())
+        {
+            return false;
         }
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
-        const std::vector<int64_t> operandUids = [&]() {
-            std::vector<int64_t> uids
-                = {nodeAttributes->dy_tensor_uid(), nodeAttributes->dx_tensor_uid()};
-
-            if constexpr(IndexDataTypeEnum != hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET)
-            {
-                uids.push_back(nodeAttributes->index_tensor_uid().value());
-            }
-            return uids;
-        }();
+        std::vector<int64_t> operandUids
+            = {nodeAttributes->dy_tensor_uid(), nodeAttributes->dx_tensor_uid()};
+        if(nodeAttributes->index_tensor_uid().has_value())
+        {
+            operandUids.push_back(nodeAttributes->index_tensor_uid().value());
+        }
 
         // Reject if any operand is runtime pass-by-value. This plan has no scalar
         // operands, but check anyway so the guard holds if the schema ever adds one.
@@ -429,11 +369,10 @@ public:
             nodeAttributes->padding_mode(),
             nodeAttributes->index_tensor_uid().has_value()
                 ? tensorMap.at(nodeAttributes->index_tensor_uid().value())
-                : nullptr);
+                : nullptr,
+            node.compute_data_type());
 
-        return std::make_unique<
-            GpuResampleBwdPlan<DyDataType, DxDataType, ComputeDataType, IndexDataType>>(
-            std::move(params));
+        return std::make_unique<GpuResampleBwdPlan>(std::move(params));
     }
 };
 

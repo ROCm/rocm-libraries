@@ -13,6 +13,21 @@
 
 using namespace gpu_ref;
 
+// 1 / sqrt(variance + epsilon). In float, half and bfloat16 compute this is the float rsqrtf,
+// as it always was; in double compute the double rsqrt, so the statistic keeps its precision.
+template <typename T>
+__device__ inline auto layernormRsqrt(T variance, double epsilon)
+{
+    if constexpr(__is_same(T, double))
+    {
+        return rsqrt(variance + epsilon);
+    }
+    else
+    {
+        return rsqrtf(variance + epsilon);
+    }
+}
+
 extern "C" __global__ void LayernormFwdRef(LayernormFwdArgs args)
 {
     auto* x = static_cast<const X_TYPE*>(args.x);
@@ -70,7 +85,7 @@ extern "C" __global__ void LayernormFwdRef(LayernormFwdArgs args)
     }
     pmean = ltmp1[0];
     auto pvar = ltmp2[0] / ltmp3[0];
-    auto prstd = rsqrtf(pvar + epsilon);
+    auto prstd = layernormRsqrt(pvar, epsilon);
 
     if(lid == 0)
     {

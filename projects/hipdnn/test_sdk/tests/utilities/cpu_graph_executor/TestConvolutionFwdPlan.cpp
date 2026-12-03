@@ -62,7 +62,7 @@ TEST_F(TestConvolutionFwdPlan, ExecutePlan)
     params.prePadding = padding;
     params.postPadding = padding;
 
-    ConvolutionFwdPlan<float, float, float, float> patient(std::move(params));
+    ConvolutionFwdPlan patient(std::move(params));
 
     std::unordered_map<int64_t, void*> variantPack;
     variantPack[1] = planTensorBundle.xTensor.memory().hostData();
@@ -102,16 +102,11 @@ TEST(TestConvolutionFwdPlanBuilder, PlanConstruction)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const ConvolutionFwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT>
-        patient;
+    const ConvolutionFwdPlanBuilder patient;
 
     const auto builtPlan = patient.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
-    const bool result
-        = dynamic_cast<ConvolutionFwdPlan<float, float, float, float>*>(builtPlan.get()) != nullptr;
+    const bool result = dynamic_cast<ConvolutionFwdPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -132,20 +127,11 @@ TEST(TestConvolutionFwdPlanBuilder, IsApplicable)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const ConvolutionFwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT>
-        floatPlanBuilder;
+    const ConvolutionFwdPlanBuilder patient;
 
-    EXPECT_TRUE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+    EXPECT_TRUE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
     auto tensorMapCopy = graphWrap.getTensorMap();
     tensorMapCopy.erase(2);
-    const ConvolutionFwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::HALF,
-                                    DataType::FLOAT>
-        badTypesPlanBuilder;
-    EXPECT_FALSE(badTypesPlanBuilder.isApplicable(graphWrap.getNode(0), tensorMapCopy));
+    EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), tensorMapCopy));
 }

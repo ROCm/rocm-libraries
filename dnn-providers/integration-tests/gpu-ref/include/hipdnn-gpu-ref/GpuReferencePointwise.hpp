@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -150,6 +151,69 @@ public:
         executeTernaryOperation<OutputType, Input0Type, Input1Type, MaskType>(
             operation, output, input0, input1, mask);
     }
+
+    // Raw device pointers with run-time data types: the graph executor's path. The kernel for a
+    // type combination is compiled by HipRTC the first time it is launched and cached after that;
+    // a compile failure throws. The template overloads above are the same kernels with the types
+    // fixed at compile time. Which type combinations a mode accepts is decided by the shared
+    // pointwise rule (hipdnn_test_sdk reference_rules/PointwiseRules.hpp), not here.
+
+    // Unary. The compute type is passed to the kernel as -DCOMPUTE_TYPE.
+    static void computeUnary(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType inputType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                             const void* inputPtr,
+                             const std::vector<int64_t>& inputDims,
+                             const std::vector<int64_t>& inputStrides,
+                             void* outputPtr,
+                             const std::vector<int64_t>& outputDims,
+                             const std::vector<int64_t>& outputStrides,
+                             float lowerClip = 0.f,
+                             float upperClip = std::numeric_limits<float>::max(),
+                             float lowerSlope = 0.f,
+                             float swishBeta = 1.f,
+                             float eluAlpha = 1.f,
+                             float softplusBeta = 1.f);
+
+    // Binary. The compute type is passed to the kernel as -DCOMPUTE_TYPE.
+    static void computeBinary(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
+                              hipdnn_flatbuffers_sdk::data_objects::DataType input0Type,
+                              hipdnn_flatbuffers_sdk::data_objects::DataType input1Type,
+                              hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                              hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                              const void* input0Ptr,
+                              const std::vector<int64_t>& input0Dims,
+                              const std::vector<int64_t>& input0Strides,
+                              const void* input1Ptr,
+                              const std::vector<int64_t>& input1Dims,
+                              const std::vector<int64_t>& input1Strides,
+                              void* outputPtr,
+                              const std::vector<int64_t>& outputDims,
+                              const std::vector<int64_t>& outputStrides,
+                              float lowerClip = 0.f,
+                              float upperClip = std::numeric_limits<float>::max(),
+                              float lowerSlope = 0.f);
+
+    // Ternary: only BINARY_SELECT, output = mask ? input0 : input1. Selection does not compute,
+    // so the kernel gets a placeholder compute type.
+    static void computeTernary(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
+                               hipdnn_flatbuffers_sdk::data_objects::DataType input0Type,
+                               hipdnn_flatbuffers_sdk::data_objects::DataType input1Type,
+                               hipdnn_flatbuffers_sdk::data_objects::DataType maskType,
+                               hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                               const void* input0Ptr,
+                               const std::vector<int64_t>& input0Dims,
+                               const std::vector<int64_t>& input0Strides,
+                               const void* input1Ptr,
+                               const std::vector<int64_t>& input1Dims,
+                               const std::vector<int64_t>& input1Strides,
+                               const void* maskPtr,
+                               const std::vector<int64_t>& maskDims,
+                               const std::vector<int64_t>& maskStrides,
+                               void* outputPtr,
+                               const std::vector<int64_t>& outputDims,
+                               const std::vector<int64_t>& outputStrides);
 
 private:
     template <typename OutputType, typename Input0Type, typename Input1Type, typename MaskType>
@@ -310,8 +374,8 @@ private:
                                             || std::is_same_v<T, hipdnn_data_sdk::types::bfloat16>;
 
     // Binary operands and outputs may also be int32 or bool (CMP_GT takes int32 operands and
-    // produces bool, as on the CPU). This only checks the types: which modes accept them is decided
-    // by the plan builders and the signature key.
+    // produces bool, as on the CPU). This only checks the types: which modes and type
+    // combinations are accepted is decided by the shared pointwise rule and the plan builder.
     template <class T>
     static constexpr bool IS_SUPPORTED_DATA_TYPE
         = IS_FP_DATA_TYPE<T> || std::is_same_v<T, int32_t> || std::is_same_v<T, bool>;
