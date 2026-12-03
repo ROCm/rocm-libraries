@@ -8,11 +8,8 @@ add_executable(hostnumerics-layout-assignment-test layout_assignment_test.cpp)
 target_link_libraries(hostnumerics-layout-assignment-test PRIVATE roc::hostnumerics-core)
 add_test(NAME hostnumerics-layout-assignment-test COMMAND hostnumerics-layout-assignment-test)
 
-add_executable(hostnumerics-core-tests core_test.cpp expected_test.cpp
-    integer_conversion_test.cpp scalar_storage_test.cpp reshape_permutation_test.cpp
-    result_integration_test.cpp layout_test.cpp tensor_basics_test.cpp
-    tensor_conversion_test.cpp tensor_core_test.cpp tensor_encoded_copy_test.cpp
-    tensor_layout_storage_test.cpp tensor_storage_test.cpp tensor_transformations_test.cpp)
+include(CoreTestSources.cmake)
+add_executable(hostnumerics-core-tests ${hostnumerics_core_test_sources})
 target_link_libraries(hostnumerics-core-tests PRIVATE roc::hostnumerics-core GTest::gtest_main)
 gtest_discover_tests(
     hostnumerics-core-tests
