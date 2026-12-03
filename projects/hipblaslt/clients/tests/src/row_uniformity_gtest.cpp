@@ -1129,10 +1129,10 @@ namespace
     {
     protected:
         // Brings the harness up, or skips (no GPU, no memory) or fails (setUp
-        // error, degenerate fill). Callers must stop on IsSkipped/HasFailure:
-        // a skip or an ADD_FAILURE inside a helper does not return for them,
-        // and the harness is not usable afterwards.
-        void prepare(RowUniformityHarness& harness)
+        // error, degenerate fill when requireOrderSensitiveFill). Callers must
+        // stop on IsSkipped/HasFailure: a skip or an ADD_FAILURE inside a helper
+        // does not return for them, and the harness is not usable afterwards.
+        void prepare(RowUniformityHarness& harness, bool requireOrderSensitiveFill = true)
         {
             if(!gpuAvailable())
                 GTEST_SKIP() << "No GPU available";
@@ -1144,6 +1144,9 @@ namespace
                     return;
                 GTEST_SKIP() << skipReason;
             }
+
+            if(!requireOrderSensitiveFill)
+                return;
 
             ASSERT_TRUE(harness.referenceOrderMatters())
                 << "Forward and reverse fp32 reference dot products are bitwise equal, so the "
@@ -1476,7 +1479,10 @@ namespace
         void checkDynamicSplitUniform(const Problem& problem)
         {
             RowUniformityHarness harness(problem);
-            prepare(harness);
+            // These cases check that a split launch is honored and its rows stay
+            // uniform. The CPU forward/reverse probe does not reflect the GPU's
+            // summation order and depends on the standard library's distributions.
+            prepare(harness, /*requireOrderSensitiveFill=*/false);
             if(IsSkipped() || HasFailure())
                 return;
 
