@@ -1,0 +1,494 @@
+{
+  "version": "1.0",
+  "id": "c53ab513-4680-4ced-837e-6574ad5bf21e",
+  "name": "hipkernel:hip_conv_dgrad_bias_fma_2d_rdna",
+  "matchers": [
+    "840d2214-a3da-4274-8a3b-053193eee540"
+  ],
+  "engine": "178b8a7d-ac2c-44be-ae76-d703a9de6fc7",
+  "dispatch": "f3870dcd-a6dc-4b44-802d-b0ec7240b735",
+  "provenance": {
+    "specialization_contract": {
+      "schema_version": 1,
+      "consumers": [
+        {
+          "engine_id": "178b8a7d-ac2c-44be-ae76-d703a9de6fc7",
+          "kmd_id": "ea3c62cb-4474-41fb-988b-f66d4006d9d6",
+          "metadata_fields": [],
+          "matcher_only_fields": [
+            "kernel_family",
+            "dtype",
+            "layout",
+            "tile_n"
+          ],
+          "bindings": {},
+          "vocabulary": {}
+        }
+      ]
+    }
+  },
+  "kernelDescriptors": [
+    {
+      "version": "1.0",
+      "id": "c3d0fb54-12db-4f95-87da-a269662557de",
+      "name": "hip_conv_dgrad_bias_fma_2d_rdna.f32_nchw_tile_n32",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp",
+        "entry": "ConvDgradFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 0,
+            "TILE_N": 32,
+            "CONV_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_fma_igemm",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "tile_n": 32
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "32ae81bc-63e2-42af-a5e5-9ab771ba67ff",
+      "name": "hip_conv_dgrad_bias_fma_2d_rdna.f32_nchw_tile_n64",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp",
+        "entry": "ConvDgradFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 0,
+            "TILE_N": 64,
+            "CONV_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_fma_igemm",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "tile_n": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "08ef85b6-a92d-4a8c-ad6d-79871ce4a028",
+      "name": "hip_conv_dgrad_bias_fma_2d_rdna.f32_nchw_tile_n128",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp",
+        "entry": "ConvDgradFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 0,
+            "TILE_N": 128,
+            "CONV_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_fma_igemm",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "tile_n": 128
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "20537f86-173c-480c-8f28-4056b42647e2",
+      "name": "hip_conv_dgrad_bias_fma_2d_rdna.f32_nhwc_tile_n32",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp",
+        "entry": "ConvDgradFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 1,
+            "TILE_N": 32,
+            "CONV_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_fma_igemm",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "tile_n": 32
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "be5eebd7-9fde-449c-b86a-bd3e79626afd",
+      "name": "hip_conv_dgrad_bias_fma_2d_rdna.f32_nhwc_tile_n64",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp",
+        "entry": "ConvDgradFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 1,
+            "TILE_N": 64,
+            "CONV_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_fma_igemm",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "tile_n": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "0e842bbf-647d-4c1e-ba2b-d25038e27c72",
+      "name": "hip_conv_dgrad_bias_fma_2d_rdna.f32_nhwc_tile_n128",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp",
+        "entry": "ConvDgradFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 1,
+            "TILE_N": 128,
+            "CONV_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_fma_igemm",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "tile_n": 128
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "ada7ddd8-7093-4b48-a114-bb89e1ad54ff",
+      "name": "hip_conv_dgrad_bias_fma_2d_rdna.f16_nchw_tile_n32",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp",
+        "entry": "ConvDgradFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 0,
+            "TILE_N": 32,
+            "CONV_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_fma_igemm",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "tile_n": 32
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "254f7c25-050e-4867-9c5b-5ed850c775bb",
+      "name": "hip_conv_dgrad_bias_fma_2d_rdna.f16_nchw_tile_n64",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp",
+        "entry": "ConvDgradFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 0,
+            "TILE_N": 64,
+            "CONV_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_fma_igemm",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "tile_n": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "e4fdb15f-94b0-478e-8a6c-e04e4f56decb",
+      "name": "hip_conv_dgrad_bias_fma_2d_rdna.f16_nchw_tile_n128",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp",
+        "entry": "ConvDgradFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 0,
+            "TILE_N": 128,
+            "CONV_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_fma_igemm",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "tile_n": 128
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "20f2375e-ebed-4fb3-b043-34104fe0faa7",
+      "name": "hip_conv_dgrad_bias_fma_2d_rdna.f16_nhwc_tile_n32",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp",
+        "entry": "ConvDgradFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 1,
+            "TILE_N": 32,
+            "CONV_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_fma_igemm",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "tile_n": 32
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "d39dd597-2521-4a76-ad92-44c1e9eac962",
+      "name": "hip_conv_dgrad_bias_fma_2d_rdna.f16_nhwc_tile_n64",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp",
+        "entry": "ConvDgradFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 1,
+            "TILE_N": 64,
+            "CONV_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_fma_igemm",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "tile_n": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "e5e9b675-03e2-4be0-8a25-27b31ddf6c12",
+      "name": "hip_conv_dgrad_bias_fma_2d_rdna.f16_nhwc_tile_n128",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp",
+        "entry": "ConvDgradFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 1,
+            "TILE_N": 128,
+            "CONV_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_fma_igemm",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "tile_n": 128
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "6654efad-f9f3-414b-a90b-fba2845a7906",
+      "name": "hip_conv_dgrad_bias_fma_2d_rdna.bf16_nchw_tile_n32",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp",
+        "entry": "ConvDgradFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 0,
+            "TILE_N": 32,
+            "CONV_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_fma_igemm",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "tile_n": 32
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "a7074c23-d270-4905-9847-cbd508980329",
+      "name": "hip_conv_dgrad_bias_fma_2d_rdna.bf16_nchw_tile_n64",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp",
+        "entry": "ConvDgradFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 0,
+            "TILE_N": 64,
+            "CONV_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_fma_igemm",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "tile_n": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "9349eba9-b895-4d44-8b27-1914a635f4d2",
+      "name": "hip_conv_dgrad_bias_fma_2d_rdna.bf16_nchw_tile_n128",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp",
+        "entry": "ConvDgradFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 0,
+            "TILE_N": 128,
+            "CONV_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_fma_igemm",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "tile_n": 128
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "d79c1b55-ad94-4de0-af43-4f8b99b07697",
+      "name": "hip_conv_dgrad_bias_fma_2d_rdna.bf16_nhwc_tile_n32",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp",
+        "entry": "ConvDgradFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 1,
+            "TILE_N": 32,
+            "CONV_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_fma_igemm",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "tile_n": 32
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "368b9f6e-8e5b-41d6-9c6d-87681c4a95ba",
+      "name": "hip_conv_dgrad_bias_fma_2d_rdna.bf16_nhwc_tile_n64",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp",
+        "entry": "ConvDgradFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 1,
+            "TILE_N": 64,
+            "CONV_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_fma_igemm",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "tile_n": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "88970128-ac31-4267-95e6-44d389323bcd",
+      "name": "hip_conv_dgrad_bias_fma_2d_rdna.bf16_nhwc_tile_n128",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp",
+        "entry": "ConvDgradFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 1,
+            "TILE_N": 128,
+            "CONV_HAS_BIAS": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "dgrad_fma_igemm",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "tile_n": 128
+      },
+      "priority": 0
+    }
+  ],
+  "arch": [
+    "gfx1100",
+    "gfx1101",
+    "gfx1102",
+    "gfx1103",
+    "gfx1150",
+    "gfx1151",
+    "gfx1152",
+    "gfx1153",
+    "gfx1200",
+    "gfx1201"
+  ]
+}
