@@ -359,6 +359,8 @@ inline std::optional<ck_tile::index_t> get_head_group_size(ck_tile::index_t nhea
         else if(is_gfx120)
             max_rows =
                 std::max(max_rows, static_cast<ck_tile::index_t>(16 * kMiB / qo_bytes_per_row));
+        // Batch is left out of this check because no measured input was faster with it included.
+        // Ragged batches lose the most, since only the maximum lengths are known here.
         if(cache_bytes <= target_llc_bytes ||
            (gqa_ratio > 1 && seqlen_q <= max_rows / batch / group))
             return std::nullopt;
