@@ -225,21 +225,21 @@ std::shared_ptr<Graph> buildGraph(const BiasActCase& biasActCase,
     std::vector<int64_t> bDims(biasActCase.in.size() + 2, 1);
     bDims[1] = biasActCase.k;
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(X_UID)
         .set_name("X")
         .set_dim(xDims)
         .set_stride(packedStrides(xDims, biasActCase.channelsLast))
         .set_data_type(biasActCase.dtype);
 
-    auto w = std::make_shared<TensorAttributes>();
+    const auto w = std::make_shared<TensorAttributes>();
     w->set_uid(W_UID)
         .set_name("W")
         .set_dim(wDims)
         .set_stride(packedStrides(wDims, biasActCase.channelsLast))
         .set_data_type(biasActCase.dtype);
 
-    auto b = std::make_shared<TensorAttributes>();
+    const auto b = std::make_shared<TensorAttributes>();
     b->set_uid(B_UID)
         .set_name("B")
         .set_dim(bDims)
@@ -253,7 +253,7 @@ std::shared_ptr<Graph> buildGraph(const BiasActCase& biasActCase,
         .set_stride(biasActCase.stride)
         .set_dilation(biasActCase.dilation)
         .set_convolution_mode(ConvolutionMode::CROSS_CORRELATION);
-    auto convOut = graph->conv_fprop(x, w, convAttrs);
+    const auto convOut = graph->conv_fprop(x, w, convAttrs);
     if(biasActCase.dataDtypeIntermediates)
     {
         convOut->set_data_type(biasActCase.dtype);
@@ -273,8 +273,9 @@ std::shared_ptr<Graph> buildGraph(const BiasActCase& biasActCase,
             sum->set_data_type(biasActCase.dtype);
         }
     }
-    auto y = withActivation ? graph->pointwise(sum, activationAttributes(biasActCase.activation))
-                            : sum;
+    const auto y = withActivation
+                       ? graph->pointwise(sum, activationAttributes(biasActCase.activation))
+                       : sum;
     y->set_uid(Y_UID).set_name("Y").set_output(true).set_data_type(biasActCase.dtype);
     const auto yDims = outputDims(biasActCase);
     // infer_properties_node() derives channels-first strides; pin y to the case layout.
@@ -455,7 +456,7 @@ TEST_P(IntegrationGpuHipConvFwdBiasActFmaIgemmRdna, MatchesTheCpuReference)
 {
     const auto& biasActCase = GetParam();
     std::shared_ptr<TensorAttributes> y;
-    auto graph = buildGraph(biasActCase, &y);
+    const auto graph = buildGraph(biasActCase, &y);
     graph->set_preferred_engine_id_ext(engineId());
 
     auto result = graph->build_operation_graph(_handle);
@@ -642,7 +643,7 @@ TEST_P(IntegrationGpuHipConvFwdBiasActFmaIgemmRdna, SavedPlanReproducesTheOutput
         std::vector<uint8_t> bytes;
         std::vector<uint8_t> expected;
         {
-            auto graph = buildGraph(biasActCase);
+            const auto graph = buildGraph(biasActCase);
             graph->set_preferred_engine_id_ext(engineId());
             auto result = graph->build(_handle);
             ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
