@@ -23,6 +23,20 @@ option(JITKC_BUILD_KERNEL_TREES "Also build and test the kernel trees kernels/ a
 if(NOT TARGET nlohmann_json::nlohmann_json)
   # The ROCm / TheRock SDK ships nlohmann_json; look there as well as the usual places.
   find_package(nlohmann_json QUIET HINTS ${ROCM_PATH} ${ROCM_PATH}/share/cmake/nlohmann_json)
+  # The Windows SDK's package (wheel and tarball) lists a debugger visualizer, nlohmann_json.natvis, that it does
+  # not ship, and generation fails on the missing source: keep only the interface sources that exist.
+  if(TARGET nlohmann_json::nlohmann_json)
+    get_target_property(_jitkc_json_sources nlohmann_json::nlohmann_json INTERFACE_SOURCES)
+    if(_jitkc_json_sources)
+      set(_jitkc_json_kept)
+      foreach(_s IN LISTS _jitkc_json_sources)
+        if(_s MATCHES "\\$<" OR EXISTS "${_s}")
+          list(APPEND _jitkc_json_kept "${_s}")
+        endif()
+      endforeach()
+      set_target_properties(nlohmann_json::nlohmann_json PROPERTIES INTERFACE_SOURCES "${_jitkc_json_kept}")
+    endif()
+  endif()
 endif()
 if(NOT TARGET nlohmann_json::nlohmann_json)
   set(JITKC_NLOHMANN_INCLUDE_DIR "" CACHE PATH "Directory containing nlohmann/json.hpp")
