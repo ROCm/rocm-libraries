@@ -477,9 +477,9 @@ just not here.
 
 > **Note:** The measurements above were captured using `hipcc`. New work
 > should call `amdclang++` directly (`compile_kernel_via_hip` now invokes
-> `amdclang++ --offload-device-only -x hip` instead of `hipcc --genco`).
-> The two produce identical code objects — `hipcc` is a wrapper around
-> `amdclang++` — so these numbers remain valid.
+> `amdclang++ --offload-device-only -x hip -O3` instead of `hipcc --genco`).
+> `hipcc` is a thin wrapper around `amdclang++`, so the numbers should be
+> representative; re-run on your hardware to confirm.
 
 ### Step 11 — final side-by-side (`11_final_compare.py`)
 
