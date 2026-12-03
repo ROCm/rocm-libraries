@@ -11,6 +11,8 @@ import copy
 import math
 from typing import List, Tuple, Optional
 from rocisa.code import Label, Module, TextBlock
+from rocisa.instruction import SAddCU32, SSubBU32, SCSelectB32, SCSelectB64, \
+    SCBranchSCC0, SCBranchSCC1
 from rocisa.instruction import SWaitCnt, SBarrier, MFMAInstruction, MXMFMAInstruction, \
     LocalReadInstruction, LocalWriteInstruction, GlobalReadInstruction, GlobalWriteInstruction, \
     CommonInstruction, SMemLoadInstruction, SNop, VXorB32
@@ -1173,7 +1175,6 @@ def _readsSpans(inst, spans) -> bool:
 _SCC_NEUTRAL_PREFIXES = (
     "SMov", "SWait", "SBarrier", "SNop", "SSetPrio", "SCBranch", "SBranch",
     "SLoad", "SStore", "SEndpgm", "SSleep", "SSet", "SGet")
-_SCC_READERS = ("SAddCU32", "SSubBU32", "SCSelect", "SCBranchSCC")
 
 
 def _writesScc(inst) -> bool:
@@ -1182,8 +1183,14 @@ def _writesScc(inst) -> bool:
             and not name.startswith(_SCC_NEUTRAL_PREFIXES))
 
 
+def readsSccCarry(inst) -> bool:
+    """A scalar carry or conditional select: it consumes the SCC an earlier
+    scalar op produced, so the pair must not be split."""
+    return isinstance(inst, (SAddCU32, SSubBU32, SCSelectB32, SCSelectB64))
+
+
 def _readsScc(inst) -> bool:
-    return type(inst).__name__.startswith(_SCC_READERS)
+    return readsSccCarry(inst) or isinstance(inst, (SCBranchSCC0, SCBranchSCC1))
 
 
 def _isScalarAlu(inst) -> bool:
