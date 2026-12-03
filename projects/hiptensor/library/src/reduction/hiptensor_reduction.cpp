@@ -23,6 +23,7 @@
  * THE SOFTWARE.
  *
  *******************************************************************************/
+#include <algorithm>
 #include <set>
 #include <unordered_set>
 #include <vector>
@@ -37,6 +38,7 @@
 #include "hip_device.hpp"
 #include "logger.hpp"
 
+#include "reduction_epilogue.hpp"
 #include "reduction_solution.hpp"
 #include "reduction_solution_instances.hpp"
 #include "reduction_solution_registry.hpp"
@@ -49,6 +51,32 @@ using namespace ck::tensor_operation::device;
 
 namespace
 {
+    // Whether the reduction kernels serve these data types of A, C and D and compute type.
+    bool isSupportedReductionTypes(hiptensorDataType_t          typeA,
+                                   hiptensorDataType_t          typeC,
+                                   hiptensorDataType_t          typeD,
+                                   hiptensorComputeDescriptor_t typeCompute)
+    {
+        const hiptensor::Hash            hashGenerator;
+        const std::unordered_set<size_t> supportedTypes = {
+            hashGenerator(
+                HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_16F),
+            hashGenerator(
+                HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_32F),
+            hashGenerator(
+                HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_COMPUTE_DESC_16BF),
+            hashGenerator(
+                HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_COMPUTE_DESC_32F),
+            hashGenerator(
+                HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_COMPUTE_DESC_32F),
+            hashGenerator(
+                HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_COMPUTE_DESC_64F),
+        };
+
+        return supportedTypes.find(hashGenerator(typeA, typeC, typeD, typeCompute))
+               != supportedTypes.end();
+    }
+
     hiptensorStatus_t checkReductionInputData(const hiptensorHandle_t           handle,
                                               const void*                       alpha,
                                               const void*                       A,
@@ -101,24 +129,7 @@ namespace
             return checkResult;
         }
 
-        const hiptensor::Hash            hashGenerator;
-        const std::unordered_set<size_t> supportedTypes = {
-            hashGenerator(
-                HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_16F),
-            hashGenerator(
-                HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_32F),
-            hashGenerator(
-                HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_COMPUTE_DESC_16BF),
-            hashGenerator(
-                HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_COMPUTE_DESC_32F),
-            hashGenerator(
-                HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_COMPUTE_DESC_32F),
-            hashGenerator(
-                HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_COMPUTE_DESC_64F),
-        };
-
-        if(supportedTypes.find(hashGenerator(descA->mType, descC->mType, descD->mType, typeCompute))
-           == supportedTypes.end())
+        if(!isSupportedReductionTypes(descA->mType, descC->mType, descD->mType, typeCompute))
         {
             auto errorCode = HIPTENSOR_STATUS_NOT_SUPPORTED;
             snprintf(msg,
@@ -156,6 +167,88 @@ namespace
 
         return HIPTENSOR_STATUS_SUCCESS;
     }
+
+    // The strides of `desc`, whose modes are `modes`, along the modes `outModes` of an output
+    // with extents `outLengths`. False when `desc` lacks one of the modes or has another extent
+    // along it.
+    bool stridesAlongModes(hiptensorTensorDescriptor const& desc,
+                           int32_t const*                   modes,
+                           std::vector<int32_t> const&      outModes,
+                           std::vector<std::size_t> const&  outLengths,
+                           std::vector<std::size_t>&        strides)
+    {
+        auto const rank = desc.mLengths.size();
+        strides.clear();
+        for(std::size_t i = 0; i < outModes.size(); i++)
+        {
+            auto const pos = static_cast<std::size_t>(
+                std::distance(modes, std::find(modes, modes + rank, outModes[i])));
+            if(pos == rank || i >= outLengths.size() || desc.mLengths[pos] != outLengths[i])
+            {
+                return false;
+            }
+            strides.push_back(desc.mStrides[pos]);
+        }
+        return true;
+    }
+}
+
+// Checks, when a reduction plan is created (or its workspace estimated), that the CK path can run
+// it. A reduction whose output keeps every mode of A runs on the reduction epilogue kernel, which
+// addresses outputs of at most hiptensor::kReductionEpilogueMaxRank modes.
+hiptensorStatus_t reductionKeepAllModesCheckPlan(const hiptensorOperationDescriptor_t desc,
+                                                 char const*                          apiFuncName)
+{
+    using hiptensor::Logger;
+    auto& logger = Logger::instance();
+    char  msg[256];
+
+    if(desc == nullptr || desc->mDescA == nullptr || desc->mDescC == nullptr
+       || desc->mDescD == nullptr)
+    {
+        auto errorCode = HIPTENSOR_STATUS_NOT_INITIALIZED;
+        snprintf(msg,
+                 sizeof(msg),
+                 "Initialization Error : the reduction or one of its tensors is nullptr (%s)",
+                 hiptensorGetErrorString(errorCode));
+        logger->logError(apiFuncName, msg);
+        return errorCode;
+    }
+
+    auto const rankA = desc->mDescA->mLengths.size();
+    auto const rankD = desc->mDescD->mLengths.size();
+    if(rankA != rankD)
+    {
+        return HIPTENSOR_STATUS_SUCCESS;
+    }
+
+    if(!isSupportedReductionTypes(
+           desc->mDescA->mType, desc->mDescC->mType, desc->mDescD->mType, desc->mDescCompute))
+    {
+        auto errorCode = HIPTENSOR_STATUS_NOT_SUPPORTED;
+        snprintf(msg,
+                 sizeof(msg),
+                 "The combination of data types of A, C and D and compute type is not supported "
+                 "(%s)",
+                 hiptensorGetErrorString(errorCode));
+        logger->logError(apiFuncName, msg);
+        return errorCode;
+    }
+
+    if(rankD > hiptensor::kReductionEpilogueMaxRank)
+    {
+        auto errorCode = HIPTENSOR_STATUS_NOT_SUPPORTED;
+        snprintf(msg,
+                 sizeof(msg),
+                 "A reduction whose output keeps all %zu modes of A is supported up to rank %zu "
+                 "(%s)",
+                 rankD,
+                 hiptensor::kReductionEpilogueMaxRank,
+                 hiptensorGetErrorString(errorCode));
+        logger->logError(apiFuncName, msg);
+        return errorCode;
+    }
+    return HIPTENSOR_STATUS_SUCCESS;
 }
 
 hiptensorStatus_t hiptensorReduce(const hiptensorHandle_t handle,
@@ -279,12 +372,47 @@ hiptensorStatus_t hiptensor::ckbackend::reduce(hiptensorHandle_t            hand
 
     if(descA->mLengths.size() == descD->mLengths.size())
     {
-        // Composable Kernels (CK) does not handle reductions where the input and
-        // output tensors maintain the same rank. For those scenarios, employ
-        // elementwise binary operations. hiptensorCreatePlan already set the
-        // plan's operation to HIPTENSOR_OP_ADD, so that executions sharing the
-        // plan only read it.
-        return elementwiseBinary(handle, plan, alpha, A, beta, C, D, cfg);
+        // The output keeps every mode of A, so there is nothing to reduce and opReduce does not
+        // apply: D = alpha * opA(A) + beta * opC(C), element by element, along D's modes.
+        std::vector<int32_t> const modesD(modeD, modeD + descD->mLengths.size());
+        std::vector<std::size_t>   stridesA;
+        std::vector<std::size_t>   stridesC;
+        if(!stridesAlongModes(*descA, modeA, modesD, descD->mLengths, stridesA)
+           || !stridesAlongModes(*descC, modeC, modesD, descD->mLengths, stridesC))
+        {
+            auto errorCode = HIPTENSOR_STATUS_INVALID_VALUE;
+            snprintf(msg,
+                     sizeof(msg),
+                     "Invalid Argument Error : A and C must carry every mode of D with D's "
+                     "extents (%s)",
+                     hiptensorGetErrorString(errorCode));
+            logger->logError("hiptensorReduce", msg);
+            return errorCode;
+        }
+
+        auto errorCode
+            = hiptensor::reductionEpilogue(descD->mType,
+                                           descD->mLengths,
+                                           descD->mStrides,
+                                           D,
+                                           stridesA,
+                                           A,
+                                           opA,
+                                           hiptensor::readVal<double>(alpha, typeCompute),
+                                           stridesC,
+                                           C,
+                                           opC,
+                                           hiptensor::readVal<double>(beta, typeCompute),
+                                           stream);
+        if(errorCode != HIPTENSOR_STATUS_SUCCESS)
+        {
+            snprintf(msg,
+                     sizeof(msg),
+                     "The reduction that keeps every mode of A failed (%s)",
+                     hiptensorGetErrorString(errorCode));
+            logger->logError("hiptensorReduce", msg);
+        }
+        return errorCode;
     }
 
     auto& instances = hiptensor::ReductionSolutionInstances::instance();
