@@ -29,7 +29,8 @@ namespace
 
 // Generic regression suite for runtime pass-by-value scalars in the MIOpen provider.
 // It exercises every op the MIOpen provider serves that consumes a pass-by-value scalar
-// tensor: batchnorm-inference-with-variance epsilon and batchnorm-forward-training epsilon.
+// tensor: batchnorm-inference-with-variance epsilon, batchnorm-forward-training epsilon and
+// layer-norm-forward epsilon.
 //
 // Each op is tested with the same two-part oracle. For a given scalar value the op is run
 // twice: once with the scalar baked as a compile-time constant, once delivered at execute as
@@ -38,14 +39,16 @@ namespace
 // reads the delivered scalar rather than ignoring or defaulting it. Then the op is run with
 // two materially different runtime values, which must produce DIFFERENT output -- proving the
 // delivered value actually flows through.
+// LayerNorm updates the same host scalar slot and relaunches the same runtime plan,
+// so it also detects a scalar value cached across executions.
 //
 // Momentum (the other pass-by-value scalar) is intentionally NOT covered: MIOpen's batchnorm plan
 // builder declines forward-training graphs that carry running statistics
 // (MiopenBatchnormPlanBuilder::isApplicable returns false when prev/next running mean+variance
 // and momentum are all set), so MIOpen never executes the momentum path and such a test would
 // only SKIP. Momentum runtime coverage lives in the hip-kernel provider, whose hip_mlops
-// engine does serve full-training running-stats graphs. Layernorm and rmsnorm are likewise
-// absent because MIOpen has no plans for those ops.
+// engine does serve full-training running-stats graphs. RMSNorm is likewise absent because MIOpen
+// has no plan for it.
 class IntegrationGpuPassByValue : public ::testing::Test
 {
 protected:
@@ -106,12 +109,19 @@ protected:
         return attr;
     }
 
+    struct ScalarRelaunch
+    {
+        float value;
+        std::vector<float> output;
+    };
+
     // Shared build/fill/execute/read runner. Builds `graphObj`, allocates device tensors for
     // every non-virtual tensor except the pass-by-value scalars in `runtimeHostScalars`
     // (whose uids are delivered as HOST pointers only in RUNTIME_USER mode), fills tensors
     // with fixed-seed data (tensors in `nonNegInputs` in [0.1, 1.0] so variance-like inputs
     // stay valid, everything else in [-1, 1]), executes, and returns the host copy of the
     // tensors in `outputs`, concatenated in order.
+    // A relaunch updates the sole runtime scalar in place and saves the second host copy.
     //
     // Tensors are passed as attribute handles (not uids): a graph tensor's uid is only
     // assigned during build(), so callers cannot capture uids up front -- they are read here,
@@ -122,7 +132,8 @@ protected:
         const std::vector<std::pair<std::shared_ptr<TensorAttributes>, float>>& runtimeHostScalars,
         const std::vector<std::shared_ptr<TensorAttributes>>& nonNegInputs,
         const std::vector<std::shared_ptr<TensorAttributes>>& outputs,
-        unsigned int seed)
+        unsigned int seed,
+        ScalarRelaunch* relaunch = nullptr)
     {
         auto result = graphObj.build(_handle);
         EXPECT_EQ(result.code, ErrorCode::OK) << result.err_msg;
@@ -199,29 +210,44 @@ protected:
             }
         }
 
-        result = graphObj.execute(_handle, variantPack, workspace.get());
-        EXPECT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-        if(result.code != ErrorCode::OK)
-        {
-            return {};
-        }
+        const auto executeAndRead = [&]() -> std::vector<float> {
+            const auto executeResult = graphObj.execute(_handle, variantPack, workspace.get());
+            EXPECT_EQ(executeResult.code, ErrorCode::OK) << executeResult.err_msg;
+            if(executeResult.code != ErrorCode::OK)
+            {
+                return {};
+            }
 
-        const hipError_t syncStatus = hipStreamSynchronize(_stream);
-        EXPECT_EQ(syncStatus, hipSuccess);
-        if(syncStatus != hipSuccess)
-        {
-            return {};
-        }
+            const hipError_t syncStatus = hipStreamSynchronize(_stream);
+            EXPECT_EQ(syncStatus, hipSuccess);
+            if(syncStatus != hipSuccess)
+            {
+                return {};
+            }
 
-        std::vector<float> out;
-        for(const auto& outputAttr : outputs)
+            std::vector<float> out;
+            for(const auto& outputAttr : outputs)
+            {
+                auto& tensor = bundle.tensors.at(outputAttr->get_uid());
+                tensor->markDeviceModified();
+                const auto* hostData = static_cast<const float*>(tensor->rawHostData());
+                out.insert(out.end(), hostData, hostData + tensor->elementCount());
+            }
+            return out;
+        };
+
+        auto firstOutput = executeAndRead();
+        if(relaunch != nullptr && !firstOutput.empty())
         {
-            auto& tensor = bundle.tensors.at(outputAttr->get_uid());
-            tensor->markDeviceModified();
-            const auto* hostData = static_cast<const float*>(tensor->rawHostData());
-            out.insert(out.end(), hostData, hostData + tensor->elementCount());
+            EXPECT_EQ(hostScalarStorage.size(), 1u);
+            if(hostScalarStorage.size() == 1)
+            {
+                // Mutate the bound slot only after the first output has been copied.
+                hostScalarStorage.front() = relaunch->value;
+                relaunch->output = executeAndRead();
+            }
         }
-        return out;
+        return firstOutput;
     }
 
     // --- Per-op graph builders + runners ---
@@ -308,6 +334,42 @@ protected:
             graphObj, mode, {{epsilonTensorAttr, epsilonValue}}, {}, {invVarianceTensorAttr}, SEED);
     }
 
+    std::vector<float>
+        runLayernormEpsilon(PbvMode mode, float epsilonValue, ScalarRelaunch* relaunch = nullptr)
+    {
+        constexpr unsigned int SEED = 11;
+        const std::vector<int64_t> dims = {2, 8, 4, 4};
+        const std::vector<int64_t> affineDims = {1, 8, 4, 4};
+
+        Graph graphObj;
+        graphObj.set_name("LayernormEpsilonPbv");
+        graphObj.set_intermediate_data_type(hipdnn_frontend::DataType::FLOAT)
+            .set_compute_data_type(hipdnn_frontend::DataType::FLOAT)
+            .set_io_data_type(hipdnn_frontend::DataType::FLOAT);
+
+        auto xTensorAttr = std::make_shared<TensorAttributes>(
+            makeTensorAttributes("X", dims, generateStrides(dims)));
+        auto scaleTensorAttr = std::make_shared<TensorAttributes>(
+            makeTensorAttributes("scale", affineDims, generateStrides(affineDims)));
+        auto biasTensorAttr = std::make_shared<TensorAttributes>(
+            makeTensorAttributes("bias", affineDims, generateStrides(affineDims)));
+        auto epsilonTensorAttr = makeScalarTensor("epsilon", mode, epsilonValue);
+
+        auto [y, mean, invVariance]
+            = graphObj.layernorm(xTensorAttr,
+                                 scaleTensorAttr,
+                                 biasTensorAttr,
+                                 LayernormAttributes()
+                                     .set_epsilon(epsilonTensorAttr)
+                                     .set_forward_phase(NormFwdPhase::INFERENCE)
+                                     .set_normalized_dim_count(3));
+        y->set_output(true);
+        y->set_data_type(hipdnn_frontend::DataType::FLOAT);
+
+        return buildFillExecuteRead(
+            graphObj, mode, {{epsilonTensorAttr, epsilonValue}}, {}, {y}, SEED, relaunch);
+    }
+
     // Asserts the runtime-user-supplied scalar reproduces the compile-time-constant output
     // and that two different runtime values yield different output.
     static void expectScalarFlowsThrough(const std::vector<float>& compileTime,
@@ -361,4 +423,12 @@ TEST_F(IntegrationGpuPassByValue, BatchnormTrainingEpsilon)
                              runBnTrainingEpsilon(PbvMode::RUNTIME_USER, 1e-3f),
                              runBnTrainingEpsilon(PbvMode::RUNTIME_USER, 5.0f),
                              "batchnorm-training epsilon");
+}
+
+TEST_F(IntegrationGpuPassByValue, LayernormEpsilon)
+{
+    const auto baked = runLayernormEpsilon(PbvMode::COMPILE_TIME, 1e-3f);
+    ScalarRelaunch relaunch{5.0f, {}};
+    const auto firstRuntime = runLayernormEpsilon(PbvMode::RUNTIME_USER, 1e-3f, &relaunch);
+    expectScalarFlowsThrough(baked, firstRuntime, relaunch.output, "layernorm epsilon");
 }

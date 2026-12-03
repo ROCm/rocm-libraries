@@ -79,7 +79,8 @@ INSTANTIATE_TEST_SUITE_P(BenchmarkingSmoke,
                                            OperationType::BATCHNORM_TRAINING,
                                            OperationType::BATCHNORM_INFERENCE,
                                            OperationType::BATCHNORM_INFERENCE_VARIANCE_EXT,
-                                           OperationType::BATCHNORM_BACKWARD),
+                                           OperationType::BATCHNORM_BACKWARD,
+                                           OperationType::LAYERNORM),
                          OperationTypeNameGenerator());
 
 /// CBA gets its own instantiation so the fixture override applies.
