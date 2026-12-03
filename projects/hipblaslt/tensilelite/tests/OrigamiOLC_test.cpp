@@ -165,8 +165,11 @@ TEST(OrigamiOLC, LogicAndProblemClasses)
     EXPECT_STREQ(OLC::logicClass("TensileLibrary_SS_SS_HA_Bias_SAV_UA_Type_SS_Contraction_l_Alik_"
                                 "Bljk_Cijk_Dijk_ID75a0_gfx950"),
                  "tf32");
-    EXPECT_EQ(OLC::logicClass("TensileLibrary_HH_HH_HA_Bias_SAV_UA_Type_HH_HPA_Contraction_l_"
-                             "Alik_Bljk_Cijk_Dijk_ID75a0_gfx950"),
+    EXPECT_STREQ(OLC::logicClass("TensileLibrary_HH_HH_HA_Bias_SAV_UA_Type_HH_HPA_Contraction_l_"
+                                 "Alik_Bljk_Cijk_Dijk_ID75a0_gfx950"),
+                 "fp16");
+    EXPECT_EQ(OLC::logicClass("TensileLibrary_DD_DD_HA_Bias_SAV_UA_Type_DD_HPA_Contraction_l_"
+                              "Alik_Bljk_Cijk_Dijk_ID75a0_gfx950"),
               nullptr);
     EXPECT_EQ(OLC::logicClass("TensileLiteLibrary_lazy_gfx950_Mapping"), nullptr);
 
@@ -191,6 +194,7 @@ TEST(OrigamiOLC, LogicAndProblemClasses)
     EXPECT_STREQ(OLC::problemClass(q), "fp8");
     q.setUseScaleAB("Scalar");
     EXPECT_STREQ(OLC::problemClass(q), "fp8");
+    EXPECT_STREQ(OLC::problemClass(f8(DataType::Half, DataType::Half, DataType::Half)), "fp16");
     q.setUseScaleAB("Vector");
     EXPECT_EQ(OLC::problemClass(q), nullptr);
     q.setUseScaleAB("");

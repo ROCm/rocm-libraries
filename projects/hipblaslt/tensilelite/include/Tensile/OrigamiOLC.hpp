@@ -61,10 +61,10 @@ namespace TensileLite
      * its manifest diff accepts that library (libraryManifest, checkLibrary): kernels may be
      * removed, and added when their gated structural values were seen in training. Dtype
      * classes: "bf16" (A and B BFloat16), "tf32" (A/B/C/D Float with F32XdlMathOp XFloat32,
-     * i.e. compute type f32_fast_xf32 / c_xf32_r) and "fp8" (plain F8BS: A/B Float8 with Float8
+     * i.e. compute type f32_fast_xf32 / c_xf32_r), "fp8" (plain F8BS: A/B Float8 with Float8
      * compute input, C/D BFloat16, A/B scales unset or scalar, no alpha vector, MX blocks or
-     * swizzled operands). Strict f32, every other dtype, other FP8 problems and every call the
-     * model declines keep Origami's order.
+     * swizzled operands) and, experimental, "fp16" (A and B Half). Strict f32, every other
+     * dtype, other FP8 problems and every call the model declines keep Origami's order.
      *
      * Tuned entries take precedence: Equality and Range rows are walked before the
      * PredictionMatching row (ExactLogicLibrary), their picks are returned unchanged, and the
@@ -80,11 +80,11 @@ namespace TensileLite
         /// The dtype classes a model can be loaded for.
         TENSILELITEHOST_EXPORT std::vector<std::string> const& dtypes();
 
-        /// Dtype class of the logic files named TensileLibrary_<BB|SS|F8F8>_*: "bf16", "tf32",
-        /// "fp8" or null.
+        /// Dtype class of the logic files named TensileLibrary_<BB|SS|F8F8|HH>_*: "bf16", "tf32",
+        /// "fp8", "fp16" or null.
         TENSILELITEHOST_EXPORT char const* logicClass(std::string const& logicStem);
 
-        /// Dtype class of a problem: "bf16", "tf32", "fp8" or null.
+        /// Dtype class of a problem: "bf16", "tf32", "fp8", "fp16" or null.
         TENSILELITEHOST_EXPORT char const* problemClass(ContractionProblemGemm const& problem);
 
         /**
