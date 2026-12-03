@@ -1,3 +1,4 @@
+# p13_ss: develop 2174b7c0a59 (PR 16679: derived LDS pad of the TDM-staged D tile; SourceSwap 0 + pad measured 1-4% faster than the SourceSwap 1 winner as a single-fork variant on GPU0): P13 TDM-centred round 1 (model from P22): M = 448 fits one tile (448 = 16 x 14 x 2), K = 448 (7 x 64, 3.5 x 128), lda/ldb/ldd 448 = 896 B (128 B aligned only)
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201] # not supported yet
 GlobalParameters:
@@ -10,6 +11,7 @@ GlobalParameters:
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
   RotatingBufferSize: 384
+  CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
   # DataInitTypeBias: 0
@@ -33,6 +35,7 @@ BenchmarkProblems:
   #######################################
   -
     - # ProblemType
+      # per_problem_v3: epilogue stripped: no bias / activation / scaleAlphaVec -> UseBias=0, UseScaleAlphaVec=0, Activation=False, ActivationType=none
       OperationType: GEMM
       DataType: b
       DestDataType: b
@@ -42,52 +45,41 @@ BenchmarkProblems:
       TransposeB: False
       UseBeta: True
       Batched: True
-      Activation: True
-      ActivationType: hipblaslt_all
+      Activation: False
+      ActivationType: none
       ActivationComputeDataType: s
       SupportUserArgs: True
-      UseBias: 1
-      UseScaleAlphaVec: 1
+      UseBias: 0
+      UseScaleAlphaVec: 0
     - # Problem 13/40 - Medium batch - m=448, n=6464, batch=214, k=448
       InitialSolutionParameters:
       BenchmarkCommonParameters:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
-        # a fork value / MI tile is removed only if its best kernel is >20% slower than the problem best (Nx = best kernel with that value / best overall).
-        # Removed MI tiles are kept below as commented-out lines; removed values are listed in "# pruned <Param>: ..." comments; "no kernel built" = rejected/not generated.
         - MatrixInstruction:
-          - [16, 16, 32, 1, 1, 4, 4, 1, 2]  # MT64x128
-          - [16, 16, 32, 1, 1, 4, 2, 1, 2]  # MT64x64
-          - [16, 16, 32, 1, 1, 4, 6, 1, 2]  # MT64x192
-          - [16, 16, 32, 1, 1, 4, 8, 1, 2]  # MT64x256
-          - [16, 16, 32, 1, 1, 8, 2, 1, 2]  # MT128x64
-          - [16, 16, 32, 1, 1, 7, 4, 1, 2]  # MT112x128
-          - [16, 16, 32, 1, 1, 7, 2, 1, 2]  # MT112x64
-          - [16, 16, 32, 1, 1, 7, 4, 2, 2]  # MT224x128
-          - [16, 16, 32, 1, 1, 7, 8, 2, 2]  # MT224x256
-          # - [16, 16, 32, 1, 1, 7, 7, 2, 2]  # MT224x224  pruned
-          # - [16, 16, 32, 1, 1, 15, 4, 1, 4]  # MT240x256  pruned: best kernel 2.84x of problem best
-          # - [16, 16, 32, 1, 1, 8, 8, 2, 2]  # MT256x256  pruned: best kernel 2.01x of problem best
-          # - [16, 16, 32, 1, 1, 7, 6, 2, 2]  # MT224x192  pruned
-          # - [16, 16, 32, 1, 1, 8, 7, 2, 2]  # MT256x224  pruned: best kernel 2.22x of problem best
-          # - [16, 16, 32, 1, 1, 7, 2, 1, 4]  # MT112x128  pruned
-        - PrefetchGlobalRead: [2]
+          - [16, 16, 32, 1, 1, 14, 6, 2, 2]  # MT448x192  1 M tile (100% used, store column 896 B from an aligned start), 34 N tiles; LDS fits at DU64 only  [p13_ss: 1.00x]
+          - [16, 16, 32, 1, 1, 14, 5, 2, 2]  # MT448x160  1 M tile, 41 N tiles  [p13_ss: 1.10x]
+          # - [16, 16, 32, 1, 1, 14, 4, 2, 2]  # MT448x128  1 M tile, 51 N tiles; TDM-bound  [p13_ss: 1.30x]  [pruned: best kernel 1.30x of problem best within ClusterDim 1_1, measured in p13_ss]
+          - [16, 16, 32, 1, 1, 7, 12, 4, 1]  # MT448x192  1 M tile, 4 waves along M (wave tile 7x12)  [p13_ss: 1.01x]
+          # - [16, 16, 32, 1, 1, 7, 8, 4, 1]  # MT448x128  1 M tile, 4 waves along M (wave tile 7x8)  [p13_ss: 1.32x]  [pruned: best kernel 1.32x of problem best within ClusterDim 1_1, measured in p13_ss]
+          - [16, 16, 32, 1, 1, 7, 12, 2, 2]  # MT224x384  2 M tiles (448 B store segments, 2nd not 128 B aligned); MAIDAS tile  [p13_ss: 1.12x]
+          # - [16, 16, 32, 1, 1, 7, 8, 2, 2]  # MT224x256  2 M tiles  [p13_ss: 1.47x]  [pruned: best kernel 1.47x of problem best within ClusterDim 1_1, measured in p13_ss]
+          # - [16, 16, 32, 1, 1, 14, 4, 1, 4]  # MT224x256  2 M tiles, wave tile 14x4  [p13_ss: 1.45x]  [pruned: best kernel 1.45x of problem best within ClusterDim 1_1, measured in p13_ss]
+          # - [16, 16, 32, 1, 1, 8, 8, 2, 2]  # MT256x256  2 M tiles pad 448 to 512 (87.5% used); balanced, aligned store  [p13_ss: 1.29x]  [pruned: best kernel 1.29x of problem best within ClusterDim 1_1, measured in p13_ss]
+          # - [16, 16, 32, 1, 1, 8, 6, 2, 2]  # MT256x192  87.5% used  [p13_ss: 1.43x]  [pruned: best kernel 1.43x of problem best within ClusterDim 1_1, measured in p13_ss]
+          # - [16, 16, 32, 1, 1, 4, 12, 2, 2]  # MT128x384  4 M tiles pad to 512 (87.5% used); aligned store  [p13_ss: 1.67x]  [pruned: best kernel 1.67x of problem best within ClusterDim 1_1, measured in p13_ss]
+          # - [16, 16, 32, 1, 1, 7, 4, 1, 2]  # MT112x128  2 waves; current root winner tile  [p13_ss: 1.40x]  [pruned: best kernel 1.40x of problem best within ClusterDim 1_1, measured in p13_ss]
+        - PrefetchGlobalRead: [2]  # P22: PGR1 +11%
         - PrefetchLocalRead: [1]
         - ClusterLocalRead: [0]
-        - PrefetchGL2: [0]
-        # pruned PrefetchGL2: 1
-        # pruned PrefetchGL2: 2
+        - PrefetchGL2: [0]  # P22: 1 was 2-3% slower
         - HalfPLR: [0, 2]
-        # pruned HalfPLR: 1 [best kernel 2.04x of problem best]
-        # DepthU inferred per problem from K scale.
-        # K<=32: DU32; K<=256: 32/64/128; K<=1024: 64/128; else 64/128/256
-        # (512/1024 never won in any previous run).
-        - DepthU: [32, 64]
-        # pruned DepthU: 128
+        - DepthU: [64, 128]  # K = 448: DU64 is exact (7 iterations), DU128 pads K to 512 (4 iterations)
         - WavefrontSize: [32]
         - ScheduleIterAlg: [4]
         - TransposeLDS: [-1]
-        - SourceSwap: [false, true]
+        - SourceSwap: [false, true]  # PR 16679 pads the SourceSwap 0 staging
+        - AdaptiveGemm: [0]  # required by TDMStoreInst
         - LdsBlockSizePerPadA: [-1]
         - LdsBlockSizePerPadB: [-1]
         - LdsBlockSizePerPadMetadata: [-1]
@@ -104,32 +96,29 @@ BenchmarkProblems:
         - ExpandPointerSwap: [False]
         - LDSTrInst: [True]
         - TDMInst: [3]
-        - TDMPlusLdsBuf: [0]  # triple LDS buffer is forced to 0 in Solution.py; -1/1 were no-op duplicates
-        - ScheduleGROverBarrier: [0]
-        # pruned ScheduleGROverBarrier: -1 [auto, duplicate of 0/1]
-        # pruned ScheduleGROverBarrier: 1
+        - TDMStoreInst: [True]
+        - CompactLoopStore: [False]
+        - TDMFuse: [0, 1]
+        - TDMSplit: [False]  # disabled in Solution.py
+        - TDMLoadWaveSync: [False]
+        - TDMPlusLdsBuf: [0]
+        - ScheduleGROverBarrier: [1]
         - LDSSegmentInterleave: [0]
-        # pruned LDSSegmentInterleave: 1 [best kernel 1.58x of problem best]
-        # CD candidates from the batch-aware time model (A/B multicast vs round-up cost); [1,1] always kept.
-        # NOTE: known incorrect results observed with CD2_2, CD4_4 on shapes: [224, 128, 98666, 96].
-        - ClusterDim: [[1, 1], [2, 1], [2, 2]]
-        # pruned ClusterDim: 1_4
-        # NOTE: known incorrect results observed with SK3 on shapes: [336, 144, 2108, 7776], [208, 2256, 2367, 192], [48, 720, 3028, 208].
-        - StreamK: [0]
-        # pruned StreamK: 3
-        - ActivationFuncCall: [False, True]
-        - WorkGroupMapping: [1, 8]
-        # pruned WorkGroupMapping: 16
+        - ClusterDim: [[1, 1]]
+        - TileProcessingStrategy: [None, DataParallel]  # current winner is non-persistent
+        - WorkAssignment: [StaticGrid]
+        - PrefetchAcrossPersistent: [0]  # rejected with TDMStoreInst
+        - ReuseAcrossPersistent: [0]
+        - WorkGroupMapping: [1]
         - StaggerU: [0, 32]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
-          - Exact: [448, 6464, 214, 448]
-        - BiasTypeArgs: [s]
-        - ActivationArgs:
-          - [Enum: none]
+          # per_problem_v3: ldd = ldc = 448 (M = 448), lda = ldb = 448 (K = 448) from workloads.csv
+          # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
+          - Exact: [448, 6464, 214, 448, 448, 448, 448, 448]
 
 LibraryLogic:
   ScheduleName: gfx1250
