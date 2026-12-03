@@ -7,8 +7,8 @@
 
 #ifndef _WIN32
 #include <atomic>
-#include <cstdio>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <dlfcn.h>
 #include <hip/hip_runtime.h>
