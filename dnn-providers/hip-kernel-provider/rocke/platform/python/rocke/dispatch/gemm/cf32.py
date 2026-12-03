@@ -77,6 +77,7 @@ import numbers
 from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from ...helpers.grid import HIP_GRID_YZ_MAX
 from ...helpers.split_k import num_cus as arch_num_cus
 from ...instances.common.gemm_prologue import RECIPES, Prologue, attach_prologue
 from ...instances.common.gemm_universal import (
@@ -631,10 +632,6 @@ def f32_body_for(
     return _choose(M, N, 2 * K, N, epi, arch, False, recipe)[0]
 
 
-# HIP's grid.y / grid.z limit
-_GRID_YZ_MAX = 65535
-
-
 def gemm_launch_limits(spec: UniversalGemmSpec) -> Dict[str, int]:
     """The launch limits of a body launched on extents padded to tile multiples
     (no ``pad_m`` / ``pad_n``), as hipTensor's kernel pack records them:
@@ -658,14 +655,14 @@ def gemm_launch_limits(spec: UniversalGemmSpec) -> Dict[str, int]:
             limit_c_elements=1 << 31,
             limit_tile_operand_bytes=DTL_BUFFER_NUM_RECORDS,
             limit_c_tile_elements=1 << 31,
-            limit_grid_yz=_GRID_YZ_MAX,
+            limit_grid_yz=HIP_GRID_YZ_MAX,
         )
     return dict(
         limit_operand_bytes=DTL_BUFFER_NUM_RECORDS,
         limit_c_elements=(1 << 31) - 1,
         limit_tile_operand_bytes=DTL_BUFFER_NUM_RECORDS,
         limit_c_tile_elements=1 << 31,
-        limit_grid_yz=_GRID_YZ_MAX,
+        limit_grid_yz=HIP_GRID_YZ_MAX,
     )
 
 

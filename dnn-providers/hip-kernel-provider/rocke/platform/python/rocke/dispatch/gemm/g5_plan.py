@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ...assets import require_dvc_data
+from ...helpers.split_k import ARCH_NUM_CUS
 from . import selector as _sel
 
 G5P_ON = True
@@ -57,7 +58,7 @@ G5P_SKINNY_MARGIN = 0.0
 G5P_SPLIT_COST = {0: (4.0, 2.5e-6), 2: (1.0, 1.0e-6)}
 # operand streaming ceiling of the analytic floor (bytes per us)
 G5P_TRAFFIC_BW = 9.0e6
-G5P_CUS = {"gfx942": 304}
+G5P_CUS = {"gfx942": ARCH_NUM_CUS["gfx942"]}
 # ``vp_unroll`` (D + 1 K tiles per loop iteration, no loop-carried prefetch
 # register copies): on for plans with at most this many accumulators per lane
 # (0 = never). It helps plans with few accumulators per lane and hurts above
@@ -309,7 +310,7 @@ def plan_features(
 def candidate_plans(M: int, N: int, K: int, arch: str) -> List[Tuple[float, G5Plan]]:
     """Every applicable menu plan with its analytic time, cheapest first."""
     menu = load_menu(arch)
-    cus = G5P_CUS.get(arch, 304)
+    cus = G5P_CUS.get(arch, G5P_CUS["gfx942"])
     out: List[Tuple[float, G5Plan]] = []
     if K % 8:
         return out
@@ -347,7 +348,7 @@ def rank_plans(
     if not plans:
         return []
     menu = load_menu(arch)
-    cus = G5P_CUS.get(arch, 304)
+    cus = G5P_CUS.get(arch, G5P_CUS["gfx942"])
     bf16 = _sel.model_dtype(dtype) == "bf16"
     xs = [plan_features(M, N, K, bf16, p, menu, cus) for p in plans]
     ys = model.predict(xs)
