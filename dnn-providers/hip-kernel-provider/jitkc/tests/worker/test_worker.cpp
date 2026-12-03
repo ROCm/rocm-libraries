@@ -37,6 +37,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -48,6 +49,8 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -1074,7 +1077,10 @@ int testHostDeath()
         }
         const std::string line = host.readLine();
         unsigned long long worker = 0;
-        CHECK(std::sscanf(line.c_str(), "WORKER %llu", &worker) == 1,
+        const std::string_view said(line);
+        CHECK(said.starts_with("WORKER ")
+                  && std::from_chars(said.data() + 7, said.data() + said.size(), worker).ec
+                         == std::errc{},
               "child said '%s'",
               line.c_str());
         // Let the compile get going, then kill the host the hard way.
