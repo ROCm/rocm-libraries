@@ -1832,10 +1832,18 @@ def test_separate_epilogue_guard_accepts_disjoint_scratch(offset):
     assert separateEpilogueLdsOverlap(_guard_state(offset), 1024) is None
 
 
+def test_separate_epilogue_guard_accepts_scratch_after_paired_buffers():
+    # Paired buffers do not repeat at LdsOffsetA_Blk: the scratch after them misses bank 1's unpaired range.
+    paired = {"pairedBuffers": True, "pairedUsedBytes": 20480}
+    assert separateEpilogueLdsOverlap(_guard_state(20480, LDSSegInterleaveOffsets=paired), 1024) is None
+
+
 @pytest.mark.parametrize("offset,overrides,region", [
     (12288 - 16, {}, "compute bank 0 [0, 12288)"),
     (16384 - 16, {}, "compute bank 1 [16384, 28672)"),
     (29696, dict(LdsBytesNoAmax=30208, LdsNumBytes=30464), "AmaxD reduction [30208, 30464)"),
+    (30720, dict(LDSSegInterleaveOffsets={"pairedBuffers": True, "pairedUsedBytes": 31232}),
+     "paired compute buffers [0, 31232)"),
 ])
 def test_separate_epilogue_guard_rejects_overlap(offset, overrides, region):
     assert "overlaps " + region in separateEpilogueLdsOverlap(_guard_state(offset, **overrides), 1024)
