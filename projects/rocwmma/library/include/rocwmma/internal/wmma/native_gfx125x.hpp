@@ -31,6 +31,7 @@
 
 // Native WMMA operations of the gfx1250 interface: larger K, A/B/C input
 // modifiers and operand-reuse hints. 16-bit accumulators are packed.
+// gfx1251 additionally supports the FP64 operation below.
 namespace rocwmma
 {
     namespace detail
@@ -340,6 +341,51 @@ namespace rocwmma
                 static_assert(!ROCWMMA_DEVICE_COMPILE || wmma_dependent_false_v<Dummy>,
                               "rocWMMA: the compiler does not provide "
                               "__builtin_amdgcn_wmma_f32_16x16x4_f32 for this target");
+                return DRegsT{};
+#endif
+            }
+        };
+
+        // gfx1251 adds FP64; K=2 pads to the native K=4 operation.
+        struct wmma_f64_16x16x4_f64_gfx125x
+        {
+            using Key       = wmma_key<float64_t, float64_t, float64_t, 16u, 16u, 4u>;
+            using PaddableK = wmma_k_list<2u>;
+
+            using ARegsT = VRegF64x2;
+            using BRegsT = VRegF64x2;
+            using CRegsT = AccRegF64x8;
+            using DRegsT = AccRegF64x8;
+
+            constexpr static WmmaInputNeg NegA   = WmmaInputNeg::None;
+            constexpr static WmmaInputNeg NegB   = WmmaInputNeg::None;
+            constexpr static WmmaCMod     CMod   = WmmaCMod::None;
+            constexpr static WmmaReuse    ReuseA = WmmaReuse::None;
+            constexpr static WmmaReuse    ReuseB = WmmaReuse::None;
+
+            template <typename Dummy = void>
+            ROCWMMA_DEVICE static inline auto
+                exec(ARegsT const& regsA, BRegsT const& regsB, CRegsT const& regsC) -> DRegsT
+            {
+#if ROCWMMA_HAS_AMDGCN_BUILTIN(wmma_f64_16x16x4_f64)
+                using F64x2 = wmma_native_vec_t<float64_t, 2>;
+                using F64x8 = wmma_native_vec_t<float64_t, 8>;
+
+                DRegsT result;
+                wmma_abi::as<F64x8>(result)
+                    = __builtin_amdgcn_wmma_f64_16x16x4_f64((bool)NegA,
+                                                            wmma_abi::as<F64x2>(regsA),
+                                                            (bool)NegB,
+                                                            wmma_abi::as<F64x2>(regsB),
+                                                            (int16_t)CMod,
+                                                            wmma_abi::as<F64x8>(regsC),
+                                                            (bool)ReuseA,
+                                                            (bool)ReuseB);
+                return result;
+#else
+                static_assert(!ROCWMMA_DEVICE_COMPILE || wmma_dependent_false_v<Dummy>,
+                              "rocWMMA: the compiler does not provide "
+                              "__builtin_amdgcn_wmma_f64_16x16x4_f64 for this target");
                 return DRegsT{};
 #endif
             }

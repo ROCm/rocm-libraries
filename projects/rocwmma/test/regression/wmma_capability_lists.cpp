@@ -56,6 +56,44 @@ namespace rocwmma
 
     namespace
     {
+        template <typename Op, uint32_t K>
+        constexpr bool sameGfx125xOperation()
+        {
+            using Key = typename Op::Key;
+            return is_same_v<detail::wmma_resolve_t<typename Key::InputTA,
+                                                     typename Key::InputTB,
+                                                     typename Key::ComputeT,
+                                                     Key::BlockM,
+                                                     Key::BlockN,
+                                                     K,
+                                                     Constants::AMDGCN_ARCH_ID_GFX1250>,
+                             detail::wmma_resolve_t<typename Key::InputTA,
+                                                     typename Key::InputTB,
+                                                     typename Key::ComputeT,
+                                                     Key::BlockM,
+                                                     Key::BlockN,
+                                                     K,
+                                                     Constants::AMDGCN_ARCH_ID_GFX1251>>;
+        }
+
+        template <typename Op, uint32_t... Ks>
+        constexpr bool sameGfx125xPaddedOperations(detail::wmma_k_list<Ks...>)
+        {
+            return (sameGfx125xOperation<Op, Ks>() && ...);
+        }
+
+        template <typename... Ops>
+        constexpr bool preservesGfx1250Operations(detail::wmma_op_list<Ops...>)
+        {
+            return ((sameGfx125xOperation<Ops, Ops::Key::BlockK>()
+                     && sameGfx125xPaddedOperations<Ops>(typename Ops::PaddableK{}))
+                    && ...);
+        }
+
+        // Every existing native and padded operation resolves identically on
+        // gfx1251, in addition to its new FP64 capability.
+        static_assert(preservesGfx1250Operations(detail::WmmaGfx1250Ops{}));
+
         template <typename InputT, typename ComputeT, uint32_t BlockKTest>
         using SelectedForSuperset = SelectedWmmaFor<detail::SupersetTargetId,
                                                     InputT,

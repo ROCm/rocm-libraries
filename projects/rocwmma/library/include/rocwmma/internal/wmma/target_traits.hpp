@@ -86,6 +86,10 @@ namespace rocwmma
             wmma_f16_16x16x64_bf8_fp8_gfx125x,
             wmma_f16_16x16x128_bf8_fp8_gfx125x
             >;
+
+        // gfx1251 retains every gfx1250 operation and adds FP64.
+        using WmmaGfx1251Ops = wmma_op_list_concat_t<
+            WmmaGfx1250Ops, wmma_op_list<wmma_f64_16x16x4_f64_gfx125x>>;
         // clang-format on
 
         template <uint32_t TargetId>
@@ -108,6 +112,7 @@ namespace rocwmma
         template <> struct wmma_target_ops<Constants::AMDGCN_ARCH_ID_GFX1200> { using type = WmmaGfx12Ops; };
         template <> struct wmma_target_ops<Constants::AMDGCN_ARCH_ID_GFX1201> { using type = WmmaGfx12Ops; };
         template <> struct wmma_target_ops<Constants::AMDGCN_ARCH_ID_GFX1250> { using type = WmmaGfx1250Ops; };
+        template <> struct wmma_target_ops<Constants::AMDGCN_ARCH_ID_GFX1251> { using type = WmmaGfx1251Ops; };
         // clang-format on
 
         template <uint32_t TargetId>

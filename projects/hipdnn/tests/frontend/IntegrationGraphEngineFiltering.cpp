@@ -155,7 +155,7 @@ protected:
             .set_intermediate_data_type(DataType::FLOAT)
             .set_compute_data_type(DataType::FLOAT);
 
-        auto x = std::make_shared<TensorAttributes>();
+        const auto x = std::make_shared<TensorAttributes>();
         x->set_uid(1)
             .set_name("X")
             .set_dim(dims)
@@ -166,7 +166,7 @@ protected:
         attrs.set_name("relu_node");
         attrs.set_mode(PointwiseMode::RELU_FWD);
 
-        auto y = graph->pointwise(x, attrs);
+        const auto y = graph->pointwise(x, attrs);
         y->set_uid(2).set_data_type(DataType::FLOAT).set_output(true);
 
         return graph;
@@ -189,7 +189,7 @@ protected:
         const std::vector<int64_t> dims = {1, 3, 4, 4};
         SimpleTensorBundle<float> tensorBundle(dims);
 
-        auto graph = createSimplePointwiseGraph("EngineFilteringTest", dims);
+        const auto graph = createSimplePointwiseGraph("EngineFilteringTest", dims);
 
         // Set preferred engine ID if specified
         if(testCase.preferredEngineId.has_value())
@@ -345,7 +345,7 @@ TEST_F(IntegrationGraphEngineNameFiltering, DeselectByPluginSuppliedEngineName)
     ASSERT_FALSE(hipdnn_data_sdk::utilities::isEngineNameRegistered(pluginEngineName()));
 
     const std::vector<int64_t> dims = {1, 3, 4, 4};
-    auto graph = buildGraph("DeselectByPluginSuppliedEngineName", dims);
+    const auto graph = buildGraph("DeselectByPluginSuppliedEngineName", dims);
 
     std::vector<EngineConfigInfo> configs;
     auto result = graph->get_engine_configs(_handle, configs);
@@ -362,8 +362,7 @@ TEST_F(IntegrationGraphEngineNameFiltering, DeselectByPluginSuppliedEngineName)
     // A plugin only keeps an engine whose ID is the hash of the name it reports.
     ASSERT_EQ(hipdnn_data_sdk::utilities::engineNameToId(pluginEngineName()), failingEngineId);
 
-    // create_execution_plans() resets the filter set, so the deselection is
-    // applied afterwards.
+    // The deselection follows plan creation and still removes the plan already created.
     result = graph->create_execution_plans();
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
@@ -396,8 +395,8 @@ TEST_F(IntegrationGraphEngineNameFiltering, DeselectByPluginSuppliedEngineName)
     EXPECT_EQ(&chained, graph.get());
 
     result = graph->build_plan_at_index(failingPlanIndex);
-    EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
-    EXPECT_NE(result.err_msg.find("barred"), std::string::npos) << result.err_msg;
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_NE(result.err_msg.find("deselect_engines"), std::string::npos) << result.err_msg;
 
     result = graph->build_plan_at_index(otherPlanIndex);
     EXPECT_EQ(result.code, ErrorCode::OK) << result.err_msg;
@@ -411,7 +410,7 @@ TEST_F(IntegrationGraphEngineNameFiltering, DeselectByUnmatchedEngineNameBarsNot
     ASSERT_FALSE(hipdnn_data_sdk::utilities::isEngineNameRegistered(unmatchedName));
 
     const std::vector<int64_t> dims = {1, 3, 4, 4};
-    auto graph = buildGraph("DeselectByUnmatchedEngineName", dims);
+    const auto graph = buildGraph("DeselectByUnmatchedEngineName", dims);
 
     auto result = graph->create_execution_plans();
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
@@ -424,16 +423,17 @@ TEST_F(IntegrationGraphEngineNameFiltering, DeselectByUnmatchedEngineNameBarsNot
     for(int64_t index = 0; index < planCount; ++index)
     {
         result = graph->build_plan_at_index(index);
-        EXPECT_EQ(result.err_msg.find("barred"), std::string::npos)
-            << "Plan " << index << " should not be barred by an unmatched name";
+        EXPECT_EQ(result.err_msg.find("filtered"), std::string::npos)
+            << "Plan " << index << " should not be filtered by an unmatched name";
     }
 }
 
-// create_execution_plans() resets the name filter as well as the engine ID filter.
-TEST_F(IntegrationGraphEngineNameFiltering, CreateExecutionPlansResetsNameFilter)
+// A name filter set before create_execution_plans() persists and applies to the plans it
+// creates.
+TEST_F(IntegrationGraphEngineNameFiltering, NameFilterSetBeforeCreateExecutionPlansPersists)
 {
     const std::vector<int64_t> dims = {1, 3, 4, 4};
-    auto graph = buildGraph("CreateExecutionPlansResetsNameFilter", dims);
+    const auto graph = buildGraph("NameFilterSetBeforeCreateExecutionPlansPersists", dims);
 
     graph->deselect_engines(std::vector<std::string>{pluginEngineName()});
 
@@ -441,9 +441,10 @@ TEST_F(IntegrationGraphEngineNameFiltering, CreateExecutionPlansResetsNameFilter
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
     const int64_t planCount = graph->get_execution_plan_count();
-    ASSERT_GT(planCount, 0);
+    ASSERT_GT(planCount, 1) << "Need a second plan to show the bar is engine-specific";
 
     int64_t failingPlanIndex = -1;
+    int64_t otherPlanIndex = -1;
     for(int64_t index = 0; index < planCount; ++index)
     {
         std::string planName;
@@ -452,12 +453,20 @@ TEST_F(IntegrationGraphEngineNameFiltering, CreateExecutionPlansResetsNameFilter
         if(planName == pluginEngineName())
         {
             failingPlanIndex = index;
-            break;
+        }
+        else if(otherPlanIndex < 0)
+        {
+            otherPlanIndex = index;
         }
     }
     ASSERT_GE(failingPlanIndex, 0) << "No plan reported the plugin-supplied engine name";
+    ASSERT_GE(otherPlanIndex, 0) << "No plan from another engine to use as a control";
 
     result = graph->build_plan_at_index(failingPlanIndex);
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_NE(result.err_msg.find("deselect_engines"), std::string::npos) << result.err_msg;
+
+    result = graph->build_plan_at_index(otherPlanIndex);
     EXPECT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 }
 
@@ -470,7 +479,7 @@ TEST_F(IntegrationGraphEngineNameFiltering, PreferByPluginSuppliedEngineName)
     const std::vector<int64_t> dims = {1, 3, 4, 4};
     _handle = createHandle(defaultEnginePluginPaths());
 
-    auto graph = createSimplePointwiseGraph("PreferByPluginSuppliedEngineName", dims);
+    const auto graph = createSimplePointwiseGraph("PreferByPluginSuppliedEngineName", dims);
     graph->set_preferred_engine_id_ext(pluginEngineName());
 
     // The hashed ID is stored too, so the preference is observable before the
@@ -507,7 +516,7 @@ TEST_F(IntegrationGraphEngineNameFiltering, PreferByIdAfterNameDiscardsTheName)
     const std::vector<int64_t> dims = {1, 3, 4, 4};
     _handle = createHandle(defaultEnginePluginPaths());
 
-    auto graph = createSimplePointwiseGraph("PreferByIdAfterNameDiscardsTheName", dims);
+    const auto graph = createSimplePointwiseGraph("PreferByIdAfterNameDiscardsTheName", dims);
     graph->set_preferred_engine_id_ext(pluginEngineName());
     graph->set_preferred_engine_id_ext(std::optional<int64_t>{goodEngineId});
 
@@ -529,7 +538,7 @@ TEST_F(IntegrationGraphEngineNameFiltering, PreferByIdAfterNameDiscardsTheName)
 TEST_F(IntegrationGraphEngineNameFiltering, DeselectBarsPluginEnginePlan)
 {
     const std::vector<int64_t> dims = {1, 3, 4, 4};
-    auto graph = buildGraph("DeselectBarsPluginEnginePlan", dims);
+    const auto graph = buildGraph("DeselectBarsPluginEnginePlan", dims);
 
     auto result = graph->create_execution_plans();
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
@@ -555,8 +564,8 @@ TEST_F(IntegrationGraphEngineNameFiltering, DeselectBarsPluginEnginePlan)
         std::vector<int64_t>{hipdnn_tests::plugin_constants::engineId<ExecuteFailsPlugin>()});
 
     result = graph->build_plan_at_index(namedPlanIndex);
-    EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
-    EXPECT_NE(result.err_msg.find("barred"), std::string::npos) << result.err_msg;
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_NE(result.err_msg.find("deselect_engines"), std::string::npos) << result.err_msg;
 }
 
 // A plugin whose engine ID is the hash of its name -- the identity
@@ -571,7 +580,7 @@ TEST_F(IntegrationGraphEngineNameFiltering, DeselectByHashedPluginSuppliedEngine
     ASSERT_FALSE(hipdnn_data_sdk::utilities::isEngineNameRegistered(hashedPluginEngineName()));
 
     const std::vector<int64_t> dims = {1, 3, 4, 4};
-    auto graph = buildGraph(
+    const auto graph = buildGraph(
         "DeselectByHashedPluginSuppliedEngineName", dims, pluginPathsWithHashedNameEngine());
 
     // Confirm the engine carrying this name really is the hashed-name plugin's,
@@ -618,8 +627,8 @@ TEST_F(IntegrationGraphEngineNameFiltering, DeselectByHashedPluginSuppliedEngine
     EXPECT_EQ(&chained, graph.get());
 
     result = graph->build_plan_at_index(hashedPlanIndex);
-    EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
-    EXPECT_NE(result.err_msg.find("barred"), std::string::npos) << result.err_msg;
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_NE(result.err_msg.find("deselect_engines"), std::string::npos) << result.err_msg;
 
     result = graph->build_plan_at_index(otherPlanIndex);
     EXPECT_EQ(result.code, ErrorCode::OK) << result.err_msg;

@@ -57,6 +57,7 @@ namespace TensileLite
                 iot::mapRequired(io, "name", s.solutionName);
                 iot::mapRequired(io, "kernelName", s.kernelName);
                 iot::mapRequired(io, "index", s.index);
+                iot::mapOptional(io, "solutionUid", s.solutionUid);
 
                 iot::mapRequired(io, "hardwarePredicate", s.hardwarePredicate);
                 iot::mapRequired(io, "problemPredicate", s.problemPredicate);
@@ -311,6 +312,7 @@ namespace TensileLite
                 iot::mapOptional(io, "useScaleCD", s.useScaleCD);
                 iot::mapOptional(io, "useScaleAlphaVec", s.useScaleAlphaVec);
                 iot::mapOptional(io, "outputAmaxD", s.outputAmaxD);
+                iot::mapOptional(io, "outputPeerD", s.outputPeerD);
                 iot::mapRequired(io, "highPrecisionAccumulate", s.highPrecisionAccumulate);
                 iot::mapOptional(io, "useInitialStridesAB", s.useInitialStridesAB);
                 iot::mapOptional(io, "useInitialStridesCD", s.useInitialStridesCD);

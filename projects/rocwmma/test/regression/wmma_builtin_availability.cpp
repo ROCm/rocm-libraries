@@ -55,6 +55,20 @@ namespace
     static_assert(selects<Constants::AMDGCN_ARCH_ID_GFX1201, float8_t, float32_t, 64u, 16u>());
     static_assert(selects<Constants::AMDGCN_ARCH_ID_GFX1250, float16_t, float32_t, 64u, 32u>());
     static_assert(selects<Constants::AMDGCN_ARCH_ID_GFX1250, bfloat8_t, float16_t, 256u, 128u>());
+    static_assert(selects<Constants::AMDGCN_ARCH_ID_GFX1251, float16_t, float32_t, 64u, 32u>());
+    static_assert(selects<Constants::AMDGCN_ARCH_ID_GFX1251, bfloat8_t, float16_t, 256u, 128u>());
+    // FP64 metadata remains available without the gfx1251 builtin, including
+    // padded K=2 and selection of native K=4 for larger fragments.
+    static_assert(selects<Constants::AMDGCN_ARCH_ID_GFX1251, float64_t, float64_t, 2u, 2u>());
+    static_assert(selects<Constants::AMDGCN_ARCH_ID_GFX1251, float64_t, float64_t, 4u, 4u>());
+    static_assert(selects<Constants::AMDGCN_ARCH_ID_GFX1251, float64_t, float64_t, 64u, 4u>());
+    static_assert(!MmaTraits<SelectedWmmaFor<Constants::AMDGCN_ARCH_ID_GFX1250,
+                                             float64_t,
+                                             float64_t,
+                                             float64_t,
+                                             16u,
+                                             16u,
+                                             64u>>::is_supported);
     static_assert(!MmaTraits<SelectedWmmaFor<Constants::AMDGCN_ARCH_ID_GFX942,
                                              float16_t,
                                              float16_t,
