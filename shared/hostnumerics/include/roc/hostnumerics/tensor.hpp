@@ -13,6 +13,7 @@
 #include <set>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -21,21 +22,8 @@
 
 namespace roc::hostnumerics {
 namespace detail {
-// Conversion policy for exact native construction, where every value is representable
-// and the policy does not affect the result. It truncates and wraps as a native C++
-// conversion does, except that a value stored as Int4 saturates. Floating choices use
-// the defaults. Element access and explicit conversions take ScalarConversionOptions
-// from the caller instead.
-inline constexpr ScalarConversionOptions operationStoreOptions(ScalarType destination) {
-    const IntegerOverflow overflow =
-        destination == ScalarType::Int4 ? IntegerOverflow::Saturate : IntegerOverflow::ModuloWrap;
-    return {IntegerRounding::TowardZero,     overflow,
-            FloatingRounding::NearestEven,   FloatingSourcePrecision::Float32,
-            FloatingOverflow::FormatDefault, E8M0Underflow::Nearest};
-}
-
 // encodeScalar requires a value that is not negative for the unsigned E4M3, E5M3 and E8M0
-// formats. Tensor operations and generation throw std::runtime_error for such a value instead.
+// formats. Tensor reports a negative value with std::runtime_error.
 template <NativeScalar Source>
 void requireEncodableValue(ScalarType type, const Source& value) {
     if (type != ScalarType::E4M3 && type != ScalarType::E5M3 && type != ScalarType::E8M0) return;
@@ -113,12 +101,9 @@ class Tensor {
     Tensor& operator=(const Tensor&) noexcept = default;
 
     // A rank-zero tensor whose ScalarType is the native mapping of Source.
-    template <typename Source>
-        requires NativeScalar<Source>
-    explicit Tensor(Source value) : Tensor(nativeScalarType<std::remove_cvref_t<Source>>, Shape{}) {
-        encodeScalar(type(), rawEncodedBackingStorage(), 0, value,
-                     detail::operationStoreOptions(type()));
-    }
+    template <NativeScalar Source>
+    explicit Tensor(Source value)
+        : Tensor(copyNativeValues(Shape{}, std::span<const Source>(&value, 1))) {}
 
     // Allocates storage with every bit zero. The shape form uses
     // Layout::contiguousLastDimensionFastest.
@@ -132,8 +117,7 @@ class Tensor {
 
     static Tensor allocateUninitialized(ScalarType type, Shape shape);
 
-    template <typename Source>
-        requires NativeScalar<Source>
+    template <NativeScalar Source>
     static Tensor scalar(ScalarType type, Source value, const ScalarConversionOptions& options) {
         Tensor result(type, Shape{});
         detail::requireEncodableValue(type, value);
@@ -158,13 +142,13 @@ class Tensor {
                                                      std::shared_ptr<void> lifetimeAnchor,
                                                      std::span<std::byte> storage);
 
-    template <typename Source>
+    template <NativeScalar Source>
     static Tensor copyValuesWithConversion(ScalarType type, Shape shape,
                                            std::span<const Source> values,
                                            const ScalarConversionOptions& options) {
         if (values.size() != shape.elementCount())
             throw std::runtime_error("Tensor value count does not match shape.");
-        Tensor result(type, shape);
+        Tensor result(type, std::move(shape));
         for (size_t index = 0; index < values.size(); ++index) {
             detail::requireEncodableValue(type, values[index]);
             encodeScalar(type, result.rawEncodedBackingStorage(), index, values[index], options);
@@ -172,37 +156,35 @@ class Tensor {
         return result;
     }
 
-    template <typename Source>
+    // Copies exactly one native value per logical element in last-dimension-fastest order.
+    template <NativeScalar Source>
     static Tensor copyNativeValues(Shape shape, std::span<const Source> values) {
-        // Every value is representable, so the policy does not affect the result.
-        return copyValuesWithConversion(nativeScalarType<Source>, std::move(shape), values,
-                                        detail::operationStoreOptions(nativeScalarType<Source>));
+        if (values.size() != shape.elementCount())
+            throw std::runtime_error("Tensor value count does not match shape.");
+        return copyNativeStorage(Layout::contiguousLastDimensionFastest(shape), values);
     }
 
-    template <typename Source>
+    // Copies the entire native backing array, including gaps and trailing padding.
+    template <NativeScalar Source>
     static Tensor copyNativeStorage(Layout layout, std::span<const Source> values) {
         constexpr ScalarType type = nativeScalarType<Source>;
         static_assert(scalarTypeInfo(type).storageBits == sizeof(Source) * 8,
                       "Native Tensor storage requires one scalar per C++ object.");
-        const std::span<const std::byte> bytes = std::as_bytes(values);
-        const size_t required = ::roc::hostnumerics::storageBytesForLayout(type, layout);
-        if (bytes.size() < required)
-            throw std::runtime_error("Native Tensor storage is too small for its layout.");
-        return copyEncodedBackingStorage(type, std::move(layout), bytes);
+        return copyEncodedBackingStorage(type, std::move(layout), std::as_bytes(values));
     }
 
-    template <typename Source>
+    template <NativeScalar Source>
     static Tensor copyNativeStorage(Layout layout, std::span<Source> values) {
         return copyNativeStorage(std::move(layout), std::span<const Source>(values));
     }
 
-    template <typename Source>
+    template <NativeScalar Source>
     static Tensor copyNativeStorage(std::span<const Source> values) {
         return copyNativeStorage(Layout::contiguousLastDimensionFastest(Shape{values.size()}),
                                  values);
     }
 
-    template <typename Source>
+    template <NativeScalar Source>
     static Tensor copyNativeStorage(std::span<Source> values) {
         return copyNativeStorage(std::span<const Source>(values));
     }
@@ -225,13 +207,11 @@ class Tensor {
 
     // Element reads and writes convert with the caller's options, as decodeScalar and
     // encodeScalar do.
-    template <typename Target>
+    template <NativeScalar Target>
     Target item(const ScalarConversionOptions& options) const {
         if (shape().rank() != 0)
             throw std::runtime_error("Tensor item requires a rank-zero tensor.");
-        return decodeScalar<Target>(
-            type(), rawEncodedBackingStorage(),
-            static_cast<size_t>(checkedElementOffset(std::span<const size_t>{})), options);
+        return loadAs<Target>({}, options);
     }
 
     // Borrows the entire allocation, including gaps and padding. Keep a handle
@@ -240,19 +220,19 @@ class Tensor {
         return m_view->bytes;
     }
 
-    template <typename Target>
+    template <NativeScalar Target>
     Target loadAs(std::span<const size_t> indices, const ScalarConversionOptions& options) const {
         return decodeScalar<Target>(type(), rawEncodedBackingStorage(),
                                     static_cast<size_t>(checkedElementOffset(indices)), options);
     }
 
-    template <typename Target>
+    template <NativeScalar Target>
     Target loadAs(std::initializer_list<size_t> indices,
                   const ScalarConversionOptions& options) const {
         return loadAs<Target>(std::span<const size_t>(indices.begin(), indices.size()), options);
     }
 
-    template <typename Source>
+    template <NativeScalar Source>
     void storeFrom(std::span<const size_t> indices, Source value,
                    const ScalarConversionOptions& options) const {
         detail::requireEncodableValue(type(), value);
@@ -260,7 +240,7 @@ class Tensor {
                      static_cast<size_t>(checkedElementOffset(indices)), value, options);
     }
 
-    template <typename Source>
+    template <NativeScalar Source>
     void storeFrom(std::initializer_list<size_t> indices, Source value,
                    const ScalarConversionOptions& options) const {
         storeFrom(std::span<const size_t>(indices.begin(), indices.size()), std::move(value),
@@ -305,7 +285,8 @@ class Tensor {
     // that addresses the same element.
     Tensor broadcastTo(Shape shape) const;
 
-    // New storage bits are zero; existing logical elements retain their encodings.
+    // Pads each axis at the high end with zero bits. For E8M0 the zero code
+    // represents 2^-127. Existing logical elements retain their encodings.
     Tensor copyWithZeroPadding(Shape shape) const;
 
     // destinationToSource[d] names the source dimension copied to destination dimension d.
