@@ -5,7 +5,6 @@
 
 #include <cassert>
 #include <limits>
-#include <numeric>
 #include <roc/hostnumerics/layout.hpp>
 #include <span>
 #include <stdexcept>
@@ -18,18 +17,6 @@ inline std::vector<size_t> validatedIndexOrder(size_t rank, std::span<const size
         throw std::runtime_error("Tensor index order rank does not match shape rank.");
     const Permutation permutation(order);
     return std::vector<size_t>(permutation.begin(), permutation.end());
-}
-
-inline std::vector<size_t> ascendingIndexOrder(size_t rank) {
-    std::vector<size_t> axes(rank);
-    std::iota(axes.begin(), axes.end(), size_t{0});
-    return axes;
-}
-
-inline std::vector<size_t> reverseIndexOrder(size_t rank) {
-    std::vector<size_t> axes(rank);
-    for (size_t i = 0; i < rank; ++i) axes[i] = rank - 1 - i;
-    return axes;
 }
 
 // Tensor construction validates the layout's element bounds and storage once. Unsigned

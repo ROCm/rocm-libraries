@@ -17,11 +17,10 @@
 #include "index_iteration.hpp"
 
 namespace roc::hostnumerics::detail {
-// The axes are a permutation of the layout dimensions, from slowest to fastest.
 inline bool hasContiguousStrides(const Layout& layout,
-                                 const std::ranges::bidirectional_range auto& axes) {
+                                 const std::ranges::input_range auto& fastestFirst) {
     uint64_t expectedStride = 1;
-    for (const size_t dimension : std::views::reverse(axes)) {
+    for (const size_t dimension : fastestFirst) {
         const size_t extent = layout.shape().dimensions()[dimension];
         if (extent > 1 && (layout.strides()[dimension] < 0 ||
                            static_cast<uint64_t>(layout.strides()[dimension]) != expectedStride))
@@ -33,12 +32,13 @@ inline bool hasContiguousStrides(const Layout& layout,
     return true;
 }
 
-inline bool isContiguous(const Layout& layout, std::span<const size_t> order) {
-    return hasContiguousStrides(layout, validatedIndexOrder(layout.shape().rank(), order));
+inline bool isContiguousFirstDimensionFastest(const Layout& layout) {
+    return hasContiguousStrides(layout, std::views::iota(size_t{0}, layout.shape().rank()));
 }
 
 inline bool isContiguousLastDimensionFastest(const Layout& layout) {
-    return hasContiguousStrides(layout, std::views::iota(size_t{0}, layout.shape().rank()));
+    return hasContiguousStrides(
+        layout, std::views::reverse(std::views::iota(size_t{0}, layout.shape().rank())));
 }
 
 template <typename Function>
