@@ -13043,9 +13043,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       "workspaceType": "None",
       "workspaceSizePerElemC": 0,
       "workspaceSizePerElemBias": 0,
-      "globalAccumulation": (None, 'SingleBuffer', 'MultipleBuffer',
-                             'MultipleBufferSingleKernel', 'PartialsBuffer'
-                            ).index(kernel["_GlobalAccumulation"]),
+      "globalAccumulation": kernel["_GlobalAccumulation"] or "None",
       "generated": True,
     }
     from .CustomKernels import validateCustomPersistentArgs

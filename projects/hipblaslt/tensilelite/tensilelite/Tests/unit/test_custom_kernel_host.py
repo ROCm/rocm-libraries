@@ -92,26 +92,23 @@ def _gsu_state(algorithm, **over):
     return state
 
 
-@pytest.mark.parametrize("algorithm, code", [
-    ("MultipleBuffer", 2),
-    ("MultipleBufferSingleKernel", 3),
-])
-def test_assign_custom_kernel_params_publishes_accumulation_on_descriptor(algorithm, code):
+@pytest.mark.parametrize("algorithm", ["MultipleBuffer", "MultipleBufferSingleKernel"])
+def test_assign_custom_kernel_params_publishes_accumulation_on_descriptor(algorithm):
     state = _gsu_state(algorithm)
     Solution._assignCustomKernelParameters(state)
 
     assert state["_GlobalAccumulation"] == algorithm
-    assert state["CustomKernel"]["globalAccumulation"] == code
+    assert state["CustomKernel"]["globalAccumulation"] == algorithm
 
 
 def test_assign_custom_kernel_params_single_buffer_needs_a_conversion():
     same = _gsu_state("SingleBuffer")
     Solution._assignCustomKernelParameters(same)
-    assert same["CustomKernel"]["globalAccumulation"] == 0
+    assert same["CustomKernel"]["globalAccumulation"] == "None"
 
     wide = _gsu_state("SingleBuffer", ProblemType={"DestDataType": DataType("h")})
     Solution._assignCustomKernelParameters(wide)
-    assert wide["CustomKernel"]["globalAccumulation"] == 1
+    assert wide["CustomKernel"]["globalAccumulation"] == "SingleBuffer"
 
 
 def test_assign_custom_kernel_params_streamk_publishes_partials_buffer():
@@ -119,31 +116,32 @@ def test_assign_custom_kernel_params_streamk_publishes_partials_buffer():
     Solution._assignCustomKernelParameters(state)
 
     assert state["_GlobalAccumulation"] == "PartialsBuffer"
-    assert state["CustomKernel"]["globalAccumulation"] == 4
+    assert state["CustomKernel"]["globalAccumulation"] == "PartialsBuffer"
 
 
 def test_assign_custom_kernel_params_declared_accumulation_wins_over_algorithm():
     state = _gsu_state("MultipleBufferSingleKernel")
-    state["CustomKernel"]["globalAccumulation"] = 2
+    state["CustomKernel"]["globalAccumulation"] = "MultipleBuffer"
     Solution._assignCustomKernelParameters(state)
 
     assert state["_GlobalAccumulation"] == "MultipleBuffer"
-    assert state["CustomKernel"]["globalAccumulation"] == 2
+    assert state["CustomKernel"]["globalAccumulation"] == "MultipleBuffer"
 
 
 def test_assign_custom_kernel_params_declared_accumulation_beats_streamk_derivation():
     state = _custom_kernel_state(TileProcessingStrategy="StreamK", StreamKAtomic=0)
-    state["CustomKernel"]["globalAccumulation"] = 0
+    state["CustomKernel"]["globalAccumulation"] = "None"
     Solution._assignCustomKernelParameters(state)
 
     assert state["_GlobalAccumulation"] is None
+    assert state["CustomKernel"]["globalAccumulation"] == "None"
     assert state["CustomKernel"]["workspaceType"] == "None"
     assert state["_WorkspaceSizePerElemC"] == 0
 
 
 def test_assign_custom_kernel_params_declared_partials_buffer_derives_workspace():
     state = _custom_kernel_state()
-    state["CustomKernel"]["globalAccumulation"] = 4
+    state["CustomKernel"]["globalAccumulation"] = "PartialsBuffer"
     Solution._assignCustomKernelParameters(state)
 
     assert state["_GlobalAccumulation"] == "PartialsBuffer"
@@ -151,7 +149,19 @@ def test_assign_custom_kernel_params_declared_partials_buffer_derives_workspace(
     assert state["CustomKernel"]["workspaceSizePerElemC"] == 4
 
 
-@pytest.mark.parametrize("bad", [5, -1, 2.0, "MultipleBuffer"])
+@pytest.mark.parametrize("mode", [
+    "None", "SingleBuffer", "MultipleBuffer", "MultipleBufferSingleKernel", "PartialsBuffer",
+])
+def test_assign_custom_kernel_params_accepts_every_accumulation_name(mode):
+    state = _custom_kernel_state()
+    state["CustomKernel"]["globalAccumulation"] = mode
+    Solution._assignCustomKernelParameters(state)
+
+    assert state["_GlobalAccumulation"] == (None if mode == "None" else mode)
+    assert state["CustomKernel"]["globalAccumulation"] == mode
+
+
+@pytest.mark.parametrize("bad", [0, 2, 4, 5, -1, 2.0, "Bogus", "multiplebuffer"])
 def test_assign_custom_kernel_params_rejects_unknown_accumulation(bad):
     state = _custom_kernel_state()
     state["CustomKernel"]["globalAccumulation"] = bad

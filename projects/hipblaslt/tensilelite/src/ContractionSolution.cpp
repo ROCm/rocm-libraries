@@ -2515,7 +2515,7 @@ namespace TensileLite
     }
 
     WorkspaceRouting
-        ContractionSolution::workspaceRouting(size_t                          resolvedGlobalAccumulation,
+        ContractionSolution::workspaceRouting(GlobalAccumulation              resolvedAccumulation,
                                               size_t                          gsu,
                                               PersistentLaunchSettings const& launch) const
     {
@@ -2525,13 +2525,17 @@ namespace TensileLite
         {
             if(gsu > 1)
             {
-                const bool singleWSD = resolvedGlobalAccumulation == 1
-                                       && (problemType.computeType != problemType.dType
-                                           || problemType.activationType != ActivationType::None);
-                routing.useWsC = singleWSD || resolvedGlobalAccumulation == 2;
-                routing.useWsD = singleWSD || resolvedGlobalAccumulation == 2
-                                 || resolvedGlobalAccumulation == 3;
-                routing.useWsStride = resolvedGlobalAccumulation != 3;
+                const bool singleWSD
+                    = resolvedAccumulation == GlobalAccumulation::SingleBuffer
+                      && (problemType.computeType != problemType.dType
+                          || problemType.activationType != ActivationType::None);
+                const bool multipleBuffer
+                    = resolvedAccumulation == GlobalAccumulation::MultipleBuffer;
+                const bool singleKernel
+                    = resolvedAccumulation == GlobalAccumulation::MultipleBufferSingleKernel;
+                routing.useWsC      = singleWSD || multipleBuffer;
+                routing.useWsD      = singleWSD || multipleBuffer || singleKernel;
+                routing.useWsStride = !singleKernel;
             }
         }
         else if(launch.reduction == origami::reduction_t::parallel)
@@ -2585,8 +2589,11 @@ namespace TensileLite
         // the kernel's compiled customKernel.globalAccumulation (e.g. MBSK -> MultipleBuffer
         // for small/low-tile problems). Every accumulation decision below, and the
         // output-conversion launch in solve(), follow this value so they agree.
-        size_t adaptiveGlobalAccumulation
-            = problem.getAccumulation(hardware, sizeMapping, customKernel.globalAccumulation, gsu);
+        const auto adaptiveGlobalAccumulation = static_cast<GlobalAccumulation>(
+            problem.getAccumulation(hardware,
+                                    sizeMapping,
+                                    static_cast<size_t>(customKernel.globalAccumulation),
+                                    gsu));
 
         rv.workGroupSize.x = customKernel.threads.x;
         rv.workGroupSize.y = customKernel.threads.y;
@@ -3220,7 +3227,9 @@ namespace TensileLite
                     // separate kernel and the pointer must be null.
                     rv.args.template append<void const*>(
                         "Synchronizer",
-                        adaptiveGlobalAccumulation == 3 ? inputs.Synchronizer : nullptr);
+                        adaptiveGlobalAccumulation == GlobalAccumulation::MultipleBufferSingleKernel
+                            ? inputs.Synchronizer
+                            : nullptr);
                     break;
                 case CustomArgSemantic::DebugBuffer:
                     rv.args.template append<void const*>("DebugBuffer", nullptr);

@@ -2444,17 +2444,18 @@ class Solution(collections.abc.Mapping):
     if oneSlicePerTile:
       state.setdefault("InternalSupportParams", {})["SupportUserGSU"] = False
 
-    accumulationModes = (None, 'SingleBuffer', 'MultipleBuffer',
+    accumulationModes = ('None', 'SingleBuffer', 'MultipleBuffer',
                          'MultipleBufferSingleKernel', 'PartialsBuffer')
     declaredAccumulation = customKernelState.get("globalAccumulation")
     if declaredAccumulation is not None:
-      if (not isinstance(declaredAccumulation, int)
-          or not 0 <= declaredAccumulation < len(accumulationModes)):
+      if (not isinstance(declaredAccumulation, str)
+          or declaredAccumulation not in accumulationModes):
         raise RuntimeError(
           f"Custom kernel '{customKernelState.get('name', '?')}' declares "
-          f"globalAccumulation {declaredAccumulation!r}, which is not an integer "
-          f"from 0 to {len(accumulationModes) - 1}.")
-      state["_GlobalAccumulation"] = accumulationModes[declaredAccumulation]
+          f"globalAccumulation {declaredAccumulation!r}, which is not one of "
+          f"{', '.join(accumulationModes)}.")
+      state["_GlobalAccumulation"] = (None if declaredAccumulation == 'None'
+                                      else declaredAccumulation)
     else:
       # Derive _GlobalAccumulation from GlobalSplitUAlgorithm so the C++
       # runtime sees a non-zero sizeMapping.globalAccumulation for GSU>1
@@ -2471,7 +2472,7 @@ class Solution(collections.abc.Mapping):
         state["_GlobalAccumulation"] = 'MultipleBuffer'
       elif state.get("GlobalSplitUAlgorithm", "") == 'MultipleBufferSingleKernel':
         state["_GlobalAccumulation"] = 'MultipleBufferSingleKernel'
-    customKernelState["globalAccumulation"] = accumulationModes.index(state["_GlobalAccumulation"])
+    customKernelState["globalAccumulation"] = state["_GlobalAccumulation"] or 'None'
 
     state["CUOccupancy"]            = Solution._declaredCustomKernelOccupancy(state)
     state["MathClocksUnrolledLoop"] = 0

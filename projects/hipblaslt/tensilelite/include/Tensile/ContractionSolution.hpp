@@ -27,6 +27,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -37,6 +38,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -47,6 +49,7 @@
 #include <Tensile/ContractionProblem_fwd.hpp>
 #include <Tensile/DataTypes.hpp>
 #include <Tensile/CustomArgSemantic.hpp>
+#include <Tensile/EnumStrings.hpp>
 #include <Tensile/MXScaleFormat.hpp>
 #include <Tensile/StreamK.hpp>
 #include <Tensile/Predicates.hpp>
@@ -63,6 +66,32 @@
 
 namespace TensileLite
 {
+    enum class GlobalAccumulation : int
+    {
+        None, // No accumulation buffer: AtomicDest, or a solution that never splits K.
+        SingleBuffer,
+        MultipleBuffer,
+        MultipleBufferSingleKernel,
+        PartialsBuffer,
+        GlobalAccumulation_Count,
+    };
+
+    template <>
+    struct EnumStringTraits<GlobalAccumulation>
+    {
+        static constexpr std::string_view typeName = "GlobalAccumulation";
+        static constexpr auto entries = std::to_array<EnumStringEntry<GlobalAccumulation>>({
+            {GlobalAccumulation::None, "None"},
+            {GlobalAccumulation::SingleBuffer, "SingleBuffer"},
+            {GlobalAccumulation::MultipleBuffer, "MultipleBuffer"},
+            {GlobalAccumulation::MultipleBufferSingleKernel, "MultipleBufferSingleKernel"},
+            {GlobalAccumulation::PartialsBuffer, "PartialsBuffer"},
+        });
+    };
+
+    static_assert(EnumStrings<GlobalAccumulation>::size()
+                  == static_cast<std::size_t>(GlobalAccumulation::GlobalAccumulation_Count));
+
     struct CustomKernel
     {
         // Every member needs a default: mapOptional leaves absent keys untouched, so an
@@ -75,7 +104,7 @@ namespace TensileLite
         CustomWorkspaceType workspaceType = CustomWorkspaceType::None;
         size_t workspaceSizePerElemC      = 0;
         size_t workspaceSizePerElemBias   = 0;
-        size_t globalAccumulation         = 0;
+        GlobalAccumulation globalAccumulation = GlobalAccumulation::None;
         // True when this CustomKernel was auto-populated for a Tensile-generated
         // kernel (vs. a hand-written custom kernel).  Generated kernels still
         // rely on sizeMapping for workspace/Stream-K decisions, so several code
@@ -1178,7 +1207,7 @@ namespace TensileLite
                                                    Hardware const* hardware) const;
 
     private:
-        WorkspaceRouting workspaceRouting(size_t                          resolvedGlobalAccumulation,
+        WorkspaceRouting workspaceRouting(GlobalAccumulation              resolvedAccumulation,
                                           size_t                          gsu,
                                           PersistentLaunchSettings const& launch) const;
 
