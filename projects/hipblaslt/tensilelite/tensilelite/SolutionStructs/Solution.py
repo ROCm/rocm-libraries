@@ -509,6 +509,10 @@ def separateEpilogueLdsOverlap(state, epilogueSize):
   stride = state["LdsOffsetA_Blk"]
   bankSize = state["LdsOffsetB"] + state["ldsNumBytesB"]
   ranges = [("compute bank %u" % bank, bank * stride, bank * stride + bankSize) for bank in (0, 1)]
+  segOffsets = state.get("LDSSegInterleaveOffsets") or {}
+  if segOffsets.get("pairedBuffers"):
+    # Paired buffers interleave both banks below pairedUsedBytes.
+    ranges = [("paired compute buffers", 0, segOffsets["pairedUsedBytes"])]
   ranges.append(("AmaxD reduction", state["LdsBytesNoAmax"], state["LdsNumBytes"]))
   for name, lo, hi in ranges:
     if start < hi and lo < end:
