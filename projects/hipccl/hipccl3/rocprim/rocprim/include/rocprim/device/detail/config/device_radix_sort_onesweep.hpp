@@ -4621,7 +4621,6 @@ using radix_sort_onesweep_targets
                    comp_target<gen::cdna2, target_arch::gfx90a, gpu::mi210, rep::amdgcn>,
                    comp_target<gen::gcn5, target_arch::gfx906, gpu::mi50, rep::amdgcn>,
                    comp_target<gen::cdna3, target_arch::gfx942, gpu::mi300x, rep::amdgcn>,
-                   comp_target<gen::cdna4, target_arch::gfx950, gpu::mi350x, rep::amdgcn>,
                    comp_target<gen::cdna4, target_arch::gfx950, gpu::mi355x, rep::amdgcn>,
                    comp_target<gen::unknown, target_arch::unknown, gpu::generic, rep::amdgcn>>;
 
