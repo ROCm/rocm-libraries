@@ -11,7 +11,8 @@ import pytest
 from rocisa.code import Label, Module
 from rocisa.container import DSModifiers, sgpr, vgpr
 from rocisa.instruction import (DSBPermuteB32, DSLoadB64, SBranch, SCBranchSCC0, SCBranchSCC1,
-                                SEndpgm, SNop, SSetPCB64, SSwapPCB64, TensorLoadToLds, VMovB32)
+                                SEndpgm, SMovB32, SNop, SSetPCB64, SSwapPCB64, TensorLoadToLds,
+                                VMovB32)
 
 from tensilelite.Components.GirFrame import Finalize, FrameDiff, LegacyDump, Recorder
 
@@ -26,6 +27,10 @@ def _read(comment=""):
 
 def _load():
     return TensorLoadToLds(sgpr(0, 4), sgpr(4, 8), None, None, comment="")
+
+
+def _tdmAddressWrite():
+    return SMovB32(dst=sgpr("tdmAGroup0+1"), src=0, comment="")
 
 
 def _module(name, *items):
@@ -70,6 +75,11 @@ class _Recording:
     def swap(self, stream):
         action = self._new(Recorder.ActionRecord(Recorder.SWAP, stream, True, ("A",)))
         return Recorder.stamp(SNop(0, "swap"), Recorder.Stamp(action, "Other"))
+
+    def rebuild(self, keeps):
+        kind = Recorder.REBUILD if keeps else Recorder.RESET
+        action = self._new(Recorder.ActionRecord(kind, Recorder.TENSOR_STREAM, members=("A",)))
+        return Recorder.stamp(_tdmAddressWrite(), Recorder.Stamp(action, "Other"))
 
     def epilogueRead(self):
         action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.READ_STREAM, False))
@@ -331,6 +341,46 @@ def test_only_a_marked_swap_moves_an_lds_address_the_frame_follows():
     rec = _Recording()
     with pytest.raises(Recorder.GirFrameCheckError, match="1 instruction"):
         Finalize.nameActions(_writer(rec.records), body(rec, [], [write()]))
+
+
+def _prefetchKernel(rec, refresh, *after):
+    """A loop trip filling and reading A, then a next-tile fill in the no-load loop after the
+    descriptor `refresh`, and `after` that."""
+    tensor, read = Recorder.TENSOR_STREAM, Recorder.READ_STREAM
+    return _module("body", _module("setupNewTile", rec.fill(0), rec.swap(tensor)),
+                   _module("loopBody", Label("LoopBeginL", ""), rec.read(0), rec.fill(1),
+                           rec.swap(read), rec.swap(tensor),
+                           SCBranchSCC0(labelName="label_LoopBeginL", comment="")),
+                   _module("noLoadLoop", _module("noLoadLoopBody", *refresh, *after)))
+
+
+def test_a_marked_rebuild_writes_a_followed_lds_address_and_moves_no_stream(monkeypatch):
+    monkeypatch.setattr(Recorder, "tdmFusedGroups", lambda kernel: ())
+    monkeypatch.setattr(Recorder, "tdmStashedMembers", lambda kernel: ())
+
+    def named(refresh):
+        rec = _Recording()
+        fill = rec.fill(0)
+        frame = Finalize.nameActions(_writer(rec.records), _prefetchKernel(rec, refresh(rec), fill))
+        return frame, _named(fill)[2]
+
+    plain, plainFill = named(lambda rec: [])
+    rebuilt, rebuiltFill = named(lambda rec: [rec.rebuild(True)])
+    assert rebuiltFill == plainFill
+    assert (rebuilt.generations, rebuilt.swaps) == (plain.generations, plain.swaps)
+    assert sorted(record.kind for record, _ in rebuilt.actions.values()).count(Recorder.REBUILD) == 1
+    with pytest.raises(Recorder.GirFrameCheckError, match="1 instruction"):
+        named(lambda rec: [_tdmAddressWrite()])
+
+
+def test_no_access_of_a_stream_follows_its_reset():
+    rec = _Recording()
+    Finalize.nameActions(_writer(rec.records), _prefetchKernel(rec, [rec.fill(0), rec.rebuild(False)],
+                                                               rec.read(1)))
+    rec = _Recording()
+    with pytest.raises(Recorder.GirFrameCheckError, match="put back at buffer 0"):
+        Finalize.nameActions(_writer(rec.records), _prefetchKernel(rec, [rec.rebuild(False)],
+                                                                   rec.fill(0)))
 
 
 def test_an_action_outside_the_analysed_span_is_refused():

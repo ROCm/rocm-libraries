@@ -8,8 +8,8 @@ import types
 
 import pytest
 from rocisa.code import Module
-from rocisa.container import DSModifiers, vgpr
-from rocisa.instruction import DSBPermuteB32, DSLoadB64, DSStoreB32, SBarrier, SNop
+from rocisa.container import DSModifiers, sgpr, vgpr
+from rocisa.instruction import DSBPermuteB32, DSLoadB64, DSStoreB32, SAddU32, SBarrier, SMovB32, SNop
 
 from tensilelite.Common.GlobalParameters import globalParameters
 from tensilelite.Components.GirFrame import Recorder
@@ -305,6 +305,29 @@ def test_a_swap_marks_its_instructions_and_names_the_operands_it_moves(monkeypat
     assert Recorder.setMembers(states.kernel, "MXSB") == ("MXSB",)
     recorder.swap(Module("internal swap"), "A", Recorder.TENSOR_STREAM)
     assert list(states.girActions) == [0]
+
+
+def test_a_rebuild_marks_its_tdm_address_writes_and_keeps_a_buffer_of_two_only(monkeypatch):
+    """A PAP descriptor refresh writes the base address of each set and adds the buffer it was in
+    back; the reset that follows the prefetch writes the base alone."""
+    states, recorder = recorded()
+    monkeypatch.setattr(Recorder, "tdmFusedGroups", lambda k: (("A", "B"),))
+    monkeypatch.setattr(Recorder, "tdmStashedMembers", lambda k: ())
+    base = SMovB32(dst=sgpr("tdmAGroup0+1"), src=0, comment="")
+    pitch = SMovB32(dst=sgpr("tdmAGroup1+2"), src=0, comment="")
+    bank = SAddU32(dst=sgpr("tdmAGroup0+1"), src0=sgpr("tdmAGroup0+1"), src1=sgpr(9), comment="")
+    refresh = Module("refresh")
+    for inst in (base, pitch, bank):
+        refresh.add(inst)
+    recorder.rebuild(refresh, keeps=True)
+    assert [None if inst.getGirActionData() is None else inst.getGirActionData()["action_id"]
+            for inst in (base, pitch, bank)] == [0, None, 0]
+    assert states.girActions[0] == Recorder.ActionRecord(Recorder.REBUILD, "tensor", members=("A", "B"))
+    recorder.rebuild(SMovB32(dst=sgpr("tdmAGroup0+1"), src=0, comment=""), keeps=False)
+    assert states.girActions[1].kind == Recorder.RESET
+    states.numLDSBlk = 3
+    with pytest.raises(Recorder.GirFrameCheckError, match="one of two LDS buffers"):
+        recorder.rebuild(SMovB32(dst=sgpr("tdmAGroup0+1"), src=0, comment=""), keeps=True)
 
 
 def test_nothing_is_described_outside_the_region_and_a_snapshot_restores_the_records():

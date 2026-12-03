@@ -28052,7 +28052,7 @@ class KernelWriterAssembly(KernelWriter):
       if isPersistent(kernel):
         for pairA, pairB in pairs:
           mod.add(self.tdmApplyTileKOffsetWaveSeparated(kernel, pairA, pairB))
-    return mod
+    return recorderOf(self).rebuild(mod, keeps=preservePapBank and blkOffset != 0)
 
   def papTdmSaveLdsBank(self, kernel: Mapping) -> Module:
     # Bit 0 marks primed; bit 1 records the high LDS bank. LdsOffsetA_Blk is

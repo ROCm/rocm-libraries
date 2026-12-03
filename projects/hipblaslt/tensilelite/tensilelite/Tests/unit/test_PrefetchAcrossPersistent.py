@@ -320,6 +320,7 @@ class _StubTdmComp:
 
 class _PapTdmDescriptorRefreshWriter:
     def __init__(self):
+        self.states = SimpleNamespace()
         self._next_tmp_sgpr = 300
         self.recomputed_waveidx = []
         self.init_waveidx = []
@@ -1968,6 +1969,7 @@ class _PapSetRefreshWriter:
     """Records the pairs the PAP refresh and the PAP tail reset program, in order."""
 
     def __init__(self):
+        self.states = SimpleNamespace()
         self.calls = []
         self.labels = _StubLabels()
         self._next_tmp_sgpr = 300

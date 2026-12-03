@@ -26,8 +26,8 @@ it is the only caller of `setGirFrameContract`.
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from .Recorder import (OPERANDS, READ_STREAM, SWAP, TENSOR_STREAM, WRITE_STREAM,
-                       GirFrameCheckError, setMembers)
+from .Recorder import (ACCESS, OPERANDS, READ_STREAM, RESET, SWAP, TENSOR_STREAM, WRITE_STREAM,
+                       GirFrameCheckError, addressStreams)
 
 #: Generation ids follow the operands, then these streams.
 STREAMS = (READ_STREAM, TENSOR_STREAM, WRITE_STREAM)
@@ -354,11 +354,11 @@ def referencePredecessors(blocks, back):
     return out
 
 
-def reachable(blocks):
-    """The indices of the blocks control reaches from the span's entry."""
+def reachable(blocks, start=0):
+    """The indices of the blocks control reaches from block `start`, the span's entry by default."""
     if not blocks:
         return set()
-    seen, work = {0}, [blocks[0]]
+    seen, work = {start}, [blocks[start]]
     while work:
         for successor in work.pop().successors:
             if successor.index not in seen:
@@ -455,30 +455,11 @@ def checkCoverage(lds, kernelName=""):
                                     [_text(inst) for inst in missing[:3]]))
 
 
-def addressStreams(inst, kernel):
-    """The (operand, stream) pairs whose LDS address `inst` writes."""
-    regName = getattr(getattr(inst, "dst", None), "regName", None)
-    if regName is None:
-        return ()
-    for tc in OPERANDS:
-        if regName.name == "LocalReadAddr%s" % tc:
-            return ((tc, READ_STREAM),)
-        if regName.name == "LocalWriteAddr%s" % tc:
-            return ((tc, WRITE_STREAM),)
-        if str(regName) == "tdm%sGroup0+1" % tc:
-            return tuple((member, TENSOR_STREAM) for member in setMembers(kernel, tc))
-    if regName.name == "LDSBufferReadInc":
-        return tuple((tc, READ_STREAM) for tc in OPERANDS)
-    if regName.name == "LDSBufferWriteInc":
-        return tuple((tc, stream) for tc in OPERANDS for stream in (TENSOR_STREAM, WRITE_STREAM))
-    return ()
-
-
 def checkAddressWrites(span, records, kernel, kernelName=""):
-    """K5: once a stream of an operand has been accessed or swapped, only a marked swap writes its
-    LDS address, so a swap helper that marks nothing cannot move a phase behind the frame's back.
-    A write before then sets the address the stream starts from. `records` maps each provisional
-    action id to its ActionRecord."""
+    """K5: once a stream of an operand has been accessed or swapped, only a marked swap or TDM
+    descriptor rebuild writes its LDS address, so a helper that marks nothing cannot move a phase
+    behind the frame's back. A write before then sets the address the stream starts from.
+    `records` maps each provisional action id to its ActionRecord."""
     from rocisa.instruction import Instruction
     used, unmarked = set(), []
     for item in span:
@@ -502,6 +483,31 @@ def checkAddressWrites(span, records, kernel, kernelName=""):
                                     [_text(item) for item in unmarked[:3]]))
 
 
+def checkResets(blocks, records, kernelName=""):
+    """K5 after a reset: a TDM descriptor rebuild that puts its sets back at buffer 0 takes their
+    tensor streams out of the frame, so no access of those streams may follow it on any path."""
+    for block in blocks:
+        for position, inst in enumerate(block.instructions):
+            data = inst.getGirActionData()
+            if data is None or records[data["action_id"]].kind != RESET:
+                continue
+            reset = {(member, TENSOR_STREAM) for member in records[data["action_id"]].members}
+            after = list(block.instructions[position + 1:])
+            for index in sorted(set().union(*(reachable(blocks, successor.index)
+                                              for successor in block.successors))):
+                after += blocks[index].instructions
+            for later in after:
+                laterData = later.getGirActionData()
+                record = records[laterData["action_id"]] if laterData is not None else None
+                if record is None or record.kind != ACCESS or not record.rotating:
+                    continue
+                if reset & {(OPERANDS[access["operand"]], record.stream)
+                            for access in laterData["accesses"]}:
+                    raise GirFrameCheckError("%s: %s accesses an LDS stream that %s put back at "
+                                             "buffer 0, which the frame does not follow"
+                                             % (kernelName, _text(later), _text(inst)))
+
+
 def nameActions(writer, body):
     """Name the actions the recorder stamped in `body`, their anchors and their frames; returns
     the frame and its contract."""
@@ -523,6 +529,7 @@ def nameActions(writer, body):
     checkAddressWrites(span, records, writer.states.kernel, kernelName)
 
     blocks = splitBlocks(span)
+    checkResets(blocks, records, kernelName)
     frame = LegacyFrame(kernelName, blocks, {}, names=blockNames(blocks),
                         untagged=[(module, type(inst).__name__) for module, inst in lds
                                   if inst.getGirActionData() is None])

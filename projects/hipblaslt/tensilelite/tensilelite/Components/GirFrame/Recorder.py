@@ -27,8 +27,9 @@ In GIR frame mode Observe, a kernel of a family in RECORDED_FAMILIES is also des
 StinkyTofu. Between `beginRegion` and `endRegion` -- the region StinkyTofu analyses -- each entry
 point puts provisional GIR action data on its instructions: one action per call, naming the slot
 each token names as an absolute phase, and an `ActionRecord` in `states.girActions`. The swap
-helpers mark the instructions of each LDS-address swap with `swap`. `Finalize` then names the
-actions and their anchors in program order and derives the frame contract from the marked swaps.
+helpers mark the instructions of each LDS-address swap with `swap`, and a TDM descriptor rebuild
+marks its LDS-address writes with `rebuild`. `Finalize` then names the actions and their anchors in
+program order and derives the frame contract from the marked swaps.
 
 Some legacy tokens name the buffer the DCP token gate collapses to rather than their storage's
 phase. Under that gate the MXSA, MXSB, Metadata, B-owner and stash TDM arms carry the plain tensor
@@ -92,9 +93,11 @@ _ROLE_STREAMS = {READ: READ_STREAM, WRITE: WRITE_STREAM, FILL: TENSOR_STREAM}
 OPERANDS = ("A", "B", "MXSA", "MXSB", "Metadata")
 
 #: Action record kinds.
-ACCESS = "access"  # an LDS access through ldsAccess, tdmIssue or tdmStore
-SWAP = "swap"      # the instructions of one LDS-address swap
-OTHER = "other"    # an LDS instruction StinkyTofu realizes no access for: tensor_store_from_lds
+ACCESS = "access"    # an LDS access through ldsAccess, tdmIssue or tdmStore
+SWAP = "swap"        # the instructions of one LDS-address swap
+REBUILD = "rebuild"  # the LDS-address writes of a TDM descriptor rebuild that keeps their buffer
+RESET = "reset"      # the LDS-address writes of a TDM descriptor rebuild back to buffer 0
+OTHER = "other"      # an LDS instruction StinkyTofu realizes no access for: tensor_store_from_lds
 
 
 class ActionRecord(NamedTuple):
@@ -165,6 +168,25 @@ def setMembers(kernel, tc):
             if tc in group:
                 return tuple(member for member in group if member not in stashed)
     return (tc,)
+
+
+def addressStreams(inst, kernel):
+    """The (operand, stream) pairs whose LDS address `inst` writes."""
+    regName = getattr(getattr(inst, "dst", None), "regName", None)
+    if regName is None:
+        return ()
+    for tc in OPERANDS:
+        if regName.name == "LocalReadAddr%s" % tc:
+            return ((tc, READ_STREAM),)
+        if regName.name == "LocalWriteAddr%s" % tc:
+            return ((tc, WRITE_STREAM),)
+        if str(regName) == "tdm%sGroup0+1" % tc:
+            return tuple((member, TENSOR_STREAM) for member in setMembers(kernel, tc))
+    if regName.name == "LDSBufferReadInc":
+        return tuple((tc, READ_STREAM) for tc in OPERANDS)
+    if regName.name == "LDSBufferWriteInc":
+        return tuple((tc, stream) for tc in OPERANDS for stream in (TENSOR_STREAM, WRITE_STREAM))
+    return ()
 
 
 def dropTokens(code):
@@ -568,6 +590,35 @@ class GirFrameRecorder:
         members = setMembers(self.states.kernel, tc) if stream == TENSOR_STREAM else (tc,)
         data = Stamp(self._newAction(ActionRecord(SWAP, stream, True, members)), "Other")
         for inst in instructions:
+            stamp(inst, data)
+        return item
+
+    def rebuild(self, item, keeps):
+        """Mark the TDM LDS-address writes of `item`, one rebuild of TDM descriptors, as one action
+        that moves no stream. With `keeps` the rebuild puts each set back in the buffer it was in;
+        it tells the buffers apart by one block offset, so it can keep one of two buffers only.
+        Without, it leaves every set at buffer 0, and `Finalize` refuses an access of those streams
+        after it. Returns `item`."""
+        from rocisa.instruction import Instruction
+        if not self.recording():
+            return item
+        writes, members = [], set()
+        for inst in _instructions(item, (Instruction,)):
+            moved = [member for member, stream in addressStreams(inst, self.states.kernel)
+                     if stream == TENSOR_STREAM] if isinstance(inst, Instruction) else []
+            if moved:
+                writes.append(inst)
+                members.update(moved)
+        if not writes:
+            return item
+        if keeps and self.states.numLDSBlk != 2:
+            raise GirFrameCheckError("%s: a TDM descriptor rebuild keeps one of two LDS buffers, but "
+                                     "the kernel rotates %d" % (self.states.kernelName,
+                                                                self.states.numLDSBlk))
+        members = tuple(member for member in OPERANDS if member in members)
+        data = Stamp(self._newAction(ActionRecord(REBUILD if keeps else RESET, TENSOR_STREAM,
+                                                  members=members)), "Other")
+        for inst in writes:
             stamp(inst, data)
         return item
 
