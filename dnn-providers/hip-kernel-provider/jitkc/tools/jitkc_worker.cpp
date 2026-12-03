@@ -18,8 +18,9 @@
 //     LLVMInstallFatalErrorHandler, which replies with the diagnostic for the request in flight and
 //     exits;
 //   - a signal (SIGSEGV, SIGABRT, ...) ends the process; the host reads the cause from the exit status;
-//   - operator new failing under the host's memory cap releases a 16 MiB reserve once (so a reply can
-//     still be built), then ends the process with the out-of-memory exit code the host knows;
+//   - operator new failing under the host's memory cap releases a 16 MiB reserve and throws
+//     std::bad_alloc, so the compile unwinds and a reply naming the phase is built; failing again ends
+//     the process with the out-of-memory exit code the host knows;
 //   - a fatal error inside comgr's linker ends the process (comgr's lld exits on its fatal errors);
 //     the link's input is checked first (codegen/backend.cpp), so only an internal error gets there;
 //   - after any failure, and after any compile that applied LLVM options (jitkc.llvm_option,
