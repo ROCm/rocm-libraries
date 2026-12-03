@@ -1324,9 +1324,12 @@ inline flatbuffers::FlatBufferBuilder buildFlydslSdpaRdnaGraph(const SdpaGraphSp
                                  spec.valueDataType.value_or(spec.dataType),
                                  &vStrides,
                                  &vDims));
+    const int64_t oTensorUid = (spec.outputTensorUid.has_value() && *spec.outputTensorUid < 0)
+                                   ? *spec.outputTensorUid
+                                   : FLYDSL_SDPA_RDNA_O_UID;
     tensors.push_back(sdpaTensor(spec,
                                  builder,
-                                 FLYDSL_SDPA_RDNA_O_UID,
+                                 oTensorUid,
                                  "o",
                                  spec.outputDataType.value_or(spec.dataType),
                                  &oStrides,

@@ -264,44 +264,6 @@ inline bool isServableRaggedOffsetTensor(const MatchContext& context, int64_t ui
 }
 
 /**
- * @brief Whether @p tensor is packed token by token through the table @p offsetUid, with
- *        offsets that count tokens.
- *
- * Its ragged offset is @p offsetUid; its `ragged_offset_multiplier` is its own sequence stride,
- * so `offset[b]` is sequence b's first token and `offset[b + 1] - offset[b]` its length, as the
- * kernels read them (AITER's and AOTriton's `cu_seqlens`); and one token's head x head-dim block
- * fits within a sequence stride (RFC 0014's token-major layout, which a BHSD tensor fails).
- * Its batch stride is not read: a packed sequence starts at its offset.
- */
-inline bool isPackedThrough(const data_objects::TensorAttributes& tensor, int64_t offsetUid)
-{
-    const auto* dims = tensor.dims();
-    const auto* strides = tensor.strides();
-    if(!tensor.ragged_offset_tensor_uid().has_value()
-       || *tensor.ragged_offset_tensor_uid() != offsetUid || dims == nullptr || strides == nullptr
-       || dims->size() != SDPA_RANK || strides->size() != SDPA_RANK)
-    {
-        return false;
-    }
-    const int64_t sequenceStride = strides->Get(SEQ_AXIS);
-    if(tensor.ragged_offset_multiplier() != sequenceStride)
-    {
-        return false;
-    }
-    // The callers have checked the strides of every non-unit axis positive, so the span is at
-    // least 1 and so is a sequence stride that covers it.
-    int64_t tokenSpan = 1;
-    for(const uint32_t axis : {HEAD_AXIS, HEAD_DIM_AXIS})
-    {
-        if(dims->Get(axis) > 1)
-        {
-            tokenSpan += (dims->Get(axis) - 1) * strides->Get(axis);
-        }
-    }
-    return sequenceStride >= tokenSpan;
-}
-
-/**
  * @brief Whether @p tensor, the LSE / stats, is packed through the table @p offsetUid in either
  *        token-major or head-major `(H, T)` layout.
  *
@@ -322,6 +284,38 @@ inline bool isPackedStatsThrough(const data_objects::TensorAttributes& tensor, i
     }
     const int64_t sequenceStride = strides->Get(SEQ_AXIS);
     return sequenceStride > 0 && tensor.ragged_offset_multiplier() == sequenceStride;
+}
+
+/**
+ * @brief Whether @p tensor is packed token by token through the table @p offsetUid, with
+ *        offsets that count tokens.
+ *
+ * Its ragged offset is @p offsetUid; its `ragged_offset_multiplier` is its own sequence stride,
+ * so `offset[b]` is sequence b's first token and `offset[b + 1] - offset[b]` its length, as the
+ * kernels read them (AITER's and AOTriton's `cu_seqlens`); and one token's head x head-dim block
+ * fits within a sequence stride (RFC 0014's token-major layout, which a BHSD tensor fails).
+ * Its batch stride is not read: a packed sequence starts at its offset.
+ */
+inline bool isPackedThrough(const data_objects::TensorAttributes& tensor, int64_t offsetUid)
+{
+    if(!isPackedStatsThrough(tensor, offsetUid))
+    {
+        return false;
+    }
+    const auto* dims = tensor.dims();
+    const auto* strides = tensor.strides();
+    const int64_t sequenceStride = strides->Get(SEQ_AXIS);
+    // The callers have checked the strides of every non-unit axis positive, so the span is at
+    // least 1 and so is a sequence stride that covers it.
+    int64_t tokenSpan = 1;
+    for(const uint32_t axis : {HEAD_AXIS, HEAD_DIM_AXIS})
+    {
+        if(dims->Get(axis) > 1)
+        {
+            tokenSpan += (dims->Get(axis) - 1) * strides->Get(axis);
+        }
+    }
+    return sequenceStride >= tokenSpan;
 }
 
 /**

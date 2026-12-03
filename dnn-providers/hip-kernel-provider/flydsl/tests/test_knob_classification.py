@@ -93,9 +93,7 @@ def _assert_exposes_exactly_tuning_fields(ued_path: Path, root: Path) -> None:
     ued = json.loads(ued_path.read_text(encoding="utf-8"))
     for label, op, knobs, fields in _knob_owners(ued, ued_path.parent, root):
         assert knobs == gen_descriptors.knob_fields(op, fields), label
-        alternatives = gen_descriptors.ALTERNATIVE_KNOBS.get(
-            op, frozenset()
-        ) | gen_descriptors.FORWARD_ALTERNATIVE_KNOBS.get(op, frozenset())
+        alternatives = gen_descriptors.alternative_knobs(op)
         assert (
             not set(knobs) & gen_descriptors.GRAPH_DETERMINED_FIELDS - alternatives
         ), label
@@ -155,31 +153,24 @@ def test_a_slot_that_exposes_a_graph_determined_field_is_caught(tmp_path: Path) 
         _assert_exposes_exactly_tuning_fields(ued_path, root)
 
 
+_BASE_FEATURE_FIELDS = frozenset(
+    {"dtype", "causal", "has_dropout", "has_bias", "reduce_symbol", "sink"}
+)
+
+
 def test_the_alternative_knobs_are_graph_determined_alternatives_never_feature_fields() -> (
     None
 ):
-    features = {"dtype", "causal", "has_dropout", "has_bias", "reduce_symbol", "sink"}
     for op, fields in gen_descriptors.ALTERNATIVE_KNOBS.items():
         assert op.startswith("sdpa_bwd_"), op
         assert fields <= gen_descriptors.GRAPH_DETERMINED_FIELDS, op
-        assert not fields & features, op
+        assert not fields & _BASE_FEATURE_FIELDS, op
 
 
 def test_the_forward_alternative_knobs_are_graph_determined_alternatives_of_the_forward_engines() -> (
     None
 ):
-    features = {
-        "dtype",
-        "causal",
-        "has_dropout",
-        "has_bias",
-        "bias_f32",
-        "bias_q",
-        "has_sink",
-        "v_mask",
-        "reduce_symbol",
-        "sink",
-    }
+    features = _BASE_FEATURE_FIELDS | {"bias_f32", "bias_q", "has_sink", "v_mask"}
     assert set(gen_descriptors.FORWARD_ALTERNATIVE_KNOBS) == {
         "sdpa_aiw",
         "sdpa_cdna",

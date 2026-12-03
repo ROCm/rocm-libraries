@@ -10841,6 +10841,34 @@ TEST(TestFlydslSdpaRdnaOutputUids, SeesEveryOutputThatSharesAUidWithAnotherOpera
     dumpIsStats.extraAttributes
         = [](Builder& b) { b.add_rng_dump_tensor_uid(FLYDSL_SDPA_RDNA_STATS_UID); };
     EXPECT_TRUE(hasAliasedOutput(dumpIsStats));
+
+    SdpaGraphSpec outputIsDump;
+    outputIsDump.rngDumpUid = FLYDSL_SDPA_RDNA_O_UID;
+    EXPECT_TRUE(hasAliasedOutput(outputIsDump));
+
+    SdpaGraphSpec outputIsBias;
+    outputIsBias.withBias = true;
+    outputIsBias.outputTensorUid = FLYDSL_SDPA_RDNA_BIAS_UID;
+    EXPECT_TRUE(hasAliasedOutput(outputIsBias));
+
+    SdpaGraphSpec outputIsSink;
+    outputIsSink.withSink = true;
+    outputIsSink.outputTensorUid = FLYDSL_SDPA_RDNA_SINK_UID;
+    EXPECT_TRUE(hasAliasedOutput(outputIsSink));
+
+    SdpaGraphSpec outputIsSeqLenKv;
+    outputIsSeqLenKv.seqLensKv = {1};
+    outputIsSeqLenKv.outputTensorUid = FLYDSL_SDPA_RDNA_SEQ_LEN_KV_UID;
+    EXPECT_TRUE(hasAliasedOutput(outputIsSeqLenKv));
+
+    SdpaGraphSpec negativeOutputUid;
+    negativeOutputUid.outputTensorUid = -1;
+    EXPECT_FALSE(hasAliasedOutput(negativeOutputUid));
+
+    SdpaGraphSpec negativeOutputAliasesStats;
+    negativeOutputAliasesStats.outputTensorUid = -1;
+    negativeOutputAliasesStats.extraAttributes = [](Builder& b) { b.add_stats_tensor_uid(-1); };
+    EXPECT_TRUE(hasAliasedOutput(negativeOutputAliasesStats));
 }
 
 // ---------------------------------------------------------------------------

@@ -1680,6 +1680,22 @@ TEST(TestFlydslSdpaCdnaBiasDeclineLog, LogsNoBiasDeclineForAViewWithinThe32BitLi
     EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "declined the graph [bias]"));
 }
 
+TEST(TestFlydslSdpaCdnaBiasDeclineLog, NamesTheUidOfABiasTheGraphDoesNotHold)
+{
+    auto spec = cdnaSpec();
+    spec.extraAttributes = [](hipdnn_flatbuffers_sdk::data_objects::SdpaAttributesBuilder& b) {
+        b.add_attn_mask_tensor_uid(42);
+    };
+
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    EXPECT_FALSE(cdnaGraphMatch(spec).has_value());
+    EXPECT_TRUE(
+        recorder.hasLogContaining(HIPDNN_SEV_INFO, "flydsl_sdpa declined the graph [bias]"));
+    EXPECT_TRUE(
+        recorder.hasLogContaining(HIPDNN_SEV_INFO, "bias tensor (uid 42) is not in the graph"));
+}
+
 // ---------------------------------------------------------------------------
 // The softmax scale: any finite one up to 2^20 in magnitude, zero and negative included. The
 // CDNA objects without a bias keep raw scores, so a scale that needs scaled scores runs on the
@@ -9180,20 +9196,6 @@ SdpaGraphSpec cdnaOneQueryRowPackedSpec()
     return spec;
 }
 
-/// Whether an output uid of @p spec's graph aliases another operand's, as flydsl_sdpa's
-/// hasAliasedOutputUid reads it.
-bool cdnaHasAliasedOutput(const SdpaGraphSpec& spec)
-{
-    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
-    const auto* node = sdpa_graph::sdpaNode(fixture.context());
-    if(node == nullptr)
-    {
-        ADD_FAILURE() << "the graph is not a single SDPA node";
-        return false;
-    }
-    return flydsl_sdpa::hasAliasedOutputUid(fixture.context(), *node);
-}
-
 TEST(TestFlydslSdpaCdnaPackedLse, AcceptsTheHeadMajorLayoutThroughQsTable)
 {
     // [H, T]: a head's tokens one run apart, the sequence stride 1; with the sequences'
@@ -9308,41 +9310,7 @@ TEST(TestFlydslSdpaCdnaOutputUids, KeepsAKeyAndAValueSharingAUid)
     // Both are only read.
     auto shared = cdnaSpec();
     shared.valueTensorUid = FLYDSL_SDPA_RDNA_K_UID;
-    EXPECT_FALSE(cdnaHasAliasedOutput(shared));
     EXPECT_TRUE(cdnaGraphMatch(shared).has_value());
-}
-
-TEST(TestFlydslSdpaCdnaOutputUids, SeesEveryOutputThatSharesAUidWithAnotherOperandOrTable)
-{
-    using Builder = hipdnn_flatbuffers_sdk::data_objects::SdpaAttributesBuilder;
-    EXPECT_FALSE(cdnaHasAliasedOutput(cdnaSpec()));
-    EXPECT_FALSE(cdnaHasAliasedOutput(cdnaPackedSpec()));
-
-    auto outputIsInput = cdnaSpec();
-    outputIsInput.outputTensorUid = FLYDSL_SDPA_RDNA_K_UID;
-    EXPECT_TRUE(cdnaHasAliasedOutput(outputIsInput));
-
-    // The LSE and O under one uid.
-    auto outputIsStats = cdnaSpec();
-    outputIsStats.stats = SdpaStats::LSE;
-    outputIsStats.outputTensorUid = FLYDSL_SDPA_RDNA_STATS_UID;
-    EXPECT_TRUE(cdnaHasAliasedOutput(outputIsStats));
-
-    // O under a packed graph's Q table, whose entries the kernels read.
-    auto outputIsTable = cdnaPackedSpec();
-    outputIsTable.outputTensorUid = FLYDSL_SDPA_RDNA_RAGGED_OFFSET_Q_UID;
-    EXPECT_TRUE(cdnaHasAliasedOutput(outputIsTable));
-
-    // The RNG dump under Q's uid, and under the LSE's.
-    auto dumpIsInput = cdnaSpec();
-    dumpIsInput.extraAttributes
-        = [](Builder& b) { b.add_rng_dump_tensor_uid(FLYDSL_SDPA_RDNA_Q_UID); };
-    EXPECT_TRUE(cdnaHasAliasedOutput(dumpIsInput));
-    auto dumpIsStats = cdnaSpec();
-    dumpIsStats.stats = SdpaStats::LSE;
-    dumpIsStats.extraAttributes
-        = [](Builder& b) { b.add_rng_dump_tensor_uid(FLYDSL_SDPA_RDNA_STATS_UID); };
-    EXPECT_TRUE(cdnaHasAliasedOutput(dumpIsStats));
 }
 
 /// Two heads (where the LSE's two layouts differ) of @p spec, packed with the LSE head-major.

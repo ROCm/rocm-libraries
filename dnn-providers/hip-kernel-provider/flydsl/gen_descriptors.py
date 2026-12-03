@@ -418,15 +418,17 @@ FORWARD_ALTERNATIVE_KNOBS: dict[str, frozenset[str]] = {
 KMD_DEFAULTS: dict[str, dict[str, Any]] = {"sdpa_bwd_prep": {"vec_tail": -1}}
 
 
+def alternative_knobs(op: str) -> frozenset[str]:
+    """The graph-determined fields that @p op's engine exposes as knobs."""
+    return ALTERNATIVE_KNOBS.get(op, frozenset()) | FORWARD_ALTERNATIVE_KNOBS.get(
+        op, frozenset()
+    )
+
+
 def knob_fields(op: str, fields: Any) -> list[str]:
     """The fields of @p fields that @p op's engine exposes as knobs, in schema order."""
-    return [
-        f
-        for f in fields
-        if f in TUNING_FIELDS
-        or f in ALTERNATIVE_KNOBS.get(op, frozenset())
-        or f in FORWARD_ALTERNATIVE_KNOBS.get(op, frozenset())
-    ]
+    alternatives = alternative_knobs(op)
+    return [f for f in fields if f in TUNING_FIELDS or f in alternatives]
 
 
 # Every engine carries an engine estimate (RFC 0019 §3.1 `predict_engine`, L1); the slotted
