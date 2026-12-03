@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 #include "jkl/number.h"
 
-#include <array>
+#include "core/float_text.h"
+
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -187,9 +187,8 @@ bool valueToNumber(const Value& v, Value& out)
 
 std::string floatText(double d)
 {
-    std::array<char, 64> buf{};
-    std::snprintf(buf.data(), buf.size(), "%.14g", d);
-    std::string s(buf.data());
+    // Lua's "%.14g", formatted the same on every platform (core/float_text.h), never by the C library.
+    std::string s = jitkc::floatG(d, 14);
     if(s.find_first_not_of("-0123456789") == std::string::npos)
     {
         s += ".0"; // reads as an integer: mark it as a float

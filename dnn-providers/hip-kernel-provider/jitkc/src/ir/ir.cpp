@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MIT
 #include "ir/ir.h"
 
+#include "core/float_text.h"
+
 #include <array>
 #include <cctype>
-#include <cstdio>
 #include <cstring>
 #include <ranges>
 #include <sstream>
@@ -2822,12 +2823,11 @@ static void printOps(std::ostringstream& os,
         }
         if(op->kind == OpKind::CONST_FLOAT)
         {
-            os << " " << op->floatAttr;
+            // An iostream's default form (%.6g) and %a, formatted the same on every platform.
+            os << " " << floatG(op->floatAttr, 6);
             if(locations)
             {
-                std::array<char, 40> hex{};
-                std::snprintf(hex.data(), hex.size(), "%a", op->floatAttr);
-                os << " (" << hex.data() << ")";
+                os << " (" << formatFloat("%a", op->floatAttr) << ")";
             }
         }
         if(op->kind == OpKind::THREAD_ID || op->kind == OpKind::BLOCK_ID

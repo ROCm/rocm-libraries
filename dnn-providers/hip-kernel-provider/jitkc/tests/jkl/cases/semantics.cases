@@ -704,3 +704,31 @@ local veryLongVariableNameThatIsQuiteLongIndeed
 print(veryLongVariableNameThatIsQuiteLongIndeed.field)
 -- @@ concat_number_formats
 print(1e100 .. "", 123456789012 .. "", 0.1 + 0.2 .. "", 1/3 .. "", 100 // 1.0 .. "")
+-- @@ float_text_nonfinite_tostring
+local nan, inf = 0/0, math.huge
+print(nan, -nan, inf, -inf, tostring(nan), tostring(-nan), nan .. "", -nan .. "|" .. inf .. "|" .. -inf)
+-- @@ float_text_nonfinite_format
+for _, v in ipairs({0/0, -(0/0), math.huge, -math.huge}) do
+  print(string.format("%f|%e|%g|%a|%.3f|%10.2e|%-8g|%+f|% f|%05f|%E|%G|%A|%q", v, v, v, v, v, v, v, v, v, v, v, v, v, v))
+end
+-- @@ float_text_decimal_ties
+print(string.format("%.0f %.0f %.0f %.0f %.0f %.0f", 0.5, 1.5, 2.5, 3.5, -0.5, -2.5))
+print(string.format("%.2f %.2f %.2f %.1f %.1f %.3f", 0.125, 0.375, 1.125, 0.25, 0.75, 1.0625))
+print(string.format("%.0e %.0e %.1e %.2e %.1g %.1g %.2g %.2g", 2.5, 3.5, 1.25, 1.125, 2.5, 3.5, 12.5, 0.125))
+print(2^-21, 2^-22, 123456789012345.0, 123456789012355.0, 2^53 + 2.0, -2^-21)
+-- @@ float_text_hex
+print(string.format("%a %a %a %a %a %a", 5e-324, 2^-1022, -0.0, 0.1, 1/3, 2^-1074 * 3))
+print(string.format("%.0a %.0a %.1a %#a %+a %A %.20a", 1.5, 2.5, 1.03125, 1.0, 1.0, 255.5, 0.1))
+print(string.format("%20a|%-20a|%020a|% a|%.3A", 0.1, 0.1, -0.1, 2.0, 1.99999))
+print(string.format("%q %q %q %q %q", 0.1, -0.0, 1e300, 2^-1074, 1.5))
+-- @@ float_text_extremes
+print(5e-324, 2.2250738585072014e-308, 1.7976931348623157e308, -1.7976931348623157e308, 1e308 * 10, 1e-310)
+print(string.format("%.3e %g %.17g %f %e", 5e-324, 1e-310, 2^-1074, 1e-5, 1.7976931348623157e308))
+print(string.format("%.0f", 1e300))
+print(string.format("%.99f", 0.1))
+print(string.format("%5.1f %.3g %g %g", 1e22, 1e22, 2^63, -2^63))
+-- @@ float_text_g_forms
+print(string.format("%g %g %g %g %g %g %g", 1e-5, 1e-4, 123456, 1234567, 0.0001234, 100000, 1e15))
+print(string.format("%#g %#.3g %#.2g %#g %#.0g %G %.0g %e %+e", 1.0, 1.5, 99.5, 999999.5, 0.5, 1e-10, 0.5, 0, -0.0))
+-- @@ float_text_flags
+print(string.format("%10.3f|%-10.3f|%010.3f|%+.2e|% .2e|%#.0f|%#.0e|%+010.2f|%-+8.1f|", 3.14159, 3.14159, -3.14159, 12345.678, 12345.678, 2.0, 2.0, -1.5, 2.25))

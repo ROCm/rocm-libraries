@@ -307,5 +307,31 @@ check(
     r.stdout[:300],
 )
 
+# --- float constants in BIR text: the same text on every platform (src/core/float_text.h), glibc's forms
+r = subprocess.run(
+    [JITKC, "bir", DESC, "--target", "gfx1151", "--knob", "case=floats", "--locations"],
+    capture_output=True,
+    text=True,
+)
+consts = [
+    l.split(" = ", 1)[1].split(" ;")[0]
+    for l in r.stdout.splitlines()
+    if ": f32 = const " in l
+]
+check(
+    "bir: float constants (decimal and exact)",
+    consts
+    == [
+        "const 0.1 (0x1.999999999999ap-4)",
+        "const 1e-07 (0x1.ad7f29abcaf48p-24)",
+        "const 2.5 (0x1.4p+1)",
+        "const 1.4013e-45 (0x1p-149)",
+        "const inf (inf)",
+        "const -nan (-nan)",
+        "const nan (nan)",
+    ],
+    consts or r.stdout[:300] + r.stderr[:300],
+)
+
 print("%d failure(s)" % len(fails))
 sys.exit(1 if fails else 0)

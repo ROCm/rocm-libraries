@@ -3,9 +3,9 @@
 // Bounded ELF64 note + msgpack reader for AMDGPU code object metadata (no LLVM, no comgr).
 #include "codegen/amdgpu_metadata.h"
 
-#include <array>
+#include "core/float_text.h"
+
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <set>
 
@@ -71,9 +71,7 @@ std::string floatString(double d)
     {
         return d < 0 ? "-INF" : "INF";
     }
-    std::array<char, 64> buf{};
-    std::snprintf(buf.data(), buf.size(), "%.6e", d);
-    return buf.data();
+    return formatFloat("%.6e", d); // not the C library's printf (core/float_text.h)
 }
 
 class MsgPack

@@ -75,4 +75,8 @@ code:
     local x = tid
     for _ = 1, 150000 do x = x * 3 + 1 end
     out[tid] = x:cast("f32")
+  elseif c == "floats" then
+    -- float constants in BIR text: decimal (%.6g) and, with --locations, exact (%a); inf and nan of both signs
+    local v = tid:cast("f32") * 0.1 + 1e-7 - 2.5 + jitkc.const("f32", 2^-149)
+    out[tid] = v + jitkc.const("f32", math.huge) + jitkc.const("f32", 0/0) + jitkc.const("f32", -(0/0))
   end

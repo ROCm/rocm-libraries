@@ -145,6 +145,11 @@ if(JITKC_BUILD_TESTS)
   endif()
   add_test(NAME jitkc_portable_math COMMAND jitkc_test_portable_math)
   set_tests_properties(jitkc_portable_math PROPERTIES LABELS "nogpu" TIMEOUT 120)
+  # Text of doubles (src/core/float_text.h): recorded texts everywhere, and glibc's printf where it is the C library.
+  add_executable(jitkc_test_float_text ${_B}/tests/unit/test_float_text.cpp)
+  target_include_directories(jitkc_test_float_text PRIVATE ${_B}/src)
+  add_test(NAME jitkc_float_text COMMAND jitkc_test_float_text)
+  set_tests_properties(jitkc_float_text PROPERTIES LABELS "nogpu" TIMEOUT 120)
 
   # jkl, the kernel language interpreter (src/jkl, kb/language/jkl.md):
   #   jitkc_jkl_unit          memory accounting and cap, close with cycles, budgets, limits, iteration order, threads
