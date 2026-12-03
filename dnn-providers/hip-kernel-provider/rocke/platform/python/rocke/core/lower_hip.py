@@ -22,6 +22,7 @@ from .arch.target import integer_mma_op_ids
 from .arch.wmma_scale import gfx1250_scaled_wmma
 from .dtypes import dtype_info
 from .ir import (
+    buffer_rsrc_word3,
     BF16,
     F16,
     I64,
@@ -2637,7 +2638,7 @@ class _Lowerer:
         ptr, num_bytes = op.operands
         # ISA-specific default DWORD3; an explicit per-resource DWORD3
         # (``IRBuilder.buffer_rsrc(word3=)``) overrides it.
-        word3 = int(op.attrs.get("word3", backend_for(self.arch).buffer_rsrc_word3))
+        word3 = buffer_rsrc_word3(op, backend_for(self.arch).buffer_rsrc_word3)
         self._emit(
             f"rsrc_t {_name(op.result)} = "
             f"__builtin_amdgcn_make_buffer_rsrc("

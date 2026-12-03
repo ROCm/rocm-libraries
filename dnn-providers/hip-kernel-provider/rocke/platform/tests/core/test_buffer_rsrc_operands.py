@@ -183,9 +183,85 @@ def test_word3_override_replaces_the_default_in_the_hip_lowering(engine):
     assert f"/*flags=*/(int)0x{_WORD3_OVERRIDE:08X});" in hip
 
 
-def test_word3_rejects_a_value_outside_u32_range():
+@pytest.mark.parametrize(
+    ("word3", "error_type", "message"),
+    [
+        (1 << 32, ValueError, "buffer_rsrc failed - word3=4294967296, expected a u32"),
+        (-1, ValueError, "buffer_rsrc failed - word3=-1, expected a u32"),
+        (159744.0, TypeError, "buffer_rsrc failed - word3=float, expected an integer"),
+        (True, TypeError, "buffer_rsrc failed - word3=bool, expected an integer"),
+    ],
+)
+def test_the_builder_refuses_a_word3_that_is_not_a_u32(word3, error_type, message):
     b = IRBuilder("rsrc_word3_bad")
     x = b.param("X", PtrType(F32, "global"))
     n = b.const_i32(0)
-    with pytest.raises(ValueError, match="word3 must be a u32"):
-        b.buffer_rsrc(x, n, word3=1 << 32)
+    with pytest.raises(error_type) as error:
+        b.buffer_rsrc(x, n, word3=word3)
+    assert error.value.args[0] == message
+
+
+# IR can reach the lowerers without IRBuilder.buffer_rsrc (hand-built or
+# deserialized), so each lowerer of each engine refuses a bad word3 itself,
+# never wrapping it into a different DWORD3 or falling back to the default.
+_BAD_WORD3 = [
+    (1 << 32, ValueError, "tile.buffer_rsrc failed - word3=4294967296, expected a u32"),
+    (-1, ValueError, "tile.buffer_rsrc failed - word3=-1, expected a u32"),
+    (159744.0, TypeError, "tile.buffer_rsrc failed - word3=float, expected an integer"),
+    (True, TypeError, "tile.buffer_rsrc failed - word3=bool, expected an integer"),
+]
+
+
+def _rsrc_kernel_raw_word3(name, word3):
+    """``_rsrc_kernel_word3`` with ``word3`` written onto the op unchecked."""
+    kernel = _rsrc_kernel_word3(name, word3=None)
+    (op,) = [op for op in kernel.body.ops if op.name == "tile.buffer_rsrc"]
+    op.attrs["word3"] = word3
+    return kernel
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("flavor", LLVM_FLAVORS)
+@pytest.mark.parametrize(("word3", "error_type", "message"), _BAD_WORD3)
+def test_the_llvm_lowering_refuses_a_word3_that_is_not_a_u32(
+    word3, error_type, message, flavor, engine
+):
+    kernel = _rsrc_kernel_raw_word3("rsrc_word3_bad", word3)
+    assert_engine_rejects(
+        kernel,
+        ARCH,
+        engine=engine,
+        error_type=error_type,
+        message=message,
+        llvm_flavor=flavor,
+    )
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(("word3", "error_type", "message"), _BAD_WORD3)
+def test_the_hip_lowering_refuses_a_word3_that_is_not_a_u32(
+    word3, error_type, message, engine
+):
+    kernel = _rsrc_kernel_raw_word3("rsrc_word3_bad_hip", word3)
+    assert_engine_rejects_hip(
+        kernel, ARCH, engine=engine, error_type=error_type, message=message
+    )
+
+
+# A word with bit 31 set prints unsigned in both engines, never negative.
+_WORD3_HIGH = 0x80027000
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("flavor", LLVM_FLAVORS)
+def test_a_word3_with_bit_31_set_prints_unsigned_in_the_llvm_lowering(flavor, engine):
+    kernel = _rsrc_kernel_word3("rsrc_word3_high", word3=_WORD3_HIGH)
+    ir = lower_with_engine(kernel, ARCH, engine=engine, llvm_flavor=flavor)
+    assert f"i32 {_WORD3_HIGH})" in ir
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_word3_with_bit_31_set_prints_unsigned_in_the_hip_lowering(engine):
+    kernel = _rsrc_kernel_word3("rsrc_word3_high_hip", word3=_WORD3_HIGH)
+    hip = lower_hip_with_engine(kernel, ARCH, engine=engine)
+    assert f"/*flags=*/(int)0x{_WORD3_HIGH:08X});" in hip

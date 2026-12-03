@@ -581,7 +581,10 @@ It writes a header line first and an end line last.
 - **Autotuner.** `Autotuner(configs, ..., strategy="portfolio", budget=24,
   check_fn=...)` searches the config list (specs flattened to fields) instead of
   timing all of it. `check_fn` is required in this mode. The winner is cached as
-  before.
+  before. Import `rocke.dispatch.tuning.search` first: `rocke.helpers` sits
+  below `rocke.dispatch` and cannot import the search engine itself, so the
+  package registers it on import, and `select()` raises `RuntimeError` in a
+  process that never imported it.
 - **Sweeps.** `rocke.sweep.search_instances(specs, measure=..., check=...,
   strategy=..., budget=...)` is the searched counterpart of building and timing
   every instance. `search_configs` does the same for any config list.

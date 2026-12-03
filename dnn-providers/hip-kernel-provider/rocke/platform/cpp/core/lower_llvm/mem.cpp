@@ -1098,7 +1098,7 @@ static void op_tile_buffer_rsrc(rocke_lower_t* L, const rocke_op_t* op)
     const rocke_value_t* num_bytes = op->operands[1];
     const char* intrinsic;
     const char* nb_text;
-    int word3;
+    uint32_t word3;
     /* Python _op_tile_buffer_rsrc. The p1 overload names ptr addrspace(1), so
      * a constant-space parameter (ptr addrspace(4) in the header) is refused. */
     rocke_ll_require_global_header_ptr(L, "buffer_rsrc", ptr, "ptr");
@@ -1141,16 +1141,17 @@ static void op_tile_buffer_rsrc(rocke_lower_t* L, const rocke_op_t* op)
         }
         nb_text = rocke_arena_printf(&L->arena, "i32 %s", rocke_ll_operand(L, num_bytes));
     }
-    /* optional per-resource DWORD3 (Python IRBuilder.buffer_rsrc(word3=)) */
-    word3 = (int)ll_attr_int(op, "word3", (int64_t)L->backend->buffer_rsrc_word3);
+    /* optional per-resource DWORD3 (Python IRBuilder.buffer_rsrc(word3=)),
+     * printed unsigned as Python prints it */
+    word3 = rocke_i_buffer_rsrc_word3(op, (uint32_t)L->backend->buffer_rsrc_word3);
     rocke_ll_emitf(L,
                    "  %s = call ptr addrspace(8) @%s("
-                   "ptr addrspace(1) %s, i16 0, %s, i32 %d)",
+                   "ptr addrspace(1) %s, i16 0, %s, i32 %u)",
                    ll_res(op),
                    intrinsic,
                    rocke_ll_operand(L, ptr),
                    nb_text,
-                   word3);
+                   (unsigned)word3);
 }
 
 static void op_tile_buffer_load_vN_f16(rocke_lower_t* L, const rocke_op_t* op)

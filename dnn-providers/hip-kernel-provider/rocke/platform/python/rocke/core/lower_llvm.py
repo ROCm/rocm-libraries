@@ -42,6 +42,7 @@ from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 from .arch import MmaEmulationRecipe
 from .codegen_policy import codegen_policy_for_kernel
 from .ir import (
+    buffer_rsrc_word3,
     _FENCE_ORDERINGS,
     _FENCE_SCOPES,
     _FLAG_STORE_ORDERINGS,
@@ -6319,7 +6320,7 @@ class _Lowerer:
                     "the byte count as i32"
                 )
             nb_text = f"i32 {self._operand(num_bytes)}"
-        word3 = int(op.attrs.get("word3", self._backend.buffer_rsrc_word3))
+        word3 = buffer_rsrc_word3(op, self._backend.buffer_rsrc_word3)
         self._current().emit(
             f"  {op.result.name} = call ptr addrspace(8) @{intrinsic}("
             f"ptr addrspace(1) {self._operand(ptr)}, "

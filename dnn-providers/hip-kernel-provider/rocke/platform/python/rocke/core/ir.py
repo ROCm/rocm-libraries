@@ -1723,6 +1723,44 @@ def _checked_align(op_name: str, value: object) -> int:
     return align
 
 
+def _checked_word3(op_name: str, value: object) -> int:
+    """``value`` as the buffer descriptor DWORD3 of op ``op_name``.
+
+    Raises ``TypeError`` for a value that is not an integer (``True`` and
+    ``8.0`` included) and ``ValueError`` for one outside ``[0, 2**32)``.
+    DWORD3 carries the out-of-bounds select and format bits that make the
+    descriptor's range check contain an out-of-range offset, so a value is
+    never converted or wrapped into a different word.
+    """
+    # bool is an int subclass, so operator.index alone would read True as 1.
+    if isinstance(value, bool):
+        raise TypeError(f"{op_name} failed - word3=bool, expected an integer")
+    try:
+        word3 = operator.index(value)
+    except TypeError:
+        raise TypeError(
+            f"{op_name} failed - word3={type(value).__name__}, expected an integer"
+        ) from None
+    if not 0 <= word3 < (1 << 32):
+        raise ValueError(f"{op_name} failed - word3={word3}, expected a u32")
+    return word3
+
+
+def buffer_rsrc_word3(op: Op, default: int) -> int:
+    """The DWORD3 that ``tile.buffer_rsrc`` op ``op`` lowers with: its
+    ``word3`` attribute, or ``default`` (the target ISA backend's word) when
+    the op carries none.
+
+    Both Python lowerers read it here, and refuse an invalid attribute as
+    :func:`_checked_word3` does: IR can reach them without
+    :meth:`IRBuilder.buffer_rsrc` (hand-built or deserialized). The C++
+    engine's twin is ``rocke_i_buffer_rsrc_word3``.
+    """
+    if "word3" not in op.attrs:
+        return default
+    return _checked_word3(op.name, op.attrs["word3"])
+
+
 def _global_vector_align(
     op_name: str, lanes: int, elem: Type, align: object | None
 ) -> int:
@@ -7898,9 +7936,7 @@ class IRBuilder:
         """
         attrs = None
         if word3 is not None:
-            if not 0 <= int(word3) < (1 << 32):
-                raise ValueError(f"buffer_rsrc word3 must be a u32 (got {word3})")
-            attrs = {"word3": int(word3)}
+            attrs = {"word3": _checked_word3("buffer_rsrc", word3)}
         return self._op(
             "tile.buffer_rsrc",
             [ptr, num_bytes],

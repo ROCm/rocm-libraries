@@ -1117,7 +1117,7 @@ static rocke_status_t _op_tile_global_ptr_to_i64(rocke_h_lowerer_t* lw, const ro
 static rocke_status_t _op_tile_buffer_rsrc(rocke_h_lowerer_t* lw, const rocke_op_t* op)
 {
     rocke_value_t *ptr, *num_bytes;
-    int64_t w3 = 0;
+    uint32_t w3 = 0;
     if(!rocke_h_live(lw))
     {
         return lw->status;
@@ -1157,8 +1157,7 @@ static rocke_status_t _op_tile_buffer_rsrc(rocke_h_lowerer_t* lw, const rocke_op
     {
         return rocke_h_fail(lw, ROCKE_ERR_KEY, "no ISA backend registered for '%s'", lw->arch.gfx);
     }
-    w3 = (int64_t)backend->buffer_rsrc_word3;
-    (void)rocke_attr_get_int(&op->attrs, "word3", &w3);
+    w3 = rocke_i_buffer_rsrc_word3(op, (uint32_t)backend->buffer_rsrc_word3);
     rocke_h_emitf(lw,
                   "rsrc_t %s = __builtin_amdgcn_make_buffer_rsrc("
                   "(void*)%s, /*stride=*/(short)0, "

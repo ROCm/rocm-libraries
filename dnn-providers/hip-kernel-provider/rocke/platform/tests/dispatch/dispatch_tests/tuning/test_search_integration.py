@@ -397,6 +397,41 @@ def test_autotuner_strategy_mode_skips_numeric_failures():
     assert tuner.select().name == "3"
 
 
+def test_importing_the_search_package_registers_its_engine():
+    from rocke.dispatch.tuning import search
+    from rocke.helpers import autotune
+
+    engine = autotune._SEARCH_ENGINE
+    assert engine is not None
+    assert engine.budget_cls is search.Budget
+    assert engine.flatten_spec is search.flatten_spec
+    assert engine.search_configs is search.search_configs
+
+
+def test_autotuner_strategy_mode_refuses_without_a_registered_engine(monkeypatch):
+    # helpers cannot import dispatch, so a strategy Autotuner in a process that
+    # never imported rocke.dispatch.tuning.search has no engine to search with
+    from rocke.helpers import autotune
+
+    monkeypatch.setattr(autotune, "_SEARCH_ENGINE", None)
+    calls = []
+    tuner = Autotuner(
+        [AutotuneConfig(spec={"t": t}, name=str(t)) for t in range(4)],
+        key_fn=lambda **kw: (),
+        bench_fn=lambda c, **k: calls.append(c.name) or 1.0,
+        launch_fn=lambda c, **k: None,
+        strategy="portfolio",
+        check_fn=lambda c, **k: True,
+    )
+    with pytest.raises(RuntimeError) as error:
+        tuner.select()
+    assert error.value.args[0] == (
+        "Autotuner: strategy search needs rocke.dispatch.tuning.search "
+        "imported first (it registers the search engine on import)"
+    )
+    assert not calls
+
+
 def test_search_configs_and_sweep_hook():
     space, f = gemm_like()
     gs = [g for g in space.enumerate() if space.valid(g)][:300]
