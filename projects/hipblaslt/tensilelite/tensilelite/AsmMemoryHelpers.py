@@ -157,23 +157,26 @@ def ldsMemTokens(states):
         tokens.update(token for row in states.memTokenLdsDcp.values() for token in row)
     return tokens
 
-def waveStartNoopAtomicOn(kernel):
-    """Whether each wave runs the LDS no-op atomic before its first tensor load into LDS: in a TDMStoreInst kernel that
-    loads A, B or the sparse metadata with tensor loads. With buffer loads the first tensor load is the TDM load of C,
-    which has a no-op atomic of its own."""
+def tensorLoadNoopAtomicOn(kernel):
+    """Whether each wave runs the LDS no-op atomic ahead of tensor loads into LDS, before the persistent loop and at the
+    persistent tile handoff: in a TDMStoreInst kernel that loads A, B or the sparse metadata with tensor loads. With
+    buffer loads the first tensor access of a tile is the TDM load of C or a TDM store, which have no-op atomics of their
+    own."""
     return bool(kernel.get("TDMStoreInst") and (
         kernel.get("enableTDMA") or kernel.get("enableTDMB") or kernel.get("enableTDMMetadata")))
 
-def waveStartNoopAtomic(writer, kernel, comment):
-    """The LDS no-op atomic once per wave before the persistent loop, ahead of its first tensor load into LDS
-    (waveStartNoopAtomicOn): LDS can still hold DS stores of the work-group that ran before. The OR goes to LDS dword 0
-    and names every LDS memory token of the kernel, since the tensor loads that follow can write any LDS buffer;
-    s_wait_dscnt 0 completes it."""
-    module = Module("WaveStartNoopAtomic")
-    addr = writer.vgprPool.checkOut(1, "WaveStartNoopAtomic")
-    with writer.allocTmpSgpr(kernel["WavefrontSize"] // 32, tag="WaveStartNoopAtomic exec") as saveExec:
+def tensorLoadNoopAtomic(writer, kernel, comment, wait=True):
+    """The LDS no-op atomic ahead of tensor loads into LDS (tensorLoadNoopAtomicOn). Before the persistent loop LDS can
+    still hold DS stores of the work-group that ran before; at the tile handoff it can hold those of the tile that ends,
+    on every path, including a tile that ends without a TDM store. The OR goes to LDS dword 0 and names every LDS memory
+    token of the kernel, since the tensor loads that follow can write any LDS buffer. s_wait_dscnt 0 completes it: its
+    own, or with wait=False the caller's next one."""
+    module = Module("TensorLoadNoopAtomic")
+    addr = writer.vgprPool.checkOut(1, "TensorLoadNoopAtomic")
+    with writer.allocTmpSgpr(kernel["WavefrontSize"] // 32, tag="TensorLoadNoopAtomic exec") as saveExec:
         module.add(ldsNoopAtomic(addr, addr, saveExec.idx, kernel["WavefrontSize"], 0, ldsMemTokens(writer.states),
                                  comment, stinkyTofuSchedules(kernel)))
     writer.vgprPool.checkIn(addr)
-    module.add(SWaitCnt(dscnt=0, comment="no-op atomic done before tensor loads write LDS"))
+    if wait:
+        module.add(SWaitCnt(dscnt=0, comment="no-op atomic done before tensor loads write LDS"))
     return module

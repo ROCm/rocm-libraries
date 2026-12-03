@@ -2280,7 +2280,8 @@ def test_one_wave_cluster_kernel_keeps_the_flush_barrier(gp_gfx1250, gfx1250_iim
 # The LDS no-op atomic (AsmMemoryHelpers.ldsNoopAtomic): six lanes OR 0 into LDS dword 0 between DS stores and a tensor
 # access of LDS, and s_wait_dscnt 0 then completes it. A TDMStoreInst kernel runs one before every
 # tensor_store_from_lds, one before the TDM load of C, one per wave ahead of its first tensor load of A, B or the
-# metadata, and one at each work-item mailbox of a DynamicWorkQueue or Hybrid kernel; nothing else emits one.
+# metadata, one at each persistent tile handoff ahead of the next tile's tensor loads, and one at each work-item mailbox
+# of a DynamicWorkQueue or Hybrid kernel; nothing else emits one.
 
 _SAVE_EXEC = re.compile(r"^s_mov_b32 (s\d+), exec_lo$")
 _DSCNT_0 = re.compile(r"^s_wait_dscnt 0(x0)?$")
@@ -2325,6 +2326,106 @@ def _ordersDword0(lines, atomic):
   addr = lines[atomic][len("ds_or_b32 "):].split(",")[0].strip()
   sets = [line.split(",", 1)[1].strip() for line in lines[:atomic] if line.startswith("v_mov_b32 %s, " % addr)]
   return bool(sets) and re.fullmatch(r"0x[0-9a-fA-F]+|\d+", sets[-1]) is not None and int(sets[-1], 0) == 0
+
+
+# Over the kernel's control flow a DS write is pending until a no-op atomic pushes it, and the push is complete only at
+# a later s_wait_dscnt 0: a plain wait does not complete a write that no atomic pushed.
+_TENSOR_ACCESS = ("tensor_load_to_lds ", "tensor_store_from_lds ")
+_DS_READS = ("ds_load", "ds_read", "ds_swizzle", "ds_permute", "ds_bpermute", "ds_nop", "ds_gws", "ds_param_load",
+             "ds_direct_load")
+_NOOP_OR = re.compile(r"^ds_or_b32 (v\S+), \1$")
+_LABEL_ADD = re.compile(r"^s_add_i32 (\S+), (label_\w+), ")
+
+
+def _sgprBase(reg):
+  """The first SGPR of an operand: s82 and s[82:83] give 82, s[sgprX:sgprX+1] gives sgprX."""
+  return re.sub(r"^s\[?", "", reg.strip()).split(":")[0].rstrip("]")
+
+
+def _longBranchTarget(lines, labels, i):
+  """The label of the long branch ending at the s_setpc_b64 of line i: s_getpc_b64 into the pair, s_add_i32 of the
+  label's offset into a temporary, then the temporary added into the pair (forward) or, after s_abs_i32, subtracted
+  from it (backward). None when the pair was not loaded so."""
+  pair = _sgprBase(lines[i][len("s_setpc_b64 "):])
+  for j in range(i - 1, max(-1, i - 7), -1):
+    m = _LABEL_ADD.match(lines[j])
+    if m:
+      into = re.compile(r"^s_(?:add|sub)_u32 (\S+), \1, %s$" % re.escape(m.group(1)))
+      hit = next((into.match(later) for later in lines[j + 1:i] if into.match(later)), None)
+      return labels[m.group(2)] if hit and _sgprBase(hit.group(1)) == pair else None
+  return None
+
+
+def _successors(lines):
+  """The control flow successors of each code line of a kernel: branches, long branches to their label, and the next
+  line otherwise. Any other computed jump fails, so the dataflow below never misses a path."""
+  labels = {line[:-1]: i for i, line in enumerate(lines) if line.endswith(":") and " " not in line}
+
+  def succ(i):
+    line = lines[i]
+    op = line.split()[0] if line else ""
+    if op == "s_endpgm":
+      return []
+    if op == "s_branch":
+      return [labels[line.split()[1]]]
+    if op.startswith("s_cbranch_"):
+      return [labels[line.split()[1]], i + 1]
+    if op in ("s_setpc_b64", "s_swappc_b64", "s_rfe_b64"):
+      target = _longBranchTarget(lines, labels, i) if op == "s_setpc_b64" else None
+      assert target is not None, "line %u: a computed jump that is not a long branch: %s" % (i, line)
+      return [target]
+    return [i + 1] if i + 1 < len(lines) else []
+  return succ
+
+
+def _dsWritesReachingTensorAccesses(lines):
+  """[(index of a tensor access of LDS, indices of the DS writes that reach it)]: the DS writes that reach the access
+  over the kernel's control flow (branches, the main loop and the persistent loop back-edges) without an LDS no-op
+  atomic and a later s_wait_dscnt 0 in between."""
+  succ = _successors(lines)
+  state, work, found = {0: (frozenset(), frozenset())}, [0], {}
+  while work:
+    i = work.pop()
+    pending, pushed = state[i]
+    line = lines[i]
+    if line.startswith(_TENSOR_ACCESS) and (pending or pushed):
+      found[i] = pending | pushed
+    if _NOOP_OR.match(line):
+      pending, pushed = frozenset(), pushed | pending
+    elif line.startswith("ds_") and not line.startswith(_DS_READS):
+      pending = pending | {i}
+    elif _DSCNT_0.match(line):
+      pushed = frozenset()
+    for nxt in succ(i):
+      old = state.get(nxt)
+      new = (pending, pushed) if old is None else (old[0] | pending, old[1] | pushed)
+      if new != old:
+        state[nxt] = new
+        work.append(nxt)
+  return sorted(found.items())
+
+
+def _handoffNoopAtomics(lines):
+  """The no-op atomics of the persistent tile handoff: inside the persistent loop, and followed by the loop start,
+  through the back-edge, before any tensor access of LDS."""
+  if "label_PersistentLoopStart:" not in lines:
+    return []
+  succ = _successors(lines)
+  start = lines.index("label_PersistentLoopStart:")
+  handoff = []
+  for atomic in (i for i, line in enumerate(lines) if i > start and line.startswith("ds_or_b32 ")):
+    seen, work, loops, tensor = {atomic}, [atomic], False, False
+    while work and not tensor:
+      for nxt in succ(work.pop()):
+        if nxt == start:
+          loops = True
+        elif nxt not in seen:
+          tensor = tensor or lines[nxt].startswith(_TENSOR_ACCESS)
+          seen.add(nxt)
+          work.append(nxt)
+    if loops and not tensor:
+      handoff.append(atomic)
+  return handoff
 
 
 def _storeNoopAtomicProblems(lines):
@@ -2397,11 +2498,13 @@ def _cLoadNoopAtomicProblems(lines):
 
 def _strayNoopAtomics(lines):
   """The ds_or_b32 lines of a kernel without a work-item mailbox that are none of TDMStoreInst's placements: the last
-  one before each tensor_store_from_lds, the last one before each TDM load of C, and the wave-start one."""
+  one before each tensor_store_from_lds, the last one before each TDM load of C, the wave-start one and the
+  tile-handoff one."""
   atomics = [i for i, line in enumerate(lines) if line.startswith("ds_or_b32 ")]
   guarded = [i for i, line in enumerate(lines) if line.startswith("tensor_store_from_lds ")] + _cLoads(lines)
   known = {max(a for a in atomics if a < g) for g in guarded if any(a < g for a in atomics)}
   known.update(_waveStartNoopAtomics(lines))
+  known.update(_handoffNoopAtomics(lines))
   return [a for a in atomics if a not in known]
 
 
@@ -2435,14 +2538,16 @@ def test_noop_atomic_precedes_every_tdm_c_load(gp_gfx1250, gfx1250_iim, assemble
                          ids=["tdm_loads_tdm_store", "buffer_loads_tdm_store", "tdm_loads", "buffer_loads"])
 def test_noop_atomics_only_in_tdm_store_inst(gp_gfx1250, gfx1250_iim, assembler, capsys, tdmInst, tdmStore,
                                              persistent):
-  """Only TDMStoreInst emits the LDS no-op atomic: with it every ds_or_b32 is one of its placements, and without it the
-  kernel has no ds_or_b32, with TDM loads or buffer loads, in one-tile and persistent kernels."""
+  """Only TDMStoreInst emits the LDS no-op atomic: with it every ds_or_b32 is one of its placements, the tile-handoff
+  one only in a persistent kernel with tensor loads, and without it the kernel has no ds_or_b32, with TDM loads or
+  buffer loads, in one-tile and persistent kernels."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=tdmStore, TDMInst=tdmInst,
                        **(_DATA_PARALLEL if persistent else {}))
   assert sol.get("Valid"), capsys.readouterr().out
   lines = [_code(line) for line in asm.splitlines()]
   if tdmStore:
     assert not _strayNoopAtomics(lines), _strayNoopAtomics(lines)
+    assert bool(_handoffNoopAtomics(lines)) == (persistent and tdmInst == 3)
   else:
     assert not any(line.startswith("ds_or_b32 ") for line in lines)
 
@@ -2486,7 +2591,8 @@ def test_noop_atomic_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler
     assert check(lines[:atomic] + ["v_mov_b32 %s, 0x100" % addr] + lines[atomic:])
   first = next(i for i, line in enumerate(lines) if line.startswith("ds_or_b32 "))
   store = next(i for i, line in enumerate(lines) if line.startswith("tensor_store_from_lds "))
-  assert _strayNoopAtomics(lines[:store + 1] + [lines[first]] + lines[store + 1:])
+  staged = max(i for i in range(store) if lines[i].startswith("ds_store"))
+  assert _strayNoopAtomics(lines[:staged] + [lines[first]] + lines[staged:])
 
   for name, check in (("_storeNoopAtomic", _storeNoopAtomicProblems), ("_cLoadNoopAtomic", _cLoadNoopAtomicProblems)):
     monkeypatch.setattr(tdmStoreInst, name, lambda *args, **kwargs: Module("dropped"))
@@ -2549,10 +2655,10 @@ def test_wave_start_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler,
   assert _waveStartProblems(lines[:start] + lines[start + 1:], True, True)
   assert _waveStartProblems([line for i, line in enumerate(lines) if not (start < i < first and _DSCNT_0.match(line))],
                             True, True)
-  monkeypatch.setattr(kernelWriter, "waveStartNoopAtomic", lambda *args, **kwargs: Module("dropped"))
+  monkeypatch.setattr(kernelWriter, "tensorLoadNoopAtomic", lambda *args, **kwargs: Module("dropped"))
   assert _waveStartProblems(emit(True), True, True)
   monkeypatch.undo()
-  monkeypatch.setattr(kernelWriter, "waveStartNoopAtomicOn", lambda kernel: True)
+  monkeypatch.setattr(kernelWriter, "tensorLoadNoopAtomicOn", lambda kernel: True)
   assert _waveStartProblems(emit(False), False, True)
 
 
@@ -2644,3 +2750,77 @@ def test_mailbox_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler, ca
   assert _mailboxNoopAtomicProblems(emit(True), True)
   monkeypatch.setattr(workAssignment, "_mailboxNoopAtomicOn", lambda kernel: True)
   assert _mailboxNoopAtomicProblems(emit(False), False)
+
+
+# Persistent TDMStoreInst kernels with tensor loads, one per way a tile ends and the next one starts: StaticGrid
+# StreamK 3 with bias and scaleAlphaVec, whose epilogue stages the vectors in LDS and whose partial tiles end without a
+# TDM store; data-parallel; DynamicWorkQueue; Hybrid, which also runs StaticGrid's arm; and one wave, whose handoff has
+# no wait or barrier of its own.
+_ONE_WAVE_MI = [16, 16, 32, 1, 1, 4, 4, 1, 1]
+_REENTRY = {
+  "static_grid_partials_vectors": ({"StreamK": 3, **_VECTORS}, _NOOP_MI),
+  "data_parallel": (_DATA_PARALLEL, _NOOP_MI),
+  "dynamic_work_queue": (_DYNAMIC, _NOOP_MI),
+  "hybrid": (_HYBRID, _NOOP_MI),
+  "one_wave": (_DATA_PARALLEL, _ONE_WAVE_MI),
+}
+
+
+def _biasStagingStores(lines):
+  """The DS stores that stage the bias in LDS: between a label_Load_Bias label and label_Load_Bias_End."""
+  stores, inside = [], False
+  for i, line in enumerate(lines):
+    if line.startswith("label_Load_Bias_End"):
+      inside = False
+    elif line.startswith("label_Load_Bias"):
+      inside = True
+    elif inside and line.startswith("ds_store"):
+      stores.append(i)
+  return stores
+
+
+def _emitReentry(gfx1250_iim, assembler, capsys, path):
+  overrides, mi = _REENTRY[path]
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=mi, TDMStoreInst=True, TDMInst=3, **overrides)
+  assert sol.get("Valid"), capsys.readouterr().out
+  return sol, asm.splitlines()
+
+
+@pytest.mark.parametrize("path", sorted(_REENTRY))
+def test_ds_writes_reach_tensor_accesses_only_through_noop_atomics(gp_gfx1250, gfx1250_iim, assembler, capsys, path):
+  """In persistent TDMStoreInst kernels with tensor loads no DS write reaches a tensor access of LDS without a no-op
+  atomic and a later s_wait_dscnt 0 in between, over the kernel's control flow: within a tile, through the tile handoff
+  and the persistent loop's back-edge into the next tile's tensor loads, and on the StreamK partial-tile path, which
+  ends without a TDM store. Each kernel has a tile-handoff no-op atomic besides its work-item mailboxes."""
+  sol, raw = _emitReentry(gfx1250_iim, assembler, capsys, path)
+  lines = [_code(line) for line in raw]
+  assert "label_PersistentLoopStart:" in lines
+  if path == "static_grid_partials_vectors":
+    assert _biasStagingStores(lines) and any(line.startswith("label_SK_Partials") for line in lines)
+  if path == "one_wave":
+    assert sol["NumThreads"] == sol["WavefrontSize"]
+  boxes = _fetchMailboxes(raw)
+  assert [a for a in _handoffNoopAtomics(lines) if not any(store < a < publish for store, publish in boxes)]
+  problems = _dsWritesReachingTensorAccesses(lines)
+  assert not problems, [(lines[t], sorted(lines[w] for w in writes)[:3]) for t, writes in problems[:3]]
+
+
+def test_reentry_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch):
+  """Mutation controls for test_ds_writes_reach_tensor_accesses_only_through_noop_atomics: its check fails when the
+  tile-handoff no-op atomic is dropped, on the bias staging stores of a partial tile, and when the store-side no-op
+  atomic is dropped."""
+  import tensilelite.Components.TDMStoreInst as tdmStoreInst
+  import tensilelite.Components.WorkAssignment as workAssignment
+  from rocisa.code import Module
+
+  def emit():
+    return [_code(line) for line in _emitReentry(gfx1250_iim, assembler, capsys, "static_grid_partials_vectors")[1]]
+
+  assert not _dsWritesReachingTensorAccesses(emit())
+  monkeypatch.setattr(workAssignment, "tensorLoadNoopAtomic", lambda *args, **kwargs: Module("dropped"))
+  lines = emit()
+  bias = set(_biasStagingStores(lines))
+  assert any(bias & writes for _, writes in _dsWritesReachingTensorAccesses(lines))
+  monkeypatch.undo()
+  monkeypatch.setattr(tdmStoreInst, "_storeNoopAtomic", lambda *args, **kwargs: Module("dropped"))
+  assert _dsWritesReachingTensorAccesses(emit())
