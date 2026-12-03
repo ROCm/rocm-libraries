@@ -623,7 +623,10 @@ public:
     // Creating a descriptor builds a full default TensileLite problem, which dominated the per-call
     // host cost of small GEMMs. A descriptor is fully determined by the key (compute type, scale type,
     // transA, transB); sizes, pointers and scalars are refreshed by the heuristic/matmul calls.
-    // Calls with an explicit solution index do not use the cache. Owned by this handle
+    // Calls with an explicit solution index, and all calls while a hipBLASLt tuning mode is requested,
+    // do not use the cache. Like the handle's device memory, the cache is not synchronised: one handle
+    // is not meant to be shared by threads running at the same time (clients/samples/example_openmp.cpp).
+    // It holds at most one entry per key. Owned by this handle
     // (handles are not copyable) and destroyed in ~_rocblas_handle.
     struct hipblaslt_matmul_desc_cache_entry
     {
@@ -631,6 +634,8 @@ public:
         void*    desc; // hipblasLtMatmulDesc_t
     };
     std::vector<hipblaslt_matmul_desc_cache_entry> hipblasltMatmulDescCache;
+    // false when a hipBLASLt tuning mode is requested through the environment (see the constructor)
+    bool hipblasltMatmulDescCacheEnabled = true;
 
 private:
 

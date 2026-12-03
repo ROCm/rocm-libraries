@@ -725,10 +725,11 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
         {
             const auto computeType = hipblaslt_compute_type_for<Ti, Tc>(prob.handle);
             const auto scaleType   = hipblaslt_scaletype<Ti>;
-            if(explicit_solution)
+            if(explicit_solution || !prob.handle->hipblasltMatmulDescCacheEnabled)
             {
                 // An explicit solution index is validated through hipblaslt_ext::isSolutionSupported,
-                // which can leave state on the descriptor: use a private one, destroyed below.
+                // and a hipBLASLt tuning mode validates its tuned solution the same way; both can
+                // leave state on the descriptor: use a private one, destroyed below.
                 THROW_IF_HIPBLASLT_ERROR(
                     hipblasLtMatmulDescCreate(&matmulDesc, computeType, scaleType));
                 THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
