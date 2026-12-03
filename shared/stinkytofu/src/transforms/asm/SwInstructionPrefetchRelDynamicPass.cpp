@@ -106,15 +106,14 @@ class SwInstructionPrefetchRelDynamicPass : public StinkyInstPass {
             }
         }
 
-        // Entry window first, so Phase 1 sees the final layout (the per-BB grid then starts past it).
         const auto& archArr = passCtx.getGemmTileConfig().arch;
         const GfxArchID archId =
             getGfxArchID(static_cast<uint32_t>(archArr[0]), static_cast<uint32_t>(archArr[1]),
                          static_cast<uint32_t>(archArr[2]));
-        const int entryInserted = insertSwPrefetchEntryWindow(
-            func, archId, m_entryWindowBytes, &m_asmSetSymbols,
-            passCtx.getAsmCapsConfig().enableXnackReplay, m_debug ? m_debugStream : nullptr,
-            getName());
+        const int entryInserted =
+            insertSwPrefetchEntryWindow(func, archId, m_entryWindowBytes, &m_asmSetSymbols,
+                                        passCtx.getAsmCapsConfig().enableXnackReplay,
+                                        m_debug ? m_debugStream : nullptr, getName());
         if (m_debug && m_entryWindowBytes > 0)
             *m_debugStream << "[" << getName() << "] entry window " << m_entryWindowBytes
                            << " B: inserted " << entryInserted << " hint(s)\n";
@@ -155,8 +154,8 @@ class SwInstructionPrefetchRelDynamicPass : public StinkyInstPass {
 
         if (m_debug) {
             *m_debugStream << "[" << getName() << "] Phase 2 complete: totalPrefetchInserted="
-                           << m_totalPrefetchInserted << " minSpacingDropped=" << m_spacing.suppressed
-                           << "\n";
+                           << m_totalPrefetchInserted
+                           << " minSpacingDropped=" << m_spacing.suppressed << "\n";
             *m_debugStream << "[" << getName()
                            << "] total instruction count = " << m_totalInstructionCount << "\n";
             *m_debugStream << "[" << getName() << "] total cycles = " << m_totalCycles << "\n";
@@ -181,13 +180,10 @@ class SwInstructionPrefetchRelDynamicPass : public StinkyInstPass {
         m_usePerBbAnchorPrefetchGrid = enable;
     }
 
-    /// Prefetch [0, bytes) at kernel entry (insertSwPrefetchEntryWindow); 0 = off.
     void setEntryWindowBytes(int64_t bytes) {
         m_entryWindowBytes = bytes;
     }
 
-    /// Drop a per-BB-grid hint less than \p bytes after the previous one (SwPrefetchSpacing);
-    /// 0 = off. Applies to the per-BB anchor grid (the default).
     void setMinSpacingBytes(int64_t bytes) {
         m_spacing.minBytes = bytes;
     }

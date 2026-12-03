@@ -757,7 +757,6 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
             const bool cfgGate = cfgGateQualifiesPerBbAnchor(P, globalPcBefore, globalPcAfter,
                                                              instBytes, bbGridAnchorGlobal);
             const bool wouldInsert = layoutGate && cfgGate;
-            // Minimum spacing (mutating walk only; the read-only preview does not track it).
             const bool spacingDrop =
                 wouldInsert && allowMutate && spacing != nullptr && spacing->tooClose(P);
             const bool getpcRedirect =
@@ -864,7 +863,7 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
         if (wouldInsert && allowMutate && spacing != nullptr && spacing->tooClose(P)) {
             ++result.skipCount;
             ++spacing->suppressed;
-            break;  // the coalesced tail points that follow are closer still
+            break;
         }
 
         if (planOs != nullptr) {
@@ -1322,16 +1321,14 @@ int insertSwPrefetchEntryWindow(Function& func, GfxArchID archId, int64_t window
     const HwInstDesc* pfMc = getMCIDByUOp(GFX::s_prefetch_inst_pc_rel, archId);
     if (pfMc == nullptr) return 0;
 
-    // Size the window like the CP preload (.amdhsa_inst_pref_size = min(kernel bytes / 128, 255)
-    // lines): never prefetch past the end of the kernel. The last hint is shortened to fit.
     constexpr int64_t kLineBytes = 128;
     constexpr int64_t kHintLines = kSwPrefetchSpacingBytes / kLineBytes;
     SwPrefetchRelPhase1Accum kernelSize;
     computeSwPrefetchRelPhase1Accum(func, asmSetSymbols, kernelSize, nullptr, debugPassTag);
-    const int64_t lines = std::min(windowBytes / kLineBytes, kernelSize.totalLayoutBytes / kLineBytes);
+    const int64_t lines =
+        std::min(windowBytes / kLineBytes, kernelSize.totalLayoutBytes / kLineBytes);
     if (lines <= 0) return 0;
 
-    // Insertion point: before the entry block's first real instruction.
     if (func.begin() == func.end()) return 0;
     BasicBlock* target = &*func.begin();
     IRList::iterator at = target->end();
@@ -1344,8 +1341,14 @@ int insertSwPrefetchEntryWindow(Function& func, GfxArchID archId, int64_t window
         }
     }
 
+    for (IRList::iterator it = at; it != target->end(); ++it) {
+        if (it.getNodePtr()->getType() != IRBase::IRType::StinkyTofu) continue;
+        const auto op = getStinkyInst(it).getUnifiedOpcode();
+        if (op == GFX::s_prefetch_inst_pc_rel) return 0;
+        if (op != GFX::s_wait_xcnt && op != GFX::LABEL) break;
+    }
+
     AsmIRBuilder builder(*target, archId);
-    // One drain covers the burst: after it no SMEM replay group is open at the following hints.
     if (needsSwPrefetchXcntWait(*target, at, emitXnackWait)) {
         if (const HwInstDesc* xcntMc = getMCIDByUOp(GFX::s_wait_xcnt, archId)) {
             StinkyInstruction* xcntInst = builder.create(xcntMc);
@@ -1357,21 +1360,21 @@ int insertSwPrefetchEntryWindow(Function& func, GfxArchID archId, int64_t window
     std::vector<StinkyInstruction*> hints;
     for (int k = 0; k < count; ++k) {
         StinkyInstruction* pf = builder.create(pfMc);
-        addSwPrefetchInstPcRelOperands(*pf);  // koffset filled in below
+        addSwPrefetchInstPcRelOperands(*pf);
         target->insertIR(at, pf);
         hints.push_back(pf);
     }
 
-    // koffset is a fixed-width field, so filling it in does not move anything.
     SwPrefetchRelPhase1Accum layout;
     computeSwPrefetchRelPhase1Accum(func, asmSetSymbols, layout, nullptr, debugPassTag);
     for (int k = 0; k < count; ++k) {
         const int64_t pc = layout.layoutGlobal.at(hints[k]);
-        const int64_t koffset = int64_t(k) * kSwPrefetchSpacingBytes - pc;
+        const int64_t koffset =
+            int64_t(k) * kSwPrefetchSpacingBytes - (pc + getEffectiveBaseSizeInBytes(*hints[k]));
         std::vector<StinkyRegister> src = hints[k]->getSrcRegs();
         src.at(0) = StinkyRegister(static_cast<int>(koffset));
         const int64_t hintLines = std::min(kHintLines, lines - int64_t(k) * kHintLines);
-        src.at(2) = StinkyRegister(static_cast<int>(hintLines - 1));  // klength = lines - 1
+        src.at(2) = StinkyRegister(static_cast<int>(hintLines - 1));
         hints[k]->setSrcRegs(src);
         if (dbgOut != nullptr)
             *dbgOut << "[" << debugPassTag << "] entry-window hint " << k << ": pc=" << pc

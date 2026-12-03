@@ -142,34 +142,19 @@ STINKYTOFU_EXPORT int insertSwPrefetchLabelsDynamic(
     bool allowSwPrefetchInsertion,
     const char* debugPassTag = "SwInstructionPrefetchRelDynamicPass");
 
-/// Minimum spacing between consecutive hints of the per-BB-anchor walk, carried across basic blocks
-/// in layout order (the dynamic pass visits them in that order). Each hint prefetches 32 lines
-/// (4 KiB) from its own PC, so a hint less than \p minBytes after the previous one mostly re-requests
-/// lines already on their way; in block-dense regions (loop tail, epilogue dispatch) one hint per
-/// block start otherwise piles up. Layout order stands in for execution order: a block entered by a
-/// jump may not have run the previous hint. That approximation is deliberate: also keeping every hint
-/// whose block the previous hint does not dominate (epilogue arms, GSU and edge paths) measured worse
-/// on gfx1250 (MXF4 big kernels +4.6%, BF16 +0.6%), because those hints prefetch cold code. Measured
-/// as a net win with 2 KiB, together with the entry window.
+/// Drops a per-BB-grid hint closer than minBytes to the previous emitted one, in layout order.
 struct SwPrefetchSpacing {
-    int64_t minBytes = 0;           ///< 0 = off
-    int64_t lastInsertGlobal = -1;  ///< global layout byte of the last emitted hint; -1 = none yet
-    int suppressed = 0;             ///< hints dropped by the rule
+    int64_t minBytes = 0;
+    int64_t lastInsertGlobal = -1;
+    int suppressed = 0;
     bool tooClose(int64_t p) const {
-        return minBytes > 0 && lastInsertGlobal >= 0 && p - lastInsertGlobal < minBytes;
+        return minBytes > 0 && lastInsertGlobal >= 0 && p >= lastInsertGlobal &&
+               p - lastInsertGlobal < minBytes;
     }
 };
 
-/// Prefetch the first \p windowBytes of the kernel at kernel entry: ceil(lines / 32) hints whose
-/// offsets point at kernel bytes 0, 4096, ..., where lines = min(windowBytes, kernel bytes) / 128, the
-/// same sizing as the CP preload (.amdhsa_inst_pref_size = min(kernel bytes / 128, 255)); the last
-/// hint is shortened so nothing past the end of the kernel is prefetched. The relative grid
-/// starts at P(0) because the hardware CP preload is meant to cover [0, P(0)); on gfx1250 that preload
-/// only happens for the first wave of a new entry PC on a compute unit, so in steady state
-/// consecutive workgroups start with nothing prefetched. The hints go before the entry block's first
-/// instruction. Every wave issues them; restricting them to wave 0 measured the same. Offsets are
-/// filled from the final Phase-1 layout, after insertion.
-/// Returns the number of hints inserted (0 when the window is empty).
+/// Prefetches [0, min(windowBytes, kernel size)) before the entry block's first instruction.
+/// Returns the number of hints inserted.
 STINKYTOFU_EXPORT int insertSwPrefetchEntryWindow(
     Function& func, GfxArchID archId, int64_t windowBytes,
     const std::unordered_map<std::string, int64_t>* asmSetSymbols, bool emitXnackWait,
@@ -181,8 +166,7 @@ STINKYTOFU_EXPORT int insertSwPrefetchEntryWindow(
 /// grid targets are **`bbGridAnchorGlobal + localK * kSwPrefetchSpacingBytes`** (anchor from
 /// `SwPrefetchRelPhase1Accum::firstPostCpLayoutByte`), not **`32640 + k * step`**. Phase 1 /
 /// `accumByte` unchanged. If `bbGridAnchorGlobal == kSwPrefetchNoPerBbGridAnchor`, inserts nothing.
-/// \p spacing  Optional minimum-spacing state shared across the blocks of one walk (see
-///              SwPrefetchSpacing); nullptr = every qualifying grid point is emitted.
+/// \p spacing  Minimum-spacing state shared across the blocks of one walk; nullptr = off.
 STINKYTOFU_EXPORT int insertSwPrefetchLabelsDynamicPerBbAnchor(
     BasicBlock& bb, int64_t blockGlobalByteOffset, int64_t bbEntryAccum, int64_t bbGridAnchorGlobal,
     int64_t kLocalNextIn, GfxArchID archId, std::ostream* dbgOut,
