@@ -979,6 +979,7 @@ class SizeMapping:
                  'streamKAtomic',
                  'synchronizerSizePerWG',
                  'TDMInst',
+                 'tdmStoreInst',
                  'temporalHintA',
                  'temporalHintB',
                  'temporalHintD',
@@ -1102,6 +1103,8 @@ class SizeMapping:
                    streamKAtomic            = d['StreamKAtomic'] if 'StreamKAtomic' in d else 0,
                    synchronizerSizePerWG    = synchronizerSizePerWG,
                    TDMInst                  = int(d.get('TDMInst', 0)),
+                   # Selects the PostGSU kernel KernelWriterConversion names with TDM_STORE_INST_SUFFIX.
+                   tdmStoreInst             = bool(d.get('TDMStoreInst', False)),
                    temporalHintA            = d.get('TemporalHintA', 0),
                    temporalHintB            = d.get('TemporalHintB', 0),
                    temporalHintD            = d.get('TemporalHintD', 0),

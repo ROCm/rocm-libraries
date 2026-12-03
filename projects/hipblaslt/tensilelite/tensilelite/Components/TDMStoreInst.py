@@ -65,6 +65,11 @@ Solution leaves the workspace writes on buffer_store and stages D alone, and onl
 kernel. Registers are not a bypass: the workspace descriptor takes SGPRs as the D store's does, so a kernel that runs
 out of SGPRs or VGPRs fails to generate, as with D alone. The MultipleBufferSingleKernel slots and every other
 workspace write keep buffer_store.
+
+TDMStoreInst covers every store of the final D, so the PostGSU kernel of the solution, which writes D after the
+GlobalSplitU slices of a workspace or after a StreamK parallel reduction, stores D with tensor_store_from_lds as well
+(KernelWriterConversion.tdmStoreD), under the name KernelWriterConversion.kernelName gives it with
+TDM_STORE_INST_SUFFIX, the name of the switch.
 """
 
 from math import log2
