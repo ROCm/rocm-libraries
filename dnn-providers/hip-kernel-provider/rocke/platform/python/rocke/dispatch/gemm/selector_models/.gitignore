@@ -1,0 +1,15 @@
+# DVC-tracked data: git carries <file>.dvc, and `dvc pull` fetches the file beside it.
+/g5_native_gfx942.model.txt
+/g5_plan_gfx942.model.txt
+/gemm_native_gfx942.model.txt
+/gemm_native_gfx950.model.txt
+/gemm_rcr_gfx942.model.txt
+/gemm_rcr_gfx950.bag0.model.txt
+/gemm_rcr_gfx950.bag1.model.txt
+/gemm_rcr_gfx950.bag2.model.txt
+/gemm_rcr_gfx950.bag3.model.txt
+/gemm_rcr_gfx950.model.txt
+/skinny_cfg.bag0.model.txt
+/skinny_cfg.bag1.model.txt
+/skinny_cfg.bag2.model.txt
+/skinny_cfg.main.model.txt

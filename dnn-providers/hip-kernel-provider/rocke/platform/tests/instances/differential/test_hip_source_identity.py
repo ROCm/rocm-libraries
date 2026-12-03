@@ -124,6 +124,53 @@ def test_the_family_lists_name_families() -> None:
 # together stay well inside the per-test limit.
 EMITTER_TIMEOUT_S = 100
 
+# The families whose whole config list does not fit one emitter run of
+# EMITTER_TIMEOUT_S check an even stride sample of this many configs instead:
+# the register-staged prefetch families (thousands of configs) and the fused
+# prologue family, whose largest kernels take seconds each to lower to HIP.
+# For these families this test does not hold the HIP source of the unsampled
+# configs: a HIP-lowering difference there passes it. Only their LLVM-IR route
+# is held for every config, by tools/check_byte_identity.py (run_diff lists the
+# gemm_vp families in EXHAUSTIVE_FAMILIES; gemm_prologue_unary has fewer
+# configs than run_diff's cap).
+HIP_CASE_SAMPLE = {
+    "gemm_prologue_unary": 24,
+    "gemm_vp_menu": 256,
+    "gemm_vp_modes": 256,
+    "gemm_vp_pick": 256,
+    "gemm_vp_pro": 256,
+    "gemm_vp_pro2": 256,
+}
+
+
+def test_the_sampled_families_are_families() -> None:
+    """A renamed sampled family would silently run its whole list again."""
+    assert HIP_CASE_SAMPLE.keys() <= {name for name, _ in FAMILIES}
+
+
+def test_the_llvm_gate_compares_every_config_of_the_sampled_families() -> None:
+    """The comment above HIP_CASE_SAMPLE: the LLVM-IR gate still compares every
+    config of a sampled family. A gemm_vp family is exhaustive there (the gate
+    fails at its cap); any other must have no more configs than the cap."""
+    import importlib.util
+
+    src = dict(FAMILIES)
+    for name in sorted(HIP_CASE_SAMPLE.keys() - run_diff.EXHAUSTIVE_FAMILIES):
+        path = src[name] / f"{name}_emit.py"
+        spec = importlib.util.spec_from_file_location(f"_count_{name}", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        assert len(module.CONFIGS) <= run_diff.config_limit(name), name
+
+
+def _hip_case_indices(name: str) -> list[int]:
+    """The configs of ``name`` the check runs: every one up to the family's cap,
+    or an even stride sample of ``HIP_CASE_SAMPLE[name]`` of them."""
+    limit = run_diff.config_limit(name)
+    count = min(limit, HIP_CASE_SAMPLE.get(name, limit))
+    return list(range(0, limit, -(-limit // count)))
+
+
 # How a builder refusing a config ends: the exception line of one of these.
 _REFUSAL_TYPE_NAMES = frozenset(
     error_type.__name__ for error_type in REFUSAL_ERROR_TYPES
@@ -498,7 +545,7 @@ def _check_family(name: str, src_dir: Path) -> FamilyCheck:
     """Run ``name``'s emitter in the hip-case mode over every config, lower
     the kernels of the configs that built them with the C++ engine, and compare
     each kernel's two outcomes."""
-    runs = _hip_case_runs(name, src_dir, list(range(run_diff.config_limit(name))))
+    runs = _hip_case_runs(name, src_dir, _hip_case_indices(name))
     emissions = [run.emission for run in runs]
     if name in NO_KERNEL_FAMILIES or any(map(run_diff.mode_unsupported, emissions)):
         return FamilyCheck(emissions, [], 0, [], [])

@@ -51,6 +51,8 @@ PRECOMMIT_HOOKS = PLATFORM.parent / "tools" / "precommit_hooks.py"
 UNRESOLVED_IMPORTS = {
     "numpy": "an installed dependency",
     "torch": "an optional installed dependency",
+    "mpmath": "an optional installed dependency, imported only inside "
+    "helpers.elementary.two_over_pi_bits",
     "rocke_engine": "the engine's Python binding, built from cpp/bindings, which "
     "neither emitter program links",
     "kernels": "the library's kernel package; the platform-only configure leaves "

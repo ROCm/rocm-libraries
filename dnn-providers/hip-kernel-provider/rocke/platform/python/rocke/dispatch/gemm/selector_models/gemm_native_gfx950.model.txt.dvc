@@ -1,0 +1,5 @@
+outs:
+- md5: 55e25c4162ea5c5cc0785e5ec518476f
+  size: 1394439
+  hash: md5
+  path: gemm_native_gfx950.model.txt
