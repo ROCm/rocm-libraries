@@ -8471,6 +8471,13 @@ class Solution(collections.abc.Mapping):
       # staged tile stays unused.
       del state["_TDMStoreWorkspace"]
       state.pop("_TDMStoreWorkspaceLdsPad", None)
+    if state["TDMStoreInst"] and not isPersistent(state) and state["GlobalSplitU"] not in (1, -1) \
+        and state["GlobalSplitUAlgorithm"] == "MultipleBuffer" and not state.get("_TDMStoreWorkspace", False):
+      # TDMStoreInst takes a static GlobalSplitU > 1 MultipleBuffer kernel for its workspace slices, the stores of the
+      # GSU>1 pass it runs unless a split-K setting overrides its GSU to 1. Once a bypass, the LDS degradation or the
+      # vector check above leaves the slices on buffer_store, the kernel keeps the reject of a static GlobalSplitU.
+      reject(state, printRejectionReason, "TDMStoreInst requires GlobalSplitU=1 or -1, or MultipleBufferSingleKernel")
+      return
 
     state["_PrefetchAcrossPersistentEnabled"] = bool(state["PrefetchAcrossPersistent"])
     state["AssignedDerivedParameters"] = True

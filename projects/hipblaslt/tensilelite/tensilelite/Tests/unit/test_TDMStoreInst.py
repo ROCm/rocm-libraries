@@ -191,7 +191,10 @@ _ZGEMM_STATE = {"DestDataType": DataType("z"), "ComputeDataType": DataType("z"),
   ({"DestDataType": DataType("d")}, _OUTPUT),
   ({"DestDataType": DataType("c")}, _OUTPUT),
   ({"DestDataType": DataType("z")}, _OUTPUT),
-  ({"GlobalSplitU": 2}, "TDMStoreInst requires GlobalSplitU=1 or -1, or MultipleBufferSingleKernel"),
+  ({"GlobalSplitU": 2, "GlobalSplitUAlgorithm": "SingleBuffer"},
+   "TDMStoreInst requires GlobalSplitU=1 or -1, or MultipleBufferSingleKernel"),
+  ({"GlobalSplitU": 2, "GlobalSplitUAlgorithm": "AtomicDest"},
+   "TDMStoreInst requires GlobalSplitU=1 or -1, or MultipleBufferSingleKernel"),
   ({"UseSubtileImpl": True}, "TDMStoreInst does not support UseSubtileImpl"),
   ({"FusedA2A": "GemmA2A"}, "TDMStoreInst does not support FusedA2A"),
   ({"OutputPeerD": True}, "TDMStoreInst does not support OutputPeerD"),
@@ -1928,7 +1931,7 @@ def test_solution_checks_the_d_vectors_once_their_widths_are_final(gp_gfx1250, g
 
 
 def test_solution_rejects_with_the_reason(gp_gfx1250, gfx1250_iim, assembler, capsys):
-  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, GlobalSplitU=2)
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, GlobalSplitU=2, GlobalSplitUAlgorithm="SingleBuffer")
   assert not sol.get("Valid") and asm is None
   assert "TDMStoreInst requires GlobalSplitU=1 or -1, or MultipleBufferSingleKernel" in capsys.readouterr().out
 
