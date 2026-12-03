@@ -666,7 +666,7 @@ public:
         const auto dx
             = hipdnn_plugin_sdk::findDeviceBuffer(binding.dx, deviceBuffers, numDeviceBuffers);
 
-        auto& kernel = dgrad.kernelForStream(handle.getStream());
+        const auto& kernel = dgrad.kernelForStream(handle.getStream());
         if(dgrad.launch().geometry.generic)
         {
             kernel.launch(handle.getStream(),
