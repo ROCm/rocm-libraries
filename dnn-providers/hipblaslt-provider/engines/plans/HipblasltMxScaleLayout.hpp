@@ -65,6 +65,26 @@ void checkMxScalePrepInputs(MxOrder operandOrder,
                             int64_t mn,
                             int64_t kBlocks);
 
+// The relayout kernel's launch geometry for one scale in a swizzled format: the padded
+// extents, the workgroups along K per row of tiles and the workgroup count. It is
+// computed in 64 bits so an extent past 2^32 cannot wrap; `blocks` saturates.
+struct MxRelayoutGrid
+{
+    uint64_t outMn = 0;
+    uint64_t outKb = 0;
+    uint64_t tilesK = 0;
+    uint64_t blocks = 0;
+};
+MxRelayoutGrid mxRelayoutGrid(MxScaleFormat format, int64_t mn, int64_t kBlocks);
+
+// Throws HipdnnPluginException (NOT_APPLICABLE) when the relayout launch of the two
+// scales (fused into one grid) would need more workgroups than one HIP launch allows
+// (2^32 threads, 256 per workgroup). Passes for NATURAL, which launches no kernel.
+// Plan selection runs it after checkMxScalePrepInputs, before the relayout kernel is
+// compiled.
+void checkMxRelayoutLaunch(
+    MxScaleFormat format, int64_t aMn, int64_t aKBlocks, int64_t bMn, int64_t bKBlocks);
+
 // Turns one user block-scale tensor (UE8M0 bytes, one per 32-element K block,
 // mn x kBlocks, densely packed in either order) into the layout hipBLASLt reads for a
 // scale format:

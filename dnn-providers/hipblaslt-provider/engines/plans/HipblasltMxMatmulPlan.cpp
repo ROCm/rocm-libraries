@@ -364,6 +364,11 @@ void checkMxKernel(const HipdnnEnginePluginHandle& handle, const MxMatmulParams&
     {
         checkMxScalePrepInputs(scale->operandOrder, scaleFormat, scale->mn, scale->kBlocks);
     }
+    checkMxRelayoutLaunch(scaleFormat,
+                          params.aScale().mn,
+                          params.aScale().kBlocks,
+                          params.bScale().mn,
+                          params.bScale().kBlocks);
 }
 
 } // namespace
