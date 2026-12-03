@@ -6305,6 +6305,47 @@ class TestMainLoopLdsReads:
         with pytest.raises(RuntimeError, match="has no load of its tiles"):
             self._check(c0, c1)
 
+    def test_loads_must_cover_every_tile_of_the_read(self):
+        # The load fills tiles [0,1); the read needs [0,2).
+        from rocisa.instruction import SBarrier, SWaitCnt
+        c0 = [(self._load("A n+2 tile 0"), ("gr", "A", 2, 0, 1))]
+        c1 = [(SWaitCnt(vlcnt=0), None), (SBarrier(), None),
+              (self._read("A n+1"), ("lr", "A", 1, 0, 2))]
+        with pytest.raises(RuntimeError, match="has no load of some of its tiles"):
+            self._check(c0, c1)
+
+    def test_returns_the_number_of_reads_checked(self):
+        from rocisa.instruction import SWaitCnt
+        from tensilelite.Components.Subtile.InstructionScheduler import (
+            checkMainLoopLdsReads)
+        bodies, origins = self._loop(*self._published(SWaitCnt(vlcnt=0)))
+        # The C1 read, once in each of the two iterations.
+        assert checkMainLoopLdsReads(bodies, origins) == 2
+        assert checkMainLoopLdsReads(bodies, {}) == 0
+
+    def test_an_exit_path_is_checked_as_one_run_of_its_bodies(self):
+        from rocisa.instruction import SBarrier, SWaitCnt
+        from tensilelite.Components.Subtile.InstructionScheduler import (
+            checkMainLoopLdsReads)
+        load = (self._load("A n+2"), ("gr", "A", 2, 0, 2))
+        read = (self._read("A n"), ("lr", "A", 0, 0, 2))
+        for sync in ([(SWaitCnt(vlcnt=0), None), (SBarrier(), None)], []):
+            bodies, origins = [], {}
+            for name, items in (("C0", [load]), ("C1", []), ("EXIT", sync + [read])):
+                body = Module(name)
+                for inst, origin in items:
+                    body.add(inst)
+                    if origin is not None:
+                        kind, tensor, mt, start, end = origin
+                        origins[id(inst)] = (
+                            name, kind, tensor, mt, MFMATileRange(0, 1, start, end))
+                bodies.append((name, body))
+            if sync:
+                assert checkMainLoopLdsReads(bodies, origins, repeats=1) == 1
+            else:
+                with pytest.raises(RuntimeError, match="EXIT: A read"):
+                    checkMainLoopLdsReads(bodies, origins, repeats=1)
+
     def test_reads_of_preloop_mts_are_not_checked(self):
         from rocisa.instruction import SWaitCnt
         c0, c1 = self._published(SWaitCnt(vlcnt=0))
@@ -6401,6 +6442,15 @@ class TestMainLoopLdsOverwrites:
               (self._read("A n read"), ("lr", "A", 0, 0, 2))]
         with pytest.raises(RuntimeError, match="still reads after it"):
             self._check(c0, [])
+
+    def test_returns_the_number_of_loads_checked(self):
+        from rocisa.instruction import SBarrier, SWaitCnt
+        from tensilelite.Components.Subtile.InstructionScheduler import (
+            checkMainLoopLdsOverwrites)
+        bodies, origins = self._loop(
+            self._overwrite(SWaitCnt(dscnt=0), SBarrier()), [])
+        assert checkMainLoopLdsOverwrites(bodies, origins) == 1
+        assert checkMainLoopLdsOverwrites(bodies, {}) == 0
 
     def test_instruction_in_another_body_than_its_own_raises(self):
         from rocisa.instruction import SBarrier, SWaitCnt

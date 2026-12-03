@@ -5976,7 +5976,7 @@ class LogicalScheduler:
             # preloop seeds every entry scale on its skip paths.
             emitted_3d = copy.deepcopy(emitted_3d)
             dropEntryScaleReads(emitted_3d, self._entryScalesRefreshedBefore[label])
-        if schedule and label.startswith("MAINLOOP"):
+        if schedule and (label.startswith("MAINLOOP") or self._isExitBody(label)):
             self._mainLoopOrigins.update(
                 (id(inst), (label, em.opType, em.source.tensor,
                             em.source.mtIteration, em.source.tiles))
@@ -8561,11 +8561,56 @@ class LogicalScheduler:
             from .InstructionScheduler import (
                 checkMainLoopLdsOverwrites, checkMainLoopLdsReads)
             bodies = [(body.name, body) for body in self._mainLoopBodies(mainloop)]
-            checkMainLoopLdsOverwrites(bodies, self._mainLoopOrigins)
-            checkMainLoopLdsReads(bodies, self._mainLoopOrigins)
+            # A pass that rebuilt the tagged instructions would leave both
+            # checks with nothing to look at, so an empty check is an error.
+            if not checkMainLoopLdsOverwrites(bodies, self._mainLoopOrigins):
+                raise RuntimeError(
+                    "the main-loop LDS overwrite check found no tagged load")
+            if not checkMainLoopLdsReads(bodies, self._mainLoopOrigins):
+                raise RuntimeError(
+                    "the main-loop LDS read check found no tagged read")
+            for path in self._exitPaths(bodies, module):
+                checkMainLoopLdsReads(path, self._mainLoopOrigins, repeats=1)
         self._mainLoopOrigins = {}
 
         return module
+
+    @staticmethod
+    def _isExitBody(label) -> bool:
+        """NGLL_C<n> and NLL_C<n>: the bodies an exit from C<n> runs."""
+        for prefix in ("NGLL_C", "NLL_C"):
+            if label.startswith(prefix) and label[len(prefix):].isdigit():
+                return True
+        return False
+
+    def _exitPaths(self, bodies, module):
+        """The body sequences that leave the loop: two iterations, the next
+        one up to C<n>, then NGLL_C<n> and NLL_C<n>.
+
+        A path is given only when each of its exit bodies was emitted once,
+        as a plain region: the fused and merged tails are not modelled.
+        """
+        from .InstructionScheduler import _isCodeModule
+        found = {}
+
+        def walk(container):
+            for item in container.items():
+                if not _isCodeModule(item):
+                    continue
+                name = getattr(item, "name", "")
+                if name in self._regionLabels and self._isExitBody(name):
+                    found.setdefault(name, []).append(item)
+                else:
+                    walk(item)
+
+        walk(module)
+        paths = []
+        for n in range(len(bodies)):
+            exits = [found.get(f"{kind}_C{n}", []) for kind in ("NGLL", "NLL")]
+            if all(len(regions) == 1 for regions in exits):
+                paths.append(bodies * 2 + bodies[:n + 1]
+                             + [(regions[0].name, regions[0]) for regions in exits])
+        return paths
 
     def _mainLoopBodies(self, mainloop):
         """The MAINLOOP_C* region modules of mainloop, in emit order."""
