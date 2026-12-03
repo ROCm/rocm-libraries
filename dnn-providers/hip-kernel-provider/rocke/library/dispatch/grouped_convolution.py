@@ -6,14 +6,36 @@
 WHAT IS REGISTERED
 ------------------
 Exactly the instances in the per-arch, per-direction lists under
-``grouped_convolution_instances/`` (``<arch>_<direction>.json``) -- currently
-forward and backward-data (dgrad) convolutions on gfx950 and backward-data
-convolutions on gfx1250. Weight-gradient (wgrad), gfx942 forward and gfx1250
-forward have no list registered at all: this rewrite moved fwd/dgrad onto the
+``grouped_convolution_instances/`` (``<arch>_<direction>.json``) -- forward,
+backward-data (dgrad) and backward-weight (wgrad) convolutions on gfx950, and
+backward-data convolutions on gfx1250. gfx942 forward and gfx1250 forward have
+no list registered at all: this rewrite moved fwd/dgrad/wgrad onto the
 instance-list machinery but has not yet ported those onto it, so those
-directions/arches are an explicit, declared gap rather than a silent
-regression -- a request for either is rejected with a reason, not routed to a
-default.
+arches are an explicit, declared gap rather than a silent regression -- a
+request for either is rejected with a reason, not routed to a default.
+
+wgrad binds dY to A and X to B (the opposite of fwd's X/W), and D is dW -- see
+:mod:`kernels.common.conv_abi`. Its implicit-GEMM instances resolve their
+split-K *launch* degree from the request's shape at dispatch time, the same
+cost model
+:func:`kernels.common.conv_implicit_gemm_wgrad.build_implicit_gemm_conv_wgrad`
+calls on ``split_k=-1`` (see :func:`kernels.conv.kernel_label.strip_launch_suffix`'s
+``@split_k=N`` launch-time convention) -- but the catalog's own baked
+``split_k`` (1, or > 1 recorded as 2) is not a placeholder: it is whether the
+binary was built with an atomic-accumulate epilogue at all
+(``WgradConvSpec``'s ``_needs_atomic``), so an instance baked ``split_k == 1``
+is held to degree 1 regardless of the resolved shape (:func:`_wgrad_split_k`).
+A ``two_stage`` instance instead runs Stage 1 (itself, f32-atomic-adding into
+a scratch workspace) then Stage 2 (``direct_wgrad_reduce``, folding the
+workspace's replicas and casting into ``dW`` --
+:mod:`kernels.common.conv_wgrad_workspace_reduce`,
+:func:`kernels.conv.direct_aot_jobs.wgrad_reduce_identity`); the caller must
+zero the workspace before every launch
+(:attr:`ConvLaunchPlan.zero_workspaces`). Five of its seven direct families
+instead store one partial dW slot per block and need a second kernel,
+``direct_wgrad_fold``, to sum the partitions -- wired the same way the MFMA
+dgrad's weight-transform helpers are
+(:data:`kernels.conv.direct_variants.DIRECT_WGRAD_FOLDED`).
 
 One forward candidate is not an instance: ``conv_winograd_fwd``, the
 Winograd forward on gfx1250 (:mod:`dispatch.conv_winograd_plan`). It is
@@ -109,10 +131,14 @@ from kernels.conv.direct_aot_jobs import (
 from kernels.common.conv_direct_grouped import DirectConvProblem
 from kernels.conv.direct_variants import (
     DIRECT_MFMA_DGRAD,
+    DIRECT_WGRAD_FOLD,
+    DIRECT_WGRAD_FOLDED,
+    DIRECT_WGRAD_REDUCE,
     direct_dgrad_kernarg_direction,
     direct_dgrad_weight_transforms,
     direct_dgrad_workspaces,
     direct_spec_for_problem,
+    direct_wgrad_fold_knobs,
     make_direct_spec,
 )
 from kernels.common.conv_implicit_gemm import ConvProblem
@@ -157,6 +183,8 @@ __all__ = [
     "CONV_DIRECT_ABI_VERSION",
     "CONV_FWD_EXECUTION_REGISTRY",
     "CONV_FWD_REGISTRY",
+    "CONV_WGRAD_EXECUTION_REGISTRY",
+    "CONV_WGRAD_REGISTRY",
     "CONV_GROUPED_ABI_VERSION",
     "CONV_WINOGRAD_ABI_VERSION",
     "DEFAULT_LLVM_FLAVOR",
@@ -186,7 +214,7 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 # Registry family of each direction that has registered instances.
-_FAMILIES = {"fwd": "conv_fwd", "dgrad": "conv_dgrad"}
+_FAMILIES = {"fwd": "conv_fwd", "dgrad": "conv_dgrad", "wgrad": "conv_wgrad"}
 
 # Kernarg layouts: implicit GEMM takes the conv_args_signature ABI, every
 # direct variant the conv_direct_args_signature one.
@@ -200,6 +228,7 @@ _INSTANCE_DIR = Path(__file__).resolve().with_name("grouped_convolution_instance
 _INSTANCE_LISTS: dict[tuple[str, str], str] = {
     ("gfx950", "fwd"): "gfx950_fwd.json",
     ("gfx950", "dgrad"): "gfx950_dgrad.json",
+    ("gfx950", "wgrad"): "gfx950_wgrad.json",
     ("gfx1250", "dgrad"): "gfx1250_dgrad.json",
 }
 
@@ -209,9 +238,22 @@ _INSTANCE_LISTS: dict[tuple[str, str], str] = {
 # arch with no list.
 DEFAULT_LLVM_FLAVOR = "llvm22"
 DEFAULT_LLVM_FLAVORS: dict[str, str] = {"gfx950": "llvm22", "gfx1250": "llvm24"}
+# Per-(arch, direction) overrides of DEFAULT_LLVM_FLAVORS: gfx950 wgrad's v2
+# catalog was built at a newer flavor than gfx950's fwd/dgrad lists, which
+# still ship llvm22. Checked before DEFAULT_LLVM_FLAVORS, so every other
+# (arch, direction) combination is unaffected.
+DEFAULT_LLVM_FLAVORS_BY_DIRECTION: dict[tuple[str, str], str] = {
+    ("gfx950", "wgrad"): "llvm24",
+}
 
-# The buffers bound to an instance's A, B and D operands, by direction.
-_OPERANDS = {"fwd": ("x", "w", "y"), "dgrad": ("dy", "w", "dx")}
+# The buffers bound to an instance's A, B and D operands, by direction. wgrad
+# binds dY to A and X to B (conv_abi.conv_arg_names: "direction='wgrad' binds
+# dY (NHWK) to A and X (NHWC) to B"), D is dW.
+_OPERANDS = {
+    "fwd": ("x", "w", "y"),
+    "dgrad": ("dy", "w", "dx"),
+    "wgrad": ("dy", "x", "dw"),
+}
 
 # ---------------------------------------------------------------------------
 # Request
@@ -258,9 +300,16 @@ class ConvGroupedRequest(OperatorRequest):
     llvm_flavor: str | None = None
 
     def resolved_llvm_flavor(self) -> str:
-        """``llvm_flavor``, or the arch's default when the request names none."""
+        """``llvm_flavor``, or the (arch, direction)'s default when the
+        request names none (:data:`DEFAULT_LLVM_FLAVORS_BY_DIRECTION`, else
+        the arch's own :data:`DEFAULT_LLVM_FLAVORS` entry)."""
         if self.llvm_flavor is not None:
             return self.llvm_flavor
+        by_direction = DEFAULT_LLVM_FLAVORS_BY_DIRECTION.get(
+            (self.arch, self.direction.lower())
+        )
+        if by_direction is not None:
+            return by_direction
         return DEFAULT_LLVM_FLAVORS.get(self.arch, DEFAULT_LLVM_FLAVOR)
 
     def normalized(self) -> dict:
@@ -363,8 +412,13 @@ def _gemm_problem(req: ConvGroupedRequest) -> ConvProblem | None:
 def _direct_problem(req: ConvGroupedRequest) -> tuple[DirectConvProblem | None, str]:
     """The direct-conv view of ``req``: ``(problem, "ok")`` or ``(None, why)``.
 
-    Direct conv describes a 2-D convolution with one stride and one padding
-    for both axes, so a request outside that has no direct view at all.
+    Direct conv describes a 2-D convolution with one stride for both axes;
+    ``pad_w`` rides on the problem whenever it differs from ``pad_h`` (not
+    rejected here) -- only the variants of
+    ``kernels.conv.direct_variants.PER_AXIS_PAD_VARIANTS`` (``direct_wgrad_tiled``
+    among them) take one, and :func:`~kernels.conv.direct_variants.direct_spec_for_problem`'s
+    own gate refuses every other variant a per-axis-padding problem; this is
+    a request shape check, not a per-variant one.
     """
     if req.Di is not None:
         return None, "direct conv is 2-D only"
@@ -372,8 +426,6 @@ def _direct_problem(req: ConvGroupedRequest) -> tuple[DirectConvProblem | None, 
         return None, (
             f"direct conv takes one stride (got {req.stride_h}x{req.stride_w})"
         )
-    if req.pad_h != req.pad_w:
-        return None, f"direct conv takes one padding (got {req.pad_h}x{req.pad_w})"
     return (
         DirectConvProblem(
             N=int(req.N),
@@ -385,6 +437,7 @@ def _direct_problem(req: ConvGroupedRequest) -> tuple[DirectConvProblem | None, 
             KH=int(req.Y),
             KW=int(req.X),
             PAD=int(req.pad_h),
+            pad_w=int(req.pad_w),
             stride=int(req.stride_h),
             dtype=req.dtype.lower(),
             dil_h=int(req.dilation_h),
@@ -526,6 +579,16 @@ def _direct_launch_spec(
 def _admits(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple[bool, str]:
     """Can the AOT binary of ``identity`` run ``req``?"""
     if not identity.is_direct:
+        if identity.direction == "wgrad":
+            # WgradConvSpec runs the unfolded problem (see _gemm_problem's
+            # docstring: every other problem, and wgrad, launches as it is),
+            # so admission is checked against it, not the fwd/dgrad
+            # width-folded view. A two_stage instance is admitted the same
+            # way as any other -- Stage 2 (direct_wgrad_reduce) is wired into
+            # _instance_helpers/launch_plan_for below, not a declared gap.
+            return identity_supports_problem(
+                identity, _conv_problem(req), req.resolved_llvm_flavor()
+            )
         return identity_supports_problem(
             identity, _gemm_problem(req), req.resolved_llvm_flavor()
         )
@@ -543,6 +606,41 @@ def _admits(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple[bool, st
     return spec is not None, why
 
 
+def _direct_geometry(spec) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+    """``(grid, block)`` of a built direct spec, mirroring the AOT run path's
+    own dispatch (:func:`benchmarks.common.direct_kernel_sweep._conv_step`):
+    a few spec classes carry ``grid()`` + ``threads_per_block`` as two
+    separate members, most direct wgrad/fwd-WMMA specs carry one
+    ``launch_geometry()`` that returns both at once, and everything else is
+    matched by :func:`~kernels.common.conv_direct_grouped.direct_launch_geometry`'s
+    isinstance table. One place to ask, so the dispatcher's grid/block can
+    never disagree with what the AOT cache's run path would launch. Every
+    wgrad direct spec class (``DirectWgradTiledSpec``, ``WgradGatherSpec``,
+    ``DwWgradMfmaSpec``, ``GroupedWgradMfmaSpec``, ``DwWgradLdsSpec``,
+    ``DwWgradColsSpec``) carries ``launch_geometry()``; only
+    ``DirectWgradTiledSpec`` also exposes a plain ``threads_per_block``.
+    """
+    from kernels.common.conv_dgrad_patch_wmma import DgradPatchWmmaSpec
+    from kernels.common.conv_dgrad_smallc_wmma import DgradSmallcWmmaSpec
+    from kernels.common.conv_direct_dgrad_wmma import DirectDgradWmmaSpec
+    from kernels.common.conv_direct_grouped import direct_launch_geometry
+    from kernels.common.conv_direct_nongrouped import DirectNongroupedConvSpec
+
+    if isinstance(
+        spec,
+        (
+            DirectNongroupedConvSpec,
+            DirectDgradWmmaSpec,
+            DgradPatchWmmaSpec,
+            DgradSmallcWmmaSpec,
+        ),
+    ):
+        return spec.grid(), (spec.threads_per_block, 1, 1)
+    if hasattr(spec, "launch_geometry"):
+        return spec.launch_geometry()
+    return direct_launch_geometry(spec)
+
+
 def _instance_block(identity: KernelIdentity) -> tuple[int, int, int]:
     """Workgroup size of an instance, from its tuning alone."""
     if not identity.is_direct:
@@ -551,8 +649,9 @@ def _instance_block(identity: KernelIdentity) -> tuple[int, int, int]:
         # Wavelet appends load waves to the workgroup; the spec knows how many.
         spec = spec_for_job(job_for_identity(identity), identity.dtype_a)
         return (spec_launch_block_size(spec), 1, 1)
-    # threads_per_block reads only the knobs, so any shape the spec accepts
-    # at construction answers it.
+    # The block a spec launches at reads only the knobs, so any shape the
+    # spec accepts at construction answers it -- the probe's grid (computed
+    # along the way by _direct_geometry) is discarded.
     probe = DirectConvProblem(
         N=1,
         H=16,
@@ -563,6 +662,7 @@ def _instance_block(identity: KernelIdentity) -> tuple[int, int, int]:
         KH=identity.filter_h,
         KW=identity.filter_w,
         PAD=identity.pad_h,
+        pad_w=identity.pad_w,
         stride=identity.stride_h,
         dtype=identity.dtype_a,
         dil_h=identity.dilation_h,
@@ -571,7 +671,7 @@ def _instance_block(identity: KernelIdentity) -> tuple[int, int, int]:
     spec = make_direct_spec(
         identity.algorithm, probe, _instance_knobs(identity), identity.wave_size
     )
-    return (spec.threads_per_block, 1, 1)
+    return _direct_geometry(spec)[1]
 
 
 def _split_c(identity: KernelIdentity) -> int:
@@ -588,7 +688,15 @@ def _instance_helpers(identity: KernelIdentity) -> tuple[KernelIdentity, ...]:
     filter and channel counts alone, so the AOT cache keys them with padding
     and stride zeroed: every instance sharing a filter shares them. A split-C
     forward instance launches the reduction that folds its fp32 partial sums
-    into the output after it; it bakes no shape, only the degree.
+    into the output after it; it bakes no shape, only the degree. A folded
+    wgrad direct instance (:data:`kernels.conv.direct_variants.DIRECT_WGRAD_FOLDED`)
+    launches ``direct_wgrad_fold`` after it, keyed by the ``taps`` its filter
+    and channel count fold. A ``two_stage`` implicit-GEMM wgrad instance
+    launches ``direct_wgrad_reduce`` after it, keyed by its replica count and
+    dtype (:func:`~kernels.conv.direct_aot_jobs.wgrad_reduce_identity`) --
+    the Stage 2 fold does not depend on the problem shape at all (its kernel
+    reads ``wg_M``/``wg_N``/``groups`` as kernargs), only on how many
+    replicas Stage 1 wrote and what dtype it folds into.
     """
     split_c = _split_c(identity)
     if split_c > 1:
@@ -598,6 +706,32 @@ def _instance_helpers(identity: KernelIdentity) -> tuple[KernelIdentity, ...]:
             identity.arch, identity.wave_size, split_c, identity.dtype_a
         )
         return (dataclasses.replace(reduce_id, llvm_flavor=identity.llvm_flavor),)
+    if not identity.is_direct and identity.direction == "wgrad" and identity.two_stage:
+        from kernels.common.conv_implicit_gemm_wgrad import _DEFAULT_WS_REPLICAS
+        from kernels.conv.direct_aot_jobs import wgrad_reduce_identity
+
+        reduce_id = wgrad_reduce_identity(
+            identity.arch,
+            identity.wave_size,
+            identity.ws_replicas or _DEFAULT_WS_REPLICAS,
+            identity.dtype_d,
+            dtype_d=identity.dtype_d,
+        )
+        return (dataclasses.replace(reduce_id, llvm_flavor=identity.llvm_flavor),)
+    if identity.algorithm in DIRECT_WGRAD_FOLDED:
+        from kernels.conv.direct_aot_jobs import _caps_of, _helper_identity
+
+        caps = _caps_of(identity)
+        fold_knobs = direct_wgrad_fold_knobs(identity.algorithm, caps.KH, caps.KW, caps.cpg)
+        fold_id = _helper_identity(
+            identity.arch,
+            identity.wave_size,
+            DIRECT_WGRAD_FOLD,
+            caps,
+            fold_knobs,
+            identity.dtype_a,
+        )
+        return (dataclasses.replace(fold_id, llvm_flavor=identity.llvm_flavor),)
     if identity.algorithm not in DIRECT_MFMA_DGRAD:
         return ()
     return tuple(
@@ -631,22 +765,25 @@ def _signature(spec: ConvInstanceSpec) -> tuple[dict, ...]:
     if not spec.is_direct:
         return tuple(
             conv_args_signature(
-                spec.dtype, direction=spec.direction, is_3d=spec.identity.is_3d
+                spec.dtype,
+                direction=spec.direction,
+                is_3d=spec.identity.is_3d,
+                two_stage=spec.identity.two_stage,
             )
         )
     # The MFMA dgrad's own kernel, and the FPROP_SINGLE dgrad variants
     # (direct_grouped_dgrad_4c / _fused, built by dc.build_direct_conv[_4c] --
     # the forward builder, reused for dgrad over the transposed problem), are
-    # both a forward pass; ``spec.helpers`` alone used to gate this (true only
-    # for the MFMA ones, which run weight-transform kernels first), silently
-    # mislabeling the FPROP_SINGLE pair's dgrad-shaped kernargs as the fwd
-    # names until the v3 dgrad catalog first registered one for a request this
-    # test suite exercises (test_launch_plan_matches_the_aot_run_path). See
-    # direct_dgrad_kernarg_direction for the FPROP_SINGLE half of this check,
-    # shared with launch_plan_for, the AOT adapter and the benchmark sweep.
+    # both a forward pass. Gated on the MFMA set explicitly (not on
+    # ``spec.helpers`` being non-empty): a split-C forward instance and a
+    # folded wgrad instance (direct_wgrad_dw, _gather, ...) both carry helpers
+    # too, but their own kernel keeps its own direction's ABI -- the helper
+    # runs after it, not instead of it. See direct_dgrad_kernarg_direction for
+    # the FPROP_SINGLE half of this check, shared with launch_plan_for, the
+    # AOT adapter and the benchmark sweep.
     direction = (
         "fwd"
-        if spec.helpers
+        if spec.identity.algorithm in DIRECT_MFMA_DGRAD
         or direct_dgrad_kernarg_direction(spec.identity.algorithm) == "fwd"
         else spec.direction
     )
@@ -658,19 +795,31 @@ def _sub_gemms(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple:
     return tuple(dgrad_sub_gemms(identity, _gemm_problem(req)))
 
 
+@functools.lru_cache(maxsize=4096)
+def _wgrad_split_k(identity: KernelIdentity, req: ConvGroupedRequest) -> int:
+    """The split-K degree an implicit-GEMM wgrad instance runs ``req`` at.
+
+    Delegates to :func:`kernels.common.conv_split_k.resolve_wgrad_identity_split_k`
+    -- the one function every AOT-cache reader resolves a cached wgrad
+    instance's launch degree through, so this dispatcher and the benchmark's
+    own cache-side launch path (``benchmarks.common.benchmark_implicit_gemm_conv._extras_and_grid``)
+    never disagree.
+    """
+    from kernels.common.conv_split_k import resolve_wgrad_identity_split_k
+
+    return resolve_wgrad_identity_split_k(identity, _conv_problem(req))
+
+
 def _grid(spec: ConvInstanceSpec, req: OperatorRequest) -> tuple[int, int, int]:
     assert isinstance(req, ConvGroupedRequest)
     if spec.is_direct:
-        from kernels.common.conv_direct_grouped import direct_launch_geometry
-        from kernels.common.conv_direct_nongrouped import DirectNongroupedConvSpec
-
         launch_spec, why = _direct_launch_spec(spec.identity, req)
         if launch_spec is None:
             raise ValueError(f"{spec.name} cannot run this request: {why}")
-        if isinstance(launch_spec, DirectNongroupedConvSpec):
-            return launch_spec.grid()
-        return direct_launch_geometry(launch_spec)[0]
+        return _direct_geometry(launch_spec)[0]
     ident = spec.identity
+    from kernels.common.conv_args import ConvArgs
+
     if spec.direction == "dgrad":
         # One workgroup per tile of every tilde sub-GEMM (the kernel finds its
         # sub-GEMM by binary search over the table); the group rides y.
@@ -679,8 +828,23 @@ def _grid(spec: ConvInstanceSpec, req: OperatorRequest) -> tuple[int, int, int]:
             for sg in _sub_gemms(ident, req)
         )
         return (tiles, max(1, req.G), max(1, ident.split_k))
-    from kernels.common.conv_args import ConvArgs
-
+    if spec.direction == "wgrad":
+        # WgradConvSpec runs its own (unfolded) problem -- no width-folding
+        # patch-embedding trick, unlike fwd/dgrad (see _gemm_problem).
+        # ConvArgs.grid()'s own z (groups * split_k) does not know about
+        # group_merge, so the z axis is recomputed here instead (a merged
+        # kernel runs one workgroup per Gm groups, sharing z with the
+        # split-K slice); gx/gy are unaffected by it.
+        gx, gy, _ = ConvArgs.from_problem(
+            _conv_problem(req),
+            direction="wgrad",
+            tile_m=ident.tile_m,
+            tile_n=ident.tile_n,
+            tile_k=ident.tile_k,
+        ).grid()
+        split_k = _wgrad_split_k(ident, req)
+        grid_groups = max(1, req.G) // max(1, ident.group_merge)
+        return (gx, gy, grid_groups * split_k)
     gx, gy, gz = ConvArgs.from_problem(
         _gemm_problem(req), tile_m=ident.tile_m, tile_n=ident.tile_n
     ).grid()
@@ -722,6 +886,13 @@ class ConvLaunchStep:
     scalars: tuple[tuple[str, int], ...] = ()
     kernel: object = None
     kernargs: tuple = ()
+    #: A two-stage wgrad Stage 1 step's f32 scratch workspace: ``ws_ptr``/
+    #: ``ws_bytes`` bind to it, selecting the two-stage ABI
+    #: (``ConvArgs.to_launch_values``'s ``ws_ptr``/``ws_bytes`` kwargs). The
+    #: step's own ``D`` buffer (``dw``) is still bound (the ABI always
+    #: declares it) but is not written -- Stage 1 atomic-adds into the
+    #: workspace instead. ``None`` everywhere else.
+    ws_buffer: str | None = None
 
 
 @dataclass(frozen=True)
@@ -730,10 +901,16 @@ class ConvLaunchPlan:
 
     The steps run in order on one stream; the last is the instance's own
     kernel, except for a split-C forward instance, whose fp32 partial sums the
-    reduction after it folds into ``y``. Buffers are named: the operands ``x``/``w``/``y`` (fwd) or
-    ``dy``/``w``/``dx`` (dgrad), the caller-allocated scratch in
-    ``workspaces`` (name -> bytes, no initial contents), and for implicit-GEMM
-    dgrad ``sub_gemms``, a device copy of the i32 table ``sub_gemm_table``
+    reduction after it folds into ``y``, or a folded/two-stage wgrad
+    instance, whose fold/reduce step runs after it. Buffers are named: the
+    operands ``x``/``w``/``y`` (fwd), ``dy``/``w``/``dx`` (dgrad) or
+    ``dy``/``x``/``dw`` (wgrad), the caller-allocated scratch in
+    ``workspaces`` (name -> bytes, no initial contents; ``zero_workspaces``
+    names which of them must be zeroed before this plan's first launch -- a
+    two-stage wgrad Stage 1 accumulates into its workspace, so it must start
+    at zero, unlike a folded direct wgrad's partial-slot scratch, which its
+    own fold step overwrites whole), and for implicit-GEMM dgrad
+    ``sub_gemms``, a device copy of the i32 table ``sub_gemm_table``
     (``num_sub_gemms`` records).
     """
 
@@ -741,6 +918,13 @@ class ConvLaunchPlan:
     workspaces: Mapping[str, int] = field(default_factory=dict)
     sub_gemm_table: tuple[int, ...] = ()
     num_sub_gemms: int = 0
+    zero_workspaces: tuple[str, ...] = ()
+    #: The resolved split-K degree of an implicit-GEMM wgrad plan (a runtime
+    #: value, never baked into an instance's binary identity, so it rides on
+    #: the plan rather than the spec -- see :func:`_wgrad_split_k`). 1
+    #: everywhere else -- the default ``to_launch_values`` already assumes,
+    #: so it is only threaded through when it would change anything.
+    split_k: int = 1
 
     def values(
         self, step: ConvLaunchStep, ptrs: Mapping[str, int], sizes: Mapping[str, int]
@@ -774,6 +958,11 @@ class ConvLaunchPlan:
                 "sub_gemm_buf": ptrs["sub_gemms"],
                 "num_sub_gemms": self.num_sub_gemms,
             }
+        if step.ws_buffer is not None:
+            extras["ws_ptr"] = ptrs[step.ws_buffer]
+            extras["ws_bytes"] = sizes[step.ws_buffer]
+        if self.split_k != 1:
+            extras["split_k"] = self.split_k
         return step.args.to_launch_values(
             ptrs[a], ptrs[b], ptrs[d], sizes[a], sizes[b], sizes[d], **extras
         )
@@ -801,6 +990,63 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
         _OPERANDS[spec.direction],
     )
     if not ident.is_direct:
+        if spec.direction == "wgrad":
+            # WgradConvSpec runs the raw (unfolded) problem -- see _grid.
+            split_k = _wgrad_split_k(ident, req)
+            args = ConvArgs.from_problem(
+                _conv_problem(req),
+                direction="wgrad",
+                tile_m=ident.tile_m,
+                tile_n=ident.tile_n,
+                tile_k=ident.tile_k,
+            )
+            if not ident.two_stage:
+                return ConvLaunchPlan((step(args),), split_k=split_k)
+            # Two-stage: Stage 1 (this instance, f32-atomic-adding into a
+            # scratch workspace) + Stage 2 (direct_wgrad_reduce, folding the
+            # workspace's replicas and casting into dW). Mirrors
+            # kernels.common.conv_implicit_gemm_wgrad_two_stage's own pipeline
+            # shape, through the dispatcher's own plan/step types instead.
+            from kernels.common.conv_implicit_gemm_wgrad import _DEFAULT_WS_REPLICAS
+            from kernels.common.conv_implicit_gemm_wgrad_two_stage import (
+                wgrad_workspace_nbytes,
+            )
+            from kernels.common.conv_wgrad_workspace_reduce import (
+                WgradReduceSpec,
+                wgrad_reduce_grid,
+                wgrad_reduce_signature,
+            )
+
+            (reduce_id,) = spec.helpers
+            p = _conv_problem(req)
+            ws_replicas = ident.ws_replicas or _DEFAULT_WS_REPLICAS
+            ws_bytes = wgrad_workspace_nbytes(p, ws_replicas)
+            s1 = dataclasses.replace(step(args), ws_buffer="ws")
+            reduce_spec = WgradReduceSpec(
+                problem=p, dtype_d=ident.dtype_d, groups=p.groups, ws_replicas=ws_replicas
+            )
+            s2 = ConvLaunchStep(
+                identity=reduce_id,
+                grid=wgrad_reduce_grid(reduce_spec),
+                block=(reduce_spec.block_size, 1, 1),
+                signature=tuple(wgrad_reduce_signature(reduce_spec)),
+                buffers=("ws", None, "dw"),
+                kernargs=(
+                    ("buf", "ws", 0),
+                    ("buf", "dw", 0),
+                    ("i32", reduce_spec.wg_M),
+                    ("i32", reduce_spec.wg_N),
+                    ("bytes", "ws"),
+                    ("bytes", "dw"),
+                    ("i32", p.groups),
+                ),
+            )
+            return ConvLaunchPlan(
+                (s1, s2),
+                workspaces={"ws": ws_bytes},
+                zero_workspaces=("ws",),
+                split_k=split_k,
+            )
         args = ConvArgs.from_problem(
             _gemm_problem(req),
             direction=spec.direction,
@@ -829,7 +1075,15 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
             args = ConvArgs.from_problem(launch_spec.problem, direction="fwd")
         else:
             args = ConvArgs.from_problem(problem, direction=spec.direction)
-        return ConvLaunchPlan((step(args),))
+        conv = step(args)
+        if spec.direction == "wgrad" and _instance_knobs(ident).get("dw16"):
+            # direct_wgrad_tiled's dw16 kernel stores dW whole, natively (2
+            # bytes), never the fp32 atomic a dw16=false instance adds --
+            # same buffer-role split benchmarks.common.direct_kernel_sweep's
+            # own "dw"/"dw16" naming already makes, so a dw16 kernel is never
+            # bound against a buffer sized for the other kernel's dtype.
+            conv = dataclasses.replace(conv, buffers=("dy", "x", "dw16"))
+        return ConvLaunchPlan((conv,))
     split_c = _split_c(ident)
     if split_c > 1:
         # Split-C: the conv pass writes fp32 partial sums into a workspace and
@@ -851,6 +1105,37 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
             args,
         )
         return ConvLaunchPlan((conv, fold), {"ws_split": launch_spec.workspace_bytes})
+    if ident.algorithm in DIRECT_WGRAD_FOLDED:
+        # The pass stores one partial slot per partition into the scratch
+        # ``ws``; the fold sums them into dW (written whole, no zeroing), as
+        # benchmarks/common/direct_kernel_sweep.direct_plan's wgrad-fold leg.
+        from kernels.common.conv_direct_dw_wgrad import (
+            DW_WGRAD_FOLD_ARGS,
+            dw_wgrad_fold_signature,
+        )
+
+        (fold_id,) = spec.helpers
+        launch_spec, _ = _direct_launch_spec(ident, req)
+        args = ConvArgs.from_problem(problem, direction="wgrad")
+        conv = dataclasses.replace(step(args), buffers=("dy", "x", "ws"))
+        fold_spec = make_direct_spec(DIRECT_WGRAD_FOLD, problem, _instance_knobs(fold_id))
+        channels = (
+            launch_spec.fold_channels()
+            if hasattr(launch_spec, "fold_channels")
+            else problem.groups
+        )
+        grid, block = fold_spec.launch_geometry(channels)
+        fold = ConvLaunchStep(
+            fold_id,
+            grid,
+            block,
+            tuple(dw_wgrad_fold_signature(fold_spec)),
+            ("ws", None, "dw"),
+            scalars=tuple(zip(DW_WGRAD_FOLD_ARGS, (launch_spec.n_partitions(), channels))),
+        )
+        return ConvLaunchPlan(
+            (conv, fold), workspaces={"ws": launch_spec.workspace_bytes()}
+        )
 
     # MFMA dgrad: the weight transforms, then a forward pass over the
     # transposed problem reading the transformed weights.
@@ -1240,11 +1525,14 @@ def format_instance_list(lst: InstanceList) -> str:
 
 #: Directions whose default (no-``ranker``) pick is the deterministic
 #: sorted-by-label order :func:`_instance_sort_key` defines, rather than the
-#: list file's on-disk order. Scoped to dgrad only: fwd's default pick is a
-#: hand-tuned family preference (e.g. the windowed depthwise kernel sorting
+#: list file's on-disk order. Scoped to dgrad and wgrad: fwd's default pick is
+#: a hand-tuned family preference (e.g. the windowed depthwise kernel sorting
 #: first in its catalog) that label order does not reproduce, and
-#: re-deriving it needs fresh measurement this change does not make.
-_SET_SEMANTICS_DIRECTIONS = frozenset({"dgrad"})
+#: re-deriving it needs fresh measurement this change does not make. wgrad's
+#: catalog is the output of a generation sweep, not a curated priority list,
+#: so it defaults to the same unordered-set treatment as dgrad rather than
+#: inventing one.
+_SET_SEMANTICS_DIRECTIONS = frozenset({"dgrad", "wgrad"})
 
 
 def instance_list_is_set(direction: str) -> bool:
@@ -1314,6 +1602,7 @@ _REGISTRIES = {
 }
 CONV_FWD_REGISTRY = _REGISTRIES["fwd"]
 CONV_DGRAD_REGISTRY = _REGISTRIES["dgrad"]
+CONV_WGRAD_REGISTRY = _REGISTRIES["wgrad"]
 
 # A second registry per direction, holding the same candidates as the route
 # registry above but meant for sweeping/benchmarking rather than production
@@ -1331,6 +1620,7 @@ _EXECUTION_REGISTRIES = {
 }
 CONV_FWD_EXECUTION_REGISTRY = _EXECUTION_REGISTRIES["fwd"]
 CONV_DGRAD_EXECUTION_REGISTRY = _EXECUTION_REGISTRIES["dgrad"]
+CONV_WGRAD_EXECUTION_REGISTRY = _EXECUTION_REGISTRIES["wgrad"]
 
 # Registered instances by name; a candidate's spec does not depend on the request.
 # ``priority`` here is the index in _read_instance_list's order: sorted by
