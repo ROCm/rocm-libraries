@@ -345,6 +345,16 @@ private:
         rv["Hascvtf16_fp8_sf32"]
             = tryAssembler("v_cvt_scalef32_f16_fp8 v[0], v[1], 0 op_sel:[0,0,0,0]");
         rv["HasCvtFP8toF16"]        = tryAssembler("v_cvt_f16_fp8 v[0], v[1] byte_sel:2");
+        // Packed converts have their own encoding support. Probe the actual
+        // Pack/PkInplace operands in the target's default wave mode (wave32 on gfx125x).
+        rv["HasCvtScalePkFP8toF16"]
+            = tryAssembler("v_cvt_scalef32_pk_f16_fp8 v0, v2, 0x3f800000 op_sel:[1,0,0,0]\n"
+                           "v_cvt_scalef32_pk_f16_fp8 v1, v2, 0x3f800000 op_sel:[0,0,0,0]\n"
+                           "v_cvt_scalef32_pk_f16_fp8 v3, v3, 0x3f800000", true);
+        rv["HasCvtPkFP8toF16"]
+            = tryAssembler("v_cvt_pk_f16_fp8 v0, v2 op_sel:[1,0]\n"
+                           "v_cvt_pk_f16_fp8 v1, v2 op_sel:[0,0]\n"
+                           "v_cvt_pk_f16_fp8 v3, v3 op_sel:[0]", true);
         rv["HasCvtScalePk8Fp8F32"]  = tryAssembler("v_cvt_scalef32_pk8_fp8_f32 v[0:1], v[2:9], s0");
         rv["HasCvtScalePk8Bf8F32"]  = tryAssembler("v_cvt_scalef32_pk8_bf8_f32 v[0:1], v[2:9], s0");
         rv["HasVMaximumMinimumF32"] = tryAssembler("v_maximumminimum_f32 v0, v1, v2, v3");

@@ -106,6 +106,8 @@ inline void setRocisaToArchMap(GpuArch& registry) {
         /* cvt.hpp */
         {"VCvtF16toF32", "v_cvt_f32_f16"},
         {"VCvtF32toF16", "v_cvt_f16_f32"},
+        {"VCvtFP8toF16", "v_cvt_f16_fp8"},
+        {"VCvtPkFP8toF16", "v_cvt_pk_f16_fp8"},
         {"VCvtF32toU32", "v_cvt_u32_f32"},
         {"VCvtU32toF32", "v_cvt_f32_u32"},
         {"VCvtI32toF32", "v_cvt_f32_i32"},

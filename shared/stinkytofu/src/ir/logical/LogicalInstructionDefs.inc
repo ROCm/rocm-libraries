@@ -3606,6 +3606,16 @@
              false,
              "IF_VALU"},
 
+                                    {"VCvtPkFP8toF16",
+             "VCvtPkFP8toF16",
+             1,
+             true,
+             "Vector Conversion",
+             true,
+             true,
+             false,
+             "IF_VALU"},
+
                                     {"VCvtPkF32toFP16",
              "VCvtPkF32toFP16",
              2,
