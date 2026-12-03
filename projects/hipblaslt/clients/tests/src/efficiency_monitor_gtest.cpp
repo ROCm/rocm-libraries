@@ -1,47 +1,19 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// Host-only regression tests for ROCM-30983 (WSL2/DXG hipblaslt-bench crash)
-// and ROCM-34389 (APU hipblaslt-bench crash with HIPBLASLT_BENCH_FREQ).
-//
-// GetAMDSMIIndex() itself needs a real AMD-SMI/HIP session, which this
-// client test binary can't fake. So the NOT_SUPPORTED-tolerance and
-// fallback-index policy that fixes the crash is factored into
-// decideBdfMatch() / selectFallbackAmdsmiIndex() (efficiency_monitor.hpp) -
-// pure functions with no HIP/AMD-SMI device calls - and exercised directly
-// here. A regression that deletes the isAmdsmiTelemetryUnavailable() branch
-// from decideBdfMatch() and restores an unconditional throw would turn
-// smoke_NotSupportedFallsBackInsteadOfThrowing's ReturnIndex into a Throw and
-// fail the test.
-//
-// Smoke tier: PR CI runs hipBLASLt with TEST_TYPE=quick, which selects
-// --gtest_filter=*smoke* (test/therock/test_hipblaslt.py). The test names
-// below carry the `smoke` token so this fast, host-only guard runs on the PR
-// gate, not only in the full/nightly lane.
-//
-// The ROCM-34389 Monitor* cases drive the real monitor on GPU 0. This file
-// overrides two AMD-SMI calls for the whole binary; they forward to AMD-SMI
-// unless a death-test child sets g_injectApuAnswers.
-
 #include "efficiency_monitor.hpp"
 
 #include <gtest/gtest.h>
-#include <hip/hip_runtime.h>
 
+#ifndef _WIN32
 #include <atomic>
-#include <chrono>
+#include <cstdio>
+#include <cstdint>
 #include <cstdlib>
-#include <thread>
-
-#ifndef _WIN32
 #include <dlfcn.h>
-#endif
+#include <hip/hip_runtime.h>
+#include <vector>
 
-// isAmdsmiTelemetryUnavailable()/decideBdfMatch() and the AMD-SMI status enum
-// they classify are only declared under !_WIN32 (efficiency_monitor.hpp
-// mirrors the platform split already in efficiency_monitor.cpp; AMD-SMI is
-// not used on Windows).
-#ifndef _WIN32
 namespace
 {
     constexpr uint64_t kHipPciId   = 0x1234;
@@ -141,7 +113,7 @@ namespace
 
     TEST(EfficiencyMonitorSmoke, smoke_XcdCounterFailureFallsBackToSysclk)
     {
-        SysclkSource source = selectSysclkSource(AMDSMI_STATUS_NOT_SUPPORTED, /*xcdCount=*/0);
+        SysclkSource source = selectSysclkSource(AMDSMI_STATUS_NOT_SUPPORTED, /*xcdCount=*/8);
         EXPECT_FALSE(source.perXcdMetrics);
         EXPECT_EQ(source.xcdCount, 1u);
     }
@@ -190,13 +162,15 @@ namespace
         EXPECT_EQ(hz, 0u);
     }
 
-    // AMD-SMI answers an APU gives, injected into the death-test child only.
-    enum ApuAnswer : int
+    // Inject clock readings in the death-test child so telemetry support and
+    // instantaneous GPU clocks cannot change the expected results.
+    enum class ClockResponse
     {
-        kZeroXcds        = 1, // amdsmi_get_gpu_xcd_counter(): success, 0
-        kPowerGatedClock = 2, // amdsmi_get_clk_freq(): success, current == (uint32_t)-1
+        Hardware,
+        Available,
+        PowerGated,
     };
-    std::atomic<int> g_injectApuAnswers{0};
+    std::atomic<ClockResponse> g_clockResponse{ClockResponse::Hardware};
 
     template <typename Fn>
     Fn realAmdsmi(const char* name)
@@ -205,57 +179,71 @@ namespace
     }
 } // namespace
 
+#if AMDSMI_LIB_VERSION_MAJOR >= 25
 extern "C" amdsmi_status_t amdsmi_get_gpu_xcd_counter(amdsmi_processor_handle processor_handle,
                                                       uint16_t*               xcd_count)
 {
-    static auto real
-        = realAmdsmi<decltype(&amdsmi_get_gpu_xcd_counter)>("amdsmi_get_gpu_xcd_counter");
-    if(g_injectApuAnswers & kZeroXcds)
+    if(g_clockResponse != ClockResponse::Hardware)
     {
         *xcd_count = 0;
         return AMDSMI_STATUS_SUCCESS;
     }
+    static auto real
+        = realAmdsmi<decltype(&amdsmi_get_gpu_xcd_counter)>("amdsmi_get_gpu_xcd_counter");
     return real(processor_handle, xcd_count);
 }
+#endif
 
 extern "C" amdsmi_status_t amdsmi_get_clk_freq(amdsmi_processor_handle processor_handle,
                                                amdsmi_clk_type_t       clk_type,
                                                amdsmi_frequencies_t*   f)
 {
-    static auto     real   = realAmdsmi<decltype(&amdsmi_get_clk_freq)>("amdsmi_get_clk_freq");
-    amdsmi_status_t status = real(processor_handle, clk_type, f);
-    if(status == AMDSMI_STATUS_SUCCESS && (g_injectApuAnswers & kPowerGatedClock))
-        f->current = UINT32_MAX;
-    return status;
+    const auto response = g_clockResponse.load();
+    if(response == ClockResponse::Hardware)
+    {
+        static auto real = realAmdsmi<decltype(&amdsmi_get_clk_freq)>("amdsmi_get_clk_freq");
+        return real(processor_handle, clk_type, f);
+    }
+
+    if(clk_type != AMDSMI_CLK_TYPE_SYS && clk_type != AMDSMI_CLK_TYPE_MEM)
+        return AMDSMI_STATUS_NOT_SUPPORTED;
+
+    *f               = {};
+    f->num_supported = 2;
+    f->current       = response == ClockResponse::PowerGated ? UINT32_MAX : 1;
+    f->frequency[0]  = 100000000;
+    f->frequency[1]  = clk_type == AMDSMI_CLK_TYPE_SYS ? 1500000000 : 600000000;
+    return AMDSMI_STATUS_SUCCESS;
 }
 
 namespace
 {
-    constexpr int kChildPassed      = 0;
-    constexpr int kChildNotEnabled  = 3;
-    constexpr int kChildNoSysclkXcd = 4;
-
-    // Samples clocks around a short sleep on GPU 0 and reads every report
-    // value, as hipblaslt-bench does with HIPBLASLT_BENCH_FREQ and
-    // HIPBLASLT_BENCH_FREQ_ALL. Before the ROCM-34389 fix, kZeroXcds crashed
-    // in getLowestAverageSYSCLK() and kPowerGatedClock crashed in collect().
-    [[noreturn]] void runMonitorChild(int answers)
+    [[noreturn]] void runMonitorChild(ClockResponse response, double sysMhz, double memMhz)
     {
-        setenv("HIPBLASLT_BENCH_FREQ", "1", 1);
-        g_injectApuAnswers = answers;
-        auto monitor       = EfficiencyMonitor::create();
+        if(setenv("HIPBLASLT_BENCH_FREQ", "1", 1) != 0)
+            std::_Exit(EXIT_FAILURE);
+        g_clockResponse = response;
+        auto monitor    = EfficiencyMonitor::create();
         if(!monitor->enabled())
-            std::_Exit(kChildNotEnabled);
+            std::_Exit(EXIT_FAILURE);
         monitor->setDeviceId(0);
         monitor->start();
-        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        // stop() waits for the worker, which always takes at least one sample.
         monitor->stop();
-        if(monitor->getAllAverageSYSCLK().empty() || monitor->getAllMedianSYSCLK().empty())
-            std::_Exit(kChildNoSysclkXcd);
-        volatile double sink = monitor->getLowestAverageSYSCLK() + monitor->getLowestMedianSYSCLK()
-                               + monitor->getAverageMEMCLK() + monitor->getMedianMEMCLK();
-        (void)sink;
-        std::_Exit(kChildPassed);
+
+        const std::vector<double> expectedSysclk{sysMhz};
+        EXPECT_EQ(monitor->getAllAverageSYSCLK(), expectedSysclk);
+        EXPECT_EQ(monitor->getAllMedianSYSCLK(), expectedSysclk);
+        EXPECT_DOUBLE_EQ(monitor->getLowestAverageSYSCLK(), sysMhz);
+        EXPECT_DOUBLE_EQ(monitor->getLowestMedianSYSCLK(), sysMhz);
+        EXPECT_DOUBLE_EQ(monitor->getAverageMEMCLK(), memMhz);
+        EXPECT_DOUBLE_EQ(monitor->getMedianMEMCLK(), memMhz);
+
+        // The parent captures stderr from the death-test child.
+        const auto& result = *::testing::UnitTest::GetInstance()->current_test_info()->result();
+        for(int i = 0; i < result.total_part_count(); ++i)
+            std::fprintf(stderr, "%s\n", result.GetTestPartResult(i).message());
+        std::_Exit(result.Passed() ? EXIT_SUCCESS : EXIT_FAILURE);
     }
 
     bool amdsmiSeesAGpu()
@@ -269,7 +257,7 @@ namespace
         return found;
     }
 
-    void expectMonitorSurvives(int answers)
+    void expectMonitorClocks(ClockResponse response, double sysMhz, double memMhz)
     {
         int count = 0;
         if(hipGetDeviceCount(&count) != hipSuccess || count == 0)
@@ -277,17 +265,18 @@ namespace
         if(!amdsmiSeesAGpu())
             GTEST_SKIP() << "AMD-SMI cannot see a GPU on this machine";
         GTEST_FLAG_SET(death_test_style, "threadsafe");
-        EXPECT_EXIT(runMonitorChild(answers), ::testing::ExitedWithCode(kChildPassed), "");
+        EXPECT_EXIT(
+            runMonitorChild(response, sysMhz, memMhz), ::testing::ExitedWithCode(EXIT_SUCCESS), "");
     }
 
-    TEST(EfficiencyMonitorSmoke, smoke_MonitorSurvivesZeroXcds)
+    TEST(EfficiencyMonitorSmoke, smoke_MonitorReportsClocksWithoutXcds)
     {
-        expectMonitorSurvives(kZeroXcds);
+        expectMonitorClocks(ClockResponse::Available, 1500.0, 600.0);
     }
 
-    TEST(EfficiencyMonitorSmoke, smoke_MonitorSurvivesPowerGatedClocks)
+    TEST(EfficiencyMonitorSmoke, smoke_MonitorSkipsPowerGatedClocks)
     {
-        expectMonitorSurvives(kPowerGatedClock);
+        expectMonitorClocks(ClockResponse::PowerGated, 0.0, 0.0);
     }
 } // namespace
 #endif // !_WIN32
