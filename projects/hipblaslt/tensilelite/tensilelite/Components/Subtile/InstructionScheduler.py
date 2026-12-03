@@ -374,49 +374,22 @@ def lateScaleReadsPrecedeSecondHalf(module, registers, firstHalfMfmas):
     return not pending
 
 
-def dropEntryScaleReads(emitted3d, entryRegisters):
-    """Remove preloop-seeded scale reads before C0 placement.
+def scaleRefreshEntry(read, tensor, firstUse, lastUse):
+    """A C0-entry scale refresh, as placeScaleShadowReads and its callers take it.
 
-    Those VGPRs are already live from the preloop seed and are refreshed in
-    the C1 tail.  Leaving the reread in the LR payload occupies an early
-    shadow a data read can use, and the placer would overwrite a value C0
-    still consumes.  A later copy of a scale VGPR that is already being
-    read in this C0 body is the same dword and is dropped too.
+    ``read`` is the ds_read the logical schedule placed in the last
+    partition of the body ahead of C0.  ``firstUse`` and ``lastUse`` are
+    the ranks, in one body's MFMA order, of the first and last MFMA that
+    read the scale: the next C0's first consumer, and the last consumer
+    in this body of the value the read replaces.
     """
-    if not entryRegisters:
-        return
-    seen = set()
-    for partition in emitted3d:
-        for cell in partition:
-            for emitted in cell:
-                instructions = emitted.instructions
-                metadata = emitted.instructionMetadata
-                aligned = len(metadata) == len(instructions)
-                scaleModule = (
-                    emitted.opType == "lr"
-                    and emitted.source.tensor in ("SA", "SB"))
-                kept = []
-                keptMeta = []
-                for index, inst in enumerate(instructions):
-                    destination = _registerIndex(getattr(inst, "dst", None))
-                    scaleRead = (
-                        scaleModule
-                        and isinstance(inst, LocalReadInstruction)
-                        and destination is not None
-                    )
-                    if scaleRead and (
-                            destination in entryRegisters
-                            or destination in seen):
-                        continue
-                    if scaleRead:
-                        seen.add(destination)
-                    kept.append(inst)
-                    if aligned:
-                        keptMeta.append(metadata[index])
-                if len(kept) != len(instructions):
-                    emitted.instructions = kept
-                    if aligned:
-                        emitted.instructionMetadata = keptMeta
+    return {
+        "canonicalVgpr": _registerIndex(read.dst),
+        "tensor": tensor,
+        "read": read,
+        "firstC0Mfma": firstUse,
+        "lastC1Mfma": lastUse,
+    }
 
 
 # Gap tiers for a C0-entry scale refresh, tried in order: (may share a
@@ -504,22 +477,25 @@ def placeScaleShadowReads(
     return placed, unplaced
 
 
-def appendC1ScaleShadowReads(schedule, plan, finalPartitionMfmas):
-    """Refresh C0-entry scales in dependency-safe C1 tail MFMA shadows.
+def placeTailScaleRefreshes(schedule, entries, finalPartitionMfmas):
+    """Put a body's C0-entry scale refreshes in its tail MFMA shadows.
 
-    The tail is the last ``finalPartitionMfmas`` MFMAs, from their last
-    barrier on.  placeScaleShadowReads puts each read in the gap after its
-    last C1 reader or the first gap after it that keeps the two-read cap, holds no load,
-    barrier or VMEM wait, is not the back-edge gap and leaves the next
-    local-read wait a few MFMAs away.  Only when no such gap is left does
-    it give up the wait distance, then the load, the back-edge gap, the
-    barrier or VMEM wait, and the two-read cap, in that order.
+    The logical schedule places the reads in the body's last partition;
+    this picks the gap of each.  The tail is the last
+    ``finalPartitionMfmas`` MFMAs, from their last barrier on.
+    placeScaleShadowReads puts each read in the gap after its last reader
+    in this body or the first gap after it that keeps the two-read cap,
+    holds no load, barrier or VMEM wait, is not the back-edge gap and
+    leaves the next local-read wait a few MFMAs away.  Only when no such
+    gap is left does it give up the wait distance, then the load, the
+    back-edge gap, the barrier or VMEM wait, and the two-read cap, in
+    that order.
 
     Returns ``None`` when the final partition has no barrier to hang the
     reads on.  Otherwise returns the entries no tail gap had room
-    for; the caller spills those into the next C0.
+    for; the caller spills those into the body that follows.
     """
-    if not plan:
+    if not entries:
         return None
 
     prefix = []
@@ -544,15 +520,15 @@ def appendC1ScaleShadowReads(schedule, plan, finalPartitionMfmas):
     if not barrierShadows:
         return None
     placements, leftovers = placeScaleShadowReads(
-        plan, followers, barrierShadows[-1], backEdge=len(followers) - 1)
+        entries, followers, barrierShadows[-1], backEdge=len(followers) - 1)
     lastReader = _lastScaleReaders(mfmas)
     for target, entry in placements:
-        # Checked against the scheduled MFMA order, not the plan's last use.
+        # Checked against the scheduled MFMA order, not the logical last use.
         if target < lastReader.get(entry["canonicalVgpr"], -1):
             raise RuntimeError(
                 f"scale refresh of v{entry['canonicalVgpr']} in gap {target} "
                 f"precedes its reader M{lastReader[entry['canonicalVgpr']]}")
-        read = copy.deepcopy(entry["readTemplate"])
+        read = entry["read"]
         read.comment = (
             f"{getattr(read, 'comment', '')}; "
             "refresh next C0 entry scale in prior C1 shadow; "
@@ -620,7 +596,7 @@ def spillC0ScaleRefreshes(schedule, entries):
             entries,
             key=lambda item: (item["firstC0Mfma"], item["lastC1Mfma"])):
         # The LR swap xors the read's address VGPR to the other buffer half.
-        address = _registerIndex(_dsReadDstAddr(entry["readTemplate"])[1])
+        address = _registerIndex(_dsReadDstAddr(entry["read"])[1])
         if address is not None and any(
                 isinstance(inst, VXorB32) and _registerIndex(inst.dst) == address
                 for inst in items[:waitAt]):
@@ -631,7 +607,8 @@ def spillC0ScaleRefreshes(schedule, entries):
                 and scale in (_registerIndex(inst.mxsa), _registerIndex(inst.mxsb))
                 for inst in items[first:]):
             return False
-        read = copy.deepcopy(entry["readTemplate"])
+        # A copy: the next C0 and the NGLL behind the same tail each take one.
+        read = copy.deepcopy(entry["read"])
         read.comment = (
             f"{getattr(read, 'comment', '')}; "
             "refresh next C0 entry scale in next C0 prologue; "
@@ -2093,7 +2070,7 @@ def _scheduleHalfDisjointCell(
     reads left free, so a load issues alone.  When too few gaps are free,
     only the requests left over take gaps with the fewest reads; when no
     such placement fits, requests are spaced over every gap after the
-    barrier.  appendC1ScaleShadowReads later adds the ``scaleShadows``
+    barrier.  placeTailScaleRefreshes later adds the ``scaleShadows``
     C0-entry scale refreshes to the C1 tail.  The gaps of this cell that
     placeScaleShadowReads gives them without sharing a load stay free of
     requests, and the entries placed here are removed from the list, so
@@ -2810,7 +2787,7 @@ def _scheduleHalfDisjointHalf(
     cross. A half with a partial local-read wait keeps its reads in their
     cells, since a read moved ahead of it would change what it waits for.
 
-    appendC1ScaleShadowReads later adds the ``scaleShadows`` C0-entry
+    placeTailScaleRefreshes later adds the ``scaleShadows`` C0-entry
     scale refreshes to the C1 tail. The gaps placeScaleShadowReads gives
     them without sharing a load, from the half's barrier and fences, are
     left out of the plan and take no load and no data read past the
@@ -2925,7 +2902,7 @@ def _scheduleHalfDisjointHalf(
     # As in the cell scheduler, a refresh keeps a gap the reads and loads
     # could take only while the half has such gaps to spare, one per load
     # and per _MXFP8_DATA_DS_READS reads. Past that, a refresh takes a gap
-    # no load can take if one fits it, and appendC1ScaleShadowReads finds
+    # no load can take if one fits it, and placeTailScaleRefreshes finds
     # it there; one with no such gap keeps its own, so no refresh is left
     # to share a gap with a load.
     if scaleShadows:
