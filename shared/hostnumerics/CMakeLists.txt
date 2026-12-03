@@ -25,6 +25,7 @@ configure_file(
 # Scalar, layout and Tensor APIs, including the generic physical-layout descriptor.
 add_library(hostnumerics-core STATIC
     src/reshape_permutation.cpp
+    src/storage_size.cpp
     src/tensor.cpp
     src/detail/tensor_conversion.cpp
 )
