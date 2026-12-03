@@ -49,19 +49,28 @@ is under [Before default on](#before-default-on).
    - **Gate:** existing kernels keep identical code objects; the new tests (uniform and divergent conditions,
      nesting, carried values, zero-trip loops, one decline per misuse) pass, and the GPU tests pass on gfx950,
      gfx942 and gfx1151.
-8. **Conv trial port (input to the MVP).** Before the MVP lands, the new convolutions are ported on a branch off
+8. **Windows guardrails.** jitkc's output does not depend on the OS, and what breaks Windows fails on Linux too.
+   - One portability check over all of jitkc's C and C++ and std's jkl (`jitkc_portable`): compiler extensions,
+     platform code outside the platform layer, the environment, locale, paths, C runtime text for doubles and
+     inexact generation-time math (kernel trees: `jitkc_kernels_tree`).
+   - Doubles print through jitkc's own formatter (`src/core/float_text.h`) in jkl, BIR and code-object
+     metadata, recorded against Lua 5.4.7 (`jitkc_float_text`, the `float_text_*` jkl cases).
+   - The worker's failure exit is 70, so a crash is classified the same on Linux and Windows.
+   - **Gate:** `jitkc_portable`, `jitkc_float_text` and the jkl semantics pass; compile, enumerate and
+     `jitkc hipdnn` output on Linux is byte-identical to the previous tip; jitkc's `nogpu` tests pass on Windows.
+9. **Conv trial port (input to the MVP).** Before the MVP lands, the new convolutions are ported on a branch off
    this one, as a test that jitkc provides everything those kernels need. Findings feed fixes into the MVP
    branch.
    - **Gate:** the trial found no missing core functionality, or each gap is fixed on the MVP branch or
      scheduled.
-9. **Licensing, README and docs.** `THIRD_PARTY_LICENSES.md` covers every derived file (today only
-   `src/jkl/sort_lua_derived.cpp`, from Lua's `ltablib.c`, MIT); the README, the docs and the
-   [reviewer guide](../reviewer-guide.md) match the landing tip.
-   - **Gate:** the licence review and the doc review are signed off.
-10. **Deep review.** The landing branch goes through `hipdnn-deep-review` rounds.
+10. **Licensing, README and docs.** `THIRD_PARTY_LICENSES.md` covers every derived file (today only
+    `src/jkl/sort_lua_derived.cpp`, from Lua's `ltablib.c`, MIT); the README, the docs and the
+    [reviewer guide](../reviewer-guide.md) match the landing tip.
+    - **Gate:** the licence review and the doc review are signed off.
+11. **Deep review.** The landing branch goes through `hipdnn-deep-review` rounds.
     - **Gate:** no blocking or important finding is open.
-11. **The landing PR,** as one body of work.
-    - **Gate:** items 1 to 10 are closed, the branch is merged with `develop`, and the PR is reviewed and merged.
+12. **The landing PR,** as one body of work.
+    - **Gate:** items 1 to 11 are closed, the branch is merged with `develop`, and the PR is reviewed and merged.
 
 ## Before default on
 

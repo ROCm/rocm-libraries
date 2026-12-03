@@ -146,10 +146,9 @@ ninja -C build-kernels && ctest --test-dir build-kernels
   before `PATH`. Executables that compile in process (`jitkc_test_worker`) therefore get the SDK's comgr and
   `LLVM-C.dll` beside them: both copied in a standalone build; inside the hip kernel provider comgr is staged by
   `stage_shadowed_rocm_dlls` and `LLVM-C.dll` copied.
-- **nlohmann/json from the SDK.** The TheRock 10.3 Windows SDK's `nlohmann_json` package (tarball and wheels)
-  names a `nlohmann_json.natvis` it does not ship, and generation fails with `Cannot find source file`. Pass
-  `-DCMAKE_DISABLE_FIND_PACKAGE_nlohmann_json=ON -DJITKC_NLOHMANN_INCLUDE_DIR=%ROCM_PATH%\include` to use the
-  headers alone.
+- **nlohmann/json from the SDK.** The Windows SDK's `nlohmann_json` package names a `nlohmann_json.natvis`
+  (a debugger visualizer) it does not ship. jitkc drops interface sources that do not exist, so generation does
+  not stop on it.
 - **The C API example needs clang.** HIP's headers do not compile as C under `cl.exe`, so with MSVC the
   example `jitkc_example_c_api_vecadd` is not built; with the SDK's `clang` or `clang-cl` it is.
 - **The GPU lock.** Windows has no `flock`, so each GPU test takes the lock through `tools\gpu_lock.py`, on
@@ -167,20 +166,40 @@ ninja -C build-kernels && ctest --test-dir build-kernels
 ### Writing code that also runs on Windows
 
 jitkc's C++, CMake, Python tools and tests run on Windows as well as Linux, built with MSVC, `clang-cl` and the
-ROCm SDK's `clang++` (whose GNU-style driver leaves CMake's `MSVC` unset). Each item below broke a Windows build
-or test once:
+ROCm SDK's `clang++` (whose GNU-style driver leaves CMake's `MSVC` unset), and produce the same output on both.
+Each item below broke a Windows build or test once, or made its output differ. The items marked *(checked)* are
+checked on every platform by `jitkc_portable` (`tests/portability/check_portable.py`), which scans all of jitkc's
+C and C++ and the standard library's jkl; a use that is right for its file is listed there with the reason.
 
 - **Toolchain checks.** Test `WIN32`, not `MSVC`, for anything every Windows toolchain needs (delay-loading,
   linker options, runtime libraries); pass linker options as `LINKER:` so both drivers accept them. Linux GCC
   accepts code MSVC rejects (an iterator used as a pointer, compiler extensions); build with MSVC too.
+- **Compiler extensions** *(checked)*. No `__builtin_*`, `__int128`, `_Float16`, `typeof`, statement expressions
+  or compound literals: use `src/core/portable_math.h`, `<bit>` or standard C++. `__builtin_*` and `__attribute__`
+  appear only in a `#define` under a compiler or platform `#if`.
+- **Platform code** *(checked)*. POSIX and Windows headers and APIs (`unistd.h`, `fork`, `dlopen`, `/proc`,
+  `windows.h`, `CreateProcess`, `HANDLE`, ...) appear only in the platform layer (the process layer, toolchain
+  and HIP runtime loading, the worker and CLI entry points, and the tests' platform helpers), inside an `#if` on
+  that platform. Other code calls the process layer (`proc::currentPid()`, not `getpid()`).
+- **Environment and locale** *(checked)*. Read the environment with `jitkc::getEnv` (`src/core/env.h`; `getenv`
+  is deprecated under the MSVC runtime); tests set it with `setEnv` (`tests/worker/test_platform.h`). Never set a
+  locale: jitkc's text does not depend on one.
 - **Stack.** Windows gives each thread 1 MiB, Linux 8 MiB. Recursive code (jkl walks the syntax tree) must fit
   its limits in 8 MiB, which CMake sets for every executable that links `jitkc_jkl` (`/STACK`). A new thread
   that runs jkl must not ask for a smaller stack.
-- **C library output.** The MSVC runtime's `printf` differs from glibc's (`%a` always prints 13 fraction digits).
-  Output that is compared with Linux recordings or that reaches a content key must not come from `printf`
-  conversions that differ: format it in jitkc (jkl's `%a` and `%q` do).
-- **Paths.** Accept both `/` and `\`: `find_last_of("/\\")` or `std::filesystem`, never `find_last_of('/')`. In
-  Python, `os.path.relpath` fails across drives (`C:` and `D:`); fall back to the absolute path.
+- **Text of numbers** *(checked)*. The MSVC runtime's `printf` and iostreams print doubles differently from
+  glibc's: NaN as `-nan(ind)`, `%a` with 13 fraction digits, and before Windows 10 2004 exact decimal ties
+  rounded away from zero. Code whose text reaches a kernel, a content key, BIR, metadata or a recording compared
+  byte for byte formats doubles with `src/core/float_text.h` (`jitkc::formatFloat`, `jitkc::floatG`), never with
+  a `printf` float conversion or `<<` (and no `%a` anywhere). jkl's `tostring` and `string.format`, BIR text and
+  code-object metadata use it; glibc's output is the reference.
+- **Generation-time math** *(checked)*. jkl's `math.exp`, `log`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan` and
+  `^` call the C library, whose results differ in the last bit between platforms, so a constant computed with
+  them could change the code object. Kernel and std code uses literals and exact operations instead, and `^`
+  only for an exact power of two ([portability policy](../kb/policy/portability.md)).
+- **Paths** *(checked)*. Accept both `/` and `\`: `find_last_of("/\\")` or `std::filesystem`, never
+  `find_last_of('/')`. In Python, `os.path.relpath` fails across drives (`C:` and `D:`); fall back to the
+  absolute path.
 - **Line endings.** Python's text mode writes CRLF on Windows: write files jitkc parses or compares with
   `newline="\n"`. A C or C++ program whose stdout a harness compares byte for byte sets it to binary
   (`_setmode(_fileno(stdout), _O_BINARY)`).

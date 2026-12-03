@@ -41,6 +41,11 @@ meaning, including the details kernel output depends on:
   (table key, bitwise operand, `for` limit) must have an exact integer value. A float prints with 14 significant
   digits and keeps `.0` when it has an integer value (`2.0 .. ""` is `"2.0"`, `1e16 .. ""` is `"1e+16"`). Strings
   convert to numbers in arithmetic (`"10" + 1 == 11`), not in bitwise operations.
+- **Numbers as text.** `tostring` and `string.format` print what Lua 5.4 prints on Linux (glibc), on every
+  platform: `-nan` or `nan` by the sign bit, `inf`, exact decimal rounding with ties to even, glibc's `%a`
+  (jitkc formats them itself, `B/src/core/float_text.h`). `math.exp`, `log`, `sin`, `cos`, `tan`, `asin`, `acos`,
+  `atan` and `^` come from the platform's C library and can differ in the last bit between platforms: kernel
+  and std code does not use them, except `^` for an exact power of two (`policy/portability.md`; checked).
 - **Syntax.** All of Lua 5.4's statements and expressions except `goto`, labels and local attributes: `local`,
   `local function`, `function a.b:c()`, `if`/`elseif`/`else`, numeric and generic `for`, `while`, `repeat`/`until`,
   `do`, `break`, `return`, multiple assignment, varargs, method calls, `f"str"` and `f{...}` calls, long strings and
