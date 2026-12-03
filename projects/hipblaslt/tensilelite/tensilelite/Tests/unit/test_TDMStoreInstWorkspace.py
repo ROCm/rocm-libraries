@@ -227,17 +227,40 @@ def test_a_bypassed_workspace_keeps_the_solution(gp_gfx1250, gfx1250_iim, assemb
   assert re.search(r"^\s*buffer_(store|atomic)\S* ", asm, re.M)
 
 
-def test_a_workspace_tile_that_does_not_fit_is_rejected(gp_gfx1250, gfx1250_iim, assembler, capsys):
-  """With MaxLDS one byte below what the staged fp32 workspace tile takes even without a pad, the kernel is rejected
-  like one whose D tile does not fit, with the workspace tile named: the workspace writes do not fall back to
-  buffer_store for lack of LDS."""
+def test_a_workspace_tile_that_does_not_fit_keeps_buffer_store(gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                               monkeypatch):
+  """With MaxLDS one byte below what the staged fp32 workspace tile takes even without a pad, the kernel degrades the
+  workspace first: its writes keep buffer_store, D still goes through the block, and the kernel is the one TDMStoreInst
+  builds without a workspace at the same MaxLDS."""
   args = dict(TDMStoreInst=True, GlobalSplitU=-1, GlobalSplitUAlgorithm="MultipleBuffer")
   base, _ = _emit_asm(gfx1250_iim, assembler, **args)
   assert base.get("Valid") and base.get("_TDMStoreWorkspace"), capsys.readouterr().out
-  unpadded = base["MacroTile0"] * base["MacroTile1"] * 4
+  args["MaxLDS"] = base["_TDMStoreLdsOffset"] + base["MacroTile0"] * base["MacroTile1"] * 4 - 1
+  sol, asm = _emit_asm(gfx1250_iim, assembler, **args)
+  assert sol.get("Valid") and "_TDMStoreWorkspace" not in sol, capsys.readouterr().out
+  assert "_TDMStoreWorkspaceLdsPad" not in sol
+  stores = _stores(asm)
+  assert stores[("MB", "0")]["stores"] and not stores[("MB", "0")]["tdm"], stores[("MB", "0")]
+  for beta in "01":
+    assert stores[("GSU1", beta)]["tdm"], beta
+  _noWorkspace(monkeypatch)
+  ref, refAsm = _emit_asm(gfx1250_iim, assembler, **args)
+  assert ref.get("Valid"), capsys.readouterr().out
+  for key in ("LdsNumBytes", "_TDMStoreLdsOffset", "_TDMStoreLdsPad"):
+    assert sol[key] == ref[key], key
+  assert _normalised(asm) == _normalised(refAsm)
+
+
+def test_a_d_tile_that_does_not_fit_is_rejected(gp_gfx1250, gfx1250_iim, assembler, capsys):
+  """With MaxLDS one byte below what the staged D tile takes without a pad, dropping the workspace is not enough, and
+  the kernel is rejected as the TDMStoreInst kernel without a workspace is, with the D tile named."""
+  args = dict(TDMStoreInst=True, GlobalSplitU=-1, GlobalSplitUAlgorithm="MultipleBuffer")
+  base, _ = _emit_asm(gfx1250_iim, assembler, **args)
+  assert base.get("Valid") and base.get("_TDMStoreWorkspace"), capsys.readouterr().out
+  unpadded = base["MacroTile0"] * base["MacroTile1"] * int(base["ProblemType"]["DestDataType"].numBytes())
   small, asm = _emit_asm(gfx1250_iim, assembler, MaxLDS=base["_TDMStoreLdsOffset"] + unpadded - 1, **args)
   assert not small.get("Valid") and asm is None
-  assert "TDMStoreInst stages a %u-byte workspace tile" % unpadded in capsys.readouterr().out
+  assert "TDMStoreInst stages a %u-byte D tile" % unpadded in capsys.readouterr().out
 
 
 def _noWorkspace(monkeypatch):
