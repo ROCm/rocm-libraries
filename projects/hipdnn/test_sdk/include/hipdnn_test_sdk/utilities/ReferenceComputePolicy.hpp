@@ -55,8 +55,9 @@ constexpr std::string_view toString(ReferenceComputePolicy policy)
         return "float";
     case ReferenceComputePolicy::GRAPH:
         return "graph";
+    default:
+        return "unknown";
     }
-    return "unknown";
 }
 
 /// Parses "float" or "graph" (case-insensitive). Returns nullopt for anything else.
@@ -84,7 +85,7 @@ inline std::vector<uint8_t> repackGraphWithComputePolicy(const std::vector<uint8
                                                          ReferenceComputePolicy policy)
 {
     const auto graph = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(graphBlob.data());
-    for(auto& node : graph->nodes)
+    for(const auto& node : graph->nodes)
     {
         node->compute_data_type = effectiveComputeType(node->compute_data_type, policy);
     }

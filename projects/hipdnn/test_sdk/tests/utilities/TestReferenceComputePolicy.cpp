@@ -222,7 +222,7 @@ TEST(TestReferenceComputePolicy, ApplyChangesNothingUnderGraphPolicy)
 
 TEST(TestReferenceComputePolicy, ApplyChangesNothingWithoutNarrowCompute)
 {
-    for(const auto computeTypes :
+    for(const auto& computeTypes :
         {std::vector<DataType>{},
          std::vector<DataType>{DataType::FLOAT},
          std::vector<DataType>{DataType::DOUBLE, DataType::FLOAT},
