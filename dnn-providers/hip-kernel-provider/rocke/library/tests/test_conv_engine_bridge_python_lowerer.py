@@ -28,7 +28,6 @@ from __future__ import annotations
 import ast
 import importlib.util
 import inspect
-import os
 import unittest
 from unittest import mock
 
@@ -337,9 +336,18 @@ def _dispatch_must_not_run(*_a, **_k):
     )
 
 
-# The gfx1250 builders lower tensor_load_to_lds only at llvm23, so pin the
-# flavor rather than inherit the host's.
-@mock.patch.dict(os.environ, {"ROCKE_LLVM_FLAVOR": "llvm23"})
+def _needs_llvm23(exc: ValueError) -> bool:
+    """Whether ``exc`` is the gfx1250 ``tensor_load_to_lds`` refusal: those
+    builders lower only at the LLVM23-generation profile, and a host whose
+    compiler resolves to an older flavor cannot exercise them."""
+    return "requires LLVM flavor llvm23" in str(exc)
+
+
+# The gfx1250 builders lower tensor_load_to_lds only at llvm23. Rather than
+# pinning the flavor, each case runs with whatever the host's own compiler
+# discovery resolves and skips only if that family needs llvm23 and the host
+# does not have it (dsl_docs/reference/env_flags.md, "Compiler detection and
+# provenance").
 class TestPyFnIsPythonOnly(unittest.TestCase):
     def test_backend_python_never_reaches_the_cpp_lowerer(self):
         for label, fn, args, kw, arch in _cases():
@@ -353,17 +361,21 @@ class TestPyFnIsPythonOnly(unittest.TestCase):
                     ),
                     mock.patch.object(eb, "import_engine", _engine_must_not_run),
                 ):
-                    res = fn(*args, arch=arch, backend="python", want_ir=True, **kw)
+                    try:
+                        res = fn(*args, arch=arch, backend="python", want_ir=True, **kw)
+                    except ValueError as exc:
+                        if not _needs_llvm23(exc):
+                            raise
+                        self.skipTest(f"{label}: needs LLVM flavor llvm23 ({exc})")
                 self.assertEqual(res.backend, "python")
                 self.assertTrue(res.llvm_text)
                 self.assertTrue(res.ir_text)
 
 
 @unittest.skipIf(bool(_SKIP), _SKIP)
-@mock.patch.dict(os.environ, {"ROCKE_LLVM_FLAVOR": "llvm23"})
 class TestBothRunsBothLowerers(unittest.TestCase):
     def test_backend_both_calls_python_lowerer_and_binding(self):
-        real_py = lower_llvm._lower_kernel_to_llvm_python
+        real_py = bk.lower_kernel_python
         eng = eb.import_engine(eb.ENGINE_MODULE)
         for label, fn, args, kw, arch in _cases():
             with self.subTest(family=label):
@@ -387,14 +399,17 @@ class TestBothRunsBothLowerers(unittest.TestCase):
                         return call
 
                 with (
-                    mock.patch.object(
-                        lower_llvm, "_lower_kernel_to_llvm_python", counting_py
-                    ),
+                    mock.patch.object(bk, "lower_kernel_python", counting_py),
                     mock.patch.object(
                         eb, "import_engine", lambda *_a, **_k: _Counting()
                     ),
                 ):
-                    res = fn(*args, arch=arch, backend="both", **kw)
+                    try:
+                        res = fn(*args, arch=arch, backend="both", **kw)
+                    except ValueError as exc:
+                        if not _needs_llvm23(exc):
+                            raise
+                        self.skipTest(f"{label}: needs LLVM flavor llvm23 ({exc})")
                 self.assertEqual(len(py_calls), 1)
                 self.assertEqual(len(cpp_calls), 1, cpp_calls)
                 self.assertEqual(res.backend, "both")
