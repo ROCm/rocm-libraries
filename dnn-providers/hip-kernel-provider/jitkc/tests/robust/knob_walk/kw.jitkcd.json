@@ -1,0 +1,36 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "kw",
+  "kernel": "kw.jitkc",
+  "doc": "Knob-space walk test: constraints on a let, an enum, a bool, a target fact and a knob that is no axis.",
+  "params": [{"name": "x", "type": "ptr<f32,global>"}],
+  "knobs": [
+    {"name": "a", "type": "int", "values": [1, 2, 3, 4, 5, 6, 7, 8], "default": 1},
+    {"name": "b", "type": "int", "values": [0, 1, 2, 3], "default": 0},
+    {"name": "c", "type": "enum", "values": ["x", "y", "z"], "default": "x", "role": "semantic"},
+    {"name": "d", "type": "bool", "default": false},
+    {"name": "e", "type": "int", "values": [16, 32, 64, 128], "default": 16}
+  ],
+  "let": {"ab": "a * b"},
+  "constraints": [
+    "target.wave_size == 64 || e <= 64",
+    "ab % 3 != 1",
+    "c != \"z\" || d",
+    "a <= 6",
+    "a <= 4 || ab >= 6",
+    "c == \"x\" ? e >= 32 : b != 2",
+    "b == 0 || e / (b - 1) >= 0"
+  ],
+  "launch": {"workgroup": [64], "grid": ["1"]},
+  "hipdnn": {
+    "engine": "test:kw",
+    "doc": "Test-only symbols: exercises jitkc hipdnn; no hipDNN engine uses this kernel.",
+    "symbols": {"graph_match": "test.kw.graph_match", "kernel_match": "test.kw.kernel_match",
+                "score": "test.kw.score", "dispatch": "test.kw.dispatch"},
+    "catalog": [
+      {"c": "z"},
+      {"a": [2, 4], "b": 3},
+      {"e": [16, 128], "d": false}
+    ]
+  }
+}

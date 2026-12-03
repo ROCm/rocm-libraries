@@ -9,6 +9,15 @@ the host down:
 | `jitkc` (the CLI: descriptor work, `enumerate`, `hipdnn` catalogs, and `bir`, which runs the front end in its own process) | 16 GiB (Linux soft `RLIMIT_AS`, Windows Job Object) | `--memory-cap-mb N`, `JITKC_MEMORY_CAP_MB=N` (0: none) | the run prints one JSON result, `{"ok": false, "stage": "memory", "memory": {"phase", "cap_mib", "peak_rss_mib", "address_space_mib", "command", "descriptor", "target", "knobs"}}`, and exits with code 86 |
 | a C API host (hipDNN's kernel provider) | none from jitkc: a library does not cap its application | | every compile runs in the worker, under its cap; the host itself only parses descriptors and kernel files, resolves modules, evaluates descriptor expressions and packs arguments |
 
+A bound stops work before memory grows, with a diagnostic of its own:
+
+| Bound | Default | Change it | At the bound |
+|---|---|---|---|
+| Knob-space walk (`jitkc enumerate`, `jitkc hipdnn`): visited nodes | 2^25 | `--walk-budget N`, `JITKC_KNOB_WALK_BUDGET=N` (0: none) | `{"stage": "knob space", "visited", "space"}`, naming the descriptor and target(s). The walk materialises nothing: it prunes on constraints and catalog entries and streams the valid vectors |
+
+A walk budget hit is the same kind of defect as a cap hit: a constraint that only decides late, a catalog entry
+that leaves knobs unnamed (it spans their whole domains), or a knob that multiplies the space for nothing.
+
 The phases a diagnostic names: `load descriptor and kernel file`, `check`, `enumerate`, `key`, `hipdnn
 (descriptor files, catalog)`, `compile (code generation runs in jitkc-worker)` in the CLI; `resolve (knobs, modules,
 fusion request, key)`, `front end (kernel code builds BIR)`, `BIR verify and checks`, `LLVM IR emission`, `LLVM

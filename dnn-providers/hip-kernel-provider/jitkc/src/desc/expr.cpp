@@ -570,6 +570,145 @@ struct Evaluator
     }
 };
 
+// Partial evaluation for Expr::mayHold: a value is known, an error, or unknown (it depends on a name not bound
+// yet); a boolean is the set of outcomes still possible (true, false, error).
+struct Partial
+{
+    enum : uint8_t
+    {
+        T = 1,
+        F = 2,
+        E = 4,
+        ALL = 7
+    };
+    bool unknown = false;
+    bool error = false;
+    Val v;
+};
+
+struct PartialEvaluator
+{
+    const Expr::Env& env;
+    const std::function<bool(const std::string&)>& unknown;
+
+    static Partial known(Val v)
+    {
+        Partial p;
+        p.v = std::move(v);
+        return p;
+    }
+    static Partial err()
+    {
+        Partial p;
+        p.error = true;
+        return p;
+    }
+    static Partial unk()
+    {
+        Partial p;
+        p.unknown = true;
+        return p;
+    }
+
+    // The outcomes of n as a condition (a known non-boolean is an error, as Evaluator::asBool).
+    uint8_t outcomes(const Node& n)
+    {
+        if(n.k == Node::K::UNARY && n.name == "!")
+        {
+            const uint8_t a = outcomes(*n.kids[0]);
+            return static_cast<uint8_t>(((a & Partial::T) != 0 ? Partial::F : 0)
+                                        | ((a & Partial::F) != 0 ? Partial::T : 0)
+                                        | (a & Partial::E));
+        }
+        if(n.k == Node::K::BINARY && (n.name == "&&" || n.name == "||"))
+        {
+            const uint8_t a = outcomes(*n.kids[0]);
+            const bool needB = n.name == "&&" ? (a & Partial::T) != 0 : (a & Partial::F) != 0;
+            const uint8_t b = needB ? outcomes(*n.kids[1]) : 0;
+            uint8_t r = a & Partial::E;
+            if(n.name == "&&")
+            {
+                r |= (a & Partial::F) | b;
+            }
+            else
+            {
+                r |= (a & Partial::T) | b;
+            }
+            return r;
+        }
+        if(n.k == Node::K::TERNARY)
+        {
+            const uint8_t c = outcomes(*n.kids[0]);
+            uint8_t r = c & Partial::E;
+            if((c & Partial::T) != 0)
+            {
+                r |= outcomes(*n.kids[1]);
+            }
+            if((c & Partial::F) != 0)
+            {
+                r |= outcomes(*n.kids[2]);
+            }
+            return r;
+        }
+        const Partial p = value(n);
+        if(p.unknown)
+        {
+            return Partial::ALL;
+        }
+        if(p.error || !std::holds_alternative<bool>(p.v))
+        {
+            return Partial::E;
+        }
+        return std::get<bool>(p.v) ? Partial::T : Partial::F;
+    }
+
+    // The value of n: known only when every name it reads is known (else unknown); errors as the evaluator.
+    Partial value(const Node& n)
+    {
+        switch(n.k)
+        {
+        case Node::K::LIT:
+            return known(n.lit);
+        case Node::K::NAME:
+        {
+            if(unknown(n.name))
+            {
+                return unk();
+            }
+            auto v = env(n.name);
+            return v ? known(*v) : err();
+        }
+        default:
+            break;
+        }
+        // Anything else: unknown if a name below is unknown, else the exact evaluation.
+        if(readsUnknown(n))
+        {
+            return unk();
+        }
+        std::string e;
+        Evaluator ev{.env = env, .err = e};
+        auto v = ev.eval(n);
+        return v ? known(*v) : err();
+    }
+
+    bool readsUnknown(const Node& n)
+    {
+        if(n.k == Node::K::NAME)
+        {
+            return unknown(n.name);
+        }
+        for(const auto& k : n.kids)
+        {
+            if(readsUnknown(*k))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
 void collect(const Node& n, std::vector<std::string>& out)
 {
     if(n.k == Node::K::NAME)
@@ -602,6 +741,12 @@ std::optional<Val> Expr::eval(const Env& env, std::string& err) const
 {
     Evaluator ev{.env = env, .err = err};
     return ev.eval(*_root);
+}
+
+bool Expr::mayHold(const Env& env, const std::function<bool(const std::string&)>& unknown) const
+{
+    PartialEvaluator pe{.env = env, .unknown = unknown};
+    return (pe.outcomes(*_root) & Partial::T) != 0;
 }
 
 std::vector<std::string> Expr::names() const

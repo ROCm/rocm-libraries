@@ -36,6 +36,8 @@
 //                   Off by default; AOT (hsaco) UKDs never carry it.
 //   --cache DIR (compile, hipdnn --aot): a disk cache of code object + metadata by content key
 //                (jitkcCompileKey), a jitkc convenience; the C API has no disk cache.
+//   --walk-budget N (enumerate, hipdnn): the visited-node budget of the knob-space walk (default
+//                JITKC_KNOB_WALK_BUDGET, else 2^25; 0: none); at it the run fails with {"stage": "knob space"}.
 //   --memory-cap-mb N (every command): this process's memory cap in MiB (default JITKC_MEMORY_CAP_MB, else
 //                16384; 0: none). At the cap the run ends with a JSON result {"stage": "memory", "memory":
 //                {phase, cap, peak RSS, address space, command, descriptor, target, knobs}} and exit code 86.
@@ -47,6 +49,7 @@
 #include "core/local_compiler.h"
 #include "core/modules.h"
 #include "core/phase.h"
+#include "desc/knob_space.h"
 #include "worker/process.h"
 
 #include <nlohmann/json.hpp>
@@ -108,6 +111,9 @@ struct Args
     bool batch = false; // bir --batch
     bool locations = false; // bir --locations
     std::string memoryCapMb; // --memory-cap-mb N ("" = JITKC_MEMORY_CAP_MB or the default)
+    std::string walkBudgetText; // --walk-budget N
+    uint64_t walkBudget
+        = 0; // visited nodes of a knob-space walk (enumerate, hipdnn); set in runCli
 };
 
 int usage()
@@ -124,6 +130,9 @@ int usage()
         "[--manifest F] [--verify|--verify-only]\n"
         "            [--emit-knobs]\n"
         "       every command: [--memory-cap-mb N] (default JITKC_MEMORY_CAP_MB, else 16384; 0: "
+        "none)\n"
+        "       enumerate, hipdnn: [--walk-budget N] (default JITKC_KNOB_WALK_BUDGET, else "
+        "33554432; 0: "
         "none)\n");
     return 2;
 }
@@ -1054,6 +1063,45 @@ json targetMembers(const std::string& arch)
 }
 
 // jitkc hipdnn: the hipDNN descriptor set of a jitkc descriptor (docs/cli.md, docs/hipdnn-integration.md).
+// The knob space of a schema's knobs ({name, values} pairs in descriptor order): one axis per knob with a
+// non-empty domain (a knob without one keeps its default); dimOf[i] is axis i's position in dims.
+struct KnobSpace
+{
+    std::vector<jitkc::desc::KnobAxis> axes;
+    std::vector<size_t> dimOf;
+};
+KnobSpace knobSpaceOf(const std::vector<std::pair<std::string, json>>& dims)
+{
+    KnobSpace s;
+    for(size_t i = 0; i < dims.size(); ++i)
+    {
+        const auto& [n, v] = dims[i];
+        if(v.empty())
+        {
+            continue;
+        }
+        jitkc::desc::KnobAxis ax{.name = n, .values = {}};
+        for(const json& x : v)
+        {
+            if(x.is_boolean())
+            {
+                ax.values.emplace_back(x.get<bool>());
+            }
+            else if(x.is_number_integer())
+            {
+                ax.values.emplace_back(x.get<int64_t>());
+            }
+            else
+            {
+                ax.values.emplace_back(x.get<std::string>());
+            }
+        }
+        s.axes.push_back(std::move(ax));
+        s.dimOf.push_back(i);
+    }
+    return s;
+}
+
 int runHipdnn(const Args& a,
               jitkcContext_t* ctx,
               jitkcKernel_t* k,
@@ -1292,7 +1340,7 @@ int runHipdnn(const Args& a,
     // semantic knobs are usually left out, so each entry spans every dtype / mask / bucket. An entry naming
     // an unknown knob is an error, not an empty catalog. (A descriptor-level "catalog" file, below, instead
     // lists the variants per arch.)
-    json filter = hd.value("catalog", json::array());
+    const json filter = hd.value("catalog", json::array());
     if(!filter.is_array())
     {
         return fail("hipdnn.catalog must be an array");
@@ -1316,28 +1364,6 @@ int runHipdnn(const Args& a,
             }
         }
     }
-    const auto inFilter = [&filter](const json& kv) {
-        if(filter.empty())
-        {
-            return true;
-        }
-        for(const json& entry : filter)
-        {
-            bool all = true;
-            for(auto it = entry.begin(); it != entry.end() && all; ++it)
-            {
-                const json& allowed = it.value();
-                const json& value = kv.at(it.key());
-                all = allowed.is_array() ? std::ranges::find(allowed, value) != allowed.end()
-                                         : allowed == value;
-            }
-            if(all)
-            {
-                return true;
-            }
-        }
-        return false;
-    };
 
     const std::string descFile = fs::path(a.desc).filename().string();
     std::vector<std::string> inputs = {fs::absolute(a.desc).string()};
@@ -1409,96 +1435,69 @@ int runHipdnn(const Args& a,
     }
     else
     {
-        size_t total = 1;
-        for(auto& [n, v] : dims)
+        // The vectors valid on some listed arch (and, with a hipdnn.catalog filter, inside it), from the shared
+        // knob-space walk (desc/knob_space.h): constraints and filter entries prune as soon as the knobs they read
+        // are bound, so the walk costs the shipped set, not the knob product. Shipped in the full walk's order
+        // (increasing index, the first knob fastest).
+        const KnobSpace space = knobSpaceOf(dims);
+        uint64_t total = 0;
+        if(!jitkc::desc::knobSpaceSize(space.axes, total) || total > SIZE_MAX)
         {
-            // No __builtin_mul_overflow: jitkc also builds with MSVC.
-            const size_t values = std::max<size_t>(v.size(), 1);
-            if(total > std::numeric_limits<size_t>::max() / values)
-            {
-                return fail("the knob space has more vectors than a size_t counts");
-            }
-            total *= values;
+            return fail("the knob space has more vectors than a size_t counts");
         }
-        // The candidate vectors, as mixed-radix indices into the knob product (the first knob
-        // fastest). With a hipdnn.catalog filter, only the sub-product each entry spans is
-        // walked (a knob an entry names takes its listed values, the others their whole domain),
-        // so a descriptor whose knob product is far larger than its catalog (one knob set per
-        // variant, the unused ones pinned by constraints) costs the catalog, not the product.
-        // The vectors and their order are those of the full walk.
-        std::vector<size_t> candidates;
-        if(filter.empty())
+        jitkc::desc::KnobWalk walk;
+        walk.targets = archs;
+        walk.indexOrder = false;
+        walk.maxVisits = a.walkBudget;
+        for(const json& entry : filter)
         {
-            candidates.resize(total);
-            for(size_t idx = 0; idx < total; ++idx)
+            std::vector<std::vector<bool>> masks;
+            for(const size_t di : space.dimOf)
             {
-                candidates[idx] = idx;
-            }
-        }
-        else
-        {
-            std::set<size_t> kept;
-            for(const json& entry : filter)
-            {
-                // Per knob, the digits (domain positions) the entry allows.
-                std::vector<std::vector<size_t>> digits;
-                bool empty = false;
-                for(auto& [n, v] : dims)
+                const auto& [n, v] = dims[di];
+                std::vector<bool> mask;
+                if(entry.contains(n))
                 {
-                    std::vector<size_t> allowed;
-                    for(size_t d = 0; d < std::max<size_t>(v.size(), 1); ++d)
+                    const json& want = entry.at(n);
+                    for(const json& value : v)
                     {
-                        if(v.empty() || !entry.contains(n))
-                        {
-                            allowed.push_back(d);
-                            continue;
-                        }
-                        const json& want = entry.at(n);
-                        if(want.is_array() ? std::ranges::find(want, v[d]) != want.end()
-                                           : want == v[d])
-                        {
-                            allowed.push_back(d);
-                        }
-                    }
-                    empty |= allowed.empty();
-                    digits.push_back(std::move(allowed));
-                }
-                if(empty)
-                {
-                    continue;
-                }
-                std::vector<size_t> at(digits.size(), 0);
-                for(bool more = true; more;)
-                {
-                    size_t idx = 0;
-                    size_t radix = 1;
-                    for(size_t i = 0; i < digits.size(); ++i)
-                    {
-                        idx += digits[i][at[i]] * radix;
-                        radix *= std::max<size_t>(dims[i].second.size(), 1);
-                    }
-                    kept.insert(idx);
-                    more = false;
-                    for(size_t i = 0; i < digits.size() && !more; ++i)
-                    {
-                        if(++at[i] < digits[i].size())
-                        {
-                            more = true;
-                        }
-                        else
-                        {
-                            at[i] = 0;
-                        }
+                        mask.push_back(want.is_array()
+                                           ? std::ranges::find(want, value) != want.end()
+                                           : want == value);
                     }
                 }
+                masks.push_back(std::move(mask));
             }
-            candidates.assign(kept.begin(), kept.end());
-            outsideCatalog = total - candidates.size();
+            walk.filter.push_back(std::move(masks));
         }
-        for(const size_t idx : candidates)
+        std::vector<std::pair<uint64_t, std::vector<char>>> found; // (index, valid per arch)
+        const jitkc::desc::KnobWalkResult r = jitkc::desc::walkKnobSpace(
+            jitkc::api::descriptorOf(k),
+            space.axes,
+            walk,
+            [&](uint64_t idx, const std::vector<size_t>&, const std::vector<char>& validOn) {
+                found.emplace_back(idx, validOn);
+                return true;
+            });
+        if(r.budgetHit)
+        {
+            return report(false,
+                          {{"stage", "knob space"},
+                           {"diagnostic",
+                            jitkc::desc::knobWalkBudgetDiagnostic(
+                                jitkc::api::descriptorOf(k), "hipdnn", archs, r.visited, total)},
+                           {"visited", r.visited},
+                           {"space", total}});
+        }
+        std::ranges::sort(found);
+        if(!filter.empty())
+        {
+            outsideCatalog = total - jitkc::desc::filterSize(space.axes, walk.filter);
+        }
+        for(const auto& [idx, validOn] : found)
         {
             json kv = json::object();
-            size_t r = idx;
+            size_t rest = idx;
             std::string tag;
             for(auto& [n, v] : dims)
             {
@@ -1506,31 +1505,17 @@ int runHipdnn(const Args& a,
                 {
                     continue;
                 }
-                kv[n] = v[r % v.size()];
-                r /= v.size();
+                kv[n] = v[rest % v.size()];
+                rest /= v.size();
                 tag += (tag.empty() ? "" : "_") + n + "="
                        + (kv[n].is_string() ? kv[n].get<std::string>() : kv[n].dump());
             }
-            if(!inFilter(kv))
-            {
-                ++outsideCatalog;
-                continue;
-            }
-            // Only vectors valid on some listed arch are kept: everything below reads the shipped ones,
-            // and keeping every enumerated vector made memory grow with the knob product (about 1.3 KB a
-            // vector), not with the catalog.
-            bool anywhere = false;
             for(size_t i = 0; i < archs.size(); ++i)
             {
-                if(validOn(kv, archs[i]))
+                if(validOn[i] != 0)
                 {
                     shipped[i].push_back(variants.size());
-                    anywhere = true;
                 }
-            }
-            if(!anywhere)
-            {
-                continue;
             }
             variants.push_back({.name = cat({name, ".", tag}),
                                 .priority = 0,
@@ -2436,6 +2421,14 @@ int runCli(int argc, char** argv)
         {
             a.emitKnobs = true;
         }
+        else if(s == "--walk-budget")
+        {
+            a.walkBudgetText = next();
+            if(a.walkBudgetText.empty())
+            {
+                a.walkBudgetText = "?";
+            }
+        }
         else if(s == "--memory-cap-mb")
         {
             a.memoryCapMb = next();
@@ -2464,6 +2457,27 @@ int runCli(int argc, char** argv)
            !e.empty())
         {
             std::fprintf(stderr, "jitkc: %s\n", e.c_str());
+            return 2;
+        }
+    }
+    {
+        std::string err;
+        if(!a.walkBudgetText.empty())
+        {
+            char* end = nullptr;
+            a.walkBudget = std::strtoull(a.walkBudgetText.c_str(), &end, 10);
+            if(end == nullptr || *end != 0)
+            {
+                err = "--walk-budget: '" + a.walkBudgetText + "' is not a number of visited nodes";
+            }
+        }
+        else
+        {
+            a.walkBudget = jitkc::desc::knobWalkBudget(err);
+        }
+        if(!err.empty())
+        {
+            std::fprintf(stderr, "jitkc: %s\n", err.c_str());
             return 2;
         }
     }
@@ -2570,41 +2584,65 @@ int runCli(int argc, char** argv)
         {
             dims.emplace_back(kj["name"].get<std::string>(), kj["values"]);
         }
+        // The points valid on the target, in index order (the first knob fastest), up to --limit: the shared
+        // knob-space walk (desc/knob_space.h) prunes with each constraint as soon as its knobs are bound, so a
+        // target where no point is valid finishes at once whatever the product.
+        const KnobSpace space = knobSpaceOf(dims);
+        uint64_t total = 0;
+        if(!jitkc::desc::knobSpaceSize(space.axes, total) || total > SIZE_MAX)
+        {
+            return report(false,
+                          {{"stage", "enumerate"},
+                           {"diagnostic", "the knob space has more vectors than a size_t counts"}});
+        }
         json valid = json::array();
-        size_t total = 1;
-        size_t rejected = 0;
-        for(auto& [n, v] : dims)
+        uint64_t last = 0;
+        jitkc::desc::KnobWalkResult r;
+        if(a.limit > 0)
         {
-            total *= std::max<size_t>(v.size(), 1);
+            jitkc::desc::KnobWalk walk;
+            walk.targets = {a.target};
+            walk.indexOrder = true;
+            walk.maxVisits = a.walkBudget;
+            r = jitkc::desc::walkKnobSpace(
+                jitkc::api::descriptorOf(k),
+                space.axes,
+                walk,
+                [&](uint64_t idx, const std::vector<size_t>& digits, const std::vector<char>&) {
+                    json kv = json::object();
+                    for(size_t i = 0; i < space.axes.size(); ++i)
+                    {
+                        const auto& [n, v] = dims[space.dimOf[i]];
+                        kv[n] = v[digits[i]];
+                    }
+                    valid.push_back(std::move(kv));
+                    last = idx;
+                    return valid.size() < a.limit;
+                });
         }
-        for(size_t idx = 0; idx < total && valid.size() < a.limit; ++idx)
+        if(r.budgetHit)
         {
-            json kv = json::object();
-            size_t r = idx;
-            for(auto& [n, v] : dims)
-            {
-                if(v.empty())
-                {
-                    continue;
-                }
-                kv[n] = v[r % v.size()];
-                r /= v.size();
-            }
-            jitkcKnobs_t* trial = nullptr;
-            jitkcKnobsCreate(k, &trial);
-            const bool ok
-                = jitkcKnobsSetJson(trial, kv.dump().c_str(), nullptr) == JITKC_STATUS_SUCCESS
-                  && jitkcCheck(k, trial, a.target.c_str(), nullptr) == JITKC_STATUS_SUCCESS;
-            jitkcKnobsDestroy(trial);
-            if(ok)
-            {
-                valid.push_back(kv);
-            }
-            else
-            {
-                ++rejected;
-            }
+            return report(
+                false,
+                {{"stage", "knob space"},
+                 {"diagnostic",
+                  jitkc::desc::knobWalkBudgetDiagnostic(
+                      jitkc::api::descriptorOf(k), "enumerate", {a.target}, r.visited, total)},
+                 {"visited", r.visited},
+                 {"space", total}});
         }
+        // Rejected: the points examined and found invalid. A walk stopped at --limit examined the points up to the
+        // last one it kept; otherwise every point.
+        uint64_t examined = 0;
+        if(r.stopped)
+        {
+            examined = last + 1;
+        }
+        else if(a.limit > 0)
+        {
+            examined = total;
+        }
+        const uint64_t rejected = examined - valid.size();
         return report(
             true,
             {{"target", a.target}, {"space", total}, {"rejected", rejected}, {"variants", valid}});

@@ -40,6 +40,11 @@ public:
     }
     // Identifiers referenced anywhere in the expression.
     std::vector<std::string> names() const;
+    // Whether the expression can still evaluate to true when the names unknown(n) accepts take values not known
+    // yet (any value: evaluate() later binds them). false: it evaluates to false or fails whatever they take, so
+    // a constraint that reads them already fails (the knob-space walk prunes on it). Over-approximates: true
+    // may also mean "cannot tell".
+    bool mayHold(const Env& env, const std::function<bool(const std::string&)>& unknown) const;
 
 private:
     std::string _text;

@@ -562,6 +562,10 @@ const Artifact& artifactOf(const jitkcArtifact_t* a)
 {
     return a->a;
 }
+const desc::Descriptor& descriptorOf(const jitkcKernel_t* k)
+{
+    return k->desc;
+}
 jitkcArtifact_t* wrapArtifact(Artifact a)
 {
     return new jitkcArtifact_t{.a = std::move(a)};

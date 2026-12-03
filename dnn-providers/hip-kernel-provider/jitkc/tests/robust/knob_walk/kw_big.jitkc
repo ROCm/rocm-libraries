@@ -1,0 +1,8 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# A trivial kernel with a 10^12-point knob space for the knob-space walk tests (tests/robust/knob_walk.py).
+kernel: kw_big
+language: jkl
+code:
+  x[jitkc.thread_id(0)] = 1.0

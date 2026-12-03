@@ -46,6 +46,9 @@ if(Python3_FOUND)
   jitkc_linux_only_test(jitkc_memory_cap "RLIMIT_AS; Windows caps with a Job Object, untested"
                         ${_py} ${_B}/tests/robust/memory_cap.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_memory_cap PROPERTIES LABELS "nogpu" TIMEOUT 300)
+  # The knob-space walk (enumerate, hipdnn): brute-force equality, pruning, the budget diagnostic.
+  add_test(NAME jitkc_knob_walk COMMAND ${_py} ${_B}/tests/robust/knob_walk.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_knob_walk PROPERTIES LABELS "nogpu" TIMEOUT 600)
   add_test(NAME jitkc_determinism COMMAND ${_py} ${_B}/tests/robust/determinism.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_determinism PROPERTIES LABELS "nogpu;slow" TIMEOUT 3600)
 

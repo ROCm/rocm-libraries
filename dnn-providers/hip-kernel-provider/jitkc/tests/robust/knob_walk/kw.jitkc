@@ -1,0 +1,8 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# A trivial kernel for the knob-space walk tests (tests/robust/knob_walk.py): only the descriptor matters.
+kernel: kw
+language: jkl
+code:
+  x[jitkc.thread_id(0)] = 1.0

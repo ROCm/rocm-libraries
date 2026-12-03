@@ -18,6 +18,9 @@ jitkcStatus_t contextCreate(const jitkcContextOptions_t* opts,
                             std::shared_ptr<const worker::LocalCompiler> local,
                             jitkcContext_t** out);
 
+// The parsed descriptor behind a kernel handle (the knob-space walker reads its constraints and lets).
+const desc::Descriptor& descriptorOf(const jitkcKernel_t* k);
+
 // The artifact behind a handle, and a handle for an artifact (destroy with jitkcArtifactDestroy).
 const Artifact& artifactOf(const jitkcArtifact_t* a);
 jitkcArtifact_t* wrapArtifact(Artifact a);

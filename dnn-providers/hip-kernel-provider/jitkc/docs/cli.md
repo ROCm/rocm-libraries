@@ -67,10 +67,18 @@ build/jitkc enumerate kernels/norm/rmsnorm/rmsnorm.jitkcd.json --target gfx942
 build/jitkc enumerate kernels/norm/rmsnorm/rmsnorm.jitkcd.json --target gfx942 --limit 3
 ```
 
-Walks the Cartesian product of the knob domains and keeps every vector that passes `check` for the target. The
-result gives the size of the space, how many vectors were rejected, and the valid ones (`variants`). For
-`rmsnorm` on gfx942 the space is 60 vectors, 5 are rejected and 55 are valid. `--limit N` stops after `N` valid
-vectors (default 100,000). `enumerate` lists the whole space; `--knob` does not filter it.
+Walks the Cartesian product of the knob domains and keeps every vector that passes `check` for the target, in
+index order (the first knob varies fastest). The result gives the size of the space, how many vectors were rejected,
+and the valid ones (`variants`). For `rmsnorm` on gfx942 the space is 60 vectors, 5 are rejected and 55 are valid.
+`--limit N` stops after `N` valid vectors (default 100,000; `rejected` then counts the vectors up to the last one
+kept). `enumerate` lists the whole space; `--knob` does not filter it.
+
+The walk binds one knob at a time and drops a subtree as soon as a constraint fails on what is bound (fully, or
+already decided by part of it), so its cost is the vectors it cannot rule out, not the product: a target where no
+vector is valid answers at once. It stops at a budget of visited nodes (2^25; `--walk-budget N` or
+`JITKC_KNOB_WALK_BUDGET=N`, 0 for none) with `{"ok": false, "stage": "knob space", "visited", "space"}` and a
+diagnostic naming the descriptor and target. `hipdnn` uses the same walk (with its `hipdnn.catalog` entries pruning
+too) and the same budget. A budget hit is a defect to root-cause ([memory policy](../kb/policy/memory.md)).
 
 ## `compile`: produce a code object
 

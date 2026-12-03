@@ -58,8 +58,16 @@ key. A kernel's test policy (its own tolerance rows and resource budgets) lives 
 | `doc` | what the knob does, and units |
 
 Every knob is part of the artifact key: there is no separate `identity` list yet.
-`jitkc enumerate` walks the Cartesian product of all domains (ranges are expanded), so keep domains
-small enough to enumerate; a TEMP/experiment knob multiplies the space (and the hipDNN catalog).
+`jitkc enumerate` and `jitkc hipdnn` walk the Cartesian product of all domains (ranges are expanded), one knob at
+a time, and prune a subtree as soon as a constraint or a `hipdnn.catalog` entry rules it out: a constraint is
+checked once the knobs it reads (through lets) are bound, and earlier when what is bound already decides it (an
+implication `variant != "floor" || (kd == 0 && ...)` fails once `variant` and `kd` are bound; a target-only
+constraint such as `target.has_mfma` empties the whole space for a target at once). The walk's cost is the points it
+cannot prune, not the product; it stops at a budget of visited nodes (2^25 by default; `--walk-budget N`,
+`JITKC_KNOB_WALK_BUDGET`) with a `"stage": "knob space"` diagnostic naming the descriptor, the targets, the visited
+nodes and the product. A budget hit is a descriptor (or jitkc) defect to root-cause, never a budget to raise
+(`kb/policy/memory.md`): write constraints so a few early knobs decide them, name every knob in a catalog entry, and
+keep TEMP/experiment knobs out of shipped descriptors.
 
 ## Expression language (one language for every descriptor expression)
 

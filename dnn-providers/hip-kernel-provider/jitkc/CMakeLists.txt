@@ -134,6 +134,7 @@ set(JITKC_CLIENT_SOURCES
   src/ir/ir.cpp
   src/desc/expr.cpp
   src/desc/descriptor.cpp
+  src/desc/knob_space.cpp
   src/core/compiler.cpp
   src/core/fusion.cpp
   src/core/modules.cpp
