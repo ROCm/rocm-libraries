@@ -1,0 +1,37 @@
+---
+# Contractions with unary operators on A, B and C: two canonical problems and a TCCG one, f16,
+# f32, and f16 with f32 compute.
+# Each Lengths entry is paired with the Modes entry at the same position (A, B, C/D; first
+# mode stride-1). Comments give each problem as C-A-B index strings.
+Log Level:       [ HIPTENSOR_LOG_LEVEL_ERROR ]
+Tensor Data Types:
+  - [ HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F ]
+  - [ HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F ]
+  - [ HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_32F ]
+Algorithm Types:
+  - HIPTENSOR_ALGO_DEFAULT
+Operators:
+  - [HIPTENSOR_OP_RELU, HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_IDENTITY]
+  - [HIPTENSOR_OP_SQRT, HIPTENSOR_OP_RELU, HIPTENSOR_OP_SIN]
+Worksize Prefs:
+  - HIPTENSOR_WORKSPACE_DEFAULT
+Alphas:
+  - [1]
+Betas:
+  - [1]
+Lengths:
+  # GEMM size sweep: ab-ac-bc
+  - [[2048, 2048], [2048, 2048], [2048, 2048]]
+  # 3 modes each: abcdef-abcghi-defghi
+  - [[16, 16, 8, 16, 16, 8], [16, 16, 8, 16, 16, 8], [16, 16, 8, 16, 16, 8]]
+  # tccg ccsd 9: abcd-aebf-fdec
+  - [[64, 61, 61, 64], [64, 61, 61, 61], [64, 61, 61, 61]]
+Strides:
+  - []
+Modes:
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 1, 2, 6, 7, 8], [3, 4, 5, 6, 7, 8], [0, 1, 2, 3, 4, 5]]
+  - [[0, 4, 1, 5], [5, 3, 4, 2], [0, 1, 2, 3]]
+Memory Layout:
+  - HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR
+...

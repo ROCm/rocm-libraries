@@ -31,6 +31,7 @@ Options:
 | Option | Effect |
 |---|---|
 | `--filter REGEX` | run the entries whose name or config matches |
+| `--label LABEL` | run the entries with this CTest label, e.g. `bench-quick` (a regression subset of about 180 cases) |
 | `--binary NAME --config FILE` | run one test client with a config instead of the bench entries (entry `NAME custom <config name>`) |
 | `--hot-runs`, `--cold-runs`, `--min-bench-ms` | timed calls, untimed calls before them, and the minimum time of the timed calls (default 5, 1 and 100 ms) |
 | `--flush-mb MIB` / `--flush-batch-count N` | cache flushing: the timing loop cycles through copies of the operands. Set `--flush-mb` to about twice the L2 plus memory-side cache |
