@@ -1086,7 +1086,7 @@ public:
         if(const auto& chunks = dgradPrepared.tables(); !chunks.empty())
         {
             tables = region(dgrad::Buffer::SUB_GEMM).first;
-            auto& upload = dgradPrepared.tableUpload()->kernelForStream(stream);
+            const auto& upload = dgradPrepared.tableUpload()->kernelForStream(stream);
             for(const auto& chunk : chunks)
             {
                 void* destination = tables + chunk.offset;

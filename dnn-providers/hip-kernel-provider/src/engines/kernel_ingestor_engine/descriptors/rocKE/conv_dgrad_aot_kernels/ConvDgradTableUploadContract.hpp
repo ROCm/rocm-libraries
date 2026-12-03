@@ -25,6 +25,8 @@ constexpr int32_t BLOCK_THREADS = 256;
 
 struct Chunk
 {
+    // The kernel argument block is a plain struct of the launch ABI.
+    // NOLINTNEXTLINE(modernize-avoid-c-arrays)
     int32_t words[CHUNK_WORDS];
 };
 
