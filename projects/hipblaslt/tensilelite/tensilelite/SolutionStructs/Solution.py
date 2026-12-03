@@ -8156,8 +8156,9 @@ class Solution(collections.abc.Mapping):
         # Don't need to calculate lds bias
         if tile01 > -1:
           maxKId = state["WavefrontSize"] // ((state["MatrixInstM"] if (tile01 == 0) else state["MatrixInstN"]) * state["MatrixInstB"])
-          for dataType in state["ProblemType"]["BiasDataTypeList"]:
-            epilogueSize = max(epilogueSize, int(state["MacroTile%d"%tile01] * maxKId * dataType.numBytes())) # TODO- GetTurn ?
+          # SumUnroll.storeSumLDS writes one ComputeDataType sum per bias element
+          # and K group in each LocalSplitU group. BiasDataTypeList is for the output.
+          epilogueSize = max(epilogueSize, int(state["MacroTile%d"%tile01] * maxKId * state["LocalSplitU"] * state["ProblemType"]["ComputeDataType"].numBytes()))
       else:
         epilogueSize = int(state["NumThreads"] * state["ProblemType"]["ComputeDataType"].numBytes() * vecDT.bias(0).turn)
     # Calculate max ldsNumBytes for other epilogues
@@ -8165,6 +8166,26 @@ class Solution(collections.abc.Mapping):
       epilogueSize += int(state["NumThreads"] * state["ProblemType"]["ComputeDataType"].numBytes() * vecDT.scaleAlpha(0).turn)
     if state["ProblemType"]["UseScaleAB"] == "Vector":
       epilogueSize += int(state["NumThreads"] * state["ProblemType"]["ComputeDataType"].numBytes() * (vecDT.scaleA.turn + vecDT.scaleB.turn))
+    state.pop("_BiasSumAfterLSU", None)
+    if state["ProblemType"]["UseBias"] and state["ProblemType"]["Gradient"] \
+       and state["ProblemType"]["BiasSrc"] in ("A", "B"):
+      biasOffset = max(state["LdsOffsetBias"], state["LdsOffsetLSU"])
+      if state["LocalSplitU"] > 1:
+        # Use disjoint scratch areas if they fit. Otherwise keep the bias
+        # sums in registers until the reduction finishes using its scratch.
+        reductionEnd = state["LdsOffsetLSU"] + ldsNumBytesReduction
+        afterReduction = max(biasOffset, roundUpToNearestMultiple(reductionEnd, 16))
+        if afterReduction + epilogueSize <= state["MaxLDS"]:
+          biasOffset = afterReduction
+        else:
+          if state["UseSubtileImpl"]:
+            reject(state, printRejectionReason, "Subtile LocalSplitU cannot defer the bias-gradient LDS stores.")
+            return
+          state["_BiasSumAfterLSU"] = True
+      # The sums are stored before the runtime GlobalSplitU branch selects an epilogue.
+      state["LdsOffsetBias"] = biasOffset
+      state["LdsOffsetBiasNonGSU"] = biasOffset
+      state["LdsOffsetBiasGSU"] = biasOffset
     # Classic persistent TDM epilogues reuse LDS for vectors. Without PAP,
     # a tile-end rendezvous lets compute reuse that storage. With PAP, the
     # successor's compute data is already live during the epilogue, so the

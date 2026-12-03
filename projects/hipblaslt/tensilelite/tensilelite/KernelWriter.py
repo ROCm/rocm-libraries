@@ -7684,6 +7684,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       module.addComment1("LocalSplitU: local write and read")
       lsuComponent = Component.LSU.find(self)
       module.add(lsuComponent.writeReadReduction(self, kernel))
+      if kernel.get("_BiasSumAfterLSU", False):
+        module.add(self.storeBiasSum(kernel, tensorParametersA, tensorParametersB))
 
       # LocalSplitU: global write indices
       module.addComment1("LocalSplitU: global write indices")
