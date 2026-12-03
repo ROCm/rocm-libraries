@@ -46,22 +46,18 @@ std::mutex rocsolver_logger::_mutex;
 static std::string rocblas_version()
 {
     size_t size;
-    if(rocblas_get_version_string_size(&size) != rocblas_status_success || size == 0)
-        return "unknown";
+    rocblas_get_version_string_size(&size);
     std::string str(size - 1, '\0');
-    if(rocblas_get_version_string(str.data(), size) != rocblas_status_success)
-        return "unknown";
+    rocblas_get_version_string(str.data(), size);
     return str;
 }
 
 static std::string rocsolver_version()
 {
     size_t size;
-    if(rocsolver_get_version_string_size(&size) != rocblas_status_success || size == 0)
-        return "unknown";
+    rocsolver_get_version_string_size(&size);
     std::string str(size - 1, '\0');
-    if(rocsolver_get_version_string(str.data(), size) != rocblas_status_success)
-        return "unknown";
+    rocsolver_get_version_string(str.data(), size);
     return str;
 }
 
