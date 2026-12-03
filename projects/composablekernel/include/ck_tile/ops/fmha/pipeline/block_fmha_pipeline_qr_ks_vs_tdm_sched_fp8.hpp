@@ -7,9 +7,11 @@
 #include "ck_tile/ops/fmha/block/block_attention_bias_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_quant_scale_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_masking.hpp"
+#include "ck_tile/ops/fmha/detail/fmha_fwd_kernel_path_markers.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_sched_fp8_policy.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_output.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_executor.hpp"
+#include "ck_tile/ops/fmha/detail/fmha_tdm_sched_pipeline_common.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_fp8_schedule.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_softmax.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_fp8_features.hpp"
@@ -57,6 +59,9 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
     using VLayout                    = remove_cvref_t<typename BlockFmhaShape::VLayout>;
     static constexpr bool kQLoadOnce = true; // if q_tile load whole block length (hdim) at once
     static_assert(kQLoadOnce == Policy::QLoadOnce);
+    static_assert(Problem::kBlockPerCu > 0,
+                  "FP8 qr_tdm_sched takes its workgroups per CU from the traits: set "
+                  "kBlockPerCu in TileFmhaTraits (-1 is not supported)");
     // K TDM tiles always span the whole head dim.
     static constexpr bool kKLoadOnce = true;
 
@@ -147,12 +152,17 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
     }
 
     static constexpr const char* name = "qr_tdm_fp8_sched";
+    using Common                      = FmhaTdmSchedPipelineCommon;
 
     static constexpr bool kUsesUntransposedVKernelPath = true;
     static constexpr bool kUsesTdmAffineDramPath       = true;
     static constexpr bool kUsesFixedSegmentedLdsArena  = true;
-    static constexpr bool kUsesGlobalCausalOrder       = true;
-    static constexpr index_t kBlockPerCu               = Policy::kBlockPerCu;
+    static constexpr bool kTakesQuantDescales          = true;
+    static constexpr bool kTakesMxDescales = QScaleEnum == BlockAttentionQuantScaleEnum::MX;
+    static constexpr bool kSupportsMergedQueryHeads = true;
+    static constexpr bool kRequiresExactHeadDims    = true;
+    static constexpr auto kCausalTileOrder = detail::FmhaFwdCausalTileOrder::kGlobalLongestFirst;
+    static constexpr index_t kBlockPerCu   = Policy::kBlockPerCu;
 
 #if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
     using QKBlockGemm = remove_cvref_t<decltype(Policy::template GetQKBlockGemm<Problem>())>;
@@ -218,6 +228,81 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
     using MxCopyOffsets                      = typename QuantScale::MxCopyOffsets;
     using MxDescales                         = FmhaTdmSchedFp8MxDescales;
     using MergedHeads                        = FmhaTdmSchedFp8MergedHeads;
+
+    // Host-side argument checks beyond the kernel's generic ones.
+    template <typename Kargs>
+    CK_TILE_HOST static bool IsSupportedKargs(const Kargs& kargs)
+    {
+        const bool log    = ck_tile::EnvIsEnabled(CK_TILE_ENV(CK_TILE_LOGGING));
+        const auto reject = [&](const char* reason) {
+            if(log)
+                CK_TILE_ERROR("FMHA fwd qr_tdm_fp8_sched: ", reason);
+            return false;
+        };
+        if constexpr(!kEnableVirtualSink)
+        {
+            if(kargs.sink_ptr != nullptr)
+                return reject("sink_ptr is not supported.");
+        }
+        if constexpr(kMergeHeads)
+        {
+            // Merged heads must form one row stride: a single query, or seqlen_q-row heads.
+            const auto s  = kargs.seqlen_q;
+            bool foldable = s == 1 || (kargs.nhead_stride_q == s * kargs.stride_q &&
+                                       kargs.nhead_stride_o == s * kargs.stride_o);
+            if constexpr(kStoreLSE)
+                foldable = foldable && (s == 1 || kargs.nhead_stride_lse == s);
+            if constexpr(QScaleEnum == BlockAttentionQuantScaleEnum::MX)
+                foldable = foldable &&
+                           (s == 1 || kargs.nhead_stride_q_descale == s * kargs.stride_q_descale);
+            if(!foldable)
+                return reject("merged query heads need foldable Q/O/LSE/scale strides.");
+            if(s * kargs.nhead_ratio_qk > kM0)
+                return reject("merged query heads must fit one tile of query rows.");
+            if(kargs.cu_seqlen_q_ptr != nullptr || kargs.cu_seqlen_k_ptr != nullptr)
+                return reject("merged query heads do not support cu_seqlen_q/k_ptr.");
+        }
+        if constexpr(QScaleEnum == BlockAttentionQuantScaleEnum::MX)
+        {
+            // Q/K E8M0 rows are read per lane as int32s (D128/D256) or an int16 (D64).
+            const auto bits  = [](auto v) { return static_cast<uint64_t>(v); };
+            uint64_t offsets = bits(reinterpret_cast<uintptr_t>(kargs.q_descale_ptr)) |
+                               bits(reinterpret_cast<uintptr_t>(kargs.k_descale_ptr)) |
+                               bits(kargs.stride_q_descale) | bits(kargs.stride_k_descale) |
+                               bits(kargs.nhead_stride_q_descale) |
+                               bits(kargs.nhead_stride_k_descale);
+            if constexpr(!kIsGroupMode)
+                offsets |= bits(kargs.batch_stride_q_descale) | bits(kargs.batch_stride_k_descale);
+            if(offsets % kMxQkScaleAlign != 0)
+                return reject("MX Q/K descale pointers and strides must align to a scale row.");
+            if constexpr(kIsGroupMode)
+            {
+                if(kargs.seqstart_v_scale_ptr == nullptr)
+                    return reject("group mode MX needs seqstart_v_scale_ptr.");
+            }
+        }
+        return true;
+    }
+
+    // MX descales of one workgroup; offsets are the kernel's per-head/batch scale offsets.
+    template <typename Kargs>
+    CK_TILE_DEVICE static MxDescales MakeMxDescales(const Kargs& kargs,
+                                                    long_index_t offset_q,
+                                                    long_index_t offset_k,
+                                                    long_index_t offset_v,
+                                                    bool rows_by_head,
+                                                    index_t seqlen_q)
+    {
+        MxDescales mx;
+        mx.q_ptr    = reinterpret_cast<const e8m0_t*>(kargs.q_descale_ptr) + offset_q;
+        mx.k_ptr    = reinterpret_cast<const e8m0_t*>(kargs.k_descale_ptr) + offset_k;
+        mx.v_ptr    = reinterpret_cast<const e8m0_t*>(kargs.v_descale_ptr) + offset_v;
+        mx.stride_q = rows_by_head ? kargs.nhead_stride_q_descale : kargs.stride_q_descale;
+        mx.stride_k = kargs.stride_k_descale;
+        mx.stride_v = kargs.stride_v_descale;
+        mx.seqlen_q = seqlen_q;
+        return mx;
+    }
 
 #if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
     // Static LDS of one workgroup: arena, O staging, and MX or row scales.
@@ -522,17 +607,12 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
         }
 
         // TDM configs for Q/K/V; LDS padding comes from the policy, no cluster multicast.
-        const auto set_padding = [](TDMConfig& config, auto padding) {
-            config.pad_enable              = padding[I0];
-            config.pad_config.pad_amount   = padding[I1];
-            config.pad_config.pad_interval = padding[number<2>{}];
-        };
         TDMConfig tdm_config_q;
         TDMConfig tdm_config_k;
         TDMConfig tdm_config_v;
-        set_padding(tdm_config_q, Policy::template GetLdsPaddingConfigQ<Problem>());
-        set_padding(tdm_config_k, Policy::template GetLdsPaddingConfigK<Problem>());
-        set_padding(tdm_config_v, Policy::template GetLdsPaddingConfigV<Problem>());
+        Common::SetTdmPadding(tdm_config_q, Policy::template GetLdsPaddingConfigQ<Problem>());
+        Common::SetTdmPadding(tdm_config_k, Policy::template GetLdsPaddingConfigK<Problem>());
+        Common::SetTdmPadding(tdm_config_v, Policy::template GetLdsPaddingConfigV<Problem>());
 
         // Q tile in LDS: staged in V1, which the iteration-0 V prefetch overwrites first.
         auto q_dram_window = make_tile_window(
@@ -1639,23 +1719,13 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
             auto run_loop = [&](auto mx_all_fast) {
                 do
                 {
-                    bool is_even_loop   = kUseCountdownLoop ? even_buffer : i_total_loops % 2 == 0;
-                    auto k_lds_cur_ptr  = is_even_loop
-                                              ? static_cast<KDataType* __restrict__>(smem_ptrk0)
-                                              : static_cast<KDataType* __restrict__>(smem_ptrk1);
-                    auto k_lds_next_ptr = is_even_loop
-                                              ? static_cast<KDataType* __restrict__>(smem_ptrk1)
-                                              : static_cast<KDataType* __restrict__>(smem_ptrk0);
-                    auto v_lds_next_ptr = is_even_loop
-                                              ? static_cast<VDataType* __restrict__>(smem_ptrv1)
-                                              : static_cast<VDataType* __restrict__>(smem_ptrv0);
-                    auto v_lds_cur_ptr  = is_even_loop
-                                              ? static_cast<VDataType* __restrict__>(smem_ptrv0)
-                                              : static_cast<VDataType* __restrict__>(smem_ptrv1);
-                    mainloop(k_lds_cur_ptr,
-                             k_lds_next_ptr,
-                             v_lds_next_ptr,
-                             v_lds_cur_ptr,
+                    bool is_even_loop  = kUseCountdownLoop ? even_buffer : i_total_loops % 2 == 0;
+                    const auto buffers = Common::SelectKvBuffers<KDataType, VDataType>(
+                        is_even_loop, smem_ptrk0, smem_ptrk1, smem_ptrv0, smem_ptrv1);
+                    mainloop(buffers.k_cur,
+                             buffers.k_next,
+                             buffers.v_next,
+                             buffers.v_cur,
                              mx_all_fast,
                              std::false_type{});
                     if constexpr(kUseCountdownLoop)
@@ -1683,15 +1753,12 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
             auto run_tiles             = [&](auto sink_escape, index_t end) {
                 while(i_total_loops < end)
                 {
-                    const bool is_even_loop = i_total_loops % 2 == 0;
-                    mainloop(static_cast<KDataType* __restrict__>(is_even_loop ? smem_ptrk0
-                                                                               : smem_ptrk1),
-                             static_cast<KDataType* __restrict__>(is_even_loop ? smem_ptrk1
-                                                                               : smem_ptrk0),
-                             static_cast<VDataType* __restrict__>(is_even_loop ? smem_ptrv1
-                                                                               : smem_ptrv0),
-                             static_cast<VDataType* __restrict__>(is_even_loop ? smem_ptrv0
-                                                                               : smem_ptrv1),
+                    const auto buffers = Common::SelectKvBuffers<KDataType, VDataType>(
+                        i_total_loops % 2 == 0, smem_ptrk0, smem_ptrk1, smem_ptrv0, smem_ptrv1);
+                    mainloop(buffers.k_cur,
+                             buffers.k_next,
+                             buffers.v_next,
+                             buffers.v_cur,
                              std::false_type{},
                              sink_escape);
                     i_total_loops++;
@@ -1704,23 +1771,13 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
         {
             do
             {
-                bool is_even_loop   = kUseCountdownLoop ? even_buffer : i_total_loops % 2 == 0;
-                auto k_lds_cur_ptr  = is_even_loop
-                                          ? static_cast<KDataType* __restrict__>(smem_ptrk0)
-                                          : static_cast<KDataType* __restrict__>(smem_ptrk1);
-                auto k_lds_next_ptr = is_even_loop
-                                          ? static_cast<KDataType* __restrict__>(smem_ptrk1)
-                                          : static_cast<KDataType* __restrict__>(smem_ptrk0);
-                auto v_lds_next_ptr = is_even_loop
-                                          ? static_cast<VDataType* __restrict__>(smem_ptrv1)
-                                          : static_cast<VDataType* __restrict__>(smem_ptrv0);
-                auto v_lds_cur_ptr  = is_even_loop
-                                          ? static_cast<VDataType* __restrict__>(smem_ptrv0)
-                                          : static_cast<VDataType* __restrict__>(smem_ptrv1);
-                mainloop(k_lds_cur_ptr,
-                         k_lds_next_ptr,
-                         v_lds_next_ptr,
-                         v_lds_cur_ptr,
+                bool is_even_loop  = kUseCountdownLoop ? even_buffer : i_total_loops % 2 == 0;
+                const auto buffers = Common::SelectKvBuffers<KDataType, VDataType>(
+                    is_even_loop, smem_ptrk0, smem_ptrk1, smem_ptrv0, smem_ptrv1);
+                mainloop(buffers.k_cur,
+                         buffers.k_next,
+                         buffers.v_next,
+                         buffers.v_cur,
                          std::false_type{},
                          bool_constant<Features::kSinkEscapeEveryTile>{});
                 if constexpr(kUseCountdownLoop)
@@ -1780,7 +1837,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                     }
                     else
                     {
-                        lse_acc(i_idx) = m_[i_idx] * scale_of(i_idx) / C_LOG2E + log(l_[i_idx]);
+                        lse_acc(i_idx) = Common::RowLse(m_[i_idx], scale_of(i_idx), l_[i_idx]);
                     }
                 });
 
@@ -1789,15 +1846,9 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
 
             sweep_tile_span(o_spans[I0], [&](auto idx0) {
                 constexpr auto i_idx = make_tuple(idx0);
-                const auto tmp       = [&]() {
-                    if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                                 FmhaMask::IsMasking)
-                    {
-                        return l[i_idx] == 0.f ? 0.f : 1 / l[i_idx];
-                    }
-                    else
-                        return 1 / l[i_idx];
-                }();
+                const auto tmp =
+                    Common::RowInvSum<(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
+                                       FmhaMask::IsMasking)>(l[i_idx]);
                 sweep_tile_span(o_spans[I1], [&](auto idx1) {
                     constexpr auto i_j_idx = make_tuple(idx0, idx1);
                     output(i_j_idx) *= tmp;

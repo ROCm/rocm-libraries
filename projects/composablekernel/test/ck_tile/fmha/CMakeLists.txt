@@ -239,6 +239,8 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         test_qr_tdm_sched_config.cpp)
     add_qr_tdm_sched_gtest(test_ck_tile_fmha_qr_tdm_sched_schedule
         test_qr_tdm_sched_schedule.cpp)
+    add_qr_tdm_sched_gtest(test_ck_tile_fmha_fwd_pipeline_markers
+        test_fmha_fwd_pipeline_markers.cpp)
 
     add_test(NAME test_ck_tile_fmha_qr_tdm_sched_read_first
         COMMAND ${Python3_EXECUTABLE}
