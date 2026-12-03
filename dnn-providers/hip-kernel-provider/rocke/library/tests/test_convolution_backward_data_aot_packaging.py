@@ -1105,6 +1105,18 @@ def test_each_per_arch_guard_refuses_with_its_own_text(arch, catalog):
     assert not wrong, wrong
 
 
+def test_the_cpl_depthwise_knob_tables_are_each_archs_own():
+    """gfx942 and gfx1250 both give the streaming depthwise pipeline a ``cpl``; each
+    holds its own copy of that entry, so an edit to one arch's never reaches the other's
+    (whose KMD would then lack the field)."""
+    gfx942 = SPEC_CLASSES["gfx942"].DIRECT_KNOBS[DIRECT_VARIANT_DEPTHWISE]
+    gfx1250 = SPEC_CLASSES["gfx1250"].DIRECT_KNOBS[DIRECT_VARIANT_DEPTHWISE]
+    assert gfx942 == gfx1250
+    assert gfx942 is not gfx1250
+    assert "cpl" in gfx942
+    assert "cpl" not in SPEC_CLASSES["gfx950"].DIRECT_KNOBS[DIRECT_VARIANT_DEPTHWISE]
+
+
 @pytest.mark.parametrize("value", [1, 0, "yes"])
 def test_a_bool_knob_that_is_not_a_bool_is_refused(value):
     """rocKE spells the depthwise window kernel's ``mfma`` knob as a bool; a
