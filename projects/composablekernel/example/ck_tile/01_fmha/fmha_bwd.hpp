@@ -657,7 +657,11 @@ float fmha_bwd_(const ck_tile::stream_config& s, fmha_bwd_args a)
             return name.rfind("product_dual@", 0) == 0;
         }();
 
-        if(fused_product_dual)
+        // The fused D does not produce the sink gradient: only dot_do_o
+        // accumulates d_sink. With d_sink requested, launch dot_do_o first as
+        // in the unfused path below. The Q-major kernel then computes and
+        // stores D again, and DKDV reads that D as without a sink.
+        if(fused_product_dual && a.d_sink_ptr == nullptr)
         {
             if(s.log_level_ > 0)
                 std::cout << ", fused_dot@" << fmha_bwd_dq_dk_dv_get_name_<T1, Arch>()
