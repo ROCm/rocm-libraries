@@ -58,6 +58,40 @@ void testComparisonMetrics() {
                 std::isnan(nonFiniteNormResult.relativeMaximumError) &&
                 !nonFiniteNormResult.passed(),
             "Non-finite norm invalidation did not produce a failing NaN ratio.");
+
+    // Relative norms stay accurate where an absolute norm overflows or rounds to a subnormal.
+    const double largest = std::numeric_limits<double>::max();
+    const double tiny = std::numeric_limits<double>::denorm_min();
+    const auto requireRelativeNorms = [](const Tensor& observedTensor, const Tensor& expectedTensor,
+                                         double relative) {
+        for (const bool statistics : {false, true}) {
+            ComparisonOptions options;
+            options.allClose = false;
+            options.computeElementwiseStatistics = statistics;
+            options.relativeFrobeniusTolerance = 2.0;
+            const ComparisonReport report = compare(observedTensor, expectedTensor, options);
+            require(std::abs(report.relativeFrobeniusError - relative) <= 1e-15 * relative &&
+                        std::abs(report.relativeMaximumError - relative) <= 1e-15 * relative &&
+                        report.passed(),
+                    "An extreme-magnitude comparison reported the wrong relative norms.");
+        }
+    };
+    const std::array<double, 1> largeObserved{largest};
+    const std::array<double, 1> largeExpected{-largest};
+    requireRelativeNorms(Tensor::copyNativeStorage(std::span<const double>(largeObserved)),
+                         Tensor::copyNativeStorage(std::span<const double>(largeExpected)), 2.0);
+    const std::array<std::complex<double>, 1> complexLargeObserved{{{largest, largest}}};
+    const std::array<std::complex<double>, 1> complexLargeExpected{{{-largest, -largest}}};
+    requireRelativeNorms(
+        Tensor::copyNativeStorage(std::span<const std::complex<double>>(complexLargeObserved)),
+        Tensor::copyNativeStorage(std::span<const std::complex<double>>(complexLargeExpected)),
+        2.0);
+    const std::array<std::complex<double>, 1> complexTinyObserved{{{tiny, tiny}}};
+    const std::array<std::complex<double>, 1> complexTinyExpected{{{0.0, 2.0 * tiny}}};
+    requireRelativeNorms(
+        Tensor::copyNativeStorage(std::span<const std::complex<double>>(complexTinyObserved)),
+        Tensor::copyNativeStorage(std::span<const std::complex<double>>(complexTinyExpected)),
+        std::sqrt(0.5));
     ComparisonOptions sampledMetrics = metrics;
 
     const auto sampledMetricResult =

@@ -13,6 +13,85 @@
 #include "comparison_metrics.hpp"
 
 namespace roc::hostnumerics::detail {
+// Whether long double can square and sum any finite binary64 magnitude without overflow or
+// underflow, as with x87 extended precision. Where long double is binary64, as with MSVC,
+// SquareSum scales magnitudes outside a fixed range instead.
+inline constexpr bool longDoubleSquaresBinary64 =
+    std::numeric_limits<long double>::max_exponent >=
+        2 * std::numeric_limits<double>::max_exponent + 2 + std::numeric_limits<size_t>::digits &&
+    std::numeric_limits<long double>::min_exponent <=
+        2 * (std::numeric_limits<double>::min_exponent - std::numeric_limits<double>::digits);
+
+// A nonnegative magnitude value * 2^exponent. With binary64 long double the exponent lets a
+// magnitude exceed DBL_MAX or keep full precision below DBL_MIN. Otherwise it is zero.
+struct ScaledMagnitude {
+    long double value = 0.0L;
+    int exponent = 0;
+
+    double rounded() const {
+        return static_cast<double>(std::ldexp(value, exponent));
+    }
+};
+
+// numerator / denominator rounded once to double. The denominator must be nonzero.
+inline double ratio(ScaledMagnitude numerator, ScaledMagnitude denominator) {
+    return static_cast<double>(
+        std::ldexp(numerator.value / denominator.value, numerator.exponent - denominator.exponent));
+}
+
+inline ScaledMagnitude larger(ScaledMagnitude left, ScaledMagnitude right) {
+    return right.value == 0.0L || ratio(left, right) >= 1.0 ? left : right;
+}
+
+// |real + i * imaginary| for finite components, without intermediate overflow or underflow.
+ScaledMagnitude complexMagnitude(long double real, long double imaginary);
+// |observed - expected| for finite values whose difference can exceed the range of double.
+ScaledMagnitude differenceMagnitude(const ComparisonValue& observed,
+                                    const ComparisonValue& expected);
+
+// The sum of squares and the largest term of one Frobenius norm, kept in the order the terms
+// arrive. Ordinary terms take the inline addDirect path. With binary64 long double, add() keeps
+// terms at either end of the range in sums scaled by 2^-600 and 2^600, as in Blue's algorithm.
+class SquareSum {
+   public:
+    // With binary64 long double, terms of at least largeTerm or below smallestDirect are summed
+    // after scaling by 2^-scaleExponent or 2^scaleExponent. Squares of the remaining terms are
+    // normal and many can be summed before overflow.
+    static constexpr long double largeTerm = 0x1p486L;
+    static constexpr long double smallestDirect = 0x1p-511L;
+    static constexpr int scaleExponent = 600;
+
+    // Whether addDirect can take the nonnegative magnitude. Every integer magnitude fits.
+    template <typename Magnitude>
+    static bool fitsDirectly(Magnitude magnitude) {
+        if constexpr (longDoubleSquaresBinary64)
+            return magnitude <= std::numeric_limits<double>::max();
+        else
+            return magnitude == 0 || (magnitude >= smallestDirect && magnitude < largeTerm);
+    }
+
+    void addDirect(long double magnitude) {
+        m_squares += magnitude * magnitude;
+        m_maximum = std::max(m_maximum, static_cast<double>(magnitude));
+    }
+    void add(ScaledMagnitude magnitude);
+    void setInfinite();
+    void merge(const SquareSum& other);
+
+    ScaledMagnitude norm() const;
+    ScaledMagnitude maximum() const;
+
+   private:
+    long double m_squares = 0.0L;
+    double m_maximum = 0.0;
+    // Terms from add(). With extended long double add() sums into m_squares, and m_largeMaximum
+    // holds its largest term. Otherwise these hold the scaled large and small terms.
+    long double m_largeSquares = 0.0L;
+    long double m_smallSquares = 0.0L;
+    long double m_largeMaximum = 0.0L;
+    long double m_smallMaximum = 0.0L;
+};
+
 class ComparisonAccumulator {
    public:
     ComparisonAccumulator(const ComparisonInvocation& options, const Shape& shape);
@@ -24,18 +103,17 @@ class ComparisonAccumulator {
 
     void observeNorm(double observed, double expected) {
         ++m_result.compared;
-        if (std::isfinite(observed) && std::isfinite(expected)) {
-            accumulateFrobenius(std::abs(observed), std::abs(expected),
-                                std::abs(observed - expected));
+        // A finite difference implies finite operands, which extended long double can square.
+        const double difference = std::abs(observed - expected);
+        if (SquareSum::fitsDirectly(difference) &&
+            (longDoubleSquaresBinary64 || (SquareSum::fitsDirectly(std::abs(observed)) &&
+                                           SquareSum::fitsDirectly(std::abs(expected))))) {
+            m_observedNorm.addDirect(std::abs(observed));
+            m_expectedNorm.addDirect(std::abs(expected));
+            m_differenceNorm.addDirect(difference);
             return;
         }
-        m_sawNonFinite = true;
-        const bool matchedNaNs =
-            m_options.equalNaNs && std::isnan(observed) && std::isnan(expected);
-        if (observed != expected && !matchedNaNs) {
-            m_result.maxAbsoluteDifference = std::numeric_limits<double>::infinity();
-            m_differenceSquares = std::numeric_limits<long double>::infinity();
-        }
+        observeNormOutOfRange(observed, expected);
     }
 
     template <typename Observed, typename Expected>
@@ -47,7 +125,9 @@ class ComparisonAccumulator {
         const long double difference = integralDifference(observed, expected);
         if (frobeniusOnlyComparison(m_options)) {
             ++m_result.compared;
-            accumulateFrobenius(observedMagnitude, expectedMagnitude, difference);
+            m_observedNorm.addDirect(observedMagnitude);
+            m_expectedNorm.addDirect(expectedMagnitude);
+            m_differenceNorm.addDirect(difference);
             return;
         }
         const long double tolerance =
@@ -88,18 +168,27 @@ class ComparisonAccumulator {
     ComparisonReport finish();
 
    private:
-    void accumulateFrobenius(long double observedMagnitude, long double expectedMagnitude,
-                             long double differenceMagnitude) {
-        m_result.maxAbsoluteDifference =
-            std::max(m_result.maxAbsoluteDifference, static_cast<double>(differenceMagnitude));
-        m_result.maximumObservedMagnitude =
-            std::max(m_result.maximumObservedMagnitude, static_cast<double>(observedMagnitude));
-        m_result.maximumExpectedMagnitude =
-            std::max(m_result.maximumExpectedMagnitude, static_cast<double>(expectedMagnitude));
-        m_observedSquares += observedMagnitude * observedMagnitude;
-        m_expectedSquares += expectedMagnitude * expectedMagnitude;
-        m_differenceSquares += differenceMagnitude * differenceMagnitude;
+    // Adds finite real operands, given their magnitudes and the magnitude of their difference.
+    // A difference computed in double overflows when the operands have opposite signs and
+    // sufficiently large magnitudes. That rare case recomputes it from the operands.
+    template <typename Magnitude>
+    void accumulateRealNorms(double observed, double expected, Magnitude observedMagnitude,
+                             Magnitude expectedMagnitude, Magnitude differenceMagnitude) {
+        if (SquareSum::fitsDirectly(observedMagnitude) &&
+            SquareSum::fitsDirectly(expectedMagnitude) &&
+            SquareSum::fitsDirectly(differenceMagnitude)) {
+            m_observedNorm.addDirect(observedMagnitude);
+            m_expectedNorm.addDirect(expectedMagnitude);
+            m_differenceNorm.addDirect(differenceMagnitude);
+            return;
+        }
+        accumulateRealNormsOutOfRange(observed, expected, observedMagnitude, expectedMagnitude,
+                                      differenceMagnitude);
     }
+    void accumulateRealNormsOutOfRange(double observed, double expected,
+                                       long double observedMagnitude, long double expectedMagnitude,
+                                       long double difference);
+    void observeNormOutOfRange(double observed, double expected);
     void accumulateUlpDistance(double distance);
     void accumulateUlp(double exact, double approximation,
                        const ExactRealEvidence* evidence = nullptr);
@@ -108,9 +197,11 @@ class ComparisonAccumulator {
     const Shape* m_shape = nullptr;
     Permutation m_indexOrder;
     ComparisonReport m_result;
-    long double m_differenceSquares = 0.0;
-    long double m_observedSquares = 0.0;
-    long double m_expectedSquares = 0.0;
+    SquareSum m_differenceNorm;
+    SquareSum m_observedNorm;
+    SquareSum m_expectedNorm;
+    // The largest difference of values excluded from the norms by a matching non-finite component.
+    ScaledMagnitude m_excludedDifference;
     bool m_sawNonFinite = false;
 };
 }  // namespace roc::hostnumerics::detail

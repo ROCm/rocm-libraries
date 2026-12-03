@@ -1,6 +1,8 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
+from fractions import Fraction
+
 from _hostnumerics_test_support import *  # noqa: F403
 
 
@@ -106,6 +108,60 @@ class ComparisonToleranceTests(unittest.TestCase):  # noqa: F405
         options.non_finite_values_invalidate_relative_norms = True
         report = hv.compare(observed, expected, options)
         self.assertTrue(np.isnan(report.relative_frobenius_error))
+
+    def test_relative_norms_at_the_ends_of_the_float64_range(self):
+        # Exact squared magnitudes give the relative norms even where an absolute norm
+        # overflows or rounds to a subnormal.
+        largest = float(np.finfo(np.float64).max)
+        tiny = math.ulp(0.0)
+        cases = [
+            ([tiny, 1.0, largest, -largest], [2 * tiny, 0.0, -largest, largest]),
+            ([largest, largest / 2, tiny], [-largest, largest, 0.0]),
+            ([complex(largest, largest), 0j], [complex(-largest, largest / 2), 1j]),
+            ([complex(tiny, tiny)] * 2, [0j, complex(0.0, 2 * tiny)]),
+            (
+                [complex(tiny, 0.0), complex(3 * tiny, tiny)],
+                [complex(tiny, tiny), 4 * tiny],
+            ),
+        ]
+        for observed_values, expected_values in cases:
+            observed_array = np.asarray(observed_values)
+            expected_array = np.asarray(expected_values)
+            pairs = [
+                tuple(Fraction(part) for part in (o.real, o.imag, e.real, e.imag))
+                for o, e in zip(observed_array.tolist(), expected_array.tolist())
+            ]
+            differences = [(o - e) ** 2 + (oi - ei) ** 2 for o, oi, e, ei in pairs]
+            references = [e**2 + ei**2 for _, _, e, ei in pairs]
+            relative_norm = math.sqrt(sum(differences) / sum(references))
+            relative_maximum = math.sqrt(max(differences) / max(references))
+            for mode in (
+                hv.ComplexComparisonMode.Componentwise,
+                hv.ComplexComparisonMode.Magnitude,
+            ):
+                for statistics in (False, True):
+                    with self.subTest(
+                        observed=observed_values, mode=mode, statistics=statistics
+                    ):
+                        options = hv.ComparisonOptions()
+                        options.all_close = False
+                        options.compute_elementwise_statistics = statistics
+                        options.complex_comparison_mode = mode
+                        options.relative_frobenius_tolerance = 0.75
+                        report = hv.compare(
+                            hv.from_numpy(observed_array),
+                            hv.from_numpy(expected_array),
+                            options,
+                        )
+                        self.assertLessEqual(
+                            abs(report.relative_frobenius_error - relative_norm),
+                            2 * math.ulp(relative_norm),
+                        )
+                        self.assertLessEqual(
+                            abs(report.relative_maximum_error - relative_maximum),
+                            2 * math.ulp(relative_maximum),
+                        )
+                        self.assertEqual(report.passed, relative_norm <= 0.75)
 
     def test_explicit_relative_norm_policy(self):
         options = hv.ComparisonOptions()

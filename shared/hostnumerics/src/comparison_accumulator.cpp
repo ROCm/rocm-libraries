@@ -9,6 +9,93 @@
 #include <utility>
 
 namespace roc::hostnumerics::detail {
+ScaledMagnitude complexMagnitude(long double real, long double imaginary) {
+    if constexpr (longDoubleSquaresBinary64) {
+        return {std::sqrt(real * real + imaginary * imaginary), 0};
+    } else {
+        const long double largest = std::max(std::abs(real), std::abs(imaginary));
+        if (largest == 0.0L) return {};
+        const int exponent = std::ilogb(largest);
+        return {std::hypot(std::ldexp(real, -exponent), std::ldexp(imaginary, -exponent)),
+                exponent};
+    }
+}
+
+ScaledMagnitude differenceMagnitude(const ComparisonValue& observed,
+                                    const ComparisonValue& expected) {
+    if constexpr (longDoubleSquaresBinary64) {
+        return complexMagnitude(static_cast<long double>(observed.real) - expected.real,
+                                static_cast<long double>(observed.imaginary) - expected.imaginary);
+    } else {
+        // Subtract after scaling the largest operand to [1, 2). Only components that are
+        // negligible beside it lose precision.
+        const double largest =
+            std::max({std::abs(observed.real), std::abs(expected.real),
+                      std::abs(observed.imaginary), std::abs(expected.imaginary)});
+        if (largest == 0.0) return {};
+        const int exponent = std::ilogb(largest);
+        const ScaledMagnitude scaled = complexMagnitude(
+            std::ldexp(observed.real, -exponent) - std::ldexp(expected.real, -exponent),
+            std::ldexp(observed.imaginary, -exponent) - std::ldexp(expected.imaginary, -exponent));
+        return {scaled.value, scaled.exponent + exponent};
+    }
+}
+
+void SquareSum::add(ScaledMagnitude magnitude) {
+    if constexpr (longDoubleSquaresBinary64) {
+        // Magnitudes are unscaled with extended long double.
+        m_squares += magnitude.value * magnitude.value;
+        m_largeMaximum = std::max(m_largeMaximum, magnitude.value);
+        return;
+    }
+    const long double unscaled = std::ldexp(magnitude.value, magnitude.exponent);
+    if (unscaled >= largeTerm) {
+        const long double scaled = std::ldexp(magnitude.value, magnitude.exponent - scaleExponent);
+        m_largeSquares += scaled * scaled;
+        m_largeMaximum = std::max(m_largeMaximum, scaled);
+    } else if (unscaled != 0.0L && unscaled < smallestDirect) {
+        const long double scaled = std::ldexp(magnitude.value, magnitude.exponent + scaleExponent);
+        m_smallSquares += scaled * scaled;
+        m_smallMaximum = std::max(m_smallMaximum, scaled);
+    } else {
+        addDirect(unscaled);
+    }
+}
+
+void SquareSum::setInfinite() {
+    m_squares = m_largeSquares = m_largeMaximum = std::numeric_limits<long double>::infinity();
+    m_maximum = std::numeric_limits<double>::infinity();
+}
+
+void SquareSum::merge(const SquareSum& other) {
+    m_squares += other.m_squares;
+    m_maximum = std::max(m_maximum, other.m_maximum);
+    m_largeSquares += other.m_largeSquares;
+    m_smallSquares += other.m_smallSquares;
+    m_largeMaximum = std::max(m_largeMaximum, other.m_largeMaximum);
+    m_smallMaximum = std::max(m_smallMaximum, other.m_smallMaximum);
+}
+
+ScaledMagnitude SquareSum::norm() const {
+    if constexpr (longDoubleSquaresBinary64) return {std::sqrt(m_squares), 0};
+    // Fold the smaller sums into the largest nonzero one. Where scaling underflows, those terms
+    // are negligible.
+    if (m_largeSquares != 0.0L)
+        return {std::sqrt(m_largeSquares + std::ldexp(m_squares, -2 * scaleExponent)),
+                scaleExponent};
+    if (m_squares != 0.0L)
+        return {std::sqrt(m_squares + std::ldexp(m_smallSquares, -2 * scaleExponent)), 0};
+    return {std::sqrt(m_smallSquares), -scaleExponent};
+}
+
+ScaledMagnitude SquareSum::maximum() const {
+    if constexpr (longDoubleSquaresBinary64)
+        return {std::max(static_cast<long double>(m_maximum), m_largeMaximum), 0};
+    if (m_largeMaximum != 0.0L) return {m_largeMaximum, scaleExponent};
+    if (m_maximum != 0.0) return {m_maximum, 0};
+    return {m_smallMaximum, -scaleExponent};
+}
+
 ComparisonAccumulator::ComparisonAccumulator(const ComparisonInvocation& options,
                                              const Shape& shape)
     : m_options(options), m_shape(&shape), m_indexOrder(Permutation(options.indicesOrder)) {
@@ -70,9 +157,16 @@ void ComparisonAccumulator::observe(size_t logicalIndex, ptrdiff_t observedOffse
         !m_options.reportMatchingElements) {
         if (m_options.computeFrobenius && std::isfinite(observed.real) &&
             (!complexValue || std::isfinite(observed.imaginary))) {
-            const long double magnitude =
-                exactEvidence ? exactEvidence->expectedMagnitude : valueMagnitude(expected);
-            accumulateFrobenius(magnitude, magnitude, 0.0L);
+            if (complexValue) {
+                const ScaledMagnitude magnitude =
+                    complexMagnitude(expected.real, expected.imaginary);
+                m_observedNorm.add(magnitude);
+                m_expectedNorm.add(magnitude);
+            } else {
+                const long double magnitude =
+                    exactEvidence ? exactEvidence->expectedMagnitude : std::abs(expected.real);
+                accumulateRealNorms(expected.real, expected.real, magnitude, magnitude, 0.0L);
+            }
         }
         if (m_options.computeUlp) m_result.ulpCompared += complexValue ? 2 : 1;
         if (m_options.computeElementwiseStatistics) {
@@ -148,20 +242,40 @@ void ComparisonAccumulator::observe(size_t logicalIndex, ptrdiff_t observedOffse
     }
 
     if (m_options.computeFrobenius) {
-        if (!nonFiniteMismatch && std::isfinite(observed.real) && std::isfinite(expected.real) &&
-            (!complexValue ||
-             (std::isfinite(observed.imaginary) && std::isfinite(expected.imaginary)))) {
+        const bool realFinite = std::isfinite(observed.real) && std::isfinite(expected.real);
+        const bool imaginaryFinite =
+            complexValue && std::isfinite(observed.imaginary) && std::isfinite(expected.imaginary);
+        if (nonFiniteMismatch) {
+            m_differenceNorm.setInfinite();
+        } else if (realFinite && !complexValue) {
             const long double observedMagnitude = exactEvidence != nullptr
                                                       ? exactEvidence->observedMagnitude
-                                                      : valueMagnitude(observed);
+                                                      : std::abs(observed.real);
             const long double expectedMagnitude = exactEvidence != nullptr
                                                       ? exactEvidence->expectedMagnitude
-                                                      : valueMagnitude(expected);
+                                                      : std::abs(expected.real);
             const long double differenceMagnitude =
-                exactEvidence != nullptr && !complexValue ? exactEvidence->difference : difference;
-            accumulateFrobenius(observedMagnitude, expectedMagnitude, differenceMagnitude);
-        } else if (nonFiniteMismatch) {
-            m_differenceSquares = std::numeric_limits<long double>::infinity();
+                exactEvidence != nullptr ? exactEvidence->difference : difference;
+            accumulateRealNorms(observed.real, expected.real, observedMagnitude, expectedMagnitude,
+                                differenceMagnitude);
+        } else if (realFinite && imaginaryFinite) {
+            // Complex magnitudes come from the components, because double hypot can overflow or
+            // round to a subnormal. An integer operand has an exact real difference.
+            m_observedNorm.add(complexMagnitude(observed.real, observed.imaginary));
+            m_expectedNorm.add(complexMagnitude(expected.real, expected.imaginary));
+            m_differenceNorm.add(exactEvidence != nullptr
+                                     ? complexMagnitude(exactEvidence->difference,
+                                                        observed.imaginary - expected.imaginary)
+                                     : differenceMagnitude(observed, expected));
+        } else if (complexValue && !magnitudeMode) {
+            // A matching non-finite component excludes the value from the norms. The difference
+            // of its finite component still counts toward the maximum difference.
+            const ComparisonValue finiteObserved{realFinite ? observed.real : 0.0,
+                                                 imaginaryFinite ? observed.imaginary : 0.0, true};
+            const ComparisonValue finiteExpected{realFinite ? expected.real : 0.0,
+                                                 imaginaryFinite ? expected.imaginary : 0.0, true};
+            m_excludedDifference =
+                larger(m_excludedDifference, differenceMagnitude(finiteObserved, finiteExpected));
         }
     }
 
@@ -216,16 +330,13 @@ void ComparisonAccumulator::merge(ComparisonAccumulator&& other) {
         std::max(m_result.maxAbsoluteDifference, other.m_result.maxAbsoluteDifference);
     m_result.maxRelativeDifference =
         std::max(m_result.maxRelativeDifference, other.m_result.maxRelativeDifference);
-    m_result.maximumObservedMagnitude =
-        std::max(m_result.maximumObservedMagnitude, other.m_result.maximumObservedMagnitude);
-    m_result.maximumExpectedMagnitude =
-        std::max(m_result.maximumExpectedMagnitude, other.m_result.maximumExpectedMagnitude);
     m_result.maximumUlp = std::max(m_result.maximumUlp, other.m_result.maximumUlp);
     m_result.sumUlp += other.m_result.sumUlp;
     m_result.ulpCompared += other.m_result.ulpCompared;
-    m_differenceSquares += other.m_differenceSquares;
-    m_observedSquares += other.m_observedSquares;
-    m_expectedSquares += other.m_expectedSquares;
+    m_differenceNorm.merge(other.m_differenceNorm);
+    m_observedNorm.merge(other.m_observedNorm);
+    m_expectedNorm.merge(other.m_expectedNorm);
+    m_excludedDifference = larger(m_excludedDifference, other.m_excludedDifference);
     m_sawNonFinite = m_sawNonFinite || other.m_sawNonFinite;
 
     const auto appendSamples = [&](std::vector<Mismatch>& destination,
@@ -242,28 +353,37 @@ void ComparisonAccumulator::merge(ComparisonAccumulator&& other) {
 ComparisonReport ComparisonAccumulator::finish() {
     m_result.allClosePassed = !m_options.allClose || m_result.mismatches == 0;
     if (m_options.computeFrobenius) {
-        m_result.frobeniusDifference = std::sqrt(static_cast<double>(m_differenceSquares));
-        m_result.frobeniusObserved = std::sqrt(static_cast<double>(m_observedSquares));
-        m_result.frobeniusExpected = std::sqrt(static_cast<double>(m_expectedSquares));
+        // Relative errors use the unrounded magnitudes, which stay finite where an absolute
+        // magnitude rounds to infinity or to a subnormal.
+        const ScaledMagnitude differenceNorm = m_differenceNorm.norm();
+        const ScaledMagnitude expectedNorm = m_expectedNorm.norm();
+        const ScaledMagnitude maximumDifference =
+            larger(m_differenceNorm.maximum(), m_excludedDifference);
+        const ScaledMagnitude maximumExpected = m_expectedNorm.maximum();
+        m_result.frobeniusDifference = differenceNorm.rounded();
+        m_result.frobeniusObserved = m_observedNorm.norm().rounded();
+        m_result.frobeniusExpected = expectedNorm.rounded();
+        m_result.maxAbsoluteDifference =
+            std::max(m_result.maxAbsoluteDifference, maximumDifference.rounded());
+        m_result.maximumObservedMagnitude = m_observedNorm.maximum().rounded();
+        m_result.maximumExpectedMagnitude = maximumExpected.rounded();
         if (m_options.nonFiniteValuesInvalidateRelativeNorms && m_sawNonFinite) {
             m_result.relativeFrobeniusError = std::numeric_limits<double>::quiet_NaN();
             m_result.relativeMaximumError = std::numeric_limits<double>::quiet_NaN();
-        } else if (m_result.frobeniusExpected == 0.0) {
+        } else if (expectedNorm.value == 0.0L) {
             m_result.relativeFrobeniusError =
-                m_result.frobeniusDifference == 0.0
+                differenceNorm.value == 0.0L
                     ? (m_options.zeroExpectedNormIsNaN ? std::numeric_limits<double>::quiet_NaN()
                                                        : 0.0)
                     : std::numeric_limits<double>::infinity();
             m_result.relativeMaximumError =
-                m_result.maxAbsoluteDifference == 0.0
+                maximumDifference.value == 0.0L
                     ? (m_options.zeroExpectedNormIsNaN ? std::numeric_limits<double>::quiet_NaN()
                                                        : 0.0)
                     : std::numeric_limits<double>::infinity();
         } else {
-            m_result.relativeFrobeniusError =
-                m_result.frobeniusDifference / m_result.frobeniusExpected;
-            m_result.relativeMaximumError =
-                m_result.maxAbsoluteDifference / m_result.maximumExpectedMagnitude;
+            m_result.relativeFrobeniusError = ratio(differenceNorm, expectedNorm);
+            m_result.relativeMaximumError = ratio(maximumDifference, maximumExpected);
         }
     }
     if (m_options.relativeFrobeniusTolerance)
@@ -275,6 +395,29 @@ ComparisonReport ComparisonAccumulator::finish() {
     if (m_options.maximumUlpTolerance)
         m_result.ulpPassed = m_result.maximumUlp <= *m_options.maximumUlpTolerance;
     return std::move(m_result);
+}
+
+void ComparisonAccumulator::accumulateRealNormsOutOfRange(double observed, double expected,
+                                                          long double observedMagnitude,
+                                                          long double expectedMagnitude,
+                                                          long double difference) {
+    m_observedNorm.add({observedMagnitude, 0});
+    m_expectedNorm.add({expectedMagnitude, 0});
+    m_differenceNorm.add(std::isfinite(difference)
+                             ? ScaledMagnitude{difference, 0}
+                             : differenceMagnitude(ComparisonValue{observed, 0.0, false},
+                                                   ComparisonValue{expected, 0.0, false}));
+}
+
+void ComparisonAccumulator::observeNormOutOfRange(double observed, double expected) {
+    if (std::isfinite(observed) && std::isfinite(expected)) {
+        accumulateRealNormsOutOfRange(observed, expected, std::abs(observed), std::abs(expected),
+                                      std::abs(observed - expected));
+        return;
+    }
+    m_sawNonFinite = true;
+    const bool matchedNaNs = m_options.equalNaNs && std::isnan(observed) && std::isnan(expected);
+    if (observed != expected && !matchedNaNs) m_differenceNorm.setInfinite();
 }
 
 void ComparisonAccumulator::accumulateUlpDistance(double distance) {
