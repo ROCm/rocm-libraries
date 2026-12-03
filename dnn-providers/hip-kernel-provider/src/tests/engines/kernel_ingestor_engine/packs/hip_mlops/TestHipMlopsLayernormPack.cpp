@@ -355,8 +355,9 @@ TEST(TestHipMlopsLayernormGraphMatch, DeclinesRowCountsAtTheThreadLimit)
 // Knob: one forward kernel per workgroup size
 // ---------------------------------------------------------------------------
 
-/// The workgroup sizes both directions ship a kernel for; the default is 1024.
-const std::set<int64_t> LOCAL_SIZES = {256, 512, 1024};
+/// The workgroup sizes both directions ship a kernel for; the default follows the row length
+/// (rowLocalSize()), 1024 for the default graph.
+const std::set<int64_t> LOCAL_SIZES = {64, 128, 256, 512, 1024};
 constexpr int64_t DEFAULT_LOCAL_SIZE = 1024;
 
 const std::vector<std::string> FWD_KNOBS = {"local_size"};
@@ -374,8 +375,9 @@ TEST(TestHipMlopsLayernormFwdKnob, TheForwardShipsAKernelPerWorkgroupSize)
 }
 
 // Every workgroup runs any graph the engine accepts: the default, the widest, launches the
-// most threads, and the graph match has checked its launch. The default ranks
-// first, on a row wider than every workgroup and on one narrower than every workgroup.
+// most threads, and the graph match has checked its launch. The workgroup sized to the row
+// (defaultLayernormFwdConfig()) ranks first, on a row wider than every workgroup and on one
+// narrower than every workgroup.
 TEST(TestHipMlopsLayernormFwdKnob, TheDefaultWorkgroupRanksFirst)
 {
     for(const auto& dims : {std::vector<int64_t>{3, 5, 16, 30}, std::vector<int64_t>{8, 2, 3, 5}})
@@ -387,7 +389,9 @@ TEST(TestHipMlopsLayernormFwdKnob, TheDefaultWorkgroupRanksFirst)
         expectUniqueTuples(kernels, FWD_KNOBS);
         const auto offered = knobValues(kernels, "local_size");
         ASSERT_EQ(offered.size(), LOCAL_SIZES.size());
-        EXPECT_EQ(offered.front(), DEFAULT_LOCAL_SIZE);
+        EXPECT_EQ(
+            offered.front(),
+            layernorm::rowLocalSize(static_cast<int64_t>(elementCount(normalizedDims(spec)))));
         EXPECT_EQ(std::set<int64_t>(offered.begin(), offered.end()), LOCAL_SIZES);
     }
 }
@@ -409,7 +413,7 @@ TEST(TestHipMlopsLayernormFwdKnob, PinningAWorkgroupBuildsIt)
 
 const std::vector<std::string> KNOBS = {"parallel", "local_size"};
 
-/// A device of 4 CUs: a parallel pass keeps 4 * 1024 * 4 = 16384 work items busy.
+/// A device of 4 CUs: a parallel pass keeps 4 * 256 * 4 = 4096 work items busy.
 constexpr int COMPUTE_UNITS = 4;
 
 LayernormGraph backwardOf(std::vector<int64_t> dims, bool withStatistics = true)
@@ -480,8 +484,8 @@ INSTANTIATE_TEST_SUITE_P(
     ,
     TestHipMlopsLayernormBwdDefault,
     ::testing::Values(
-        // 3 rows of 2400: the whole tensor fits one parallel pass.
-        ReductionCase{"FewRowsOnePass", {3, 5, 16, 30}, 0},
+        // A single row of 2400: the whole tensor fits one parallel pass.
+        ReductionCase{"FewRowsOnePass", {1, 5, 16, 30}, 0},
         // 8 rows of 2400 exceed it while a row does not: split across workgroups.
         ReductionCase{"ManyRowsParallel", {8, 5, 16, 30}, 1},
         // A row of 20480 alone exceeds it.
@@ -590,7 +594,7 @@ TEST(TestHipMlopsLayernormBwdKnob, PinningBothKnobsBuildsThatConfiguration)
 // Pinning only the workgroup keeps the launch heuristics' reduction, whichever it is.
 TEST(TestHipMlopsLayernormBwdKnob, PinningTheWorkgroupKeepsTheHeuristicsReduction)
 {
-    for(const auto& [dims, heuristic] : {std::make_pair(std::vector<int64_t>{3, 5, 16, 30}, 0),
+    for(const auto& [dims, heuristic] : {std::make_pair(std::vector<int64_t>{1, 5, 16, 30}, 0),
                                          std::make_pair(std::vector<int64_t>{8, 5, 16, 30}, 1)})
     {
         SCOPED_TRACE(heuristic == 1 ? "parallel" : "one pass");
@@ -1032,9 +1036,9 @@ TEST(TestHipMlopsLayernormDevice, EachBackwardConfigurationPinnedThroughTheKnobs
 }
 
 /// The compile options buildLayernormFwdKernel() gives @p spec's graph on this device with
-/// @p config.
+/// @p config, or the launch heuristics' configuration without one.
 std::vector<std::string> forwardOptions(const LayernormGraph& spec,
-                                        const layernorm::LayernormFwdConfig& config)
+                                        const std::optional<layernorm::LayernormFwdConfig>& config)
 {
     return buildOptionsOnThisDevice(
         buildLayernormGraph(spec), [&](const hipdnn_plugin_sdk::ingestor::MatchContext& context) {
@@ -1043,7 +1047,9 @@ std::vector<std::string> forwardOptions(const LayernormGraph& spec,
                 context.graph.getTensorMap());
             return std::vector<std::string>(
                 layernorm::buildLayernormFwdKernel(
-                    params, context.deviceProperties.gcnArchName, config)
+                    params,
+                    context.deviceProperties.gcnArchName,
+                    config.value_or(layernorm::defaultLayernormFwdConfig(params)))
                     .options);
         });
 }
@@ -1079,8 +1085,8 @@ TEST(TestHipMlopsLayernormDevice, APinnedConfigurationReachesTheBuild)
     checkForward(forward, {{"local_size", 256}});
     expectThePinnedConfigurationWasCompiled(
         LAYERNORM_FWD_ENGINE,
-        forwardOptions(forward, {256}),
-        forwardOptions(forward, layernorm::defaultLayernormFwdConfig()));
+        forwardOptions(forward, layernorm::LayernormFwdConfig{256}),
+        forwardOptions(forward, std::nullopt));
 
     // The backward's parallel reduction at 256 rather than the one-pass reduction at 1024
     // the heuristics give 3 rows.
