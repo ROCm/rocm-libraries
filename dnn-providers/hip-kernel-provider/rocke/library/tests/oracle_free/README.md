@@ -729,7 +729,8 @@ The same file pins the tolerance's constants against the derived expressions,
 requires the vectorized analyzer to agree with a scalar specification on every
 field, and applies the artifact checks of `_value_shift_path.py` to the lowered
 quick kernels of every compiler lane and to edited copies that each check must
-reject.
+reject. The edits of the shared path are the key-permutation contracts' own,
+run through this lane's gate.
 
 ## Oracle prohibition
 

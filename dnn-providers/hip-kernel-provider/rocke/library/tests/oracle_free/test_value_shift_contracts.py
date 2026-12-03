@@ -19,8 +19,6 @@ import statistics
 from collections.abc import Callable
 from dataclasses import dataclass
 from fractions import Fraction
-from functools import cache
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -31,29 +29,17 @@ from ._analytical import _FORMAT, UniformCase, decode_bits, encode_bits
 from ._dense_subject import (
     DENSE_SUBJECTS,
     VALUE_SHIFT_SUBJECT_CASES,
-    _validate_supported_case,
-    _verify_resolved_spec,
-    compile_dense_subject,
     resolve_dense_subject,
     softmax_scale,
+    subject_case_id,
 )
-from ._permutation_path import (
-    _F32_INITIAL_MAX,
-    _F32_ONE,
-    classify_unmasked_path,
-    expected_chain_counts,
-    expected_path_counts,
-    fp_mode_violations,
-    kernel_descriptor_words,
-    trace_mfma_operands,
-)
+from ._permutation import LATTICE_LIMIT, sign_values
 from ._value_shift import (
     _ATOM_UNDERFLOW,
     _DOMINANT_KEY,
     _FP32_UNDERFLOW,
     _FP32_UNIT,
     _HOST_UNIT,
-    _LATTICE_LIMIT,
     _min_exponent,
     OUTPUT_SCALE_SWEEP,
     VALUE_SHIFT_QUICK_CASES,
@@ -61,7 +47,6 @@ from ._value_shift import (
     ValueShiftCase,
     ValueShiftContract,
     ValueShiftResult,
-    _signs,
     analyze_value_shift,
     applied_shift,
     format_head_diagnostics,
@@ -87,11 +72,12 @@ from ._value_shift_path import (
     verified_key_tiles,
 )
 from .test_permutation_contracts import (
-    _code_object,
-    _replace_once,
+    _OPERAND_EDITS,
+    _PATH_EDITS,
+    _lowered_subject,
     _round_to,
     _substitute_once,
-    _unmasked_tuning_spec,
+    _with_value,
 )
 from .test_value_shift_dense import _not_rejected
 
@@ -114,10 +100,6 @@ _PATH_SUBJECT_CASES = tuple(
 
 def _case_id(case: ValueShiftCase) -> str:
     return case.case_id
-
-
-def _subject_id(item: tuple[str, ValueShiftCase]) -> str:
-    return f"{item[0]}-{item[1].case_id}"
 
 
 # ---------------------------------------------------------------------------
@@ -224,7 +206,7 @@ def test_inputs_are_exact_in_both_dtypes_and_on_the_lattice(
             assert np.array_equal(decode_bits(bits, dtype), values.astype(np.float64))
     require_finite_scores(q, k)
     assert set(np.unique(v).tolist()) == {-1.0, 1.0}
-    assert case.head_dim * _LATTICE_LIMIT**2 <= 1 << 24
+    assert case.head_dim * LATTICE_LIMIT**2 <= 1 << 24
 
 
 def _ideal_weights(
@@ -713,12 +695,6 @@ def _shifted_output(case: ValueShiftCase, base: np.ndarray) -> np.ndarray:
     return encode_bits(values.astype(np.float32), case.dtype)
 
 
-def _with_value(bits: np.ndarray, index, value: float, dtype: str) -> np.ndarray:
-    changed = bits.copy()
-    changed[index] = encode_bits(np.array([value], dtype=np.float32), dtype)[0]
-    return changed
-
-
 @pytest.mark.parametrize("case", VALUE_SHIFT_QUICK_CASES, ids=_case_id)
 def test_analyzer_separates_residuals_at_the_tolerance(case: ValueShiftCase) -> None:
     contract, _, _ = _quick_contract(case)
@@ -1046,7 +1022,7 @@ def _spec_outputs(
 
 
 def _spec_contract(case: ValueShiftCase) -> ValueShiftContract:
-    values = encode_bits(_signs(case.key_shape, 0x33), case.dtype)
+    values = encode_bits(sign_values(case.key_shape, 0x33), case.dtype)
     follow_up = shifted_value_bits(values, shift_vector(case.head_dim), case.dtype)
     return value_shift_contract(case, values, follow_up, key_tiles=2)
 
@@ -1313,7 +1289,7 @@ def _model_dense_run(
     out = np.empty(case.output_shape, dtype=np.uint16)
     group = case.nhead_q // case.nhead_k
     qk_scale = np.float32(np.float32(softmax_scale(case)) * np.float32(_LOG2E))
-    factors = np.float32(1.0) + np.float32(weight_error) * _signs(
+    factors = np.float32(1.0) + np.float32(weight_error) * sign_values(
         (case.seqlen_q, case.seqlen_k), 0x45
     )
     for batch in range(case.batch):
@@ -1677,60 +1653,9 @@ def test_unrejected_mutation_blames_a_failing_shift() -> None:
 # ---------------------------------------------------------------------------
 
 
-@cache
-def _lowered_subject(
-    arch: str, case: ValueShiftCase, llvm_flavor: str | None = None
-) -> tuple[str, object]:
-    """Lower one case's dispatch-resolved spec to LLVM IR text on the CPU, for
-    the host's compiler lane or for a named one."""
-    from rocke.core.lower_llvm import lower_kernel_to_llvm
-
-    from kernels.gfx942.attention_dense import build_attention_dense
-
-    assert arch == "gfx942", "the path check models the gfx942 dense body"
-    spec = resolve_dense_subject(arch, case).tuning_spec.kernel_spec
-    kernel = build_attention_dense(spec, arch=arch)
-    return lower_kernel_to_llvm(kernel, arch=arch, llvm_flavor=llvm_flavor), spec
-
-
-@pytest.mark.parametrize("subject_case", _PATH_SUBJECT_CASES, ids=_subject_id)
-def test_lowered_unmasked_path_is_the_one_the_tolerance_models(
-    subject_case: tuple[str, ValueShiftCase],
-) -> None:
-    """The tolerance is derived for one arithmetic path. Any floating-point
-    instruction outside it fails here: the tolerance is re-derived, never
-    widened."""
-    arch, case = subject_case
-    ir, spec = _lowered_subject(arch, case)
-    violations, counts = classify_unmasked_path(ir, case.dtype, spec.block_n)
-    assert not violations, f"{REDERIVE}: " + "; ".join(violations)
-    assert counts == expected_path_counts(spec.block_n, spec.head_size)
-
-
-def test_modeled_path_counts_at_the_shipped_tile() -> None:
-    """A 64-key tile and 64 output columns: two lane halves of 32 keys, 32
-    accumulator elements per lane, and eight products per MFMA call."""
-    assert expected_path_counts(64, 64) == {
-        "exp2_probability": 32,
-        "exp2_alpha": 1,
-        "score": 32,
-        "lane_chain": 32,
-        "shuffle": 1,
-        "combine": 1,
-        "rescale_normalizer": 1,
-        "rescale_accumulator": 32,
-        "cast_probability": 32,
-        "output_product": 32,
-        "cast_output": 32,
-        "mfma": 32,
-    }
-    assert expected_chain_counts(64, 64) == {
-        "score_chains": 2,
-        "score_chain_length_8": 2,
-        "value_chains": 2,
-        "value_chain_length_8": 2,
-        "probability_packs": 8,
-    }
+def test_modeled_cone_counts_at_the_shipped_tile() -> None:
+    """A 64-key tile and 64 output columns: two value chains of eight MFMA
+    calls, each reading four V rows, and 32 accumulator elements per lane."""
     assert expected_cone_counts(64, 64) == {
         "value_loads": 64,
         "value_atoms": 16,
@@ -1758,208 +1683,19 @@ def _gate_refuses(edited: str, spec, match: str) -> None:
     assert REDERIVE in message and match in message, message
 
 
-@pytest.mark.parametrize(
-    "edit,match",
-    [
-        (_replace_once("= fadd float", "= fadd fast float"), "fast-math flags"),
-        (
-            _substitute_once(r"(= fdiv float [^\n]+)", r"\1, !fpmath !0"),
-            "!fpmath metadata",
-        ),
-        (
-            _replace_once("sdiv i32 %seqlen_kv, 64", "sdiv i32 %seqlen_kv, 128"),
-            "key-tile loop bound",
-        ),
-        (
-            _replace_once(f"fdiv float {_F32_ONE},", "fdiv float 0x4000000000000000,"),
-            "expected one fdiv 1.0",
-        ),
-        (_replace_once(" to half", " to bfloat"), "cast to a type other than half"),
-        (
-            # The normalizer sums the cast weight instead of the uncast one.
-            _substitute_once(
-                r"(%fadd\d+) = fadd float (%fadd\d+), (%exp2f\d+)\n"
-                r"(\s+)(%cast\d+) = fptrunc float \3 to half\n",
-                r"\5 = fptrunc float \3 to half\n"
-                r"\4%recast = fpext half \5 to float\n"
-                r"\4\1 = fadd float \2, %recast\n",
-            ),
-            "unmodeled fpext",
-        ),
-        (
-            # A score is masked after the scale.
-            _substitute_once(
-                r"(%fsub\d+) = fsub float (%fmul\d+), (%fmax\d+)\n",
-                rf"%masked = select i1 true, float \2, float {_F32_INITIAL_MAX}\n"
-                r"  \1 = fsub float %masked, \3\n",
-            ),
-            "float select on an unmasked path",
-        ),
-    ],
-    ids=[
-        "fast-math",
-        "fpmath",
-        "half-the-key-tiles",
-        "reciprocal-of-two",
-        "probability-cast-type",
-        "normalizer-sums-cast-weights",
-        "masked-score",
-    ],
-)
-def test_path_check_rejects_each_unmodeled_change(edit, match: str) -> None:
+@_PATH_EDITS
+def test_gate_refuses_each_unmodeled_change(edit, match: str) -> None:
+    """The path check is the key-permutation lane's. Its contracts show that
+    each of these edits is found; this shows that this lane's gate refuses the
+    kernel."""
     ir, spec = _lowered_subject("gfx942", _FP16_MODERATE)
-    edited = edit(ir)
-    violations, _ = classify_unmasked_path(edited, "fp16", spec.block_n)
-    assert any(match in item for item in violations), violations
-    _gate_refuses(edited, spec, match)
+    _gate_refuses(edit(ir), spec, match)
 
 
-@pytest.mark.parametrize("subject_case", _PATH_SUBJECT_CASES, ids=_subject_id)
-def test_lowered_mfma_operands_reach_the_stored_tensors(
-    subject_case: tuple[str, ValueShiftCase],
-) -> None:
-    """The tolerance counts ``seqlen_k`` products per output element in chains
-    of eight-product atoms, and takes each product as one cast probability
-    times one value. This pins the chains and where their operands come from."""
-    arch, case = subject_case
-    ir, spec = _lowered_subject(arch, case)
-    violations, counts = trace_mfma_operands(ir, case.dtype)
-    assert not violations, f"{REDERIVE}: " + "; ".join(violations)
-    fills = {name: counts.pop(name) for name in ("k_fills", "v_fills")}
-    assert all(fills.values()), fills
-    assert counts == expected_chain_counts(spec.block_n, spec.head_size)
-
-
-def _value_atom_takes_a_loaded_vector(ir: str) -> str:
-    loaded = re.search(r"(%[-\w.]+) = load <4 x half>, ptr addrspace\(1\)", ir)
-    assert loaded, "no <4 x half> load from a global pointer in the lowered IR"
-    return _substitute_once(
-        r"(<4 x half> %vp\d+, <4 x half> )%vp\d+(, <16 x float> )",
-        rf"\g<1>{loaded.group(1)}\2",
-    )(ir)
-
-
-@pytest.mark.parametrize(
-    "edit,match",
-    [
-        (
-            # The V region aliases the K region.
-            lambda ir: re.sub(
-                r"(getelementptr inbounds i8, ptr addrspace\(3\) @[-\w.]+, i32 )\d+",
-                r"\g<1>0",
-                ir,
-            ),
-            "K is read at LDS offsets",
-        ),
-        (
-            # The V region is filled from K.
-            _substitute_once(
-                r"(make\.buffer\.rsrc\.[\w.]+\(ptr addrspace\(1\) )%v_ptr",
-                r"\1%k_ptr",
-            ),
-            "LDS fill from %k_ptr",
-        ),
-        (
-            # One probability enters an atom twice and its neighbour never.
-            _substitute_once(
-                r"(insertelement <4 x half> undef, half (%cast\d+), i32 0\n"
-                r"\s+%[-\w.]+ = insertelement <4 x half> %[-\w.]+, half )%cast\d+"
-                r"(, i32 1\n)",
-                r"\1\2\3",
-            ),
-            "cast probabilities",
-        ),
-        (
-            # A value chain skips its first atom.
-            _substitute_once(
-                r"(%acc\d+)( = call <16 x float> @llvm\.amdgcn\.mfma[^\n]*"
-                r"<16 x float> (%vp\d+), i32 0, i32 0, i32 0\)\n(?:[^\n]*\n)*?"
-                r"[^\n]*<16 x float> )\1(, i32 0, i32 0, i32 0\))",
-                r"\1\2\3\4",
-            ),
-            "value chain",
-        ),
-        (
-            # A score atom multiplies K by K.
-            _substitute_once(
-                r"(getelementptr inbounds half, ptr addrspace\(1\) )%q_ptr", r"\1%k_ptr"
-            ),
-            "does not read Q from q_ptr",
-        ),
-        (
-            # A value atom multiplies V by a Q vector: its second operand is a
-            # load, not a pack of cast probabilities.
-            _value_atom_takes_a_loaded_vector,
-            "not four cast probabilities",
-        ),
-        (
-            # Slot 0 of a pack is written twice. The later write wins, so the
-            # first probability never enters the atom.
-            _substitute_once(
-                r"(%vpk\.\d+)( = insertelement <4 x half> undef, half %cast\d+, "
-                r"i32 0\n)(\s+)(%vpk\.\d+ = insertelement <4 x half> )\1"
-                r"(, half (%cast\d+), i32 1\n)",
-                r"\1\2\3%rewritten = insertelement <4 x half> \1, half \6, i32 0\n"
-                r"\3\4%rewritten\5",
-            ),
-            "not four cast probabilities",
-        ),
-        (
-            # A pack restarts from undef at slot 1, so slot 0 is never written.
-            _substitute_once(
-                r"(insertelement <4 x half> undef, half %cast\d+, i32 0\n"
-                r"\s+%vpk\.\d+ = insertelement <4 x half> )%vpk\.\d+"
-                r"(, half %cast\d+, i32 1\n)",
-                r"\1undef\2",
-            ),
-            "not four cast probabilities",
-        ),
-        (
-            # The probability pack of a value atom is a constant.
-            _substitute_once(
-                r"(<4 x half> %vp\d+, <4 x half> )%vp\d+(, <16 x float> )",
-                r"\1undef\2",
-            ),
-            "MFMA operand is a constant",
-        ),
-        (
-            # A value atom multiplies a constant, not V.
-            _substitute_once(
-                r"(\(<4 x half> )%vp\d+(, <4 x half> %vp\d+, <16 x float> )",
-                r"\1zeroinitializer\2",
-            ),
-            "MFMA operand is a constant",
-        ),
-        (
-            # A value atom starts from zero: what the row accumulated before
-            # it is dropped.
-            _substitute_once(
-                r"(<4 x half> %vp\d+, <4 x half> %vp\d+, <16 x float> )%[-\w.]+",
-                r"\1zeroinitializer",
-            ),
-            "MFMA operand is a constant",
-        ),
-    ],
-    ids=[
-        "value-region-aliases-keys",
-        "values-filled-from-keys",
-        "probability-used-twice",
-        "value-chain-skips-an-atom",
-        "score-reads-keys-twice",
-        "pack-is-not-an-insert-chain",
-        "pack-slot-written-twice",
-        "pack-slot-never-written",
-        "probability-pack-is-a-constant",
-        "value-operand-is-a-constant",
-        "accumulator-is-a-constant",
-    ],
-)
-def test_operand_trace_rejects_each_misrouted_operand(edit, match: str) -> None:
+@_OPERAND_EDITS
+def test_gate_refuses_each_misrouted_operand(edit, match: str) -> None:
     ir, spec = _lowered_subject("gfx942", _FP16_MODERATE)
-    edited = edit(ir)
-    violations, _ = trace_mfma_operands(edited, "fp16")
-    assert any(match in item for item in violations), violations
-    _gate_refuses(edited, spec, match)
+    _gate_refuses(edit(ir), spec, match)
 
 
 # ---------------------------------------------------------------------------
@@ -1967,7 +1703,7 @@ def test_operand_trace_rejects_each_misrouted_operand(edit, match: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("subject_case", _PATH_SUBJECT_CASES, ids=_subject_id)
+@pytest.mark.parametrize("subject_case", _PATH_SUBJECT_CASES, ids=subject_case_id)
 def test_lowered_value_cone_stays_in_the_accumulator_and_the_store(
     subject_case: tuple[str, ValueShiftCase],
 ) -> None:
@@ -1982,6 +1718,11 @@ def test_lowered_value_cone_stays_in_the_accumulator_and_the_store(
     assert not violations, f"{REDERIVE}: " + "; ".join(violations)
     assert counts.pop("value_fills") > 0
     assert counts == expected_cone_counts(spec.block_n, spec.head_size)
+
+
+# The normalizer's combine, ``l * alpha + tile sum``. The lowering names a value
+# after its opcode and a counter, with or without an underscore between them.
+_NORMALIZER_TERM = r"(= fadd float %fmul_?\d+, )%fadd_?\d+\n"
 
 
 def _from_accumulator(pattern: str, replacement: str) -> Callable[[str], str]:
@@ -2011,22 +1752,22 @@ def _from_accumulator(pattern: str, replacement: str) -> Callable[[str], str]:
     [
         (
             _from_accumulator(
-                r"(= call float @llvm\.maxnum\.f32\(float %[-\w.]+, float )%fmax\d+\)\n"
-                r"(\s+%fsub\d+ = fsub float)",
+                r"(= call float @llvm\.maxnum\.f32\(float %[-\w.]+, float )%fmax_?\d+\)\n"
+                r"(\s+%fsub_?\d+ = fsub float)",
                 r"\1{v})\n\2",
             ),
             "V reaches llvm.maxnum.f32",
         ),
         (
-            _from_accumulator(r"(= fsub float )%fmul\d+(, %fmax\d+\n)", r"\1{v}\2"),
+            _from_accumulator(r"(= fsub float )%fmul_?\d+(, %fmax_?\d+\n)", r"\1{v}\2"),
             "V reaches fsub",
         ),
         (
-            _from_accumulator(r"(= fadd float %fmul\d+, )%fadd\d+\n", r"\1{v}\n"),
+            _from_accumulator(_NORMALIZER_TERM, r"\1{v}\n"),
             "V reaches fadd",
         ),
         (
-            _from_accumulator(r"(= fptrunc float )%exp2f\d+( to half\n)", r"\1{v}\2"),
+            _from_accumulator(r"(= fptrunc float )%exp2f_?\d+( to half\n)", r"\1{v}\2"),
             "V reaches a cast that is not the output store",
         ),
         (
@@ -2089,17 +1830,17 @@ def test_value_cone_rejects_each_escape(edit, match: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Artifact under test: tile count and floating-point mode
+# Artifact under test: the gate and its tile count
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("subject_case", _PATH_SUBJECT_CASES, ids=_subject_id)
+@pytest.mark.parametrize("subject_case", _PATH_SUBJECT_CASES, ids=subject_case_id)
 def test_key_tile_count_is_read_from_the_lowered_kernel(
     subject_case: tuple[str, ValueShiftCase],
 ) -> None:
     """The tolerance's tile count comes from the kernel a launch compiles, after
-    the whole path check: the GPU lane calls this on the artifact before
-    launching."""
+    the whole path check and the V cone: the GPU lane calls this on the
+    artifact before launching."""
     arch, case = subject_case
     ir, spec = _lowered_subject(arch, case)
     shape = {"block_n": spec.block_n, "head_size": spec.head_size}
@@ -2108,20 +1849,13 @@ def test_key_tile_count_is_read_from_the_lowered_kernel(
     assert tiles == case.seqlen_k // spec.block_n
     assert tiles == resolve_dense_subject(arch, case).key_tiles(case.seqlen_k)
 
-    # A kernel that visits half of the tiles, or a key count that is not whole
-    # tiles, has no verified count: the caller must not launch.
-    halved = ir.replace(
-        f"sdiv i32 %seqlen_kv, {spec.block_n}",
-        f"sdiv i32 %seqlen_kv, {2 * spec.block_n}",
-        1,
-    )
-    assert halved != ir
-    with pytest.raises(AssertionError, match="key-tile loop bound"):
-        verified_key_tiles(halved, case.dtype, seqlen_k=case.seqlen_k, **shape)
-    with pytest.raises(AssertionError, match="are not whole tiles"):
+    # What the key-permutation gate refuses has no verified count here either,
+    # and the refusal is this lane's: the caller must not launch.
+    with pytest.raises(AssertionError, match=f"{REDERIVE}.*are not whole tiles"):
         verified_key_tiles(ir, case.dtype, seqlen_k=case.seqlen_k + 8, **shape)
-    # The structure is part of the path: another tile size is another kernel.
-    with pytest.raises(AssertionError, match="counts"):
+    # The cone's structure is part of the path: another tile size is another
+    # kernel.
+    with pytest.raises(AssertionError, match="V cone counts"):
         verified_key_tiles(
             ir,
             case.dtype,
@@ -2129,21 +1863,22 @@ def test_key_tile_count_is_read_from_the_lowered_kernel(
             block_n=spec.block_n,
             head_size=2 * spec.head_size,
         )
-    # So is the V cone: a kernel whose normalizer reads V is not launched.
-    escaped = _from_accumulator(r"(= fadd float %fmul\d+, )%fadd\d+\n", r"\1{v}\n")
+    # A kernel whose normalizer reads V is not launched.
+    escaped = _from_accumulator(_NORMALIZER_TERM, r"\1{v}\n")
     if case.dtype == "fp16":
         with pytest.raises(AssertionError, match="V reaches fadd"):
             verified_key_tiles(escaped(ir), case.dtype, seqlen_k=case.seqlen_k, **shape)
 
 
 @pytest.mark.parametrize("llvm_flavor", LLVM_FLAVORS)
-@pytest.mark.parametrize("subject_case", _PATH_SUBJECT_CASES, ids=_subject_id)
+@pytest.mark.parametrize("subject_case", _PATH_SUBJECT_CASES, ids=subject_case_id)
 def test_path_checks_read_every_compiler_lane(
     subject_case: tuple[str, ValueShiftCase], llvm_flavor: str
 ) -> None:
     """The IR text differs between compiler lanes, in intrinsic suffixes and
-    operand types; the modeled path does not. The GPU lane applies the checks
-    to whatever its compiler lane lowers, so they must read all of them."""
+    operand types; the modeled path and the V cone do not. The GPU lane applies
+    this lane's gate to whatever its compiler lane lowers, so the cone must
+    read all of them."""
     arch, case = subject_case
     ir, spec = _lowered_subject(arch, case, llvm_flavor)
     assert not unmasked_path_violations(
@@ -2151,103 +1886,12 @@ def test_path_checks_read_every_compiler_lane(
     )
 
 
-# compute_pgm_rsrc1 with both rounding fields nearest-even and both subnormal
-# fields "flush none", as the shipped dense kernels are compiled.
-_MODELED_MODE = 0x00AF0310
-
-
-def test_fp_mode_is_read_from_the_kernel_descriptor() -> None:
-    """The tolerance assumes round-to-nearest-even with subnormals kept, for
-    FP32 and for the 16-bit conversions. The mode is a property of the code
-    object. A kernel that flushed subnormals would lose the weights the
-    absolute cast term accounts for."""
-    modeled = _code_object("kernel", _MODELED_MODE)
-    assert kernel_descriptor_words(modeled) == {"kernel.kd": _MODELED_MODE}
-    assert not fp_mode_violations(modeled, "kernel")
-
-    toward_zero = _code_object("kernel", _MODELED_MODE | (3 << 12))
-    assert fp_mode_violations(toward_zero, "kernel") == [
-        "float_round_mode_32=3, expected 0 (compute_pgm_rsrc1=0x00af3310)"
-    ]
-    flushing = _code_object("kernel", _MODELED_MODE & ~(0xF << 16))
-    assert [item.split("=")[0] for item in fp_mode_violations(flushing, "kernel")] == [
-        "float_denorm_mode_32",
-        "float_denorm_mode_16_64",
-    ]
-    half_rounding = _code_object("kernel", _MODELED_MODE | (1 << 14))
-    assert len(fp_mode_violations(half_rounding, "kernel")) == 1
-
-    assert fp_mode_violations(modeled, "other") == [
-        "no kernel descriptor other.kd in the code object"
-    ]
-    with pytest.raises(ValueError, match="ELF64"):
-        kernel_descriptor_words(b"not a code object")
-
-
-def test_compiled_subject_must_be_the_resolved_kernel(monkeypatch) -> None:
-    """The artifact the lane checks carries the name of the kernel dispatch
-    resolved; any other artifact is refused before it is read."""
-    import rocke.helpers.compile as compile_module
-
-    arch, case = VALUE_SHIFT_SUBJECT_CASES[0]
-    subject = resolve_dense_subject(arch, case)
-    resolved_name = subject.tuning_spec.kernel_spec.kernel_name()
-
-    def compile_as(kernel_name: str):
-        monkeypatch.setattr(
-            compile_module,
-            "compile_kernel",
-            lambda kernel, **options: SimpleNamespace(kernel_name=kernel_name),
-        )
-        return compile_dense_subject(arch, subject)
-
-    assert compile_as(resolved_name).kernel_name == resolved_name
-    with pytest.raises(AssertionError, match="compiled 'another_kernel', expected"):
-        compile_as("another_kernel")
-
-
 # ---------------------------------------------------------------------------
 # Subject scope
 # ---------------------------------------------------------------------------
 
 
-def test_subject_accepts_only_an_unmasked_spec_for_an_unmasked_case() -> None:
-    case = _FP16_MODERATE
-    _verify_resolved_spec("gfx942", case, _unmasked_tuning_spec())
-    with pytest.raises(AssertionError, match="causal=True"):
-        _verify_resolved_spec("gfx942", case, _unmasked_tuning_spec(causal=True))
-    with pytest.raises(AssertionError, match="sliding_window=64"):
-        _verify_resolved_spec("gfx942", case, _unmasked_tuning_spec(sliding_window=64))
-    for name, value, match in (
-        ("kv_segments", 2, "single-pass"),
-        ("ragged", True, "ragged"),
-        ("use_sinks", True, "sinks"),
-        ("emit_lse", True, "LSE"),
-        ("paged", True, "non-paged"),
-    ):
-        with pytest.raises(AssertionError, match=match):
-            _verify_resolved_spec(
-                "gfx942", case, _unmasked_tuning_spec(**{name: value})
-            )
-
-
-class _BottomRightCase(ValueShiftCase):
-    """A case of some other lane, with a mask the adapter cannot dispatch."""
-
-    @property
-    def mask(self) -> str:
-        return "bottom_right"
-
-
-def test_subject_refuses_a_case_mask_it_cannot_dispatch() -> None:
-    case = _BottomRightCase(1, 256, 256, 8, 2, 64, "fp16")
-    case.require_scope()
-    for entry in (_validate_supported_case, resolve_dense_subject):
-        with pytest.raises(ValueError, match="case mask must be one of"):
-            entry("gfx942", case)
-
-
-@pytest.mark.parametrize("subject_case", VALUE_SHIFT_SUBJECT_CASES, ids=_subject_id)
+@pytest.mark.parametrize("subject_case", VALUE_SHIFT_SUBJECT_CASES, ids=subject_case_id)
 def test_subject_resolves_the_shipped_unmasked_spec(
     subject_case: tuple[str, ValueShiftCase],
 ) -> None:

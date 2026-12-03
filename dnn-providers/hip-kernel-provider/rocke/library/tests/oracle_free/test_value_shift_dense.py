@@ -39,6 +39,7 @@ from ._dense_subject import (
     compile_dense_subject,
     resolve_dense_subject,
     run_dense_case,
+    subject_case_id,
 )
 from ._permutation_path import fp_mode_violations
 from ._value_shift import (
@@ -145,14 +146,7 @@ def _artifact_key_tiles(
     return key_tiles
 
 
-def _subject_case_id(item: tuple[str, ValueShiftCase]) -> str:
-    arch, case = item
-    return f"{arch}-{case.case_id}"
-
-
-@pytest.mark.parametrize(
-    "subject_case", VALUE_SHIFT_SUBJECT_CASES, ids=_subject_case_id
-)
+@pytest.mark.parametrize("subject_case", VALUE_SHIFT_SUBJECT_CASES, ids=subject_case_id)
 def test_constant_value_shift(subject_case: tuple[str, ValueShiftCase]) -> None:
     """Gate one unmasked dense case on the shift of its outputs, and require a
     repeated launch to be identical and every mutation to be rejected."""
