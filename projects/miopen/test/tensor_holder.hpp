@@ -268,15 +268,15 @@ struct tensor
         }
 
         if(this->desc.GetVectorLength() > 1)
-            this->generate_vect_impl(g, seedOffset);
+            this->generate_vect_impl(g, seed);
         else
-            this->generate_impl(g, seedOffset);
+            this->generate_impl(g, seed);
     }
 
     template <class G>
-    void generate_impl(G g, unsigned long long seedOffset)
+    void generate_impl(G g, unsigned long long seed)
     {
-        prng::reset_seed(seedOffset);
+        prng::reset_seed(seed);
         auto iterator = data.begin();
         auto assign   = [&](T x) {
             *iterator = x;
@@ -287,9 +287,9 @@ struct tensor
     }
 
     template <class G>
-    void generate_vect_impl(G g, unsigned long long seedOffset)
+    void generate_vect_impl(G g, unsigned long long seed)
     {
-        prng::reset_seed(seedOffset);
+        prng::reset_seed(seed);
         auto iterator     = data.begin();
         auto vectorLength = desc.GetVectorLength();
         auto assign       = [&](T x) {
