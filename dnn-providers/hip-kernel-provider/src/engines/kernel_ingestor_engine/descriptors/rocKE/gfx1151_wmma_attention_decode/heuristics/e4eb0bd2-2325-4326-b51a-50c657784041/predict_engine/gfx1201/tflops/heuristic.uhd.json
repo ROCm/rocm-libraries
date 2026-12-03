@@ -1,6 +1,6 @@
 {
   "version": "1.2",
-  "id": "514abc20-3df7-4c4c-8fb6-7aba9a41d488",
+  "id": "105b280d-8d30-44c1-bbf2-36fd3fbee332",
   "name": "hipkernel:Gfx1151WmmaAttentionDecode (gfx1201, 153 contribution(s))",
   "adapter": "mlp_data",
   "features_signature": [
@@ -265,9 +265,693 @@
     "$graph.nodes[0].v.strides[0]",
     "$graph.nodes[0].v.strides[1]",
     "$graph.nodes[0].v.strides[2]",
-    "$graph.tensor_count"
+    "$graph.tensor_count",
+    {
+      "/": [
+        "$graph.nodes[0].q.dims[0]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].q.dims[0]",
+                16
+              ]
+            },
+            16
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].q.dims[0]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].q.dims[0]",
+                32
+              ]
+            },
+            32
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].q.dims[0]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].q.dims[0]",
+                64
+              ]
+            },
+            64
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].q.dims[0]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].q.dims[0]",
+                128
+              ]
+            },
+            128
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].q.dims[1]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].q.dims[1]",
+                16
+              ]
+            },
+            16
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].q.dims[1]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].q.dims[1]",
+                32
+              ]
+            },
+            32
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].q.dims[1]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].q.dims[1]",
+                64
+              ]
+            },
+            64
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].q.dims[1]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].q.dims[1]",
+                128
+              ]
+            },
+            128
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].q.dims[2]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].q.dims[2]",
+                16
+              ]
+            },
+            16
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].q.dims[2]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].q.dims[2]",
+                32
+              ]
+            },
+            32
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].q.dims[2]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].q.dims[2]",
+                64
+              ]
+            },
+            64
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].q.dims[2]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].q.dims[2]",
+                128
+              ]
+            },
+            128
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].k.dims[0]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].k.dims[0]",
+                16
+              ]
+            },
+            16
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].k.dims[0]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].k.dims[0]",
+                32
+              ]
+            },
+            32
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].k.dims[0]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].k.dims[0]",
+                64
+              ]
+            },
+            64
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].k.dims[0]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].k.dims[0]",
+                128
+              ]
+            },
+            128
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].k.dims[1]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].k.dims[1]",
+                16
+              ]
+            },
+            16
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].k.dims[1]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].k.dims[1]",
+                32
+              ]
+            },
+            32
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].k.dims[1]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].k.dims[1]",
+                64
+              ]
+            },
+            64
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].k.dims[1]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].k.dims[1]",
+                128
+              ]
+            },
+            128
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].k.dims[2]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].k.dims[2]",
+                16
+              ]
+            },
+            16
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].k.dims[2]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].k.dims[2]",
+                32
+              ]
+            },
+            32
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].k.dims[2]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].k.dims[2]",
+                64
+              ]
+            },
+            64
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].k.dims[2]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].k.dims[2]",
+                128
+              ]
+            },
+            128
+          ]
+        }
+      ]
+    },
+    {
+      "*": [
+        "$graph.nodes[0].q.dims[1]",
+        "$graph.nodes[0].q.dims[2]",
+        {
+          "ceil_div": [
+            "$graph.nodes[0].q.dims[0]",
+            64
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        {
+          "*": [
+            "$graph.nodes[0].q.dims[1]",
+            "$graph.nodes[0].q.dims[2]",
+            {
+              "ceil_div": [
+                "$graph.nodes[0].q.dims[0]",
+                64
+              ]
+            }
+          ]
+        },
+        {
+          "*": [
+            {
+              "ceil_div": [
+                {
+                  "*": [
+                    "$graph.nodes[0].q.dims[1]",
+                    "$graph.nodes[0].q.dims[2]",
+                    {
+                      "ceil_div": [
+                        "$graph.nodes[0].q.dims[0]",
+                        64
+                      ]
+                    }
+                  ]
+                },
+                64
+              ]
+            },
+            64
+          ]
+        }
+      ]
+    },
+    {
+      "*": [
+        "$graph.nodes[0].q.dims[1]",
+        "$graph.nodes[0].q.dims[2]",
+        {
+          "ceil_div": [
+            "$graph.nodes[0].q.dims[0]",
+            128
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        {
+          "*": [
+            "$graph.nodes[0].q.dims[1]",
+            "$graph.nodes[0].q.dims[2]",
+            {
+              "ceil_div": [
+                "$graph.nodes[0].q.dims[0]",
+                128
+              ]
+            }
+          ]
+        },
+        {
+          "*": [
+            {
+              "ceil_div": [
+                {
+                  "*": [
+                    "$graph.nodes[0].q.dims[1]",
+                    "$graph.nodes[0].q.dims[2]",
+                    {
+                      "ceil_div": [
+                        "$graph.nodes[0].q.dims[0]",
+                        128
+                      ]
+                    }
+                  ]
+                },
+                64
+              ]
+            },
+            64
+          ]
+        }
+      ]
+    },
+    {
+      "*": [
+        "$graph.nodes[0].q.dims[0]",
+        "$graph.nodes[0].q.dims[2]",
+        {
+          "ceil_div": [
+            "$graph.nodes[0].q.dims[1]",
+            64
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        {
+          "*": [
+            "$graph.nodes[0].q.dims[0]",
+            "$graph.nodes[0].q.dims[2]",
+            {
+              "ceil_div": [
+                "$graph.nodes[0].q.dims[1]",
+                64
+              ]
+            }
+          ]
+        },
+        {
+          "*": [
+            {
+              "ceil_div": [
+                {
+                  "*": [
+                    "$graph.nodes[0].q.dims[0]",
+                    "$graph.nodes[0].q.dims[2]",
+                    {
+                      "ceil_div": [
+                        "$graph.nodes[0].q.dims[1]",
+                        64
+                      ]
+                    }
+                  ]
+                },
+                64
+              ]
+            },
+            64
+          ]
+        }
+      ]
+    },
+    {
+      "*": [
+        "$graph.nodes[0].q.dims[0]",
+        "$graph.nodes[0].q.dims[2]",
+        {
+          "ceil_div": [
+            "$graph.nodes[0].q.dims[1]",
+            128
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        {
+          "*": [
+            "$graph.nodes[0].q.dims[0]",
+            "$graph.nodes[0].q.dims[2]",
+            {
+              "ceil_div": [
+                "$graph.nodes[0].q.dims[1]",
+                128
+              ]
+            }
+          ]
+        },
+        {
+          "*": [
+            {
+              "ceil_div": [
+                {
+                  "*": [
+                    "$graph.nodes[0].q.dims[0]",
+                    "$graph.nodes[0].q.dims[2]",
+                    {
+                      "ceil_div": [
+                        "$graph.nodes[0].q.dims[1]",
+                        128
+                      ]
+                    }
+                  ]
+                },
+                64
+              ]
+            },
+            64
+          ]
+        }
+      ]
+    },
+    {
+      "*": [
+        "$graph.nodes[0].q.dims[0]",
+        "$graph.nodes[0].q.dims[1]",
+        {
+          "ceil_div": [
+            "$graph.nodes[0].q.dims[2]",
+            64
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        {
+          "*": [
+            "$graph.nodes[0].q.dims[0]",
+            "$graph.nodes[0].q.dims[1]",
+            {
+              "ceil_div": [
+                "$graph.nodes[0].q.dims[2]",
+                64
+              ]
+            }
+          ]
+        },
+        {
+          "*": [
+            {
+              "ceil_div": [
+                {
+                  "*": [
+                    "$graph.nodes[0].q.dims[0]",
+                    "$graph.nodes[0].q.dims[1]",
+                    {
+                      "ceil_div": [
+                        "$graph.nodes[0].q.dims[2]",
+                        64
+                      ]
+                    }
+                  ]
+                },
+                64
+              ]
+            },
+            64
+          ]
+        }
+      ]
+    },
+    {
+      "*": [
+        "$graph.nodes[0].q.dims[0]",
+        "$graph.nodes[0].q.dims[1]",
+        {
+          "ceil_div": [
+            "$graph.nodes[0].q.dims[2]",
+            128
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        {
+          "*": [
+            "$graph.nodes[0].q.dims[0]",
+            "$graph.nodes[0].q.dims[1]",
+            {
+              "ceil_div": [
+                "$graph.nodes[0].q.dims[2]",
+                128
+              ]
+            }
+          ]
+        },
+        {
+          "*": [
+            {
+              "ceil_div": [
+                {
+                  "*": [
+                    "$graph.nodes[0].q.dims[0]",
+                    "$graph.nodes[0].q.dims[1]",
+                    {
+                      "ceil_div": [
+                        "$graph.nodes[0].q.dims[2]",
+                        128
+                      ]
+                    }
+                  ]
+                },
+                64
+              ]
+            },
+            64
+          ]
+        }
+      ]
+    }
   ],
-  "features_hash": "sha256:62b4cc9979b98d19",
+  "features_hash": "sha256:53affd0432b6ed36",
   "trained_against": {
     "ued": {
       "id": "e4eb0bd2-2325-4326-b51a-50c657784041",
@@ -295,6 +979,6 @@
   },
   "mlp_data": {
     "artifact": "model.bin",
-    "hash": "50bf6bf91605b88db1d3f788a131d075bf2a8d0a89f5fe2414579dcfa2bfbdd9"
+    "hash": "d62ce1988e97620007ee12aef832463a44d850e9a4424d6e153e41cad38ab49b"
   }
 }
