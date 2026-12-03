@@ -75,7 +75,7 @@ from ..SolutionStructs.LdsPadding import get_fp4_mt_config, get_fp8_mt_config, g
 from ..Common.GlobalParameters import defaultSolution, \
                                             defaultInternalSupportParams, \
                                             globalParameters
-from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxLdsAlign, mxLdsNumBytes, mxReadVectorWidth, mxTdmTileM
+from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxLdsAlign, mxLdsNumBytes, mxTdmTileM
 from ..Common.ValidParameters import validParameters, \
                                             _getExpectedTypes, \
                                             _expectedParamTypes, \
@@ -102,7 +102,7 @@ from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, rou
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
                                  validateSubtileGRKPartition)
-from ..Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor, plsinDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
+from ..Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
 
 
 def _oneSidedMX(state):
@@ -2455,8 +2455,10 @@ class Solution(collections.abc.Mapping):
     isa = tuple(state["ISA"])
 
     if state["PostLoopStoreInNll"]:
-      isFloat4 = state["ProblemType"]["DataTypeA"].isFloat4() or \
-                 state["ProblemType"]["DataTypeB"].isFloat4()
+      # fp8 joins fp4 here: the fused store is built for both (see
+      # plsinStoreDataTypes). Block scheduling does not follow -- it hangs off
+      # isMxf4SubtilePath, which stays fp4-only.
+      isMxIn = plsinStoreDataTypes(state)
       isgfx950 = isa[:2] == (9, 5)
       # _emit16bitSubtilePairedStore needs HPA on wave64 and cannot run on the
       # StreamK workspace accumulation paths. The dest type goes through
@@ -2466,7 +2468,7 @@ class Solution(collections.abc.Mapping):
       # would allocate sgprPostLoopFusedStore -- renumbering every later SGPR --
       # for a store that is then never built.
       pairedStoreAvailable = (
-        plsinDataTypes(state) and
+        plsinStoreDataTypes(state) and
         state["ProblemType"]["HighPrecisionAccumulate"] and
         state["WavefrontSize"] != 32 and
         state["_GlobalAccumulation"] not in ("MultipleBufferSingleKernel", "MultipleBuffer")
@@ -2502,7 +2504,7 @@ class Solution(collections.abc.Mapping):
       mxBlockScaleSgprFits = not (mxBlockScaled and bool(miwt) and len(miwt) == 2 and
                                   min(miwt[0], miwt[1]) <= 2 and max(miwt[0], miwt[1]) >= 16)
       # Hard structural: the fused store literally cannot be emitted. ALWAYS enforced.
-      structuralFail = ((not isFloat4)
+      structuralFail = ((not isMxIn)
                         or (not state["UseSubtileImpl"])
                         or (not isgfx950)
                         or (not state["EnableMatrixInstruction"])
@@ -2511,15 +2513,92 @@ class Solution(collections.abc.Mapping):
                         or (not pairedStoreAvailable)
                         or (not streamKAtomicFree)
                         or (not barrierFreeStore))
-      # Register / spill budget: the fused store would overflow the arch-VGPR / 102-SGPR
-      # ceiling for this tile.
+      # The fused store is held off MX-scaled fp8 at PrefetchGlobalRead 1. What
+      # it is really held off is the multi-DU unroll, and PGR is how that is
+      # asked: a multi-DU kernel is rejected outright at PGR2
+      # (assignProblemIndependentDerivedParameters: "Multi-DU ... is
+      # incompatible with PrefetchGlobalRead=2"), so PGR2 is single-DU by
+      # construction and PGR1 is where multi-DU lives.
+      #
+      # Multi-DU splits the unroll: a data tensor's per-uid depth (_DepthUA/B)
+      # is half the loop DepthU, so one loop iteration stages its operands in
+      # two chunks. 48 of the 56 shipped DepthU-256 geometries are multi-DU,
+      # and with this hold removed 16 of the 91 fused DepthU-256 solutions
+      # offered for an MXFP8 problem failed verification, while every fused
+      # DepthU-128 solution and every unfused DepthU-256 solution was clean.
+      # Four of the multi-DU geometries also need 264 VGPRs against the 256 cap,
+      # which judgeRegisterBudget refuses outright rather than emitting as a
+      # dropped shell, so fusing them fails the library build.
+      #
+      # Held on PGR rather than on DepthU because depth is not what breaks.
+      # Rebuilding the eight shipped DepthU-256 geometries that are single-DU at
+      # PGR2 -- the only way past the multi-DU rejection -- gives 16 fused
+      # DepthU-256 kernels that verify clean across four MXFP8 shapes, 900
+      # solution checks with no failure and the same norm error as every
+      # unfused solution beside them. So a DepthU-256 fp8 kernel tuned at PGR2
+      # may fuse, while a DepthU-128 one is never held by this: DepthU 128
+      # cannot be PGR1 for MX-scaled fp8 at all, because without the PGR2
+      # dual-period scale split a scale local read covers two K-tiles and
+      # derivation then demands DepthU % (2 * MatrixInstK) == 0.
+      #
+      # Every shipped MXFP8 entry answers as it did to the depth hold this
+      # replaces -- DepthU 128 at PGR2 fuses, DepthU 256 at PGR1 does not -- so
+      # the library's fused set does not move.
+      #
+      # Read with a default, as DepthU was: the gate also runs on sparse states,
+      # and an unknown PGR is not a reason to hold.
+      fp8In = plsinFp8Operand(state)
+      fp8PgrFits = (not fp8In) or state.get("PrefetchGlobalRead", 2) >= 2
+      # gfx950 holds one 131072-register unified VGPR file per CU, so an
+      # N-thread workgroup is allowed 131072/N registers per thread: 512 at four
+      # waves, which is above the 256 architectural cap and so never binds, and
+      # exactly 256 at eight. An MT256x256 MIWaveTile [8,4] kernel already
+      # spends 128 of those on accumulators, which leaves the fused store's arch
+      # registers (152 measured) over the budget -- judgeRegisterBudget then
+      # returns its occupancy verdict, the kernel is emitted as a shell, and a
+      # problem whose only solution is that kernel has none left.
+      #
+      # Held on the thread count rather than the register peak because the peak
+      # is not known until the store is emitted, and the budget is. Every MXFP8
+      # entry in the shipped logic is two or four waves, so no library kernel
+      # loses the store to this. fp4 is not asked, and an unknown thread count
+      # is not a reason to hold, as with DepthU above.
+      fp8WaveFits = (not fp8In) or state.get("NumThreads", 0) <= 256
       registerFail = ((not spillFree)
                       or (not storeFitsVgpr)
-                      or (not mxBlockScaleSgprFits))
+                      or (not mxBlockScaleSgprFits)
+                      or (not fp8WaveFits))
+      # Every MX-block-scaled fp8 solution in the shipped logic is TN (A
+      # transposed, B not): the three MXFP8 output types contribute 669 entries
+      # and not one is NN, NT or TT, so no library kernel loses the fused store
+      # to this hold and no non-TN fp8 kernel exists to have run it. fp4 is a
+      # different matter -- it ships at all four layouts and 534 of its non-TN
+      # solutions fuse today -- so the hold is fp8-only, and fp4's answer does
+      # not move at any layout.
+      #
+      # The emit side already treats the layouts differently: non-TN reaches the
+      # subtile path through a separate strided-K pointer update, and
+      # isPlsinSubtilePath keeps the permlane16 paired store TN-only for both
+      # types. So a non-TN fp8 kernel would take the fused store through a
+      # combination that nothing has exercised, which is not worth opening for
+      # a kernel nobody tunes.
+      #
+      # Layout is read tolerantly, as DepthU is above: a state that does not say
+      # which layout it is is not held. Only a layout that is known and is not
+      # TN holds.
+      try:
+        pt = state["ProblemType"]
+        layoutIsNonTn = not (bool(pt["TransposeA"]) and not bool(pt["TransposeB"]))
+      except (KeyError, TypeError):
+        layoutIsNonTn = False
+      fp8TnOnly = (not fp8In) or (not layoutIsNonTn)
+      # Neither of the two groups above: for both of these the store can be
+      # emitted and it fits. At PGR1 it is wrong; off TN it has never been run.
+      resultFail = (not fp8PgrFits) or (not fp8TnOnly)
       # Schedule feasibility is not decided here: LogicalScheduler works from exact
       # producer/consumer ranges, and a schedule with no safe group falls back
       # without extracting terminal MFMAs.
-      if structuralFail or registerFail:
+      if structuralFail or registerFail or resultFail:
         state["PostLoopStoreInNll"] = False
 
     # PLSIN fuses the D store into the No-Load Loop, so it needs a structural NLL
@@ -5224,7 +5303,7 @@ class Solution(collections.abc.Mapping):
           if not state["ProblemType"][f"MXBlock{sub}"]:
             return 0
           if wmmaV3:
-            vectorWidth = mxReadVectorWidth(state, tc) if state.get("_WaveTileContiguousA") and tc == "MXSA" else state[f"VectorWidth{sub}"]
+            vectorWidth = state[f"VectorWidth{sub}"]
             return get_mxs_mt_config(state["MatrixInstK"],
                                       state["ProblemType"][f"MXBlock{sub}"],
                                       vectorWidth, "pad")
@@ -5307,7 +5386,7 @@ class Solution(collections.abc.Mapping):
           mxBlock = state["ProblemType"]["MXBlock%s"%subTc]
           if not mxBlock:
             return 0
-          vectorWidth = mxReadVectorWidth(state, tc) if state.get("_WaveTileContiguousA") and tc == "MXSA" else state["VectorWidth%s"%subTc]
+          vectorWidth = state["VectorWidth%s"%subTc]
           return get_mxs_mt_config(state["MatrixInstK"], mxBlock,
                                    vectorWidth, "perBlock")
         return 0
@@ -5370,6 +5449,9 @@ class Solution(collections.abc.Mapping):
           return calcMXSLdsBlockSizePerPad(tc, lrvw)
         if tc == "Metadata":
           return calcMetadataLdsBlockSizePerPad()
+        if tc == "A" and state.get("_WaveTileContiguousA") and state["LdsPadA"] == 0:
+          # Resolve before the pad_interval check, not only after LDS sizing.
+          return 0
         mt = state["MacroTile0"] if ("A" in tc) else state["MacroTile1"]
         LdsBlockSizePerPad = state["LdsBlockSizePerPad%s"%tc]
         tmpBpe = getLdsBpe(tc)
@@ -5377,7 +5459,7 @@ class Solution(collections.abc.Mapping):
         if LdsBlockSizePerPad == -1:
           if state["EnableMatrixInstruction"] and tmpBpe != 0.75:
             if state["UnrollMajorLDS%s"%tc]:
-              rowStride = 1 if tc == "A" and state.get("_WaveTileContiguousA") else state["VectorWidth%s"%tc]
+              rowStride = state["VectorWidth%s"%tc]
               LdsBlockSizePerPad = roundUpToNearestMultiple(int(state["_DepthU%s"%tc] * tmpBpe), multiple)
               if state["_DepthU%s"%tc] * tmpBpe * rowStride > multiple:
                 LdsBlockSizePerPad = roundUpToNearestMultiple(int(state["_DepthU%s"%tc] * tmpBpe * rowStride), multiple)
@@ -6371,10 +6453,7 @@ class Solution(collections.abc.Mapping):
 
     # Default GlobalStoreVectorWidth
     if state["StoreVectorWidth"] == -1:
-      if state.get("_WaveTileContiguousA") and state["EnableMatrixInstruction"]:
-        # Wider stores would need results from another lane.
-        state["StoreVectorWidth"] = 1 if state["SourceSwap"] else state["MIOutputVectorWidth"]
-      elif state["SourceSwap"]:
+      if state["SourceSwap"]:
         state["StoreVectorWidth"] = state["VectorWidthA"]
       else:
         if state["EnableMatrixInstruction"]:
@@ -6401,13 +6480,10 @@ class Solution(collections.abc.Mapping):
     # and 6), and the store coordinate code multiplies by VectorWidthA with a
     # log2-based shift. The config validator still allows 3 and 6, and TDM
     # kernels whose LdsBlockSizePerPad is forced to 0 (F6/BF6) skip the pad
-    # check that would otherwise reject them. WaveTileContiguousA lays out the
-    # A wave tile without VectorWidthA, so it is exempt.
+    # check that would otherwise reject them.
     if state["EnableMatrixInstruction"]:
       for tc in ("A", "B"):
         vw = state["VectorWidth%s" % tc]
-        if tc == "A" and state.get("_WaveTileContiguousA"):
-          continue
         if vw < 1 or (vw & (vw - 1)) != 0:
           reject(state, printRejectionReason,
                  "VectorWidth%s %u is not a power of two" % (tc, vw))
@@ -6423,7 +6499,7 @@ class Solution(collections.abc.Mapping):
       return
 
     if state.get("_WaveTileContiguousA") and state["EnableMatrixInstruction"]:
-      nativeStoreWidth = 1 if state["SourceSwap"] else state["MIOutputVectorWidth"]
+      nativeStoreWidth = state["VectorWidthA"] * (1 if state["SourceSwap"] else state["MIOutputVectorWidth"])
       if state["StoreVectorWidth"] > nativeStoreWidth:
         reject(state, printRejectionReason,
                "_WaveTileContiguousA requires StoreVectorWidth <= %u for direct stores; requested %u"
@@ -8152,16 +8228,20 @@ class Solution(collections.abc.Mapping):
                    and not state["StoreRemapVectorWidth"]
                    and not state.get("UseSubtileImpl"))
       if pt.get("MXBlockA"):
-        width = mxReadVectorWidth(state, "MXSA")
+        width = state["VectorWidthMXSA"]
         # LRA and DS immediates apply padding separately; their phases must agree.
         scaleBlock = state["LdsBlockSizePerPadMXSA"]
         if scaleBlock and state["LdsPadMXSA"]:
           matrixDim = state["MatrixInstM"]
-          scaleTile = matrixDim * (state["MatrixInstK"] // pt["MXBlockA"])
+          scaleUnit = state["MatrixInstK"] // pt["MXBlockA"]
+          scaleTile = matrixDim * scaleUnit
+          laneBytes = width * scaleUnit
           vectors = state["MIWaveTile"][0] // width
           tileSpan = matrixDim == state["WavefrontSize"] // 2 and vectors >= 2 and vectors % 2 == 0
           groupTiles = width * (2 if tileSpan else 1)
+          # A lane's row group must not straddle a separately padded DS offset.
           supported &= (scaleTile > 0 and (scaleTile % scaleBlock == 0 or scaleBlock % scaleTile == 0)
+                        and (laneBytes % scaleBlock == 0 or scaleBlock % laneBytes == 0)
                         and scaleTile * groupTiles % scaleBlock == 0
                         and scaleTile * state["MIWaveTile"][0] % scaleBlock == 0)
         supported &= (state["MXScaleFormat"] == "InMemorySwizzle"
