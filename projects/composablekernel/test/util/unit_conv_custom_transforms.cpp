@@ -2174,6 +2174,51 @@ void CheckBwdWeightBRangeLimit(const ConvParam& c, bool expected_supported)
 
 } // namespace
 
+TEST(ConvCustomTransformHostChecks, BackwardWeightSplitKHackBoundsOneSplit)
+{
+    // N = 64, C = K = 64, 1024 x 1024, 1x1 filter, stride 1, no pad: the input has 2^32 elements,
+    // so the offset of the last batch is above 2^31. With the split-K offset hack (here 8 batches)
+    // each workgroup only indexes its own 8 batches (1 GiB of fp16) relative to a shifted pointer,
+    // so only that part of the coordinate domain must be in range.
+    constexpr index_t batch_k = 8;
+    const ConvParam full(2, 1, 64, 64, 64, {1, 1}, {1024, 1024}, {1, 1}, {1, 1}, {0, 0}, {0, 0});
+    const auto [gemm_k_pad, gemm_n_padded] = WrwPaddedGemm<2>(full, batch_k);
+
+    const auto supported = [&](const ConvParam& c, int64_t k_pad, index_t split_k_hack_batches) {
+        return WrwTransform<2, true>::IsCustomTransformPaddingRangeSupported(
+            static_cast<index_t>(c.N_),
+            static_cast<index_t>(c.C_),
+            ToArray<index_t, 2>(c.input_spatial_lengths_),
+            ToArray<index_t, 2>(c.filter_spatial_lengths_),
+            ToArray<index_t, 2>(c.output_spatial_lengths_),
+            InputStrides<2>(c),
+            ToArray<index_t, 2>(c.conv_filter_strides_),
+            ToArray<index_t, 2>(c.conv_filter_dilations_),
+            ToArray<index_t, 2>(c.input_left_pads_),
+            static_cast<index_t>(k_pad),
+            static_cast<index_t>(gemm_n_padded),
+            split_k_hack_batches);
+    };
+
+    // without the hack the whole batch is indexed: the offsets pass 2^31
+    EXPECT_FALSE(supported(full, gemm_k_pad, 1));
+    // with the hack only the first N / batch_k batches are
+    EXPECT_TRUE(supported(full, gemm_k_pad, batch_k));
+    // the hack requires N and GemmKPad to be divisible by the number of batches
+    ConvParam odd = full;
+    odd.N_        = 60;
+    EXPECT_FALSE(supported(odd, gemm_k_pad, batch_k));
+    EXPECT_FALSE(supported(full, gemm_k_pad + 1, batch_k));
+
+    // The accepted domain is exact: one split is the same problem with N / batch_k batches (the
+    // strides of the input tensor do not depend on N), compared with the generic chain with 64-bit
+    // indices on a sample of rows, with the GEMM padding of one split
+    ConvParam one_split = full;
+    one_split.N_        = full.N_ / batch_k;
+    EXPECT_TRUE(supported(one_split, gemm_k_pad / batch_k, 1));
+    CompareBwdWeightB<2, long_index_t>(one_split, 1, true);
+}
+
 TEST(ConvCustomTransformHostChecks, ForwardInputRangeLimits)
 {
     for(const auto& [problem, fwd_supported, wrw_supported] : LimitCases())
