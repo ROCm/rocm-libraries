@@ -18,6 +18,11 @@
 //   -cluster  1x1 | 2x2         256x256x256 only: launch 2x2 workgroup clusters, each A and B
 //                               tile loaded once by TDM and multicast to the two workgroups that
 //                               share it (ClusterTileGemmShape, GemmClusterTilePartitioner).
+//   -read_ahead 1              instead of the above: comp_tdm_v3's read-ahead K loop
+//                              (Policy::kReadAhead), 256x256x256 with warps 2x2x1 and a 16x16x128
+//                              warp tile, 4x4 workgroup clusters and the TDM epilogue, with the
+//                              settings tuned for large FP8 GEMMs (ReadAheadPolicy). K must span
+//                              an even number of 256-deep K tiles.
 // TDM clips every A/B box to the real extent, so M and N need not be multiples of the tile;
 // Kernel::IsSupportedArgument decides which M, N, K and k_batch an instance takes.
 //
@@ -66,14 +71,6 @@
 
 namespace {
 
-// -DCK_EX53_REBASE_E=1: the TDM epilogue rebases C's view per tile (64-bit pointer), so
-// C may exceed 2^31 elements
-#if defined(CK_EX53_REBASE_E)
-constexpr bool kRebaseE = CK_EX53_REBASE_E != 0;
-#else
-constexpr bool kRebaseE = false;
-#endif
-
 using ADataType   = ck_tile::fp8_t;
 using BDataType   = ck_tile::fp8_t;
 using AccDataType = float;
@@ -82,61 +79,17 @@ using ALayout     = ck_tile::tensor_layout::gemm::RowMajor;
 using BLayout     = ck_tile::tensor_layout::gemm::ColumnMajor;
 using CLayout     = ck_tile::tensor_layout::gemm::RowMajor;
 
-#if defined(CK_EX53_A_ROW_PREFETCH) || defined(CK_EX53_WMMA_K16) || defined(CK_EX53_RA)
-// Pipeline policy options (compile time, every instance of the binary):
-//   -DCK_EX53_WMMA_K16=1           kWmmaK1PerLane16: fp8 WMMA with 16-byte per-lane K chunks
-//                                   (implied by -DCK_EX53_RA)
-//   -DCK_EX53_A_ROW_PREFETCH=1       kStreamARowPrefetch
-//   -DCK_EX53_A_ROW_PREFETCH_DEPTH=N kStreamARowPrefetchDepth
-//   -DCK_EX53_RA=1                   kReadAhead: the read-ahead K loop (as in example 55). Options:
-//     _RA_CB=1 | 2                     cluster barriers (2: with the early signal)
-//     _RA_SPLITA=1                     A in halves too
-//     _RA_LATEAT=N                     the last reads of a buffer N WMMAs into the second half
-//     _RA_BLOCKB=0 | 1                 B in halves (0) or all of the next K atom's B at once (1)
-//     _RA_GL2=D                        L2 prefetch D K tiles ahead
-//     _RA_GL2_HOIST=1                  the prefetch setup computed once before the K loop
-//     _RA_ANYK=1                       any K tile count and a partial last K tile
-struct Ex53Policy : ck_tile::GemmPipelineAgBgCrCompTDMV3Policy
+// -read_ahead=1: the read-ahead K loop with the settings tuned for large FP8 GEMMs on gfx1250:
+// cluster barriers with an early signal, all of the next K atom's B read at once (block B order),
+// and an L2 prefetch 6 K tiles ahead with its setup computed once before the K loop.
+struct ReadAheadPolicy : ck_tile::GemmPipelineAgBgCrCompTDMV3Policy
 {
-#if defined(CK_EX53_A_ROW_PREFETCH)
-    [[maybe_unused]] static constexpr bool kStreamARowPrefetch = CK_EX53_A_ROW_PREFETCH != 0;
-#endif
-#if defined(CK_EX53_A_ROW_PREFETCH_DEPTH)
-    [[maybe_unused]] static constexpr ck_tile::index_t kStreamARowPrefetchDepth =
-        CK_EX53_A_ROW_PREFETCH_DEPTH;
-#endif
-#if defined(CK_EX53_WMMA_K16)
-    [[maybe_unused]] static constexpr bool kWmmaK1PerLane16 = CK_EX53_WMMA_K16 != 0;
-#endif
-#if defined(CK_EX53_RA)
-    [[maybe_unused]] static constexpr bool kReadAhead = CK_EX53_RA != 0;
-#endif
-#if defined(CK_EX53_RA_CB)
-    [[maybe_unused]] static constexpr bool kReadAheadCluster      = CK_EX53_RA_CB != 0;
-    [[maybe_unused]] static constexpr bool kReadAheadClusterEarly = CK_EX53_RA_CB == 2;
-#endif
-#if defined(CK_EX53_RA_SPLITA)
-    [[maybe_unused]] static constexpr bool kReadAheadSplitA = CK_EX53_RA_SPLITA != 0;
-#endif
-#if defined(CK_EX53_RA_LATEAT)
-    [[maybe_unused]] static constexpr ck_tile::index_t kReadAheadLateAt = CK_EX53_RA_LATEAT;
-#endif
-#if defined(CK_EX53_RA_BLOCKB)
-    [[maybe_unused]] static constexpr bool kReadAheadBlockB = CK_EX53_RA_BLOCKB != 0;
-#endif
-#if defined(CK_EX53_RA_GL2)
-    [[maybe_unused]] static constexpr ck_tile::index_t kReadAheadGl2Dist = CK_EX53_RA_GL2;
-#endif
-#if defined(CK_EX53_RA_GL2_HOIST)
-    [[maybe_unused]] static constexpr bool kReadAheadGl2Hoist = CK_EX53_RA_GL2_HOIST != 0;
-#endif
-#if defined(CK_EX53_RA_ANYK)
-    [[maybe_unused]] static constexpr bool kReadAheadAnyK = CK_EX53_RA_ANYK != 0;
-#endif
+    [[maybe_unused]] static constexpr bool kReadAhead                    = true;
+    [[maybe_unused]] static constexpr bool kReadAheadCluster             = true;
+    [[maybe_unused]] static constexpr bool kReadAheadClusterEarly        = true;
+    [[maybe_unused]] static constexpr ck_tile::index_t kReadAheadGl2Dist = 6;
+    [[maybe_unused]] static constexpr bool kReadAheadGl2Hoist            = true;
 };
-#else
-using Ex53Policy = ck_tile::GemmPipelineAgBgCrCompTDMV3Policy;
-#endif
 
 // One compiled kernel per (tile, epilogue, cluster). The CShuffle epilogue needs kPadM/kPadN for a
 // partial C tile; TDM clips the A/B boxes and the C store, so its instances are unpadded. With
@@ -150,15 +103,15 @@ template <ck_tile::index_t TileM,
           ck_tile::index_t WarpN,
           ck_tile::index_t WarpK,
           bool TdmEpi,
-          ck_tile::index_t ClusterM = 1,
-          ck_tile::index_t ClusterN = ClusterM>
+          ck_tile::index_t Cluster = 1,
+          typename Policy          = ck_tile::GemmPipelineAgBgCrCompTDMV3Policy>
 struct Instance
 {
     static constexpr bool kPad     = !TdmEpi;
-    static constexpr bool kCluster = ClusterM * ClusterN > 1;
+    static constexpr bool kCluster = Cluster > 1;
     using TileShape =
         std::conditional_t<kCluster,
-                           ck_tile::ClusterTileGemmShape<ck_tile::sequence<ClusterM, ClusterN, 1>,
+                           ck_tile::ClusterTileGemmShape<ck_tile::sequence<Cluster, Cluster, 1>,
                                                          ck_tile::sequence<TileM, TileN, TileK>,
                                                          ck_tile::sequence<WarpsM, WarpsN, 1>,
                                                          ck_tile::sequence<WarpM, WarpN, WarpK>>,
@@ -182,7 +135,7 @@ struct Instance
                                               TileShape,
                                               Traits,
                                               ck_tile::GemmPipelineScheduler::Intrawave>;
-    using Pipeline        = ck_tile::GemmPipelineAgBgCrCompTDMV3<Problem, Ex53Policy>;
+    using Pipeline        = ck_tile::GemmPipelineAgBgCrCompTDMV3<Problem, Policy>;
     using EpilogueProblem = ck_tile::CShuffleEpilogueProblem<ADataType,
                                                              BDataType,
                                                              ck_tile::tuple<>,
@@ -204,13 +157,10 @@ struct Instance
                                                              1,     // VectorSizeC
                                                              1,     // BlockedXDLN_PerWarp
                                                              true>; // DoubleSmemBuffer
-    using Epilogue =
-        std::conditional_t<TdmEpi,
-                           std::conditional_t<kRebaseE,
-                                              ck_tile::TdmEpilogueRebaseE<EpilogueProblem>,
-                                              ck_tile::TdmEpilogue<EpilogueProblem>>,
-                           ck_tile::CShuffleEpilogue<EpilogueProblem>>;
-    using Kernel = ck_tile::GemmKernel<Partitioner, Pipeline, Epilogue>;
+    using Epilogue        = std::conditional_t<TdmEpi,
+                                               ck_tile::TdmEpilogue<EpilogueProblem>,
+                                               ck_tile::CShuffleEpilogue<EpilogueProblem>>;
+    using Kernel          = ck_tile::GemmKernel<Partitioner, Pipeline, Epilogue>;
 };
 
 // The sampled check draws its points per 256x256 output region, whatever the tile.
@@ -423,7 +373,7 @@ double tflops(const Problem3& p, double ms)
 }
 
 template <typename Inst>
-int run_impl(const ck_tile::ArgParser& arg, const std::string& bench_name)
+int run(const ck_tile::ArgParser& arg, const std::string& bench_name)
 {
     using Kernel = typename Inst::Kernel;
     const Problem3 p{arg.get_int("m"), arg.get_int("n"), arg.get_int("k")};
@@ -714,39 +664,12 @@ int run_impl(const ck_tile::ArgParser& arg, const std::string& bench_name)
     return 0;
 }
 
-template <typename Inst>
-int run(const ck_tile::ArgParser& arg, const std::string& bench_name)
-{
-    return run_impl<Inst>(arg, bench_name);
-}
-
 // Run time -> instance. Each (tile, epilogue) is one compiled kernel.
-// 2x2-wave instances at warp tile 16 (-warps=2x2 -wt=16): 256x256x256 at clusters 1x1, 2x2 and
-// 4x4 (TDM multicast within the cluster). With -DCK_EX53_RA these are the only instances, in the
-// read-ahead K loop.
 template <bool TdmEpi>
 int dispatch_tile(const ck_tile::ArgParser& arg, const std::string& name)
 {
     const std::string tile    = arg.get_str("tile");
     const std::string cluster = arg.get_str("cluster");
-    if(arg.get_str("warps") == "2x2")
-    {
-        if(tile == "256x256x256" && arg.get_str("wt") == "16")
-        {
-            if(cluster == "1x1")
-                return run<Instance<256, 256, 256, 2, 2, 16, 16, 128, TdmEpi>>(arg, name);
-            if(cluster == "2x2")
-                return run<Instance<256, 256, 256, 2, 2, 16, 16, 128, TdmEpi, 2, 2>>(arg, name);
-            if(cluster == "4x4")
-                return run<Instance<256, 256, 256, 2, 2, 16, 16, 128, TdmEpi, 4, 4>>(arg, name);
-        }
-        std::printf("-warps=2x2 needs -tile=256x256x256 -wt=16 -cluster=1x1|2x2|4x4\n");
-        return 2;
-    }
-#if defined(CK_EX53_RA)
-    std::printf("read-ahead build (-DCK_EX53_RA): -warps=2x2 only\n");
-    return 2;
-#else
     if(tile == "256x256x256" && cluster == "2x2")
         return run<Instance<256, 256, 256, 4, 4, 32, 32, 128, TdmEpi, 2>>(arg, name);
     if(cluster != "1x1")
@@ -779,23 +702,29 @@ int dispatch_tile(const ck_tile::ArgParser& arg, const std::string& name)
                 "16x512x256, 16x256x256, 16x128x256, 16x64x256)\n",
                 tile.c_str());
     return 2;
-#endif
 }
 
 int dispatch(const ck_tile::ArgParser& arg)
 {
+    if(arg.get_int("read_ahead") != 0)
+    {
+        if(arg.get_str("epilogue") != "tdm" || arg.get_int("k_batch") != 1)
+        {
+            std::printf("-read_ahead=1 needs -epilogue=tdm -k_batch=1\n");
+            return 2;
+        }
+        return run<Instance<256, 256, 256, 2, 2, 16, 16, 128, true, 4, ReadAheadPolicy>>(
+            arg, "ck_comp_tdm_v3_fp8_bf16_rcr_256x256x256_w2x2x1_wt16x16x128_tdm_cl4x4_readahead");
+    }
     // The default (256x256x256, CShuffle, no split-K) keeps the name it had as the only instance.
     const std::string tile = arg.get_str("tile");
     const std::string epi  = arg.get_str("epilogue");
     const std::string name =
         "ck_comp_tdm_v3_fp8_bf16_rcr_" + tile +
-        (arg.get_str("warps") == "2x2"
-             ? "_w2x2x1_wt" + arg.get_str("wt") + "x" + arg.get_str("wt") + "x128"
-         : tile == "256x256x256"
+        (tile == "256x256x256"
              ? "_w4x4x1_wt32x32x128"
              : (tile.rfind("16x", 0) == 0 ? "_w1x4x1_wt16x16x128" : "_w2x2x1_wt16x16x128")) +
-        (epi == "tdm" ? "_tdm" : "") +
-        (arg.get_str("cluster") != "1x1" ? "_cl" + arg.get_str("cluster") : "") +
+        (epi == "tdm" ? "_tdm" : "") + (arg.get_str("cluster") == "2x2" ? "_cl2x2" : "") +
         (arg.get_int("k_batch") > 1 ? "_kb" + arg.get_str("k_batch") : "");
     if(epi == "cshuffle")
         return dispatch_tile<false>(arg, name);
@@ -820,11 +749,8 @@ int main(int argc, char* argv[])
         .insert("epilogue", "cshuffle", "cshuffle (padded; split-K) | tdm")
         .insert(
             "cluster", "1x1", "1x1 | 2x2 (256x256x256 only): workgroup cluster with TDM multicast")
-        .insert("warps",
-                "default",
-                "default | 2x2 (256x256x256, 4 waves, warp tile 16, clusters 1x1|2x2|4x4)")
-        .insert("wt", "16", "with -warps=2x2: warp tile 16 (16x16x128)")
         .insert("k_batch", "1", "split K into this many atomically added ranges (CShuffle only)")
+        .insert("read_ahead", "0", "1: the read-ahead K loop demo instance (see the header)")
         .insert("mode", "peak", "verify-int | verify-rand | peak | sustained")
         .insert("data", "rand", "input data for peak/sustained: rand | int")
         .insert("seed", "12345", "RNG seed for the inputs")
