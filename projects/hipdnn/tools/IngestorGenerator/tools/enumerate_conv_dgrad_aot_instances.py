@@ -4,7 +4,7 @@
 """Build the rocKE backward-data conv AOT instance lists a hipkernel dgrad pack ships.
 
 One tool for every dgrad engine of the rocKE adapter's ``TARGETS``, chosen by
-``--arch`` (gfx950 by default, or gfx1250). The catalog is rocKE's own registered
+``--arch`` (gfx950 by default, gfx942 or gfx1250). The catalog is rocKE's own registered
 instance list of the architecture
 (``dispatch/grouped_convolution_instances/<arch>_dgrad.json``,
 read with :func:`read_rocke_catalog`) -- rocKE is the only source of "what instances
@@ -19,12 +19,13 @@ or bf16.
 Every entry must also convert (``make_conv_dgrad_aot_config.py``); nothing is dropped
 silently.
 
-gfx950's MFMA direct pipelines (``direct_variants.DIRECT_MFMA_DGRAD``) launch weight-transform
-helper kernels the labels do not name: the transpose always, the reorganize (keyed on
-``fold_k32``) when the entry splits K over waves or walks it at run time. The rocKE side
-decides which, in launch order, in ``direct_dgrad_weight_transforms()``; this tool asks it
-rather than restating the rule, so the runtime-channel pipeline's own helper variants come
-out right too. They are never selectable on their own.
+gfx950's and gfx942's MFMA direct pipelines (``direct_variants.DIRECT_MFMA_DGRAD``)
+launch weight-transform helper kernels the labels do not name: the transpose always, the
+reorganize (keyed on ``fold_k32``) when the entry splits K over waves or walks it at run
+time. The rocKE side decides which, in launch order, in
+``direct_dgrad_weight_transforms()``; this tool asks it rather than restating the rule,
+so the runtime-channel pipeline's own helper variants come out right too. They are never
+selectable on their own.
 
 The sweep it checks identities against lowers with this process's LLVM flavor
 (:func:`check_flavor`), same as the committed lists embed; rerun under the catalog's
@@ -35,6 +36,8 @@ per line, ordered by family (implicit GEMM, direct, helpers), then ``stable_hash
 
     ROCKE_LLVM_FLAVOR=llvm22 python tools/enumerate_conv_dgrad_aot_instances.py \\
         --rocke-root "$ROCKE" --output-dir configs
+    ROCKE_LLVM_FLAVOR=llvm22 python tools/enumerate_conv_dgrad_aot_instances.py \\
+        --arch gfx942 --rocke-root "$ROCKE" --output-dir configs
     ROCKE_LLVM_FLAVOR=llvm24 python tools/enumerate_conv_dgrad_aot_instances.py \\
         --arch gfx1250 --rocke-root "$ROCKE" --output-dir configs
 """
@@ -95,27 +98,9 @@ def family(identity: dict) -> str:
     return "direct"
 
 
-def check_flavor(identities: list) -> int:
-    """0 when this process lowers the LLVM flavor the catalog's identities are named
-    for; otherwise an error naming ``ROCKE_LLVM_FLAVOR``, as
-    ``benchmark_grouped_conv._check_flavor`` does.
-
-    ``sweep_hashes`` lowers with this process's flavor (``kernel_sweep.enumerate_jobs``
-    asks ``current_llvm_flavor()``, same as the identities below); on a mismatch every
-    catalog entry comes back "not a sweep identity" instead of naming the real cause.
-    """
-    from kernels.conv.kernel_identity import current_llvm_flavor
-
-    wanted = sorted({i["llvm_flavor"] for i in identities})
-    have = current_llvm_flavor()
-    if wanted and have not in wanted:
-        print(
-            f"the catalog's instances are named for LLVM flavor {'/'.join(wanted)}, "
-            f"this process lowers {have}: rerun with ROCKE_LLVM_FLAVOR={wanted[0]}",
-            file=sys.stderr,
-        )
-        return 1
-    return 0
+#: 0 when this process lowers the LLVM flavor the catalog is named for, else an
+#: error naming ``ROCKE_LLVM_FLAVOR``. Shared with the forward tool.
+check_flavor = _common.check_flavor
 
 
 def sweep_hashes(dtype: str, jobs: int, arch: str = ARCH) -> set:

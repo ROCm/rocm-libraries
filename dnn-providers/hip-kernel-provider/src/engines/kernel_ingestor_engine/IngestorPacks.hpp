@@ -284,9 +284,12 @@ void registerGfx942AttentionUnified2DSymbols(
     hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx942AttentionUnified2DModuleCache();
 
-/// @see packs/Gfx950ConvFwdNative.cpp (hipkernel:Gfx950ConvFwdAot)
+/// @see packs/Gfx950ConvFwdNative.cpp, which serves both forward AOT engines
+/// (hipkernel:Gfx950ConvFwdAot, hipkernel:Gfx942ConvFwdAot)
 void registerGfx950ConvFwdAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx950ConvFwdAotModuleCache();
+void registerGfx942ConvFwdAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetGfx942ConvFwdAotModuleCache();
 
 /// A preference between two engines that accept the same graph: when both are in a call's
 /// applicable list, @p preferred is listed ahead of @p other.
@@ -343,15 +346,18 @@ void registerGfx1151WmmaAttentionDecodeSymbols(
     hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx1151WmmaAttentionDecodeModuleCache();
 
-/// @see packs/ConvDgradAotNative.cpp, which serves both engines
-/// (hipkernel:Gfx950ConvDgradAot, hipkernel:Gfx1250ConvDgradAot)
+/// @see packs/ConvDgradAotNative.cpp, which serves every dgrad AOT engine
+/// (hipkernel:Gfx950ConvDgradAot, hipkernel:Gfx942ConvDgradAot,
+/// hipkernel:Gfx1250ConvDgradAot)
 void registerGfx950ConvDgradAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx950ConvDgradAotModuleCache();
+void registerGfx942ConvDgradAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetGfx942ConvDgradAotModuleCache();
 void registerGfx1250ConvDgradAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx1250ConvDgradAotModuleCache();
 
-/// Sets the per-image byte limit conv_dgrad_aot::batchChunks() slices a batch at (both
-/// dgrad engines share it), in the provider's own loaded copy of that test seam -- see
+/// Sets the per-image byte limit conv_dgrad_aot::batchChunks() slices a batch at (every
+/// dgrad engine shares it), in the provider's own loaded copy of that test seam -- see
 /// ConvDgradAotGeometry.hpp::batchChunkByteLimitForTesting(). A test in another TU
 /// (an integration test that loads this engine as a separate plugin .so) mutating its
 /// own copy of that inline function's local static never reaches the one the plugin's
