@@ -13,6 +13,9 @@
 // library. An invalid selection or setup error fails the single test
 // Library/SolutionIndexTest.matmul/Setup. A solution the client cannot express,
 // or whose hardware predicate rejects the device, is skipped with the reason.
+// HIPBLASLT_SOLUTION_INDEX_MAX_MULTIPLY_ADDS=N also skips each case whose GEMMs
+// need more than N multiply-adds in total, with a reason starting
+// "multiply-add limit", for solutions whose fixed sizes are too slow to emulate.
 //
 // With rocjitsu's race plugin writing to file sinks under RJ_SINK_DIR, each case
 // also requires exactly one dispatch of the solution's kernel and no race reports.
@@ -27,6 +30,7 @@
 #include <Tensile/Tensile.hpp>
 #include <Tensile/hip/HipHardware.hpp>
 
+#include <algorithm>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -136,9 +140,20 @@ namespace
         return indices;
     }
 
-    SolutionCase buildCase(int                          index,
-                           ContractionLibrary const&    library,
-                           TensileLite::Hardware const& hardware)
+    // M * N * K summed over every batch and grouped member.
+    std::uint64_t multiplyAdds(Arguments const& arg)
+    {
+        std::uint64_t total = 0;
+        for(int member = 0; member < std::max(arg.grouped_gemm, 1); ++member)
+            total += static_cast<std::uint64_t>(arg.M[member]) * arg.N[member] * arg.K[member]
+                     * arg.batch_count;
+        return total;
+    }
+
+    SolutionCase buildCase(int                                index,
+                           ContractionLibrary const&          library,
+                           TensileLite::Hardware const&       hardware,
+                           std::optional<std::uint64_t> const maxMultiplyAdds)
     try
     {
         auto solution = library.resolveSolutionByIndex(index);
@@ -153,10 +168,17 @@ namespace
             return {index, kernel, UnsupportedSolution{"hardware predicate: " + reason.str()}};
         }
 
-        auto result = hipblaslt_client::solutionIndexCase(*solution);
-        if(auto const* arg = std::get_if<Arguments>(&result))
-            return {index, kernel, *arg};
-        return {index, kernel, std::get<UnsupportedSolution>(std::move(result))};
+        auto        result = hipblaslt_client::solutionIndexCase(*solution);
+        auto const* arg    = std::get_if<Arguments>(&result);
+        if(!arg)
+            return {index, kernel, std::get<UnsupportedSolution>(std::move(result))};
+        auto const work = multiplyAdds(*arg);
+        if(maxMultiplyAdds && work > *maxMultiplyAdds)
+            return {index,
+                    kernel,
+                    UnsupportedSolution{"multiply-add limit: " + std::to_string(work) + " exceeds "
+                                        + std::to_string(*maxMultiplyAdds)}};
+        return {index, kernel, *arg};
     }
     catch(std::exception const& e)
     {
@@ -199,9 +221,21 @@ namespace
         if(auto const* error = std::get_if<std::string>(&selected))
             return setupFailure(*error);
 
+        std::optional<std::uint64_t> maxMultiplyAdds;
+        if(auto const* limit = std::getenv("HIPBLASLT_SOLUTION_INDEX_MAX_MULTIPLY_ADDS"))
+        {
+            std::string_view text(limit);
+            std::uint64_t    value = 0;
+            auto parsed            = std::from_chars(text.data(), text.data() + text.size(), value);
+            if(parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
+                return setupFailure("invalid HIPBLASLT_SOLUTION_INDEX_MAX_MULTIPLY_ADDS: "
+                                    + std::string(text));
+            maxMultiplyAdds = value;
+        }
+
         std::vector<SolutionCase> cases;
         for(int index : std::get<std::vector<int>>(selected))
-            cases.push_back(buildCase(index, *library, *hardware));
+            cases.push_back(buildCase(index, *library, *hardware, maxMultiplyAdds));
         return cases;
     }
     catch(std::exception const& e)

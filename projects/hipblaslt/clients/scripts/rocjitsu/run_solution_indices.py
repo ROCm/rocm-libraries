@@ -18,7 +18,8 @@ files instead.
 Every requested index gets one outcome in results.json. The run fails unless
 each index PASSED or belongs to a kernel listed in --known-failures: a skip
 left after the last device, a missing result, a crash or a timeout is not a
-pass.
+pass. --max-multiply-adds excludes cases whose fixed sizes are too slow to
+emulate; they are recorded as EXCLUDED and do not fail the run.
 
 Example, the third of eight shards of every gfx950 index::
 
@@ -130,6 +131,8 @@ def run_once(args, config_path, out, indices):
         HIPBLASLT_TENSILE_LIBPATH=args.library,
         OMP_NUM_THREADS="1",
     )
+    if args.max_multiply_adds is not None:
+        env["HIPBLASLT_SOLUTION_INDEX_MAX_MULTIPLY_ADDS"] = str(args.max_multiply_adds)
     if args.race:
         # The cases read the race plugin's log to check races and dispatches.
         config["plugins"] = {"race": {}}
@@ -300,6 +303,11 @@ def main():
     )
     parser.add_argument("--timeout", type=float, default=120, help="Seconds allowed per index")
     parser.add_argument(
+        "--max-multiply-adds",
+        type=int,
+        help="Exclude cases whose GEMMs need more multiply-adds (M*N*K summed over batches)",
+    )
+    parser.add_argument(
         "--no-race",
         dest="race",
         action="store_false",
@@ -332,8 +340,10 @@ def main():
                 known.add(line)
     counts, reasons, new = {}, {}, 0
     for result in results.values():
+        if result["outcome"] == "SKIPPED" and "multiply-add limit" in result["detail"]:
+            result["outcome"] = "EXCLUDED"
         counts[result["outcome"]] = counts.get(result["outcome"], 0) + 1
-        if result["outcome"] != "PASSED":
+        if result["outcome"] not in ("PASSED", "EXCLUDED"):
             result["reason"] = reason(result)
             reasons[result["reason"]] = reasons.get(result["reason"], 0) + 1
             result["known"] = result.get("kernel") in known
