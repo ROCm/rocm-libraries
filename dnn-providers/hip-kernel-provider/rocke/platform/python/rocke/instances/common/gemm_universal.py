@@ -94,6 +94,7 @@ from ...core.ir import (
     encode_tdm_padding,
     type_bits,
 )
+from ...helpers.grid import HIP_GRID_YZ_MAX
 from ...helpers.io import io_ir_type
 from ...helpers.spec import WarpTileBlockSizeMixin, choose_load_vec
 from ...helpers.tensor_view import make_global_view, make_tile_window
@@ -1848,8 +1849,6 @@ def launch_shape_error(
 # dwords = 8 halves); ``dtl_k_tail`` needs every chunk wholly inside or wholly
 # past K (and 16-byte aligned rows).
 _DTL_K_TAIL_ALIGN = 8
-# HIP grid limits (gridDim.y / gridDim.z are 16-bit packet fields)
-_GRID_YZ_MAX = 65535
 
 
 def _g1_launch_error(
@@ -1927,12 +1926,12 @@ def _g1_launch_error(
             )
     if K < 1 or M < 1 or N < 1:
         return f"empty GEMM {M}x{N}x{K}"
-    if not tr.persistent_ctas and -(-M // t.tile_m) > _GRID_YZ_MAX:
+    if not tr.persistent_ctas and -(-M // t.tile_m) > HIP_GRID_YZ_MAX:
         return (
-            f"{-(-M // t.tile_m)} row tiles exceed the grid.y limit {_GRID_YZ_MAX}"
+            f"{-(-M // t.tile_m)} row tiles exceed the grid.y limit {HIP_GRID_YZ_MAX}"
         )
-    if tr.split_k > _GRID_YZ_MAX:
-        return f"split_k {tr.split_k} exceeds the grid.z limit {_GRID_YZ_MAX}"
+    if tr.split_k > HIP_GRID_YZ_MAX:
+        return f"split_k {tr.split_k} exceeds the grid.z limit {HIP_GRID_YZ_MAX}"
     _ra, _rb = _operand_rows(spec, M, N)
     if tr.wide_addr:
         # 64-bit tile origins: only a tile's own span needs the i32 offsets
@@ -2027,8 +2026,8 @@ def batched_launch_error(
     if not spec.batched:
         return "batched_launch_error: the spec is not batched"
     batch = int(batch)
-    if batch < 1 or batch > _GRID_YZ_MAX:
-        return f"batch {batch} outside 1 .. the grid.z limit {_GRID_YZ_MAX}"
+    if batch < 1 or batch > HIP_GRID_YZ_MAX:
+        return f"batch {batch} outside 1 .. the grid.z limit {HIP_GRID_YZ_MAX}"
     if min(int(stride_a), int(stride_b), int(stride_c)) < 0:
         return "negative batch strides"
     if max(int(stride_a), int(stride_b), int(stride_c)) >= 2**31:

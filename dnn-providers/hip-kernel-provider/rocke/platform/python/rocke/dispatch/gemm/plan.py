@@ -43,6 +43,7 @@ import os
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Optional, Tuple
 
+from ...helpers.grid import HIP_GRID_YZ_MAX
 from . import selector as _sel
 from .common import normalize_dtype
 
@@ -60,7 +61,6 @@ TRANSPOSE_COST: Dict[str, Tuple[float, float]] = {
     "gfx942": (1.9, 4.80e6),
 }
 TRANSPOSE_TILE = 64
-_HIP_GRID_YZ_MAX = 65535
 # native-selector chooser: a native gemm_skinny pick on an MN leading
 # dimension that is not a multiple of 8 (no vector MN loads; transpose2d cannot
 # serve the extent) with at least this many 128x128 output tiles takes the
@@ -215,7 +215,7 @@ def transpose_steps(req: Any) -> Optional[Tuple[TransposeStep, ...]]:
         if rows % TRANSPOSE_TILE or cols % TRANSPOSE_TILE:
             return None
         grid = transpose2d_grid(rows, cols, spec)
-        if grid[1] > _HIP_GRID_YZ_MAX or grid[2] > _HIP_GRID_YZ_MAX:
+        if grid[1] > HIP_GRID_YZ_MAX or grid[2] > HIP_GRID_YZ_MAX:
             return None
         steps.append(TransposeStep(name, rows, cols, spec, tuple(int(g) for g in grid)))
     return tuple(steps)

@@ -331,7 +331,7 @@ def rank_native(req: Any) -> List[Tuple[float, "_gp.G5Plan", Any]]:
                 plans.append(q)
     plans = plans[: max(1, int(G5N_TOP))]
     menu = _gp.load_menu(req.arch)
-    cus = _gp.G5P_CUS.get(req.arch, 304)
+    cus = _gp.G5P_CUS.get(req.arch, _gp.G5P_CUS["gfx942"])
     bf16 = dt == "bf16"
     lnr = _plan_ln_rcr(M, N, K, bf16, plans, menu, cus, req.arch)
     rows, meta = [], []
@@ -417,7 +417,7 @@ def predict_spec(req: Any, spec: Any) -> Optional[float]:
     if model is None or plan is None:
         return None
     menu = _gp.load_menu(req.arch)
-    cus = _gp.G5P_CUS.get(req.arch, 304)
+    cus = _gp.G5P_CUS.get(req.arch, _gp.G5P_CUS["gfx942"])
     M, N, K = int(req.M), int(req.N), int(req.K)
     bf16 = _sel.model_dtype(str(getattr(req, "dtype", "fp16"))) == "bf16"
     ln_rcr = _plan_ln_rcr(M, N, K, bf16, [plan], menu, cus, req.arch)[0]

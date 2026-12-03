@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ...assets import require_dvc_data
+from ...helpers.split_k import num_cus
 
 SKINNY_SELECT = True
 SKINNY_SELECT_ARCHES: Tuple[str, ...] = ("gfx950", "gfx942")
@@ -56,7 +57,6 @@ SKINNY_SELECT_MAX_TILES = {"gfx950": 1024, "gfx942": 256}
 FEATURE_VERSION = "r3sk-v1"
 MODEL_DIR_ENV = "ROCKE_GEMM_SKINNY_MODEL_DIR"
 SKINNY_SELECT_ENV = "ROCKE_GEMM_SKINNY_SELECT"
-_CUS = {"gfx950": 256, "gfx942": 304}
 _DECISIONS: Dict[Tuple[Any, ...], Any] = {}
 _DECISIONS_MAX = 8192
 
@@ -111,7 +111,7 @@ def features(arch: str, M: int, N: int, K: int, spec: Any) -> List[float]:
     from ...instances.common.gemm_skinny import _lds_bytes
 
     M, N, K = int(M), int(N), int(K)
-    cus = _CUS.get(arch, 256)
+    cus = num_cus(arch)
     a_mn, b_mn = spec.mn_operands
     tm, tn = spec.tile_m, spec.tile_n
     gx, gy = -(-N // tn), -(-M // tm)

@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from ...assets import require_dvc_data
+from ...helpers.split_k import ARCH_NUM_CUS
 
 FEATURE_VERSION = "r2c-v2"
 # Feature versions this code computes. "g4-v1" models (UniversalGemm specs only)
@@ -178,13 +179,13 @@ _TILE_FIELDS = (
 # the regression target); the model learns the rest. Units: per clock.
 ARCH_CONSTANTS: Dict[str, Dict[str, float]] = {
     "gfx950": dict(
-        cus=256.0,
+        cus=float(ARCH_NUM_CUS["gfx950"]),
         lds=160.0 * 1024,
         flops_clk_cu=4096.0,
         bytes_clk=3300.0,
     ),
     "gfx942": dict(
-        cus=304.0,
+        cus=float(ARCH_NUM_CUS["gfx942"]),
         lds=64.0 * 1024,
         flops_clk_cu=2048.0,
         bytes_clk=2600.0,

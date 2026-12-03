@@ -30,6 +30,10 @@ from typing import Tuple
 from ..core.ir import IRBuilder, Value
 
 
+# HIP's grid.y / grid.z limit (16-bit dispatch-packet fields; grid.x takes
+# 2**31 - 1). The one home of the number for the GEMM validators and planners.
+HIP_GRID_YZ_MAX = 65535
+
 # XCD (chiplet) count per gfx target. NUM_XCDS_GFX942 is the 304-CU gfx942
 # part; the 228-CU gfx942 part has 6 XCDs, so pass num_xcds=6 there.
 NUM_XCDS_GFX942 = 8

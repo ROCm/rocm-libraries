@@ -146,7 +146,7 @@ _GD_CONSTS = (
     ]
     + [
         ("DTL_BUFFER_NUM_RECORDS", "universal", "DTL_BUFFER_NUM_RECORDS"),
-        ("GRID_YZ_MAX", "universal", "_GRID_YZ_MAX"),
+        ("GRID_YZ_MAX", "universal", "HIP_GRID_YZ_MAX"),
         ("DTL_K_TAIL_ALIGN", "universal", "_DTL_K_TAIL_ALIGN"),
     ]
 )
