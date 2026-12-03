@@ -744,7 +744,15 @@ extern "C" {
 static hipblasStatus_t
     hip_error_to_hipblas_status(const char* caller, const char* call, hipError_t e)
 {
-    log_error(caller, call, hipGetErrorString(e), "hipError", int(e));
+    // The log stream can throw (HIPBLASLT_LOG_FILE is opened with exceptions on),
+    // and that must not skip the caller's cleanup or replace the HIP status.
+    try
+    {
+        log_error(caller, call, hipGetErrorString(e), "hipError", int(e));
+    }
+    catch(...)
+    {
+    }
     return RocBlasLtStatusToHIPStatus(get_rocblaslt_status_for_hip_status(e));
 }
 

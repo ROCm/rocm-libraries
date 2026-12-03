@@ -11,6 +11,9 @@
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <hipblaslt/hipblaslt.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -27,6 +30,8 @@ namespace
 {
     // hipblaslt-test reads these exit codes.
     constexpr int kNoDevice = 3;
+
+    constexpr const char* kLogChildMarker = "HIPBLASLT_TEST_HANDLE_FAULTS_LOG_CHILD";
 
     // A fault either returns `error` from the call or, when `throws` is set,
     // throws std::bad_alloc out of it.
@@ -438,6 +443,35 @@ namespace
         }
         EXPECT_TRUE(state.live.empty()) << state.live.size() << " device buffer(s) leaked";
         releaseLive();
+    }
+
+    // Reruns every other case in a copy of this binary that logs at the API level
+    // to /dev/full, where each log write throws. The statuses and the buffers left
+    // allocated must be the same as with logging off.
+    TEST(HandleFaults_Logging, ThrowingLogLeavesOutcomesUnchanged)
+    {
+        if(std::getenv(kLogChildMarker) != nullptr)
+            GTEST_SKIP() << "already running with throwing logging";
+        std::vector<std::string> assignments = {std::string(kLogChildMarker) + "=1",
+                                                "HIPBLASLT_LOG_LEVEL=5",
+                                                "HIPBLASLT_LOG_FILE=/dev/full"};
+        std::vector<char*>       envp;
+        for(std::string& a : assignments)
+            envp.push_back(a.data());
+        for(char** entry = environ; *entry != nullptr; ++entry)
+            if(std::strncmp(*entry, "GTEST_", 6) != 0
+               && std::strncmp(*entry, "HIPBLASLT_LOG_", 14) != 0)
+                envp.push_back(*entry);
+        envp.push_back(nullptr);
+        std::string filter = "--gtest_filter=-HandleFaults_Logging.*";
+        char        self[] = "/proc/self/exe";
+        char* const argv[] = {self, filter.data(), nullptr};
+        pid_t       pid    = -1;
+        ASSERT_EQ(posix_spawn(&pid, self, nullptr, nullptr, argv, envp.data()), 0);
+        int status = 0;
+        ASSERT_EQ(waitpid(pid, &status, 0), pid);
+        EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0)
+            << "the cases failed with every log write throwing; their output is above";
     }
 } // namespace
 

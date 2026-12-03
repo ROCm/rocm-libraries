@@ -234,7 +234,13 @@ _rocblaslt_handle::_rocblaslt_handle()
 
 _rocblaslt_handle::~_rocblaslt_handle()
 {
-    static_cast<void>(releaseCheckNumerics());
+    try
+    {
+        static_cast<void>(releaseCheckNumerics());
+    }
+    catch(...)
+    {
+    }
 }
 
 hipError_t _rocblaslt_handle::releaseCheckNumerics()
@@ -254,21 +260,29 @@ hipError_t _rocblaslt_handle::releaseCheckNumerics()
         check_numerics_drained = true;
         // The dtor does NOT relaunch a scanner for the unscanned tail: the user's
         // last.D pointer may already have been hipFree'd, making any kernel launch
-        // a use-after-free.
-        const uint32_t every = check_numerics_scan_every ? check_numerics_scan_every : 1u;
-        const uint32_t call_id_snapshot = check_numerics_call_id.load(std::memory_order_relaxed);
-        const uint32_t first_nan
-            = hipblaslt_drain_check_numerics_window(check_numerics_flag,
-                                                    check_numerics,
-                                                    1u,
-                                                    call_id_snapshot,
-                                                    every,
-                                                    check_numerics_scan_from,
-                                                    check_numerics_scan_until,
-                                                    "handle teardown",
-                                                    check_numerics_stop_on_first,
-                                                    &check_numerics_short_circuit);
-        reportCheckNumericsTail(call_id_snapshot, every, first_nan);
+        // a use-after-free. The drain and the report write to the log, and a
+        // failed write must not keep the buffers from being freed.
+        try
+        {
+            const uint32_t every = check_numerics_scan_every ? check_numerics_scan_every : 1u;
+            const uint32_t call_id_snapshot
+                = check_numerics_call_id.load(std::memory_order_relaxed);
+            const uint32_t first_nan
+                = hipblaslt_drain_check_numerics_window(check_numerics_flag,
+                                                        check_numerics,
+                                                        1u,
+                                                        call_id_snapshot,
+                                                        every,
+                                                        check_numerics_scan_from,
+                                                        check_numerics_scan_until,
+                                                        "handle teardown",
+                                                        check_numerics_stop_on_first,
+                                                        &check_numerics_short_circuit);
+            reportCheckNumericsTail(call_id_snapshot, every, first_nan);
+        }
+        catch(...)
+        {
+        }
     }
 
     // Free while this handle's device is current. The flag is device memory.
