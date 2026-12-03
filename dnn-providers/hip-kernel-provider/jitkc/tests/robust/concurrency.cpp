@@ -27,8 +27,6 @@
 #include <thread>
 #include <vector>
 
-#include <unistd.h>
-
 namespace fs = std::filesystem;
 
 namespace
