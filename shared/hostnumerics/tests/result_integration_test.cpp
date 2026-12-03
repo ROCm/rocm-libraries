@@ -3,8 +3,11 @@
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <limits>
 #include <roc/hostnumerics/layout.hpp>
 #include <roc/hostnumerics/tensor.hpp>
+#include <variant>
 
 namespace {
 using namespace roc::hostnumerics;
@@ -21,8 +24,8 @@ TEST(ResultIntegration, GeometryFailuresPropagateWithoutFormatting) {
     EXPECT_EQ(bounds.error().error, LayoutError::OffsetMultiplyOverflow);
     const auto storage = getStorageBytesForLayout(ScalarType::Float32, overflowing);
     ASSERT_FALSE(storage.has_value());
-    ASSERT_TRUE(std::holds_alternative<LayoutFailure>(storage.error().cause));
-    const auto& cause = std::get<LayoutFailure>(storage.error().cause);
+    ASSERT_TRUE(std::holds_alternative<LayoutFailure>(storage.error()));
+    const auto& cause = std::get<LayoutFailure>(storage.error());
     EXPECT_EQ(cause.error, bounds.error().error);
     EXPECT_EQ(cause.dimension, bounds.error().dimension);
 
