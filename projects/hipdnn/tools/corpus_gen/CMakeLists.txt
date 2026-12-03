@@ -77,6 +77,14 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
              "bert40,4096,3072,768,fp16,row,row\n"
              "bert52,16384,768,768,fp16,row,row\n"
              "bert64,16384,3072,768,fp16,row,row\n")
+        # pointwise without its regime_label: a declaration that spells no regime, as a user's
+        # own may, for which --regime-floor asks nothing.
+        set(_unlabelled_operations_dir "${CMAKE_CURRENT_BINARY_DIR}/unlabelled_operations")
+        file(READ "${_operations_dir}/pointwise.opmeta.json" _pointwise)
+        string(JSON _pointwise REMOVE "${_pointwise}" regime_label)
+        file(WRITE "${_unlabelled_operations_dir}/pointwise.opmeta.json" "${_pointwise}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                     "${_operations_dir}/pointwise.opmeta.json")
         foreach(_run IN ITEMS
                 "without_engine|--without-engine,--operations,${_operations_dir},--operation,matmul,--count,4|0|4"
                 # No --operations: the declarations staged beside the tool.
@@ -93,8 +101,9 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
                 # small --per-combination is as for regime_quota.
                 "form_floor|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,10,--form-floor,1|0|10|plain,scale_unset,scale_tensor,dropout,padded,ragged,bias,sink,alibi,paged"
                 # The backward declares eleven: no paging, and the gradients of a learned bias
-                # and sink.
-                "form_floor_sdpa_bwd|--without-engine,--operations,${_operations_dir},--operation,sdpa_bwd,--form-floor,1|0|11|plain,scale_unset,scale_tensor,dropout,padded,ragged,bias,dbias,sink,dsink,alibi"
+                # and sink. One graph of each form needs no full first pass; --per-combination 2
+                # delivers all eleven at the default seed and at seeds 2 to 6.
+                "form_floor_sdpa_bwd|--without-engine,--operations,${_operations_dir},--operation,sdpa_bwd,--per-combination,2,--form-floor,1|0|11|plain,scale_unset,scale_tensor,dropout,padded,ragged,bias,dbias,sink,dsink,alibi"
                 # Both floors at once, narrowed to one form so that the nine other forms are
                 # short: one graph fills a regime's floor and the form's, so `requested` is the
                 # graphs plus the larger of the two shortfalls (CorpusGenRun.cmake), 24 + 9, not
@@ -120,11 +129,12 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
                 # cut held 32 to 45 of 400 per form (sink fewest); the 7% floor (28) keeps it
                 # from resting on that seed's margin.
                 "count_cut_keeps_forms_even|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,30,--count,400|0|400|||||7:plain:scale_unset:scale_tensor:dropout:padded:ragged:bias:sink:alibi:paged"
-                # With --anchor-scaling the declared mixture (80% archetypes and neighbourhood)
-                # holds at a count far above the first pass; without it the first pass's fixed
-                # quotas are diluted by exploration. anchored_share reports the delivered corpus.
-                "anchor_scaling_holds_the_mixture|--without-engine,--operations,${_operations_dir},--operation,matmul,--count,2000,--anchor-scaling|0|2000|||reports.anchored_share.matmul.anchor_scaling=ON|>=60"
-                "anchor_scaling_off_dilutes_the_mixture|--without-engine,--operations,${_operations_dir},--operation,matmul,--count,2000|0|2000|||reports.anchored_share.matmul.anchor_scaling=OFF|<=30"
+                # Anchor scaling, the default, holds the declared mixture (80% archetypes and
+                # neighbourhood) at a count far above the first pass; --no-anchor-scaling leaves
+                # the first pass's fixed quotas to be diluted by exploration. anchored_share
+                # reports the delivered corpus.
+                "anchor_scaling_holds_the_mixture|--without-engine,--operations,${_operations_dir},--operation,matmul,--count,2000|0|2000|||reports.anchored_share.matmul.anchor_scaling=ON|>=60"
+                "anchor_scaling_off_dilutes_the_mixture|--without-engine,--operations,${_operations_dir},--operation,matmul,--count,2000,--no-anchor-scaling|0|2000|||reports.anchored_share.matmul.anchor_scaling=OFF|<=30"
                 # A --count far below the first pass cuts it, and anchored_share counts what is
                 # left: the corpus's sweep graphs, not the problems explored before the cut.
                 "anchored_share_counts_the_delivered_corpus|--without-engine,--operations,${_operations_dir},--operation,matmul,--count,100|0|100|||reports.anchored_share.matmul.delivered=100"
@@ -133,6 +143,10 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
                 # size, refused by the oracle and never admitted, and the run
                 # says why; the square benchmark fits and is.
                 "each_archetype_is_accounted_for|--without-engine,--operations,${_operations_dir},--operation,matmul,--count,100|0|100|||reports.anchored_share.matmul.archetypes.gpt3_175b_projection.admitted=0,reports.anchored_share.matmul.archetypes.gpt3_175b_projection.refused_by_oracle>=1,reports.anchored_share.matmul.archetypes.gpt3_175b_projection.refused_by_constraints=0,reports.anchored_share.matmul.archetypes.gpt3_175b_projection.held=0,reports.anchored_share.matmul.archetypes.square_benchmark.admitted>=1|||archetype gpt3_175b_projection was never admitted .[0-9]+ drawn.: of [0-9]+ refused points kept. [0-9]+ over --max-bytes"
+                # A --keep can leave out every combination an archetype fits: kept to 2-D, the
+                # 3-D convolution archetypes are never admitted, and the reason says the keep
+                # may be why.
+                "keep_leaves_out_an_archetype|--without-engine,--operations,${_operations_dir},--operation,conv_fwd,--keep,q.spatial=2d,--keep,q.dtype=fp32,--count,20|0|20|||reports.anchored_share.conv_fwd.archetypes.video_3x3x3.admitted=0|||archetype video_3x3x3 was never admitted .[0-9]+ drawn.: every draw broke a declared constraint .--keep may have left out every combination it fits."
                 # An archetype whose draws the recorded shapes already hold is
                 # in the corpus under them: counted held, not admitted. The
                 # search starts from the recorded shapes as well as its
@@ -140,21 +154,38 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
                 # --model-shapes or --kdp-root input gives
                 # (TestProblemSpace.TheWalkStartsFromThePointsOtherSourcesHold
                 # covers what the walk does with them). reports.search splits
-                # the oracle queries.
-                "archetype_held_by_model_shapes|--without-engine,--operations,${_operations_dir},--operation,matmul,--keep,q.dtype=fp16,--keep,q.a_layout=row,--keep,q.b_layout=row,--model-shapes,${_bert_shapes},--count,100|0|100|||reports.anchored_share.matmul.archetypes.bert_base_projection.admitted=0,reports.anchored_share.matmul.archetypes.bert_base_projection.held>=1,reports.search.matmul.searched=1,reports.search.matmul.pooled_shapes>=1,reports.search.matmul.seeds_accepted>=1,reports.search.matmul.walk_checks>=1,reports.search.matmul.oracle_queries>=1"
+                # the oracle queries. Anchor scaling is off so the sweep's search
+                # runs: scaled quotas fill this one combination from the
+                # archetypes and their neighbourhoods, and nothing is searched.
+                "archetype_held_by_model_shapes|--without-engine,--operations,${_operations_dir},--operation,matmul,--keep,q.dtype=fp16,--keep,q.a_layout=row,--keep,q.b_layout=row,--model-shapes,${_bert_shapes},--count,100,--no-anchor-scaling|0|100|||reports.anchored_share.matmul.archetypes.bert_base_projection.admitted=0,reports.anchored_share.matmul.archetypes.bert_base_projection.held>=1,reports.search.matmul.searched=1,reports.search.matmul.pooled_shapes>=1,reports.search.matmul.seeds_accepted>=1,reports.search.matmul.walk_checks>=1,reports.search.matmul.oracle_queries>=1"
                 # A quota and a small --count: the archetypes kept through
                 # the cut fit in the room the quota leaves, so the corpus is
-                # --count and the quota is delivered.
-                "quota_within_a_small_count|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,10,--regime-quota,decode_short_mha=4,--count,5|0|5|||reports.regime_quota.sdpa_fwd.decode_short_mha.delivered=4"
+                # --count and the quota is delivered. Five graphs need no full
+                # first pass: --per-combination 2, as for combinations_past_the_bound.
+                "quota_within_a_small_count|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,2,--regime-quota,decode_short_mha=4,--count,5|0|5|||reports.regime_quota.sdpa_fwd.decode_short_mha.delivered=4"
                 # The cut keeps a graph of every admitted archetype: at
-                # --count 8 it would otherwise drop decode_gemv and
-                # llama3_70b_projection.
-                "the_cut_keeps_each_admitted_archetype|--without-engine,--operations,${_operations_dir},--operation,matmul,--count,8|0|8|||reports.anchored_share.matmul.archetypes.decode_gemv.delivered>=1,reports.anchored_share.matmul.archetypes.llama3_70b_projection.delivered>=1"
+                # --count 12 each of the 11 matmul archetypes the size
+                # ceiling admits keeps one, decode_gemv and
+                # llama3_70b_projection among them.
+                "the_cut_keeps_each_admitted_archetype|--without-engine,--operations,${_operations_dir},--operation,matmul,--count,12|0|12|||reports.anchored_share.matmul.archetypes.decode_gemv.delivered>=1,reports.anchored_share.matmul.archetypes.llama3_70b_projection.delivered>=1,reports.anchored_share.matmul.archetypes.weight_gradient.delivered>=1"
                 # A focused search that stops without proof reports the regime not reached, not
                 # saturated, and the short quota exits 3: with the sweep off and 100 oracle calls a
                 # combination, this seed's search finds none of cross_long_gqa, a sliver (more
                 # than 2048 keys, then more queries).
                 "regime_not_reached|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--regime-quota,cross_long_gqa=1,--regime-quota,decode_short_mha=3,--sweep-share,0,--seed,1,--budget,100|3|3|||reports.regime_quota.sdpa_fwd.cross_long_gqa.saturated=OFF,reports.regime_quota.sdpa_fwd.cross_long_gqa.delivered=0,reports.regime_quota.sdpa_fwd.decode_short_mha.delivered=3"
+                # --focus-queries is split evenly over the regimes still to search, and what one
+                # leaves unspent is carried to the next: of 6000, deep_k fills its quota with 2457
+                # of its 3000, and regular, which could spend any number, is given the 3543 left.
+                # Without the carry regular gets 3000. matmul's focused searches take a fraction
+                # of a second where sdpa_fwd's take most of one each.
+                "focus_queries_split_and_carried|--without-engine,--operations,${_operations_dir},--operation,matmul,--sweep-share,0,--regime-quota,deep_k=1,--regime-quota,regular=100,--focus-queries,6000|3|21|||reports.regime_quota.matmul.deep_k.delivered=1,reports.regime_quota.matmul.deep_k.focus_queries<=3000,reports.regime_quota.matmul.regular.focus_queries>=3500,reports.regime_quota.matmul.regular.focus_query_limit_reached=ON"
+                # One query over two short regimes: the first's share rounds to none, so it is
+                # short without asking the engine (a limit of 0 would be no limit), says so, and
+                # the second gets the query. Without the split the first would take it.
+                "focus_queries_too_few_for_a_share|--without-engine,--operations,${_operations_dir},--operation,matmul,--count,5,--regime-quota,deep_k=500,--regime-quota,skinny=500,--focus-queries,1|3|149|||reports.regime_quota.matmul.deep_k.focus_queries=0,reports.regime_quota.matmul.deep_k.focus_query_limit_reached=ON,reports.regime_quota.matmul.skinny.focus_queries=1|||deep_k: [0-9]+ of 500 .focused search spent its share of --focus-queries .0 engine queries"
+                # A regime floor on a declaration that spells no regime asks for nothing: the run
+                # is the one without the floor.
+                "regime_floor_without_labels|--without-engine,--operations,${_unlabelled_operations_dir},--operation,pointwise,--per-combination,2,--count,10,--regime-floor,1|0|10"
                 # The model shapes file carries no column for layout, scale, window or
                 # value_head_dim, so its one row takes the declared defaults, and the report
                 # counts them.

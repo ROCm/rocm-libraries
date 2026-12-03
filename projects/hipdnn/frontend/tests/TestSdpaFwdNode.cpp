@@ -498,15 +498,6 @@ SdpaAttributes makeDropoutAttrs()
         makeTensor4D(2, 8, 16, 64), makeTensor4D(2, 8, 32, 64), makeTensor4D(2, 8, 32, 64));
 }
 
-// A Philox seed or offset that passes its own rule (INT64, one element), so these tests
-// reach the dropout rule rather than the seed and offset type check.
-std::shared_ptr<TensorAttributes> makePhiloxScalar()
-{
-    auto t = makeTensor4D(1, 1, 1, 1);
-    t->set_data_type(DataType::INT64);
-    return t;
-}
-
 Error preValidateDropout(SdpaAttributes attrs)
 {
     const GraphAttributes graphAttrs;
@@ -529,7 +520,7 @@ TEST(TestSdpaFwdNode, PreValidateFailsDropoutWithoutOffset)
 {
     auto attrs = makeDropoutAttrs();
     attrs.set_dropout_probability(0.1f);
-    attrs.set_seed(makePhiloxScalar());
+    attrs.set_seed(makeTensor4D(1, 1, 1, 1));
 
     const auto err = preValidateDropout(std::move(attrs));
     EXPECT_EQ(err.code, error_code_t::ATTRIBUTE_NOT_SET) << err.err_msg;
@@ -540,7 +531,7 @@ TEST(TestSdpaFwdNode, PreValidateFailsDropoutWithoutSeed)
 {
     auto attrs = makeDropoutAttrs();
     attrs.set_dropout_probability(0.1f);
-    attrs.set_offset(makePhiloxScalar());
+    attrs.set_offset(makeTensor4D(1, 1, 1, 1));
 
     const auto err = preValidateDropout(std::move(attrs));
     EXPECT_EQ(err.code, error_code_t::ATTRIBUTE_NOT_SET) << err.err_msg;
@@ -550,10 +541,43 @@ TEST(TestSdpaFwdNode, PreValidateFailsDropoutWithoutSeed)
 TEST(TestSdpaFwdNode, PreValidateSucceedsDropoutWithSeedAndOffset)
 {
     auto attrs = makeDropoutAttrs();
-    attrs.set_dropout(0.1f, makePhiloxScalar(), makePhiloxScalar());
+    attrs.set_dropout(0.1f, makeTensor4D(1, 1, 1, 1), makeTensor4D(1, 1, 1, 1));
 
     const auto err = preValidateDropout(std::move(attrs));
     EXPECT_EQ(err.code, error_code_t::OK) << err.err_msg;
+}
+
+// The forward node checks neither the data type nor the shape of seed and offset (the backward
+// node does), so every forward dropout graph that sets both tensors keeps validating. Each spec
+// fails one axis of the backward rule alone: a forward rejection by data type, by rank or by
+// element count fails the matching row.
+TEST(TestSdpaFwdNode, PreValidateAcceptsAnySeedOffsetTypeAndShape)
+{
+    struct SeedOffsetSpec
+    {
+        DataType dataType;
+        std::vector<int64_t> dims;
+    };
+
+    for(const auto& spec : {SeedOffsetSpec{DataType::FLOAT, {1, 1, 1, 1}},
+                            SeedOffsetSpec{DataType::INT64, {1, 1, 1, 1, 1}},
+                            SeedOffsetSpec{DataType::INT64, {2}},
+                            SeedOffsetSpec{DataType::FLOAT, {2, 1, 1, 1, 1}}})
+    {
+        const auto makePhilox = [&spec]() {
+            auto t = std::make_shared<TensorAttributes>();
+            t->set_dim(spec.dims).set_data_type(spec.dataType);
+            return t;
+        };
+
+        auto attrs = makeDropoutAttrs();
+        attrs.set_dropout(0.1f, makePhilox(), makePhilox());
+
+        const auto err = preValidateDropout(std::move(attrs));
+        EXPECT_EQ(err.code, error_code_t::OK)
+            << err.err_msg << " (data type " << static_cast<int>(spec.dataType) << ", rank "
+            << spec.dims.size() << ", dims[0] " << spec.dims[0] << ")";
+    }
 }
 
 TEST(TestSdpaFwdNode, PreValidateSucceedsZeroDropoutWithoutSeed)
@@ -1088,51 +1112,6 @@ TEST(TestSdpaFwdNode, PreValidateSinkTypeFilledFromTheGraphIsUntyped)
     EXPECT_EQ(validate(sink), error_code_t::OK) << "HALF set on the sink";
 }
 
-// Philox seed / offset: INT32 or INT64, exactly one element (same rule as SdpaBwdNode).
-TEST(TestSdpaFwdNode, PreValidateSeedOffsetShapeAndType)
-{
-    const auto validate = [](const std::shared_ptr<TensorAttributes>& seed,
-                             const std::shared_ptr<TensorAttributes>& offset) {
-        auto attrs = makeMinimalAttrs(
-            makeTensor4D(2, 8, 16, 64), makeTensor4D(2, 8, 32, 64), makeTensor4D(2, 8, 32, 64));
-        attrs.set_dropout(0.1f, seed, offset);
-        GraphAttributes graphAttrs;
-        graphAttrs.set_io_data_type(DataType::HALF);
-        const SdpaFwdNode node(std::move(attrs), graphAttrs);
-        return node.pre_validate_node().code;
-    };
-    const auto typed = [](const std::vector<int64_t>& dims, DataType type) {
-        auto t = std::make_shared<TensorAttributes>();
-        t->set_dim(dims).set_data_type(type);
-        return t;
-    };
-    const auto hostSeed = std::make_shared<TensorAttributes>();
-    hostSeed->set_value(int32_t{42});
-    const auto hostOffset = std::make_shared<TensorAttributes>();
-    hostOffset->set_value(int32_t{0});
-    EXPECT_EQ(validate(hostSeed, hostOffset), error_code_t::OK);
-    EXPECT_EQ(validate(typed({1, 1, 1, 1}, DataType::INT64), typed({1, 1, 1, 1}, DataType::INT64)),
-              error_code_t::OK);
-    EXPECT_EQ(validate(typed({1}, DataType::INT64), typed({1}, DataType::INT32)), error_code_t::OK);
-    EXPECT_EQ(validate(typed({1}, DataType::FLOAT), typed({1}, DataType::INT64)),
-              error_code_t::INVALID_VALUE);
-    EXPECT_EQ(validate(typed({1}, DataType::NOT_SET), typed({1}, DataType::INT64)),
-              error_code_t::INVALID_VALUE)
-        << "an unset dtype becomes the io type";
-    EXPECT_EQ(validate(typed({2}, DataType::INT64), typed({1}, DataType::INT64)),
-              error_code_t::INVALID_VALUE);
-    EXPECT_EQ(validate(typed({1}, DataType::INT64), typed({1}, DataType::HALF)),
-              error_code_t::INVALID_VALUE);
-    EXPECT_EQ(validate(typed({1, 1, 1, 1, 1}, DataType::INT64), typed({1}, DataType::INT64)),
-              error_code_t::INVALID_VALUE);
-    EXPECT_EQ(validate(typed({}, DataType::INT64), typed({1}, DataType::INT64)),
-              error_code_t::INVALID_VALUE)
-        << "empty seed dims";
-    EXPECT_EQ(validate(typed({1}, DataType::INT64), typed({}, DataType::INT64)),
-              error_code_t::INVALID_VALUE)
-        << "empty offset dims";
-}
-
 // Through Graph::validate(): an untyped input takes the graph's io type before nodes are checked,
 // so a sink without an explicit FLOAT dtype in a HALF graph is rejected (cuDNN behaves the same
 // way); with FLOAT set, the same graph validates.
@@ -1187,6 +1166,9 @@ TEST(TestSdpaFwdNode, GraphValidateRejectsUntypedSinkInAHalfGraph)
 // type set explicitly, so it validates (hipDNN extension, KNOWN_DIVERGENCES.md).
 TEST(TestSdpaFwdNode, GraphValidateAcceptsASinkTypedInQsDataType)
 {
+#ifndef HIPDNN_ENABLE_SDPA
+    GTEST_SKIP() << "Skipping test, hipDNN built without SDPA enabled";
+#else
     Graph graph;
     graph.set_io_data_type(DataType::HALF)
         .set_intermediate_data_type(DataType::FLOAT)
@@ -1207,6 +1189,7 @@ TEST(TestSdpaFwdNode, GraphValidateAcceptsASinkTypedInQsDataType)
     o->set_uid(5).set_output(true);
     const auto err = graph.validate();
     EXPECT_EQ(err.code, error_code_t::OK) << err.err_msg;
+#endif // HIPDNN_ENABLE_SDPA
 }
 
 TEST(TestSdpaFwdNode, GetNodeTypeReturnsSdpaFwd)

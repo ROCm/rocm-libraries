@@ -38,8 +38,9 @@ int64_t at(const ProblemPoint& point, const std::string& name)
 
 /// Whether a convolution looks like one a network contains.
 ///
-/// Square or common-aspect image, channels aligned to 8 (or a 3-channel input), a common
-/// filter size, and padding no larger than "same".
+/// Square or common-aspect image (or a 1-D sequence: the 2-D convolution one row high),
+/// channels aligned to 8 (or a mono or 3-channel input), a filter size real networks use,
+/// square or one side of a factorised 1xn/nx1, and padding no larger than "same".
 bool looksLikeALayer(const ProblemPoint& point)
 {
     const auto n = at(point, "N");
@@ -58,21 +59,27 @@ bool looksLikeALayer(const ProblemPoint& point)
         return false;
     }
 
+    // Speech and audio (Conformer, wav2vec 2.0, Whisper): any length, no height.
+    const bool sequence = h == 1 && r == 1 && pad == 0;
     const auto aspect = static_cast<double>(w) / static_cast<double>(h);
-    const bool plausibleShape
-        = aspect == 1.0 || std::abs(aspect - 4.0 / 3.0) < 0.02 || std::abs(aspect - 2.0) < 0.02;
+    const bool plausibleShape = sequence || aspect == 1.0 || std::abs(aspect - 4.0 / 3.0) < 0.02
+                                || std::abs(aspect - 2.0) < 0.02;
 
-    const bool plausibleChannels = (c == 3 || c % 8 == 0) && k % 8 == 0;
+    const bool plausibleChannels = (c == 1 || c == 3 || c % 8 == 0) && k % 8 == 0;
 
-    // Even sizes too: 2x2/stride 2 reductions and the 4x4/stride 4 ConvNeXt stem.
-    const std::set<int64_t> filters{1, 2, 3, 4, 5, 7, 11, 16};
-    const bool plausibleFilter = filters.count(r) == 1 && r == s;
+    // Even sizes too: 2x2/stride 2 reductions and the 4x4/stride 4 ConvNeXt stem. 10 is
+    // wav2vec 2.0's waveform stem, 14 and 16 the patch projections, 31 RepLKNet's depthwise and
+    // the Conformer's.
+    const std::set<int64_t> filters{1, 2, 3, 4, 5, 7, 10, 11, 14, 16, 31};
+    // Square, or one side of a factorised filter (Inception-v3's 1x7 and 7x1).
+    const bool plausibleFilter
+        = filters.count(r) == 1 && filters.count(s) == 1 && (r == s || r == 1 || s == 1);
 
     // Real networks pad anywhere from 0 to "same" (AlexNet's 11x11 uses pad 2), never beyond
     // what the filter reaches.
     const bool plausiblePadding = pad >= 0 && pad <= (dilation * (r - 1)) / 2;
 
-    const std::set<int64_t> strides{1, 2, 4, 16};
+    const std::set<int64_t> strides{1, 2, 4, 14, 16};
 
     return plausibleShape && plausibleChannels && plausibleFilter && plausiblePadding
            && strides.count(stride) == 1;
@@ -305,8 +312,11 @@ TEST(TestCorpusRealism, EveryDeclaredArchetypeSetIsActuallyDrawnFrom)
             continue;
         }
 
+        // Each assertion is about whether a source contributes at all, not how much: 20 points a
+        // combination still draws from the archetypes (38 and up) and their neighbourhood (108 and
+        // up) of every shipped declaration at this seed, at a third of the 60-point cost.
         ExplorationRequest request;
-        request.pointsPerCombination = 60;
+        request.pointsPerCombination = 20;
         request.seed = 21;
 
         const auto composition
@@ -316,6 +326,47 @@ TEST(TestCorpusRealism, EveryDeclaredArchetypeSetIsActuallyDrawnFrom)
             << " archetypes and drew from none of them";
         EXPECT_GT(composition.fromNeighbourhood, 0)
             << parsed.metadata->operation << " never perturbed an anchor";
+    }
+}
+
+TEST(TestCorpusRealism, EveryConvolutionArchetypeSatisfiesTheDeclaredConstraints)
+{
+    // The archetypes are real layers, so a constraint that refuses one is the constraint's
+    // error: the plausibility bounds on padding and stride must leave every one admissible at
+    // its own rank.
+    for(const std::string operation :
+        {"conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"})
+    {
+        const auto metadata = test::shippedOperation(operation);
+        ASSERT_FALSE(metadata.archetypes.empty()) << operation;
+        for(const auto& archetype : metadata.archetypes)
+        {
+            bool admittedAtSomeRank = false;
+            std::string refused;
+            for(const std::string spatial : {"2d", "3d"})
+            {
+                const auto categorical
+                    = test::withDefaultCategoricals(metadata, ProblemPoint{{"spatial", spatial}});
+                std::mt19937_64 rng(5);
+                bool every = true;
+                for(int draw = 0; draw < 64 && every; ++draw)
+                {
+                    const auto point
+                        = detail::drawFromArchetype(metadata, archetype, categorical, rng);
+                    if(!point.has_value() || !detail::satisfiesConstraints(metadata, *point))
+                    {
+                        every = false;
+                        if(point.has_value() && refused.empty())
+                        {
+                            refused = detail::describe(*point);
+                        }
+                    }
+                }
+                admittedAtSomeRank = admittedAtSomeRank || every;
+            }
+            EXPECT_TRUE(admittedAtSomeRank)
+                << operation << " " << archetype.name << " is refused, e.g. " << refused;
+        }
     }
 }
 
@@ -412,16 +463,17 @@ TEST_P(TestShippedSdpaRealism, CorpusCoversHeadDimsLayoutsAndSequenceRelationsAM
     // (seqlen_q > seqlen_k).
     const auto metadata = test::shippedOperation(GetParam());
 
-    // The default first pass: 50 points for each live combination of the unweighted parameters
-    // (is_causal, alignment, form, and dtype in the backward and generate_stats in the forward),
-    // some thousands of rows in the backward. The forward weights dtype, which splits the budget
-    // where an unweighted one multiplied it by three, so it takes 150 to reach a row count of the
-    // same order, enough that the shares below are not noise.
+    // The first pass draws a number of points for each live combination of the unweighted
+    // parameters (is_causal, alignment, form, and dtype in the backward and generate_stats in the
+    // forward). The forward weights dtype, which splits the budget where an unweighted one
+    // multiplies it, so the default 50 points give it about 3600 rows; the backward's 20 give
+    // about 2400. Both hold the shares below over seeds 0 to 20 (measured floors in the comment
+    // there) at a fraction of the cost of a larger first pass.
     ExplorationRequest request;
     request.seed = 9;
-    request.pointsPerCombination = GetParam() == "sdpa_fwd" ? 150 : 50;
+    request.pointsPerCombination = GetParam() == "sdpa_fwd" ? 50 : 20;
     const auto problems = exploreProblemSpace(metadata, request, ACCEPT_EVERYTHING).problems();
-    ASSERT_GT(problems.size(), GetParam() == "sdpa_fwd" ? 5000U : 1500U);
+    ASSERT_GT(problems.size(), GetParam() == "sdpa_fwd" ? 2500U : 1200U);
 
     size_t wide = 0;
     size_t square = 0;
@@ -453,12 +505,12 @@ TEST_P(TestShippedSdpaRealism, CorpusCoversHeadDimsLayoutsAndSequenceRelationsAM
         return static_cast<double>(count) / static_cast<double>(problems.size());
     };
 
-    // Measured over seeds 0 to 20 no lower than 0.82 and 0.16 (sdpa_fwd) and 0.78 and 0.27
-    // (sdpa_bwd), so one pair of floors holds for both. The wide floor is set well above the 0.57
-    // a log-uniform head_dim from 1 would leave at most and below the measured shares. The first
-    // pass spreads over about 180 combinations of a few points each, whose anchored quota (the
-    // mixture's share of a combination's own count, the archetypes' D of 64 and 128 among it) is
-    // small, so the share is lower than the declared mixture alone would give.
+    // Measured over seeds 0 to 20 no lower than 0.85 and 0.28 (sdpa_fwd, 50 points) and 0.74 and
+    // 0.30 (sdpa_bwd, 20 points), so one pair of floors holds for both. The wide floor is set well
+    // above the 0.57 a log-uniform head_dim from 1 would leave at most and below the measured
+    // shares. The first pass spreads over about 180 combinations of a few points each, whose
+    // anchored quota (the mixture's share of a combination's own count, the archetypes' D of 64
+    // and 128 among it) is small, so the share is lower than the declared mixture alone would give.
     constexpr double SDPA_WIDE_SHARE = 0.7;
     constexpr double SDPA_SQUARE_SHARE = 0.1;
     EXPECT_GE(narrowest, 8) << "the declared head_dim range";

@@ -25,6 +25,7 @@
 #include <hipdnn_tools/CliNumbers.hpp>
 
 #include <hipdnn_frontend.hpp>
+#include <hipdnn_frontend/version.h>
 #include <sstream>
 
 #include <hipdnn_backend.h>
@@ -135,7 +136,18 @@ struct Options
     /// declarations express, and engine refusals correlate with performance axes.
     bool withoutEngine = false;
 
-    ExplorationRequest exploration;
+    /// Anchor scaling is on unless --no-anchor-scaling: with fixed quotas, a --count past the
+    /// first pass is filled by exploration, and an operation with few categorical combinations
+    /// (matmul's 12, a norm's 9) came out a quarter anchored at --count 2000 against its
+    /// declared four fifths, its K and hidden widths mostly ones no model has.
+    /// The focused searches are bounded by --focus-queries: a NAIVE engine's regime floors ran
+    /// past 12 hours at 2-4 ms an engine query.
+    ExplorationRequest exploration = [] {
+        ExplorationRequest request;
+        request.anchorScaling = true;
+        request.focusQueryLimit = 1000000;
+        return request;
+    }();
 
     /// Where the kernel pool comes from: `*.kdp.json` packs, or directories holding them.
     std::vector<std::filesystem::path> packRoots;
@@ -221,11 +233,12 @@ void printHelp(const char* program)
         << "                         of its first-pass count and its share of --count (by\n"
         << "                         weight where values are weighted), so the declared\n"
         << "                         mixture holds at a large --count instead of diluting\n"
-        << "                         into exploration. Default off (fixed quotas).\n"
-        << "                         manifest.json's anchored_share reports, with or\n"
-        << "                         without it, the share of the sweep's graphs in the\n"
-        << "                         corpus (after the --count cut) drawn from archetypes\n"
-        << "                         or their neighbourhood\n"
+        << "                         into exploration. The default.\n"
+        << "  --no-anchor-scaling    Fixed quotas instead: past the first pass, --count is\n"
+        << "                         filled by exploration alone. manifest.json's\n"
+        << "                         anchored_share reports, either way, the share of the\n"
+        << "                         sweep's graphs in the corpus (after the --count cut)\n"
+        << "                         drawn from archetypes or their neighbourhood\n"
         << "  --kdp-root <path>      A *.kdp.json pack, or a directory of them (repeatable)\n"
         << "  --model-shapes <csv>   Recorded shapes as q.<parameter> columns (repeatable). A\n"
         << "                         file with no column for a parameter the operation lists\n"
@@ -266,6 +279,13 @@ void printHelp(const char* program)
         << "                         regime's floor too. A form is a column of its own in\n"
         << "                         manifest.csv, not part of the regime label. 0 (default)\n"
         << "                         asks for none.\n"
+        << "  --focus-queries <n>    Engine queries an operation's focused searches (regime\n"
+        << "                         quotas, regime and form floors) may spend (default\n"
+        << "                         1000000; 0 is unlimited), split evenly over the\n"
+        << "                         regimes still to search, what one leaves unspent\n"
+        << "                         carried to the next. At the measured 2-4 ms a query,\n"
+        << "                         1000000 is roughly 35-70 minutes. A regime it stops\n"
+        << "                         short is reported short as a quota or floor is.\n"
         << "  --include-extremes     Take, before anything else, the served point with the\n"
         << "                         smallest and the largest value of each numeric\n"
         << "                         parameter: the edges of what the engine serves, which\n"
@@ -364,6 +384,10 @@ ParseOutcome parseArguments(const std::vector<std::string>& args, Options& optio
         {
             options.exploration.anchorScaling = true;
         }
+        else if(arg == "--no-anchor-scaling")
+        {
+            options.exploration.anchorScaling = false;
+        }
         else if(arg == "--kdp-root" || arg == "--kdp")
         {
             options.packRoots.emplace_back(next());
@@ -424,6 +448,10 @@ ParseOutcome parseArguments(const std::vector<std::string>& args, Options& optio
         else if(arg == "--form-floor")
         {
             reader.integer(options.formFloor, 0);
+        }
+        else if(arg == "--focus-queries")
+        {
+            reader.integer(options.exploration.focusQueryLimit, 0);
         }
         else if(arg == "--include-extremes")
         {
@@ -650,15 +678,21 @@ nlohmann::json deliveredAnchoredShare(const std::vector<hipdnn_corpus_gen::PoolE
 /// Why no draw of @p tally's archetype was admitted. Each refused point kept is classed: a
 /// graph that does not build, one over the --max-bytes ceiling, or one the engine or a --keep
 /// clause declined. Each class present is counted, with an example, since one point does not
-/// tell a size ceiling from an engine that declines the archetype's other sizes too.
+/// tell a size ceiling from an engine that declines the archetype's other sizes too. With
+/// @p kept (a --keep clause narrowed the combinations), an archetype given no points or only
+/// points that break the constraints may simply fit none of the combinations left.
 std::string whyNeverAdmitted(const hipdnn_corpus_gen::ArchetypeTally& tally,
                              const hipdnn_corpus_gen::OperationMetadata& metadata,
-                             int64_t maxBytes)
+                             int64_t maxBytes,
+                             bool kept)
 {
+    const std::string keepNote
+        = kept ? " (--keep may have left out every combination it fits)" : "";
     if(tally.drawn == 0)
     {
-        return tally.repeated > 0 ? "every draw repeated a point its combination had already judged"
-                                  : "no explored combination it fits was given points";
+        return tally.repeated > 0
+                   ? std::string("every draw repeated a point its combination had already judged")
+                   : "no explored combination it fits was given points" + keepNote;
     }
     const auto constraintRefusals
         = tally.refusedByConstraints > 0
@@ -667,7 +701,7 @@ std::string whyNeverAdmitted(const hipdnn_corpus_gen::ArchetypeTally& tally,
     if(tally.refused.empty())
     {
         // Neither admitted, held nor refused by the oracle: every draw broke a constraint.
-        return "every draw broke a declared constraint";
+        return "every draw broke a declared constraint" + keepNote;
     }
     struct Class
     {
@@ -741,6 +775,144 @@ void weighSweep(hipdnn_corpus_gen::SourcePools& pools,
                  "not at equal shares\n";
 }
 
+/// The focused searches of one operation's regimes short of their quota or floor.
+///
+/// `--focus-queries` (ExplorationRequest::focusQueryLimit) is split evenly over the regimes still
+/// to search, and what one leaves unspent is carried to the next: a NAIVE engine's focus over
+/// every regime ran past 12 hours with each lane bounded but nothing bounding their sum. Each
+/// problem found is handed to @p keep; @p pooledBefore gets each regime's count before its search.
+std::map<std::string, hipdnn_corpus_gen::RegimeSearchResult>
+    searchShortRegimes(const hipdnn_corpus_gen::OperationMetadata& metadata,
+                       const std::string& operation,
+                       const std::map<std::string, int64_t>& quotas,
+                       const std::map<std::string, std::set<std::string>>& byRegime,
+                       bool coverageIsPack,
+                       const ExplorationRequest& exploration,
+                       const std::map<std::string, hipdnn_corpus_gen::RegimeFocus>& focus,
+                       const hipdnn_corpus_gen::ProblemOracle& admits,
+                       const hipdnn_corpus_gen::ProblemOracle& held,
+                       const std::vector<ProblemPoint>& anchors,
+                       std::map<std::string, int64_t>& pooledBefore,
+                       const std::function<void(hipdnn_corpus_gen::PoolEntry)>& keep)
+{
+    const auto pooled = [&byRegime](const std::string& regime) {
+        const auto counted = byRegime.find(regime);
+        return counted == byRegime.end() ? int64_t{0}
+                                         : static_cast<int64_t>(counted->second.size());
+    };
+    const auto focusLimit = exploration.focusQueryLimit;
+    int64_t focusLeft = focusLimit;
+    int64_t regimesLeft = 0;
+    for(const auto& [regime, asked] : quotas)
+    {
+        if(pooled(regime) < asked && !coverageIsPack)
+        {
+            ++regimesLeft;
+        }
+    }
+
+    std::map<std::string, hipdnn_corpus_gen::RegimeSearchResult> focused;
+    for(const auto& [regime, asked] : quotas)
+    {
+        const auto have = pooled(regime);
+        pooledBefore[regime] = have;
+        if(have >= asked || coverageIsPack)
+        {
+            // A pack-coverage engine serves only its pack; searching cannot help.
+            continue;
+        }
+        auto request = exploration;
+        if(focusLimit > 0)
+        {
+            request.focusQueryLimit = focusLeft / regimesLeft;
+        }
+        --regimesLeft;
+        hipdnn_corpus_gen::RegimeSearchResult found;
+        if(focusLimit > 0 && request.focusQueryLimit == 0)
+        {
+            // Too little left to ask the engine once: short, as a spent search is.
+            found.queryLimitReached = true;
+        }
+        else
+        {
+            found = hipdnn_corpus_gen::exploreRegime(
+                metadata, focus.at(regime), request, asked - have, admits, held, anchors);
+        }
+        focusLeft -= found.queries;
+        size_t draw = 0;
+        for(const auto& point : found.problems)
+        {
+            hipdnn_corpus_gen::PoolEntry entry;
+            entry.point = point;
+            entry.source = "sweep";
+            entry.origin = operation;
+            entry.origin += " focus ";
+            entry.origin += regime;
+            entry.origin += " draw ";
+            entry.origin += std::to_string(draw++);
+            entry.regime = hipdnn_corpus_gen::regimeLabel(metadata, entry.point);
+            entry.owed = true;
+            keep(std::move(entry));
+        }
+        const char* stop = "";
+        if(found.saturated)
+        {
+            stop = ", saturated";
+        }
+        else if(found.queryLimitReached)
+        {
+            stop = ", stopped at its share of --focus-queries";
+        }
+        else if(found.searchCapped)
+        {
+            stop = ", budget limit";
+        }
+        else if(static_cast<int64_t>(found.problems.size()) < asked - have)
+        {
+            stop = ", not reached";
+        }
+        std::cerr << "  focus " << regime << ": " << have << " pooled, " << asked - have
+                  << " wanted, " << found.problems.size() << " found (" << found.inRegime << " of "
+                  << found.proposed << " proposals in the regime, " << found.queries
+                  << " engine queries)" << stop << "\n";
+        focused.emplace(regime, std::move(found));
+    }
+    return focused;
+}
+
+/// The SHORT line of a quota its regime did not fill, saying why when @p search (the regime's
+/// focused search, or null when none ran) stopped at a limit.
+std::string shortQuotaLine(const std::string& operation,
+                           const std::string& regime,
+                           int64_t taken,
+                           int64_t asked,
+                           const hipdnn_corpus_gen::RegimeSearchResult* search)
+{
+    std::string line = operation;
+    line += ' ';
+    line += regime;
+    line += ": ";
+    line += std::to_string(taken);
+    line += " of ";
+    line += std::to_string(asked);
+    if(search != nullptr && search->queryLimitReached)
+    {
+        line += " (focused search spent its share of --focus-queries (";
+        line += std::to_string(search->queries);
+        line += " engine queries); raise --focus-queries)";
+    }
+    else if(search != nullptr && search->searchCapped)
+    {
+        line += " (focused search stopped at its budget limit while still finding points; "
+                "raise --budget)";
+    }
+    else
+    {
+        line += " (not reached)";
+    }
+    return line;
+}
+
 /// One line per operation searched against an engine: its queries, and their cost per query.
 void printQueryTiming(const std::string& operation,
                       const hipdnn_corpus_gen::OracleTiming& timing,
@@ -796,7 +968,8 @@ nlohmann::json reportSearchAccount(const hipdnn_corpus_gen::ProblemCorpus& corpu
 /// source already holds is in the corpus under that source.
 void warnNeverAdmitted(const hipdnn_corpus_gen::ProblemCorpus& corpus,
                        const hipdnn_corpus_gen::OperationMetadata& metadata,
-                       int64_t maxBytes)
+                       int64_t maxBytes,
+                       bool kept)
 {
     if(metadata.mixture.isExplorationOnly())
     {
@@ -807,18 +980,21 @@ void warnNeverAdmitted(const hipdnn_corpus_gen::ProblemCorpus& corpus,
         if(tally.admitted == 0 && tally.held == 0)
         {
             std::cerr << "\n  WARNING: archetype " << tally.name << " was never admitted ("
-                      << tally.drawn << " drawn): " << whyNeverAdmitted(tally, metadata, maxBytes);
+                      << tally.drawn
+                      << " drawn): " << whyNeverAdmitted(tally, metadata, maxBytes, kept);
         }
     }
 }
 
 /// What the exploration of @p corpus reached, on stderr: the distinct feasible points and the
 /// cells the corpus spreads them over, the declared constraints' verdicts where they refused
-/// any or admitted none, what a bound left unexplored, and the archetypes never admitted.
+/// any or admitted none, what a bound left unexplored, and the archetypes never admitted
+/// (@p kept: a --keep clause narrowed the combinations).
 void reportExploration(const hipdnn_corpus_gen::ProblemCorpus& corpus,
                        const hipdnn_corpus_gen::OperationMetadata& metadata,
                        bool searched,
-                       int64_t maxBytes)
+                       int64_t maxBytes,
+                       bool kept)
 {
     for(const auto& combination : corpus.combinations)
     {
@@ -839,7 +1015,7 @@ void reportExploration(const hipdnn_corpus_gen::ProblemCorpus& corpus,
     {
         std::cerr << "\n  " << skipped;
     }
-    warnNeverAdmitted(corpus, metadata, maxBytes);
+    warnNeverAdmitted(corpus, metadata, maxBytes, kept);
 }
 
 /// One graph of each admitted archetype is kept through the cut, as the served edges are: an
@@ -1682,7 +1858,8 @@ int runGenerator(const std::vector<std::string>& args)
             std::cerr << " (" << result.buildFailures
                       << " failed to build: " << result.firstBuildError << ")";
         }
-        reportExploration(result.corpus, metadata, searched, options.maxBytes);
+        reportExploration(
+            result.corpus, metadata, searched, options.maxBytes, !options.keep.empty());
         // Sweep shortfalls are reported only if the corpus ends up short after selection.
         for(const auto& reason : result.corpus.shortfall)
         {
@@ -1727,7 +1904,9 @@ int runGenerator(const std::vector<std::string>& args)
         const auto quotas = quotasFor.find(result.operation);
         std::map<std::string, hipdnn_corpus_gen::RegimeSearchResult> focused;
         std::map<std::string, int64_t> pooledBefore;
-        if(quotas != quotasFor.end())
+        // A --regime-floor creates an empty quota map for an operation whose declaration spells
+        // no regime, and such an operation has no focus to search with.
+        if(quotas != quotasFor.end() && !quotas->second.empty())
         {
             std::vector<ProblemPoint> anchors;
             std::map<std::string, std::set<std::string>> byRegime;
@@ -1752,58 +1931,25 @@ int runGenerator(const std::vector<std::string>& args)
                 return everything.count(hipdnn_corpus_gen::detail::describe(point)) > 0
                        || excludedPoint(result.operation, point);
             };
-            for(const auto& [regime, asked] : quotas->second)
-            {
-                const auto have = static_cast<int64_t>(byRegime[regime].size());
-                pooledBefore[regime] = have;
-                if(have >= asked || coverageIsPack)
-                {
-                    // A pack-coverage engine serves only its pack; searching cannot help.
-                    continue;
-                }
-                auto found
-                    = hipdnn_corpus_gen::exploreRegime(metadata,
-                                                       focusFor.at(result.operation).at(regime),
-                                                       options.exploration,
-                                                       asked - have,
-                                                       admits,
-                                                       alreadyHave,
-                                                       anchors);
-                size_t draw = 0;
-                for(const auto& point : found.problems)
-                {
-                    hipdnn_corpus_gen::PoolEntry entry;
-                    entry.point = point;
-                    entry.source = "sweep";
-                    entry.origin
-                        = result.operation + " focus " + regime + " draw " + std::to_string(draw++);
-                    entry.regime = hipdnn_corpus_gen::regimeLabel(metadata, entry.point);
-                    entry.owed = true;
+            focused = searchShortRegimes(
+                metadata,
+                result.operation,
+                quotas->second,
+                byRegime,
+                coverageIsPack,
+                options.exploration,
+                focusFor.at(result.operation),
+                admits,
+                alreadyHave,
+                anchors,
+                pooledBefore,
+                [&](hipdnn_corpus_gen::PoolEntry entry) {
                     if(admit(entry, true))
                     {
                         everything.insert(hipdnn_corpus_gen::detail::describe(entry.point));
                         pools["sweep"].push_back(std::move(entry));
                     }
-                }
-                const char* stop = "";
-                if(found.saturated)
-                {
-                    stop = ", saturated";
-                }
-                else if(found.searchCapped)
-                {
-                    stop = ", budget limit";
-                }
-                else if(static_cast<int64_t>(found.problems.size()) < asked - have)
-                {
-                    stop = ", not reached";
-                }
-                std::cerr << "  focus " << regime << ": " << have << " pooled, " << asked - have
-                          << " wanted, " << found.problems.size() << " found (" << found.inRegime
-                          << " of " << found.proposed << " proposals in the regime)" << stop
-                          << "\n";
-                focused.emplace(regime, std::move(found));
-            }
+                });
         }
 
         // The served edges, reported always and taken first with --include-extremes.
@@ -1935,16 +2081,16 @@ int runGenerator(const std::vector<std::string>& args)
                 {"excluded_by_constraints",
                  focusSearched && search->second.inRegime > 0 && search->second.admissible == 0},
                 {"saturated", saturated},
-                {"search_capped", focusSearched && search->second.searchCapped}};
+                {"search_capped", focusSearched && search->second.searchCapped},
+                {"focus_queries", focusSearched ? search->second.queries : 0},
+                {"focus_query_limit_reached", focusSearched && search->second.queryLimitReached}};
             if(outcome.taken < outcome.asked && !saturated && !floor)
             {
-                quotaShort.push_back(result.operation + " " + regime + ": "
-                                     + std::to_string(outcome.taken) + " of "
-                                     + std::to_string(outcome.asked)
-                                     + (focusSearched && search->second.searchCapped
-                                            ? " (focused search stopped at its budget limit while "
-                                              "still finding points; raise --budget)"
-                                            : " (not reached)"));
+                quotaShort.push_back(shortQuotaLine(result.operation,
+                                                    regime,
+                                                    outcome.taken,
+                                                    outcome.asked,
+                                                    focusSearched ? &search->second : nullptr));
             }
         }
 
@@ -2048,6 +2194,7 @@ int runGenerator(const std::vector<std::string>& args)
         // Written even when empty, so the run's inputs are still recorded.
         hipdnn_corpus_gen::ManifestContext manifest;
         manifest.seed = options.exploration.seed;
+        manifest.toolVersion = HIPDNN_FRONTEND_VERSION_STRING;
         // What was asked for; never filled, so the gap to the row count is the shortfall.
         manifest.requested = requested;
         manifest.allocation = allocationTotals;

@@ -57,6 +57,34 @@ OperationMetadata twoDimsAndADtype()
 
 const ProblemOracle ACCEPT_EVERYTHING = [](const ProblemPoint&) { return true; };
 
+/// Each value of @p axis holds at least half its due share of @p sampled: the share it has of
+/// @p liveCombinations, the combinations that can hold a problem. A stride through the product
+/// ties some digits of the index together and starves a value its constraints tie to one value
+/// of another axis.
+void expectEveryValueAtHalfItsDueShare(const std::vector<ProblemPoint>& liveCombinations,
+                                       const std::vector<ProblemPoint>& sampled,
+                                       const std::string& axis,
+                                       const std::string& context)
+{
+    std::map<std::string, double> live;
+    for(const auto& combination : liveCombinations)
+    {
+        live[std::get<std::string>(combination.at(axis))] += 1.0;
+    }
+    std::map<std::string, double> held;
+    for(const auto& combination : sampled)
+    {
+        held[std::get<std::string>(combination.at(axis))] += 1.0;
+    }
+    for(const auto& [value, count] : live)
+    {
+        const auto due = count / static_cast<double>(liveCombinations.size())
+                         * static_cast<double>(sampled.size());
+        EXPECT_GE(held[value], due / 2.0) << context << " " << axis << "=" << value << ": "
+                                          << held[value] << " of " << due << " due";
+    }
+}
+
 } // namespace
 
 TEST(TestProblemSpace, EnumeratesEveryDeclaredDtypeRatherThanPickingOne)
@@ -1327,28 +1355,12 @@ TEST(TestProblemSpace, EveryShippedSdpaCombinationIsExploredAndNoDeclaredValueIs
         // A stride through the product ties some digits together: sdpa_fwd's 23040 at a stride
         // of 14239 held 1 scale_unset combination where 56 were due, scale_unset's one scale
         // being a value of the digit the stride had tied to its own.
-        std::map<std::string, double> liveForms;
-        double liveTotal = 0.0;
-        for(const auto& combination : all)
-        {
-            if(!detail::excludedByCategoricals(metadata, combination))
-            {
-                liveForms[std::get<std::string>(combination.at("form"))] += 1.0;
-                liveTotal += 1.0;
-            }
-        }
-        std::map<std::string, double> sampledForms;
-        for(const auto& combination : sampled)
-        {
-            sampledForms[std::get<std::string>(combination.at("form"))] += 1.0;
-        }
-        for(const auto& [form, held] : liveForms)
-        {
-            const auto due = held / liveTotal * static_cast<double>(sampled.size());
-            EXPECT_GE(sampledForms[form], due / 2.0)
-                << operation << " " << form << ": " << sampledForms[form] << " of " << due
-                << " due";
-        }
+        std::vector<ProblemPoint> live;
+        std::copy_if(
+            all.begin(), all.end(), std::back_inserter(live), [&](const ProblemPoint& combination) {
+                return !detail::excludedByCategoricals(metadata, combination);
+            });
+        expectEveryValueAtHalfItsDueShare(live, sampled, "form", operation);
         for(const auto& parameter : metadata.parameters)
         {
             for(const auto& value : parameter.enumerable())
@@ -1360,6 +1372,49 @@ TEST(TestProblemSpace, EveryShippedSdpaCombinationIsExploredAndNoDeclaredValueIs
                     << operation << " dropped " << parameter.name;
             }
         }
+    }
+}
+
+TEST(TestProblemSpace, TheSampleKeepsAFormTiedToOneValueOfAnotherAxisAtItsShare)
+{
+    // The shape a stride through the product starves: form d0 admits one value of the axis a,
+    // so its combinations are those where two digits of the index hold one value each. The
+    // golden-ratio stride coprime to these 3136 (1941) ties d's digit to a's and held 1 d0
+    // combination of the 24 due, as it held 1 scale_unset of the 56 due in sdpa_fwd's 23040.
+    // The shipped declarations no longer have such a product, so this one pins the sampler:
+    // every value of d keeps half its due share at every seed.
+    const auto metadata = metadataFor(R"({
+      "schema_version": "1.0",
+      "operation": "toy_tied_form",
+      "parameters": {
+        "a": { "type": "enum", "values": ["a0", "a1", "a2", "a3", "a4", "a5", "a6"] },
+        "b": { "type": "enum", "values": ["b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7"] },
+        "c": { "type": "enum", "values": ["c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7"] },
+        "d": { "type": "enum", "values": ["d0", "d1", "d2", "d3", "d4", "d5", "d6"] }
+      },
+      "stratification_axis": "working_set",
+      "regimes": {},
+      "graph_builder": { "function": "b", "source": "x.hpp", "arguments": [] }
+    })");
+    const auto live = [](const ProblemPoint& combination) {
+        return std::get<std::string>(combination.at("d")) != "d0"
+               || std::get<std::string>(combination.at("a")) == "a0";
+    };
+
+    size_t total = 0;
+    const auto all = detail::categoricalCombinations(metadata.parameters, 0, 0, total);
+    ASSERT_EQ(total, 3136U);
+    std::vector<ProblemPoint> liveCombinations;
+    std::copy_if(all.begin(), all.end(), std::back_inserter(liveCombinations), live);
+
+    for(const uint64_t seed : {uint64_t{0}, uint64_t{1}, uint64_t{2}, uint64_t{3}})
+    {
+        size_t sampledTotal = 0;
+        const auto sampled = detail::categoricalCombinations(
+            metadata.parameters, ExplorationRequest{}.maxCombinations, seed, sampledTotal, live);
+        ASSERT_EQ(sampled.size(), ExplorationRequest{}.maxCombinations) << "seed " << seed;
+        expectEveryValueAtHalfItsDueShare(
+            liveCombinations, sampled, "d", "seed " + std::to_string(seed));
     }
 }
 
@@ -1398,17 +1453,9 @@ TEST(TestProblemSpace, TheSampledCombinationsAreTheSeedsOwn)
             return !detail::excludedByCategoricals(metadata, combination);
         };
         size_t total = 0;
-        std::map<std::string, double> liveForms;
-        double liveTotal = 0.0;
-        for(const auto& combination :
-            detail::categoricalCombinations(metadata.parameters, 0, 0, total))
-        {
-            if(live(combination))
-            {
-                liveForms[std::get<std::string>(combination.at("form"))] += 1.0;
-                liveTotal += 1.0;
-            }
-        }
+        const auto all = detail::categoricalCombinations(metadata.parameters, 0, 0, total);
+        std::vector<ProblemPoint> liveCombinations;
+        std::copy_if(all.begin(), all.end(), std::back_inserter(liveCombinations), live);
 
         const auto sample = [&](uint64_t seed) {
             size_t sampledTotal = 0;
@@ -1418,19 +1465,13 @@ TEST(TestProblemSpace, TheSampledCombinationsAreTheSeedsOwn)
                                                   seed,
                                                   sampledTotal,
                                                   live);
-            std::map<std::string, double> forms;
             std::set<std::string> described;
             for(const auto& combination : sampled)
             {
-                forms[std::get<std::string>(combination.at("form"))] += 1.0;
                 described.insert(detail::describe(combination));
             }
-            for(const auto& [form, held] : liveForms)
-            {
-                const auto due = held / liveTotal * static_cast<double>(sampled.size());
-                EXPECT_GE(forms[form], due / 2.0) << operation << " seed " << seed << " " << form
-                                                  << ": " << forms[form] << " of " << due << " due";
-            }
+            expectEveryValueAtHalfItsDueShare(
+                liveCombinations, sampled, "form", operation + " seed " + std::to_string(seed));
             return described;
         };
 

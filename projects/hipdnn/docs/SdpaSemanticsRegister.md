@@ -531,7 +531,7 @@ batch when `seq_len_q/kv` are set).
 
 ### SEM-029: Backward determinism and `max_total_seq_len`
 
-- **Status:** Aligned (store); Diverges (S_max check, below); Extension (per-engine determinism claims).
+- **Status:** Aligned (store and the ragged check); Extension (per-engine determinism claims).
 - **cuDNN:** `set_deterministic_algorithm(bool)` and `set_max_total_seq_len_q/kv(int64_t)` are plain stores
   (cudnn-frontend v1.24.0 `graph_properties.h:2387-2394, 2475-2477`). `max_total_seq_len_q/kv` with no ragged
   offset on Q, K, V or O fails with `GRAPH_NOT_SUPPORTED` "only supported with packed layout"; one check covers
@@ -550,34 +550,16 @@ batch when `seq_len_q/kv` are set).
   `max(offset[b] + len[b])` over the batch (cudnn-frontend `docs/operations/Attention.md:761-781`). It is
   serialized so that an engine can read it to size buffers and set its sequence-length arguments. No in-tree
   engine reads it yet: the ASM SDPA engine declines grouped (ragged) backward graphs, and its grouped backward
-  (ALMIOPEN-3364) is the intended reader. Engines that do not need it ignore it. Divergence from cuDNN, which checks only
-  raggedness: `validate()` fails with `INVALID_VALUE` when `max_total_seq_len_q` is below Q's S_max (`dims[2]`) or
-  `max_total_seq_len_kv` is below K's S_max; equal to S_max is valid. Pinned by
-  `TestSdpaBwdNode.PreValidateFailsMaxTotalSeqLenQBelowQSMax`, `PreValidateFailsMaxTotalSeqLenKvBelowKSMax`,
-  `PreValidateSucceedsMaxTotalSeqLenEqualToSMax` and `PreValidateRaggedRuleStillPrecedesTheSMaxCheck`.
+  (ALMIOPEN-3364) is the intended reader. Engines that do not need it ignore it. As in cuDNN, `validate()` checks only
+  raggedness: neither value is compared with Q's or K's `dims[2]`, which may be a padded or bucketed bound above the
+  packed token count. `TestSdpaBwdNode.PreValidateSucceedsMaxTotalSeqLenBelowDims` pins it.
 - **Determinism claims:** a request reaches every engine; an engine that cannot guarantee run-to-run bitwise
   equality declines it. The ASM backward engine declines (dQ accumulates with atomics). The CPU and GPU
   references serve it (sequential or fixed-order, one writer per output). The cache key separates graphs that
   differ in `is_deterministic_algorithm` or in either `max_total_seq_len`. An out-of-tree plugin that does not read the field
   ignores it.
 - **Silent reset:** cuDNN resets the value on some backends and head dims; hipDNN does not.
-- **Contract:** cuDNN for storage and the ragged check, plus the S_max check above. Determinism is per graph through `is_deterministic_algorithm`.
-
-### SEM-030: Philox seed and offset operands
-
-- **Status:** Aligned (INT32 or INT64, host or device); Diverges (shape, below).
-- **cuDNN:** the documentation table lists seed and offset as INT32 or INT64, shape `(1,1,1,1)`, CPU or GPU
-  (cudnn-frontend `docs/operations/Attention.md`, "Philox RNG Dropout" rows, main branch). The frontend enforces
-  none of it, and its own host scalar constructor gives dims `{1}` (`graph_properties.h:149-153`, v1.24.0).
-- **hipDNN:** forward and backward `validate()` check each present seed and offset: data type INT32 or INT64
-  explicitly (an unset type resolves to the graph I/O type and fails), every dim 1, rank 1 to 4. Both
-  pass-by-value and device tensors are accepted; placement is not checked. Behavior change in the forward: a
-  forward graph whose seed or offset has another data type (including an unset type that resolves to a floating
-  I/O type), more than one element, or a rank outside 1 to 4 now fails `validate()` with `INVALID_VALUE`
-  (`TestSdpaFwdNode.PreValidateSeedOffsetShapeAndType`).
-- **Contract:** cuDNN's documented types and placement. The shape rule is relaxed from `(1,1,1,1)` to "all dims 1,
-  rank 1 to 4" because `TensorAttributes::set_value` and cuDNN's scalar constructor produce rank 1. Listed in
-  `KNOWN_DIVERGENCES.md`.
+- **Contract:** cuDNN for storage and the ragged check. Determinism is per graph through `is_deterministic_algorithm`.
 
 ## Process
 

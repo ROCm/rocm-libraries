@@ -5,7 +5,7 @@
 > It links the RFC's sections directly; the [test-plans index](README.md) lists the plans. The generator
 > is the source of truth for counts and budgets: `generate_sdpa_bwd_bundles.py --bundle-dir
 > dnn-providers/integration-tests/integration-test-bundles --dry-run --report`
-> declares 5,081 cases, 4,964 written (quick 57, PR 1,204, nightly 945, full 2,758; 4,456 of them from the Hugging Face census, §3.6) and 117 gated. The engine defects DEF-01 to DEF-08
+> declares 5,085 cases, 4,968 written (quick 57, PR 1,205, nightly 945, full 2,761; 4,456 of them from the Hugging Face census, §3.6) and 117 gated. The engine defects DEF-01 to DEF-08
 > (§4.2) are tracked under ALMIOPEN-3035: DEF-01 is ALMIOPEN-3036, DEF-02 ALMIOPEN-3037,
 > DEF-03 ALMIOPEN-3046, DEF-04 ALMIOPEN-3039, DEF-05 and DEF-08 ALMIOPEN-3038, DEF-06
 > ALMIOPEN-3043 and DEF-07 ALMIOPEN-3044.
@@ -129,7 +129,7 @@ round once (SEM-012); the API sets no accumulation rule. Sources: `SdpaBwdNode.h
 | Scale | `scale_tensor_uid` | in, optional | one element | FLOAT | one element, pass-by-value, not with `attn_scale_value` (R11, R12) |
 | seq_len_q, seq_len_kv | `seq_len_*_tensor_uid` | in, optional | [B,1,1,1] | INT32 | checked only with `padding_mask` (R10) |
 | Dropout mask | `dropout_mask_tensor_uid` | in, optional | [{B,1},{Hq,1},Sq,Skv] | FP16, BF16 (references: FLOAT) | rank 4, dims (R9) |
-| Seed, Offset; dropout scale, scale_inv | `seed`, `offset`, `dropout_scale(_inv)_tensor_uid` | in, optional | seed, offset: every dim 1; scales: one element | INT32 or INT64; FLOAT | seed and offset: dtype and dims (SEM-030) |
+| Seed, Offset; dropout scale, scale_inv | `seed`, `offset`, `dropout_scale(_inv)_tensor_uid` | in, optional | one element | INT32 or INT64; FLOAT | none |
 | Ragged offsets | `ragged_offset_tensor_uid` on a primary tensor | in, optional | (B+1,1,1,1) | INT32 | tensor rules only |
 
 Every tensor has a declared `alignment` (default 16). `TensorAttributes::validate()` requires a
@@ -195,7 +195,7 @@ hipDNN's contract is cuDNN's semantics. In order of authority: `Attention.md:360
 | SEM-014 dBias | sum of unscaled dS over broadcast dims | aligned |
 | SEM-015 dropout | explicit mask form; Philox needs `rng_dump` | explicit mask modelled; Philox served only with a backward `rng_dump` |
 | SEM-022 sinks | dSink = −Σ exp(sink − LSE) · D over live rows; sink and dSink FLOAT, or BFLOAT16/HALF equal to Q's data type | modelled in both dtypes |
-| SEM-029 determinism, `max_total_seq_len` | `is_deterministic_algorithm` reaches engines; the totals are the packed token spans, need a ragged tensor and are at least S_max | accepted; totals not read |
+| SEM-029 determinism, `max_total_seq_len` | `is_deterministic_algorithm` reaches engines; the totals are the packed token spans and need a ragged tensor | accepted; totals not read |
 | SEM-021 ALiBi | cuDNN form, TOP_LEFT causal only | aligned |
 
 Open points: dQ, dK and dV at padded positions are expected to be 0 until a SEM entry decides (the
@@ -227,7 +227,7 @@ rejection probe.
 | T11 | dBias | dims and dtype = Bias; sum of the unscaled dS over the broadcast dims (SEM-014); explicit dims; packed and padded row pitch | ready | PR |
 | T12 | Scale tensor | one FLOAT element, compile-time constant or runtime pass-by-value (RFC 0016; the backend applies the plugin API 1.2.0 floor itself, so bundles keep `min_required_engine_api_version` 1.0.0), value 0.5 (neither 1.0 nor 1/√Dqk); a device-memory scale is illegal (R12); exclusive with `attn_scale_value` (R11) | ready | Q |
 | T13 | seq_len_q, seq_len_kv | INT32 [B,1,1,1], per-batch values (G13); both required with `padding_mask` (R10) | HG4 | PR (rejection probe); gated → PR |
-| T14 | Seed, Offset | one INT32 or INT64 element, every dim 1, host or device (Philox dropout, SEM-030) | none: no engine writes a backward `rng_dump`; the references apply one when given | — |
+| T14 | Seed, Offset | one INT32 or INT64 element, every dim 1, host or device (Philox dropout) | none: no engine writes a backward `rng_dump`; the references apply one when given | — |
 | T15, T16 | Dropout mask, scale, scale_inv | mask [{B,1},{Hq,1},Sq,Skv] (R9) with values {0,1} (the references need FLOAT); s = 1/(1−p) with scale_inv = 1−p; scale_inv absent; scale_inv without a mask is U | HG4 | PR (rejection probe); gated → PR |
 | T17 | Ragged offsets | INT32 (B+1,1,1,1) on each ragged tensor; multiplier ≥ 1; THD packing (G14) | HG20 | gated → N |
 | T18 | Layout family (innermost stride 1) | packed BHSD; packed BSHD (every corpus graph); sequence stride D + 8; interleaved QKV (BS3HD); each tensor on its own (B,H,S) permutation; random 0–8 element gaps per axis; B = H = 1 (BHSD equals BSHD) | ready | Q |
@@ -387,7 +387,7 @@ of IVP3 (explicit gradient dims); the rest is to file.
 | IVP5 | rank-4 bias: dim 0 ∈ {B,1}, dim 1 ∈ {Hq,1} | PRB-U05 |
 | IVP6 | not `causal_mask` with `causal_mask_bottom_right` | PRB-M01, PRB-M01n |
 | IVP7 | 0 ≤ p < 1; p > 0 needs seed and offset; p not with a mask | PRB-R02, PRB-R02f |
-| IVP8 | dropout scale and scale_inv have one element; seed and offset are INT32 or INT64 with every dim 1 (SEM-030); scale_inv needs a mask | PRB-R05 |
+| IVP8 | dropout scale, scale_inv, seed, offset have one element; scale_inv needs a mask | PRB-R05 |
 | IVP9 | seq_len tensors both or neither, INT32 [B,1,1,1] whenever present | PRB-U09 |
 | IVP10 | `alibi_mask` needs R_eff = 0 and TOP_LEFT | PRB-M05, PRB-M06 |
 | IVP11 | IO dtypes ∈ {HALF, BFLOAT16, FLOAT} | PRB-U11 |
@@ -747,17 +747,20 @@ probe) and PRB-G01 (Sq = Skv = 1). A third, PRB-R01 (p = 0), also
 runs at quick: both references model p = 0 as no dropout (SEM-015), so an accepting engine is
 checked against them.
 
+The attention-sink probes SK01 to SK04 (T25, T26) sit at PR, with the golden sink bundles of
+`standard/SdpaBackward/Golden/Sink`: each is a graph or golden-data case, and quick is paid for in every run of every tier.
+
 Cases generated (own level / cumulative):
 
 | Level | `Default` | Other topologies | Own | Cumulative | Claim | Probe | Regression | Distinct geometries |
 |---|---|---|---|---|---|---|---|---|
 | quick | 54 | 3 | **57** | 57 | 38 | 3 | 16 | 21 |
-| PR | 1,182 | 22 | **1,204** | 1,261 | 162 | 1,039 | 3 | 839 |
-| nightly | 898 | 47 | **945** | 2,206 | 161 | 784 | 0 | 479 |
-| full | 2,681 | 77 | **2,758** | 4,964 | 247 | 2,511 | 0 | 1,396 |
+| PR | 1,179 | 26 | **1,205** | 1,262 | 162 | 1,040 | 3 | 839 |
+| nightly | 898 | 47 | **945** | 2,207 | 161 | 784 | 0 | 479 |
+| full | 2,684 | 77 | **2,761** | 4,968 | 247 | 2,514 | 0 | 1,396 |
 
-Probes include the rejection probes (1, 16, 3, 1). By size class: quick S 31, H 26; PR S 38, M 1,054,
-H 112; nightly S 125, L 36, M 751, H 33; full S 54, M 2,693, H 4, X 7 (M includes the HF cases).
+Probes include the rejection probes (1, 16, 3, 1). By size class: quick S 31, H 26; PR S 42, M 1,051,
+H 112; nightly S 125, L 36, M 751, H 33; full S 54, M 2,696, H 4, X 7 (M includes the HF cases).
 2,476 distinct geometries in all.
 `--report` prints these counts; the measured run (§4.5) fixes them.
 

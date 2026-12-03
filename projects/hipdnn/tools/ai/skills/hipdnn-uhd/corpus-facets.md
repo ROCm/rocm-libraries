@@ -125,16 +125,16 @@ four times the engine queries of the declaration without the SDPA facets (1.03 m
 operation, and `--per-combination 150` for `sdpa_fwd` ([generate.md](generate.md), step 3).
 
 Without `--count` the forms come out in proportion to the combinations that can hold them
-(seed 0): `sdpa_bwd` 620-760 each of `plain`, `dropout`, `padded`, `bias`, `dbias`, `sink`
-and `dsink`, 400 of `ragged`, 354 of `scale_unset`, 295 of `scale_tensor` and 224 of `alibi`;
-`sdpa_fwd` 437-645 each of `plain`, `dropout`, `padded`, `bias` and `sink`, 324 of
-`scale_unset`, 214 of `scale_tensor`, 193 of `alibi`, 174 of `ragged` and 121 of `paged`. The
+(seed 0): `sdpa_bwd` 621-760 each of `plain`, `dropout`, `padded`, `bias`, `dbias`, `sink`
+and `dsink`, 399 of `ragged`, 353 of `scale_unset`, 295 of `scale_tensor` and 224 of `alibi`;
+`sdpa_fwd` 436-648 each of `plain`, `dropout`, `padded`, `bias` and `sink`, 324 of
+`scale_unset`, 213 of `scale_tensor`, 192 of `alibi`, 174 of `ragged` and 122 of `paged`. The
 forms with fewer are declared with one scale (`inv_sqrt_d`), with fewer layouts (`ragged`:
 two, `paged`: `bshd` only) or with one mask (`alibi`: causal, top-left), so fewer combinations
 can hold a problem. With `--count` the cut takes each form evenly, as far as the first pass
 holds it: `sdpa_fwd` at `--count 2000 --per-combination 150` comes out at about a tenth each
-(176-207 rows, `paged` fewest, seed 1), and `sdpa_bwd` at `--count 2000` at 175-195 each but
-`alibi` (130, seed 1). `--form-floor` tops each form up to its count
+(176-207 rows, `paged` fewest, seed 1), and `sdpa_bwd` at `--count 2000` at 175-194 each but
+`alibi` (132, seed 1). `--form-floor` tops each form up to its count
 regardless.
 
 Both SDPA declarations are past the 1024 bound (`sdpa_fwd` 67200 combinations, 37240 of them able
@@ -163,24 +163,53 @@ pack-coverage engine adds its entry there on its branch.
 
 ## 4. Size, identity and exits
 
-- `--count` is the set size per operation; `--count`, `--per-combination`, `--seed` and
-  `--max-bytes` are the set's identity, so changing any of them is a new set and a full
-  re-collection (`--max-bytes` decides which archetypes and points are admitted). The
-  `--model-shapes` and `--kdp-root` inputs steer it too: their shapes join the set and every
-  combination's search starts from them, so other inputs make another sweep.
+- `--count` is the set size per operation; `--count`, `--per-combination`, `--max-bytes` and
+  `--seed` are the set's identity, so changing any of them is a new set and a full
+  re-collection. So is the build: the manifest's `tool_version` names the hipDNN version and
+  commit corpus_gen was built at, and a build with another sampler or search makes another set
+  at the same flags. The `--model-shapes` and `--kdp-root` inputs steer it too: their shapes
+  join the set and every combination's search starts from them, so other inputs make another
+  sweep.
 - Each set's evaluation slice ([data.md](data.md)) is held out of training through
   `uhd_gen generate --eval-benchmarks`; a closed shape set uses `--recall` instead.
+- Every declaration labels its regimes (`regime_label`, the manifest's `regime` column), so
+  coverage, the evaluation slice, sizing and growth read and aim per regime: SDPA by phase,
+  context and grouping; convolutions by kernel (`pointwise`, `patch` where the stride equals the
+  filter, `small` up to 3, `large`), grouping (`depthwise`, `grouped`, `dense`) and rank
+  (`2d`, `3d`), as `small_depthwise_2d`; the matmuls by shape (`skinny` with M or N of 16 or
+  less, `deep_k` with K four times the larger or more, `regular`); the layer and RMS norms by
+  rows (`few`, 64 or fewer) and width (`narrow` to 512, `wide` from 8192, `mid`); batchnorm by
+  rank and plane (`small`, 196 points or fewer); pooling by rank and window (`global`,
+  `local`); pointwise by size; reductions by rows and columns. An unlabelled corpus is one
+  regime, which sizing skips and a floor cannot spread.
 - `--regime-quota` / `--regime-quotas` ask at least n problems in a named regime (a sizing's
   quotas use these); `--regime-floor n` asks n in every regime the operation declares and
   reports a regime the engine does not serve as short, without failing. A regime is reported
   `saturated` only when the search proved it holds no more problems; a focused search that stops
   without that proof reports the regime `not reached`, and a quota left short then exits 3.
-- `--anchor-scaling` keeps the declared archetype/neighbourhood mixture at a large `--count`;
-  without it the anchored share falls as exploration fills the set. It changes the set, so it
-  is part of the set's identity like `--count` and `--seed`. `manifest.json`'s
-  `reports.anchored_share.<operation>` (`anchored`, `delivered`, `share`, `anchor_scaling`) gives
-  the share of the sweep's graphs delivered after the cut to `--count` that come from the
-  archetypes and their neighbourhoods, with or without it.
+- `--focus-queries n` (default 1000000; 0 is unlimited) bounds the engine queries an
+  operation's focused searches (quotas and floors) spend together, split evenly over the
+  regimes still to search, what one leaves unspent carried to the next. At 2-4 ms a query the
+  default is about 35-70 minutes; each lane was bounded but not their sum, and a NAIVE conv
+  engine's floors ran past 12 hours. A regime it stops is reported short, with
+  `focus_queries` and `focus_query_limit_reached` in `reports.regime_quota.<operation>.<regime>`;
+  a quota left short exits 3 as any other does.
+- Convolution exploration proposes filters up to 11 (11 deep), strides up to 4, dilations up to
+  8, padding up to "same", and a stride no longer than the dilated filter's extent except on an
+  axis the filter is one tap wide. These take in the UHD pipeline's `conv-geometry` limits (v1,
+  and v2's filter cap of 32, which 11 is inside), so the declarations are their one definition.
+  Larger real layers -- RepLKNet's 31x31 depthwise, the 14x14 and 16x16 patch projections,
+  wav2vec 2.0's stride-5 stem, DeepLab's atrous rates 12 and 18, the Conformer's 31-wide
+  convolution -- come from archetypes only. A 1-D layer (Conformer, wav2vec 2.0, Whisper) is an
+  archetype one row high. Convolution `dtype` is `fp32`, `fp16` and `bf16`: no convolution
+  engine serves fp8 or int8.
+- Anchor scaling, the default, keeps the declared archetype/neighbourhood mixture at a large
+  `--count`; `--no-anchor-scaling` fixes the quotas at the first pass's, and the anchored share
+  then falls as exploration fills the set (`matmul` at `--count 2000`: 0.24 against 0.73, its
+  median K 268 against 2048). It changes the set, so it is part of the set's identity like
+  `--count` and `--seed`. `manifest.json`'s `reports.anchored_share.<operation>` (`anchored`,
+  `delivered`, `share`, `anchor_scaling`) gives the share of the sweep's graphs delivered after
+  the cut to `--count` that come from the archetypes and their neighbourhoods, either way.
 - Every archetype is drawn until one of its points is admitted, even where the archetype share
   of a combination's points rounds to none, and the cut to `--count` keeps one graph of each
   admitted archetype (counted against `--count`, as the served edges are). Which archetype a

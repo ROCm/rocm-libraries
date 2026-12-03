@@ -116,6 +116,11 @@ struct ExplorationRequest
     /// to. Hitting it is a search limit, reported as such.
     int64_t budgetGrowthLimit = 64;
 
+    /// Engine queries one focused regime search (exploreRegime) may make; 0 is unlimited. The
+    /// generator hands each regime its share of `--focus-queries`. A search that spends it stops
+    /// short and says so (RegimeSearchResult::queryLimitReached).
+    int64_t focusQueryLimit = 0;
+
     /// Scales the archetype and neighbourhood quotas with @ref corpusTarget instead of fixing
     /// them at the mixture's share of the combination's first-pass count: each combination's
     /// anchored quota is the mixture share of max(its first-pass count, corpusTarget / the
@@ -1768,8 +1773,8 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
         corpus.skippedCombinations.push_back(
             std::to_string(archetypeQuotaZero)
             + " explored combinations drew no archetype: the mixture's archetype share of their "
-              "points rounds to none (ExplorationRequest::anchorScaling, --anchor-scaling, "
-              "scales it toward the corpus target)");
+              "points rounds to none (ExplorationRequest::anchorScaling, on unless "
+              "--no-anchor-scaling, scales it toward the corpus target)");
     }
 
     // Growth toward corpusTarget: the first pass gave each combination a modest fixed target

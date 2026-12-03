@@ -945,6 +945,6 @@ TEST_P(IntegrationGpuSdpaBwdSinkBf16, SinkWithoutDsinkMatchesSinkInclusiveRefere
     runGraphTest({}, {}, /*withSink=*/true);
 }
 
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          IntegrationGpuSdpaBwdSinkBf16,
                          testing::ValuesIn(getSdpaBwdSinkTestCases()));

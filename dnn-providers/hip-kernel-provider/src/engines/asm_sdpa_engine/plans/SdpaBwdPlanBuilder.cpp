@@ -1256,6 +1256,30 @@ static Rejection
                                  + match.refName + " " + toString(refDims) + ")");
     }
 
+    // The kernels never read the sink, but the node's operand must still be well formed: a
+    // device tensor [1, H_q, 1, 1] of FLOAT or Q's data type, the forms the frontend allows.
+    // dQ, dK and dV have head dim >= 64 here, so a sink that passes the dims check cannot
+    // share their UID.
+    if(attrs.sink_token_tensor_uid().has_value())
+    {
+        const TensorAttributes* sinkTensor = nullptr;
+        HIP_KERNEL_RETURN_IF_REJECTED(plan_utils::findRequiredTensor(
+            tensorMap, "sink_token", attrs.sink_token_tensor_uid().value(), sinkTensor));
+        HIP_KERNEL_RETURN_IF_REJECTED(
+            plan_utils::checkDeviceBufferTensor("sink_token", *sinkTensor));
+        const auto* sinkDims = sinkTensor->dims();
+        HIP_KERNEL_REJECT_IF(sinkDims->size() != 4 || sinkDims->Get(0) != 1
+                                 || sinkDims->Get(1) != numHeadsQ || sinkDims->Get(2) != 1
+                                 || sinkDims->Get(3) != 1,
+                             "sink_token tensor must be [1, H_q, 1, 1] (Actual dims: "
+                                 + toString(sinkDims) + ", H_q=" + std::to_string(numHeadsQ) + ")");
+        HIP_KERNEL_REJECT_IF(sinkTensor->data_type() != DataType::FLOAT
+                                 && sinkTensor->data_type() != qTensor->data_type(),
+                             "sink_token tensor dtype must be FLOAT or the Q dtype (Actual type: "
+                                 + std::string(EnumNameDataType(sinkTensor->data_type()))
+                                 + ", Q: " + EnumNameDataType(qTensor->data_type()) + ")");
+    }
+
     // Classify the mask and build the lookup request. Contradictory mask
     // attributes are an invalid-input condition the engine declines rather than
     // dispatches. Mask types NO_MASK (0), TOP_LEFT_CAUSAL (1),

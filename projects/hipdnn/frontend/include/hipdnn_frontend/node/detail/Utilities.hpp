@@ -752,42 +752,6 @@ inline Error validateSdpaSinkTensor(const std::shared_ptr<graph::TensorAttribute
     return {};
 }
 
-// Validates a Philox seed or offset tensor when present: INT32 or INT64 (an unset type
-// resolves to the graph I/O type and fails), exactly one element (every dim 1, rank 1..4).
-// Host (pass-by-value) and device tensors are both accepted.
-inline Error validateSdpaPhiloxOperand(const std::shared_ptr<graph::TensorAttributes>& tensor,
-                                       const std::string& nodeName,
-                                       const std::string& role,
-                                       DataType ioDataType)
-{
-    if(!tensor)
-    {
-        return {};
-    }
-    const auto effective = effectiveTensorDataType(tensor, ioDataType);
-    if(effective != DataType::INT32 && effective != DataType::INT64)
-    {
-        std::string message = nodeName;
-        message += ": ";
-        message += role;
-        message += " must have INT32 or INT64 data type";
-        return {ErrorCode::INVALID_VALUE, std::move(message)};
-    }
-    const auto& dims = tensor->get_dim();
-    const bool singleElement
-        = !dims.empty() && dims.size() <= 4
-          && std::all_of(dims.begin(), dims.end(), [](int64_t dim) { return dim == 1; });
-    if(!singleElement)
-    {
-        std::string message = nodeName;
-        message += ": ";
-        message += role;
-        message += " must be a single element (all dims 1, rank 1 to 4)";
-        return {ErrorCode::INVALID_VALUE, std::move(message)};
-    }
-    return {};
-}
-
 // Rejects an SDPA node whose deprecated causal_mask and causal_mask_bottom_right members are both
 // set (forward and backward share the rule). Each names a different diagonal alignment, so the
 // pair has no single meaning (SdpaSemanticsRegister SEM-002). The error code is the one

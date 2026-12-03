@@ -725,11 +725,11 @@ def quick_variant_items():
 
 
 def sink_items():
-    """Quick: the attention sink and its gradient (T25, T26) on the Sink topology, with
+    """PR: the attention sink and its gradient (T25, T26) on the Sink topology, with
     the sink in FLOAT and in the IO dtype, MHA and GQA. Graph-only cases whose oracle is the
     CPU and GPU references; no in-tree engine serves a sink yet, so they are probes. They
-    are small on purpose: the quick budget (§3) has little room, and Sq, Skv, B and Hq all
-    exceed 1 so dSink's sum over batch and rows and its per-query-head indexing are live.
+    are small on purpose: the PR budget (§3) is shared with the census, and Sq, Skv, B and Hq
+    all exceed 1 so dSink's sum over batch and rows and its per-query-head indexing are live.
     Ragged and dropout are not Sink-topology cases (the Ragged and Philox topologies have
     no sink); the golden generator covers a ragged sink bundle."""
     base = dict(B=2, Hq=2, Hk=2, Hv=2, Sq=16, Skv=24, Dqk=64, Dv=64)
@@ -743,7 +743,7 @@ def sink_items():
     return [
         P.new(
             id=id_,
-            level="quick",
+            level="pr",
             purpose="probe",
             items=["T25", "T26"] + extra,
             dtypes=(dt,),

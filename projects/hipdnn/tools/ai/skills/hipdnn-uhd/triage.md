@@ -58,6 +58,7 @@ there too, it is the kernel.
 | `--output-dir must not exist; generation never overwrites a previous run` | write each run to a new directory |
 | `generate requires a true problem holdout: 0 < --eval-fraction < 1` | pass a fraction in range, `--eval-benchmarks`, or `--recall` for a closed shape set |
 | corpus_gen refuses a pack-coverage engine | pass `--kdp-root` |
+| corpus_gen `focus <regime>: ... stopped at its share of --focus-queries`, or `SHORT of regime quotas` naming `--focus-queries` | the engine serves the regime too rarely for the focused search to fill it within the query limit; accept the shortfall (a floor tolerates it), raise `--focus-queries`, or lower the quota |
 | every graph fails collection, the engine's load error naming a kernel file or archive under `<plugin dir>/arch_content/` | the build staged no kernels for this arch ([data.md](data.md), "Kernel files") |
 | a Python traceback from `uhd_gen` | a tool bug; report it with the command and the checkout's SHA |
 
@@ -71,10 +72,16 @@ when the engine is meant to serve those workloads.
 
 corpus_gen's `WARNING: archetype <name> was never admitted (N drawn): ...` is expected when
 the reason it gives is `--max-bytes`: the archetype's graphs are past the byte limit at every
-declared size (matmul's `gpt3_175b_projection`, `sdpa_bwd`'s `gpt3_175b_prefill` and
-`long_context`, and both SDPA declarations' `video_dit_full_attention` at the default 256 MiB).
-Report it when the reason is the engine declining an archetype it is meant to
-serve.
+declared size (matmul's `gpt3_175b_projection`, `sdpa_bwd`'s `gpt3_175b_prefill`, and both
+SDPA declarations' `video_dit_full_attention` at the default 256 MiB). `sdpa_bwd`'s
+`long_context` has one size under that limit (batch 1, 32 heads, 8 KV heads, 8192 tokens,
+head_dim 64: about 161 MiB in fp16), which only some combinations hold, so whether it is
+admitted depends on the combinations a run draws (`--seed`, `--keep`); its warning is expected
+too. With `--keep`, the reasons `no explored combination it fits was given points` and
+`every draw broke a declared constraint` are expected as well (the run says `--keep` may have
+left them out): the kept combinations can exclude every one the archetype fits, as
+`--keep q.value_head_dim=same` does the MLA archetypes. Report the warning when the reason is
+the engine declining an archetype it is meant to serve.
 
 Some SDPA archetypes anchor graphs no CDNA engine served in the 2026-11-24 OOTB run, so a
 `declined by the engine` warning on them is the coverage gap itself, not a corpus fault:

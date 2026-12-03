@@ -23,6 +23,7 @@
 #   cd <repo-root>/dnn-providers/integration-tests/integration-test-bundles/quick/SdpaBackward
 #   bash generate_golden_data.sh              # Generate all tiers
 #   bash generate_golden_data.sh quick        # Generate quick tier only
+#   bash generate_golden_data.sh standard     # Generate standard tier only (attention sink sweep)
 #   GENERATE_DISCRIMINATING=1 bash generate_golden_data.sh none   # Discriminating bundles only
 #
 # After generating, register the tensor payloads with DVC from the repo root:
@@ -287,7 +288,7 @@ if [[ "$TIER" == "all" || "$TIER" == "quick" ]]; then
     echo ""
 fi
 
-# --- quick tier: attention sink sweep (ALMIOPEN-3184) ---
+# --- standard tier: attention sink sweep (ALMIOPEN-3184) ---
 #
 # Golden/Sink holds the independent PyTorch cases of sink_token and dsink_token: the
 # sink is a softmax column without a V row and dSink = -sum(exp(sink - LSE) * D), pinned
@@ -296,10 +297,10 @@ fi
 # dSink in that dtype). B = 2, Hq = 4 over Hkv = 2 and Sq != Skv make dSink's sum over
 # batch and rows and its per-query-head indexing observable. The template hard-codes
 # attn_scale_value = 1/sqrt(128), so D_qk = 128 and --attn-scale matches.
-if [[ "$TIER" == "all" || "$TIER" == "quick" ]]; then
-    echo "=== Generating quick tier sink sweep cases ==="
+if [[ "$TIER" == "all" || "$TIER" == "standard" ]]; then
+    echo "=== Generating standard tier sink sweep cases ==="
 
-    SINK_DIR="$GOLDEN_ROOT/quick/SdpaBackward/Golden/Sink"
+    SINK_DIR="$GOLDEN_ROOT/standard/SdpaBackward/Golden/Sink"
     SINK_SHAPE=(--q-dims 2 4 48 128 --v-dims 2 2 64 128 --attn-scale "$SCALE_D128")
 
     python3 "$GENERATOR" --write-template "$SINK_DIR" --template-kind dense_sink \
@@ -311,10 +312,10 @@ if [[ "$TIER" == "all" || "$TIER" == "quick" ]]; then
     fi
 
     for DTYPE in bf16 fp16; do
-        generate_sweep_case quick Sink "golden_2_4_48_64_${DTYPE}_sinkfloat" \
+        generate_sweep_case standard Sink "golden_2_4_48_64_${DTYPE}_sinkfloat" \
             --dtype "$DTYPE" --sink float "${SINK_SHAPE[@]}"
 
-        generate_sweep_case quick Sink "golden_2_4_48_64_${DTYPE}_sinkio_causal" \
+        generate_sweep_case standard Sink "golden_2_4_48_64_${DTYPE}_sinkio_causal" \
             --dtype "$DTYPE" --sink io --right-bound 0 \
             --diagonal-alignment bottom_right "${SINK_SHAPE[@]}"
     done
@@ -362,12 +363,12 @@ if [[ "${GENERATE_DISCRIMINATING:-0}" == "1" ]]; then
     # dSink sums over: padding with dead rows (their LSE is the sink, dSink gets 0), ragged
     # operands (dSink stays dense), and dropout (dSink uses the raw rowsum, not the
     # dropout_scale_inv-scaled one).
-    generate_pair quick "$T/padneq_sink_causal_br" Small "${PADNEQ[@]}" \
+    generate_pair standard "$T/padneq_sink_causal_br" Small "${PADNEQ[@]}" \
         --sink float --right-bound 0 --diagonal-alignment bottom_right
-    generate_pair quick "$T/ragged_sink_io" Small \
+    generate_pair standard "$T/ragged_sink_io" Small \
         --q-dims 2 2 32 64 --v-dims 2 2 32 64 --attn-scale 0.125 --dtype bf16 \
         --seq-lens-q 20 32 --seq-lens-kv 25 32 --ragged-sides qkv --sink io
-    generate_pair quick "$T/neq_gqa_dropout_sink_causal_br" Small "${NEQ_GQA[@]}" \
+    generate_pair standard "$T/neq_gqa_dropout_sink_causal_br" Small "${NEQ_GQA[@]}" \
         --sink float --dropout-p 0.2 --right-bound 0 \
         --diagonal-alignment bottom_right --min 0 --max 1
 
