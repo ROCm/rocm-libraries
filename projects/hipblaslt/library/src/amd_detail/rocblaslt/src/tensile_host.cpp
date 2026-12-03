@@ -43,6 +43,7 @@
 #include "candidate_preparation.hpp"
 #include "get_all_search_type_for_test.hpp"
 #include "grouped_predicate_problem.hpp"
+#include "solution_lookup_miss_for_test.hpp"
 #include "rocblaslt_mat_utils.hpp"
 #include "rocblaslt_secure_env.hpp"
 #include "tensile_host.hpp"
@@ -82,6 +83,7 @@
 #include <Tensile/hip/HipUtils.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <complex>
@@ -114,10 +116,6 @@
 #include <hipblaslt_benchmark/candidate_search.hpp>
 
 #define HIPBLASLT_LIB_PATH "/opt/rocm/lib"
-
-#ifdef ENABLE_ROCTX
-#include <roctracer/roctx.h>
-#endif
 
 #define INTERNAL_HIPHOSTMEM_SIZE 32768
 
@@ -284,41 +282,8 @@ RocblasltContractionProblem::RocblasltContractionProblem(hipblasOperation_t     
     , uniform_summation_order(uniform_summation_order)
 {
     if(this->bias_type == HIPBLASLT_DATATYPE_INVALID)
-    {
-        // FIXME: Currently the default bias_type is set to match the yamls' configuration, should add the default type when the yamls are fixed.
-        if(this->compute_type == rocblaslt_compute_i32)
-        {
-            this->bias_type = HIP_R_32I;
-        }
-        else if(this->compute_type == rocblaslt_compute_f32_fast_xf32)
-        {
-            this->bias_type = HIP_R_32F;
-        }
-        else if((this->a_type == HIP_R_8F_E4M3_FNUZ || this->a_type == HIP_R_8F_E5M2_FNUZ)
-                && (this->b_type == HIP_R_8F_E4M3_FNUZ || this->b_type == HIP_R_8F_E5M2_FNUZ))
-        {
-            if(this->d_type == HIP_R_32F || this->d_type == HIP_R_16BF)
-                this->bias_type = HIP_R_16BF;
-            else if(this->d_type == HIP_R_16F)
-                this->bias_type = HIP_R_16F;
-            else //more default cases once support C != D
-                this->bias_type = HIP_R_16F;
-        }
-        else if((this->a_type == HIP_R_8F_E4M3 || this->a_type == HIP_R_8F_E5M2)
-                && (this->b_type == HIP_R_8F_E4M3 || this->b_type == HIP_R_8F_E5M2))
-        {
-            if(this->d_type == HIP_R_32F || this->d_type == HIP_R_16BF)
-                this->bias_type = HIP_R_16BF;
-            else if(this->d_type == HIP_R_16F)
-                this->bias_type = HIP_R_16F;
-            else //more default cases once support C != D
-                this->bias_type = HIP_R_16F;
-        }
-        else
-        {
-            this->bias_type = this->d_type;
-        }
-    }
+        this->bias_type
+            = defaultBiasType(this->a_type, this->b_type, this->d_type, this->compute_type);
 
     if(this->aux_type == HIPBLASLT_DATATYPE_INVALID)
     {
@@ -458,6 +423,8 @@ namespace
             return TensileLite::ActivationType::DRelu;
         case ROCBLASLT_EPILOGUE_SWISH_EXT:
         case ROCBLASLT_EPILOGUE_SWISH_BIAS_EXT:
+        case ROCBLASLT_EPILOGUE_SWISH_AUX_EXT:
+        case ROCBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT:
             return TensileLite::ActivationType::Silu;
         case ROCBLASLT_EPILOGUE_CLAMP_EXT:
         case ROCBLASLT_EPILOGUE_CLAMP_BIAS_EXT:
@@ -504,6 +471,7 @@ namespace
         case ROCBLASLT_EPILOGUE_BGRADA:
         case ROCBLASLT_EPILOGUE_BGRADB:
         case ROCBLASLT_EPILOGUE_SWISH_BIAS_EXT:
+        case ROCBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT:
         case ROCBLASLT_EPILOGUE_CLAMP_BIAS_EXT:
             return true;
             break;
@@ -685,7 +653,10 @@ namespace
         case rocblaslt_compute_f32_fast_bf8f8:
             return rocisa::DataType::Float;
         case rocblaslt_compute_f64:
+        case rocblaslt_compute_f64_emulated_fixedpoint: // native fallback path
             return rocisa::DataType::Double;
+        case rocblaslt_compute_f32_emulated_fixedpoint: // native fallback path
+            return rocisa::DataType::Float;
         case rocblaslt_compute_i32:
             return rocisa::DataType::Int32;
         default:
@@ -749,25 +720,24 @@ namespace
     }
 
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
-    TensileLite::FusedA2A toTensileFusedA2A(RocblasltFusedEpilogueInfo::Mode mode)
+    TensileLite::FusedA2A toTensileFusedA2A(RocblasltFusionInfo::Mode mode)
     {
         switch(mode)
         {
-        case RocblasltFusedEpilogueInfo::Mode::GemmA2A:
+        case RocblasltFusionInfo::Mode::GemmA2A:
             return TensileLite::FusedA2A::GemmA2A;
-        case RocblasltFusedEpilogueInfo::Mode::A2AGemm:
+        case RocblasltFusionInfo::Mode::A2AGemm:
             return TensileLite::FusedA2A::A2AGemm;
-        case RocblasltFusedEpilogueInfo::Mode::Disabled:
+        case RocblasltFusionInfo::Mode::Disabled:
             break;
         }
         return TensileLite::FusedA2A::Disabled;
     }
 
     // An A2AGemm prologue gathers all of K unless the caller set the extent.
-    int64_t fusedA2AExtent(const RocblasltFusedEpilogueInfo&  info,
-                           const RocblasltContractionProblem& prob)
+    int64_t fusedA2AExtent(const RocblasltFusionInfo& info, const RocblasltContractionProblem& prob)
     {
-        if(info.mode == RocblasltFusedEpilogueInfo::Mode::A2AGemm && info.a2aExtent == 0)
+        if(info.mode == RocblasltFusionInfo::Mode::A2AGemm && info.a2aExtent == 0)
             return prob.k;
         return info.a2aExtent;
     }
@@ -775,17 +745,19 @@ namespace
     // Entry j of the kernel's buffer table: for GemmA2A rank j's receive buffer;
     // for A2AGemm rank j's B, except this rank's own entry, which is its gather
     // buffer.
-    std::vector<void*> fusedA2ABufferTable(const RocblasltFusedEpilogueInfo&  info,
-                                           const RocblasltContractionProblem& prob)
+    std::array<void*, HIPBLASLT_DEVICE_COMM_MAX_WORLD>
+        fusedA2ABufferTable(const RocblasltFusionInfo&         info,
+                            const RocblasltContractionProblem& prob)
     {
-        const size_t world = prob.fused_a2a_world;
-        if(info.mode != RocblasltFusedEpilogueInfo::Mode::A2AGemm)
+        const size_t world
+            = std::min<size_t>(prob.fused_a2a_world, HIPBLASLT_DEVICE_COMM_MAX_WORLD);
+        std::array<void*, HIPBLASLT_DEVICE_COMM_MAX_WORLD> table = {};
+        if(info.mode != RocblasltFusionInfo::Mode::A2AGemm)
         {
-            if(info.a2aRecvPtrs == nullptr)
-                return std::vector<void*>(world, nullptr);
-            return std::vector<void*>(info.a2aRecvPtrs, info.a2aRecvPtrs + world);
+            if(info.a2aRecvPtrs != nullptr)
+                std::copy_n(info.a2aRecvPtrs, world, table.begin());
+            return table;
         }
-        std::vector<void*> table(world, nullptr);
         for(size_t j = 0; j < world && j < info.a2aPeerBCount; ++j)
             table[j] = info.a2aPeerBPtrs[j];
         if(prob.fused_a2a_rank < world)
@@ -1204,7 +1176,12 @@ namespace
             switch(mxType)
             {
             case rocisa::DataType::E8:
-                return mxBlock == 32 ? 3 : mxBlock == 16 ? 4 : 0;
+                // 128: hipblaslt_scaling_format::Block_128_UE8M0, numbered as
+                // HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT.
+                return mxBlock == 32    ? 3
+                       : mxBlock == 16  ? 4
+                       : mxBlock == 128 ? HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT
+                                        : 0;
             case rocisa::DataType::Float8:
                 return mxBlock == 32 ? 5 : mxBlock == 16 ? 6 : 0;
             case rocisa::DataType::E5M3:
@@ -2401,6 +2378,10 @@ namespace
             rocblaslt::setHostMXScaleA(
                 tensileProblem, rocisa::DataType::E8, 16, padMXScaleTensorFreeDim);
             break;
+        case RocblasltContractionProblem::ScalingFormat::Block_128_UE8M0:
+            rocblaslt::setHostMXScaleA(
+                tensileProblem, rocisa::DataType::E8, 128, padMXScaleTensorFreeDim);
+            break;
         case RocblasltContractionProblem::ScalingFormat::Block_32_UE4M3:
             rocblaslt::setHostMXScaleA(
                 tensileProblem, rocisa::DataType::Float8, 32, padMXScaleTensorFreeDim);
@@ -2452,6 +2433,10 @@ namespace
             rocblaslt::setHostMXScaleB(
                 tensileProblem, rocisa::DataType::E8, 16, padMXScaleTensorFreeDim);
             break;
+        case RocblasltContractionProblem::ScalingFormat::Block_128_UE8M0:
+            rocblaslt::setHostMXScaleB(
+                tensileProblem, rocisa::DataType::E8, 128, padMXScaleTensorFreeDim);
+            break;
         case RocblasltContractionProblem::ScalingFormat::Block_32_UE4M3:
             rocblaslt::setHostMXScaleB(
                 tensileProblem, rocisa::DataType::Float8, 32, padMXScaleTensorFreeDim);
@@ -2483,7 +2468,7 @@ namespace
         tensileProblem.setScaleD(compute_type);
 
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
-        RocblasltFusedEpilogueInfo fusedInfo;
+        RocblasltFusionInfo fusedInfo;
         if(rocblaslt_resolve_fused_a2a(prob, fusedInfo))
         {
             tensileProblem.setFusedA2A(toTensileFusedA2A(fusedInfo.mode));
@@ -2750,6 +2735,10 @@ namespace
             rocblaslt::setHostMXScaleA(
                 tensileProblem, rocisa::DataType::E8, 16, padMXScaleTensorFreeDim);
             break;
+        case RocblasltContractionProblem::ScalingFormat::Block_128_UE8M0:
+            rocblaslt::setHostMXScaleA(
+                tensileProblem, rocisa::DataType::E8, 128, padMXScaleTensorFreeDim);
+            break;
         case RocblasltContractionProblem::ScalingFormat::Block_32_UE4M3:
             rocblaslt::setHostMXScaleA(
                 tensileProblem, rocisa::DataType::Float8, 32, padMXScaleTensorFreeDim);
@@ -2802,6 +2791,10 @@ namespace
             rocblaslt::setHostMXScaleB(
                 tensileProblem, rocisa::DataType::E8, 16, padMXScaleTensorFreeDim);
             break;
+        case RocblasltContractionProblem::ScalingFormat::Block_128_UE8M0:
+            rocblaslt::setHostMXScaleB(
+                tensileProblem, rocisa::DataType::E8, 128, padMXScaleTensorFreeDim);
+            break;
         case RocblasltContractionProblem::ScalingFormat::Block_32_UE4M3:
             rocblaslt::setHostMXScaleB(
                 tensileProblem, rocisa::DataType::Float8, 32, padMXScaleTensorFreeDim);
@@ -2833,7 +2826,7 @@ namespace
         tensileProblem.setScaleD(compute_type);
 
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
-        RocblasltFusedEpilogueInfo fusedInfo;
+        RocblasltFusionInfo fusedInfo;
         if(rocblaslt_resolve_fused_a2a(prob, fusedInfo))
         {
             tensileProblem.setFusedA2A(toTensileFusedA2A(fusedInfo.mode));
@@ -2925,7 +2918,11 @@ namespace
             return rocisa::DataType::XFloat32;
 
         case rocblaslt_compute_f64:
+        case rocblaslt_compute_f64_emulated_fixedpoint: // native fallback path
             return rocisa::DataType::Double;
+
+        case rocblaslt_compute_f32_emulated_fixedpoint: // native fallback path
+            return rocisa::DataType::Float;
 
         case rocblaslt_compute_i32:
             return rocisa::DataType::Int32;
@@ -3005,7 +3002,8 @@ namespace
             || prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_16_UE8M0
             || prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_32_UE4M3
             || prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_32_UE5M3
-            || prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_16_UE5M3)
+            || prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_16_UE5M3
+            || prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_128_UE8M0)
         {
             inputs.scaleA = nullptr;
             inputs.mxsa   = reinterpret_cast<const void*>(prob.scaleA);
@@ -3034,7 +3032,8 @@ namespace
             || prob.scaleBType == RocblasltContractionProblem::ScalingFormat::Block_16_UE8M0
             || prob.scaleBType == RocblasltContractionProblem::ScalingFormat::Block_32_UE4M3
             || prob.scaleBType == RocblasltContractionProblem::ScalingFormat::Block_32_UE5M3
-            || prob.scaleBType == RocblasltContractionProblem::ScalingFormat::Block_16_UE5M3)
+            || prob.scaleBType == RocblasltContractionProblem::ScalingFormat::Block_16_UE5M3
+            || prob.scaleBType == RocblasltContractionProblem::ScalingFormat::Block_128_UE8M0)
         {
             inputs.scaleB = nullptr;
             inputs.mxsb   = reinterpret_cast<const void*>(prob.scaleB);
@@ -3152,18 +3151,18 @@ namespace
 
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
         // Device-side fused-A2A operands.
-        RocblasltFusedEpilogueInfo fusedInfo;
+        RocblasltFusionInfo fusedInfo;
         if(rocblaslt_resolve_fused_a2a(prob, fusedInfo))
         {
-            const std::vector<void*> buffers = fusedA2ABufferTable(fusedInfo, prob);
-            inputs.fusedA2ACounter           = prob.Synchronizer;
-            inputs.fusedA2APeers  = rocblaslt::buildFusedA2APeerFields(prob.fused_a2a_peer_flag,
+            const auto buffers     = fusedA2ABufferTable(fusedInfo, prob);
+            inputs.fusedA2ACounter = prob.Synchronizer;
+            inputs.fusedA2APeers   = rocblaslt::buildFusedA2APeerFields(prob.fused_a2a_peer_flag,
                                                                       buffers.data(),
                                                                       prob.fused_a2a_world,
                                                                       fusedInfo.commChannel,
                                                                       fusedInfo.a2aSdmaQueues);
-            inputs.fusedA2AMyRank = prob.fused_a2a_rank;
-            inputs.fusedA2ADrain  = rocblaslt::fusedA2ADrainFor(fusedInfo.a2aCompletionMode);
+            inputs.fusedA2AMyRank  = prob.fused_a2a_rank;
+            inputs.fusedA2ADrain   = rocblaslt::fusedA2ADrainFor(fusedInfo.a2aCompletionMode);
         }
 #endif
 
@@ -3739,6 +3738,52 @@ namespace
 
 } // namespace
 
+hipDataType RocblasltContractionProblem::defaultBiasType(hipDataType            a_type,
+                                                         hipDataType            b_type,
+                                                         hipDataType            d_type,
+                                                         rocblaslt_compute_type compute_type)
+{
+    // FIXME: Currently the default bias_type is set to match the yamls' configuration, should add the default type when the yamls are fixed.
+    if(compute_type == rocblaslt_compute_i32)
+    {
+        return HIP_R_32I;
+    }
+    else if(compute_type == rocblaslt_compute_f32_fast_xf32)
+    {
+        return HIP_R_32F;
+    }
+    else if((a_type == HIP_R_8F_E4M3_FNUZ || a_type == HIP_R_8F_E5M2_FNUZ)
+            && (b_type == HIP_R_8F_E4M3_FNUZ || b_type == HIP_R_8F_E5M2_FNUZ))
+    {
+        if(d_type == HIP_R_32F || d_type == HIP_R_16BF)
+            return HIP_R_16BF;
+        else if(d_type == HIP_R_16F)
+            return HIP_R_16F;
+        else //more default cases once support C != D
+            return HIP_R_16F;
+    }
+    else if((a_type == HIP_R_8F_E4M3 || a_type == HIP_R_8F_E5M2)
+            && (b_type == HIP_R_8F_E4M3 || b_type == HIP_R_8F_E5M2))
+    {
+        if(d_type == HIP_R_32F || d_type == HIP_R_16BF)
+            return HIP_R_16BF;
+        else if(d_type == HIP_R_16F)
+            return HIP_R_16F;
+        else //more default cases once support C != D
+            return HIP_R_16F;
+    }
+    else
+    {
+        return d_type;
+    }
+}
+
+size_t RocblasltContractionProblem::scaleVectorElementBytes(rocblaslt_compute_type compute_type)
+{
+    // The f16 fallback, as for the compute type passed to setScaleAlphaVec and setScaleA/B.
+    return TensileLite::DataTypeInfo::Get(roc2TensileType(compute_type)).elementSize;
+}
+
 bool mxScaleTensorPadsFreeDim()
 {
     return mxScaleTensorNeedsPaddingFreeDim();
@@ -4277,7 +4322,7 @@ bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& pr
 {
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
     // Do not use rocRoller for a fused all-to-all
-    RocblasltFusedEpilogueInfo fusedInfo;
+    RocblasltFusionInfo fusedInfo;
     if(rocblaslt_resolve_fused_a2a(prob, fusedInfo))
         return false;
 #endif
@@ -4543,6 +4588,8 @@ namespace
         TruncateAfterFirst = 4,
         BudgetSpent        = 5,
         ScratchAlloc       = 6,
+        Seeding            = 7,
+        FlushCost          = 8,
     };
 
     std::atomic<int> g_injectedTuningFailure{0};
@@ -4633,6 +4680,9 @@ namespace
             if(bytes <= slot.size && !refuse)
                 return slot.ptr;
 
+            // Taken before the calls below, so an error it sees is the caller's.
+            const bool callerErrorPending = hipPeekAtLastError() != hipSuccess;
+
             if(slot.ptr)
                 static_cast<void>(hipFree(slot.ptr));
             slot.ptr  = nullptr;
@@ -4642,8 +4692,11 @@ namespace
             if(hipMalloc(&fresh, refuse ? SIZE_MAX : bytes) != hipSuccess)
             {
                 // The matmul goes on without this search and succeeds, so this
-                // error must not reach the caller's next hipGetLastError.
-                static_cast<void>(hipGetLastError());
+                // error must not reach the caller's next hipGetLastError, unless
+                // it replaced one the caller had: clearing it would then leave
+                // the caller nothing to read.
+                if(!callerErrorPending)
+                    static_cast<void>(hipGetLastError());
                 return deny(Denial::Unavailable);
             }
 
@@ -5230,7 +5283,7 @@ namespace
     bool isFusedAllToAll(const RocblasltContractionProblem& prob)
     {
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
-        RocblasltFusedEpilogueInfo info;
+        RocblasltFusionInfo info;
         return rocblaslt_resolve_fused_a2a(prob, info);
 #else
         static_cast<void>(prob);
@@ -5335,6 +5388,10 @@ namespace
         int&                                    winnerIndexOut)
     {
         using TensileLite::TuningAttempt;
+
+        // An error the thread already had is the caller's and stays: the
+        // cleanups below clear the last error only when there was none.
+        const bool callerErrorPending = hipPeekAtLastError() != hipSuccess;
 
         // Wall clock from function entry, not the sum of the timed spans.
         // Scratch allocation, rotation seeding, enumeration, support checks,
@@ -5461,7 +5518,8 @@ namespace
         if(tuningFailureInjected(TuningFailureStage::Setup)
            || hipMemsetAsync(bytes, 0, layout.total, prob.stream) != hipSuccess)
         {
-            static_cast<void>(hipGetLastError());
+            if(!callerErrorPending)
+                static_cast<void>(hipGetLastError());
             return TuningAttempt::FallbackSetup;
         }
 
@@ -5475,12 +5533,14 @@ namespace
         struct StreamDrain
         {
             hipStream_t stream;
+            bool        keepLastError;
             ~StreamDrain()
             {
                 static_cast<void>(hipStreamSynchronize(stream));
-                static_cast<void>(hipGetLastError());
+                if(!keepLastError)
+                    static_cast<void>(hipGetLastError());
             }
-        } streamDrain{prob.stream};
+        } streamDrain{prob.stream, callerErrorPending};
 
         if(is_grad_enabled(prob.epilogue) && layout.bytesE
            && !rocblaslt::seedGradientAuxiliary(bytes + layout.offsetE,
@@ -5536,10 +5596,12 @@ namespace
                               prob.scaleAlphaVec,
                               layout.bytesScaleAlphaVec));
 
-            if(!seeded || hipStreamSynchronize(prob.stream) != hipSuccess)
+            if(tuningFailureInjected(TuningFailureStage::Seeding) || !seeded
+               || hipStreamSynchronize(prob.stream) != hipSuccess)
             {
                 // Fall back to a single block rather than abandoning the shape.
-                static_cast<void>(hipGetLastError());
+                if(!callerErrorPending)
+                    static_cast<void>(hipGetLastError());
                 blocks = 1;
             }
         }
@@ -5633,10 +5695,12 @@ namespace
                 return TuningAttempt::FallbackSetup;
 
             search.flush_grid = hipblaslt_bench::flush_icache_grid(props);
-            if(!hipblaslt_bench::flush_cost_us(
+            if(tuningFailureInjected(TuningFailureStage::FlushCost)
+               || !hipblaslt_bench::flush_cost_us(
                    timing.use_gpu_timer, props, events.start, events.stop, stream, timing.flush_us))
             {
-                static_cast<void>(hipGetLastError());
+                if(!callerErrorPending)
+                    static_cast<void>(hipGetLastError());
                 return TuningAttempt::FallbackSetup;
             }
 
@@ -5668,7 +5732,8 @@ namespace
 
             // Clear any sticky async error so it cannot be attributed to the
             // caller's real launch further down.
-            static_cast<void>(hipGetLastError());
+            if(!callerErrorPending)
+                static_cast<void>(hipGetLastError());
         };
 
         // Opened as a candidate's timed phase starts and closed by recordMeasurement.
@@ -6264,6 +6329,10 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
         // Built by whichever of replay and the tuner needs it first.
         std::optional<TensileLite::ProblemOverride> tuningKey;
 
+        // An error the thread already had is the caller's and stays: the
+        // handlers below clear the last error only when there was none.
+        const bool callerErrorPending = hipPeekAtLastError() != hipSuccess;
+
         if(!callerSuppliedAlgo && keyed)
         {
             // Cache replay for a call that passed no algo. hipblasLtMatmul
@@ -6288,7 +6357,8 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
             {
                 // The cache is an optimisation: a lookup that throws leaves the
                 // call on default selection rather than failing it.
-                static_cast<void>(hipGetLastError());
+                if(!callerErrorPending)
+                    static_cast<void>(hipGetLastError());
                 algo = nullptr;
             }
         }
@@ -6296,8 +6366,9 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
 
         if(algo == nullptr)
         {
-            int returnAlgoCount = 0;
-            status              = getBestSolutions(prob,
+            int  returnAlgoCount = 0;
+            bool layoutRuledOut  = false;
+            status               = getBestSolutions(prob,
                                       handle,
                                       gemmData,
                                       1,
@@ -6305,9 +6376,78 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
                                       &returnAlgoCount,
                                       prob.workspaceSize,
                                       SolutionLookup::PerDispatch,
-                                      tuningKey ? &*tuningKey : nullptr);
-            if(returnAlgoCount == 0)
+                                      tuningKey ? &*tuningKey : nullptr,
+                                      &layoutRuledOut);
+            if(status != rocblaslt_status_success)
                 return rocblaslt_status_not_implemented;
+            // As hipblasLtMatmulAlgoGetHeuristic does, so a problem the heuristic finds an
+            // algorithm for also runs with a null algo. A lookup that returns an error adds
+            // nothing, and the call then reports no algorithm. A library shard that fails to
+            // load throws instead, and the handler at the end of this function reports an
+            // internal error.
+            if(returnAlgoCount == 0 && !layoutRuledOut)
+            {
+                RocblasltContractionProblem probe = prob;
+                static_cast<void>(topUpWithSizeIndependentSolutions(
+                    handle, probe, gemmData, &heuristicResult, &returnAlgoCount, 1, prob.workspaceSize));
+            }
+            if(returnAlgoCount == 0)
+            {
+                log_error(__func__,
+                          "no algorithm supports this problem: arch",
+                          deviceProp ? deviceProp->gcnArchName : "unknown",
+                          "m",
+                          prob.m,
+                          "n",
+                          prob.n,
+                          "k",
+                          prob.k,
+                          "batch_count",
+                          prob.batch_count,
+                          "trans_a",
+                          hipblasOperation_to_string(prob.trans_a),
+                          "trans_b",
+                          hipblasOperation_to_string(prob.trans_b),
+                          "lda",
+                          prob.col_stride_a,
+                          "ldb",
+                          prob.col_stride_b,
+                          "ldc",
+                          prob.col_stride_c,
+                          "ldd",
+                          prob.col_stride_d,
+                          "stride_a",
+                          prob.batch_stride_a,
+                          "stride_b",
+                          prob.batch_stride_b,
+                          "stride_c",
+                          prob.batch_stride_c,
+                          "stride_d",
+                          prob.batch_stride_d,
+                          "type_a",
+                          hip_datatype_to_string(prob.a_type),
+                          "type_b",
+                          hip_datatype_to_string(prob.b_type),
+                          "type_c",
+                          hip_datatype_to_string(prob.c_type),
+                          "type_d",
+                          hip_datatype_to_string(prob.d_type),
+                          "compute_type",
+                          rocblaslt_compute_type_string(prob.compute_type),
+                          "epilogue",
+                          rocblaslt_epilogue_to_string(prob.epilogue),
+                          "scale_a",
+                          rocblaslt_scaling_format_to_string(prob.scaleAType),
+                          "scale_b",
+                          rocblaslt_scaling_format_to_string(prob.scaleBType),
+                          "swizzle_a",
+                          prob.swizzleA,
+                          "swizzle_b",
+                          prob.swizzleB,
+                          "workspace_size",
+                          prob.workspaceSize);
+                return rocblaslt_status_not_supported;
+            }
             algo = &heuristicResult.algo;
         }
         updateTensileData(prob, *data);
@@ -6663,7 +6803,8 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
             // loading, enumeration and solve() can all throw after the call's
             // own algo was chosen. benchmarked stays set, so data->problem is
             // restored below.
-            static_cast<void>(hipGetLastError());
+            if(!callerErrorPending)
+                static_cast<void>(hipGetLastError());
             tunedIndex  = -1;
             servedIndex = -1;
             launchIndex = -1;
@@ -6884,7 +7025,9 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
                                 static_cast<void>(adapter->initKernels(kernelNames));
                             }
                             else
-                                static_cast<void>(adapter->initKernel(kernels[i].kernelName));
+                                static_cast<void>(adapter->initKernel(kernels[i].kernelName,
+                                                                      kernels[i].codeObjectFile,
+                                                                      kernels[i].isHelperKernel));
                         }
                     }
                 }
@@ -8312,6 +8455,23 @@ static rocblaslt_status
     return rocblaslt_status_success;
 }
 
+namespace
+{
+    std::atomic<int> g_solutionLookupMissForTest{rocblaslt_testing_solution_lookup_miss_none};
+
+    rocblaslt_testing_solution_lookup_miss solutionLookupMissForTest()
+    {
+        return static_cast<rocblaslt_testing_solution_lookup_miss>(
+            g_solutionLookupMissForTest.load(std::memory_order_relaxed));
+    }
+}
+
+extern "C" HIPBLASLT_EXPORT void
+    rocblaslt_testing_set_solution_lookup_miss_for_test(rocblaslt_testing_solution_lookup_miss miss)
+{
+    g_solutionLookupMissForTest.store(miss, std::memory_order_relaxed);
+}
+
 rocblaslt_status getBestSolutions(RocblasltContractionProblem const&  prob,
                                   rocblaslt_handle                    handle,
                                   std::shared_ptr<void>               gemmData,
@@ -8399,6 +8559,8 @@ rocblaslt_status getBestSolutions(RocblasltContractionProblem const&  prob,
                                  online);
         ruledOut  = solutions.empty() && (ruledOut || fallbackRuledOut);
     }
+    if(solutionLookupMissForTest() != rocblaslt_testing_solution_lookup_miss_none)
+        solutions.clear();
     if(layoutRuledOut)
         *layoutRuledOut = ruledOut;
 
@@ -8452,6 +8614,11 @@ rocblaslt_status getAllSolutions(MyProblem&                                     
 {
     g_lastGetAllSearchType.store(static_cast<int>(searchType), std::memory_order_relaxed);
     log_api(__func__, "Entering function");
+    if(solutionLookupMissForTest() == rocblaslt_testing_solution_lookup_miss_all)
+    {
+        heuristicResults.clear();
+        return rocblaslt_status_success;
+    }
 
     std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
                                            library;
