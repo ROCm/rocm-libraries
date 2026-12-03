@@ -46,7 +46,6 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -63,6 +62,7 @@
 #include <hiptensor/hiptensor.h>
 
 #include "data_types.hpp"
+#include "plan_cache_file.hpp"
 #include "util.hpp"
 
 namespace
@@ -757,19 +757,12 @@ namespace
         std::vector<std::pair<std::size_t, std::size_t>> lines;
         EXPECT_EQ(hiptensorHandleWritePlanCacheToFile(handle, path.c_str()),
                   HIPTENSOR_STATUS_SUCCESS);
+        hiptensor_test::PlanCacheFile file;
+        EXPECT_TRUE(hiptensor_test::readPlanCacheFile(path, file))
+            << "unreadable plan cache file " << path;
+        for(auto const& [hash, uid] : file.lines)
         {
-            std::ifstream in(path, std::ios::in | std::ios::binary);
-            uint32_t      maxCachelines = 0;
-            std::size_t   size          = 0;
-            in.read(reinterpret_cast<char*>(&maxCachelines), sizeof(maxCachelines));
-            in.read(reinterpret_cast<char*>(&size), sizeof(size));
-            lines.resize(in.good() ? size : 0);
-            for(auto& [hash, uid] : lines)
-            {
-                in.read(reinterpret_cast<char*>(&hash), sizeof(hash));
-                in.read(reinterpret_cast<char*>(&uid), sizeof(uid));
-            }
-            EXPECT_TRUE(in.good()) << "truncated plan cache file " << path;
+            lines.emplace_back(hash, uid);
         }
         std::remove(path.c_str());
         return lines;
