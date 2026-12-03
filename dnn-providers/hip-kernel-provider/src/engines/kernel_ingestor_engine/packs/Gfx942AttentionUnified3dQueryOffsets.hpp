@@ -18,9 +18,13 @@ namespace hip_kernel_provider::kernel_ingestor_engine
  * @brief A grow-only host buffer holding `[0, 1, ..., capacity - 1]` as int32, served as a
  *        prefix: any `count <= capacity` reads the first `count` entries.
  *
- * Source: the strided entry of `run_unified_attention_torch` takes caller-owned int32
+ * TEST-ONLY, UNUSED BY THE ENGINE: the engine no longer includes this header.
+ * Its `cu_seqlens_q` section is written by the on-stream metadata fill kernel (see
+ * helpers/MetadataFillProgram.hpp), so no pinned host buffer exists in production.
+ *
+ * What it was: the strided entry of the rocKE unified-attention runner takes caller-owned int32
  * `cu_seqlens_q[B+1] = [0, 1, ..., B]`; a dense hipDNN graph has no such tensor, so the
- * engine copies a prefix of this buffer into its workspace on every launch
+ * engine used to copy a prefix of this buffer into its workspace on every launch
  * (hipMemcpyAsync, handle stream).
  *
  * Lifetime: blocks are NEVER freed and NEVER written after they are published. Growing
@@ -32,7 +36,7 @@ namespace hip_kernel_provider::kernel_ingestor_engine
  * Thread safety: acquire() is guarded by a mutex; the returned pointer may be read by any
  * thread or stream afterwards.
  *
- * The allocator is injected so the grow logic is testable without HIP; the engine passes
+ * The allocator is injected so the grow logic is testable without HIP; the engine used to pass
  * hipHostMalloc (pinned, so hipMemcpyAsync does not stall the host).
  */
 class Gfx942GrowOnlyArange
