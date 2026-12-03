@@ -8,6 +8,7 @@
 //
 //   jkl_mock_front <kernel.jitkc | code.lua> --std DIR [--root DIR]... [--param NAME]... [--knob K=V]...
 //                  [--fact K=V]... [--chunk NAME]
+#include "core/float_text.h"
 #include "jkl/api.h"
 
 #include <algorithm>
@@ -104,19 +105,11 @@ std::string describe(jkl_State* l, int i)
     case JKL_TBOOLEAN:
         return jkl_toboolean(l, i) != 0 ? "true" : "false";
     case JKL_TNUMBER:
-    {
-        std::array<char, 64> buf{};
         if(jkl_isinteger(l, i) != 0)
         {
-            std::snprintf(
-                buf.data(), buf.size(), "%lld", static_cast<long long>(jkl_tointeger(l, i)));
+            return std::to_string(static_cast<long long>(jkl_tointeger(l, i)));
         }
-        else
-        {
-            std::snprintf(buf.data(), buf.size(), "%.17g", jkl_tonumber(l, i));
-        }
-        return buf.data();
-    }
+        return jitkc::floatG(jkl_tonumber(l, i), 17); // "%.17g", the same text on every platform
     case JKL_TSTRING:
     {
         size_t n = 0;
