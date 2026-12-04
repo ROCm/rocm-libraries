@@ -316,7 +316,7 @@ TEST(TestParseActivation, ReluLowerClipOnly)
         {
             SCOPED_TRACE(static_cast<int>(mode));
             SCOPED_TRACE(lowerClip);
-            auto builder = createPointwiseAttributes(mode, lowerClip);
+            const auto builder = createPointwiseAttributes(mode, lowerClip);
             const auto* attrs
                 = flatbuffers::GetRoot<hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes>(
                     builder.GetBufferPointer());
