@@ -108,3 +108,78 @@ def test_mma_atom_operands():
     f8 = MmaAtom("gfx942", FP8E4M3, FP8E4M3, F32, (16, 16, 32), (64, 64))
     assert f16.operand_bytes == 8 and f8.operand_bytes == 8
     assert f16.acc_elems() == 4
+
+
+class StoreNum(Num):
+    """Num that records the LDS index of each `R2L` write."""
+
+    def __init__(self, tid):
+        super().__init__(tid)
+        self.stores = []
+
+    def smem_store_vN(self, lds, indices, value, n):
+        self.stores.append(indices[0])
+
+
+@pytest.mark.parametrize("rows,threads", [(256, 512), (224, 256), (64, 256)])
+def test_reg_staged_copy_with_two_slots_writes_each_slot_once(rows, threads):
+    """The K32 form: rows of 32 f16, swizzle `ch ^ ((r >> 1) & 3)`, two slots back to back, scratch
+    rows after the second slot. The index of a write is the slot index from `store_ops`.
+    """
+    cols, K = 32, 4096
+    tile = make_lds_tile(rows, cols, F16, XorSwizzle(64, 1))
+    mover = RegStagedTileCopy(tile, K, threads, "gfx942", slots=2)
+    assert mover.lds_elems == 2 * rows * cols + mover.scratch_elems
+    written = {0: {}, 1: {}}
+    scratch = set()
+    for tid in range(threads):
+        b = StoreNum(tid)
+        bound = mover.bind(b, mover.lane_coords(b, tid), "rsrc", 0, "lds")
+        assert bound.lane_index is None  # deferred to emit_lane_index / store_ops
+        for slot in (0, 1):
+            b.stores.clear()
+            for run in bound.store_ops(b, ["v"] * mover.passes, slot):
+                run()
+            for p, idx in zip(bound.passes, b.stores):
+                if p.voffset == OUT_OF_BOUNDS_OFFSET:
+                    assert 2 * rows * cols <= idx < mover.lds_elems
+                    scratch.add((tid, idx))
+                    continue
+                row, chunk = divmod(p.voffset, K * 2)
+                assert idx == slot * rows * cols + tile.element(row, chunk // 16)
+                written[slot][(row, chunk)] = idx
+    for slot in (0, 1):
+        assert len(written[slot]) == rows * tile.swizzle.chunks
+        assert len(set(written[slot].values())) == len(written[slot])
+    assert len({i for _, i in scratch}) * 8 == mover.scratch_elems
+
+
+def test_reg_staged_copy_slot_argument_is_checked():
+    tile = make_lds_tile(64, 32, F16, XorSwizzle(64, 1))
+    one = RegStagedTileCopy(tile, 4096, 256, "gfx942")
+    two = RegStagedTileCopy(tile, 4096, 256, "gfx942", slots=2)
+    b = StoreNum(0)
+    with pytest.raises(ValueError, match="slot"):
+        one.bind(b, one.lane_coords(b, 0), "r", 0, "lds").store_ops(b, ["v"], 1)
+    with pytest.raises(ValueError, match="slot"):
+        two.bind(b, two.lane_coords(b, 0), "r", 0, "lds").store_ops(b, ["v"])
+    with pytest.raises(ValueError, match="slots"):
+        RegStagedTileCopy(tile, 4096, 256, "gfx942", slots=0)
+
+
+def test_emit_lane_index_is_shared():
+    tile = make_lds_tile(64, 32, F16, XorSwizzle(64, 1))
+    mover = RegStagedTileCopy(tile, 4096, 256, "gfx942", slots=2)
+    b = StoreNum(37)
+    lanes = mover.lane_coords(b, 37)
+    ba = mover.bind(b, lanes, "ra", 0, "lds_a")
+    bb = mover.bind(b, lanes, "rb", 0, "lds_b")
+    idx = ba.emit_lane_index(b, bb)
+    assert ba.lane_index == bb.lane_index == idx == tile.element(37 // 4, 37 % 4)
+
+
+def test_operand_reader_at_slot():
+    tile = make_lds_tile(64, 32, F16, XorSwizzle(64, 1))
+    reader = MmaOperandReader(tile)
+    assert (reader.groups, reader.parts) == (4, 1)
+    assert reader.at_slot(Num(0), 5, 1) == 5 + 64 * 32

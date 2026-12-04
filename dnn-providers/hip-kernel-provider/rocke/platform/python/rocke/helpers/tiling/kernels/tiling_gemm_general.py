@@ -1861,8 +1861,12 @@ def run_general(
     tile_m, tile_n = cfg.get("tile_m", 128), cfg.get("tile_n", 128)
     waves_m, waves_n = cfg.get("waves_m", 2), cfg.get("waves_n", 2)
     # kernel M = original N, kernel N = original M (operands swapped).
-    if cfg.pop("atom_k64", False):
-        from .tiling_gemm_atom_k64 import build_atom_k64 as builder
+    atom_k32 = cfg.pop("atom_k32", False)
+    if atom_k32 or cfg.pop("atom_k64", False):
+        if atom_k32:
+            from .tiling_gemm_atom_k32 import build_atom_k32 as builder
+        else:
+            from .tiling_gemm_atom_k64 import build_atom_k64 as builder
 
         if "device" not in cfg:
             # The profile describes the device the kernel runs on, so it takes the device's arch,

@@ -172,3 +172,29 @@ def test_the_movers_refuse_partial_atoms():
         DirectStore(acc, 200, 144, F16, True)
     with pytest.raises(ValueError, match="multiples of 16"):
         LdsStagedStore(acc, 208, 150, F16, True, 128, 128, 16384, 256)
+
+
+def test_guard_conditions_nest_like_the_hand_written_kernels():
+    """A callable condition is emitted inside the `scf_if` of the one before it (the K32 and K64
+    controls nest `n < N` inside `m < M`); the compare order changes the branch code LLVM emits.
+    """
+    from rocke.tiling.epilogue import _guarded
+
+    log = []
+
+    class B:
+        @contextlib.contextmanager
+        def scf_if(self, cond):
+            log.append(("if", cond))
+            yield
+            log.append("end")
+
+    def cond(name):
+        def make():
+            log.append(name)
+            return name
+
+        return make
+
+    _guarded(B(), [cond("m"), cond("n")], lambda: log.append("body"))
+    assert log == ["m", ("if", "m"), "n", ("if", "n"), "body", "end", "end"]

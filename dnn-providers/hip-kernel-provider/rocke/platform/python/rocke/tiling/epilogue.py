@@ -73,10 +73,14 @@ class AccLayout:
 
 
 def _guarded(b: Any, conds: Sequence[Any], body: Callable[[], None]) -> None:
+    """Run `body` inside one `scf_if` per condition. A callable condition is emitted inside the
+    `scf_if` of the condition before it (the hand-written kernels nest the compares that way).
+    """
     if not conds:
         body()
         return
-    with b.scf_if(conds[0]):
+    cond = conds[0]() if callable(conds[0]) else conds[0]
+    with b.scf_if(cond):
         _guarded(b, conds[1:], body)
 
 
@@ -133,7 +137,14 @@ class DirectStore:
                     continue
                 m0 = b.add(b.add(m_macro, b.mul(w.wm, c(w.warp_m))), c(mi * a.atom))
                 n0 = b.add(b.add(n_macro, b.mul(w.wn, c(w.warp_n))), c(nj * a.atom))
-                _guarded(b, [b.cmp_lt(m0, c(self.M)), b.cmp_lt(n0, c(self.N))], store)
+                _guarded(
+                    b,
+                    [
+                        lambda m0=m0: b.cmp_lt(m0, c(self.M)),
+                        lambda n0=n0: b.cmp_lt(n0, c(self.N)),
+                    ],
+                    store,
+                )
 
 
 @dataclass(frozen=True)

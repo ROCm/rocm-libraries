@@ -190,7 +190,12 @@ def select_g2l_mover(target: Any, bytes_per_lane: int = 16) -> str:
 @dataclass(frozen=True)
 class _Pass:
     voffset: Any  # lane part of the buffer offset, in bytes
-    index: Any  # LDS element index
+    index: Any  # LDS element index (one slot); `None` for a mover with several slots
+    row_offset: int = 0  # constant element offset of the pass (several slots)
+    active: Any = None  # IR bool of a partial pass (several slots), else `None`
+    scratch: Any = (
+        None  # scratch LDS index of an idle lane (several slots), else `None`
+    )
 
 
 @dataclass
@@ -202,6 +207,21 @@ class _BoundCopy:
     passes: List[_Pass]
     lds: Any
     lds_base: int
+    lane_index: Any = None  # swizzled LDS index of the lane in pass 0, slot 0
+    lanes: Any = (
+        None  # `(row, chunk)` of the lane: the lane index is emitted on first use
+    )
+
+    def emit_lane_index(self, b: Any, *others: "_BoundCopy") -> Any:
+        """Emit the swizzled LDS index of the lane (pass 0, slot 0) now and share it with `others`
+        (movers of the same tile shape). A mover with several slots defers the index from `bind` to
+        this call, or to its first `store_ops`. The IR order decides the register assignment: the
+        hand-written K32 kernel emits the index after the global addresses of both operands.
+        """
+        idx = self.mover.tile.index(b, *self.lanes)
+        for bound in (self,) + others:
+            bound.lane_index = idx
+        return idx
 
     def load_ops(
         self, b: Any, k_elem: Any, out: List[Any], at: int = 0
@@ -230,12 +250,40 @@ class _BoundCopy:
             run()
         return out
 
-    def store_ops(self, b: Any, values: List[Any]) -> List[Callable[[], None]]:
-        """Thunks that write the values of `load_ops` (in pass order) into the LDS tile with `R2L`."""
+    def store_ops(
+        self, b: Any, values: List[Any], slot: Any = None
+    ) -> List[Callable[[], None]]:
+        """Thunks that write the values of `load_ops` (in pass order) into the LDS tile with `R2L`.
+
+        **slot** is the IR index of the LDS slot. A mover with `slots > 1` needs it; the slot offset
+        is emitted once, here, and the idle-lane select runs per write.
+        """
         m = self.mover
         if len(values) != len(self.passes):
             raise ValueError(f"{len(values)} values for {len(self.passes)} passes")
+        if (slot is None) != (m.slots == 1):
+            raise ValueError(
+                f"store_ops needs slot= exactly when the mover has several slots ({m.slots})"
+            )
         thunks = []
+        if slot is not None:
+            if self.lane_index is None:
+                self.emit_lane_index(b)
+            slot_off = b.mul(slot, b.const_i32(m.tile.rows * m.tile.cols))
+            for p, v in zip(self.passes, values):
+
+                def run_slot(p=p, v=v):
+                    index = b.add(
+                        b.add(self.lane_index, slot_off), b.const_i32(p.row_offset)
+                    )
+                    if p.active is not None:
+                        index = b.select(p.active, index, p.scratch)
+                    if self.lds_base:
+                        index = b.add(index, b.const_i32(self.lds_base))
+                    m.r2l.emit(b, self.lds, index, v, m.tile.desc.dtype)
+
+                thunks.append(run_slot)
+            return thunks
         for p, v in zip(self.passes, values):
 
             def run(p=p, v=v):
@@ -258,6 +306,8 @@ class RegStagedTileCopy:
     **row_elems** is the row stride of the global tensor, in elements (the K extent).
     **threads** is the number of lanes of the workgroup that take part.
     **width** is the bytes per lane per pass (one 16-byte chunk by default).
+    **slots** is the number of LDS slots of the tile (a ring of `slots` tiles, back to back). The
+    scratch rows sit after the last slot; `store_ops` takes the slot as an IR value.
 
     Lane `t` copies chunk `t % chunks` of row `t // chunks` of every pass. A pass covers
     `threads / chunks` rows. When the last pass is partial, its idle lanes load from an out-of-bounds
@@ -270,9 +320,12 @@ class RegStagedTileCopy:
     threads: int
     target: Any
     width: int = 16
+    slots: int = 1
 
     def __post_init__(self) -> None:
         self.g2r.supported(self.target).require()
+        if self.slots < 1:
+            raise ValueError(f"slots must be >= 1, got {self.slots}")
         if self.width != self.tile.chunk_elems * self.elem_bytes:
             raise ValueError(
                 f"RegStagedTileCopy moves one {self.tile.chunk_elems * self.elem_bytes}-byte chunk per lane, "
@@ -320,8 +373,8 @@ class RegStagedTileCopy:
 
     @property
     def lds_elems(self) -> int:
-        """LDS elements of the tile and its scratch rows."""
-        return self.tile.rows * self.tile.cols + self.scratch_elems
+        """LDS elements of the tile slots and the scratch rows."""
+        return self.slots * self.tile.rows * self.tile.cols + self.scratch_elems
 
     # -- IR --
     def lane_coords(self, b: Any, tid: Any) -> Tuple[Any, Any]:
@@ -348,17 +401,35 @@ class RegStagedTileCopy:
         c = b.const_i32
         lrow, chunk = lanes
         row_bytes = self.row_elems * self.elem_bytes
-        if lds_index is None:
+        if lds_index is None and self.slots == 1:
             lds_index = self.tile.index(b, lrow, chunk)
         base = b.add(
             b.mul(b.add(row0, lrow), c(row_bytes)), b.mul(chunk, c(self.width))
         )
         out = []
+        slot_elems = self.tile.rows * self.tile.cols
         for p in range(self.passes):
             first = p * self.rows_per_pass
             voff = b.add(base, c(first * row_bytes))
-            idx = b.add(lds_index, c(self.tile.row_offset(first)))
             rem = self.tile.rows - first
+            if self.slots > 1:
+                # The slot offset is known per write only: keep the parts, select in store_ops.
+                active = scratch = None
+                if rem < self.rows_per_pass:
+                    active = b.cmp_lt(lrow, c(rem))
+                    voff = b.select(active, voff, c(OUT_OF_BOUNDS_OFFSET))
+                    scratch = b.add(
+                        b.add(
+                            b.mul(b.sub(lrow, c(rem)), c(self.tile.cols)),
+                            b.mul(chunk, c(self.tile.chunk_elems)),
+                        ),
+                        c(self.slots * slot_elems),
+                    )
+                out.append(
+                    _Pass(voff, None, self.tile.row_offset(first), active, scratch)
+                )
+                continue
+            idx = b.add(lds_index, c(self.tile.row_offset(first)))
             if rem < self.rows_per_pass:
                 active = b.cmp_lt(lrow, c(rem))
                 voff = b.select(active, voff, c(OUT_OF_BOUNDS_OFFSET))
@@ -370,7 +441,7 @@ class RegStagedTileCopy:
                     active, idx, b.add(scratch, c(self.tile.rows * self.tile.cols))
                 )
             out.append(_Pass(voff, idx))
-        return _BoundCopy(self, rsrc, out, lds, lds_base)
+        return _BoundCopy(self, rsrc, out, lds, lds_base, lds_index, lanes)
 
 
 # -- the MMA operand reader -----------------------------------------------------------------------
@@ -438,6 +509,10 @@ class MmaOperandReader:
         if lds_base:
             origin = b.add(origin, b.const_i32(lds_base))
         return b.add(lane_offset, origin)
+
+    def at_slot(self, b: Any, base: Any, slot: Any) -> Any:
+        """Move a base to LDS slot `slot` (an IR value) of a ring of tiles stored back to back."""
+        return b.add(base, b.mul(slot, b.const_i32(self.tile.rows * self.tile.cols)))
 
     def read(self, b: Any, lds: Any, base: Any, block: int, lds_base: int = 0) -> Any:
         """`L2R` of atom block `block` (rows `block * atom_rows ..`) from a base of `base`.

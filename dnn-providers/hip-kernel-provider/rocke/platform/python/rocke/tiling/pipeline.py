@@ -690,3 +690,153 @@ class PingPongRing:
 
 
 __all__ += ["PingPongPlacement", "PingPongRing"]
+
+
+# -- the double-buffered register-staged slab (gfx942 K32) ----------------------------------------
+@dataclass(frozen=True)
+class TwoSlotPlacement:
+    """Tuning knobs of `TwoSlotPipeline`. The defaults are the author tier.
+
+    **schedule** selects the trip form. `simple`: read the whole slab, run its MFMAs, write the next
+    slab, barrier. `pipe`: the fragments of the current slab come in registers from the trip before;
+    the LDS writes of the next slab spread over the MFMAs of K half 0, the reads of the next slab's
+    fragments over K half 1.
+    **depth** is the number of slabs in flight in registers ahead of the LDS slab (`pipe` only).
+    **prio** is the wave priority around the MFMAs (`simple` only; 0 emits no `s_setprio`).
+    **fence** puts a fence around the read group and the write group (`simple` only). The `pipe` form
+    always fences its placed groups: without the fences LLVM moves them.
+    """
+
+    schedule: str = "simple"
+    depth: int = 1
+    prio: int = 0
+    fence: bool = True
+
+    def __post_init__(self) -> None:
+        if self.schedule not in ("simple", "pipe"):
+            raise ValueError(f"schedule must be simple or pipe, got {self.schedule!r}")
+        if self.depth < 1:
+            raise ValueError(f"depth must be >= 1, got {self.depth}")
+        if self.depth > 1 and self.schedule != "pipe":
+            raise ValueError("depth > 1 needs schedule='pipe'")
+        if not 0 <= self.prio <= 3:
+            raise ValueError(f"prio must be in [0, 3], got {self.prio}")
+
+
+class TwoSlotPipeline:
+    """Two LDS slots filled through registers. Slab `s` sits in slot `s % 2`.
+
+    `simple` trip `s`:
+
+        top    : issue the global loads of slab s+1 into registers | fence
+        reads  : all fragments of slab s
+        MFMAs  : the whole slab (optional priority)                 | fence
+        writes : slab s+1 into slot (s+1) % 2 | barrier
+
+    `pipe` trip `s`, with the fragments of slab `s` and `depth` slabs in registers:
+
+        top      : issue the global loads of slab s+1+depth | fence
+        half 0   : MFMAs of K half 0   | the writes of slab s+1 (the oldest register slab)
+        barrier  : slab s+1 is in its slot
+        half 1   : MFMAs of K half 1   | the reads of slab s+1's fragments
+
+    The writes of `pipe` target the slot of slab `s-1`: every wave finished reading it at the
+    barrier of trip `s-1`. The kernel builds the thunks; the pipeline decides when each runs.
+    """
+
+    stages = 2
+
+    def __init__(self, b: Any, placement: TwoSlotPlacement | None = None):
+        self.b = b
+        self.placement = placement or TwoSlotPlacement()
+
+    def _fence(self, always: bool = False) -> None:
+        if always or self.placement.fence:
+            sync_fence(self.b)
+
+    def slots(self, kiv: Any, step: Any) -> Tuple[Any, Any]:
+        """IR values `(current slot, other slot)` of the trip at K offset `kiv`."""
+        b = self.b
+        cur = b.mod(b.div(kiv, step), b.const_i32(2))
+        return cur, b.sub(b.const_i32(1), cur)
+
+    def ahead(self, kiv: Any, step: int, last_k: Any) -> Any:
+        """K offset of the slab the trip loads: `depth` slabs ahead for `pipe`, else 1 (clamped)."""
+        b = self.b
+        n = self.placement.depth + 1 if self.placement.schedule == "pipe" else 1
+        return b.smin(b.add(kiv, b.const_i32(n * step)), last_k)
+
+    def prologue_ahead(self, step: int, last_k: Any) -> List[Any]:
+        """K offsets of the `depth` register slabs the `pipe` prologue loads (slabs 1 .. depth)."""
+        b = self.b
+        return [
+            b.smin(b.const_i32((d + 1) * step), last_k)
+            for d in range(self.placement.depth)
+        ]
+
+    def barrier(self) -> None:
+        sync_barrier(self.b)
+
+    def simple_trip(
+        self,
+        loads: Sequence[Thunk],
+        reads: Callable[[], Sequence[Thunk]],
+        mfmas: Callable[[], Sequence[Thunk]],
+        writes: Callable[[], Sequence[Thunk]],
+    ) -> None:
+        """One `simple` trip. `reads()`, `mfmas()` and `writes()` build their thunks when their
+        group starts: the address math stays inside the fenced group."""
+        from .sync import priority
+
+        if self.placement.schedule != "simple":
+            raise ValueError("simple_trip needs schedule='simple'")
+        for t in loads:
+            t()
+        self._fence()
+        for t in reads():
+            t()
+        if self.placement.prio:
+            priority(self.b, self.placement.prio)
+        for t in mfmas():
+            t()
+        if self.placement.prio:
+            priority(self.b, 0)
+        self._fence()
+        for t in writes():
+            t()
+        self.barrier()
+
+    def _spread(
+        self, mfmas: Sequence[Thunk], groups: Sequence[Thunk], first: int, last: int
+    ) -> None:
+        slots = spread_slots(len(mfmas), len(groups), first, last)
+        for n, mfma in enumerate(mfmas):
+            mfma()
+            for j in slots.get(n, []):
+                self._fence(always=True)
+                groups[j]()
+                self._fence(always=True)
+
+    def pipe_trip(
+        self,
+        loads: Sequence[Thunk],
+        halves: Callable[[], Tuple[Sequence[Thunk], Sequence[Thunk]]],
+        writes: Callable[[], Sequence[Thunk]],
+        reads: Callable[[], Sequence[Thunk]],
+    ) -> None:
+        """One `pipe` trip. `halves()` returns the MFMA thunks of K half 0 and K half 1. It,
+        `writes()` and `reads()` build their thunks after the loads ran."""
+        if self.placement.schedule != "pipe":
+            raise ValueError("pipe_trip needs schedule='pipe'")
+        for t in loads:
+            t()
+        self._fence(always=True)
+        half0, half1 = halves()
+        self._spread(half0, writes(), 1, max(2, len(half0) // 2))
+        self._fence(always=True)
+        self.barrier()
+        self._fence(always=True)
+        self._spread(half1, reads(), 0, max(1, len(half1) - 4))
+
+
+__all__ += ["TwoSlotPlacement", "TwoSlotPipeline"]
