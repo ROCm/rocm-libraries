@@ -10,6 +10,7 @@ import pytest
 
 pd = pytest.importorskip("pandas")
 pytest.importorskip("lightgbm")
+pytest.importorskip("flatbuffers")
 from uhd_gen import feature_search
 from uhd_gen.__main__ import main
 from uhd_gen.features import evaluate_feature_rows, resolve_feature_evaluator
