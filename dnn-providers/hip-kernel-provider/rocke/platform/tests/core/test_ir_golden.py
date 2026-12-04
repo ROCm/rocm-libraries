@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -279,7 +280,13 @@ class TestGoldenShards(unittest.TestCase):
             lowered.append(case["case_id"])
             return {"sha256": "a"}, ""
 
-        sub = run_golden_cases(corpus, "f", lower=lower, owns_case="x/2".__eq__)
+        sub = run_golden_cases(
+            corpus,
+            "f",
+            expected_failures=(ValueError,),
+            lower=lower,
+            owns_case="x/2".__eq__,
+        )
         self.assertEqual(lowered, ["x/2"])
         self.assertEqual(set(sub["cases"]), {"x/2"})
 
@@ -551,16 +558,47 @@ class TestRunGoldenCases(unittest.TestCase):
     def _lower(case, flavor):
         if case["case_id"].endswith("bad"):
             raise ValueError(f"cannot lower at {flavor}")
+        if case["case_id"].endswith("broken"):
+            raise TypeError("a build bug, not a refusal")
         return {"sha256": case["case_id"]}, f"; {case['case_id']}"
 
     def test_failures_and_shards(self):
         cases = [{"case_id": c} for c in ("x/1", "x/bad", "y/1")]
-        sub = run_golden_cases(cases, "llvm22", lower=self._lower, shards={"x"})
+        sub = run_golden_cases(
+            cases,
+            "llvm22",
+            expected_failures=(ValueError,),
+            lower=self._lower,
+            shards={"x"},
+        )
         self.assertEqual(sub["cases"], {"x/1": {"sha256": "x/1"}})
         self.assertEqual(
             sub["expected_failures"],
             {"x/bad": {"type": "ValueError", "message": "cannot lower at llvm22"}},
         )
+
+    def test_an_exception_the_golden_does_not_pin_propagates(self):
+        """Only the pinned refusal types are recorded: a ``TypeError`` from a
+        broken build fails the run instead of becoming a golden record."""
+        cases = [{"case_id": c} for c in ("x/1", "x/broken")]
+        with self.assertRaisesRegex(TypeError, "a build bug, not a refusal"):
+            run_golden_cases(
+                cases, "llvm22", expected_failures=(ValueError,), lower=self._lower
+            )
+
+    def test_the_pinned_types_must_be_exception_types(self):
+        for bad in ([ValueError], (ValueError, "TypeError"), (KeyboardInterrupt,)):
+            with self.subTest(expected_failures=bad), self.assertRaisesRegex(
+                TypeError,
+                re.escape(f"expected_failures={bad!r}, expected a tuple of exception"),
+            ):
+                run_golden_cases([], "llvm22", expected_failures=bad, lower=self._lower)
+
+    def test_the_pinned_types_must_name_at_least_one(self):
+        with self.assertRaisesRegex(
+            ValueError, r"expected_failures=\(\), expected at least one exception"
+        ):
+            run_golden_cases([], "llvm22", expected_failures=(), lower=self._lower)
 
     def test_ir_dir_writes_modules(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -568,6 +606,7 @@ class TestRunGoldenCases(unittest.TestCase):
             run_golden_cases(
                 [{"case_id": "x/1"}],
                 "llvm22",
+                expected_failures=(ValueError,),
                 lower=self._lower,
                 ir_dir=ir_dir,
                 ir_name=lambda cid: cid.replace("/", "__") + ".ll",
