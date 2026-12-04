@@ -299,20 +299,24 @@ class _LeafWriter(PersistentKernelState):
 
 @pytest.mark.parametrize("change,reason", [
     (dict(PrefetchGlobalRead=1), "no no-global-load loop"),
-    (dict(ClusterDim=[2, 1]), "cluster"),
+    (dict(SuppressNoLoadLoop=1), "no no-global-load loop"),
     (dict(SpaceFillingAlgo=[1]), "space-filling"),
     (dict(enableTDMA=False, enableTDMB=False), "buffer-load"),
     (dict(WorkAssignment="DynamicWorkQueue"), "no next-tile record"),
+    (dict(ClusterDim=[2, 2], ClusterAIDMapping=-2), "cluster AID remap"),
 ])
 def test_ngll_decode_reasons(monkeypatch, change, reason):
     processing, strategy = DataParallel(), "DataParallel"
     base = dict(PrefetchAcrossPersistent=1, SpaceFillingAlgo=[], ClusterDim=[1, 1], WorkAssignment="StaticGrid",
                 TileProcessingStrategy=strategy, PrefetchGlobalRead=2, SuppressNoLoadLoop=0,
                 enableTDMA=True, enableTDMB=True,
-                NoTailLoop=0, TDMFuse=1, WorkGroupMapping=0, ClusterBarrier=True, Multicast=0)
+                NoTailLoop=0, TDMFuse=1, WorkGroupMapping=0, ClusterBarrier=True, Multicast=0,
+                ReuseAcrossPersistent=0, ClusterAIDMapping=0, ProblemType={"FusedA2A": ""})
     monkeypatch.setattr(Component.TileProcessingStrategy, "find", lambda writer: processing)
     writer = _RecordWriter(processing)
     assert writer.papNgllDecodeUnsupportedReason(base) is None
+    # A DataParallel cluster decodes branch-free.
+    assert writer.papNgllDecodeUnsupportedReason(dict(base, ClusterDim=[2, 1])) is None
     got = writer.papNgllDecodeUnsupportedReason(dict(base, **change))
     assert got and reason in got, got
 
