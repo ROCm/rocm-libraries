@@ -30,6 +30,11 @@ searched as copies and readers, so a stale pin or a stale import is yours.
 
    Sourcing `env.sh` moves to the round directory. Exit 1 means the script could not run: return
    `STOP:` with its message.
+
+   The report's `heuristic` rows (also `impact.py heuristics`, with the arguments of `report`) name each shipped heuristic model
+   whose selector revision a change to its engine's descriptors, packs or loader may have moved, though the model file itself did
+   not change. Every such row is `changed`: no script run can tell whether the revision still matches. The row's reason carries
+   the census command for the model's arch.
 2. Run the emitter when the reference's *The emitter* says to:
 
    ```bash
@@ -65,8 +70,9 @@ searched as copies and readers, so a stale pin or a stale import is yours.
 | No break (`changed` but consistent), `inert`, `outside` | No finding. Count them under **Checked, no finding**; list each `inert` reason once |
 | A predicate-table finding in state `new` or `first shipped` that holds | A `defect` at `IMPORTANT`: the packer accepts a spec its builder rejects, or a value the kernel cannot use. For `first shipped`, say the predicate is older and ships for the first time. **Proof**: the table's row (predicate, field, values, seed, the builder's error). A finding `at base` predates the change: `FUTURE WORK` at most |
 | A C++ table disagreement that holds | A `source-claim`: `BLOCKING` when a valid row's values differ, or when no C++ refusal on the engine's call path refuses a row Python refuses. `IMPORTANT` when the engine path refuses it but the header's own function does not, and another caller reaches the function directly. **Proof**: the harness, the driver command and the disagreeing rows |
+| An unverified `heuristic` row | An `IMPORTANT` `test-gap`. **Where**: the model path and the trigger paths in the row. **Proof**: the row's reason and its census command. It closes when `RUN` ran that arch's census green, or when PR CI ran that arch's production L1 census. A `merged-only` row is the race class: a model that landed on the target after the PR branched |
 
-For every `changed` row without a finding, put the device run the reference says to name under
+For every `changed` row without a finding, except `heuristic` rows (host census, above), put the device run the reference says to name under
 **Approval requests**, and add `AUTH: requires <arch> <suite> with the ingestor flags ON` under
 **Handoffs**; `AUTH` decides whether a run executed.
 
@@ -75,6 +81,7 @@ For every `changed` row without a finding, put the device run the reference says
 - `API`: a changed declaration in a plugin_sdk header, or a `.fbs` change.
 - `BUILD`: flag matrix, option defaults, test registration, install rules.
 - `ROCK`, `AUTH`: whether CI builds and tests the change; you supply the required pairs only.
+- `RUN`, `AUTH`: each unverified `heuristic` row with its arch's census command, `ctest -R '^hip-kernel-provider-hkp-census-<arch>-' --no-tests=error`. `RUN` runs it; `AUTH` checks whether PR CI ran that arch's production L1 census.
 - `DRIFT`: a `merged-only` row, so the merged build and tests cover the copy you name; and the
   conflicted files of a merged view the report marks `conflicted`, which it does not analyse.
 - `TESTB`: a contract with no test that would fail on the break you describe.

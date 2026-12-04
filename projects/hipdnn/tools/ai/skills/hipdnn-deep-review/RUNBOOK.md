@@ -175,7 +175,7 @@ its trigger holds, else mark it `N/A`; when unsure, run it.
 | `DOCS` | [docs](lanes/docs.md) | Accuracy and concision of docs and comments, including edited public headers | A documentation or source file changes |
 | `DRIFT` | [drift](lanes/drift.md) | The change merged onto the target's current tip: conflicts, broken target-side contracts, tests on the merge | `drift.txt` says `Trigger: yes` |
 | `RUN` | [build-validate](lanes/build-validate.md) | Building the head and running the relevant tests | Always |
-| `IMPACT` | [runtime-impact](lanes/runtime-impact.md) | Kernel ABI and dispatch contracts of the kernel ingestor (kernarg lists, launch surfaces, matchers, descriptors, generic targets) at base, head and the merged tree; which shipped variants change and which device runs would settle it | A file under `dnn-providers/hip-kernel-provider/`, `projects/hipdnn/plugin_sdk/include/hipdnn_plugin_sdk/` (any plugin SDK header: the report works out which ones the descriptor loader includes), `projects/hipdnn/tools/IngestorGenerator/`, `projects/hipdnn/plugin_sdk/data/gpu_generic_targets.json` or `projects/hipdnn/plugin_sdk/cmake/GpuGenericTargets*` changes |
+| `IMPACT` | [runtime-impact](lanes/runtime-impact.md) | Kernel ABI and dispatch contracts of the kernel ingestor (kernarg lists, launch surfaces, matchers, descriptors, generic targets) at base, head and the merged tree; which shipped variants change and which device runs would settle it. Also the selector-revision provenance of shipped heuristic models: L1 `predict_engine` and L2 `sort_kernel_catalog` models whose engine's descriptors, packs or dispatch inputs change | A file under `dnn-providers/hip-kernel-provider/`, `projects/hipdnn/plugin_sdk/include/hipdnn_plugin_sdk/` (any plugin SDK header: the report works out which ones the descriptor loader includes), `projects/hipdnn/tools/IngestorGenerator/`, `projects/hipdnn/plugin_sdk/data/gpu_generic_targets.json` or `projects/hipdnn/plugin_sdk/cmake/GpuGenericTargets*` changes |
 | `APPL` | [applicability](lanes/applicability.md) | Graphs an engine accepts but cannot serve: reachable properties by version and schema, unread or loose gates, sibling drift, bypass paths, version raises and schema or floor changes, decline tests | A file under `dnn-providers/`, `projects/hipdnn/plugin_sdk/include/hipdnn_plugin_sdk/` or `projects/hipdnn/flatbuffers_sdk/schemas/` changes |
 | `EXEC` | [execution-contract](lanes/execution-contract.md) | The execution contract: device or pinned host allocation and synchronization outside the variant pack and workspace, code-object loads and lazy first-use work in `execute()`, off-stream work, workspace read before write, and graph-capture support and its `SUPPORTS_GRAPH_CAPTURE` note | A production source or descriptor file under `dnn-providers/` or under `projects/hipdnn/` `backend/`, `frontend/`, `plugin_sdk/` or `data_sdk/` changes (not a test, fixture, sample or documentation file), or `projects/hipdnn/docs/PluginDevelopment.md` or `projects/hipdnn/docs/user-guides/how-to/capture-hipgraph.rst` changes |
 
@@ -213,6 +213,22 @@ scripts reject any other line. Append `Lines: <total>` (the total printed by `ga
 correctness lane (or by `DOCS`), every owned path is in `numstat.txt` and the owned lines sum
 to the total (it prints `unowned:`, `owned twice:`, `not in numstat:` or `owned <n> of <m>
 lines` otherwise, and `<n> files, <m> lines` always), and `packets` and `seed` exited 0.
+
+### Borrowed evidence and dropped lanes
+
+1. When `RUN` relies on author-supplied host logs instead of running the tests, it compares the
+   author's filter against the registered host suites: `ctest -N` on the same configuration, or
+   the CMake registration. It lists every omitted suite as `UNVERIFIED` in its result.
+2. A concern lane whose trigger holds but which is not run is never closed as `N/A` or
+   `Findings: none`. File an `ORCH` `process` finding at `IMPORTANT`, as for a `FAILED` lane
+   (*Fan out*), that names the lane and its trigger. Close it only through a human decision:
+
+   ```bash
+   ledger.py set "$EVIDENCE" <N> <ORCH ID> ACCEPTED-RISK --note "<the human's decision>"
+   ```
+
+   which also appends the Decisions row. The lane's Lanes row records `dropped: <ORCH ID>`. This
+   is not a `STOP`: no rule turns a blocked lane into one.
 
 ## Fan out
 

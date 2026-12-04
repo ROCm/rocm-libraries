@@ -21,6 +21,7 @@ change that breaks them leaves the default build green.
 | Generic targets | `projects/hipdnn/plugin_sdk/data/gpu_generic_targets.json`, `projects/hipdnn/plugin_sdk/include/hipdnn_plugin_sdk/GpuGenericTargets*` and its CMake template `projects/hipdnn/plugin_sdk/cmake/GpuGenericTargetsTable.hpp.in` | packer and loader |
 | Loader code | the ingestor SDK headers under `projects/hipdnn/plugin_sdk/include/hipdnn_plugin_sdk/ingestor/`, and every plugin SDK header they include, by `<hipdnn_plugin_sdk/...>` or by a quoted path beside the including header (`ArchMatch.hpp`, `heuristics/uhd/`; tagged `sdk-loader`) | the native packs and the loader that compile them |
 | Python symbols | rocKE and `hkp_pack` modules | other modules and tests that import them |
+| Shipped heuristics | `descriptors/**` (UED, descriptors, `.dvc` pack pointers), `packs/` dispatch symbols, plugin SDK ingestor headers and the packer's `identity` stamping: everything the engine's selector revision digests | the `heuristics/**/heuristic.uhd.json` models of the engine, each of which records `trained_against.selector_revision`; a mismatch makes `GenericEngine` refuse an L1 model |
 
 Test code, CMake, CI test-category lists and `requirements*.txt` are not judged here: they are
 `outside` for status, but tests are still searched as copies and readers, so a stale pin or a stale
@@ -64,11 +65,66 @@ How the copies are paired:
   `flatc_flags.txt` (for the flatbuffers SDK, `schemas/<name>.fbs` and `cmake/flatc_flags.txt`).
   Any other generated artifact needs a change under its source tree; a test file never counts.
 
+## Shipped heuristics
+
+A shipped model is `descriptors/<family>/<engine>/heuristics/<ued-id>/<role>/<arch>/<metric>/
+heuristic.uhd.json`. The role is `predict_engine` (L1) or `sort_kernel_catalog` (L2), and `<ued-id>`
+is the `id` of the engine's `*.ued.json`. An L1 model records the selector revision it was trained
+against, a digest that `engineSelectorDocument()` (`MakeEngine.hpp`) builds from descriptor data
+only: the graph-match, matcher and dispatch symbol names, the knobs, the slots, the shared
+workspace token, the L2 rankers, and each kernel's `sha256` or packer `identity`, priority, arch and
+metadata. No C++ dispatch body is digested. When the build computes another revision,
+`GenericEngine` refuses the L1 model (`UNAVAILABLE`) and the engine has no estimate; the build stays
+green, and the host census is what fails.
+
+`impact.py` does not compute the digest. A change that can move it gives one `changed` `heuristic`
+row for each shipped model of an affected engine, on the affected archs, that the change does not
+update itself. An engine is a `*.ued.json`; its closure is the UED plus every descriptor (outside
+`heuristics/`) whose `id` appears as a string value in a file already in the closure, so a UED
+reaches the sibling directories that hold its slot metadata and `.dvc` pack pointers. Both trees of
+the view count. A model gets a row when its arch is in the trigger's arch set, generic targets
+expanded on both sides, and its role is one the trigger reaches.
+
+| Changed path | Engines it reaches | Archs |
+|---|---|---|
+| An L2 model, `heuristics/<ued-id>/sort_kernel_catalog/<arch>/...` | The engine whose UED `id` is `<ued-id>`: its **L1** models only | That `<arch>` |
+| An L1 model, `.../predict_engine/...` | None: the model itself changed, and the `data` row covers it | - |
+| Any other file under `descriptors/` (descriptors, `.dvc` pointers, kernels) | Every engine whose closure holds the file's directory; every engine when none does | The archs the path names |
+| `packs/Flydsl*` | Every engine under `descriptors/FlyDSL/` | The archs the path names |
+| `packs/Gfx<digit>*` | Every engine under `descriptors/rocKE/` | The archs the path names |
+| Any other `packs/` file (`PackFeatures.hpp`, `SdpaGraphMatch.hpp`, `Conv*`, `AttentionDense*`, `Pointwise*`, ...) | Every engine | The archs the path names |
+| Any other non-documentation file of `kernel_ingestor_engine/` outside `descriptors/` and `packs/` (`IngestorPacks.hpp`) | Every engine | Every arch |
+| A plugin SDK ingestor header, or a header of its include closure (`sdk-loader`) | Every engine | Every arch |
+| Packer code under `descriptor-packaging/python/` or `descriptor-packaging/tools/` (it stamps `identity`) | Every engine | Every arch |
+
+"The archs the path names" is the `NEEDS-DEVICE` rule: the gfx names in the path, widened to every
+arch a KDP named for that arch ships on, or every arch when the path names none. Documentation
+(`*.md`, `*.SOURCE.md`, `.gitignore`) and test files trigger nothing, and a change inside a model
+directory of any other role is the model itself.
+
+A row is `changed`, never `inert` or foldable: an emit that proves a rocKE module's IR equal says
+nothing about a pointer or a pack. It carries the model's arch and one counterpart for each
+trigger (several triggers share one row), and its reason ends with the census to run:
+
+```text
+ctest -R '^hip-kernel-provider-hkp-census-<arch>-' --no-tests=error
+```
+
+That is `TestShippedEnginePredictors` and the `*ModelBinding` suites of the arch, run together on a
+host build with the production descriptor root. A single suite is not the census. The check is
+host-only, so it needs no GPU. A DVC pointer is flagged whether or not the blob moved, because the
+blob is not read: a restamp of manifest metadata alone gives a row that the census clears in
+seconds.
+
+A model the target landed after the branch point has no row at base..head: only the merged view
+holds it, and it is `merged-only`.
+
 ## The scripts
 
 - `scripts/impact.py` reads git objects only (`cat-file`, `diff`, `ls-tree`, `grep`,
   `merge-tree`); it writes no ref, index or worktree. Its subcommands are `files`, `kernargs`,
-  `symbols`, `surfaces`, `data` and `report`; `report` runs all of them and ends in the rollup line.
+  `symbols`, `surfaces`, `data`, `heuristics` and `report`; `report` runs all of them and ends in
+  the rollup line.
   The merged view needs git 2.38 or later (`merge-tree --write-tree`); an older git skips it as
   `changed`.
 - `scripts/impact_emit.py` imports and runs rocKE code from the two trees: a `git archive` extract
@@ -91,7 +147,9 @@ The report covers base to head and, when `--target-tip` differs from the base, t
 that tip (`git merge-tree --write-tree`). A row that holds only in the merged view is marked
 `merged-only`: two PRs that each pass alone, where the other one landed a copy this diff cannot
 see. A conflicted merge is still analysed except for its conflicted files, which one `changed` row
-stands in for when one of them is on the surface or a test.
+stands in for when one of them is on the surface or a test. A `heuristic` row survives a conflicted
+trigger (a conflicted input is still a changed one) and is dropped only when its model file
+conflicts.
 
 ## Row statuses and the rollup
 
@@ -257,7 +315,7 @@ Every judged finding in the report carries one:
 | Severity | Use for |
 |---|---|
 | `BLOCKING` | A break on the engine's path: a holding `mismatch` row, a dispatch divergence, values that differ on a valid row, a refusal no C++ check on the engine path restates, a descriptor or generic-target value the loader rejects or ignores |
-| `IMPORTANT` | Real risk off the engine's path or not yet reachable: a predicate-table finding that holds, a precondition the function does not enforce while another caller reaches it, the engine declining what rocKE serves |
+| `IMPORTANT` | Real risk off the engine's path or not yet reachable: a predicate-table finding that holds, a precondition the function does not enforce while another caller reaches it, the engine declining what rocKE serves, a `heuristic` row whose census was not run |
 | `SUGGESTION` | Anything else worth fixing in code the change touches |
 
 A `changed` row that is consistent is not a finding; it names the device run that settles it.
@@ -273,6 +331,7 @@ deciding.
 | `changed`, dispatch | Read the C++ function and its Python counterpart. A divergence (a constant, a range, a tile set, a mask or layout rule that the other side does not share) is a break; quote both sides. Consistent: no break |
 | `changed`, emitted code or arguments | Consistent with every copy, names and sizes: no break. A row that says `sizes not compared` or `cannot compare` is not consistency: compare the sizes of both lists by hand. The variants changed on an architecture need a device run there |
 | `changed`, descriptor or generic target | Check the loader's rules for the changed fields (`projects/hipdnn/plugin_sdk/include/hipdnn_plugin_sdk/ingestor/DescriptorLoader.hpp`); a value the loader rejects or ignores is a break. A membership change names the architectures whose archives change |
+| `changed`, heuristic model | The change may have moved the selector revision the model records. Run the host census the row names for its arch (`TestShippedEnginePredictors` and the `*ModelBinding` suites together, never a single suite), on a build with the production descriptor root, or find the PR CI job that ran this arch's production L1 census. Without one of them the row is unverified. A `merged-only` row is a model that landed on the target after the branch point: the census must run on the merged tree |
 | `inert`, `outside` | Count them; list each `inert` reason once |
 
 For every `changed` row that is not a break, name the device run that would settle it: the ctest
@@ -328,3 +387,9 @@ a flags-ON build when one exists), the architecture, and the flags.
   predicate is defined before calling a `first shipped` finding older.
 - No table, scripted or judge-written, sees a change made in step on both sides: Python and C++
   still agree. That is a test-quality question.
+- A `heuristic` row is a "may have moved" fact, not a computed one: the script never evaluates the
+  selector revision. The engine closure follows UUID references only (a descriptor named by a
+  string `id` value), so an engine that depends on a descriptor in another way is missed whenever
+  some other engine's closure holds that file's directory. A `.dvc` blob is never read, so a
+  pointer restamp that moves nothing the digest covers still flags its models. The census is what
+  settles the row.

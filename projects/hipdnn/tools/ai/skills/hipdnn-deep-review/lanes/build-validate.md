@@ -32,7 +32,20 @@ them. Provider builds and tests use [hipdnn-superbuild](../../hipdnn-superbuild/
    | Core C++ or CMake with new options or install rules | Also configure only: tests OFF, in the superbuild and (Linux) the standalone `projects/hipdnn` build (`projects/hipdnn/docs/Building.md`, `projects/hipdnn/CMakePresets.json`) | The configure exits 0 | — |
    | ASAN | Host-only configure with `-DBUILD_ADDRESS_SANITIZER=ON`; device ASAN (Linux, `HSA_XNACK=1`) needs a GPU: an approval request (`projects/hipdnn/docs/testing/KNOWN_TESTING_GAPS.md`, § "Sanitizers and platforms") | Host-runnable tests that exercise the ownership paths in question | `ctest -R <regex>` |
    | `plugin_sdk`, `data_sdk`, `flatbuffers_sdk` or `test_sdk` | The consumer providers' host builds, hipdnn-superbuild | The consumer providers' host tests that **Consumers** (`CONTEXT.md`) lists, hipdnn-superbuild-test | Those tests |
+   | Ingestor descriptors, `.dvc` pack pointers, `packs/` dispatch code, the packer or plugin SDK ingestor headers; any `IMPACT` `heuristic` row | The `hip-kernel-provider` host build with the production descriptor root, hipdnn-superbuild | The host census of every touched arch, unfiltered (below) | `ctest -R` of the census regex below |
    | Anything | — | `pre-commit run --files <changed files>`, only in `$SCRATCH/RUN/head` (hooks include `verify-support-claims`, `check-yaml`) | Changed files |
+
+   **Shipped heuristic models.** Such a change can move the selector revision a shipped model recorded, and no other test fails when
+   it does. Run the unfiltered host census for every touched arch, against the production descriptor root:
+
+   ```bash
+   ctest -R '^hip-kernel-provider-hkp-census-(<arch>|...)-' --no-tests=error
+   ```
+
+   Touched arches are the arches of the `IMPACT` `heuristic` rows plus the arches the change names. Skip an arch only when PR CI
+   already ran its production L1 census job green; record that job and run. That job (`HipDNN Linux L1 Census`) covers FlyDSL only,
+   so a rocKE engine is never skipped. A census filtered to one suite (for example `ServesStamped` only) is incomplete: an
+   `IMPORTANT` `test-gap`. For author-supplied logs, follow [../RUNBOOK.md](../RUNBOOK.md) *Borrowed evidence and dropped lanes*.
 
    A raw standalone build is used only when the PR's own steps or the change itself requires it (options the superbuild does not expose), and never on Windows: it skips the superbuild's DLL staging (`amd_comgr.dll`, `amdhip64_<N>.dll`), so load failures would also occur at `$BASE`, be labelled pre-existing and drop coverage.
 
@@ -75,3 +88,4 @@ them. Provider builds and tests use [hipdnn-superbuild](../../hipdnn-superbuild/
 - New tests not registered, not labeled, not installed, or skipped where they should run.
 - Failures introduced at `$HEAD`, with the `$HEAD` and `$BASE` logs.
 - Results that contradict the PR's testing claims.
+- A census filtered to fewer suites than the touched arch registers, or an arch's census neither run nor covered by a PR CI job.

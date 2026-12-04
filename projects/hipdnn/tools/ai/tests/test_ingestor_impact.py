@@ -1935,3 +1935,254 @@ def test_member_read_of_another_class_of_the_same_name_is_not_a_removal_reader(
     )
     rows = rows_of(report(mod, capsys, repo, base, head), "symbols", "mismatch")
     assert not [r for r in rows if r["name"] == "Space.probe_knob"]
+
+
+ENGINE_TREE = HKP + "src/engines/kernel_ingestor_engine/"
+DESC_TREE = ENGINE_TREE + "descriptors/"
+L1, L2 = "predict_engine", "sort_kernel_catalog"
+SPLIT, SOLO, ROCKE_ENGINE = "FlyDSL/sdpa_bwd_split", "FlyDSL/solo", "rocKE/gfx950_attn"
+SPLIT_ID = "00000000-0000-0000-0000-000000000001"
+DQ_ID = "00000000-0000-0000-0000-000000000002"
+SOLO_ID = "00000000-0000-0000-0000-000000000003"
+ROCKE_ID = "00000000-0000-0000-0000-000000000004"
+DQ_DIR = DESC_TREE + "FlyDSL/sdpa_bwd_dq/"
+DQ_DVC = DQ_DIR + "gfx950.dvc"
+SHARED_PACK = ENGINE_TREE + "packs/PackFeatures.hpp"
+SPLIT_MODELS = [(L1, "gfx950"), (L1, "gfx942"), (L2, "gfx950"), (L2, "gfx942")]
+
+
+def census(arch) -> str:
+    return f"ctest -R '^hip-kernel-provider-hkp-census-{arch}-' --no-tests=error"
+
+
+def dvc(digit) -> str:
+    return f"outs:\n- md5: {digit * 32}.dir\n  path: objects\n"
+
+
+def model_path(engine, uid, role, arch, metric="tflops") -> str:
+    return f"{DESC_TREE}{engine}/heuristics/{uid}/{role}/{arch}/{metric}/heuristic.uhd.json"
+
+
+def model_doc(path, revision="r0") -> str:
+    return json.dumps({"id": path, "trained_against": {"selector_revision": revision}})
+
+
+def engine_files(engine, uid, name, refs=(), models=()) -> dict:
+    """An engine's UED, naming the descriptors `refs` by id, and one model file for each
+    (role, arch[, metric]) of `models`."""
+    ued = f"{DESC_TREE}{engine}/{engine.rsplit('/', 1)[1]}.ued.json"
+    ued_doc = {"id": uid, "name": name, "slots": [{"metadata": r} for r in refs]}
+    files = {ued: json.dumps(ued_doc)}
+    for role, arch, *metric in models:
+        path = model_path(engine, uid, role, arch, *metric)
+        files[path] = model_doc(path)
+    return files
+
+
+def heuristic_files(split_models=SPLIT_MODELS) -> dict:
+    """The split engine, which reaches the `dq` directory (a sibling, with `.dvc` pointers) by
+    UUID, an unrelated FlyDSL engine and a rocKE engine, each with its models."""
+    return {
+        DQ_DIR + "dq.kmd.json": json.dumps({"id": DQ_ID, "name": "dq"}),
+        DQ_DVC: dvc("a"),
+        DQ_DIR + "gfx942.dvc": dvc("a"),
+        SHARED_PACK: "int shared;\n",
+        **engine_files(SPLIT, SPLIT_ID, "hipkernel:flydsl_sdpa_bwd_split", [DQ_ID], split_models),
+        **engine_files(SOLO, SOLO_ID, "hipkernel:flydsl_solo", models=[(L1, "gfx950")]),
+        **engine_files(ROCKE_ENGINE, ROCKE_ID, "hipkernel:rocke_attn", models=[(L1, "gfx950")]),
+    }  # fmt: skip
+
+
+def models_in(files) -> set:
+    return {p for p in files if p.endswith("/heuristic.uhd.json")}
+
+
+def heuristic_models(data) -> set:
+    return {r["path"] for r in rows_of(data, "heuristic")}
+
+
+def engine_of(model) -> str:
+    return model.removeprefix(DESC_TREE).split("/heuristics/")[0]
+
+
+def test_sibling_dvc_edit_flags_the_bound_models_of_that_arch_only(
+    mod, capsys, tmp_path
+):
+    # catches: a `.dvc` edit in a directory an engine reaches by UUID (the #15769 shape) not
+    # reaching its models; an L1 of another arch, or of an engine outside the closure, flagged;
+    # the census handoff, the arch or the trigger missing from the row
+    repo, base = make_repo(tmp_path, heuristic_files())
+    head = commit(repo, {DQ_DVC: dvc("b")})
+    data = report(mod, capsys, repo, base, head)
+    l1 = model_path(SPLIT, SPLIT_ID, L1, "gfx950")
+    l2 = model_path(SPLIT, SPLIT_ID, L2, "gfx950")
+    assert heuristic_models(data) == {l1, l2}
+    (row,) = [r for r in rows_of(data, "heuristic") if r["path"] == l1]
+    assert row["arch"] == "gfx950" and not row["merged_only"]
+    assert row["counterparts"] == [{"path": DQ_DVC, "line": 0, "moved": True}]
+    assert "L1 predict_engine" in row["reason"]
+    assert "hipkernel:flydsl_sdpa_bwd_split" in row["reason"]
+    assert row["reason"].endswith(census("gfx950"))
+    assert data["rollup"] == "Runtime impact: NEEDS-DEVICE gfx950"
+    only = report(mod, capsys, repo, base, head, cmd="heuristics")
+    assert only["rows"] == rows_of(data, "heuristic")
+
+
+@needs_merge_tree
+@pytest.mark.parametrize(
+    "conflict", [False, True], ids=["clean-merge", "conflicted-trigger"]
+)
+def test_model_landing_on_the_target_after_the_branch_point_is_merged_only(
+    mod, capsys, tmp_path, conflict
+):
+    # catches: the race of #15769: the target adds the gfx950 L1 after the branch edited the
+    # sibling `.dvc`, so no diff of the branch holds a row, and only the merged view can; and
+    # the conflict filter dropping that row because the target also edits the same `.dvc`
+    # differently (a conflicted trigger is still a changed selector input)
+    repo, base = make_repo(tmp_path, heuristic_files([(L1, "gfx942")]))
+    head = branch_commit(repo, base, {DQ_DVC: dvc("b")}, "feature")
+    landed = model_path(SPLIT, SPLIT_ID, L1, "gfx950")
+    target = {landed: model_doc(landed), **({DQ_DVC: dvc("c")} if conflict else {})}
+    tip = branch_commit(repo, base, target, "target")
+    data = report(mod, capsys, repo, base, head, "--target-tip", tip)
+    merged = next(v for v in data["views"] if v["label"] == "merged")
+    assert merged["status"] == ("conflicted" if conflict else "ok")
+    assert conflict == (DQ_DVC in merged["reason"])
+    (row,) = rows_of(data, "heuristic")
+    assert row["path"] == landed and row["status"] == "changed"
+    assert row["merged_only"] and row["view"] == "merged"
+    assert row["reason"].endswith(census("gfx950"))
+    assert [c["path"] for c in row["counterparts"]] == [DQ_DVC]
+    without = report(mod, capsys, repo, base, head)
+    assert not rows_of(without, "heuristic")
+
+
+def test_model_updated_in_the_same_diff_gets_no_row(mod, capsys, tmp_path):
+    # catches: a model the change restamps itself flagged as unverified
+    files = heuristic_files()
+    repo, base = make_repo(tmp_path, files)
+    updated = model_path(SPLIT, SPLIT_ID, L1, "gfx950")
+    head = commit(
+        repo, {SHARED_PACK: "int changed;\n", updated: model_doc(updated, "r1")}
+    )
+    data = report(mod, capsys, repo, base, head)
+    assert heuristic_models(data) == models_in(files) - {updated}
+
+
+def test_l2_model_change_reaches_the_l1_models_of_its_engine_and_arch_only(
+    mod, capsys, tmp_path
+):
+    # catches: an L2 change treated as a general descriptor change (every arch, every role),
+    # or reaching the L2 itself or its sibling L2 models; or reaching no L1 at all
+    models = [*SPLIT_MODELS, (L2, "gfx950", "bytes")]
+    repo, base = make_repo(tmp_path, heuristic_files(models))
+    l2 = model_path(SPLIT, SPLIT_ID, L2, "gfx950")
+    head = commit(repo, {l2: model_doc(l2, "r1")})
+    data = report(mod, capsys, repo, base, head)
+    assert heuristic_models(data) == {model_path(SPLIT, SPLIT_ID, L1, "gfx950")}
+    (row,) = rows_of(data, "heuristic")
+    assert row["counterparts"] == [{"path": l2, "line": 0, "moved": True}]
+
+
+@pytest.mark.parametrize(
+    "path, engines",
+    [(SHARED_PACK, {SPLIT, SOLO, ROCKE_ENGINE}),
+     (ENGINE_TREE + "packs/FlydslSdpaShared.hpp", {SPLIT, SOLO}),
+     (ENGINE_TREE + "packs/Gfx950AttentionDenseGeometry.hpp", {ROCKE_ENGINE}),
+     (ENGINE_TREE + "IngestorPacks.hpp", {SPLIT, SOLO, ROCKE_ENGINE}),
+     (HEADER, {SPLIT, SOLO, ROCKE_ENGINE}),
+     (UTIL, {SPLIT, SOLO, ROCKE_ENGINE}),
+     (DESC_TREE + "orphan/orphan.kdp.json", {SPLIT, SOLO, ROCKE_ENGINE})],
+    ids=["shared-pack", "flydsl-pack", "gfx-pack", "engine-source", "sdk-ingestor-header",
+         "packer", "unattributed-descriptor"],
+)  # fmt: skip
+def test_change_that_cannot_be_attributed_reaches_every_engine_it_may(
+    mod, capsys, tmp_path, path, engines
+):
+    # catches: a fallback that reaches no engine (a pack of no producer prefix, an SDK header,
+    # the packer or a descriptor no UED reaches), or a producer-named pack reaching another
+    # producer's engines
+    files = heuristic_files()
+    repo, base = make_repo(tmp_path, files)
+    head = commit(repo, {path: "{}\n" if path.endswith(".json") else "CHANGED = 1\n"})
+    data = report(mod, capsys, repo, base, head)
+    assert heuristic_models(data) == {
+        m for m in models_in(files) if engine_of(m) in engines
+    }
+    assert {
+        tuple(c["path"] for c in r["counterparts"]) for r in rows_of(data, "heuristic")
+    } == {(path,)}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [DQ_DIR + "gfx950.SOURCE.md", DESC_TREE + "FlyDSL/solo/.gitignore",
+     ENGINE_TREE + "packs/README.md", ENGINE_TREE + "test_descriptors/case.json",
+     model_path(SPLIT, SPLIT_ID, L1, "gfx950")],
+    ids=["source-md", "gitignore", "packs-readme", "test-descriptor", "l1-model-itself"],
+)  # fmt: skip
+def test_documentation_tests_and_l1_models_reach_no_engine(mod, capsys, tmp_path, path):
+    # catches: a documentation or test edit, or the model a change edits, read as a change to
+    # the engine's selector inputs
+    repo, base = make_repo(tmp_path, heuristic_files())
+    head = commit(
+        repo, {path: "# changed\n" if path.endswith((".md", ".gitignore")) else "{}\n"}
+    )
+    data = report(mod, capsys, repo, base, head)
+    assert not rows_of(data, "heuristic")
+
+
+def test_several_triggers_fold_into_one_row_per_model(mod, capsys, tmp_path):
+    # catches: one row per (model, trigger) instead of one per model, or a trigger dropped
+    repo, base = make_repo(tmp_path, heuristic_files())
+    head = commit(repo, {DQ_DVC: dvc("b"), SHARED_PACK: "int changed;\n"})
+    data = report(mod, capsys, repo, base, head)
+    rows = rows_of(data, "heuristic")
+    assert len(rows) == len({r["path"] for r in rows})
+    (row,) = [r for r in rows if r["path"] == model_path(SPLIT, SPLIT_ID, L1, "gfx950")]
+    assert [c["path"] for c in row["counterparts"]] == sorted([DQ_DVC, SHARED_PACK])
+
+
+@pytest.mark.parametrize(
+    "arch, flagged",
+    [("gfx11-generic", {"gfx1100", "gfx1151", "gfx11-generic"}),
+     ("gfx1151", {"gfx1151", "gfx11-generic"}),
+     ("gfx950", {"gfx950"})],
+)  # fmt: skip
+def test_generic_target_pointer_and_member_models_are_compared_after_expansion(
+    mod, capsys, tmp_path, arch, flagged
+):
+    # catches: an arch compared by name, so a generic pointer misses its members' models, or a
+    # member's pointer misses the model filed under the generic target
+    archs = ["gfx950", "gfx1100", "gfx1151", "gfx11-generic"]
+    files = {
+        GENERIC: GFX11_TABLE,
+        **{f"{DESC_TREE}{SOLO}/{a}.dvc": dvc("a") for a in archs},
+        **engine_files(SOLO, SOLO_ID, "hipkernel:flydsl_solo", models=[(L1, a) for a in archs]),
+    }  # fmt: skip
+    repo, base = make_repo(tmp_path, files)
+    head = commit(repo, {f"{DESC_TREE}{SOLO}/{arch}.dvc": dvc("b")})
+    data = report(mod, capsys, repo, base, head)
+    assert {r["arch"] for r in rows_of(data, "heuristic")} == flagged
+
+
+def test_emit_fold_leaves_heuristic_rows_changed(mod, capsys, tmp_path):
+    # catches: a heuristic row folded to inert by an emit that proves a rocKE module's IR
+    # equal: that proof says nothing about a descriptor pointer the same change restamps
+    roc_dvc = f"{DESC_TREE}{ROCKE_ENGINE}/gfx950.dvc"
+    files = {BUILDER: BUILD, KDP: KDP_JSON, roc_dvc: dvc("a"),
+             **engine_files(ROCKE_ENGINE, ROCKE_ID, "hipkernel:rocke_attn", models=[(L1, "gfx950")])}  # fmt: skip
+    repo, base = make_repo(tmp_path, files)
+    head = commit(repo, {BUILDER: BODY_EDIT, roc_dvc: dvc("b")})
+    plain = report(mod, capsys, repo, base, head)
+    emit = write_emit(tmp_path / "eq.json", repo, base, head)
+    folded = report(mod, capsys, repo, base, head, "--emit", emit)
+    assert {r["path"]: r["status"] for r in rows_of(plain, "file")} == {
+        BUILDER: "changed"
+    }
+    assert {r["path"]: r["status"] for r in rows_of(folded, "file")} == {
+        BUILDER: "inert"
+    }
+    (row,) = rows_of(folded, "heuristic")
+    assert row["status"] == "changed" and row == rows_of(plain, "heuristic")[0]
+    assert folded["rollup"] == "Runtime impact: NEEDS-DEVICE gfx950"

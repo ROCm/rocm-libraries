@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: MIT
 """Runtime-integration impact of a git diff for hipDNN's kernel ingestor (kernel ABI, dispatch).
 
-Usage: impact.py <files|kernargs|symbols|surfaces|data|report> --repo DIR --base REV --head REV
-                 [--target-tip REV] [--json]
+Usage: impact.py <files|kernargs|symbols|surfaces|data|heuristics|report> --repo DIR --base REV
+                 --head REV [--target-tip REV] [--json]
        impact.py report ... --emit FILE.json
 
 Emits facts, never severity beyond the row statuses and the rollup line. Reads git objects only
@@ -15,7 +15,8 @@ ran, whatever it found; exit 1 with one line `impact: <reason>` on stderr when i
 Views. Each fact is computed at base -> head and, when a target tip differs from base, also at the
 merged tree `git merge-tree --write-tree <tip> <head>` (before = the tip, after = the merge). A
 conflicted merge is still analysed, except for the conflicted files: rows that read one are dropped
-and one row stands in for them, `changed` when a conflicted file is on the surface or a test. A
+(a `heuristic` row only when the model file itself conflicts) and one row stands in for them,
+`changed` when a conflicted file is on the surface or a test. A
 merge that writes no tree skips the merged view as `changed`. A row that holds only in the merged
 view is marked `merged-only`: that is the race class (a parallel PR landed a copy the diff cannot
 see).
@@ -35,6 +36,28 @@ the surface (`sdk-loader`). A `NEEDS-DEVICE` arch list comes from the KDP and UK
 every arch a KDP named for that arch ships on. A host-side `launch_surface` function (anything but
 the builder the packer compiles) is compared together with every def, class and assignment it
 reaches by name, since no emitted IR covers it.
+
+Heuristics (`heuristics` rows). A shipped heuristic model is bound to the selector revision of its
+engine: a digest of the engine's descriptors (graph-match, matcher and dispatch symbol names,
+knobs, slots, L2 rankers) and of its packs (each kernel's `sha256` or packer `identity`, priority,
+arch and metadata); an L1 model recorded against another revision is refused at run time. The
+digest reads no C++ dispatch body. A change that can move it gives a `changed` `heuristic` row,
+never foldable, for each model of the engine that the view does not itself update. An engine is a
+`*.ued.json` below the descriptor tree; its closure is the UED plus every descriptor whose `id`
+one of the closure's files names as a string value (UUID references into sibling directories).
+Both trees of a view count. A change triggers engines for an arch set (`archs_named`; none named is
+every arch); a model gets a row when its arch, generic targets expanded, is in the set. Triggers:
+an L2 model (`sort_kernel_catalog`) change reaches the L1 models of the engine whose UED `id` is
+the model's directory, on that arch; an L1 model change reaches nothing; another descriptor-tree
+file reaches the engines whose closure holds its directory, every engine when none does; a
+`packs/` file reaches the FlyDSL engines (`Flydsl*`), the rocKE engines (`Gfx<digit>*`) or, for
+any other name, every engine; other engine files outside `descriptors/` and `packs/`, the
+ingestor SDK headers and the headers of the loader's include closure, and the packer's Python and
+tools reach every engine on every arch. Documentation, `.gitignore` and test files reach nothing.
+A DVC blob is never read, so any `.dvc` edit triggers, restamps included. The row's reason ends
+with the host census of the model's arch (`ctest -R '^hip-kernel-provider-hkp-census-<arch>-'
+--no-tests=error`); its counterparts are the triggers. A model that exists only in the merged view
+is `merged-only`.
 
 Rollup (last two lines of `report`):
   Pack-time: NEW <n>[, FIRST-SHIPPED <n>][; not run for ...] | FIRST-SHIPPED <n> | CLEAN (<n> tables)
@@ -3300,6 +3323,234 @@ def data_rows(ctx: Ctx) -> list:
     return rows
 
 
+# -- heuristics ------------------------------------------------------------------------------------
+
+#: `/heuristics/<ued id>/<role>/<arch>/` in an engine's descriptor directory: a shipped model.
+_MODEL_DIR = re.compile(r"/heuristics/([^/]+)/([^/]+)/([^/]+)/")
+MODEL_FILE = "heuristic.uhd.json"
+L1_ROLE, L2_ROLE = "predict_engine", "sort_kernel_catalog"
+MODEL_ROLES = {L1_ROLE: "L1 predict_engine", L2_ROLE: "L2 sort_kernel_catalog"}
+FLYDSL_DESC_DIR = DESC_DIR + "FlyDSL/"
+#: The host census of one arch: the registered `TestShippedEnginePredictors` and `*ModelBinding`
+#: suites. A selector revision the build computes differently from the one a model records makes
+#: the engine refuse the L1 model, and these suites are what fail on it.
+CENSUS = "ctest -R '^hip-kernel-provider-hkp-census-{arch}-' --no-tests=error"
+
+
+@dataclass
+class Trigger:
+    """A changed path that can move the selector revision of shipped engines."""
+
+    path: str
+    #: The engines it reaches: `id` (the UED whose `id` is `arg`), `closure` (the engines whose
+    #: closure holds the path's directory, every engine when none does), `prefix` (the UEDs
+    #: below `arg`) or `all`.
+    reach: str
+    arg: str = ""
+    #: An L2 change names its arch exactly. Otherwise the archs are those the path names, or
+    #: every arch when `named` is false.
+    arch: str = ""
+    named: bool = True
+
+
+@dataclass
+class Engines:
+    """The kernel-ingestor engines of a view, both trees together."""
+
+    #: UED path -> UED `name`.
+    names: dict = field(default_factory=dict)
+    #: UED `id` -> UED paths.
+    by_id: dict = field(default_factory=dict)
+    #: UED path -> the directories of the descriptors it reaches by UUID (its own included).
+    dirs: dict = field(default_factory=dict)
+
+
+def json_strings(doc):
+    """Every string value of a JSON document, at any depth."""
+    for node in walk_json(doc):
+        stack = list(node.values())
+        while stack:
+            value = stack.pop()
+            if isinstance(value, str):
+                yield value
+            elif isinstance(value, list):
+                stack.extend(value)
+
+
+def pack_family_dir(name: str):
+    """The descriptor tree of the producer a `packs/` file is named for, or None when it is
+    shared or unattributable."""
+    if name.startswith("Flydsl"):
+        return FLYDSL_DESC_DIR
+    if re.match(r"Gfx\d", name):
+        return ROCKE_DESC_DIR
+    return None
+
+
+def heuristic_triggers(ctx: Ctx) -> list:
+    """The changed paths of the view that can move a shipped engine's selector revision."""
+    out = []
+    for path, ch in sorted(ctx.changes.items()):
+        if ch.cls == "docs" or is_doc(path):
+            continue
+        if path.startswith(DESC_DIR):
+            found = _MODEL_DIR.search(path[len(DESC_DIR) - 1 :])
+            if found is None:
+                out.append(Trigger(path, "closure"))
+            elif found.group(2) == L2_ROLE:
+                out.append(Trigger(path, "id", found.group(1), found.group(3)))
+            # A change inside any other model directory is the model itself.
+        elif path.startswith(ENGINE + "packs/"):
+            family = pack_family_dir(PurePosixPath(path).name)
+            out.append(
+                Trigger(path, "prefix", family) if family else Trigger(path, "all")
+            )
+        elif path.startswith(ENGINE):
+            if ch.tag != "test":
+                out.append(Trigger(path, "all", named=False))
+        elif (
+            path.startswith((SDK_INGESTOR, PACKER + "python/", PACKER + "tools/"))
+            or ch.tag == "sdk-loader"
+        ):
+            out.append(Trigger(path, "all", named=False))
+    return out
+
+
+def shipped_models(tree: Tree) -> list:
+    """[(path, UED id, role, arch)] of the shipped models in `tree`."""
+    out = []
+    for path in sorted(tree.under(DESC_DIR)):
+        if not path.endswith("/" + MODEL_FILE):
+            continue
+        found = _MODEL_DIR.search(path[len(DESC_DIR) - 1 :])
+        if found and found.group(2) in MODEL_ROLES:
+            out.append((path, *found.groups()))
+    return out
+
+
+def load_engines(ctx: Ctx) -> Engines:
+    """Every `*.ued.json` of both trees with the descriptors it reaches. The id index holds each
+    JSON descriptor outside `heuristics/` with a top-level string `id`; the closure of an engine
+    is its UED plus every indexed file whose `id` is a string value of a file already in it.
+    """
+    engines = Engines()
+    for tree in (ctx.before, ctx.after):
+        paths = [
+            p
+            for p in tree.under(DESC_DIR)
+            if p.endswith(".json") and "/heuristics/" not in p
+        ]
+        docs = {}
+        for path, data in tree.read(paths).items():
+            try:
+                doc = json.loads(decode(data) or "")
+            except ValueError:
+                continue
+            if isinstance(doc, dict):
+                docs[path] = doc
+        index = {
+            doc["id"]: path
+            for path, doc in sorted(docs.items(), reverse=True)
+            if isinstance(doc.get("id"), str)
+        }
+        strings = {}
+        for ued in sorted(p for p in docs if p.endswith(".ued.json")):
+            if isinstance(docs[ued].get("name"), str):
+                engines.names[ued] = docs[ued]["name"]
+            if isinstance(docs[ued].get("id"), str):
+                engines.by_id.setdefault(docs[ued]["id"], set()).add(ued)
+            seen, stack = {ued}, [ued]
+            while stack:
+                current = stack.pop()
+                if current not in strings:
+                    strings[current] = set(json_strings(docs[current]))
+                for text in strings[current]:
+                    target = index.get(text)
+                    if target is not None and target not in seen:
+                        seen.add(target)
+                        stack.append(target)
+            engines.dirs.setdefault(ued, set()).update(
+                posixpath.dirname(p) for p in seen
+            )
+    return engines
+
+
+def heuristic_rows(ctx: Ctx) -> list:
+    """One `changed` row per shipped model whose engine the change can have moved the selector
+    revision of, and that the change does not update itself. See the module docstring.
+    """
+    triggers = heuristic_triggers(ctx)
+    models = shipped_models(ctx.after) if triggers else []
+    if not models:
+        return []
+    engines = load_engines(ctx)
+    generics = {}
+    for tree in (ctx.before, ctx.after):
+        for generic, members in generic_map(tree).items():
+            generics.setdefault(generic, set()).update(members)
+
+    def reach(trigger: Trigger) -> set:
+        every = set(engines.dirs)
+        if trigger.reach == "id":
+            return engines.by_id.get(trigger.arg, set())
+        if trigger.reach == "closure":
+            where = posixpath.dirname(trigger.path)
+            return {u for u, d in engines.dirs.items() if where in d} or every
+        if trigger.reach == "prefix":
+            return {u for u in every if u.startswith(trigger.arg)}
+        return every
+
+    def archs(trigger: Trigger):
+        """The archs a trigger reaches after generic expansion; None is every arch."""
+        if trigger.arch:
+            return expand_archs({trigger.arch}, generics)
+        named = ctx.archs_named(trigger.path) if trigger.named else None
+        if named is None:
+            return None
+        return expand_archs({a.strip() for a in named.split(",")}, generics)
+
+    resolved = [(t, reach(t), archs(t)) for t in triggers]
+    rows = []
+    for path, ued_id, role, arch in models:
+        ueds = engines.by_id.get(ued_id, set())
+        if path in ctx.changes or not ueds:
+            continue
+        model_archs = expand_archs({arch}, generics)
+        hits = [
+            t.path
+            for t, reached, wanted in resolved
+            if ueds & reached
+            and (t.reach != "id" or role == L1_ROLE)
+            and (wanted is None or model_archs & wanted)
+        ]
+        if not hits:
+            continue
+        shown = ", ".join(hits[:3]) + (
+            f", +{len(hits) - 3} more" if len(hits) > 3 else ""
+        )
+        engine = engines.names.get(min(ueds), min(ueds))
+        reason = (
+            f"shipped {MODEL_ROLES[role]} model of {engine} is bound to the selector revision"
+            f" of its engine's descriptors, packs and dispatch, which this change touches ({shown});"
+            " unless PR CI ran this arch's production L1 census job, run the host census"
+            " (TestShippedEnginePredictors and the *ModelBinding suites) on a build with the"
+            f" production descriptor root: {CENSUS.format(arch=arch)}"
+        )
+        rows.append(
+            make_row(
+                "heuristic",
+                path,
+                0,
+                path,
+                "changed",
+                reason,
+                [cp(p, 0, True) for p in hits],
+                arch=arch,
+            )
+        )
+    return rows
+
+
 # -- one view -----------------------------------------------------------------------------------------
 
 
@@ -3310,7 +3561,7 @@ def analyse_view(before: Tree, after: Tree, label: str):
         row = file_row(ctx, ch)
         if row:
             rows.append(row)
-    for fn in (kernarg_rows, symbol_rows, surfaces_rows, data_rows):
+    for fn in (kernarg_rows, symbol_rows, surfaces_rows, data_rows, heuristic_rows):
         rows += fn(ctx)
     for row in rows:
         row["view"] = label
@@ -3842,6 +4093,7 @@ KINDS = {
     "symbols": ("symbols",),
     "surfaces": ("surfaces",),
     "data": ("data",),
+    "heuristics": ("heuristic",),
 }
 
 
@@ -3910,9 +4162,13 @@ def run(args):
             if conflicts:
                 # Conflicted files hold markers: drop every row that reads one, and stand in
                 # for them with one row. A conflicted test is a searched copy, so it counts.
+                # A heuristic row is the exception: its counterparts are the changed inputs
+                # that moved the model's selector revision, and a conflicted one is still
+                # changed. Only a conflicted model file drops it.
                 bad = set(conflicts)
                 mrows = [r for r in mrows if r["path"] not in bad
-                         and not any(c["path"] in bad for c in r["counterparts"])]  # fmt: skip
+                         and (r["kind"] == "heuristic"
+                              or not any(c["path"] in bad for c in r["counterparts"]))]  # fmt: skip
                 shown = ", ".join(conflicts)
                 view.update(status="conflicted", reason=f"merge conflict in {shown}")
                 matters = any(
@@ -3985,7 +4241,15 @@ def main(argv=None) -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for name in ("files", "kernargs", "symbols", "surfaces", "data", "report"):
+    for name in (
+        "files",
+        "kernargs",
+        "symbols",
+        "surfaces",
+        "data",
+        "heuristics",
+        "report",
+    ):
         p = sub.add_parser(name, help=f"{name} rows of the diff")
         p.add_argument("--repo", help="git directory (clone or worktree)")
         p.add_argument("--base", help="base revision (merge base)")

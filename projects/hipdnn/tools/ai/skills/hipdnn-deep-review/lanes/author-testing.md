@@ -29,6 +29,8 @@ reports after `RUN` returns and does only *Reconcile with `RUN`*.
    - Newly enabled integration suite → every supported family, not the routine-CI subset.
 4. **Compare.** Every required (arch, suite) pair needs a claimed or CI execution; report each missing pair. Reconcile against
    the PR body's `## ASIC Coverage` (or `## Device / Architecture Coverage`) section: report it missing or narrower than step 3.
+   Green is not coverage for omitted suites either: compare the author's census command with the census suites registered for each
+   touched arch (`ctest -N -R '^hip-kernel-provider-hkp-census-<arch>-'`). A run that omits a registered suite is no evidence for it.
 5. **M4, M5 and PR bot.** Resolve every tracker key and link in the description (`gh issue view`, `gh pr view`, HTTP HEAD). Read
    the `therock-pr-bot` check result and the policy under `tools/libraries_pr_bot/` at `$HEAD`. Give the M-lines in the
    format of [../findings.md](../findings.md) *Lane report* (`M4: ...`, `M5: ...`) and `PR bot: pass|fail|absent <rule>`. With no
@@ -45,6 +47,8 @@ change's **Options and guards**: a changed file whose flag no run enabled is une
 
 - Touched paths for several architectures, tested only one: `test-gap` IMPORTANT, listing each architecture in the step-3 required
   set that went untested.
+- An author census run that omits registered census suites for a touched arch (for example only `ServesStamped`, without
+  `TestShippedEnginePredictors` and the `*ModelBinding` suites): `test-gap` IMPORTANT, listing each omitted suite.
 - Testing section absent, or "tested locally" without a command: `process` finding (IMPORTANT).
 - Checklist items marked passed with no log or CI run: `process` finding (IMPORTANT).
 - Results from a head other than `$HEAD` when the delta touches the tested code: `process` finding (IMPORTANT).
