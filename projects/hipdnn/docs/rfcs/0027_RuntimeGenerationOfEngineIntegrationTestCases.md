@@ -32,6 +32,8 @@
 
 Appendix A: [Proposed Agent-Assisted Workflows](#appendix-a-proposed-agent-assisted-workflows)
 
+Appendix B: [Worked Example (SDPA Forward)](#appendix-b-worked-example-sdpa-forward)
+
 ## 1. Executive Summary
 
 hipDNN tests one operation (say, attention, or convolution) with a **case**: one exact set of
@@ -114,11 +116,18 @@ Per operation, the mode would add one **model**: a file describing every setting
 combination, shape, and fixed case count, plus a graph template the generator fills in at run time
 (building on the approach used for the bundle runner's graph templates, with a few additions).
 A **generator** (§6) would read it and produce a stream of cases, organized into **tiers** of fixed
-size (§7) and run one at a time with no per-case file stored. An **envelope** per engine and GPU
-would describe which cases that engine is expected to accept and is expected to replace the
-bundles' support claims (§8); pins can also claim support for named engines, with a **ledger** as a
-fallback (§9). Tolerances (§10) decide how much numerical
+size (§7) and run one at a time with no per-case file stored. An **envelope** per engine, with rules
+tagged by GPU, would describe which cases that engine is expected to accept and is expected to
+replace the bundles' support claims (§8); pins can also claim support for named engines, with a
+**ledger** as a fallback (§9). Tolerances (§10) decide how much numerical
 error is allowed, and **fuzzing** (§11) would add randomly generated cases on top.
+
+In the prototype, the graph template is an ordinary hipDNN graph file with blanks. A blank is a
+whole string such as `"${case.Q.dims}"`, filled in for each case. It can name a setting's value, or
+a tensor's size, strides, type, or id. If a case has no such tensor (say, no bias), a blank using
+its size, strides, type, or `ref` is removed, and one using its id becomes `null`. A blank can list
+tensors, and the first one present wins. A case can also carry its own fill values. Appendix B shows
+an example.
 
 ## 5. Models, Axes, and Pins
 
@@ -146,9 +155,11 @@ backward, pointwise, and convolution forward — before expanding (§13).
     - per-pin input ranges.
   - Exact real-model shapes would be pins too, generated from a census into a separate pins file so
     hand-written pins stay maintainable (planned; §13).
-- **Base**: one named, valid starting point generators vary from; an engine could name its own base
-  when it favours a particular layout (for example, a convolution engine that only accepts
-  channels-last fp16 or bf16).
+- **Base**: the starting case generators vary from. Each axis has a base value; all of them together
+  make the **plain base**, which always exists. A model can also define **named bases**: the plain
+  base with a few axes changed. A base must be a valid case. An engine's settings file (§8) can name
+  one when the engine favours a particular layout (for example, a convolution engine that only
+  accepts channels-last fp16 or bf16); without a name, the plain base is used.
 
 ## 6. Generators
 
@@ -202,6 +213,10 @@ would accept a case, building the graph but never running a kernel or reference,
 than a full run (§15). A probe sample is a helpful check, not a complete proof, so a narrowed set
 of real runs should still confirm an envelope before it is trusted (§15).
 
+An envelope rule can forbid values, allow only some, or limit a number. A limit rule has a formula
+over variables (`H_q` is the number of query heads) and a maximum; a case is outside when the
+formula gives more. See Appendix B.
+
 Sometimes an engine looks likely to accept a case, then refuses it only once the test tries to
 build or run it — a **late decline**. The design's pass/fail rule: a late decline inside an
 envelope (a case the engine claims to support) is a failure; a decline outside an envelope passes.
@@ -217,9 +232,10 @@ valid whenever the model is changed.
 
 Each engine already has a settings file (TOML) that the bundle runner reads; this mode would use the
 same file. Shared with bundles: tolerance and checker overrides, matched by case name. Added for
-this mode: the model base for the engine's tier runs, defect skips matched on case settings and
-naming their finding, and later §10's calibrated tolerance constants. The settings file is separate
-from the envelope (above), which lives in a folder with the model.
+this mode: the name of a base from the model (§5) for the engine's tier runs (none means the plain
+base), defect skips matched on case settings and naming their finding, and later §10's calibrated
+tolerance constants. The settings file is separate from the envelope (above), which lives in a
+folder with the model.
 
 ## 9. Support Claims and the Ledger
 
@@ -239,6 +255,10 @@ support claims as the primary, correct statement of support. Claims would come i
 
 A claimed case that is refused fails; an unclaimed refusal passes. Proposed changes to pins' engine
 lists or the ledger would be reviewed and committed by hand.
+
+A run that proposes claims writes `ledger-delta.json`. It names the engine and GPU, the keys to add
+(cases the engine got right) and the keys to remove (cases it now declines). A person merges it with
+`ledger.py apply`. Applying it twice changes nothing more.
 
 ## 10. Tolerances
 
@@ -286,6 +306,12 @@ print a summary line per case and a final outcome count. With an option enabled,
 propose support claims for pins that passed (§9): an entry in the pin's engine list, or in the
 ledger if one is used. These records would feed the ledger tool and any
 later tool that classifies or summarizes results, including the triage workflow in Appendix A.
+
+Each case line has these fields, left out when empty: `op`, `name`, `key` (the case's stable id),
+`verdict`, `cause`, `ticket`, `engine`, `gpu`, `i` (its position), `pin`, `wall_ms`,
+`validate_refused`, `decline_stage`, `probe`, `envelope` (inside or outside), `detail` (why the
+verdict came out so), and `values` (its settings). Before each case runs, the runner writes a line
+with `started: true`, so a crash still names the case.
 
 Bundles have no equivalent today. `hipdnn_integration_tests`' own `--gtest_output` JSON/XML records
 pass or fail by test name, with a failure message on failure, but nothing else — no settings,
@@ -344,8 +370,9 @@ where bundles hold detail the proposed mode does not yet have. "Stored cases" ar
 | Cases that must be refused | 21 such SDPA backward cases | Out of scope by design (§3); kept as fixed pins instead |
 | Per-case tolerance class | Chosen offline per case | A flat default to start, plus the shared convolution-forward formula; a per-case class at grading time is proposed as a later step |
 | Grading against stored "golden" reference data | 114 cases | Not planned: stays in the existing standalone golden-data test program (§13.1) |
+| Bundle template extras (`tensor_patches`, `aliases`, `start_offsets`, `rng_dump` checks) | Used by SDPA bundles | Not supported in the prototype; they stay in bundles until ported |
 | Input value ranges beyond the default | 906 special-range SDPA backward cases | Only the default fill to start; per-case fill is proposed as a later step |
-| Support claims, including by operating system | Full per-OS detail | Per-engine, per-GPU envelopes to start; operating-system detail is a later step |
+| Support claims, including by operating system | Full per-OS detail | One envelope per engine, rules tagged by GPU, to start; operating-system detail comes later |
 | Operation coverage | Every bundle folder, roughly 29 operations | A handful of operations to prove the approach first, expanding afterward |
 | Maturity | Already in `develop` | New proposal |
 
@@ -455,13 +482,14 @@ describes no shipped code and is not part of the design; it can be read, or skip
   same cases, and a new seed gives new cases with no new files.
 - **Axis**: one setting in a model (for example, data type); a **value** is one choice for an axis.
 - **Rule**: a statement that some combination of axis values is not legal.
-- **Base**: one named, legal starting case that generators vary from.
+- **Base**: a legal starting case that generators vary from: the plain base (every axis at its base
+  value) or a named base (the plain base with some axes changed; §5).
 - **Pin**: a fixed, hand-written case that always runs, regardless of what a generator would pick;
   it can claim support for named engines.
 - **Tier**: a fixed-size slice of cases — quick, standard, comprehensive, or full — each containing
   every case of the tier below it.
-- **Envelope**: a committed, per-engine, per-GPU file stating which generated cases that engine is
-  expected to accept; a rule can instead cap a numeric expression of the case's values.
+- **Envelope**: one committed file of rules deciding which cases an engine should accept on each
+  GPU. A rule forbids values, allows only some, or caps a numeric expression (§8).
 - **`--narrow`**: a run-time option that generates only cases inside the matching envelope.
 - **Probe-only mode**: a cheap check of whether an engine would accept a case, without running it.
 - **Late decline**: an engine accepts a case at first, then refuses it only later, while building or
@@ -557,3 +585,236 @@ findings-log entries — including a proposed skip with its reason — in the pr
 - **Writes**: draft findings-log entries and draft skip-rule proposals, each naming its evidence.
 - **Stays human**: deciding whether a finding is real, choosing the right skip category, and filing
   any external ticket. No agent would write to an external issue tracker on its own.
+
+## Appendix B: Worked Example (SDPA Forward)
+
+This appendix shows prototype files, cut short; two (B.3 and B.7) are edited by hand to show a
+format, and say so. It is an example, not a rule. Excerpts are from SDPA forward unless noted, and
+come from the prototype branch at commit `ed1daf170b7b`, under `dnn-providers/integration-tests/`.
+A comment of `…` marks left-out text; JSON excerpts just drop lines.
+
+### B.1 The model (`models/sdpa-fwd/model.yaml`)
+
+The model lists settings (axes) with values and a base; the bases form the plain base. An optional
+feature's base is `absent`. `bases` defines named bases like `bshd`, which an engine settings file
+(B.8) can name. A `parent` limits an axis to some values of another. Rules (`forbid`, `requires`)
+remove nonsense combinations. `tiers` sets case counts, `generation` the seed and version.
+
+```yaml
+operation: SdpaFwd
+
+axes:
+  - id: batch_packing
+    base: padded
+    values:
+      - {id: padded, usage: common}
+      - {id: ragged, usage: common}
+      # …
+  - id: ragged_offset_dtype
+    parent: {batch_packing: [ragged, ragged_q_side, ragged_shared_offsets]}
+    base: int32
+    values:
+      - {id: int32, usage: common}
+      - {id: int64, usage: rare}
+  # …
+  - id: dim_order_q
+    base: bhsd
+    values:
+      - {id: bhsd, usage: common}
+      - {id: bshd, usage: common}
+      # …
+  # …
+  - id: causal_mask
+    base: absent
+    values:
+      - {id: absent, usage: common}
+      - {id: present, usage: common}
+  # …
+
+bases:
+  bshd: {dim_order_q: bshd, dim_order_k: bshd, dim_order_v: bshd, dim_order_o: bshd}
+
+rules:
+  - id: F-ONE-DIAGONAL
+    forbid:
+      - {causal_alignment: top_left, window_alignment: bottom_right}
+      - {causal_alignment: bottom_right, window_alignment: top_left}
+  - id: F-PAGED-NEEDS-SEQ-LENS
+    requires: {when: {paged_kv: present}, then: {sequence_lengths: variable}}
+  # …
+
+tiers:
+  quick: 300
+  standard: 1500
+  comprehensive: 5000
+  full: 12000
+
+generation:
+  seed: 0
+  generator_version: 4
+```
+
+### B.2 The graph template (`models/sdpa-fwd/model.graph-template.json`)
+
+The graph template is a hipDNN graph file with blanks. The first excerpt has blanks for a setting
+and tensor ids; with no bias, `${case.Bias.uid}` becomes `null`. In the second, size, strides, and
+type come from the case; `ref` is dropped if the offset tensor is absent.
+
+```json
+{
+  "compute_data_type": "${case.compute_data_type}",
+  "nodes": [
+    {
+      "type": "SdpaAttributes",
+      "name": "sdpa_fwd",
+      "attributes": {
+        "causal_mask": false,
+        "dropout_probability": "${case.dropout_probability}",
+        "left_bound": "${case.left_bound}"
+      },
+      "inputs": {
+        "q_tensor_uid": "${case.Q.uid}",
+        "k_tensor_uid": "${case.K.uid}",
+        "attn_mask_tensor_uid": "${case.Bias.uid}"
+      }
+    }
+  ]
+}
+```
+
+```json
+{
+  "data_type": "${case.Q.data_type}",
+  "dims": "${case.Q.dims}",
+  "name": "q",
+  "strides": "${case.Q.strides}",
+  "uid": "${case.Q.uid}",
+  "ragged_offset_tensor_uid": "${case.OffsetQ.ref}"
+}
+```
+
+### B.3 Pins (`models/sdpa-fwd/pins.yaml`)
+
+A pin is a case a tier always runs. It lists only the values that differ from the plain base, and
+why it exists. A pin can also list `engines` that must accept it, on the GPUs given; if one
+declines, the run fails. The second pin has an `engines` list added to show the format; the real
+file has none yet.
+
+```yaml
+pins:
+  - id: poc-targeted-X3b
+    tier: standard
+    reason: "max/sum-exp outputs may be ignored"
+    values:
+      max_sumexp_output: requested
+  - id: poc-targeted-X6a
+    tier: standard
+    reason: "a scale tensor may be ignored (scale 1.0 used)"
+    engines:
+      ASM_SDPA_ENGINE: [gfx942]
+    values:
+      scale_source: by_value_constant_tensor
+```
+
+### B.4 An envelope (`models/sdpa-fwd/envelopes/ASM_SDPA_ENGINE.yaml`)
+
+An envelope file names one engine and its GPUs. Each rule says why it exists. `forbid` lists
+combinations the engine cannot run, `only` the allowed values, and `gpus` limits a rule to those
+GPUs. The last rule, `limit`, is from SDPA backward; forward envelopes have none yet.
+
+```yaml
+engine: ASM_SDPA_ENGINE
+gpus: [gfx942, gfx950]
+rules:
+  - id: ENV-ASM-DTYPE
+    reason: "fmha_fwd.csv has bf16 and fp8bf16 rows only"
+    forbid: {dtype_q: [fp32, fp16, fp8_e4m3, fp8_e5m2, fp8_e5m2_fnuz]}
+  - id: ENV-ASM-DTYPE-OUT
+    reason: "every fmha_fwd.csv row writes a bf16 output"
+    only: {dtype_o: [bf16]}
+  - id: ENV-ASM-D256-GFX942
+    reason: "the gfx942 fmha_fwd.csv has no d256 rows"
+    gpus: [gfx942]
+    forbid:
+      - {head_dim_qk: d256}
+      - {head_dim_v: d256}
+  # …
+```
+
+```yaml
+# From models/sdpa-bwd/envelopes/ASM_SDPA_ENGINE.yaml
+  - id: ENV-ASMB-DQ-ACC-U32
+    reason: >-
+      wouldBwdByteStridesFitUint32 and sdpaBwdDqAccFitsU32: the fp32 dq_acc of one batch,
+      H_q * S_q * D_qk elements of 4 bytes, must fit in 32-bit byte offsets
+    limit: {expression: "H_q * S_q * D_qk", max: 1073741823}
+```
+
+### B.5 A result line (`records.jsonl`)
+
+Each line of `records.jsonl` is one case. This one is from SDPA backward: the engine accepted a case
+inside its envelope and was right. `values` (cut short) lists every setting, so the case can be
+rebuilt. `wall_ms` is the time taken.
+
+```json
+{"op":"sdpa_bwd","name":"SdpaBwd.bf16_22e4c11cf9c6f03a","key":"22e4c11cf9c6f03a","verdict":"PASS","cause":"accepted","engine":"ASM_SDPA_ENGINE","gpu":"gfx942","i":0,"wall_ms":3969.041,"envelope":"inside","values":"dtype_io=bf16,sequence_lengths=uniform,batch_size=one,seq_q=many,..."}
+```
+
+### B.6 A proposed ledger change (`ledger-delta.json`)
+
+The ledger is a fallback, needed only if the envelope and pins cannot capture a support claim. A
+run that proposes claims writes this file. A person reviews and merges it. The keys are case keys,
+cut short.
+
+```json
+{
+  "op": "sdpa_fwd",
+  "engine": "ASM_SDPA_ENGINE",
+  "gpu": "gfx942",
+  "add": [
+    "0df14989c21d2f72",
+    "1337c17cf3a87ef2"
+  ],
+  "remove": []
+}
+```
+
+### B.7 The ledger file (`models/sdpa-fwd/ledger.support.json`)
+
+This is the file the change above is merged into. It lists, for each engine and GPU, the case keys
+claimed as supported. It is a fallback, needed only if the envelope and pins cannot capture a
+support claim. The prototype's ledgers are empty; this shows one after the two keys above are
+added.
+
+```json
+{
+  "engines": {
+    "ASM_SDPA_ENGINE": {
+      "gfx942": [
+        "0df14989c21d2f72",
+        "1337c17cf3a87ef2"
+      ]
+    }
+  }
+}
+```
+
+### B.8 The engine settings file (TOML)
+
+The engine settings file is the TOML file named by `--test-config`. The runner reads two sections
+bundles do not: a base and `[[defect_skips]]` (§8). `base = "bshd"` names the base from B.1.
+Example from the prototype's docs.
+
+```toml
+[model_runner.sdpa_fwd]
+base = "bshd"                # a base of the model; without it the run uses the plain base
+
+[[defect_skips]]
+ticket = "ALMIOPEN-1234"
+op = "sdpa_fwd"              # optional; without it the entry applies to every operation
+cause = "engine"             # or "reference"
+reason = "wrong output for head size 192"
+archs = ["gfx942"]           # optional
+platforms = ["linux"]        # optional
+when = { head_dim_qk = "d192", dtype_q = ["bf16", "fp16"], bias = "!= absent" }
+```
