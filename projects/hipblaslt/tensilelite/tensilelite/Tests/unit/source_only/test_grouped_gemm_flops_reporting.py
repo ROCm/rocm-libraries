@@ -21,7 +21,7 @@
 # SOFTWARE.
 #
 ################################################################################
-"""Regression guard for grouped GEMM FLOPs reporting paths."""
+"""Regression guard for ProgressListener's grouped GEMM FLOPs reporting."""
 
 import re
 from pathlib import Path
@@ -32,15 +32,7 @@ import pytest
 pytestmark = pytest.mark.unit
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
-_BENCHMARK_TIMER_PATH = _REPO_ROOT / "client" / "src" / "BenchmarkTimer.cpp"
 _PROGRESS_LISTENER_PATH = _REPO_ROOT / "client" / "src" / "ProgressListener.cpp"
-
-_GROUPED_POST_SOLUTION_FLOPS_RE = re.compile(
-    r"double flopCount = 0;\s*"
-    r"if\(auto problem = dynamic_cast<ContractionProblemGroupedGemm\*>\(m_problem\)\)\s*\{\s*"
-    r"for\(auto& gemm : problem->gemms\)\s*"
-    r"flopCount \+= gemm\.flopCount\(\);",
-)
 
 _GROUPED_TOTAL_FLOPS_REPORT_RE = re.compile(
     r"if\(auto groupedProblem = dynamic_cast<const ContractionProblemGroupedGemm\*>\(problem\)\)\s*\{"
@@ -55,13 +47,6 @@ _GROUPED_TOTAL_FLOPS_REPORT_RE = re.compile(
 
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
-
-
-def test_grouped_gemm_benchmark_timer_sums_all_subgemm_flops():
-    src = _read(_BENCHMARK_TIMER_PATH)
-    assert _GROUPED_POST_SOLUTION_FLOPS_RE.search(src), (
-        "Expected grouped GEMM postSolution FLOPs to sum all sub-gemms."
-    )
 
 
 def test_grouped_gemm_progress_listener_reports_total_flops_sum():

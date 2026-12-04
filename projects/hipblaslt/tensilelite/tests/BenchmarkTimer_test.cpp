@@ -155,6 +155,23 @@ TEST_F(BenchmarkTimerTest, ReportsMeanOfEnqueueTimes)
     EXPECT_NEAR(reported(ResultKey::TimeUS), 5.5, 1e-9);
 }
 
+TEST_F(BenchmarkTimerTest, ReportsGFlopsForAllGroupedGemms)
+{
+    auto smallerProblem
+        = ContractionProblemGemm::GEMM(false, false, 128, 256, 256, 128, 256, 128, 1.0, false, 1);
+    ContractionProblemGroupedGemm grouped;
+    grouped.gemms = {problem, smallerProblem};
+
+    ScriptedTimer timer(makeTimerArgs(1, 1), device, 0.0f);
+    timer.setReporter(reporter);
+    timer.preProblem(&grouped);
+    const double timeUs = 100.0;
+    runSolution(timer, {timeUs});
+
+    const double flops = problem.flopCount() + smallerProblem.flopCount();
+    EXPECT_NEAR(reported(ResultKey::SpeedGFlops), flops / timeUs / 1000.0, 1e-6);
+}
+
 TEST_F(BenchmarkTimerTest, ReportsWinnerColumnsBeforeTimingWhenExportEnabled)
 {
     auto args = makeTimerArgs(1, 1);
@@ -289,10 +306,8 @@ namespace
     }
 } // namespace
 
-// The four syncs/enqueues/min-flops combinations measured in
-// timing_runs/per_solution_bookkeeping_investigation.md, "Deciding when a run is a test"
-// (max-enqueues-per-sync at its default -1, no cap). Zero enqueues alone still time: the
-// flops term asks for at least one.
+// Zero benchmark syncs disable timing. With a sync and no enqueue cap, the minimum-FLOPs
+// requirement can still request an enqueue when the requested enqueue count is zero.
 TEST(BenchmarkTimerNothingIsTimed, SyncsEnqueuesMinFlops)
 {
     EXPECT_TRUE(BenchmarkTimer::nothingIsTimed(timingArgs(0, 1, -1, 1)));
