@@ -184,7 +184,7 @@ void AllocationRules::refresh() {
     pins_ = std::any_of(rules_.begin(), rules_.end(), [](const AllocationRule& rule) {
         return rule.status == RuleStatus::Active && static_cast<bool>(rule.pinToProducer);
     });
-    separates_ = std::any_of(rules_.begin(), rules_.end(), [](const AllocationRule& rule) {
+    limitsOverlaps_ = std::any_of(rules_.begin(), rules_.end(), [](const AllocationRule& rule) {
         return rule.status == RuleStatus::Active && static_cast<bool>(rule.limitsOverlap);
     });
 }
@@ -386,7 +386,7 @@ std::vector<std::pair<SSAValueID, SlotIndex>> earlyStarts(const Function& functi
 
 }  // namespace
 
-SSALiveIntervals applyEarlyClobber(const Function& function, const SSALiveIntervals& base,
+SSALiveIntervals applyRuleWidening(const Function& function, const SSALiveIntervals& base,
                                    const AllocationRules& rules) {
     if (!function.hasAttachedSSA() || rules.empty()) return base;
 
@@ -394,7 +394,7 @@ SSALiveIntervals applyEarlyClobber(const Function& function, const SSALiveInterv
     // AllocationConstraints::build().
     const SSASlotIndexes& slots = base.slots();
     std::vector<std::pair<SSAValueID, SlotIndex>> readLate;
-    if (rules.separates()) {
+    if (rules.limitsOverlaps()) {
         forEachInstructionWithValues(
             function, [&](const StinkyInstruction& instruction, const OperandValues& values) {
                 const SlotIndex def = slots.defSlot(&instruction);
@@ -407,7 +407,7 @@ SSALiveIntervals applyEarlyClobber(const Function& function, const SSALiveInterv
     return SSALiveIntervals::widened(base, earlyStarts(function, slots, rules), readLate);
 }
 
-SSALiveIntervals applyEarlyClobber(const Function& function, const SSALiveIntervals& base,
+SSALiveIntervals applyRuleWidening(const Function& function, const SSALiveIntervals& base,
                                    const AllocationRules& rules,
                                    const AllocationConstraints& constraints) {
     if (!function.hasAttachedSSA() || rules.empty()) return base;

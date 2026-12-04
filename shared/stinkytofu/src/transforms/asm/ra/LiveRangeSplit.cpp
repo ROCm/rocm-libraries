@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -167,31 +168,6 @@ bool arrivesLater(const StinkyInstruction& def) {
            isReturningAtomic(def) || isVmemTex(def);
 }
 
-/// True when \p value holds what its definition wrote by \p point in \p block.
-///
-/// Waits were placed before allocation, for the program's own reads, so a copy
-/// is covered only by coming after such a read: one earlier in \p block, or one
-/// in a block that every path to \p block passes through. A merge, which no
-/// instruction defines, may hold a load's result too, so it needs such a read.
-bool hasArrived(const SplitFacts& facts, const StinkySSAValue& value, const BasicBlock& block,
-                SlotIndex point) {
-    const StinkyInstruction* def = value.defOp();
-    if (def != nullptr && !arrivesLater(*def)) return true;
-    const SSASlotIndexes& slots = facts.intervals.slots();
-    for (const StinkyOpOperand* use : value.uses()) {
-        const StinkyInstruction* reader = use->owner();
-        if (reader == nullptr) continue;
-        const BasicBlock* home = reader->getParentBlock();
-        if (home == nullptr) continue;
-        if (home == &block) {
-            if (slots.useSlot(reader) < point) return true;
-            continue;
-        }
-        if (dominates(facts.dominance, home, &block)) return true;
-    }
-    return false;
-}
-
 /// Each merge's defined inputs, by the merge.
 using MergeInputs = std::unordered_map<SSAValueID, std::vector<SSAValueID>>;
 
@@ -232,6 +208,34 @@ bool holdsNoLoad(const SSAArena& arena, const MergeInputs& inputs, SSAValueID me
         }
     }
     return true;
+}
+
+/// True when \p value holds what its definition wrote by \p point in \p block.
+///
+/// Waits were placed before allocation, for the program's own reads, so a
+/// load's result is covered only by coming after such a read: one earlier in
+/// \p block, or one in a block that every path to \p block passes through. A
+/// merge, which no instruction defines, has arrived when no load reaches it
+/// through \p merges; otherwise it needs such a read too, as a live-in does.
+bool hasArrived(const SplitFacts& facts, const MergeInputs& merges, const StinkySSAValue& value,
+                const BasicBlock& block, SlotIndex point) {
+    const StinkyInstruction* def = value.defOp();
+    if (def != nullptr ? !arrivesLater(*def)
+                       : holdsNoLoad(facts.function.ssaArena(), merges, value.valueId()))
+        return true;
+    const SSASlotIndexes& slots = facts.intervals.slots();
+    for (const StinkyOpOperand* use : value.uses()) {
+        const StinkyInstruction* reader = use->owner();
+        if (reader == nullptr) continue;
+        const BasicBlock* home = reader->getParentBlock();
+        if (home == nullptr) continue;
+        if (home == &block) {
+            if (slots.useSlot(reader) < point) return true;
+            continue;
+        }
+        if (dominates(facts.dominance, home, &block)) return true;
+    }
+    return false;
 }
 
 /// The first block that ends with EXEC narrowed, or null. A copy moves only
@@ -409,7 +413,7 @@ std::vector<Candidate> candidatesOf(const SplitFacts& facts, const Web& web, boo
 }
 
 /// Why no copy may go at the end of \p candidate's predecessor, or empty.
-std::string legality(const SplitFacts& facts, const Candidate& candidate,
+std::string legality(const SplitFacts& facts, const MergeInputs& merges, const Candidate& candidate,
                      const BasicBlock* narrowed) {
     const BasicBlock& predecessor = *candidate.predecessor;
     if (loopNestDepth(facts.loops, &predecessor) > 0 && !facts.splitAll)
@@ -428,7 +432,7 @@ std::string legality(const SplitFacts& facts, const Candidate& candidate,
         const StinkySSAValue* value = arena.get(unit);
         if (value == nullptr || !value->hasPhysicalBinding())
             return valueName(unit) + " has no register recorded";
-        if (!hasArrived(facts, *value, predecessor, candidate.copySlot)) {
+        if (!hasArrived(facts, merges, *value, predecessor, candidate.copySlot)) {
             const HwInstDesc* desc = candidate.def->getHwInstDesc();
             const std::string what =
                 desc != nullptr && desc->mnemonic != nullptr ? desc->mnemonic : "a memory read";
@@ -454,8 +458,8 @@ std::string legality(const SplitFacts& facts, const Candidate& candidate,
 /// The cheapest merge split that frees one of \p advice's bases, preferring one
 /// no rule refuses. \p note says why there is none, for the report.
 std::optional<Candidate> bestMergeSplit(const SplitFacts& facts, const SplitAdvice& advice,
-                                        Web& web, const NarrowedBlock& narrowedBlock,
-                                        std::string& note) {
+                                        Web& web, const MergeInputs& merges,
+                                        const NarrowedBlock& narrowedBlock, std::string& note) {
     if (web.merges.empty()) return std::nullopt;
     bool copied = false;
     std::vector<Candidate> candidates = candidatesOf(facts, web, copied);
@@ -529,7 +533,7 @@ std::optional<Candidate> bestMergeSplit(const SplitFacts& facts, const SplitAdvi
         }
         candidate.cost = static_cast<double>(candidate.units.size()) *
                          loopNestWeight(loopNestDepth(facts.loops, candidate.predecessor));
-        candidate.refusal = legality(facts, candidate, narrowed);
+        candidate.refusal = legality(facts, merges, candidate, narrowed);
         reaching.push_back(std::move(candidate));
     }
     if (reaching.empty()) {
@@ -683,15 +687,18 @@ std::optional<LiveSegment> runIn(const SplitFacts& facts, const LiveRange& range
     return run;
 }
 
-/// The first instruction of \p block, pseudo instructions aside, that reads
-/// (\p writes false) or writes at or after \p slot, or null.
+/// Where an instruction reads its operands or writes its results.
+enum class Point { Read, Write };
+
+/// The first instruction of \p block, pseudo instructions aside, whose \p point
+/// is at or after \p slot, or null.
 const StinkyInstruction* firstFrom(const SplitFacts& facts, const BasicBlock& block, SlotIndex slot,
-                                   bool writes) {
+                                   Point point) {
     const SSASlotIndexes& slots = facts.intervals.slots();
     for (const IRBase& ir : block) {
         const auto* inst = dyn_cast<StinkyInstruction>(&ir);
         if (inst == nullptr || isPseudoInst(inst)) continue;
-        const SlotIndex at = writes ? slots.defSlot(inst) : slots.useSlot(inst);
+        const SlotIndex at = point == Point::Write ? slots.defSlot(inst) : slots.useSlot(inst);
         if (at != SSASlotIndexes::kInvalidSlot && at >= slot) return inst;
     }
     return nullptr;
@@ -838,7 +845,7 @@ std::string localCopiesAt(const SplitFacts& facts, const SplitAdvice& advice,
                    ", so no copy parts them";
         }
         if (before) {
-            const StinkyInstruction* first = firstFrom(facts, where, start, /*writes=*/true);
+            const StinkyInstruction* first = firstFrom(facts, where, start, Point::Write);
             if (start <= slots.blockArgDef(&where) || first == nullptr)
                 return pair + " meet from the top of " + blockName(&where) +
                        ", so no copy in it parts them";
@@ -848,7 +855,7 @@ std::string localCopiesAt(const SplitFacts& facts, const SplitAdvice& advice,
             if (end >= slots.blockEnd(&where))
                 return pair + " meet until the end of " + blockName(&where) +
                        ", so no copy in it parts them";
-            const StinkyInstruction* next = firstFrom(facts, where, end, /*writes=*/false);
+            const StinkyInstruction* next = firstFrom(facts, where, end, Point::Read);
             if (next == nullptr && endAnchor(where) != nullptr)
                 return pair + " meet until the end of " + blockName(&where) +
                        ", so no copy in it parts them";
@@ -886,10 +893,8 @@ std::string localCopiesAt(const SplitFacts& facts, const SplitAdvice& advice,
             if (value == nullptr || !value->hasPhysicalBinding())
                 return valueName(id) + " has no register recorded";
             if (facts.constraints.isPinned(id)) return valueName(id) + " cannot move";
-            const StinkyInstruction* def = value->defOp();
-            const bool arrived = hasArrived(facts, *value, where, point.slot) ||
-                                 (def == nullptr && holdsNoLoad(arena, merges, id));
-            if (!arrived) {
+            if (!hasArrived(facts, merges, *value, where, point.slot)) {
+                const StinkyInstruction* def = value->defOp();
                 if (def == nullptr)
                     return valueName(id) + " is a merge whose inputs may still be arriving where " +
                            "a copy in " + blockName(&where) + " would read it";
@@ -924,9 +929,9 @@ std::string localCopiesAt(const SplitFacts& facts, const SplitAdvice& advice,
 /// around that value. \p why says what stopped the first such base when none
 /// can be split.
 std::optional<LocalSplit> localSplitOf(const SplitFacts& facts, const SplitAdvice& advice,
+                                       const MergeInputs& merges,
                                        const NarrowedBlock& narrowedBlock, std::string& why) {
     const TupleIndex tuples(facts.constraints);
-    const MergeInputs merges = mergeInputsOf(facts.function);
     MaskedByBlock masked;
     for (const SplitAdvice::Base& base : advice.bases) {
         const BasicBlock* where = blockersMeetIn(facts, base);
@@ -989,9 +994,11 @@ SplitPlan planSplit(const SplitFacts& facts, const SplitAdvice& advice) {
     // block, or the block itself, inside one block. Region and use splits are
     // only named here.
     Web web = webOf(facts, advice);
+    const MergeInputs merges = mergeInputsOf(facts.function);
     const NarrowedBlock narrowed(facts.function);
     std::string note;
-    const std::optional<Candidate> merge = bestMergeSplit(facts, advice, web, narrowed, note);
+    const std::optional<Candidate> merge =
+        bestMergeSplit(facts, advice, web, merges, narrowed, note);
     const auto asMerge = [&plan, &merge]() {
         plan.kind = SplitKind::Merge;
         plan.indexes = merge->indexes;
@@ -1020,7 +1027,8 @@ SplitPlan planSplit(const SplitFacts& facts, const SplitAdvice& advice) {
     // advice says what split=all would do. A capped refusal names a use split
     // instead, unless the local split will be made.
     std::string localRefusal;
-    const std::optional<LocalSplit> local = localSplitOf(facts, advice, narrowed, localRefusal);
+    const std::optional<LocalSplit> local =
+        localSplitOf(facts, advice, merges, narrowed, localRefusal);
     const auto asLocal = [&plan, &local, &facts, &refused]() {
         plan.kind = SplitKind::Local;
         plan.where = local->where;
@@ -1164,7 +1172,8 @@ size_t insertSplitCopies(Function& function, const std::vector<SplitPlan>& plans
                 for (IRBase& ir : block) {
                     if (&ir == point.before) before = &ir;
                 }
-                if (point.before != nullptr && before == nullptr) continue;
+                assert((point.before == nullptr || before != nullptr) &&
+                       "a split point names an instruction its block does not hold");
                 AsmIRBuilder builder(block, arch);
                 for (const uint32_t unit : point.indexes) {
                     const StinkyRegister reg(scalar ? "s" : "v", static_cast<int>(unit), 1);

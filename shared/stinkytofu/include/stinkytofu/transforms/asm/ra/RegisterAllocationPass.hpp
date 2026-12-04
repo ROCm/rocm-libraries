@@ -26,7 +26,9 @@
 //
 // The driver owns everything policy-independent: fetch analyses, build
 // constraints, refuse a policy whose capabilities lowering cannot honour,
-// call allocate, verify, then optionally apply. Injection at construction
+// call allocate and verify for each attempt the options allow (bank choices,
+// matrix placements, allocators, unbankable treatments, split rounds), then
+// optionally apply the one colouring it keeps. Injection at construction
 // follows createStinkyWmmaVgprReorderPass.
 
 #include <memory>

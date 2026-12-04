@@ -527,7 +527,7 @@ TEST_F(AllocationRulesTest, EarlyClobberMakesADyingSourceOverlapTheDestination) 
     // a normal instruction reuse its dying source's register.
     ASSERT_FALSE(base.overlap(dying->valueId(), defined->valueId()));
 
-    const SSALiveIntervals widened = applyEarlyClobber(*func, base, earlyClobberOf(add));
+    const SSALiveIntervals widened = applyRuleWidening(*func, base, earlyClobberOf(add));
     EXPECT_TRUE(widened.overlap(dying->valueId(), defined->valueId()));
 
     // The pure set is untouched, which keeps the shadow report's pressure floor
@@ -542,7 +542,7 @@ TEST_F(AllocationRulesTest, EarlyClobberAtAuditWidensNothing) {
     ASSERT_TRUE(liftForAllocation(*func));
 
     const SSALiveIntervals base = computeSSALiveIntervals(*func);
-    EXPECT_EQ(applyEarlyClobber(*func, base, earlyClobberOf(add, RuleStatus::Audit)).toString(),
+    EXPECT_EQ(applyRuleWidening(*func, base, earlyClobberOf(add, RuleStatus::Audit)).toString(),
               base.toString());
 }
 
@@ -620,7 +620,7 @@ TEST_F(AllocationRulesTest, ReadingLateMakesOnlyTheNamedSourceOverlapTheDestinat
     ASSERT_FALSE(base.overlap(src0->valueId(), defined->valueId()));
     ASSERT_FALSE(base.overlap(src1->valueId(), defined->valueId()));
 
-    const SSALiveIntervals widened = applyEarlyClobber(*func, base, overlapOf(add, 0));
+    const SSALiveIntervals widened = applyRuleWidening(*func, base, overlapOf(add, 0));
     EXPECT_TRUE(widened.overlap(src0->valueId(), defined->valueId()));
     EXPECT_FALSE(widened.overlap(src1->valueId(), defined->valueId()));
     EXPECT_EQ(base.toString(), computeSSALiveIntervals(*func).toString());
@@ -652,9 +652,9 @@ TEST_F(AllocationRulesTest, AnOverlapRuleAtAuditWidensAndTiesNothing) {
     ASSERT_TRUE(liftForAllocation(*func));
 
     const AllocationRules audit = overlapOf(add, 0, 1, RuleStatus::Audit);
-    EXPECT_FALSE(audit.separates());
+    EXPECT_FALSE(audit.limitsOverlaps());
     const SSALiveIntervals base = computeSSALiveIntervals(*func);
-    EXPECT_EQ(applyEarlyClobber(*func, base, audit).toString(), base.toString());
+    EXPECT_EQ(applyRuleWidening(*func, base, audit).toString(), base.toString());
 
     AllocationSetup plain(*func);
     AllocationSetup audited(*func, RegClassSet::only(RegType::V), {}, audit);
