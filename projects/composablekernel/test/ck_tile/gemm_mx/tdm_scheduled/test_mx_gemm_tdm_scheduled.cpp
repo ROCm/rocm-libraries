@@ -278,23 +278,27 @@ TEST(MxGemmTdmScheduled, ThreeBuffersTileCounts)
     }
 }
 
-// K tails after each remainder modulo 3 of the whole tiles (one K step with the SM tuning, three
-// with the direct-read tile without a cluster), one with a partial last K step; a partial last tile
-// of every K step, run in the loop's third buffer; SplitBLdsRead without a cluster (its refill
-// waits on the next tile's reads) with edges, after each remainder.
+// K tails after 0 to 3 and 6 whole tiles (one K step with the SM tuning, three with the direct-read
+// tile without a cluster; 0: the K tail alone, 3 and 6: TailNumber::Three, its first triple before
+// the loop), one with a partial last K step; a partial last tile of every K step, run before the
+// loop (3 tiles) and in the loop's third buffer (6); SplitBLdsRead without a cluster (its refill
+// waits on the next tile's reads) with edges, after 3 to 6 whole tiles.
 TEST(MxGemmTdmScheduled, Fp6ThreeBuffersKTail)
 {
     using SmTail1     = Fp6Sm<Fp6Sm3Tu, Shape<false, false, 1>>;
     using NarrowTail3 = Fp6Narrow<Tu<1, 1, 0, false, false, false, 3>, Shape<false, false, 3>>;
     using SplitBEdge  = Fp6Sm<Tu<1, 1, 2, true, true, false, 3>, Shape<true, true, 1>>;
-    for(index_t tiles = 1; tiles <= 3; ++tiles)
+    for(index_t tiles = 0; tiles <= 3; ++tiles)
     {
         check<SmTail1>(256, 2048, tiles * 512 + 128);
         check<NarrowTail3>(512, 16, tiles * 512 + 384);
         check<SplitBEdge>(64 + 41, 128 + 67, (tiles + 3) * 512 + 128);
     }
+    check<SmTail1>(256, 2048, 6 * 512 + 128);
+    check<NarrowTail3>(512, 16, 6 * 512 + 384);
     check<SmTail1>(256, 2048, 2048 + 32);
     check<Fp6Sm<Fp6Sm3Tu, Shape<false, false, 0>>>(256, 2048, 1024 + 416);
+    check<Fp6Sm<Fp6Sm3Tu, Shape<false, false, 0>>>(256, 2048, 2560 + 416);
 }
 
 // TailNumber::Full runs any whole-tile count: the tile triples from buffer 0, then the remainder
@@ -387,22 +391,59 @@ TEST(MxGemmTdmScheduled, GroupedReadsTileCounts)
     }
 }
 
-// Grouped reads with K tails: one K step after each remainder modulo 3 of the whole tiles, with
-// the 4x4 cluster and, with edges, without a cluster, and a partial last K step; TailNumber::Full
-// without a cluster at tile counts 1 to 6, with and without a K tail; a partial last tile of every
-// K step, run in the loop.
+// Grouped reads with K tails: one K step after 0 to 3 and 6 whole tiles with the 4x4 cluster (0:
+// the K tail alone, where TailNumber::Three runs no tile before it; 6: the first triple before the
+// loop and one in it), after 0 to 4 with 2 buffers without a cluster (TailNumber::Two likewise; 4:
+// the first pair before the loop and one in it), after 1 to 4 with FP8 on 2 buffers and a 2x2
+// cluster (8-bit K holds a whole tile; the TailNumber::Two loop starts at tile 0), after 2 and 4
+// with FP4 on 2 buffers without a cluster (only its TailNumber::Two kernel, which runs the first
+// pair before the loop), and after 3 to 6 with edges without a cluster; a partial last K step;
+// TailNumber::Full without a cluster at tile counts 1 to 6, with and without a K tail; a partial
+// last tile of every K step, run before the loop (3 tiles) and in it (6).
 TEST(MxGemmTdmScheduled, GroupedReadsKTail)
 {
+    using ck_tile::TailNumber;
     using RgNoCluster = Tu<1, 1, 2, true, false, false, 3, true>;
     using SmTail1     = Fp6Sm<Fp6SmRgTu, Shape<false, false, 1>>;
     using SmEdge      = Fp6Sm<RgNoCluster, Shape<true, true, 1>>;
+    using SmLb2Tail1  = Fp6Sm<Tu<1, 1, 2, true, false, false, 2, true>, Shape<false, false, 1>>;
+    using Fp8Lb2Tail1 = Kernel<fp8_t,
+                               fp8_t,
+                               fp8_t,
+                               128,
+                               128,
+                               256,
+                               2,
+                               2,
+                               16,
+                               Tu<2, 2, 4, true, false, false, 2, true>,
+                               Shape<false, false, 1>>;
+    using Fp4Lb2Tail1 = Kernel<pk_fp4_t,
+                               pk_fp4_t,
+                               fp8_t,
+                               128,
+                               128,
+                               512,
+                               2,
+                               2,
+                               16,
+                               Tu<1, 1, 4, true, false, false, 2, true>,
+                               Shape<false, false, 1>>;
     using SmFull      = Fp6Sm<RgNoCluster, Shape<false, false, 0>>;
     using SmFullTail  = Fp6Sm<RgNoCluster, Shape<false, false, 1>>;
-    for(index_t tiles = 1; tiles <= 3; ++tiles)
+    for(index_t tiles = 0; tiles <= 3; ++tiles)
     {
         check<SmTail1>(256, 2048, tiles * 512 + 128);
         check<SmEdge>(64 + 41, 128 + 67, (tiles + 3) * 512 + 128);
+        check<SmLb2Tail1>(256, 2048, tiles * 512 + 128);
     }
+    check<SmTail1>(256, 2048, 6 * 512 + 128);
+    check<SmLb2Tail1>(256, 2048, 4 * 512 + 128);
+    for(index_t tiles = 1; tiles <= 4; ++tiles)
+        check<Fp8Lb2Tail1>(512, 512, tiles * 256 + 128);
+    for(const index_t tiles : {2, 4})
+        check_kernel<WithTailNum<Fp4Lb2Tail1, TailNumber::Two>::type>(
+            512, 512, tiles * 512 + 128, kSparseScaleShift);
     for(index_t tiles = 1; tiles <= 6; ++tiles)
     {
         check_kernel<SmFull>(256, 2048, tiles * 512, kSparseScaleShift);
@@ -410,6 +451,7 @@ TEST(MxGemmTdmScheduled, GroupedReadsKTail)
     }
     check<SmTail1>(256, 2048, 2048 + 32);
     check<Fp6Sm<Fp6SmRgTu, Shape<false, false, 0>>>(256, 2048, 1024 + 416);
+    check<Fp6Sm<Fp6SmRgTu, Shape<false, false, 0>>>(256, 2048, 2560 + 416);
 }
 
 // Grouped reads on more repeat shapes and K step counts, each on a tile the other tests run

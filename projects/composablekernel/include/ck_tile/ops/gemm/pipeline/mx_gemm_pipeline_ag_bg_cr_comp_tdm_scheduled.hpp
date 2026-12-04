@@ -115,9 +115,11 @@ struct BaseMxGemmPipelineAgBgCrCompTDMScheduled
  * runs B tiles at a time; Problem::TailNum N is the variant of a tile count congruent to N modulo
  * B (TailNumber::One and Two, and Three with 3 buffers; with 2 buffers One is odd and Two even),
  * which runs the count's remainder modulo B, N % B tiles, before the loop, so every tile's
- * buffer is a compile-time constant. The host picks it from the loop's tile count
- * (GetFullTiles) with the pipeline's TailHandler, which shadows the base's, and launches that
- * kernel.
+ * buffer is a compile-time constant. A nonzero count divisible by B runs B tiles there instead
+ * (with 2 buffers only with GroupLdsReads and FP4 or FP6), so that the accumulators start from
+ * WMMAs with a zero C rather than from zeroed registers (operator()). The host picks it from the
+ * loop's tile count (GetFullTiles) with the pipeline's TailHandler, which shadows the base's, and
+ * launches that kernel.
  */
 template <typename Problem_, typename Policy_ = MxGemmPipelineAgBgCrCompTDMScheduledPolicy<>>
 struct MxGemmPipelineAgBgCrCompTDMScheduled
@@ -1689,13 +1691,40 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 if constexpr(kGroupLdsReads && !kSourceOrder)
                     __builtin_amdgcn_sched_barrier(0);
             }
+            // TailNumber::Three with 3 buffers, and Two with 2 buffers, GroupLdsReads and FP4 or
+            // FP6, run their first kLdsBuffers tiles before the loop. Such a kernel has no whole
+            // tile only with a K tail (GetUnsupportedReason rejects K <= 0, and K < tile_k except
+            // with FP6): its K tail is then tile 0, in buffer 0, and runs here alone, so that no
+            // zeroed accumulator reaches a branch merge. The 8-bit types keep the grouped 2-buffer
+            // loop from tile 0: their WMMA fragments are larger (a lane's 16x16x128 A or B fragment
+            // is 16 VGPRs, against 12 for FP6 and 8 for FP4), and the pair before the loop adds a
+            // loop spill to more kernels than it removes one from.
+            constexpr bool kPeelBuffers = kLdsBuffers == 3
+                                              ? TailNum == TailNumber::Three
+                                              : kGroupLdsReads &&
+                                                    Policy::template GetElemBits<ADataType>() < 8 &&
+                                                    TailNum == TailNumber::Two;
+            if constexpr(kPeelBuffers && Traits::kHasTail)
+            {
+                if(full_tiles == 0)
+                {
+                    tail_tile<Traits::kTailSteps>(acc, a_tile, b_tile, words, 0);
+                    s_wait_tensorcnt<0>();
+                    if constexpr(kHasCluster)
+                        cluster_barrier();
+                    return;
+                }
+            }
             if constexpr(kLdsBuffers == 2)
             {
                 // Tile t uses LDS buffer t % 2, so each tile's buffer is a compile-time constant
                 // and its LDS offsets fold into immediates. TailNumber::Two runs pairs in buffers 0
-                // and 1; One runs the odd tile, tile 0, first and then pairs in buffers 1 and 0.
-                // Either way nothing but the K tail follows a loop that may run no pair: an odd
-                // tile after it, reached around the loop too, costs about 130 VGPRs (maf).
+                // and 1, and with GroupLdsReads and FP4 or FP6 (kPeelBuffers) runs the first pair
+                // before the loop, as Three does below and for the same reason (the spread loops
+                // leave room in v0-v255 for zeroed accumulators); One runs the odd tile, tile 0,
+                // first and then pairs in buffers 1 and 0. Either way nothing but the K tail
+                // follows a loop that may run no pair: an odd tile after it, reached around the
+                // loop too, costs about 130 VGPRs (maf).
                 const index_t pairs_end =
                     TailNum == TailNumber::Full
                         ? integer_divide_nonnegative<2>(full_tiles) * (2 * kTileK)
@@ -1711,7 +1740,13 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 }
                 else
                 {
-                    for(index_t k0 = 0; k0 < pairs_end; k0 += 2 * kTileK)
+                    if constexpr(kPeelBuffers)
+                    {
+                        k_tile<kKSteps, 0>(acc, a_tile, b_tile, words, 0, 0);
+                        k_tile<kKSteps, 1>(acc, a_tile, b_tile, words, kTileK, 1);
+                    }
+                    for(index_t k0 = kPeelBuffers ? 2 * kTileK : 0; k0 < pairs_end;
+                        k0 += 2 * kTileK)
                     {
                         k_tile<kKSteps, 0>(acc, a_tile, b_tile, words, k0, 0);
                         k_tile<kKSteps, 1>(acc, a_tile, b_tile, words, k0 + kTileK, 1);
@@ -1747,30 +1782,38 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
             else
             {
                 // The tiles and the K tail with 3 buffers: tile t uses LDS buffer t % 3, so each
-                // tile's buffer is a compile-time constant. The whole-tile count's remainder modulo
-                // 3 runs first (kPeel tiles: tile 0 for TailNumber::One, tiles 0 and 1 for Two,
-                // none for Three); the loop then runs tile triples from buffer kPeel on.
+                // tile's buffer is a compile-time constant. kPeel tiles run before the loop: the
+                // whole-tile count's remainder modulo 3 for TailNumber::One and Two (tile 0, tiles
+                // 0 and 1) and a whole triple, tiles 0 to 2, for Three; the loop then runs tile
+                // triples from buffer kPeel % 3 on. The tiles before the loop start the
+                // accumulators with WMMAs that take a zero C: zeroed accumulators live into the
+                // loop would take registers of v0-v255, where the WMMA fragments and scales must
+                // be, and the compiler would spill the loop's next-tile scale words.
                 // TailNumber::Full runs the triples from buffer 0 and then the remainder, which
                 // with a K tail feeds it and without one ends in tail_tile.
                 constexpr bool kFull    = TailNum == TailNumber::Full;
-                constexpr index_t kPeel = TailNum == TailNumber::One   ? 1
-                                          : TailNum == TailNumber::Two ? 2
-                                                                       : 0;
-                if constexpr(kPeel > 0)
+                constexpr index_t kPeel = TailNum == TailNumber::One     ? 1
+                                          : TailNum == TailNumber::Two   ? 2
+                                          : TailNum == TailNumber::Three ? 3
+                                                                         : 0;
+                if constexpr(kPeel >= 1)
                     k_tile<kKSteps, 0>(acc, a_tile, b_tile, words, 0, 0);
-                if constexpr(kPeel > 1)
+                if constexpr(kPeel >= 2)
                     k_tile<kKSteps, 1>(acc, a_tile, b_tile, words, kTileK, 1);
+                if constexpr(kPeel == 3)
+                    k_tile<kKSteps, 2>(acc, a_tile, b_tile, words, 2 * kTileK, 2);
                 const index_t loop_end = kFull
                                              ? integer_divide_nonnegative<kLdsBuffers>(full_tiles) *
                                                    (kLdsBuffers * kTileK)
                                              : full_tiles * kTileK;
                 // kLdsBuffers is 3 here (GetReason allows 2 and 3): the loop's three tiles use
-                // buffer kPeel and the two after it.
+                // buffer kPeel % 3 and the two after it.
+                constexpr index_t kParity0 = kPeel % kLdsBuffers;
                 constexpr index_t kParity1 = (kPeel + 1) % kLdsBuffers;
                 constexpr index_t kParity2 = (kPeel + 2) % kLdsBuffers;
                 for(index_t k0 = kPeel * kTileK; k0 < loop_end; k0 += kLdsBuffers * kTileK)
                 {
-                    k_tile<kKSteps, kPeel>(acc, a_tile, b_tile, words, k0, kPeel);
+                    k_tile<kKSteps, kParity0>(acc, a_tile, b_tile, words, k0, kParity0);
                     k_tile<kKSteps, kParity1>(acc, a_tile, b_tile, words, k0 + kTileK, kParity1);
                     k_tile<kKSteps, kParity2>(
                         acc, a_tile, b_tile, words, k0 + 2 * kTileK, kParity2);
@@ -1807,7 +1850,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                         a_tile,
                         b_tile,
                         words,
-                        kFull ? integer_modulo_nonnegative<kLdsBuffers>(full_tiles) : kPeel);
+                        kFull ? integer_modulo_nonnegative<kLdsBuffers>(full_tiles) : kParity0);
                 }
             }
             // No workgroup may exit while a TDM load into its LDS is in flight: with multicast,
