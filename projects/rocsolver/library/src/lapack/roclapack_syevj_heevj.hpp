@@ -342,16 +342,12 @@ __device__ void run_syevj(const rocblas_int dimx,
         if(tix == 0)
         {
             *residual = sqrt(local_res);
-            if(sweeps <= max_sweeps)
-            {
-                *n_sweeps = sweeps;
-                *info = 0;
-            }
-            else
-            {
-                *n_sweeps = max_sweeps;
-                *info = 1;
-            }
+            *n_sweeps = sweeps;
+
+            // 1 when the cap ended the loop or the residual is NaN (which the blocked path also
+            // reports as 1); callers that solve sub-blocks into a shared info (STEDCJ) pass nullptr
+            if(info)
+                *info = (local_res <= tolerance) ? 0 : 1;
         }
 
         // update W
