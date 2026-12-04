@@ -228,10 +228,10 @@ including its fallback order, takes precedence over this grouping.
 
 `qr_tdm_pingpong` visits the longest Q tile across all batches and heads first
 for batch BHSD attention with square lengths and right window 0, under any left
-window. At FP16/BF16 it uses the XCD grouping above instead where its grid
-conditions hold (eight XCDs, 2–16 Q tiles, a batch/head product divisible by
-32, MHA, uniform lengths, no dropout), in either layout, at every head dim and
-with or without LSE.
+window. At FP16/BF16 and FP8 (not MX) it uses the XCD grouping above instead
+where its grid conditions hold (eight XCDs, 2–16 Q tiles, FP8 4–16, a batch/head
+product divisible by 32, MHA, uniform lengths, no dropout), in either layout, at
+every head dim and with or without LSE.
 
 The non-causal XCD path takes group mode too when the caller sets
 `fmha_fwd_args::uniform_seqlens` (the batches' query and key lengths about equal;
