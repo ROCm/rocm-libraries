@@ -117,10 +117,6 @@
 
 #define HIPBLASLT_LIB_PATH "/opt/rocm/lib"
 
-#ifdef ENABLE_ROCTX
-#include <roctracer/roctx.h>
-#endif
-
 #define INTERNAL_HIPHOSTMEM_SIZE 32768
 
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
@@ -286,41 +282,8 @@ RocblasltContractionProblem::RocblasltContractionProblem(hipblasOperation_t     
     , uniform_summation_order(uniform_summation_order)
 {
     if(this->bias_type == HIPBLASLT_DATATYPE_INVALID)
-    {
-        // FIXME: Currently the default bias_type is set to match the yamls' configuration, should add the default type when the yamls are fixed.
-        if(this->compute_type == rocblaslt_compute_i32)
-        {
-            this->bias_type = HIP_R_32I;
-        }
-        else if(this->compute_type == rocblaslt_compute_f32_fast_xf32)
-        {
-            this->bias_type = HIP_R_32F;
-        }
-        else if((this->a_type == HIP_R_8F_E4M3_FNUZ || this->a_type == HIP_R_8F_E5M2_FNUZ)
-                && (this->b_type == HIP_R_8F_E4M3_FNUZ || this->b_type == HIP_R_8F_E5M2_FNUZ))
-        {
-            if(this->d_type == HIP_R_32F || this->d_type == HIP_R_16BF)
-                this->bias_type = HIP_R_16BF;
-            else if(this->d_type == HIP_R_16F)
-                this->bias_type = HIP_R_16F;
-            else //more default cases once support C != D
-                this->bias_type = HIP_R_16F;
-        }
-        else if((this->a_type == HIP_R_8F_E4M3 || this->a_type == HIP_R_8F_E5M2)
-                && (this->b_type == HIP_R_8F_E4M3 || this->b_type == HIP_R_8F_E5M2))
-        {
-            if(this->d_type == HIP_R_32F || this->d_type == HIP_R_16BF)
-                this->bias_type = HIP_R_16BF;
-            else if(this->d_type == HIP_R_16F)
-                this->bias_type = HIP_R_16F;
-            else //more default cases once support C != D
-                this->bias_type = HIP_R_16F;
-        }
-        else
-        {
-            this->bias_type = this->d_type;
-        }
-    }
+        this->bias_type
+            = defaultBiasType(this->a_type, this->b_type, this->d_type, this->compute_type);
 
     if(this->aux_type == HIPBLASLT_DATATYPE_INVALID)
     {
@@ -690,7 +653,10 @@ namespace
         case rocblaslt_compute_f32_fast_bf8f8:
             return rocisa::DataType::Float;
         case rocblaslt_compute_f64:
+        case rocblaslt_compute_f64_emulated_fixedpoint: // native fallback path
             return rocisa::DataType::Double;
+        case rocblaslt_compute_f32_emulated_fixedpoint: // native fallback path
+            return rocisa::DataType::Float;
         case rocblaslt_compute_i32:
             return rocisa::DataType::Int32;
         default:
@@ -1210,7 +1176,12 @@ namespace
             switch(mxType)
             {
             case rocisa::DataType::E8:
-                return mxBlock == 32 ? 3 : mxBlock == 16 ? 4 : 0;
+                // 128: hipblaslt_scaling_format::Block_128_UE8M0, numbered as
+                // HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT.
+                return mxBlock == 32    ? 3
+                       : mxBlock == 16  ? 4
+                       : mxBlock == 128 ? HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT
+                                        : 0;
             case rocisa::DataType::Float8:
                 return mxBlock == 32 ? 5 : mxBlock == 16 ? 6 : 0;
             case rocisa::DataType::E5M3:
@@ -2407,6 +2378,10 @@ namespace
             rocblaslt::setHostMXScaleA(
                 tensileProblem, rocisa::DataType::E8, 16, padMXScaleTensorFreeDim);
             break;
+        case RocblasltContractionProblem::ScalingFormat::Block_128_UE8M0:
+            rocblaslt::setHostMXScaleA(
+                tensileProblem, rocisa::DataType::E8, 128, padMXScaleTensorFreeDim);
+            break;
         case RocblasltContractionProblem::ScalingFormat::Block_32_UE4M3:
             rocblaslt::setHostMXScaleA(
                 tensileProblem, rocisa::DataType::Float8, 32, padMXScaleTensorFreeDim);
@@ -2457,6 +2432,10 @@ namespace
         case RocblasltContractionProblem::ScalingFormat::Block_16_UE8M0:
             rocblaslt::setHostMXScaleB(
                 tensileProblem, rocisa::DataType::E8, 16, padMXScaleTensorFreeDim);
+            break;
+        case RocblasltContractionProblem::ScalingFormat::Block_128_UE8M0:
+            rocblaslt::setHostMXScaleB(
+                tensileProblem, rocisa::DataType::E8, 128, padMXScaleTensorFreeDim);
             break;
         case RocblasltContractionProblem::ScalingFormat::Block_32_UE4M3:
             rocblaslt::setHostMXScaleB(
@@ -2756,6 +2735,10 @@ namespace
             rocblaslt::setHostMXScaleA(
                 tensileProblem, rocisa::DataType::E8, 16, padMXScaleTensorFreeDim);
             break;
+        case RocblasltContractionProblem::ScalingFormat::Block_128_UE8M0:
+            rocblaslt::setHostMXScaleA(
+                tensileProblem, rocisa::DataType::E8, 128, padMXScaleTensorFreeDim);
+            break;
         case RocblasltContractionProblem::ScalingFormat::Block_32_UE4M3:
             rocblaslt::setHostMXScaleA(
                 tensileProblem, rocisa::DataType::Float8, 32, padMXScaleTensorFreeDim);
@@ -2807,6 +2790,10 @@ namespace
         case RocblasltContractionProblem::ScalingFormat::Block_16_UE8M0:
             rocblaslt::setHostMXScaleB(
                 tensileProblem, rocisa::DataType::E8, 16, padMXScaleTensorFreeDim);
+            break;
+        case RocblasltContractionProblem::ScalingFormat::Block_128_UE8M0:
+            rocblaslt::setHostMXScaleB(
+                tensileProblem, rocisa::DataType::E8, 128, padMXScaleTensorFreeDim);
             break;
         case RocblasltContractionProblem::ScalingFormat::Block_32_UE4M3:
             rocblaslt::setHostMXScaleB(
@@ -2931,7 +2918,11 @@ namespace
             return rocisa::DataType::XFloat32;
 
         case rocblaslt_compute_f64:
+        case rocblaslt_compute_f64_emulated_fixedpoint: // native fallback path
             return rocisa::DataType::Double;
+
+        case rocblaslt_compute_f32_emulated_fixedpoint: // native fallback path
+            return rocisa::DataType::Float;
 
         case rocblaslt_compute_i32:
             return rocisa::DataType::Int32;
@@ -3011,7 +3002,8 @@ namespace
             || prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_16_UE8M0
             || prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_32_UE4M3
             || prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_32_UE5M3
-            || prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_16_UE5M3)
+            || prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_16_UE5M3
+            || prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_128_UE8M0)
         {
             inputs.scaleA = nullptr;
             inputs.mxsa   = reinterpret_cast<const void*>(prob.scaleA);
@@ -3040,7 +3032,8 @@ namespace
             || prob.scaleBType == RocblasltContractionProblem::ScalingFormat::Block_16_UE8M0
             || prob.scaleBType == RocblasltContractionProblem::ScalingFormat::Block_32_UE4M3
             || prob.scaleBType == RocblasltContractionProblem::ScalingFormat::Block_32_UE5M3
-            || prob.scaleBType == RocblasltContractionProblem::ScalingFormat::Block_16_UE5M3)
+            || prob.scaleBType == RocblasltContractionProblem::ScalingFormat::Block_16_UE5M3
+            || prob.scaleBType == RocblasltContractionProblem::ScalingFormat::Block_128_UE8M0)
         {
             inputs.scaleB = nullptr;
             inputs.mxsb   = reinterpret_cast<const void*>(prob.scaleB);
@@ -3744,6 +3737,52 @@ namespace
     }
 
 } // namespace
+
+hipDataType RocblasltContractionProblem::defaultBiasType(hipDataType            a_type,
+                                                         hipDataType            b_type,
+                                                         hipDataType            d_type,
+                                                         rocblaslt_compute_type compute_type)
+{
+    // FIXME: Currently the default bias_type is set to match the yamls' configuration, should add the default type when the yamls are fixed.
+    if(compute_type == rocblaslt_compute_i32)
+    {
+        return HIP_R_32I;
+    }
+    else if(compute_type == rocblaslt_compute_f32_fast_xf32)
+    {
+        return HIP_R_32F;
+    }
+    else if((a_type == HIP_R_8F_E4M3_FNUZ || a_type == HIP_R_8F_E5M2_FNUZ)
+            && (b_type == HIP_R_8F_E4M3_FNUZ || b_type == HIP_R_8F_E5M2_FNUZ))
+    {
+        if(d_type == HIP_R_32F || d_type == HIP_R_16BF)
+            return HIP_R_16BF;
+        else if(d_type == HIP_R_16F)
+            return HIP_R_16F;
+        else //more default cases once support C != D
+            return HIP_R_16F;
+    }
+    else if((a_type == HIP_R_8F_E4M3 || a_type == HIP_R_8F_E5M2)
+            && (b_type == HIP_R_8F_E4M3 || b_type == HIP_R_8F_E5M2))
+    {
+        if(d_type == HIP_R_32F || d_type == HIP_R_16BF)
+            return HIP_R_16BF;
+        else if(d_type == HIP_R_16F)
+            return HIP_R_16F;
+        else //more default cases once support C != D
+            return HIP_R_16F;
+    }
+    else
+    {
+        return d_type;
+    }
+}
+
+size_t RocblasltContractionProblem::scaleVectorElementBytes(rocblaslt_compute_type compute_type)
+{
+    // The f16 fallback, as for the compute type passed to setScaleAlphaVec and setScaleA/B.
+    return TensileLite::DataTypeInfo::Get(roc2TensileType(compute_type)).elementSize;
+}
 
 bool mxScaleTensorPadsFreeDim()
 {
@@ -6986,7 +7025,9 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
                                 static_cast<void>(adapter->initKernels(kernelNames));
                             }
                             else
-                                static_cast<void>(adapter->initKernel(kernels[i].kernelName));
+                                static_cast<void>(adapter->initKernel(kernels[i].kernelName,
+                                                                      kernels[i].codeObjectFile,
+                                                                      kernels[i].isHelperKernel));
                         }
                     }
                 }
