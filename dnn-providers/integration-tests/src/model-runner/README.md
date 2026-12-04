@@ -32,7 +32,9 @@ repeating it.
   cases outward from a base. An engine's TOML can name a different, named base (see
   [Engine TOML](#engine-toml) below); without a `base` key the run uses the plain base.
 - **Pin** — a hand-written case in `models/<op>/pins.yaml` that a tier, and every tier above it,
-  always runs regardless of what the generator produces.
+  always runs regardless of what the generator produces. Its `engines:` list names the engines
+  that must accept the case. An entry can restrict that requirement to specific GPUs and/or
+  platforms; an absent list means every GPU, or every platform.
 - **Envelope** — `models/<op>/envelopes/<engine>.yaml`: the cases one engine claims to accept, per
   GPU. `--narrow` uses it to generate only cases inside the claim; for most envelopes it also
   changes how a decline is graded (see [Verdicts](../../docs/model-runner.md#verdicts) in the

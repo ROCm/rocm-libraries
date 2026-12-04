@@ -39,6 +39,72 @@ std::string trim(const std::string& text)
     return text.substr(begin, end - begin + 1);
 }
 
+std::vector<std::string> asStringList(const YamlNode& node, const std::string& where)
+{
+    if(!node.isSeq())
+    {
+        throw std::runtime_error(where + ": must be a list");
+    }
+    std::vector<std::string> values;
+    for(const YamlNode& v : node.seq)
+    {
+        values.push_back(v.asScalar(where));
+    }
+    return values;
+}
+
+std::vector<PinEngine> parsePinEngines(const YamlNode& engines, const std::string& where)
+{
+    std::vector<PinEngine> result;
+    if(engines.isSeq())
+    {
+        for(const YamlNode& e : engines.seq)
+        {
+            result.push_back({e.asScalar(where), {}, {}});
+        }
+        return result;
+    }
+    if(!engines.isMap())
+    {
+        throw std::runtime_error(where + ": must be a list or a map");
+    }
+    for(const auto& [name, value] : engines.map)
+    {
+        const std::string engineWhere = where + "." + name;
+        PinEngine pe;
+        pe.engine = name;
+        if(value.isSeq())
+        {
+            pe.gpus = asStringList(value, engineWhere + ".gpus");
+        }
+        else if(value.isMap())
+        {
+            for(const auto& [key, sub] : value.map)
+            {
+                if(key == "gpus")
+                {
+                    pe.gpus = asStringList(sub, engineWhere + ".gpus");
+                }
+                else if(key == "platforms")
+                {
+                    pe.platforms = asStringList(sub, engineWhere + ".platforms");
+                }
+                else
+                {
+                    throw std::runtime_error(engineWhere + ": unknown key '" + key + "'");
+                }
+            }
+        }
+        else
+        {
+            throw std::runtime_error(engineWhere
+                                     + ": must be a list of GPUs or a map with gpus/platforms");
+        }
+        result.push_back(std::move(pe));
+    }
+    return result;
+}
+
 } // namespace
 
 std::vector<Pin> parsePins(const Model& model, const std::string& text, const std::string& where)
@@ -67,10 +133,7 @@ std::vector<Pin> parsePins(const Model& model, const std::string& text, const st
         pin.ticket = entry.at("ticket", pinWhere).asScalar(pinWhere + ".ticket");
         if(const YamlNode* engines = entry.find("engines"); engines != nullptr)
         {
-            for(const YamlNode& e : engines->seq)
-            {
-                pin.engines.push_back(e.asScalar(pinWhere + ".engines"));
-            }
+            pin.engines = parsePinEngines(*engines, pinWhere + ".engines");
         }
         Case partial(model.axes.size(), INACTIVE);
         if(const YamlNode* values = entry.find("values"); values != nullptr)
@@ -189,6 +252,32 @@ std::optional<std::uint64_t> RunSequence::generatedPosition(std::uint64_t j) con
 std::size_t RunSequence::pinIndex(std::uint64_t j) const
 {
     return _pins.at(static_cast<std::size_t>(j - (_generated.end - _generated.begin)));
+}
+
+bool pinNamesEngine(const Pin& pin,
+                    const std::string& engine,
+                    const std::string& gpu,
+                    const std::string& platform)
+{
+    for(const PinEngine& candidate : pin.engines)
+    {
+        if(candidate.engine != engine)
+        {
+            continue;
+        }
+        const bool gpuMatches = candidate.gpus.empty()
+                                || std::find(candidate.gpus.begin(), candidate.gpus.end(), gpu)
+                                       != candidate.gpus.end();
+        const bool platformMatches
+            = candidate.platforms.empty()
+              || std::find(candidate.platforms.begin(), candidate.platforms.end(), platform)
+                     != candidate.platforms.end();
+        if(gpuMatches && platformMatches)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace hipdnn_integration_tests::model_runner

@@ -1036,11 +1036,11 @@ int run(const Options& options)
     const bool probe = !options.probeName.empty();
     CaseRunner runner(options, model, dir, config, records, !probe);
     std::map<std::string, bool> pinNamesEngine;
+    const std::string platform = hipdnn_integration_tests::currentPlatform();
     for(const mr::Pin& pin : pins)
     {
         pinNamesEngine[pin.id]
-            = std::find(pin.engines.begin(), pin.engines.end(), options.executor.engine)
-              != pin.engines.end();
+            = mr::pinNamesEngine(pin, options.executor.engine, runner.gpuArch(), platform);
     }
     std::cout << "MR-RUN op=" << options.op << " tier=" << options.tier
               << " generator=" << options.generator << " engine=" << options.executor.engine

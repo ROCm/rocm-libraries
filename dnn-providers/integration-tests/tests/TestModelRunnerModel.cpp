@@ -865,7 +865,10 @@ pins:
     expected[static_cast<std::size_t>(model.axisIndex("mask"))] = 1;
     expected[static_cast<std::size_t>(model.axisIndex("mask_kind"))] = 0;
     EXPECT_EQ(pins[0].values, expected);
-    EXPECT_EQ(pins[1].engines, (std::vector<std::string>{"E1"}));
+    ASSERT_EQ(pins[1].engines.size(), 1u);
+    EXPECT_EQ(pins[1].engines[0].engine, "E1");
+    EXPECT_TRUE(pins[1].engines[0].gpus.empty());
+    EXPECT_TRUE(pins[1].engines[0].platforms.empty());
 
     const mr::Selection all;
     auto pinIds = [&](const mr::RunSequence& s) {
@@ -900,6 +903,72 @@ pins:
             "pins: [{id: P, tier: quick, reason: r, ticket: t, values: {mask_kind: band}}]",
             "unit"),
         std::runtime_error);
+}
+
+TEST(TestModelRunnerTiers, PinEnginesParsePlainListPerGpuAndPerGpuPlatformForms)
+{
+    const mr::Model model = mr::parseModel(modelText(), "unit");
+    const std::vector<mr::Pin> pins = mr::parsePins(model,
+                                                    R"(
+pins:
+  - {id: P1, tier: quick, reason: r, ticket: T-1, engines: [E1, E2]}
+  - {id: P2, tier: quick, reason: r, ticket: T-2, engines: {E1: [gfx942, gfx950]}}
+  - {id: P3, tier: quick, reason: r, ticket: T-3,
+     engines: {E1: {gpus: [gfx942], platforms: [linux]}}}
+  - {id: P4, tier: quick, reason: r, ticket: T-4, engines: {E1: {platforms: [windows]}}}
+)",
+                                                    "unit");
+    ASSERT_EQ(pins.size(), 4u);
+
+    ASSERT_EQ(pins[0].engines.size(), 2u);
+    EXPECT_EQ(pins[0].engines[0].engine, "E1");
+    EXPECT_TRUE(pins[0].engines[0].gpus.empty());
+    EXPECT_TRUE(pins[0].engines[0].platforms.empty());
+    EXPECT_EQ(pins[0].engines[1].engine, "E2");
+
+    ASSERT_EQ(pins[1].engines.size(), 1u);
+    EXPECT_EQ(pins[1].engines[0].engine, "E1");
+    EXPECT_EQ(pins[1].engines[0].gpus, (std::vector<std::string>{"gfx942", "gfx950"}));
+    EXPECT_TRUE(pins[1].engines[0].platforms.empty());
+
+    ASSERT_EQ(pins[2].engines.size(), 1u);
+    EXPECT_EQ(pins[2].engines[0].gpus, (std::vector<std::string>{"gfx942"}));
+    EXPECT_EQ(pins[2].engines[0].platforms, (std::vector<std::string>{"linux"}));
+
+    ASSERT_EQ(pins[3].engines.size(), 1u);
+    EXPECT_TRUE(pins[3].engines[0].gpus.empty());
+    EXPECT_EQ(pins[3].engines[0].platforms, (std::vector<std::string>{"windows"}));
+}
+
+TEST(TestModelRunnerTiers, PinEnginesRejectsUnrecognizedShapeOrKey)
+{
+    const mr::Model model = mr::parseModel(modelText(), "unit");
+    auto parse = [&](const std::string& engines) {
+        return mr::parsePins(model,
+                             "pins: [{id: P, tier: quick, reason: r, ticket: t, engines: " + engines
+                                 + "}]",
+                             "unit");
+    };
+    EXPECT_THROW(parse("5"), std::runtime_error);
+    EXPECT_THROW(parse("{E1: 5}"), std::runtime_error);
+    EXPECT_THROW(parse("{E1: {gpus: [gfx942], bogus: [linux]}}"), std::runtime_error);
+}
+
+TEST(TestModelRunnerTiers, PinNamesEngineGatesOnGpuAndPlatformIndependently)
+{
+    mr::Pin pin;
+    pin.id = "P";
+    pin.engines = {{"E1", {"gfx942"}, {}}, {"E2", {}, {"linux"}}};
+
+    EXPECT_TRUE(mr::pinNamesEngine(pin, "E1", "gfx942", "linux"));
+    EXPECT_TRUE(mr::pinNamesEngine(pin, "E1", "gfx942", "windows"));
+    EXPECT_FALSE(mr::pinNamesEngine(pin, "E1", "gfx950", "linux"));
+
+    EXPECT_TRUE(mr::pinNamesEngine(pin, "E2", "gfx942", "linux"));
+    EXPECT_TRUE(mr::pinNamesEngine(pin, "E2", "gfx950", "linux"));
+    EXPECT_FALSE(mr::pinNamesEngine(pin, "E2", "gfx942", "windows"));
+
+    EXPECT_FALSE(mr::pinNamesEngine(pin, "E3", "gfx942", "linux"));
 }
 
 TEST(TestModelRunnerTiers, ModelByteChangeFailsUntilFingerprintIsUpdated)

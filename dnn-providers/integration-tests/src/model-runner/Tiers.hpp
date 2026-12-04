@@ -19,6 +19,15 @@ namespace hipdnn_integration_tests::model_runner
 // Bump this value whenever generator output for an unchanged model changes.
 inline constexpr std::uint64_t GENERATOR_VERSION = 4;
 
+// An engine that must accept a pin, optionally restricted to specific GPUs and/or platforms. An
+// empty gpus list means every GPU; an empty platforms list means every platform.
+struct PinEngine
+{
+    std::string engine;
+    std::vector<std::string> gpus;
+    std::vector<std::string> platforms;
+};
+
 // A hand-written case that a tier and every higher tier run.
 struct Pin
 {
@@ -27,7 +36,7 @@ struct Pin
     std::string reason;
     std::string ticket;
     // Engines that must accept the pin.
-    std::vector<std::string> engines;
+    std::vector<PinEngine> engines;
     Case values;
 };
 
@@ -36,6 +45,12 @@ std::vector<Pin> loadPins(const Model& model, const std::filesystem::path& dir);
 
 // Parses pins.yaml text. `where` names the source in error messages.
 std::vector<Pin> parsePins(const Model& model, const std::string& text, const std::string& where);
+
+// True when `pin` requires `engine` to accept its case on `gpu` and `platform`.
+bool pinNamesEngine(const Pin& pin,
+                    const std::string& engine,
+                    const std::string& gpu,
+                    const std::string& platform);
 
 // FNV-1a-64 over the model file bytes, continued over GENERATOR_VERSION as decimal text.
 std::uint64_t modelFingerprint(const std::string& modelBytes);

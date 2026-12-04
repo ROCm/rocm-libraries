@@ -154,6 +154,9 @@ The runner checks the skips first. A skipped case does not run.
 Each record names the cell in its `cause` field, for example `accepted`, `declined` or
 `mismatch`. The summary counts the verdicts (`MR-SUMMARY`) and the causes (`MR-CAUSE`).
 
+A pin's `engines:` entry can restrict its engine requirement to specific GPUs and platforms. On a
+GPU or platform it does not list, a decline is graded as if the pin did not name the engine.
+
 ## Engine TOML
 
 The runner reads the engine TOML that `--test-config` names. Tolerances come from
