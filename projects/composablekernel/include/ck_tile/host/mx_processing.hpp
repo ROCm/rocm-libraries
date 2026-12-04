@@ -4,7 +4,13 @@
 
 #include "ck_tile/core.hpp"
 #include "ck_tile/host/host_tensor.hpp"
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <vector>
 
 namespace ck_tile {
 
@@ -76,6 +82,139 @@ void preShuffleScaleBuffer_gfx1250(const ScaleType* src,
                 dst[outputIndex] = src[k * MN + mn];
         }
     }
+}
+
+/// @brief The swizzled E8M0 scale layout of GemmPipelineAgBgCrCompTDMV3 with
+///        Policy::kMxScaleLds or Policy::kMxScaleWide (Pipeline::kMxScaleSwizzled), as one device
+///        buffer for the A or the B scales.
+///
+/// The natural scales, `rows` rows of `ks` bytes (one per 32 K values, row-major, `ks` a multiple
+/// of 4), are laid out per block of `tile` rows and per K tile of `tile_k` K values. With
+/// span = warps * warp_tile and MIter = tile / span, each base row r0 < span of a block holds its
+/// MIter * tile_k / 128 int32 packs (MIter-major) contiguously, so a lane reads them with 128-bit
+/// loads: pack kp of MIter mi in block blk and K tile kt comes from row
+/// blk * tile + mi * span + r0, scale columns (kt * tile_k / 128 + kp) * 4 .. + 3.
+///
+/// A partial last K tile (Policy::kReadAheadAnyK) is padded with scale 1.0 (E8M0 127), applied to
+/// the zeros the pipeline loads past K. With `lds_tail` (Pipeline::kMxScaleLdsActive) the buffer
+/// ends with one more K tile of one block, 0x00 bytes (finite: ScaleType{} is the NaN encoding),
+/// which the last scale fill reads.
+///
+/// @param rows      M (A scales) or N (B scales), padded to a multiple of `tile`
+/// @param tile      the block tile M or N
+/// @param warps     the block's warps along M or N
+/// @param warp_tile the warp tile M or N
+/// @param tile_k    the block tile K, a multiple of 128
+template <typename ScaleType>
+CK_TILE_HOST std::vector<ScaleType> mx_scale_swizzle_comp_tdm_v3(const ScaleType* src,
+                                                                 index_t rows,
+                                                                 index_t ks,
+                                                                 index_t tile,
+                                                                 index_t warps,
+                                                                 index_t warp_tile,
+                                                                 index_t tile_k,
+                                                                 bool lds_tail)
+{
+    static_assert(sizeof(ScaleType) == 1, "8-bit scales only");
+    const index_t span = warps * warp_tile;
+    if(ks <= 0 || ks % 4 != 0 || tile_k <= 0 || tile_k % 128 != 0 || span <= 0 || tile <= 0 ||
+       tile % span != 0 || rows < 0 || rows % tile != 0)
+    {
+        throw std::invalid_argument(
+            "mx_scale_swizzle_comp_tdm_v3: need ks a positive multiple of 4, tile_k of 128, tile "
+            "of warps * warp_tile and rows of tile; got rows " +
+            std::to_string(rows) + ", ks " + std::to_string(ks) + ", tile " + std::to_string(tile) +
+            ", span " + std::to_string(span) + ", tile_k " + std::to_string(tile_k));
+    }
+    const index_t packs   = ks / 4;
+    const index_t kscalek = tile_k / 128;
+    const index_t miter   = tile / span;
+    const index_t kt_n    = integer_divide_ceil(packs, kscalek);
+    const auto one        = bit_cast<ScaleType>(uint8_t{127});
+    const std::size_t body =
+        static_cast<std::size_t>(rows) * static_cast<std::size_t>(kt_n) * kscalek * 4;
+    const std::size_t tail = lds_tail ? static_cast<std::size_t>(tile) * kscalek * 4 : 0;
+    std::vector<ScaleType> dst(body + tail, bit_cast<ScaleType>(uint8_t{0}));
+    std::size_t o = 0;
+    for(index_t blk = 0; blk < rows / tile; ++blk)
+        for(index_t kt = 0; kt < kt_n; ++kt)
+            for(index_t r0 = 0; r0 < span; ++r0)
+                for(index_t mi = 0; mi < miter; ++mi)
+                    for(index_t kp = 0; kp < kscalek; ++kp)
+                    {
+                        const std::size_t row = static_cast<std::size_t>(blk) * tile +
+                                                static_cast<std::size_t>(mi) * span + r0;
+                        const std::size_t col = (static_cast<std::size_t>(kt) * kscalek + kp) * 4;
+                        for(int j = 0; j < 4; ++j)
+                            dst[o++] =
+                                col < static_cast<std::size_t>(ks) ? src[row * ks + col + j] : one;
+                    }
+    return dst;
+}
+
+namespace mx_tdm_scheduled {
+
+/// K values of one K-major scale pack (a K step) and of one E8M0 scale.
+inline constexpr index_t kScaleStepK  = 128;
+inline constexpr index_t kScaleGroupK = 32;
+
+} // namespace mx_tdm_scheduled
+
+/// The K-major E8M0 scale layout of MxGemmPipelineAgBgCrCompTDMScheduled: one byte per 32 K
+/// values of each A or B row. [rows][ceil(K / 32)] (row r at natural + r * row_stride) becomes
+/// [ceil(K / 128)][rows][4]: K step s of row r is the int32 at (s * rows + r) * 4, its byte g the
+/// scale of K values s * 128 + g * 32 .. + 31, and the groups of a partial last K step are
+/// zero-padded. This is preShuffleScaleBuffer_gfx1250 with MThreadPerXdl = rows, after a copy
+/// that drops the row stride.
+CK_TILE_HOST std::vector<uint8_t>
+mx_scale_to_kmajor(const uint8_t* natural, index_t rows, long_index_t K, long_index_t row_stride)
+{
+    const long_index_t groups = integer_divide_ceil(K, mx_tdm_scheduled::kScaleGroupK);
+    const long_index_t padded = integer_divide_ceil(K, mx_tdm_scheduled::kScaleStepK) * 4;
+    if(row_stride < groups)
+        throw std::invalid_argument("mx_scale_to_kmajor: row_stride " + std::to_string(row_stride) +
+                                    " < " + std::to_string(groups) + " scale groups");
+    std::vector<uint8_t> out(static_cast<std::size_t>(padded) * rows, 0);
+    if(rows == 0)
+        return out;
+    std::vector<uint8_t> dense(out.size(), 0);
+    for(index_t r = 0; r < rows; ++r)
+        std::copy_n(natural + r * row_stride, groups, dense.begin() + r * padded);
+    preShuffleScaleBuffer_gfx1250<uint8_t, mx_tdm_scheduled::kScaleGroupK, true>(
+        dense.data(), out.data(), rows, static_cast<index_t>(padded), rows);
+    return out;
+}
+
+/// True when Kernel declares `static constexpr bool KMajorScales = true`.
+template <typename Kernel, typename = void>
+struct uses_kmajor_mx_scales : std::false_type
+{
+};
+
+template <typename Kernel>
+struct uses_kmajor_mx_scales<Kernel, std::void_t<decltype(Kernel::KMajorScales)>>
+    : std::bool_constant<Kernel::KMajorScales>
+{
+};
+
+template <typename Kernel>
+inline constexpr bool uses_kmajor_mx_scales_v = uses_kmajor_mx_scales<Kernel>::value;
+
+/// mx_scale_to_kmajor of a [rows][K / 32] host tensor of one-byte scales, as a 1-D host tensor.
+template <typename ScaleTensor>
+CK_TILE_HOST ScaleTensor mx_scale_tensor_to_kmajor(const ScaleTensor& natural,
+                                                   index_t rows,
+                                                   long_index_t K)
+{
+    static_assert(sizeof(*natural.data()) == 1, "mx_scale_tensor_to_kmajor: one-byte scales");
+    const auto bytes =
+        mx_scale_to_kmajor(reinterpret_cast<const uint8_t*>(natural.data()),
+                           rows,
+                           K,
+                           static_cast<long_index_t>(natural.mDesc.get_strides()[0]));
+    ScaleTensor out({bytes.size()});
+    std::memcpy(out.data(), bytes.data(), bytes.size());
+    return out;
 }
 
 // Pack [MN, K/32] e8m0_t scales into [MN/MNPack, K/32/KPack] int32_t

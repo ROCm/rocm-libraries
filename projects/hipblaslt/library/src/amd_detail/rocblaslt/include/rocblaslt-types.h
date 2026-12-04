@@ -30,10 +30,8 @@
 
 #pragma once
 
-#include <hip/hip_bfloat16.h>
-#ifdef __cplusplus
 #include <array>
-#endif
+#include <hip/hip_bfloat16.h>
 #ifndef LEGACY_HIPBLAS_DIRECT
 #include <hipblas-common/hipblas-common.h>
 #else
@@ -49,15 +47,6 @@
 
 #define ROCBLASLT_KERNEL __global__
 #define ROCBLASLT_DEVICE_ILF __device__
-
-/*! \ingroup types_module
- *  \brief Specifies whether int32 or int64 is used.
- */
-#if defined(rocblaslt_ILP64)
-typedef int64_t rocblaslt_int;
-#else
-typedef int32_t rocblaslt_int;
-#endif
 
 /* Forward declaration of hipStream_t */
 typedef struct ihipStream_t* hipStream_t;
@@ -119,9 +108,7 @@ typedef struct _rocblaslt_matmul_preference* rocblaslt_matmul_preference;
  */
 // typedef struct _rocblaslt_matmul_heuristic_result
 // rocblaslt_matmul_heuristic_result;
-#ifdef __cplusplus
 extern "C" {
-#endif
 
 /*! \brief Single precision floating point type */
 typedef float rocblaslt_float;
@@ -188,6 +175,8 @@ typedef enum rocblaslt_epilogue_
     ROCBLASLT_EPILOGUE_SIGMOID            = 1024,
     ROCBLASLT_EPILOGUE_SWISH_EXT          = 65536,
     ROCBLASLT_EPILOGUE_SWISH_BIAS_EXT     = 65540,
+    ROCBLASLT_EPILOGUE_SWISH_AUX_EXT      = 65664,
+    ROCBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT = 65668,
     ROCBLASLT_EPILOGUE_CLAMP_EXT          = 131072,
     ROCBLASLT_EPILOGUE_CLAMP_BIAS_EXT     = 131076,
     ROCBLASLT_EPILOGUE_CLAMP_AUX_EXT      = 131200,
@@ -272,7 +261,8 @@ typedef enum rocblaslt_status_
     rocblaslt_status_not_initialized         = 10, /**< descriptor has not been initialized. */
     rocblaslt_status_type_mismatch           = 11, /**< index types do not match. */
     rocblaslt_status_requires_sorted_storage = 12, /**< sorted storage required. */
-    rocblaslt_status_continue                = 13  /**< nothing preventing function to proceed. */
+    rocblaslt_status_continue                = 13, /**< nothing preventing function to proceed. */
+    rocblaslt_status_not_supported           = 14  /**< no algorithm supports the problem. */
 } rocblaslt_status;
 
 /*! \ingroup types_module
@@ -321,7 +311,47 @@ typedef enum rocblaslt_compute_type_
     = 106, /**< 32-bit input can use fp8 for A and bf8 for B compute */
     rocblaslt_compute_f32_fast_bf8f8
     = 107, /**< 32-bit input can use bf8 for A and fp8 for B compute */
+    rocblaslt_compute_f64_emulated_fixedpoint
+    = 200, /**< FP64 GEMM emulated with INT8 fixed-point arithmetic (Ozaki Scheme II).
+                Must match HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT. */
+    rocblaslt_compute_f32_emulated_fixedpoint
+    = 201, /**< FP32 GEMM emulated with INT8 fixed-point arithmetic (Ozaki Scheme II).
+                Must match HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT. */
 } rocblaslt_compute_type;
+
+/*! \brief Internal emulation strategy.
+ *
+ *  Mirrors ``hipblasEmulationStrategy_t``, which only exists in hipblas-common >= 1.5.0. The
+ *  library uses this enum so that it builds, and emulation still works (through the
+ *  environment variables and the ``int32_t`` strategy attribute), against older
+ *  hipblas-common releases. */
+typedef enum rocblaslt_emulation_strategy_
+{
+    rocblaslt_emulation_strategy_default
+    = 0, /**< Use the process-wide default. Must match HIPBLAS_EMULATION_STRATEGY_DEFAULT. */
+    rocblaslt_emulation_strategy_performant
+    = 1, /**< Emulate only when predicted faster. Must match HIPBLAS_EMULATION_STRATEGY_PERFORMANT. */
+    rocblaslt_emulation_strategy_eager
+    = 2, /**< Always emulate when supported. Must match HIPBLAS_EMULATION_STRATEGY_EAGER. */
+} rocblaslt_emulation_strategy;
+
+#if HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES
+static_assert(static_cast<int>(rocblaslt_compute_f64_emulated_fixedpoint)
+                  == static_cast<int>(HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT),
+              "rocblaslt_compute_f64_emulated_fixedpoint out of sync with hipblas-common");
+static_assert(static_cast<int>(rocblaslt_compute_f32_emulated_fixedpoint)
+                  == static_cast<int>(HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT),
+              "rocblaslt_compute_f32_emulated_fixedpoint out of sync with hipblas-common");
+static_assert(static_cast<int>(rocblaslt_emulation_strategy_default)
+                  == static_cast<int>(HIPBLAS_EMULATION_STRATEGY_DEFAULT),
+              "rocblaslt_emulation_strategy_default out of sync with hipblas-common");
+static_assert(static_cast<int>(rocblaslt_emulation_strategy_performant)
+                  == static_cast<int>(HIPBLAS_EMULATION_STRATEGY_PERFORMANT),
+              "rocblaslt_emulation_strategy_performant out of sync with hipblas-common");
+static_assert(static_cast<int>(rocblaslt_emulation_strategy_eager)
+                  == static_cast<int>(HIPBLAS_EMULATION_STRATEGY_EAGER),
+              "rocblaslt_emulation_strategy_eager out of sync with hipblas-common");
+#endif
 
 /*! \ingroup types_module
  *  \brief Specify the additional attributes of a matrix descriptor
@@ -403,12 +433,16 @@ typedef enum rocblaslt_matmul_desc_attributes_
     ROCBLASLT_MATMUL_DESC_COMPUTE_INPUT_TYPE_B_EXT,
     ROCBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG0_EXT,
     ROCBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG1_EXT,
-    ROCBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT    = 104,
-    ROCBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT    = 105,
+    ROCBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT = 104,
+    ROCBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT = 105,
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
-    ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE                 = 106,
+    ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE = 106,
 #endif
-    ROCBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT            = 107,
+    ROCBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT = 107,
+#if HIPBLASLT_HAS_GEMM_A2A_FUSION
+    ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE = 108,
+#endif
+    ROCBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR           = 109,
     ROCBLASLT_MATMUL_DESC_MAX,
 } rocblaslt_matmul_desc_attributes;
 
@@ -452,17 +486,10 @@ typedef struct __attribute__((packed, aligned(8))) _rocblaslt_matmul_algo
  *******************************************************************************/
 typedef struct _rocblaslt_matmul_algo
 {
-#ifdef __cplusplus
     uint8_t data[8]             = {0}; // must match hipblasLtMatmulAlgo_t layout
     bool    fallback            = false; //
     uint8_t data_pad[7]         = {0}; // has uint8_t data[16]
     size_t  max_workspace_bytes = 0;
-#else
-    uint8_t data[8];
-    bool    fallback;
-    uint8_t data_pad[7];
-    size_t  max_workspace_bytes;
-#endif
 } rocblaslt_matmul_algo;
 
 static_assert(sizeof(rocblaslt_matmul_algo) == sizeof(hipblasLtMatmulAlgo_t),
@@ -494,9 +521,7 @@ typedef struct _rocblaslt_matrix_transform_desc
     hipblasOperation_t     opA{HIPBLAS_OP_N};
     hipblasOperation_t     opB{HIPBLAS_OP_N};
 } rocblaslt_matrix_transform_desc;
-#ifdef __cplusplus
 }
-#endif
 
 namespace rocblaslt
 {
@@ -538,6 +563,10 @@ struct RocblasltContractionProblem
         Block_32_F16_ZP,
         Block_64_F16_ZP,
         Block_128_F16_ZP,
+        // E8M0 per 32 K elements, shuffled in 128-row by 4-K-block tiles.
+        Block_32_UE8M0_128_4_EXT,
+        // E8M0 per 128 elements along K (1x128 blocks), packed like Block_32_UE8M0.
+        Block_128_UE8M0,
     };
 
     hipblasOperation_t trans_a;
@@ -637,6 +666,8 @@ struct RocblasltContractionProblem
     // threaded through a 60-argument constructor that every caller spells out.
     // HIPBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT. Set after construction, like streamKFlags.
     int32_t     int4EncodingA = 0;
+    // Second D buffer: every D tile is also stored there (OutputPeerD kernels only).
+    void*       dPeer = nullptr;
     void*       streamKFlags = nullptr;
     bool        swizzleA;
     bool        swizzleB;
@@ -668,13 +699,23 @@ struct RocblasltContractionProblem
     bool adaptive_sm_count = false;
 
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
-    // The four below are set post-construction, not through the constructor.
-    // fused_epilogue and fused_a2a_peer_flag are non-owning.
-    const struct hipblasLtFusedEpilogueDescriptor* fused_epilogue      = nullptr;
+    // The five below are set post-construction, not through the constructor.
+    // fused_epilogue, fused_prologue and fused_a2a_peer_flag are non-owning.
+    const struct hipblasLtFusionDescriptor*        fused_epilogue      = nullptr;
+    const struct hipblasLtFusionDescriptor*        fused_prologue      = nullptr;
     uint32_t                                       fused_a2a_world     = 0;
     uint32_t                                       fused_a2a_rank      = 0;
     void* const*                                   fused_a2a_peer_flag = nullptr;
 #endif
+
+    // The bias type used when the caller leaves it HIPBLASLT_DATATYPE_INVALID.
+    static hipDataType defaultBiasType(hipDataType            a_type,
+                                       hipDataType            b_type,
+                                       hipDataType            d_type,
+                                       rocblaslt_compute_type compute_type);
+    // Bytes of a scaleAlphaVec or outer-vector scaleA/scaleB element: the Tensile compute type,
+    // which widens an f16 compute type to f32.
+    static size_t scaleVectorElementBytes(rocblaslt_compute_type compute_type);
 
     // gemm_ex
     // gemm_strided_batched_ex
@@ -748,20 +789,48 @@ struct RocblasltContractionProblem
 };
 
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
-// Fields of hipblasLtFusedEpilogueDescriptor, flattened for this layer.
-struct RocblasltFusedEpilogueInfo
+// Fields of hipblasLtFusionDescriptor, flattened for this layer.
+struct RocblasltFusionInfo
 {
-    bool                         hasA2APrefix      = false;
+    enum class Mode
+    {
+        Disabled,
+        GemmA2A,
+        A2AGemm,
+    };
+
+    Mode                         mode              = Mode::Disabled;
     const hipblasLtSdmaQueue_t*  a2aSdmaQueues     = nullptr;
     void* const*                 a2aRecvPtrs       = nullptr;
+    void* const*                 a2aPeerBPtrs      = nullptr;
+    size_t                       a2aPeerBCount     = 0;
+    void*                        a2aGatherBuffer   = nullptr;
     int64_t                      a2aExtent         = 0;
     hipblasLtA2ACompletionMode_t a2aCompletionMode = HIPBLASLT_A2A_COMPLETION_IN_KERNEL_FULL;
     uint32_t                     commChannel       = 0;
+    // A descriptor carries stages of the side it is not attached to, or both
+    // sides carry an all-to-all.
+    bool misattached = false;
 };
 
-// Returns false when desc is nullptr.
-bool rocblaslt_resolve_fused_epilogue(const struct hipblasLtFusedEpilogueDescriptor* desc,
-                                      RocblasltFusedEpilogueInfo&                    out);
+// Returns false when both descriptors are nullptr.
+bool rocblaslt_resolve_fusion(const struct hipblasLtFusionDescriptor* epilogue,
+                              const struct hipblasLtFusionDescriptor* prologue,
+                              RocblasltFusionInfo&                    out);
+
+// Returns false unless prob requests a fused all-to-all.
+inline bool rocblaslt_resolve_fused_a2a(const RocblasltContractionProblem& prob,
+                                        RocblasltFusionInfo&               out)
+{
+    return rocblaslt_resolve_fusion(prob.fused_epilogue, prob.fused_prologue, out)
+           && out.mode != RocblasltFusionInfo::Mode::Disabled;
+}
+
+// Every rejection is reported as rocblaslt_status_invalid_value.
+rocblaslt_status rocblaslt_validate_fusion_dispatch(rocblaslt_handle        handle,
+                                                    rocblaslt_matmul_desc   matmulDesc,
+                                                    rocblaslt_matrix_layout matB,
+                                                    rocblaslt_matrix_layout matD);
 #endif
 
 namespace rocblaslt
@@ -832,6 +901,7 @@ namespace rocblaslt
         void* scaleAlphaVec = nullptr;
         void* aux           = nullptr;
         void* amaxD         = nullptr;
+        void* dPeer         = nullptr;
         // Keep this layout in sync with hipblaslt_ext::GemmInputs::GemmInputsImpl.
         bool deviceScalarAlpha = false;
     };

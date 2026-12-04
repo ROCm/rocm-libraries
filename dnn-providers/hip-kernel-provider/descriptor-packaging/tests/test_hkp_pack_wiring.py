@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -68,7 +69,7 @@ hkp_wire_pack_target(
     NAME off
     SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/authored"
     OUT_ROOT "${CMAKE_CURRENT_BINARY_DIR}/off"
-    ARCHES gfx942 HIPCC unused
+    ARCHES gfx942 HIP_COMPILER unused
     ROCM_KPACK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/kpack with spaces"
     """
             + rocke_keywords
@@ -80,7 +81,7 @@ hkp_wire_pack_target(
             f"""enable_testing()
 set(HIPKERNELPROVIDER_ENABLE_TESTS ON)
 set(HIPKERNELPROVIDER_ENABLE_ROCKE {enable_rocke})
-hkp_register_tests("" unused "")
+hkp_register_tests("" unused "" "" "")
 """
         )
 
@@ -106,6 +107,21 @@ hkp_register_tests("" unused "")
 
     def build(self):
         self.run(self.cmake, "--build", self.build_dir, "--target", "hkp_packaging_off")
+
+    def advance_file_clock(self):
+        """Wait until the filesystem clock is past every file the last pack wrote, so an
+        input edited next is newer than the pack's stamp. Back-to-back writes can share
+        a timestamp on a coarse clock, and ninja then sees nothing to redo."""
+        packed = [p for p in (self.build_dir / "off").rglob("*") if p.is_file()]
+        newest = max(p.stat().st_mtime_ns for p in packed)
+        clock = self.root / "filesystem-clock"
+        deadline = time.monotonic() + 10
+        while True:
+            clock.touch()
+            if clock.stat().st_mtime_ns > newest:
+                return
+            assert time.monotonic() < deadline, "filesystem clock did not advance"
+            time.sleep(0.01)
 
     def invocation(self):
         return json.loads(
@@ -193,6 +209,79 @@ def test_a_root_wired_without_enable_rocke_fails_configure(consumer):
     assert "was wired without ENABLE_ROCKE" in diagnostic
 
 
+_STAGED = "eng/predict_engine/gfx942/m.bin"
+
+
+def _stage(source):
+    """STAGE_FILES for one pair: the consumer's m.bin, under _STAGED in the packed tree."""
+    return f'STAGE_FILES "{source}/m.bin" {_STAGED}'
+
+
+def test_a_staged_file_lands_in_the_packed_tree_and_follows_its_source(consumer):
+    """A STAGE_FILES pair is copied into OUT_ROOT by the pack command itself, after the
+    packer (which wipes the tree) has run, so it ships beside what was packed. Its source
+    is an input: editing it copies it again on the next build."""
+    (consumer.source / "m.bin").write_bytes(b"first model")
+    consumer.wire("ENABLE_ROCKE OFF " + _stage("${CMAKE_CURRENT_SOURCE_DIR}"))
+    consumer.configure()
+    consumer.build()
+
+    staged = consumer.build_dir / "off" / _STAGED
+    assert staged.read_bytes() == b"first model"
+    assert (consumer.build_dir / "off" / "invocation.json").is_file()
+
+    consumer.advance_file_clock()
+    (consumer.source / "m.bin").write_bytes(b"second model")
+    consumer.build()
+    assert staged.read_bytes() == b"second model"
+
+
+def test_a_dropped_stage_pair_repacks_and_leaves_its_file_out(consumer):
+    """Dropping a pair changes the pack's input manifest, which forces a repack; the
+    repack wipes OUT_ROOT, so the file is gone rather than left behind from before."""
+    (consumer.source / "m.bin").write_bytes(b"model")
+    consumer.wire("ENABLE_ROCKE OFF " + _stage("${CMAKE_CURRENT_SOURCE_DIR}"))
+    consumer.configure()
+    consumer.build()
+    staged = consumer.build_dir / "off" / _STAGED
+    assert staged.is_file()
+
+    consumer.advance_file_clock()
+    consumer.wire("ENABLE_ROCKE OFF")
+    consumer.configure()
+    consumer.build()
+    assert not staged.exists()
+    assert (consumer.build_dir / "off" / "invocation.json").is_file()
+
+
+@pytest.mark.parametrize(
+    ("stage_files", "diagnostic"),
+    [
+        (
+            'STAGE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/m.bin"',
+            "has an odd STAGE_FILES list",
+        ),
+        (
+            'STAGE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/m.bin" ../m.bin',
+            "which is not a path inside OUT_ROOT",
+        ),
+        (
+            'STAGE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/m.bin" /rooted/m.bin',
+            "which is not a path inside OUT_ROOT",
+        ),
+    ],
+    ids=["odd-list", "climbs-out", "rooted"],
+)
+def test_a_stage_pair_that_cannot_land_inside_the_tree_fails_configure(
+    consumer, stage_files, diagnostic
+):
+    """A pair missing its destination, or one that would write outside OUT_ROOT, is a
+    configure error rather than a file that silently never ships."""
+    (consumer.source / "m.bin").write_bytes(b"model")
+    consumer.wire(f"ENABLE_ROCKE OFF {stage_files}")
+    assert diagnostic in consumer.configure(success=False)
+
+
 def _collected_ids(command, *, drop_marker=False):
     """The test ids a registered pytest command selects, listed rather than run."""
     argv = [a for a in command if a != "-v"]
@@ -258,22 +347,26 @@ def test_the_root_probe_answers_under_a_base_interpreter_without_pip(
     the packer's own selection under the pip-less interpreter, through a path with
     spaces, with the build's filters. The fixture's rocKE kernel is scoped to
     gfx950, so only an unfiltered gfx950 ships its engine, while the offered list
-    names it whatever arches the build packs; a probe that could not run would
-    print no JSON at all."""
+    and the per-arch offer name it for gfx950 whatever arches the build packs; a
+    probe that could not run would print no JSON at all."""
     shutil.copytree(rocke_fixture, consumer.source / "authored" / "rocKE" / "attention")
     kinds = "rocke" if enable_rocke == "OFF" else ""
     consumer._write(
-        f"""_hkp_root_probe(_shipped _offered _ok "${{CMAKE_CURRENT_SOURCE_DIR}}/authored"
-    "gfx950;gfx942" "{folders}" "{kinds}")
+        f"""_hkp_root_probe(_shipped _offered _by_arch _ok
+    "${{CMAKE_CURRENT_SOURCE_DIR}}/authored" "gfx942" "{folders}" "{kinds}")
 {_report("ok", "${_ok}")}
 {_report("shipped", "${_shipped}")}
 {_report("offered", "${_offered}")}
+{_report("by_arch", "${_by_arch}")}
 """
     )
     output = consumer.configure()
     assert _reported(output, "ok") == "TRUE"
-    assert json.loads(_reported(output, "shipped")) == expected
+    assert json.loads(_reported(output, "shipped")) == {"gfx942": expected["gfx942"]}
     assert _reported(output, "offered") == ";".join(offered)
+    by_arch = json.loads(_reported(output, "by_arch"))
+    # An arch nothing under the filtered root names is absent: nothing ships for it.
+    assert {a: by_arch.get(a, []) for a in expected} == expected
 
 
 def _report(key, value):
@@ -315,7 +408,7 @@ _hkp_wire_root(
     OUT_ROOT "${{CMAKE_CURRENT_BINARY_DIR}}/{name}"
     ARCHES "{arches}"
     ENABLE_ROCKE {enable_rocke}
-    HIPCC unused
+    HIP_COMPILER unused
     ROCM_KPACK_DIR "${{CMAKE_CURRENT_SOURCE_DIR}}/kpack with spaces"
     {keywords}
     EXCLUDE_FOLDERS {exclude})
@@ -442,6 +535,79 @@ endif()
     assert evaluate({"gfx950": ["x:Other"]}, "TRUE") == "FALSE"
     assert evaluate({"gfx950": ["hipkernel:Gfx950AttentionDense"]}, "TRUE") == "TRUE"
     assert evaluate({}, "FALSE") == ("TRUE" if enable_rocke == "ON" else "FALSE")
+
+
+@pytest.mark.parametrize("enable_rocke", ["ON", "OFF"])
+def test_the_product_shard_arches_are_the_wired_ones_the_pack_ships_an_engine_for(
+    consumer, enable_rocke
+):
+    """The product pack is wired for gfx1201, gfx1100 and gfx1030 but ships no engine for
+    gfx1030, so gfx1030 gets no shard and only the other two are answered, in wiring order.
+    A probe that could not answer reads as HIPKERNELPROVIDER_ENABLE_ROCKE for every wired
+    architecture, and an unwired product root answers none."""
+
+    def answer(shipped, probe_ok, labels="product"):
+        return f"""set(HIPKERNELPROVIDER_ENABLE_ROCKE {enable_rocke})
+set_property(GLOBAL PROPERTY HKP_PACK_LABELS {labels})
+set_property(GLOBAL PROPERTY HKP_PACK_ARCHES_product "gfx1201;gfx1100;gfx1030")
+set_property(GLOBAL PROPERTY HKP_PACK_PROBE_OK_product {probe_ok})
+set_property(GLOBAL PROPERTY HKP_PACK_SHIPPED_ENGINES_product
+    "{_cmake_string(json.dumps(shipped))}")
+hkp_product_shard_arches(_arches)
+{_report("arches", "${_arches}")}
+"""
+
+    def evaluate(shipped, probe_ok, labels="product"):
+        consumer._write(answer(shipped, probe_ok, labels))
+        return _reported(consumer.configure(), "arches")
+
+    shipped = {"gfx1201": ["x:A"], "gfx1100": ["x:A", "x:B"], "gfx1030": []}
+    assert evaluate(shipped, "TRUE") == "gfx1201;gfx1100"
+    assert evaluate({"gfx1030": []}, "TRUE") == ""
+    assert evaluate({}, "FALSE") == (
+        "gfx1201;gfx1100;gfx1030" if enable_rocke == "ON" else ""
+    )
+    assert evaluate(shipped, "TRUE", labels="other") == ""
+
+
+def test_the_product_engines_by_arch_ignore_the_wired_arches(consumer):
+    """The census binary compiles this answer in, and TheRock packages that binary as
+    target-neutral, so it is the packer's per-arch offer in its own order whatever
+    architectures `product` is wired for, also for a dormant `product`, and unknown (no
+    pairs) when the probe could not answer or `product` was never wired, never a guess.
+    """
+
+    def evaluate(
+        by_arch, probe_ok, wired="gfx1201;gfx1100", labels="product", dormant="none"
+    ):
+        consumer._write(
+            f"""set_property(GLOBAL PROPERTY HKP_PACK_LABELS {labels})
+set_property(GLOBAL PROPERTY HKP_PACK_DORMANT_LABELS {dormant})
+set_property(GLOBAL PROPERTY HKP_PACK_ARCHES_product "{wired}")
+set_property(GLOBAL PROPERTY HKP_PACK_PROBE_OK_product {probe_ok})
+set_property(GLOBAL PROPERTY HKP_PACK_SHIPPED_ENGINES_product "{{}}")
+set_property(GLOBAL PROPERTY HKP_PACK_OFFERED_BY_ARCH_product
+    "{_cmake_string(json.dumps(by_arch))}")
+hkp_product_engines_by_arch(_known _pairs)
+if(_known)
+    set(_known TRUE)
+else()
+    set(_known FALSE)
+endif()
+{_report("known", "${_known}")}
+{_report("pairs", "${_pairs}")}
+"""
+        )
+        output = consumer.configure()
+        return _reported(output, "known"), _reported(output, "pairs")
+
+    by_arch = {"gfx1030": [], "gfx1100": ["x:A", "x:B"], "gfx1201": ["x:A"]}
+    pairs = ("TRUE", "gfx1100=x:A;gfx1100=x:B;gfx1201=x:A")
+    assert evaluate(by_arch, "TRUE") == pairs
+    assert evaluate(by_arch, "TRUE", wired="gfx1030") == pairs
+    assert evaluate(by_arch, "FALSE") == ("FALSE", "")
+    assert evaluate(by_arch, "TRUE", labels="other") == ("FALSE", "")
+    assert evaluate(by_arch, "TRUE", labels="other", dormant="product") == pairs
 
 
 def test_a_probe_failure_prints_the_packers_reason_and_wires_the_root(consumer):
