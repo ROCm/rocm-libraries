@@ -75,10 +75,15 @@ namespace hiptensor
                     offsetC += index * layout.stridesC[d];
                 }
 
-                ComputeT valueA;
-                HiptensorUnaryOp{opA}(valueA, ck::type_convert<ComputeT>(A[offsetA]));
-                ComputeT result = alpha * valueA;
-                // As in the reduction kernels, C is not read when beta is 0.
+                // A is not read when alpha is 0, and C is not read when beta is 0: neither a NaN
+                // or Inf in it nor one its operator produces reaches D, and it may be nullptr.
+                ComputeT result = ComputeT(0);
+                if(alpha != ComputeT(0))
+                {
+                    ComputeT valueA;
+                    HiptensorUnaryOp{opA}(valueA, ck::type_convert<ComputeT>(A[offsetA]));
+                    result = alpha * valueA;
+                }
                 if(beta != ComputeT(0))
                 {
                     ComputeT valueC;
@@ -140,8 +145,9 @@ namespace hiptensor
                                         double                          beta,
                                         hipStream_t                     stream)
     {
+        bool const readsA = alpha != 0.0;
         if(lengths.size() > kReductionEpilogueMaxRank || stridesD.size() != lengths.size()
-           || stridesA.size() != lengths.size() || stridesC.size() != lengths.size())
+           || (readsA && stridesA.size() != lengths.size()) || stridesC.size() != lengths.size())
         {
             return HIPTENSOR_STATUS_NOT_SUPPORTED;
         }
@@ -153,7 +159,7 @@ namespace hiptensor
         {
             layout.lengths[d]  = static_cast<int64_t>(lengths[d]);
             layout.stridesD[d] = static_cast<int64_t>(stridesD[d]);
-            layout.stridesA[d] = static_cast<int64_t>(stridesA[d]);
+            layout.stridesA[d] = readsA ? static_cast<int64_t>(stridesA[d]) : 0;
             layout.stridesC[d] = static_cast<int64_t>(stridesC[d]);
             count *= layout.lengths[d];
         }

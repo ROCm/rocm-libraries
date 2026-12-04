@@ -682,15 +682,19 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //!
 //! @param[in] handle An opaque handle representing the hipTensor library context.
 //! @param[in] plan Opaque handle with elementwise operation information.
-//! @param[in] alpha Scaling for A. Its data type is determined by 'descCompute'. Pointer to the host memory.
-//! @param[in] A Pointer to the data corresponding to A in device memory. Pointer to the GPU-accessible memory. The data accessed via this pointer must not overlap with the elements written to D.
-//! @param[in] beta Scaling for C. Its data type is determined by 'descCompute'. Pointer to the host memory.
-//! @param[in] C Pointer to the data corresponding to C in device memory. Pointer to the GPU-accessible memory.
+//! @param[in] alpha Scaling for A. Its data type is determined by 'descCompute'. Pointer to the host memory. If alpha is zero, A is
+//! not read and neither opA nor opReduce is applied, so NaN or Inf in A, or produced by opA, does not reach D: \f$ D = beta * opC(C) \f$.
+//! @param[in] A Pointer to the data corresponding to A in device memory. Pointer to the GPU-accessible memory. The data accessed via this pointer must not overlap with the elements written to D. May be `NULL` if alpha is zero.
+//! @param[in] beta Scaling for C. Its data type is determined by 'descCompute'. Pointer to the host memory. If beta is zero, neither C
+//! nor the previous contents of D are read and opC is not applied, so NaN or Inf in C or D, or produced by opC, does not reach D. If
+//! alpha and beta are both zero, D is set to zero.
+//! @param[in] C Pointer to the data corresponding to C in device memory. Pointer to the GPU-accessible memory. May be `NULL` if beta is zero.
 //! @param[out] D Pointer to the data corresponding to C in device memory. Pointer to the GPU-accessible memory.
 //! @param[out] workspace Scratchpad (device) memory of size --at least-- `workspaceSize` bytes.
 //! @param[in] workspaceSize Please use \ref hiptensorEstimateWorkspaceSize() to query the required workspace.
 //! @param[in] stream The stream in which all the computation is performed.
 //! @retval HIPTENSOR_STATUS_SUCCESS The operation completed successfully.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED if a required argument is `NULL`, including A with a nonzero alpha or C with a nonzero beta.
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorReduce(const hiptensorHandle_t handle,
                                                    const hiptensorPlan_t   plan,
                                                    const void*             alpha,
