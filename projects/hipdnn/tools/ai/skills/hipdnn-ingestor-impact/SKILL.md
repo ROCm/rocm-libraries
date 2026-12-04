@@ -96,7 +96,9 @@ Analysed: <BASE>..<HEAD>  target tip: <TIP or none>  emitter: <flavor, or not ru
 
 Device runs that would settle the changed rows
 - <ctest entry> on <arch> with the ingestor, rocKE and SDPA flags ON
-- `ctest -R '^hip-kernel-provider-hkp-census-<arch>-' --no-tests=error` on a host build with the production descriptor root, for each arch of a `heuristic` row
+
+Host census for the `heuristic` rows (no GPU; reference.md *Shipped heuristics*)
+- `ctest -R '^hip-kernel-provider-hkp-census-<arch>-' --no-tests=error` for <arch>: <run green, covered by PR CI, or not run>
 
 Predicate tables: <the section's count line, or "emitter not run">
 | Builder | Check | Field | Values | State (new, first shipped, at base) | Judgment |

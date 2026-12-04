@@ -214,22 +214,6 @@ correctness lane (or by `DOCS`), every owned path is in `numstat.txt` and the ow
 to the total (it prints `unowned:`, `owned twice:`, `not in numstat:` or `owned <n> of <m>
 lines` otherwise, and `<n> files, <m> lines` always), and `packets` and `seed` exited 0.
 
-### Borrowed evidence and dropped lanes
-
-1. When `RUN` relies on author-supplied host logs instead of running the tests, it compares the
-   author's filter against the registered host suites: `ctest -N` on the same configuration, or
-   the CMake registration. It lists every omitted suite as `UNVERIFIED` in its result.
-2. A concern lane whose trigger holds but which is not run is never closed as `N/A` or
-   `Findings: none`. File an `ORCH` `process` finding at `IMPORTANT`, as for a `FAILED` lane
-   (*Fan out*), that names the lane and its trigger. Close it only through a human decision:
-
-   ```bash
-   ledger.py set "$EVIDENCE" <N> <ORCH ID> ACCEPTED-RISK --note "<the human's decision>"
-   ```
-
-   which also appends the Decisions row. The lane's Lanes row records `dropped: <ORCH ID>`. This
-   is not a `STOP`: no rule turns a blocked lane into one.
-
 ## Fan out
 
 Write `$EVIDENCE/r<N>/dispatch-context.md` once per round, before the first dispatch: the block
@@ -309,6 +293,17 @@ Its Coverage rows stay `pending`; you file an `ORCH` `process` finding at `IMPOR
 (`<lane> did not complete: <reason>`), listed under `Closure: OPEN`. A failed verifier's
 findings are `UNVERIFIED`.
 
+**Borrowed evidence and dropped lanes.** When `RUN` relies on author-supplied host logs
+instead of running the tests, it compares the author's filter against the registered entries
+(`ctest -N` on the same configuration, or the CMake registration) and lists every omitted one
+as `UNVERIFIED`; for the host census, [lanes/build-validate.md](lanes/build-validate.md) names
+the entries. A concern lane whose trigger holds but which is not run is not `N/A` or
+`Findings: none` on that ground: it is `FAILED (dropped, <ORCH ID>)` in the Lanes table (the
+ID `ledger.py ids` assigns), and its `ORCH` finding names the lane and its trigger. Once
+*Iterate* records a human's `ACCEPTED-RISK` on that finding, edit the row by hand to `N/A
+(dropped, <ORCH ID> ACCEPTED-RISK)`; until then it stays `FAILED`, so the round cannot close
+and *Iterate* re-runs the lane.
+
 **Gate:** every dispatched lane returned a conforming report ([findings.md](findings.md)
 *Lane report*), `N/A` or `STOP:`, or is `FAILED`; `ledger.py coverage "$EVIDENCE" <N>` (it
 copies each lane's read depth and tests into this round's Coverage rows) prints no `pending:`
@@ -323,7 +318,7 @@ or a grouped row) and why. Re-dispatch a non-conforming report once, naming the 
    wins; an `N/A` owner lane is a vacuous `PASS`), a `file ORCH process ...` line for each
    `FAIL` (`BLOCKING`) and `UNVERIFIED` (the tier [policy.md](policy.md) *M-rules* implies), and
    exits 1 when a lane that owns a rule has no such line (non-conforming). Write those filings,
-   each `FAILED` lane's `ORCH` finding and each `STOP:` row into `$EVIDENCE/r<N>/lanes/ORCH.md` in the lane
+   each `FAILED` lane's `ORCH` finding (a dropped lane's included) and each `STOP:` row into `$EVIDENCE/r<N>/lanes/ORCH.md` in the lane
    report format (`ORCH-p<n>`, Kind `process`).
 2. `ledger.py ids "$EVIDENCE" <N>` assigns final `<LANE>-<n>` IDs (all `CORR<k>` share
    `CORR-<n>`), writes `ID-MAP.md` ([report.md](report.md) *Final IDs*) and adds a candidate
