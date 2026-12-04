@@ -188,7 +188,8 @@ def test_block_refuses_a_last_trip_without_a_pap_entry():
 
 def test_cluster_halfplr_pap_releases_the_bank_before_the_setup(_gp_gfx1250, gfx1250_iim, assembler, capsys):
     """The HalfPLR PAP block releases the multicast bank before the next-tile setup and
-    waits for the peers only in front of the issue, so their arrivals overlap the setup."""
+    waits for the peers only at its end, so their arrivals overlap the setup. The loads
+    themselves are the last trip's (test_last_trip_issues_the_pap_group)."""
     from test_PrefetchAcrossPersistent import _NO_MX_EMIT, _emit_asm
     _, asm = _emit_asm(gfx1250_iim, assembler, **_NO_MX_EMIT, ClusterDim=[2, 2], PrefetchAcrossPersistent=1,
                        ForceDisableShadowInit=True, ClusterLocalRead=0, HalfPLR=1)
@@ -196,8 +197,41 @@ def test_cluster_halfplr_pap_releases_the_bank_before_the_setup(_gp_gfx1250, gfx
     block = asm[asm.index("No next persistent iteration"):]
     block = block[:re.search(r"^label_PersistentSkipPrefetch\w*:", block, re.M).start()]
     order = [m.group(0) for m in re.finditer(
-        r"s_wait_dscnt|s_barrier_(?:signal|wait) -[13]|NGLL decoded the next tile\?|tensor_load_to_lds", block)]
+        r"s_wait_dscnt|s_barrier_(?:signal|wait) -[13]|NGLL decoded the next tile\?|undo the last trip's increment", block)]
     setup = order.index("NGLL decoded the next tile?")
     assert order[:setup] == ["s_wait_dscnt", "s_barrier_signal -1", "s_barrier_wait -1", "s_barrier_signal -3"]
     assert order[setup + 1:].count("s_barrier_wait -3") == 1
-    assert order.index("s_barrier_wait -3") < order.index("tensor_load_to_lds")
+    assert order.index("s_barrier_wait -3") < order.index("undo the last trip's increment")
+
+
+def test_last_trip_issues_the_pap_group():
+    # The PAP block issuing its own loads ahead of the last trip's silenced loads made the
+    # last trip's tensor wait (all but the newest loads) wait for the next tile's group.
+    from pathlib import Path
+    from config_harness import emit_kernels_from_config
+
+    config = (Path(__file__).resolve().parents[1] / "common" / "streamk" / "gfx1250" / "core" /
+              "data_parallel_static_mxf8_halfplr_tdm_pap.yaml")
+    emitted = emit_kernels_from_config(config, arch="gfx1250", limit=None, canonical=False)
+    assert emitted
+    for name, source, error in emitted:
+        assert error == 0, name
+        lines = [l.split("//", 1)[0].replace(",", " ").split() for l in source.splitlines()]
+        lines = [l for l in lines if l]
+        begin = lines.index(["label_HalfPlrPrefetchAcrossPersistent:"])
+        skip = next(i for i in range(begin, len(lines)) if lines[i][0].startswith("label_PersistentSkipPrefetch"))
+        block = lines[begin:skip]
+        assert not [l for l in block if l[0] == "tensor_load_to_lds"], name
+        # After the bank is recorded, the block undoes the last trip's increment of each set.
+        record = max(i for i, l in enumerate(block) if l[:2] == ["s_or_b32", "s[sgprPersistentPrefetchState]"])
+        undo = [l for l in block[record:] if l[0] in ("s_sub_u32", "s_subb_u32") and l[1].startswith("s[sgprtdm")]
+        assert {l[1] for l in undo if l[0] == "s_sub_u32"} == {"s[sgprtdmAGroup0+2]", "s[sgprtdmMXSAGroup0+2]"}, name
+        # Every last-trip silencing keeps the descriptors enabled once PAP primed.
+        silenced = [i for i, l in enumerate(lines) if l[0] == "s_cmov_b32" and l[1].startswith("s[sgprtdm")
+                    and l[1].endswith("Group0+0]") and l[2] == "0"]
+        kept = [i for i, l in enumerate(lines) if l[0] == "s_cmov_b32" and l[1].startswith("s[sgprtdm")
+                and l[1].endswith("Group0+0]") and l[2] == "1"]
+        primed = [i for i, l in enumerate(lines) if l == ["s_bitcmp1_b32", "s[sgprPersistentPrefetchState]", "0"]]
+        assert silenced and len(kept) == len(silenced), name
+        for i in kept:
+            assert any(p < i for p in primed), name

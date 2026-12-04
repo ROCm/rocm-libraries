@@ -299,6 +299,8 @@ class StateValues:
   # held back until that barrier, and whether they must branch on the latched
   # zero-iteration skip (PAP_ZERO_ITER_SKIP_MASK).
   papIssueAfterSync: Optional[Tuple[int, int]] = None
+  # The HalfPLR PAP block being emitted leaves its loads to the last trip.
+  papIssueInLastTrip: bool                = False
   papDeferredIssue: Optional[Module]     = None
   papDeferredZeroIterGuard: bool         = False
   # Diagnostic carried alongside overflowedResources == 9.
@@ -3801,11 +3803,16 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       module.add(self.graAddresses(kernel, tP))
       module.add(self.graFinalOffsets(kernel, tP))
 
+    # The HalfPLR block can leave the loads to the last trip (halfPlrPapIssuesInLastTrip).
+    issueInLastTrip = getattr(self.states, "papIssueInLastTrip", False)
+
     def emitFirstPgrLoad(tP, skipWait):
       if emitTensorLoadUsesStagger(tP):
         module.add(self.calculateStagger(kernel, tP))
       moduleTmp = self.directToLdsM0Update(kernel, 0, tP, skipWait)
       module.add(replaceHolder(moduleTmp, 0))
+      if issueInLastTrip:
+        return
       deferred = getattr(self.states, "papDeferredIssue", None)
       # Held back to issue after the NLL's barrier; see _papIssueAfterNllSyncTokens.
       (deferred if deferred is not None else module).add(self.globalReadDo(kernel, 0, tP))
@@ -3915,10 +3922,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if ((kernel["DirectToLdsA"] or kernel["DirectToLdsB"])
         and not (kernel["enableTDMA"] and kernel["enableTDMB"])):
       module.add(self.papDtlSaveLdsBank(kernel, tensorParametersA, tensorParametersB))
-    self.states.ldsTensorTokenIdx = \
-        self._nextLdsToken(self.states.ldsTensorTokenIdx)
-    if self.states.dcpTokenGate:
-      self._dcpAdvanceTokens("Tensor")
+    if not issueInLastTrip:  # the last trip's loads already advanced the token
+      self.states.ldsTensorTokenIdx = \
+          self._nextLdsToken(self.states.ldsTensorTokenIdx)
+      if self.states.dcpTokenGate:
+        self._dcpAdvanceTokens("Tensor")
 
     module.addComment2("End setupPrefetchAcrossPersistentLoads")
     return module
