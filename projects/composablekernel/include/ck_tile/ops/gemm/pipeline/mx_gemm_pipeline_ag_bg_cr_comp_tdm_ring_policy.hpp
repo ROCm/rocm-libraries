@@ -8,6 +8,7 @@
 #include "ck_tile/core.hpp"
 #include "ck_tile/ops/gemm/pipeline/gemm_pipeline_ag_bg_cr_scheduler.hpp"
 #include "ck_tile/ops/gemm/pipeline/mx_gemm_pipeline_ag_bg_cr_comp_tdm_scheduled_policy.hpp"
+#include "ck_tile/ops/gemm/pipeline/mx_gemm_pipeline_ag_bg_cr_tdm_base_policy.hpp"
 
 namespace ck_tile {
 
@@ -137,23 +138,18 @@ CK_TILE_HOST_DEVICE constexpr const char* mx_tdm_ring_reason_message(MxTdmRingRe
  * the end with zeros), 0 only whole periods. EdgeM and EdgeN are not supported.
  *
  * Gl2PrefetchDistance: lines (one scale tile) ahead of each refill that go to GL2 with it.
+ *
+ * The WMMA atom, the waves and their repeats, the scale and C distributions and the cluster's
+ * multicast masks are MxGemmPipelineAgBgCrTDMBasePolicy's.
  */
 template <index_t Gl2PrefetchDistance = 4>
-struct MxGemmPipelineAgBgCrCompTDMRingPolicy
+struct MxGemmPipelineAgBgCrCompTDMRingPolicy : MxGemmPipelineAgBgCrTDMBasePolicy
 {
-    /// The tile pipeline's policy: the ring shares its block GEMM (the WMMAs and the
-    /// accumulators), its C distribution and its cluster multicast masks.
-    using TilePolicy = MxGemmPipelineAgBgCrCompTDMScheduledPolicy<>;
-
     static constexpr index_t kGl2PrefetchDistance = Gl2PrefetchDistance;
     /// The largest GL2 prefetch distance, in lines.
     static constexpr index_t kGl2DistanceMax = 8;
     /// Workgroups of a cluster at most (the multicast mask's 16 bits).
-    static constexpr index_t kClusterMax       = 16;
-    static constexpr index_t kAtomK            = TilePolicy::kAtomK;
-    static constexpr index_t kWaveSize         = TilePolicy::kWaveSize;
-    static constexpr index_t kLdsCapacityBytes = TilePolicy::kLdsCapacityBytes;
-    static constexpr index_t kGl2LineBytes     = TilePolicy::kGl2LineBytes;
+    static constexpr index_t kClusterMax = 16;
 
     /// The K tile of a ring instance (its kernel's K tile; the loop runs periods of K).
     static constexpr index_t kTileK = 256;
@@ -186,7 +182,6 @@ struct MxGemmPipelineAgBgCrCompTDMRingPolicy
     static constexpr index_t kTailKMultiple = 16;
 
     // A lane's reads: its lane group's contiguous bytes of a K step in 16-byte reads.
-    static constexpr index_t kLaneGroups       = 2;
     static constexpr index_t kLaneGroupBytes   = kStepBytes / kLaneGroups;
     static constexpr index_t kReadBytes        = 16;
     static constexpr index_t kReadsPerFragment = kLaneGroupBytes / kReadBytes;
@@ -413,6 +408,13 @@ struct MxGemmPipelineAgBgCrCompTDMRingPolicy
         return row * 4 + row * 4 / kScaleBlockBytes * kScalePadBytes;
     }
 
+    /// The block GEMM: comp_tdm_scheduled's (the WMMAs, the accumulators and the C tile).
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr auto GetBlockGemm()
+    {
+        return MxGemmPipelineAgBgCrCompTDMScheduledPolicy<>::template GetBlockGemm<Problem>();
+    }
+
     // ------------------------------------------------------------------ rules
 
     template <typename Problem>
@@ -425,7 +427,7 @@ struct MxGemmPipelineAgBgCrCompTDMRingPolicy
         if(!std::is_same_v<remove_cvref_t<typename Problem::ADataType>, pk_fp6x16_t> ||
            !std::is_same_v<remove_cvref_t<typename Problem::BDataType>, pk_fp6x16_t>)
             return MxTdmRingReason::DataType;
-        if(!TilePolicy::template IsOutDataType<remove_cvref_t<typename Problem::ODataType>>())
+        if(!IsOutDataType<remove_cvref_t<typename Problem::ODataType>>())
             return MxTdmRingReason::OutType;
         if(!IsRingTileMN(Shape::kM) || !IsRingTileMN(Shape::kN) || Shape::kK != kTileK)
             return MxTdmRingReason::Tile;

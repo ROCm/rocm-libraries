@@ -125,18 +125,16 @@ struct MxGemmPipelineAgBgCrCompTDMRing
     static constexpr bool kExactPadMN                = true;
     static constexpr bool kGridXWalksN               = true;
 
-    using TilePolicy = typename Policy::TilePolicy;
-
-    static constexpr index_t kThreads          = TilePolicy::template GetBlockSize<Problem>();
+    static constexpr index_t kThreads          = Policy::template GetBlockSize<Problem>();
     static constexpr index_t kLdsCapacityBytes = Policy::kLdsCapacityBytes;
     static constexpr index_t kTileM            = BlockGemmShape::kM;
     static constexpr index_t kTileN            = BlockGemmShape::kN;
     static constexpr index_t kTileK            = BlockGemmShape::kK;
     static constexpr index_t kWarpN            = BlockGemmShape::BlockWarps::at(number<1>{});
-    static constexpr index_t kRm               = TilePolicy::template GetWaveRepeatM<Problem>();
-    static constexpr index_t kRn               = TilePolicy::template GetWaveRepeatN<Problem>();
+    static constexpr index_t kRm               = Policy::template GetWaveRepeatM<Problem>();
+    static constexpr index_t kRn               = Policy::template GetWaveRepeatN<Problem>();
     static constexpr index_t kHalf             = kRn / 2;
-    static constexpr bool kHasCluster          = TilePolicy::template HasCluster<Problem>();
+    static constexpr bool kHasCluster          = Policy::template HasCluster<Problem>();
     static constexpr index_t kClusterX         = BlockGemmShape::kclusterN;
     static constexpr index_t kClusterY         = BlockGemmShape::kclusterM;
     static constexpr index_t kGl2Distance      = Policy::kGl2PrefetchDistance;
@@ -166,7 +164,7 @@ struct MxGemmPipelineAgBgCrCompTDMRing
         LLVMSchedGroupMask::VALU | LLVMSchedGroupMask::SALU | LLVMSchedGroupMask::TRANS;
     static constexpr int32_t kBarrierFence = LLVMSchedGroupMask::VALU | LLVMSchedGroupMask::TRANS;
 
-    using BlockGemm  = remove_cvref_t<decltype(TilePolicy::template GetBlockGemm<Problem>())>;
+    using BlockGemm  = remove_cvref_t<decltype(Policy::template GetBlockGemm<Problem>())>;
     using CBlockTile = typename BlockGemm::CBlockTile;
     using AccTile    = typename BlockGemm::AccTile;
     using ATile      = typename BlockGemm::ATile;
@@ -334,9 +332,9 @@ struct MxGemmPipelineAgBgCrCompTDMRing
             }
             const dim3 block_id_in_cluster{
                 static_cast<uint32_t>(cluster_wx), static_cast<uint32_t>(cluster_wy), 0};
-            b_mask = TilePolicy::template GetTDMWorkgroupMask<MultiCastDirection::kN, Problem>(
+            b_mask = Policy::template GetTDMWorkgroupMask<MultiCastDirection::kN, Problem>(
                 block_id_in_cluster);
-            a_mask = TilePolicy::template GetTDMWorkgroupMask<MultiCastDirection::kM, Problem>(
+            a_mask = Policy::template GetTDMWorkgroupMask<MultiCastDirection::kM, Problem>(
                 block_id_in_cluster);
             ignore = a_scale_dram;
             ignore = b_scale_dram;
