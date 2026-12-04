@@ -2275,6 +2275,33 @@ TEST_CASE("GEMM: context_t::tile_schedule records the StreamK sub-path", "[gemm]
   }
 }
 
+TEST_CASE("GEMM: dynamic StreamK residency follows the kernel occupancy", "[gemm][hybrid]") {
+  // hipBLASLt launches the dynamic work queue as min(tiles, CUs x occupancy), so a
+  // CU holds as many WGs as the occupancy allows.  With one-wave WGs every resident
+  // WG busies another SIMD, so the residency shows in the tile latency.
+  auto hardware = make_hardware(950);
+  auto config   = make_config(128, 128, 64, 32, 32, 8, false, 1, /*occupancy=*/4);
+  config.tensile().wave_group_m = 1;
+  config.tensile().wave_group_n = 1;
+  auto problem    = make_problem_above_dynamic_tile_gate();
+  problem.num_cus = 32;  // 484 / 32 tiles per CU clears the high-occupancy gate.
+
+  origami::gemm::context_t ctx(problem, hardware, config);
+  REQUIRE(ctx.tile_schedule == origami::hybrid_mode_t::dynamic);
+  REQUIRE(ctx.active_cus == ctx.n_cu);
+
+  // A static grid that leaves `per_cu` WGs on every active CU.
+  auto static_latency = [&](size_t per_cu) {
+    auto ctx_static          = ctx;
+    ctx_static.tile_schedule = origami::hybrid_mode_t::static_;
+    ctx_static.num_wgs       = ctx.n_cu * per_cu;
+    return origami::gemm::compute_tile_latency(problem, hardware, config, ctx_static);
+  };
+  const double dynamic_latency = origami::gemm::compute_tile_latency(problem, hardware, config, ctx);
+  REQUIRE(dynamic_latency == static_latency(4));
+  REQUIRE(dynamic_latency != static_latency(3));
+}
+
 TEST_CASE("GEMM: context_t::tile_schedule reports static on untuned architectures",
           "[gemm][hybrid]") {
   // select_hybrid_mode() is only fit on gfx950 and answers static_ elsewhere,
