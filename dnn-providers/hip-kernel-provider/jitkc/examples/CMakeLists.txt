@@ -22,3 +22,5 @@ target_link_libraries(jitkc_example_c_api_vecadd PRIVATE jitkc ${JITKC_HIP_LIB})
 
 jitkc_gpu_test(jitkc_example_c_api_vecadd $<TARGET_FILE:jitkc_example_c_api_vecadd>
              ${CMAKE_CURRENT_SOURCE_DIR}/vector_add/vector_add.jitkcd.json ${JITKC_TEST_TARGET})
+# libjitkc finds its worker through JITKC_WORKER_PATH where a host build put it elsewhere (cmake/JitkcTests.cmake).
+jitkc_kernel_tree_test_environment()

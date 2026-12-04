@@ -15,6 +15,9 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), "tools"))
+import jitkc_ctypes  # noqa: E402
+
 DESC = os.path.join(HERE, "mm.jitkcd.json")
 
 # (case, target, expected): expected is {"ll": [...], "pre_ll": [...], "s": [...], "not_s": [...]} for a compile
@@ -319,7 +322,7 @@ def main():
         env = dict(os.environ, JITKC_LLVM_PREOPT="1") if pre_opt else None
         p = subprocess.run(
             [
-                os.path.join(build, "jitkc"),
+                jitkc_ctypes.jitkc_path(build),
                 "compile",
                 DESC,
                 "--target",

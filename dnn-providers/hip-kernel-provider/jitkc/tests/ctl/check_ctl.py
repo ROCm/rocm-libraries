@@ -17,6 +17,9 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import jitkc_ctypes  # noqa: E402
+
 DESC = os.path.join(HERE, "ctl.jitkcd.json")
 
 # Cases that compile on every target.
@@ -237,7 +240,7 @@ def main():
         env = dict(os.environ, JITKC_LLVM_PREOPT="1") if pre_opt else None
         p = subprocess.run(
             [
-                os.path.join(build, "jitkc"),
+                jitkc_ctypes.jitkc_path(build),
                 "compile",
                 DESC,
                 "--target",

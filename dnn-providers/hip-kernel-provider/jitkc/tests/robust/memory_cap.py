@@ -17,6 +17,9 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import jitkc_ctypes  # noqa: E402
+
 DESC = os.path.join(ROOT, "tests", "kernels", "unrolled", "unrolled.jitkcd.json")
 
 
@@ -24,7 +27,7 @@ def main():
     if len(sys.argv) != 2:
         print(__doc__)
         return 2
-    cli = os.path.join(os.path.abspath(sys.argv[1]), "jitkc")
+    cli = jitkc_ctypes.jitkc_path(os.path.abspath(sys.argv[1]))
     bad = 0
 
     def check(what, ok, detail=""):

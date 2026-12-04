@@ -34,6 +34,8 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import jitkc_ctypes  # noqa: E402
 
 
 def visible_pairs(p):
@@ -64,7 +66,7 @@ def compile_base(build, desc, target, knobs, prefix):
     os.makedirs(os.path.dirname(prefix), exist_ok=True)
     r = subprocess.run(
         [
-            os.path.join(build, "jitkc"),
+            jitkc_ctypes.jitkc_path(build),
             "compile",
             desc,
             "--target",

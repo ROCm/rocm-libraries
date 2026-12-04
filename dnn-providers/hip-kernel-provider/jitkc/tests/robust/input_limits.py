@@ -37,7 +37,7 @@ def main():
         print(__doc__)
         return 2
     build = os.path.abspath(sys.argv[1])
-    cli = os.path.join(build, "jitkc")
+    cli = jitkc_ctypes.jitkc_path(build)
     bad = 0
 
     def check(what, ok, detail=""):

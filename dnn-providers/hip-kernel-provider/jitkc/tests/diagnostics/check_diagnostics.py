@@ -20,6 +20,9 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import jitkc_ctypes  # noqa: E402
+
 DESC = os.path.join(HERE, "diag.jitkcd.json")
 DESC_DYN = os.path.join(HERE, "diag_dynparam.jitkcd.json")
 DESC_MOD = os.path.join(HERE, "mod.jitkcd.json")
@@ -28,7 +31,7 @@ DESC_MOD = os.path.join(HERE, "mod.jitkcd.json")
 def jitkc(build, *args):
     """Runs jitkc; returns (json, stderr). Fails the check if stdout is not one JSON document."""
     p = subprocess.run(
-        [os.path.join(build, "jitkc"), *args], capture_output=True, text=True
+        [jitkc_ctypes.jitkc_path(build), *args], capture_output=True, text=True
     )
     try:
         return json.loads(p.stdout), p.stderr
@@ -731,9 +734,7 @@ def check_language(build, tmp, check, expect):
 
 def check_launch_lds(build, tmp, check):
     """Dynamic LDS that depends on a param can only be checked at launch: jitkcArtifactLaunchDims."""
-    lib = ctypes.CDLL(
-        os.path.join(build, "jitkc.dll" if os.name == "nt" else "libjitkc.so")
-    )
+    lib = ctypes.CDLL(jitkc_ctypes.library_path(build))
     P = ctypes.c_void_p
     lib.jitkcDiagMessage.restype = ctypes.c_char_p
     lib.jitkcDiagMessage.argtypes = [P]

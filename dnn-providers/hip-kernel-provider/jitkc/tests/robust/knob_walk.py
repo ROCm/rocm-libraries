@@ -23,6 +23,9 @@ import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), "tools"))
+import jitkc_ctypes  # noqa: E402
+
 KW = os.path.join(HERE, "knob_walk", "kw.jitkcd.json")
 BIG = os.path.join(HERE, "knob_walk", "kw_big.jitkcd.json")
 WAVE = {"gfx942": 64, "gfx1151": 32}
@@ -32,7 +35,7 @@ def main():
     if len(sys.argv) != 2:
         print(__doc__)
         return 2
-    cli = os.path.join(os.path.abspath(sys.argv[1]), "jitkc")
+    cli = jitkc_ctypes.jitkc_path(os.path.abspath(sys.argv[1]))
     bad = 0
 
     def check(what, ok, detail=""):

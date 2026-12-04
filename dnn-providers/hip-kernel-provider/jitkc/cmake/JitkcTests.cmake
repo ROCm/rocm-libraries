@@ -184,6 +184,12 @@ if(JITKC_BUILD_TESTS)
   endforeach()
   jitkc_linux_only_test(jitkc_worker_env "reads the worker's /proc/<pid>/environ" jitkc_test_worker env ${_K})
   set_tests_properties(jitkc_worker_env PROPERTIES LABELS "nogpu;worker" TIMEOUT 900)
+  # The fault-injecting worker the suite starts besides jitkc-worker (JITKC_WORKER_PATH, below); both default to
+  # jitkc_test_worker's own directory.
+  foreach(m faults gating unavailable fds junk cache shared hostdeath dll_dirs equivalence concurrency env)
+    set_property(TEST jitkc_worker_${m} APPEND PROPERTY ENVIRONMENT
+                 "JITKC_WORKER_TESTFAULTS_PATH=$<TARGET_FILE:jitkc-worker-testfaults>")
+  endforeach()
 endif()
 
 # ---- gpu --------------------------------------------------------------------------------------------
@@ -203,11 +209,9 @@ if(Python3_FOUND)
                     COMMENT "Checking the knowledge base against the source" USES_TERMINAL)
 endif()
 
-# Windows: Python reads every text file as UTF-8 (kernels, descriptors, KB pages), as on Linux; the default there is
-# the ANSI code page.
-if(WIN32)
-  get_property(_jitkc_tests DIRECTORY PROPERTY TESTS)
-  if(_jitkc_tests)
-    set_property(TEST ${_jitkc_tests} APPEND PROPERTY ENVIRONMENT "PYTHONUTF8=1")
-  endif()
-endif()
+# Every test names this build's library, program and worker (JITKC_LIB, JITKC_CLI, JITKC_WORKER_PATH) rather than
+# finding them in CMAKE_BINARY_DIR: a host build moves them (the hip kernel provider's superbuild writes programs to
+# its bin directory, libraries to its lib directory and the worker beside its plugin). On Windows also PYTHONUTF8=1:
+# Python reads every text file as UTF-8 (kernels, descriptors, KB pages), as on Linux; the default there is the ANSI
+# code page.
+jitkc_kernel_tree_test_environment()

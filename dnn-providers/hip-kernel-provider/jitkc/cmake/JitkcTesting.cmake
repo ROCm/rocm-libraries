@@ -150,7 +150,7 @@ function(jitkc_add_kernel_tests)
 endfunction()
 
 # jitkc_kernel_tree_test_environment(): gives every test of the calling directory the environment a kernel tree's tests
-# run with. In jitkc's own build that names this build's files: JITKC_WORKER_PATH (jitkc-worker), JITKC_LIB
+# (and jitkc's own) run with. In jitkc's own build that names this build's files: JITKC_WORKER_PATH (jitkc-worker), JITKC_LIB
 # (libjitkc) and JITKC_CLI (jitkc). The tests otherwise look for them in JITKC_ROOT (jitkc's binary directory) and
 # libjitkc for its worker beside itself, and a host build moves them: the hip kernel provider's superbuild writes
 # libraries and programs to its own output directories and the worker beside its plugin, so the tree's C API tests,

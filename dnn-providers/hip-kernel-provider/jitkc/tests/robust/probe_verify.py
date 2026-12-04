@@ -18,6 +18,9 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import jitkc_ctypes  # noqa: E402
+
 LLVM_BIN = os.path.join(os.environ.get("ROCM_PATH", "/opt/rocm"), "lib/llvm/bin")
 
 
@@ -48,7 +51,7 @@ def main():
             o = os.path.join(tmp, "p")
             j = subprocess.run(
                 [
-                    os.path.join(build, "jitkc"),
+                    jitkc_ctypes.jitkc_path(build),
                     "compile",
                     desc,
                     "--target",

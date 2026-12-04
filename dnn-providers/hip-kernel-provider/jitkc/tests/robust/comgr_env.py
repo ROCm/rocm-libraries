@@ -23,6 +23,9 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 TOOLS = os.path.join(ROOT, "tools")
+sys.path.insert(0, TOOLS)
+import jitkc_ctypes  # noqa: E402
+
 JOBS = [
     ("vadd/vadd.jitkcd.json", "gfx1151"),
     ("rownorm/rownorm.jitkcd.json", "gfx942"),
@@ -67,7 +70,7 @@ def compile_all(build, env, work):
         o = os.path.join(work, "jitkc%d" % i)
         b = subprocess.run(
             [
-                os.path.join(build, "jitkc"),
+                jitkc_ctypes.jitkc_path(build),
                 "compile",
                 path,
                 "--target",

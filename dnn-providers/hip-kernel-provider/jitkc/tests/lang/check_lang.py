@@ -10,8 +10,11 @@ import json, os, re, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 B = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(B, "tools"))
+import jitkc_ctypes  # noqa: E402
+
 build = sys.argv[1]
-JITKC = os.path.join(build, "jitkc")
+JITKC = jitkc_ctypes.jitkc_path(build)
 DESC = os.path.join(HERE, "lang.jitkcd.json")
 tmp = tempfile.mkdtemp(prefix="jitkc-lang-")
 fails = []

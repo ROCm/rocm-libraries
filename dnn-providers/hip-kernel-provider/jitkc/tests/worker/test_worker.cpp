@@ -27,6 +27,7 @@
 #include "api_internal.h"
 #include "codegen/backend.h"
 #include "codegen/toolchain.h"
+#include "core/env.h"
 #include "core/local_compiler.h"
 #include "jitkc/jitkc.h"
 #include "worker/client.h"
@@ -47,6 +48,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -86,6 +88,11 @@ int gFailures = 0;
 
 std::string gKernels;
 fs::path gBuildDir;
+// The workers the suite starts: jitkc-worker (JITKC_WORKER_PATH when the suite starts, which run() then clears) and
+// jitkc-worker-testfaults (JITKC_WORKER_TESTFAULTS_PATH); each defaults to this executable's directory. A host build
+// (the hip kernel provider's superbuild) puts jitkc-worker beside its plugin, not beside this program.
+std::string gWorker;
+std::string gFaultsWorker;
 
 // ---- log capture -----------------------------------------------------------------------------
 
@@ -127,7 +134,10 @@ jitkcContext_t* makeCtx(const CtxOpts& o)
     co.workerPoolSize = o.pool;
     co.workerDeadlineMs = o.deadlineMs;
     co.workerMemoryCapBytes = o.memoryCap;
-    co.workerPath = o.workerPath.empty() ? nullptr : o.workerPath.c_str();
+    // A worker context without a path of its own uses this build's jitkc-worker; the environment
+    // (JITKC_WORKER_PATH, as testUnavailable sets it) still overrides it.
+    const std::string& path = (o.workerPath.empty() && !o.local) ? gWorker : o.workerPath;
+    co.workerPath = path.empty() ? nullptr : path.c_str();
     jitkcContext_t* c = nullptr;
     if((o.local ? jitkc::api::contextCreate(&co, jitkc::localCompiler(), &c)
                 : jitkcContextCreate(&co, &c))
@@ -262,7 +272,7 @@ int testFaults()
     tp::setEnv("JITKC_WORKER_TEST_FAULTS", "1");
     jitkcSetLogCallback(logSink, nullptr);
     CtxOpts o;
-    o.workerPath = (gBuildDir / tp::exeName("jitkc-worker-testfaults")).string();
+    o.workerPath = gFaultsWorker;
     o.pool = 1;
     o.deadlineMs = 4000;
     o.memoryCap = 1ull << 30;
@@ -477,9 +487,7 @@ int testGating()
     for(int i = 0; i < 2; ++i)
     {
         CtxOpts o;
-        o.workerPath
-            = (gBuildDir / tp::exeName(i == 0 ? "jitkc-worker" : "jitkc-worker-testfaults"))
-                  .string();
+        o.workerPath = i == 0 ? gWorker : gFaultsWorker;
         tp::unsetEnv("JITKC_WORKER_TEST_FAULTS");
         jitkcContext_t* ctx = makeCtx(o);
         jitkc::worker::setThreadTestFault(jitkc::worker::TestFault::SEGV);
@@ -1024,7 +1032,7 @@ int hostDeathChild(const std::string& mode)
 {
     tp::setEnv("JITKC_WORKER_TEST_FAULTS", "1");
     CtxOpts o;
-    o.workerPath = (gBuildDir / tp::exeName("jitkc-worker-testfaults")).string();
+    o.workerPath = gFaultsWorker;
     o.pool = 1;
     jitkcContext_t* ctx = makeCtx(o);
     std::thread reporter([ctx] {
@@ -1224,7 +1232,7 @@ int testJunk()
     tp::setEnv("JITKC_WORKER_TEST_FAULTS", "1");
     tp::setEnv("JITKC_WORKER_TEST_STDOUT_JUNK", "1");
     CtxOpts o;
-    o.workerPath = (gBuildDir / tp::exeName("jitkc-worker-testfaults")).string();
+    o.workerPath = gFaultsWorker;
     o.pool = 1;
     o.deadlineMs = 60000;
     jitkcContext_t* ctx = makeCtx(o);
@@ -1471,8 +1479,7 @@ int testDllDirs()
     std::printf("== dll_dirs\n");
     namespace proc = jitkc::worker::proc;
     const fs::path root
-        = fs::temp_directory_path()
-          / ("jitkc-test-dlldirs-" + std::to_string(proc::currentPid()));
+        = fs::temp_directory_path() / ("jitkc-test-dlldirs-" + std::to_string(proc::currentPid()));
     std::error_code ec;
     fs::remove_all(root, ec);
     const fs::path origCwd = fs::current_path(ec);
@@ -1518,8 +1525,8 @@ int testDllDirs()
         fs::create_directories(d);
     }
 
-    const auto eqList = [](const std::vector<fs::path>& got,
-                           const std::vector<fs::path>& want) -> bool {
+    const auto eqList
+        = [](const std::vector<fs::path>& got, const std::vector<fs::path>& want) -> bool {
         if(got.size() != want.size())
         {
             return false;
@@ -1539,12 +1546,14 @@ int testDllDirs()
     fs::current_path(cwdDir);
     {
         const auto got = proc::resolveWorkerDllDirectories(buildBin, {fs::path{}}, "", "");
-        CHECK(eqList(got, {buildBin}), "empty defaultDirs/envRoots leaked CWD (got %zu dirs)", got.size());
+        CHECK(eqList(got, {buildBin}),
+              "empty defaultDirs/envRoots leaked CWD (got %zu dirs)",
+              got.size());
     }
     {
-        const auto got = proc::resolveWorkerDllDirectories(
-            buildBin, {}, "|", "|bin|lib/llvm/bin");
-        CHECK(eqList(got, {buildBin}), "relative defaultDirs leaked CWD (got %zu dirs)", got.size());
+        const auto got = proc::resolveWorkerDllDirectories(buildBin, {}, "|", "|bin|lib/llvm/bin");
+        CHECK(
+            eqList(got, {buildBin}), "relative defaultDirs leaked CWD (got %zu dirs)", got.size());
     }
 
     // 2. Multi-stage TheRock build (-DROCM_PATH=, separate comgr and llvm stage trees).
@@ -1569,10 +1578,7 @@ int testDllDirs()
     // 4. Relocated plugin-dir worker (<prefix>/bin/hipdnn_plugins/engines): relative dirs find both.
     {
         const auto got = proc::resolveWorkerDllDirectories(
-            relocPlugin,
-            {},
-            "../lib/llvm/bin|../..|../../../lib/llvm/bin",
-            stageDefaults.c_str());
+            relocPlugin, {}, "../lib/llvm/bin|../..|../../../lib/llvm/bin", stageDefaults.c_str());
         CHECK(eqList(got, {relocPlugin, relocBin, relocLlvmBin, comgrStageBin, llvmStageBin}),
               "relocated plugin-dir worker mismatch (got %zu dirs)",
               got.size());
@@ -1582,13 +1588,11 @@ int testDllDirs()
     {
         const std::string dupDefaults = stageDefaults + "|" + envBin.string();
         const auto got = proc::resolveWorkerDllDirectories(
-            relocBin,
-            {envSdk, envSdk},
-            "../lib/llvm/bin|../lib/llvm/bin",
-            dupDefaults.c_str());
-        CHECK(eqList(got, {relocBin, envBin, envLlvmBin, relocLlvmBin, comgrStageBin, llvmStageBin}),
-              "env precedence / dedup mismatch (got %zu dirs)",
-              got.size());
+            relocBin, {envSdk, envSdk}, "../lib/llvm/bin|../lib/llvm/bin", dupDefaults.c_str());
+        CHECK(
+            eqList(got, {relocBin, envBin, envLlvmBin, relocLlvmBin, comgrStageBin, llvmStageBin}),
+            "env precedence / dedup mismatch (got %zu dirs)",
+            got.size());
     }
 
 #if defined(_WIN32)
@@ -1629,6 +1633,12 @@ int run(int argc, char** argv)
     const std::string cmd = argv[1];
     gKernels = argv[2];
     gBuildDir = tp::selfExe().parent_path();
+    const auto envPath = [](const char* name, const char* fallback) {
+        const std::optional<std::string> v = jitkc::getEnv(name);
+        return (v && !v->empty()) ? *v : (gBuildDir / tp::exeName(fallback)).string();
+    };
+    gWorker = envPath("JITKC_WORKER_PATH", "jitkc-worker");
+    gFaultsWorker = envPath("JITKC_WORKER_TESTFAULTS_PATH", "jitkc-worker-testfaults");
     // The tests choose their worker settings themselves.
     for(const char* v : {"JITKC_WORKER_PATH",
                          "JITKC_WORKER_POOL",
