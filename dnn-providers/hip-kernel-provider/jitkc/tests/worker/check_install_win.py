@@ -74,7 +74,9 @@ def main():
     worker = find_first(prefix, "jitkc-worker.exe")
     jitkc_dll = find_first(prefix, "jitkc.dll")
     if not jitkc or not worker:
-        sys.exit(f"FAIL: jitkc.exe ({jitkc!r}) or jitkc-worker.exe ({worker!r}) not installed")
+        sys.exit(
+            f"FAIL: jitkc.exe ({jitkc!r}) or jitkc-worker.exe ({worker!r}) not installed"
+        )
 
     # Install prefix does not bundle the SDK DLLs beside jitkc.exe.
     for name in (llvm_name, comgr_name):
@@ -97,8 +99,16 @@ def main():
 
     # 1. Installed binaries compile with no ROCM_PATH / HIP_PATH / SDK on PATH (build-time dirs).
     out1 = os.path.join(scratch, "vadd")
-    r = run([jitkc, "compile", vadd, "--target", "gfx1151", "-o", out1], env=env, cwd=cwd_decoy)
-    if r.returncode != 0 or '"ok": true' not in r.stdout or not os.path.getsize(out1 + ".co"):
+    r = run(
+        [jitkc, "compile", vadd, "--target", "gfx1151", "-o", out1],
+        env=env,
+        cwd=cwd_decoy,
+    )
+    if (
+        r.returncode != 0
+        or '"ok": true' not in r.stdout
+        or not os.path.getsize(out1 + ".co")
+    ):
         print(r.stdout + r.stderr)
         sys.exit("FAIL: installed jitkc.exe could not compile with scrubbed env")
     # 2. Relocated SDK prefix: <reloc>/bin/{jitkc.exe,jitkc-worker.exe,comgr} + <reloc>/lib/llvm/bin/LLVM-C.dll.
@@ -119,7 +129,11 @@ def main():
         env=env,
         cwd=cwd_decoy,
     )
-    if r.returncode != 0 or '"ok": true' not in r.stdout or not os.path.getsize(out2 + ".co"):
+    if (
+        r.returncode != 0
+        or '"ok": true' not in r.stdout
+        or not os.path.getsize(out2 + ".co")
+    ):
         print(r.stdout + r.stderr)
         sys.exit("FAIL: relocated SDK jitkc.exe could not compile with scrubbed env")
     print(f"relocated SDK jitkc compiled vadd: {os.path.getsize(out2 + '.co')} bytes")
@@ -162,9 +176,15 @@ def main():
     env_override["JITKC_ROCM_PATH"] = env_sdk
     r = run([reloc_jitkc], env=env_override, cwd=cwd_decoy)
     combined = r.stdout + r.stderr
-    if r.returncode == 0 or "env_sdk" not in combined.lower() or llvm_name.lower() not in combined.lower():
+    if (
+        r.returncode == 0
+        or "env_sdk" not in combined.lower()
+        or llvm_name.lower() not in combined.lower()
+    ):
         print(combined)
-        sys.exit("FAIL: JITKC_ROCM_PATH did not take precedence over relative/default dirs")
+        sys.exit(
+            "FAIL: JITKC_ROCM_PATH did not take precedence over relative/default dirs"
+        )
     print("JITKC_ROCM_PATH takes precedence over relative and build-time dirs")
 
     print("PASS")

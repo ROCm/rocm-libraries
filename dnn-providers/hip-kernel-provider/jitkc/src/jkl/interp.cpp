@@ -2255,7 +2255,7 @@ std::string State::traceback(const std::string* msg, int level)
         }
         else
         {
-            out += "?";
+            out += '?';
         }
         if(fi.tail)
         {

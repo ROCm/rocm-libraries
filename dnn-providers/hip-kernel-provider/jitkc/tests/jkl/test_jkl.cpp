@@ -76,7 +76,7 @@ int print(jkl_State* l)
         out(l) += (i > 1 ? "\t" : "") + std::string(jklL_tolstring(l, i, nullptr));
         jkl_pop(l, 1);
     }
-    out(l) += "\n";
+    out(l) += '\n';
     return 0;
 }
 
