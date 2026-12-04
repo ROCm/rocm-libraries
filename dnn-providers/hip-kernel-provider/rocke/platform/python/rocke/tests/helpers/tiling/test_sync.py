@@ -189,3 +189,57 @@ def test_audit_finds_the_short_prologue_of_the_f16_kernel(K, stages):
     (finding,) = audit_ring_waits(kernel)
     assert not finding.ok
     assert finding.written > finding.derived
+
+
+# The other DMA variants of build_dma_gemm. Before the fix the audit gave derived > written for
+# `plr` and build_plr3_gemm: it ignored the vmcnt(N > 0) wait of the prologue and treated one trip as
+# one group.
+DMA_VARIANTS = {
+    "default_s3": dict(stages=3),
+    "plr": dict(plr=True),
+    "dma_waves_s3": dict(dma_waves=2, stages=3),
+    "pingpong": dict(pingpong=True, waves_m=4, waves_n=2),
+    "pingpong_s3": dict(pingpong=True, waves_m=4, waves_n=2, stages=3),
+    "peel": dict(peel=True),
+    "dma_spread_s3": dict(dma_spread=0.5, stages=3),
+}
+
+
+@pytest.mark.parametrize("name", sorted(DMA_VARIANTS))
+def test_audit_agrees_with_every_dma_variant(name):
+    from rocke.helpers.tiling.kernels.tiling_gemm_general import build_dma_gemm
+
+    cfg = dict(tile_m=128, tile_n=128, waves_m=2, waves_n=2)
+    cfg.update(DMA_VARIANTS[name])
+    kernel, _ = build_dma_gemm(1024, 1024, 1024, arch="gfx950", **cfg)
+    findings = audit_ring_waits(kernel)
+    assert findings and all(f.ok for f in findings), findings
+
+
+def test_audit_checks_two_waits_per_trip():
+    from rocke.helpers.tiling.kernels.tiling_gemm_general import build_plr3_gemm
+
+    kernel, _ = build_plr3_gemm(1024, 1024, 1024, arch="gfx950")
+    findings = audit_ring_waits(kernel)
+    assert len(findings) == 2 and all(f.ok for f in findings), findings
+
+
+def test_audit_does_not_guess_a_wait_it_cannot_check():
+    from rocke.helpers.tiling.kernels.tiling_gemm_general import build_dma_gemm
+
+    kernel, _ = build_dma_gemm(
+        1024,
+        1024,
+        1024,
+        arch="gfx950",
+        tile_m=192,
+        tile_n=128,
+        waves_m=4,
+        waves_n=1,
+        dma_waves=2,
+        warp_m_dma=32,
+    )
+    findings = audit_ring_waits(kernel)
+    assert [f.checked for f in findings] == [True, False]
+    assert findings[0].ok
+    assert "no DMA" in findings[1].note

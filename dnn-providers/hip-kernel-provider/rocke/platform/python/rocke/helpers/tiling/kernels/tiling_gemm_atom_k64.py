@@ -141,7 +141,6 @@ def build_atom_k64(
     b_base = a_elems
     lds_elems = a_elems + tile_n * tile_k + scratch_b
     lds = b.smem_alloc(F16, [lds_elems], name_hint="lds")
-    lds_a = lds_b = lds
 
     # The slab is one LdsTile per operand: rows of `tile_k` f16, chunk `ch` of row `r` at chunk `ch ^ (r & 7)`.
     # The swizzle is data: `f(r) = r & 7`, for 8 chunks (tile_k = 64) and for 16 chunks (tile_k = 128).
@@ -161,6 +160,8 @@ def build_atom_k64(
     bound_a = copy_a.bind(b, lanes, rsrc_a, m_macro, lds, lds_index=st_lane)
     bound_b = copy_b.bind(b, lanes, rsrc_b, n_macro, lds, b_base, lds_index=st_lane)
     n_pf = n_ld_a + n_ld_b
+    if (copy_a.scratch_elems, copy_b.scratch_elems) != (scratch_a, scratch_b):
+        raise AssertionError("the LDS plan and the movers disagree on the scratch rows")
 
     def global_load_thunks(kb, out):
         return bound_a.load_ops(b, kb, out) + bound_b.load_ops(b, kb, out, n_ld_a)

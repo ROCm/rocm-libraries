@@ -64,7 +64,7 @@ def test_phase_b1_returns_the_rest_and_places_the_writes():
     log = []
     pipe = SlabPipeline(Rec(log), Placement(dsw_at=1, split=4))
     rest = pipe.phase_b1(stream(log, 8), [group(log, "W0"), group(log, "W1")])
-    assert [f"m{i}" for i in range(4)] and len(rest) == 4
+    assert len(rest) == 4
     assert log.index("W0") < log.index(
         "m3"
     )  # the writes sit inside the first four MFMAs
@@ -113,3 +113,12 @@ def test_placement_is_checked():
         Placement(ld_span=1.5)
     with pytest.raises(ValueError):
         Placement(dsw_at=-1)
+
+
+def test_split_loads_over_several_streams_matches_the_control():
+    # the control: per_stream = ceil(len / n_a); stream h takes loads[h * per : (h + 1) * per]
+    pipe = SlabPipeline(Rec([]))
+    loads = list(range(10))
+    assert pipe.split_loads(loads, 3) == [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9]]
+    assert pipe.split_loads(list(range(4)), 3) == [[0, 1], [2, 3], []]
+    assert pipe.split_loads([], 3) == [[], [], []]

@@ -67,7 +67,8 @@ def test_reg_staged_copy_covers_the_tile_once(rows, cols, threads):
         for p in bound.passes:
             if p.voffset == OUT_OF_BOUNDS_OFFSET:
                 idle += 1
-                assert p.index >= rows * cols  # scratch rows after the tile
+                # scratch rows after the tile, inside the scratch space
+                assert rows * cols <= p.index < mover.lds_elems
                 continue
             row, chunk = divmod(p.voffset, K * 2)
             chunk //= 16

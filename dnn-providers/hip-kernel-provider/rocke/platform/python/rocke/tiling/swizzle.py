@@ -186,7 +186,10 @@ class XorSwizzle:
             return positions[:-1] + [b.xor(k, v)]
 
         swizzle.vw_elems = chunk_elems
-        swizzle.__name__ = f"xor_swizzle_{self.row_bytes}B_s{self.shift}_l{self.left}"
+        limit = f"_m{self.limit}" if self.limit else ""
+        swizzle.__name__ = (
+            f"xor_swizzle_{self.row_bytes}B_s{self.shift}_l{self.left}{limit}"
+        )
         return swizzle
 
 

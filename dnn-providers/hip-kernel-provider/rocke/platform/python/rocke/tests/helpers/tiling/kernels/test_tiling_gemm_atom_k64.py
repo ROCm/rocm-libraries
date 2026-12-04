@@ -40,6 +40,8 @@ CONFIGS = [
         ),
     ),
     (1024, dict(tile_m=64, tile_n=64, waves_m=2, waves_n=2, group_m=0, fence=False)),
+    # three phase-A streams (tile_k=128) with the global loads split over them
+    (2048, dict(tile_m=128, tile_n=112, waves_m=4, waves_n=1, tile_k=128, ld_span=0.9)),
 ]
 
 
@@ -114,6 +116,10 @@ def _gpu_arch():
             dict(tile_m=192, tile_n=192, waves_m=4, waves_n=2, depth=2),
         ),
         ((1008, 1008, 1024), dict(tile_m=128, tile_n=128, waves_m=2, waves_n=2)),
+        (
+            (1040, 1056, 512),
+            dict(tile_m=128, tile_n=112, waves_m=4, waves_n=1, tile_k=128, ld_span=0.9),
+        ),
         (
             (2048, 2048, 1024),
             dict(tile_m=256, tile_n=224, waves_m=4, waves_n=2, ld_span=0.9),

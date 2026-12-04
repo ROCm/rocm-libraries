@@ -265,18 +265,26 @@ _VM_OPS = (
 
 @dataclass(frozen=True)
 class RingWaitFinding:
-    """One hand-written `vmcnt` wait in a loop, and the count the ring rule derives for it."""
+    """One hand-written `vmcnt` wait in a loop, and the count the ring rule derives for it.
+
+    `derived` is `None` when the audit cannot check the wait; `note` gives the reason.
+    `prologue_ops` is the number of DMA operations in flight when the loop starts (`None`: unknown).
+    """
 
     loop: str
     written: int
     derived: Optional[int]
-    prologue_ops: int
+    prologue_ops: Optional[int]
     trip_ops: int
     note: str = ""
 
     @property
     def ok(self) -> bool:
         return self.derived is not None and self.written == self.derived
+
+    @property
+    def checked(self) -> bool:
+        return self.derived is not None
 
 
 def _count(ops: Sequence[Any], names: Tuple[str, ...]) -> int:
@@ -291,69 +299,139 @@ def _count(ops: Sequence[Any], names: Tuple[str, ...]) -> int:
     return n
 
 
+def _vm_wait(op: Any) -> Optional[int]:
+    if op.name == "tile.s_waitcnt" and op.attrs.get("vmcnt", -1) >= 0:
+        return int(op.attrs["vmcnt"])
+    return None
+
+
+def _nested_waits(ops: Sequence[Any]) -> List[int]:
+    out: List[int] = []
+    for op in ops:
+        for region in op.regions:
+            for inner in region.ops:
+                n = _vm_wait(inner)
+                if n is not None:
+                    out.append(n)
+            out += _nested_waits(region.ops)
+    return out
+
+
+def _cap(issued: Optional[int], n: int) -> Optional[int]:
+    """In-flight count after `s_waitcnt vmcnt(n)`."""
+    if issued is None:
+        return 0 if n == 0 else None
+    return min(issued, n)
+
+
 def audit_ring_waits(kernel: Any) -> List[RingWaitFinding]:
-    """Check each `s_waitcnt vmcnt(N)` at the top of a loop that issues LDS-DMA loads.
+    """Check the hand-written `s_waitcnt vmcnt(N)` waits of the loops that issue LDS-DMA loads.
 
-    The ring rule: the operations before the loop form the prologue groups; each trip issues one group
-    of `trip_ops` operations and waits for the oldest group. Then the derived count is
-    `prologue_ops - trip_ops` plus the operations the body issues before the wait, and the loop is a
-    steady state only when `prologue_ops` is a multiple of `trip_ops`.
+    The ring rule. A loop body with `w` top-level `vmcnt` waits issues `trip_ops` DMA operations per
+    trip, as `w` groups of `trip_ops / w` operations. Each wait waits for the oldest group in flight.
+    So the derived value of a wait is the number of operations in flight at the wait minus one group.
+    The count in flight at the loop start comes from the code before the loop: every DMA operation
+    adds one, every `vmcnt(N)` wait caps the count at `N`. Each branch of an `scf.if` starts from the
+    same count; after the `scf.if` the count is the larger one (the issuing wave).
 
-    The prologue counts the DMA operations issued since the last full `vmcnt` drain before the loop.
+    The audit does not check (`derived=None`, with a note):
+    - a wait inside a branch of the loop body,
+    - a loop whose trip does not split into equal groups,
+    - a loop whose start count is unknown (an earlier loop issues DMA operations without a wait),
+    - a wait in a loop without DMA operations.
     """
     out: List[RingWaitFinding] = []
 
-    def walk(ops: Sequence[Any], issued: int) -> int:
+    def unchecked(name, written, issued, trip, note):
+        out.append(RingWaitFinding(name, written, None, issued, trip, note))
+
+    def loop(op: Any, issued: Optional[int]) -> Optional[int]:
+        name = str(op.attrs.get("iv", "loop")).lstrip("%")
+        body = op.regions[0].ops
+        trip = _count(body, _VM_OPS)
+        top = [n for n in (_vm_wait(x) for x in body) if n is not None]
+        nested = _nested_waits(body)
+        if not trip:
+            for n in top + nested:
+                unchecked(
+                    name,
+                    n,
+                    issued,
+                    0,
+                    "the loop issues no DMA operation: not a ring wait",
+                )
+            for n in top + nested:
+                issued = _cap(issued, n)
+            return issued
+        if not top:
+            for n in nested:
+                unchecked(
+                    name, n, issued, trip, "a wait inside a branch of the loop body"
+                )
+            return None  # the trip count is unknown, so the count in flight after the loop is too
+        for n in nested:
+            unchecked(name, n, issued, trip, "a wait inside a branch of the loop body")
+        if trip % len(top):
+            for n in top:
+                unchecked(
+                    name,
+                    n,
+                    issued,
+                    trip,
+                    f"{trip} ops per trip do not split into {len(top)} equal groups",
+                )
+            return None
+        group = trip // len(top)
+        if issued is None:
+            for n in top:
+                unchecked(
+                    name,
+                    n,
+                    None,
+                    trip,
+                    "the DMA operations in flight at the loop start are unknown",
+                )
+            return None
+        state = issued
+        for x in body:
+            n = _vm_wait(x)
+            if n is None:
+                state += _count([x], _VM_OPS)
+                continue
+            if state < group:
+                out.append(
+                    RingWaitFinding(
+                        name,
+                        n,
+                        None,
+                        issued,
+                        trip,
+                        f"{state} ops in flight, less than one {group}-op group: the trip waits for a group "
+                        "that was never issued",
+                    )
+                )
+                state = _cap(state, n)
+                continue
+            note = (
+                ""
+                if state % group == 0
+                else f"{state} ops in flight is not a whole number of {group}-op groups"
+            )
+            out.append(RingWaitFinding(name, n, state - group, issued, trip, note))
+            state -= group
+        return issued if nested == [] else None
+
+    def walk(ops: Sequence[Any], issued: Optional[int]) -> Optional[int]:
         for op in ops:
             if op.name in _VM_OPS:
-                issued += 1
-            elif op.name == "tile.s_waitcnt" and op.attrs.get("vmcnt", -1) == 0:
-                issued = 0
+                issued = None if issued is None else issued + 1
+            elif _vm_wait(op) is not None:
+                issued = _cap(issued, _vm_wait(op))
             elif op.name == "scf.for" and op.regions:
-                body = op.regions[0].ops
-                trip = _count(body, _VM_OPS)
-                before, wait = 0, None
-                for inner in body:
-                    if (
-                        inner.name == "tile.s_waitcnt"
-                        and inner.attrs.get("vmcnt", -1) >= 0
-                    ):
-                        wait = inner.attrs["vmcnt"]
-                        break
-                    before += _count([inner], _VM_OPS)
-                if wait is not None and trip:
-                    note, derived = "", None
-                    if issued % trip:
-                        note = f"prologue {issued} ops is not a whole number of {trip}-op groups"
-                    elif issued < trip:
-                        note = "the prologue issues no whole group: the first trip reads an unissued slab"
-                    else:
-                        derived = issued - trip + before
-                    out.append(
-                        RingWaitFinding(
-                            str(op.attrs.get("iv", "loop")).lstrip("%"),
-                            wait,
-                            derived,
-                            issued,
-                            trip,
-                            note,
-                        )
-                    )
-                elif wait is not None:
-                    out.append(
-                        RingWaitFinding(
-                            str(op.attrs.get("iv", "loop")).lstrip("%"),
-                            wait,
-                            None,
-                            issued,
-                            0,
-                            "the loop issues no DMA operation: the wait is not a ring wait",
-                        )
-                    )
-                issued = walk(body, issued) if not trip else issued
+                issued = loop(op, issued)
             elif op.regions:
-                for region in op.regions:
-                    issued = walk(region.ops, issued)
+                results = [walk(region.ops, issued) for region in op.regions]
+                issued = None if any(r is None for r in results) else max(results)
         return issued
 
     walk(kernel.body.ops, 0)

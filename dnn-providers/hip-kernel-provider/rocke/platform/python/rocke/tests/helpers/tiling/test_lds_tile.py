@@ -64,6 +64,31 @@ def test_limit_graph_and_callable_agree_with_the_value():
             assert fn(b, [row, k])[-1] == sw.physical_chunk(row, k // 8) * 8
 
 
+@pytest.mark.parametrize(
+    "sw",
+    [
+        XorSwizzle(256, 0, 0, limit=8),
+        XorSwizzle(256, 1, 1, limit=8),
+        XorSwizzle(256, 0, 3, limit=8),
+    ],
+    ids=lambda s: f"s{s.shift}_l{s.left}_limit{s.limit}",
+)
+def test_limit_graph_agrees_with_the_value(sw):
+    rows = 64
+    graph = sw.graph(rows)
+    for row in range(rows):
+        for chunk in range(sw.chunks):
+            assert graph.evaluate((row, chunk)) == (row, sw.physical_chunk(row, chunk))
+
+
+def test_limit_is_in_the_callable_name():
+    assert sw_name(XorSwizzle(256, 0, 0)) != sw_name(XorSwizzle(256, 0, 0, limit=8))
+
+
+def sw_name(sw):
+    return sw.lds_swizzle(2).__name__
+
+
 def test_row_offset_is_constant_only_for_whole_periods():
     tile = make_lds_tile(64, 64, F16, XorSwizzle(128, 0, 0))
     assert tile.period_rows == 8

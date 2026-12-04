@@ -255,7 +255,7 @@ class RegStagedTileCopy:
 
     def __post_init__(self) -> None:
         self.g2r.supported(self.target).require()
-        if self.width * 8 // 8 != self.tile.chunk_elems * self.elem_bytes:
+        if self.width != self.tile.chunk_elems * self.elem_bytes:
             raise ValueError(
                 f"RegStagedTileCopy moves one {self.tile.chunk_elems * self.elem_bytes}-byte chunk per lane, "
                 f"width {self.width} differs"
@@ -401,7 +401,7 @@ class MmaOperandReader:
             for part in range(self.parts)
         ]
 
-    def base(self, b: Any, lane_offset: Any, row: Any, lds_base: int = 0) -> Any:
+    def base(self, b: Any, lane_offset: Any, row: Any) -> Any:
         """Add the first row `row` (an IR value, a multiple of the swizzle period) to a lane offset."""
         return b.add(lane_offset, b.mul(row, b.const_i32(self.tile.cols)))
 
