@@ -4,7 +4,7 @@
   "io_data_type": "${case.io_data_type}",
   "is_override_shape_enabled": "${case.is_override_shape_enabled}",
   "min_required_engine_api_version": "${case.min_required_engine_api_version}",
-  "name": "PointwiseBinaryTest",
+  "name": "ActivationBackwardTest",
   "nodes": [
     {
       "compute_data_type": "${case.attributes.compute_data_type}",
@@ -21,7 +21,7 @@
         "softplus_beta": "${case.attributes.inputs__softplus_beta}",
         "swish_beta": "${case.attributes.inputs__swish_beta}"
       },
-      "name": "PointwiseBinary",
+      "name": "ActivationBackward",
       "outputs": {
         "out_0_tensor_uid": 2
       },
@@ -56,7 +56,7 @@
       "data_type": "${case.data_type}",
       "dims": "${case.dims}",
       "is_runtime_pass_by_value": false,
-      "name": "PointwiseBinary::OUT_0",
+      "name": "ActivationBackward::OUT_0",
       "ragged_offset_multiplier": 1,
       "strides": "${case.strides}",
       "uid": 2,
