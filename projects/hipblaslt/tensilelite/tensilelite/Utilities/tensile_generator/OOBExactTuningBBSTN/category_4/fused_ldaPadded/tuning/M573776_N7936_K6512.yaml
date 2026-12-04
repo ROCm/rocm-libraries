@@ -1,13 +1,12 @@
-# OOB BBS TN exact tuning, category 4, M=573776 N=7936 K=6512: FUSED GEMM kernels (Bias [s, B] + ScaleAlphaVec + hipblaslt_all, ActivationFuncCall true, CompactLoopStore true = #15650 pure-gemm store pass), called as the PURE GEMM problem; lda=ldb=6528 = ceil(K/128)*128, gfx1250.
-# = pure_LdaPadded/tuning/M573776_N7936_K6512.yaml converted to the fused problem type, every candidate kept with ActivationFuncCall true + CompactLoopStore true (132 pure groups -> 128 fused groups, 5 became identical and were merged; group 1 = fused winner).
-# Client call = NOEPI (bias / ScaleAlphaVec null, activation none, beta 0): the problem type carries Bias + SAV, so after the Tensile build edit each ClientParameters.ini to use-bias=0, use-scaleAlphaVec=0, activation-enum-args=None, init-beta=Zero (as in the 11/27 Excel bench).
-# Needs develop with TailFolding (#16312) + TDMStoreInst PR #15133 (head 4eb56fa3f5a): TDMStoreInst 1 groups use AdaptiveGemm 0.
-# EnqueuesPerSync 400 / NumWarmups 160 / NumBenchmarks 5 / RotatingBufferSize 384 / CSVMergeSameProblemID false.
+# OOB BBS TN exact tuning 2026-12-04, category 4, M573776_N7936_K6512: FUSED GEMM kernels (Bias [s, B] + ScaleAlphaVec + hipblaslt_all, ActivationFuncCall true, CompactLoopStore true), converted from pure_LdaPadded/tuning/M573776_N7936_K6512.yaml.
+# Codegen: origin/develop 1904ba4513e + PR #17162. LDA = LDB = ceil(K/128)*128. Called as the pure GEMM problem in the OOB bench:
+# after the Tensile build set use-bias=0, use-scaleAlphaVec=0, activation none, init-beta=Zero in ClientParameters.ini.
+# 128 pure groups -> 128 fused groups (identical after the conversion merged). Winner: RULER (group 1 = RULER = the 11/27 winner).
 GlobalParameters:
   MinimumRequiredVersion: 5.0.0
   SleepPercent: 0
-  EnqueuesPerSync: 400
-  NumWarmups: 160
+  EnqueuesPerSync: 100
+  NumWarmups: 40
   KernelTime: true
   NumElementsToValidate: 0
   DataInitTypeBeta: 0
@@ -27,7 +26,7 @@ GlobalParameters:
   RotatingBufferSize: 384
   UseEffLike: false
   SyncsPerBenchmark: 1
-  NumBenchmarks: 5
+  NumBenchmarks: 3
   CpuThreads: 32
   PrintSolutionRejectionReason: true
 BenchmarkProblems:
@@ -78,3345 +77,1440 @@ BenchmarkProblems:
     - TransposeLDS: [1]
     - UseCustomMainLoopSchedule: [0]
     - WavefrontSize: [32]
+    - GlobalSplitU: [1]
+    - LdsBlockSizePerPadA: [1024]
+    - LdsPadA: [8]
     - LdsPadB: [8]
+    - TDMIterateMode: [0]
     - MIArchVgpr: [true]
-    - CompactLoopStore: [true]
     - ClusterAIDMapping: [-1]
     - StreamKAtomic: [0]
     - LDSSegmentBRotate: [0]
     - ActivationFuncCall: [true]
+    - SourceSwap: [true]
+    - VectorWidthA: [4]
+    - VectorWidthB: [2]
+    - StoreVectorWidth: [4]
+    - LdsBlockSizePerPadB: [512]
     - PrefetchAcrossPersistent: [0]
+    - WorkGroupMappingXCC: [1]
+    - PersistentXCCMapping: [0]
     - StaggerU: [32]
+    - TileProcessingStrategy: [StreamK]
+    - GlobalSplitUAlgorithm: [MultipleBuffer]
+    - WorkAssignment: [DynamicWorkQueue]
+    - WorkGroupMapping: [16]
     - PrefetchLocalRead: [1]
+    - PrefetchGL2SAddr: [false]
     - Groups:
-      - - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
+      - - AdaptiveGemm: 1
+          CompactLoopStore: true
           ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
           LDSSegmentInterleave: 0
           HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
           MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
           WorkGroup: [32, 1, 1]
           DepthU: 128
           TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
           ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: false
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: false
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: false
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
           LDSSegmentInterleave: 0
           HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
           MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
           WorkGroup: [32, 1, 1]
           DepthU: 128
           TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
           ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 1
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 1
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
           LDSSegmentInterleave: 1
           HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
           MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
           WorkGroup: [32, 1, 1]
           DepthU: 128
           TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 4
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
           ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 4
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 1
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 4
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 4
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 1
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 4
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 4
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
           LDSSegmentInterleave: 1
           HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
           MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
           WorkGroup: [32, 1, 1]
           DepthU: 128
           TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 2048
-          LdsPadA: 8
-          TDMIterateMode: 1
-          AdaptiveGemm: 1
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
           ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 2048
-          LdsPadA: 8
-          TDMIterateMode: 1
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 1
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 2048
-          LdsPadA: 8
-          TDMIterateMode: 1
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 2048
-          LdsPadA: 8
-          TDMIterateMode: 1
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 1
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 2048
-          LdsPadA: 8
-          TDMIterateMode: 1
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
           LDSSegmentInterleave: 0
           HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 2048
-          LdsPadA: 8
-          TDMIterateMode: 1
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 1
-          HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: false
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: false
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: false
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 1
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 1
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 1
-          HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 4
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 4
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 1
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 4
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 4
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 1
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 4
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 4
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 1
-          HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 2048
-          LdsPadA: 8
-          TDMIterateMode: 1
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 2048
-          LdsPadA: 8
-          TDMIterateMode: 1
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 1
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 2048
-          LdsPadA: 8
-          TDMIterateMode: 1
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 2048
-          LdsPadA: 8
-          TDMIterateMode: 1
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 1
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 2048
-          LdsPadA: 8
-          TDMIterateMode: 1
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 2048
-          LdsPadA: 8
-          TDMIterateMode: 1
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 2
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 1
-          HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: false
-          VectorWidthA: 4
-          VectorWidthB: 1
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 16, 5, 1, 4]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: false
-          VectorWidthA: 4
-          VectorWidthB: 1
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 16, 5, 1, 4]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 1
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 16, 5, 1, 4]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 1
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 16, 5, 1, 4]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 1
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 16, 5, 1, 4]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 1
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 16, 5, 1, 4]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 4
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 1
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 16, 5, 1, 4]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 4
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 1
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 16, 5, 1, 4]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 2048
-          LdsPadA: 8
-          TDMIterateMode: 1
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 1
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 16, 5, 1, 4]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 2048
-          LdsPadA: 8
-          TDMIterateMode: 1
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 8
-          VectorWidthB: 1
-          StoreVectorWidth: 8
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 16, 5, 1, 4]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: SingleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 1
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: SingleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 16, 5, 1, 4]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 1
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 16, 5, 1, 4]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 1
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 16, 5, 1, 4]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: -1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: SingleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 8
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: SingleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: -1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 8
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: SingleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 8
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 1
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 4
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 32
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 1
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 4
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 0
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: DataParallel
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: StaticGrid
-          WorkGroupMapping: 32
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 1
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 4
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 32
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 1
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 1
-          MatrixInstruction: [16, 16, 32, 1, 1, 16, 5, 1, 4]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 1
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 4
-          MatrixInstruction: [16, 16, 32, 1, 1, 16, 5, 1, 4]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 1
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 16, 5, 1, 4]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 1
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 32
-          MatrixInstruction: [16, 16, 32, 1, 1, 16, 5, 1, 4]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 1
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: true
-          WaveTileContiguousA: false
-          PrefetchGL2: 1
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 2
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: true
-          WaveTileContiguousA: false
-          PrefetchGL2: 2
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 0
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 0
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
           MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
           WorkGroup: [32, 1, 1]
           DepthU: 128
           TDMStoreInst: true
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
           ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
           LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: true
-          WaveTileContiguousA: false
-          PrefetchGL2: 1
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: true
-          WaveTileContiguousA: false
-          PrefetchGL2: 2
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [4, 4]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [4, 4]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: true
-          WaveTileContiguousA: false
-          PrefetchGL2: 1
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [4, 4]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: true
-          WaveTileContiguousA: false
-          PrefetchGL2: 2
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [4, 2]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [4, 2]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: true
-          WaveTileContiguousA: false
-          PrefetchGL2: 1
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [4, 2]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: true
-          WaveTileContiguousA: false
-          PrefetchGL2: 2
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 0
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
+          HalfPLR: 2
           MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
           WorkGroup: [32, 1, 1]
           DepthU: 128
           TDMStoreInst: true
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
           ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
           MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
           WorkGroup: [32, 1, 1]
-          DepthU: 64
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 512
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
           ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
           MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
           WorkGroup: [32, 1, 1]
-          DepthU: 64
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
           ClusterDim: [2, 2]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
           LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
+          HalfPLR: 2
           MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
           WorkGroup: [32, 1, 1]
           DepthU: 128
           TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
           ClusterDim: [4, 2]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
           LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
+          HalfPLR: 2
           MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
           WorkGroup: [32, 1, 1]
           DepthU: 128
           TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
           ClusterDim: [4, 4]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 256
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 1024
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 256
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 4, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 64
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 512
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 4, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 64
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 4, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 4, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 256
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 1024
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 4, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 256
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 5, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 64
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 512
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 1
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 5, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 64
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 5, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 1
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 256
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 5, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 5, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 256
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 1
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 5, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 256
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 4
-          VectorWidthB: 2
-          StoreVectorWidth: 4
-          LdsBlockSizePerPadB: 512
           LDSSegmentInterleave: 0
           HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
           MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
           WorkGroup: [32, 1, 1]
           DepthU: 128
           TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: false
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 1
-          VectorWidthB: 2
-          StoreVectorWidth: -1
-          LdsBlockSizePerPadB: 512
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
           LDSSegmentInterleave: 0
           HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
           MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
           WorkGroup: [32, 1, 1]
           DepthU: 128
           TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: true
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 1
-          VectorWidthB: 2
-          StoreVectorWidth: -1
-          LdsBlockSizePerPadB: 512
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
           LDSSegmentInterleave: 1
           HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
           MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
           WorkGroup: [32, 1, 1]
           DepthU: 128
           TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: true
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 1
-          VectorWidthB: 2
-          StoreVectorWidth: -1
-          LdsBlockSizePerPadB: 512
-          LDSSegmentInterleave: 0
-          HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
-          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
-          WorkGroup: [32, 1, 1]
-          DepthU: 128
-          TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: true
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
-          ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 1
-          VectorWidthB: 2
-          StoreVectorWidth: -1
-          LdsBlockSizePerPadB: 512
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
           LDSSegmentInterleave: 1
           HalfPLR: 2
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: None
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
           MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
           WorkGroup: [32, 1, 1]
           DepthU: 128
           TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: true
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
           ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 1
-          VectorWidthB: 2
-          StoreVectorWidth: -1
-          LdsBlockSizePerPadB: 512
           LDSSegmentInterleave: 0
           HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
           MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
           WorkGroup: [32, 1, 1]
           DepthU: 128
           TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: true
-          PrefetchGL2: 0
-        - GlobalSplitU: 1
-          LdsBlockSizePerPadA: 1024
-          LdsPadA: 8
-          TDMIterateMode: 0
-          AdaptiveGemm: 1
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
           ClusterDim: [1, 1]
-          SourceSwap: true
-          VectorWidthA: 1
-          VectorWidthB: 2
-          StoreVectorWidth: -1
-          LdsBlockSizePerPadB: 512
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
           LDSSegmentInterleave: 1
           HalfPLR: 1
-          WorkGroupMappingXCC: 1
-          PersistentXCCMapping: 0
-          TileProcessingStrategy: StreamK
-          GlobalSplitUAlgorithm: MultipleBuffer
-          WorkAssignment: DynamicWorkQueue
-          WorkGroupMapping: 16
           MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
           WorkGroup: [32, 1, 1]
           DepthU: 128
           TDMStoreInst: false
-          PrefetchGL2SAddr: false
-          WaveTileContiguousA: true
-          PrefetchGL2: 0
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 1
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 1
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 1
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - AdaptiveGemm: 0
+          CompactLoopStore: true
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 1
+          SwInstructionPrefetch: 0
     BenchmarkJoinParameters: null
     BenchmarkFinalParameters:
     - ProblemSizes:

@@ -276,7 +276,8 @@ DefaultSolution:
   WorkGroupReduction: false
   WorkQueueStealing: 0
 Solutions:
-- A2ASubRounds: 1
+- A2APeerGroups: 0
+  A2ASubRounds: 1
   AdaptiveGemm: 1
   AssignedDerivedParameters: false
   AssignedProblemIndependentDerivedParameters: true
@@ -287,6 +288,7 @@ Solutions:
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
   CompactLoopStore: true
+  DebugDisableInstrMask: 0
   DepthU: 128
   DirectToLdsA: false
   DirectToLdsB: false
@@ -366,6 +368,7 @@ Solutions:
   LdsOffsetBias: 0
   LdsOffsetBiasGSU: 0
   LdsOffsetBiasNonGSU: 0
+  LdsOffsetLSU: 0
   LdsOffsetMXSA: 66048
   LdsOffsetMXSA_Blk: 219136
   LdsOffsetMXSB: 66048
@@ -401,7 +404,6 @@ Solutions:
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
-  MXScaleVgprInterleaveExtraVgpr: false
   MacroTile0: 256
   MacroTile1: 320
   MacroTileA: 256
@@ -458,6 +460,7 @@ Solutions:
   SubGroupA: 4
   SubGroupB: 32
   SuppressNoLoadLoop: true
+  TDMFuse: 0
   TDMInst: 3
   TDMStoreInst: false
   ThreadTile: [1, 1]
@@ -483,7 +486,6 @@ Solutions:
   Valid: true
   VectorWidthA: 8
   VectorWidthB: 1
-  WaveTileContiguousA: false
   WavefrontSize: 32
   WorkGroup: [32, 4, 1]
   WorkspaceCheck: [4, 0, 1]
@@ -508,6 +510,7 @@ Solutions:
   _TailFolding: true
   _UseSgprForGRO: 1
   _VectorStore: 1
+  _WaveTileContiguousA: false
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
   _inputVWA_was_auto: false
@@ -533,7 +536,8 @@ Solutions:
   reorderGRInstForDTVB: false
   tailLoopOptA: false
   tailLoopOptB: false
-- A2ASubRounds: 1
+- A2APeerGroups: 0
+  A2ASubRounds: 1
   AssignedDerivedParameters: false
   AssignedProblemIndependentDerivedParameters: true
   CUCount: null
@@ -543,6 +547,7 @@ Solutions:
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
   CompactLoopStore: true
+  DebugDisableInstrMask: 0
   DepthU: 512
   DirectToLdsA: false
   DirectToLdsB: false
@@ -611,6 +616,7 @@ Solutions:
   LdsOffsetBias: 0
   LdsOffsetBiasGSU: 0
   LdsOffsetBiasNonGSU: 0
+  LdsOffsetLSU: 0
   LdsOffsetMXSA: 66560
   LdsOffsetMXSA_Blk: 199680
   LdsOffsetMXSB: 66560
@@ -646,7 +652,6 @@ Solutions:
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
-  MXScaleVgprInterleaveExtraVgpr: false
   MacroTile0: 64
   MacroTile1: 64
   MacroTileA: 64
@@ -704,6 +709,7 @@ Solutions:
   SubGroupA: 2
   SubGroupB: 16
   SuppressNoLoadLoop: true
+  TDMFuse: 0
   TDMInst: 3
   TDMStoreInst: true
   ThreadTile: [1, 1]
@@ -729,7 +735,6 @@ Solutions:
   Valid: true
   VectorWidthA: 1
   VectorWidthB: 1
-  WaveTileContiguousA: false
   WavefrontSize: 32
   WorkGroup: [16, 2, 4]
   WorkspaceCheck: [4, 0, 1]
@@ -751,9 +756,11 @@ Solutions:
   _SeparateEpilogueLds: false
   _StinkyTofuOptLevel: 3
   _TDMStoreLdsOffset: 2048
+  _TDMStoreLdsPad: 2
   _TailFolding: true
   _UseSgprForGRO: 1
   _VectorStore: 1
+  _WaveTileContiguousA: false
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
   _inputVWA_was_auto: false
@@ -779,7 +786,8 @@ Solutions:
   reorderGRInstForDTVB: false
   tailLoopOptA: false
   tailLoopOptB: false
-- A2ASubRounds: 1
+- A2APeerGroups: 0
+  A2ASubRounds: 1
   AssignedDerivedParameters: false
   AssignedProblemIndependentDerivedParameters: true
   CUCount: null
@@ -788,6 +796,7 @@ Solutions:
   ClusterDim: [4, 4]
   CodeObjectVersion: '4'
   CompactLoopStore: true
+  DebugDisableInstrMask: 0
   DepthU: 128
   DirectToLdsA: false
   DirectToLdsB: false
@@ -855,6 +864,7 @@ Solutions:
   LdsOffsetBias: 0
   LdsOffsetBiasGSU: 0
   LdsOffsetBiasNonGSU: 0
+  LdsOffsetLSU: 0
   LdsOffsetMXSA: 33280
   LdsOffsetMXSA_Blk: 164352
   LdsOffsetMXSB: 33280
@@ -890,7 +900,6 @@ Solutions:
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
-  MXScaleVgprInterleaveExtraVgpr: false
   MacroTile0: 128
   MacroTile1: 224
   MacroTileA: 128
@@ -947,6 +956,7 @@ Solutions:
   SubGroup1: 32
   SubGroupA: 4
   SubGroupB: 32
+  TDMFuse: 0
   TDMInst: 3
   TDMStoreInst: true
   ThreadTile: [1, 1]
@@ -972,7 +982,6 @@ Solutions:
   Valid: true
   VectorWidthA: 4
   VectorWidthB: 1
-  WaveTileContiguousA: false
   WavefrontSize: 32
   WorkGroup: [32, 4, 1]
   WorkspaceCheck: [4, 0, 1]
@@ -994,9 +1003,11 @@ Solutions:
   _SeparateEpilogueLds: false
   _StinkyTofuOptLevel: 3
   _TDMStoreLdsOffset: 1024
+  _TDMStoreLdsPad: 0
   _TailFolding: true
   _UseSgprForGRO: 1
   _VectorStore: 1
+  _WaveTileContiguousA: false
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
   _inputVWA_was_auto: false
@@ -1022,7 +1033,8 @@ Solutions:
   reorderGRInstForDTVB: false
   tailLoopOptA: false
   tailLoopOptB: false
-- A2ASubRounds: 1
+- A2APeerGroups: 0
+  A2ASubRounds: 1
   AssignedDerivedParameters: false
   AssignedProblemIndependentDerivedParameters: true
   CUCount: null
@@ -1033,6 +1045,7 @@ Solutions:
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
   CompactLoopStore: true
+  DebugDisableInstrMask: 0
   DepthU: 256
   DirectToLdsA: false
   DirectToLdsB: false
@@ -1100,6 +1113,7 @@ Solutions:
   LdsOffsetBias: 0
   LdsOffsetBiasGSU: 0
   LdsOffsetBiasNonGSU: 0
+  LdsOffsetLSU: 0
   LdsOffsetMXSA: 101376
   LdsOffsetMXSA_Blk: 261888
   LdsOffsetMXSB: 101376
@@ -1135,7 +1149,6 @@ Solutions:
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
-  MXScaleVgprInterleaveExtraVgpr: false
   MacroTile0: 192
   MacroTile1: 112
   MacroTileA: 192
@@ -1191,6 +1204,7 @@ Solutions:
   SubGroup1: 16
   SubGroupA: 8
   SubGroupB: 16
+  TDMFuse: 0
   TDMInst: 3
   TDMStoreInst: true
   ThreadTile: [1, 1]
@@ -1216,7 +1230,6 @@ Solutions:
   Valid: true
   VectorWidthA: 1
   VectorWidthB: 1
-  WaveTileContiguousA: false
   WavefrontSize: 32
   WorkGroup: [64, 2, 1]
   WorkGroupMapping: 1
@@ -1239,9 +1252,11 @@ Solutions:
   _SeparateEpilogueLds: false
   _StinkyTofuOptLevel: 3
   _TDMStoreLdsOffset: 2048
+  _TDMStoreLdsPad: 8
   _TailFolding: true
   _UseSgprForGRO: 1
   _VectorStore: 1
+  _WaveTileContiguousA: false
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
   _inputVWA_was_auto: false
@@ -1267,7 +1282,8 @@ Solutions:
   reorderGRInstForDTVB: false
   tailLoopOptA: false
   tailLoopOptB: false
-- A2ASubRounds: 1
+- A2APeerGroups: 0
+  A2ASubRounds: 1
   AssignedDerivedParameters: false
   AssignedProblemIndependentDerivedParameters: true
   CUCount: null
@@ -1277,6 +1293,7 @@ Solutions:
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
   CompactLoopStore: true
+  DebugDisableInstrMask: 0
   DepthU: 512
   DirectToLdsA: false
   DirectToLdsB: false
@@ -1345,6 +1362,7 @@ Solutions:
   LdsOffsetBias: 0
   LdsOffsetBiasGSU: 0
   LdsOffsetBiasNonGSU: 0
+  LdsOffsetLSU: 0
   LdsOffsetMXSA: 66560
   LdsOffsetMXSA_Blk: 199680
   LdsOffsetMXSB: 66560
@@ -1380,7 +1398,6 @@ Solutions:
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
-  MXScaleVgprInterleaveExtraVgpr: false
   MacroTile0: 64
   MacroTile1: 64
   MacroTileA: 64
@@ -1438,6 +1455,7 @@ Solutions:
   SubGroupA: 2
   SubGroupB: 16
   SuppressNoLoadLoop: true
+  TDMFuse: 0
   TDMInst: 3
   TDMStoreInst: true
   ThreadTile: [1, 1]
@@ -1463,7 +1481,6 @@ Solutions:
   Valid: true
   VectorWidthA: 1
   VectorWidthB: 1
-  WaveTileContiguousA: false
   WavefrontSize: 32
   WorkGroup: [16, 2, 4]
   WorkspaceCheck: [4, 0, 1]
@@ -1485,9 +1502,11 @@ Solutions:
   _SeparateEpilogueLds: false
   _StinkyTofuOptLevel: 3
   _TDMStoreLdsOffset: 2048
+  _TDMStoreLdsPad: 2
   _TailFolding: true
   _UseSgprForGRO: 1
   _VectorStore: 1
+  _WaveTileContiguousA: false
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
   _inputVWA_was_auto: false
@@ -1513,7 +1532,8 @@ Solutions:
   reorderGRInstForDTVB: false
   tailLoopOptA: false
   tailLoopOptB: false
-- A2ASubRounds: 1
+- A2APeerGroups: 0
+  A2ASubRounds: 1
   AdaptiveGemm: 1
   AssignedDerivedParameters: false
   AssignedProblemIndependentDerivedParameters: true
@@ -1524,6 +1544,7 @@ Solutions:
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
   CompactLoopStore: true
+  DebugDisableInstrMask: 0
   DepthU: 64
   DirectToLdsA: false
   DirectToLdsB: false
@@ -1596,6 +1617,7 @@ Solutions:
   LdsOffsetBias: 0
   LdsOffsetBiasGSU: 0
   LdsOffsetBiasNonGSU: 0
+  LdsOffsetLSU: 0
   LdsOffsetMXSA: 33280
   LdsOffsetMXSA_Blk: 164352
   LdsOffsetMXSB: 33280
@@ -1631,7 +1653,6 @@ Solutions:
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
-  MXScaleVgprInterleaveExtraVgpr: false
   MacroTile0: 256
   MacroTile1: 256
   MacroTileA: 256
@@ -1689,6 +1710,7 @@ Solutions:
   SubGroupA: 4
   SubGroupB: 32
   SuppressNoLoadLoop: true
+  TDMFuse: 0
   TDMInst: 3
   TDMStoreInst: false
   ThreadTile: [1, 1]
@@ -1714,7 +1736,6 @@ Solutions:
   Valid: true
   VectorWidthA: 8
   VectorWidthB: 8
-  WaveTileContiguousA: false
   WavefrontSize: 32
   WorkGroup: [32, 4, 1]
   WorkspaceCheck: [4, 0, 1]
@@ -1739,6 +1760,7 @@ Solutions:
   _TailFolding: true
   _UseSgprForGRO: 1
   _VectorStore: 1
+  _WaveTileContiguousA: false
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
   _inputVWA_was_auto: false
@@ -1764,8 +1786,8 @@ Solutions:
   reorderGRInstForDTVB: false
   tailLoopOptA: false
   tailLoopOptB: false
-- A2ASubRounds: 1
-  AdaptiveGemm: 1
+- A2APeerGroups: 0
+  A2ASubRounds: 1
   AssignedDerivedParameters: false
   AssignedProblemIndependentDerivedParameters: true
   CUCount: null
@@ -1775,6 +1797,7 @@ Solutions:
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
   CompactLoopStore: true
+  DebugDisableInstrMask: 0
   DepthU: 128
   DirectToLdsA: false
   DirectToLdsB: false
@@ -1854,6 +1877,7 @@ Solutions:
   LdsOffsetBias: 0
   LdsOffsetBiasGSU: 0
   LdsOffsetBiasNonGSU: 0
+  LdsOffsetLSU: 0
   LdsOffsetMXSA: 66560
   LdsOffsetMXSA_Blk: 211456
   LdsOffsetMXSB: 66560
@@ -1889,7 +1913,6 @@ Solutions:
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
-  MXScaleVgprInterleaveExtraVgpr: false
   MacroTile0: 256
   MacroTile1: 288
   MacroTileA: 256
@@ -1931,7 +1954,7 @@ Solutions:
   PostLoopStoreInNll: false
   PrefetchGL2: 1
   PrefetchGL2Inc64Bit: false
-  PrefetchGL2SAddr: false
+  PrefetchGL2SAddr: true
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
@@ -1947,8 +1970,10 @@ Solutions:
   SubGroupA: 4
   SubGroupB: 32
   SuppressNoLoadLoop: true
+  SwInstructionPrefetch: 0
+  TDMFuse: 0
   TDMInst: 3
-  TDMStoreInst: false
+  TDMStoreInst: true
   ThreadTile: [1, 1]
   ThreadTile0: 64
   ThreadTile1: 9
@@ -1972,7 +1997,6 @@ Solutions:
   Valid: true
   VectorWidthA: 8
   VectorWidthB: 1
-  WaveTileContiguousA: false
   WavefrontSize: 32
   WorkGroup: [32, 4, 1]
   WorkspaceCheck: [4, 0, 1]
@@ -1993,10 +2017,12 @@ Solutions:
   _ScheduleIterAlg: 0
   _SeparateEpilogueLds: false
   _StinkyTofuOptLevel: 3
-  _TDMStoreLdsOffset: 0
+  _TDMStoreLdsOffset: 2048
+  _TDMStoreLdsPad: 0
   _TailFolding: true
   _UseSgprForGRO: 1
   _VectorStore: 1
+  _WaveTileContiguousA: false
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
   _inputVWA_was_auto: false
@@ -2022,7 +2048,8 @@ Solutions:
   reorderGRInstForDTVB: false
   tailLoopOptA: false
   tailLoopOptB: false
-- A2ASubRounds: 1
+- A2APeerGroups: 0
+  A2ASubRounds: 1
   AdaptiveGemm: 1
   AssertFree0ElementMultiple: 8
   AssignedDerivedParameters: false
@@ -2034,6 +2061,7 @@ Solutions:
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
   CompactLoopStore: true
+  DebugDisableInstrMask: 0
   DepthU: 128
   DirectToLdsA: false
   DirectToLdsB: false
@@ -2113,6 +2141,7 @@ Solutions:
   LdsOffsetBias: 0
   LdsOffsetBiasGSU: 0
   LdsOffsetBiasNonGSU: 0
+  LdsOffsetLSU: 0
   LdsOffsetMXSA: 66048
   LdsOffsetMXSA_Blk: 197120
   LdsOffsetMXSB: 66048
@@ -2148,7 +2177,6 @@ Solutions:
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
-  MXScaleVgprInterleaveExtraVgpr: false
   MacroTile0: 256
   MacroTile1: 160
   MacroTileA: 256
@@ -2206,6 +2234,7 @@ Solutions:
   SubGroupA: 4
   SubGroupB: 32
   SuppressNoLoadLoop: true
+  TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
   TDMStoreInst: false
@@ -2232,7 +2261,6 @@ Solutions:
   Valid: true
   VectorWidthA: 8
   VectorWidthB: 1
-  WaveTileContiguousA: false
   WavefrontSize: 32
   WorkGroup: [32, 4, 1]
   WorkspaceCheck: [4, 0, 1]
@@ -2258,6 +2286,7 @@ Solutions:
   _TailFolding: true
   _UseSgprForGRO: 1
   _VectorStore: 1
+  _WaveTileContiguousA: false
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
   _inputVWA_was_auto: false
@@ -2283,7 +2312,8 @@ Solutions:
   reorderGRInstForDTVB: false
   tailLoopOptA: false
   tailLoopOptB: false
-- A2ASubRounds: 1
+- A2APeerGroups: 0
+  A2ASubRounds: 1
   AdaptiveGemm: 1
   AssertFree0ElementMultiple: 8
   AssignedDerivedParameters: false
@@ -2296,6 +2326,7 @@ Solutions:
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
   CompactLoopStore: true
+  DebugDisableInstrMask: 0
   DepthU: 128
   DirectToLdsA: false
   DirectToLdsB: false
@@ -2364,6 +2395,7 @@ Solutions:
   LdsOffsetBias: 0
   LdsOffsetBiasGSU: 0
   LdsOffsetBiasNonGSU: 0
+  LdsOffsetLSU: 0
   LdsOffsetMXSA: 66048
   LdsOffsetMXSA_Blk: 197120
   LdsOffsetMXSB: 66048
@@ -2399,7 +2431,6 @@ Solutions:
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
-  MXScaleVgprInterleaveExtraVgpr: false
   MacroTile0: 256
   MacroTile1: 192
   MacroTileA: 256
@@ -2457,6 +2488,7 @@ Solutions:
   SubGroupA: 2
   SubGroupB: 64
   SuppressNoLoadLoop: true
+  TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
   TDMStoreInst: false
@@ -2483,7 +2515,6 @@ Solutions:
   Valid: true
   VectorWidthA: 8
   VectorWidthB: 1
-  WaveTileContiguousA: false
   WavefrontSize: 32
   WorkGroup: [16, 8, 1]
   WorkGroupMapping: 1
@@ -2510,6 +2541,7 @@ Solutions:
   _TailFolding: true
   _UseSgprForGRO: 1
   _VectorStore: 1
+  _WaveTileContiguousA: false
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
   _inputVWA_was_auto: false
@@ -2535,7 +2567,8 @@ Solutions:
   reorderGRInstForDTVB: false
   tailLoopOptA: false
   tailLoopOptB: false
-- A2ASubRounds: 1
+- A2APeerGroups: 0
+  A2ASubRounds: 1
   AssignedDerivedParameters: false
   AssignedProblemIndependentDerivedParameters: true
   CUCount: null
@@ -2545,6 +2578,7 @@ Solutions:
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
   CompactLoopStore: true
+  DebugDisableInstrMask: 0
   DepthU: 128
   DirectToLdsA: false
   DirectToLdsB: false
@@ -2567,7 +2601,8 @@ Solutions:
   GuaranteeNoPartialA: true
   GuaranteeNoPartialB: true
   GuaranteeNoPartialMetadata: true
-  HalfPLRA: false
+  HalfPLR: 1
+  HalfPLRA: true
   HalfPLRB: false
   ISA: [12, 5, 0]
   InitCIterWmma: 1
@@ -2612,6 +2647,7 @@ Solutions:
   LdsOffsetBias: 0
   LdsOffsetBiasGSU: 0
   LdsOffsetBiasNonGSU: 0
+  LdsOffsetLSU: 0
   LdsOffsetMXSA: 33280
   LdsOffsetMXSA_Blk: 98816
   LdsOffsetMXSB: 33280
@@ -2647,7 +2683,6 @@ Solutions:
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
-  MXScaleVgprInterleaveExtraVgpr: false
   MacroTile0: 128
   MacroTile1: 80
   MacroTileA: 128
@@ -2704,6 +2739,9 @@ Solutions:
   SubGroup1: 16
   SubGroupA: 4
   SubGroupB: 16
+  SuppressNoLoadLoop: true
+  SwInstructionPrefetch: 0
+  TDMFuse: 0
   TDMInst: 3
   TDMStoreInst: true
   ThreadTile: [1, 1]
@@ -2729,7 +2767,6 @@ Solutions:
   Valid: true
   VectorWidthA: 4
   VectorWidthB: 1
-  WaveTileContiguousA: false
   WavefrontSize: 32
   WorkGroup: [32, 2, 1]
   WorkspaceCheck: [4, 0, 1]
@@ -2751,9 +2788,11 @@ Solutions:
   _SeparateEpilogueLds: false
   _StinkyTofuOptLevel: 3
   _TDMStoreLdsOffset: 1024
+  _TDMStoreLdsPad: 0
   _TailFolding: true
   _UseSgprForGRO: 1
   _VectorStore: 1
+  _WaveTileContiguousA: false
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
   _inputVWA_was_auto: false
