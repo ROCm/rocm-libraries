@@ -1185,6 +1185,22 @@ hipdnn_bench --graph-list graphs.txt --engine-name MIOPEN_ENGINE \
     --collect-immediate --ranking-metric tflops
 ```
 
+**A short kernel's label is timed for long enough.** The bench stops timing once its last
+three timings agree within `--stability` (CV below 5% by default), so a kernel under
+20 us can be labelled from three timings that agreed by chance: on gfx1201, repeat
+measurements of the same graph agreed within 10% only 54-56% of the time for such
+kernels, against 94-98% for kernels over 1 ms. `--bench-min-timed-ms MS` (L1 only) has
+the bench keep timing, with the same timing method, until its timings add up to `MS`
+milliseconds (`hipdnn_bench --min-timed-ms`, at most `--max-timed-iterations` timings,
+default 10000); every timing counts toward the statistics, and the response reports their
+sum as `timed_total_ms`. `--bench-warmup`, `--bench-stability` and `--bench-max-iterations`
+pass the bench's `--warmup`, `--stability` and `--max-iterations`. Each is passed only
+when given, and the options given are recorded as `bench_options` in
+`collection_manifest.json` (`{}` for the bench's defaults; a dataset's contribution keeps
+it) and as `benchMinTimedMs`, `benchWarmup`, `benchStability` and `benchMaxIterations` on
+every row (with `timedTotalMs` under a floor), so measurements taken under different
+settings can be told apart.
+
 Generation preserves supplied graph UUIDs and assigns reproducible IDs to ID-less
 JSON inputs. It records the physical device ID, selector revision, commands,
 constraints, warmup, timing statistics, and disjoint training/evaluation graph-device

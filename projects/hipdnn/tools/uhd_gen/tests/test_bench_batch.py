@@ -24,7 +24,8 @@ pytest.importorskip("pandas")
 # stdout before its answer in a --graph-list process; one naming "poison" is measured but
 # fails every graph a --graph-list process measures after it, as a broken device or handle
 # would; one naming "bad" fails on its own. Every process start is appended to calls.txt
-# beside the script.
+# beside the script, and its arguments, as a JSON line, to argv.jsonl. Under --min-timed-ms
+# a response reports timed_total_ms as hipdnn_bench does.
 _BENCH = r"""
 import json, os, subprocess, sys, time
 from pathlib import Path
@@ -36,6 +37,8 @@ argv = sys.argv[1:]
 here = Path(__file__).parent
 with open(here / "calls.txt", "a", encoding="utf-8") as calls:
     calls.write(("list" if "--graph-list" in argv else "single") + "\n")
+with open(here / "argv.jsonl", "a", encoding="utf-8") as logged:
+    logged.write(json.dumps(argv) + "\n")
 metric = argv[argv.index("--ranking-metric") + 1]
 ordinal = int(os.environ.get("HIP_VISIBLE_DEVICES") or 0)
 poisoned = False
@@ -96,6 +99,9 @@ def answer(path, listed):
         "avgTimeMs": average, "robustMeanMs": average * 0.9, "stddevMs": 0.01, "iters": 30,
         "is_valid": True, "selection_mode": "immediate", "timing_statistic": "robustMeanMs",
     }
+    if "--min-timed-ms" in argv:
+        line["min_timed_ms"] = float(argv[argv.index("--min-timed-ms") + 1])
+        line["timed_total_ms"] = line["min_timed_ms"] + 0.25
     if listed:
         line["graph_path"] = path
     print(json.dumps(line), flush=True)
@@ -140,6 +146,7 @@ def _world(tmp_path: Path, ids: list[str]) -> dict:
         "graphs": graphs,
         "bench": _bench(bench_dir),
         "calls": bench_dir / "calls.txt",
+        "argv": bench_dir / "argv.jsonl",
     }
 
 
@@ -151,6 +158,8 @@ def _collect(world: dict, output: Path, batch: int, *extra: str) -> int:
 
     if world["calls"].exists():
         world["calls"].unlink()
+    if world["argv"].exists():
+        world["argv"].unlink()
     return main(
         [
             "generate",
@@ -514,3 +523,116 @@ def test_a_catalog_sweep_is_not_batched(tmp_path, caplog):
     )
     assert code == 1
     assert "--bench-batch batches engine-level" in caplog.text
+
+
+def _bench_argvs(world: dict) -> list[list[str]]:
+    return [
+        json.loads(line)
+        for line in world["argv"].read_text(encoding="utf-8").splitlines()
+    ]
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+def test_bench_timing_options_reach_the_bench_and_every_record_of_it(
+    tmp_path, monkeypatch, batch
+):
+    """--bench-* options are passed to every bench process, one graph or a list, and are
+    recorded on each row and in the manifest, so collections measured under different
+    settings can be told apart."""
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
+    world = _world(tmp_path, ["g0", "g1"])
+    output = tmp_path / "out"
+    given = [
+        "--bench-min-timed-ms",
+        "5",
+        "--bench-warmup",
+        "20",
+        "--bench-stability",
+        "0.02",
+        "--bench-max-iterations",
+        "200",
+    ]
+
+    assert _collect(world, output, batch, *given) == 0
+
+    expected = ["--min-timed-ms", "5.0", "--warmup", "20"]
+    expected += ["--stability", "0.02", "--max-iterations", "200"]
+    for argv in _bench_argvs(world):
+        start = argv.index("--min-timed-ms")
+        assert argv[start : start + len(expected)] == expected
+    manifest = json.loads(
+        (output / "collection_manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["bench_options"] == {
+        "min_timed_ms": 5.0,
+        "warmup": 20,
+        "stability": 0.02,
+        "max_iterations": 200,
+    }
+    corpus = json.loads((output / "corpus.json").read_text(encoding="utf-8"))
+    assert len(corpus) == 2
+    for row in corpus:
+        assert (
+            row["benchMinTimedMs"],
+            row["benchWarmup"],
+            row["benchStability"],
+            row["benchMaxIterations"],
+            row["timedTotalMs"],
+        ) == (5.0, 20, 0.02, 200, 5.25)
+
+
+def test_without_bench_timing_options_the_bench_command_is_unchanged(
+    tmp_path, monkeypatch
+):
+    """No --bench-* option: the bench runs its own defaults, with no timing flag, and the
+    records say so with an empty bench_options and no bench* column."""
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
+    world = _world(tmp_path, ["g0"])
+    output = tmp_path / "out"
+
+    assert _collect(world, output, 1) == 0
+
+    (argv,) = _bench_argvs(world)
+    assert argv[:3] == ["--engine-id", "7", "--graph"]
+    assert argv[4:] == ["--collect-immediate", "--ranking-metric", "tflops", "--json"]
+    manifest = json.loads(
+        (output / "collection_manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["bench_options"] == {}
+    (row,) = json.loads((output / "corpus.json").read_text(encoding="utf-8"))
+    recorded = (
+        "benchMinTimedMs",
+        "benchWarmup",
+        "benchStability",
+        "benchMaxIterations",
+    )
+    assert not set(row) & {*recorded, "timedTotalMs"}
+
+
+def test_a_catalog_sweep_takes_no_min_timed_floor(tmp_path, caplog):
+    from uhd_gen.__main__ import main
+
+    world = _world(tmp_path, ["g0"])
+    code = main(
+        [
+            "generate",
+            "--collect-only",
+            "--graphs",
+            str(world["graphs"]),
+            "--descriptor-tree",
+            str(world["tree"]),
+            "--engine-id",
+            "7",
+            "--role",
+            "sort_kernel_catalog",
+            "--bench",
+            world["bench"],
+            "--bench-min-timed-ms",
+            "5",
+            "--output-dir",
+            str(tmp_path / "out"),
+        ]
+    )
+    assert code == 1
+    assert "--bench-min-timed-ms extends engine-level" in caplog.text
+    assert not world["argv"].exists()
