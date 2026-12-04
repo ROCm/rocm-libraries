@@ -172,7 +172,11 @@ the strategy's biggest holes live (see
     type's rounding, one subnormal step, and the rounding of the partial sums,
     sized per element by the same sum over the products' absolute values.
   - Attention outputs and their LSE: `attention_tolerance` and `LSE_TOLERANCE`
-    in `library/tests/_attention_tolerance.py`.
+    in `library/tests/_attention_tolerance.py`. The output bound adds room
+    relative to each output row's root mean square over the head dimension,
+    because a row that averages many keys has small outputs and an error of
+    the same size; a fixed absolute part would let a long reduction's outputs
+    be several percent wrong.
 
   These tests use these bounds: the dense gfx942, gfx950 and strict, unified
   LSE, biased tiled 2D and scalar masked-tile attention numerics; the

@@ -723,15 +723,13 @@ def _check_sinks(
         spec=spec, q=q, k=k, v=v, out=out, scale=scale, sinks=sinks
     )
 
-    ref, lse = dense_reference(
+    ref, _ = dense_reference(
         q, k, v, scale, causal=causal, window=sliding_window, sinks=sinks
     )
     # Each row is a weighted mean of V rows whose weights add up to the share
-    # of the softmax the sink leaves; the bound's absolute room shrinks with
-    # the largest such share, so a sink that takes nearly all of every row
-    # does not leave room for a zero output.
-    keys_share = 1.0 - np.exp(values(sinks)[None, :, None, None] - lse)
-    tol = attention_tolerance(dtype, value_scale=float(keys_share.max()))
+    # of the softmax the sink leaves; the bound follows each row's size, so a
+    # sink that takes nearly all of a row does not leave room for a zero output.
+    tol = attention_tolerance(dtype)
     label = (
         f"{dtype} D{d} GQA{hq}/{hkv} {'causal' if causal else 'full'} "
         f"sq{Sq} sk{Skv} swa{sliding_window} scale={scale:g} "

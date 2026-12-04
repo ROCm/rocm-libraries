@@ -14,8 +14,9 @@ This file adds what they leave open, against the float64 oracle
 * rows that see no key (O = 0, LSE = -inf) and extreme but legal magnitudes;
 * requests through default dispatch, with no spec id pinned;
 * mutation checks: the comparison rejects a wrong GQA head mapping, a top-left
-  mask where the kernel applies a bottom-right one, and a wrong softmax scale,
-  first on oracle output (host only) and then on kernel output.
+  mask where the kernel applies a bottom-right one, a wrong softmax scale and an
+  output 5% too large, at a short and a model-sized reduction, first on oracle
+  output (host only) and then on kernel output.
 
 Every launch goes through ``dispatch.attention``: request, dispatch, bind,
 launch, on ``rocke.runtime`` device arrays.
@@ -29,10 +30,15 @@ import numpy as np
 import pytest
 from kernels.common.attention_mask_type import AttentionMaskType
 from rocke.numeric import storage
-from rocke.numeric.compare import tolerance_excess
+from rocke.numeric.compare import Tolerance, tolerance_excess
+from rocke.numeric.tolerance import EPSILON, SUBNORMAL_STEP
 from rocke.tests.gpu import current_device_arch_in
 
-from ._attention_tolerance import LSE_TOLERANCE, attention_tolerance
+from ._attention_tolerance import (
+    LSE_TOLERANCE,
+    AttentionTolerance,
+    attention_tolerance,
+)
 from ._dense_numeric_gpu import (
     DENSE_GRID_SPEC_ID,
     assert_close,
@@ -151,11 +157,10 @@ def _assert_written_inside(out):
     )
 
 
-def _assert_rows_close(got, want, dtype, what, *, value_scale=1.0):
-    """Every output element within the attention tolerance for values
-    ``value_scale`` times the unit size; a failure names how many elements
-    miss it and the worst one."""
-    assert_close(got, want, attention_tolerance(dtype, value_scale=value_scale), what)
+def _assert_rows_close(got, want, dtype, what):
+    """Every output element within the attention tolerance; a failure names
+    how many elements miss it and the worst one."""
+    assert_close(got, want, attention_tolerance(dtype), what)
 
 
 # ------------------------------------------------ seeds and distributions ----
@@ -181,13 +186,7 @@ def test_seed_and_distribution_sweep(arch, kind, seed):
     q, k, v = _operands(rng, dtype, 1, s, s, hq, hkv, d, kind=kind)
     out, _ = _launch(_request(arch, dtype, d, hq, hkv, sq=s), q, k, v)
     want, _ = dense_reference(q, k, v, 1.0 / math.sqrt(d))
-    _assert_rows_close(
-        out,
-        want,
-        dtype,
-        f"{arch} fp16 D128 GQA16/4 {kind} seed {seed}",
-        value_scale=_LARGE if kind == "large" else 1.0,
-    )
+    _assert_rows_close(out, want, dtype, f"{arch} fp16 D128 GQA16/4 {kind} seed {seed}")
 
 
 # ------------------------------------------------------- keyless rows, LSE ----
@@ -246,11 +245,7 @@ def test_extreme_legal_magnitudes_stay_finite_and_correct(
     assert np.isfinite(values(out)).all(), "non-finite output for finite inputs"
     want, _ = dense_reference(q, k, v, 1.0 / math.sqrt(d))
     _assert_rows_close(
-        out,
-        want,
-        dtype,
-        f"{arch} magnitudes q{q_scale} k{k_scale} v{v_scale}",
-        value_scale=v_scale,
+        out, want, dtype, f"{arch} magnitudes q{q_scale} k{k_scale} v{v_scale}"
     )
 
 
@@ -312,6 +307,7 @@ def _gqa_interleaved(kv, hq):
 def _mutations(q, k, v, scale, hq):
     """The oracle's O for the bottom-right causal launch under one deliberate bug
     each, on the same inputs."""
+    good = dense_reference(q, k, v, scale, bottom_right=True)[0]
     return {
         "gqa-interleaved": dense_reference(
             q,
@@ -322,6 +318,7 @@ def _mutations(q, k, v, scale, hq):
         )[0],
         "mask-offset": dense_reference(q, k, v, scale, bottom_right=False)[0],
         "scale": dense_reference(q, k, v, scale * 1.05, bottom_right=True)[0],
+        "output-scale": good * (1.0 + _OUTPUT_SCALE_ERROR),
     }
 
 
@@ -335,34 +332,76 @@ def _assert_rejected(good, mutated, dtype, label):
     )
 
 
-# (hq, hkv, d, sq, sk): sq < sk moves the bottom-right diagonal off the top-left one.
-_MUTATION_SHAPE = (8, 2, 64, 128, 256)
+# The relative error of the "output-scale" bug: every output 5% too large.
+_OUTPUT_SCALE_ERROR = 0.05
+
+# (hq, hkv, d, sq, sk): sq < sk moves the bottom-right diagonal off the top-left
+# one; hq > hkv makes the wrong GQA grouping read other KV heads. The long shape
+# is a model-sized reduction, where a flat softmax over 4096 keys makes the
+# outputs small.
+_MUTATION_SHAPES = {"short": (8, 2, 64, 128, 256), "long": (4, 2, 128, 128, 4096)}
+
+#: A bound with a fixed absolute part sized for unit outputs, as the attention
+#: bound was before it followed each row's size (bf16: atol = rtol = 1e-2).
+_FIXED_UNIT_BOUND = Tolerance(atol=1e-2, rtol=1e-2)
 
 
-@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
-def test_comparison_rejects_known_bugs_on_oracle_output(dtype):
-    """Host only. The oracle rounded to ``dtype`` stands in for a correct kernel:
-    the comparison accepts it and rejects each deliberate bug."""
-    hq, hkv, d, sq, sk = _MUTATION_SHAPE
-    rng = np.random.default_rng(3)
+def _oracle_case(shape, dtype, seed):
+    """Q, K, V of ``shape`` stored as ``dtype`` (as float64), the softmax scale and
+    the bottom-right causal oracle output on them."""
+    hq, hkv, d, sq, sk = shape
+    rng = np.random.default_rng(seed)
     q, k, v = (
-        storage.round_to(rng.standard_normal(shape), dtype).astype(np.float64)
-        for shape in ((1, sq, hq, d), (1, sk, hkv, d), (1, sk, hkv, d))
+        storage.round_to(rng.standard_normal(dims), dtype).astype(np.float64)
+        for dims in ((1, sq, hq, d), (1, sk, hkv, d), (1, sk, hkv, d))
     )
     scale = 1.0 / math.sqrt(d)
     good, _ = dense_reference(q, k, v, scale, bottom_right=True)
+    return q, k, v, scale, good
+
+
+@pytest.mark.parametrize("shape", list(_MUTATION_SHAPES), ids=str)
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+def test_comparison_rejects_known_bugs_on_oracle_output(dtype, shape):
+    """Host only. The oracle rounded to ``dtype`` stands in for a correct kernel:
+    the comparison accepts it and rejects each deliberate bug."""
+    q, k, v, scale, good = _oracle_case(_MUTATION_SHAPES[shape], dtype, seed=3)
     kernel_like = storage.round_to(good, dtype).astype(np.float64)
     _assert_rows_close(kernel_like, good, dtype, "unmutated")
-    for label, mutated in _mutations(q, k, v, scale, hq).items():
-        _assert_rejected(kernel_like, mutated, dtype, f"{dtype} {label}")
+    for label, mutated in _mutations(q, k, v, scale, q.shape[2]).items():
+        _assert_rejected(
+            kernel_like,
+            storage.round_to(mutated, dtype).astype(np.float64),
+            dtype,
+            f"{dtype} {shape} {label}",
+        )
+
+
+def test_long_reduction_output_scale_error_needs_the_row_bound():
+    """Host only. The setup the long mutation shape relies on: at d = 128 and
+    4096 keys a bf16 output 5% too large stays inside a bound with a fixed
+    absolute part sized for unit outputs, so only a bound that follows each
+    row's size can reject it."""
+    *_, good = _oracle_case(_MUTATION_SHAPES["long"], "bf16", seed=3)
+    mutated = storage.round_to(good * (1.0 + _OUTPUT_SCALE_ERROR), "bf16")
+    assert tolerance_excess(mutated, good, _FIXED_UNIT_BOUND) <= 1.0
+
+
+# (dtype, d, hq, hkv, sq, sk): the second is a model-sized bf16 reduction.
+_KERNEL_MUTATION_CASES = [
+    ("fp16", 128, 16, 4, 256, 512),
+    ("bf16", 128, 8, 2, 256, 4096),
+]
 
 
 @pytest.mark.gpu
-def test_comparison_rejects_known_bugs_on_kernel_output(arch):
+@pytest.mark.parametrize("dtype,d,hq,hkv,sq,sk", _KERNEL_MUTATION_CASES, ids=str)
+def test_comparison_rejects_known_bugs_on_kernel_output(
+    arch, dtype, d, hq, hkv, sq, sk
+):
     """The kernel matches the right oracle; the same kernel output misses the
     oracle with a wrong GQA mapping, a top-left mask in place of the kernel's
-    bottom-right one, or a wrong scale."""
-    dtype, d, hq, hkv, sq, sk = "fp16", 128, 16, 4, 256, 512
+    bottom-right one, a wrong scale, or every output 5% too large."""
     request = _request(
         arch,
         dtype,
@@ -380,7 +419,9 @@ def test_comparison_rejects_known_bugs_on_kernel_output(arch):
     want, _ = dense_reference(q, k, v, scale, bottom_right=True)
     _assert_rows_close(out, want, dtype, f"{arch} bottom-right {sq}x{sk}")
     for label, mutated in _mutations(q, k, v, scale, hq).items():
-        _assert_rejected(out, mutated, dtype, f"{arch} kernel vs {label}")
+        _assert_rejected(
+            out, mutated, dtype, f"{arch} {dtype} sk{sk} kernel vs {label}"
+        )
 
 
 @pytest.mark.gpu
@@ -417,25 +458,59 @@ def test_guard_check_refuses_an_array_without_guards():
 # ------------------------------------------------------- the bounds themselves ----
 
 
-def test_attention_bound_scales_its_absolute_part_with_the_values():
-    """Host only. The output is a weighted mean of V rows, so V four times
-    larger gets four times the absolute room and the same relative room."""
-    unit, large = attention_tolerance("fp16"), attention_tolerance(
-        "fp16", value_scale=4.0
+def test_attention_bound_follows_each_rows_size():
+    """Host only. Each element's room is ``atol + rtol * |ref|`` plus
+    ``row_rms_rtol`` times its row's root mean square over the head dimension,
+    so a row four times larger gets four times the relative room, a row of
+    zeros gets only ``atol``, and a non-finite element does not take the room
+    from the rest of its row."""
+    tol = attention_tolerance("fp16")
+    ref = np.array([[3.0, -4.0, 0.0, 0.0], [12.0, -16.0, 0.0, 0.0], [0.0] * 4])
+    row_rms = np.array([[2.5], [10.0], [0.0]])
+    np.testing.assert_allclose(
+        tol.bound(ref),
+        tol.atol + tol.rtol * np.abs(ref) + tol.row_rms_rtol * row_rms,
     )
-    assert large.atol == 4 * unit.atol and large.rtol == unit.rtol
+    with_nan = ref.copy()
+    with_nan[0, 2] = np.nan
+    np.testing.assert_allclose(tol.bound(with_nan)[0, :2], tol.bound(ref)[0, :2])
 
 
-@pytest.mark.parametrize(
-    "kwargs, message",
-    [
-        ({"dtype": "fp32"}, r"dtype='fp32', expected one of \('fp16', 'bf16'\)"),
-        ({"dtype": "fp16", "value_scale": 0.0}, r"value_scale=0.0, expected > 0"),
-        ({"dtype": "bf16", "value_scale": -1.0}, r"value_scale=-1.0, expected > 0"),
-    ],
-)
-def test_attention_bound_refuses_an_unknown_type_or_a_scale_not_above_zero(
-    kwargs, message
-):
-    with pytest.raises(ValueError, match=r"attention_tolerance failed - " + message):
-        attention_tolerance(**kwargs)
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+def test_attention_bound_is_sized_by_the_output_type(dtype):
+    """Host only. The relative parts are the type's epsilon and four of them
+    per row root mean square; the absolute part is 2**8 subnormal steps, which
+    is 2**-16 for fp16."""
+    tol = attention_tolerance(dtype)
+    assert tol.rtol == EPSILON[dtype]
+    assert tol.row_rms_rtol == 4 * EPSILON[dtype]
+    assert tol.atol == 2**8 * SUBNORMAL_STEP[dtype]
+    assert attention_tolerance("fp16").atol == 2.0**-16
+
+
+def test_attention_bound_refuses_an_unknown_type():
+    with pytest.raises(
+        ValueError,
+        match=r"attention_tolerance failed - dtype='fp32', expected one of "
+        r"\('fp16', 'bf16'\)",
+    ):
+        attention_tolerance("fp32")
+
+
+def test_attention_bound_refuses_a_reference_without_rows():
+    with pytest.raises(
+        ValueError,
+        match=r"AttentionTolerance.bound failed - ref.shape=\(4,\), expected the "
+        r"head dimension",
+    ):
+        attention_tolerance("bf16").bound(np.ones(4))
+
+
+@pytest.mark.parametrize("row_rms_rtol", [-1.0, float("inf")])
+def test_attention_bound_refuses_a_bad_row_part(row_rms_rtol):
+    with pytest.raises(
+        ValueError,
+        match=rf"AttentionTolerance failed - row_rms_rtol={row_rms_rtol!r}, "
+        r"expected a finite value >= 0",
+    ):
+        AttentionTolerance(atol=0.0, rtol=0.0, row_rms_rtol=row_rms_rtol)
