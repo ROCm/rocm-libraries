@@ -8800,7 +8800,11 @@ class Solution(collections.abc.Mapping):
           and asmCaps["HasNTModifier"] and not asmCaps.get("HasTHModifier", False):
         gateList = state["ProblemType"]["GateResidualDataTypeList"] or [state["ProblemType"]["DestDataType"]]
         lineBytes = isaInfoMap[isa].archCaps["CacheLineBytes"]
-        lanes = state["MatrixInstM"] if state["SourceSwap"] else state["WavefrontSize"] // state["MatrixInstM"]
+        # Same effective MFMA dimensions as ComputeStoreVgprsMFMA(Swap).
+        miT = min(state["MatrixInstM"], state["MatrixInstN"])
+        miM = state["MatrixInstM"] * state["MatrixInstBM"] if state["MatrixInstM"] == 4 else miT
+        miN = state["MatrixInstN"] * state["MatrixInstBN"] if state["MatrixInstN"] == 4 else miT
+        lanes = miM if state["SourceSwap"] else state["WavefrontSize"] // miN
         svw = state["StoreVectorWidth"] if state["_VectorStore"] else 1
         # SourceSwap lanes are VectorWidthA elements apart, so a smaller store width leaves gaps.
         full = not (state["SourceSwap"] and svw < state["VectorWidthA"])
