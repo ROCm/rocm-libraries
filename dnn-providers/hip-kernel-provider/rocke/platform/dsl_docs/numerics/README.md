@@ -38,11 +38,10 @@ Each per-type file starts with YAML front matter (`name`, `aliases`,
 `family`, `bits`, `variants`, `status`, `related`); `status` is what the tree
 implements for the type (`implemented`, with any limit after a semicolon). It
 describes the type and its conversions first, then always has a **Policy**, a
-**Tests** and a
-**How to decide** section (in that order, so `#policy`, `#tests` and
-`#how-to-decide` work in every file), with "Known differences from other
-libraries" before Tests where there are any. The dispatch table is the union of the
-`aliases` lists, so the two must agree.
+**Tests** and a **How to decide** section (in that order, so `#policy`,
+`#tests` and `#how-to-decide` work in every file), with "Known differences
+from other libraries" before Tests where there are any. The dispatch table is
+the union of the `aliases` lists, so the two must agree.
 
 ### Terms
 

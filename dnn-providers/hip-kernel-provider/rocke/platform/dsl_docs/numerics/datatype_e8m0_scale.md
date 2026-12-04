@@ -41,9 +41,9 @@ Sources: [helpers/mx_scale.py](../../python/rocke/helpers/mx_scale.py),
 `cvt_scalef32_pk_f32_fp8x4` in [core/ir.py](../../python/rocke/core/ir.py).
 
 **Why the safe code exists.** The gfx950 scaled MFMA multiplies every product
-by `2^(code_a + code_b - 254)` (raw codes) before summing. With large codes two products of
-opposite sign can each overflow, and `inf - inf` is NaN although the true sum
-is an ordinary f32. `mx_gemm` tracks the largest code a wave saw and, above
+by `2^(code_a + code_b - 254)` (raw codes) before summing. With large codes two
+products of opposite sign can each overflow, and `inf - inf` is NaN although
+the true sum is an ordinary f32. `mx_gemm` tracks the largest code a wave saw and, above
 the safe code, recomputes with `add_mx_scaled_dot`
 (`build_mx_gemm` in [instances/common/mx_gemm.py](../../python/rocke/instances/common/mx_gemm.py)).
 The bound depends on the element format's max, which for fp8 depends on the

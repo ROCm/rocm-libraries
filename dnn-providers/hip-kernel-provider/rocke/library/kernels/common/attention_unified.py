@@ -1127,10 +1127,9 @@ def _enable_softmax_mfma_interleave(
     helps there too and is being enabled by the cohort-owning PRs: d256 gfx950
     via PR #9233 (AICK-1495, 32x32 combo + interleave mode2/g4, faster than
     AOTriton at its measured shapes), sliding-window d128 via AICK-1492
-    (wide-atom windowed path, in
-    progress). This gate stays scoped to the single-batch d128 combo so it does
-    not collide with those; the lever's d256/SWA coverage lives with the kernel
-    geometry work that unlocks it.
+    (wide-atom windowed path, in progress). This gate stays scoped to the
+    single-batch d128 combo so it does not collide with those; the lever's
+    d256/SWA coverage lives with the kernel geometry work that unlocks it.
 
     ESCAPE HATCH: ``HIPDNN_GFX950_D128_SOFTMAX_INTERLEAVE=0`` (or off/no/false)
     force-DISABLES the lever, restoring the prior nw=2 / no-interleave routing.

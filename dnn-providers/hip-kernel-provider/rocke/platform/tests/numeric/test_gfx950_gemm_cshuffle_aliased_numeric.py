@@ -56,8 +56,9 @@ def _operands(dtype, rows, cols, rng):
     return stored, stored.astype(np.float64)
 
 
-# Every (tile_m, tile_n, tile_k) the flag admits for fp16 and bf16 on gfx950,
-# over tile sizes 16 to 512 and 1, 2 or 4 warps a side, once each; the dtypes,
+# The 16 (tile_m, tile_n, tile_k) shapes the flag admitted, for fp16 and bf16 on
+# gfx950, over tile sizes 16 to 512 and 1, 2 or 4 warps a side when the flag was
+# set; each case asserts that only the aliased budget admits it. The dtypes,
 # pipelines and warp tiles alternate across the cases.
 @arch_specific(
     ("gfx950",),
