@@ -100,6 +100,9 @@ class _SKWriter:
     KernelWriterAssembly TDM StreamK-offset helpers, for both DP-only (constant
     fold / early return) and non-DP-only (partial-tile) paths."""
 
+    def tileReg(self, name):
+        return name
+
     def __init__(self):
         self.labels = _StubLabels()
         self.sgprPool = _SimpleSgprPool()

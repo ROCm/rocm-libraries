@@ -112,7 +112,7 @@ class TensorDataMoverLoad(TensorDataMover):
         if tp["isM"]:
             ia = kernel["ProblemType"]["IndexAssignmentsMetadata"]
             sgprStrideName: str = f"Stride{tc}{writer.states.indexChars[ia[1]]}"
-        sgprWorkgroupName: str = f"WorkGroup{tIdx}"
+        sgprWorkgroupName: str = writer.tileReg(f"WorkGroup{tIdx}")
         vgprThreadIdName: str = "Serial"
         #TODO: temp hack
         numWaves: int = kernel["NumWaves"]
@@ -194,7 +194,7 @@ class TensorDataMoverLoad(TensorDataMover):
             mod.add(SAddCU32(sgpr(f"{sgprAddr}+1"), sgpr(tmpSgprIdx+1), sgpr(f"{sgprAddr}+1"), "+= baseAddr(hi)"))
             if kernel["ProblemType"]["Batched"]:
                 if kernel["ProblemType"]["StridedBatched"]:
-                    batchIdx = sgpr("WorkGroup2")
+                    batchIdx = sgpr(writer.tileReg("WorkGroup2"))
                     if (kernel["ProblemType"]["SupportUserArgs"]
                         and tc in ("A", "B")):
                         writer.cmpNamedArgTypeEq(
@@ -225,7 +225,7 @@ class TensorDataMoverLoad(TensorDataMover):
         tileStride: str | RegisterContainer = writer.strideRef(tc, tIdx)
         unrollSummation = [i for i in tp["ia"] if i in kernel["ProblemType"]["IndicesSummation"]]
         tdmSeparateStride: str | RegisterContainer = writer.strideRef(tc, unrollSummation[-1]) if tlu else writer.strideRef(tc, tIdx)
-        sgprWorkgroupName: str = f"WorkGroup{tIdx}"
+        sgprWorkgroupName: str = writer.tileReg(f"WorkGroup{tIdx}")
         vgprThreadIdName: str = "Serial"
         #TODO: temp hack
         numWaves: int = kernel["NumWaves"]
@@ -349,7 +349,7 @@ class TensorDataMoverLoad(TensorDataMover):
 
             if kernel["ProblemType"]["Batched"]:
                 if kernel["ProblemType"]["StridedBatched"]:
-                    batchIdx = sgpr("WorkGroup2")
+                    batchIdx = sgpr(writer.tileReg("WorkGroup2"))
                     if (kernel["ProblemType"]["SupportUserArgs"]
                         and tc in ("A", "B")):
                         writer.cmpNamedArgTypeEq(

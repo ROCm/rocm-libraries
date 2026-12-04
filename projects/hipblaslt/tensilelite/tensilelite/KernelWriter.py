@@ -289,6 +289,8 @@ class StateValues:
   # silencing above has to relax there: the next tile may be in another batch, and
   # then it runs the fill copy, which expects A to have been prefetched.
   rapInPapNextTilePrefetch: bool         = False
+  # An NGLL emitted the PAP decode leaf, so the NLL issue tests its ready bit.
+  papDecodeLeafEmitted: bool             = False
   # Diagnostic carried alongside overflowedResources == 9.
   rapStoreNeutralityMsg: str             = ""
   # (kernel body, empty module after endSummation): where the tile-close cluster
@@ -3631,7 +3633,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   ##############################################################################
   # Setup next-tile PAP loads only.
   ##############################################################################
-  def setupPrefetchAcrossPersistentLoads(self, kernel, tensorParametersA, tensorParametersB, isOptNLL=True):
+  def setupPrefetchAcrossPersistentLoads(self, kernel, tensorParametersA, tensorParametersB, isOptNLL=True, nextLoopCounter=None):
     module = Module("setupPrefetchAcrossPersistentLoads")
     module.addComment2("Begin setupPrefetchAcrossPersistentLoads")
 
@@ -3854,7 +3856,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if (kernel["enableTDMA"] and kernel["enableTDMB"] and not kernel["NoTailLoop"]
         and self.states.currentTileWork.k_start is not None):
       skipZeroIterLoads = Label(self.labels.getNameInc("PapSkipZeroIterLoads"), "")
-      module.add(SCmpEQU32(src0=sgpr(self.loopCounterName(kernel, self.states.unrollIdx)), src1=0,
+      if nextLoopCounter is None:
+        nextLoopCounter = self.loopCounterName(kernel, self.states.unrollIdx)
+      module.add(SCmpEQU32(src0=sgpr(nextLoopCounter), src1=0,
                            comment="PAP: next K range has no full DepthU iteration?"))
       module.add(SCBranchSCC1(labelName=skipZeroIterLoads.getLabelName(),
                               comment="PAP: skip loads past the next range's K extent"))
@@ -4501,6 +4505,17 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if kernel["ProblemType"]["Gradient"] and kernel["ProblemType"]["UseBias"] and (kernel["ProblemType"]["BiasSrc"] == "A" or kernel["ProblemType"]["BiasSrc"] == "B"):
         tP = tensorParametersA if kernel["ProblemType"]["BiasSrc"] == "A" else tensorParametersB
         macIterCode.add(self.exclasses.biasSumUnroll.loopSum(self, kernel, tP, u, kernel["InnerUnroll"]))
+      if isNGLL and u == 0 and remainPgr == 1 and self.isPrefetchAcrossPersistentEnabled(kernel) \
+          and self.papNgllDecodeUnsupportedReason(kernel) is None:
+        # The next tile's decode heads the first NGLL sub-iteration; the backend
+        # scheduler moves it into the WMMA stream, and the NLL's PAP issue reads its
+        # record. It stays one block in program order: its scratch registers are
+        # ones the sub-iteration's own code, generated earlier, also borrows, so it
+        # must not be interleaved into that code here.
+        leaf = self.papDecodeLeafIfItFits(kernel)
+        if leaf is not None:
+          self.states.papDecodeLeafEmitted = True
+          module.add(leaf)
       subIterCode = self._makeSubIterSchedule(kernel, tensorParametersA, tensorParametersB, localReads, \
                       u, pointerLWCode, pointerLRCode, waitCode, macIterCode, waitLWCode, syncCode, pack[packIdx], packPre[packPreIdx], \
                       module, NLLlast=NLLlast, tailloopInNll=useTailloopInNll, isNLLorNGLL=True)
