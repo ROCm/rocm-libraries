@@ -4,8 +4,10 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <iostream>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -20,6 +22,7 @@
 #include <hip_kernel_provider_common/HipDeviceUtils.hpp>
 
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
+#include <hipdnn_data_sdk/utilities/EngineOrdering.hpp>
 #include <hipdnn_plugin_sdk/EnginePluginTypeTraits.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/SdpaGraphMutators.hpp>
@@ -49,6 +52,23 @@ using namespace hip_kernel_provider::core;
 static_assert(hipdnn_plugin_sdk::HasGetEngineName<Container>::value,
               "Container::getEngineName must match the signature the plugin SDK calls");
 
+#ifdef HKP_HIP_MLOPS_SHIPPED
+/// The HIP MLOps operations on the ingestor: one engine per primary operation, each under its
+/// own name and id. Offered when this build's production root ships the HipMlops bundles
+/// (HKP_HIP_MLOPS_SHIPPED, tests/CMakeLists.txt). Literals, as the ingestor names below are.
+constexpr std::array<const char*, 9> HIP_MLOPS_INGESTOR_ENGINE_NAMES = {
+    "hipkernel:ResampleFwd",
+    "hipkernel:ResampleBwd",
+    "hipkernel:LayernormFwd",
+    "hipkernel:LayernormBwd",
+    "hipkernel:RmsNormFwd",
+    "hipkernel:RmsNormBwd",
+    "hipkernel:BatchnormInference",
+    "hipkernel:BatchnormTraining",
+    "hipkernel:BatchnormBackward",
+};
+#endif
+
 /// Engines this build configuration exposes: every compiled-in native engine, plus every
 /// shipped descriptor set. Spelled out here rather than read from the provider inventory,
 /// so an engine that disappears from that inventory fails these tests.
@@ -58,16 +78,13 @@ static_assert(hipdnn_plugin_sdk::HasGetEngineName<Container>::value,
 ///
 /// The ingestor names are literals where the others are shared constants, and must stay
 /// that way. The others are declared in C++ and read here from the same constant as
-/// production, so a rename moves both sides together and goes undetected. These two are
+/// production, so a rename moves both sides together and goes undetected. These are
 /// declared in descriptor JSON, so restating them here is an independent check.
 static std::vector<std::string> expectedEngineNames()
 {
     std::vector<std::string> names;
 #ifdef HIPDNN_ENGINE_ASM_SDPA
     names.emplace_back(hipdnn_data_sdk::utilities::ASM_SDPA_ENGINE_NAME);
-#endif
-#ifdef HIPDNN_ENGINE_HIP_MLOPS
-    names.emplace_back(hipdnn_data_sdk::utilities::HIP_MLOPS_ENGINE_NAME);
 #endif
 #ifdef HIPDNN_ENGINE_HIP_FLASH2
     names.emplace_back(hipdnn_data_sdk::utilities::HIP_FLASH2_ENGINE_NAME);
@@ -76,12 +93,18 @@ static std::vector<std::string> expectedEngineNames()
     names.emplace_back("hipkernel:ConvFwd");
     names.emplace_back("hipkernel:Pointwise");
 #endif
+#ifdef HKP_HIP_MLOPS_SHIPPED
+    names.insert(names.end(),
+                 HIP_MLOPS_INGESTOR_ENGINE_NAMES.begin(),
+                 HIP_MLOPS_INGESTOR_ENGINE_NAMES.end());
+#endif
     return names;
 }
 
 /// Upper bound for the fixed-size buffers below. Raise it when a configuration exposes
-/// more engines than this. FlyDSL alone adds one engine per kernel family.
-constexpr uint32_t MAX_EXPECTED_ENGINES = 32;
+/// more engines than this. FlyDSL alone adds one engine per kernel family, and the HIP MLOps
+/// operations on the ingestor nine.
+constexpr uint32_t MAX_EXPECTED_ENGINES = 48;
 
 TEST(TestContainer, ConstructsSuccessfully)
 {
@@ -92,7 +115,7 @@ TEST(TestContainer, CopyEngineIdsAdvertisesEveryExpectedEngine)
 {
     std::array<int64_t, MAX_EXPECTED_ENGINES> engineIds = {};
     uint32_t numEngines = 0;
-    auto totalEngines
+    const auto totalEngines
         = Container::copyEngineIds(engineIds.data(), MAX_EXPECTED_ENGINES, numEngines);
 
     ASSERT_LE(totalEngines, MAX_EXPECTED_ENGINES) << "raise MAX_EXPECTED_ENGINES";
@@ -125,24 +148,53 @@ TEST(TestContainer, CopyEngineIdsReportsTheSameCountWithAndWithoutABuffer)
     EXPECT_EQ(copiedEngines, std::min(totalFromCount, MAX_EXPECTED_ENGINES));
 }
 
-TEST(TestContainer, CopyEngineIdsWithBufferContainsHipMlopsEngineId)
+// HIP_MLOPS_ENGINE's name and id stay registered (EngineNames.hpp; ids are never reused), but
+// the hand-written engine was removed (ALMIOPEN-3078) and no engine is offered under its id.
+TEST(TestContainer, OffersNoEngineUnderTheRetiredHipMlopsEngineId)
 {
-#ifndef HIPDNN_ENGINE_HIP_MLOPS
-    GTEST_SKIP();
+    std::array<int64_t, MAX_EXPECTED_ENGINES> engineIds = {};
+    uint32_t numEngines = 0;
+    const auto totalEngines
+        = Container::copyEngineIds(engineIds.data(), MAX_EXPECTED_ENGINES, numEngines);
+    ASSERT_LE(totalEngines, MAX_EXPECTED_ENGINES) << "raise MAX_EXPECTED_ENGINES";
+
+    const auto last = engineIds.begin() + static_cast<std::ptrdiff_t>(numEngines);
+    EXPECT_EQ(std::find(engineIds.begin(), last, hipdnn_data_sdk::utilities::HIP_MLOPS_ENGINE_ID),
+              last)
+        << "an engine is advertised under the retired HIP_MLOPS_ENGINE id";
+
+    const char* advertised = nullptr;
+    EXPECT_EQ(
+        Container::getEngineName(hipdnn_data_sdk::utilities::HIP_MLOPS_ENGINE_ID, &advertised),
+        HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
+}
+
+// The HIP MLOps operations are served by the ingestor's engines, each offered under its own
+// name and id.
+TEST(TestContainer, OffersEachHipMlopsEngineUnderItsOwnId)
+{
+#ifndef HKP_HIP_MLOPS_SHIPPED
+    GTEST_SKIP() << "this build's production descriptor root ships no HipMlops bundle, so no "
+                    "HIP MLOps engine is offered";
 #else
     std::array<int64_t, MAX_EXPECTED_ENGINES> engineIds = {};
     uint32_t numEngines = 0;
-    auto totalEngines
+    const auto totalEngines
         = Container::copyEngineIds(engineIds.data(), MAX_EXPECTED_ENGINES, numEngines);
+    ASSERT_LE(totalEngines, MAX_EXPECTED_ENGINES) << "raise MAX_EXPECTED_ENGINES";
 
-    EXPECT_EQ(numEngines, totalEngines);
-
-    bool containsHipMlopsEngine = false;
-    for(const int64_t engine : engineIds)
+    const auto last = engineIds.begin() + static_cast<std::ptrdiff_t>(numEngines);
+    for(const auto* name : HIP_MLOPS_INGESTOR_ENGINE_NAMES)
     {
-        containsHipMlopsEngine |= (engine == hipdnn_data_sdk::utilities::HIP_MLOPS_ENGINE_ID);
+        const auto engineId = hipdnn_data_sdk::utilities::engineNameToId(name);
+        EXPECT_NE(std::find(engineIds.begin(), last, engineId), last)
+            << "engine '" << name << "' is not advertised";
+
+        const char* advertised = nullptr;
+        ASSERT_EQ(Container::getEngineName(engineId, &advertised), HIPDNN_PLUGIN_STATUS_SUCCESS)
+            << name;
+        EXPECT_EQ(std::string(advertised), name);
     }
-    EXPECT_EQ(containsHipMlopsEngine, true);
 #endif
 }
 
@@ -223,12 +275,25 @@ TEST(TestContainer, EachDiscoveredSetsSharedStateIsItsOwnAndIsHandedOutUnchanged
     const auto& sets = discoverDescriptorSets();
     ASSERT_FALSE(sets.empty());
 
-    // The schema id is what a state exposes of the set it was built from, so a slot
-    // serving another set's state shows up only between sets whose schemas differ.
-    std::set<hipdnn_plugin_sdk::ingestor::DescriptorId> schemaIds;
+    // The schema ids are what a state exposes of the set it was built from (one per kernel
+    // slot of a slotted engine), so a slot serving another set's state shows up only
+    // between sets whose schemas differ.
+    const auto schemaIdsOfSet = [](const hipdnn_plugin_sdk::ingestor::DescriptorSet& set) {
+        std::vector<hipdnn_plugin_sdk::ingestor::DescriptorId> ids;
+        if(set.slots.empty())
+        {
+            ids.push_back(set.schema.id);
+        }
+        for(const auto& slot : set.slots)
+        {
+            ids.push_back(slot.schema.id);
+        }
+        return ids;
+    };
+    std::set<std::vector<hipdnn_plugin_sdk::ingestor::DescriptorId>> schemaIds;
     for(const auto& set : sets)
     {
-        schemaIds.insert(set.schema.id);
+        schemaIds.insert(schemaIdsOfSet(set));
     }
     ASSERT_GE(schemaIds.size(), 2U)
         << "every discovered set shares one metadata schema, so a mispaired slot is invisible";
@@ -238,7 +303,13 @@ TEST(TestContainer, EachDiscoveredSetsSharedStateIsItsOwnAndIsHandedOutUnchanged
         const auto state = discoveredSharedState(set.engine.id);
         ASSERT_NE(state.get(), nullptr)
             << "no shared state for descriptor set '" << set.engine.name << "'";
-        EXPECT_EQ(state->slots().front().schema.id, set.schema.id)
+        std::vector<hipdnn_plugin_sdk::ingestor::DescriptorId> stateIds;
+        stateIds.reserve(state->slots().size());
+        for(const auto& slot : state->slots())
+        {
+            stateIds.push_back(slot.schema.id);
+        }
+        EXPECT_EQ(stateIds, schemaIdsOfSet(set))
             << "the id of '" << set.engine.name << "' serves the state of another set";
         // Shared, not rebuilt or handed out once: a second lookup is the same object.
         EXPECT_EQ(discoveredSharedState(set.engine.id).get(), state.get())
@@ -419,10 +490,14 @@ TEST(TestContainer, GetEngineNameRejectsANullNameArgument)
               HIPDNN_PLUGIN_STATUS_BAD_PARAM);
 }
 
-// The provider's schema guard's opt-in list (GraphSchema.hpp): the built-in engines claim graph
-// schema 1.4.0 (each of them gates ragged tensors, declared alignments and offset multipliers),
-// and the six FlyDSL SDPA engines claim 1.4.0 too, the SDK's newest (their UEDs' sdk_version,
-// their matchers reviewed against every field up to it). The gfx950 rocKE conv dgrad engine
+// The provider's schema guard's opt-in list (GraphSchema.hpp): the HIP Flash2 engine claims
+// graph schema 1.4.0 (it gates ragged tensors, declared alignments and offset multipliers), and
+// so do the nine HIP MLOps engines on the ingestor (their UEDs' sdk_version; their graph matches
+// gate the same fields), and the ASM SDPA engine and the six FlyDSL SDPA forward engines claim
+// 1.6.0 (their forward matchers also gate cu_seq_len). The two FlyDSL SDPA backward engines
+// declare 1.7.0 in their UEDs for the backward extensions. The RDNA WMMA prefill engine
+// declares 1.4.0; its matcher gates paged K/V, ragged Q / O and their offset multipliers,
+// and every declared alignment. The gfx950 rocKE conv dgrad engine
 // claims 1.3.0: its graph matcher gates alignment (multiples of 16 bytes) and declines ragged
 // tensors. Every other engine stays at or below the 1.2.0 baseline, so ragged, aligned and
 // multiplier graphs never reach it. Opting an engine in is an edit here, reviewed with that
@@ -431,17 +506,28 @@ TEST(TestContainer, PinsEveryEnginesDeclaredGraphSchema)
 {
     const std::map<std::string, std::string> optedIn{
         {"hipkernel:Gfx950ConvDgradAot", "1.3.0"},
-        {std::string(hipdnn_data_sdk::utilities::ASM_SDPA_ENGINE_NAME), "1.4.0"},
-        {std::string(hipdnn_data_sdk::utilities::HIP_MLOPS_ENGINE_NAME), "1.4.0"},
+        {"hipkernel:Gfx1151WmmaAttention", "1.4.0"},
+        {std::string(hipdnn_data_sdk::utilities::ASM_SDPA_ENGINE_NAME), "1.6.0"},
+        {"hipkernel:ResampleFwd", "1.4.0"},
+        {"hipkernel:ResampleBwd", "1.4.0"},
+        {"hipkernel:LayernormFwd", "1.4.0"},
+        {"hipkernel:LayernormBwd", "1.4.0"},
+        {"hipkernel:RmsNormFwd", "1.4.0"},
+        {"hipkernel:RmsNormBwd", "1.4.0"},
+        {"hipkernel:BatchnormInference", "1.4.0"},
+        {"hipkernel:BatchnormTraining", "1.4.0"},
+        {"hipkernel:BatchnormBackward", "1.4.0"},
         {std::string(hipdnn_data_sdk::utilities::HIP_FLASH2_ENGINE_NAME), "1.4.0"},
-        {"hipkernel:flydsl_sdpa_rdna", "1.4.0"},
-        {"hipkernel:flydsl_sdpa_rdna_decode", "1.4.0"},
-        {"hipkernel:flydsl_sdpa_aiw", "1.4.0"},
-        {"hipkernel:flydsl_sdpa_cdna", "1.4.0"},
-        {"hipkernel:flydsl_sdpa_cdna_dualwave", "1.4.0"},
-        {"hipkernel:flydsl_sdpa_cdna_decode", "1.4.0"}};
+        {"hipkernel:flydsl_sdpa_rdna", "1.6.0"},
+        {"hipkernel:flydsl_sdpa_rdna_decode", "1.6.0"},
+        {"hipkernel:flydsl_sdpa_aiw", "1.6.0"},
+        {"hipkernel:flydsl_sdpa_cdna", "1.6.0"},
+        {"hipkernel:flydsl_sdpa_cdna_dualwave", "1.6.0"},
+        {"hipkernel:flydsl_sdpa_cdna_decode", "1.6.0"},
+        {"hipkernel:flydsl_sdpa_bwd_merged", "1.7.0"},
+        {"hipkernel:flydsl_sdpa_bwd_split", "1.7.0"}};
     Container container;
-    auto& manager = container.getEngineManager();
+    const auto& manager = container.getEngineManager();
     const auto baseline = providerBaselineGraphSchema();
     for(const auto engineId : manager.getAllEngineIds())
     {
@@ -466,7 +552,7 @@ TEST(TestContainer, PinsEveryEnginesDeclaredGraphSchema)
 TEST(TestContainer, GetEngineManagerReturnsValidReference)
 {
     Container container;
-    auto& engineManager = container.getEngineManager();
+    const auto& engineManager = container.getEngineManager();
 
     (void)engineManager;
 }
@@ -477,7 +563,7 @@ TEST(TestContainer, GetApplicableEngineIdsSdpaGraph)
     using namespace hipdnn_flatbuffers_sdk::data_objects;
 
     Handle handle;
-    auto deviceString = hip_kernel_provider_common::getDeviceString(handle.getStream());
+    const auto deviceString = hip_kernel_provider_common::getDeviceString(handle.getStream());
     if(deviceString != "gfx90a" && deviceString != "gfx942" && deviceString != "gfx950")
     {
         GTEST_SKIP();
@@ -486,7 +572,7 @@ TEST(TestContainer, GetApplicableEngineIdsSdpaGraph)
     auto& engineManager = container.getEngineManager();
 
     const std::vector<int64_t> dims{4, 8, 256, 128};
-    auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
+    const auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
     auto graph = hipdnn_test_sdk::utilities::createValidSdpaFwdGraph(dims,
                                                                      strides,
                                                                      dims,
@@ -499,7 +585,7 @@ TEST(TestContainer, GetApplicableEngineIdsSdpaGraph)
                                                                      DataType::FLOAT);
     auto graphBuffer = graph.Release();
 
-    auto graphWrapper = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto graphWrapper = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuffer.data(), graphBuffer.size());
 
     auto applicableEngines = engineManager.getApplicableEngineIds(handle, graphWrapper);
@@ -510,6 +596,7 @@ TEST(TestContainer, GetApplicableEngineIdsSdpaGraph)
     };
 
     // The engines that serve this graph on gfx90a, gfx942 and gfx950, and no others.
+    // NOLINTNEXTLINE(misc-const-correctness)
     size_t expected = 0;
 #ifdef HIPDNN_ENGINE_ASM_SDPA
     // The assembly kernels are built for gfx942 and gfx950 only.
@@ -570,7 +657,7 @@ TEST(TestContainer, GetApplicableEngineIdsPointwiseAddGraph)
 TEST(TestContainer, GetAllEngineIds)
 {
     Container container;
-    auto& engineManager = container.getEngineManager();
+    const auto& engineManager = container.getEngineManager();
 
     auto allEngines = engineManager.getAllEngineIds();
 
@@ -586,7 +673,7 @@ TEST(TestContainer, GetAllEngineIds)
 }
 
 #if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENGINE_FLYDSL)
-// The provider at engine plugin API 1.4.0 with its schema guard (core/GraphSchema.hpp): a packed
+// The provider at engine plugin API 1.6.0 with its schema guard (core/GraphSchema.hpp): a packed
 // (THD) SDPA graph, schema 1.4.0 through its ragged offset multipliers, reaches the FlyDSL SDPA
 // engines, which opted in, and no other engine claims it.
 TEST(TestContainer, RoutesAPackedSdpaGraphOnlyToTheFlydslEngines)
@@ -634,7 +721,7 @@ TEST(TestContainer, RoutesARaggedSdpaGraphToTheAsmEngine)
     }
     const std::vector<int64_t> dims{4, 8, 256, 128};
     const auto strides = hipdnn_data_sdk::utilities::generateStrides(dims, {3, 1, 2, 0});
-    auto ragged = hipdnn_test_sdk::utilities::sdpa::withRaggedTensors(
+    const auto ragged = hipdnn_test_sdk::utilities::sdpa::withRaggedTensors(
         hipdnn_test_sdk::utilities::createValidSdpaFwdGraph(
             dims,
             strides,
@@ -656,5 +743,144 @@ TEST(TestContainer, RoutesARaggedSdpaGraphToTheAsmEngine)
     const auto ids = manager.getApplicableEngineIds(handle, raggedGraph);
     EXPECT_NE(std::find(ids.begin(), ids.end(), asm_sdpa_engine::AsmSdpaEngine::staticId()),
               ids.end());
+}
+
+// With the default static ordering the ASM engine ranks above every other engine that
+// serves SDPA forward (EngineOrdering.hpp), so it runs every graph it accepts. These are
+// the forward classes it serves through causal masks, stats and group-mode lengths, several
+// of which no other engine serves; each must rank ASM first. An output the kernels cannot
+// address must leave ASM out of the list, so the graph falls to another engine or to none.
+TEST(TestContainer, RanksTheAsmEngineFirstForTheSdpaForwardGraphsItServes)
+{
+    SKIP_IF_NO_DEVICES();
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+    namespace sdpa = hipdnn_test_sdk::utilities::sdpa;
+
+    Handle handle;
+    const auto deviceString = hip_kernel_provider_common::getDeviceString(handle.getStream());
+    if(deviceString != "gfx942" && deviceString != "gfx950")
+    {
+        GTEST_SKIP() << "the ASM forward kernels ship for gfx942 and gfx950 only";
+    }
+
+    const std::vector<int64_t> dims{4, 8, 256, 128};
+    const auto strides = hipdnn_data_sdk::utilities::generateStrides(dims, {3, 1, 2, 0});
+    // A bf16 head-dim-128 [B, S, H, D] graph.
+    const auto bshdGraph = [&](bool withStats,
+                               bool causalMask,
+                               bool paddingMask = false,
+                               hipdnn_test_sdk::utilities::CuSeqLenSides cuSeqLenSides
+                               = hipdnn_test_sdk::utilities::CuSeqLenSides::NONE) {
+        return hipdnn_test_sdk::utilities::createValidSdpaFwdGraph(dims,
+                                                                   strides,
+                                                                   dims,
+                                                                   strides,
+                                                                   dims,
+                                                                   strides,
+                                                                   dims,
+                                                                   strides,
+                                                                   DataType::BFLOAT16,
+                                                                   DataType::FLOAT,
+                                                                   /*withAttnMask=*/false,
+                                                                   /*withScale=*/false,
+                                                                   withStats,
+                                                                   /*alibiMask=*/false,
+                                                                   paddingMask,
+                                                                   causalMask,
+                                                                   /*overrideShapeEnabled=*/false,
+                                                                   DataType::UNSET,
+                                                                   cuSeqLenSides);
+    };
+    const auto mutate
+        = [](flatbuffers::FlatBufferBuilder&& builder, const std::function<void(GraphT&)>& change) {
+              const auto graph = UnPackGraph(builder.GetBufferPointer());
+              change(*graph);
+              flatbuffers::FlatBufferBuilder mutated;
+              mutated.Finish(CreateGraph(mutated, graph.get()));
+              return mutated;
+          };
+    const auto tensorNamed = [](GraphT& graph, const std::string& name) -> TensorAttributesT& {
+        for(const auto& tensor : graph.tensors)
+        {
+            if(tensor->name == name)
+            {
+                return *tensor;
+            }
+        }
+        throw std::runtime_error("No tensor named " + name);
+    };
+    const auto group = [&](flatbuffers::FlatBufferBuilder&& builder) {
+        return sdpa::withRaggedTensors(std::move(builder), {"q", "k", "v", "o"});
+    };
+
+    struct Case
+    {
+        std::string name;
+        flatbuffers::FlatBufferBuilder graph;
+        bool asmServes;
+    };
+    std::vector<Case> cases;
+    // Top-left causal with K and V on the Q/O offset table, so both sides share their lengths.
+    cases.push_back({"group top-left causal, one offset table",
+                     mutate(group(bshdGraph(false, true)),
+                            [&](GraphT& graph) {
+                                const auto qoOffsetUid
+                                    = tensorNamed(graph, "q").ragged_offset_tensor_uid;
+                                tensorNamed(graph, "k").ragged_offset_tensor_uid = qoOffsetUid;
+                                tensorNamed(graph, "v").ragged_offset_tensor_uid = qoOffsetUid;
+                            }),
+                     true});
+    // AITER's [H, total_q] LSE, ragged on the Q/O offset table.
+    const auto withGroupStats = [&](GraphT& graph) {
+        auto& stats = tensorNamed(graph, "stats");
+        stats.strides = {dims[2], dims[0] * dims[2], 1, 1};
+        stats.ragged_offset_tensor_uid = tensorNamed(graph, "q").ragged_offset_tensor_uid;
+        stats.ragged_offset_multiplier = 1;
+    };
+    cases.push_back({"group stats", mutate(group(bshdGraph(true, false)), withGroupStats), true});
+    cases.push_back(
+        {"group cu_seq_len with padding_mask",
+         group(bshdGraph(false, false, true, hipdnn_test_sdk::utilities::CuSeqLenSides::BOTH)),
+         true});
+    // The batch-mode causal rows ship for gfx942 only.
+    if(deviceString == "gfx942")
+    {
+        cases.push_back({"batch top-left causal at S_q == S_kv", bshdGraph(false, true), true});
+        cases.push_back({"batch causal with stats", bshdGraph(true, true), true});
+    }
+    // Outputs whose slices overlap: batch mode with the O batch stride equal to its head
+    // stride, and group mode with an O head stride of 0.
+    cases.push_back({"batch O batch stride equal to its head stride",
+                     mutate(bshdGraph(false, false),
+                            [&](GraphT& graph) {
+                                auto& o = tensorNamed(graph, "o");
+                                o.strides[0] = o.strides[1];
+                            }),
+                     false});
+    cases.push_back({"group O head stride 0",
+                     mutate(group(bshdGraph(false, false)),
+                            [&](GraphT& graph) { tensorNamed(graph, "o").strides[1] = 0; }),
+                     false});
+
+    Container container;
+    auto& manager = container.getEngineManager();
+    const auto asmId = asm_sdpa_engine::AsmSdpaEngine::staticId();
+    for(const auto& testCase : cases)
+    {
+        SCOPED_TRACE(testCase.name);
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+            testCase.graph.GetBufferPointer(), testCase.graph.GetSize());
+        auto ids = manager.getApplicableEngineIds(handle, graph);
+        hipdnn_data_sdk::utilities::sortEngineIds(ids);
+        if(testCase.asmServes)
+        {
+            ASSERT_FALSE(ids.empty());
+            EXPECT_EQ(ids.front(), asmId);
+        }
+        else
+        {
+            EXPECT_EQ(std::find(ids.begin(), ids.end(), asmId), ids.end());
+        }
+    }
 }
 #endif
