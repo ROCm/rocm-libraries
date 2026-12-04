@@ -100,9 +100,10 @@ from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmGroupPartne
                                 tdmMemberIsLive, tdmPairOnEveryWave, tdmRidesEveryWave, \
                                 tdmStashedMembers, tdmWaveComponents, tdmWaveGuard, \
                                 tdmWavePartition, tdmWaveRangeText, tdmWaveResident
-from .Components.TDMStoreInst import storeRemapVectorWidth, tdmStoreBlocks, tdmStorePersistentFlush, tdmStoreSinglePath
+from .Components.TDMStoreInst import storeRemapVectorWidth, storesWorkspace, tdmStoreBlocks, tdmStorePersistentFlush, \
+  tdmStoreSinglePath, tdmStoreWorkspaceFits
 from .SolutionStructs import isPackedIndex
-from .AsmStoreState import StoreState, VectorDataTypes
+from .AsmStoreState import StoreState, VectorDataTypes, batchSgprCounts, storeSgprUsage
 from .Activation import ActivationType
 from .CustomKernels import isCustomKernelConfig, getCustomKernelFilepath, getCustomKernelSource, supportsUserSgprKernargPreload
 from .Common import roundUp, log2, ceilDivide, choose_multiplier, wmmaV3InputVgprLayout, clusterEnabled, isPow2, persistentSpatialCluster, plsinBlockSchedTile
@@ -19947,7 +19948,7 @@ class KernelWriterAssembly(KernelWriter):
                           activationSetPCStruct, activationEnumStrList, actPCMaxTempSgpr,
                           isInsertActFunctionCallAddrCalc, toActModuleList, writeLabels, endLabel,
                           vectorDataTypes, factorDims, globalWriteMode, hasMultipleGlobalWriteModes,
-                          emitGateResidual):
+                          emitGateResidual, workspaceFits=True):
     betaModules = Module("Betas")
     # Base deferral condition — per-factorDim bias check is applied below.
     # ScaleAlphaVec has similar LDS barriers that block deferral unconditionally.
@@ -19965,8 +19966,8 @@ class KernelWriterAssembly(KernelWriter):
          and (kernel["GlobalSplitU"] > 1 or kernel["GlobalSplitU"] == -1):
         continue
       betaModule = Module("Beta_%u"%betaIdx)
-      tdmVectorWidths = tdmStoreBlocks(kernel, edge, atomic, vectorWidths)
-      tdmNonEdge = edge and bool(tdmStoreBlocks(kernel, False, atomic, vectorWidths))
+      tdmVectorWidths = tdmStoreBlocks(kernel, edge, atomic, vectorWidths, workspaceFits)
+      tdmNonEdge = edge and bool(tdmStoreBlocks(kernel, False, atomic, vectorWidths, workspaceFits))
       if globalWriteMode == "MBSKBuffer":
         # The buffer_store copy of the reduced tile, for a GSU at which each wave reduces on its own.
         tdmVectorWidths, tdmNonEdge = [], False
@@ -22092,8 +22093,17 @@ class KernelWriterAssembly(KernelWriter):
                  or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"))
         emittedGateModes = (True, False) if gateAppliesToFinalD else (False,)
         gateTrees = {}
-        # The buffer_store copy of the reduced tile keeps its cascade.
-        singlePath = globalWriteMode != "MBSKBuffer" and tdmStoreSinglePath(kernel, edge, atomic)
+        # The buffer_store copy of the reduced tile keeps its cascade. A workspace store goes through the TDM block only
+        # where the registers that block takes fit here, and keeps buffer_store otherwise. The block is one store without
+        # edge masks, whose batch holds its SGPRs through the flush: at most those of a batch of every element.
+        workspaceFits = True
+        if kernel.get("_TDMStoreWorkspace", False) and storesWorkspace(kernel, atomic):
+          tempSgprs, maskSgprs, elementMaskSgprs = batchSgprCounts(self, kernel, storeSgprUsage(kernel, False, atomic))
+          batchSgprs = tempSgprs + maskSgprs + elementMaskSgprs * len(elements[0])
+          if activationLabelList and isInsertActFunctionCallAddrCalc and actPCMaxTempSgpr:
+            batchSgprs = max(batchSgprs, actPCMaxTempSgpr)
+          workspaceFits = tdmStoreWorkspaceFits(self, batchSgprs, ((1, 1),))
+        singlePath = globalWriteMode != "MBSKBuffer" and tdmStoreSinglePath(kernel, edge, atomic, workspaceFits)
         modeVectorWidths, modeElements = (vectorWidths[:1], elements[:1]) if singlePath else (vectorWidths, elements)
 
         for emitGateResidual in emittedGateModes:
@@ -22105,7 +22115,7 @@ class KernelWriterAssembly(KernelWriter):
               isInsertActFunctionCallAddrCalc, toActModuleList, gateLabels,
               endLabel, vectorDataTypes, factorDims, globalWriteMode,
               hasMultipleGlobalWriteModes,
-              emitGateResidual=emitGateResidual)
+              emitGateResidual=emitGateResidual, workspaceFits=workspaceFits)
 
           betaBranchCheckModule = self.checkBetaBranchExceeds(
               kernel, modeBetas, betaModules, gateLabels, globalWriteMode)
