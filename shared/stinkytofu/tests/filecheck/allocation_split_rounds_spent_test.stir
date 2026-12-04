@@ -1,0 +1,39 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --LiftAsmRegistersToSSAPass=classes=v --RegisterAllocationPass=allocator=greedy-compact,classes=v,unbankable=allocate,pinReg=v0:253,split=all,splitRounds=1,apply,report --remarks --print-output 2>&1
+#
+# splitRounds=1: once the one round is spent, a split the last refusal plans
+# again is one that round made, not one no round was left for.
+#
+# The kernel of allocation_split_repeat_test.stir. Round 1 makes a local split
+# of v254; the colouring after it refuses the same block and plans the same
+# split. No round is left, so the copy is removed and the program is the one
+# the pass was handed.
+#
+# CHECK: split: tried 1 round(s) and 1 copy, then no round coloured it; the copies are removed
+# CHECK: split in round 1: {{%[0-9]+}} (1 unit, capped at v255): local split of v254 in ^entry, 1 copy, cost 1; undone, since no round coloured the function
+# CHECK-NEXT: did not split {{%[0-9]+}} (1 unit, capped at v255): local split of v254 in ^entry, 1 copy, cost 1; round 1 made the same split
+# CHECK-LABEL: ^entry:
+# CHECK-NEXT: v254 = "st.v_mov_b32"(0)
+# CHECK-NEXT: v300 = "st.v_mov_b32"(0)
+# CHECK-NEXT: v[768:775] = "st.v_wmma_scale_f32_16x16x128_f8f6f4"(v[0:15], v[16:31], 0, v254, v254)
+st.func @allocation_split_rounds_spent() {
+^entry:
+  v254 = "st.v_mov_b32"(0)
+  v300 = "st.v_mov_b32"(0)
+  v[768:775] = "st.v_wmma_scale_f32_16x16x128_f8f6f4"(v[0:15], v[16:31], 0, v254, v254) { mod.matrix_fmt = { fmtA = "MATRIX_FMT_FP8", fmtB = "MATRIX_FMT_FP8" } }
+  v[776:783] = "st.v_wmma_scale_f32_16x16x128_f8f6f4"(v[0:15], v[16:31], 0, v254, v254) { mod.matrix_fmt = { fmtA = "MATRIX_FMT_FP8", fmtB = "MATRIX_FMT_FP8" } }
+  v[784:791] = "st.v_wmma_scale_f32_16x16x128_f8f6f4"(v[0:15], v[16:31], 0, v254, v254) { mod.matrix_fmt = { fmtA = "MATRIX_FMT_FP8", fmtB = "MATRIX_FMT_FP8" } }
+  v[792:799] = "st.v_wmma_scale_f32_16x16x128_f8f6f4"(v[0:15], v[16:31], 0, v254, v300) { mod.matrix_fmt = { fmtA = "MATRIX_FMT_FP8", fmtB = "MATRIX_FMT_FP8" } }
+  v254 = "st.v_mov_b32"(0)
+  v[800:807] = "st.v_wmma_scale_f32_16x16x128_f8f6f4"(v[0:15], v[16:31], 0, v255, v255) { mod.matrix_fmt = { fmtA = "MATRIX_FMT_FP8", fmtB = "MATRIX_FMT_FP8" } }
+  v[808:815] = "st.v_wmma_scale_f32_16x16x128_f8f6f4"(v[0:15], v[16:31], 0, v255, v255) { mod.matrix_fmt = { fmtA = "MATRIX_FMT_FP8", fmtB = "MATRIX_FMT_FP8" } }
+  "st.s_branch"("loop")
+  Successors: ^loop
+^loop:
+  v300 = "st.v_mov_b32"(0)
+  v[816:823] = "st.v_wmma_scale_f32_16x16x128_f8f6f4"(v[0:15], v[16:31], 0, v254, v300) { mod.matrix_fmt = { fmtA = "MATRIX_FMT_FP8", fmtB = "MATRIX_FMT_FP8" } }
+  v254 = "st.v_mov_b32"(0)
+  "st.s_cbranch_scc1"("loop", SCC0)
+  Successors: ^loop, ^exit
+^exit:
+  "st.s_endpgm"()
+}

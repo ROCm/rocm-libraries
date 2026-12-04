@@ -15,6 +15,7 @@
 #include "stinkytofu/analysis/controlflow/Dominance.hpp"
 #include "stinkytofu/core/Function.hpp"
 #include "stinkytofu/core/PassManager.hpp"
+#include "stinkytofu/ir/asm/StinkyAsmDirectives.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
 #include "stinkytofu/ir/asm/StinkyRegister.hpp"
@@ -239,6 +240,32 @@ class LiveRangeSplitTest : public ::testing::Test {
         buildTieAcrossTheEdge(entry, loop, load, readFirst);
         readLane(exit, 6, 2);
         return exit;
+    }
+
+    /// buildLoopAfterEntry, with the read after the loop naming its v2 as
+    /// vgprStale, which a .set says is v7: the symbol sync warns about it
+    /// whatever the report asks for.
+    void buildLoopWithAStaleName() {
+        BasicBlock* entry = block("entry");
+        BasicBlock* loop = block("loop");
+        BasicBlock* exit = block("exit");
+        func->addEdge(entry, loop);
+        func->addEdge(loop, loop);
+        func->addEdge(loop, exit);
+        auto* set = IRBase::createIR<AsmDirective>();
+        set->kind = AsmDirectiveKind::SET;
+        set->name = ".set";
+        set->symbol = "vgprStale";
+        set->value = "7";
+        entry->appendIR(set);
+        buildTieAcrossTheEdge(entry, loop);
+        AsmIRBuilder atExit(*exit, kRaTestArch);
+        StinkyInstruction* read =
+            atExit.create(getMCIDByUOp(GFX::v_readfirstlane_b32, kRaTestArch));
+        read->addDestReg(StinkyRegister("s", 6, 1));
+        StinkyRegister stale("v", 2, 1);
+        stale.setSymbolicName("vgprStale");
+        read->addSrcReg(stale);
     }
 
     /// The same tie for a pair, in four registers with pairs on even bases. The
@@ -1290,6 +1317,59 @@ TEST_F(LiveRangeSplitTest, AMergeSplitColoursTheTie) {
     EXPECT_FALSE(hasSplitCopies(*func));
 }
 
+TEST_F(LiveRangeSplitTest, TheSplitLinesAreOnlyInAReportThatWasAskedFor) {
+    // The symbol sync warns whatever the options ask; the split lines are part
+    // of the report, so without one they are not given.
+    ScopedArchRules rules(fileOf(2));
+    buildLoopWithAStaleName();
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    CompactingGreedyAllocator allocator;
+    std::string report;
+    const Expected<AllocationResult> result =
+        allocateRegisters(*func, allocator, splitting(), &report);
+    ASSERT_TRUE(result.hasValue()) << result.getError();
+    EXPECT_TRUE(contains(report, "symbol sync: 1 operand(s)")) << report;
+    EXPECT_FALSE(contains(report, "split[")) << report;
+}
+
+TEST_F(LiveRangeSplitTest, TheSplitLinesComeBeforeTheSymbolSyncWarnings) {
+    ScopedArchRules rules(fileOf(2));
+    buildLoopWithAStaleName();
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    CompactingGreedyAllocator allocator;
+    RegisterAllocationOptions options = splitting();
+    options.report = true;
+    std::string report;
+    const Expected<AllocationResult> result = allocateRegisters(*func, allocator, options, &report);
+    ASSERT_TRUE(result.hasValue()) << result.getError();
+    const size_t split = report.find("\nsplit[rounds=1 copies=1 kept=1 merge=1]");
+    const size_t sync = report.find("\nsymbol sync: 1 operand(s)");
+    ASSERT_NE(split, std::string::npos) << report;
+    ASSERT_NE(sync, std::string::npos) << report;
+    EXPECT_LT(split, sync) << report;
+}
+
+TEST_F(LiveRangeSplitTest, NoRoundUnderSplitRoundsZeroSaysSo) {
+    // Only the API can ask for no round, and the refusal says that is why
+    // nothing was split.
+    ScopedArchRules rules(fileOf(2));
+    buildLoopAfterEntry();
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    CompactingGreedyAllocator allocator;
+    const Expected<AllocationResult> plain =
+        allocateRegisters(*func, allocator, splitting(RegisterAllocationOptions::Split::Off));
+    ASSERT_TRUE(plain.hasError());
+    RegisterAllocationOptions none = splitting();
+    none.splitRounds = 0;
+    const Expected<AllocationResult> refused = allocateRegisters(*func, allocator, none);
+    ASSERT_TRUE(refused.hasError());
+    EXPECT_EQ(refused.getError(), plain.getError() + "\n  split: splitRounds=0 allows no round");
+    EXPECT_TRUE(func->hasAttachedSSA());
+}
+
 TEST_F(LiveRangeSplitTest, TheCopiesThePassKeepsAreOrdinaryMoves) {
     // Once the pass is done, nothing marks the copy it kept as a split, so no
     // later pass, another allocation included, takes it for one to erase.
@@ -1418,6 +1498,17 @@ TEST_F(LiveRangeSplitTest, SplitLoopCopiesBoundsTheCopiesKeptInALoop) {
                          "splitLoopCopies=1; the copies are removed"))
         << refused.getError();
     EXPECT_FALSE(hasSplitCopies(*func));
+
+    // With a single round, running out of rounds is why they stop, and the
+    // copies the colouring would keep why that round was refused.
+    bounded.splitRounds = 1;
+    const Expected<AllocationResult> once = allocateRegisters(*func, allocator, bounded);
+    ASSERT_TRUE(once.hasError());
+    EXPECT_TRUE(contains(once.getError(),
+                         "then no round coloured it; in the last, the colouring would keep 2 "
+                         "split copies in loop bodies, more than splitLoopCopies=1; the copies "
+                         "are removed"))
+        << once.getError();
     func->clearAttachedSSA();
     EXPECT_EQ(physicalIR(*func), before);
     ASSERT_TRUE(liftForAllocation(*func));

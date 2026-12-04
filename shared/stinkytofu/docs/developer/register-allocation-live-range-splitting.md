@@ -223,7 +223,7 @@ What each line says:
 | any of these, followed by `; a merge split of ... is refused: <reason>` | a merge split reaches it too, but a rule refuses it | as above |
 | `<subject>: no split, because <reason>` | no kind of split reaches it | change the configuration |
 | `split advice: merge M (R ready), region .., local L (R ready), use .., none ..` | the count by kind over the refusals, ending with `; <n> with a merge split a rule refuses` when any are | add it up over a corpus |
-| `split advice: no refusal named a block it could not place, so no split is planned` | the refusals wrote no advice, so nothing is planned | read the refusal |
+| `split advice: no refusal named a block it could not place, so no split is planned` | the refusals wrote no advice, so nothing is planned. A request refused before any colouring, such as one naming a rule that does not exist, gives no split remark at all | read the refusal |
 | `split in round <r>: <plan>; kept <k>` | a split the colouring kept | validate and time the kernel |
 | `split in round <r>: <plan>; the colouring needed none of its copies, so they were erased` | the copies changed the order the greedy placed the values in, and the colouring that followed needs none of them | validate and time the kernel |
 | `split in round <r>: <plan>; undone, since no round coloured the function` | the rounds gave up and the copy is gone, also when `classes=auto` then colours the SGPRs alone | read the refusal's `split:` line |
@@ -496,11 +496,12 @@ After the lift and the colouring:
 | every ready plan is a split an earlier round made: its copies are in the program already, and the colouring refused with them | `every split the refusals name was made already` |
 | the ready plans would pass `splitCopies` | `the splits left would take more than <n> copies` |
 | the last round's colouring would keep more than `splitLoopCopies` copies in loop bodies, and nothing more is planned | `the colouring would keep <k> split copies in loop bodies, more than splitLoopCopies=<n>` |
-| `splitRounds` rounds did not colour | `no round coloured it` |
+| `splitRounds` rounds did not colour | `no round coloured it`, or `no round coloured it; in the last, the colouring would keep <k> split copies in loop bodies, more than splitLoopCopies=<n>` when that is why the last round was refused |
+| `splitRounds` is 0, which only the API can ask for | `splitRounds=0 allows no round` |
 | the edited program does not lift | `the split program does not lift: <error>` |
 
 - **Giving up.** Every copy is erased and the function lifted again. The first refusal is returned with a line of its own, `split: tried <r> round(s) and <n> copies, then <why>; the copies are removed`, or `split: <why>` when no round ran. Under `classes=auto` the SGPRs are then coloured alone (section 3.2, step 6).
-- **A plan not made** is a `did not split <plan>` remark, with the rule's reason, `round <r> made the same split`, `its copies would take the total past <n> copies`, or `no round is left to make it`. The test `allocation_split_repeat_test.stir` shows a refusal that plans the split round 1 made, and the rounds stopping there.
+- **A plan not made** is a `did not split <plan>` remark, with the rule's reason, `round <r> made the same split`, `another plan of this round makes the same split`, `its copies would take the total past <n> copies`, or `no round is left to make it`. A plan that repeats a split already made says so even once the rounds are spent. The test `allocation_split_repeat_test.stir` shows a refusal that plans the split round 1 made, and the rounds stopping there; `allocation_split_rounds_spent_test.stir` the same refusal with no round left.
 - **Termination.** Rounds and copies are bounded, a value a merge split copy defines is never split again by a merge split, and no split is made twice. A local split's copy may be split again in a later round, within the same bounds.
 - **Each round colours from scratch.** A round's copies change the lift, so the colouring that follows may place every value differently. A split can rescue a kernel that way with none of its copies kept, and in a kernel that never settles, each round refuses somewhere new (section 3.10).
 - **Determinism.** Candidates are ordered by a total key (section 3.4) and plans are kept once per subject, so the same input gives the same copies.
@@ -520,7 +521,7 @@ Section 2.4 has the text of each remark and what it means. They are named for wh
 %2778 (1 unit): no split, because no kind of split reaches it; it is a web, but no copy of an input frees a base
 ```
 
-When a round colours, the summary remark ends with `, after <r> round(s) of splitting`, and the report gains `split[rounds=<r> copies=<n> kept=<k> merge=<m>]`, with ` local=<l>` before the `]` when local splits were made, and a `round <r>: <plan>; kept <k>` line per split made. When the rounds give up and `classes=auto` colours the SGPRs alone, the summary ends with `, SGPRs alone, since colouring both classes was refused` instead. It follows a `missed` remark of its own (`ClassesRefused`) that quotes the refusal with its `split:` line.
+When a round colours, the summary remark ends with `, after <r> round(s) of splitting`, and under `report` the report gains `split[rounds=<r> copies=<n> kept=<k> merge=<m>]`, with ` local=<l>` before the `]` when local splits were made, and a `round <r>: <plan>; kept <k>` line per split made. Those lines come before the symbol sync's warnings, which the report carries whether or not `report` is set. When the rounds give up and `classes=auto` colours the SGPRs alone, the summary ends with `, SGPRs alone, since colouring both classes was refused` instead. It follows a `missed` remark of its own (`ClassesRefused`) that quotes the refusal with its `split:` line.
 
 The summary may say more before that ending: `, with quadrant=plan, since quadrant=any and quadrant=prefer refused` when a later bank choice coloured, and `, for 9 waves, since greedy-compact ran 8` when `occupancy=best` kept a colouring for its waves:
 
