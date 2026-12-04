@@ -368,3 +368,38 @@ inline bool tileEstimateOverflows(size_t elementSize,
 #define WORKAROUND_ALMIOPEN_3449_DECLINES_OUTPUT(outputExtent) \
     (static_cast<int64_t>(outputExtent)                        \
      > static_cast<int64_t>(::std::numeric_limits<int>::max()) - 127)
+
+// ----------------------------------------------------------------------------
+// ALMIOPEN-3570 — MIOpen's LayerNorm forward launches `rows * local_size`
+// threads, with `local_size` up to 1024 and 1024 by default
+// (src/solver/layernorm/forward_layernorm.cpp,
+// src/include/miopen/layernorm/solvers.hpp). At 2^22 rows or more the global
+// work size reaches 2^32, and MIOpen throws `miopenStatusInternalError` at
+// execute (src/hipoc/hipoc_kernel.cpp). Its kernel
+// (src/kernels/MIOpenLayerNorm.cpp) uses 32-bit element offsets, which wrap
+// above 2^32 elements, and a 32-bit row loop counter, which wraps above
+// 2^32 - 8192 elements per row; either computes wrong addresses with a success
+// status.
+//
+// WORKAROUND_ALMIOPEN_3570_DECLINES_ROWS(rows) and
+// WORKAROUND_ALMIOPEN_3570_DECLINES_ELEMENTS(elements) are true for the sizes
+// the LayerNorm forward applicability checks decline until the fix lands:
+// 2^22 or more normalized rows, or more than 2^32 - 8192 total elements
+// (covering both the 32-bit element offset and 32-bit row loop counter wraps).
+//
+// To remove after the fix: delete this section and its macros, their call
+// sites in engines/plans/MiopenLayernormFwdApplicabilityChecks.cpp (and that
+// file's `#include "Workarounds.hpp"` once no workaround there remains), and
+// the test tagged ALMIOPEN-3570 in
+// tests/engines/plans/TestMiopenLayernormFwdApplicabilityChecks.cpp; drop the
+// row and element limits from the LayerNorm Forward notes in
+// docs/OperationSupport.md and
+// projects/hipdnn/docs/user-guides/reference/miopen-plugin.rst. `git grep
+// ALMIOPEN.3570` finds the code sites.
+// ----------------------------------------------------------------------------
+
+#define WORKAROUND_ALMIOPEN_3570_DECLINES_ROWS(rows) \
+    (static_cast<int64_t>(rows) >= (int64_t{1} << 22))
+
+#define WORKAROUND_ALMIOPEN_3570_DECLINES_ELEMENTS(elements) \
+    (static_cast<int64_t>(elements) > (int64_t{1} << 32) - 8192)

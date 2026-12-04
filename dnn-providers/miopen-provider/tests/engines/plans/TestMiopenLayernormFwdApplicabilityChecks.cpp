@@ -595,7 +595,8 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, SingletonStrides)
     }
 }
 
-// ALMIOPEN-3570: exercise launch and indexing boundaries without device allocation.
+// Workaround for ALMIOPEN-3570 (see Workarounds.hpp): exercise launch and indexing boundaries
+// without device allocation.
 TEST(TestMiopenLayernormFwdApplicabilityChecks, LaunchAndIndexingLimits)
 {
     struct Row

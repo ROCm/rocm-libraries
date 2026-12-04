@@ -20,6 +20,7 @@
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 #include <hipdnn_plugin_sdk/RuntimePassByValue.hpp>
 
+#include "Workarounds.hpp"
 #include "engines/plans/MiopenLayernormFwdApplicabilityChecks.hpp"
 
 namespace miopen_plugin::layernorm_fwd_applicability
@@ -36,11 +37,6 @@ namespace
 {
 
 constexpr auto LOG_PREFIX = "LayerNorm forward plan builder: ";
-
-// ALMIOPEN-3570: prevent 32-bit launch and indexing overflow. Remove when all
-// supported MIOpen builds handle these shapes safely.
-constexpr int64_t ROW_LIMIT = int64_t{1} << 22;
-constexpr int64_t MAX_ELEMENTS = (int64_t{1} << 32) - 8192;
 
 [[noreturn]] void decline(std::string_view message)
 {
@@ -375,11 +371,13 @@ void checkSupported(const IGraph& opGraph)
         }
     }
 
-    if(outer >= ROW_LIMIT)
+    // Workaround for ALMIOPEN-3570 (see Workarounds.hpp): MIOpen's LayerNorm forward
+    // grid and 32-bit element offsets/loop counters.
+    if(WORKAROUND_ALMIOPEN_3570_DECLINES_ROWS(outer))
     {
         decline("at most 4194303 rows are supported (a known MIOpen limitation)");
     }
-    if(elements > MAX_ELEMENTS)
+    if(WORKAROUND_ALMIOPEN_3570_DECLINES_ELEMENTS(elements))
     {
         decline("at most 4294959104 elements are supported (a known MIOpen limitation)");
     }
