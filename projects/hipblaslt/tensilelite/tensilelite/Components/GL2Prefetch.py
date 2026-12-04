@@ -6,7 +6,7 @@ from rocisa.instruction import SMulI32, SAddU64, VMovB32, VAddU32, VAddCOU32, \
     VAddCCOU32, VAddNCU64, VLShiftRightB32, VMulLOU32, VMulHIU32, GlobalPrefetchB8, \
     VCmpGtU32, VCndMaskB32, SSubI32, SMovB32, SMovB64, SAddU32, SAddCU32, SAndB32, SBranch, \
     SCBranchSCC0, SCBranchSCC1, SCMovB32, SCMovB64, SCmpEQU32, SLShiftRightB32, SLoadB64, \
-    SMulHIU32, SWaitCnt
+    SMulHIU32, SWaitCnt, SSubU32, SMaxI32, SLShiftLeftB32
 from rocisa.container import sgpr, vgpr, RegisterContainer, VCC, GLOBALModifiers, ContinuousRegister
 from rocisa.functions import vectorMultiply64Bpe, vectorMultiplyBpe, scalarMultiplyBpe, \
     scalarMultiply64Bpe, vectorStaticDivideAndRemainder, scalarStaticRemainder
@@ -144,8 +144,15 @@ class GL2PrefetchLoad(GL2Prefetch):
             comment="interleaved chunks: startIter = GSUSumIdx"))
         mod.add(SBranch(gsucLabelEnd.getLabelName()))
         mod.add(gsucLabel)
-        mod.add(SLShiftRightB32(dst=sgpr(dstSgprIdx), shiftHex=int(log2(depthU)), src=sgpr("SizesSum"), \
-            comment="numIter = SizesSum / DepthU(%u)" % depthU))
+        if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]:
+            # tail folding: GSU distributes ceil(K / DepthU) k-tiles (the partial one included)
+            mod.add(SAddU32(dst=sgpr(dstSgprIdx), src0=sgpr("SizesSum"), src1=depthU - 1, \
+                comment="TailFolding: SizesSum + DepthU - 1"))
+            mod.add(SLShiftRightB32(dst=sgpr(dstSgprIdx), shiftHex=int(log2(depthU)), src=sgpr(dstSgprIdx), \
+                comment="TailFolding: numIter = ceil(SizesSum / DepthU(%u))" % depthU))
+        else:
+            mod.add(SLShiftRightB32(dst=sgpr(dstSgprIdx), shiftHex=int(log2(depthU)), src=sgpr("SizesSum"), \
+                comment="numIter = SizesSum / DepthU(%u)" % depthU))
         mod.add(writer.calculateLoopNumIterOffsetGsu(kernel, dstSgprIdx, tmpSgprRes))
         mod.add(SMovB32(dst=sgpr(dstSgprIdx), src=sgpr(tmpSgprRes.idx), \
             comment="contiguous chunks: startIter = accumulated iters of lower groups"))
@@ -289,6 +296,10 @@ class GL2PrefetchLoad(GL2Prefetch):
         inactiveShiftBits: int = int(log2(numCooperativeThreads // ncPerInst))
         useSAddr: bool = self.useSAddr(kernel)
         numTmpSgpr = 4
+        # TailFolding's K-index clamp: an MX scale keeps its perp stride in idx2, so its clamp limit goes to idx3
+        # (the cluster-local tile index, recomputed for the MT offset after the address loop) and its scratch to
+        # idx0 (the MT offset, also rebuilt there)
+        foldKClampMX: bool = kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"] and isMX
         tmpVgprIdx = writer.vgprPool.checkOutAligned(2, 2)
         tmpVgprCoalIdx = writer.vgprPool.checkOutAligned(1, 1)
         if isMX:
@@ -301,6 +312,8 @@ class GL2PrefetchLoad(GL2Prefetch):
             tmpSgprIdx1 = tmpSgprRes.idx + 1
             tmpSgprIdx2 = tmpSgprRes.idx + 2
             tmpSgprIdx3 = tmpSgprRes.idx + 3
+            # K-index clamp limit and scratch (MX: idx3 / idx0, see foldKClampMX above)
+            kLimIdx, kTmpIdx = (tmpSgprIdx3, tmpSgprIdx0) if foldKClampMX else (tmpSgprIdx2, tmpSgprIdx3)
             # Cooperative thread index over the whole cluster. Flatten this
             # workgroup's cluster-local (tile, share) position into a single index
             # and offset the wave's Serial by it, so the cluster's threads jointly
@@ -417,6 +430,23 @@ class GL2PrefetchLoad(GL2Prefetch):
                         mod.add(SMulI32(perpStride, perpStride, mxUnit, "MX perp stride * mxUnit"))
                 else:
                     mod.add(SMulI32(perpStride, sgpr(sgprSizeFreeName), mxUnit, f"MX perp stride"))
+            # TailFolding runs the unroll loop once even for K < DepthU, and that iteration prefetches
+            # k-tile 0: keep its K index inside K (a no-op once K >= DepthU).
+            foldKClamp: bool = kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]
+            if foldKClamp:
+                mod.add(SSubU32(sgpr(kLimIdx), sgpr("SizesSum+%u" % writer.states.unrollIdx), 1, comment="TailFolding: last K index"))
+                # an MX scale's K index (its perp index) counts MatrixInstK groups
+                kUnitShift: int = int(log2(kernel["MatrixInstK"])) if isMX else 0
+                if isMX:
+                    mod.add(SLShiftRightB32(dst=sgpr(kLimIdx), shiftHex=hex(kUnitShift), src=sgpr(kLimIdx),
+                                            comment="TailFolding: last scale K group = (K-1) / MatrixInstK(%u)" % kernel["MatrixInstK"]))
+                if writer.tailFoldGsu(kernel):
+                    # this GSU split's first k-tile (calculateGSUIterOffset: GSUC ? contiguous : GSUSumIdx) * DU
+                    assert gsuIterSgpr is not None, "TailFolding with GSU needs the GSU start iteration"
+                    mod.add(SLShiftLeftB32(dst=sgpr(kTmpIdx), shiftHex=hex(int(log2(kernel["DepthU"])) - kUnitShift), src=sgpr(gsuIterSgpr),
+                                           comment="TailFolding: split start = start k-tile * DU" + (" / MatrixInstK" if isMX else "")))
+                    mod.add(SSubI32(sgpr(kLimIdx), sgpr(kLimIdx), sgpr(kTmpIdx), comment="TailFolding: last K index from the split start"))
+                    mod.add(SMaxI32(dst=sgpr(kLimIdx), src0=sgpr(kLimIdx), src1=0, comment="TailFolding: >= 0"))
             for i in range(nl):
                 vgprAddrName = f"{vgprAddrBaseName}_{i}"
                 vgprAddrNameHi = vgprAddrName + "+1"
@@ -438,6 +468,10 @@ class GL2PrefetchLoad(GL2Prefetch):
                 else:
                     mod.add(VCmpGtU32(VCC(), vgpr(vgprAddrName), sgpr(tmpSgprIdx1), comment="> edge limit?"))
                     mod.add(VCndMaskB32(vgpr(vgprAddrName), vgpr(vgprAddrName), sgpr(tmpSgprIdx1), VCC()))
+                if foldKClamp:
+                    kIdx = vgprAddrName if (tlu or isMX) else tmpVgprCoalIdx
+                    mod.add(VCmpGtU32(VCC(), vgpr(kIdx), sgpr(kLimIdx), comment="TailFolding: past K?"))
+                    mod.add(VCndMaskB32(vgpr(kIdx), vgpr(kIdx), sgpr(kLimIdx), VCC()))
                 if useSAddr:
                     # the per-lane byte offset must fit in 32 bits
                     mod.add(VMulLOU32(vgpr(vgprAddrName), vgpr(vgprAddrName), perpStride, comment="perp *= stride"))
@@ -458,6 +492,10 @@ class GL2PrefetchLoad(GL2Prefetch):
             # resolving a pointer-array base below needs all four of them. SAddr
             # parks it in the scalar base, which the base is added to at the end.
             if isMX:
+                if foldKClampMX:
+                    # the K-index clamp limit took idx3: recompute the cluster-local tile index
+                    mod.add(scalarStaticRemainder(tmpSgprIdx0, tmpSgprIdx3, sgprTileWgName, numTileWGs, \
+                        tmpSgprRes, comment="cluster-local tile idx"))
                 # The 32-bit scale-unit offset above only feeds the edge limit; it
                 # wraps once Size * mxUnit reaches 2^32. Rebuild it in 64 bits from
                 # the tile's start element, which fits.
