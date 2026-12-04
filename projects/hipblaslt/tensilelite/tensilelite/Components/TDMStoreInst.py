@@ -241,9 +241,10 @@ def tdmStoreWorkspaceBypassReason(state):
   - No workspace: a GlobalSplitU=1 or DataParallel kernel writes none, so only D goes through the block.
   - SingleBuffer and AtomicDest add the GSU slices atomically, and the TDM has no atomic store (its instructions are
     TENSOR_LOAD_TO_LDS, TENSOR_STORE_FROM_LDS, TENSOR_SAVE and TENSOR_STOP).
-  - MultipleBufferSingleKernel, a known performance workaround: the workgroup that reduces a tile reads its slots back
-    right after they are written, one dependent load at a time, and slots written by tensor_store_from_lds miss in L2
-    on that read-back where buffer_store's hit, so every step of the chain waits on memory.
+  - MultipleBufferSingleKernel: the workgroup that reduces a tile reads its slots back right after the other workgroups
+    write them. tensor_store_from_lds writes them as streaming traffic that does not stay in L2, whatever cache hint
+    the store carries, so that read-back goes to memory; buffer_store with the default temporal hint leaves them in L2,
+    where the read-back hits.
   - AdaptiveGemmGSUA: its GSU>1 pass picks MultipleBuffer or MultipleBufferSingleKernel at run time, so it also holds
     the MultipleBufferSingleKernel store above, while the block is built for a pass that is a MultipleBuffer slice.
   - The copy of a StreamK kernel with another GlobalSplitUAlgorithm or with AdaptiveGemmGSUA is not a MultipleBuffer
@@ -963,6 +964,38 @@ def tdmStoreWorkspaceFits(writer, batchSgprs, vgprs):
   sgprs = ((batchSgprs, 2),) if batchSgprs else ()
   return tmpGprListFits(writer.sgprPool, sgprs + TDM_STORE_FLUSH_SGPRS, writer.states.regCaps["MaxSgpr"]) \
     and tmpGprListFits(writer.vgprPool, tuple(vgprs) + TDM_STORE_FLUSH_VGPRS, writer.states.regCaps["MaxVgpr"])
+
+
+def tdmStoreWorkspaceElementVgprs(writer, kernel, gwvw):
+  """(count, alignment) of the VGPRs one element of the batch of a workspace store without edge masks takes
+  (StoreState.numVgprsPerElement and align): the copy of its accumulators where the store reads them from the VGPR pool
+  (serializedStore), and its address VGPRs where it does not address a row with one VGPR, those of C as well with
+  GroupLoadStore. Such a store has no beta, no atomics and no outputs beyond D, which would add VGPRs."""
+  states = writer.states
+  valuC = gwvw * (states.bpeCinternal // states.bpr) if states.serializedStore else 0
+  perAddr = 0 if _addressesRowsWithOneVgpr(kernel) else (states.rpgo if kernel["BufferStore"] else states.rpga)
+  addr = perAddr * (2 if kernel["GroupLoadStore"] and kernel["ProblemType"]["UseBeta"] else 1)
+  return valuC + addr, max(1, valuC, perAddr)
+
+
+def _addressesRowsWithOneVgpr(kernel):
+  """Whether a store without edge masks or atomics addresses the columns of a row with one VGPR and the store's
+  offsets (StoreState.optSingleColVgpr), with the one free index per operand TDMStoreInst requires."""
+  return kernel["BufferStore"] and not kernel["ProblemType"]["UseInitialStridesCD"]
+
+
+def tdmStoreWorkspaceBatchFits(writer, kernel, atomic, gwvw, numElements, actPCMaxTempSgpr=0):
+  """tdmStoreWorkspaceFits for the workspace store of the GSU>1 pass, the MultipleBuffer slice or the StreamK
+  parallel-reduction copy, which the kernel writer decides on before it sets up the store's batch: one store without
+  edge masks, at vector width gwvw over numElements elements. The batch holds at most the SGPRs of a batch of every
+  element, and is sized after the block takes tdmStoreLdsBase and the store takes its shared column VGPR, where it
+  addresses a row with one VGPR, from the VGPRs left, which must hold one element (tdmStoreWorkspaceElementVgprs)."""
+  from ..AsmStoreState import batchSgprCounts, storeSgprUsage
+  tempSgprs, maskSgprs, elementMaskSgprs = batchSgprCounts(writer, kernel, storeSgprUsage(kernel, False, atomic))
+  batchSgprs = max(tempSgprs + maskSgprs + elementMaskSgprs * numElements, actPCMaxTempSgpr or 0)
+  element = tdmStoreWorkspaceElementVgprs(writer, kernel, gwvw)
+  vgprs = ((1, 1),) + (((1, 1),) if _addressesRowsWithOneVgpr(kernel) else ()) + ((element,) if element[0] else ())
+  return tdmStoreWorkspaceFits(writer, batchSgprs, vgprs)
 
 
 def emitTDMStoreFlush(gwb) -> Module:

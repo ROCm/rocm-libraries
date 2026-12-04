@@ -33,10 +33,10 @@ def test_every_tdm_store_configuration_generates(config, index):
   of the group gives a TDMStoreInst solution that no other configuration gives, and every kernel generates without the
   error code of such a drop and stores D with tensor_store_from_lds. The store vector widths of a group that lists one
   MatrixInstruction per vector width are 1, 2, 4 and 8. A MultipleBufferSingleKernel kernel keeps the buffer_store of
-  its workspace slots, the performance workaround, and takes no other workspace store through the TDM block. A static
-  GlobalSplitU MultipleBuffer kernel whose workspace keeps buffer_store stores the workspace slices of its GSU>1 pass,
-  MB, with its buffer_store cascade, stores D through the block in both betas of its GSU == 1 path, and has a PostGSU
-  kernel of the TDMStoreInst name that stores D with tensor_store_from_lds."""
+  its workspace slots, which keeps them in L2 for the workgroup that reads them back, and takes no other workspace store
+  through the TDM block. A static GlobalSplitU MultipleBuffer kernel whose workspace keeps buffer_store stores the
+  workspace slices of its GSU>1 pass, MB, with its buffer_store cascade, stores D through the block in both betas of
+  its GSU == 1 path, and has a PostGSU kernel of the TDMStoreInst name that stores D with tensor_store_from_lds."""
   from test_TDMStoreInst import _stores
   from tensilelite.BenchmarkProblems import _generateForkedSolutions
   from tensilelite.BenchmarkStructs import BenchmarkProcess, constructForkPermutations

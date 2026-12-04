@@ -21,8 +21,9 @@ from tensilelite.Common.GlobalParameters import defaultSolution
 from tensilelite.Common.ValidParameters import checkParametersAreValid, validParameters
 from tensilelite.Components.TDMStoreInst import DS_OFFSET_MAX, TDM_STORE_FLUSH_SGPRS, TDM_TILE_DIM_MAX, \
   storesWorkspace, tdmStoreBlocks, tdmStoreCoherentModifiers, tdmStoreLdsBytes, tdmStoreLdsPads, tdmStorePitch, \
-  tdmStoreRejectReason, tdmStoreSinglePath, tdmStoreVectorRejectReason, tdmStoreWorkspaceBypassReason, \
-  tdmStoreWorkspaceFits, tdmStoreWorkspaceLdsBytes, tdmStoreWorkspaceLdsPads, tdmStoreWorkspaceVectorBypassReason
+  tdmStoreRejectReason, tdmStoreSinglePath, tdmStoreVectorRejectReason, tdmStoreWorkspaceBatchFits, \
+  tdmStoreWorkspaceBypassReason, tdmStoreWorkspaceFits, tdmStoreWorkspaceLdsBytes, tdmStoreWorkspaceLdsPads, \
+  tdmStoreWorkspaceVectorBypassReason
 from tensilelite.SolutionStructs.Naming import getKernelNameMin
 
 from test_TDMStoreInst import _CLOSE, _FLUSH_BARRIER, _INT32, _LABEL, _MT128, _SIDE_EFFECTS, _code, _descriptorTile0, \
@@ -399,6 +400,43 @@ def test_the_register_check_counts_the_flush_temporaries(gp_gfx1250, gfx1250_iim
     assert {tuple(taken[i:i + 3]) for i in range(0, len(taken), 3)} == {TDM_STORE_FLUSH_SGPRS}, (flush, taken)
 
 
+def test_the_workspace_batch_check_counts_one_element_of_vgprs():
+  """Besides tdmStoreLdsBase and the shared column VGPR of the store, the batch of the workspace store of the GSU>1 pass
+  needs the VGPRs of one element, the copy of its gwvw accumulators where the store reads them from the VGPR pool: with
+  4 VGPRs, 2 of them fit, quad-aligned 4 do not, and without the copy the element needs none."""
+  writer = _registerCheck(64, maxVgpr=4)
+  writer.states.__dict__.update(laneSGPRCount=1, serializedStore=True, bpeCinternal=4, bpr=4, rpgo=1, rpga=2)
+  kernel = {"BufferStore": True, "CompactLoopStore": False, "GroupLoadStore": False,
+            "ProblemType": {"UseInitialStridesCD": False, "UseBeta": True}}
+  assert tdmStoreWorkspaceBatchFits(writer, kernel, False, 2, 4)
+  assert not tdmStoreWorkspaceBatchFits(writer, kernel, False, 4, 4)
+  writer.states.serializedStore = False
+  assert tdmStoreWorkspaceBatchFits(writer, kernel, False, 4, 4)
+
+
+@pytest.mark.parametrize("overrides", [{"GlobalSplitU": -1, "GlobalSplitUAlgorithm": "MultipleBuffer"},
+                                       {"mi": _MT128, "StreamK": 3}], ids=["gsu_multiple_buffer", "streamk_copy"])
+def test_the_workspace_element_vgprs_are_those_the_batch_is_sized_with(gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                                       monkeypatch, overrides):
+  """tdmStoreWorkspaceElementVgprs gives the VGPRs and the alignment of one element that StoreState sizes the batch of
+  the workspace store of the GSU>1 pass with, and that store addresses the columns of a row with one VGPR."""
+  writerClass = importlib.import_module("tensilelite.KernelWriterAssembly").KernelWriterAssembly
+  refine, seen = writerClass.refineOccupancy, []
+
+  def spy(self, *args):
+    kernel, atomic, gwvw, ss, edge = args[0], args[1], args[4], args[6], args[8]
+    if kernel["_GlobalAccumulation"] == "MultipleBuffer" and not edge and not atomic:
+      seen.append(((ss.numVgprsPerElement, ss.align), TDMStoreInstModule.tdmStoreWorkspaceElementVgprs(self, kernel, gwvw),
+                   ss.optSingleColVgpr))
+    return refine(self, *args)
+  monkeypatch.setattr(writerClass, "refineOccupancy", spy)
+  args = dict(overrides)
+  mi = args.pop("mi", None)
+  sol, _ = _emit_asm(gfx1250_iim, assembler, mi=mi, TDMStoreInst=True, **args)
+  assert sol.get("Valid") and sol.get("_TDMStoreWorkspace"), capsys.readouterr().out
+  assert seen and all(actual == counted and single for actual, counted, single in seen), seen
+
+
 def test_a_workspace_store_whose_registers_do_not_fit_keeps_buffer_store(gp_gfx1250, gfx1250_iim, assembler, capsys,
                                                                        monkeypatch):
   """Where the registers of its TDM block do not fit, the MB store of a GlobalSplitU=-1 MultipleBuffer kernel keeps its
@@ -510,9 +548,9 @@ _SLOT_STORE = r"^\s*buffer_store\S* [^\n]*store WS"
 
 @pytest.mark.parametrize("mpm", [0, 1])
 def test_mbsk_slots_keep_buffer_store(gp_gfx1250, gfx1250_iim, assembler, capsys, mpm):
-  """Static GlobalSplitU=2 MultipleBufferSingleKernel with TDMStoreInst: the slots keep their buffer_store, the
-  performance workaround, and the kernel carries no _TDMStoreWorkspace; with MbskPrefetchMethod 0 the reduced tile of
-  D still goes through the block."""
+  """Static GlobalSplitU=2 MultipleBufferSingleKernel with TDMStoreInst: the slots keep their buffer_store, which leaves
+  them in L2 for the reducing workgroup's read-back, and the kernel carries no _TDMStoreWorkspace; with
+  MbskPrefetchMethod 0 the reduced tile of D still goes through the block."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, GlobalSplitU=2,
                        GlobalSplitUAlgorithm="MultipleBufferSingleKernel", MbskPrefetchMethod=mpm)
   assert sol.get("Valid"), capsys.readouterr().out
