@@ -1192,6 +1192,28 @@ TEST_F(RegisterAllocationPassTest, AShadowColouringOfTheScalarsAloneGivesBackThe
     EXPECT_FALSE(func->ssaArena().liftSettings().verify);
 }
 
+TEST_F(RegisterAllocationPassTest, ScalarsRefusedAloneTooGiveBackTheLiftItWasHanded) {
+    // Both colourings are refused, so both refusals are named, and the
+    // function is lifted again as it came, both classes and unverified, rather
+    // than left with the SGPR-only lift the fallback made.
+    buildVectorsReadIntoHighScalars(block("entry"));
+    LiftAsmRegistersToSSAOptions unverified;
+    unverified.verify = false;
+    ASSERT_TRUE(liftAsmRegistersToAttachedSSA(*func, unverified).hasValue());
+
+    RegisterAllocationOptions options = bothClassesApplied();
+    options.scalarsAlone = true;
+    AlwaysRefuses allocator;
+    const Expected<AllocationResult> result = allocateRegisters(*func, allocator, options);
+    ASSERT_TRUE(result.hasError());
+    EXPECT_EQ(result.getError(), "@kernel: refused\n  SGPRs alone: refused");
+    EXPECT_EQ(allocator.attempts, 2);
+    ASSERT_TRUE(func->hasAttachedSSA());
+    EXPECT_TRUE(func->ssaArena().liftedClasses().contains(RegType::V));
+    EXPECT_TRUE(func->ssaArena().liftedClasses().contains(RegType::S));
+    EXPECT_FALSE(func->ssaArena().liftSettings().verify);
+}
+
 TEST_F(RegisterAllocationPassTest, ARequestRefusedBeforeAnyColouringGivesNoSplitAdvice) {
     // An unknown region end is refused before any allocator runs, so no
     // refusal planned a split and the pass says nothing about splitting.
@@ -1868,6 +1890,112 @@ TEST_F(RegisterAllocationPassTest, EachBankChoiceWritesItsOwnPlacementTables) {
                                        "dump/blocks.always-refuses.prefer.hold.tsv",
                                        "dump/blocks.always-refuses.prefer.allocate.tsv",
                                    }));
+}
+
+TEST_F(RegisterAllocationPassTest, QuadrantAutoTriesEveryMatrixPlacementUnderEachBankChoice) {
+    // The bank choice is the outermost attempt: under each, both placements
+    // matrix=auto tries, and under each placement both unbankable treatments.
+    // The refusal nests the same way.
+    const ScopedArchRules rules(matrixRoleTable());
+    inReachScaleOperand(*func, block("entry"));
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RegisterAllocationOptions options;
+    options.allocate = RegClassSet::only(RegType::V);
+    options.blockDumpPrefix = "dump/blocks.";
+    options.quadrant = Quadrant::Auto;
+    options.matrix = Matrix::Auto;
+    options.caps = withVgprBanks();
+    AlwaysRefuses allocator;
+    const Expected<AllocationResult> result = allocateRegisters(*func, allocator, options);
+    ASSERT_TRUE(result.hasError());
+
+    EXPECT_EQ(allocator.dumpPaths, (std::vector<std::string>{
+                                       "dump/blocks.always-refuses.any.shape.hold.tsv",
+                                       "dump/blocks.always-refuses.any.shape.allocate.tsv",
+                                       "dump/blocks.always-refuses.any.pin.hold.tsv",
+                                       "dump/blocks.always-refuses.any.pin.allocate.tsv",
+                                       "dump/blocks.always-refuses.prefer.shape.hold.tsv",
+                                       "dump/blocks.always-refuses.prefer.shape.allocate.tsv",
+                                       "dump/blocks.always-refuses.prefer.pin.hold.tsv",
+                                       "dump/blocks.always-refuses.prefer.pin.allocate.tsv",
+                                   }));
+    const std::string treatments =
+        "refused whether the operands that cannot name a bank are held or allocated\n"
+        "      hold: refused\n"
+        "      allocate: refused\n";
+    const std::string placements =
+        "refused whether the matrix operands are placed by shape or pinned\n"
+        "    shape: " +
+        treatments + "    pin: " + treatments;
+    EXPECT_EQ(result.getError() + "\n",
+              "@kernel: refused under every bank choice quadrant=auto tries\n"
+              "  quadrant=any: " +
+                  placements + "  quadrant=prefer: " + placements);
+}
+
+namespace {
+
+/// Refuses under every bank choice but \p colours, and says a different value
+/// stopped it under each: %1 under any, %2 under prefer and %3 under plan.
+class AdvisesByBankChoice : public RegisterAllocator {
+   public:
+    explicit AdvisesByBankChoice(std::optional<Quadrant> colours = std::nullopt)
+        : colours_(colours) {}
+    const char* name() const override {
+        return "advises-by-bank-choice";
+    }
+    AllocatorCapabilities capabilities() const override {
+        return {.plansBanks = true};
+    }
+    Expected<AllocationResult> allocate(const AllocationContext& context) override {
+        const Quadrant bank = context.bankCost != nullptr      ? Quadrant::Plan
+                              : context.preferProducerQuadrant ? Quadrant::Prefer
+                                                               : Quadrant::Any;
+        if (bank == colours_) return createLegacyColoring(context.function);
+        if (context.splitAdvice != nullptr) {
+            context.splitAdvice->regClass = RegType::V;
+            context.splitAdvice->width = 1;
+            context.splitAdvice->members.emplace_back(static_cast<SSAValueID>(bank) + 1, 0);
+        }
+        return Expected<AllocationResult>::Error("@" + context.function.getName() +
+                                                 ": no room in the banks");
+    }
+
+   private:
+    std::optional<Quadrant> colours_;
+};
+
+}  // namespace
+
+TEST_F(RegisterAllocationPassTest, TheAdviceOfEachRefusedBankChoiceIsPlannedInTheOrderTried) {
+    // Each bank choice is a colouring of its own, so what stopped each is
+    // planned, in the order they were tried. Once a later choice colours, the
+    // refusals before it plan nothing.
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    ASSERT_TRUE(liftForAllocation(*func));
+    RegisterAllocationOptions options = legacyApply();
+    options.quadrant = Quadrant::Auto;
+    options.caps = withVgprBanks();
+    options.split = RegisterAllocationOptions::Split::Report;
+
+    const std::string text = runCapturingRemarks(
+        *func, options, std::make_unique<AdvisesByBankChoice>(), withVgprBanks());
+    const size_t any = text.find("split advice for %1 (1 unit)");
+    const size_t prefer = text.find("split advice for %2 (1 unit)");
+    const size_t plan = text.find("split advice for %3 (1 unit)");
+    ASSERT_NE(any, std::string::npos) << text;
+    ASSERT_NE(prefer, std::string::npos) << text;
+    ASSERT_NE(plan, std::string::npos) << text;
+    EXPECT_LT(any, prefer) << text;
+    EXPECT_LT(prefer, plan) << text;
+    EXPECT_TRUE(contains(text, "none 3")) << text;
+
+    func->clearAttachedSSA();
+    ASSERT_TRUE(liftForAllocation(*func));
+    const std::string coloured = runCapturingRemarks(
+        *func, options, std::make_unique<AdvisesByBankChoice>(Quadrant::Plan), withVgprBanks());
+    EXPECT_FALSE(contains(coloured, "split advice")) << coloured;
 }
 
 TEST_F(RegisterAllocationPassTest, TheScalarsColouredAloneWriteTablesOfTheirOwn) {

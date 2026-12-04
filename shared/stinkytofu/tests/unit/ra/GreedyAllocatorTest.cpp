@@ -1065,14 +1065,20 @@ TEST_F(GreedyAllocatorTest, ARetryThatAlsoRefusesStillSaysWhereTheFoldStopped) {
     AllocationSetup paired(*func, RegClassSet::only(RegType::V), {},
                            addressPairingWithOneWideBase());
     keepOnlyFirstVgprs(paired, 4);
+    AllocationContext advising = paired.context();
+    SplitAdvice advice;
+    advising.splitAdvice = &advice;
     CompactingGreedyAllocator allocator;
-    Expected<AllocationResult> coloured = allocator.allocate(paired.context());
+    Expected<AllocationResult> coloured = allocator.allocate(advising);
 
     ASSERT_TRUE(coloured.hasError());
     const std::string& error = coloured.getError();
     EXPECT_TRUE(error.starts_with("@kernel: ")) << error;
     EXPECT_TRUE(contains(error, "\n    with folding: no v register is free")) << error;
     EXPECT_FALSE(contains(error, "with folding: @")) << error;
+    // The advice is the retry's too, as its refusal comes first: what stopped
+    // the four-wide destination, not the folded block of five.
+    EXPECT_EQ(advice.width, 4u);
 }
 
 TEST_F(GreedyAllocatorTest, APairingPullsABlockOffTheRegisterFirstFitWouldTake) {
