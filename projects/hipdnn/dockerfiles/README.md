@@ -198,7 +198,6 @@ To run the hipDNN docker environment with full GPU support:
 ```bash
 docker run -it \
   -v /path/to/hipdnn/repo:/workspace/hipdnn \
-  --privileged \
   --rm \
   --device=/dev/kfd \
   --device /dev/dri:/dev/dri:rw \
@@ -216,7 +215,6 @@ docker run -it \
 |--------|---------|
 | `-it` | Interactive terminal |
 | `-v /path/to/hipdnn/repo:/workspace/hipdnn` | Mount hipDNN source code |
-| `--privileged` | Required for GPU access |
 | `--rm` | Remove container after exit |
 | `--device=/dev/kfd` | AMD GPU compute device |
 | `--device /dev/dri:/dev/dri:rw` | Direct Rendering Infrastructure for GPU |
@@ -232,7 +230,6 @@ docker run -it \
 ```bash
 docker run -it \
   -v $(pwd):/workspace/hipdnn \
-  --privileged \
   --rm \
   --device=/dev/kfd \
   --device /dev/dri:/dev/dri:rw \
@@ -271,7 +268,8 @@ Follow the [quick start steps in the build guide](../docs/Building.md#quick-star
 - Check that your user is in the `video` and `render` groups
 
 ### Permission Issues
-- Make sure to use the `--privileged` flag
+- Make sure both `--device=/dev/kfd` and `--device /dev/dri:/dev/dri:rw` are passed, along with `--group-add video`
+- Prefer these explicit grants over `--privileged`, which hands the container the full host device set
 - Verify that the mounted directories have appropriate permissions
 
 ### Build Failures

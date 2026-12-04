@@ -73,7 +73,6 @@ docker pull rocm/composable_kernel:ck_ub24.04_rocm7.0.1
 # Run container with GPU access
 docker run \
   -it \
-  --privileged \
   --device=/dev/kfd \
   --device=/dev/dri \
   --group-add video \

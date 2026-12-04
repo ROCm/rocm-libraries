@@ -174,5 +174,5 @@ docker run -itd --name my-container --rm --network=host --device=/dev/kfd --devi
   -v $(pwd):/workspace \
   -v $HOME/.ssh:/root/.ssh/ \
   rocblas:prebuilt
-docker exec -it --privileged my-container /bin/bash
+docker exec -it my-container /bin/bash
 ```

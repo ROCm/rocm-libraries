@@ -28,7 +28,7 @@ You can build MIOpen using Docker by either downloading a prebuilt image or crea
 
       .. code-block:: bash
 
-         docker run -it -v $HOME:/data --privileged --rm --device=/dev/kfd --device /dev/dri:/dev/dri:rw
+         docker run -it -v $HOME:/data --rm --device=/dev/kfd --device /dev/dri:/dev/dri:rw
          --volume /dev/dri:/dev/dri:rw -v /var/lib/docker/:/var/lib/docker --group-add video
          --cap-add=SYS_PTRACE --security-opt seccomp=unconfined miopen-image
 

@@ -54,7 +54,10 @@ Docker images are available on [DockerHub](https://hub.docker.com/r/rocm/composa
     ```bash
     docker run                                     \
     -it                                            \
-    --privileged                                   \
+    --device=/dev/kfd                              \
+    --device=/dev/dri                              \
+    --group-add video                              \
+    --group-add render                             \
     --group-add sudo                               \
     -w /root/workspace                             \
     -v ${PATH_TO_LOCAL_WORKSPACE}:/root/workspace  \
