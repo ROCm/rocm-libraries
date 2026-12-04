@@ -196,7 +196,17 @@ def _corpus(tmp_path, name, revision, elapsed, *, invalid=()):
     return _write(tmp_path / f"{name}.json", rows)
 
 
-def _run(tmp_path, model, before, after, rows=None, write=True, **thresholds):
+def _run(
+    tmp_path,
+    model,
+    before,
+    after,
+    rows=None,
+    write=True,
+    force=False,
+    reason=None,
+    **thresholds,
+):
     before_path = _write(tmp_path / "before.selector.json", before)
     after_path = _write(tmp_path / "after.selector.json", after)
     return restamp(
@@ -206,6 +216,8 @@ def _run(tmp_path, model, before, after, rows=None, write=True, **thresholds):
         rows_before=rows[0] if rows else None,
         rows_after=rows[1] if rows else None,
         thresholds={**THRESHOLDS, **thresholds},
+        force=force,
+        reason=reason,
         write=write,
     )
 
@@ -258,6 +270,7 @@ def test_a_change_that_keeps_every_kernel_and_its_launch_is_restamped(
     trained = json.loads(model.read_text(encoding="utf-8"))["trained_against"]
     assert trained["selector_revision"] == generic_revision(after)
     [entry] = trained["x-restamps"]
+    assert entry["member"] == "selector_revision"
     assert entry["from"] == generic_revision(before)
     assert entry["to"] == generic_revision(after)
     assert entry["proof"] == "identity-preserving"
@@ -573,6 +586,125 @@ def test_a_file_that_is_no_selector_document_says_what_one_is(tmp_path):
 
 
 # --------------------------------------------------------------------------------------
+# --force --reason
+# --------------------------------------------------------------------------------------
+
+KMD = {"id": "0f0f0f0f-0000-4000-8000-0000000000a1", "revision": "1.0"}
+UMD = {"id": "0f0f0f0f-0000-4000-8000-0000000000a2", "revision": "1.0"}
+
+
+def _described():
+    """_generic() with KMD and UMD ids the loader accepts (UUIDs)."""
+    document = _generic()
+    document["kmd"] = dict(KMD)
+    document["umd"] = [dict(UMD)]
+    document["matchers"] = {UMD["id"]: "engine.match"}
+    return document
+
+
+def _described_model(tmp_path, document):
+    return _model(
+        tmp_path,
+        generic_revision(document),
+        ued=dict(document["ued"]),
+        kmd=dict(KMD),
+        umd=[dict(UMD)],
+    )
+
+
+def test_force_restamps_a_change_no_rule_covers_and_records_what_was_not_proven(
+    tmp_path,
+):
+    before = _described()
+    after = copy.deepcopy(before)
+    _rebuilt(after)
+    model = _described_model(tmp_path, before)
+
+    report = _run(
+        tmp_path, model, before, after, force=True, reason="kernel rebuilt, same ISA"
+    )
+
+    assert report["passed"] and report["forced"] and report["written"]
+    assert report["reason"] == "kernel rebuilt, same ISA" and not report["breaks"]
+    assert "not covered by a rule" in report["unproven"][0]
+    trained = json.loads(model.read_text(encoding="utf-8"))["trained_against"]
+    assert trained["selector_revision"] == generic_revision(after)
+    [entry] = trained["x-restamps"]
+    assert entry["member"] == "selector_revision" and entry["proof"] == "forced"
+    assert entry["reason"] == "kernel rebuilt, same ISA"
+    assert entry["unproven"] == report["unproven"]
+    assert entry["changes"][0]["what"] == "kernel code object changed"
+    text = format_report(report)
+    assert text.startswith(f"FORCED: {model} RE-STAMPED WITHOUT PROOF.")
+    assert "retrain" in text.splitlines()[text.splitlines().index("") - 1]
+
+
+def test_force_never_stamps_a_model_whose_descriptors_broke(tmp_path):
+    before = _described()
+    after = copy.deepcopy(before)
+    _rebuilt(after)
+    after["kmd"]["revision"] = "2.0"  # a breaking KMD revision
+    model = _described_model(tmp_path, before)
+    original = model.read_bytes()
+
+    report = _run(tmp_path, model, before, after, force=True, reason="try")
+
+    assert not report["passed"] and not report["written"]
+    [problem] = report["breaks"]
+    assert problem.startswith("the loader would still disable the model:")
+    assert "trained_against.kmd" in problem and problem in report["problems"]
+    assert model.read_bytes() == original
+
+
+@pytest.mark.parametrize("reason", [None, "", "  "])
+def test_force_without_a_reason_is_refused(tmp_path, reason):
+    before = _generic()
+    after = copy.deepcopy(before)
+    _rebuilt(after)
+    model = _model(tmp_path, generic_revision(before))
+    original = model.read_bytes()
+
+    report = _run(tmp_path, model, before, after, force=True, reason=reason)
+
+    assert not report["passed"] and not report["written"]
+    assert "--force needs --reason" in report["problems"][0]
+    assert model.read_bytes() == original
+
+
+def test_both_axes_are_judged_before_either_is_written(tmp_path):
+    before = _generic()
+    after = copy.deepcopy(before)
+    _moved_toc_key(after)
+    model = _model(tmp_path, generic_revision(before))
+    document = json.loads(model.read_text(encoding="utf-8"))
+    document["features_signature"] = ["$graph.flops"]
+    _write(model, document)
+    original = model.read_bytes()
+
+    # The selector change is proven; the semantics one is not (no rows), so neither lands.
+    report = _run(tmp_path, model, before, after)
+    assert not report["passed"] and not report["written"]
+    assert report["proof"] == "identity-preserving"
+    assert "--rows-before" in report["problems"][0]
+    assert model.read_bytes() == original
+
+    rows = [
+        {"benchmark": f"g{i}", "features": {"graph.flops": 1e9 * (i + 1)}}
+        for i in range(30)
+    ]
+    corpus = _write(tmp_path / "graphs.json", rows)
+    report = _run(tmp_path, model, before, after, rows=(corpus, corpus))
+    assert report["passed"] and report["written"], format_report(report)
+    trained = json.loads(model.read_text(encoding="utf-8"))["trained_against"]
+    assert trained["selector_revision"] == generic_revision(after)
+    assert trained["feature_semantics_revision"] == report["semantics"]["to"]
+    assert [(e["member"], e["proof"]) for e in trained["x-restamps"]] == [
+        ("selector_revision", "identity-preserving"),
+        ("feature_semantics_revision", "measured-identity"),
+    ]
+
+
+# --------------------------------------------------------------------------------------
 # Native source-digest engines
 # --------------------------------------------------------------------------------------
 
@@ -858,5 +990,5 @@ def test_command_exits_nonzero_on_refusal_and_zero_on_restamp(tmp_path, capsys):
         == 0
     )
     written = json.loads(report.read_text(encoding="utf-8"))
-    assert written["schema"] == "uhd_gen.restamp_report/2" and written["written"]
+    assert written["schema"] == "uhd_gen.restamp_report/3" and written["written"]
     assert written["to"] == generic_revision(soft)

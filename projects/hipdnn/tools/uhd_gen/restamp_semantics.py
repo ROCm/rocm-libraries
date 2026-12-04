@@ -1,14 +1,16 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Re-stamp a model's `feature_semantics_revision`, but only with proof its inputs did not move.
+"""The feature semantics axis of `uhd_gen restamp`: whether a model's
+`feature_semantics_revision` may be re-stamped, on proof its inputs did not move.
 
-The loader refuses any model whose recorded `trained_against.feature_semantics_revision`
-(absent: 1) is not the build's `FEATURE_SEMANTICS_REVISION` exactly, so a revision bump
-expires every shipped model -- including the many that read none of the features the bump
-changed, or read them only on graphs where their values stayed the same. Retraining those
-wastes a collection and a training run; accepting them softly at runtime would hide the
-models the bump does break. This tool is the middle road, offline and auditable. It rewrites
-the recorded revision only on one of two proofs, and otherwise refuses with "retrain":
+The loader refuses any model with a `features_signature` whose recorded
+`trained_against.feature_semantics_revision` (absent: 1) is not the build's
+`FEATURE_SEMANTICS_REVISION` exactly, so a revision bump expires every shipped model --
+including the many that read none of the features the bump changed, or read them only on
+graphs where their values stayed the same. Retraining those wastes a collection and a
+training run; accepting them softly at runtime would hide the models the bump does break.
+`judge` proves a re-stamp with one of two proofs, and otherwise reports what is not proven
+(restamp.py refuses it, "retrain", unless `--force`):
 
 - `unread`: the model reads none of the features the revisions in between changed, through
   its `features_signature` or its label (a `tflops` label is `graph.flops` over time).
@@ -22,22 +24,18 @@ moved. A revision step this table does not describe is refused, never assumed ha
 """
 from __future__ import annotations
 
-import argparse
 import json
 import logging
 import math
 import re
 from pathlib import Path
 
-from .corpus_io import read_corpus_frame, write_json
+from .corpus_io import read_corpus_frame
 from .features import signature_references
 from .provenance import FEATURE_SEMANTICS_REVISION, validate_provenance
+from .restamp import RestampError
 
 logger = logging.getLogger(__name__)
-
-REPORT_SCHEMA = "uhd_gen.semantics_restamp_report/1"
-#: The ignored `trained_against` member every re-stamp appends its proof to.
-RECORD_MEMBER = "x-restamps"
 
 #: Published features (full names, without `$`) whose values each revision may have changed,
 #: as patterns. Must follow `FEATURE_SEMANTICS_REVISION` in FeatureSemantics.hpp: the newest
@@ -63,10 +61,6 @@ RELATIVE_TOLERANCE = 1e-12
 
 #: The columns a row names its graph by, in the immediate and the §8.3 spelling.
 _GRAPH_COLUMNS = ("benchmark", "graph_key")
-
-
-class RestampError(ValueError):
-    """An input that cannot be judged at all (as opposed to a model that is refused)."""
 
 
 def recorded_revision(trained_against: dict) -> int:
@@ -197,192 +191,61 @@ def measure_identity(
 
 
 # --------------------------------------------------------------------------------------
-# The model file
+# The judgment
 # --------------------------------------------------------------------------------------
 
 
-def _rewritten(text: str, document: dict) -> str:
-    """`document` serialized the way `text` was, so the diff is the restamp and nothing else."""
-    indent_match = re.search(r"^( +|\t+)\S", text, re.MULTILINE)
-    indent = None
-    if indent_match:
-        width = indent_match.group(1)
-        indent = width if "\t" in width else len(width)
-    newline = "\r\n" if "\r\n" in text else "\n"
-    body = json.dumps(
-        document, indent=indent, ensure_ascii="\\u" in text, allow_nan=False
-    )
-    return body.replace("\n", newline) + (newline if text.endswith("\n") else "")
-
-
-def _write_model(path: Path, text: str, document: dict) -> None:
-    temporary = path.with_name(path.name + ".restamp.tmp")
-    # newline="" because `_rewritten` already chose the file's own line ending.
-    with open(temporary, "w", encoding="utf-8", newline="") as stream:
-        stream.write(_rewritten(text, document))
-    temporary.replace(path)
-
-
-# --------------------------------------------------------------------------------------
-# The command
-# --------------------------------------------------------------------------------------
-
-
-def restamp_semantics(
-    model_path: Path,
+def judge(
+    model: dict,
     *,
     target: int = LATEST_REVISION,
     rows_before: Path | None = None,
     rows_after: Path | None = None,
     min_graphs: int = 30,
-    write: bool,
 ) -> dict:
-    """Judge a re-stamp to `target` and, if it passes and `write`, perform it. Returns the
-    report."""
+    """The axis's sub-report on re-stamping `model` to `target`, without writing.
+
+    `problems` lists what is not proven (restamp.py refuses it unless forced); an input that
+    cannot be judged at all raises. `from == to` means the model is current.
+    """
+    recorded = recorded_revision(model.get("trained_against"))
     report = {
-        "schema": REPORT_SCHEMA,
-        "passed": False,
-        "already_current": False,
-        "written": False,
-        "model": str(model_path),
-        "from": None,
+        "from": recorded,
         "to": target,
-        "reads_changed": [],
+        "reads": [],
         "proof": None,
         "identity": None,
         "problems": [],
     }
-    try:
-        _judge(
-            report, Path(model_path), target, rows_before, rows_after, min_graphs, write
-        )
-    except (RestampError, ValueError, OSError) as error:
-        report["problems"].append(str(error))
-    report["passed"] = not report["problems"]
-    return report
-
-
-def _judge(
-    report, model_path, target, rows_before, rows_after, min_graphs, write
-) -> None:
-    text = model_path.read_text(encoding="utf-8")
-    model = json.loads(text)
-    trained = model.get("trained_against")
-    recorded = recorded_revision(trained)
-    report["from"] = recorded
     if recorded == target:
-        report["already_current"] = True
-        return
+        return report
     if recorded > target:
         raise RestampError(
             f"the model records feature semantics revision {recorded}, newer than {target}; "
             "a model is never re-stamped backwards"
         )
-    changed = read_changed(model, changed_patterns(recorded, target))
-    report["reads_changed"] = changed
+    try:
+        patterns = changed_patterns(recorded, target)
+    except RestampError as error:
+        report["problems"].append(str(error))
+        return report
+    changed = read_changed(model, patterns)
+    report["reads"] = changed
     if not changed:
         report["proof"] = "unread"
+        return report
+    if rows_before is None or rows_after is None:
+        report["problems"].append(
+            f"the model reads {len(changed)} feature(s) revision(s) {recorded + 1}-{target} "
+            f"changed ({', '.join(changed)}); pass --rows-before (rows of its graphs "
+            f"collected at revision {recorded}) and --rows-after (the same graphs at "
+            f"revision {target}), or retrain"
+        )
+        return report
+    summary, problems = measure_identity(rows_before, rows_after, changed, min_graphs)
+    report["identity"] = summary
+    if problems:
+        report["problems"] += problems
     else:
-        if rows_before is None or rows_after is None:
-            raise RestampError(
-                f"the model reads {len(changed)} feature(s) revision(s) {recorded + 1}-{target} "
-                f"changed ({', '.join(changed)}); pass --rows-before (rows of its graphs "
-                f"collected at revision {recorded}) and --rows-after (the same graphs at "
-                f"revision {target}), or retrain"
-            )
-        summary, problems = measure_identity(
-            rows_before, rows_after, changed, min_graphs
-        )
-        report["identity"] = summary
-        if problems:
-            report["problems"] += problems
-            return
         report["proof"] = "measured-identity"
-
-    if not write:
-        return
-    entry = {
-        "member": FEATURE_SEMANTICS_REVISION,
-        "from": recorded,
-        "to": target,
-        "proof": report["proof"],
-        "compared": changed,
-    }
-    if report["identity"] is not None:
-        entry["identity"] = report["identity"]
-    history = trained.setdefault(RECORD_MEMBER, [])
-    if not isinstance(history, list):
-        raise RestampError(f"trained_against.{RECORD_MEMBER} is not an array")
-    history.append(entry)
-    trained[FEATURE_SEMANTICS_REVISION] = target
-    _write_model(model_path, text, model)
-    report["written"] = True
-
-
-def add_restamp_semantics_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("model", help="the model's .uhd.json")
-    parser.add_argument(
-        "--to",
-        type=int,
-        default=LATEST_REVISION,
-        metavar="REVISION",
-        help=f"the feature semantics revision to bind to (default {LATEST_REVISION}, this "
-        "uhd_gen's newest)",
-    )
-    parser.add_argument(
-        "--rows-before",
-        metavar="CORPUS",
-        help="rows of the model's graphs collected at its recorded revision",
-    )
-    parser.add_argument(
-        "--rows-after",
-        metavar="CORPUS",
-        help="the same graphs' rows collected at the target revision",
-    )
-    parser.add_argument(
-        "--min-graphs",
-        type=int,
-        default=30,
-        help="Fewest graphs in both corpora that identity may rest on (default 30)",
-    )
-    parser.add_argument("--report", metavar="JSON", help="write the report here")
-    parser.add_argument(
-        "--write",
-        action="store_true",
-        help="rewrite the model file; without it, only judge",
-    )
-
-
-def run_restamp_semantics(args: argparse.Namespace) -> int:
-    report = restamp_semantics(
-        Path(args.model),
-        target=args.to,
-        rows_before=Path(args.rows_before) if args.rows_before else None,
-        rows_after=Path(args.rows_after) if args.rows_after else None,
-        min_graphs=args.min_graphs,
-        write=args.write,
-    )
-    if args.report:
-        write_json(Path(args.report), report)
-    for problem in report["problems"]:
-        logger.error("%s", problem)
-    if report["problems"]:
-        print(f"REFUSED: {args.model} is not re-stamped.")
-        return 1
-    if report["already_current"]:
-        print(
-            f"{args.model} already records feature semantics revision {report['to']}."
-        )
-        return 0
-    verb = "re-stamped" if report["written"] else "would be re-stamped (no --write)"
-    detail = (
-        "reads no changed feature"
-        if report["proof"] == "unread"
-        else f"{len(report['reads_changed'])} feature(s) identical over "
-        f"{report['identity']['graphs']} graphs"
-    )
-    print(
-        f"{args.model} {verb}: feature semantics revision {report['from']} -> "
-        f"{report['to']} ({report['proof']}: {detail})"
-    )
-    return 0
+    return report
