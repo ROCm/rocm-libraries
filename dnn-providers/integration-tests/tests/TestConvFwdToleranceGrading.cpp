@@ -616,6 +616,25 @@ protected:
             }
         }
     }
+
+    /// An engine value two half steps from the reference passes and one eight steps from it fails.
+    /// Asserts first that the band of `tolerance` at the reference lies between the two by a
+    /// margin (inside is under 0.75 of it, outside over 1.5 of it), so that a change of the model
+    /// that moves the band across a value fails there and not as a grading bug.
+    void expectBackwardBandIsTheLimit(const Spec& spec, const AbsRelTolerance& tolerance)
+    {
+        constexpr float INSIDE = 0.015625f; // 2^-6: two half steps at 8
+        constexpr float OUTSIDE = 0.0625f; // 2^-4: eight half steps at 8
+        const double band = tolerance.atol + tolerance.rtol * static_cast<double>(K_REFERENCE);
+        ASSERT_LT(static_cast<double>(INSIDE), 0.75 * band);
+        ASSERT_GT(static_cast<double>(OUTSIDE), 1.5 * band);
+
+        const auto inside = grade(spec, K_REFERENCE + INSIDE, K_REFERENCE);
+        EXPECT_FALSE(inside.failed) << inside.messages;
+        const auto outside = grade(spec, K_REFERENCE + OUTSIDE, K_REFERENCE);
+        EXPECT_TRUE(outside.failed)
+            << "an engine value " << OUTSIDE << " from the reference passed";
+    }
 };
 
 } // namespace

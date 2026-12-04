@@ -154,19 +154,25 @@ fb::GraphWrapper buildGraph(flatbuffers::FlatBufferBuilder& b, const GraphSpec& 
     }
     if(spec.fusedBackwardActivation)
     {
-        const auto activation
-            = CreatePointwiseAttributes(b,
-                                        spec.backwardMode,
-                                        flatbuffers::nullopt,
-                                        flatbuffers::nullopt,
-                                        spec.reluSlope,
-                                        flatbuffers::nullopt,
-                                        spec.activationOperandsSwapped ? ACT_X_UID : resultUid,
-                                        spec.activationOperandsSwapped ? resultUid : ACT_X_UID,
-                                        flatbuffers::nullopt,
-                                        OUT_UID,
-                                        flatbuffers::nullopt,
-                                        spec.eluAlpha);
+        int64_t in0 = spec.activationOperandsSwapped ? ACT_X_UID : resultUid;
+        flatbuffers::Optional<int64_t> in1 = spec.activationOperandsSwapped ? resultUid : ACT_X_UID;
+        if(!spec.activationReadsForwardInput)
+        {
+            in0 = resultUid;
+            in1 = flatbuffers::nullopt;
+        }
+        const auto activation = CreatePointwiseAttributes(b,
+                                                          spec.backwardMode,
+                                                          flatbuffers::nullopt,
+                                                          flatbuffers::nullopt,
+                                                          spec.reluSlope,
+                                                          flatbuffers::nullopt,
+                                                          in0,
+                                                          in1,
+                                                          flatbuffers::nullopt,
+                                                          OUT_UID,
+                                                          flatbuffers::nullopt,
+                                                          spec.eluAlpha);
         nodes.push_back(CreateNodeDirect(b,
                                          "activation_bwd",
                                          spec.activationCompute,
@@ -263,9 +269,10 @@ std::optional<sdk::ConvWrwErrorScale> wrwScale(const GraphSpec& spec)
 
 // The error scale of the graph when its two convolution operands (dy and w for dgrad, x and dy
 // for wrw) are filled from these recipes and every other input from a free one.
-bool modeledWithRecipes(const GraphSpec& spec,
-                        const hipdnn_integration_tests::FillRecipe& first,
-                        const hipdnn_integration_tests::FillRecipe& second)
+std::optional<tol::ConvErrorScale>
+    errorScaleWithRecipes(const GraphSpec& spec,
+                          const hipdnn_integration_tests::FillRecipe& first,
+                          const hipdnn_integration_tests::FillRecipe& second)
 {
     const bool dgrad = spec.direction == Direction::DGRAD;
     const int64_t firstUid = dgrad ? DY_UID : X_UID;
@@ -307,6 +314,27 @@ void expectFixedOnBothOperandsToFallBack(Direction direction)
     EXPECT_TRUE(modeledWithRecipes(spec, free, fixed));
     EXPECT_TRUE(modeledWithRecipes(spec, fixed, list));
     EXPECT_FALSE(modeledWithRecipes(spec, fixed, fixed));
+}
+
+// The dgrad or wrw result stored in half and read by the node after it is a rounding point at
+// the root mean square of the result. With operands a and b of mean square 4/3 and mean 1 and
+// K = 2 that is
+//   sqrt(K ms_a ms_b + K (K - 1) m_a^2 m_b^2) = sqrt(2 * 16/9 + 2 * 1) = sqrt(50/9) = 2.357,
+// where the zero-mean form sqrt(K ms_a ms_b) = sqrt(32)/3 = 1.886, K sqrt(ms_a ms_b) = 8/3 = 2.667
+// and K m_a m_b = 2 each give another value.
+void expectRoundingPointMagnitudeToCarryTheMeans(GraphSpec spec)
+{
+    using hipdnn_integration_tests::FillRecipe;
+    spec.fusedBackwardActivation = true;
+    spec.resultType = DataType::HALF;
+    const auto uniform = FillRecipe::free(0.0f, 2.0f);
+    const auto scale = errorScaleWithRecipes(spec, uniform, uniform);
+    ASSERT_TRUE(scale.has_value());
+    const auto& points = std::visit(
+        [](const auto& s) -> const std::vector<sdk::RoundingPoint>& { return s.roundingPoints; },
+        *scale);
+    ASSERT_EQ(points.size(), 1u);
+    EXPECT_NEAR(points[0].magnitude, std::sqrt(50.0) / 3.0, 1e-12);
 }
 
 // RELU_BWD, SIGMOID_BWD and TANH_BWD are priced behind a dgrad; no output of the other five was

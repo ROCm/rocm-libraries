@@ -1633,8 +1633,85 @@ lambda = 5.0
             .lambda.has_value());
 }
 
-// Two arch tables of one output type that both match the device cannot be ordered: the lookup
-// that finds out names both.
+// An arch table name that is part of another's in the same direction and type table is a
+// collision on every device the longer name matches: the load rejects it, naming both, whichever
+// of the two comes first in the file and wherever the shorter sits in the longer.
+TEST(TestSettingsParser, AnArchTableNameInsideAnotherOfTheSameTableIsALoadErrorNamingBoth)
+{
+    const std::vector<std::pair<std::string, std::string>> nested
+        = {{"gfx9", "gfx90a"}, {"gfx90", "gfx90a"}, {"90a", "gfx90a"}, {"sramecc", "sramecc+"}};
+    for(const auto* table : CONV_TABLES)
+    {
+        for(const auto* type : CONV_TYPES)
+        {
+            const auto path = std::string(table) + "." + type;
+            for(const auto& [shorter, longer] : nested)
+            {
+                const std::array<std::pair<std::string, std::string>, 2> orders
+                    = {{{shorter, longer}, {longer, shorter}}};
+                for(const auto& [first, second] : orders)
+                {
+                    std::string body = "[";
+                    body.append(path)
+                        .append(".\"")
+                        .append(first)
+                        .append("\"]\nlambda = 1.0\n\n[")
+                        .append(path)
+                        .append(".\"")
+                        .append(second)
+                        .append("\"]\nlambda = 2.0\n");
+                    const auto message = loadErrorOf(body);
+                    for(const auto& name : {shorter, longer})
+                    {
+                        std::string named = path;
+                        named.append(".").append(name).append("]");
+                        EXPECT_NE(message.find(named), std::string::npos) << message;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Arch table names that are not part of one another load, and so do the same names in the tables
+// of another type or direction: a collision needs both in one direction and type table.
+TEST(TestSettingsParser, ArchTablesThatAreNotNestedNamesStillLoad)
+{
+    const TempTomlFile file(R"(
+[meta]
+version = 1
+
+[conv_wrw_tolerance.half.gfx90a]
+lambda = 40.0
+
+[conv_wrw_tolerance.half.gfx942]
+lambda = 30.0
+
+[conv_wrw_tolerance.half."sramecc+"]
+lambda = 20.0
+
+[conv_wrw_tolerance.bfloat16.gfx9]
+lambda = 4.0
+
+[conv_dgrad_tolerance.half.gfx9]
+lambda = 3.0
+
+[conv_dgrad_tolerance.half.gfx11]
+lambda = 2.0
+)");
+    const TestSettings settings(file.path());
+    const auto lambdaOf
+        = [&settings](ConvToleranceDirection direction, const char* type, const char* arch) {
+              return settings.convToleranceCoefficients(direction, type, arch).lambda;
+          };
+    EXPECT_EQ(lambdaOf(ConvToleranceDirection::WRW, "half", "gfx942:xnack-"), 30.0);
+    EXPECT_EQ(lambdaOf(ConvToleranceDirection::WRW, "half", "gfx90a:xnack-"), 40.0);
+    EXPECT_EQ(lambdaOf(ConvToleranceDirection::WRW, "bfloat16", GFX90A), 4.0);
+    EXPECT_EQ(lambdaOf(ConvToleranceDirection::DGRAD, "half", GFX90A), 3.0);
+}
+
+// Two arch tables of one output type whose names are not part of one another can still both match
+// one device: the lookup that finds out names both.
 TEST(TestSettingsParser, TwoArchTablesThatBothMatchTheDeviceAreAnErrorNamingBoth)
 {
     const TempTomlFile file(R"(
