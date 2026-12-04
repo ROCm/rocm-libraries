@@ -293,7 +293,10 @@ class Runner(NamedTuple):
 
 def parse_runner(value):
     """`<name> <executable> [fixed args...]` -> Runner (argv form, no shell)."""
-    parts = shlex.split(value)
+    try:
+        parts = shlex.split(value)
+    except ValueError as e:
+        raise XtError(f"runner {value!r}: {e}") from e
     if len(parts) < 2:
         raise XtError(f"runner {value!r}: want `<name> <executable> [fixed args...]`")
     return Runner(parts[0], parts[1:])

@@ -186,9 +186,11 @@ def test_argument_hint_names_every_input():
 
 
 def help_text(script, command=None):
-    argv = [sys.executable, str(SCRIPTS / script), "--help"]
-    out = subprocess.run(argv, capture_output=True, text=True, check=True).stdout
-    return out
+    argv = [sys.executable, str(SCRIPTS / script)]
+    if command is not None:
+        argv.append(command)
+    argv.append("--help")
+    return subprocess.run(argv, capture_output=True, text=True, check=True).stdout
 
 
 def runbook_commands():
@@ -205,9 +207,17 @@ def test_runbook_names_every_script():
 
 def test_runbook_subcommands_are_in_script_help():
     for script, commands in runbook_commands().items():
-        out = help_text(script)
         for command in commands:
-            assert re.search(rf"\b{re.escape(command)}\b", out), (script, command)
+            out = help_text(script, command)
+            assert "usage:" in out.lower(), (script, command)
+            assert command in out.splitlines()[0], (script, command)
+
+
+def test_help_text_rejects_nonexistent_subcommand():
+    script = "xt_gate.py"
+    assert "usage" in help_text(script).lower()
+    with pytest.raises(subprocess.CalledProcessError):
+        help_text(script, "usage")
 
 
 def test_runbook_uses_the_subcommands_that_keep_state_consistent():

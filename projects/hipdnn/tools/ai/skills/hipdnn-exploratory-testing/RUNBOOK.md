@@ -207,8 +207,8 @@ Present the report; the user chooses:
   (an empty `lanes:` or exclusions only becomes the current default set minus exclusions plus the lane, as bare ids; do
   not edit `lanes:` by hand), and adds the `STATE.tsv` row with tier `none` and quota 0 (rotation slots only), leaving
   every other row alone. Then do the lane setup of steps 5.4 and 5.5 for it.
-- **stop**: `xt_ledger.py runs-append $EVIDENCE/RUNS.tsv --run <run-id> --head <head> [--since ...] --cycles <N> --lanes-worked
-  <n> --findings <n>`, then set `STATUS` to `cycle <N> closed`.
+- **stop**: `xt_ledger.py runs-append $EVIDENCE/RUNS.tsv --run <run-id> --head <head> [--since ...] [--window-start
+  <window-start>] --cycles <N> --lanes-worked <n> --findings <n>`, then set `STATUS` to `cycle <N> closed`.
 
 The skill never ends a run on its own.
 

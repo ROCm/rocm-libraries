@@ -728,3 +728,26 @@ def test_describe_record_replaces_the_runners_describe_line(
     assert pin["runners"] == [f"alpha {fake} --arch gfx942"]
     assert xr.main(["describe", str(run), "alpha"]) == 0
     assert capsys.readouterr().out == "arch: gfx942\napproval: per-cycle\n"
+
+
+def test_status_and_fetch_reject_foreign_runner_job(xr, tmp_path, fake, capsys):
+    run = fx.make_run_dir(
+        tmp_path,
+        "cycle 1 testing wave 1",
+        runners=(f"alpha {fake} --arch gfx942", f"beta {fake} --arch gfx942"),
+    )
+    assert submit(xr, run) == 0
+    (job,) = [p.parent.name for p in (run / "c1" / "jobs").glob("*/JOB")]
+    job_file = run / "c1" / "jobs" / job / "JOB"
+    before = job_file.read_bytes()
+    calls_before = len(calls(fake))
+    capsys.readouterr()
+    for cmd in ("status", "fetch"):
+        assert xr.main([cmd, str(run), "beta", job]) == 1
+        cap = capsys.readouterr()
+        assert cap.out == ""
+        err = cap.err.strip()
+        assert err.startswith(f"xt_runner.py {cmd}: ") and "\n" not in err
+        assert "belongs to runner 'alpha', not 'beta'" in err
+    assert job_file.read_bytes() == before
+    assert len(calls(fake)) == calls_before

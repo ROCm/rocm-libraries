@@ -715,3 +715,36 @@ def test_add_lane_keeps_the_default_set_when_lanes_is_empty_or_exclusions_only(
     assert want in pin and pin.count("lanes:") == 1
     assert state(xs, run).row("W4")["tier"] == "none"
     wave(al, capsys, run, briefs)  # the whole set is still allocatable
+
+
+def test_wave_rejects_non_integer_agents(al, sc, tmp_path, capsys):
+    run, briefs = make_run(
+        tmp_path,
+        sc,
+        [lane("W1", "white-box", 1, "high", 9)],
+        black_box=0,
+        white_box=1,
+        agents="two",
+    )
+    init(al, capsys, run, briefs)
+    rc, out, err = call(al, capsys, "wave", run, "--briefs", briefs)
+    assert (rc, out) == (1, "")
+    assert err == "xt_allocate.py wave: PIN.md: bad agents 'two'\n"
+
+
+def test_add_lane_replaces_capitalized_lanes_key(al, sc, xs, tmp_path, capsys):
+    lanes = [
+        lane("W1", "white-box", 1, "high", 90),
+        lane("W2", "white-box", 2, "none", 0, cov="open"),
+    ]
+    run, briefs = make_run(
+        tmp_path, sc, lanes, black_box=0, white_box=1, lanes_pin="W1"
+    )
+    init(al, capsys, run, briefs)
+    pin_path = run / "PIN.md"
+    pin_path.write_text(pin_path.read_text().replace("lanes: W1", "Lanes: W1"))
+    rc, _, err = call(al, capsys, "add-lane", run, "W2", "--briefs", briefs)
+    assert rc == 0, err
+    pin_text = pin_path.read_text()
+    assert "lanes: W1,W2\n" in pin_text and "Lanes:" not in pin_text
+    assert xs.parse_pin(pin_text)["lanes"] == "W1,W2"

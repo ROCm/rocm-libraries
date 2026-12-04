@@ -236,6 +236,7 @@ def read_log(repo, start, head):
         repo,
         "log",
         "--no-renames",
+        "--diff-merges=first-parent",
         "--name-only",
         "--format=%x01%H%x02%s",
         f"{start}..{head}",

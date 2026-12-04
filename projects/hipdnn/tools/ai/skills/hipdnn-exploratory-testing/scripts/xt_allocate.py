@@ -252,7 +252,11 @@ def cmd_wave(a):
         r["risk"], r["is_open"] = briefs[r["lane"]]["risk"], is_open[r["lane"]]
     requested = {k: _requested(pin, k) for k in xt_state.KINDS}
     agents = pin.get("agents")
-    slots = shrink_slots(requested, int(agents) if agents else None)
+    try:
+        cap = int(agents) if agents else None
+    except ValueError as e:
+        raise XtError(f"PIN.md: bad agents {agents!r}") from e
+    slots = shrink_slots(requested, cap)
     try:
         share = Fraction(pin.get("focus-share", DEFAULT_SHARE))
     except (ValueError, ZeroDivisionError) as e:
@@ -313,7 +317,7 @@ def cmd_lane_state(a):
 def _pin_with_lane(text, ids, lane):
     """PIN.md text whose `lanes:` is the bare ids `ids` plus `lane`."""
     line = f"lanes: {','.join(ids + [lane])}"
-    new, n = re.subn(r"(?m)^lanes:.*$", line, text, count=1)
+    new, n = re.subn(r"(?m)^lanes:.*$", line, text, count=1, flags=re.IGNORECASE)
     if n:
         return new
     return text + ("" if text.endswith("\n") else "\n") + line + "\n"

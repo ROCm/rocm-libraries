@@ -850,3 +850,16 @@ def test_runs_and_candidates_columns(xt):
         "observation",
         "arch",
     ]
+
+
+def test_parse_runner_unclosed_quote_exits_with_xterror(xt, tmp_path, capsys):
+    run = fx.make_run_dir(
+        tmp_path,
+        "cycle 0 awaiting-envelope",
+        runners=('alpha "unclosed',),
+    )
+    assert xt.main(["resume", str(run)]) == 1
+    cap = capsys.readouterr()
+    assert cap.out == ""
+    err = cap.err.strip()
+    assert err.startswith("xt_state.py resume: runner ") and "\n" not in err

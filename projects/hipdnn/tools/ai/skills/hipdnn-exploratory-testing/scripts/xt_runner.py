@@ -351,10 +351,18 @@ def cmd_submit(a):
     )
 
 
+def _read_owned_job(ctx, job):
+    meta = ctx.read_job(job)
+    owner = meta.get("runner")
+    if owner != ctx.name:
+        raise xs.XtError(f"job {job} belongs to runner {owner!r}, not {ctx.name!r}")
+    return meta
+
+
 def cmd_status(a):
     """Print a job's state; record it unless the job is already fetched."""
     ctx = Context(a.run_dir, a.runner, a.cycle, a.now)
-    meta = ctx.read_job(a.job)
+    meta = _read_owned_job(ctx, a.job)
     state = ctx.call("status", a.job).strip()
     if meta.get("state") != "fetched":
         meta["state"] = state.split()[0] if state else meta["state"]
@@ -365,7 +373,7 @@ def cmd_status(a):
 def cmd_fetch(a):
     """Fetch a finished job; validate its `outcomes.tsv` and copy it into the job directory."""
     ctx = Context(a.run_dir, a.runner, a.cycle, a.now)
-    meta = ctx.read_job(a.job)
+    meta = _read_owned_job(ctx, a.job)
     sys.stdout.write(ctx.call("fetch", a.job))
     if meta.get("out"):
         out = Path(meta["out"]) / "outcomes.tsv"

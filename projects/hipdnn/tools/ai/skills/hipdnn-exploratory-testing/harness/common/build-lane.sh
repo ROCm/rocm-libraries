@@ -43,8 +43,12 @@ out=$build_root/$lane_id
 mkdir -p "$out" || die "cannot create $out"
 
 shopt -s nullglob
+stale_files=("$out"/*.py "$out"/bin/draft_*)
 py_files=("$lane_dir"/*.py "$lane_dir"/drafts/*.py)
 shopt -u nullglob
+if [ ${#stale_files[@]} -gt 0 ]; then
+    rm -f "${stale_files[@]}" || die "cannot clean stale files in $out"
+fi
 if [ ${#py_files[@]} -gt 0 ]; then
     cp "${py_files[@]}" "$out"/ || die "cannot stage Python files into $out"
 fi

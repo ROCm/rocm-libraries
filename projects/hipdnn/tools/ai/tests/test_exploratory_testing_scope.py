@@ -486,3 +486,47 @@ def test_merge_focus_rejects_a_lane_in_two_files_and_an_empty_directory(
         err == "xt_scope.py merge-focus: lane A1 appears in more than one focus file\n"
     )
     assert not (scope / "focus.md").exists()
+
+
+def test_merge_commit_contributes_paths_and_pr_number(sc, tmp_path, capsys):
+    r = tmp_path / "repo"
+    r.mkdir()
+    git(r, "init", "-q", "-b", "main")
+    commit_file(r, "base/a.cpp", 3, "base")
+    git(r, "checkout", "-q", "-b", "pr42")
+    side = commit_file(r, "side/y.cpp", 20, "pr work")
+    git(r, "checkout", "-q", "main")
+    main_c = commit_file(r, "main/x.cpp", 10, "main work")
+    git(
+        r,
+        "merge",
+        "--no-ff",
+        "-q",
+        "-m",
+        "Merge pull request #42 from org/pr42",
+        "pr42",
+    )
+    head = git(r, "rev-parse", "HEAD")
+    log = sc.read_log(r, main_c, head)
+    assert len(log) == 2 and {sha for sha, _, _ in log} == {head, side}
+    merge_entries = [c for c in log if c[0] == head]
+    assert len(merge_entries) == 1 and merge_entries[0][2] == ["side/y.cpp"]
+    assert sc.lane_commits({"L1": ["main/**"], "L2": ["side/**"]}, log) == {
+        "L1": (0, []),
+        "L2": (2, ["42"]),
+    }
+    briefs = make_briefs(
+        tmp_path,
+        [("L1", ["main/**"], "white-box", 1), ("L2", ["side/**"], "white-box", 2)],
+    )
+    digest = tmp_path / "digest.md"
+    rc, _, err = run_main(
+        sc, capsys, "score", "--repo", r, "--briefs", briefs,
+        "--head", head, "--since", main_c, "--digest", digest,
+    )  # fmt: skip
+    assert rc == 0, err
+    rows = digest_rows(sc, digest)
+    assert rows["L2"]["score"] == 20
+    assert rows["L2"]["commits"] == "2" and rows["L2"]["prs"] == "#42"
+    assert rows["L1"]["score"] == 0
+    assert rows["L1"]["commits"] == "0" and rows["L1"]["prs"] == ""

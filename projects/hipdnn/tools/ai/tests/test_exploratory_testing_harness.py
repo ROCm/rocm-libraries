@@ -278,6 +278,44 @@ def test_build_lane_bad_usage_and_failure(tmp_path, stub_bin):
     assert "boom" in r.stderr
 
 
+def test_build_lane_incremental_rebuild_cleans_stale_drafts_and_preserves_probes(
+    tmp_path, stub_bin
+):
+    lane = tmp_path / "lanes" / "O1"
+    (lane / "drafts").mkdir(parents=True)
+    (lane / "CMakeLists.txt").write_text("project(x)\n", encoding="utf-8")
+    (lane / "test_keep.py").write_text("def test_keep():\n    pass\n", encoding="utf-8")
+    stale_py = lane / "drafts" / "test_stale.py"
+    stale_py.write_text("def test_stale():\n    pass\n", encoding="utf-8")
+    build = tmp_path / "build"
+    install = tmp_path / "install"
+    install.mkdir()
+    env = build_env(stub_bin, tmp_path)
+
+    r = run([BUILD_LANE, lane, install, build], env=env)
+    assert r.returncode == 0, r.stderr
+    staged = build / "O1"
+    assert (staged / "test_keep.py").is_file()
+    assert (staged / "test_stale.py").is_file()
+
+    bindir = staged / "bin"
+    bindir.mkdir()
+    (bindir / "lane_probes").write_text("probes\n", encoding="utf-8")
+    (bindir / "draft_old").write_text("stale draft\n", encoding="utf-8")
+    (staged / "CMakeCache.txt").write_text("cache\n", encoding="utf-8")
+    (staged / "build.ninja").write_text("ninja\n", encoding="utf-8")
+
+    stale_py.unlink()
+    r = run([BUILD_LANE, lane, install, build], env=env)
+    assert r.returncode == 0, r.stderr
+    assert not (staged / "test_stale.py").exists()
+    assert not (bindir / "draft_old").exists()
+    assert (staged / "test_keep.py").is_file()
+    assert (bindir / "lane_probes").is_file()
+    assert (staged / "CMakeCache.txt").is_file()
+    assert (staged / "build.ninja").is_file()
+
+
 # run-tests.sh
 
 STUB_TEST = """#!/usr/bin/env bash
