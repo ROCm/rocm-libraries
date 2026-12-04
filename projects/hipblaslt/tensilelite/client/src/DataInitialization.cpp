@@ -2335,6 +2335,20 @@ namespace TensileLite
                       throw std::runtime_error(
                           "mx-data-generator=0 supports only Float8/BFloat8/Float4 MX data, got "
                           + TensileLite::ToString(dataDesc.dataType()));
+                  // Packed data (Float4: two elements per byte) must fill whole bytes. The client
+                  // allocates totalAllocatedBytes(), which rounds the element count down, while
+                  // the packer writes the last partial byte; each batch must also start on a byte.
+                  // Refuse such a shape before anything is written.
+                  size_t const packing = DataTypeInfo::Get(dataDesc.dataType()).packing;
+                  if(packing > 1
+                     && (dataDesc.totalAllocatedElements() % packing != 0
+                         || (dataDesc.sizes().size() > 2 && dataDesc.strides()[2] % packing != 0)))
+                      throw std::runtime_error(
+                          TensileLite::ToString(dataDesc.dataType()) + " block-scaled (MX) data "
+                          + (isMatrixA ? "A" : "B") + " packs " + std::to_string(packing)
+                          + " elements per byte, so its allocated element count ("
+                          + std::to_string(dataDesc.totalAllocatedElements())
+                          + ") and batch stride must be multiples of " + std::to_string(packing));
 
                   // Distinguish cached inputs, canonical host regeneration, and a GPU-only
                   // scale swizzle rebuild. The

@@ -1682,6 +1682,47 @@ INSTANTIATE_TEST_SUITE_P(Modes,
                                            TensileLite::Client::InitMode::Maf2_0UnitScale),
                          [](auto const& info) { return TensileLite::Client::ToString(info.param); });
 
+// FP4 packs two elements per byte. A non-transposed FP4 A of M = 3, K = 33 (lda = 3) has 99
+// elements: the client allocates 49 bytes and the packer would write 50, so the shape is refused
+// before anything is written. M = 4 (132 elements, 66 bytes) fills whole bytes and goes through.
+TEST(DataInitializationMXPackedData, OddElementCountIsRefused)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+    using namespace TensileLite::Client;
+    for(size_t m : {size_t(3), size_t(4)})
+    {
+        SCOPED_TRACE("M " + std::to_string(m));
+        auto args = makeMXLaunchArgs({{m, 64, 1, 33}});
+        setOption(args, "problem-identifier", std::string("Contraction_l_Ailk_Bljk_Cijk_Dijk"));
+        setOption(args, "a-type", rocisa::DataType::Float4);
+        setOption(args, "compute-input-type-A", rocisa::DataType::Float4);
+        for(auto const* name : {"init-a", "init-b", "init-mx-a", "init-mx-b"})
+            setOption(args, name, InitMode::Maf2_0);
+        ClientProblemFactory factory(args);
+        CPUInputProbe        dataInit(args, factory);
+        auto const& gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+        ASSERT_EQ(gemm.a().dataType(), rocisa::DataType::Float4);
+        ASSERT_EQ(gemm.a().totalAllocatedElements(), m * 33);
+        if(m == 4)
+        {
+            EXPECT_NO_THROW(dataInit.initializeCPUInputs(gemm));
+            continue;
+        }
+        try
+        {
+            dataInit.initializeCPUInputs(gemm);
+            ADD_FAILURE() << "expected an odd FP4 element count to be refused";
+        }
+        catch(std::runtime_error const& e)
+        {
+            std::string const what = e.what();
+            EXPECT_NE(what.find("allocated element count (99)"), std::string::npos) << what;
+        }
+    }
+}
+
 // Non-transposed A keeps K along its stored columns; its scales are one per (m, K block),
 // K-block-major, and fill the scale tensor the client allocates, never more. 40 x 128 used to
 // write 256 scales into 160, and 48 x 128 with two free elements per scaling tile 256 into a
