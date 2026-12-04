@@ -84,8 +84,9 @@ hipdnn_model_runner_tests --op sdpa_fwd --tier quick \
   i mod N = k.
 
 The runner prints one `MR` line per case and a summary at the end. With `--report-dir` it also
-writes `records.jsonl` (one JSON object per case). With `--ledger-delta` (default off), except in
-a `--probe` run, it also writes `ledger-delta.json` and `pin-engine-proposals.json`. The exit code
+writes `records.jsonl` (a started line before each case, then a finished line). With
+`--ledger-delta` (default off), except in a `--probe` run, it also writes `ledger-delta.json`
+and `pin-engine-proposals.json`. The exit code
 is not zero when a case fails. A generator that gives fewer cases than the run asks for is
 reported on stderr and does not change the exit code.
 
@@ -129,7 +130,8 @@ hipdnn_model_runner_tests --op sdpa_fwd --fuzz --seed 7 --count 2000 \
   data seed, oracle, split and engine. The runner refuses to resume when one of these, or the
   model fingerprint, changed. `--resume` takes no `--start` or `--count`.
 - With `--report-dir`, `records.jsonl` starts with a header line (`fuzz_header`) that holds the
-  run identity, then one line per case. `--resume` adds a header and its cases to the same file.
+  run identity, then a started and a finished line per case. `--resume` adds a header and its
+  cases to the same file.
 - `--list` with `--count` prints the fuzz cases and runs nothing.
 
 Fuzz runs use the verdict table and the defect skips of a tier run. They read the ledger, but
